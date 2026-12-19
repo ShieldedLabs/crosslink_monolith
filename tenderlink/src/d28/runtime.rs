@@ -363,6 +363,16 @@ pub struct RuntimeConfig {
     /// Optional shared cumulative application counters; disabled by default.
     pub metrics: Option<Arc<RuntimeMetrics>>,
 }
+/// The timeouts [`RuntimeConfig::new`] gives the engine, in milliseconds: round 0's, and what each
+/// later round adds.
+pub const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
+    propose: 2_000,
+    prevote: 1_000,
+    precommit: 1_500,
+    inc_propose: 900,
+    inc_prevote: 300,
+    inc_precommit: 600,
+};
 impl RuntimeConfig {
     pub fn new(
         initial_height: u64,
@@ -381,14 +391,7 @@ impl RuntimeConfig {
             max_body: crate::PROPOSAL_MAX_SIZE,
             payload_mode: PayloadMode::Inline,
             rho: 500,
-            timeouts: Timeouts {
-                propose: 2_000,
-                prevote: 1_000,
-                precommit: 1_500,
-                inc_propose: 900,
-                inc_prevote: 300,
-                inc_precommit: 600,
-            },
+            timeouts: DEFAULT_TIMEOUTS,
             transport,
             seeds,
             poll_interval: Duration::from_millis(25),
@@ -758,7 +761,7 @@ impl HostWork {
             )
             .map_err(core_error)?;
             let value = BlockValue(proposal.body.to_vec());
-            self.decision = Some((host.push_decided.0)(value, pointer, Vec::new(), -1));
+            self.decision = Some((host.push_decided.0)(value, pointer));
             self.decision_height = Some(d.height);
         }
         Ok(())
@@ -1009,6 +1012,7 @@ struct Outgoing {
 struct Replies<'a> {
     peers: &'a [Peer],
     handle: &'a ConsumerHandle,
+    synthetic: &'a [crate::SyntheticBftPeerLink],
     limits: wire::Limits,
     mode: PayloadMode,
     config: Id,
@@ -1031,6 +1035,7 @@ impl ReplySink for Replies<'_> {
         if self
             .handle
             .send_backlog_bytes(peer.address.connection_key(), channel)
+            .or_else(|| synthetic_backlog(self.synthetic, peer.address.connection_key()))
             .unwrap_or(1)
             != 0
         {
@@ -1523,7 +1528,7 @@ impl Network {
             match config.payload_mode {
                 PayloadMode::Inline => {},
                 PayloadMode::Outlined => measure(config.metrics.as_ref().map(|m| &m.payload_offer), || {
-                    self.payload.offer(engine, &self.peers, |connection| self.handle.send_backlog_bytes(connection, Channel::Bulk) == Some(0), config, now, &mut push, &mut payload_offered)
+                    self.payload.offer(engine, &self.peers, |connection| self.handle.send_backlog_bytes(connection, Channel::Bulk).or_else(|| synthetic_backlog(&self.synthetic, connection)) == Some(0), config, now, &mut push, &mut payload_offered)
                 })?,
                 PayloadMode::Merkle { .. } => {}, // Shards reserve after all other staged offers below.
             }
@@ -1587,6 +1592,7 @@ impl Network {
             let mut sink = Replies {
                 peers: &self.peers,
                 handle: &self.handle,
+                synthetic: &self.synthetic,
                 limits: config.limits(),
                 mode: config.payload_mode,
                 config: engine.c().hash(),
@@ -1630,7 +1636,8 @@ impl Network {
             }
         }
         if let (Some(engine), PayloadMode::Merkle { leaf_bytes }) = (engine, config.payload_mode) {
-            let capacity = [self.handle.send_capacity_snapshot(Channel::BftLive), self.handle.send_capacity_snapshot(Channel::Bulk)];
+            let mut capacity = [self.handle.send_capacity_snapshot(Channel::BftLive), self.handle.send_capacity_snapshot(Channel::Bulk)];
+            add_synthetic_capacity(&mut capacity, &self.synthetic, &self.handle);
             measure(config.metrics.as_ref().map(|m| &m.payload_offer), || {
                 self.payload.offer_merkle(engine, &self.peers, key, &capacity, config, now, &mut push, &mut payload_offered, leaf_bytes)
             })?;
@@ -1858,20 +1865,45 @@ pub enum SentConsensus {
 }
 
 /// The votes and the proposal in a frame a node sent, its certificates' votes included; nothing
-/// for any other packet.
+/// for any other packet. An outlined frame, which outlined and Merkle nodes send in place of a
+/// whole proposal, yields its proposal's header without the body.
 pub fn sent_consensus(packet: &[u8], limits: wire::Limits) -> Vec<SentConsensus> {
-    if packet.first() != Some(&wire::FRAME_TAG) {
-        return Vec::new();
-    }
-    let Ok(decoded) = wire::decode_frame(packet, limits) else { return Vec::new() };
-    decoded.with_frame(|frame| {
+    let consensus = |frame: Frame<'_>| {
         let mut sent: Vec<SentConsensus> = frame.outer.iter().map(|vote| SentConsensus::Vote(vote.content)).collect();
         sent.extend(frame.proposal.iter().map(|proposal| SentConsensus::Proposal(proposal.header.content)));
         for group in frame.groups {
             sent.extend(group.votes.iter().map(|vote| SentConsensus::Vote(vote.content)));
         }
         sent
-    })
+    };
+    match packet.first() {
+        Some(&wire::FRAME_TAG) => wire::decode_frame(packet, limits).map_or(Vec::new(), |decoded| decoded.with_frame(consensus)),
+        Some(&wire::OUTLINED_TAG) => wire::decode_outlined(packet, limits).map_or(Vec::new(), |decoded| decoded.with_body(&[], consensus)),
+        _ => Vec::new(),
+    }
+}
+
+/// A synthetic peer's send backlog, which is always empty: what the node sends it is handed over
+/// within the same pass. The transport holds no session for it, so would answer `None`, and every
+/// reply and payload offer would wait on it forever. `None` for any other peer.
+fn synthetic_backlog(synthetic: &[crate::SyntheticBftPeerLink], connection: ConnectionKey) -> Option<u64> {
+    synthetic.iter().any(|peer| peer.address.connection_key() == connection).then_some(0)
+}
+
+/// Adds each synthetic peer to Merkle's capacity snapshots as an idle transport peer: no backlog,
+/// and the whole of a peer's outbox free.
+fn add_synthetic_capacity(capacity: &mut [crate::transport::SendCapacitySnapshot; 2], synthetic: &[crate::SyntheticBftPeerLink], handle: &ConsumerHandle) {
+    if synthetic.is_empty() {
+        return;
+    }
+    let limits = handle.limits();
+    for snapshot in capacity {
+        snapshot.peers.extend(synthetic.iter().map(|peer| (peer.address.connection_key(), crate::transport::SendCapacity {
+            backlog_bytes: 0,
+            available_bytes: limits.peer_outbox_bytes as u64,
+            outbox_slots: limits.peer_outbox_messages,
+        })));
+    }
 }
 
 /// Ends a loop pass: counts it, then idles until the next is due or [`crate::wake_engine`] asks
@@ -1883,8 +1915,8 @@ async fn end_pass(poll_interval: Duration) {
 }
 
 /// Run until transport/storage/finite-domain failure or cancellation. The host
-/// must refuse unimportable active legacy WAL before calling this function and
-/// must bind the durable backend to this signing public key.
+/// must bind the durable backend to this signing public key, and hold it for
+/// this node alone.
 pub async fn run<B: AtomicBlockStore + Send + 'static>(
     key: SigningKey,
     backend: B,
@@ -2139,7 +2171,6 @@ mod tests {
         STPAddress::from(Ipv6Addr::LOCALHOST, port, &identity)
     }
 
-    #[cfg(feature = "seed-trace")]
     #[test]
     fn trace_contract_exchange_only_emits_a_bft_request_when_due() {
         let (mut config, key) = fixture();
@@ -2522,7 +2553,7 @@ mod tests {
                     (TMStatus::Pass, TMStatusReason::None)
                 })
             })),
-            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| {
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| {
                 panic!("stale validation must not decide")
             })),
             read_tip: ClosureToReadDecidedTip(Arc::new(move |_| {
@@ -3408,7 +3439,7 @@ mod tests {
                     if call == 0 { (TMStatus::Fail, TMStatusReason::ValidatorUnreachable) } else { (TMStatus::Pass, TMStatusReason::None) }
                 })
             })),
-            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(std::future::pending()))),
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| Box::pin(std::future::pending()))),
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),
@@ -3476,7 +3507,7 @@ mod tests {
                 gate.lock().unwrap().recv().unwrap();
                 Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
             })),
-            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| Box::pin(std::future::pending()))),
+            push_decided: ClosureToPushDecidedBlock(Arc::new(|_, _| Box::pin(std::future::pending()))),
             read_tip: ClosureToReadDecidedTip(Arc::new(|_| None)),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             votes_for: VotesFor::default(),

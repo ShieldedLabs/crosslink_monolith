@@ -20,7 +20,7 @@ use crate::{commands::StartCmd, config::ZebradConfig, prelude::APPLICATION};
 ///
 /// A node with a new identity needs an unused `--seed-file` outside the chain cache, for its new
 /// wallet and finalizer key. `--keep-identity` instead runs the node as the configured one, on its
-/// seed and the tenderlink WAL beside it, in place. Transport identity remains controlled by
+/// seed and D28's signing image beside it, in place. Transport identity remains controlled by
 /// `state.network_identity_seed_string`.
 #[derive(Command, Debug, Default, Parser)]
 pub struct ImportChainCmd {
@@ -65,7 +65,7 @@ pub struct ImportChainCmd {
     /// Run as the configured node.
     #[clap(
         long,
-        help = "run as the configured node, on its seed and the tenderlink WAL beside it, in place: \
+        help = "run as the configured node, on its seed and D28's signing image beside it, in place: \
                 nothing is copied, and the seed's lock keeps the configured node stopped while this \
                 one runs. Migrate a legacy seed before importing \
                 [default: a new identity at --seed-file]"
@@ -94,42 +94,15 @@ pub struct ImportChainCmd {
 static CONFIGURED_NODE: OnceLock<ZebradConfig> = OnceLock::new();
 
 impl ImportChainCmd {
-    /// Readies the configured node's identity for this import, which runs on its seed and its
-    /// tenderlink WAL, the record of every height and round its key signed, in place; or says why
-    /// it cannot. A configured node last run by a release that kept the WAL in its state still
-    /// holds its records there, and this node's state is new, so they are taken into the WAL file
-    /// now, as that node's own next start would.
+    /// Checks that the configured node's identity can be used for this import, which runs on its
+    /// seed and D28's signing image beside it, the record of what its key signed, in place; or
+    /// says why it cannot.
     fn keep_identity(&self) -> Result<(), String> {
-        use zebra_state::new_network::tenderlink_wal::{wal_path_for_seed, TenderlinkWal};
         let configured = CONFIGURED_NODE.get().expect("override_config runs before run");
         // Loading takes the seed's lock, so this refuses while the configured node runs, and it
-        // refuses a seed that still needs `migrate-seed`.
-        let seed = crate::seed::load(configured).map_err(|err| format!("{err:#}"))?;
-        let wal_path = wal_path_for_seed(&crate::seed::path(configured).map_err(|err| format!("{err:#}"))?);
-        let in_state = match zebra_state::new_network::bft::read_tenderlink_wal(&configured.state, &configured.network.network) {
-            Ok(records) => records,
-            Err(_) if wal_path.exists() => Vec::new(),
-            Err(err) => {
-                return Err(format!(
-                    "the configured node has no tenderlink WAL at {} and its state cannot be read for one, so what its key signed is unknown: {err}",
-                    wal_path.display(),
-                ))
-            }
-        };
-        if in_state.is_empty() {
-            return Ok(());
-        }
-        let secret = configured.state.bft_key_secret().unwrap_or(seed.bytes);
-        let (_, key) = zcash_primitives::bft::finalizer_key_from_node_secret(&secret);
-        let wal = TenderlinkWal::open(&wal_path, key.0)
-            .map_err(|err| format!("cannot open the configured node's tenderlink WAL at {}: {err}", wal_path.display()))?;
-        let conflicts = wal
-            .take_in(&in_state)
-            .map_err(|err| format!("cannot write the configured node's tenderlink WAL at {}: {err}", wal_path.display()))?;
-        tracing::info!("import-chain: moved {} tenderlink WAL records from the configured node's state to {}", in_state.len(), wal_path.display());
-        if !conflicts.is_empty() {
-            tracing::error!("import-chain: the configured node's state and {} held different WAL records for BFT heights {conflicts:?}; this node signs nothing at those heights", wal_path.display());
-        }
+        // refuses a seed that still needs `migrate-seed`. The lock is let go here, and the node
+        // takes it again when it starts.
+        crate::seed::load(configured).map_err(|err| format!("{err:#}"))?;
         Ok(())
     }
 
@@ -238,13 +211,13 @@ impl Runnable for ImportChainCmd {
                     format_args!("import-chain: --keep-identity: {why}."),
                 );
             }
-            tracing::info!("import-chain: running as the configured node, on its seed and tenderlink WAL in place");
+            tracing::info!("import-chain: running as the configured node, on its seed and D28 signing image in place");
         }
         tracing::info!("import-chain: building a new state at {}", target.display());
         if let Some(last_tfc) = import.last_tfc {
             tracing::info!(
-                "import-chain: up to BFT height {}, the last TFC the file loads, tenderlink signs nothing \
-                 at a height this node holds no WAL record of",
+                "import-chain: D28 does not start until the decided chain passes BFT height {}, the \
+                 last TFC the file loads",
                 last_tfc.0,
             );
         }

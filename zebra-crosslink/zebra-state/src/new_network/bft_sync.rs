@@ -5,14 +5,14 @@
 //! Three messages, all on new_network's STP connections:
 //! - `BFT_STATUS`: how many decided heights the sender holds (its BFT chain length).
 //! - `BFT_REQ`: a range of heights wanted.
-//! - `BFT_DECISIONS`: consecutive decided heights from the requested start, each with its
-//!   certificate and the proposer's chunk signatures, as the database stores them.
+//! - `BFT_DECISIONS`: consecutive decided heights from the requested start, each its block and
+//!   its certificate, as the database stores them.
 //!
 //! A decision fetched this way is data, not a vote: the receiver checks it exactly as a
 //! force-fed decision (bft.rs `BftRequest::ForceFeed`) and additionally requires its certificate
 //! to carry a quorum of the height's roster.
 
-use zcash_primitives::bft::{TFC, FatPointerToTFC, TMSig};
+use zcash_primitives::bft::{TFC, FatPointerToTFC};
 
 use super::{PACKET_TYPE_BFT_DECISIONS, PACKET_TYPE_BFT_REQ, PACKET_TYPE_BFT_STATUS};
 
@@ -30,8 +30,6 @@ pub struct WireDecision {
     pub height: u64,
     pub block: TFC,
     pub fat_pointer: FatPointerToTFC,
-    pub proposal_sigs: Vec<TMSig>,
-    pub valid_round: i64,
 }
 
 pub fn bft_status_packet(decided_len: u64) -> Vec<u8> {
@@ -48,17 +46,12 @@ pub fn bft_req_packet(from: u64, count: u16) -> Vec<u8> {
 }
 
 /// Encode consecutive decisions, stopping before the one that would pass the byte budget (the
-/// first is always included, so a large decision still travels alone).
-pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a TFC, &'a FatPointerToTFC, &'a [TMSig])>) -> Vec<u8> {
-    bft_decisions_with_rounds(decisions.into_iter().map(|(h, b, fp, sigs)| (h, b, fp, sigs, -1)))
-}
-
-const HAS_VALID_ROUND: u16 = 1 << 15;
-
-pub(super) fn bft_decisions_with_rounds<'a>(decisions: impl IntoIterator<Item = (u64, &'a TFC, &'a FatPointerToTFC, &'a [TMSig], i64)>) -> Vec<u8> {
+/// first is always included, so a large decision still travels alone). Each is its height
+/// (u64 LE), then its block and its fat pointer, each as a u32 LE length and the bytes.
+pub fn bft_decisions_packet<'a>(decisions: impl IntoIterator<Item = (u64, &'a TFC, &'a FatPointerToTFC)>) -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_BFT_DECISIONS, 0, 0];
     let mut n: u16 = 0;
-    for (height, block, fat_pointer, proposal_sigs, valid_round) in decisions {
+    for (height, block, fat_pointer) in decisions {
         if n == MAX_DECISIONS_PER_MESSAGE {
             break;
         }
@@ -72,17 +65,6 @@ pub(super) fn bft_decisions_with_rounds<'a>(decisions: impl IntoIterator<Item = 
             // limit, a fat pointer by its u16 signature count.
             item.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             item.extend_from_slice(bytes);
-        }
-        // At most one signature per proposal chunk, which a 1 MiB proposal keeps far below u16::MAX.
-        let sig_count = u16::try_from(proposal_sigs.len()).expect("proposal chunk count fits in u16");
-        if valid_round >= 0 {
-            item.extend_from_slice(&(sig_count | HAS_VALID_ROUND).to_le_bytes());
-            item.extend_from_slice(&valid_round.to_le_bytes());
-        } else {
-            item.extend_from_slice(&sig_count.to_le_bytes());
-        }
-        for sig in proposal_sigs {
-            item.extend_from_slice(&sig.0);
         }
         if n > 0 && out.len() + item.len() > DECISIONS_MESSAGE_BUDGET {
             break;
@@ -166,25 +148,13 @@ pub fn read_bft_decisions(body: &[u8]) -> Option<Vec<WireDecision>> {
         if !fp_bytes.is_empty() {
             return None;
         }
-        let sigs_n = r.u16()?;
-        let valid_round = if sigs_n & HAS_VALID_ROUND != 0 { i64::try_from(r.u64()?).ok()? } else { -1 };
-        let sigs_n = sigs_n & !HAS_VALID_ROUND;
-        // A decision carries no proposal signatures (genesis, or ones that would not verify
-        // fresh), or one per chunk of its block, as tenderlink signs proposals.
-        if sigs_n != 0 && usize::from(sigs_n) != block_len.div_ceil(tenderlink::PROPOSAL_CHUNK_DATA_SIZE) {
-            return None;
-        }
-        let mut proposal_sigs = Vec::with_capacity(usize::from(sigs_n).min(r.0.len() / 64));
-        for _ in 0..sigs_n {
-            proposal_sigs.push(TMSig(r.take(64)?.try_into().ok()?));
-        }
         if let Some(prev) = decisions.last().map(|d: &WireDecision| d.height) {
             // Both heights are the peer's: nothing follows u64::MAX.
             if prev.checked_add(1) != Some(height) {
                 return None;
             }
         }
-        decisions.push(WireDecision { height, block, fat_pointer, proposal_sigs, valid_round });
+        decisions.push(WireDecision { height, block, fat_pointer });
     }
     r.0.is_empty().then_some(decisions)
 }
@@ -195,8 +165,7 @@ mod tests {
     use zcash_primitives::bft::{BftHeight, BlockHeight64};
     use zcash_primitives::block::{BlockHash, BlockHeaderData as BcBlockHeader};
 
-    /// A decision with no proposal signatures, or (`signed`) one per chunk of its block.
-    fn decision(height: u64, signed: bool) -> WireDecision {
+    fn decision(height: u64) -> WireDecision {
         let header = BcBlockHeader {
             version: 4,
             prev_block: BlockHash([1; 32]),
@@ -217,22 +186,11 @@ mod tests {
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
         };
-        let sigs = if signed { chunks_n(&block) } else { 0 };
-        WireDecision {
-            height,
-            block,
-            fat_pointer: FatPointerToTFC::null(),
-            valid_round: -1,
-            proposal_sigs: (0..sigs).map(|i| TMSig([i as u8; 64])).collect(),
-        }
-    }
-
-    fn chunks_n(block: &TFC) -> usize {
-        block.zcash_serialize_to_vec().unwrap().len().div_ceil(tenderlink::PROPOSAL_CHUNK_DATA_SIZE)
+        WireDecision { height, block, fat_pointer: FatPointerToTFC::null() }
     }
 
     fn encode(decisions: &[WireDecision]) -> Vec<u8> {
-        bft_decisions_with_rounds(decisions.iter().map(|d| (d.height, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), d.valid_round)))
+        bft_decisions_packet(decisions.iter().map(|d| (d.height, &d.block, &d.fat_pointer)))
     }
 
     #[test]
@@ -245,7 +203,7 @@ mod tests {
         assert_eq!(req[0], PACKET_TYPE_BFT_REQ);
         assert_eq!(read_bft_req(&req[1..]), Some((70, MAX_DECISIONS_PER_MESSAGE)));
 
-        let decisions = vec![decision(5, true), decision(6, false), WireDecision { valid_round: 1, ..decision(7, true) }];
+        let decisions = vec![decision(5), decision(6), decision(7)];
         let packet = encode(&decisions);
         assert_eq!(packet[0], PACKET_TYPE_BFT_DECISIONS);
         assert_eq!(read_bft_decisions(&packet[1..]), Some(decisions));
@@ -253,7 +211,7 @@ mod tests {
 
     #[test]
     fn malformed_bft_sync_messages_are_refused() {
-        let decisions = vec![decision(5, true), decision(6, true)];
+        let decisions = vec![decision(5), decision(6)];
         let packet = encode(&decisions);
 
         // Truncated anywhere, or with a trailing byte.
@@ -265,20 +223,15 @@ mod tests {
         assert_eq!(read_bft_decisions(&trailing[1..]), None);
 
         // Heights that do not follow on from each other.
-        let gap = encode(&[decision(5, true), decision(7, true)]);
+        let gap = encode(&[decision(5), decision(7)]);
         assert_eq!(read_bft_decisions(&gap[1..]), None);
 
-        // A block with no headers has no snapshot (asking for it panics). It encodes canonically
-        // and carries no signatures, so only the explicit check refuses it.
-        let mut headerless = decision(5, false);
+        // A block with no headers has no snapshot (asking for it panics). It encodes canonically,
+        // so only the explicit check refuses it.
+        let mut headerless = decision(5);
         headerless.block.headers.clear();
         let headerless = encode(&[headerless]);
         assert_eq!(read_bft_decisions(&headerless[1..]), None);
-
-        // Signatures neither absent nor one per chunk of the block.
-        let mut padded = decision(5, true);
-        padded.proposal_sigs.push(TMSig([9; 64]));
-        assert_eq!(read_bft_decisions(&encode(&[padded])[1..]), None);
 
         // A count beyond the cap, before anything is allocated for it.
         let mut too_many = vec![0u8; 2];
@@ -292,7 +245,7 @@ mod tests {
     #[test]
     fn a_block_larger_than_any_proposal_is_refused_before_decoding() {
         // A well-formed block, canonically encoded, that only the size cap refuses.
-        let mut big = decision(5, false);
+        let mut big = decision(5);
         big.block.headers = vec![big.block.headers[0].clone(); 1000];
         assert!(big.block.zcash_serialize_to_vec().unwrap().len() > tenderlink::PROPOSAL_MAX_SIZE);
         assert_eq!(read_bft_decisions(&encode(&[big])[1..]), None);
@@ -300,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_decisions_message_stays_within_its_budget() {
-        let big: Vec<WireDecision> = (0..MAX_DECISIONS_PER_MESSAGE as u64 + 10).map(|h| decision(h, true)).collect();
+        let big: Vec<WireDecision> = (0..MAX_DECISIONS_PER_MESSAGE as u64 + 10).map(|h| decision(h)).collect();
         let packet = encode(&big);
         let read = read_bft_decisions(&packet[1..]).unwrap();
         assert!(read.len() <= MAX_DECISIONS_PER_MESSAGE as usize);
@@ -313,12 +266,12 @@ mod tests {
         // Heights are the peer's. Checked as `prev + 1`, this overflowed: in a debug build
         // (overflow checks on, panic = "abort") one message took the node down, and with
         // wrapping arithmetic height 0 followed on from u64::MAX.
-        let wrapped = encode(&[decision(u64::MAX, true), decision(0, true)]);
+        let wrapped = encode(&[decision(u64::MAX), decision(0)]);
         assert_eq!(read_bft_decisions(&wrapped[1..]), None);
-        let repeated = encode(&[decision(u64::MAX, true), decision(u64::MAX, true)]);
+        let repeated = encode(&[decision(u64::MAX), decision(u64::MAX)]);
         assert_eq!(read_bft_decisions(&repeated[1..]), None);
         // Alone, the last height is a well-formed decision; what it means is the caller's to judge.
-        let last = vec![decision(u64::MAX, true)];
+        let last = vec![decision(u64::MAX)];
         assert_eq!(read_bft_decisions(&encode(&last)[1..]), Some(last));
     }
 
@@ -368,9 +321,9 @@ mod tests {
     }
 
     /// `n` decisions in `1..max_n`, at consecutive heights from anywhere in u64 that leaves room
-    /// for them, each signed (one signature per chunk) or not.
+    /// for them.
     fn any_decisions(max_n: usize, max_headers: usize) -> impl Strategy<Value = Vec<WireDecision>> {
-        let decision = (any_block(max_headers), any_fat_pointer(), any::<bool>(), any::<u8>());
+        let decision = (any_block(max_headers), any_fat_pointer());
         proptest::collection::vec(decision, 1..max_n).prop_flat_map(|decisions| {
             let n = decisions.len() as u64;
             let from = prop_oneof![Just(0), Just(u64::MAX - (n - 1)), 0..=u64::MAX - (n - 1)];
@@ -379,10 +332,7 @@ mod tests {
             decisions
                 .into_iter()
                 .enumerate()
-                .map(|(i, (block, fat_pointer, signed, sig_seed))| {
-                    let sigs = if signed { chunks_n(&block) } else { 0 };
-                    WireDecision { height: from + i as u64, block, fat_pointer, valid_round: -1, proposal_sigs: (0..sigs).map(|j| TMSig([sig_seed.wrapping_add(j as u8); 64])).collect() }
-                })
+                .map(|(i, (block, fat_pointer))| WireDecision { height: from + i as u64, block, fat_pointer })
                 .collect()
         })
     }
@@ -443,8 +393,7 @@ mod tests {
 
     #[test]
     fn a_count_alone_never_allocates_more_than_its_cap_allows() {
-        // The count is checked against the cap before `Vec::with_capacity(count)`; signatures
-        // are reserved only as far as the bytes left can hold them.
+        // The count is checked against the cap before `Vec::with_capacity(count)`.
         assert!(usize::from(MAX_DECISIONS_PER_MESSAGE) * std::mem::size_of::<WireDecision>() <= 32 << 10);
         for count in [MAX_DECISIONS_PER_MESSAGE + 1, u16::MAX] {
             assert_eq!(read_bft_decisions(&count.to_le_bytes()), None);
@@ -523,15 +472,6 @@ mod tests {
                 prop_assert_eq!(&encode(&read)[1..], &body[..]);
             }
         }
-
-        #[test]
-        fn proposal_signatures_must_be_absent_or_one_per_chunk(decision in any_decisions(2, 3), extra in 1..4usize, fewer in any::<bool>()) {
-            let mut decision = decision[0].clone();
-            let chunks = chunks_n(&decision.block);
-            let wrong = if fewer && chunks > 1 { chunks - 1 } else { chunks + extra };
-            decision.proposal_sigs = (0..wrong).map(|i| TMSig([i as u8; 64])).collect();
-            prop_assert_eq!(read_bft_decisions(&encode(&[decision])[1..]), None);
-        }
     }
 
     proptest! {
@@ -539,12 +479,10 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(32))]
 
         #[test]
-        fn a_decisions_message_passes_its_budget_only_to_carry_one_large_decision(count in 1..=MAX_DECISIONS_PER_MESSAGE as usize + 8, headers in prop_oneof![1..8usize, 1..720usize], signed: bool) {
+        fn a_decisions_message_passes_its_budget_only_to_carry_one_large_decision(count in 1..=MAX_DECISIONS_PER_MESSAGE as usize + 8, headers in prop_oneof![1..8usize, 1..720usize]) {
             // Large blocks, made by repeating real-sized headers, up to past the largest proposal.
-            let mut template = decision(0, false);
+            let mut template = decision(0);
             template.block.headers = vec![template.block.headers[0].clone(); headers];
-            let sigs = if signed { chunks_n(&template.block) } else { 0 };
-            template.proposal_sigs = (0..sigs).map(|i| TMSig([i as u8; 64])).collect();
             let block_len = template.block.zcash_serialize_to_vec().unwrap().len();
             let decisions: Vec<WireDecision> = (0..count as u64).map(|height| WireDecision { height, ..template.clone() }).collect();
             let packet = encode(&decisions);

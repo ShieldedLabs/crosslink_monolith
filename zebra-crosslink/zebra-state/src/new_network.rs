@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use peer_networking::{
     initial_peer, InitialPeer, PeerAction, PeerManager, PeerProtocol, CRYPTO_MAGIC,
-    CAPABILITY_BFT_VALID_ROUND, CAPABILITY_FLYCLIENT,
+    CAPABILITY_FLYCLIENT,
     PACKET_TYPE_HELLO, PACKET_TYPE_PEER_ADDRESS_LIST, PACKET_TYPE_TRY_HOLE_PUNCH,
     PACKET_TYPE_WANT_HOLE_PUNCH, PROTOCOL_VERSION,
 };
@@ -47,7 +47,6 @@ mod tx_relay_bridge;
 mod tx_relay_state;
 pub mod fin;
 pub mod flyclient;
-pub mod tenderlink_wal;
 pub mod d28_image;
 mod serialized_blocks;
 use checkpoint::Checkpoint;
@@ -2343,7 +2342,6 @@ pub fn sync(
         initial_peer_addresses.push(address);
     }
 
-    #[cfg(feature = "seed-trace")]
     let seed_capture = match network_trace::Capture::from_env(&initial_peer_addresses) {
         Ok(capture) => capture,
         Err(error) => {
@@ -2351,7 +2349,6 @@ pub fn sync(
             None
         }
     };
-    #[cfg(feature = "seed-trace")]
     if let Some(capture) = &seed_capture {
         shared_transport.set_seed_trace(capture.observer());
     }
@@ -2375,7 +2372,6 @@ pub fn sync(
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
-    #[cfg(feature = "fork-trace")]
     block_writer.start_fork_trace();
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
@@ -2395,7 +2391,6 @@ pub fn sync(
 
     let mut peer_rng = rand::thread_rng();
     let mut peer_manager = PeerManager::new(local_address, initial_peer_addresses, peer_rng.gen());
-    #[cfg(feature = "seed-trace")]
     if let Some(capture) = &seed_capture {
         peer_manager.set_seed_trace(capture.observer());
     }
@@ -2669,11 +2664,7 @@ pub fn sync(
             if decisions.is_empty() {
                 continue;
             }
-            let with_round = peer.protocol.capabilities() & CAPABILITY_BFT_VALID_ROUND != 0;
-            let packet = bft_sync::bft_decisions_with_rounds(decisions.iter().enumerate().map(|(i, d)| {
-                let valid_round = if with_round { d.valid_round.unwrap_or(-1) } else { -1 };
-                (from + i as u64, &d.block, &d.fat_pointer, d.proposal_sigs.as_slice(), valid_round)
-            }));
+            let packet = bft_sync::bft_decisions_packet(decisions.iter().enumerate().map(|(i, d)| (from + i as u64, &d.block, &d.fat_pointer)));
             *reserved_send_bytes.entry(connection_key).or_insert(0) += packet.len() as u64;
             bulk_packets_to_send.push((connection_key, packet));
             peer.queued_block_responses.bft_decisions_from = Some(from);

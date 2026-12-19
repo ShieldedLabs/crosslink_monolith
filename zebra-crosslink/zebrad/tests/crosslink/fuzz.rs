@@ -1562,14 +1562,19 @@ impl EngineFuzz {
     fn garbage_packet(&mut self, c: &mut Choices) {
         let k = self.next_stranger;
         self.next_stranger += 1;
-        let key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
+        let (key, stranger) = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes());
         // Payload bytes come from their own stream, so a long packet does not use up `c`.
         let noise_seed = (c.below(1 << 16) as u64) << 16 | c.below(1 << 16) as u64;
         let mut noise = Choices::from_seed(noise_seed, 4096);
         let roster_n = self.scene.member_pub_keys.len();
+        // usize to u32: a roster index.
+        let signer = c.below(roster_n) as u32;
         // The writer cannot know the namespace the node's roster signs under, so these are real
-        // packets of a roster with the same members under another one.
-        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().map(|key| tenderlink::d28::Member { public_key: key.0, weight: 1 }).collect();
+        // packets of a roster with the same members under another one, the stranger sitting in
+        // the seat it claims: D28 signs only with the key of the member a vote names.
+        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().enumerate()
+            .map(|(i, key)| tenderlink::d28::Member { public_key: if i == signer as usize { stranger.0 } else { key.0 }, weight: 1 })
+            .collect();
         let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;
         let view = tenderlink::d28::runtime::EngineView {
@@ -1581,13 +1586,13 @@ impl EngineFuzz {
             active_roster_max_n: self.scene.active_roster_max_n,
             limits: tenderlink::d28::wire::Limits { max_members: roster_n, max_body },
         };
-        // usize to u32: a roster index.
-        let signer = c.below(roster_n) as u32;
         let mut packet = match c.below(5) {
             0 => tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view, self.height, self.round.into(), c.below(1 << 16) as u64).expect("a status encodes"),
             1 => {
                 let id = (c.below(2) == 0).then(|| std::array::from_fn(|_| noise.byte()));
                 let kind = [tenderlink::d28::VoteKind::Enter, tenderlink::d28::VoteKind::Prevote, tenderlink::d28::VoteKind::Precommit][c.below(3)];
+                // An Enter vote names no value, so signing refuses one with an id.
+                let id = id.filter(|_| kind != tenderlink::d28::VoteKind::Enter);
                 tenderlink::d28::runtime::vote_packet(&view, &key, kind, self.height, self.round.into(), id, signer).expect("a vote encodes")
             }
             2 => {
@@ -1954,10 +1959,31 @@ impl EngineFuzz {
     }
 
     /// The most ticks the current round may have seen before its proposal arrives: the propose
-    /// timeout (2 s plus 500 ms a round) less two ticks of margin. A proposal any later finds the
-    /// node already prevoting nil, and the synthetic finalizers are not a quorum without it.
+    /// timeout less two ticks of margin. A proposal any later finds the node already prevoting
+    /// nil, and the synthetic finalizers are not a quorum without it.
     fn proposal_window_ticks(&self) -> u32 {
-        ((2000 + 500 * u64::from(self.round)) / BFT_TICK_MILLIS) as u32 - 2
+        (d28_timeout_millis(D28_PROPOSE_TIMEOUT_MILLIS, self.round) / BFT_TICK_MILLIS) as u32 - 2
+    }
+
+    /// Ticks until the engine leaves the current round, every synthetic finalizer having
+    /// precommitted in it, and moves the writer to the next round. D28 enters the next round when
+    /// its precommit timeout runs out, which starts once it holds a quorum of precommits; the
+    /// node's own precommit can be part of that quorum, and comes after its prevote timeout at
+    /// worst, which starts once it holds a quorum of prevotes, its own possibly after the timeout
+    /// that waits for a proposal once a quorum has prevoted. (Votes of a later round, one to a
+    /// packet as the synthetic finalizers send them, never pull D28 into that round: it jumps on
+    /// a third of the stake within one packet.) The ticks beyond the shortest wait are counted
+    /// against the next round, as `round_ticks`.
+    fn wait_out_round(&mut self, node_precommitted: bool) {
+        let precommit = d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, self.round).div_ceil(BFT_TICK_MILLIS);
+        let node_votes = if node_precommitted { 0 } else { 2 * d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, self.round) };
+        let longest = (node_votes + d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, self.round)).div_ceil(BFT_TICK_MILLIS) + 1;
+        for _ in 0..longest {
+            self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+        self.round += 1;
+        self.round_ticks = (longest - precommit) as u32;
+        self.tf.push_instr_expect_bft_step(self.height, self.round, None, 0);
     }
 
     /// The snapshot of the proposal the node makes at the start of its round, as `propose` makes
@@ -2005,17 +2031,14 @@ impl EngineFuzz {
     }
 
     /// Gives up the current round: every synthetic finalizer prevotes and precommits nil, and the
-    /// writer moves on to the next round without waiting out the timeouts. How long those take
-    /// depends on whether the node had anything to propose, which the writer does not model; the
-    /// next round's messages, from more than a third of the stake, pull the engine into that
-    /// round at once (tendermint's round catch-up), whatever this one is doing.
+    /// writer waits out the round's timeouts (`wait_out_round`). How long those take depends on
+    /// whether the node had anything to propose, which the writer does not model, so it waits for
+    /// the longest.
     fn nil_round(&mut self) {
         self.tick();
         self.votes(TF_BFT_NIL, &[0; 32]);
         self.votes(TF_BFT_PRECOMMIT | TF_BFT_NIL, &[0; 32]);
-        self.round += 1;
-        // The next round begins when its messages pull the engine into it.
-        self.round_ticks = 0;
+        self.wait_out_round(false);
         self.round_start_tip = self.tip_height();
     }
 
@@ -2209,7 +2232,7 @@ impl EngineFuzz {
     /// Locks the node on a value and decides it in a later round, through the valid-round rules.
     /// In the current round the synthetic proposer's value gets a quorum of prevotes, so the node
     /// locks it and precommits it, but the synthetic finalizers precommit nil. Each later round is
-    /// entered on its own synthetic prevotes. When the node proposes one, it must re-propose the
+    /// entered when the one before times out. When the node proposes one, it must re-propose the
     /// locked value. A synthetic proposer sometimes first offers another valid value, which the
     /// locked node must prevote nil, and then re-proposes the locked one with the round it got its
     /// prevotes in as its valid round, which the node must prevote. The locked value is decided.
@@ -2226,13 +2249,12 @@ impl EngineFuzz {
 
         let mut offered_other = false;
         loop {
-            self.round += 1;
-            self.round_ticks = 0;
+            // The node has precommitted the locked value, or nil, in the round given up.
+            self.wait_out_round(true);
             let proposer = self.proposer();
             self.tf.push_instr_expect_bft_proposer(proposer, self.height, self.round, 0);
             if proposer == TF_BFT_THE_NODE {
-                // Its prevotes pull the engine into the round, where the node proposes its valid
-                // value: the locked one.
+                // In the round the node proposes its valid value, the locked one.
                 self.votes(0, &id);
                 self.settle_ticks();
                 self.tf.push_instr_expect_bft_sent(2, self.height, self.round, Some(&id), 0);

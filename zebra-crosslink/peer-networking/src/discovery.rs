@@ -141,7 +141,6 @@ pub enum PeerAction {
 /// The caller supplies time, randomness, and the connection snapshot. It applies the resulting
 /// actions to the transport and reports accepted messages and disconnected peers back here.
 pub struct PeerManager {
-    #[cfg(feature = "seed-trace")]
     trace: Option<network_trace::SeedTrace>,
     local_address: STPAddress,
     seeds: Vec<STPAddress>,
@@ -157,7 +156,6 @@ impl PeerManager {
     /// Start with configured seeds and empty discovery tables.
     pub fn new(local_address: STPAddress, seeds: Vec<STPAddress>, address_secret: u64) -> Self {
         Self {
-            #[cfg(feature = "seed-trace")]
             trace: None,
             local_address,
             seeds,
@@ -178,7 +176,6 @@ impl PeerManager {
     }
 
     /// Observe seed decisions on this manager only.
-    #[cfg(feature = "seed-trace")]
     pub fn set_seed_trace(&mut self, trace: network_trace::SeedTrace) {
         self.trace = Some(trace);
     }
@@ -189,7 +186,6 @@ impl PeerManager {
         current_connections: &[Connection],
         initiate_connections: &mut Vec<STPAddress>,
     ) {
-        #[cfg(feature = "seed-trace")]
         let before = initiate_connections.len();
         initiate_connections.extend(
             self.seeds
@@ -201,7 +197,6 @@ impl PeerManager {
                 })
                 .cloned(),
         );
-        #[cfg(feature = "seed-trace")]
         if let Some(trace) = &self.trace {
             trace.selection(current_connections, &initiate_connections[before..]);
         }
@@ -494,7 +489,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "seed-trace")]
     #[test]
     fn trace_contract_reconnect_seeds_reports_only_this_calls_input_and_output() {
         let seed = test_address(2);

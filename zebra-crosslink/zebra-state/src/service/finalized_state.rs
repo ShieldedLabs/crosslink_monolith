@@ -119,13 +119,10 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     // The decided BFT chain, by BFT height.
     "bft_block_by_height",
     "bft_fat_pointer_by_height",
-    "bft_proposal_sigs_by_height",
     // The node-local finalized marker.
     "crosslink_fin",
     // The decided-chain block this node could not follow when it dropped BFT.
     "crosslink_bft_dropped",
-    // This node's tenderlink WAL, by BFT height.
-    "tenderlink_wal_by_height",
     // The certificates of conflicting BFT quorums this node has seen, kept as evidence.
     "bft_conflicting_certificates",
     // Every perfect subtree of the ZIP 221 history trees, for FlyClient proofs.

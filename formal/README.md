@@ -92,12 +92,17 @@ model and evidence.
 ## Run locally
 
 From the repository root, select one property with Python 3.11 or newer.
-[FC-S001](fork_choice/README.md) checks the model and replays Rust writer traces.
+The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
+traces. FC-S001 checks F1, FC-S002 checks F2 and FC-S003 checks L1. Run them independently
+so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
 ```sh
 python3 -B formal/tools/verify.py --property FC-S001 --strict
-python3 -B formal/tools/export.py --report --open
+python3 -B formal/tools/verify.py --property FC-S002 --strict
+python3 -B formal/tools/verify.py --property FC-S003 --strict
+python3 -B formal/tools/export.py --open --report formal/reports/FC-S001.json \
+  --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json
 ```
 
 Omitting `--property` selects the NET-S001 seed retry suite.
@@ -108,9 +113,9 @@ python3 -B formal/tools/verify.py
 
 ### Prerequisites
 
-Both properties require Git and TLC. On Nix, the `tlaplus` package provides TLC 2.19.
-The FC-S001 fast tier needs only these tools and Python. Its extensive checks also require
-Rust. The medium and full FC-S001 runs and all NET-S001 runs require Cargo, rustc and IPv6
+All properties require Git and TLC. On Nix, the `tlaplus` package provides TLC 2.19.
+The fork choice fast tier needs only these tools and Python. Its extensive checks also require
+Rust. The medium and full fork choice runs and all NET-S001 runs require Cargo, rustc and IPv6
 UDP loopback. Cargo resolves build dependencies during the run.
 
 On Linux, the NET-S001 medium and full runs also require rootless user and network namespaces,
@@ -135,13 +140,13 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 
 ### Select a tier
 
-Use `--tier` to select checks within a property. For FC-S001, use these tiers.
+Use `--tier` to select checks within a property. For the fork choice properties, use these tiers.
 
 | Option | Checks |
 | --- | --- |
-| `--tier fast` | Two bounded fork models, coverage witnesses and two expected violations |
+| `--tier fast` | Two bounded fork models, coverage witnesses and deliberate violations |
 | `--tier medium` | Recorder, three binary scenarios, trace contracts, replay regressions and TLC |
-| `--tier extensive` | Two source mutations of the Rust recorder in disposable copies |
+| `--tier extensive` | Four source mutations of the Rust recorder in disposable copies |
 | `--tier all` | Default. Run every group, ending with replay of the three writer traces. |
 
 See [Capture and replay](fork_choice/README.md#capture-and-replay) for standalone node traces.
@@ -164,7 +169,8 @@ without failing the command. Use `--strict` for a nonzero exit on a failed check
 registry entries and runner errors always fail. No CI workflow runs the suite.
 
 The runner prints each result and timing, then saves the latest run in
-`formal/reports/results.json`. Its `output` field points to a directory under
+`formal/reports/results.json` and a copy in `formal/reports/<property-id>.json`.
+The `output` field points to a directory under
 `zebra-crosslink/target/formal-*/` containing logs, scenario inputs, traces and a copy of
 the results. The two-node test also stores local test identities there. Git ignores these
 generated files.

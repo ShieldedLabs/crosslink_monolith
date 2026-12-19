@@ -1,4 +1,12 @@
-# FC-S001 · Finalized prefix preservation
+# Fork choice and local finality
+
+| Property | Human review | Question |
+| --- | --- | --- |
+| FC-S001 · F1 | [FinalizedPrefix][spec] | Does the selected chain contain fin? |
+| FC-S002 · F2 | [BestChain](spec/BestChain.tla) | Did the node select the required tip? |
+| FC-S003 · L1 | [LocalFinality](spec/LocalFinality.tla) | Did fin update correctly? |
+
+## Finalized prefix
 
 Start with [rule F1 in the draft ZIP][zip] and [the pass condition][spec]. The question is
 whether the node can still reach its locally finalized block by walking back from its chosen
@@ -11,8 +19,22 @@ PoW tip. Compare block identities. Heights alone cannot distinguish siblings.
 | G, R, S | A | Fail | R and A have equal height but different identities. |
 
 F1 is a condition on **one state**. It would permit moving fin back from B to A along the
-same chain. Checking for that regression needs a separate property comparing two states.
-F1 alone also permits keeping the same tip forever.
+same chain. F1 alone also permits keeping the same tip forever.
+
+## Selection and finality updates
+
+F2 and L1 compare consecutive states. For each admission, the model saves the previous best
+tip, previous fin and incoming block in `last`. The checks read the resulting state. They
+never call the model's `SwitchTo` or `Advance` operators.
+
+- F2 restricts Zcash fork choice to eligible chains containing the old finalized hash, if
+  defined. The model uses the current node's tie policy and reorganization limit. It switches
+  only for strictly greater work and allows a reorganization of exactly the limit.
+- L1 uses the selected tip even if F2 failed. On a tip change, the candidate is the earlier of
+  the cited snapshot and the block sigma steps behind the tip. Both lie on the selected path
+  by assumption. The old finalized hash must occur on the prefix ending at the candidate
+  for an advance. L1 replay starts with the first already-defined marker. It checks the
+  marker update only. Hazard reporting, activation and persistence are outside this check.
 
 ## Scope of the model
 
@@ -22,9 +44,12 @@ fixes the work added by each block and the snapshot its certificate names. A das
 pointer. The model treats the certificates and their ancestry as valid inputs. It omits block
 validation, voting, miners, missing data, pruning, persistence and restarts.
 
-TLC explores every parent-first arrival order on this tree. Histories that reach the same
-set of known blocks, best tip and fin share a state. One step includes the whole selection
-and local finality update. This boundary leaves intermediate Rust observations open.
+Candidate P-111 asks whether a BFT decision alone can override fork choice. The model and
+writer replay observe block admissions. Neither checks a decision arriving on its own.
+
+TLC explores every parent-first arrival order on this tree. TLC merges histories that
+agree on the known blocks, selected tip, fin and last transition. Each step covers selection
+and the local finality update. Intermediate Rust writes are outside this boundary.
 
 ```text
 G -- A -- B -- C -- D -- E
@@ -33,7 +58,7 @@ G -- A -- B -- C -- D -- E
 +--- R -- S -- T
 ```
 
-1. **Select a tip.** F2 compares cumulative work and the height of the common ancestor
+1. **Select a tip.** The model compares cumulative work and the height of the common ancestor
    against the finality and reorganization limits. A tie keeps the incumbent.
 2. **Update fin.** L1 looks at the snapshot named by the selected tip and the block two
    steps behind that tip. Their common ancestor can advance fin. A missing pointer or
@@ -52,8 +77,9 @@ They guard against passing simply because the model never advances fin or never 
 
 ## Negative controls
 
-Each fault changes one model rule. Both must produce a TLC counterexample to F1. A failed
-command, malformed model or violation of a different invariant cannot satisfy this check.
+Each fault must produce a TLC counterexample to its specific invariant. A failed command,
+malformed model or violation of a different invariant cannot satisfy this check. The F1
+examples below also exercise the ancestry check in F2 and the losing-branch check in L1.
 
 | Configuration | Deliberate fault | Example arrival order after G |
 | --- | --- | --- |
@@ -62,13 +88,14 @@ command, malformed model or violation of a different invariant cannot satisfy th
 
 Both orders can finish with best S and fin A. In the first, X finalized A before the switch.
 In the second, S already won when X arrived. The counterexamples concern deliberately
-modified models. For commands and result locations see [Run locally][run].
+modified models. F2 also tests switching on ties and ignoring a winning arrival. L1 tests
+ignoring an advance. For commands and result locations see [Run locally][run].
 
 ## Rust observation points
 
 | Observation | Implementation |
 | --- | --- |
-| Order chains by work and then tip hash | [Chain::cmp][order] |
+| Prefer more work and keep the incumbent on a tie | [insert_with][order] |
 | Read the selected non-finalized chain | [best_chain][best] |
 | Calculate the candidate from a tip and its certificate | [chain_candidate][candidate] |
 | Check ancestry and advance the finalized prefix | [crosslink_update_fin][update] |
@@ -76,8 +103,10 @@ modified models. For commands and result locations see [Run locally][run].
 | Store and announce the local marker | [advance][advance] |
 | Publish the selected tip | [Writer][publish] |
 
-The ZIP and Zebra disagree about equal work. The [existing test][tie] expects the greater
-hash in both arrival orders. Either choice can satisfy F1. Track this separately under F2.
+The [equal-work test][tie] checks that the first eligible tip stays selected in both hash
+orders and through a restart. In the benign reorganization scenario the competing fork must
+first tie, then overtake the incumbent. Checking every admission catches an early switch
+even when the terminal tip is correct.
 
 ## Trace contract
 
@@ -93,35 +122,46 @@ and failed admissions are outside that boundary. A rejected block leaves no comm
 Trace I/O is synchronous and can affect timing. Use for bounded diagnostic captures.
 
 Each row begins with a consecutive sequence number. Hashes are 64 lowercase hex digits.
+A field ending in H gives the height of the following block.
 
 ```text
-FC-S001 1
-1 Initial bestHeight best finHeight fin [ancestors...]
-2 Commit childHeight child parent bestHeight best finHeight fin [ancestors...]
+ForkChoice 2
+1 Initial bestH best finH fin [ancestors...]
+2 Commit childH child parent bestH best finH fin [ancestors...] | work limit sigma snapshot
 ```
 
 - A single dash replaces the marker and its ancestors before fin is defined.
 - The admitted child can differ from best. The child and parent describe an actual input edge.
+- Work is the admitted block's individual contribution. The last field is the raw snapshot
+  hash, `-` for a null pointer or `?` for an unresolved pointer. L1 requires the selected tip's
+  snapshot to resolve when a pointer is present. Snapshot resolution is shared with the node.
 - Ancestors run from the parent of best down to the height of fin. On an extension the
   recorder can stop at an already recorded tip. It reads missing links by hash from the
   selected in-memory chain or the database. It never fills in a link using the expected fin.
 - The [adapter] checks sequence numbers, hashes, heights and parent consistency. It rebuilds
-  each suffix oldest first. A missing link, an incomplete line, a disappearing marker or no
-  defined marker at all is an evidence error. A complete conflicting path reaches [TLC][replay].
-- The replay uses [the same F1 predicate][spec]. It checks only this finite prefix.
+  each suffix oldest first. Missing links, incomplete lines and disappearing markers are
+  evidence errors. F1 requires a defined marker. A conflicting path reaches [TLC][replay].
+- F1 also accepts older `FC-S001 1` traces without the additional inputs. F2 and L1 require
+  version 2 and all admissions starting at genesis. [Transition replay](traces/TransitionReplay.tla)
+  rebuilds paths from raw parent edges. Python sums integer work exactly and maps each pair
+  of totals to ordered ranks for TLC, preserving ties even beyond TLC's integer range.
+  The checks assume successful admission implies eligibility. They cannot catch a valid
+  chain wrongly rejected before the probe.
+- Replay checks only the recorded prefix.
   There is no end-of-run guarantee for a standalone capture. Check node logs for recorder
   errors. A missing final row cannot be detected from sequence numbers alone.
 
 ### Capture and replay
 
-From the repository root, build the node with the tracing feature. Give each run a fresh
-absolute file path. Without `FORK_TRACE`, a tracing build does not create a capture.
+The node includes the recorder in every build. To enable recording, set `FORK_TRACE` to a fresh
+absolute file path for each run. Run these commands from the repository root.
 
 ```sh
-cargo build --locked --manifest-path zebra-crosslink/Cargo.toml -p zebrad --features fork-trace
+cargo build --locked --manifest-path zebra-crosslink/Cargo.toml -p zebrad
 capture=$(mktemp -d)
 FORK_TRACE="$capture/writer.trace" zebra-crosslink/target/debug/zebrad start
-python3 -B formal/fork_choice/traces/replay.py "$capture/writer.trace"
+# Stop the node before replay. Select F1, F2 or L1.
+python3 -B formal/fork_choice/traces/replay.py "$capture/writer.trace" --rule F2
 ```
 
 ### Independent checks
@@ -130,10 +170,11 @@ The three existing [binary scenarios][scenes] exercise advancing the candidate, 
 above fin and refusing a fork below fin. Each checks the exact final tip and marker through
 the node's test API. The [contract] matches the trace against the harness's successful block
 loads in order, excluding deferred or rejected blocks and deduplicating a repeated setup
-block. It also compares both terminal identities. This check does not calculate ancestry.
+block. It compares both terminal identities and checks that the recorded snapshot hashes occur
+among the harness's loaded certificates. It does not independently map each pointer to its TFC.
 
-[Mutations][mutations] compile a standalone copy of the Rust recorder and its test. One reports
-the admitted block as best even when it lost. The other substitutes best for fin. Each must
+[Mutations][mutations] compile a standalone copy of the Rust recorder and its test. They corrupt
+the selected tip, finalized marker, work and cited snapshot in separate runs. Each must
 fail the expected row comparison after the unmodified test passes. These mutations test the
 instrumentation. The model faults above test the fork-choice and finality rules.
 
@@ -142,17 +183,17 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [replay]: traces/WriterReplay.tla
 [contract]: traces/contract.py
 [mutations]: mutations.py
-[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4628
+[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4608
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
 [spec]: spec/FinalizedPrefix.tla
 [model]: models/ForkChoice.tla
 [runner]: check.py
 [run]: ../README.md#run-locally
-[order]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs#L3130
-[best]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L848
+[order]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L285
+[best]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L859
 [candidate]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L140
-[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L297
-[prune]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L393
+[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L293
+[prune]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L395
 [advance]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L52
 [publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L490
-[tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3545
+[tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3535

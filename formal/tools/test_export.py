@@ -50,3 +50,18 @@ class BrowserTests(unittest.TestCase):
                 properties = export.catalogue(path)["entries"]
                 seed = next(p for p in properties if p["id"] == "NET-S001")
                 self.assertEqual(seed["report"]["matches"], digest == "now")
+
+    def test_multiple_fork_reports(self):
+        with TemporaryDirectory() as tmp, patch.object(verify, "fingerprint", return_value="inputs"):
+            reports = []
+            for key, passed in [("FC-S002", False), ("FC-S003", True)]:
+                path = Path(tmp) / f"{key}.json"
+                report = dict(property={"id": key}, tier="all", checks=[], stable=True,
+                              head=verify.version("git", "rev-parse", "HEAD"), dirty=True,
+                              started="2026-12-18", passed=passed, digest="inputs")
+                path.write_text(json.dumps(report))
+                reports.append(path)
+            props = {p["id"]: p for p in export.catalogue(reports)["entries"]}
+            self.assertFalse(props["FC-S002"]["report"]["passed"])
+            self.assertTrue(props["FC-S003"]["report"]["passed"])
+            self.assertNotIn("report", props["FC-S001"])

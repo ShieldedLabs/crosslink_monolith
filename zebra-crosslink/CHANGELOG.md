@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
+  finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
+  moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
+  nodes cannot sign from one image. D28 is held back only by an `import-chain`'s last TFC, and a
+  node no longer generates a new seed beside a D28 image or journal.
+  `import-chain --keep-identity` runs on the configured seed and its signing image in place. The
+  database no longer creates, reads or writes the `tenderlink_wal_by_height` column family (an
+  existing one is left in place, unused). Merge only for a new chain.
+- A decided TFC is stored, synced and exported as its block and its certificate (fat pointer)
+  only. The database no longer writes the `bft_proposal_sigs_by_height` column family (an existing
+  one is left in place, unused). `BFT_DECISIONS` items are the height, the block and the fat
+  pointer, without the proposal-signature count, the valid round or the signatures, and the
+  `CAPABILITY_BFT_VALID_ROUND` hello capability is gone. Chain prefix files no longer carry
+  proposal signatures; older files still load, their signatures ignored. An imported prefix TFC
+  above the genesis is admitted on its certificate's quorum. Merge only for a new chain.
 - lightwallet_server serves gRPC over TLS by default, with a self-signed certificate for
   `crosslink-node` that wallets pin from STP discovery. Use `crosslink.lightwallet_server_tls_cert_file`,
   `..._tls_key_file` and `..._tls_server_name` for your own certificate, or

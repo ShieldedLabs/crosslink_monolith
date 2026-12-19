@@ -1,4 +1,4 @@
-"""Replay a prefix of a single writer's FC-S001 observations with TLC."""
+"""Replay a prefix of a single writer's fork choice observations with TLC."""
 
 import argparse
 from pathlib import Path
@@ -10,9 +10,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def observations(text):
+def observations(text, allow_undefined=False):
     """Validate raw identities and rebuild paths. Leave membership entirely to TLA+."""
-    if not text.endswith("\n") or not text.startswith("FC-S001 1\n"):
+    if not text.endswith("\n") or not text.startswith(("FC-S001 1\n", "ForkChoice 2\n")):
         raise ValueError("wrong trace header or partial final row")
     heights, parents = {}, {}
     rows = []
@@ -33,6 +33,10 @@ def observations(text):
             raise ValueError(f"conflicting parents at observation {number}")
 
     for number, line in enumerate(text.splitlines()[1:], 1):
+        if text.startswith("ForkChoice 2\n") and number > 1:
+            line, sep, inputs = line.partition(" | ")
+            if not sep or len(inputs.split()) != 4:
+                raise ValueError(f"missing admission inputs at observation {number}")
         fields = line.split()
         if len(fields) < 5 or fields[0] != str(number):
             raise ValueError(f"missing or malformed observation {number}")
@@ -76,45 +80,122 @@ def observations(text):
             child = parents[child]
         rows.append((number, list(reversed(path)), fin))
 
-    if not rows:
+    if not rows and not allow_undefined:
         raise ValueError("no observations with defined fin")
     return rows, skipped
 
 
-def replay(text):
-    rows, skipped = observations(text)
-    print(f"Checking {len(rows)} observations. Skipped {skipped} before fin was defined.")
-    records = []
-    for number, path, fin in rows:
-        chain = ", ".join(f'"{key}"' for key in path)
-        records.append(f'[sequence |-> {number}, chain |-> <<{chain}>>, fin |-> "{fin}"]')
+def transitions(text, rule):
+    """Rebuild both paths and cumulative work from successful admissions since genesis."""
+    if not text.startswith("ForkChoice 2\n"):
+        raise ValueError("F2 and L1 require a version 2 writer capture")
+    # Validate the shared sequence, parent links, heights, marker and suffix evidence.
+    observations(text, allow_undefined=rule == "F2")
+    initial, *commits = text.splitlines()[1:]
+    _, _, height, old, *marker = initial.split()
+    if height != "0":
+        raise ValueError("transition replay needs a complete trace starting at genesis")
+    before = marker[1] if len(marker) > 1 else "-"
+    parents, work, snapshots = {old: None}, {old: 0}, {old: "-"}
+    parameters = None
+    rows = []
+
+    def path(tip):
+        chain = []
+        while tip is not None:
+            chain.append(tip)
+            tip = parents[tip]
+        return list(reversed(chain))
+
+    for line in commits:
+        prefix, _, inputs = line.partition(" | ")
+        number, _, _, child, parent, _, selected, *marker = prefix.split()
+        if child in parents or parent not in parents:
+            raise ValueError(f"duplicate or missing admission at observation {number}")
+        parts = inputs.split()
+        if len(parts) != 4 or not all(re.fullmatch("[0-9]{1,39}", n) for n in parts[:3]):
+            raise ValueError(f"invalid decision inputs at observation {number}")
+        added, limit, sigma = map(int, parts[:3])
+        if not (0 < added < 2**128 and limit < 2**31 and sigma < 2**31):
+            raise ValueError(f"invalid work, limit or sigma at observation {number}")
+        if parameters is not None and parameters != (limit, sigma):
+            raise ValueError("reorg limit or sigma changed during capture")
+        parameters = limit, sigma
+        parents[child] = parent
+        work[child] = work[parent] + added
+        snapshots[child] = parts[3]
+        if selected not in parents:
+            raise ValueError(f"unknown selected block at observation {number}")
+        after = marker[1] if len(marker) > 1 else "-"
+        if rule == "F2":
+            # TLC integers are bounded. Compress each pair to ordered ranks without rounding.
+            ranks = {w: i for i, w in enumerate(sorted({work[old], work[child]}))}
+            rows.append(dict(sequence=int(number), old=path(old), incoming=path(child),
+                             oldWork=ranks[work[old]], newWork=ranks[work[child]],
+                             before=before, limit=limit, selected=selected))
+        elif before != "-":
+            # L1 uses the actual selected chain, even if F2 chose the wrong tip.
+            chain = path(selected)
+            snapshot = snapshots[selected]
+            if snapshot != "-" and snapshot not in chain:
+                raise ValueError(f"unresolved or off-chain snapshot at observation {number}")
+            rows.append(dict(sequence=int(number), oldTip=old, chain=chain, snapshot=snapshot,
+                             sigma=sigma, before=before, after=after))
+        old, before = selected, after
+    if not rows:
+        raise ValueError(f"no checkable {rule} transitions")
+    return rows
+
+
+def literal(value):
+    if isinstance(value, list):
+        return "<<" + ", ".join(map(literal, value)) + ">>"
+    if isinstance(value, int):
+        return str(value)
+    if not re.fullmatch(r"-|[0-9a-f]{64}", value):
+        raise ValueError("invalid block identity")
+    return f'"{value}"'
+
+
+def replay(text, rule="F1"):
+    if rule == "F1":
+        states, skipped = observations(text)
+        rows = [dict(sequence=n, chain=path, fin=fin) for n, path, fin in states]
+        print(f"Skipped {skipped} observations before fin was defined.")
+        module, config = "WriterReplay", "WriterReplay.cfg"
+    else:
+        rows = transitions(text, rule)
+        module, config = "TransitionReplay", rule + ".cfg"
+    print(f"Checking {len(rows)} {rule} observations.")
+    records = ["[" + ", ".join(f"{k} |-> {literal(v)}" for k, v in row.items()) + "]"
+               for row in rows]
     with tempfile.TemporaryDirectory() as tmp:
-        for path in (HERE.parent / "spec/FinalizedPrefix.tla", HERE / "WriterReplay.tla",
-                     HERE / "WriterReplay.cfg"):
+        for path in [*(HERE.parent / "spec").glob("*.tla"), HERE / (module + ".tla"), HERE / config]:
             shutil.copy(path, tmp)
         data = ",\n".join(records)
         (Path(tmp) / "Replay.tla").write_text(
-            "---- MODULE Replay ----\nEXTENDS WriterReplay\n"
+            f"---- MODULE Replay ----\nEXTENDS {module}\n"
             f"Observations == <<\n{data}\n>>\n====\n"
         )
         result = subprocess.run(
-            [shutil.which("tlc") or "tlc", "-workers", "1", "-config", "WriterReplay.cfg", "Replay.tla"],
+            [shutil.which("tlc") or "tlc", "-workers", "1", "-config", config, "Replay.tla"],
             cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
         )
-    if result.returncode and "Invariant ObservedF1 is violated." in result.stdout:
+    if result.returncode and f"Invariant Observed{rule} is violated." in result.stdout:
         matches = re.findall(r"row = (\d+)", result.stdout)
         if matches:
-            number, chain, fin = rows[int(matches[-1]) - 1]
-            print(f"F1 violation at observation {number}: fin={fin}, chain={chain}")
+            record = rows[int(matches[-1]) - 1]
+            print(f"{rule} violation at observation {record['sequence']}: {record}")
     return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
+    parser.add_argument("--rule", choices=("F1", "F2", "L1"), default="F1")
     args = parser.parse_args()
     try:
-        result = replay(args.trace.read_text())
+        result = replay(args.trace.read_text(), args.rule)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(result.stdout)

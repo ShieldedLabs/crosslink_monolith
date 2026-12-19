@@ -1,4 +1,4 @@
-"""Check one finite F1 configuration and retain TLC's output in the run directory."""
+"""Check one finite fork choice configuration and retain TLC's output in the run directory."""
 
 from pathlib import Path
 import re
@@ -8,7 +8,7 @@ import sys
 
 
 def observations(dump):
-    """Read the three fields of the small, string-valued TLC 2.19 state dump."""
+    """Read the three state fields of the small, string-valued TLC 2.19 state dump."""
     for state in re.split(r"^State \d+:\s*$", dump, flags=re.M)[1:]:
         fields = dict(re.findall(r'^/\\ (\w+) = (.+)$', state, re.M))
         seen = frozenset(re.findall(r'"(\w+)"', fields["seen"]))
@@ -38,13 +38,15 @@ def check(config):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
     )
     print(result.stdout)
-    if config in ("HeightOnly", "SideChain"):
+    rule = config[:2] if config.startswith(("F2", "L1")) else "F1"
+    case = config.removeprefix(rule)
+    if case in ("HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin"):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
-        return result.returncode == 12 and "Invariant F1 is violated." in result.stdout
+        return result.returncode == 12 and f"Invariant {rule} is violated." in result.stdout
     if result.returncode or "Model checking completed. No error has been found." not in result.stdout:
         return False
-    check_coverage(Path(config + ".dump").read_text(), config == "ShortLimit")
+    check_coverage(Path(config + ".dump").read_text(), case == "ShortLimit")
     return True
 
 

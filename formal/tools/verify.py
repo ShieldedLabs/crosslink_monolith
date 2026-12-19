@@ -23,6 +23,7 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
+FORK_RULES = {"FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1"}
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
 # build directory of whatever else builds this checkout.
@@ -190,7 +191,7 @@ def review_evidence(entry, claim):
             raise ValueError(f"{cid} missing function: {ref}")
 
 
-def review_correspondence(entry):
+def review_correspondence(entry, shared_configs=None):
     key = entry["id"]
     groups = entry.get("correspondence")
     if not isinstance(groups, dict) or not groups:
@@ -238,6 +239,14 @@ def review_correspondence(entry):
                 raise ValueError(f"{label} {config} disabled {sorted(expected - actual)}, "
                                  f"unlisted {sorted(actual - expected)}")
             covered.add(path)
+    if shared_configs is not None:
+        shared_configs.update(covered)
+    else:
+        check_config_coverage(entry, covered)
+
+
+def check_config_coverage(entry, covered):
+    key = entry["id"]
     for config in (ROOT / entry["directory"]).rglob("*.cfg"):
         if config.resolve() not in covered and invariants(config):
             raise ValueError(f"{key} unlisted invariant configuration: {config}")
@@ -246,6 +255,7 @@ def review_correspondence(entry):
 def registry():
     entries = tomllib.loads((ROOT / "formal/properties.toml").read_text(encoding="utf-8"))["property"]
     properties = {}
+    configs = {}
     for entry in entries:
         key = entry["id"]
         if key in properties:
@@ -256,8 +266,17 @@ def registry():
             if not (ROOT / path).exists():
                 raise FileNotFoundError(path)
         review_spec(entry)
-        review_correspondence(entry)
+        review_correspondence(entry, configs.setdefault(entry["directory"], set()))
+        if key in FORK_RULES:
+            rule = FORK_RULES[key]
+            for group, expected in (("model", rule), ("writer", "Observed" + rule)):
+                claims = entry["correspondence"][group]["claims"]
+                if {c["invariant"] for c in claims if "invariant" in c} != {expected}:
+                    raise ValueError(f"{key} must check {expected}")
         properties[key] = entry
+    # Properties sharing a model directory own distinct invariant configurations.
+    for entry in properties.values():
+        check_config_coverage(entry, configs[entry["directory"]])
     return properties
 
 
@@ -316,12 +335,13 @@ def execute(tier, property_id="NET-S001"):
         return ok
 
     start = time.monotonic()
-    if property_id == "FC-S001":
+    if property_id in FORK_RULES:
+        rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]
         if tier in ("fast", "all"):
             run_fork_choice(prop, run, out)
         if tier in ("extensive", "all"):
-            run("Extensive", "Detect two Rust recorder faults",
+            run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
                           out / "recorder-mutations"])
         if tier in ("medium", "all"):
@@ -330,8 +350,8 @@ def execute(tier, property_id="NET-S001"):
             run("Medium", "Writer replay regressions",
                 PYTHON + ["-m", "unittest", "-v", "test_replay"], traces, require="OK")
             for path in captures:
-                run("Medium", "TLC writer replay · " + path.stem,
-                    PYTHON + [traces / "replay.py", path],
+                run("Medium", f"TLC {rule} writer replay · " + path.stem,
+                    PYTHON + [traces / "replay.py", path, "--rule", rule],
                     require="Model checking completed. No error has been found.")
     else:
         run_seed(prop, run, out, report, tier)
@@ -342,6 +362,7 @@ def execute(tier, property_id="NET-S001"):
     content = json.dumps(report, indent=2) + "\n"
     (out / "results.json").write_text(content)
     (REPORTS / "results.json").write_text(content)
+    (REPORTS / f"{property_id}.json").write_text(content)
     print(f"{'PASS' if report['passed'] else 'FAIL'}  {report['seconds']:.3f}s  "
           f"{REPORTS / 'results.json'}")
     return report["passed"]
@@ -350,25 +371,31 @@ def execute(tier, property_id="NET-S001"):
 def run_fork_choice(prop, run, out):
     directory = ROOT / prop["directory"]
     group = prop["correspondence"]["model"]
-    for file in [prop["human_review"]["spec"], group["model"], *group["configs"]]:
+    rule = FORK_RULES[prop["id"]]
+    for spec in (directory / "spec").glob("*.tla"):
+        shutil.copyfile(spec, out / spec.name)
+    for file in [group["model"], *group["configs"]]:
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
-        "Baseline": "Check F1 across all arrival orders",
-        "ShortLimit": "Check F1 with a two-block reorg limit",
+        "Baseline": f"Check {rule} across all arrival orders",
+        "ShortLimit": f"Check {rule} with a two-block reorg limit",
         "HeightOnly": "Detect selection by height without ancestry",
+        "TieSwitch": "Detect replacing the incumbent on equal work",
+        "FreezeBest": "Detect ignoring a winning arrival",
+        "FreezeFin": "Detect ignoring a new finality candidate",
         "SideChain": "Detect finality from a losing branch",
     }
     for file in group["configs"]:
         name = Path(file).stem
-        run("Fast", labels[name], PYTHON + [directory / "check.py", name], cwd=out)
+        run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
 
 
 def run_writer_checks(directory, run, out, rows):
     traces = directory / "traces"
     run("Medium", "Recorder contract",
         cargo("test", "-p", "network-trace", "--lib", "fork_trace"), require="1 passed")
-    binary = cargo("test", "-p", "zebrad", "--test", "crosslink", "--features", "fork-trace")
-    if not run("Medium", "Build instrumented Crosslink tests", binary + ["--no-run"]):
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    if not run("Medium", "Build Crosslink tests", binary + ["--no-run"]):
         return []
     captures = []
     for case in ("1_candidate", "2_benign_reorg", "3_conflicting_fork_is_refused"):
@@ -401,9 +428,9 @@ def run_seed(prop, run, out, report, tier):
         run("Fast", "Registry regression tests",
             PYTHON + ["-m", "unittest", "-v", "test_verify"], ROOT / "formal/tools", require="OK")
         run("Fast", "Peer selection and trace contracts",
-            peer + ["--features", "seed-trace", "--lib"], require="test result: ok.")
+            peer + ["--lib"], require="test result: ok.")
         run("Fast", "Transport and Tenderlink runtime",
-            cargo("test", "--features", "seed-trace", "--lib", "--",
+            cargo("test", "--lib", "--",
                   "transport::", "d28::runtime::tests::", cwd=ROOT / "tenderlink"),
             ROOT / "tenderlink", require="test result: ok.")
         run("Fast", "Trace validator regression tests",
@@ -415,11 +442,11 @@ def run_seed(prop, run, out, report, tier):
             if rust:
                 run("Fast", "TLC replay of named scenarios", PYTHON + [tools / "replay.py", out])
     if tier in ("all", "medium"):
-        built = run("Medium", "Trace-enabled node build",
-                    cargo("build", "-p", "zebrad", "--features", "seed-trace"))
+        built = run("Medium", "Node build",
+                    cargo("build", "-p", "zebrad"))
         wire = out / "loopback.trace"
         observed = run("Medium", "Loopback packets and production observers",
-                       peer + ["--features", "seed-trace", "--test", "seed_reconnect",
+                       peer + ["--test", "seed_reconnect",
                                "--", "--ignored"], extra={"SEED_TRACE": str(wire)}, require="2 passed")
         if observed:
             run("Medium", "TLC replay of loopback packets",
@@ -438,7 +465,7 @@ def run_seed(prop, run, out, report, tier):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--property", choices=("NET-S001", "FC-S001"), default="NET-S001",
+    parser.add_argument("--property", choices=("NET-S001", *FORK_RULES), default="NET-S001",
                         help="select a property (default NET-S001)")
     parser.add_argument("--tier", choices=("all", "fast", "medium", "extensive"), default="all")
     parser.add_argument("--strict", action="store_true", help="exit nonzero for failed checks")

@@ -151,9 +151,8 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                     validate: ClosureToValidateProposedBlock(Arc::new(|_| {
                         Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
                     })),
-                    push_decided: ClosureToPushDecidedBlock(Arc::new(move |_, pointer, chunks, _| {
+                    push_decided: ClosureToPushDecidedBlock(Arc::new(move |_, pointer| {
                         assert_eq!(pointer.get_vote_template().height, zcash_primitives::bft::BftHeight64(1));
-                        assert!(chunks.is_empty());
                         pushed.fetch_add(1, Ordering::SeqCst);
                         Box::pin(pending())
                     })),

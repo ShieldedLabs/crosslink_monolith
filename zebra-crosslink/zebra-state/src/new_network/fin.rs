@@ -152,7 +152,28 @@ pub(crate) fn chain_candidate(
         }
     };
 
-    let fat_pointer = &header.fat_pointer_to_tfc;
+    let snapshot_hash = cited_snapshot(bft, db, &header.fat_pointer_to_tfc)?;
+    let snapshot_height = chain
+        .and_then(|chain| chain.height_by_hash(snapshot_hash))
+        .or_else(|| db.height(snapshot_hash))?;
+    let sigma_height = Height(tip_height.0.saturating_sub(sigma as u32));
+
+    if snapshot_height <= sigma_height {
+        Some((snapshot_height, snapshot_hash))
+    } else {
+        let hash = chain
+            .and_then(|chain| chain.hash_by_height(sigma_height))
+            .or_else(|| db.hash(sigma_height))?;
+        Some((sigma_height, hash))
+    }
+}
+
+/// Resolve the raw TFC snapshot before applying confirmation depth or the local marker.
+pub(crate) fn cited_snapshot(
+    bft: &crate::new_network::bft::BftChain,
+    db: &ZebraDb,
+    fat_pointer: &FatPointerToTFC,
+) -> Option<Hash> {
     if *fat_pointer == FatPointerToTFC::null() {
         return None;
     }
@@ -173,19 +194,5 @@ pub(crate) fn chain_candidate(
     if tfc.headers.is_empty() {
         return None;
     }
-    let snapshot_hash = Hash(tfc.snapshot_block_hash().0);
-
-    let snapshot_height = chain
-        .and_then(|chain| chain.height_by_hash(snapshot_hash))
-        .or_else(|| db.height(snapshot_hash))?;
-    let sigma_height = Height(tip_height.0.saturating_sub(sigma as u32));
-
-    if snapshot_height <= sigma_height {
-        Some((snapshot_height, snapshot_hash))
-    } else {
-        let hash = chain
-            .and_then(|chain| chain.hash_by_height(sigma_height))
-            .or_else(|| db.hash(sigma_height))?;
-        Some((sigma_height, hash))
-    }
+    Some(Hash(tfc.snapshot_block_hash().0))
 }

@@ -147,12 +147,10 @@ checks: unoptimized full-image validation and signing can exceed the protocol's 
 For a remotely deployed testnet, use the existing node configuration, initial-peer discovery,
 wallet/staking and bootstrap procedures with fresh chain state and fresh identities. The harness's
 predictable identities and short calendar are local test fixtures, **not deployment keys**. No
-mixed legacy/D28 finalizer deployment is supported. D28 starts only above the highest height in
-the node's legacy tenderlink WAL: a network whose finalizers all hold records at the same height
-waits forever, so start D28 on a fresh chain.
+mixed legacy/D28 finalizer deployment is supported: start D28 on a fresh chain.
 
-D28 keeps one atomic signing image per key in `tenderlink_d28.img`, beside the seed and its
-`tenderlink.wal`, so deleting the state keeps it. The image is `4096 + 3*Bmax + 556*Nmax` bytes
+D28 keeps one atomic signing image per key in `tenderlink_d28.img`, beside the seed, so deleting
+the state keeps it. The image is `4096 + 3*Bmax + 556*Nmax` bytes
 after a 48-byte header naming the key and the image size, so deployment limits cannot silently
 change on reopen. A mutation writes the changed regions to `tenderlink_d28.journal`, syncs it,
 then writes them in place; a crash leaves the old image or the new one. Every acknowledged

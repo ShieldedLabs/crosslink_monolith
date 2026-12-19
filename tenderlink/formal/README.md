@@ -107,12 +107,11 @@ Tracking: [Build and test bounded Tendermint](https://github.com/ShieldedLabs/cr
    weights and cannot authorize resumed signing or a new BFT successor.
 2. **Persistent signing authority.** D28's signing image is the file
    `tenderlink_d28.img`, written through the checksummed journal
-   `tenderlink_d28.journal`, beside the seed and `tenderlink.wal` under the WAL's
-   lock (`new_network/d28_image.rs`). It is not in the state database, so BFT runs
+   `tenderlink_d28.journal`, beside the seed and under the lock of
+   `tenderlink_d28.lock` (`new_network/d28_image.rs`). It is not in the state database, so BFT runs
    with ephemeral state, and deleting the state and resyncing keeps the signing
    history. An ephemeral state restores like a persistent one. D28 starts only
-   above the old WAL's highest record and above `IMPORT_SIGNING_FLOOR`; below
-   them it is held back, not refused.
+   above `IMPORT_SIGNING_FLOOR`; below it it is held back, not refused.
 
 **Residual operational axiom:** a correct signer preserves its complete latest
 acknowledged authority without rollback and has one effective owner per physical

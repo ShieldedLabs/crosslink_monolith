@@ -24,6 +24,9 @@ tracing.workspace = true
 rand.workspace = true
 # TODO(@Prod): remove as soon as longer needed for crosslink shim
 ed25519-zebra = "4.0.3"
+# Bonsai (ZIP 274) for finalizer keys, behind the `bonsai` feature; pinned, since its wire format
+# names no revision and `bft::scheme` tags it by version.
+zpq-blake2-160 = { version = "=0.4.0", optional = true }
 serde-big-array = "0.5.1"
 blake3 = "1.8.2"
 byteorder = "1.5.0"
@@ -115,6 +118,9 @@ std = [
     "transparent/std",
 ]
 zip-233 = []
+
+## Bonsai (ZIP 274) signatures for finalizer keys in `bft::scheme`.
+bonsai = ["std", "dep:zpq-blake2-160"]
 
 ## Enables creating proofs
 circuits = ["orchard/circuit", "sapling/circuit"]

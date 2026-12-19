@@ -926,3 +926,18 @@ fn canonical_wrapper_does_not_confuse_a_matching_hash_with_chain_encoding() {
         node.config.max_body).is_none());
     assert!(VerifiedBody::new(c, key, bytes, node.config.max_body).is_some());
 }
+
+#[test]
+fn payload_mode_parses_each_mode_and_refuses_a_leaf_size_out_of_range() {
+    use crate::d28::merkle::{MAX_LEAF_BYTES, MIN_LEAF_BYTES};
+    assert_eq!("inline".parse(), Ok(PayloadMode::Inline));
+    assert_eq!("outlined".parse(), Ok(PayloadMode::Outlined));
+    assert_eq!(format!("merkle:{MIN_LEAF_BYTES}").parse(), Ok(PayloadMode::Merkle { leaf_bytes: MIN_LEAF_BYTES }));
+    assert_eq!(format!("merkle:{MAX_LEAF_BYTES}").parse(), Ok(PayloadMode::Merkle { leaf_bytes: MAX_LEAF_BYTES }));
+    for refused in ["", "Inline", "merkle", "merkle:", "merkle:x", "inline:0", "outlined:5"] {
+        assert!(refused.parse::<PayloadMode>().is_err(), "{refused:?}");
+    }
+    for leaf_bytes in [MIN_LEAF_BYTES - 1, MAX_LEAF_BYTES + 1] {
+        assert!(format!("merkle:{leaf_bytes}").parse::<PayloadMode>().is_err());
+    }
+}

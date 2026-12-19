@@ -1,11 +1,10 @@
 //! D28's signing image: the bounded record of what this node's finalizer key signed and may still
 //! sign (`tenderlink::d28::durable`), which D28 resumes from after a restart instead of signing
-//! anything else.
+//! anything else. It is the node's only signing state.
 //!
-//! It lives in the seed's directory beside the tenderlink WAL ([`super::tenderlink_wal`]), not in
-//! the chain state: deleting or rebuilding the state, as a resync does, keeps it, and a node run on
-//! the same seed finds it. The WAL's lock, which the node takes when it starts, keeps any other
-//! node off it.
+//! It lives in the seed's directory, not in the chain state: deleting or rebuilding the state, as
+//! a resync does, keeps it, and a node run on the same seed finds it. The node holds
+//! [`LOCK_FILE_NAME`] there locked while it runs ([`lock`]), which keeps any other node off it.
 //!
 //! It is two files. [`IMAGE_FILE_NAME`] is a header naming the finalizer key and the image's size,
 //! then the image. [`JOURNAL_FILE_NAME`] holds the last replacement: the ranges it changed and
@@ -16,7 +15,7 @@
 //! whole new one, as `AtomicBlockStore` requires, and a replacement writes only what changed: the
 //! image's metadata on most writes, not its three body slots.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -28,16 +27,56 @@ pub const IMAGE_FILE_NAME: &str = "tenderlink_d28.img";
 /// The journal file, in the seed's directory.
 pub const JOURNAL_FILE_NAME: &str = "tenderlink_d28.journal";
 
-/// Where D28's image lives for the node whose tenderlink WAL is at `wal_path`.
-pub fn image_path_for_wal(wal_path: &Path) -> PathBuf {
-    wal_path.with_file_name(IMAGE_FILE_NAME)
+/// The lock file, in the seed's directory: the node signing with the image holds it locked. It
+/// holds nothing, so neither [`exists`] nor the seed's checks look at it.
+pub const LOCK_FILE_NAME: &str = "tenderlink_d28.lock";
+
+/// A finalizer key signs from one image, on one node. Two nodes with one key, or one key resumed
+/// from another node's image or from an older copy of its own, can sign two values at a height.
+/// [`lock`] refuses a second node on one image; nothing here can refuse a copy of the seed and
+/// image run elsewhere, which is the operator's to prevent (FINALIZER_RECOVERY.md).
+pub(crate) const ASSUME_ONE_IMAGE_PER_KEY: () = ();
+
+/// Where D28's image lives for the node whose seed is at `seed`.
+pub fn image_path_for_seed(seed: &Path) -> PathBuf {
+    seed.with_file_name(IMAGE_FILE_NAME)
+}
+
+/// Locks the signing image at `image_path` for this node, for as long as the file returned is
+/// open: two nodes signing from one image would each sign what the other does not know of, and
+/// one key would sign a height twice. Refuses while another node holds it.
+///
+/// The lock is on a file of its own beside the image, not on the image or the journal. The image
+/// is created by renaming a whole file into place, which a lock on the file it replaced would not
+/// hold back, and neither exists before the key first signs.
+pub fn lock(image_path: &Path) -> io::Result<File> {
+    let () = ASSUME_ONE_IMAGE_PER_KEY;
+    let path = image_path.with_file_name(LOCK_FILE_NAME);
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+    file.try_lock().map_err(|_| io::Error::other(format!("another node holds {} locked", path.display())))?;
+    Ok(file)
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        File::open(dir)?.sync_all()?;
+    }
+    // Windows has no directory handle to sync; NTFS journals the rename itself.
+    #[cfg(windows)]
+    let _ = path;
+    Ok(())
 }
 
 /// Whether the seed whose image would be at `image_path` holds any D28 signing state: either
-/// file, whatever it holds. A failure to tell counts as state, so it never reads as a fresh key.
+/// file, whatever it holds. Any entry at either path counts, a symlink to nowhere included, and so
+/// does a failure to tell: none of them may read as a fresh key.
 pub fn exists(image_path: &Path) -> bool {
-    let journal_path = image_path.with_file_name(JOURNAL_FILE_NAME);
-    image_path.try_exists().unwrap_or(true) || journal_path.try_exists().unwrap_or(true)
+    let present = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    present(image_path) || present(&image_path.with_file_name(JOURNAL_FILE_NAME))
 }
 
 const IMAGE_MAGIC: [u8; 8] = *b"TLD28IM\x01";
@@ -193,7 +232,7 @@ impl Files for DiskFiles {
             file.sync_all()?;
         }
         if self.created[i] {
-            super::tenderlink_wal::sync_directory(&self.paths[i])?;
+            sync_directory(&self.paths[i])?;
             self.created[i] = false;
         }
         Ok(())
@@ -212,7 +251,7 @@ impl Files for DiskFiles {
             temp.sync_all()?;
         }
         std::fs::rename(&temp_path, path)?;
-        super::tenderlink_wal::sync_directory(path)
+        sync_directory(path)
     }
 }
 
@@ -238,7 +277,7 @@ pub(crate) struct D28ImageStore<F: Files> {
     state: State,
 }
 
-/// The store on disk, at the image path [`image_path_for_wal`] gives.
+/// The store on disk, at the image path [`image_path_for_seed`] gives.
 pub(crate) type D28ImageFile = D28ImageStore<DiskFiles>;
 
 impl D28ImageFile {
@@ -618,6 +657,16 @@ mod tests {
         std::fs::remove_file(&journal_path).unwrap();
         std::fs::write(&path, &image_bytes[..image_bytes.len() - 1]).unwrap();
         assert_eq!(loaded(&mut open(KEY, 64)), Err(Error::Corrupt), "a short image");
+
+        #[cfg(unix)]
+        for file in [&path, &journal_path] {
+            let other = dir.path().join("elsewhere");
+            std::fs::remove_file(&path).ok();
+            std::os::unix::fs::symlink(&other, file).unwrap();
+            assert!(exists(&path), "a symlink to nowhere is state");
+            std::fs::remove_file(file).unwrap();
+            assert!(!exists(&path));
+        }
     }
 
     /// D28's own store keeps its image in these files: what it flushed is there when it is opened
@@ -662,7 +711,22 @@ mod tests {
     }
 
     #[test]
-    fn the_image_sits_beside_the_wal() {
-        assert_eq!(image_path_for_wal(Path::new("/a/b/tenderlink.wal")), Path::new("/a/b/tenderlink_d28.img"));
+    fn the_image_sits_beside_the_seed() {
+        assert_eq!(image_path_for_seed(Path::new("/a/b/secret.seed")), Path::new("/a/b/tenderlink_d28.img"));
+    }
+
+    /// One node at a time signs from an image: a second is refused while the first holds its
+    /// lock, and the lock alone is no signing state.
+    #[test]
+    fn a_second_node_is_refused_the_image_while_the_first_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(IMAGE_FILE_NAME);
+        let held = lock(&path).unwrap();
+        assert!(lock(&path).is_err(), "a second node is refused while the first holds it");
+        assert!(!exists(&path), "the lock is no signing state");
+        drop(held);
+        // A process another test spawns meanwhile shares this one's open files until it execs,
+        // and with them the lock, for a moment.
+        assert!((0..200).any(|_| lock(&path).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false }), "the lock goes with its node");
     }
 }

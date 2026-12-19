@@ -17,12 +17,9 @@ pub const PACKET_TYPE_HELLO: u8 = 0x07;
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Speaks Crosslink's extensions to the base protocol (types 0x40..=0x7F).
 const CAPABILITY_CROSSLINK: u64 = 1 << 0;
-/// Includes the valid round in BFT decisions.
-pub const CAPABILITY_BFT_VALID_ROUND: u64 = 1 << 1;
 /// Answers FLY_TIP_REQ and FLY_PROOF_REQ.
 pub const CAPABILITY_FLYCLIENT: u64 = 1 << 2;
-const OUR_CAPABILITIES: u64 =
-    CAPABILITY_CROSSLINK | CAPABILITY_BFT_VALID_ROUND | CAPABILITY_FLYCLIENT;
+const OUR_CAPABILITIES: u64 = CAPABILITY_CROSSLINK | CAPABILITY_FLYCLIENT;
 
 fn hello_packet() -> Vec<u8> {
     let mut out = vec![PACKET_TYPE_HELLO];
@@ -159,8 +156,8 @@ mod tests {
         peer.receive_hello(&hello[1..]).unwrap();
         assert_eq!(
             peer.capabilities(),
-            0b111,
-            "Crosslink, BFT valid round and FlyClient"
+            0b101,
+            "Crosslink and FlyClient"
         );
         assert_eq!(
             read_hello(&hello[1..]),
