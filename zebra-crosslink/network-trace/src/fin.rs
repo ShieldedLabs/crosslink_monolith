@@ -12,8 +12,8 @@ use std::{
 pub enum Event {
     /// Database read at startup, including an empty row.
     Load,
-    /// A write completed without requesting a sync.
-    Written,
+    /// RocksDB completed a synchronous marker write.
+    Synced,
     /// RocksDB returned an error.
     Failed,
     /// The marker available to synchronous readers.

@@ -39,8 +39,9 @@ impl ZebraDb {
         let _ = self.crosslink_fin_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&FinKey, &FinMarker { height, hash });
-        let result = self.db.write(batch);
-        let event = if result.is_ok() { Event::Written } else { Event::Failed };
+        // Rule L2 requires the marker to survive machine failure before advance publishes it.
+        let result = self.db.write_synced(batch);
+        let event = if result.is_ok() { Event::Synced } else { Event::Failed };
         observe(event, || Some((height.0, hash)));
         result
     }

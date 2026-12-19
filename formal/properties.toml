@@ -482,7 +482,7 @@ kind = "manual"
 claim = """
 Check which RocksDB write options the marker uses and whether the recorded event matches
 the guarantee. Compare the probes with the three advances and two restarts in the binary test."""
-inspect = ["Database#write", "Marker row#crosslink_fin", "Trace contract#storage_contract",
+inspect = ["Database#write_synced", "Marker row#crosslink_fin", "Trace contract#storage_contract",
            "Binary scenario#crosslink_fin_survives_restarts"]
 
 [property.artifacts]
