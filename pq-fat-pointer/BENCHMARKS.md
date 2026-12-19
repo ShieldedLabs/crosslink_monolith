@@ -7,6 +7,72 @@ child proofs and their verification after program initialization. Verify
 times are separate verifier runs with the program initialized. The release
 build uses the local CPU and leanVM log inverse rate 1.
 
+## Packed BLAKE3 with one recursive proof
+
+All of these runs use original BLINCS-128 keys and signatures. Each
+proof verifies against the public statement alone. The [small runs](measurements/packed-small.txt)
+used a separate verifier process for each root. The two-vote run checks
+both signers in one execution. Four votes exercise a binary recursive
+merge and 16 exercise an eight-way merge.
+
+| Votes | Warm prove | Cold prove | Root bytes | Warm verify | Peak RSS |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.9166 s | 1.3427 s | 330,016 | 13.37 ms | 1.51 GiB |
+| 2 | 1.7860 s | 2.1814 s | 343,864 | 14.97 ms | 2.87 GiB |
+| 4 | 4.1157 s | 4.5467 s | 301,800 | 18.48 ms | 2.94 GiB |
+| 16 | 16.8519 s | 17.2818 s | 327,280 | 19.23 ms | 4.04 GiB |
+| 1,024 | 1,151.5376 s | 1,151.9463 s | 336,112 | 18.30 ms | 4.32 GiB |
+
+The single-vote speedup over the reference circuit was 11.4×.
+The two-vote speedup was 12.4×. The reference pair had a smaller
+root and used a separate recursive merge.
+
+A [one-vote profile](measurements/packed-guest-profile.txt) counted 969,352
+VM steps. Absorbing folded values into the transcript used 178,561 steps,
+evaluating full adders used 139,776 and binding input and output words
+to the folded columns used 117,313 in the inner loop alone. These are
+instruction counts. Individual VM instructions have different proving
+costs. In particular each Keccak operation has its own proof work.
+
+### Full 1,024-signature run
+
+The [full log](measurements/packed-1024.txt) records 512 leaf proofs and
+73 recursive merges. All 1,024 entries signed. This run includes the
+original 574,464 signature and vote-binding calls, plus padding, roster
+hashes, stake checks and the entire tree. The saved [proof](lean/tests/vectors/packed-1024.proof)
+and [statement](lean/tests/vectors/packed-1024.public) are sufficient for
+verification. The statement must match the vote and roster expected by
+the verifier. The test batch SHA-256 was
+`f80e855c744a30cc27fff8b0c5a4189ebd9b6b3f26a5f4cc999902555195812c`.
+
+| Signatures covered per job | Jobs | Mean per job | Slowest | Sum |
+|---:|---:|---:|---:|---:|
+| 2 | 512 | 1.746 s | 2.323 s | 893.83 s |
+| 16 | 64 | 3.054 s | 3.572 s | 195.49 s |
+| 128 | 8 | 2.396 s | 2.616 s | 19.17 s |
+| 1,024 | 1 | 3.314 s | 3.314 s | 3.31 s |
+
+These job times include the immediate self-check after each VM proof.
+The remaining 39.74 s includes preparation of BLAKE3 witnesses and inner
+proofs. To recompute this breakdown, run
+`python3 measurements/packed_tree.py < measurements/packed-1024.txt`.
+
+Using the logged job times, assigning one 128-position subtree to each
+of eight machines and merging their results would take about 147.45 s.
+Even with one worker per leaf the longest dependency path totals 11.53 s.
+Both estimates exclude witness preparation, startup, transport and
+coordination. Only sequential proving was measured. The target of five
+seconds remains unmet.
+
+The full benchmark ran alongside some low-priority compilation and tests.
+All timings above predate host changes that reuse padded rows, skip
+unused per-record hashes and fold columns in parallel. These changes
+leave guest bytecode unchanged. The final build reproduced the two-seat
+proof byte for byte and verified the 1,024-seat proof. No speedup from
+those host changes is assumed.
+
+## Reference BLAKE3 circuit
+
 | BLINCS-128 votes | Prove | Cold prove | Root bytes | Verify | Peak RSS |
 |---|---:|---:|---:|---:|---:|
 | 1 | 10.42 s | 10.87 s | 335,752 | 18.12 ms | 2.84 GiB |
@@ -14,8 +80,8 @@ build uses the local CPU and leanVM log inverse rate 1.
 
 One vote used five compression proofs of 1,926,734 VM steps each and
 a 1,492,970-step recursive signature proof. The pair added a 642,263-step
-merge. A 1,024-signature batch passed native validation. A full BLAKE3
-proof at that size has not been timed. The five-second target is unmet.
+merge. A 1,024-signature batch passed native validation. The reference guest was
+only timed on one and two signatures. The five-second target is unmet.
 
 The same machine ran upstream leanVM 029b584 with
 `cargo leanvm-bench aggregate --xmss 1300 --log-inv-rate 2 --repeat 1`
@@ -76,8 +142,7 @@ Regenerate with the [benchmark instructions](README.md#keccak-benchmark).
 There are 574,464 signature-related Keccak invocations, including one
 public-key-specific vote hash per entry. The benchmark changes the roster
 hash as well, and uses an all-signers predicate. It is a measurement of
-BLINCS-style verification with an existing accelerated hash. A future
-native BLAKE3 prover could have a different cost per hash. The voting
+BLINCS-style verification with an existing accelerated hash. The voting
 keys, signatures, roster commitment and benchmark proof are incompatible
 with the BLAKE3 path.
 
@@ -133,5 +198,5 @@ The byte count combines 255,012,568 proof bytes and 82,722,816 table
 bytes before framing. This omits recursive vote proving, the vote root
 and the cost of holding a complete certificate. At this throughput even
 the compression stage alone requires over 3× the single-host throughput
-to finish within five seconds. Full recursive verification of the native
-component remains open.
+to finish within five seconds. The packed guest above verifies the native
+component in-circuit using a separate transcript.

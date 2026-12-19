@@ -74,3 +74,16 @@ fn sparse_workers() -> anyhow::Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn packed_full_roster() {
+    init();
+    let mut public: pq_statement::Statement =
+        bincode::deserialize(include_bytes!("vectors/packed-1024.public")).unwrap();
+    assert_eq!(public.context.seats, 1024);
+    assert_eq!(public.context.bitmap, [u32::MAX; 32]);
+    let proof = include_bytes!("vectors/packed-1024.proof");
+    verify(&public, proof).unwrap();
+    public.context.bitmap[31] ^= 1 << 31;
+    assert!(verify(&public, proof).is_err());
+}

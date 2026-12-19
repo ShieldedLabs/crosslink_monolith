@@ -38,6 +38,7 @@ The last two commands use the generated 1,024-seat fixture above.
 ```sh
 target/release/crosslink-lean packed prove tests/vectors/pair.batch /tmp/pair.packed
 target/release/crosslink-lean packed verify tests/vectors/pair.public /tmp/pair.packed
+target/release/crosslink-lean packed verify tests/vectors/packed-1024.public tests/vectors/packed-1024.proof
 cargo test --release --locked --lib packed_guest_constraints -- --ignored
 cargo test --release --locked --test packed -- --include-ignored
 target/release/crosslink-lean packed prove /tmp/v.batch /tmp/v.proof
