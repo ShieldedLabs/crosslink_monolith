@@ -3,10 +3,12 @@
 | Property | Human review | Question |
 | --- | --- | --- |
 | FC-S001 · F1 | [FinalizedPrefix][spec] | Does the selected chain contain fin? |
-| FC-S002 · F2 | [BestChain](spec/BestChain.tla) | Did the node select the required tip? |
-| FC-S003 · L1 | [LocalFinality](spec/LocalFinality.tla) | Did fin update correctly? |
-| FC-S004 · L2 | [DurableFinality](spec/DurableFinality.tla) | Was fin durable before publication and recovered on restart? |
-| FC-S005 · L3 | [InitialFinality](spec/InitialFinality.tla) | Did fin first appear at h2 and identify the selected chain's h1 block? |
+| FC-S002 · F2 | [BestChain][spec] | Did the node select the required tip? |
+| FC-S003 · L1 | [LocalFinality][spec] | Did fin update correctly? |
+| FC-S004 · L2 | [DurableFinality][spec] | Was fin durable before publication and recovered on restart? |
+| FC-S005 · L3 | [InitialFinality][spec] | Did fin first appear at h2 and identify the selected chain's h1 block? |
+| FC-S006 · F2 and L1 | [DecisionOnly](spec/DecisionIndependence.tla) | Did a BFT decision alone leave best and fin unchanged? |
+| FC-S008 · B1 | [SnapshotMatches](spec/BftFinalSnapshot.tla) | Do both BFT readers report the newest TFC's snapshot? |
 
 ## Finalized prefix
 
@@ -36,11 +38,12 @@ never call the model's `SwitchTo` or `Advance` operators.
   the cited snapshot and the block sigma steps behind the tip. Both lie on the selected path
   by assumption. The old finalized hash must occur on the prefix ending at the candidate
   for an advance. L1 replay starts with the first already-defined marker. It checks the
-  marker update only. Hazard reporting, activation and persistence are outside this check.
+  marker update only while BFT is active. Hazard reporting, activation, persistence and
+  the B4 freeze are outside this check.
 
 ## Durable local finality
 
-Review [the two L2 predicates](spec/DurableFinality.tla) against
+Review [the two L2 predicates][spec] against
 [the draft ZIP][local-finality]. Each marker is an exact height and block hash.
 
 - `StoredBeforeReport` applies when a reader can observe the cache and again when the watch
@@ -97,7 +100,7 @@ For example, with h1 = 1 and h2 = 3, take the following best chains in order.
 | G, A, B, D | A | Replacing C at h2 preserves the initial marker. |
 
 The [model](models/Activation.tla) also explores a history where the roster block is X.
-[InitialFinality](spec/InitialFinality.tla) compares exact block identities. The first marker
+[InitialFinality][spec] compares exact block identities. The first marker
 is due even when the activation block has a null fat pointer, as the ZIP requires at h2.
 
 The [binary scenario][bootstrap-scene] named `crosslink_bft_round_decides_the_nodes_proposal`
@@ -121,6 +124,92 @@ An unset marker alone cannot tell whether a call had no effect. On startup,
 [restore_crosslink_fin][restore] loads the persisted marker before checking activation.
 Networks with externally supplied BFT have no h2 and are outside this check.
 
+## Decision independence
+
+Suppose A2 leads in work. The node learns a BFT decision whose snapshot is B1.
+
+```text
+         A1 ── A2    best
+        /
+       G             fin
+        \
+         B1 ── B2    competing branch
+```
+
+The BFT-final snapshot can move to B1 while the best tip stays A2 and local fin stays G.
+Later, a PoW block B3 can make its branch win. If it cites the decision and B1 is deep
+enough, fin can then advance to B1. [DecisionOnly](spec/DecisionIndependence.tla) applies
+to the first step. F2 and L1 govern the subsequent block admission. A certificate that
+unblocks a waiting PoW block can lead to such an admission.
+
+The [model](models/Decisions.tla) covers decisions on either branch with fin set or unset.
+The [two-branch scenario][decision-scene] has an unset marker when a decision names a block
+off the best chain. The [single-chain scenario][scenes] checks later decisions with a marker
+already set. Both import TFCs through [store_decision][store]. No PoW block is waiting on the
+decision in either scenario. The tests assume fixed eligibility during that call.
+
+To capture these events, set `FORK_TRACE_DECISIONS=1` alongside `FORK_TRACE` on a fresh run.
+This selects version 3. The initial and commit rows keep their version 2 format. Decisions
+share their sequence numbers with the other events in one ordered stream.
+
+```text
+n Decision tfcHash snapshotHash bestBefore finBefore bestAfter finAfter
+```
+
+All six values are hashes, with `-` for unset fin. The [writer][decision-state] reads its
+own tip and local marker at entry and again after publishing the applied decision. Refusals,
+parked attempts and restored rows emit no decision. The [contract](traces/decision_contract.py)
+matches both kinds of event to the test instructions. [TLC](traces/DecisionReplay.tla) compares
+the two samples. A change undone between samples would escape this check.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$FORK_TRACE" --rule Decision
+```
+
+A standalone replay needs at least one decision. Only the harness provides an independent
+list of expected events. Keep version 2 for the other fork-choice replay commands.
+
+## BFT-final snapshot
+
+Suppose a decided TFC carries headers for blocks 11, 12 and 13. The first header names
+block 10 as its parent. Under [B1][b1] that exact parent hash is the BFT-final snapshot.
+The block can lie off the best PoW chain. Local fin can be somewhere else.
+
+The [model](models/Snapshots.tla) explores two branches and a first voted TFC that repeats
+the genesis snapshot. Even in that case the published TFC must advance. During historical
+replay the check counts every decided TFC reloaded into the chain as held, including when
+the node permanently stopped BFT. Losing a PoW block leaves its hash in the TFC.
+
+The [probe][snapshot-probe] reads the last held TFC's first header directly. It samples the
+chain's `bft_final_snapshot()` and the current value of the decided-tip watch channel after
+publication. The [contract](traces/snapshot_contract.py) matches imported TFC hashes to the
+harness and resolves the first header's parent from the corresponding PoW admission. This
+avoids relying on the snapshot field printed by the harness, which uses the node's accessor.
+For chain-derived genesis it checks the roster block at h1. For the first voted decision
+it checks that the snapshot is known and that the harness reached the next BFT height.
+
+The restart scenarios exercise ordinary recovery and [historical replay][dropped-replay]
+after the decided branch fell outside the reorganization limit. In both cases
+[apply_decision][apply-decision] reads the hash from the TFC. Only the roster can reuse
+an earlier height. The B1 invariant checks identity. The node test separately checks that
+BFT stays stopped, local fin stays fixed and mining continues.
+
+Set `BFT_SNAPSHOT_TRACE` to a fresh absolute file path and reuse it across restarts of that
+database. Each startup appends a header. BFT heights start at zero in each section.
+
+```text
+BftSnapshot 1
+event height tfcHash firstParent chainSnapshot publishedTFC publishedSnapshot
+```
+
+Events are `Applied`, `Restored` and `Dropped`. A dash represents a missing reader value.
+Standalone replay checks the captured publications. The harness additionally checks for
+missing publications and restarts.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$BFT_SNAPSHOT_TRACE" --rule B1
+```
+
 ## Scope of the fork choice model
 
 [The model][model] starts after activation, with fin defined. G stands for the shared prefix up
@@ -128,9 +217,6 @@ to that point. Each step receives one eligible block whose parent is already kno
 fixes the work added by each block and the snapshot its certificate names. A dash means no
 pointer. The model treats the certificates and their ancestry as valid inputs. It omits block
 validation, voting, miners, missing data, pruning, persistence and restarts.
-
-Candidate P-111 asks whether a BFT decision alone can override fork choice. The model and
-writer replay observe block admissions. Neither checks a decision arriving on its own.
 
 TLC explores every parent-first arrival order on this tree. TLC merges histories that
 agree on the known blocks, selected tip, fin and last transition. Each step covers selection
@@ -268,22 +354,29 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [replay]: traces/WriterReplay.tla
 [contract]: traces/contract.py
 [mutations]: mutations.py
-[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4619
-[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5669
+[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4635
+[decision-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L2231
+[store]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2771
+[snapshot-probe]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L1980
+[apply-decision]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2054
+[dropped-replay]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L3208
+[b1]: ../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md#bft-finality
+[decision-state]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L184
+[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5685
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
 [local-finality]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#local-finality
 [activation]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#activation-stages
-[spec]: spec/FinalizedPrefix.tla
+[spec]: ../consensus/spec/Finality.tla
 [model]: models/ForkChoice.tla
 [runner]: check.py
 [run]: ../README.md#run-locally
 [order]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L285
 [best]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L859
 [candidate]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L147
-[restore]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L292
-[initial]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L304
-[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L331
+[restore]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L320
+[initial]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L332
+[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L359
 [prune]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L395
 [advance]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L54
-[publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L551
-[tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3535
+[publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L580
+[tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3562

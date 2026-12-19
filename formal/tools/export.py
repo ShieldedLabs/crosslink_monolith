@@ -13,19 +13,6 @@ import webbrowser
 import verify
 
 
-def definition(source, name):
-    """Extract one top-level operator from the registry's TLA+ modules."""
-    start = verify.declarations(source)[name]
-    lines = source.splitlines()
-    end = start
-    for line in lines[start:]:
-        if line and not line[0].isspace():
-            break
-        end += 1
-    code = "\n".join(lines[start-1:end]).rstrip()
-    return start, start + code.count("\n"), code
-
-
 class Sources:
     def __init__(self, head):
         self.base = f"https://github.com/ShieldedLabs/crosslink_monolith/blob/{head}/"
@@ -57,7 +44,7 @@ class Sources:
 
     def operator(self, path, name):
         link = self.link(path, name)
-        start, end, link["code"] = definition(self.read(str(path))[0], name)
+        start, end, link["code"] = verify.definition(self.read(str(path))[0], name)
         if link["url"]:
             link["url"] += f"#L{start}-L{end}"
         return link
@@ -65,7 +52,7 @@ class Sources:
     def integrated(self, entry):
         folder = Path(entry["directory"])
         review = entry["human_review"]
-        entry["operators"] = [self.operator(folder / review["spec"], name)
+        entry["operators"] = [self.operator(review["spec"], name)
                               for name in review["statements"] + review["definitions"]]
         artifacts = entry["artifacts"]
         for group in entry["correspondence"].values():

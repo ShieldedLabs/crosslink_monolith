@@ -1,5 +1,5 @@
 ----------------------------- MODULE FinStorage -----------------------------
-EXTENDS DurableFinality
+EXTENDS Finality
 
 \* One writer. A and B are successive L1 advances. Storage atomically
 \* commits a whole marker or leaves the old row intact. A crash during

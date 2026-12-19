@@ -2353,10 +2353,14 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
         pow.push(gen.next_block(&miner_addr));
         tf.push_instr_load_pow(&gen.tip, 0);
     }
-    for i in 0..3 {
+    for i in 0..2 {
         let bft = next_signed_pos(pos_h, fat_ptr, &pow[i..i + 3]);
         push_decided_pos(&mut tf, &bft, 0);
     }
+
+    let first_citation = fat_ptr.clone(); // TFC 1 names pow[0].
+    let common_decision = next_signed_pos(pos_h, fat_ptr, &pow[2..5]); // TFC 2 names pow[1].
+    push_decided_pos(&mut tf, &common_decision, 0);
 
     // Branch B, the five blocks after pow[8]: pow[9..14], a side chain holding the snapshot that gets decided.
     let mut genb = gen.clone();
@@ -2376,15 +2380,19 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     // The next height on it, snapshot pow[10]. Checked, never stored.
     let next = next_signed_pos(&mut pos_h.clone(), &mut fat_ptr.clone(), &pow[11..14]);
 
-    // Branch A runs on. The block after this loop is the first whose commit takes branch A's first block into the
-    // finalized state, which leaves branch B on no chain this node holds.
-    for _ in 21..109 {
+    // Advance local fin to pow[0] before branch B falls outside the reorg limit.
+    for _ in 21..108 {
         tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
     }
+    gen.next_block(&miner_addr);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &first_citation), 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
     tf.push_instr_check_pos(&next, 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
 
-    tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
+    // This commit discards branch B.
+    gen.next_block(&miner_addr);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &first_citation), 0);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
 
     // A new process must recover the same reason for stopping BFT before doing more work.
@@ -2398,12 +2406,20 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     tf.push_instr_expect_rejection_reason("BFT is dropped", 0);
     tf.push_instr_expect_node_alive(0);
 
-    // Proof of work goes on, from loaded blocks and from the node's own templates.
-    tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
+    // Citing the last decision on the common prefix would normally advance local fin.
+    // Rule B4 freezes it even though the cited decision is still available.
+    gen.next_block(&miner_addr);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &common_decision.0.fat_ptr), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
     tf.push_instr_expect_pow_chain_length(111 + BONDED_SHIFT, 0);
     tf.push_instr_mine_from_template(0);
     tf.push_instr_expect_pow_chain_length(112 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
 
+    tf.push_instr_restart(false);
+    tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
+    tf.push_instr_expect_pos_chain_length(4, 0);
     test_bytes(tf.write_to_bytes());
 }
 

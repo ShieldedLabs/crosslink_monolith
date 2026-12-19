@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from graphlib import TopologicalSorter
 import hashlib
 import json
 import os
@@ -23,9 +24,10 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
-FORK_RULES = {
+FINALITY_RULES = {
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
+FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision", "FC-S008": "B1"}
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
 # build directory of whatever else builds this checkout.
@@ -47,7 +49,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("L2", "L3"):
+    if FORK_RULES.get(property_id) in ("L2", "L3", "Decision", "B1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -146,7 +148,9 @@ def review_spec(entry):
     review = entry.get("human_review")
     if not isinstance(review, dict) or not isinstance(review.get("spec"), str):
         raise ValueError(f"{key} requires [property.human_review] with a spec path")
-    target = property_file(entry, review["spec"])
+    target = (ROOT / review["spec"]).resolve()
+    if Path(review["spec"]).is_absolute() or not target.is_relative_to(ROOT):
+        raise ValueError(f"{key} review spec must be repository-relative")
     if target.suffix != ".tla":
         raise ValueError(f"{key} unsupported specification language: {target.suffix}")
     source = target.read_text(encoding="utf-8")
@@ -160,10 +164,88 @@ def review_spec(entry):
             if not isinstance(name, str) or name not in lines or name in names:
                 raise ValueError(f"{key} missing or duplicate review reference: {name}")
             names.add(name)
-    if names != set(lines):
-        raise ValueError(f"{key} unlisted spec definitions: {sorted(set(lines) - names)}")
-    review["lines"] = lines
+    review["lines"] = {name: lines[name] for name in sorted(names)}
     review["sha256"] = hashlib.sha256(source.encode()).hexdigest()
+    return target, lines
+
+
+def definition(source, name):
+    """Extract one top-level operator from the registry's TLA+ modules."""
+    start = declarations(source)[name]
+    lines = source.splitlines()
+    end = start
+    for line in lines[start:]:
+        if line and not line[0].isspace():
+            break
+        end += 1
+    code = "\n".join(lines[start-1:end]).rstrip()
+    return start, start + code.count("\n"), code
+
+
+def operator_body(source, name):
+    return uncomment(definition(source, name)[2]).split("==", 1)[1]
+
+
+def review_rule(entry, assumptions):
+    """Check the link from a ZIP rule to both independent TLC observations."""
+    rule = entry["rule"]
+    key = entry["id"]
+    name = rule["id"]
+    if name != FINALITY_RULES.get(key):
+        raise ValueError(f"{key} wrong rule ID: {name}")
+    if rule["kind"] not in {"invariant", "transition", "implementation_requirement",
+                           "derived_invariant", "definition", "validity_condition", "liveness"}:
+        raise ValueError(f"{name} unknown rule kind")
+    for field in ("depends_on", "assumes"):
+        refs = rule[field]
+        if (not isinstance(refs, list) or not all(isinstance(x, str) for x in refs)
+                or len(set(refs)) != len(refs)):
+            raise ValueError(f"{name} invalid or duplicate {field}")
+    for ref in rule["assumes"]:
+        if not isinstance(assumptions.get(ref), str) or not assumptions[ref].strip():
+            raise ValueError(f"{name} unknown assumption: {ref}")
+    entry["assumptions"] = [assumptions[ref] for ref in rule["assumes"]] + entry["assumptions"]
+
+    draft = (ROOT / entry["artifacts"]["Draft ZIP"]).read_text(encoding="utf-8")
+    if len(re.findall(r"^Rule " + re.escape(name) + r"\.", draft, re.M)) != 1:
+        raise ValueError(f"{key} expected one Rule {name} in the draft ZIP")
+
+    review = entry["human_review"]
+    spec = ROOT / review["spec"]
+    source = spec.read_text(encoding="utf-8")
+    # Verify that the reviewer sees the full closure of supporting definitions.
+    operators = set(declarations(source))
+    used = set()
+    pending = set(review["statements"])
+    while pending:
+        op = pending.pop()
+        used.add(op)
+        referenced = operators.intersection(re.findall(r"\b\w+\b", operator_body(source, op)))
+        pending.update(referenced - used)
+    used.difference_update(review["statements"])
+    if used != set(review["definitions"]):
+        raise ValueError(f"{name} expected review definitions {sorted(used)}")
+
+    for group, observation in (("model", name), ("writer", "Observed" + name)):
+        path = property_file(entry, entry["correspondence"][group]["model"])
+        model = uncomment(path.read_text(encoding="utf-8"))
+        if not re.search(r"^EXTENDS[ \t]+[^\n]*\b" + re.escape(spec.stem) + r"\b", model, re.M):
+            raise ValueError(f"{name} {path.name} must extend {spec.stem}")
+        body = operator_body(model, observation)
+        for statement in review["statements"]:
+            if not re.search(r"\b" + re.escape(statement) + r"\s*\(", body):
+                raise ValueError(f"{name} {observation} must call {statement}")
+
+
+def rule_order(properties):
+    """Review prerequisites first. Dependencies are not proof certificates."""
+    rules = {p["rule"]["id"]: p for p in properties.values() if "rule" in p}
+    graph = {name: p["rule"]["depends_on"] for name, p in rules.items()}
+    for name, refs in graph.items():
+        missing = set(refs) - rules.keys()
+        if missing:
+            raise ValueError(f"{name} unknown rule dependencies: {sorted(missing)}")
+    return [rules[name] for name in TopologicalSorter(graph).static_order()]
 
 
 def invariants(config):
@@ -261,10 +343,11 @@ def check_config_coverage(entry, covered):
 
 
 def registry():
-    entries = tomllib.loads((ROOT / "formal/properties.toml").read_text(encoding="utf-8"))["property"]
+    db = tomllib.loads((ROOT / "formal/properties.toml").read_text(encoding="utf-8"))
     properties = {}
     configs = {}
-    for entry in entries:
+    unlisted = {}
+    for entry in db["property"]:
         key = entry["id"]
         if key in properties:
             raise ValueError(f"duplicate property {key}")
@@ -273,7 +356,8 @@ def registry():
                 raise ValueError(f"path must be repository-relative: {path}")
             if not (ROOT / path).exists():
                 raise FileNotFoundError(path)
-        review_spec(entry)
+        spec, lines = review_spec(entry)
+        unlisted.setdefault(spec, set(lines)).difference_update(entry["human_review"]["lines"])
         review_correspondence(entry, configs.setdefault(entry["directory"], set()))
         if key in FORK_RULES:
             rule = FORK_RULES[key]
@@ -281,7 +365,18 @@ def registry():
                 claims = entry["correspondence"][group]["claims"]
                 if {c["invariant"] for c in claims if "invariant" in c} != {expected}:
                     raise ValueError(f"{key} must check {expected}")
+        if "rule" in entry:
+            review_rule(entry, db["assumption"])
+        elif key in FINALITY_RULES:
+            raise ValueError(f"{key} missing [property.rule]")
         properties[key] = entry
+    for spec, missing in unlisted.items():
+        if missing:
+            raise ValueError(f"{spec} unlisted spec definitions: {sorted(missing)}")
+    missing_rules = FINALITY_RULES.keys() - properties.keys()
+    if missing_rules:
+        raise ValueError(f"missing finality properties: {sorted(missing_rules)}")
+    rule_order(properties)
     # Properties sharing a model directory own distinct invariant configurations.
     for entry in properties.values():
         check_config_coverage(entry, configs[entry["directory"]])
@@ -298,10 +393,11 @@ def fingerprint():
                "librustzcash/zcash_primitives/src/bft.rs",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
                "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
-    paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets)
+    draft = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+    paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, draft)
     digest = hashlib.sha256()
     for path in sorted(paths.splitlines()):
-        if (ROOT / path).is_file() and Path(path).suffix != ".md":
+        if (ROOT / path).is_file() and (path == draft or Path(path).suffix != ".md"):
             digest.update(path.encode() + b"\0")
             digest.update(hashlib.sha256((ROOT / path).read_bytes()).digest())
     return digest.hexdigest()
@@ -321,7 +417,8 @@ def execute(tier, property_id="NET-S001"):
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
-    for key in ("FORK_TRACE", "FIN_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
+    for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE", "SEED_TRACE",
+                "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):
@@ -353,6 +450,10 @@ def execute(tier, property_id="NET-S001"):
             run_storage_checks(directory, run, out, rows, tier)
         elif rule == "L3":
             run_activation_checks(directory, run, out, rows, tier)
+        elif rule == "Decision":
+            run_decision_checks(directory, run, out, rows, tier)
+        elif rule == "B1":
+            run_snapshot_checks(directory, run, out, rows, tier)
         elif tier in ("extensive", "all"):
             run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
@@ -385,18 +486,28 @@ def run_fork_choice(prop, run, out):
     directory = ROOT / prop["directory"]
     group = prop["correspondence"]["model"]
     rule = FORK_RULES[prop["id"]]
-    for spec in (directory / "spec").glob("*.tla"):
-        shutil.copyfile(spec, out / spec.name)
+    spec = ROOT / prop["human_review"]["spec"]
+    shutil.copyfile(spec, out / spec.name)
     for file in [group["model"], *group["configs"]]:
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "B1": "Check the newest snapshot through decisions and restarts",
+                     "Decision": "Check decision independence on both branches",
                      "L3": "Check L3 through activation and reorganization"}.get(
                          rule, f"Check {rule} across all arrival orders"),
         "Early": "Detect finality before activation" if rule == "L3" else "Detect publication before storage",
         "WaitForTFC": "Detect waiting for a cited TFC at activation",
         "WrongBranch": "Detect a roster block from another chain",
         "Reset": "Detect resetting fin when the activation block changes",
+        "Switch": "Detect switching to the decided branch",
+        "Finalize": "Detect copying the BFT snapshot into fin",
+        "Clear": "Detect losing the local marker on a decision",
+        "OldSnapshot": "Detect carrying forward an older snapshot after BFT stops",
+        "BestSibling": "Detect replacing the snapshot with a sibling on the best chain",
+        "Header": "Detect choosing the first carried header instead of its parent",
+        "StaleTip": "Detect a stale TFC even if its snapshot repeats",
+        "StaleWatch": "Detect a stale snapshot on the published tip",
         "Async": "Detect an acknowledged but unsynced write",
         "Forget": "Detect losing the stored marker on restart",
         "IgnoreError": "Detect publishing a failed write",
@@ -455,6 +566,62 @@ def run_activation_checks(directory, run, out, rows, tier):
     run("Medium", "Match the bootstrap log and replay L3",
         PYTHON + [traces / "replay.py", path, "--rule", "L3", "--activation-log", log],
         require="Model checking completed. No error has been found.")
+
+
+def run_decision_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Decision replay and trace contract regressions",
+            PYTHON + ["-m", "unittest", "-v", "test_decision"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    run("Medium", "Record distinct inputs and outputs in writer order",
+        cargo("test", "-p", "network-trace", "--lib", "decision_rows_keep_distinct"),
+        require="1 passed")
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    for scene, name in (
+        ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("extension", "crosslink_finality_diagram_1_candidate"),
+    ):
+        path = out / (scene + ".trace")
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"FORK_TRACE": str(path), "FORK_TRACE_DECISIONS": "1",
+                      "CROSSLINK_TEST_TIMINGS": "off"}, require="LOAD_POS"):
+            log = out / rows[-1]["log"]
+            run("Medium", f"Match decisions and admissions · {scene}",
+                PYTHON + [traces / "decision_contract.py", path, log, scene])
+            run("Medium", f"TLC decision replay · {scene}",
+                PYTHON + [traces / "replay.py", path, "--rule", "Decision"],
+                require="Model checking completed. No error has been found.")
+
+
+def run_snapshot_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Snapshot replay and trace contract regressions",
+            PYTHON + ["-m", "unittest", "-v", "test_snapshot"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    run("Medium", "Preserve separate reader values across restarts",
+        cargo("test", "-p", "network-trace", "--lib", "snapshot_trace_preserves"),
+        require="1 passed")
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    for scene, name in (
+        ("bootstrap", "crosslink_bft_round_decides_the_nodes_proposal"),
+        ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("restart", "crosslink_fin_survives_restarts"),
+        ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
+    ):
+        path = out / (scene + ".trace")
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"BFT_SNAPSHOT_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               require="SET_PARAMS"):
+            log = out / rows[-1]["log"]
+            run("Medium", f"Match snapshot inputs to the harness · {scene}",
+                PYTHON + [traces / "snapshot_contract.py", path, log, scene])
+            run("Medium", f"TLC B1 snapshot replay · {scene}",
+                PYTHON + [traces / "replay.py", path, "--rule", "B1"],
+                require="Model checking completed. No error has been found.")
 
 
 def run_writer_checks(directory, run, out, rows):
@@ -538,7 +705,18 @@ if __name__ == "__main__":
     parser.add_argument("--strict", action="store_true", help="exit nonzero for failed checks")
     parser.add_argument("--check-prerequisites", action="store_true",
                         help="check setup for the selected tier and exit without running tests")
+    parser.add_argument("--list-rules", action="store_true",
+                        help="validate the registry and list consensus rules in review order")
     args = parser.parse_args()
+    if args.list_rules:
+        for prop in rule_order(registry()):
+            rule = prop["rule"]
+            print(f"{rule['id']}  {prop['id']}  {rule['kind']}  {prop['title']}")
+            print("  Depends on:", ", ".join(rule["depends_on"]) or "none")
+            print("  Assumes:", ", ".join(rule["assumes"]) or "none")
+            review = prop["human_review"]
+            print("  Review:", review["spec"], ", ".join(review["statements"]))
+        raise SystemExit(0)
     problems = prerequisites(args.tier, args.property)
     if problems:
         parser.exit(2, f"Prerequisites failed for {args.tier} (no tests run)\n"

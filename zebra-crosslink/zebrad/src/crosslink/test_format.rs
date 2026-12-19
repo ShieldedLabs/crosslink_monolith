@@ -2214,6 +2214,8 @@ pub(crate) async fn handle_instr(
         }
 
         TestInstr::ExpectBftDropped { dropped, hash } => {
+            // On restart the sync thread restores the in-memory flag from the durable record.
+            sync_settle().await;
             let in_memory = zebra_state::new_network::bft::bft_is_dropped();
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,

@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import verify
 
@@ -67,3 +68,61 @@ class CorrespondenceTests(unittest.TestCase):
         self.claims[-1]["inspect"] = []
         with self.assertRaisesRegex(ValueError, "manual review"):
             verify.review_correspondence(self.entry)
+
+
+class FinalityTests(unittest.TestCase):
+    def setUp(self):
+        db = verify.tomllib.loads((verify.ROOT / "formal/properties.toml").read_text())
+        self.assumptions = db["assumption"]
+        self.entries = {p["rule"]["id"]: p for p in db["property"] if "rule" in p}
+
+    def test_review_order(self):
+        properties = verify.registry()
+        ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3"})
+        for rule, entry in self.entries.items():
+            for dep in entry["rule"]["depends_on"]:
+                self.assertLess(ordered.index(dep), ordered.index(rule))
+        f2 = properties["FC-S002"]
+        self.assertIn(self.assumptions["IncumbentOnTie"], f2["assumptions"])
+        self.assertEqual(set(f2["human_review"]["lines"]), {"Contains", "BestChain"})
+
+    def test_missing_and_circular_dependencies(self):
+        deps = self.entries["F2"]["rule"]["depends_on"]
+        deps.append("Missing")
+        with self.assertRaisesRegex(ValueError, "unknown rule dependencies"):
+            verify.rule_order(self.entries)
+        deps[0] = "F1"
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            verify.rule_order(self.entries)
+
+    def test_unknown_premise(self):
+        self.assumptions.pop("DurableSync")
+        with self.assertRaisesRegex(ValueError, "unknown assumption: DurableSync"):
+            verify.review_rule(self.entries["L2"], self.assumptions)
+
+    def test_hidden_shared_definition(self):
+        entry = self.entries["L1"]
+        entry["human_review"]["definitions"].remove("Contains")
+        with self.assertRaisesRegex(ValueError, "expected review definitions.*Contains"):
+            verify.review_rule(entry, self.assumptions)
+
+    def test_adapters_must_call_both_storage_predicates(self):
+        for group, name in [("model", "L2"), ("writer", "ObservedL2")]:
+            with self.subTest(group=group), TemporaryDirectory() as tmp:
+                adapter = Path(tmp) / "Adapter.tla"
+                adapter.write_text(
+                    f"EXTENDS Finality\n{name} == StoredBeforeReport(a,b)\n"
+                    "\\* KeptAcrossRestart(a,b)\nOther == KeptAcrossRestart(a,b)\n"
+                )
+                entry = self.entries["L2"]
+                real = verify.property_file
+
+                def resolve(prop, file):
+                    if file == prop["correspondence"][group]["model"]:
+                        return adapter
+                    return real(prop, file)
+
+                with patch.object(verify, "property_file", resolve):
+                    with self.assertRaisesRegex(ValueError, f"{name} must call KeptAcrossRestart"):
+                        verify.review_rule(entry, self.assumptions)

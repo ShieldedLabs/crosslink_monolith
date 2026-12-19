@@ -849,8 +849,8 @@ $$\mathsf{candidate}(H) = \mathrm{lca}\big(\mathsf{snapshot}(\mathsf{LF}(H)),\ \
 
 A block whose fat pointer is null has no candidate.
 
-Rule L1. Whenever its best chain changes, whether by one block or by a reorganization, a node
-computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If
+Rule L1. Unless Rule B4 applies, whenever its best chain changes, a node computes
+$N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If
 $\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged,
 and if $N$ and $\mathsf{fin}$ conflict the node SHOULD record a finalization safety hazard (see
 [Security properties](#security-properties)). A candidate that is a strict ancestor of
@@ -969,16 +969,17 @@ TODO: What bounds the work and storage of checking the ancestry of a named fork,
 ### BFT finality
 
 Rule B1. The BFT-final snapshot of a node is $\mathsf{snapshot}(B)$ for the newest decided TFC $B$
-it holds. It is objective: nodes that hold the same TFCs agree on it. It may lie on a chain the node
-does not consider best, for any length of time.
+it holds, including a TFC loaded for historical reference under Rule B4. The first header in $B$
+names the snapshot by its parent hash. Losing the corresponding block does not change that hash.
+Nodes that hold the same TFCs agree on the snapshot. It may lie off the best chain indefinitely.
 
 Rule B2. Under Linearity and agreement of the BFT chain,
 $\mathsf{fin} \preceq \mathsf{snapshot}(B)$. $\mathsf{fin}$ is at or below the snapshot of some
 decided TFC, and the snapshots of decided TFCs lie on one chain.
 
-Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whether or not it is
-$\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it contains $\mathsf{fin}$,
-so F2 allows the node to consider it under the Zcash fork-choice rules.
+Rule B3. Unless Rule B4 applies, a node MUST sync the chain that leads to the BFT-final snapshot,
+whether or not it is $\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it
+contains $\mathsf{fin}$, so F2 allows the node to consider it under the Zcash fork-choice rules.
 
 | Quantity | Defined by | Kind |
 |---|---|---|

@@ -170,6 +170,72 @@ def transitions(text, rule, activation=None):
     return rows
 
 
+def decision_capture(text):
+    """Check the mixed sequence before projecting its PoW admissions and decision rows."""
+    if not text.startswith("ForkChoice 3\n") or not text.endswith("\n"):
+        raise ValueError("expected a complete version 3 fork trace")
+    blocks, decisions = [], []
+    state = None
+    for number, line in enumerate(text.splitlines()[1:], 1):
+        fields = line.split()
+        if len(fields) < 2 or fields[0] != str(number):
+            raise ValueError(f"missing event at observation {number}")
+        if fields[1] == "Decision":
+            if len(fields) != 8 or any(
+                not re.fullmatch("[a-f0-9]{64}", value) and not (i in (5, 7) and value == "-")
+                for i, value in enumerate(fields[2:], 2)
+            ):
+                raise ValueError(f"malformed decision at observation {number}")
+            _, _, tfc, snapshot, best, fin, selected, marker = fields
+            if (best, fin) != state:
+                raise ValueError(f"decision input differs from previous observation at {number}")
+            decisions.append(dict(sequence=number, tfc=tfc, snapshot=snapshot, bestBefore=best,
+                                  finBefore=fin, bestAfter=selected, finAfter=marker))
+            state = selected, marker
+        else:
+            prefix = line.split(" | ", 1)[0].split()
+            index = 3 if number == 1 else 6
+            if len(prefix) <= index + 1 or (prefix[index + 1] != "-" and len(prefix) <= index + 2):
+                raise ValueError(f"malformed writer event at observation {number}")
+            state = prefix[index], "-" if prefix[index + 1] == "-" else prefix[index + 2]
+            blocks.append(f"{len(blocks) + 1} " + line.split(maxsplit=1)[1])
+    if not decisions:
+        raise ValueError("no new decisions observed")
+    fork = "ForkChoice 2\n" + "\n".join(blocks) + "\n"
+    observations(fork, allow_undefined=True)
+    return fork, decisions
+
+
+def snapshot_rows(text):
+    """Read each process's contiguous BFT heights, preserving missing reader values."""
+    if not text.startswith("BftSnapshot 1\n") or not text.endswith("\n"):
+        raise ValueError("expected a complete BFT snapshot capture")
+    rows = []
+    run = 0
+    height = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        if line == "BftSnapshot 1":
+            if run and not height:
+                raise ValueError("no snapshot evidence before restart")
+            run += 1
+            height = 0
+            continue
+        fields = line.split()
+        if (len(fields) != 7 or fields[0] not in ("Applied", "Restored", "Dropped")
+                or fields[1] != str(height) or any(
+                    not re.fullmatch("[a-f0-9]{64}", field) and not (i >= 4 and field == "-")
+                    for i, field in enumerate(fields[2:], 2))):
+            raise ValueError(f"invalid BFT snapshot or height gap at line {number}")
+        event, _, tfc, parent, chain, tip, published = fields
+        rows.append(dict(sequence=number, run=run, event=event, height=height, tfc=tfc,
+                         firstParent=parent, chainSnapshot=chain, publishedTFC=tip,
+                         publishedSnapshot=published))
+        height += 1
+    if not height:
+        raise ValueError("no snapshot observations")
+    return rows
+
+
 def storage_rows(text):
     """One append-only capture, with a fresh sequence at each startup."""
     if not text.endswith("\n"):
@@ -203,7 +269,8 @@ def literal(value):
         return "<<" + ", ".join(map(literal, value)) + ">>"
     if isinstance(value, int):
         return str(value)
-    if not re.fullmatch(r"-|(?:[0-9]+:)?[0-9a-f]{64}|Load|Written|Synced|Failed|Cache|Notify", value):
+    if not re.fullmatch(r"-|(?:[0-9]+:)?[0-9a-f]{64}|Load|Written|Synced|Failed|Cache|Notify"
+                        r"|Applied|Restored|Dropped", value):
         raise ValueError("invalid block identity")
     return f'"{value}"'
 
@@ -213,7 +280,13 @@ def replay(text, rule="F1", process_only=False, activation=None):
         raise ValueError("--process-only applies only to L2")
     if activation is not None and rule != "L3":
         raise ValueError("activation parameters apply only to L3")
-    if rule == "L3":
+    if rule == "B1":
+        rows = snapshot_rows(text)
+        module, config = "SnapshotReplay", "B1.cfg"
+    elif rule == "Decision":
+        _, rows = decision_capture(text)
+        module, config = "DecisionReplay", "Decision.cfg"
+    elif rule == "L3":
         rows = transitions(text, rule, activation)
         module, config = "ActivationReplay", "L3.cfg"
     elif rule == "L2":
@@ -232,7 +305,14 @@ def replay(text, rule="F1", process_only=False, activation=None):
     records = ["[" + ", ".join(f"{k} |-> {literal(v)}" for k, v in row.items()) + "]"
                for row in rows]
     with tempfile.TemporaryDirectory() as tmp:
-        for path in [*(HERE.parent / "spec").glob("*.tla"), HERE / (module + ".tla"), HERE / config]:
+        # The five local-finality rules share a specification. The independent
+        # decision and snapshot checks still have their own review files.
+        if rule in ("Decision", "B1"):
+            spec = HERE.parent / "spec" / ("DecisionIndependence.tla" if rule == "Decision"
+                                           else "BftFinalSnapshot.tla")
+        else:
+            spec = HERE.parents[1] / "consensus/spec/Finality.tla"
+        for path in [spec, HERE / (module + ".tla"), HERE / config]:
             shutil.copy(path, tmp)
         data = ",\n".join(records)
         (Path(tmp) / "Replay.tla").write_text(
@@ -243,7 +323,7 @@ def replay(text, rule="F1", process_only=False, activation=None):
             [shutil.which("tlc") or "tlc", "-workers", "1", "-config", config, "Replay.tla"],
             cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
         )
-    if result.returncode and f"Invariant Observed{rule} is violated." in result.stdout:
+    if result.returncode and f"Invariant Observed{rule} is violated" in result.stdout:
         matches = re.findall(r"row = (\d+)", result.stdout)
         if matches:
             record = rows[int(matches[-1]) - 1]
@@ -254,7 +334,7 @@ def replay(text, rule="F1", process_only=False, activation=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "Decision", "B1"), default="F1")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--heights", nargs=2, type=int, metavar=("H1", "H2"),
                         help="L3 roster and activation heights for a FromChain network")

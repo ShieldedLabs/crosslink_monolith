@@ -180,6 +180,32 @@ impl WriteBlockWorkerTask {
         }
     }
 
+    /// Sample the writer itself. The read service may still hold an earlier generation.
+    pub(crate) fn decision_state(&self) -> Option<(block::Hash, Option<block::Hash>)> {
+        if !self.fork_trace.as_ref()?.records_decisions() {
+            return None;
+        }
+        let (_, best) = self.non_finalized_state.best_tip().or_else(|| self.finalized_state.db.tip())?;
+        Some((best, fin::fin().map(|(_, hash)| hash)))
+    }
+
+    pub(crate) fn trace_decision(
+        &mut self,
+        before: (block::Hash, Option<block::Hash>),
+        tip: &crate::new_network::bft::DecidedTip,
+    ) {
+        let after = self.decision_state();
+        let Some(trace) = self.fork_trace.as_mut() else { return };
+        let result = match after {
+            Some(after) => trace.decision(tip.block_hash, tip.final_snapshot.hash, before, after),
+            None => Err(std::io::Error::other("missing tip after BFT decision")),
+        };
+        if let Err(error) = result {
+            tracing::error!(%error, "fork trace stopped after BFT decision");
+            self.fork_trace = None;
+        }
+    }
+
     fn trace_fork(
         &mut self,
         admitted: Option<network_trace::fork::Admission<block::Hash>>,
@@ -257,7 +283,7 @@ impl WriteBlockWorkerTask {
         if crate::new_network::bft::bft_is_dropped() {
             return;
         }
-        let Some((decided_height, decided_hash)) = crate::new_network::bft::bft_chain()
+        let Some(snapshot) = crate::new_network::bft::bft_chain()
             .read()
             .unwrap()
             .bft_final_snapshot()
@@ -265,6 +291,8 @@ impl WriteBlockWorkerTask {
             return;
         };
 
+        let decided_hash = snapshot.hash;
+        let decided_height = snapshot.height.expect("live decisions have a snapshot height");
         // A decided block that is already committed cannot be dropped by a later commit.
         if self.finalized_state.db.height(decided_hash).is_some() {
             return;
@@ -329,7 +357,8 @@ impl WriteBlockWorkerTask {
     /// commit: a decision names a snapshot that may sit on a chain this node is not following,
     /// and only the chain the node actually selected can move its own finalized marker.
     fn crosslink_update_fin(&mut self, best_height: block::Height) {
-        if !self.ensure_initial_fin(best_height) {
+        // Rule B4 freezes local finality even if a later PoW block cites an older decision.
+        if crate::new_network::bft::bft_is_dropped() || !self.ensure_initial_fin(best_height) {
             return;
         }
         let sigma = self

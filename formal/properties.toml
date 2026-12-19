@@ -1,5 +1,17 @@
-# Directory and artifact paths start at the repository root.
-# The reviewed specification is relative to the property directory.
+# Reviewed specs and artifacts are repository-relative. Correspondence files are
+# relative to the property directory. Rule dependencies point to other ZIP rules.
+[assumption]
+ValidPaths = "Valid PoW paths start at a common root. Parents precede children."
+ValidCitation = "The selected tip’s cited snapshot, when present, lies on that chain."
+ValidIncumbent = "The incumbent contains the previous fin when defined."
+CompletedUpdate = "Each observation is one completed update of one node, without an intervening crash."
+Initialized = "Local finality is already initialized."
+EligibleArrival = "Each admission presents one eligible chain. Work comparisons preserve exact sums and ties."
+IncumbentOnTie = "The model and trace adapter retain the incumbent on equal work."
+ChainActivation = "BFT starts from the PoW chain. The gap from roster height h1 to activation h2 exceeds the reorganization limit."
+AtomicMarker = "A single writer replaces one whole marker atomically. A failed write leaves the old row."
+DurableSync = "A successful synchronous write survives machine failure."
+
 [[property]]
 id = "NET-S001"
 title = "Seed retry deadline"
@@ -23,7 +35,7 @@ The loopback check uses receive times as approximations of send times."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
-spec = "spec/SeedDeadline.tla"
+spec = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
 statements = ["MeetsSeedDeadline"]
 definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
 
@@ -171,11 +183,7 @@ requirement = """
 Rule F1. A node must hold best and fin with fin⪯best at all times. In other
 words, whenever a node has a locally finalized block, that block must be either
 the tip of its best PoW chain or an ancestor of that tip."""
-assumptions = [
-    "One node starts with a common anchor G as its best and locally finalized block.",
-    "PoW blocks and certificates are valid. Parents arrive before children.",
-    "Each observation is a completed update. The node does not crash.",
-]
+assumptions = ["The fork model starts at anchor G with best and fin set to G."]
 proof = """
 TLC explores all parent-first arrival orders of one fixed tree under two reorganization limits.
 Both faulty models must violate F1. The medium tier checks recorded states from the Rust
@@ -185,10 +193,16 @@ Replay checks completed writer observations with a defined fin. It omits activat
 intermediate writes and missing certificates. F1 alone cannot detect a frozen tip or a rollback
 of fin along best."""
 
+[property.rule]
+id = "F1"
+kind = "invariant"
+depends_on = ["F2", "L3", "L1"]
+assumes = ["ValidPaths", "CompletedUpdate", "Initialized"]
+
 [property.human_review]
-spec = "spec/FinalizedPrefix.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["FinalizedPrefix"]
-definitions = []
+definitions = ["Contains"]
 
 [property.correspondence.model]
 title = "Fork choice model"
@@ -259,21 +273,23 @@ directory = "formal/fork_choice"
 requirement = """
 Rule F2. Determine the best chain exclusively by applying Zcash fork choice to eligible
 chains that contain the locally finalized block, if defined."""
-assumptions = [
-    "Each admission presents one eligible chain. Its parent is already known.",
-    "Both paths start at a common root. Work comparisons preserve exact sums and ties.",
-    "The model represents the current node's policy of retaining the incumbent on equal work.",
-]
+assumptions = []
 proof = """
 TLC checks each modeled arrival under two reorganization limits. Three faulty policies must
 fail. Writer replay compares the actual selected tip with the required tip after each admission."""
 limitation = """
 The check assumes a tie policy and observes block admissions only. It cannot establish that a
-BFT decision alone leaves the best tip unchanged (P-111). Replay requires a complete capture
+BFT decision alone leaves the best tip unchanged (FC-S006). Replay requires a complete capture
 from genesis. It cannot detect a valid block rejected before admission or verify difficulty."""
 
+[property.rule]
+id = "F2"
+kind = "transition"
+depends_on = []
+assumes = ["ValidPaths", "CompletedUpdate", "ValidIncumbent", "EligibleArrival", "IncumbentOnTie"]
+
 [property.human_review]
-spec = "spec/BestChain.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["BestChain"]
 definitions = ["Contains"]
 
@@ -339,13 +355,10 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule L1. When the best tip changes, take the common ancestor of its cited snapshot and the block
-sigma steps behind the new tip. Set fin to that candidate if it descends from or equals fin.
-Otherwise keep fin, including when the tip stays put or has no pointer."""
-assumptions = [
-    "Local finality is already initialized. Each observation covers one completed admission.",
-    "The cited snapshot is valid and lies on the selected chain. Sigma is the confirmation depth.",
-]
+Rule L1. Unless B4 applies, when the best tip changes, take the common ancestor of its cited
+snapshot and the block sigma steps behind the new tip. Set fin to that candidate if it descends
+from or equals fin. Otherwise keep fin, including when the tip stays put or has no pointer."""
+assumptions = ["BFT is active throughout the checked history. B4 freezes fin separately."]
 proof = """
 TLC checks exact updates on the bounded tree under two reorganization limits. A frozen
 marker and an update from a losing branch must fail. Replay uses the actual selected chain,
@@ -355,10 +368,16 @@ Replay needs a genesis capture and skips initialization. It shares TFC snapshot 
 with the node. It does not verify certificate validity, hazard reporting, persistence or
 intermediate writes."""
 
+[property.rule]
+id = "L1"
+kind = "transition"
+depends_on = ["F2", "L3"]
+assumes = ["ValidPaths", "CompletedUpdate", "Initialized", "ValidCitation"]
+
 [property.human_review]
-spec = "spec/LocalFinality.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["LocalFinality"]
-definitions = ["Candidate"]
+definitions = ["Candidate", "Contains"]
 
 [property.correspondence.model]
 title = "Local finality model"
@@ -424,11 +443,7 @@ directory = "formal/fork_choice"
 requirement = """
 Rule L2. Durably store the exact finalized block before reporting it. Recover the last
 committed height and hash on restart, even if the node stopped before reporting them."""
-assumptions = [
-    "One writer advances fin under L1. Each write atomically replaces one marker.",
-    "A successful synchronous write survives machine failure. A failed write leaves the old row.",
-    "One complete trace follows the same database across processes. The first read is the baseline.",
-]
+assumptions = ["One complete trace follows the same database across processes. The first read is the baseline."]
 proof = """
 TLC checks two advances with crashes at every modeled boundary. Five faulty policies must
 fail. Replay checks the actual cache, watch channel and startup reads in a restart scenario."""
@@ -437,8 +452,14 @@ The process-only diagnostic assumes the operating system survives. The full chec
 evidence of a durable write. A failure identifies a missing guarantee, not observed data loss.
 Neither check simulates a physical power cut, device failure or database corruption."""
 
+[property.rule]
+id = "L2"
+kind = "implementation_requirement"
+depends_on = ["L3", "L1"]
+assumes = ["AtomicMarker", "DurableSync"]
+
 [property.human_review]
-spec = "spec/DurableFinality.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["StoredBeforeReport", "KeptAcrossRestart"]
 definitions = []
 
@@ -508,10 +529,7 @@ requirement = """
 Rule L3. Before activation, fin is unset and L1 does not run. When the best chain first
 reaches height h2, set fin to its exact ancestor at height h1. Keep that marker until
 the first L1 update, even if the block at h2 changes."""
-assumptions = [
-    "BFT starts from the PoW chain. The gap from roster height h1 to activation h2 exceeds the reorganization limit.",
-    "Replay starts at genesis and covers the selected tips through activation, before a tip cites a TFC.",
-]
+assumptions = ["Replay begins at genesis and stops before a selected tip cites a TFC."]
 proof = """
 TLC explores two possible roster blocks, a replacement at h2 and an extension. Four faulty
 policies must fail. Writer replay reconstructs the roster block from recorded parents and
@@ -521,8 +539,14 @@ The trace checks visible fin. It cannot distinguish a skipped L1 call from a cal
 effect. Review that control flow separately. The check stops at the first selected tip
 with a non-null pointer. L1 covers subsequent updates and L2 covers durable publication."""
 
+[property.rule]
+id = "L3"
+kind = "transition"
+depends_on = ["F2"]
+assumes = ["ValidPaths", "CompletedUpdate", "ChainActivation"]
+
 [property.human_review]
-spec = "spec/InitialFinality.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["InitialFinality"]
 definitions = []
 
@@ -586,6 +610,174 @@ inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
 "Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
 "BFT bootstrap" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Parameters" = "librustzcash/zcash_primitives/src/bft.rs"
+
+[[property]]
+id = "FC-S006"
+title = "A BFT decision cannot override fork choice"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Derived from F2 and L1. Learning a BFT decision alone must leave both the selected PoW tip
+and local fin unchanged. The BFT-final snapshot can be on a different branch."""
+assumptions = [
+    "The eligible PoW chains and other fork-choice inputs stay fixed during the decision.",
+    "A certificate that unlocks a waiting PoW block can lead to a separate admission under F2.",
+]
+proof = """
+TLC checks decisions on the best and competing branches with and without an existing marker.
+A subsequent winning PoW block can change both values. Three faulty policies must fail.
+Replay compares actual writer state before admission of a BFT decision and after publication."""
+limitation = """
+The two binary tests import decisions through the shared production path. They do not check
+voting, recovery, rejection or an intervening change that disappears before the second sample.
+Eligibility is a scenario assumption. The tests contain no waiting PoW blocks at decision time."""
+
+[property.human_review]
+spec = "formal/fork_choice/spec/DecisionIndependence.tla"
+statements = ["DecisionOnly"]
+definitions = []
+
+[property.correspondence.model]
+title = "A decision followed by a winning PoW block"
+origin = "Trailing Finality draft ZIP · F2, L1 and B1"
+model = "models/Decisions.tla"
+configs = [
+    "models/DecisionBaseline.cfg", "models/DecisionSwitch.cfg",
+    "models/DecisionFinalize.cfg", "models/DecisionClear.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S006-C01"
+kind = "behaviour"
+invariant = "Decision"
+claim = """
+Catch a forced switch to the other branch, copying a decided snapshot into local fin,
+or clearing an existing marker. Allow a later block admission to change both values."""
+inspect = ["Model checks#decision_coverage", "Model checks#check"]
+
+[property.correspondence.writer]
+title = "Decisions interleaved with PoW admissions"
+origin = "Existing code"
+model = "traces/DecisionReplay.tla"
+configs = ["traces/Decision.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S006-C02"
+kind = "behaviour"
+invariant = "ObservedDecision"
+claim = """
+Match the order and identity of decisions and PoW admissions against the binary harness.
+Compare exact hashes across each decision, including when the snapshot lies off the best chain."""
+inspect = ["Trace contract#decision_contract", "Replay#decision_capture",
+           "Fork recorder#decision", "State writer#decision_state", "State writer#trace_decision"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S006-C03"
+kind = "manual"
+claim = """
+Check that both samples bracket the application of a new decision on the sync thread.
+Verify that a newly eligible PoW block would be processed in a separate writer step."""
+inspect = ["BFT runner#store_decision", "BFT runner#apply_decision", "BFT runner#publish_tip",
+           "State writer#handle_commit", "Binary scenario#crosslink_finality_diagram_1_candidate",
+           "Binary scenario#crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/replay.py"
+"Trace contract" = "formal/fork_choice/traces/decision_contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_decision.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S008"
+title = "BFT-final snapshot correctness"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B1. The BFT-final snapshot must be the exact PoW block named by the newest decided TFC
+the node holds, even if the block is off the best chain or the node has discarded its branch
+and reloaded the TFC for historical reference."""
+assumptions = [
+    "The newest TFC in the applied chain is decided and its carried headers are valid.",
+]
+proof = """
+TLC checks both branches, a repeated genesis snapshot, and normal and dropped-chain restarts.
+Replay compares the parent hash in the first carried header to both the chain reader and
+the published tip. The tip must also identify the newest TFC when two snapshots coincide."""
+limitation = """
+Observations follow publication. They do not check all intervening reads, pending database
+rows, the correctness of the roster or the decision itself. The check concerns block identity,
+not whether the node still has the PoW block or can recover its height."""
+
+[property.human_review]
+spec = "formal/fork_choice/spec/BftFinalSnapshot.tla"
+statements = ["SnapshotMatches"]
+definitions = []
+
+[property.correspondence.model]
+title = "Decided snapshots on two PoW branches"
+origin = "Trailing Finality draft ZIP · B1"
+model = "models/Snapshots.tla"
+configs = [
+    "models/B1Baseline.cfg", "models/B1OldSnapshot.cfg", "models/B1BestSibling.cfg",
+    "models/B1Header.cfg", "models/B1StaleTip.cfg", "models/B1StaleWatch.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S008-C01"
+kind = "behaviour"
+invariant = "B1"
+claim = """
+Detect reuse of an older snapshot after restart, substitution of a sibling block or the
+first carried header, and a stale TFC or snapshot in the notification channel."""
+inspect = ["Model checks#snapshot_coverage", "Model checks#check"]
+
+[property.correspondence.writer]
+title = "Chain reader and published BFT tip"
+origin = "Existing code"
+model = "traces/SnapshotReplay.tla"
+configs = ["traces/B1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S008-C02"
+kind = "behaviour"
+invariant = "ObservedB1"
+claim = """
+Check both readers after each publication. For imported decisions, reconstruct each first
+header's parent from the PoW admissions in the binary harness. At bootstrap, independently
+identify the roster block from the configured h1."""
+inspect = ["BFT runner#trace_snapshot", "Recorder#observe", "Replay#snapshot_rows",
+           "Trace contract#snapshot_contract", "BFT runner#bft_final_snapshot", "BFT runner#publish_tip"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S008-C03"
+kind = "manual"
+claim = """
+Check that historical replay takes the hash from each TFC, even when its block is missing.
+Only roster reconstruction may carry a previous height forward. The drop record supplies
+a snapshot height only for the exact hash it names."""
+inspect = ["BFT runner#apply_decision", "BFT runner#store_decision", "BFT runner#load_dropped_chain",
+           "TFC#snapshot_block_hash",
+           "Binary scenario#crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/replay.py"
+"Trace contract" = "formal/fork_choice/traces/snapshot_contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_snapshot.py"
+"Recorder" = "zebra-crosslink/network-trace/src/snapshot.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"TFC" = "librustzcash/zcash_primitives/src/bft.rs"
+"Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
@@ -1448,14 +1640,3 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = "Calls emit the expected events in order with correct fields."
-
-[[candidate]]
-id = "P-111"
-category = "Safety"
-title = "A BFT decision cannot override fork choice"
-origin = "Trailing Finality draft ZIP"
-requirement = """
-Derived from F2. If the eligible chains, local finality and other Zcash fork-choice inputs stay
-unchanged, learning a BFT decision must leave the best tip unchanged. A newly available certificate
-can make a chain eligible, in which case the node applies F2 again."""
-source = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

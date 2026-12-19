@@ -14,6 +14,7 @@ use shielded_transport_pigeon::stp::{ConnectionKey, STPAddress};
 
 pub mod fin;
 pub mod fork;
+pub mod snapshot;
 mod wire;
 pub use wire::WireTrace;
 

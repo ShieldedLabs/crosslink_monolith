@@ -1,5 +1,15 @@
 # Crosslink verification
 
+## Consensus specification
+
+Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2 and L1–L3.
+List the migrated rules, assumptions and review operators in dependency order without
+starting TLC or building a node.
+
+```sh
+python3 -B formal/tools/verify.py --list-rules
+```
+
 ## Browse properties
 
 From the repository root, use Python 3.11+ and Git to export and open a standalone HTML file.
@@ -65,11 +75,17 @@ the intent, assumptions, specification or implementation changes.
 ## Integrate a property
 
 Add a `[[property]]` entry with a unique ID, title, origin, category, directory, requirement,
-assumptions, proof scope and limitations. Put its three subsections before the next property.
+assumptions, proof scope and limitations. Put its subsections before the next property.
 
-- **`[property.human_review]`** names one `spec` relative to the property directory.
+- **`[property.rule]`** links a migrated consensus property to the `id` in its draft ZIP.
+  Set `kind` to describe the statement (for example, `transition` or `invariant`). List
+  direct rule IDs in `depends_on` and the names of premises from `[assumption]` in `assumes`.
+  The registry expands the named premises alongside any property-specific `assumptions`.
+  A review dependency does not imply that the rule has been proved.
+- **`[property.human_review]`** names one `spec` relative to the repository root.
   List the pass conditions in `statements` and all supporting names in `definitions`.
-  Use an empty definitions list if the statement stands alone.
+  Use an empty definitions list if the statement stands alone. A shared module can serve
+  multiple properties. Together their review lists must account for every operator.
 - **`[property.correspondence.<group>]`** sets a display `title` and `origin`, and shares
   a model, its configs and an optional spec.
   Paths start at the property directory. Add one `[[property.correspondence.<group>.claims]]`
@@ -85,6 +101,11 @@ both directions of the mapping between claims and TLC `INVARIANT` or `INVARIANTS
 A new configuration with invariants also needs a registry entry. Temporal `PROPERTY` clauses
 are outside this check. TLC checks the TLA+ itself.
 
+For migrated rules, the registry also checks the unique ZIP label, dependency graph and
+named premises. It looks for direct calls to the reviewed statements in both the model
+and replay invariants. This structural check cannot establish that the arguments are correct
+or that the mathematics agrees with the ZIP. Follow both human reviews above.
+
 Adding a property to the registry does not add executable checks. Wire those into the runner and
 update the instructions below. Keep the property guide focused on its specification,
 model and evidence.
@@ -93,8 +114,8 @@ model and evidence.
 
 From the repository root, select one property with Python 3.11 or newer.
 The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
-traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2 and
-FC-S005 checks L3.
+traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2,
+FC-S005 checks L3, FC-S006 checks the effect of a BFT decision alone and FC-S008 checks B1.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -104,9 +125,12 @@ python3 -B formal/tools/verify.py --property FC-S002 --strict
 python3 -B formal/tools/verify.py --property FC-S003 --strict
 python3 -B formal/tools/verify.py --property FC-S004 --strict
 python3 -B formal/tools/verify.py --property FC-S005 --strict
+python3 -B formal/tools/verify.py --property FC-S006 --strict
+python3 -B formal/tools/verify.py --property FC-S008 --strict
 python3 -B formal/tools/export.py --open --report formal/reports/FC-S001.json \
   --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json \
-  --report formal/reports/FC-S004.json --report formal/reports/FC-S005.json
+  --report formal/reports/FC-S004.json --report formal/reports/FC-S005.json \
+  --report formal/reports/FC-S006.json --report formal/reports/FC-S008.json
 ```
 
 Omitting `--property` selects the NET-S001 seed retry suite.
@@ -166,6 +190,16 @@ For [FC-S005 · L3](fork_choice/README.md#local-finality-at-activation), `fast` 
 and four faulty policies. The `extensive` tier tests replay and the trace contract. The `medium`
 tier runs a node from genesis, reads the network heights from the harness and replays the
 writer trace in TLC. The default `all` tier runs all three groups.
+
+For [FC-S006 · Decision independence](fork_choice/README.md#decision-independence), `fast`
+checks both branches and three faulty policies. The `extensive` tier corrupts decision traces
+and tests the harness comparison. The `medium` tier checks the recorder and replays two node
+scenarios in TLC. The default `all` tier runs all three groups.
+
+For [FC-S008 · B1](fork_choice/README.md#bft-final-snapshot), `fast` checks the model and five
+faulty policies. The `extensive` tier checks replay and the harness contract. The `medium` tier
+checks the recorder and replays bootstrap, competing branches, ordinary restarts and restart
+after dropping BFT. The default `all` tier runs all three groups.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

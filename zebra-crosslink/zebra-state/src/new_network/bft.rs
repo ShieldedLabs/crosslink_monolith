@@ -16,6 +16,7 @@ use std::hash::BuildHasherDefault;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
+use network_trace::snapshot::{Event as SnapshotEvent, SnapshotTrace};
 use tenderlink::{
     BftAddressMap, BlockValue, ConsensusCounts,
     RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
@@ -118,11 +119,18 @@ impl BftChain {
         self.tip.as_ref().map_or_else(|| FatPointerToTFC::null().points_at_block_hash(), |tip| tip.block_hash)
     }
 
-    /// The snapshot of the last decided bft-block: what `Π_bft` has finalized, which is not
-    /// necessarily on this node's best chain and is never the node's own `fin` (Rule B1 of the Trailing Finality ZIP).
-    pub fn bft_final_snapshot(&self) -> Option<(Height, Hash)> {
-        self.tip.as_ref().and_then(|tip| tip.final_snapshot)
+    /// Rule B1. Only a chain without a decided genesis has no snapshot.
+    pub fn bft_final_snapshot(&self) -> Option<BftFinalSnapshot> {
+        self.tip.as_ref().map(|tip| tip.final_snapshot)
     }
+}
+
+/// The first header in a TFC names its parent by hash, even if Zebra discarded that branch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BftFinalSnapshot {
+    pub hash: Hash,
+    /// Known for live decisions. Historical replay may lack the corresponding PoW block.
+    pub height: Option<Height>,
 }
 
 /// The newest decided BFT height and everything that follows from it. A decision builds one and
@@ -134,10 +142,10 @@ pub struct DecidedTip {
     pub block_hash: TFCHash,
     /// The decided block's certificate: what miners cite for the tip.
     pub certificate: FatPointerToTFC,
-    /// The PoW block the newest decision with a known snapshot finalizes: a decision whose
-    /// snapshot this state no longer holds (a replay with BFT dropped) carries the last one
-    /// forward. `None` only when no snapshot was ever known.
-    pub final_snapshot: Option<(Height, Hash)>,
+    /// The PoW block named by this decision, independently of local finality.
+    pub final_snapshot: BftFinalSnapshot,
+    /// Last known snapshot height used to reconstruct the next roster during historical replay.
+    pub roster_watermark: Option<Height>,
     /// The roster tenderlink is handed for the next height, sorted.
     pub next_roster: Vec<SortedRosterMember>,
     /// Who votes on the next height, under which namespace and quorum rule: what a certificate
@@ -1488,6 +1496,7 @@ fn next_height() -> BftHeight64 {
 /// bootstraps BFT from the bc-chain, and persists decisions.
 pub(super) struct BftRunner {
     rt: tokio::runtime::Handle,
+    snapshot_trace: Option<SnapshotTrace>,
     /// The writer's read view, for the D28 validator thread: it validates off this thread.
     read_state: ReadState,
     /// What judging a block depends on besides the chains; the D28 validator thread holds a copy.
@@ -1966,6 +1975,28 @@ fn publish_tip(tip: &Arc<DecidedTip>) {
     });
 }
 
+/// Read the newest held TFC independently of the snapshot cached on the tip.
+/// The dropped-chain path already holds the chain lock when it publishes.
+fn trace_snapshot(trace: &mut SnapshotTrace, chain: &BftChain, event: SnapshotEvent) {
+    let Some(block) = chain.blocks.last() else {
+        tracing::error!("missing held decision after publication");
+        return;
+    };
+    let published = DECIDED_TIP.borrow().as_ref()
+        .map(|tip| (tip.block_hash, Some(tip.final_snapshot.hash)));
+    let result = trace.observe(
+        event,
+        block.height.0,
+        block.blake3_hash(),
+        Hash(block.headers[0].prev_block.0),
+        chain.bft_final_snapshot().map(|s| s.hash),
+        published,
+    );
+    if let Err(error) = result {
+        tracing::error!(%error, "cannot record BFT snapshot");
+    }
+}
+
 /// `tip` as tenderlink takes it.
 fn host_tip_of(tip: &DecidedTip) -> tenderlink::HostTip {
     tenderlink::HostTip {
@@ -2029,12 +2060,9 @@ fn apply_decision(
     fat_pointer: FatPointerToTFC,
     voted: Arc<VotingRoster>,
     stakes: Vec<RosterMember>,
-    final_snapshot: Option<(Height, Hash)>,
+    snapshot_height: Option<Height>,
 ) -> Arc<DecidedTip> {
     let () = ASSUME_ADMITTED_BEFORE_APPLY;
-    // Unknown only where `restore` replays a chain whose snapshot this state no longer holds (BFT
-    // dropped): the last one known stands, for the tip and for the next roster's watermark.
-    let final_snapshot = final_snapshot.or_else(|| chain.bft_final_snapshot());
     // `height` is the 0-based canonical height, i.e. the chain index directly.
     let height = BftHeight64::from(block.height);
     let insert_i = height.index();
@@ -2043,6 +2071,9 @@ fn apply_decision(
     assert!(links_to_tip(chain, &block), "validate passed, so the block links to the tip");
     assert!(insert_i == 0 || block.previous_block_hash() != TFCHash([0u8; 32]));
     assert!(!block.headers.is_empty());
+    let final_snapshot = BftFinalSnapshot { hash: Hash(block.snapshot_block_hash().0), height: snapshot_height };
+    // Only roster reconstruction can carry a height forward. It never supplies the B1 snapshot.
+    let roster_watermark = snapshot_height.or_else(|| chain.tip.as_ref().and_then(|tip| tip.roster_watermark));
     assert_eq!(chain.voting_rosters.len(), insert_i, "voting_rosters is indexed like blocks");
     // Heights with the same voting roster share one entry.
     let voted = match chain.voting_rosters.last() {
@@ -2087,7 +2118,7 @@ fn apply_decision(
     // already out of the roster that will vote on a slashfork block scheduled there.
     let next_bft_height = BftHeight64::from_index(chain.blocks.len());
     let (next_roster, next_voting) =
-        roster_for_bft_height(network, slashforks, &chain.roster, next_bft_height, final_snapshot.map(|(height, _)| height));
+        roster_for_bft_height(network, slashforks, &chain.roster, next_bft_height, roster_watermark);
     // A decision no longer commits. It advances the final snapshot, which may name a block on a
     // chain that is not `bc_best`; `fin` moves only where the best chain changes, and only by the
     // Rule L1 of the Trailing Finality ZIP.
@@ -2096,6 +2127,7 @@ fn apply_decision(
         block_hash,
         certificate: fat_pointer,
         final_snapshot,
+        roster_watermark,
         next_roster,
         next_voting: Arc::new(next_voting),
     });
@@ -2130,6 +2162,11 @@ struct SnapshotRoster {
 fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Option<Height> {
     block_writer.non_finalized_state.any_height_by_hash(snapshot)
         .or_else(|| block_writer.finalized_state.db.height(snapshot))
+}
+
+/// A dropped branch can contain several snapshots. The stored height belongs to just one.
+fn dropped_snapshot_height(writer: &WriteBlockWorkerTask, snapshot: Hash, dropped: (Height, Hash)) -> Option<Height> {
+    snapshot_height(writer, snapshot).or_else(|| (snapshot == dropped.1).then_some(dropped.0))
 }
 
 /// Resolve both facts from the same held chain, or from the finalized database. Only the sync
@@ -2294,6 +2331,10 @@ impl BftRunner {
     ) -> Self {
         let mut runner = BftRunner {
             rt,
+            snapshot_trace: SnapshotTrace::from_env().unwrap_or_else(|error| {
+                tracing::error!(%error, "cannot start BFT snapshot trace");
+                None
+            }),
             read_state: read_state.clone(),
             rules: BftRules {
                 network: read_state.network().clone(),
@@ -2497,8 +2538,8 @@ impl BftRunner {
 
         if self.next_diagnostic.elapsed() >= DIAGNOSTIC_INTERVAL {
             self.next_diagnostic = std::time::Instant::now();
-            let latest_final = BFT_CHAIN.read().unwrap().bft_final_snapshot();
-            if let (Some((tip_height, _)), Some((final_height, _))) = (read_state.best_tip(), latest_final) {
+            let latest_final = BFT_CHAIN.read().unwrap().bft_final_snapshot().and_then(|s| s.height);
+            if let (Some((tip_height, _)), Some(final_height)) = (read_state.best_tip(), latest_final) {
                 if tip_height < final_height {
                     tracing::info!("Our PoW tip is {} blocks away from the latest final block.", final_height - tip_height);
                 } else if tip_height - final_height > 512 {
@@ -2568,7 +2609,11 @@ impl BftRunner {
         let finality_candidate_height = Height(tip_height.0 - sigma as u32);
 
         let chain = BFT_CHAIN.read().unwrap();
-        let bft_final_snapshot = chain.bft_final_snapshot();
+        let final_height = match chain.bft_final_snapshot() {
+            None => None,
+            // A historical tip with an unknown height cannot justify a proposal.
+            Some(snapshot) => Some(snapshot.height?),
+        };
         // The parent bft-block's snapshot, for the Linearity check below. A parent carrying no
         // headers is a placeholder from out-of-order ingest and names no snapshot.
         let parent_snapshot_hash = chain
@@ -2584,11 +2629,11 @@ impl BftRunner {
         let parent_do_not_include = chain.blocks.last().map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
         drop(chain);
 
-        let is_improved_final = bft_final_snapshot.map_or(true, |(h, _)| finality_candidate_height > h);
+        let is_improved_final = final_height.map_or(true, |h| finality_candidate_height > h);
         if !is_improved_final {
             tracing::info!(
                 "candidate block can't be final: height {}, final height: {:?}",
-                finality_candidate_height.0, bft_final_snapshot
+                finality_candidate_height.0, final_height
             );
             return None;
         }
@@ -2600,7 +2645,7 @@ impl BftRunner {
         // what block validity actually requires, so the departure costs finality speed rather
         // than validity.
         let finality_candidate_height = Height(
-            finality_candidate_height.0.min(bft_final_snapshot.map_or(u32::MAX, |(h, _)| h.0 + 40)),
+            finality_candidate_height.0.min(final_height.map_or(u32::MAX, |h| h.0 + 40)),
         );
 
         let Some(candidate_hash) = read_state.best_chain_block_hash(finality_candidate_height) else {
@@ -2732,6 +2777,9 @@ impl BftRunner {
         read_state: &ReadState,
         block_writer: &mut WriteBlockWorkerTask,
     ) -> Result<Stored, Refusal> {
+        // Stored rows restore an earlier decision. Only sample new decisions,
+        // and emit a row only if this attempt reaches publication.
+        let before = if source == Source::Stored { None } else { block_writer.decision_state() };
         let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
@@ -3044,16 +3092,23 @@ impl BftRunner {
             let mut chain = BFT_CHAIN.write().unwrap();
             apply_decision(
                 &mut chain, &self.rules.network, self.rules.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                voted, snapshot.stakes, Some(snapshot.final_snapshot),
+                voted, snapshot.stakes, Some(snapshot.final_snapshot.0),
             )
         };
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
+        if let Some(trace) = &mut self.snapshot_trace {
+            let event = if source == Source::Stored { SnapshotEvent::Restored } else { SnapshotEvent::Applied };
+            trace_snapshot(trace, &BFT_CHAIN.read().unwrap(), event);
+        }
+        if let Some(before) = before {
+            block_writer.trace_decision(before, &tip);
+        }
         if source == Source::Stored {
             tracing::debug!(name: "bft.certificate_restored", height = block.height.0);
             return Ok(Stored::Decided);
         }
-        let finalized_hash = tip.final_snapshot.map(|(_, hash)| tracing::field::display(hash));
+        let finalized_hash = tracing::field::display(tip.final_snapshot.hash);
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
         } else {
@@ -3114,7 +3169,7 @@ impl BftRunner {
                 ),
                 block_writer.finalized_state.db.path(),
             );
-            self.load_dropped_chain(block_writer);
+            self.load_dropped_chain(block_writer, (dropped_height, dropped_hash));
             return;
         }
 
@@ -3142,15 +3197,15 @@ impl BftRunner {
         let Some(tip) = BFT_CHAIN.read().unwrap().tip.clone() else { return };
         tracing::info!(
             "crosslink restore: resuming BFT at height {}, finalizing bc height {}",
-            decided_n, tip.final_snapshot.map_or(0, |(height, _)| height.0),
+            decided_n, tip.final_snapshot.height.expect("live decisions have a snapshot height").0,
         );
         self.start_from_tip(block_writer);
     }
 
     /// Loads a chain whose BFT was dropped before this node last stopped: nothing is decided from
     /// it, but bc-blocks cite it, so it is loaded whole, checking only that each decision links to
-    /// the one before. A snapshot this state no longer holds keeps the last one known.
-    fn load_dropped_chain(&mut self, block_writer: &WriteBlockWorkerTask) {
+    /// the one before. Each TFC still names its own snapshot.
+    fn load_dropped_chain(&mut self, block_writer: &WriteBlockWorkerTask, dropped: (Height, Hash)) {
         assert!(bft_is_dropped(), "historical fallback requires BFT to be permanently stopped");
         let slashforks = Arc::clone(&self.rules.slashforks);
         let slashforks = slashforks.rules();
@@ -3165,16 +3220,19 @@ impl BftRunner {
             // Historical-reference fallback ONLY: PoW blocks still cite this dropped chain.
             // BFT is stopped before replay; these carried rosters cannot authorize new decisions
             // or restart signing. Live/bootstrap/ordinary stored decisions must resolve both facts.
-            let (final_snapshot, stakes) = match snapshot_roster(block_writer, snapshot) {
-                Ok(held) => (Some(held.final_snapshot), held.stakes),
-                Err(_) => (snapshot_height(block_writer, snapshot).map(|height| (height, snapshot)), Vec::new()),
+            let (height, stakes) = match snapshot_roster(block_writer, snapshot) {
+                Ok(held) => (Some(held.final_snapshot.0), held.stakes),
+                Err(_) => (dropped_snapshot_height(block_writer, snapshot, dropped), Vec::new()),
             };
             // Voted on by the roster the chain holds for its height, as when it was decided.
             let voted = next_voting(&chain, &self.rules.network, slashforks);
             let block_hash = block.blake3_hash();
-            let tip = apply_decision(&mut chain, &self.rules.network, slashforks, block, block_hash, fat_pointer, voted, stakes, final_snapshot);
+            let tip = apply_decision(&mut chain, &self.rules.network, slashforks, block, block_hash, fat_pointer, voted, stakes, height);
             let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
             publish_tip(&tip);
+            if let Some(trace) = &mut self.snapshot_trace {
+                trace_snapshot(trace, &chain, SnapshotEvent::Dropped);
+            }
         }
     }
 
@@ -3711,7 +3769,17 @@ mod tests {
         let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, &[]);
         let voted = next_voting(chain, &Network::Mainnet, &[]);
         Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
-            snapshot.stakes, Some(snapshot.final_snapshot)))
+            snapshot.stakes, Some(snapshot.final_snapshot.0)))
+    }
+
+    #[test]
+    fn dropped_snapshot_height_requires_an_exact_hash() {
+        let _init_guard = zebra_test::init();
+        let writer = snapshot_test_writer(Some(Height(10)), None);
+        let dropped = (Height(13), hash(2));
+        assert_eq!(dropped_snapshot_height(&writer, hash(1), dropped), Some(Height(10)));
+        assert_eq!(dropped_snapshot_height(&writer, hash(2), dropped), Some(Height(13)));
+        assert_eq!(dropped_snapshot_height(&writer, hash(3), dropped), None);
     }
 
     #[test]
@@ -3747,7 +3815,7 @@ mod tests {
         chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, ..Default::default() }];
         let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
         assert_eq!(chain.blocks.len(), 1);
-        assert_eq!(tip.final_snapshot, Some((Height(10), hash(1))));
+        assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: hash(1), height: Some(Height(10)) });
         assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), (PubKeyID([9; 32]), 10));
         assert_eq!(tip.next_roster.len(), 1);
         assert_eq!((tip.next_roster[0].pub_key.0, tip.next_roster[0].stake), ([9; 32], 10));
@@ -4029,7 +4097,7 @@ mod tests {
                 let chain = BFT_CHAIN.read().unwrap();
                 assert_eq!(chain.blocks.len(), 2);
                 let tip = chain.tip.as_ref().unwrap();
-                assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
+                assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: host_pow_block(1).hash(), height: Some(Height(1)) });
                 assert_eq!(chain.roster[0].voting_power, 10);
                 assert_eq!(tip.next_roster[0].stake, 10);
                 assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().block_hash, decision.0.blake3_hash());
@@ -4137,7 +4205,7 @@ mod tests {
             assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), None);
             let tip = DECIDED_TIP.borrow().clone().unwrap();
             assert_eq!(tip.next_roster[0].stake, 37);
-            assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
+            assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: host_pow_block(1).hash(), height: Some(Height(1)) });
             assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_some());
             fixture.runner.tick(&fixture.read, &mut fixture.writer);
             assert_eq!(decided_len(), 1);
@@ -4228,7 +4296,7 @@ mod tests {
                 None, &stale, &mut fixture.writer), Ok(Stored::Decided)));
             assert_eq!(decided_len(), 2);
             let chain = BFT_CHAIN.read().unwrap();
-            assert_eq!(chain.tip.as_ref().unwrap().final_snapshot, Some((Height(1), snapshot)));
+            assert_eq!(chain.tip.as_ref().unwrap().final_snapshot, BftFinalSnapshot { hash: snapshot, height: Some(Height(1)) });
             assert_eq!(chain.tip.as_ref().unwrap().next_roster[0].stake, 10);
         });
     }
@@ -4260,7 +4328,7 @@ mod tests {
     /// (`Source::Stored`), so there is no separate derivation to drift; one once did (a finalizer
     /// jailed a certificate early at a slashfork boundary). The steps cover changed stakes, empty
     /// stakes (the ghost roster carries the last forward), a watermark crossing FeaturenetUpgrade2
-    /// (the strict quorum starts), and an unknown snapshot (the last final snapshot stands).
+    /// (the strict quorum starts), and a missing block (only the roster watermark carries forward).
     #[test]
     fn deciding_a_chain_follows_the_roster_rules() {
         let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters::from(
@@ -4268,7 +4336,7 @@ mod tests {
         ));
         let slashforks: &[SlashForkConfig] = &[];
         let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
-        let final_at = |height: u32| Some((Height(height), Hash([height as u8; 32])));
+        let final_at = |height: u32| Some(Height(height));
         let steps = vec![
             (vec![member(1, 10), member(2, 20)], final_at(40)),
             (Vec::new(), final_at(45)),
@@ -4278,15 +4346,18 @@ mod tests {
         ];
         let mut chain = BftChain::new();
         let mut previous = FatPointerToTFC::null();
-        for (height, (stakes, final_snapshot)) in steps.into_iter().enumerate() {
+        for (height, (stakes, snapshot_height)) in steps.into_iter().enumerate() {
             let mut block = test_block(2);
             block.height = BftHeight(height as u32);
             block.previous_block_fat_ptr = previous;
+            let hash = Hash([height as u8; 32]);
+            block.headers[0].prev_block = BlockHash(hash.0);
             let block_hash = block.blake3_hash();
             let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
-            apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, stakes, final_snapshot);
+            apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, stakes, snapshot_height);
+            assert_eq!(chain.bft_final_snapshot(), Some(BftFinalSnapshot { hash, height: snapshot_height }));
         }
 
         assert_eq!(chain.voting_rosters.len(), 5);
@@ -4299,7 +4370,7 @@ mod tests {
         assert!(!chain.voting_rosters[2].strict_quorum, "watermark 45: before FeaturenetUpgrade2");
         assert!(chain.voting_rosters[3].strict_quorum, "watermark 50: FeaturenetUpgrade2");
         assert!(chain.voting_rosters[4].strict_quorum, "an unknown snapshot keeps watermark 50");
-        assert_eq!(tip.final_snapshot, final_at(55));
+        assert_eq!(tip.roster_watermark, final_at(55));
         assert!(*tip.next_voting == *next_voting(&chain, &network, slashforks), "the tip holds the next height's roster");
     }
 

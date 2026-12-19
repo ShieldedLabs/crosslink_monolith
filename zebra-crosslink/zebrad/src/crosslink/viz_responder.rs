@@ -776,10 +776,11 @@ impl VizResponder {
         {
             // Terminated finalizers, derived the same way tenderlink filters its roster:
             // a pure function of the slashfork schedule at the current working height (the
-            // next block to decide) and the current finalized BC height. Identical source
+            // next block to decide) and the roster watermark. Identical source
             // means the viz display and the actual consensus roster always agree.
             let working_bft_height = BftHeight64::from_index(internal.blocks.len());
-            let finalized_bc_height = internal.bft_final_snapshot().map_or(BlockHeight64(0), |(h, _)| BlockHeight64::from(h));
+            let finalized_bc_height = internal.tip.as_ref().and_then(|tip| tip.roster_watermark)
+                .map_or(BlockHeight64(0), BlockHeight64::from);
             response.blacklisted_finalizers = zebra_state::new_network::bft::terminated_finalizers_at(
                 &self.tfl_handle.slashforks, working_bft_height, finalized_bc_height,
             )

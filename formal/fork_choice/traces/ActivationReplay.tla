@@ -1,5 +1,5 @@
 ------------------------- MODULE ActivationReplay -------------------------
-EXTENDS InitialFinality, Sequences
+EXTENDS Finality
 CONSTANT Rows
 VARIABLE row
 
