@@ -178,6 +178,15 @@ the cost of replacing ideal challenges with a hash transcript.
   `both_layers_match_direct_wires_and_slices` checks the actual Rust
   transpose and transcript against direct sums for arbitrary field
   inputs with three choices each of selector and batching challenge.
+* [FieldWires](FieldWires.lean) instantiates the linear formulas from
+  the Boolean compression program. `matrix_value` holds for arbitrary
+  supplied bits and IV selector. `complete` requires the active rows to
+  be valid compressions and every other row to be zero. Its weights are
+  consecutive powers starting at exponent zero in gate order. The
+  [matrix comparison](CheckWireMatrix.lean) exercises all 393,150,720
+  binary coefficients of the forward and transposed Rust wiring against
+  Lean. This establishes test agreement for the basis inputs. The
+  universal proof applies to the Lean model.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
   each set bit of the key (`bitSums_eq`). The first two rounds

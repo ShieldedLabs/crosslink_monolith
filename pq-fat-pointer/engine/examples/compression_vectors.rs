@@ -1,5 +1,7 @@
 //! Stream the actual Rust witness and all sumcheck linear forms to Lean.
 //! Uses the two public test signatures only. Run via formal/check-agreement.sh.
+mod support;
+
 use anyhow::{Result, ensure};
 use native_blake3::engine::{FOLDED, TRIPLES, Triple, try_strips, wires};
 use pq_statement::Batch;
@@ -19,13 +21,7 @@ fn emit(row: &[u32], out: &mut impl Write) -> Result<()> {
         write!(out, "{x} ")?;
     }
     for group in gates.as_chunks::<32>().0 {
-        let mut xyz = [0u32; 3];
-        for (i, g) in group.iter().enumerate() {
-            for (z, v) in xyz.iter_mut().zip([g.x, g.y, g.z]) {
-                ensure!(v == F::ZERO || v == F::ONE);
-                *z |= u32::from(v == F::ONE) << i;
-            }
-        }
+        let xyz = support::pack(group)?;
         write!(out, "{} {} {} ", xyz[0], xyz[1], xyz[2])?;
     }
     writeln!(out)?;

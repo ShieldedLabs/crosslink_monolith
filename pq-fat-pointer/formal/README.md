@@ -31,7 +31,13 @@ Leap's first conversion of dependencies can take longer than a rebuild.
 leap build --offline Compression
 leap build --offline
 leap --offline lean Audit.lean
+leap --offline lean CheckWireMatrix.lean
 ```
+
+Leap 4.35-0.10's `lean` subcommand checks the source of a standalone
+executable. It rejects Lean's `--run` flag. The official check below uses
+stock `lean --run` for the actual comparisons. No Leap installation or
+cache is needed to reproduce them.
 
 After each development cycle, run `./check-agreement.sh`. It selects the
 official toolchain through Elan, copies sources and the manifest to an
@@ -199,6 +205,23 @@ The verifier checks the last claim using 64 field values, one per lane.
 This theorem assumes that the given linear forms evaluate to the
 specified triples on every row. It concerns honest field arithmetic.
 The proof does not cover the Rust reverse pass or WHIR authentication.
+
+[FieldWires.lean](FieldWires.lean) discharges the per-row linearity
+hypothesis for the word-level model. It decodes 36 input and output
+words and 336 carry words, with each word stored low bit first. XOR
+additivity gives a matrix over any field of characteristic two. The last
+column accounts for the IV on real calls. `FieldWires.complete` starts
+from valid active rows and all-zero padding.
+
+The [matrix test](../engine/examples/wire_matrix.rs) evaluates every
+witness basis bit and the IV selector with the Rust forward pass. It
+then evaluates the reverse pass for 64 gates at a time, using the 192
+independent bits of an extension-field element to compare the three
+components of every gate. [CheckWireMatrix.lean](CheckWireMatrix.lean)
+compares all 11,905 columns with the Lean schedule, with no digest or
+random sample. This is an exhaustive comparison of the binary
+coefficients for these implementations. It does not certify the
+compiler or prove Rust linearity on arbitrary inputs.
 
 ## Flat and recursive protocols
 
