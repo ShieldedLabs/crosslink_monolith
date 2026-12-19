@@ -1665,30 +1665,13 @@ fn crosslink_test_basic_finality() {
     );
     let n = 18; // TODO: this fails with higher numbers due to block verification
     let mut pow = vec![gen.tip.clone()];
-    let _side: Vec<Arc<Block>> = vec![];
-    let mut genb = gen.clone();
-    let mut side_gen = None;
-    for i2 in 1..n+1 {
-        if i2 == 2 {
-            side_gen = Some(genb.clone());
-            pow.push(genb.next_block(&miner_addr2));
+    for i in 1..=n {
+        // pow[2] and pow[3] extend the same parent.
+        pow.push(if i == 2 {
+            gen.clone().next_block(&miner_addr2)
         } else {
-            pow.push(gen.next_block(&miner_addr));
-        }
-        genb = gen.clone()
-    }
-
-    // pow[2] and pow[3] are siblings of equal work, and the fork choice breaks that tie on the
-    // greater tip hash (Chain::cmp). The checks below expect pow[3] to win. Block hashes move with
-    // anything in the coinbase, so pick a side miner that makes pow[2] lose instead of relying on
-    // how the hashes happen to fall.
-    let mut side_miner_byte = 1u8;
-    while pow[2].hash().0 > pow[3].hash().0 {
-        side_miner_byte += 1;
-        let side_miner = zcash_keys::address::Address::Transparent(
-            zcash_transparent::address::TransparentAddress::PublicKeyHash([side_miner_byte; 20]),
-        );
-        pow[2] = side_gen.clone().expect("pow[2] is the side block").next_block(&side_miner);
+            gen.next_block(&miner_addr)
+        });
     }
 
     // Nothing above `pow[0]` (which `bonded_start` loaded) is loaded yet, so every one of these
@@ -1703,9 +1686,9 @@ fn crosslink_test_basic_finality() {
         tf.push_instr_load_pow(&pow[i], 0);
 
         for i2 in 0..n {
-            // `pow[2]` and `pow[3]` are the two children of `pow[1]`, and the fork choice takes
-            // `pow[3]`, so `pow[2]` is off the best chain from the moment its sibling arrives.
-            let finality = if i2 > i || (i2 == 2 && i >= 3) {
+            // pow[2] wins the tie. Only pow[4] gives pow[3]'s branch more work.
+            let off_best = (i2 == 3 && i == 3) || (i2 == 2 && i >= 4);
+            let finality = if i2 > i || off_best {
                 Some(TFLBlockFinality::CantBeFinalized)
             } else {
                 Some(TFLBlockFinality::NotYetFinalized)
@@ -3507,15 +3490,12 @@ fn crosslink_check_pos_answers_without_storing() {
 
 /// Which block is the tip, not just how long the chain is.
 ///
-/// Of two siblings with equal work the node's tip is the one with the greater hash, whichever
-/// arrived first (`Chain::cmp` in zebra-state). That departs from the protocol, which prefers the
-/// block received first; upstream zebra changed to first-received in PR 11341, which this fork
-/// does not have. This pins what the node does today, in both arrival orders, so the day the tie
-/// rule changes this fails and says so.
+/// Rule F2 keeps the first eligible tip on equal work in either hash order.
+/// Restoring a saved tie must preserve that choice.
 ///
 /// A block the node mines itself is named by the slot it was mined into.
 #[test]
-fn crosslink_pow_tip_by_hash() {
+fn crosslink_pow_tip_first_seen() {
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
 
@@ -3534,15 +3514,13 @@ fn crosslink_pow_tip_by_hash() {
         let ours = gen.next_block(&miner);
         let theirs = sibling_gen.next_block(&other_miner);
         let (lesser, greater) = if ours.hash().0 < theirs.hash().0 { (&ours, &theirs) } else { (&theirs, &ours) };
-        if greater_arrives_first {
-            tf.push_instr_load_pow(greater, 0);
-            tf.push_instr_load_pow(lesser, 0);
-        } else {
-            tf.push_instr_load_pow(lesser, 0);
-            tf.push_instr_load_pow(greater, 0);
-        }
-        tf.push_instr_expect_pow_tip(&greater.hash(), 0);
-        tf.push_instr_expect_pow_tip(&lesser.hash(), SHOULD_FAIL);
+        let (first, second) = if greater_arrives_first { (greater, lesser) } else { (lesser, greater) };
+        tf.push_instr_load_pow(first, 0);
+        tf.push_instr_load_pow(second, 0);
+        tf.push_instr_expect_pow_tip(&first.hash(), 0);
+        tf.push_instr_expect_pow_tip(&second.hash(), SHOULD_FAIL);
+        tf.push_instr_restart(false);
+        tf.push_instr_expect_pow_tip(&first.hash(), 0);
 
         // more work ends the tie: a block on our branch makes it the best chain either way
         let heavier = gen.next_block(&miner);
