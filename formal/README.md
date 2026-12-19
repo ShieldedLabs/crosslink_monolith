@@ -19,8 +19,19 @@ python3 -B formal/tools/export.py --open
 ```
 
 Omit `--open` to write `formal/reports/index.html` without launching a browser. Add `--report`
-to include the latest local `verify.py` results, or `--report path/to/results.json` for a
-specific run. The page flags runs whose commit or input fingerprint differs from the checkout.
+to include the last local run, `--report path/to/results.json` for a specific run, or
+`--all-reports` for the latest local run of each property. Evidence reflects the exported
+checkout. A different commit, changed inputs or changes during a run mark the result stale.
+
+Open **Consensus rule hierarchy** and select a node to highlight its prerequisites and
+dependents. The overview hides redundant arrows. **Direct links** shows all immediate
+connections, including those hidden in the overview. Open the selected rule using the link
+below the graph, or browse the table in review order. Each rule links to its
+draft ZIP clause, direct prerequisites and dependents. Expand **If … changes** for all affected
+suites and commands in dependency order. This follows declared rule dependencies. A change
+to shared code or a premise may require more checks. For a derived check without its own
+ZIP rule, list the prerequisite rule IDs in `depends_on` directly under `[[property]]`,
+as in FC-S006.
 
 Search by ID, name, requirement or check. Filter by property origin. Expand a definition to see
 the TLA+ and follow the GitHub link to the source. Export again after changes to refresh the
@@ -131,12 +142,7 @@ python3 -B formal/tools/verify.py --property FC-S008 --strict
 python3 -B formal/tools/verify.py --property FC-S009 --strict
 python3 -B formal/tools/verify.py --property FC-S010 --strict
 python3 -B formal/tools/verify.py --property FC-S011 --strict
-python3 -B formal/tools/export.py --open --report formal/reports/FC-S001.json \
-  --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json \
-  --report formal/reports/FC-S004.json --report formal/reports/FC-S005.json \
-  --report formal/reports/FC-S006.json --report formal/reports/FC-S008.json \
-  --report formal/reports/FC-S009.json --report formal/reports/FC-S010.json \
-  --report formal/reports/FC-S011.json
+python3 -B formal/tools/export.py --open --all-reports
 ```
 
 Omitting `--property` selects the NET-S001 seed retry suite.

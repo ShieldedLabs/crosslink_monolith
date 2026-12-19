@@ -378,6 +378,13 @@ def registry():
     if missing_rules:
         raise ValueError(f"missing finality properties: {sorted(missing_rules)}")
     rule_order(properties)
+    for entry in properties.values():
+        if "depends_on" in entry:
+            refs = entry["depends_on"]
+            if ("rule" in entry or not isinstance(refs, list) or not refs
+                    or not all(ref in FINALITY_RULES.values() for ref in refs)
+                    or len(refs) != len(set(refs))):
+                raise ValueError(f"{entry['id']} invalid dependencies on ZIP rules")
     # Properties sharing a model directory own distinct invariant configurations.
     for entry in properties.values():
         check_config_coverage(entry, configs[entry["directory"]])

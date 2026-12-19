@@ -25,6 +25,38 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("====", statement["code"])
         self.assertIn("WeightedPacketJump", export.render(data))
 
+    def test_rule_hierarchy(self):
+        data = export.catalogue()
+        rules = {p["impact"]["id"]: p["impact"] for p in data["entries"] if "impact" in p}
+        self.assertEqual(set(data["order"]), set(rules))
+        self.assertEqual(set(rules["B4"]["used_by"]), {"L1", "B3", "B2"})
+        self.assertEqual(set(rules["B4"]["rerun"]), {"B4", "L1", "B3", "B2", "F1", "L2", "FC-S006"})
+        self.assertEqual(rules["B2"]["rerun"], ["B2"])
+        for name, rule in rules.items():
+            rerun = rule["rerun"]
+            self.assertEqual(rerun[0], name)
+            self.assertEqual(rerun, [key for key in data["order"] if key in rerun])
+        self.assertEqual(rules["FC-S006"]["depends_on"], ["F2", "L1"])
+        for rule in (p["rule"] for p in data["entries"] if "rule" in p):
+            self.assertEqual(rule["source"]["title"], "Rule " + rule["id"])
+            if rule["source"]["url"]:
+                self.assertRegex(rule["source"]["url"], r"\.md#L\d+$")
+
+    def test_discover_reports(self):
+        with TemporaryDirectory() as tmp, patch.object(verify, "REPORTS", Path(tmp)), \
+                patch.object(verify, "fingerprint", return_value="now"):
+            report = dict(property={"id": "FC-S011"}, tier="fast", checks=[], stable=False,
+                          head=verify.version("git", "rev-parse", "HEAD"), dirty=False,
+                          started="2026-12-19", passed=True, digest="now")
+            (Path(tmp) / "FC-S011.json").write_text(json.dumps(report))
+            (Path(tmp) / "results.json").write_text("ignored")
+            entries = {p["id"]: p for p in export.catalogue(all_reports=True)["entries"]}
+            self.assertNotIn("report", entries["FC-S001"])
+            self.assertFalse(entries["FC-S011"]["report"]["matches"])
+            (Path(tmp) / "FC-S001.json").write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Unexpected property"):
+                export.catalogue(all_reports=True)
+
     def test_export_escapes_script_end(self):
         self.assertNotIn("</script><script>", export.render({"text": "</script><script>"}))
 

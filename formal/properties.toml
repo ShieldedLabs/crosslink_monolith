@@ -620,6 +620,7 @@ inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
 
 [[property]]
 id = "FC-S006"
+depends_on = ["F2", "L1"]
 title = "A BFT decision cannot override fork choice"
 category = "Safety"
 origin = "Trailing Finality draft ZIP"

@@ -5,10 +5,10 @@
 <title>Crosslink · Properties</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;font:16px/1.55 system-ui,sans-serif;color:#202e3b;display:grid;grid-template-columns:320px 1fr}
+body{margin:0;font:16px/1.55 system-ui,sans-serif;color:#202e3b;display:grid;grid-template-columns:320px minmax(0,1fr)}
 aside{background:#f4f7f8;border-right:1px solid #dde4e6;padding:20px;display:flex;flex-direction:column}
 aside,main{height:100vh;overflow:auto}
-main{padding:4vh 6vw}
+main{padding:4vh clamp(18px,5vw,84px)}
 article{max-width:820px;margin:auto}
 h1{font-size:2rem;line-height:1.2;margin:12px 0}
 h2{font-size:1.12rem;margin:26px 0 8px}
@@ -27,17 +27,56 @@ nav small{display:block;font-size:.74rem}
 details{border-top:1px solid #d9e3e7;padding:6px 0}
 summary{cursor:pointer;padding:6px 0;overflow-wrap:anywhere;font-weight:550}
 details details{margin-left:16px}
-table{width:100%;border-collapse:collapse;font-size:.9rem}
+table{width:100%;border-collapse:collapse;font-size:.9rem;overflow-wrap:anywhere}
 th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #d9e3e7}
 .files td:last-child{font-family:monospace;overflow-wrap:anywhere}
 pre{background:#122736;color:#e4f6fa;padding:16px;border-radius:8px;overflow:auto;font-size:.85rem}
 .meta{color:#006866;font-size:.88rem;font-weight:600}
 .intro{font-size:1.13rem}
+var{font:italic 1.08em Georgia,serif;white-space:nowrap}
+var.fin{font:normal 1em sans-serif}
+var sub{font-style:normal}
 .warn{padding:10px 14px;background:#fff4df;border-left:3px solid #bf7815}
+.rules{font-size:.9rem;margin:4px 0 8px}
+.rule{display:inline-block;padding:1px 7px;margin:1px 3px 1px 0;background:#e7f2f1;border-radius:5px;font-weight:600;text-decoration:none}
+.rule:hover{background:#ceeae5;text-decoration:underline}
+.evidence{display:block;font-size:.83rem;font-weight:600;color:#516579}
+.pass{color:#136246}.fail{color:#a12225}.stale{color:#8d5006}
+.relations{display:flex;flex-wrap:wrap;gap:8px 22px;margin:12px 0;font-size:.9rem}
+.relations small{margin-right:6px}
+.grid{table-layout:fixed;overflow-wrap:anywhere}
+.grid th:first-child{width:46%}
+.grid small{display:block}
+.map{border:1px solid #cedde1;border-radius:12px;background:#f7fafb;overflow:hidden;container-type:inline-size}
+.toolbar,.legend,.focus{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:12px 16px}
+.toolbar{border-bottom:1px solid #dce6ea}
+.toolbar strong{margin-right:auto}
+.map button{font:inherit;font-size:.84rem;cursor:pointer;color:#143942;background:white;border:1px solid #afc5cc;border-radius:7px;padding:5px 10px}
+.map button:focus-visible{outline:3px solid #e79430;outline-offset:2px}
+.map button:hover{border-color:#006866;box-shadow:0 1px 5px #17435426}
+.map button[aria-pressed=true]{background:#006866;color:white;border-color:#006866}
+.map button:disabled{opacity:.55;cursor:default;box-shadow:none}
+.diagram{position:relative;padding:18px 12px;display:grid;gap:42px;overflow-x:auto}
+.diagram svg{position:absolute;inset:0;pointer-events:none}
+.level{display:flex;justify-content:center;gap:10px;min-width:min-content}
+.map .node{position:relative;flex:1 1 0;max-width:190px;min-width:65px;padding:8px 5px;line-height:1.25;font-weight:650}
+.node span{display:block;font-size:.77rem;font-weight:400;margin-top:4px}
+.node.up{background:#e4efff;border-color:#6594cd;color:#214f92}
+.node.down{background:#fff0da;border-color:#d59542;color:#874808}
+.node.other{background:#f3f6f7;border-color:#d5dfe2;color:#667784}
+.legend{font-size:.8rem;color:#455e6e;padding-top:0}
+.legend span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;background:#3973bd;margin-right:6px}
+.legend span:last-child:before{background:#c47a1d}
+.focus{background:white;border-top:1px solid #dce6ea;font-size:.9rem}
+.focus a{font-weight:600}
+.focus p{flex-basis:100%;margin:0;overflow-wrap:anywhere}
+@container (max-width:620px){.node span{display:none}.map .node{min-height:44px;font-size:.75rem}.toolbar strong{width:100%}.diagram{gap:32px;padding:14px 6px}.level{gap:5px}}
+@media(max-width:760px){td,th{padding:5px}.grid,.checks,.files{font-size:.8rem}.grid th:first-child{width:40%}.grid .evidence{font-size:.76rem}}
 @media(max-width:760px){body{display:block}aside{height:37vh;padding:10px}main{height:63vh;padding:20px}aside strong,footer{display:none}nav{margin:2px 0}h1{font-size:1.5rem}}
 </style>
 <aside>
 <strong>Crosslink properties</strong>
+<a class="rules" href="#rules">Consensus rule hierarchy</a>
 <input type="search" id="query" placeholder="Search properties or checks" aria-label="Search properties">
 <select id="origin" aria-label="Filter by origin"><option value="">All origins</option></select>
 <small id="count" aria-live="polite"></small>
@@ -46,7 +85,8 @@ pre{background:#122736;color:#e4f6fa;padding:16px;border-radius:8px;overflow:aut
 </aside>
 <main><article></article></main>
 <script>
-const {head, entries} = /*CATALOGUE*/;
+const {head, entries, order} = /*CATALOGUE*/;
+const rules = new Map(entries.filter(p=>p.impact).map(p=>[p.impact.id, p]));
 const $ = selector => document.querySelector(selector);
 const query = $('#query'), origin = $('#origin'), nav = $('nav'), article = $('article');
 function add(parent, tag, text, cls) {
@@ -55,6 +95,19 @@ function add(parent, tag, text, cls) {
   if (cls) element.className = cls;
   parent.append(element);
   return element;
+}
+// Match the draft ZIP's math typography in prose only. "Best chain" is ordinary text.
+function prose(parent, text) {
+  const terms = /\b(?:fin|best(?![- ](?:PoW |and competing )?(?:chain|chains|tip)\b)|sigma|h[012])\b|⪯/g;
+  let pos = 0;
+  for (const {0: term, index} of text.matchAll(terms)) {
+    parent.append(text.slice(pos,index));
+    if (term === '⪯') parent.append('\u2009⪯\u2009');
+    else if (term.startsWith('h')) add(add(parent,'var','h'),'sub',term[1]);
+    else add(parent,'var',term === 'sigma' ? 'σ' : term,term === 'fin' ? 'fin' : '');
+    pos = index+term.length;
+  }
+  parent.append(text.slice(pos));
 }
 function section(parent, title, open=false) {
   const box = add(parent, 'details');
@@ -88,6 +141,156 @@ function operator(parent, op, open, title=op.title) {
   add(box, 'pre', op.code);
   links(box, [{title:op.url?'View source on GitHub ↗':op.title, url:op.url}]);
 }
+function evidence(parent, p) {
+  const r = p.report;
+  if (!r) return add(parent,'span','No run included','evidence');
+  const status = !r.matches ? 'Stale' : r.passed ? 'Passed' : 'Failed';
+  const tier = r.tier === 'all' ? 'all tiers' : r.tier + ' only';
+  add(parent,'span',status+' · '+tier,'evidence '+(!r.matches?'stale':r.passed?'pass':'fail'));
+}
+function ruleLinks(parent, ids) {
+  if (!ids.length) add(parent,'small','None');
+  for (const id of ids) {
+    const p = rules.get(id);
+    const a = add(parent,'a',id,'rule');
+    a.href = '#'+p.id;
+    a.title = p.title;
+    a.setAttribute('aria-label',id+' · '+p.title);
+  }
+}
+function ruleTable(parent, ids, impact=false) {
+  const body = tableBody(parent,['Rule or check',impact?'Affected via':'Depends on','Evidence'],'grid');
+  for (const id of ids) {
+    const p = rules.get(id), row = add(body,'tr');
+    const name = add(row,'td');
+    add(name,'a',id+' · '+p.title).href = '#'+p.id;
+    add(name,'small',p.rule ? p.id+' · '+p.rule.kind.replaceAll('_',' ') : 'Derived check');
+    const via = add(row,'td');
+    if (impact && id === ids[0]) add(via,'small','Edited here');
+    else ruleLinks(via, p.impact.depends_on.filter(key=>ids.includes(key)));
+    evidence(add(row,'td'),p);
+  }
+}
+// Draw only the shortest set of edges preserving reachability in the overview.
+// The focused view includes every explicitly declared link to the selected node.
+function dependencyMap(parent) {
+  const box = add(parent,'section','','map');
+  box.setAttribute('aria-label','Interactive dependency graph');
+  const bar = add(box,'div','','toolbar');
+  add(bar,'strong','Dependency graph');
+  const direct = add(bar,'button','Direct links');
+  const reset = add(bar,'button','Reset');
+  const canvas = add(box,'div','','diagram');
+  const legend = add(box,'div','','legend');
+  add(legend,'span','Prerequisites');
+  add(legend,'span','Dependents');
+  const info = add(box,'div','','focus');
+  info.setAttribute('aria-live','polite');
+  const deps = id => rules.get(id).impact.depends_on;
+  const reaches = (a,b) => rules.get(a).impact.rerun.includes(b);
+  let selected = null, nearby = false;
+  const levels = [], depth = new Map();
+  for (const id of order) {
+    const n = Math.max(-1,...deps(id).map(key=>depth.get(key)))+1;
+    depth.set(id,n);
+    (levels[n] ??= []).push(id);
+  }
+  const nodes = new Map();
+  function drawEdges() {
+    canvas.querySelector('svg')?.remove();
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns,'svg');
+    svg.setAttribute('aria-hidden','true');
+    svg.setAttribute('width',canvas.scrollWidth);
+    svg.setAttribute('height',canvas.scrollHeight);
+    canvas.prepend(svg);
+    for (const [id,target] of nodes) {
+      const parents = deps(id).filter(key=>nodes.has(key) && (nearby
+        ? id===selected || key===selected
+        : !deps(id).some(other=>other!==key && reaches(key,other))));
+      parents.sort((a,b)=>nodes.get(a).offsetLeft-nodes.get(b).offsetLeft);
+      parents.forEach((key,i)=>{
+        const source = nodes.get(key);
+        const x = source.offsetLeft+source.offsetWidth/2;
+        const y = source.offsetTop+source.offsetHeight;
+        const u = target.offsetLeft+target.offsetWidth*(i+1)/(parents.length+1);
+        const v = target.offsetTop-2, mid = (y+v)/2;
+        const color = !selected ? '#78949e' : reaches(id,selected) ? '#3973bd'
+          : reaches(selected,key) ? '#c47a1d' : '#cedbdf';
+        const path = document.createElementNS(ns,'path');
+        path.setAttribute('d',`M ${x} ${y} C ${x} ${mid+6} ${u} ${mid-6} ${u} ${v} m -4 -6 l 4 6 4 -6`);
+        path.setAttribute('fill','none');
+        path.setAttribute('stroke',color);
+        path.setAttribute('stroke-width','1.8');
+        svg.append(path);
+      });
+    }
+  }
+  function render() {
+    nodes.clear();
+    canvas.replaceChildren();
+    info.replaceChildren();
+    const p = rules.get(selected);
+    direct.disabled = reset.disabled = !p;
+    direct.setAttribute('aria-pressed',nearby);
+    const rows = nearby ? [deps(selected),[selected],p.impact.used_by].filter(row=>row.length) : levels;
+    for (const row of rows) {
+      const level = add(canvas,'div','','level');
+      for (const id of row) {
+        const item = rules.get(id);
+        const state = !p || id===selected ? '' : reaches(id,selected) ? 'up'
+          : reaches(selected,id) ? 'down' : 'other';
+        const button = add(level,'button',id,'node '+state);
+        button.title = id+' · '+item.title;
+        button.setAttribute('aria-label',button.title);
+        button.setAttribute('aria-pressed',id===selected);
+        add(button,'span',item.title);
+        nodes.set(id,button);
+        button.onclick = () => {
+          selected = id;
+          render();
+          nodes.get(id).focus({preventScroll:true});
+        };
+      }
+    }
+    if (p) {
+      add(info,'a',selected+' · '+p.title+' →').href = '#'+p.id;
+      prose(add(info,'p'),p.requirement);
+    } else {
+      add(info,'small','Select a rule to highlight its paths. Switch to Direct links to see every declared connection to it.');
+    }
+    drawEdges();
+  }
+  direct.onclick = () => { nearby = !nearby; render(); };
+  reset.onclick = () => { selected = null; nearby = false; render(); nodes.get(order[0])?.focus(); };
+  render();
+  graphResize = new ResizeObserver(drawEdges);
+  graphResize.observe(canvas);
+}
+let graphResize;
+function hierarchy() {
+  article.replaceChildren();
+  $('main').scrollTop = 0;
+  add(article,'div','Consensus · '+order.length+' verification suites','meta');
+  add(article,'h1','Rule hierarchy');
+  dependencyMap(article);
+  add(article,'h2','Review order');
+  ruleTable(article,order);
+  add(article,'p','Dependencies guide review. Evidence reflects the checkout at export. A stale run used a different commit or inputs, or its inputs changed during verification.');
+}
+function relationships(p) {
+  const r = p.impact;
+  const line = add(article,'div','','relations');
+  for (const [label,ids] of [['Depends on',r.depends_on],['Used by',r.used_by]]) {
+    const group = add(line,'div');
+    add(group,'small',label);
+    ruleLinks(group,ids);
+  }
+  const box = section(article,'If '+r.id+' changes · rerun '+r.rerun.length+(r.rerun.length===1?' suite':' suites'));
+  add(box,'p','Review this property and its direct and indirect dependents in order. Shared code or assumptions may require additional checks.');
+  ruleTable(box,r.rerun,true);
+  add(box,'pre',r.rerun.map(id=>'python3 -B formal/tools/verify.py --property '+rules.get(id).id+' --strict').join('\n'));
+}
 function show(p) {
   article.replaceChildren();
   $('main').scrollTop = 0;
@@ -95,26 +298,38 @@ function show(p) {
   const status = p.human_review ? 'Integrated' : 'Candidate';
   add(article, 'div', [p.id, p.category, status].join('  ·  '), 'meta');
   add(article, 'h1', p.title);
-  add(article, 'small', 'Origin · ' + p.origin);
-  add(article, 'p', p.requirement, 'intro');
+  const label = add(article, 'small', 'Origin · ' + p.origin);
+  if (p.rule) {
+    label.append(' · ');
+    sourceLink(label,p.rule.source.title,p.rule.source.url);
+    label.append(' · '+p.rule.kind.replaceAll('_',' '));
+  }
+  if (p.human_review) evidence(article,p);
+  prose(add(article,'p','','intro'),p.requirement);
   if (!p.human_review) {
     add(article, 'small', 'Awaiting integration. Origin identifies the source of the idea. Proof status is separate.');
     return links(article, p.links);
   }
+  if (p.impact) relationships(p);
   add(article, 'h2', 'Assumptions');
   const list = add(article, 'ul');
-  for (const text of p.assumptions) add(list, 'li', text);
+  p.assumptions.forEach((text,i)=>{
+    const li = add(list,'li');
+    const key = p.rule?.assumes[i];
+    if (key) add(li,'strong',key+' · ');
+    prose(li,text);
+  });
   add(article, 'h2', 'What counts as success?');
   for (const op of p.operators) {
     const statement = p.human_review.statements.includes(op.title);
     operator(article, op, statement, statement ? p.id+' · '+op.title : op.title);
   }
   add(article, 'h2', 'What the checks establish');
-  add(article, 'p', p.proof);
-  add(article, 'p', p.limitation, 'warn');
+  prose(add(article,'p'),p.proof);
+  prose(add(article,'p','','warn'),p.limitation);
   if (p.report) {
     const r = p.report;
-    const box = section(article, 'Recorded run · ' + r.tier + ' · ' + (r.passed?'Passed':'Failed'), true);
+    const box = section(article, 'Recorded run · ' + (r.matches?'':'Stale · ') + r.tier + ' · ' + (r.passed?'Passed':'Failed'), true);
     add(box, 'small', r.started+' · '+r.head.slice(0,10)+(r.dirty?' · modified checkout':''));
     if (!r.matches) add(box,'p','This run does not establish a result for the current inputs.', 'warn');
     const results = tableBody(box, ['Tier', 'Check', 'Result', 'Time'], 'checks');
@@ -133,11 +348,11 @@ function show(p) {
     const label = (group.title || name)+' · '+count+(count === 1 ? ' check' : ' checks');
     const box = section(article, label, matched.length>0);
     links(box, group.links);
-    if (group.limitation) add(box, 'p', group.limitation, 'warn');
+    if (group.limitation) prose(add(box,'p','','warn'),group.limitation);
     for (const c of group.claims) {
       const row = section(box, c.id+' · '+(c.invariant || 'Manual review'), matched.includes(c));
       add(row, 'small', 'Origin · '+group.origin+' · '+c.kind);
-      add(row, 'p', c.claim);
+      prose(add(row,'p'),c.claim);
       if (c.operator) operator(row,c.operator, true);
       links(row, c.links);
     }
@@ -159,15 +374,19 @@ function matches(item) {
   return query.value.trim().toLowerCase().split(/\s+/).every(word=>text.includes(word));
 }
 function refresh() {
+  graphResize?.disconnect();
   const groups = new Map();
+  const term = query.value.trim().toUpperCase();
   const visible = entries.filter(p=>(!origin.value || p.origin===origin.value) && matches(p));
+  const exact = visible.find(p=>p.rule?.id===term || p.id===term);
   for (const p of visible) {
     const group = p.category;
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(p);
   }
   const previousScroll = nav.scrollTop;
-  const selected = visible.find(p=>p.id===location.hash.slice(1)) || visible[0];
+  const overview = location.hash === '#rules';
+  const selected = overview ? null : visible.find(p=>p.id===location.hash.slice(1)) || exact || visible[0];
   $('#count').textContent = visible.length+' of '+entries.length+' properties';
   nav.replaceChildren();
   for (const [name, items] of groups) {
@@ -176,17 +395,27 @@ function refresh() {
       const link = add(nav,'a',p.title);
       link.href = '#'+p.id;
       if (p.human_review) add(link,'span','Integrated','tag');
-      add(link,'small',p.id+' · '+p.origin);
+      add(link,'small',(p.rule ? p.rule.id+' · ' : '')+p.id+' · '+p.origin);
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }
-  show(selected);
+  if (overview) hierarchy(); else show(selected);
   nav.scrollTop = previousScroll;
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
 }
 for (const label of [...new Set(entries.map(p=>p.origin))].sort()) add(origin,'option',label);
 $('footer').textContent = 'Source commit · '+head.slice(0,10);
-query.oninput = origin.onchange = window.onhashchange = refresh;
+query.oninput = origin.onchange = () => {
+  if (location.hash) history.replaceState(null,'',location.href.split('#')[0]);
+  refresh();
+};
+window.onhashchange = () => {
+  const target = entries.find(p=>p.id===location.hash.slice(1));
+  if (target && (!matches(target) || (origin.value && target.origin!==origin.value))) {
+    query.value = origin.value = '';
+  }
+  refresh();
+};
 refresh();
 </script>
 </html>
