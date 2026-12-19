@@ -1135,6 +1135,12 @@ fn decided_round_data(
     round_data
 }
 
+/// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
+/// round, anything. Two null pointers are equal, so a null child of a null parent is not.
+pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
+    child.points_at_block_hash() == parent.points_at_block_hash() && child != parent
+}
+
 /// Whether a bc-block may carry `child_fat_pointer` given its parent's pointer, and whether it
 /// pays PoS issuance.
 ///
@@ -1176,6 +1182,13 @@ pub fn admit_fat_pointer(
     // block: the child reverts to no BFT pointer while its parent had one. A null pointer can
     // never be "as new or newer" than a real one, so this is a certain regression.
     if child_is_null && !parent_is_null {
+        return Some(CrosslinkVerdict::Reject);
+    }
+
+    // PERMANENT, decided purely from the two pointers' bytes: a block naming its parent's TFC
+    // carries its parent's pointer byte for byte. Pointers never go back, so on one chain every
+    // block naming a TFC is in one run, and every block of that run carries the same certificate.
+    if names_parents_tfc_with_other_bytes(parent_fat_pointer, child_fat_pointer) {
         return Some(CrosslinkVerdict::Reject);
     }
 
@@ -1351,7 +1364,8 @@ pub fn admit_fat_pointer(
 /// The parent block's own context always qualifies -- it satisfied Last Final Snapshot against
 /// the parent, and the template's chain contains the parent's -- so a template always has one.
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
-/// which reverting to null would not.
+/// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
+/// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
     params: &ZcashCrosslinkParameters,
@@ -1362,6 +1376,15 @@ pub fn fat_pointer_for_template(
     let depth_required = !zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
         .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height));
     let parent_hash = read_state.best_tip().map(|(_, hash)| hash);
+    let parent_pointer = parent_hash
+        .and_then(|parent_hash| read_state.any_chain_block_header(parent_hash.into()))
+        .map(|hdr| hdr.fat_pointer_to_tfc.clone())
+        .unwrap_or_else(FatPointerToTFC::null);
+    let parent_index = if parent_pointer == FatPointerToTFC::null() {
+        None
+    } else {
+        chain.hash_to_height.get(&parent_pointer.points_at_block_hash()).map(|h| h.index())
+    };
     // Admission checks certificates from FeaturenetUpgrade2 on. A pointer handed out for a block
     // that is not the tip is the next block's previous-block pointer, which was checked only if
     // that block was proposed after the upgrade; one that fails would be refused for good.
@@ -1371,6 +1394,11 @@ pub fn fat_pointer_for_template(
     // Only the held blocks are tried. When none of them suits, the template is for a chain far
     // from the BFT tip, and it keeps its parent's pointer, as below.
     for (i, b) in chain.blocks.held().rev() {
+        // This node's certificate for the parent's TFC may hold other signatures than the
+        // parent's, which admission rejects for good, and anything older regresses.
+        if Some(i) == parent_index {
+            break;
+        }
         if b.headers.is_empty() || b.do_not_include_until_bc_height > proposed_pow_height {
             continue;
         }
@@ -1398,12 +1426,11 @@ pub fn fat_pointer_for_template(
         }
     }
     if let Some(one_based_height) = suitable_one_based_height {
-        return fat_pointer_to_block_at_height(chain, one_based_height).unwrap_or_else(FatPointerToTFC::null);
+        if let Some(pointer) = fat_pointer_to_block_at_height(chain, one_based_height) {
+            return pointer;
+        }
     }
-    parent_hash
-        .and_then(|parent_hash| read_state.any_chain_block_header(parent_hash.into()))
-        .map(|hdr| hdr.fat_pointer_to_tfc.clone())
-        .unwrap_or_else(FatPointerToTFC::null)
+    parent_pointer
 }
 
 /// How an imported decision is answered: `Ok` once stored, or why it was not. Tenderlink's own
@@ -4880,6 +4907,129 @@ mod tests {
         for (defect, fat_pointer) in cases {
             assert!(!certificate_is_valid(&fat_pointer, BftHeight64(5), &voting), "accepted a certificate with {defect}");
         }
+    }
+
+    /// `names_parents_tfc_with_other_bytes` over random pairs of pointers on random rosters (one
+    /// to twelve members, random keys and stakes, either quorum rule): certificates over a few
+    /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
+    /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
+    /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
+    /// name one TFC and their serialized bytes differ, so another TFC and an identical pointer
+    /// never trip it, and two valid certificates for one TFC always do.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
+        use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+        use rand_chacha::ChaCha20Rng;
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let (mut identical, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair) = (0, 0, 0, 0, 0, 0);
+
+        for _ in 0..200 {
+            let strict = rng.gen_bool(0.5);
+            let namespace = namespace_for_bft_height(&[], BftHeight64(1), strict);
+            let n = rng.gen_range(1..=12);
+            let keys: Vec<ed25519_zebra::SigningKey> = (0..n).map(|_| ed25519_zebra::SigningKey::from(rng.gen::<[u8; 32]>())).collect();
+            let key_id = |key: &ed25519_zebra::SigningKey| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key));
+            let stakes: Vec<RosterMember> = keys
+                .iter()
+                .map(|key| RosterMember { pub_key: PubKeyID(key_id(key)), voting_power: rng.gen_range(1..=1_000), ..Default::default() })
+                .collect();
+            let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
+            let keys: Vec<ed25519_zebra::SigningKey> =
+                roster.iter().map(|member| keys.iter().find(|&key| key_id(key) == member.pub_key.0).unwrap().clone()).collect();
+            let total: u64 = roster.iter().map(|member| member.stake).sum();
+            let threshold = tenderlink::decision_threshold(total, strict);
+            let voting = VotingRoster { roster, vote_namespace: namespace, strict_quorum: strict };
+
+            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers in
+            // any order.
+            let random_signers = |rng: &mut ChaCha20Rng, quorum: bool| -> Vec<usize> {
+                loop {
+                    let mut signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
+                    if !quorum {
+                        if rng.gen_bool(0.2) {
+                            signers.shuffle(rng);
+                        }
+                        return signers;
+                    }
+                    if signers.iter().map(|&i| voting.roster[i].stake).sum::<u64>() >= threshold {
+                        return signers;
+                    }
+                }
+            };
+            let random_pointer = |rng: &mut ChaCha20Rng, tfc: u8, quorum: bool| -> FatPointerToTFC {
+                if tfc == 0 {
+                    return FatPointerToTFC::null();
+                }
+                let height = if quorum { 1 } else { rng.gen_range(0..4) };
+                let mut template = template(height, rng.gen_range(0..4u32) | 0x8000_0000);
+                template[..32].fill(tfc);
+                certificate(template, &keys, &random_signers(rng, quorum), &namespace)
+            };
+
+            for _ in 0..50 {
+                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
+                let quorum = rng.gen_bool(0.7);
+                let parent = random_pointer(&mut rng, parent_tfc, quorum);
+                let child = match rng.gen_range(0..6) {
+                    0 | 1 => parent.clone(),
+                    2 if parent_tfc != 0 => {
+                        let mut template = parent.vote_for_block_without_finalizer_public_key;
+                        if rng.gen_bool(0.5) {
+                            let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.gen_range(0..3u32));
+                            template[40..44].copy_from_slice(&round.to_le_bytes());
+                            let signers: Vec<usize> =
+                                parent.signatures.iter().map(|s| keys.iter().position(|key| key_id(key) == s.pub_key.0).unwrap()).collect();
+                            certificate(template, &keys, &signers, &namespace)
+                        } else {
+                            certificate(template, &keys, &random_signers(&mut rng, quorum), &namespace)
+                        }
+                    }
+                    3 => {
+                        let mut bytes = parent.to_bytes();
+                        let at = rng.gen_range(0..bytes.len());
+                        bytes[at] ^= 1 << rng.gen_range(0..8);
+                        FatPointerToTFC::try_from_bytes(&bytes).unwrap_or_else(|| parent.clone())
+                    }
+                    _ => {
+                        let tfc = rng.gen_range(0..=3u8);
+                        random_pointer(&mut rng, tfc, quorum)
+                    }
+                };
+
+                let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
+                let same_bytes = child.to_bytes() == parent.to_bytes();
+                let rejected = names_parents_tfc_with_other_bytes(&parent, &child);
+                assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent:?}, child {child:?}");
+                assert!(!names_parents_tfc_with_other_bytes(&child, &child), "seed {seed}: a pointer differs from itself");
+
+                let both_valid = certificate_is_valid(&parent, BftHeight64(1), &voting) && certificate_is_valid(&child, BftHeight64(1), &voting);
+                let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
+                match (same_tfc, same_bytes) {
+                    _ if parent_tfc == 0 && child == FatPointerToTFC::null() => null_pair += 1,
+                    (true, true) => identical += 1,
+                    (true, false) if both_valid && same_vote => other_quorum += 1,
+                    (true, false) if both_valid => other_round += 1,
+                    (true, false) => mangled += 1,
+                    (false, _) => other_tfc += 1,
+                }
+                if same_tfc && !same_bytes && both_valid {
+                    assert!(rejected, "seed {seed}: two valid certificates for one TFC passed");
+                }
+            }
+        }
+        eprintln!("identical {identical}, another valid quorum {other_quorum}, another valid round {other_round}, other bytes {mangled}, another TFC {other_tfc}, both null {null_pair}");
+        assert!(
+            identical > 1_500 && other_quorum > 150 && other_round > 300 && mangled > 500 && other_tfc > 1_000 && null_pair > 50,
+            "seed {seed}: too few cases reached every path"
+        );
     }
 
     /// 2f+1 and the strict quorum differ at seven of twelve, the deployed shape.

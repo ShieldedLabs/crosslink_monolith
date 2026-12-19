@@ -4346,9 +4346,9 @@ pub fn sync(
                             format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.signatures.len())
                         };
 
-                        let (gate, defer_msg) = if let Some(parent_fp) = parent_fat_pointer {
-                            let msg = format!("child fp {} / parent fp {} not resolvable yet", fp_brief(&child_fat_pointer), fp_brief(&parent_fp));
-                            (bft::admit_fat_pointer(&bft::bft_chain().read().unwrap(), &crosslink_params, &read_state, parent_hash, &parent_fp, &child_fat_pointer, block::Height(height)), msg)
+                        let (gate, defer_msg) = if let Some(parent_fp) = &parent_fat_pointer {
+                            let msg = format!("child fp {} / parent fp {} not resolvable yet", fp_brief(&child_fat_pointer), fp_brief(parent_fp));
+                            (bft::admit_fat_pointer(&bft::bft_chain().read().unwrap(), &crosslink_params, &read_state, parent_hash, parent_fp, &child_fat_pointer, block::Height(height)), msg)
                         } else {
                             // known_block() saw the parent but any_chain_block_header() did not;
                             // the two views disagreeing is itself worth seeing in the log.
@@ -4374,7 +4374,15 @@ pub fn sync(
                             // re-check next tick rather than dropping and re-downloading it.
                             None => Err(("crosslink", BlockVerifyError { msg: defer_msg, misbehavior_score: 0 }, true)),
                             // Permanent, per the gate's own documentation. Drop it.
-                            Some(crate::CrosslinkVerdict::Reject) => Err(("crosslink", BlockVerifyError { msg: "fat pointer regressed, is too early, or does not carry a valid certificate".to_string(), misbehavior_score: 0 }, false)),
+                            Some(crate::CrosslinkVerdict::Reject) => {
+                                let msg = match &parent_fat_pointer {
+                                    Some(parent_fp) if bft::names_parents_tfc_with_other_bytes(parent_fp, &child_fat_pointer) => {
+                                        "fat pointer names its parent's TFC with other bytes than its parent's pointer"
+                                    }
+                                    _ => "fat pointer regressed, is too early, or does not carry a valid certificate",
+                                };
+                                Err(("crosslink", BlockVerifyError { msg: msg.to_string(), misbehavior_score: 0 }, false))
+                            }
                             // `pos_payout` travels with the block to `Chain::push`: the gate is the
                             // only place that resolves the certificate and what it finalizes.
                             Some(crate::CrosslinkVerdict::Accept { pos_payout }) => {
