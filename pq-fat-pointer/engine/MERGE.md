@@ -38,6 +38,45 @@ For short iterations use two eight-signature fixtures with different
 heights. The CLI takes alternating public and proof paths when proving
 and just the public paths in the same order when verifying.
 
+## Parallel first writes on Linux
+
+In the [paired test of two eight-signature votes](../measurements/merge-pages-2x8.csv),
+the [page initialization change](vm-pages.patch) reduced median parent
+proving time by 14.5%. The engine writes one element near the start of
+each 2 MiB region before separate workers fill stripes across the VM
+witness and the bus product trees. This spreads page faults across
+workers on Linux x86-64. The full column and tree fills still write
+every value. The change has no effect on proof validity or serialization.
+
+| Median of 36 fresh processes per build | Reference `86e4fa06` | Parallel first writes |
+| --- | ---: | ---: |
+| Parent proving including child checks | 342.48 ms | 292.80 ms |
+| Proving through parent self-check | 353.37 ms | 305.96 ms |
+| Process including setup, I/O and exit | 404.30 ms | 357.48 ms |
+| Independent verification after setup | 12.70 ms | 12.79 ms |
+| Prover peak RSS | 729.1 MiB | 729.0 MiB |
+| Prover minor page faults | 6,481.5 | 5,314.5 |
+
+The Linux KVM guest had 16 vCPUs and each process ran with an 8 GiB
+address-space limit. Both builds used child profile 1 and the same
+two precomputed proofs. The order alternated each pass. The new build
+proved faster in 36 of 36 pairs. All 72 certificates were byte-identical
+(303,898 bytes) and each passed verification in a separate process.
+The largest peak RSS was 759,052 KiB. The two inputs here each have
+eight signatures. The full-size run below predates this optimization.
+
+To reproduce, save the reference executable separately, build the new
+engine and use the small fixtures from the [rate sweep](RATES.md#reproduce-the-rate-sweep).
+The paired benchmark uses GNU time.
+
+```sh
+for h in 10 11; do
+  target/release/crosslink-engine flat prove /tmp/rec-$h.batch /tmp/rec-$h.proof
+done
+./bench-merge-pairs.py --passes 36 --reference /path/to/reference \
+  /tmp/rec-10.public /tmp/rec-10.proof /tmp/rec-11.public /tmp/rec-11.proof > /tmp/pairs.csv
+```
+
 ## CLWHIR02 measurements
 
 For current small-fixture measurements, profile selection and the reusable
