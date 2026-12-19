@@ -361,11 +361,11 @@ requirement = """
 Rule L1. Unless B4 applies, when the best tip changes, take the common ancestor of its cited
 snapshot and the block sigma steps behind the new tip. Set fin to that candidate if it descends
 from or equals fin. Otherwise keep fin, including when the tip stays put or has no pointer."""
-assumptions = ["BFT is active throughout the checked history. B4 freezes fin separately."]
+assumptions = ["The fork-choice model and ForkChoice traces assume active BFT. BftFinality traces carry the conflict evidence."]
 proof = """
 TLC checks exact updates on the bounded tree under two reorganization limits. A frozen
-marker and an update from a losing branch must fail. Replay uses the actual selected chain,
-even when the selection violates F2."""
+marker and an update from a losing branch must fail. Replay checks the actual selected chain.
+At an irreversible conflict, the marker freezes on that admission and stays fixed on restart."""
 limitation = """
 Replay needs a genesis capture and skips initialization. It shares TFC snapshot resolution
 with the node. It does not verify certificate validity, hazard reporting, persistence or
@@ -374,13 +374,13 @@ intermediate writes."""
 [property.rule]
 id = "L1"
 kind = "transition"
-depends_on = ["F2", "L3"]
-assumes = ["ValidPaths", "CompletedUpdate", "Initialized", "ValidCitation"]
+depends_on = ["F2", "L3", "B4"]
+assumes = ["ValidPaths", "CompletedUpdate", "Initialized", "ValidCitation", "KnownConflict"]
 
 [property.human_review]
 spec = "formal/consensus/spec/Finality.tla"
 statements = ["LocalFinality"]
-definitions = ["Candidate", "Contains"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit", "Candidate", "Contains"]
 
 [property.correspondence.model]
 title = "Local finality model"
@@ -412,8 +412,10 @@ kind = "behaviour"
 invariant = "ObservedL1"
 claim = """
 Use the snapshot of the actual selected block and recorded sigma to check the exact marker
-after each admission with a defined previous marker."""
-inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions"]
+after each admission with a defined previous marker. Replay both B4 scenarios using the
+paths and the prior conflict record, independently of the current stop flag."""
+inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions",
+           "State writer#trace_finality", "BFT history#participation_rows"]
 
 [[property.correspondence.writer.claims]]
 id = "FC-S003-C03"
@@ -425,6 +427,8 @@ inspect = ["Local finality#cited_snapshot", "Local finality#chain_candidate",
            "State writer#crosslink_update_fin", "State writer#trace_fork"]
 
 [property.artifacts]
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"BFT replay tests" = "formal/fork_choice/traces/test_participation.py"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
 "Model checks" = "formal/fork_choice/check.py"
@@ -726,7 +730,7 @@ depends_on = []
 assumes = []
 
 [property.human_review]
-spec = "formal/fork_choice/spec/BftFinalSnapshot.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["SnapshotMatches"]
 definitions = []
 
@@ -872,7 +876,8 @@ Rule B3. Until B4 applies, sync the chain leading to the BFT-final snapshot and 
 bonds, even when another PoW branch is best."""
 assumptions = []
 proof = """
-Check that the applied snapshot stays available with its stake aggregate and all observed
+Derive whether BFT can continue from the paths and prior stop record. While it can,
+check that the applied snapshot stays available with its stake aggregate and all observed
 bond creation locations on its path. Check that a missing block needed for a pending
 decision enters the decided-block fetch set."""
 limitation = """
@@ -883,12 +888,12 @@ sync. Bond locations establish presence only. Contents and balances require sepa
 id = "B3"
 kind = "implementation_requirement"
 depends_on = ["B1", "B4"]
-assumes = ["ValidPaths", "BondHistory"]
+assumes = ["ValidPaths", "BondHistory", "KnownConflict"]
 
 [property.human_review]
 spec = "formal/consensus/spec/Finality.tla"
 statements = ["RetainsDecision"]
-definitions = ["Contains"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit", "Contains"]
 
 [property.correspondence.model]
 title = "Competing branches and restart"
@@ -949,7 +954,7 @@ assumptions = []
 proof = """
 Compare the paths at the last irreplaceable block. At the exact limit a switch is possible.
 Past it the node must clear its Tenderlink task, retain the conflict hash, accept no new
-decision and preserve fin. Check L1 on active changes with a defined marker."""
+decision and preserve fin. A missing block alone cannot justify stopping."""
 limitation = """
 The task handle and completed decisions are observable proxies for participation. They
 cannot exclude an in-flight signature. The scenarios exercise further mining and successful
@@ -958,13 +963,13 @@ storage. They do not establish mining liveness, operator notification or recover
 [property.rule]
 id = "B4"
 kind = "transition"
-depends_on = ["B1", "F2", "L1"]
+depends_on = ["B1", "F2"]
 assumes = ["ValidPaths", "CompletedUpdate", "KnownConflict"]
 
 [property.human_review]
 spec = "formal/consensus/spec/Finality.tla"
 statements = ["StopsAtLimit"]
-definitions = ["BeyondLimit"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit"]
 
 [property.correspondence.model]
 title = "Competing branches and restart"
@@ -973,7 +978,7 @@ model = "models/Participation.tla"
 configs = [
     "models/B4Baseline.cfg", "models/B4Premature.cfg", "models/B4Continue.cfg",
     "models/B4Task.cfg", "models/B4LostRecord.cfg", "models/B4Resume.cfg",
-    "models/B4Thaw.cfg",
+    "models/B4Thaw.cfg", "models/B4StopWaiting.cfg",
 ]
 
 [[property.correspondence.model.claims]]

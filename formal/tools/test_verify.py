@@ -92,7 +92,12 @@ class FinalityTests(unittest.TestCase):
         self.assertEqual(derived["kind"], "derived_invariant")
         self.assertEqual(set(derived["depends_on"]), {"B1", "L3", "L1", "B4"})
         self.assertIn("LinearDecisions", derived["assumes"])
-        self.assertIn("B4", self.entries["B3"]["rule"]["depends_on"])
+        for name in ("B3", "L1"):
+            self.assertIn("B4", self.entries[name]["rule"]["depends_on"])
+        for name in ("B3", "B4", "L1"):
+            review = self.entries[name]["human_review"]
+            self.assertIn("CanFollowBFT", review["definitions"])
+            self.assertEqual(review["spec"], self.entries["B1"]["human_review"]["spec"])
 
     def test_missing_and_circular_dependencies(self):
         deps = self.entries["F2"]["rule"]["depends_on"]

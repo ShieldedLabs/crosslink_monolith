@@ -70,14 +70,14 @@ def history(text):
             raise ValueError(f"missing decision snapshot at {n}")
         if previous and event != "Decision" and previous["snapshot"] != snapshot:
             raise ValueError(f"snapshot changed without a decision at {n}")
-        target = args[0] if event == "Conflict" else snapshot
-        if target != "-" and target not in paths:
+        confirmed = args[0] if event == "Conflict" else "-"
+        if confirmed != "-" and confirmed not in paths:
             raise ValueError(f"no observed path to conflict at {n}")
         rows.append(dict(sequence=n, event=event, args=args, snapshot=snapshot,
                          path=paths.get(snapshot, []), fin=fin, held=boolean(held),
                          aggregate=boolean(aggregate), required=deposits.get(snapshot, []),
                          bonds=locations(bonds), missing=event == "Need", queued=boolean(queued),
-                         stopped=boolean(stopped), best=paths[best], target=paths.get(target, []),
+                         stopped=boolean(stopped), best=paths[best], confirmed=paths.get(confirmed, []),
                          limit=limit, sigma=sigma, prior=previous["record"] if previous else "-",
                          record=record, task=boolean(task), decided=event == "Decision",
                          before=previous["fin"] if previous else fin, commit=event == "Commit",
@@ -88,12 +88,22 @@ def history(text):
 
 
 def participation_rows(text, rule):
+    rows = history(text)
+    evidence = "path confirmed limit prior"
+    if rule == "L1":
+        updates = [dict(sequence=r["sequence"], oldTip=r["oldTip"], chain=r["best"],
+                        snapshot=r["cited"], sigma=r["sigma"], before=r["before"], after=r["fin"],
+                        **{k: r[k] for k in evidence.split()})
+                   for r in rows if r["commit"] and r["before"] != "-"]
+        if not updates:
+            raise ValueError("no admissions with a defined previous marker for L1")
+        return updates
     fields = {
         "B2": "fin path",
-        "B3": "stopped path held aggregate required bonds missing queued",
-        "B4": "best target limit prior record stopped task decided before fin commit oldTip cited sigma",
+        "B3": evidence + " best held aggregate required bonds missing queued",
+        "B4": evidence + " best record stopped task decided before fin",
     }[rule].split()
-    return [{k: row[k] for k in ["sequence", *fields]} for row in history(text)]
+    return [{k: row[k] for k in ["sequence", *fields]} for row in rows]
 
 
 def contract(text, log, scene):

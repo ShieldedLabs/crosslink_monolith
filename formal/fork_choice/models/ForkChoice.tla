@@ -104,7 +104,9 @@ F2 ==
     BestChain(Path(last.tip), Path(last.arrival), Work(last.arrival) > Work(last.tip),
               last.marker, ReorgLimit, best)
 
+\* This model assumes active BFT. Participation explores conflicts.
 L1 ==
-    last.arrival = "G" \/
-    LocalFinality(last.tip, Path(best), Tree[best].snapshot, Sigma, last.marker, fin)
+    LET active == [prior |-> "-", path |-> <<>>, confirmed |-> <<>>, limit |-> ReorgLimit]
+    IN last.arrival = "G" \/
+       LocalFinality(last.tip, Path(best), Tree[best].snapshot, Sigma, last.marker, fin, active)
 ===========================================================================

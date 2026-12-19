@@ -68,10 +68,32 @@ class B3(Replay):
         self.check(PREFIX + need, True)
         self.check(PREFIX + need.replace("1:1 true", "1:1 false"))
 
+    def test_false_stop_cannot_excuse_lost_bonds(self):
+        self.check(PREFIX.replace(f"| {A} {G} {B} true true 1:1 false false",
+                                  f"| {A} {G} {B} true true - false true"))
 
-class B4(Replay):
+
+class L1(Replay):
     def test_active_marker_obeys_l1(self):
         self.check(PREFIX.replace(f"Commit {A} {H} -", f"Commit {A} {H} {H}"))
+
+    def test_stop_is_derived_at_the_boundary_and_after_restart(self):
+        # An earlier decision is cited on the very admission that triggers B4.
+        cited = STOP.replace(f"Commit {X} {A} -", f"Commit {X} {A} {H}")
+        self.check(PREFIX + cited + RESTART + MINE, True)
+        self.check(PREFIX + cited.replace(f"| {X} {G}", f"| {X} {H}"))
+        self.check(TRACE.replace(MINE, MINE.replace(f"| {Y} {G}", f"| {Y} {H}")))
+
+    def test_false_stop_does_not_excuse_a_frozen_marker(self):
+        step = PREFIX.replace(f"Commit {A} {H} -", f"Commit {A} {H} {H}")
+        self.check(step.replace("false false true -", "false true false -"))
+
+
+class B4(Replay):
+    def test_missing_block_alone_does_not_stop_bft(self):
+        need = f"Need {X} | {A} {G} {B} true true 1:1 true false true -\n"
+        self.check(PREFIX + need, True)
+        self.check(PREFIX + need.replace("true false true -", "true true false -"))
 
     def test_boundary_restart_and_freeze(self):
         self.check(TRACE, True)

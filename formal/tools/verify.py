@@ -462,6 +462,8 @@ def execute(tier, property_id="NET-S001"):
             run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
                           out / "recorder-mutations"])
+        if rule == "L1":
+            run_participation_checks(directory, run, out, rows, tier, rule)
         if rule in ("F1", "F2", "L1") and tier in ("medium", "all"):
             captures = run_writer_checks(directory, run, out, rows)
             traces = directory / "traces"
@@ -516,6 +518,7 @@ def run_fork_choice(prop, run, out):
         "Bond": "Detect a missing bond on the decided branch",
         "Aggregate": "Detect a missing stake aggregate",
         "SkipFetch": "Detect a missing decided-block request",
+        "StopWaiting": "Detect treating a missing block as an irreversible conflict",
         "Premature": "Detect stopping at exactly the reorganization limit",
         "Continue": "Detect continuing after an irreversible conflict",
         "Task": "Detect a surviving Tenderlink task",
@@ -628,6 +631,9 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
         ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
         ("parked", "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"),
     ):
+        if rule == "L1" and scene == "fork":
+            # The first marker appears on the last admission. No L1 step follows.
+            continue
         path = out / (scene + ".trace")
         if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
                extra={"BFT_FINALITY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},

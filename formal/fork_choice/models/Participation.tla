@@ -2,7 +2,7 @@
 EXTENDS Finality
 CONSTANT Fault
 VARIABLES phase, best, path, fin, stopped, task, record, held, aggregate,
-          bonds, queued, prior, before, target, decided
+          bonds, queued, prior, before, confirmed, decided
 
 \* G and H are common. The BFT decisions name G, H, then B.
 \* A and B are siblings. Replacing two blocks is possible, three is not.
@@ -18,7 +18,7 @@ Init ==
     /\ stopped = FALSE /\ task = TRUE /\ record = "-"
     /\ held = TRUE /\ aggregate = TRUE /\ bonds = <<"bond">>
     /\ queued = FALSE /\ prior = "-" /\ before = "G"
-    /\ target = path /\ decided = FALSE
+    /\ confirmed = <<>> /\ decided = FALSE
 
 \* Simulate a completed step. Each event supplies the next chain, decision
 \* path and citation. A delayed decision can be waiting for a missing block.
@@ -29,9 +29,10 @@ Step(kind, chain, snapshots, citation, drop) ==
         advance == (citation # "-" /\ fin = "G") \/ citation = "B"
     IN /\ phase' = kind /\ best' = chain /\ path' = snapshots
        /\ prior' = record /\ before' = fin
-       /\ target' = IF kind = "Conflict" THEN Right ELSE snapshots
-       /\ decided' = (kind \in {"Common", "Decision"} \/ (Fault = "Resume" /\ restart))
-       /\ stopped' = CASE Fault = "Premature" /\ kind = "Boundary" -> TRUE
+       /\ confirmed' = IF kind = "Conflict" THEN Right ELSE <<>>
+       /\ decided' = (kind \in {"Common", "Decision", "Fetched"} \/ (Fault = "Resume" /\ restart))
+       /\ stopped' = CASE Fault = "StopWaiting" /\ kind = "Need" -> TRUE
+                       [] Fault = "Premature" /\ kind = "Boundary" -> TRUE
                        [] Fault = "Continue" /\ drop -> FALSE
                        [] OTHER -> off
        /\ task' = (~off \/ (Fault = "Task" /\ drop))
@@ -44,14 +45,16 @@ Step(kind, chain, snapshots, citation, drop) ==
        /\ aggregate' = (held' /\ ~(Fault = "Aggregate" /\ kind = "Boundary"))
        /\ bonds' = IF ~held' \/ (Fault = "Bond" /\ kind = "Boundary")
                    THEN <<>> ELSE <<"bond">>
-       /\ queued' = (kind = "Need" /\ Fault # "SkipFetch")
+       /\ queued' = (kind \in {"Need", "Wait"} /\ Fault # "SkipFetch")
 
 Next ==
     CASE phase = "Start" -> Step("Common", Left, Common, "-", FALSE)
       [] phase = "Common" ->
           \/ Step("Decision", Left, Right, "-", FALSE)
           \/ Step("Need", Over, Common, "-", FALSE)
-      [] phase = "Decision" ->
+          \/ Step("Wait", Left, Common, "-", FALSE)
+      [] phase = "Wait" -> Step("Fetched", Left, Right, "-", FALSE)
+      [] phase \in {"Decision", "Fetched"} ->
           \E cite \in {"-", "H"} : Step("Boundary", Edge, Right, cite, FALSE)
       [] phase = "Boundary" ->
           \/ Step("Switch", Append(Right, "B2"), Right, "B", FALSE)
@@ -60,8 +63,10 @@ Next ==
       [] phase \in {"Drop", "Conflict"} -> Step("Restart", best, path, "-", FALSE)
       [] phase = "Restart" -> Step("Mine", Append(best, "A4"), path, "H", FALSE)
       [] OTHER -> UNCHANGED <<phase, best, path, fin, stopped, task, record, held,
-                              aggregate, bonds, queued, prior, before, target, decided>>
+                              aggregate, bonds, queued, prior, before, confirmed, decided>>
 
-B3 == RetainsDecision(stopped, path, held, aggregate, <<"bond">>, bonds, phase = "Need", queued)
-B4 == StopsAtLimit(best, target, Limit, prior, record, stopped, task, decided, before, fin)
+Evidence == [path |-> path, confirmed |-> confirmed, prior |-> prior, limit |-> Limit]
+
+B3 == RetainsDecision(best, Evidence, held, aggregate, <<"bond">>, bonds, phase \in {"Need", "Wait"}, queued)
+B4 == StopsAtLimit(best, Evidence, record, stopped, task, decided, before, fin)
 ========================================================================

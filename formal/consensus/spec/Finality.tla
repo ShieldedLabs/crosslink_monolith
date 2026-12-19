@@ -47,6 +47,41 @@ InitialFinality(bestHeight, h2, blockAtH1, previous, fin) ==
     ELSE /\ blockAtH1 # "-"
          /\ fin = blockAtH1
 
+\* ## B1. The newest decided TFC names its snapshot by the parent hash of
+\* its first carried PoW header. For chain-derived genesis this is h1.
+\* The chain reader and the published tip must identify the same block,
+\* even if it is off the best chain. Compare exact hashes.
+SnapshotMatches(newestTFC, firstParent, chainSnapshot, publishedTFC, publishedSnapshot) ==
+    /\ chainSnapshot = firstParent
+    /\ publishedTFC = newestTFC
+    /\ publishedSnapshot = firstParent
+
+\* ## When can the node follow BFT?
+\*
+\* Compare both paths at the last block the node cannot replace, or
+\* at the required block itself if it is older. Exactly limit is allowed.
+BeyondLimit(best, path, limit) ==
+    IF Len(path) = 0 \/ Len(best) <= limit THEN FALSE
+    ELSE LET floor == Len(best) - limit
+             i == IF Len(path) < floor THEN Len(path) ELSE floor
+         IN best[i] # path[i]
+
+\* Use the node's evidence before checking its response. The applied
+\* snapshot path (B1) stays distinct from the path to a block confirmed
+\* for a pending decision. A fetch request supplies no confirmed path.
+\* A previous stop survives restart until the node resynchronizes.
+BlockingBlock(best, bft) ==
+    IF bft.prior # "-" THEN bft.prior
+    ELSE IF BeyondLimit(best, bft.path, bft.limit) THEN bft.path[Len(bft.path)]
+    ELSE IF BeyondLimit(best, bft.confirmed, bft.limit)
+         THEN bft.confirmed[Len(bft.confirmed)]
+         ELSE "-"
+
+\* TRUE includes waiting for a missing block. Each proposal still has
+\* to pass the voting rules. The observed stop flag is an output of B4.
+CanFollowBFT(best, bft) ==
+    BlockingBlock(best, bft) = "-"
+
 \* ## L1. Advance an initialized marker while B4 does not apply
 \*
 \* A valid cited snapshot lies on the selected chain. Its common ancestor
@@ -60,8 +95,9 @@ Candidate(chain, snapshot, sigma) ==
 \* Use the actual selected chain even when selection itself was incorrect.
 \* Only a change of tip with a citation can advance fin. If the candidate
 \* does not extend the old marker, retain it. This checks the marker only.
-LocalFinality(oldTip, chain, snapshot, sigma, before, after) ==
-    IF oldTip = chain[Len(chain)] \/ snapshot = "-" THEN after = before
+LocalFinality(oldTip, chain, snapshot, sigma, before, after, bft) ==
+    IF ~CanFollowBFT(chain, bft) THEN after = before
+    ELSE IF oldTip = chain[Len(chain)] \/ snapshot = "-" THEN after = before
     ELSE LET n == Candidate(chain, snapshot, sigma)
              extends == Contains(SubSeq(chain, 1, n), before)
          IN after = IF extends THEN chain[n] ELSE before
@@ -77,37 +113,24 @@ FinalizedAncestor(fin, path) ==
 
 \* ## B3. Retain the decided branch and seek missing inputs
 \*
-\* The newest applied snapshot must remain available with its aggregate
-\* and the bonds created on its path. A missing input of a pending decision
-\* must enter the decided-block fetch set. Delivery requires a willing peer.
-RetainsDecision(stopped, path, held, aggregate, required, bonds, missing, queued) ==
-    IF stopped THEN TRUE
-    ELSE /\ missing => queued
-         /\ Len(path) > 0 =>
-             /\ held
-             /\ aggregate
-             /\ \A i \in 1..Len(required) : Contains(bonds, required[i])
+\* Keep the applied snapshot, its aggregate and the bonds on its path.
+\* While waiting for a pending decision's missing input, queue the fetch.
+RetainsDecision(best, bft, held, aggregate, required, bonds, missing, queued) ==
+    CanFollowBFT(best, bft) =>
+        /\ missing => queued
+        /\ Len(bft.path) > 0 =>
+            /\ held
+            /\ aggregate
+            /\ \A i \in 1..Len(required) : Contains(bonds, required[i])
 
-\* ## B4. Stop BFT when following the decision becomes impossible
+\* ## B4. Stop BFT at an irreversible conflict
 \*
-\* Compare both paths at the last block the node cannot replace, or
-\* at the required block itself if it is older. Exactly limit is allowed.
-BeyondLimit(best, path, limit) ==
-    IF Len(path) = 0 \/ Len(best) <= limit THEN FALSE
-    ELSE LET floor == Len(best) - limit
-             i == IF Len(path) < floor THEN Len(path) ELSE floor
-         IN best[i] # path[i]
-
-\* A previously recorded stop survives restart. Otherwise the required
-\* path ends at the applied snapshot or a confirmed missing ancestor.
-\* A stopped node accepts no new decision and keeps no Tenderlink task.
-\* Its PoW tip can move. Its local marker cannot, even on the drop step.
-StopsAtLimit(best, path, limit, prior, record, stopped, task, decided, before, after) ==
-    IF prior # "-" \/ BeyondLimit(best, path, limit)
-    THEN /\ stopped /\ ~task /\ ~decided
-         /\ record = (IF prior # "-" THEN prior ELSE path[Len(path)])
-         /\ after = before
-    ELSE /\ ~stopped /\ record = "-"
+\* Check the stop and its recorded cause. Preserve fin even on the step
+\* that first discovers the conflict. The PoW tip may keep moving.
+StopsAtLimit(best, bft, record, stopped, task, decided, before, after) ==
+    /\ record = BlockingBlock(best, bft)
+    /\ IF CanFollowBFT(best, bft) THEN ~stopped
+       ELSE stopped /\ ~task /\ ~decided /\ after = before
 
 \* ## L2. Publish and recover a marker
 \*

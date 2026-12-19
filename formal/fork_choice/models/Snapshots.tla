@@ -1,5 +1,5 @@
 ----------------------------- MODULE Snapshots -----------------------------
-EXTENDS BftFinalSnapshot, Sequences, Naturals
+EXTENDS Finality
 CONSTANT Fault
 VARIABLES history, index, event, newest, chainSnapshot, publishedTFC, publishedSnapshot
 

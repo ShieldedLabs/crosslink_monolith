@@ -160,8 +160,10 @@ def transitions(text, rule, activation=None):
             snapshot = snapshots[selected]
             if snapshot != "-" and snapshot not in chain:
                 raise ValueError(f"unresolved or off-chain snapshot at observation {number}")
+            # ForkChoice 2 assumes active BFT. BftFinality captures the actual conflict evidence.
             rows.append(dict(sequence=int(number), oldTip=old, chain=chain, snapshot=snapshot,
-                             sigma=sigma, before=before, after=after))
+                             sigma=sigma, before=before, after=after,
+                             path=[], confirmed=[], limit=limit, prior="-"))
         old, before = selected, after
     if rule == "L3" and not any(r["height"] >= h2 for r in rows):
         raise ValueError("trace never reaches activation on the best chain")
@@ -282,10 +284,11 @@ def replay(text, rule="F1", process_only=False, activation=None):
         raise ValueError("--process-only applies only to L2")
     if activation is not None and rule != "L3":
         raise ValueError("activation parameters apply only to L3")
-    if rule in ("B2", "B3", "B4"):
+    if rule in ("B2", "B3", "B4") or (rule == "L1" and text.startswith("BftFinality ")):
         from participation import participation_rows
         rows = participation_rows(text, rule)
-        module, config = "ParticipationReplay", rule + ".cfg"
+        module = "TransitionReplay" if rule == "L1" else "ParticipationReplay"
+        config = rule + ".cfg"
     elif rule == "B1":
         rows = snapshot_rows(text)
         module, config = "SnapshotReplay", "B1.cfg"
@@ -311,10 +314,8 @@ def replay(text, rule="F1", process_only=False, activation=None):
     records = ["[" + ", ".join(f"{k} |-> {literal(v)}" for k, v in row.items()) + "]"
                for row in rows]
     with tempfile.TemporaryDirectory() as tmp:
-        # The decision and B1 checks have their own review files.
-        if rule in ("Decision", "B1"):
-            spec = HERE.parent / "spec" / ("DecisionIndependence.tla" if rule == "Decision"
-                                           else "BftFinalSnapshot.tla")
+        if rule == "Decision":
+            spec = HERE.parent / "spec" / "DecisionIndependence.tla"
         else:
             spec = HERE.parents[1] / "consensus/spec/Finality.tla"
         for path in [spec, HERE / (module + ".tla"), HERE / config]:

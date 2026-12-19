@@ -83,7 +83,8 @@ def decision_coverage(states):
 def participation_coverage(states):
     reached = {(s["phase"], s["fin"]) for s in states}
     for phase, marker in (("Boundary", "H"), ("Switch", "B"), ("Drop", "G"),
-                          ("Need", "G"), ("Conflict", "G"), ("Restart", "H"), ("Mine", "G")):
+                          ("Wait", "G"), ("Fetched", "G"), ("Need", "G"),
+                          ("Conflict", "G"), ("Restart", "H"), ("Mine", "G")):
         if (phase, marker) not in reached:
             raise ValueError(f"Missing BFT witness: {phase} with fin {marker}")
     print("Reached the exact limit, a switch, both stops, restart and continued mining.")
@@ -105,7 +106,7 @@ def check(config):
     print(result.stdout)
     case = config.removeprefix(rule)
     if case in ("Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
-                "Premature", "Continue", "Task", "LostRecord", "Resume", "Thaw",
+                "Premature", "StopWaiting", "Continue", "Task", "LostRecord", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
                 "Early", "Async", "IgnoreError", "WrongHash", "Forget",
                 "WaitForTFC", "WrongBranch", "Reset", "Switch", "Finalize", "Clear",

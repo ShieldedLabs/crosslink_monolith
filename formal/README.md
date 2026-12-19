@@ -2,8 +2,7 @@
 
 ## Consensus specification
 
-Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2, L1–L3 and B2–B4.
-[B1](fork_choice/spec/BftFinalSnapshot.tla) defines the snapshot those BFT checks use.
+Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2, L1–L3 and B1–B4.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
 
@@ -183,6 +182,9 @@ Use `--tier` to select checks within a property. For F1, F2 and L1, use these ti
 | `--tier medium` | Recorder, three binary scenarios, trace contracts, replay regressions and TLC |
 | `--tier extensive` | Four source mutations of the Rust recorder in disposable copies |
 | `--tier all` | Default. Run every group, ending with replay of the three writer traces. |
+
+L1 also replays the two BFT conflict scenarios. These check the marker on the admission that
+exceeds the reorganization limit and on later admissions, including after a restart.
 
 See [Capture and replay](fork_choice/README.md#capture-and-replay) for standalone node traces.
 

@@ -1,5 +1,5 @@
 ------------------------- MODULE SnapshotReplay -------------------------
-EXTENDS BftFinalSnapshot, Sequences, Naturals
+EXTENDS Finality
 CONSTANT Rows
 VARIABLE row
 

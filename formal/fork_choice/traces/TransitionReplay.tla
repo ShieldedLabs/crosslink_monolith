@@ -14,5 +14,5 @@ ObservedF2 ==
 
 ObservedL1 ==
     LET r == Rows[row]
-    IN LocalFinality(r.oldTip, r.chain, r.snapshot, r.sigma, r.before, r.after)
+    IN LocalFinality(r.oldTip, r.chain, r.snapshot, r.sigma, r.before, r.after, r)
 ==========================================================================

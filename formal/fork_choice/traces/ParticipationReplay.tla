@@ -12,13 +12,10 @@ ObservedB2 ==
 
 ObservedB3 ==
     LET r == Rows[row]
-    IN RetainsDecision(r.stopped, r.path, r.held, r.aggregate, r.required, r.bonds,
+    IN RetainsDecision(r.best, r, r.held, r.aggregate, r.required, r.bonds,
                        r.missing, r.queued)
 
 ObservedB4 ==
     LET r == Rows[row]
-    IN /\ StopsAtLimit(r.best, r.target, r.limit, r.prior, r.record, r.stopped,
-                       r.task, r.decided, r.before, r.fin)
-       /\ (r.commit /\ ~r.stopped /\ r.before # "-" =>
-              LocalFinality(r.oldTip, r.best, r.cited, r.sigma, r.before, r.fin))
+    IN StopsAtLimit(r.best, r, r.record, r.stopped, r.task, r.decided, r.before, r.fin)
 ==========================================================================

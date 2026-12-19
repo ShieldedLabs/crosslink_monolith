@@ -23,8 +23,12 @@ Init ==
                 -> fin = "A"
           [] Fault = "Beyond" /\ path = <<"G","H">> /\ best = <<"G","H","A">>
                 -> fin = "A"
-          [] stopped -> fin = before
-          [] OTHER -> LocalFinality("-", best, cited, sigma, before, fin)
+          [] OTHER ->
+               \* Abstract any previous stop by its recorded block. This
+               \* induction step ranges over both outcomes of B4.
+               LET bft == [prior |-> IF stopped THEN "conflict" ELSE "-",
+                           path |-> path, confirmed |-> <<>>, limit |-> Len(best)]
+               IN LocalFinality("-", best, cited, sigma, before, fin, bft)
 
 \* Each initial state is an entire step. An unchanged tip is covered by
 \* the no-citation case, which also preserves the marker.

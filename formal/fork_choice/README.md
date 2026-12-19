@@ -8,7 +8,7 @@
 | FC-S004 · L2 | [DurableFinality][spec] | Was fin durable before publication and recovered on restart? |
 | FC-S005 · L3 | [InitialFinality][spec] | Did fin first appear at h2 and identify the selected chain's h1 block? |
 | FC-S006 · F2 and L1 | [DecisionOnly](spec/DecisionIndependence.tla) | Did a BFT decision alone leave best and fin unchanged? |
-| FC-S008 · B1 | [SnapshotMatches](spec/BftFinalSnapshot.tla) | Do both BFT readers report the newest TFC's snapshot? |
+| FC-S008 · B1 | [SnapshotMatches][spec] | Do both BFT readers report the newest TFC's snapshot? |
 | FC-S009 · B2 | [FinalizedAncestor][spec] | Is fin on the path to the snapshot? |
 | FC-S010 · B3 | [RetainsDecision][spec] | Is the decided branch available with its bonds? |
 | FC-S011 · B4 | [StopsAtLimit][spec] | Did the node stop BFT and freeze fin at the right time? |
@@ -40,9 +40,9 @@ never call the model's `SwitchTo` or `Advance` operators.
 - L1 uses the selected tip even if F2 failed. On a tip change, the candidate is the earlier of
   the cited snapshot and the block sigma steps behind the tip. Both lie on the selected path
   by assumption. The old finalized hash must occur on the prefix ending at the candidate
-  for an advance. L1 replay starts with the first already-defined marker. It checks the
-  marker update only while BFT is active. Hazard reporting, activation, persistence and
-  the B4 freeze are outside this check.
+  for an advance. L1 replay starts with the first already-defined marker. The fork-choice
+  trace assumes active BFT. The BFT history also checks the freeze when B4 applies.
+  Hazard reporting, activation and persistence have separate review boundaries.
 
 ## Durable local finality
 
@@ -238,16 +238,34 @@ Suppose the reorganization limit is two blocks and the newest held TFC names B.
   including across restart. The [model](models/Participation.tla) also covers discovering
   the conflict when a peer supplies a missing block for a pending decision.
 
-### Replay B2–B4
+### When can the node follow BFT?
+
+[CanFollowBFT][spec] decides whether B3 and L1 apply. B4 checks the node's response
+against the same result. The current stop flag is an output to check.
+
+| Evidence | B3 and L1 | B4 |
+| --- | --- | --- |
+| A block is missing and no conflict is established | Fetch it. Apply L1 normally. | Stay active. |
+| Switching would replace exactly the allowed number of blocks | Retain the branch and apply L1. | Stay active. |
+| A known required block is past the limit | Freeze fin on this step. | Stop BFT. |
+| A previous stop is recorded | Keep fin frozen. | Remain stopped across restart. |
+
+The applied snapshot and a block fetched for a pending decision can differ. The latter can
+establish a conflict without replacing the B1 snapshot. A node waiting for data still has
+to validate a proposal before voting.
+
+### Replay B2–B4 and L1
 
 Use a fresh absolute `BFT_FINALITY_TRACE` path from genesis through all restarts of one
 database. The [writer][participation-probe] records startup, admissions, decisions, missing
 blocks and confirmed conflicts. Capture small test histories. Each observation can enumerate
 the branch's bonds. The [adapter](traces/participation.py) rebuilds paths from admissions
-and compares them with the harness log. It retains the discarded branch for B2 and B4.
+and compares them with the harness log. It retains discarded branches across restarts.
+Use L1 on a history containing an admission with a previously defined marker.
 
 ```sh
 python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule B4
+python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule L1
 ```
 
 The fixtures create bonds without withdrawals or retargeting. B3 checks creation locations
