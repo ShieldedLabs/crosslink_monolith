@@ -336,10 +336,10 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
     };
 
     // A verification costs about as much as a step, so a tree's proof is verified when the tree has
-    // caught up with the chain, not after every step.
-    let check = |running: &mut Running| {
+    // caught up with the chain or is two leaves past its last verification.
+    let check = |running: &mut Running, caught_up: bool| {
         let n = running.leaves.len();
-        if running.failed || n == running.verified {
+        if running.failed || n == running.verified || (!caught_up && n < running.verified + 2) {
             return;
         }
         let verifying = Instant::now();
@@ -388,13 +388,14 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                                 prove(&mut tfc, &w, &what, Some(&work), Some(&twin));
                                 if !tfc.failed {
                                     audit(&tfc, read_state, seats);
+                                    check(&mut tfc, false);
                                 }
                             }
                         }
                     }
                 }
             } else {
-                check(&mut tfc);
+                check(&mut tfc, true);
             }
         }
 
@@ -425,11 +426,12 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                             prove(&mut pow, &w, &what, Some(&work), Some(&twin));
                             if !pow.failed {
                                 audit(&pow, read_state, seats);
+                                check(&mut pow, false);
                             }
                         }
                     }
                 } else {
-                    check(&mut pow);
+                    check(&mut pow, true);
                 }
             }
         }

@@ -208,7 +208,7 @@ chain() {
 }
 
 run() {
-  T0=$(date +%s); DEADLINE=$(( T0 + CAP - 14 ))   # the rest is for teardown and the log scan
+  T0=$(date +%s); DEADLINE=$(( T0 + CAP - 12 ))   # the rest is for teardown and the log scan
   [ -f "$SNAP/READY" ] || { echo "no snapshot: run $0 chain until it prints READY"; exit 2; }
   PROVE=${PROVE:-1}   # PROVE=0: the same network without the prover, to time BFT alone.
   # IN_RUN=1: node 0 builds the parameters inside the run, in an empty folder of its own.
@@ -225,13 +225,14 @@ run() {
     prover=""; [ "$n" = 0 ] && [ "$PROVE" != 0 ] && prover="zkp_prover_params = \"$(win "$PARAMS")\""
     render "$RUN" $n "$(peers_for $n)" "$prover"; start_node "$RUN" $n
   done
+  for n in $NODES; do wait_rpc $n || break; done
+  # Read once node 0 answers RPC: before its subshell has exec'd zebrad, the Windows pid is the shell's.
   WINPID=$(cat "/proc/$(cat "$RUN/node0.pid")/winpid" 2>/dev/null)
   ( peak=0; while :; do
       kb=$(tasklist //FI "PID eq $WINPID" //FO CSV //NH 2>/dev/null | awk -F'","' '{gsub(/[^0-9]/,"",$5); print $5}')
       [ -n "$kb" ] && [ "$kb" -gt "$peak" ] && { peak=$kb; echo "$peak" > "$RUN/node0.peak_kb"; }
       sleep 1
     done ) & SAMPLER=$!
-  for n in $NODES; do wait_rpc $n || break; done
   say "nodes up in $(( $(date +%s) - T0 )) s at tip $(tip 0)"
   # PoW never pauses once stake is placed (DILATED_REGTEST.md): a block every PACE seconds.
   PACE=${PACE:-0.5}
