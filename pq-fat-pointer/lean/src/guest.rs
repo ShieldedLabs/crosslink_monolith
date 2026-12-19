@@ -17,6 +17,7 @@ use zkdsl_compiler::{compile, parse_with_replacements};
 pub fn unified_guest() -> &'static Program {
     static GUEST: OnceLock<Program> = OnceLock::new();
     GUEST.get_or_init(|| {
+        let _ = BENCH_MODE.get_or_init(|| false);
         // A guess at the guest's own size: right, it compiles once; wrong, one more round.
         let mut guess = 18;
         for _ in 0..8 {
@@ -50,16 +51,25 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
     }
     replacements.insert("GROUP_PLACEHOLDER".into(), crate::GROUP.to_string());
     replacements.insert("GROUPS_PLACEHOLDER".into(), crate::GROUPS.to_string());
-    let source = [
-        include_str!("../guest/recursion.py"),
-        include_str!("../guest/compress.py"),
-        include_str!("../guest/calls.py"),
-        include_str!("../guest/wots.py"),
-        include_str!("../guest/blincs.py"),
-        include_str!("../guest/seat.py"),
-        include_str!("../guest/tree.py"),
-    ]
-    .join("\n");
+    let source = if *BENCH_MODE.get_or_init(|| false) {
+        [
+            include_str!("../guest/recursion.py"),
+            include_str!("../guest/keccak_blincs.py"),
+            include_str!("../guest/keccak_tree.py"),
+        ]
+        .join("\n")
+    } else {
+        [
+            include_str!("../guest/recursion.py"),
+            include_str!("../guest/compress.py"),
+            include_str!("../guest/calls.py"),
+            include_str!("../guest/wots.py"),
+            include_str!("../guest/blincs.py"),
+            include_str!("../guest/seat.py"),
+            include_str!("../guest/tree.py"),
+        ]
+        .join("\n")
+    };
     // `DBG_PLACEHOLDERS=path`: dump the baked guest constants, to read alongside
     // a `DBG_PROF_DUMP` profile (the guest's shape is entirely in these).
     if let Ok(path) = std::env::var("DBG_PLACEHOLDERS") {
@@ -89,3 +99,6 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
     }
     guest
 }
+
+// One program per process, fixed before the first proof or verification.
+pub(crate) static BENCH_MODE: OnceLock<bool> = OnceLock::new();

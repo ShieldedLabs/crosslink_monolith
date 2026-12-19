@@ -50,3 +50,46 @@ and the root file `node-0-WIDTH`.
 
 See [measurements](BENCHMARKS.md), [Clean proofs and their scope](formal/README.md)
 and [upstream source attribution](lean/UPSTREAM.md).
+
+## Keccak benchmark
+
+This experiment replaces the BLINCS hash calls with native Keccak-256,
+including the hash binding the vote to the public key. The key and
+signature formats, tree heights, address layout and WOTS selection rules
+are unchanged. These signatures require their own keys. The benchmark
+guest accepts full participation only, so every strictly positive stake
+is signed. See [benchmark results](BENCHMARKS.md).
+
+To verify the saved 1,024-vote certificate without regenerating keys, run
+from `pq-fat-pointer/lean` with the same pinned sources.
+
+```sh
+cargo run --locked --release -- keccak verify tests/vectors/keccak-1024.public tests/vectors/keccak-1024.proof
+```
+
+To reproduce both runs from `pq-fat-pointer`, generate a batch, independently
+derive its public statement and check the proof against that statement.
+
+```sh
+cd keccak-fixture
+RUSTFLAGS='-C target-cpu=native' RAYON_NUM_THREADS=15 cargo run --release --locked -- 1024 /tmp/k.batch /tmp/expected.public
+cd ../lean
+cargo build --release --locked
+target/release/crosslink-lean keccak prove /tmp/k.batch 1024 64 4 /tmp/k64
+target/release/crosslink-lean keccak prove /tmp/k.batch 1024 32 8 /tmp/k32
+for prefix in /tmp/k64 /tmp/k32; do
+    cmp /tmp/expected.public "$prefix.public"
+    target/release/crosslink-lean keccak verify /tmp/expected.public "$prefix.proof"
+done
+```
+
+The benchmark uses the same BLAKE3 vote identity. Its [signer](keccak-fixture/README.md)
+frames each Keccak input with a 32-byte key, the 64-bit counter and the
+64-bit byte length, both little-endian. The guest checks all 561 calls per
+vote. Each roster leaf hashes the concatenation of 1 as a little-endian
+128-bit integer, the 48-byte key, and the 32-bit positive stake extended
+to 128 bits little-endian. Each branch hashes its two ordered child hashes.
+The verifier binds the roster size and requires every signer bit set with
+all unused bits clear. As with the BLAKE3 prover, the verifier must obtain
+the trusted roster and vote independently. This benchmark variant is outside
+the Clean model.

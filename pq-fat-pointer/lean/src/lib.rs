@@ -177,3 +177,6 @@ fn compression_proof() -> Result<()> {
     calls::job(claim, &group).run(std::env::var_os("PROVE").is_none())?;
     Ok(())
 }
+
+mod keccak_bench;
+pub use keccak_bench::benchmark;

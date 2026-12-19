@@ -57,7 +57,7 @@ pub fn verify_blincs(h: &mut Hints, pk: [u32; 12], identity: Key, sig: &[u8]) ->
     let digest = hash(h, key, &inner, 2 << 54);
     h.push(
         "bbits",
-        digest[..7]
+        digest[..if h.keccak { 8 } else { 7 }]
             .iter()
             .flat_map(|&word| (0..32).map(move |i| u64::from((word >> i) & 1))),
     );

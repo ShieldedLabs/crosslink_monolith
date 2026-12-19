@@ -4,6 +4,9 @@ use pq_statement::{Batch, Statement};
 use std::{env, fs, path::Path, time::Instant};
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "keccak") {
+        return crosslink_lean::benchmark(&args[1..]);
+    }
     let read = |path: &str| -> Result<Batch> { Ok(bincode::deserialize(&fs::read(path)?)?) };
     let start = Instant::now();
     init();

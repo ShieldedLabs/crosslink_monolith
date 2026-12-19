@@ -22,3 +22,61 @@ The same machine ran upstream leanVM 029b584 with
 in 2.12 s (1,105,620 VM steps, 252.5 KiB, 15.065 ms verification,
 5.182 GiB peak). This uses the native Keccak instruction and a different
 signature and public statement.
+
+## Experimental Keccak variant, 1,024 signatures
+
+Both runs prove all 1,024 distinct entries and merge them recursively to
+one certificate on the same 16-vCPU i7-13700HX guest. All votes are for
+the same precommit. Stakes run from 1,024 down to 1. All are positive and
+all sign, so the signed stake is the full 524,800. The guest requires every
+entry to verify and the external verifier requires the full bitmap.
+This specializes the quorum predicate to full participation.
+
+| Schedule | Warm prove | Cold prove | Peak RSS | Root bytes | Warm verify |
+|---|---:|---:|---:|---:|---:|
+| [16 groups of 64 → 4 → 1](measurements/keccak-64.txt) | 46.69 s | 47.07 s | 3.96 GiB | 351,488 | 18.45 ms |
+| [32 groups of 32 → 8 → 1](measurements/keccak-32.txt) | 52.67 s | 53.06 s | 3.51 GiB | 365,464 | 22.48 ms |
+
+Times are one run per shape, with sequential proof jobs and internal CPU
+parallelism. The CLI reads and validates the batch, constructs witnesses,
+proves and verifies every intermediate and final proof. Warm time excludes
+one-time prover initialization and zkDSL compilation. Separate verifier
+processes loaded the 238-byte public statement and one proof. Cold verification
+took 0.42 and 0.55 seconds respectively. Both public files matched the
+independent fixture builder byte for byte.
+
+The first run used 39,052,046 VM steps. Its 16 signature proofs consumed
+40.85 s and the five merges consumed 5.67 s including per-job verification.
+The second run used 43,701,739 VM steps, 41.15 s on signature proofs and
+11.34 s on merges. The smaller batches saved little hashing time and
+needed four extra merges.
+
+### Parallel estimate
+
+For every group of four leaves, take the longest leaf time and add its
+parent time. Take the longest of those paths and add the root time.
+Each job time is the recorded prove time plus its verification. This
+gives **4.93 s for 16 workers** or **4.75 s for 32 workers**. Each worker
+would need the performance of this entire machine. Both are optimistic
+models that omit initialization, witness preparation outside the job timer,
+scheduling, networking, contention and machine variability. Neither is a
+measured five-second result. For the 64-signature layout, ten such workers would need **at least
+5.63 seconds** at these speeds. Even a perfect split of the 45.44 seconds
+of work below the root takes 4.54 seconds. The final 1.08-second root
+job must wait for all of it. This bound applies to this measured tree.
+
+### Scope
+
+The independent signer generated 1,024 genuine keys and signatures in
+74.99 s on 15 threads. Independent scalar validation took 25.73 ms on
+eight threads. Both are excluded. The test batch SHA-256 is
+`64150d6d5d2b2dd7167f16be2678eeb412bb9236d019480d15025978685664e6`.
+Regenerate with the [benchmark instructions](README.md#keccak-benchmark).
+
+There are 574,464 signature-related Keccak invocations, including one
+public-key-specific vote hash per entry. The benchmark changes the roster
+hash as well, and uses an all-signers predicate. It is a measurement of
+BLINCS-style verification with an existing accelerated hash. A future
+native BLAKE3 prover could have a different cost per hash. The voting
+keys, signatures, roster commitment and benchmark proof are incompatible
+with the BLAKE3 path.

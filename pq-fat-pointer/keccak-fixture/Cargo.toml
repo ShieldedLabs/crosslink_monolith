@@ -1,0 +1,12 @@
+[package]
+name = "keccak-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pq-statement = { path = "../statement" }
+bincode = "1.3"
+blake3 = "1.8"
+rayon = "1"
+keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }

@@ -4,6 +4,7 @@ pub(crate) type SubHints = Vec<(&'static str, Vec<F192>)>;
 #[derive(Default)]
 pub(crate) struct Hints {
     pub streams: Vec<(String, Vec<Vec<F192>>)>,
+    pub keccak: bool,
     pub calls: Vec<crate::calls::Call>,
     #[cfg(test)]
     pub direct: bool,

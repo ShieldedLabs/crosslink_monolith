@@ -60,6 +60,15 @@ pub(crate) fn query(
     }
     assert_eq!(flags, 27);
     let key_bytes = key.map(u32::to_le_bytes);
+    if h.keccak {
+        let mut input = [0; 112];
+        input[..32].copy_from_slice(key_bytes.as_flattened());
+        input[32..40].copy_from_slice(&counter.to_le_bytes());
+        input[40..48].copy_from_slice(&u64::from(n).to_le_bytes());
+        input[48..].copy_from_slice(block.map(u32::to_le_bytes).as_flattened());
+        let out = keccak256::hash(&input[..48 + n as usize]);
+        return std::array::from_fn(|i| u32::from_le_bytes(out[4 * i..][..4].try_into().unwrap()));
+    }
     let mut reader = blake3::Hasher::new_keyed(key_bytes.as_flattened().try_into().unwrap())
         .update(&block.map(u32::to_le_bytes).as_flattened()[..n as usize])
         .finalize_xof();
