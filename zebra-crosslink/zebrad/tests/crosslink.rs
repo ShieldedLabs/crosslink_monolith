@@ -965,8 +965,10 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 /// finalizer's hot-key certificate, when a certificate came to name its signers by a bitmap, and
 /// when that bitmap became a fixed 16 bytes with no length before it (the digest checked with
 /// Python's hashlib; the hashes and signatures over the moved TFC bytes recorded from the code),
-/// and when identities and finalizer keys came to derive with BLAKE3 (the digest again checked
-/// with hashlib; the rest recorded from the code). The node then loads the scene, so the pinned bytes are also bytes the node accepts.
+/// when identities and finalizer keys came to derive with BLAKE3, and when the certificate came to
+/// carry a BLINCS cold key's signature (made with fixed randomness, so it repeats) and the
+/// identity to derive from the chain and the intent secret (each time the digest checked with
+/// hashlib, the rest recorded from the code). The node then loads the scene, so the pinned bytes are also bytes the node accepts.
 #[test]
 fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     use zebra_chain::parameters::{testnet::ConfiguredActivationHeights, SlashForkConfig};
@@ -1036,23 +1038,23 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "300e7929a062f83a0a133a589fd44ebf26396080a654c57825c13a9a1b9c1189");
+    assert_eq!(bond_block_hash.to_string(), "205bc740424d7ccc4daf73ad1338a8d60392d3fe1e35963c520f1e72a1005869");
     // Heights 4 to 10; the last is the block citing BFT height 1.
     let recorded_pow = [
-        "29284e4d5a42edf24ed399aac956175ee39b097755cbc818d8eef07f1e6b9591",
-        "7d555047092e78d9f1821e28facff5510377569a484c0311d0d898bddcf3068d",
-        "c40d436112053289cd7347ac9a6295557555938518daf81a3e4cd39d807b9880",
-        "d1da35aa856b01eb5f0902fe7bbca98c36193533071617380a164b3e85257024",
-        "10c49e2a9ff5934b3913371a7c64f94edb47c5069f0b313f048e43d60d2d358d",
-        "3184a852770cd35c4e6b4913592fa04b00c44a0910ce5ae3ac6e73c872193427",
-        "6206103c3a2a33af439d8b58fec971be8d40f7f1dd8a4c6f8d66a407e46fcfc5",
+        "17cea678f9024936f35d8dd130bec3072ef6b6c36b02bc2fd11c5efff56e8e8c",
+        "f51465a0e392a18298a8d00d273579aadaa500d02a7cb3a6c40aef6548c6d1a5",
+        "1d39085325950eda15ceb807b2386c4931923150a063ecad551c4f928b420e4d",
+        "bf11b54ca9516f2015b9f787d7572af739c1e952564cfd058934409eb83d778f",
+        "a3485bb9603c9f8812230f92770cc1098bc1319c8270cb09f216d7be2030f004",
+        "b69ac051ee916ca307ad64471b7a3a9dc93f188909ff6f4b6c2c6e7fe0b94d08",
+        "332307f96e4e145dfe33527be99641e20bc19aa4b4c59a5f9e7f5d2ca70a8cca",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "ca391264eb0007edc23724f4fd62a0531994cf3c37162fbdd9285e086f92f392",
-        "440715b8822dc066ac112be905b4e19544b7d57131557f45101386a1fbee4013",
-        "67d535a44e88fc810b946828c15e0af77fa4bf6924b30e70de9f5f50aee40bb0",
+        "f443aee61de63f28d4d9f5a68256083c116a8b56c7be60bd9142365b251be515",
+        "e0fa10b78ea364209c484ee0b6159f19e47aab87e225a4a1035d62db5976b576",
+        "ab06b5c75e938cffedc8649133c1b364e6d0fcedb470edae2d359e8e877c7619",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
@@ -1063,9 +1065,9 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // the certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
     // signature.
     let recorded_fat_pointers = [
-        "ca391264eb0007edc23724f4fd62a0531994cf3c37162fbdd9285e086f92f39200000000000000000000008000000000000000000000000000000000",
-        "440715b8822dc066ac112be905b4e19544b7d57131557f45101386a1fbee40130100000000000000000000800100000000000000000000000000000001e0275811eb8a7b500961fb949e171e51a3e25964632066b62c18bbf9b9488e1618fd4f35dca248995c780ab5c451dc63703e263e30c5dfa813de0d01757a7805",
-        "67d535a44e88fc810b946828c15e0af77fa4bf6924b30e70de9f5f50aee40bb0020000000000000000000080010000000000000000000000000000000166f52692ec1481bd084cf0e42dc14691d8e9aaaa78992de2585e60500a836d71ebfba67da9ce639bd459f67e0157cc31e71836f330f5097f058181bc1500af0c",
+        "f443aee61de63f28d4d9f5a68256083c116a8b56c7be60bd9142365b251be51500000000000000000000008000000000000000000000000000000000",
+        "e0fa10b78ea364209c484ee0b6159f19e47aab87e225a4a1035d62db5976b576010000000000000000000080010000000000000000000000000000000166508b3f97e3d6b917abfbbe58dc3518a17e23085f5e71df65db994df37556c540b64a771107294c82c80fc1955d0d4ab983c7c0b4f564d14270fb923905b306",
+        "ab06b5c75e938cffedc8649133c1b364e6d0fcedb470edae2d359e8e877c76190200000000000000000000800100000000000000000000000000000001b10a4dba99f891b7ce1332d59f9787e85790b7d002506d329f09f14f58b496cb8779729cd9653c196660fad968b85630af8fd0d0f0dd6c2d78e3c59e7739d502",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest (BLAKE2b-256, personalized "ZcashCLFatPtrHsh", over
@@ -1073,8 +1075,8 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer());
-    assert_eq!(hex(&digest), "de0eb99b4687f69cba27654b29b98fae7adaed6b3321c2da67cddd886d8167c1");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "dafee2effb1996ce8e5d0d501d5df2f4b611521e8ee43db0d3339c3140fe3a6f");
+    assert_eq!(hex(&digest), "deba87d633de75631c82a3e3e5dd28cbe25d41bec0d8dc51e6f17bac18c896ae");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "95fade7ed3f9d86d404b0cee5bc5dfad84419cb034d9fe6626854e68ceafe92d");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -7643,6 +7645,21 @@ fn with_fixture_certificates(
     certified: &mut Vec<PubKeyID>,
     txs: &[Arc<Transaction>],
 ) -> Vec<Arc<Transaction>> {
+    // Sign the certificates this block needs at once, on every core: a fixture's first signature
+    // with given randomness builds BLINCS's small-cache signer, about 0.3 s each.
+    let fixtures: Vec<_> = {
+        let held = FIXTURE_FINALIZERS.lock().unwrap();
+        txs.iter()
+            .filter_map(|tx| tx.staking_action().and_then(|action| action.target_finalizer_address()))
+            .filter(|target| !certified.contains(&target.pub_key))
+            .filter_map(|target| held.iter().find(|keys| keys.identity() == target.pub_key).cloned())
+            .collect()
+    };
+    std::thread::scope(|scope| {
+        for keys in &fixtures {
+            scope.spawn(move || zebrad::crosslink::test_format::test_certify(keys, 0));
+        }
+    });
     let mut out = Vec::with_capacity(txs.len());
     for tx in txs {
         out.push(tx.clone());
@@ -7652,7 +7669,8 @@ fn with_fixture_certificates(
         }
         let fixture = FIXTURE_FINALIZERS.lock().unwrap().iter().find(|keys| keys.identity() == target.pub_key).cloned();
         if let Some(keys) = fixture {
-            let certificate = keys.certify(network.genesis_hash().0, 0).expect("a fixture's keys certify its hot key");
+            assert_eq!(keys.chain_id, network.genesis_hash().0, "fixtures are on the scenes' chain");
+            let certificate = zebrad::crosslink::test_format::test_certify(&keys, 0);
             out.push(hot_key_tx(NetworkUpgrade::current(network, height), certificate));
             certified.push(target.pub_key);
         }
@@ -7679,7 +7697,7 @@ fn hot_key_tx(upgrade: NetworkUpgrade, certificate: zcash_primitives::bft::hot_k
 /// The certificate the cold key of the fixture finalizer named `seed` signs for its Ed25519 hot
 /// key of `key_version` on the chain `chain_id`.
 fn fixture_hot_key_certificate(seed: &[u8], chain_id: [u8; 32], key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
-    zebrad::crosslink::test_format::test_finalizer_keys(seed).certify(chain_id, key_version).expect("a fixture's keys certify its hot keys")
+    zebrad::crosslink::test_format::test_certify(&zebrad::crosslink::test_format::test_finalizer_keys_on(seed, chain_id), key_version)
 }
 
 /// What a scene's second hot-key certificate gets wrong.
@@ -7689,6 +7707,8 @@ enum HotKeyDefect {
     StaleVersion,
     /// A byte of its cold signature is flipped.
     BadColdSignature,
+    /// A byte of its intent commitment (`BLAKE3(r)`) is flipped after the cold key signed it.
+    WrongIntentCommitment,
     /// It names another chain's genesis block.
     WrongChain,
 }
@@ -7721,6 +7741,11 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
                 certificate.cold_signature.body_mut()[7] ^= 1;
                 certificate
             }
+            HotKeyDefect::WrongIntentCommitment => {
+                let mut certificate = fixture_hot_key_certificate(SEED, chain_id, 3);
+                certificate.intent_commitment[0] ^= 1;
+                certificate
+            }
             HotKeyDefect::WrongChain => fixture_hot_key_certificate(SEED, [0xee; 32], 3),
         }
     };
@@ -7732,8 +7757,8 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
         tf.push_instr_load_pow(&block, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason(
             match defect {
-                HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{cfe9}, key_version: 1, in_force: 2 }",
-                HotKeyDefect::BadColdSignature => "its cold signature does not verify",
+                HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{64d6}, key_version: 1, in_force: 2 }",
+                HotKeyDefect::BadColdSignature | HotKeyDefect::WrongIntentCommitment => "its cold signature does not verify",
                 HotKeyDefect::WrongChain => "it names another chain",
             },
             0,
@@ -7743,6 +7768,61 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
     tf.push_instr_expect_node_alive(0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// The kept fixture intent counters (`test_format::FIXTURE_INTENT_COUNTERS`): each fixture's cold
+/// seed and key on regtest's chain, ground afresh, as Rust lines to paste into that table.
+/// `cargo nextest run --cargo-profile release-iter -p zebrad --test crosslink --run-ignored only
+/// --no-capture crosslink_print_fixture_intent_counters`.
+#[test]
+#[ignore]
+fn crosslink_print_fixture_intent_counters() {
+    use zcash_primitives::bft::{hot_key::node_cold_seed, identity::ColdIdentity, scheme::ColdSecretKey};
+    let chain_id = zebrad::crosslink::test_format::test_chain_id();
+    let secrets = zebrad::crosslink::test_format::kept_fixture_secrets();
+    let lines: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = secrets
+            .iter()
+            .map(|secret| {
+                scope.spawn(move || {
+                    let cold_seed = node_cold_seed(secret);
+                    let cold = ColdSecretKey::from_cold_seed(&cold_seed);
+                    let counter = ColdIdentity::derive(&cold_seed, &chain_id, &cold.public_key()).intent_counter;
+                    format!("    ({:?}, {counter}),", <[u8; 8]>::try_from(&secret[..8]).unwrap())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+    });
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// Every kept fixture counter still passes the stamp for its fixture's key, so the table is
+/// current; otherwise fixtures grind (slowly, but to the same identities) and this names the
+/// table to print again.
+#[test]
+fn crosslink_fixture_intent_counters_pass_the_stamp() {
+    use zcash_primitives::bft::{hot_key::node_cold_seed, identity::ColdIdentity, scheme::ColdSecretKey};
+    let chain_id = zebrad::crosslink::test_format::test_chain_id();
+    let secrets = zebrad::crosslink::test_format::kept_fixture_secrets();
+    std::thread::scope(|scope| {
+        for secret in &secrets {
+            scope.spawn(move || {
+                let cold_seed = node_cold_seed(secret);
+                let cold = ColdSecretKey::from_cold_seed(&cold_seed);
+                let kept = zebrad::crosslink::test_format::fixture_intent_counter(secret, chain_id)
+                    .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold.public_key(), counter));
+                assert!(
+                    kept.is_some(),
+                    "no kept counter passes for the fixture secret {}: print FIXTURE_INTENT_COUNTERS again \
+                     (crosslink_print_fixture_intent_counters)",
+                    hex::encode(&secret[..8]),
+                );
+            });
+        }
+    });
 }
 
 #[test]
@@ -7763,6 +7843,16 @@ fn crosslink_hot_key_certificate_with_a_bad_cold_signature_is_refused() {
 #[test]
 fn crosslink_hot_key_certificate_with_a_bad_cold_signature_is_refused_control() {
     hot_key_certificate_scene(function_name!(), HotKeyDefect::BadColdSignature, true);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_with_a_wrong_intent_commitment_is_refused() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongIntentCommitment, false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_with_a_wrong_intent_commitment_is_refused_control() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongIntentCommitment, true);
 }
 
 #[test]
@@ -7916,8 +8006,14 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
             return Vec::new();
         }
         let keys = zebrad::crosslink::test_format::test_finalizer_keys(synthetic_finalizer_seed(finalizers[0].into()).as_bytes());
-        let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, keys.identity().0, 1, hot_public.clone(), &keys.cold_key)
-            .unwrap();
+        assert_eq!(keys.chain_id, chain_id, "fixtures are on the scenes' chain");
+        let certificate = zebrad::crosslink::test_format::test_cold_certificate(
+            chain_id,
+            1,
+            hot_public.clone(),
+            &keys.cold_key,
+            keys.cold_identity.intent_commitment,
+        );
         vec![hot_key_tx(upgrade, certificate)]
     };
     let scene = bft_rounds_scene_with_txs(&mut tf, &[false], 111, &certificate_tx);
@@ -8105,7 +8201,9 @@ fn crosslink_hot_key_certificate_stale_in_the_mempool_does_not_block_a_newer_one
 
 /// The node's own certificate for its hot key of `key_version`, as its control call signs it.
 fn node_hot_key_certificate(chain_id: [u8; 32], key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
-    node_finalizer_keys().certify(chain_id, key_version).expect("the node's keys certify its hot keys")
+    let keys = node_finalizer_keys();
+    assert_eq!(keys.chain_id, chain_id, "the node is on the scenes' chain");
+    zebrad::crosslink::test_format::test_certify(&keys, key_version)
 }
 
 /// The PoW height whose header the BFT genesis of `bft_rounds_scene` carries last: the top of the
@@ -8373,14 +8471,17 @@ fn certificate_signed_by(block: &TFC, height: u64, signers: &[(usize, [u8; 32], 
     FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate }
 }
 
-/// Four identities, each the hash of its cold key, are
+/// Four identities, each derived from its own BLINCS cold key, are
 /// bonded through their unsigned addresses (S8), the fourth with ten times the stake of each of
 /// the others. The three publish a hot key before the roster height and the fourth none, so it
 /// has no seat (D7), and the three alone certify BFT height 1, which a peer serves. The control's
 /// fourth identity publishes a hot key too: it is seated, and the same certificate falls short of
 /// a quorum, so the node does not take the height.
 fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
-    use zcash_primitives::bft::scheme::{identity_of, Scheme, SecretKey};
+    use zcash_primitives::bft::{
+        identity::ColdIdentity,
+        scheme::{ColdSecretKey, Scheme, SecretKey},
+    };
     set_test_name(name);
     const STAKE: u64 = 10_000_000;
     let params = BFT_ROUNDS_PARAMETERS;
@@ -8392,9 +8493,11 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let colds: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::Ed25519, &[0x80 + i; 32], 0).unwrap()).collect();
+    let colds: Vec<ColdSecretKey> = (0..4u8).map(|i| ColdSecretKey::from_cold_seed(&[0x80 + i; 32])).collect();
     let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
-    let identities: Vec<[u8; 32]> = colds.iter().map(|cold| identity_of(&cold.public_key())).collect();
+    let cold_identities: Vec<ColdIdentity> =
+        colds.iter().zip(0..4u8).map(|(cold, i)| ColdIdentity::derive(&[0x80 + i; 32], &chain_id, &cold.public_key())).collect();
+    let identities: Vec<[u8; 32]> = cold_identities.iter().map(|identity| identity.identity).collect();
     let stakes = [STAKE, STAKE, STAKE, 10 * STAKE];
 
     let inputs = matured_coinbases(&mut tf, &mut gen, &key, 4);
@@ -8411,7 +8514,13 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let certified = if fourth_certifies { 4 } else { 3 };
     let certificates: Vec<Arc<Transaction>> = (0..certified)
         .map(|i| {
-            let certificate = zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, identities[i], 0, hots[i].public_key(), &colds[i]).unwrap();
+            let certificate = zebrad::crosslink::test_format::test_cold_certificate(
+                chain_id,
+                0,
+                hots[i].public_key(),
+                &colds[i],
+                cold_identities[i].intent_commitment,
+            );
             hot_key_tx(gen.next_upgrade(), certificate)
         })
         .collect();

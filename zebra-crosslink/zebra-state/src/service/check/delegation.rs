@@ -196,7 +196,7 @@ impl InBlockBonds {
         non_finalized_chain: &Chain,
         finalized_state: &ZebraDb,
     ) -> Result<(), ValidateContextError> {
-        let identity = PubKeyID(certificate.identity);
+        let identity = PubKeyID(certificate.identity());
         let in_force = self.published_hot_key(&identity, non_finalized_chain, finalized_state).map(|published| published.key_version);
         check_hot_key_version(identity, certificate.key_version, in_force)?;
         self.hot_keys.insert(identity, certificate.published());
@@ -1196,16 +1196,19 @@ mod tests {
     fn a_reward_conversion_is_authorized_only_by_the_current_hot_key() {
         use zcash_primitives::bft::{
             hot_key::{HotKeyCertificate, PublishedHotKey},
-            scheme::{identity_of, Scheme, SecretKey},
+            identity::{cold_key_hash, identity_of},
+            scheme::{ColdSecretKey, Scheme, SecretKey},
             sign_finalizer_reward_conversion,
         };
         use zcash_primitives::transaction::StakingAction;
 
-        let cold = SecretKey::derive(Scheme::Ed25519, &[0x40; 32], 0).unwrap();
-        let finalizer = PubKeyID(identity_of(&cold.public_key()));
+        // Any intent commitment names an identity; this test checks no stamp.
+        const INTENT_COMMITMENT: [u8; 32] = [0x43; 32];
+        let cold = ColdSecretKey::from_cold_seed(&[0x40; 32]);
+        let chain_id = Network::Mainnet.genesis_hash().0;
+        let finalizer = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
         let hot = |version| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x41; 32], version).unwrap();
         let other = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x42; 32], 0).unwrap();
-        let chain_id = Network::Mainnet.genesis_hash().0;
         let finalized_state = finalized_state();
         let mut pools = ValueBalance::zero();
         pools.set_finalizer_rewards_amount(Amount::try_from(1000u64).unwrap());
@@ -1240,7 +1243,9 @@ mod tests {
         assert_eq!(invalid(&chain, &[convert(&hot(1))]), Vec::<usize>::new(), "the new hot key");
 
         // A certificate earlier in the block replaces the key for the conversions after it.
-        let certificate = HotKeyCertificate::sign(chain_id, finalizer.0, 2, hot(2).public_key(), &cold).unwrap();
+        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
+        let certificate = HotKeyCertificate::sign(chain_id, 2, hot(2).public_key(), &cold, INTENT_COMMITMENT, &salt).unwrap();
+        assert_eq!(certificate.identity(), finalizer.0);
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
         assert_eq!(invalid(&chain, &[publish.clone(), convert(&hot(1))]), vec![1], "replaced earlier in the block");
         assert_eq!(invalid(&chain, &[publish, convert(&hot(2))]), Vec::<usize>::new(), "published earlier in the block");

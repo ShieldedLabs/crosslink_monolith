@@ -38,7 +38,7 @@
 //! the mathematical design's unbounded-round liveness is not claimed past that
 //! finite integer domain. Transport admission/delivery and host INIT agreement
 //! remain external assumptions.
-pub use keys::{CoSig, HotKeys, KeyWatch, Sig, context};
+pub use keys::{CoSig, HotKeys, KeyWatch, Sig, context, single_key_identity};
 pub use zcash_primitives::bft::scheme::PublicKey;
 
 pub type Id = [u8; 32];

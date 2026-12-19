@@ -580,6 +580,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "blincs"
+version = "0.1.0"
+source = "git+https://github.com/servil-software-factory/blincs?rev=27445c6005f8f8a7702078a77452e01ce71db865#27445c6005f8f8a7702078a77452e01ce71db865"
+dependencies = [
+ "blake3-servil-core",
+ "blincs-verify",
+]
+
+[[package]]
+name = "blincs-verify"
+version = "0.1.0"
+source = "git+https://github.com/servil-software-factory/blincs?rev=27445c6005f8f8a7702078a77452e01ce71db865#27445c6005f8f8a7702078a77452e01ce71db865"
+dependencies = [
+ "blake3-servil-core",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7858,6 +7875,8 @@ dependencies = [
  "blake2b_simd",
  "blake3",
  "blake3-servil-core",
+ "blincs",
+ "blincs-verify",
  "block-buffer 0.11.0-rc.3",
  "bls12_381",
  "byteorder",

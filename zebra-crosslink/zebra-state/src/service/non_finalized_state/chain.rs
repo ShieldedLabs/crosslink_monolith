@@ -1989,7 +1989,7 @@ impl Chain {
         if let Some(certificate) = staking_action.hot_key_certificate() {
             // Unconditional: contextual validation has applied the version rule
             // (`check::check_hot_key_version`) to every block a chain is extended with.
-            let identity = PubKeyID(certificate.identity);
+            let identity = PubKeyID(certificate.identity());
             let previous = hot_keys.insert(identity, certificate.published());
             hot_key_reverts
                 .last_mut()

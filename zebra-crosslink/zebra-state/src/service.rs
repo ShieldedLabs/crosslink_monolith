@@ -804,7 +804,7 @@ impl ReadStateService {
                 .values()
                 .flat_map(|block| block.block.transactions.iter())
                 .filter_map(|transaction| transaction.staking_action()?.hot_key_certificate())
-                .find(|certificate| certificate.identity == identity.0 && certificate.key_version == key_version)
+                .find(|certificate| certificate.identity() == identity.0 && certificate.key_version == key_version)
                 .cloned()
         });
         from_best_chain.or_else(|| self.db.finalizer_hot_key_certificate(identity, key_version))

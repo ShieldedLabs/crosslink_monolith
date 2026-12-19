@@ -782,8 +782,8 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             // The cold key signs off the async worker, as every node signature is: it derives the
             // hybrid hot key it certifies, then signs.
             Some(key) => match {
-                let (keys, chain_id) = (key.keys.clone(), key.chain_id);
-                tokio::task::spawn_blocking(move || keys.certify(chain_id, key_version))
+                let keys = key.keys.clone();
+                tokio::task::spawn_blocking(move || keys.certify(key_version))
                     .await
                     .unwrap_or_else(|error| Err(format!("signing the certificate stopped: {error}")))
             } {

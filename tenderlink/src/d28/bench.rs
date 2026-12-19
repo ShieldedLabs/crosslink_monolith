@@ -425,7 +425,7 @@ fn roster(nodes: usize) -> Vec<SortedRosterMember> {
         .map(|i| SortedRosterMember {
             hot_key: super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
             key_version: 0,
-            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
+            pub_key: PubKeyID(crate::d28::single_key_identity(&super::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })

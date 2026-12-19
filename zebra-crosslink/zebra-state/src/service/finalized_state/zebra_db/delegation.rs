@@ -420,7 +420,7 @@ impl DiskWriteBatch {
                         // a checkpointed block is not checked, so one the rule rejects is skipped
                         // here rather than written over a higher one.
                         let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
-                        let identity = PubKeyID(certificate.identity);
+                        let identity = PubKeyID(certificate.identity());
                         let current = overlay.hot_keys.get(&identity).cloned().or_else(|| db.finalizer_hot_key(&identity));
                         if zcash_primitives::bft::hot_key::supersedes(certificate.key_version, current.map(|current| current.key_version)) {
                             let published = certificate.published();

@@ -941,11 +941,12 @@ impl PubKeyIDExt for PubKeyID {
 pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32) -> bool {
     params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, zcash_protocol::consensus::BlockHeight::from_u32(height))
 }
-/// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
-/// a typed field whose JSON predates its type, or bytes with no type to give them one.
 pub mod scheme;
+pub mod identity;
 pub mod hot_key;
 
+/// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
+/// a typed field whose JSON predates its type, or bytes with no type to give them one.
 pub mod serde_as {
     use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
     use zcash_protocol::TxId;

@@ -82,7 +82,7 @@ fn config() -> RuntimeConfig {
         .map(|(i, (stake, cumulative_stake))| SortedRosterMember {
             hot_key: tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i as u8)).into()),
             key_version: 0,
-            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i as u8)).into()))),
+            pub_key: PubKeyID(tenderlink::d28::single_key_identity(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i as u8)).into()))),
             stake,
             cumulative_stake,
         })

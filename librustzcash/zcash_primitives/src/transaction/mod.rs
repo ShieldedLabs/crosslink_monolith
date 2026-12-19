@@ -1767,7 +1767,7 @@ impl StakingAction {
             | StakingAction::WithdrawDelegationBond { unique_pubkey, .. }
             | StakingAction::RetargetDelegationBond { unique_pubkey, .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, .. } => *unique_pubkey,
-            StakingAction::PublishHotKey(certificate) => BondKey(certificate.identity),
+            StakingAction::PublishHotKey(certificate) => BondKey(certificate.identity()),
         }
     }
 
@@ -2167,7 +2167,7 @@ impl std::fmt::Display for StakingAction {
             }
             StakingAction::PublishHotKey(certificate) => {
                 fmter.field("kind", &"PublishHotKey");
-                fmter.field("identity", &Shown(&PubKeyID(certificate.identity)));
+                fmter.field("identity", &Shown(&PubKeyID(certificate.identity())));
                 fmter.field("key_version", &certificate.key_version);
                 fmter.field("hot_key", &certificate.hot_key);
                 fmter.field("cold_key", &certificate.cold_key);

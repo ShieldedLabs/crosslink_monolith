@@ -792,48 +792,87 @@ pub struct BftLaunch {
     pub evidence_log: Option<std::path::PathBuf>,
 }
 
-/// A node's finalizer keys, from its secret (PoC shortcut S5: the cold key lives on the node). Its
-/// identity is the hash of its cold key, and its hot keys derive from the secret by version.
+/// The name of the cold key's salt state file, beside the node's seed
+/// ([`cold_salt_path_for_seed`]).
+pub const COLD_SALT_FILE_NAME: &str = "blincs.salt";
+
+/// Where a node whose seed is the file `seed` keeps its BLINCS cold key's salt state: beside the
+/// seed, which its cold key derives from.
+pub fn cold_salt_path_for_seed(seed: &std::path::Path) -> std::path::PathBuf {
+    seed.with_file_name(COLD_SALT_FILE_NAME)
+}
+
+/// A node's finalizer keys on one chain, from its secret (PoC shortcut S5: the cold key lives on
+/// the node). The secret's cold seed gives the BLINCS cold key and, on the chain, the intent
+/// secret and so the identity (`zcash_primitives::bft::identity`); its hot keys derive from the
+/// secret by version.
 #[derive(Clone)]
 pub struct NodeFinalizerKeys {
     /// What D28 signs with: the identity's hot keys, by version.
     pub hot_keys: tenderlink::d28::HotKeys,
-    /// What certifies the hot keys: the cold key, whose hash is the identity.
-    pub cold_key: Arc<zcash_primitives::bft::scheme::SecretKey>,
+    /// What certifies the hot keys: the BLINCS cold key.
+    pub cold_key: Arc<zcash_primitives::bft::scheme::ColdSecretKey>,
+    /// The identity on `chain_id`, with the cold key's hash and the intent secret it commits to.
+    pub cold_identity: zcash_primitives::bft::identity::ColdIdentity,
+    /// The genesis block hash of the chain the identity is on, which certificates name.
+    pub chain_id: [u8; 32],
+    /// The cold key's salt state file, re-initialised before each signature.
+    pub cold_salt: std::path::PathBuf,
 }
 
 impl NodeFinalizerKeys {
-    /// The keys a node derives from `secret`, its hot keys of the node's scheme
-    /// ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`]).
-    pub fn from_secret(secret: &[u8; 32]) -> Result<NodeFinalizerKeys, String> {
-        NodeFinalizerKeys::from_secret_as(secret, zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME)
+    /// The keys a node derives from `secret` on the chain `chain_id`, its hot keys of the node's
+    /// scheme ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`]), its cold key's salt
+    /// state in the file `cold_salt`.
+    pub fn from_secret(secret: &[u8; 32], chain_id: [u8; 32], cold_salt: std::path::PathBuf) -> NodeFinalizerKeys {
+        NodeFinalizerKeys::from_secret_as(secret, chain_id, cold_salt, zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, None)
     }
 
-    /// The keys derived from `secret` with hot keys of `hot_scheme`: the cold key, whose hash is
-    /// the identity, and hot keys from version 0. Tests derive Ed25519 hot keys for synthetic
-    /// finalizers this way.
-    pub fn from_secret_as(secret: &[u8; 32], hot_scheme: zcash_primitives::bft::scheme::Scheme) -> Result<NodeFinalizerKeys, String> {
-        use zcash_primitives::bft::{hot_key, scheme};
-        let cold_key = hot_key::node_cold_key(secret).map_err(|error| format!("the cold key does not derive: {error:?}"))?;
-        let identity = scheme::identity_of(&cold_key.public_key());
-        Ok(NodeFinalizerKeys {
-            hot_keys: tenderlink::d28::HotKeys::derived(identity, hot_scheme, hot_key::node_hot_key_seed(secret), 0),
+    /// The keys derived from `secret` on the chain `chain_id` with hot keys of `hot_scheme`: the
+    /// cold key, the identity and hot keys from version 0. The identity grinds the intent secret
+    /// (about a fifth of a second), unless `intent_counter` is the counter an earlier grind found
+    /// and its candidate passes the stamp (`ColdIdentity::from_intent_counter`). Tests derive
+    /// Ed25519 hot keys for synthetic finalizers this way, with counters kept from earlier runs.
+    pub fn from_secret_as(
+        secret: &[u8; 32],
+        chain_id: [u8; 32],
+        cold_salt: std::path::PathBuf,
+        hot_scheme: zcash_primitives::bft::scheme::Scheme,
+        intent_counter: Option<u64>,
+    ) -> NodeFinalizerKeys {
+        use zcash_primitives::bft::{hot_key, identity::ColdIdentity, scheme::ColdSecretKey};
+        let cold_seed = hot_key::node_cold_seed(secret);
+        let cold_key = ColdSecretKey::from_cold_seed(&cold_seed);
+        let cold_identity = intent_counter
+            .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter))
+            .unwrap_or_else(|| ColdIdentity::derive(&cold_seed, &chain_id, &cold_key.public_key()));
+        NodeFinalizerKeys {
+            hot_keys: tenderlink::d28::HotKeys::derived(cold_identity.identity, hot_scheme, hot_key::node_hot_key_seed(secret), 0),
             cold_key: Arc::new(cold_key),
-        })
+            cold_identity,
+            chain_id,
+            cold_salt,
+        }
     }
 
     pub fn identity(&self) -> PubKeyID {
         PubKeyID(self.hot_keys.identity())
     }
 
-    /// The certificate for this node's hot key of `key_version` on the chain whose genesis block
-    /// hash is `chain_id`. Signing it changes nothing the node signs with: the key co-signs once
-    /// a decided BFT block carries the certificate's PoW block (`publish_decided_hot_keys`), and
-    /// signs once a roster names it.
-    pub fn certify(&self, chain_id: [u8; 32], key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+    /// The certificate for this node's hot key of `key_version` on its chain. Signing it changes
+    /// nothing the node signs with: the key co-signs once a decided BFT block carries the
+    /// certificate's PoW block (`publish_decided_hot_keys`), and signs once a roster names it.
+    pub fn certify(&self, key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
         let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
-        zcash_primitives::bft::hot_key::HotKeyCertificate::sign(chain_id, self.hot_keys.identity(), key_version, hot_key, &self.cold_key)
-            .map_err(|error| format!("the cold key did not sign: {error:?}"))
+        zcash_primitives::bft::hot_key::HotKeyCertificate::sign(
+            self.chain_id,
+            key_version,
+            hot_key,
+            &self.cold_key,
+            self.cold_identity.intent_commitment,
+            &self.cold_salt,
+        )
+        .map_err(|error| format!("the cold key did not sign: {error:?}"))
     }
 }
 
@@ -4000,21 +4039,34 @@ mod tests {
             snapshot.stakes, Some(snapshot.final_snapshot)))
     }
 
+    /// The salt state file these tests' cold keys sign with.
+    fn test_cold_salt() -> std::path::PathBuf {
+        std::env::temp_dir().join("zebra-state-test-blincs.salt")
+    }
+
     /// A node's keys certify its hot keys, hybrid as a node's are and Ed25519 as tests' synthetic
-    /// finalizers' are: the identity is the hash of a cold key derived from the same secret. Each
-    /// certificate passes the checks consensus makes and names the key D28 signs with for a roster
-    /// entry of that version; it becomes the newest only once published, not when signed.
+    /// finalizers' are: the identity is the chain's identity of a BLINCS cold key and intent
+    /// secret derived from the same secret. Each certificate passes the checks consensus makes,
+    /// speaks for that identity and names the key D28 signs with for a roster entry of that
+    /// version; it becomes the newest only once published, not when signed.
     #[test]
     fn node_keys_certify_hot_keys() {
-        use zcash_primitives::bft::scheme::{identity_of, Scheme};
+        use zcash_primitives::bft::{hot_key, identity, scheme::Scheme};
         const SECRET: [u8; 32] = [0x31; 32];
         const CHAIN: [u8; 32] = [0x32; 32];
-        assert_eq!(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519);
+        assert_eq!(hot_key::NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519);
         for scheme in [Scheme::MlDsa44Ed25519, Scheme::Ed25519] {
-            let keys = NodeFinalizerKeys::from_secret_as(&SECRET, scheme).unwrap();
-            assert_eq!(keys.identity(), PubKeyID(identity_of(&keys.cold_key.public_key())), "{scheme:?}");
+            let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), scheme, None);
+            let derived = identity::ColdIdentity::derive(&hot_key::node_cold_seed(&SECRET), &CHAIN, &keys.cold_key.public_key());
+            assert_eq!((keys.cold_identity, keys.identity()), (derived, PubKeyID(derived.identity)), "{scheme:?}");
+            // A kept counter gives the same keys; a wrong one is ground again.
+            for counter in [derived.intent_counter, derived.intent_counter + 1] {
+                let kept = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), scheme, Some(counter));
+                assert_eq!(kept.cold_identity, derived, "{scheme:?}, counter {counter}");
+            }
             for version in [0, 1] {
-                let certificate = keys.certify(CHAIN, version).unwrap();
+                let certificate = keys.certify(version).unwrap();
+                assert_eq!(certificate.identity(), keys.identity().0);
                 assert_eq!(certificate.check(&CHAIN), Ok(()), "{scheme:?} version {version}");
                 assert_eq!(certificate.hot_key.scheme(), scheme);
                 // Signing the certificate leaves the newest where it was; the certificate carried
@@ -4024,7 +4076,7 @@ mod tests {
                 keys.hot_keys.follow_published(Some((version, &certificate.hot_key)));
                 assert_eq!(keys.hot_keys.newest(), version, "{scheme:?}: newest once it is");
                 let member = tenderlink::d28::Member {
-                    identity: certificate.identity,
+                    identity: certificate.identity(),
                     hot_key: certificate.hot_key.clone(),
                     key_version: version,
                     weight: 1,
@@ -4032,9 +4084,12 @@ mod tests {
                 assert!(keys.hot_keys.signs_as(&member), "{scheme:?} version {version}");
             }
         }
-        // The identity is the cold key's hash, never a hot key's own bytes.
-        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, Scheme::Ed25519).unwrap();
+        // The identity is the cold key's, never one named after a hot key.
+        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), Scheme::Ed25519, None);
         assert!(!keys.hot_keys.signs_as(&tenderlink::d28::Member::single(keys.hot_keys.public_key(0).unwrap(), 1)));
+        // Another chain, another identity.
+        let other = NodeFinalizerKeys::from_secret_as(&SECRET, [0x33; 32], test_cold_salt(), Scheme::Ed25519, None);
+        assert_ne!(other.identity(), keys.identity());
     }
 
     #[test]
@@ -4423,12 +4478,12 @@ mod tests {
             let _init = zebra_test::init();
             const CHAIN: [u8; 32] = [0x34; 32];
             let mut fixture = HostFixture::new(3);
-            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32]).unwrap();
+            let keys = NodeFinalizerKeys::from_secret(&[0x33; 32], CHAIN, test_cold_salt());
             let identity = keys.identity();
             let publish = |fixture: &HostFixture, version: Option<u64>| {
                 let cf = fixture.writer.finalized_state.db.finalizer_hot_key_by_id_cf();
                 match version {
-                    Some(version) => cf.new_batch_for_writing().zs_insert(&identity, &keys.certify(CHAIN, version).unwrap().published()).write_batch(),
+                    Some(version) => cf.new_batch_for_writing().zs_insert(&identity, &keys.certify(version).unwrap().published()).write_batch(),
                     None => cf.new_batch_for_writing().zs_delete(&identity).write_batch(),
                 }.unwrap();
             };
@@ -4703,14 +4758,15 @@ mod tests {
         Hash([n; 32])
     }
 
-    /// The identity of a test finalizer whose only key, cold and hot, is `key`.
+    /// The identity of a test finalizer whose only key is `key`, named after it
+    /// (`tenderlink::d28::single_key_identity`).
     fn identity_of_key(key: &ed25519_zebra::SigningKey) -> PubKeyID {
         let public = zcash_primitives::bft::scheme::PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into());
-        PubKeyID(zcash_primitives::bft::scheme::identity_of(&public))
+        PubKeyID(tenderlink::d28::single_key_identity(&public))
     }
 
-    /// The stake of a test finalizer whose only key, cold and hot, is `key`, with that key
-    /// published as its version 0.
+    /// The stake of a test finalizer whose only key is `key`, with that key published as its
+    /// version 0.
     fn keyed_stake(key: &ed25519_zebra::SigningKey, voting_power: u64) -> RosterMember {
         let hot_key = zcash_primitives::bft::scheme::PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into());
         RosterMember {

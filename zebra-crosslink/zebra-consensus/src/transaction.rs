@@ -678,7 +678,7 @@ where
         // the rule its block will be held to. Otherwise anyone could replay an identity's mined
         // certificate into the mempool, where it would hold the identity's slot.
         if let Some(certificate) = staking_action.hot_key_certificate() {
-            let identity = zcash_primitives::bft::PubKeyID(certificate.identity);
+            let identity = zcash_primitives::bft::PubKeyID(certificate.identity());
             let in_force = Self::published_hot_key(identity, state.clone()).await?.map(|published| published.key_version);
             return zs::check::check_hot_key_version(identity, certificate.key_version, in_force).map_err(TransactionError::from);
         }
@@ -1065,7 +1065,7 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
         if let Some(certificate) = staking_action.hot_key_certificate() {
             certificate.check(&network.genesis_hash().0).map_err(|error| {
                 TransactionError::StakingActionHotKeyCertificateInvalid {
-                    identity: zcash_primitives::bft::PubKeyID(certificate.identity),
+                    identity: zcash_primitives::bft::PubKeyID(certificate.identity()),
                     reason: error.to_string(),
                 }
             })?;

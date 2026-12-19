@@ -1106,10 +1106,11 @@ fn deterministic_mixed_evidence_trace() {
     // never answers, the check lapses at its second periodic tick and the body
     // is "no" (nil prevote) from then on, so the trace changes. Re-captured when
     // each member's identity became its key's hash, which changes every signed
-    // vote's bytes, and again when that hash became BLAKE3's.
+    // vote's bytes, again when that hash became BLAKE3's, and again when the
+    // single-key identity took a context of its own (`single_key_identity`).
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "27d6a795089bd4218bfa7be89ee63ef72f1fca40e667eb06e1a46549248993d9"
+        "9b7ad8b919654b6d04957d1a3b4a367157654dc3c5315643d07d3e44683241a7"
     );
 }
 

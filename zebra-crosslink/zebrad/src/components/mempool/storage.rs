@@ -996,7 +996,7 @@ pub fn transactions_conflict(a: &UnminedTx, b: &UnminedTx) -> Option<SameEffects
     let (a, b) = (a.staking_action()?, b.staking_action()?);
     match (a.hot_key_certificate(), b.hot_key_certificate()) {
         (Some(a), Some(b)) => {
-            return (a.identity == b.identity && a.key_version == b.key_version)
+            return (a.identity() == b.identity() && a.key_version == b.key_version)
                 .then_some(SameEffectsTipRejectionError::BondActionConflict);
         }
         (Some(_), None) | (None, Some(_)) => return None,

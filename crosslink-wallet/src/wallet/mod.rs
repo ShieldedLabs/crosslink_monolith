@@ -2616,7 +2616,7 @@ impl ManualWallet {
     {
         let tz = Timer::scope("publish_hot_key_using_ironwood");
         let certificate = finalizer_key.sign_hot_key_certificate(key_version)?;
-        if certificate.identity != finalizer_key.finalizer()?.0 || certificate.key_version != key_version {
+        if certificate.identity() != finalizer_key.finalizer()?.0 || certificate.key_version != key_version {
             return Err("The node signed a hot-key certificate for another identity or version.".to_string());
         }
         let opts = &TxOptions{

@@ -448,9 +448,9 @@ TODO: How is the value of $\sigma$ chosen for Mainnet?
 
 A finalizer is identified by a long-lived cold key. The cold key signs with a hash-based signature
 scheme (BLINCS), which rests on hash functions alone and so survives a break of the hot signature
-schemes. It signs key rotations and nothing else. The cold key is the finalizer's identity: bonds
-are delegated to it (finalizers [^crosslink-staking-finalizers]), rosters list it, and slash forks
-terminate it.
+schemes. It signs key rotations and nothing else. The finalizer's identity is derived from its cold
+key (see Finalizer identities): bonds are delegated to the identity (finalizers
+[^crosslink-staking-finalizers]), rosters list it, and slash forks terminate it.
 
 A finalizer votes and signs proposals with a hot key. A hot key is a pair of keys, one Ed25519 and
 one ML-DSA-44. A signature by a hot key consists of a signature under each, and is valid only if
@@ -533,6 +533,10 @@ signed by its cold key.
 TODO: Does a hot key have a maximum lifetime, so that a key that is never rotated is retired?
 
 TODO: How is a finalizer's identity written as an address under the post-quantum keys?
+
+### Finalizer identities
+
+TODO: Sources: `librustzcash/zcash_primitives/src/bft/identity.rs`; `librustzcash/zcash_primitives/src/bft/hot_key.rs`.
 
 ### Hot keys
 

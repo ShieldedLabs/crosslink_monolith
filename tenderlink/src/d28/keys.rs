@@ -16,6 +16,18 @@ use zcash_primitives::bft::scheme::{
 
 use super::{Error, Id, Member, Result};
 
+/// The BLAKE3 key-derivation context of [`single_key_identity`].
+pub const SINGLE_KEY_IDENTITY_CONTEXT: &str = "Crosslink tenderlink single-key identity v1";
+
+/// A name for an identity that holds one key and nothing else, for tests and benches: the hash of
+/// the tagged key. D28 takes identities as given, so nothing checks this one against a cold key;
+/// a chain's identities come from cold keys (`zcash_primitives::bft::identity`).
+pub fn single_key_identity(key: &PublicKey) -> Id {
+    let mut identity = [0u8; 32];
+    scheme::derive(SINGLE_KEY_IDENTITY_CONTEXT, &key.to_bytes(), &mut identity);
+    identity
+}
+
 /// What each D28 signature signs. A co-signature signs the same message under its context with
 /// `/cosign` appended, so neither can stand in for the other.
 pub mod context {
@@ -355,11 +367,10 @@ struct Inner {
 pub struct HotKeys(Arc<Inner>);
 
 impl HotKeys {
-    /// An identity whose cold key is `key`, holding `key` as its version-0 hot key too: the
-    /// identity is the key's hash, as every identity is its cold key's. For tests and benches,
-    /// where one key per finalizer is enough.
+    /// The identity [`single_key_identity`] names after `key`, holding `key` as its version-0
+    /// hot key. For tests and benches, where one key per finalizer is enough.
     pub fn single(key: SecretKey) -> HotKeys {
-        HotKeys::with_key(scheme::identity_of(&key.public_key()), 0, key)
+        HotKeys::with_key(single_key_identity(&key.public_key()), 0, key)
     }
 
     /// An identity holding one key, of version `key_version`.
@@ -554,11 +565,11 @@ impl std::fmt::Debug for HotKeys {
 }
 
 impl Member {
-    /// The member [`HotKeys::single`] of `hot_key`'s secret signs as: the identity is the key's
-    /// hash, and the key is its version 0.
+    /// The member [`HotKeys::single`] of `hot_key`'s secret signs as: the identity
+    /// [`single_key_identity`] names after the key, which is its version 0.
     pub fn single(hot_key: PublicKey, weight: u64) -> Member {
         Member {
-            identity: scheme::identity_of(&hot_key),
+            identity: single_key_identity(&hot_key),
             hot_key,
             key_version: 0,
             weight,

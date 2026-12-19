@@ -92,22 +92,27 @@ fn kat_staking_action_tree_hashes() {
 }
 
 // K6 for tag 9: a hot-key certificate, which carries no bond signature, so its signed and unsigned
-// forms hash alike. Ed25519 signs deterministically, so the leaf is pinned whole. Recorded from
-// the code: its keys, identity and signature come from `bft::scheme`'s BLAKE3 derivations.
+// forms hash alike. BLINCS signs with fresh randomness, so the certificate is assembled from fixed
+// parts: the leaf hashes bytes, whether or not the cold signature verifies. Recorded from the code.
 #[test]
 fn kat_publish_hot_key_tree_hash() {
-    use crate::bft::{hot_key::HotKeyCertificate, scheme::{Scheme, SecretKey}};
-    let cold = SecretKey::derive(Scheme::Ed25519, &[0x21; 32], 0).expect("an Ed25519 key derives");
+    use crate::bft::{hot_key::HotKeyCertificate, scheme::{ColdPublicKey, ColdSignature, Scheme, SecretKey}};
     let hot = SecretKey::derive(Scheme::Ed25519, &[0x22; 32], 1).expect("an Ed25519 key derives").public_key();
-    let certificate = HotKeyCertificate::sign([0x23; 32], crate::bft::scheme::identity_of(&cold.public_key()), 1, hot, &cold)
-        .expect("Ed25519 signs");
+    let certificate = HotKeyCertificate {
+        chain_id: [0x23; 32],
+        key_version: 1,
+        hot_key: hot,
+        cold_key: ColdPublicKey::Blincs([0x21; 48]),
+        intent_commitment: [0x25; 32],
+        cold_signature: ColdSignature::Blincs(std::boxed::Box::new([0x24; 6656])),
+    };
     let action = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
     let mut wire = Vec::new();
     StakingAction::write(&Some(action.clone()), &mut wire).expect("writing to a Vec never fails");
     assert_eq!(action.wire_tag(), PUBLISH_HOT_KEY_TAG);
     assert_eq!(wire[0], 9);
-    assert_eq!(wire.len(), 1 + 204);
-    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "9fa782a5dcd2f6c3c91d99ece795680731253ee4a2c9c6ffd2fe3833a4bf0a80");
+    assert_eq!(wire.len(), 1 + 6812);
+    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "380514919342834f198d4841bc7b42641a365ecb016936160be5e19a23dc6426");
     assert_eq!(action.unsigned().tree_hash(), action.tree_hash());
     assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
     assert!(!action.is_bond_signed());

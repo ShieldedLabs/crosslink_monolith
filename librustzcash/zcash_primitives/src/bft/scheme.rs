@@ -6,11 +6,16 @@
 //! verifier takes the scheme from the tag and never tries another one on failure. A change to a
 //! scheme's bytes or to what it signs takes a new tag, never an old one.
 //!
+//! Hot keys ([`PublicKey`], [`SecretKey`], [`Signature`]) sign BFT messages and are Ed25519 or the
+//! hybrid of Ed25519 and ML-DSA-44; cold keys ([`ColdPublicKey`], [`ColdSignature`]) certify hot
+//! keys and are BLINCS. The two share one tag space, and neither parses as the other.
+//!
 //! Every signature binds a context, as FIPS 204 and FIPS 205 do, so that one key's signatures for
-//! one purpose are never signatures for another. For Ed25519 the bytes signed are
-//! `0 || len(context) || context || message`. The hybrid ([`Scheme::MlDsa44Ed25519`]) signs
-//! [`hash`]`(message)` in the composite framing of draft-ietf-lamps-pq-composite-sigs
-//! ([`composite_message`]), with [`HYBRID_LABEL`] as its label.
+//! one purpose are never signatures for another. For Ed25519 and BLINCS the bytes signed are
+//! `0 || len(context) || context || message`; BLINCS hashes them with BLAKE3 itself, so nothing
+//! hashes them first. The hybrid ([`Scheme::MlDsa44Ed25519`]) signs [`hash`]`(message)` in the
+//! composite framing of draft-ietf-lamps-pq-composite-sigs ([`composite_message`]), with
+//! [`HYBRID_LABEL`] as its label.
 
 use std::boxed::Box;
 use std::sync::{Arc, OnceLock};
@@ -30,7 +35,15 @@ pub enum Scheme {
     /// MLDSA44-Ed25519 of draft-ietf-lamps-pq-composite-sigs, with BLAKE3 in place of its
     /// SHA-512 pre-hash and [`HYBRID_LABEL`] as its label. Tag 2 was Bonsai's and is not reused.
     MlDsa44Ed25519 = 3,
+    /// BLINCS, SLINCS-128[BLAKE3] revision 2026-12-10-r2, as `blincs-verify` verifies it: a
+    /// cold-key scheme only.
+    Blincs = 4,
 }
+
+/// BLINCS's verifying key (`SignetId`: `P || root`) and signature (`Imprint`).
+pub const BLINCS_PUBLIC_KEY_BYTES: usize = blincs_verify::SIGNET_ID_LEN;
+pub const BLINCS_SIGNATURE_BYTES: usize = blincs_verify::IMPRINT_LEN;
+const _: () = assert!(BLINCS_PUBLIC_KEY_BYTES == 48 && BLINCS_SIGNATURE_BYTES == 6656);
 
 /// ML-DSA-44's encoded public key and signature (FIPS 204, table 2).
 const ML_DSA_44_PUBLIC_KEY_BYTES: usize = ml_dsa_44::PK_LEN;
@@ -44,8 +57,8 @@ pub const HYBRID_SIGNATURE_BYTES: usize = ML_DSA_44_SIGNATURE_BYTES + 64;
 /// The longest context a signature binds, as FIPS 204 and FIPS 205 allow.
 pub const MAX_CONTEXT_BYTES: usize = 255;
 
-/// The longest tagged public key and signature of any scheme. Formats that reserve fixed space
-/// for a key or a signature reserve this much.
+/// The longest tagged public key and signature of any hot-key scheme. Formats that reserve fixed
+/// space for a hot key or its signature reserve this much.
 pub const MAX_TAGGED_PUBLIC_KEY_BYTES: usize = 1 + HYBRID_PUBLIC_KEY_BYTES;
 pub const MAX_TAGGED_SIGNATURE_BYTES: usize = 1 + HYBRID_SIGNATURE_BYTES;
 
@@ -68,7 +81,17 @@ impl Scheme {
         match tag {
             1 => Some(Scheme::Ed25519),
             3 => Some(Scheme::MlDsa44Ed25519),
+            4 => Some(Scheme::Blincs),
             _ => None,
+        }
+    }
+
+    /// Whether the scheme is a hot key's, which [`PublicKey`] and [`Signature`] hold. BLINCS is
+    /// a cold key's alone.
+    pub const fn is_hot(self) -> bool {
+        match self {
+            Scheme::Ed25519 | Scheme::MlDsa44Ed25519 => true,
+            Scheme::Blincs => false,
         }
     }
 
@@ -76,6 +99,7 @@ impl Scheme {
         match self {
             Scheme::Ed25519 => 32,
             Scheme::MlDsa44Ed25519 => HYBRID_PUBLIC_KEY_BYTES,
+            Scheme::Blincs => BLINCS_PUBLIC_KEY_BYTES,
         }
     }
 
@@ -83,17 +107,20 @@ impl Scheme {
         match self {
             Scheme::Ed25519 => 64,
             Scheme::MlDsa44Ed25519 => HYBRID_SIGNATURE_BYTES,
+            Scheme::Blincs => BLINCS_SIGNATURE_BYTES,
         }
     }
 
-    /// The length of a tagged signature whose first byte is `tag`, if the tag names a scheme.
+    /// The length of a tagged signature whose first byte is `tag`, if the tag names a hot-key
+    /// scheme.
     pub fn tagged_signature_len(tag: u8) -> Option<usize> {
-        Scheme::from_tag(tag).map(|scheme| 1 + scheme.signature_len())
+        Scheme::from_tag(tag).filter(|scheme| scheme.is_hot()).map(|scheme| 1 + scheme.signature_len())
     }
 
-    /// The length of a tagged public key whose first byte is `tag`, if the tag names a scheme.
+    /// The length of a tagged public key whose first byte is `tag`, if the tag names a hot-key
+    /// scheme.
     pub fn tagged_public_key_len(tag: u8) -> Option<usize> {
-        Scheme::from_tag(tag).map(|scheme| 1 + scheme.public_key_len())
+        Scheme::from_tag(tag).filter(|scheme| scheme.is_hot()).map(|scheme| 1 + scheme.public_key_len())
     }
 }
 
@@ -105,6 +132,10 @@ pub enum Error {
     /// ML-DSA's rejection sampling found no signature within its bound (FIPS 204 allows this; at
     /// ML-DSA-44's parameters it is never expected to happen).
     MlDsaSigning,
+    /// A BLINCS key's salt state could not be created, read or replaced.
+    ColdSalt(std::io::Error),
+    /// A hot key was asked for of a scheme that is no hot key's.
+    NotHot,
 }
 
 /// The bytes an Ed25519 signature covers: the context bound as FIPS 205 binds it.
@@ -239,10 +270,11 @@ fn tagged(scheme: Scheme, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The scheme and body of tagged bytes, if the tag names a scheme and the body is its length.
+/// The scheme and body of tagged bytes, if the tag names a hot-key scheme and the body is its
+/// length.
 fn untagged(bytes: &[u8], len: fn(Scheme) -> usize) -> Option<(Scheme, &[u8])> {
     let (&tag, body) = bytes.split_first()?;
-    let scheme = Scheme::from_tag(tag)?;
+    let scheme = Scheme::from_tag(tag).filter(|scheme| scheme.is_hot())?;
     (body.len() == len(scheme)).then_some((scheme, body))
 }
 
@@ -262,11 +294,13 @@ impl PublicKey {
         }
     }
 
+    /// The key these tagged bytes are, if they are a hot-key scheme's.
     pub fn from_bytes(bytes: &[u8]) -> Option<PublicKey> {
         let (scheme, body) = untagged(bytes, Scheme::public_key_len)?;
         Some(match scheme {
             Scheme::Ed25519 => PublicKey::Ed25519(body.try_into().ok()?),
             Scheme::MlDsa44Ed25519 => PublicKey::MlDsa44Ed25519(HybridPublicKey::from_bytes(body.try_into().ok()?)),
+            Scheme::Blincs => return None,
         })
     }
 
@@ -324,8 +358,6 @@ impl PublicKey {
     }
 }
 
-/// The BLAKE3 key-derivation context of [`cold_key_hash`].
-pub const COLD_KEY_CONTEXT: &str = "Crosslink cold key v1";
 /// The BLAKE3 key-derivation context of an Ed25519 key in [`SecretKey::derive`].
 pub const SIGNING_KEY_CONTEXT: &str = "Crosslink signing key v1";
 
@@ -338,28 +370,13 @@ pub fn derive(context: &str, key_material: &[u8], out: &mut [u8]) {
     blake3_servil_core::convenience::hash_xof(blake3_servil_core::Mode::DeriveKey(context), key_material).fill(out);
 }
 
-/// `K`: the hash of a tagged cold public key. The scheme's tag is hashed with the key, so one
-/// key's bytes under two schemes give two hashes.
-pub fn cold_key_hash(cold_key: &PublicKey) -> [u8; 32] {
-    let mut hash = [0; 32];
-    derive(COLD_KEY_CONTEXT, &cold_key.to_bytes(), &mut hash);
-    hash
-}
-
-/// A finalizer's identity: `K` of its cold key ([`cold_key_hash`]). Rosters, bonds and votes name
-/// the identity, never a signing key, so a new hot key leaves who the finalizer is unchanged.
-// TODO (PQ I3): the identity becomes BLAKE3 under "Crosslink identity v1" of the chain id, `K` and
-// BLAKE3 under "Crosslink intent v1" of `r`, so that it commits to `r`; this then takes those too.
-pub fn identity_of(cold_key: &PublicKey) -> [u8; 32] {
-    cold_key_hash(cold_key)
-}
-
 /// A signature in its tagged bytes, checked on parse to be a whole signature of a known scheme:
 /// for formats that carry a signature of any scheme in one field.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaggedSignature(Vec<u8>);
 
 impl TaggedSignature {
+    /// The signature these tagged bytes are, if they are a hot-key scheme's.
     pub fn from_bytes(bytes: &[u8]) -> Option<TaggedSignature> {
         untagged(bytes, Scheme::signature_len)?;
         Some(TaggedSignature(bytes.to_vec()))
@@ -441,11 +458,13 @@ impl Signature {
         }
     }
 
+    /// The signature these tagged bytes are, if they are a hot-key scheme's.
     pub fn from_bytes(bytes: &[u8]) -> Option<Signature> {
         let (scheme, body) = untagged(bytes, Scheme::signature_len)?;
         Some(match scheme {
             Scheme::Ed25519 => Signature::Ed25519(body.try_into().ok()?),
             Scheme::MlDsa44Ed25519 => Signature::MlDsa44Ed25519(Box::new(body.try_into().ok()?)),
+            Scheme::Blincs => return None,
         })
     }
 }
@@ -548,6 +567,7 @@ impl SecretKey {
                 &derived(HYBRID_ML_DSA_CONTEXT),
                 derived(HYBRID_ED25519_CONTEXT),
             ))),
+            Scheme::Blincs => return Err(Error::NotHot),
         })
     }
 
@@ -584,6 +604,231 @@ impl SecretKey {
             }
         }
     }
+}
+
+/// The BLAKE3 key-derivation context of the 64-byte BLINCS keypair seed a cold seed gives
+/// ([`ColdSecretKey::from_cold_seed`]).
+pub const BLINCS_SEED_CONTEXT: &str = "Crosslink cold key v1 BLINCS seed";
+
+/// A cold public key and its scheme. BLINCS is the only cold-key scheme.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColdPublicKey {
+    /// BLINCS's verifying key (`SignetId`).
+    Blincs([u8; BLINCS_PUBLIC_KEY_BYTES]),
+}
+
+/// A cold key's signature and its scheme. Boxed: a BLINCS signature is 6,656 bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ColdSignature {
+    Blincs(Box<[u8; BLINCS_SIGNATURE_BYTES]>),
+}
+
+/// The scheme and body of tagged bytes, if the tag names a cold-key scheme and the body is its
+/// length.
+fn untagged_cold(bytes: &[u8], len: fn(Scheme) -> usize) -> Option<(Scheme, &[u8])> {
+    let (&tag, body) = bytes.split_first()?;
+    let scheme = Scheme::from_tag(tag).filter(|scheme| !scheme.is_hot())?;
+    (body.len() == len(scheme)).then_some((scheme, body))
+}
+
+impl ColdPublicKey {
+    pub fn scheme(&self) -> Scheme {
+        match self {
+            ColdPublicKey::Blincs(_) => Scheme::Blincs,
+        }
+    }
+
+    /// The tag, then the key.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            ColdPublicKey::Blincs(key) => tagged(Scheme::Blincs, key),
+        }
+    }
+
+    /// The key these tagged bytes are, if they are a cold-key scheme's.
+    pub fn from_bytes(bytes: &[u8]) -> Option<ColdPublicKey> {
+        let (scheme, body) = untagged_cold(bytes, Scheme::public_key_len)?;
+        match scheme {
+            Scheme::Blincs => Some(ColdPublicKey::Blincs(body.try_into().ok()?)),
+            Scheme::Ed25519 | Scheme::MlDsa44Ed25519 => None,
+        }
+    }
+
+    /// The length of a tagged cold public key whose first byte is `tag`, if the tag names a
+    /// cold-key scheme.
+    pub fn tagged_len(tag: u8) -> Option<usize> {
+        Scheme::from_tag(tag).filter(|scheme| !scheme.is_hot()).map(|scheme| 1 + scheme.public_key_len())
+    }
+
+    /// Whether `signature` is this key's over `message` in `context`. BLINCS is given
+    /// `0 || len(context) || context || message` as it stands and hashes it itself.
+    pub fn verify(&self, context: &[u8], message: &[u8], signature: &ColdSignature) -> bool {
+        let Ok(len) = u8::try_from(context.len()) else {
+            return false;
+        };
+        match (self, signature) {
+            (ColdPublicKey::Blincs(key), ColdSignature::Blincs(sig)) => blincs_verify::SignetId::from_bytes(key)
+                .verify_with(sig, |sink| {
+                    sink.update(&[0, len]);
+                    sink.update(context);
+                    sink.update(message);
+                    Ok::<(), core::convert::Infallible>(())
+                })
+                .is_ok(),
+        }
+    }
+}
+
+impl ColdSignature {
+    pub fn scheme(&self) -> Scheme {
+        match self {
+            ColdSignature::Blincs(_) => Scheme::Blincs,
+        }
+    }
+
+    /// The tag, then the signature.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            ColdSignature::Blincs(sig) => tagged(Scheme::Blincs, &sig[..]),
+        }
+    }
+
+    /// The signature these tagged bytes are, if they are a cold-key scheme's.
+    pub fn from_bytes(bytes: &[u8]) -> Option<ColdSignature> {
+        let (scheme, body) = untagged_cold(bytes, Scheme::signature_len)?;
+        match scheme {
+            Scheme::Blincs => Some(ColdSignature::Blincs(Box::new(body.try_into().ok()?))),
+            Scheme::Ed25519 | Scheme::MlDsa44Ed25519 => None,
+        }
+    }
+
+    /// The length of a tagged cold signature whose first byte is `tag`, if the tag names a
+    /// cold-key scheme.
+    pub fn tagged_len(tag: u8) -> Option<usize> {
+        Scheme::from_tag(tag).filter(|scheme| !scheme.is_hot()).map(|scheme| 1 + scheme.signature_len())
+    }
+
+    /// The signature's bytes after its tag: a change to them leaves a signature of the same
+    /// scheme, which no longer verifies.
+    pub fn body_mut(&mut self) -> &mut [u8] {
+        match self {
+            ColdSignature::Blincs(sig) => &mut sig[..],
+        }
+    }
+}
+
+impl core::fmt::Debug for ColdPublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ColdPublicKey::Blincs(key) => write!(f, "ColdPublicKey(Blincs, {})", hex::encode(key)),
+        }
+    }
+}
+
+impl core::fmt::Debug for ColdSignature {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ColdSignature::Blincs(sig) => write!(f, "ColdSignature(Blincs, {} bytes, {}..)", sig.len(), hex::encode(&sig[..8])),
+        }
+    }
+}
+
+/// A BLINCS cold key, for signing. A node holds one only as a test signer; a cold key is meant to
+/// sign where its owner keeps it, away from any node.
+#[cfg(any(test, feature = "cold-signing"))]
+pub struct ColdSecretKey {
+    signet: blincs::Signet,
+    /// BLINCS's signer that takes its per-signature randomness as given, with its 4 KiB cache:
+    /// made when [`ColdSecretKey::sign_with_randomness`] is first called.
+    compact: OnceLock<(blincs::CompactSignet, Box<[[u8; 16]; blincs::TOP_CACHE_SLOTS]>)>,
+}
+
+#[cfg(any(test, feature = "cold-signing"))]
+impl ColdSecretKey {
+    /// The BLINCS key whose 64-byte keypair seed is the first 64 bytes of [`derive`] of
+    /// `cold_seed` under [`BLINCS_SEED_CONTEXT`]. Builds BLINCS's 512 KiB signing cache.
+    pub fn from_cold_seed(cold_seed: &[u8; 32]) -> ColdSecretKey {
+        let mut keypair_seed = [0u8; blincs::SEED_LEN];
+        derive(BLINCS_SEED_CONTEXT, cold_seed, &mut keypair_seed);
+        ColdSecretKey { signet: blincs::Signet::from_seed(&keypair_seed), compact: OnceLock::new() }
+    }
+
+    pub fn public_key(&self) -> ColdPublicKey {
+        ColdPublicKey::Blincs(*self.signet.id().as_bytes())
+    }
+
+    /// Signs `message` in `context` as [`ColdSecretKey::sign`] does, with `opt_rand` as BLINCS's
+    /// per-signature randomness in place of fresh randomness and the salt state: one key, context,
+    /// message and `opt_rand` give one signature, which verifies like any other. For tests and
+    /// known answers, whose bytes must repeat; a key's owner signs with [`ColdSecretKey::sign`].
+    pub fn sign_with_randomness(&self, opt_rand: &[u8; 32], context: &[u8], message: &[u8]) -> Result<ColdSignature, Error> {
+        let framed = context_message(context, message).ok_or(Error::ContextTooLong)?;
+        let (compact, cache) = self.compact.get_or_init(|| {
+            let mut cache = Box::new([[0u8; 16]; blincs::TOP_CACHE_SLOTS]);
+            let compact = blincs::CompactSignet::from_seed_with_cache_writer(self.signet.seed(), |slot, node| cache[slot] = *node);
+            (compact, cache)
+        });
+        let mut signature = Box::new([0u8; BLINCS_SIGNATURE_BYTES]);
+        compact.imprint_into(opt_rand, &framed, |slot| cache[slot], &mut signature);
+        Ok(ColdSignature::Blincs(signature))
+    }
+
+    /// Signs `message` in `context`, as [`ColdPublicKey::verify`] checks it. BLINCS draws fresh
+    /// randomness for every signature and mixes in a salt state kept in the file `salt`; this
+    /// re-initialises that state before each signature (creating the file when there is none), so
+    /// a key restored from a backup or a machine image never signs from a state it signed from
+    /// before. The file must be private to the signing user (BLINCS refuses it otherwise).
+    ///
+    /// Signers of one salt file on one machine take turns: BLINCS replaces the file on each
+    /// initialisation and refuses one it sees mid-replacement, so this holds a lock on the file
+    /// `<salt>.lock` beside it (and a lock within the process) while it initialises and signs.
+    pub fn sign(&self, salt: &std::path::Path, context: &[u8], message: &[u8]) -> Result<ColdSignature, Error> {
+        static IN_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let len = u8::try_from(context.len()).map_err(|_| Error::ContextTooLong)?;
+        let _in_process = IN_PROCESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut lock_path = std::ffi::OsString::from(salt.as_os_str());
+        lock_path.push(".lock");
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(Error::ColdSalt)?;
+        // Released when `lock` closes, after signing.
+        lock.lock().map_err(Error::ColdSalt)?;
+        let randomness = match blincs::Randomness::initialize(salt) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Another signer may make it first; initializing then reads that one.
+                if let Err(error) = blincs::Randomness::create(salt) {
+                    if error.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(Error::ColdSalt(error));
+                    }
+                }
+                blincs::Randomness::initialize(salt)
+            }
+            initialized => initialized,
+        }
+        .map_err(Error::ColdSalt)?;
+        let imprint = self
+            .signet
+            .imprint_with(&randomness, |sink| {
+                sink.update(&[0, len]);
+                sink.update(context);
+                sink.update(message);
+                Ok::<(), core::convert::Infallible>(())
+            })
+            .expect("one feed gives the same bytes on both of BLINCS's passes, and never fails");
+        Ok(ColdSignature::Blincs(Box::new(*imprint.as_bytes())))
+    }
+}
+
+/// The salt state file this crate's tests sign cold keys with: one for the user, in the temporary
+/// directory, made once.
+#[cfg(test)]
+pub(crate) fn test_salt() -> &'static std::path::Path {
+    static SALT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    SALT.get_or_init(|| {
+        let path = std::env::temp_dir().join("zcash_primitives-test-blincs.salt");
+        if let Err(error) = blincs::Randomness::create(&path) {
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "the test salt file: {error}");
+        }
+        path
+    })
 }
 
 #[cfg(test)]

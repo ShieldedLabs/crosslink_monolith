@@ -134,12 +134,181 @@ pub fn test_finalizer_key(seed: &[u8]) -> (ed25519_zebra::SigningKey, PubKeyID) 
     finalizer_key_from_node_secret(&test_finalizer_secret(seed))
 }
 
-/// The finalizer keys of the test fixture named `seed`: Ed25519 keys derived from
-/// [test_finalizer_secret] as a node derives its own, so the identity is the hash of the cold key
-/// and version 0 is the hot key it signs with once [test_finalizer_certificate] is published.
+/// The chain test fixtures' identities and certificates are on: regtest's, whose genesis block
+/// every scenario starts from.
+pub fn test_chain_id() -> [u8; 32] {
+    static CHAIN_ID: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *CHAIN_ID.get_or_init(|| zebra_chain::block::genesis::regtest_genesis_block().hash().0)
+}
+
+/// The per-signature randomness test fixtures' cold keys sign with in place of fresh randomness,
+/// so a scene's certificates, and so its blocks, are the same bytes in every run.
+const TEST_COLD_SIGNATURE_RANDOMNESS: [u8; 32] = [0x7c; 32];
+
+/// The certificate `cold` signs for the identity of `intent_commitment` on the chain `chain_id`,
+/// naming `hot_key` as version `key_version`, with [TEST_COLD_SIGNATURE_RANDOMNESS]
+/// (`ColdSecretKey::sign_with_randomness`): as a cold key signs one, but the same bytes each run.
+pub fn test_cold_certificate(
+    chain_id: [u8; 32],
+    key_version: u64,
+    hot_key: zcash_primitives::bft::scheme::PublicKey,
+    cold: &zcash_primitives::bft::scheme::ColdSecretKey,
+    intent_commitment: [u8; 32],
+) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    use zcash_primitives::bft::hot_key::{HotKeyCertificate, CONTEXT};
+    let cold_key = cold.public_key();
+    let signed = HotKeyCertificate::bytes_to_sign(&chain_id, key_version, &hot_key, &cold_key, &intent_commitment);
+    let cold_signature = cold.sign_with_randomness(&TEST_COLD_SIGNATURE_RANDOMNESS, CONTEXT, &signed).expect("the context fits");
+    HotKeyCertificate { chain_id, key_version, hot_key, cold_key, intent_commitment, cold_signature }
+}
+
+/// The certificate `keys` sign for their hot key of `key_version` on their chain, as
+/// `NodeFinalizerKeys::certify` signs it but with [test_cold_certificate]'s fixed randomness. Kept
+/// once signed: signing with given randomness builds BLINCS's small-cache signer first, and a scene
+/// certifies every fixture it bonds to.
+pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    type Key = ([u8; 32], [u8; 32], u64, Vec<u8>);
+    static CERTIFICATES: Mutex<Vec<(Key, zcash_primitives::bft::hot_key::HotKeyCertificate)>> = Mutex::new(Vec::new());
+    let hot_key = keys.hot_keys.public_key(key_version).expect("fixture keys derive every version");
+    let key = (keys.identity().0, keys.chain_id, key_version, hot_key.to_bytes());
+    if let Some((_, held)) = CERTIFICATES.lock().unwrap().iter().find(|(held, _)| *held == key) {
+        return held.clone();
+    }
+    let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, &keys.cold_key, keys.cold_identity.intent_commitment);
+    CERTIFICATES.lock().unwrap().push((key, certificate.clone()));
+    certificate
+}
+
+/// The keys `secret` derives on the chain `chain_id`, with hot keys of `hot_scheme`, kept for each
+/// once derived: deriving an identity grinds its intent secret (about a fifth of a second), and
+/// tests ask for a fixture's identity many times.
+fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32], hot_scheme: zcash_primitives::bft::scheme::Scheme) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    type Key = ([u8; 32], [u8; 32], zcash_primitives::bft::scheme::Scheme);
+    static KEYS: Mutex<Vec<(Key, zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
+    let key = (*secret, chain_id, hot_scheme);
+    if let Some((_, held)) = KEYS.lock().unwrap().iter().find(|(held, _)| *held == key) {
+        return held.clone();
+    }
+    // Derived outside the lock, so fixtures derive in parallel; a race derives one twice, alike.
+    // Fixtures sign with `test_certify`; a node made from them would keep its salt here.
+    let salt = std::env::temp_dir().join("crosslink-test-blincs.salt");
+    let derived =
+        zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(secret, chain_id, salt, hot_scheme, fixture_intent_counter(secret, chain_id));
+    let mut keys = KEYS.lock().unwrap();
+    if !keys.iter().any(|(held, _)| *held == key) {
+        keys.push((key, derived.clone()));
+    }
+    derived
+}
+
+/// The intent counter a fixture's grind found on [test_chain_id], if kept in
+/// [FIXTURE_INTENT_COUNTERS]: an identity's stamp costs about 2^20 hashes once per cold key and
+/// chain, and a scene names some 65 fixtures, so test processes take the counter instead of
+/// grinding again. A kept counter whose candidate fails the stamp (the derivation changed) is
+/// ground again, so a stale entry costs time, never a wrong identity.
+pub fn fixture_intent_counter(secret: &[u8; 32], chain_id: [u8; 32]) -> Option<u64> {
+    if chain_id != test_chain_id() {
+        return None;
+    }
+    FIXTURE_INTENT_COUNTERS.iter().find(|(prefix, _)| secret.starts_with(prefix)).map(|&(_, counter)| counter)
+}
+
+/// The intent counters of the fixtures every scene uses (synthetic finalizers, the node and the
+/// named fixtures) on [test_chain_id], by the first 8 bytes of each fixture's secret. Printed by
+/// the ignored test `crosslink_print_fixture_intent_counters`.
+const FIXTURE_INTENT_COUNTERS: &[([u8; 8], u64)] = &[
+    ([38, 45, 73, 56, 66, 106, 80, 217], 1847347),
+    ([236, 83, 0, 141, 138, 183, 150, 132], 232603),
+    ([91, 32, 127, 25, 94, 174, 5, 210], 2212410),
+    ([254, 0, 208, 157, 4, 88, 153, 83], 757203),
+    ([219, 228, 80, 105, 238, 97, 240, 103], 594692),
+    ([43, 197, 244, 37, 17, 63, 90, 16], 1543883),
+    ([104, 131, 72, 177, 197, 173, 207, 96], 2085907),
+    ([136, 17, 106, 95, 10, 51, 202, 142], 809950),
+    ([194, 241, 237, 216, 119, 214, 12, 21], 329245),
+    ([206, 18, 157, 162, 153, 201, 91, 142], 2481923),
+    ([120, 176, 11, 59, 188, 248, 227, 161], 288052),
+    ([207, 62, 69, 148, 170, 228, 183, 119], 2730684),
+    ([168, 147, 86, 42, 194, 183, 254, 173], 2458411),
+    ([112, 203, 195, 142, 32, 98, 236, 245], 1536798),
+    ([144, 15, 201, 81, 47, 181, 181, 185], 3606469),
+    ([215, 109, 157, 196, 229, 158, 164, 126], 1104864),
+    ([198, 169, 238, 100, 185, 10, 157, 61], 1638146),
+    ([195, 192, 78, 144, 115, 43, 172, 34], 2201297),
+    ([115, 117, 231, 31, 157, 179, 197, 143], 2407052),
+    ([61, 254, 14, 142, 190, 241, 252, 3], 133478),
+    ([85, 174, 246, 134, 98, 255, 190, 102], 880332),
+    ([67, 244, 78, 100, 117, 72, 147, 44], 669942),
+    ([162, 147, 229, 71, 209, 240, 26, 247], 498487),
+    ([44, 99, 134, 225, 153, 231, 50, 247], 463045),
+    ([125, 199, 88, 6, 3, 0, 98, 209], 1324),
+    ([210, 163, 69, 104, 232, 13, 238, 24], 982558),
+    ([167, 58, 169, 14, 176, 158, 207, 80], 774771),
+    ([173, 194, 117, 4, 35, 238, 95, 115], 1137737),
+    ([13, 58, 248, 23, 19, 61, 197, 159], 3051745),
+    ([39, 158, 5, 221, 194, 225, 43, 36], 15039),
+    ([98, 15, 43, 174, 104, 25, 12, 151], 1173157),
+    ([174, 52, 48, 133, 148, 116, 189, 45], 167260),
+    ([118, 143, 197, 162, 151, 105, 111, 254], 1500015),
+    ([62, 199, 65, 230, 162, 85, 148, 166], 3071325),
+    ([224, 100, 121, 20, 156, 185, 100, 203], 1933460),
+    ([253, 78, 92, 108, 117, 98, 94, 189], 2025860),
+    ([209, 102, 2, 75, 114, 12, 1, 224], 138815),
+    ([71, 50, 117, 57, 20, 21, 113, 11], 853918),
+    ([161, 185, 172, 162, 100, 12, 161, 60], 1735752),
+    ([86, 25, 57, 228, 94, 151, 229, 45], 81420),
+    ([9, 184, 102, 178, 78, 243, 95, 119], 1078773),
+    ([182, 4, 56, 155, 233, 154, 105, 240], 1386236),
+    ([163, 193, 204, 34, 84, 29, 51, 2], 842329),
+    ([58, 20, 217, 166, 237, 153, 224, 198], 4888),
+    ([252, 146, 216, 49, 16, 171, 215, 224], 994455),
+    ([225, 86, 19, 189, 14, 122, 212, 138], 2559328),
+    ([92, 165, 152, 43, 206, 197, 25, 173], 1172153),
+    ([114, 65, 2, 132, 225, 134, 162, 71], 273385),
+    ([93, 54, 20, 93, 112, 242, 158, 179], 1411986),
+    ([67, 232, 153, 202, 163, 249, 190, 138], 5731048),
+    ([96, 46, 185, 247, 187, 239, 172, 81], 1864281),
+    ([155, 84, 158, 39, 8, 114, 144, 178], 4386344),
+    ([113, 5, 43, 31, 120, 7, 13, 184], 324381),
+    ([69, 202, 4, 245, 173, 108, 205, 231], 891141),
+    ([81, 212, 178, 73, 0, 206, 251, 236], 564401),
+    ([244, 1, 249, 64, 170, 143, 5, 168], 1174334),
+    ([53, 64, 191, 193, 247, 118, 193, 22], 557849),
+    ([211, 126, 78, 142, 54, 101, 106, 6], 2862336),
+    ([125, 48, 172, 89, 47, 49, 93, 175], 227504),
+    ([27, 85, 201, 98, 62, 210, 74, 164], 1245199),
+    ([166, 181, 237, 206, 85, 24, 26, 197], 1355219),
+    ([104, 219, 10, 215, 114, 93, 247, 131], 1140969),
+    ([125, 191, 141, 191, 68, 156, 18, 194], 2272847),
+    ([221, 191, 205, 17, 167, 57, 26, 32], 758074),
+    ([127, 176, 177, 39, 205, 87, 182, 76], 210804),
+    ([108, 223, 130, 27, 48, 17, 122, 50], 1066139),
+    ([229, 140, 25, 192, 42, 174, 62, 5], 586762),
+    ([252, 100, 238, 113, 248, 224, 4, 57], 545599),
+    ([46, 192, 48, 242, 86, 201, 202, 207], 12042),
+    ([23, 196, 94, 195, 124, 208, 82, 188], 3172036),
+];
+
+/// The secrets of the fixtures [FIXTURE_INTENT_COUNTERS] keeps counters for.
+pub fn kept_fixture_secrets() -> Vec<[u8; 32]> {
+    let mut secrets: Vec<[u8; 32]> = (0..SYNTHETIC_FINALIZERS_MAX_N).map(|k| test_finalizer_secret(synthetic_finalizer_seed(k.into()).as_bytes())).collect();
+    secrets.push(test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes()));
+    for seed in [&b"staking-target"[..], b"some_pub_key", b"power-of-10-target", b"hot-key finalizer", b"conversion-finalizer"] {
+        secrets.push(test_finalizer_secret(seed));
+    }
+    secrets
+}
+
+/// The finalizer keys of the test fixture named `seed` on [test_chain_id]: derived from
+/// [test_finalizer_secret] as a node derives its own, with Ed25519 hot keys, so version 0 is the
+/// hot key it signs with once [test_finalizer_certificate] is published.
 pub fn test_finalizer_keys(seed: &[u8]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
-    zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(&test_finalizer_secret(seed), zcash_primitives::bft::scheme::Scheme::Ed25519)
-        .expect("Ed25519 keys derive from any secret")
+    test_finalizer_keys_on(seed, test_chain_id())
+}
+
+/// [test_finalizer_keys] on the chain `chain_id`, where the fixture has another identity.
+pub fn test_finalizer_keys_on(seed: &[u8], chain_id: [u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    cached_finalizer_keys(&test_finalizer_secret(seed), chain_id, zcash_primitives::bft::scheme::Scheme::Ed25519)
 }
 
 /// The identity of the test fixture named `seed`.
@@ -153,10 +322,10 @@ pub fn test_finalizer_address(seed: &[u8]) -> FinalizerAddress {
     FinalizerAddress::of_identity(test_finalizer_identity(seed))
 }
 
-/// The certificate of the test fixture named `seed`'s version-0 hot key on the chain whose
-/// genesis block hash is `chain_id`: published, it seats the fixture's stake.
-pub fn test_finalizer_certificate(seed: &[u8], chain_id: [u8; 32]) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
-    test_finalizer_keys(seed).certify(chain_id, 0).expect("the fixture's keys certify their hot key")
+/// The certificate of the test fixture named `seed`'s version-0 hot key on [test_chain_id]:
+/// published, it seats the fixture's stake.
+pub fn test_finalizer_certificate(seed: &[u8]) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
+    test_certify(&test_finalizer_keys(seed), 0)
 }
 
 /// The test fixture named `seed`'s version-0 hot key, which signs its votes.
@@ -166,17 +335,10 @@ pub fn test_finalizer_hot_key(seed: &[u8]) -> zcash_primitives::bft::scheme::Sec
         .expect("Ed25519 keys derive from any seed")
 }
 
-/// The keys a node derives from `secret` (`NodeFinalizerKeys::from_secret`), kept for each secret
-/// once derived: the harness asks for the node's identity at every vote it records.
+/// The keys a node derives from `secret` on [test_chain_id] (`NodeFinalizerKeys::from_secret`),
+/// kept once derived: the harness asks for the node's identity at every vote it records.
 pub fn test_node_finalizer_keys(secret: &[u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
-    static KEYS: Mutex<Vec<([u8; 32], zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
-    let mut keys = KEYS.lock().unwrap();
-    if let Some((_, held)) = keys.iter().find(|(held, _)| held == secret) {
-        return held.clone();
-    }
-    let derived = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(secret).expect("a node's keys derive from any secret");
-    keys.push((*secret, derived.clone()));
-    derived
+    cached_finalizer_keys(secret, test_chain_id(), zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME)
 }
 
 /// The id tenderlink gives a proposal of `value`.
@@ -219,7 +381,29 @@ pub fn bft_proposer(members: &[([u8; 32], u64)], active_roster_max_n: usize, hei
 
 /// The identity of synthetic finalizer `k`.
 pub fn synthetic_finalizer_identity(k: u64) -> [u8; 32] {
+    derive_synthetic_finalizers();
     test_finalizer_identity(synthetic_finalizer_seed(k).as_bytes()).0
+}
+
+/// Derives the keys of synthetic finalizers 0 to [SYNTHETIC_FINALIZERS_MAX_N] on every core, the
+/// first time one is asked for: a scene names them all, and each costs a BLINCS key generation.
+fn derive_synthetic_finalizers() {
+    static DERIVED: std::sync::Once = std::sync::Once::new();
+    DERIVED.call_once(|| {
+        let next = std::sync::atomic::AtomicU16::new(0);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= SYNTHETIC_FINALIZERS_MAX_N {
+                        break;
+                    }
+                    test_finalizer_keys(synthetic_finalizer_seed(k.into()).as_bytes());
+                });
+            }
+        });
+    });
 }
 
 /// `height << 32 | round`, as the BFT instructions take them.
@@ -2935,6 +3119,7 @@ fn proposal_packet_with_polka(
 
 /// Synthetic finalizer `k`'s hot keys, which sign its votes, proposals and hellos.
 fn synthetic_finalizer_key(k: u64) -> tenderlink::d28::HotKeys {
+    derive_synthetic_finalizers();
     test_finalizer_keys(synthetic_finalizer_seed(k).as_bytes()).hot_keys
 }
 

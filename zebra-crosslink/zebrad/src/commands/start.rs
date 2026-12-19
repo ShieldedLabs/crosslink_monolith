@@ -730,10 +730,21 @@ impl StartCmd {
                 "genesis hash does not match the configured network genesis; consider editing your config");
             let _sync_block_verifier = block_verifier_router.clone();
 
-            // The finalizer identity: derived from the node seed unless the config names a secret.
+            // The finalizer identity on this chain: derived from the node seed unless the config
+            // names a secret. The cold key's salt state is kept beside the seed. Deriving the
+            // identity grinds its intent secret; a test fixture's secret (the harness configures
+            // its nodes with them) takes the counter the test data keeps, which is checked against
+            // the stamp, and any other secret grinds.
             let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
-            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret(&bft_key_secret).map_err(|err| eyre!(err))?;
-            // The identity is the hash of a cold key, which has no Ed25519 key to sign an address
+            let chain_id = config.network.network.genesis_hash().0;
+            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(
+                &bft_key_secret,
+                chain_id,
+                zebra_state::new_network::bft::cold_salt_path_for_seed(&crate::seed::path(&config)?),
+                zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME,
+                crate::crosslink::test_format::fixture_intent_counter(&bft_key_secret, chain_id),
+            );
+            // The identity is derived from a cold key, which has no Ed25519 key to sign an address
             // with, so its address is the unsigned form (PoC shortcut S8).
             let finalizer_address = zcash_primitives::bft::FinalizerAddress::of_identity(finalizer_keys.identity());
             info!(name: "finalizer.address", address = %finalizer_address.encode());

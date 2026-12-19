@@ -201,7 +201,7 @@ impl VerifiedSet {
 
         // `conflict` let a certificate through only if it supersedes the one held for its
         // identity, which goes, with whatever spends its outputs, unless this one is among those.
-        let replaced = certificate.and_then(|certificate| self.hot_key_certificates.get(&zebra_chain::block::PubKeyID(certificate.identity)));
+        let replaced = certificate.and_then(|certificate| self.hot_key_certificates.get(&zebra_chain::block::PubKeyID(certificate.identity())));
         let replaced = match replaced {
             Some(&(_, replaced)) => {
                 let mut doomed = HashSet::from([replaced]);
@@ -241,7 +241,7 @@ impl VerifiedSet {
         self.converting_finalizers.extend(converting_finalizer);
         if let Some(certificate) = certificate {
             self.hot_key_certificates
-                .insert(zebra_chain::block::PubKeyID(certificate.identity), (certificate.key_version, tx_id));
+                .insert(zebra_chain::block::PubKeyID(certificate.identity()), (certificate.key_version, tx_id));
         }
 
         self.transactions_serialized_size += transaction.transaction.size;
@@ -397,7 +397,7 @@ impl VerifiedSet {
         if let Some(certificate) = staking_action.hot_key_certificate() {
             return self
                 .hot_key_certificates
-                .get(&zebra_chain::block::PubKeyID(certificate.identity))
+                .get(&zebra_chain::block::PubKeyID(certificate.identity()))
                 .filter(|&&(held, _)| !zcash_primitives::bft::hot_key::supersedes(certificate.key_version, Some(held)))
                 .map(|_| SameEffectsTipRejectionError::BondActionConflict);
         }
@@ -457,7 +457,7 @@ impl VerifiedSet {
 
         if let Some(staking_action) = tx.staking_action() {
             if let Some(certificate) = staking_action.hot_key_certificate() {
-                let identity = zebra_chain::block::PubKeyID(certificate.identity);
+                let identity = zebra_chain::block::PubKeyID(certificate.identity());
                 if self.hot_key_certificates.get(&identity).is_some_and(|&(_, held)| held == unmined_tx.id.mined_id()) {
                     self.hot_key_certificates.remove(&identity);
                 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # net4.sh's four-node network, post-quantum (PoC, local branch pq-poc): each finalizer's identity
-# is the hash of its cold key (Ed25519 until BLINCS) and it holds a seat only with a hot-key certificate, and every vote,
+# is derived from its BLINCS cold key and intent secret, and it holds a seat only with a hot-key certificate, and every vote,
 # proposal and certificate signature is a hybrid (Ed25519 + ML-DSA-44) hot-key signature. Each wallet publishes its node's version-0 hot key before the roster
 # height; once BFT decides, node 3 rotates to version 1 (2 if version 1's certificate reaches no
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.

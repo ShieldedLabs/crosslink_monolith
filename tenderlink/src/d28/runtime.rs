@@ -2196,7 +2196,7 @@ mod tests {
             .map(|i| SortedRosterMember {
                 hot_key: PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()),
                 key_version: 0,
-                pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()))),
+                pub_key: PubKeyID(crate::d28::single_key_identity(&PublicKey::Ed25519(VerificationKeyBytes::from(&SigningKey::from([i; 32])).into()))),
                 stake: 1,
                 cumulative_stake: u64::from(i),
             })
@@ -3592,7 +3592,7 @@ mod tests {
     fn hello_admission_requires_a_distinct_remote_identity_and_current_session() {
         let local = SigningKey::from([1; 32]);
         let remote = SigningKey::from([2; 32]);
-        let identity = |key: &SigningKey| PubKeyID(zcash_primitives::bft::scheme::identity_of(&PublicKey::Ed25519(VerificationKeyBytes::from(key).into())));
+        let identity = |key: &SigningKey| PubKeyID(crate::d28::single_key_identity(&PublicKey::Ed25519(VerificationKeyBytes::from(key).into())));
         let public = identity(&local);
         let remote_public = identity(&remote);
         assert_eq!(

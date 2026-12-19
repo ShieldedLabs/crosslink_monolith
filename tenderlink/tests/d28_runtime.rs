@@ -88,7 +88,7 @@ fn roster(n: usize) -> Vec<SortedRosterMember> {
         .map(|i| SortedRosterMember {
             hot_key: tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()),
             key_version: 0,
-            pub_key: PubKeyID(zcash_primitives::bft::scheme::identity_of(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
+            pub_key: PubKeyID(tenderlink::d28::single_key_identity(&tenderlink::d28::PublicKey::Ed25519(VerificationKeyBytes::from(&key(i)).into()))),
             stake: 1,
             cumulative_stake: i as u64 + 1,
         })

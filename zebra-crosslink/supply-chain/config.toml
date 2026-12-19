@@ -196,6 +196,14 @@ criteria = "safe-to-deploy"
 version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
 criteria = "safe-to-deploy"
 
+[[exemptions.blincs]]
+version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
+criteria = "safe-to-deploy"
+
+[[exemptions.blincs-verify]]
+version = "0.1.0@git:27445c6005f8f8a7702078a77452e01ce71db865"
+criteria = "safe-to-deploy"
+
 [[exemptions.block-buffer]]
 version = "0.11.0-rc.3"
 criteria = "safe-to-deploy"

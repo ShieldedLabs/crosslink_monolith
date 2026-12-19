@@ -14,12 +14,16 @@ workspace.
 - `bft::finalizer_key_from_node_secret`
 - `bft::WalletSendReply` and `bft::WalletStakingActionReply`, the JSON objects the
   `wallet_basic_send` and `wallet_staking_action` RPCs return.
-- `bft::scheme::{derive, cold_key_hash, COLD_KEY_CONTEXT, SIGNING_KEY_CONTEXT}`
+- `bft::scheme::{derive, SIGNING_KEY_CONTEXT}`
 - `bft::scheme::{Scheme::MlDsa44Ed25519, PublicKey::MlDsa44Ed25519, Signature::MlDsa44Ed25519,
   SecretKey::MlDsa44Ed25519, HybridPublicKey, HybridSecretKey, PublicKey::ed25519_part, hash,
   composite_message, HYBRID_LABEL, HYBRID_ED25519_CONTEXT, HYBRID_ML_DSA_CONTEXT,
   HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES}`: the Ed25519 + ML-DSA-44 hybrid.
-- `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, NODE_COLD_KEY_SCHEME}`
+- `bft::scheme::{Scheme::Blincs, Scheme::is_hot, ColdPublicKey, ColdSignature, ColdSecretKey,
+  BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, BLINCS_SEED_CONTEXT, Error::ColdSalt,
+  Error::NotHot}`: BLINCS cold keys. `ColdSecretKey` is behind the new `cold-signing` feature.
+- `bft::identity`: `K`, the intent commitment, the identity and the zfinv2 work stamp.
+- `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, node_cold_seed}`
 - `block::Block::{certificate, fat_pointer_to_tfc}`
 
 ### Fixed
