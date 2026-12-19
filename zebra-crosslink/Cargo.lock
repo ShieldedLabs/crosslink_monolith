@@ -609,7 +609,7 @@ dependencies = [
 name = "bond-accel"
 version = "0.0.0"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "rand 0.8.7",
