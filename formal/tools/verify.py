@@ -23,7 +23,9 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
-FORK_RULES = {"FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2"}
+FORK_RULES = {
+    "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
+}
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
 # build directory of whatever else builds this checkout.
@@ -45,7 +47,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if property_id == "FC-S004":
+    if FORK_RULES.get(property_id) in ("L2", "L3"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -293,6 +295,7 @@ def version(*cmd):
 def fingerprint():
     # HEAD alone does not identify an uncommitted worktree.
     targets = ["formal", "tenderlink/src", "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
+               "librustzcash/zcash_primitives/src/bft.rs",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
                "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
     paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets)
@@ -348,11 +351,13 @@ def execute(tier, property_id="NET-S001"):
             run_fork_choice(prop, run, out)
         if rule == "L2":
             run_storage_checks(directory, run, out, rows, tier)
+        elif rule == "L3":
+            run_activation_checks(directory, run, out, rows, tier)
         elif tier in ("extensive", "all"):
             run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
                           out / "recorder-mutations"])
-        if rule != "L2" and tier in ("medium", "all"):
+        if rule in ("F1", "F2", "L1") and tier in ("medium", "all"):
             captures = run_writer_checks(directory, run, out, rows)
             traces = directory / "traces"
             run("Medium", "Writer replay regressions",
@@ -385,8 +390,13 @@ def run_fork_choice(prop, run, out):
     for file in [group["model"], *group["configs"]]:
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
-        "Baseline": "Check L2 across crash boundaries" if rule == "L2" else f"Check {rule} across all arrival orders",
-        "Early": "Detect publication before storage",
+        "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "L3": "Check L3 through activation and reorganization"}.get(
+                         rule, f"Check {rule} across all arrival orders"),
+        "Early": "Detect finality before activation" if rule == "L3" else "Detect publication before storage",
+        "WaitForTFC": "Detect waiting for a cited TFC at activation",
+        "WrongBranch": "Detect a roster block from another chain",
+        "Reset": "Detect resetting fin when the activation block changes",
         "Async": "Detect an acknowledged but unsynced write",
         "Forget": "Detect losing the stored marker on restart",
         "IgnoreError": "Detect publishing a failed write",
@@ -424,6 +434,27 @@ def run_storage_checks(directory, run, out, rows, tier):
     success = "Model checking completed. No error has been found."
     run("Medium", "Process restart diagnostic", replay + ["--process-only"], require=success)
     run("Medium", "Require durable storage before publication", replay, require=success)
+
+
+def run_activation_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "L3 replay controls and bootstrap contract",
+            PYTHON + ["-m", "unittest", "-v", "test_activation"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    path = out / "activation.trace"
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    if not run("Medium", "Reach activation with a null fat pointer",
+               binary + ["crosslink_bft_round_decides_the_nodes_proposal", "--", "--exact", "--nocapture"],
+               extra={"FORK_TRACE": str(path), "FIN_TRACE": str(out / "fin.trace"),
+                      "CROSSLINK_TEST_TIMINGS": "off"},
+               require="EXPECT_BFT_STEP"):
+        return
+    log = out / rows[-1]["log"]
+    run("Medium", "Match the bootstrap log and replay L3",
+        PYTHON + [traces / "replay.py", path, "--rule", "L3", "--activation-log", log],
+        require="Model checking completed. No error has been found.")
 
 
 def run_writer_checks(directory, run, out, rows):

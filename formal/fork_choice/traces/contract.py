@@ -5,8 +5,8 @@ import re
 import sys
 
 
-def contract(trace, log):
-    # The three finality scenes use plain LOAD_POW for every successful admission.
+def check_admissions(trace, log):
+    # These scenes use plain LOAD_POW for every successful admission.
     # Rejected and deferred instructions have a trailing flag list and are excluded.
     output = re.sub(r"\x1b\[[0-9;]*m", "", log)
     admitted = re.findall(
@@ -22,6 +22,30 @@ def contract(trace, log):
     commits = [tuple(row[2:5]) for row in rows[1:] if row[1] == "Commit"]
     if commits != admitted or len(rows) != len(admitted) + 1:
         raise ValueError("admission count, order or block identities differ")
+    return output, rows, commits
+
+
+def activation_contract(trace, log):
+    """Obtain bootstrap heights from the independent binary test instructions."""
+    output, rows, commits = check_admissions(trace, log)
+    settings = re.findall(
+        r"^ +P +SET_PARAMS \(\d+ FromChain \{ staking_height: \d+, roster_height: (\d+), "
+        r"activation_height: (\d+) \}, roster \d+\)$", output, re.M)
+    if len(settings) != 1:
+        raise ValueError("expected one FromChain bootstrap configuration")
+    h1, h2 = map(int, settings[0])
+    # This scene loads a single chain up to activation without any pointers.
+    if len(commits) != h2 or any(
+        row[2] != str(i) or row[4] != rows[i-1][3] or row[5:7] != row[2:4] or row[-1] != "-"
+        for i, row in enumerate(rows[1:], 1)
+    ):
+        raise ValueError("expected an unbroken sequence of selected tips through activation")
+    print(f"Matched {len(commits)} admissions, h1={h1}, h2={h2}.")
+    return h1, h2
+
+
+def contract(trace, log):
+    output, rows, commits = check_admissions(trace, log)
     if trace.startswith("ForkChoice 2\n"):
         loaded = set(re.findall(r"^ +P +LOAD_POS \([0-9a-f]{64}, snapshot: ([0-9a-f]{64}),", output, re.M))
         cited = {row[-1] for row in rows[1:] if row[-1] != "-"}

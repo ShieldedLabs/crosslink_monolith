@@ -41,17 +41,32 @@ def storage_coverage(dump):
     print("Both advances, failures, publications and restores are reachable.")
 
 
+def activation_coverage(dump):
+    states = set()
+    for state in re.split(r"^State \d+:\s*$", dump, flags=re.M)[1:]:
+        fields = dict(re.findall(r'^/\\ (\w+) = (.+)$', state, re.M))
+        chain = "".join(re.findall(r'"(\w+)"', fields["chain"]))
+        states.add((chain, fields["fin"].strip('"')))
+    for witness in [("GAB", "-"), ("GABC", "A"), ("GABD", "A"),
+                    ("GABDF", "A"), ("GXYZ", "X")]:
+        if witness not in states:
+            raise ValueError(f"Missing L3 witness: {witness}")
+    print("Both activation histories, replacement at h2 and extension are reachable.")
+
+
 def check(config):
-    rule = config[:2] if config.startswith(("F2", "L1", "L2")) else "F1"
+    rule = config[:2] if config.startswith(("F2", "L1", "L2", "L3")) else "F1"
+    module = {"L2": "FinStorage.tla", "L3": "Activation.tla"}.get(rule, "ForkChoice.tla")
     result = subprocess.run(
         [shutil.which("tlc") or "tlc", "-workers", "1", "-dump", config, "-config", config + ".cfg",
-         "FinStorage.tla" if rule == "L2" else "ForkChoice.tla"],
+         module],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
     )
     print(result.stdout)
     case = config.removeprefix(rule)
     if case in ("HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
-                "Early", "Async", "IgnoreError", "WrongHash", "Forget"):
+                "Early", "Async", "IgnoreError", "WrongHash", "Forget",
+                "WaitForTFC", "WrongBranch", "Reset"):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
         return result.returncode == 12 and f"Invariant {rule} is violated." in result.stdout
@@ -60,6 +75,8 @@ def check(config):
     dump = Path(config + ".dump").read_text()
     if rule == "L2":
         storage_coverage(dump)
+    elif rule == "L3":
+        activation_coverage(dump)
     else:
         check_coverage(dump, case == "ShortLimit")
     return True

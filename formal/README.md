@@ -93,7 +93,8 @@ model and evidence.
 
 From the repository root, select one property with Python 3.11 or newer.
 The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
-traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1 and FC-S004 checks L2.
+traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2 and
+FC-S005 checks L3.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -102,9 +103,10 @@ python3 -B formal/tools/verify.py --property FC-S001 --strict
 python3 -B formal/tools/verify.py --property FC-S002 --strict
 python3 -B formal/tools/verify.py --property FC-S003 --strict
 python3 -B formal/tools/verify.py --property FC-S004 --strict
+python3 -B formal/tools/verify.py --property FC-S005 --strict
 python3 -B formal/tools/export.py --open --report formal/reports/FC-S001.json \
   --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json \
-  --report formal/reports/FC-S004.json
+  --report formal/reports/FC-S004.json --report formal/reports/FC-S005.json
 ```
 
 Omitting `--property` selects the NET-S001 seed retry suite.
@@ -159,6 +161,11 @@ corruptions. The `medium` tier runs the node across an abort and a normal exit, 
 observations against the test log and replays them in TLC. Only the full durability replay
 checks the ordering required for machine failure. The process-only diagnostic is weaker.
 The default `all` tier runs all three groups.
+
+For [FC-S005 · L3](fork_choice/README.md#local-finality-at-activation), `fast` checks activation
+and four faulty policies. The `extensive` tier tests replay and the trace contract. The `medium`
+tier runs a node from genesis, reads the network heights from the harness and replays the
+writer trace in TLC. The default `all` tier runs all three groups.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

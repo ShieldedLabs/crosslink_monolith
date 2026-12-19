@@ -6,6 +6,7 @@
 | FC-S002 · F2 | [BestChain](spec/BestChain.tla) | Did the node select the required tip? |
 | FC-S003 · L1 | [LocalFinality](spec/LocalFinality.tla) | Did fin update correctly? |
 | FC-S004 · L2 | [DurableFinality](spec/DurableFinality.tla) | Was fin durable before publication and recovered on restart? |
+| FC-S005 · L3 | [InitialFinality](spec/InitialFinality.tla) | Did fin first appear at h2 and identify the selected chain's h1 block? |
 
 ## Finalized prefix
 
@@ -82,6 +83,42 @@ Sequence gaps and partial lines are rejected, but a missing tail cannot always b
 The [trace contract](traces/storage_contract.py) checks the binary scenario against the
 independent harness log. Three snapshots advance fin. An abort and a normal process exit
 each start a fresh process on the same database. Both must expose the last marker again.
+
+## Local finality at activation
+
+Read [L3][local-finality] and [Activation stages][activation] together. On a network that
+builds BFT from the PoW chain, h1 selects the roster and h2 triggers local finality.
+For example, with h1 = 1 and h2 = 3, take the following best chains in order.
+
+| Best chain | Required fin | Reason |
+| --- | --- | --- |
+| G, A, B | Unset | The best height is still below h2. |
+| G, A, B, C | A | C reaches h2. Its ancestor at h1 is A. |
+| G, A, B, D | A | Replacing C at h2 preserves the initial marker. |
+
+The [model](models/Activation.tla) also explores a history where the roster block is X.
+[InitialFinality](spec/InitialFinality.tla) compares exact block identities. The first marker
+is due even when the activation block has a null fat pointer, as the ZIP requires at h2.
+
+The [binary scenario][bootstrap-scene] named `crosslink_bft_round_decides_the_nodes_proposal`
+uses a chain-derived roster at height 10 and activates at 111. The [contract][contract] reads
+both heights from the harness's `SET_PARAMS` instruction and matches each admitted edge.
+[Replay][adapter] follows parent links to track the h1 ancestor separately for each branch.
+[TLC](traces/ActivationReplay.tla) checks the selected tip and its marker starting at genesis.
+An unset marker is an observation, including at activation.
+
+For a complete version 2 writer capture from a `FromChain` network, supply its configured
+heights. Replace 10 and 111 with the actual values outside this test.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$FORK_TRACE" --rule L3 --heights 10 111
+```
+
+The selected tip must reach h2. Replay stops before the first selected tip citing a TFC,
+where L1 may advance the marker. L2 checks durability separately. To review whether the
+node skips L1 before h2, inspect `handle_commit` and `crosslink_update_fin` in the
+[writer][order-writer]. An unset marker alone cannot tell whether a call had no effect.
+Networks with externally supplied BFT have no h2 and are outside this check.
 
 ## Scope of the fork choice model
 
@@ -230,9 +267,12 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [replay]: traces/WriterReplay.tla
 [contract]: traces/contract.py
 [mutations]: mutations.py
-[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4608
+[scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4619
+[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5651
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
 [local-finality]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#local-finality
+[activation]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#activation-stages
+[order-writer]: ../../zebra-crosslink/zebra-state/src/service/write.rs
 [spec]: spec/FinalizedPrefix.tla
 [model]: models/ForkChoice.tla
 [runner]: check.py

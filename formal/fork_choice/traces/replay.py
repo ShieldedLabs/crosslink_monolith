@@ -85,12 +85,12 @@ def observations(text, allow_undefined=False):
     return rows, skipped
 
 
-def transitions(text, rule):
+def transitions(text, rule, activation=None):
     """Rebuild both paths and cumulative work from successful admissions since genesis."""
     if not text.startswith("ForkChoice 2\n"):
-        raise ValueError("F2 and L1 require a version 2 writer capture")
+        raise ValueError(f"{rule} requires a version 2 writer capture")
     # Validate the shared sequence, parent links, heights, marker and suffix evidence.
-    observations(text, allow_undefined=rule == "F2")
+    observations(text, allow_undefined=rule in ("F2", "L3"))
     initial, *commits = text.splitlines()[1:]
     _, _, height, old, *marker = initial.split()
     if height != "0":
@@ -99,6 +99,16 @@ def transitions(text, rule):
     parents, work, snapshots = {old: None}, {old: 0}, {old: "-"}
     parameters = None
     rows = []
+    if rule == "L3":
+        if activation is None:
+            raise ValueError("L3 needs FromChain heights h1 and h2")
+        h1, h2 = activation
+        if not 0 <= h1 < h2 < 2**31:
+            raise ValueError("invalid activation heights")
+        # Inherit the actual roster block along each parent edge, including
+        # losing forks. Never infer its identity from the reported marker.
+        roster = {old: old if h1 == 0 else "-"}
+        rows.append(dict(sequence=1, height=0, h2=h2, atH1=roster[old], fin=before))
 
     def path(tip):
         chain = []
@@ -109,7 +119,7 @@ def transitions(text, rule):
 
     for line in commits:
         prefix, _, inputs = line.partition(" | ")
-        number, _, _, child, parent, _, selected, *marker = prefix.split()
+        number, _, child_height, child, parent, selected_height, selected, *marker = prefix.split()
         if child in parents or parent not in parents:
             raise ValueError(f"duplicate or missing admission at observation {number}")
         parts = inputs.split()
@@ -127,7 +137,18 @@ def transitions(text, rule):
         if selected not in parents:
             raise ValueError(f"unknown selected block at observation {number}")
         after = marker[1] if len(marker) > 1 else "-"
-        if rule == "F2":
+        if rule == "L3":
+            if h2 - h1 <= limit:
+                raise ValueError("activation gap must exceed the reorganization limit")
+            roster[child] = child if int(child_height) == h1 else roster[parent]
+            if snapshots[selected] != "-":
+                if int(selected_height) <= h2 or snapshots[selected] == "?":
+                    raise ValueError(f"unexpected or unresolved pointer at observation {number}")
+                # A cited TFC can advance fin under L1. End this L3 prefix here.
+                break
+            rows.append(dict(sequence=int(number), height=int(selected_height), h2=h2,
+                             atH1=roster[selected], fin=after))
+        elif rule == "F2":
             # TLC integers are bounded. Compress each pair to ordered ranks without rounding.
             ranks = {w: i for i, w in enumerate(sorted({work[old], work[child]}))}
             rows.append(dict(sequence=int(number), old=path(old), incoming=path(child),
@@ -142,6 +163,8 @@ def transitions(text, rule):
             rows.append(dict(sequence=int(number), oldTip=old, chain=chain, snapshot=snapshot,
                              sigma=sigma, before=before, after=after))
         old, before = selected, after
+    if rule == "L3" and not any(r["height"] >= h2 for r in rows):
+        raise ValueError("trace never reaches activation on the best chain")
     if not rows:
         raise ValueError(f"no checkable {rule} transitions")
     return rows
@@ -185,10 +208,15 @@ def literal(value):
     return f'"{value}"'
 
 
-def replay(text, rule="F1", process_only=False):
+def replay(text, rule="F1", process_only=False, activation=None):
     if process_only and rule != "L2":
         raise ValueError("--process-only applies only to L2")
-    if rule == "L2":
+    if activation is not None and rule != "L3":
+        raise ValueError("activation parameters apply only to L3")
+    if rule == "L3":
+        rows = transitions(text, rule, activation)
+        module, config = "ActivationReplay", "L3.cfg"
+    elif rule == "L2":
         rows = storage_rows(text)
         module, config = "StorageReplay", "L2Process.cfg" if process_only else "L2.cfg"
         print("Process exit only." if process_only else "Requiring durable writes before publication.")
@@ -226,12 +254,20 @@ def replay(text, rule="F1", process_only=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3"), default="F1")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--heights", nargs=2, type=int, metavar=("H1", "H2"),
+                        help="L3 roster and activation heights for a FromChain network")
+    source.add_argument("--activation-log", type=Path, help="L3 bootstrap scenario log")
     parser.add_argument("--process-only", action="store_true",
                         help="L2 diagnostic only: assume the operating system survives")
     args = parser.parse_args()
     try:
-        result = replay(args.trace.read_text(), args.rule, args.process_only)
+        text = args.trace.read_text()
+        if args.activation_log:
+            from contract import activation_contract
+            args.heights = activation_contract(text, args.activation_log.read_text())
+        result = replay(text, args.rule, args.process_only, args.heights)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(result.stdout)
