@@ -80,6 +80,14 @@ the cost of replacing ideal challenges with a hash transcript.
   evaluation of the shared schedule.
 * [Folds.complete](Folds.lean) covers the honest high-coordinate-first
   recurrence over padded rows, point reversal and the final dot product.
+  `normalized_messages` proves that carrying a common multiplier through
+  the message sequence gives the same entries as folding both tables
+  directly. `update_zero` handles a missing upper row when the challenge
+  differs from one. `update_scaled` also covers taking the upper row at
+  one. `scaled_products` is independent of the column count. Rust tests
+  force both exceptional challenges (zero and one) and compare the full
+  grouped transcript with the dense reference using fresh and nonzero
+  scratch buffers. The field inverse implementation is outside this model.
   [PackedIO.verify_iff](PackedIO.lean) proves the low-word opening equation
   from exact individual block openings on a common layout with zero padding.
   `PackedIO.lane_values` proves that combining low-point evaluations

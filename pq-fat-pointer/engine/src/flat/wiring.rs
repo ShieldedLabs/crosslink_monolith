@@ -82,7 +82,7 @@ pub const GROUPS: usize = 9;
 pub type GroupedRow = [[F; GROUPS]; 2]; // weights, values
 
 struct Grouped<'a> {
-    rows: &'a mut [GroupedRow],
+    outputs: [[F; 4]; CALLS],
     random: &'a [F],
     columns: &'a Row,
     destinations: Destinations,
@@ -92,7 +92,7 @@ impl Wiring for Grouped<'_> {
     fn fix(&mut self, i: usize, j: usize, _: u64) {
         self.destinations.mark(i, j);
         if j >= 14 {
-            self.rows[i][0][5 + (j - 14)] += self.random[i] * self.columns[j];
+            self.outputs[i][j - 14] += self.random[i] * self.columns[j];
         }
     }
 
@@ -100,7 +100,7 @@ impl Wiring for Grouped<'_> {
         assert!(j + n <= 14);
         for k in 0..n {
             self.destinations.mark(i, j + k);
-            self.rows[source][0][5 + k] += self.random[i] * self.columns[j + k];
+            self.outputs[source][k] += self.random[i] * self.columns[j + k];
         }
     }
 }
@@ -277,8 +277,9 @@ pub fn build(dst: &mut [Row], random: &[F], columns: &Row, key: [u64; 4], p: &Pa
     b.sink.constant
 }
 
-/// Fill one signature's zero-initialized rows. The mask checks are
-/// the hypotheses of GroupedWiring.folded_product.
+/// Overwrite all weights and values of one signature. Only the four
+/// output weights need accumulation before the row can be written.
+/// The mask checks are the hypotheses of GroupedWiring.folded_product.
 pub fn group(
     dst: &mut [GroupedRow],
     random: &[F],
@@ -289,7 +290,7 @@ pub fn group(
 ) {
     let mut builder = Builder {
         sink: Grouped {
-            rows: dst,
+            outputs: [[F::ZERO; 4]; CALLS],
             random,
             columns,
             destinations: Destinations::new(),
@@ -309,6 +310,7 @@ pub fn group(
         let [weights, values] = &mut dst[i];
         let word = |j: usize| columns[j].mul_base_unreduced(F64(data[i][j]));
         weights[0] = random[i];
+        weights[5..].copy_from_slice(&builder.sink.outputs[i]);
         values[0] = (word(0) ^ word(1) ^ word(2) ^ word(3) ^ word(12) ^ word(13)).reduce();
         for k in 0..4 {
             let j = 4 + 2 * k;

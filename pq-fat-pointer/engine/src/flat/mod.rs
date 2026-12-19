@@ -337,9 +337,10 @@ fn prove_calls(
     let committed = start.elapsed();
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
     let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
-    let (r, reductions) = workspace
-        .unwrap_or(&mut Workspace::default())
-        .reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
+    let mut local = Workspace::default();
+    let workspace = workspace.unwrap_or(&mut local);
+    let (r, reductions) =
+        workspace.reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
             ps.add_scalars(msg);
             ps.sample()
         })?;
@@ -353,7 +354,8 @@ fn prove_calls(
     drop(reductions);
     let hashed = start.elapsed();
     let rows = &strips[..stride];
-    let point = links::prove(&mut ps, &ctx, rows);
+    let point = links::prove(&mut ps, &ctx, rows, workspace.scratch_words());
+    drop(local);
     let (claims, wires) = packing::points(&mut ps, &ctx, strips, &point);
     let evaluations = lanes.map(|ring| {
         let mut points = vec![wires; claims.len()];

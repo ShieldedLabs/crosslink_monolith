@@ -729,3 +729,39 @@ All 928 proofs verified and matched byte for byte for each input.
 ./bench-sumcheck.py --reference "$REF" --passes 14 --jobs 6 --resources /tmp/flat-{8,16,32,64}.batch
 cargo test --release --locked --manifest-path ../lean/Cargo.toml --lib flat_calls_match_guest_lookups -- --ignored
 ```
+
+## Reusing the reduction buffer for wiring
+
+After extracting the BLAKE3 claims, the prover lends the same allocation
+to the wiring sumcheck. This avoids another 236.67 MiB allocation for
+574,464 active rows. One signature at a time, a worker accumulates only
+the four output weights in a local array and then overwrites every
+weight and value in the shared buffer. The normalized fold skips writing
+a lower row when its partner is absent, except at challenge one.
+
+The reference for these comparisons is `9d919753`. The [fresh runs](../measurements/flat-scaled-small.csv)
+use 32 alternating pairs per size. The [repeated runs](../measurements/flat-scaled-jobs.csv)
+use 14 process pairs with five jobs per process. Warm medians use jobs
+two through five.
+
+| Jobs | Signatures | Reference wiring | New wiring | Reference prove | New prove | Faster proofs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh | 8 | 0.80 ms | 0.75 ms | 43.25 ms | 43.75 ms | 16/32 |
+| Fresh | 16 | 3.15 ms | 2.80 ms | 88.70 ms | 89.25 ms | 17/32 |
+| Fresh | 32 | 3.70 ms | 3.15 ms | 120.15 ms | 123.35 ms | 15/32 |
+| Fresh | 64 | 7.05 ms | 6.10 ms | 220.55 ms | 216.85 ms | 19/32 |
+| Warm | 8 | 1.00 ms | 0.80 ms | 39.45 ms | 36.85 ms | 37/56 |
+| Warm | 16 | 2.00 ms | 1.80 ms | 66.85 ms | 64.65 ms | 35/56 |
+| Warm | 32 | 3.45 ms | 2.60 ms | 91.85 ms | 90.70 ms | 35/56 |
+| Warm | 64 | 6.85 ms | 5.30 ms | 173.30 ms | 169.95 ms | 35/56 |
+
+Wiring was faster in 85 of 128 fresh pairs and 174 of 224 warm pairs.
+Total fresh proving time varied more than the wiring savings at smaller
+sizes. At 64 signatures median peak RSS for the repeated processes
+fell from 387.48 MiB to 371.31 MiB. All 816 proofs verified with
+identical bytes for a given input.
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
+./bench-sumcheck.py --reference "$REF" --passes 14 --jobs 5 --resources /tmp/flat-{8,16,32,64}.batch
+```

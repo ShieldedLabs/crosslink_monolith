@@ -102,6 +102,14 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Lend the packed allocation to the caller between reductions. The
+    /// contents are unspecified and may contain witness data. The next
+    /// reduction overwrites the packed gates before it reads any of them.
+    /// Small traces that use worker-local buffers return an empty slice.
+    pub fn scratch_words(&mut self) -> &mut [u64] {
+        self.planes.as_flattened_mut()
+    }
+
     /// Call before building a new commitment to avoid holding an obsolete
     /// allocation alongside a differently sized witness.
     pub fn release_unless_fits(&mut self, active: usize) {

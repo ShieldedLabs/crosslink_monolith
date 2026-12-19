@@ -53,8 +53,9 @@ before `flat` to select a common profile for all jobs. To combine
 separate proofs, use [merge](MERGE.md).
 
 The workspace retains the BLAKE3 buffer for traces of at least 256
-planes. Each reduction writes every active gate pair and dense field
-row before reading it. A change in plane count releases the previous
+planes. The prover uses the same allocation in order for packed gate
+pairs, dense field rows and the grouped wiring table. Each stage
+initializes every entry it reads. A change in plane count releases the previous
 allocation before building the new commitment. Drop the workspace to
 release its buffer. This does not securely erase witness data. The
 worker pools and jemalloc cache also survive between jobs, so memory
@@ -139,7 +140,13 @@ witness, challenges, commitment and proof.
    destination masks before using the nine groups. Even an unbound
    input contributes to its grouped value because later folds mix
    rows with different masks. See the [folding identity](../formal/GroupedWiring.lean).
-   The prover stores only active rows and uses zero for missing rows.
+   The prover stores only active rows. When folding a lower row `a`
+   and upper row `b` at challenge `t`, it adds `t / (1 + t)` times
+   `b` to `a`. Missing upper rows need no writes. Both weights and
+   values omit the same factor `1 + t`, so the prover carries its
+   square into later messages. At `t = 1` it takes the upper row
+   directly, including zero padding. [The normalized recurrence](../formal/Folds.lean)
+   gives the same messages for all challenges.
    Each folded pair immediately contributes to the next message.
    The verifier still reconstructs all 18 weights independently
    from the statement and prefix.
