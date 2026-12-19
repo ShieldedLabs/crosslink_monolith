@@ -1718,8 +1718,8 @@ fn crosslink_test_basic_finality() {
         let bft = next_signed_pos(pos_h, fat_ptr, &window);
         push_decided_pos(&mut tf, &bft, 0);
 
-        // A decision alone moves nothing (Rule F3 of the Trailing Finality ZIP): `fin` follows `candidate(bc_best)`,
-        // so the chain has to cite the decision before the blocks below its snapshot are final.
+        // Under Rule L1 of the Trailing Finality ZIP, `fin` follows `candidate(bc_best)`.
+        // The best chain must cite the decision for its snapshot to advance local finality.
         // These blocks sit above `pow[n]`, so they change none of the expectations below.
         gen.next_block(&miner_addr);
         tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &bft.0.fat_ptr), 0);
@@ -2157,9 +2157,9 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     let bft = next_signed_pos(pos_h, fat_ptr, &pow[10..13]);
     push_decided_pos(&mut tf, &bft, 0);
 
-    // The next block cites that decision. The decision alone finalizes nothing (Rule F3
-    // of the Trailing Finality ZIP): `fin` reaches pow[9] only once the best chain carries the fat pointer, and it is
-    // `fin` that the fork below has to conflict with.
+    // The next block cites that decision. Under Rule L1 of the Trailing Finality ZIP,
+    // `fin` reaches pow[9] only once the best chain carries the fat pointer.
+    // The fork below must conflict with `fin`.
     gen.next_block(&miner_addr);
     pow.push(point_tip_at_bft(&mut gen, &bft.0.fat_ptr));
     tf.push_instr_load_pow(pow.last().unwrap(), 0);
@@ -3490,7 +3490,7 @@ fn crosslink_check_pos_answers_without_storing() {
 
 /// Which block is the tip, not just how long the chain is.
 ///
-/// Rule F2 keeps the first eligible tip on equal work in either hash order.
+/// The node keeps the first eligible tip on equal work in either hash order.
 /// Restoring a saved tie must preserve that choice.
 ///
 /// A block the node mines itself is named by the slot it was mined into.
@@ -4501,8 +4501,8 @@ fn diagram_scene_3(bonded: bool, fork_flags: u32) -> (TF, Vec<Arc<Block>>, Vec<A
     pow.push(point_tip_at_bft(&mut gen, &bft1.0.fat_ptr));
     tf.push_instr_load_pow(pow.last().unwrap(), 0);
 
-    // Snapshot P5. Everything after this conflicts with it. P9 cites it: a decision alone
-    // moves nothing (Rule F3 of the Trailing Finality ZIP), so without the citation `fin` would stop at P4.
+    // Snapshot P5. Everything after this conflicts with it. Without P9's citation,
+    // `fin` would stop at P4 under Rule L1 of the Trailing Finality ZIP.
     let bft2 = diagram_next_pos(bonded, pos_h, fat_ptr, &pow[5..8]);
     diagram_push_pos(bonded, &mut tf, &bft2);
     gen.next_block(&miner_addr);
