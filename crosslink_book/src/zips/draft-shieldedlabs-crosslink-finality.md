@@ -597,9 +597,7 @@ honest, other validators that are synchronized will vote for it. By Linearity, a
 follow one proof-of-work chain for a given chain of TFCs, which with agreement of the BFT chain and
 an adversary with a minority of hash rate is one chain with short side branches.
 
-Linearity puts the snapshots of decided TFCs on one chain:
-$\mathsf{snapshot}(B_1) \prec \mathsf{snapshot}(B_2) \prec \dots$ for decided TFCs of increasing
-height.
+The consequence of Linearity for a chain of TFCs is [Rule C4](#conflicting-trailing-finality-certificates).
 
 Whether $\mathsf{snapshot}(B)$ is $\sigma$ deep on the validator's own best chain is not part of
 validity. A validator accepts a decided TFC on its fat pointer wherever its snapshot lies. The
@@ -948,8 +946,7 @@ What a node knows when it holds two such TFCs:
   roster. Blocks do not carry it, and no rule punishes it automatically; whether to terminate the
   finalizers involved is a judgement for a slash fork (Crosslink: Slash Forks
   [^crosslink-slash-forks]).
-- $\mathsf{fin}$ does not depend on which of them a node holds. It moves only by L1, through the
-  candidate of the node's own best chain.
+- Given the same inputs to L1, either TFC gives the same result for $\mathsf{fin}$ (Rule C2).
 - The roster of BFT height $H + 1$ is read from the snapshot of the TFC at $H$, so nodes that
   disagree on which TFC counts at $H$ derive different rosters from there on.
 
@@ -960,11 +957,19 @@ Rule C1. One chain of proof-of-work blocks names TFCs on one path of the tree. E
 TFCs by ancestry in the tree, so a block that names a TFC of the same BFT height as its parent's
 TFC, but a different one, is invalid.
 
-Rule C2. $\mathsf{fin}$ does not depend on which TFC of a fork a node holds (L1). Because
-$\mathsf{fin}$ moves only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork
-whose snapshots lie on two proof-of-work branches does not give two honest nodes conflicting
-$\mathsf{fin}$ unless proof of work's agreement at depth $\sigma$ has also failed. A node whose
-$\mathsf{fin}$ is on the other branch refuses this one by F2.
+Rule C2. Two nodes updating $\mathsf{fin}$ under L1 obtain the same result even if they hold
+different TFCs on a fork, provided they start with the same $\mathsf{fin}$ and previous tip,
+select the same best chain, resolve its tip's fat pointer to the same snapshot (or both see a
+null pointer), use the same $\sigma$ and agree on whether they can follow the BFT chain under B4.
+
+Rule C3. If proof-of-work Prefix Agreement holds at depth $\sigma$, the local finalities of
+any two honest nodes at any two times lie on one proof-of-work chain, even if the nodes hold
+conflicting TFCs. One node's $\mathsf{fin}$ may be an ancestor of the other's. Under F2 a node
+refuses a branch that excludes its $\mathsf{fin}$.
+
+Rule C4. The snapshots of the TFCs on any one BFT chain lie on a single proof-of-work
+chain. By Linearity, each snapshot is a strict descendant of the preceding snapshot,
+except that the first child of the genesis TFC may repeat the genesis snapshot.
 
 TODO: Which TFC chain a node follows under a TFC fork, and whether and how it accepts a proof-of-work block that names a TFC it did not store (GitHub issue #537).
 
