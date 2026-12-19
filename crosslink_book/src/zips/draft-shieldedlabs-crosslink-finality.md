@@ -1486,8 +1486,6 @@ TODO: Link the reference implementation.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
 
-TODO: The code sets $\mathsf{fin}$ on the first block that names a TFC and not at activation (L3), so it has no value until then.
-
 TODO: The check of a fat pointer accepts a fat pointer with no signatures and round 0 against a roster of zero stake, at any BFT height and not only for the genesis TFC, where the Fat pointer rules accept only the genesis TFC's (GitHub issue #547). The node's admission of a decision from a peer refuses such a height past genesis.
 
 TODO: A TFC writes each terminated finalizer of a slash fork as a 32-byte key, not a 96-byte finalizer address (GitHub issue #440).

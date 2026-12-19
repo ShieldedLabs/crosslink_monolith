@@ -2,7 +2,7 @@
 //!
 //! `fin` is not a function of the chain: it is memory of what this node has already called
 //! final, and the fork-choice floor that memory imposes (Rules L1 and F2 of the Trailing Finality ZIP). It advances
-//! only where the best chain changes, only to `candidate(bc_best)`, and never backwards.
+//! from the roster block at activation (L3) to later candidates on the best chain (L1).
 //!
 //! The in-memory copy here is a cache of the database row, so readers do not touch rocksdb; the
 //! row is what survives a restart. Both are written by [`advance`], which runs on the sync
@@ -47,11 +47,11 @@ pub(crate) fn load(db: &ZebraDb) {
 
 /// Record that `fin` has moved to `hash` at `height`.
 ///
-/// The caller owns the test of Rule L1 of the Trailing Finality ZIP: it has already established that the new marker is a descendant
-/// of the old one and that the block is committed. A regression is a programmer error rather
+/// The caller has established that the block is committed and is either the initial
+/// marker (L3) or a descendant of the old one (L1). A regression is a programmer error rather
 /// than a recoverable condition, so it aborts instead of being silently ignored -- a `fin` that
 /// moved back would let the node abandon a block it had already called final.
-pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
+pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) -> Result<(), rocksdb::Error> {
     let previous = *FIN.read().unwrap();
     if let Some((previous_height, _)) = previous {
         assert!(
@@ -62,12 +62,9 @@ pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
         );
     }
 
-    if let Err(err) = db.write_crosslink_fin(height, hash) {
-        tracing::error!("could not store fin at height {}: {err}", height.0);
-        return;
-    }
-
+    db.write_crosslink_fin(height, hash)?;
     publish(height, hash);
+    Ok(())
 }
 
 /// L2 covers both reader interfaces, including the first publication after restart.

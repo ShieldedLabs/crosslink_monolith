@@ -2314,7 +2314,7 @@ impl BftRunner {
         };
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
-        crate::new_network::fin::load(&block_writer.finalized_state.db);
+        block_writer.restore_crosslink_fin();
         if let Some(launch) = runner.launch.as_ref() {
             let image_path = &launch.image_path;
             let lock = super::d28_image::lock(image_path).unwrap_or_else(|err| {
@@ -4043,6 +4043,27 @@ mod tests {
             roster_height: 1,
             activation_height: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
         }
+    }
+
+    #[test]
+    fn host_integration_restores_missing_fin_past_activation() {
+        isolated_host_test("host_integration_restores_missing_fin_past_activation", || {
+            let _init = zebra_test::init();
+            let bootstrap = host_bootstrap();
+            // The fixture opens a checkpointed database with no fin row or BFT decisions.
+            let fixture = HostFixture::with_bootstrap(bootstrap.activation_height().unwrap() + 1, bootstrap);
+            let db = &fixture.writer.finalized_state.db;
+            let roster = (Height(1), host_pow_block(1).hash());
+            assert_eq!(db.crosslink_fin(), Some(roster));
+            assert_eq!(crate::new_network::fin::fin(), Some(roster));
+
+            // A newer persisted marker takes precedence over the activation floor.
+            let later = (Height(2), host_pow_block(2).hash());
+            db.write_crosslink_fin(later.0, later.1).unwrap();
+            fixture.writer.restore_crosslink_fin();
+            assert_eq!(db.crosslink_fin(), Some(later));
+            assert_eq!(crate::new_network::fin::fin(), Some(later));
+        });
     }
 
     #[test]

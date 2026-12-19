@@ -143,6 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Crosslink finalizes the roster block when the best chain reaches activation, even before a
+  block cites a certificate. On startup, a node past activation fills in a missing marker.
 - Tenderlink signs nothing below the highest height in its WAL at a height it holds no record of.
   The WAL keeps only its last 64 heights, so a node resumed with its key and WAL while its chain
   is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height

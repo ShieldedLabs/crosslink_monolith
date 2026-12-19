@@ -4,11 +4,13 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 use tokio::sync::watch;
+use zcash_primitives::bft::BftBootstrap;
 
 use zebra_chain::block;
 
 use crate::{
     constants::MAX_BLOCK_REORG_HEIGHT,
+    new_network::fin,
     service::{
         check,
         finalized_state::{FinalizedState, ZebraDb},
@@ -285,12 +287,51 @@ impl WriteBlockWorkerTask {
         }
     }
 
+    /// Older databases can already be past activation without a stored marker.
+    /// Restore or initialize it before BFT starts, even if no new block arrives.
+    pub(crate) fn restore_crosslink_fin(&self) {
+        let db = &self.finalized_state.db;
+        fin::load(db);
+        let tip = self.non_finalized_state.best_tip_block()
+            .map(|block| block.height)
+            .or_else(|| db.tip().map(|(height, _)| height));
+        if let Some(height) = tip {
+            self.ensure_initial_fin(height);
+        }
+    }
+
+    /// Rule L3. Return whether L1 may run. A supplied BFT chain has no activation boundary.
+    fn ensure_initial_fin(&self, best_height: block::Height) -> bool {
+        let BftBootstrap::FromChain { roster_height, activation_height, .. } =
+            self.finalized_state.network().crosslink_parameters().bootstrap
+        else {
+            return true;
+        };
+        if best_height.0 < activation_height {
+            return false;
+        }
+
+        if fin::fin().is_none() {
+            // The bootstrap gap exceeds the reorg limit. Depth finalization has
+            // already committed the best chain's roster block to Zebra's database.
+            let db = &self.finalized_state.db;
+            let height = block::Height(roster_height);
+            let hash = db.hash(height).expect("the roster block is beyond the reorg limit at activation");
+            // Do not publish an activated tip or start BFT without its durable floor.
+            fin::advance(db, height, hash).expect("activation requires a durable initial fin");
+        }
+        true
+    }
+
     /// Advance `fin` if the new best chain offers a candidate above it (Rules L1 and F2 of the Trailing Finality ZIP).
     ///
     /// A change of best chain is the protocol's trigger, not a BFT decision and not every
     /// commit: a decision names a snapshot that may sit on a chain this node is not following,
     /// and only the chain the node actually selected can move its own finalized marker.
-    fn crosslink_update_fin(&mut self) {
+    fn crosslink_update_fin(&mut self, best_height: block::Height) {
+        if !self.ensure_initial_fin(best_height) {
+            return;
+        }
         let sigma = self
             .finalized_state
             .network()
@@ -299,7 +340,7 @@ impl WriteBlockWorkerTask {
 
         let candidate = {
             let chain = crate::new_network::bft::bft_chain().read().unwrap();
-            crate::new_network::fin::candidate(
+            fin::candidate(
                 &chain,
                 &self.non_finalized_state,
                 &self.finalized_state.db,
@@ -310,7 +351,7 @@ impl WriteBlockWorkerTask {
             return;
         };
 
-        if let Some((fin_height, fin_hash)) = crate::new_network::fin::fin() {
+        if let Some((fin_height, fin_hash)) = fin::fin() {
             // A candidate at or below `fin` is the benign reorg case: keep `fin`, record nothing.
             if height <= fin_height {
                 return;
@@ -340,7 +381,9 @@ impl WriteBlockWorkerTask {
             warn!("crosslink fin: could not finalize {} at height {}: {err}", hash, height.0);
             return;
         }
-        crate::new_network::fin::advance(&self.finalized_state.db, height, hash);
+        if let Err(err) = fin::advance(&self.finalized_state.db, height, hash) {
+            tracing::error!("could not store fin at height {}: {err}", height.0);
+        }
     }
 
     /// Crosslink-finalize `hash` and everything it implicitly finalizes.
@@ -476,7 +519,7 @@ impl WriteBlockWorkerTask {
         let best_tip = self.non_finalized_state.best_chain().and_then(|c| c.tip_block()).map(|b| b.hash);
         if best_tip.is_some() && best_tip != self.last_best_tip {
             self.last_best_tip = best_tip;
-            self.crosslink_update_fin();
+            self.crosslink_update_fin(tip_block.height);
         }
 
         // One writer owns both observations. Include losing commits and retain

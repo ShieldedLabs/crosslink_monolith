@@ -116,8 +116,9 @@ python3 -B formal/fork_choice/traces/replay.py "$FORK_TRACE" --rule L3 --heights
 
 The selected tip must reach h2. Replay stops before the first selected tip citing a TFC,
 where L1 may advance the marker. L2 checks durability separately. To review whether the
-node skips L1 before h2, inspect `handle_commit` and `crosslink_update_fin` in the
-[writer][order-writer]. An unset marker alone cannot tell whether a call had no effect.
+node skips L1 before h2, follow `crosslink_update_fin` to [ensure_initial_fin][initial].
+An unset marker alone cannot tell whether a call had no effect. On startup,
+[restore_crosslink_fin][restore] loads the persisted marker before checking activation.
 Networks with externally supplied BFT have no h2 and are outside this check.
 
 ## Scope of the fork choice model
@@ -268,20 +269,21 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [contract]: traces/contract.py
 [mutations]: mutations.py
 [scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4619
-[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5651
+[bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5669
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
 [local-finality]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#local-finality
 [activation]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#activation-stages
-[order-writer]: ../../zebra-crosslink/zebra-state/src/service/write.rs
 [spec]: spec/FinalizedPrefix.tla
 [model]: models/ForkChoice.tla
 [runner]: check.py
 [run]: ../README.md#run-locally
 [order]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L285
 [best]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L859
-[candidate]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L140
-[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L293
+[candidate]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L147
+[restore]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L292
+[initial]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L304
+[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L331
 [prune]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L395
-[advance]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L52
-[publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L490
+[advance]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L54
+[publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L551
 [tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3535

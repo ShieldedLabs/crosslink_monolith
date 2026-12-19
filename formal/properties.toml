@@ -567,7 +567,10 @@ claim = """
 Check that the node skips L1 before activation and initializes local finality at h2
 independently of BFT genesis and of a later block citing a TFC."""
 inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
-           "Local finality#chain_candidate", "BFT bootstrap#bootstrap",
+           "State writer#ensure_initial_fin", "State writer#restore_crosslink_fin",
+           "Local finality#advance", "BFT bootstrap#bootstrap",
+           "Binary scenario#crosslink_fin_at_activation_survives_restart",
+           "BFT bootstrap#host_integration_restores_missing_fin_past_activation",
            "Parameters#roster_height", "Parameters#activation_height"]
 
 [property.artifacts]

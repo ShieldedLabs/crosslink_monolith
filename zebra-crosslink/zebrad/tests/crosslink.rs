@@ -4634,6 +4634,24 @@ fn crosslink_finality_diagram_1_candidate() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// L3. The activation block has no pointer. Its roster ancestor is already final
+/// before the first vote, and the marker survives a crash at this boundary.
+#[test]
+fn crosslink_fin_at_activation_survives_restart() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let bootstrap = BFT_ROUNDS_PARAMETERS.bootstrap;
+    let activation = bootstrap.activation_height().unwrap();
+    let scene = bft_rounds_scene_loading_to(&mut tf, &[true], activation - 1);
+    let roster = scene.pow_at(bootstrap.roster_height().unwrap()).hash();
+    tf.push_instr_expect_finalized_tip(None, 0);
+    tf.push_instr_load_pow(scene.pow_at(activation), 0);
+    tf.push_instr_expect_finalized_tip(Some(&roster), 0);
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_finalized_tip(Some(&roster), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// L2. The same database must yield the exact marker after both kinds of restart.
 #[test]
 fn crosslink_fin_survives_restarts() {
