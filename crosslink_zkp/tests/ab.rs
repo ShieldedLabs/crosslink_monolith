@@ -424,7 +424,7 @@ fn b_control_cannot_sync_without_every_certificate() {
             picks.push((list[rng.below(list.len() as u64) as usize], kind));
         }
     }
-    picks.sort();
+    picks.sort_by_key(|p| p.0);
     picks.dedup_by_key(|p| p.0);
     let mut chain = ChainState::new(fx.world.genesis());
     let mut fed = 0;
