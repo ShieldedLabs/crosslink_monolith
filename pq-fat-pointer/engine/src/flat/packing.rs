@@ -230,6 +230,100 @@ pub(super) fn verify_points(
 }
 
 #[test]
+fn ring_switch_matches_direct_packed_words() -> Result<()> {
+    use verifier::E;
+    // Check both generator hypotheses used by RingMap and the binary
+    // packing order. Use multiplication for the reference Frobenius.
+    let mut orbit = Vec::new();
+    let mut x = E::GEN;
+    let mut bit = E::ONE;
+    for i in 0..64 {
+        assert_eq!(bit, E::new(1 << i, 0, 0));
+        bit *= E::GEN;
+        assert!(!orbit.contains(&x));
+        orbit.push(x);
+        assert_eq!(x.square(), x * x);
+        x *= x;
+    }
+    assert_eq!(x, E::GEN);
+    let basis = |point: &[E], i: usize| {
+        point.iter().enumerate().fold(E::ONE, |v, (j, &t)| {
+            v * if (i >> j) & 1 == 1 { t } else { t + E::ONE }
+        })
+    };
+    for d in [0, 1, 5, 9] {
+        let seed = Digest([d as u8 + 1; 32]);
+        let mut reader = Transcript::new(&[], domain(1), seed, true);
+        let point = reader.samples(d);
+        let query = reader.samples(d);
+        let map = reader.samples(16);
+        let (f, g) = map.split_at(8);
+        let phi = |mut v: E| {
+            let mut psi = E::ZERO;
+            for &b in g {
+                psi += b * v;
+                v *= v;
+            }
+            let mut value = E::ZERO;
+            for &a in f {
+                value += a * psi;
+                for _ in 0..8 {
+                    psi *= psi;
+                }
+            }
+            value
+        };
+        let mut slices = [E::ZERO; 64];
+        let mut packed = E::ZERO;
+        let mut weight = E::ZERO;
+        for i in 0..(1 << d) {
+            let word = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let w = basis(&point, i);
+            for (j, slice) in slices.iter_mut().enumerate() {
+                if word >> j & 1 == 1 {
+                    *slice += w;
+                }
+            }
+            let image = phi(w);
+            packed += image * E::new(word, 0, 0);
+            weight += image * basis(&query, i);
+        }
+        let mut t = Transcript::new(&[], domain(1), seed, true);
+        assert_eq!(t.samples(d), point);
+        assert_eq!(t.samples(d), query);
+        let (target, eval) = verifier::ring_switch(point, &slices, &mut t);
+        assert_eq!(target, packed);
+        assert_eq!(eval(&query), weight);
+        let z = t.sample();
+        assert_eq!(reader.sample(), z);
+        t.finish()?;
+        let sides: Vec<_> = (0..17).map(|_| reader.samples(d)).collect();
+        let actual: Vec<_> = sides.iter().map(|p| verifier::eq_eval(p, &query)).collect();
+        for (p, &v) in sides.iter().zip(&actual) {
+            let sum: E = (0..1 << d).map(|i| basis(p, i) * basis(&query, i)).sum();
+            assert_eq!(v, sum);
+        }
+        // One through sixteen block evaluations and a final OOD claim.
+        // Also include the empty and singleton tails in the fold test.
+        for a in [E::ZERO, E::ONE, z] {
+            let mut power = E::ONE;
+            let mut expected = weight;
+            for n in 0..=actual.len() {
+                assert_eq!(
+                    batch_claims(a, weight, actual[..n].iter().copied()),
+                    expected
+                );
+                if let Some(&v) = actual.get(n) {
+                    power *= a;
+                    expected += power * v;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn packing_matches_virtual_and_physical_bit_slices() -> Result<()> {
     crate::select_test_guest();
     let batch: Batch =

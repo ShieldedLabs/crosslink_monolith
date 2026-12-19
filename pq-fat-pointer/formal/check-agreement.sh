@@ -89,3 +89,4 @@ rust_check flat::roster_agreement::flat_roster_agrees_with_lean --release --lib
 rust_check flat::tests::active_selector_matches_dense_evaluation --release --lib
 rust_check gkr::tests::both_layers_match_direct_wires_and_slices --release --lib
 rust_check flat::packing::packing_matches_virtual_and_physical_bit_slices --release --lib
+rust_check flat::packing::ring_switch_matches_direct_packed_words --release --lib

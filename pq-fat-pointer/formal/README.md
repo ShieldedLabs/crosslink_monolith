@@ -65,7 +65,7 @@ names and fresh replay inputs. It excludes `.lake` and the explicitly
 listed executable scripts. A missing registration fails the check.
 
 The agreement script regenerates the small input sets and compares them
-with the checked-in TSV files. It requires each of nine named Rust tests
+with the checked-in TSV files. It requires each of ten named Rust tests
 to run and pass, including the engine tests under the engine's Cargo
 configuration. The larger BLAKE3 check streams the witness and gate
 values directly from Rust to Lean.
@@ -242,6 +242,27 @@ stack in word, low call and high block order. The Rust test
 of 64 values with direct evaluation of the raw stack at the two
 points. It uses reordered compression calls from a fixture to test
 the layout independently of signature wiring.
+
+## From the packed witness to one opening claim
+
+[HashContinuation.lean](HashContinuation.lean) composes adaptive
+checks by counting accepting prefixes and suffixes.
+[HashStack.lean](HashStack.lean) applies this to the compression and
+packing checks. [RingMap.lean](RingMap.lean) models the two rows of
+eight field challenges in leanVM's ring switch. It proves the optimized
+target and weight formulas, then bounds collisions for different
+slice vectors. [RingStack.lean](RingStack.lean) relates the target to
+the packed stack with the same address and bit conventions.
+
+[RingBatch.lean](RingBatch.lean) proves the verifier's reverse fold
+uses the intended powers on the target and basis. It includes the
+last scalar used to batch the other opening claims.
+[HashOpening.lean](HashOpening.lean) counts accepting paths through
+that scalar, assuming the final combined evaluation is correct. See
+the [assumptions and scope](SECURITY.md#through-the-combined-opening).
+The Rust test `ring_switch_matches_direct_packed_words` checks the
+generator, all 64 bit positions, direct weighted sums and every
+supported length of the side-claim vector.
 
 ## Flat and recursive protocols
 

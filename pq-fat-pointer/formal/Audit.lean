@@ -20,6 +20,12 @@ import HashProtocol
 import HashSoundness
 import HashPacking
 import HashLayout
+import HashContinuation
+import HashStack
+import RingMap
+import RingBatch
+import HashOpening
+import RingStack
 import Security
 import Encoding
 import WhirRows
@@ -37,7 +43,8 @@ run_cmd do
     `FlatRoster, `Wiring, `WhirRows, `Security, `Encoding, `LinkSecurity,
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
     `Unrank, `Buckets, `GroupedWiring, `Compression, `LinearWires, `HashRounds, `HashSelector,
-    `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness, `HashPacking, `HashLayout]
+    `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness, `HashPacking, `HashLayout,
+    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

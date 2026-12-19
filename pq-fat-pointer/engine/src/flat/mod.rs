@@ -395,6 +395,16 @@ struct Opening<'a, W> {
     basis: W,
 }
 
+// The ring-switch target has exponent zero. Give the block claims
+// consecutive powers starting at one, followed by the OOD claim.
+fn batch_claims(
+    a: verifier::E,
+    ring: verifier::E,
+    values: impl DoubleEndedIterator<Item = verifier::E>,
+) -> verifier::E {
+    ring + values.rev().fold(verifier::E::ZERO, |s, x| a * (s + x))
+}
+
 fn reduce<'a>(
     s: &Statement,
     proof: &'a [u8],
@@ -418,20 +428,13 @@ fn reduce<'a>(
     claims.push((z, ood));
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let a = t.sample();
-    let combine = move |v: Vec<verifier::E>| {
-        v.into_iter()
-            .rev()
-            .fold(verifier::E::ZERO, |s, x| a * (s + x))
-    };
-    let target = target + combine(claims.iter().map(|c| c.1).collect());
+    let target = batch_claims(a, target, claims.iter().map(|c| c.1));
     let basis = move |x: &[verifier::E]| {
-        weight(x)
-            + combine(
-                claims
-                    .iter()
-                    .map(|(p, _)| verifier::eq_eval(p, x))
-                    .collect(),
-            )
+        batch_claims(
+            a,
+            weight(x),
+            claims.iter().map(|(p, _)| verifier::eq_eval(p, x)),
+        )
     };
     Ok(Opening {
         transcript: t,

@@ -170,6 +170,54 @@ that changing the last virtual slice fails verification. It covers the
 three lane reuse modes. This is an implementation test at selected
 points. The physical evaluation still needs authentication.
 
+## Through the combined opening
+
+[HashContinuation](HashContinuation.lean) proves that replacing an
+ideal check by a later reduction adds at most the later reduction's
+error when the bound holds for each prefix. It allows subsequent
+prover messages to depend on all preceding challenges.
+[HashStack](HashStack.lean) applies this to the first two bounds
+above for BLAKE3 and packing. It permits arbitrary entries in the
+stored groups and requires omitted groups to be zero. At 1,024
+signatures there are 574,464 active calls, nine groups of 65,536
+calls and three strips. These occupy 27 positions in a 32-block
+cube. Thus d = 20 and h = 5.
+
+| Interactive check on a fixed table with a bad active compression | Additional error | Cumulative error |
+| --- | ---: | ---: |
+| Through 64 virtual slices | 11,115 / q | 11,115 / q |
+| Through 64 physical slices | 11 / q | 11,126 / q |
+| Two rows of eight ring-switch challenges | 2 / q | 11,128 / q |
+| One scalar for nine link blocks and one out-of-domain claim | 10 / q | 11,138 / q |
+
+[RingMap](RingMap.lean) proves that the two rows of field challenges
+batch distinct slice vectors with error at most 2/q. It assumes the
+first 64 Frobenius conjugates of the word generator are distinct.
+The optimized evaluation formula additionally uses that 64 squarings
+fix the generator. [RingStack.dense_target](RingStack.lean) relates
+the true slice target to a weighted sum of the packed witness words.
+[RingBatch](RingBatch.lean) covers the final scalar, the order of
+claims and the multilinear extension of the joint weight. The Rust
+agreement test checks the actual generator, target and weight against
+direct evaluation for four dimensions. The Lean results are symbolic
+in the field and generator.
+
+[HashOpening.full_size](HashOpening.lean) counts all accepting paths
+through the 154 challenges of **this arithmetic subprotocol** with
+q = 2^192. It assumes a fixed Boolean witness before the initial
+batching, independent uniform challenges, and an ideal check of the
+combined opening value. Arbitrary claimed and true side values may
+be fixed before the last 17 challenges. Intervening link messages
+are outside the count. The proof does not require the side values
+to match for its bound on incorrect compressions.
+
+The last column is conditional on the combined evaluation being
+authenticated. The proof leaves WHIR soundness, transcript security,
+the connection between the compression table and valid votes, and
+the recursive verifier outside its scope. The wiring result above
+has separate hypotheses. These two bounds do not by themselves
+give an end-to-end error probability.
+
 ## Other checked components
 
 * [Unrank](Unrank.lean) proves that the four greedy WOTS rank selections
@@ -302,8 +350,8 @@ points. The physical evaluation still needs authentication.
    signature inputs and key encoding. Prove the Rust and zkDSL schedules
    agree with the modeled BLAKE3 compression for all inputs. Establish
    the connection between the bit constraints and committed words.
-2. Prove the remaining sumchecks, GKR, packing, ring switch, WHIR binding and
-   execution argument with concrete parameters for each enabled profile.
+2. Connect the separate arithmetic and wiring proofs, prove WHIR binding
+   and the execution argument with concrete parameters for each enabled profile.
    Account for concurrent proofs, all random challenges, transcript domain
    separation and Fiat–Shamir in the intended adversary model.
 3. Connect canonical parsing, roster commitment, point and digest encoding,
