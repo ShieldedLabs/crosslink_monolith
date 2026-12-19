@@ -849,13 +849,13 @@ $$\mathsf{candidate}(H) = \mathrm{lca}\big(\mathsf{snapshot}(\mathsf{LF}(H)),\ \
 
 A block whose fat pointer is null has no candidate.
 
-Rule L1. Whenever its best chain changes, whether by one block or by a reorganization, a node
-computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If
-$\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged,
-and if $N$ and $\mathsf{fin}$ conflict the node SHOULD record a finalization safety hazard (see
-[Security properties](#security-properties)). A candidate that is a strict ancestor of
-$\mathsf{fin}$ is no hazard: the candidate of a chain can lie below $\mathsf{fin}$ after a
-reorganization.
+Rule L1. While a node can follow the BFT chain (see [BFT finality](#bft-finality)), it updates
+$\mathsf{fin}$ whenever its best chain changes. If the new tip $H$ has no candidate, $\mathsf{fin}$
+is unchanged. Otherwise let $N = \mathsf{candidate}(H)$. If $\mathsf{fin} \preceq N$, the node sets
+$\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged. If $N$ and $\mathsf{fin}$ conflict, the
+node SHOULD record a finalization safety hazard (see [Security properties](#security-properties)).
+A candidate that is a strict ancestor of $\mathsf{fin}$ is no hazard. A reorganization can put the
+candidate below $\mathsf{fin}$.
 
 Rule L2. A node MUST store $\mathsf{fin}$ durably before it reports a change of $\mathsf{fin}$, and
 MUST keep it across restarts.
@@ -969,16 +969,30 @@ TODO: What bounds the work and storage of checking the ancestry of a named fork,
 ### BFT finality
 
 Rule B1. The BFT-final snapshot of a node is $\mathsf{snapshot}(B)$ for the newest decided TFC $B$
-it holds. It is objective: nodes that hold the same TFCs agree on it. It may lie on a chain the node
-does not consider best, for any length of time.
+it holds, including a TFC loaded for historical reference under Rule B4. The first header in $B$
+names the snapshot by its parent hash. Losing the corresponding block does not change that hash.
+Nodes that hold the same TFCs agree on the snapshot. It may lie off the best chain indefinitely.
 
-Rule B2. Under Linearity and agreement of the BFT chain,
-$\mathsf{fin} \preceq \mathsf{snapshot}(B)$. $\mathsf{fin}$ is at or below the snapshot of some
-decided TFC, and the snapshots of decided TFCs lie on one chain.
+Rule B2. Under Final Agreement and Linearity, whenever both quantities are defined,
+$\mathsf{fin} \preceq \mathsf{snapshot}(B)$. The initial $\mathsf{fin}$ under L3 is the genesis
+snapshot. L1 advances $\mathsf{fin}$ at most to the snapshot of a cited TFC. All these snapshots
+lie on the path to $\mathsf{snapshot}(B)$, and B4 preserves $\mathsf{fin}$.
 
-Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whether or not it is
-$\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it contains $\mathsf{fin}$,
-so F2 allows the node to consider it under the Zcash fork-choice rules.
+A node can follow the BFT chain until it establishes that reaching a block required by a decided
+TFC would exceed the Zcash reorganization limit. This can happen as the best chain grows or when
+the node obtains a missing block and learns where the required chain forks. A missing block alone
+leaves the node able to follow the BFT chain. Replacing exactly the permitted number of blocks
+is within the limit.
+
+Rule B3. While it can follow the BFT chain, a node MUST sync the chain leading to the BFT-final
+snapshot and MUST hold the bonds along it, even when another chain is $\mathit{best}$. This
+includes seeking missing blocks needed to process a decided TFC.
+
+Rule B4. Once a node cannot follow the BFT chain, it stops participating in BFT. A finalizer in
+this state votes for no proposal. The node keeps validating and extending its own proof-of-work
+chain with $\mathsf{fin}$ fixed at its value before the conflict was established. It SHOULD report
+the condition to its operator. This state persists across restarts. To rejoin, the node obtains
+a chain containing the required block, as a new node does.
 
 | Quantity | Defined by | Kind |
 |---|---|---|
@@ -991,14 +1005,6 @@ $\mathsf{fin}$ reaches the BFT-final snapshot only through the node's own best c
 cites the decision must be on it, and the snapshot must be $\sigma$ deep on it. No quantity of the
 protocol lies between the best tip and $\mathsf{fin}$; a block above $\mathsf{fin}$ is confirmed to
 a proof-of-work depth and not final.
-
-Rule B4. If the reorganization limit that Zcash nodes enforce stops a node from switching to the
-chain that leads to the BFT-final snapshot, because its best chain has run past the fork by more
-than the limit, the node cannot follow the BFT chain. By Linearity every later snapshot lies on the
-other chain, so a finalizer in this state fails the confirmed best-chain criterion for every
-proposal and votes for none. The node keeps validating and extending its own chain with
-$\mathsf{fin}$ unchanged, and SHOULD report the condition to its operator. It rejoins by obtaining a
-chain that contains the BFT-final snapshot, as a new node does.
 
 ### Ledger state
 
