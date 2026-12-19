@@ -417,3 +417,55 @@ cargo build --release --locked --bins --example whir_geometry
 ./bench-geometry.py --with-trace --reference "$REF_GEOMETRY" --passes 6 --repetitions 3
 ./bench-sumcheck.py --resources --reference "$REF" --passes 20 /tmp/flat-{8,16,32,64}.batch
 ```
+
+## Weighted byte lookups
+
+The [paired measurements](../measurements/flat-weighted-small.csv) use
+`fe43d718` as the reference. For differences of 16 and 32 calls the
+updated prover multiplies the left operand by the gate weight. It
+groups these products by each byte of the right operand, then uses
+one table dot product per byte position. For a stripe of 10,752 gates
+this takes 10,752 field products and 512 or 1,024 unreduced products
+in place of 10,752 of each. [The Lean identity](../formal/Buckets.lean)
+accounts for repeated keys, arbitrary gate weights and multiple byte
+positions. The prover also specializes the 64- and 128-call loops.
+
+On x86-64 with AVX2 a 32-byte bucket holds the three field coefficients
+and a copy of the third. This lets the compiler update the bucket with
+a single vector XOR. The extra word stays local to the histogram.
+Other targets use the ordinary three coefficients.
+
+Each row uses 30 alternating pairs of fresh processes, profile 1 and
+the 8 GiB limit. All 240 proofs verified and matched byte for byte.
+The hash phase was faster in 99 pairs, tied in one and slower in 20.
+Complete proving was faster in 79 of 120 pairs. The machine was slower
+during this series than during the preceding one. Compare the two
+builds within the same series.
+
+| Signatures | Reference hash | Updated hash | Reference prove | Updated prove | Paired time saved | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 17.35 ms | 16.40 ms | 53.20 ms | 52.90 ms | −0.10 ms | 15/30 |
+| 16 | 30.35 ms | 28.00 ms | 95.25 ms | 95.85 ms | 1.80 ms | 20/30 |
+| 32 | 52.65 ms | 48.45 ms | 139.85 ms | 142.40 ms | 3.85 ms | 21/30 |
+| 64 | 88.30 ms | 80.65 ms | 240.40 ms | 233.45 ms | 7.30 ms | 23/30 |
+
+Hash and prove columns are medians for each build. Paired time saved
+is the median of reference minus updated proving time within each pair.
+The two calculations can give different signs when host load varies.
+
+The [synthetic comparison](../measurements/trace-weighted.csv) kept the
+commitment live across the same 574,464 compressions as above. The
+updated reduction was faster in 17 of 18 pairs. Median peak RSS was
+4.24 GiB for both builds. All WHIR transcripts and diagnostic outputs
+matched the corresponding reference data exactly.
+
+| Synthetic operation | Jobs per build | `fe43d718` median | Weighted byte median |
+| --- | ---: | ---: | ---: |
+| First BLAKE3 reduction | 6 | 1,143.61 ms | 1,088.71 ms |
+| Later BLAKE3 reductions | 12 | 1,183.03 ms | 1,088.01 ms |
+| First commit, reduction and opening | 6 | 2,424.59 ms | 2,347.78 ms |
+| Later commits, reductions and openings | 12 | 2,320.92 ms | 2,224.97 ms |
+
+To reproduce, use the same commands as in the previous section with
+both references built at `fe43d718` and `--passes 30` for
+`bench-sumcheck.py`. Keep the six passes for `bench-geometry.py`.

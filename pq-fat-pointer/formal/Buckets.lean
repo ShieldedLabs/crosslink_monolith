@@ -10,8 +10,9 @@ public import Mathlib.Logic.Equiv.Fin.Basic
 native-blake3/src/sumcheck.rs. The first two rounds use the bits of a
 histogram key as binary products. For the next two, each key represents
 two four-bit patterns, and each table entry holds the product of their
-multilinear evaluations. The Rust tests check the machine-word layout
-against a direct evaluator. -/
+multilinear evaluations. Rounds five and six group weighted evaluations
+of one factor by each byte of the other. The Rust tests check the
+machine-word layout against a direct evaluator. -/
 namespace FatPointer.Buckets
 open LinkSumcheck
 variable {K I : Type} [Field K] [Fintype I]
@@ -74,6 +75,57 @@ theorem lookup_eq (w : I → K) (key : I → Fin 256) (table : Fin 256 → K) :
   simp only [lookup, histogram, Finset.sum_mul, ite_mul, zero_mul]
   rw [Finset.sum_comm]
   simp
+
+/-- Multiply each weight by the first input, then group the resulting
+values by each byte of the second input. The sum of the table dot
+products equals the direct weighted product, including repeated keys. -/
+theorem weighted_bytes {n : ℕ} (w x : I → K)
+    (key : Fin n → I → Fin 256) (table : Fin n → Fin 256 → K) :
+    (∑ j, lookup (fun i => w i * x i) (key j) (table j)) =
+      ∑ i, w i * (x i * ∑ j, table j (key j i)) := by
+  simp only [lookup_eq]
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [← Finset.mul_sum, mul_assoc]
+
+/-- Byte j of the XOR of two adjacent n-byte runs in a packed word,
+with byte zero at the least significant end. -/
+def deltaByte {n : ℕ} (shift : ℕ) (x : BitVec 64) (j : Fin n) : Fin 256 :=
+  (((x ^^^ (x >>> (8 * n))) >>> shift).extractLsb' (8 * j.val) 8).toFin
+
+def byteTable {n : ℕ} (u : Fin n → Fin 8 → K) (j : Fin n) (k : Fin 256) : K :=
+  ∑ i, if (BitVec.ofFin (w := 8) k).getLsbD i.val then u j i else 0
+
+/-- Reference evaluation with one comparison per pair of source bits. -/
+def directDelta {n : ℕ} (u : Fin n → Fin 8 → K) (shift : ℕ) (x : BitVec 64) : K :=
+  ∑ j : Fin n, ∑ i : Fin 8,
+    if x.getLsbD (shift + 8 * j.val + i.val) ^^ x.getLsbD (8 * n + shift + 8 * j.val + i.val)
+    then u j i else 0
+
+theorem byte_sum {n : ℕ} (u : Fin n → Fin 8 → K) (shift : ℕ) (x : BitVec 64) :
+    (∑ j, byteTable u j (deltaByte shift x j)) = directDelta u shift x := by
+  simp only [byteTable, deltaByte, directDelta, BitVec.ofFin_toFin,
+    BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight, BitVec.getLsbD_xor,
+    Fin.isLt, decide_true, Bool.true_and, Nat.add_assoc]
+
+/-- Both lookups in packed_products, from the two source words to the
+weighted product sum. The 16-call case uses n=2 at shifts 0 and 32.
+The 32-call case uses n=4 at shift 0. -/
+theorem packed_products {n : ℕ} (u : Fin n → Fin 8 → K) (shift : ℕ)
+    (w : I → K) (x y : I → BitVec 64) :
+    (∑ j, lookup (fun i => w i * ∑ k, byteTable u k (deltaByte shift (x i) k))
+      (fun i => deltaByte shift (y i) j) (byteTable u j)) =
+    ∑ i, w i * (directDelta u shift (x i) * directDelta u shift (y i)) := by
+  simp only [byte_sum]
+  exact weighted_bytes w (fun i => directDelta u shift (x i))
+    (fun j i => deltaByte shift (y i) j) (byteTable u) |>.trans (by simp only [byte_sum])
+
+/-- The block API uses at least 513 active calls. The packed workspace
+holds enough bytes for every 256-call field row including its selector. -/
+theorem packed_capacity (active : ℕ) (h : 513 ≤ active) :
+    ((active + 255) / 256) * (11905 * 24) ≤ ((active + 63) / 64) * (10752 * 16) := by
+  omega
 
 /-- Both scans can compute the three sums without knowing the next
 challenge. Interpolating after the challenge gives the same product

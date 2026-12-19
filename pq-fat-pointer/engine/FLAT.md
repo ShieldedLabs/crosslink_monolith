@@ -86,7 +86,12 @@ table of prior statements, signatures or proofs for reuse.
    a scan over each group of 16 calls and a 256-entry product table.
    For each pair of rounds, the second interpolation waits until the
    transcript binds the first round's message and samples its challenge.
-   Rounds five and six process four independent gates together.
+   Rounds five and six multiply four gate weights at a time by the left
+   input. For each byte position in the right input, the prover groups
+   those products by byte value, then takes a 256-entry table dot
+   product. [Grouping by byte](../formal/Buckets.lean) gives the same
+   result as multiplying both inputs at every gate. The next two
+   rounds evaluate differences of 64 and 128 calls directly.
    The prover splits the selector after at most ten coordinates. Each
    worker sums a tile against the same low-coordinate weights, then
    multiplies the partial sums by the weight of that tile. This gives

@@ -74,18 +74,41 @@ struct PlaneSums {
     products: [[F; 3]; 16],
 }
 
+// A field element has three u64 coefficients. On AVX2, keep the
+// entire bucket in one aligned 256-bit vector. The last lane mirrors
+// the third coefficient and never participates in the field arithmetic.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), repr(align(32)))]
+struct Bucket {
+    value: F,
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    duplicate: u64,
+}
+
+impl Bucket {
+    #[inline(always)]
+    fn add(&mut self, weight: F) {
+        self.value += weight;
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        {
+            self.duplicate ^= weight.c2;
+        }
+    }
+}
+
 // Accumulate both sets of keys while the circuit emits the gate inputs.
 // For 64 calls there are 32 adjacent pairs and 16 groups of four calls.
 struct Histograms {
-    first: [[F; 256]; 4],
-    second: [[F; 64]; 8],
+    first: [[Bucket; 256]; 4],
+    second: [[Bucket; 64]; 8],
 }
 
 impl Histograms {
     fn new() -> Self {
         Self {
-            first: [[F::ZERO; 256]; 4],
-            second: [[F::ZERO; 64]; 8],
+            first: [[Bucket::default(); 256]; 4],
+            second: [[Bucket::default(); 64]; 8],
         }
     }
 
@@ -98,7 +121,7 @@ impl Histograms {
         let m = (m | (m >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
         let m = m | (m >> 4);
         for (k, b) in self.first.iter_mut().enumerate() {
-            b[usize::from((m >> (16 * k)) as u8)] += w;
+            b[usize::from((m >> (16 * k)) as u8)].add(w);
         }
 
         // Two diagonals and their mixed product per group. Pack the
@@ -110,7 +133,7 @@ impl Histograms {
         let m = diagonal | (mix << 2);
         for (bucket, byte) in self.second.iter_mut().zip(m.to_le_bytes()) {
             let key = (byte & 7) | ((byte >> 1) & 56);
-            bucket[key as usize] += w;
+            bucket[key as usize].add(w);
         }
     }
 
@@ -135,14 +158,14 @@ impl Histograms {
 // Return the sum of weights with each key bit set. At every step the
 // upper half selects that bit, then adding it into the lower half
 // marginalizes the bit for the remaining sums.
-fn bit_sums(buckets: &mut [F], out: &mut [F]) {
+fn bit_sums(buckets: &mut [Bucket], out: &mut [F]) {
     debug_assert_eq!(buckets.len(), 1 << out.len());
     for (i, x) in out.iter_mut().enumerate().rev() {
         let (lo, hi) = buckets[..(2 << i)].split_at_mut(1 << i);
         *x = F::ZERO;
         for (a, &w) in lo.iter_mut().zip(hi.iter()) {
-            *x += w;
-            *a += w;
+            *x += w.value;
+            a.add(w.value);
         }
     }
 }
@@ -249,10 +272,10 @@ fn nibble_products(prefix: &[F]) -> [F; 256] {
 }
 
 #[inline]
-fn bucket_sum(buckets: &[F; 256], products: &[F; 256]) -> F {
+fn bucket_sum(buckets: &[Bucket; 256], products: &[F; 256]) -> F {
     let mut sum = F192Unreduced::ZERO;
     for (&v, &p) in buckets.iter().zip(products) {
-        sum ^= v.mul_unreduced(p);
+        sum ^= v.value.mul_unreduced(p);
     }
     sum.reduce()
 }
@@ -266,7 +289,7 @@ fn nibble_and_byte_sums(
     products: &[F; 256],
     shift: usize,
 ) -> [F; 5] {
-    let mut buckets = [[F::ZERO; 256]; 5];
+    let mut buckets = [[Bucket::default(); 256]; 5];
     for (&[x, y], &w) in chunk.iter().zip(weights) {
         let x = x >> shift;
         let y = y >> shift;
@@ -277,7 +300,7 @@ fn nibble_and_byte_sums(
         let lo = (a & 15) | (b << 4);
         let hi = (a >> 4) | (b & 240);
         for (bucket, key) in buckets.iter_mut().zip([p, q, lo, hi, lo ^ hi]) {
-            bucket[key as usize] += w;
+            bucket[key as usize].add(w);
         }
     }
     buckets.each_ref().map(|b| bucket_sum(b, products))
@@ -323,39 +346,73 @@ fn early_curvature(
     out
 }
 
-// Once the difference spans 16 or 32 calls, evaluate both factors
-// with two or four byte lookups. Process four independent gates at a
-// time so the field backend can vectorize both multiplications.
+// A 16- or 32-call difference fits in a single word. Multiply the
+// left factor by the gate weight, then group the result by each byte
+// of the right factor. This replaces a second multiplication per gate
+// with one dot product per byte position for the entire stripe.
 fn packed_products<const N: usize>(
     gates: &[Pair],
     weights: &[F],
     tables: &[[F; 256]; N],
     shift: usize,
 ) -> F {
-    let delta = |bits: u64| {
-        let x = ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+    let difference = |bits: u64| ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+    let left = |bits: u64| {
+        let x = difference(bits);
         let mut sum = F::ZERO;
         for i in 0..N {
-            sum += tables[i][x[i] as usize]
+            sum += tables[i][x[i] as usize];
         }
         sum
     };
-    let mut sums = [F192Unreduced::ZERO; 4];
+    let mut buckets = [[Bucket::default(); 256]; N];
+    let mut accumulate = |bits: u64, value: F| {
+        let y = difference(bits);
+        for i in 0..N {
+            buckets[i][y[i] as usize].add(value);
+        }
+    };
     let (g, gt) = gates.as_chunks::<4>();
     let (w, wt) = weights.as_chunks::<4>();
     for (gs, ws) in g.iter().zip(w) {
-        let xy = primitives::field::mul4(gs.map(|g| delta(g[0])), gs.map(|g| delta(g[1])));
-        for (d, v) in sums
-            .iter_mut()
-            .zip(primitives::field::mul_unreduced4(xy, *ws))
-        {
-            *d ^= v;
+        let weighted = primitives::field::mul4(gs.map(|p| left(p[0])), *ws);
+        for (gate, v) in gs.iter().zip(weighted) {
+            accumulate(gate[1], v);
         }
     }
-    for (g, &w) in gt.iter().zip(wt) {
-        sums[0] ^= (delta(g[0]) * delta(g[1])).mul_unreduced(w);
+    for (&[x, y], &weight) in gt.iter().zip(wt) {
+        accumulate(y, weight * left(x));
     }
-    sums.into_iter().map(|x| x.reduce()).sum()
+    buckets
+        .iter()
+        .zip(tables)
+        .map(|(b, t)| bucket_sum(b, t))
+        .sum()
+}
+
+// For 64 or more calls, evaluate both differences directly. The flat
+// prover only reaches one or two words per difference. Make those
+// counts visible to the optimizer and retain the general standalone path.
+#[inline(always)]
+fn wide_products(planes: &[&[Pair]], weights: &[F], start: usize, blocks: &[[[F; 256]; 8]]) -> F {
+    let mut acc = F192Unreduced::ZERO;
+    for (offset, &weight) in weights.iter().enumerate() {
+        let j = start + offset;
+        let mut x = F::ZERO;
+        let mut y = F::ZERO;
+        for (k, block) in blocks.iter().enumerate() {
+            let a = planes[k][j];
+            let b = planes[k + blocks.len()][j];
+            let dx = (a[0] ^ b[0]).to_le_bytes();
+            let dy = (a[1] ^ b[1]).to_le_bytes();
+            for i in 0..8 {
+                x += block[i][dx[i] as usize];
+                y += block[i][dy[i] as usize];
+            }
+        }
+        acc ^= (x * y).mul_unreduced(weight);
+    }
+    acc.reduce()
 }
 
 // F((1+t)a+t b) = F(a) + t(F(a)+F(b)) + t(1+t) D(a,b).
@@ -380,40 +437,28 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
                 return F::ZERO;
             }
             let base = pos / 64;
-            let mut acc = F192Unreduced::ZERO;
-            let start = (part % stripes) * chunk;
+            let start = ((part % stripes) * chunk).min(weights.len());
             let end = (start + chunk).min(weights.len());
-            if width < 64 {
-                let g = &p[base][start..end];
-                let w = &weights[start..end];
-                return match width {
-                    16 => {
-                        packed_products::<2>(g, w, tables.as_slice().try_into().unwrap(), pos % 64)
-                    }
-                    32 => {
-                        packed_products::<4>(g, w, tables.as_slice().try_into().unwrap(), pos % 64)
-                    }
-                    _ => unreachable!(),
-                };
+            let w = &weights[start..end];
+            let blocks = tables.as_chunks::<8>().0;
+            let planes = &p[base..];
+            match width {
+                16 => packed_products::<2>(
+                    &planes[0][start..end],
+                    w,
+                    tables.as_slice().try_into().unwrap(),
+                    pos % 64,
+                ),
+                32 => packed_products::<4>(
+                    &planes[0][start..end],
+                    w,
+                    tables.as_slice().try_into().unwrap(),
+                    pos % 64,
+                ),
+                64 => wide_products(planes, w, start, &blocks[..1]),
+                128 => wide_products(planes, w, start, &blocks[..2]),
+                _ => wide_products(planes, w, start, blocks),
             }
-            for (offset, &weight) in weights[start..end].iter().enumerate() {
-                let j = start + offset;
-                let mut x = F::ZERO;
-                let mut y = F::ZERO;
-                // Read each pair once for all eight byte lookups.
-                for (k, block) in tables.as_chunks::<8>().0.iter().enumerate() {
-                    let a = p[base + k][j];
-                    let b = p[base + k + width / 64][j];
-                    let dx = (a[0] ^ b[0]).to_le_bytes();
-                    let dy = (a[1] ^ b[1]).to_le_bytes();
-                    for i in 0..8 {
-                        x += block[i][dx[i] as usize];
-                        y += block[i][dy[i] as usize];
-                    }
-                }
-                acc ^= (x * y).mul_unreduced(weight);
-            }
-            acc.reduce()
         })
         .collect();
     partial
@@ -818,9 +863,9 @@ mod tests {
     fn histogram_bits_include_each_weight_exactly_once() {
         for bits in [6, 8] {
             for key in 0..1 << bits {
-                let mut buckets = vec![F::ZERO; 1 << bits];
+                let mut buckets = vec![Bucket::default(); 1 << bits];
                 let weight = F::new(0x1234, key as u64, u64::MAX);
-                buckets[key] = weight;
+                buckets[key].add(weight);
                 let mut sums = vec![F::ONE; bits];
                 bit_sums(&mut buckets, &mut sums);
                 for (i, v) in sums.into_iter().enumerate() {
@@ -831,9 +876,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn weighted_bytes_cover_all_keys_and_scalar_tails() {
+        fn check<const N: usize>(shift: usize) {
+            // Each byte of the right input visits every bucket twice.
+            // Use unrelated tables to catch swapped positions or keys.
+            let tables: [[F; 256]; N] = core::array::from_fn(|i| {
+                core::array::from_fn(|j| {
+                    let a = (1 + 256 * i + j) as u64;
+                    F::new(a, a * a, a * a * a)
+                })
+            });
+            let mut gates = Vec::new();
+            let mut weights = Vec::new();
+            for i in 0..515u64 {
+                let x = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let y = (i & 255) * 0x0101_0101;
+                gates.push([x, (y & ((1 << (8 * N)) - 1)) << shift]);
+                weights.push(F::new(x, i, x.rotate_left(11)));
+            }
+            let eval = |bits: u64| {
+                let lo = bits >> shift;
+                let hi = lo >> (8 * N);
+                tables
+                    .iter()
+                    .enumerate()
+                    .map(|(i, table)| table[((lo ^ hi) >> (8 * i)) as u8 as usize])
+                    .sum::<F>()
+            };
+            for n in [0, 1, 2, 3, 4, 512, 513, 514, 515] {
+                let expected: F = gates[..n]
+                    .iter()
+                    .zip(&weights)
+                    .map(|(&[x, y], &w)| w * eval(x) * eval(y))
+                    .sum();
+                let actual = packed_products(&gates[..n], &weights[..n], &tables, shift);
+                assert_eq!(actual, expected, "bytes={N}, shift={shift}, gates={n}");
+            }
+        }
+        check::<2>(0);
+        check::<2>(32);
+        check::<4>(0);
+    }
+
     // Independent direct dot products on the original Boolean planes.
     // Exercise all offsets within each u64, including a partially filled
-    // chunk and striping across gates in the last 16/32-lane rounds.
+    // chunk, striped gate ranges, and differences spanning several words.
     #[test]
     fn packed_rounds_match_direct_products() {
         let mut seed = 0x1c2d_3e4f_5a6b_7890u64;
@@ -849,8 +937,8 @@ mod tests {
             .collect();
         let mut scalar = || F::new(random(), random(), random());
         let weights: Vec<_> = (0..gates).map(|_| scalar()).collect();
-        let point: Vec<_> = (0..5).map(|_| scalar()).collect();
-        for active in [1usize, 63, 64, 65, 561, 1024] {
+        let point: Vec<_> = (0..9).map(|_| scalar()).collect();
+        for active in [1usize, 63, 64, 65, 255, 256, 257, 561, 1024] {
             let mut masked = data.clone();
             for (i, chunk) in masked.iter_mut().enumerate() {
                 let used = active.saturating_sub(i * 64).min(64);
@@ -872,7 +960,7 @@ mod tests {
                     hist.finish()
                 })
                 .collect();
-            for depth in 0..=5 {
+            for depth in 0..=point.len() {
                 let prefix = &point[..depth];
                 let eq = eq_table_serial(prefix);
                 let width = eq.len();
@@ -884,17 +972,20 @@ mod tests {
                 };
                 for (i, &actual) in out.iter().enumerate() {
                     let offset = i * 2 * width;
-                    let eval = |bits: u64| -> F {
-                        let selected = |lane| (bits >> (offset % 64 + lane)) & 1u64 != 0;
+                    let eval = |gate: usize, wire: usize| -> F {
+                        let selected = |lane: usize| {
+                            let row = offset + lane;
+                            planes[row / 64][gate][wire] >> (row % 64) & 1
+                        };
                         eq.iter()
                             .enumerate()
                             .filter_map(|(j, &w)| (selected(j) != selected(j + width)).then_some(w))
                             .sum()
                     };
-                    let expected: F = planes[offset / 64]
+                    let expected: F = weights
                         .iter()
-                        .zip(&weights)
-                        .map(|(&[x, y], &w)| w * eval(x) * eval(y))
+                        .enumerate()
+                        .map(|(j, &w)| w * eval(j, 0) * eval(j, 1))
                         .sum();
                     assert_eq!(actual, expected, "active={active} depth={depth} pair={i}");
                 }

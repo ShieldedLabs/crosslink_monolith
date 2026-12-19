@@ -89,9 +89,20 @@ the cost of replacing ideal challenges with a hash transcript.
   interpolation for the latter. Summing gate weights by pairs of four-bit
   patterns preserves the table dot product. `byte_round` combines three
   lookups for the eight-call product. Both interpolation proofs assume
-  the keys represent the low, high and XOR evaluations. The Rust test
+  the keys represent the low, high and XOR evaluations. For rounds five
+  and six, `weighted_bytes` proves that grouping weighted left inputs by
+  bytes of the right input gives the direct product sum. `byte_sum` and
+  `packed_products` derive the two operands from 64-bit shifts, XOR and
+  little-endian byte extraction, assuming each table entry is the sum
+  of its selected bit weights. `packed_capacity` proves the byte-count
+  inequality for reusing the packed allocation after eight rounds.
+  These theorems model the operations independently of Rust, the
+  allocator and the compiler. The Rust test
   `packed_rounds_match_direct_products` checks the machine-word operations
-  on padded and unpadded inputs against direct sums for the first six rounds.
+  on padded and unpadded inputs against direct sums for the first ten rounds,
+  including differences that span several packed words.
+  `weighted_bytes_cover_all_keys_and_scalar_tails` exercises every
+  right-input key, repeated values and incomplete batches of four gates.
   `histogram_bits_include_each_weight_exactly_once` exercises each
   possible six-bit and eight-bit key in isolation.
   `Buckets.factored_coefficient` proves that splitting the selector into
