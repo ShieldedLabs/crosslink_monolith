@@ -1,5 +1,6 @@
 //! `fin` database access and write methods.
 
+use network_trace::fin::{observe, Event};
 use zebra_chain::block::{self, Height};
 
 use crate::service::finalized_state::{
@@ -38,6 +39,9 @@ impl ZebraDb {
         let _ = self.crosslink_fin_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&FinKey, &FinMarker { height, hash });
-        self.db.write(batch)
+        let result = self.db.write(batch);
+        let event = if result.is_ok() { Event::Written } else { Event::Failed };
+        observe(event, || Some((height.0, hash)));
+        result
     }
 }

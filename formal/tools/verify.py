@@ -23,7 +23,7 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
-FORK_RULES = {"FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1"}
+FORK_RULES = {"FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2"}
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
 # build directory of whatever else builds this checkout.
@@ -44,6 +44,12 @@ def node_binary():
     return ZEBRA / "target" / (PROFILE or "debug") / name
 
 
+def needs_cargo(tier, property_id):
+    if property_id == "FC-S004":
+        return tier in ("medium", "all")
+    return property_id == "NET-S001" or tier != "fast"
+
+
 def prerequisites(tier, property_id="NET-S001"):
     """Collect setup failures before creating a run directory or invoking any tests."""
     errors = []
@@ -53,7 +59,7 @@ def prerequisites(tier, property_id="NET-S001"):
         "git": "Git",
         "tlc": "TLA+ model checker (tested with TLC 2.19, Nix package tlaplus)",
     }
-    needs_rust = seed or tier != "fast"
+    needs_rust = needs_cargo(tier, property_id)
     if needs_rust:
         required.update(cargo="Rust toolchain", rustc="Rust compiler")
     # Windows has no network namespace: there the two nodes run on the host network.
@@ -307,12 +313,12 @@ def execute(tier, property_id="NET-S001"):
     report = dict(property=prop, tier=tier, checks=rows, output=str(out.relative_to(ROOT)),
                   started=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   head=version("git", "rev-parse", "HEAD"),
-                  cargo=version("cargo", "--version") if property_id == "NET-S001" or tier != "fast" else None,
+                  cargo=version("cargo", "--version") if needs_cargo(tier, property_id) else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
-    for key in ("FORK_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
+    for key in ("FORK_TRACE", "FIN_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):
@@ -340,11 +346,13 @@ def execute(tier, property_id="NET-S001"):
         directory = ROOT / prop["directory"]
         if tier in ("fast", "all"):
             run_fork_choice(prop, run, out)
-        if tier in ("extensive", "all"):
+        if rule == "L2":
+            run_storage_checks(directory, run, out, rows, tier)
+        elif tier in ("extensive", "all"):
             run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
                           out / "recorder-mutations"])
-        if tier in ("medium", "all"):
+        if rule != "L2" and tier in ("medium", "all"):
             captures = run_writer_checks(directory, run, out, rows)
             traces = directory / "traces"
             run("Medium", "Writer replay regressions",
@@ -377,7 +385,12 @@ def run_fork_choice(prop, run, out):
     for file in [group["model"], *group["configs"]]:
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
-        "Baseline": f"Check {rule} across all arrival orders",
+        "Baseline": "Check L2 across crash boundaries" if rule == "L2" else f"Check {rule} across all arrival orders",
+        "Early": "Detect publication before storage",
+        "Async": "Detect an acknowledged but unsynced write",
+        "Forget": "Detect losing the stored marker on restart",
+        "IgnoreError": "Detect publishing a failed write",
+        "WrongHash": "Detect a notification for a sibling block",
         "ShortLimit": f"Check {rule} with a two-block reorg limit",
         "HeightOnly": "Detect selection by height without ancestry",
         "TieSwitch": "Detect replacing the incumbent on equal work",
@@ -388,6 +401,29 @@ def run_fork_choice(prop, run, out):
     for file in group["configs"]:
         name = Path(file).stem
         run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
+
+
+def run_storage_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "L2 replay controls and trace contract regressions",
+            PYTHON + ["-m", "unittest", "-v", "test_storage"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    path = out / "fin.trace"
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    if not run("Medium", "Restore fin after abort and exit",
+               binary + ["crosslink_fin_survives_restarts", "--", "--exact", "--nocapture"],
+               extra={"FIN_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               require="EXPECT_FINALIZED_TIP"):
+        return
+    log = out / rows[-1]["log"]
+    run("Medium", "Match L2 probes to restart scenario",
+        PYTHON + [traces / "storage_contract.py", path, log])
+    replay = PYTHON + [traces / "replay.py", path, "--rule", "L2"]
+    success = "Model checking completed. No error has been found."
+    run("Medium", "Process restart diagnostic", replay + ["--process-only"], require=success)
+    run("Medium", "Require durable storage before publication", replay, require=success)
 
 
 def run_writer_checks(directory, run, out, rows):

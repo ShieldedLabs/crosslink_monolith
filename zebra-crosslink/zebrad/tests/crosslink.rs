@@ -4630,6 +4630,20 @@ fn crosslink_finality_diagram_1_candidate() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// L2. The same database must yield the exact marker after both kinds of restart.
+#[test]
+fn crosslink_fin_survives_restarts() {
+    set_test_name(function_name!());
+    let (mut tf, pow) = diagram_scene_1(true);
+    let finalized = pow[4].hash();
+    tf.push_instr_expect_finalized_tip(Some(&finalized), 0);
+    for abort in [true, false] {
+        tf.push_instr_restart(abort);
+        tf.push_instr_expect_finalized_tip(Some(&finalized), 0);
+    }
+    test_bytes(tf.write_to_bytes());
+}
+
 /// Scene 2 through the real admission path: the longer branch off P8 becomes the best
 /// chain, and the finalized marker does not move, because no TFC decided.
 #[test]

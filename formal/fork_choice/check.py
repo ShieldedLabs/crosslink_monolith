@@ -31,22 +31,37 @@ def check_coverage(dump, short_limit):
     print(f"Coverage witnesses present among {len(states)} distinct states.")
 
 
+def storage_coverage(dump):
+    states = [dict(re.findall(r'^/\\ (\w+) = "([^"]+)"$', state, re.M))
+              for state in re.split(r"^State \d+:\s*$", dump, flags=re.M)[1:]]
+    for marker in ("A", "B"):
+        for event in ("Failed", "Write", "Cache", "Notify", "Load"):
+            if not any(s["event"] == event and s["marker"] == marker for s in states):
+                raise ValueError(f"Missing L2 witness: {event} {marker}")
+    print("Both advances, failures, publications and restores are reachable.")
+
+
 def check(config):
+    rule = config[:2] if config.startswith(("F2", "L1", "L2")) else "F1"
     result = subprocess.run(
         [shutil.which("tlc") or "tlc", "-workers", "1", "-dump", config, "-config", config + ".cfg",
-         "ForkChoice.tla"],
+         "FinStorage.tla" if rule == "L2" else "ForkChoice.tla"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
     )
     print(result.stdout)
-    rule = config[:2] if config.startswith(("F2", "L1")) else "F1"
     case = config.removeprefix(rule)
-    if case in ("HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin"):
+    if case in ("HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
+                "Early", "Async", "IgnoreError", "WrongHash", "Forget"):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
         return result.returncode == 12 and f"Invariant {rule} is violated." in result.stdout
     if result.returncode or "Model checking completed. No error has been found." not in result.stdout:
         return False
-    check_coverage(Path(config + ".dump").read_text(), case == "ShortLimit")
+    dump = Path(config + ".dump").read_text()
+    if rule == "L2":
+        storage_coverage(dump)
+    else:
+        check_coverage(dump, case == "ShortLimit")
     return True
 
 

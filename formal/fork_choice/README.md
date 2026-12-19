@@ -5,6 +5,7 @@
 | FC-S001 · F1 | [FinalizedPrefix][spec] | Does the selected chain contain fin? |
 | FC-S002 · F2 | [BestChain](spec/BestChain.tla) | Did the node select the required tip? |
 | FC-S003 · L1 | [LocalFinality](spec/LocalFinality.tla) | Did fin update correctly? |
+| FC-S004 · L2 | [DurableFinality](spec/DurableFinality.tla) | Was fin durable before publication and recovered on restart? |
 
 ## Finalized prefix
 
@@ -36,7 +37,53 @@ never call the model's `SwitchTo` or `Advance` operators.
   for an advance. L1 replay starts with the first already-defined marker. It checks the
   marker update only. Hazard reporting, activation and persistence are outside this check.
 
-## Scope of the model
+## Durable local finality
+
+Review [the two L2 predicates](spec/DurableFinality.tla) against
+[the draft ZIP][local-finality]. Each marker is an exact height and block hash.
+
+- `StoredBeforeReport` applies when a reader can observe the cache and again when the watch
+  channel publishes a value. Each value must already be durable.
+- `KeptAcrossRestart` compares each startup read with the last committed marker. If a write
+  succeeds and the node stops before reporting it, the next process must recover that write.
+
+[FinStorage](models/FinStorage.tla) explores two successive advances, failed writes, separate
+cache and watch publications, and restarts between any two steps. The write is atomic. A crash
+during it can leave either the previous marker or the new one. The five negative controls
+publish too early, omit the sync, publish after an error, notify a sibling or forget the row.
+L1 checks the decision to advance separately.
+
+### Capture and replay L2
+
+Set `FIN_TRACE` to a fresh file path before starting a node. Use that path again on restart
+with the same database. Each process appends a sequence starting with `1 Load`. The first read
+establishes the baseline. Later reads are checked against the preceding process's writes.
+Each row contains a sequence number, event and `height:hash`, or `-` for an empty initial row.
+
+| Event | Observation |
+| --- | --- |
+| Load | Startup read of the marker row |
+| Written | An ordinary write returned successfully |
+| Synced | A synchronous write returned successfully |
+| Failed | The write returned an error |
+| Cache | Marker available through the in-memory cache |
+| Notify | Marker available to watch subscribers |
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$FIN_TRACE" --rule L2
+```
+
+[StorageReplay](traces/StorageReplay.tla) credits only a confirmed sync as durable. Adding
+`--process-only` credits ordinary writes too, assuming the operating system survives. A
+process restart can recover data from the OS cache even if a machine failure could lose it.
+Neither run cuts power or checks underlying hardware. Tracing assumes complete observations.
+Sequence gaps and partial lines are rejected, but a missing tail cannot always be detected.
+
+The [trace contract](traces/storage_contract.py) checks the binary scenario against the
+independent harness log. Three snapshots advance fin. An abort and a normal process exit
+each start a fresh process on the same database. Both must expose the last marker again.
+
+## Scope of the fork choice model
 
 [The model][model] starts after activation, with fin defined. G stands for the shared prefix up
 to that point. Each step receives one eligible block whose parent is already known. The tree
@@ -185,6 +232,7 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [mutations]: mutations.py
 [scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4608
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
+[local-finality]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#local-finality
 [spec]: spec/FinalizedPrefix.tla
 [model]: models/ForkChoice.tla
 [runner]: check.py

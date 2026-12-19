@@ -10,6 +10,7 @@
 
 use std::sync::RwLock;
 
+use network_trace::fin::{observe, Event};
 use zcash_primitives::bft::{BftHeight, FatPointerToTFC};
 use zebra_chain::block::{Hash, Height};
 
@@ -36,9 +37,10 @@ pub fn fin_change_rx() -> tokio::sync::watch::Receiver<Option<(Height, Hash)>> {
 
 /// Load the stored `fin` into the cache at startup.
 pub(crate) fn load(db: &ZebraDb) {
-    if let Some((height, hash)) = db.crosslink_fin() {
-        *FIN.write().unwrap() = Some((height, hash));
-        FIN_CHANGE.send_replace(Some((height, hash)));
+    let stored = db.crosslink_fin();
+    observe(Event::Load, || stored.map(|(h, id)| (h.0, id)));
+    if let Some((height, hash)) = stored {
+        publish(height, hash);
         tracing::info!("crosslink fin: restored at height {} ({})", height.0, hash);
     }
 }
@@ -65,8 +67,15 @@ pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
         return;
     }
 
+    publish(height, hash);
+}
+
+/// L2 covers both reader interfaces, including the first publication after restart.
+fn publish(height: Height, hash: Hash) {
     *FIN.write().unwrap() = Some((height, hash));
+    observe(Event::Cache, || fin().map(|(h, id)| (h.0, id)));
     FIN_CHANGE.send_replace(Some((height, hash)));
+    observe(Event::Notify, || FIN_CHANGE.borrow().map(|(h, id)| (h.0, id)));
 }
 
 /// The finality status of the bc-block `hash` (the block status view of Rule WL1 of the Trailing
