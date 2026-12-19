@@ -6,12 +6,12 @@ import csv
 from hashlib import sha256
 from pathlib import Path
 import re
-import resource
 import statistics
 import subprocess
 import sys
 import tempfile
-import time
+
+from bench_resources import limit_address_space, measure
 
 
 def execute(command):
@@ -27,17 +27,13 @@ def metrics(text):
 
 def trial(command, root, jobs):
     certs = [root / f"parent-{i}" for i in range(len(jobs))]
-    usage = root / "usage"
     if len(jobs) == 1:
         args = ["prove", certs[0], *jobs[0]]
     else:
         args = ["prove-many", str(len(jobs[0]) // 2)]
         for cert, inputs in zip(certs, jobs):
             args.extend([cert, *inputs])
-    start = time.perf_counter_ns()
-    log = execute(["time", "-f", "%M %R", "-o", usage, *command, *args])
-    elapsed = (time.perf_counter_ns() - start) // 1000
-    peak, faults = map(int, usage.read_text().split())
+    log, elapsed, peak, faults = measure([*command, *args], root)
     cold = metrics(log)["cold_ms"]
     records = log.split("program=")[1:]
     if len(records) != len(jobs):
@@ -57,11 +53,7 @@ def trial(command, root, jobs):
 
 
 def compare(args):
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    limit = 8 * 1024**3
-    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-    if soft == resource.RLIM_INFINITY or soft > limit:
-        resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+    limit_address_space()
     if args.resident:
         builds = [("fresh", args.engine), ("resident", args.engine)]
     else:

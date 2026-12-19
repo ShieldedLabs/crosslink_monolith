@@ -4,12 +4,12 @@ import argparse
 import csv
 from pathlib import Path
 import re
-import resource
 import statistics
 import subprocess
 import sys
 import tempfile
-import time
+
+from bench_resources import limit_address_space, measure
 
 
 def trial(executable, batch, rate, jobs, resources):
@@ -19,31 +19,25 @@ def trial(executable, batch, rate, jobs, resources):
         proofs = [Path(root) / f"proof-{i}" for i in range(jobs)]
         inputs = [item for proof in proofs for item in (batch, proof)]
         command = [executable, *profile, "flat", mode, *inputs]
-        if resources:
-            peak = Path(root) / "peak"
-            command = ["time", "-f", "%M", "-o", peak, *command]
-        start = time.perf_counter_ns()
-        run = subprocess.run(command, stderr=subprocess.PIPE, text=True)
-        elapsed = time.perf_counter_ns() - start
-        if run.returncode:
-            sys.exit(run.stderr)
-        records = [line for line in run.stderr.splitlines() if "hash_s=" in line]
-        if len(records) != jobs:
-            sys.exit(f"Expected {jobs} proof timings from {executable}")
         usage = {}
         if resources:
-            usage = {"process_us": elapsed // 1000, "peak_kib": int(peak.read_text())}
+            log, elapsed, peak, _ = measure(command, root)
+            usage = {"process_us": elapsed, "peak_kib": peak}
+        else:
+            run = subprocess.run(command, stderr=subprocess.PIPE, text=True)
+            if run.returncode:
+                sys.exit(run.stderr)
+            log = run.stderr
+        records = [line for line in log.splitlines() if "hash_s=" in line]
+        if len(records) != jobs:
+            sys.exit(f"Expected {jobs} proof timings from {executable}")
         for line, proof in zip(records, proofs):
             metrics = dict(re.findall(r"(\w+)=([0-9.]+)", line))
             yield metrics | usage, proof.read_bytes()
 
 
 def compare(args):
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    limit = 8 * 1024**3
-    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-    if soft == resource.RLIM_INFINITY or soft > limit:
-        resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+    limit_address_space()
     builds = {}
     if args.reference:
         builds["reference"] = args.reference
@@ -86,7 +80,7 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=1,
                         help="proofs per process, using flat prove-many above one")
     parser.add_argument("--resources", action="store_true",
-                        help="record whole-process wall time and peak RSS with GNU time")
+                        help="record whole-process wall time and peak RSS with GNU time or macOS time -l")
     parser.add_argument("--log-inv-rate", type=int, default=1, choices=range(1, 5),
                         help="WHIR profile for both builds (default 1)")
     parser.add_argument("batches", nargs="+")
