@@ -4576,7 +4576,7 @@ mod tests {
             bits: 5,
             nonce: [6; 32],
             solution: vec![7; 1344],
-            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            bft_info: zcash_primitives::bft::BftInfo::NULL,
         };
         TFC {
             version,

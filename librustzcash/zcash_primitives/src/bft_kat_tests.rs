@@ -59,7 +59,7 @@ fn slashfork(bft_certificate_height: BftHeight64) -> SlashForkConfig {
     }
 }
 
-fn header(i: u8, fat_pointer_to_tfc: FatPointerToTFC) -> BcBlockHeader {
+fn header(i: u8, bft_info: BftInfo) -> BcBlockHeader {
     BcBlockHeader {
         version: 4,
         prev_block: crate::block::BlockHash([i; 32]),
@@ -69,7 +69,7 @@ fn header(i: u8, fat_pointer_to_tfc: FatPointerToTFC) -> BcBlockHeader {
         bits: 0x1f07_ffff,
         nonce: [i + 3; 32],
         solution: vec![i + 4; 16],
-        fat_pointer_to_tfc,
+        bft_info,
     }
 }
 
@@ -79,7 +79,7 @@ fn block(version: u32) -> TFC {
         version,
         height: BftHeight(41),
         previous_block_fat_ptr: signed_fat_pointer(&NIL_NAMESPACE),
-        headers: vec![header(0x10, FatPointerToTFC::null()), header(0x20, signed_fat_pointer(&NIL_NAMESPACE))],
+        headers: vec![header(0x10, BftInfo::NULL), header(0x20, signed_fat_pointer(&NIL_NAMESPACE).bft_info())],
         slashforks: if v2 { vec![slashfork(BftHeight64(5))] } else { vec![] },
         do_not_include_until_bc_height: BlockHeight64(if v2 { 0x1122_3344_5566_7788 } else { 0 }),
     }
@@ -187,7 +187,7 @@ fn kat_tfc_bytes_and_hash() {
         // The carried headers' fat pointers are not in the bytes, so they read back null.
         let mut without_pointers = block.clone();
         for header in &mut without_pointers.headers {
-            header.fat_pointer_to_tfc = FatPointerToTFC::null();
+            header.bft_info = BftInfo::NULL;
         }
         assert_eq!(TFC::zcash_deserialize(&bytes[..]).expect("parses"), without_pointers);
         assert_eq!(serialized(&without_pointers), bytes);
@@ -199,16 +199,17 @@ fn kat_tfc_bytes_and_hash() {
 // over all of the header but the bft_info.
 #[test]
 fn kat_pow_header_bytes_and_hash() {
-    let header = header(0x20, signed_fat_pointer(&NIL_NAMESPACE));
+    let pointer = signed_fat_pointer(&NIL_NAMESPACE);
+    let header = header(0x20, pointer.bft_info());
     let mut bytes = Vec::new();
     crate::block::BlockHeader::write_data(&header, &mut bytes).expect("writing to a Vec never fails");
     assert_eq!(hex::encode(&bytes), "0400000020202020202020202020202020202020202020202020202020202020202020202121212121212121212121212121212121212121212121212121212121212121222222222222222222222222222222222222222222222222222222222222222220f15365ffff071f232323232323232323232323232323232323232323232323232323232323232310242424242424242424242424242424240202020202020202020202020202020202020202020202020202020202020202080706050403020105000080");
     let mut block_prefix = bytes.clone();
-    header.fat_pointer_to_tfc.certificate.write(&mut block_prefix).expect("writing to a Vec never fails");
+    pointer.certificate.write(&mut block_prefix).expect("writing to a Vec never fails");
     assert_eq!(hex::encode(&block_prefix), "0400000020202020202020202020202020202020202020202020202020202020202020202121212121212121212121212121212121212121212121212121212121212121222222222222222222222222222222222222222222222222222222222222222220f15365ffff071f2323232323232323232323232323232323232323232323232323232323232323102424242424242424242424242424242402020202020202020202020202020202020202020202020202020202020202020807060504030201050000800300000000000000000000000000000001ebd8a54f9aad095674d0d23f2ad00eac58de37656130ccbe4ef7e5a10daeec4b85af98d7553d4970b9f3a8ee1d36bc83bf79df6b56ccc32cba5b61e5dd7ccc0c01a3cbca37c6ee980f5f963620596df4f43fcda7b366bf228e11e862920735349d59ff325e3e5cb4354f1dd6f82c9d26ba6967621801c20d6d2e68a44ef2d46204");
     assert_eq!(hex::encode(crate::block::BlockHash::from_header_data(&header).0), "07765c97aae1d5aef36b655fcfb11ec4df0d98015c9a0535ecef5081f0d36357");
     let read = crate::block::BlockHeader::read_data(&bytes[..]).expect("parses");
-    assert_eq!(read.fat_pointer_to_tfc, header.fat_pointer_to_tfc.without_signatures());
+    assert_eq!(read.bft_info, header.bft_info);
     assert_eq!(crate::block::BlockHash::from_header_data(&read), crate::block::BlockHash::from_header_data(&header));
 }
 

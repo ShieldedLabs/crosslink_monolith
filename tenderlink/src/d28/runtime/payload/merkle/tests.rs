@@ -304,7 +304,7 @@ fn body(headers: usize) -> Vec<u8> {
         bits: 0,
         nonce: [7; 32],
         solution: vec![0; (headers / 1500).saturating_sub(1) * 144],
-        fat_pointer_to_tfc: FatPointerToBftBlock::null(),
+        bft_info: zcash_primitives::bft::BftInfo::NULL,
     };
     BftBlock {
         version: 2,

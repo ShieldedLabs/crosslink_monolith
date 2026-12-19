@@ -442,7 +442,7 @@ fn header(height: u32, index: usize) -> BlockHeaderData {
         bits: 0,
         nonce: tag,
         solution: vec![],
-        fat_pointer_to_tfc: FatPointerToBftBlock::null(),
+        bft_info: zcash_primitives::bft::BftInfo::NULL,
     }
 }
 fn payload_size(headers: usize) -> io::Result<u64> {

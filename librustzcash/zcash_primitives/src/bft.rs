@@ -437,7 +437,7 @@ impl TFC {
         assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
         let mut headers = headers;
         for header in &mut headers {
-            header.fat_pointer_to_tfc = FatPointerToTFC::null();
+            header.bft_info = BftInfo::NULL;
         }
         Ok(TFC {
             version,
@@ -1646,11 +1646,6 @@ impl FatPointerToTFC {
 
     pub fn points_at_block_hash(&self) -> TFCHash {
         self.bft_info().points_at_block_hash()
-    }
-
-    /// The same pointer with no signatures: its [`bft_info`](Self::bft_info) as a pointer.
-    pub fn without_signatures(&self) -> Self {
-        self.bft_info().with_certificate(Certificate::EMPTY)
     }
 
 // impl ZcashSerialize for FatPointerToTFC {

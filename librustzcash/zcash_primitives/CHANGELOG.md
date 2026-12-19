@@ -20,6 +20,7 @@ workspace.
   composite_message, HYBRID_LABEL, HYBRID_ED25519_CONTEXT, HYBRID_ML_DSA_CONTEXT,
   HYBRID_PUBLIC_KEY_BYTES, HYBRID_SIGNATURE_BYTES}`: the Ed25519 + ML-DSA-44 hybrid.
 - `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, NODE_COLD_KEY_SCHEME}`
+- `block::Block::{certificate, fat_pointer_to_tfc}`
 
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
@@ -46,6 +47,9 @@ workspace.
   set bit, with no length prefix; nobody signed is the all-zero bitmap.
   `bft::FAT_POINTER_SIGNATURES_MAX`, `bft::SIGNER_BITMAP_MAX_LEN` and
   `bft::signer_bitmap_len` are removed.
+- `block::BlockHeaderData::fat_pointer_to_tfc` is replaced by `block::BlockHeaderData::bft_info`,
+  a `bft::BftInfo`: a block's certificate is the block's (`block::Block::certificate`), not its
+  header's. `block::Block::from_parts` takes the certificate.
 - `transaction::RosterMember::pub_key` and `transaction::StakeTxId::txid` serialize to JSON
   as byte-reversed hex, as `bft::PubKeyID` and txids are shown elsewhere. Their binary
   encodings are unchanged. `bft::PubKeyID` implements `FromStr`, reading the same form.

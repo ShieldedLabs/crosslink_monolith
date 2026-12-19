@@ -155,7 +155,9 @@ pub struct BlockHeaderData {
     pub bits: u32,
     pub nonce: [u8; 32],
     pub solution: Vec<u8>,
-    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
+    /// The `bft_info` of the Crosslink fat pointer to the TFC this block cites. The pointer's
+    /// signatures are the block's [certificate](Block::certificate), not the header's.
+    pub bft_info: bft::BftInfo,
 }
 
 impl BlockHeaderData {
@@ -183,7 +185,7 @@ impl BlockHeader {
         Self::read_data_with(reader, true)
     }
 
-    /// Reads what [`Self::write_data_without_fat_pointer`] wrote; the fat pointer comes back null.
+    /// Reads what [`Self::write_data_without_fat_pointer`] wrote; the `bft_info` comes back null.
     pub fn read_data_without_fat_pointer<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
         Self::read_data_with(reader, false)
     }
@@ -210,9 +212,9 @@ impl BlockHeader {
 
         // A header carries its fat pointer's `bft_info` only; the signatures are the block's
         // certificate section, which `Block::read` reads after it.
-        let mut fat_pointer_to_tfc = bft::FatPointerToTFC::null();
+        let mut bft_info = bft::BftInfo::NULL;
         if with_fat_pointer {
-            reader.read_exact(&mut fat_pointer_to_tfc.vote_for_block_without_finalizer_public_key)?;
+            reader.read_exact(&mut bft_info.0)?;
         }
 
         Ok(BlockHeaderData {
@@ -224,7 +226,7 @@ impl BlockHeader {
             bits,
             nonce,
             solution,
-            fat_pointer_to_tfc,
+            bft_info,
         })
     }
 
@@ -245,11 +247,11 @@ impl BlockHeader {
         Ok(())
     }
 
-    /// Writes the header with its fat pointer's `bft_info`, and without the pointer's
-    /// signatures, which a block carries in its certificate section.
+    /// Writes the header with its fat pointer's `bft_info`. The pointer's signatures are not the
+    /// header's: a block carries them in its certificate section.
     pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
         Self::write_data_without_fat_pointer(data, &mut writer)?;
-        writer.write_all(&data.fat_pointer_to_tfc.vote_for_block_without_finalizer_public_key)?;
+        writer.write_all(&data.bft_info.0)?;
 
         Ok(())
     }
@@ -267,6 +269,9 @@ impl BlockHeader {
 #[derive(Debug)]
 pub struct Block {
     header: BlockHeader,
+    /// The signatures of the fat pointer whose `bft_info` the header carries: the certificate
+    /// section, between the header and the transactions.
+    certificate: bft::Certificate,
     vtx: NonEmpty<Transaction>,
     claimed_height: BlockHeight,
 }
@@ -276,10 +281,8 @@ impl Block {
     ///
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
-        let mut header = BlockHeader::read(&mut reader)?;
-        // The certificate section: the fat pointer's signatures, between the header and the
-        // transactions. The block hash leaves them out, so filling them in keeps it.
-        header.data.fat_pointer_to_tfc.certificate = bft::Certificate::read(&mut reader)?;
+        let header = BlockHeader::read(&mut reader)?;
+        let certificate = bft::Certificate::read(&mut reader)?;
 
         // Instead of using `Vector::read`, we manually read the length, so we can then
         // individually read the coinbase transaction before the rest.
@@ -382,6 +385,7 @@ impl Block {
 
         Ok(Self {
             header,
+            certificate,
             vtx,
             claimed_height,
         })
@@ -390,7 +394,7 @@ impl Block {
     /// Writes the block to the given writer.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.header.write(&mut writer)?;
-        self.header.fat_pointer_to_tfc.certificate.write(&mut writer)?;
+        self.certificate.write(&mut writer)?;
         Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
         Ok(())
     }
@@ -403,11 +407,13 @@ impl Block {
     #[cfg(feature = "test-dependencies")]
     pub fn from_parts(
         header: BlockHeader,
+        certificate: bft::Certificate,
         vtx: NonEmpty<Transaction>,
         claimed_height: BlockHeight,
     ) -> Self {
         Block {
             header,
+            certificate,
             vtx,
             claimed_height,
         }
@@ -421,6 +427,17 @@ impl Block {
     /// Returns the block's header.
     pub fn header(&self) -> &BlockHeader {
         &self.header
+    }
+
+    /// Returns the block's certificate section: the signatures of the fat pointer whose
+    /// `bft_info` the header carries.
+    pub fn certificate(&self) -> &bft::Certificate {
+        &self.certificate
+    }
+
+    /// Returns the fat pointer the block cites: its header's `bft_info` with its certificate.
+    pub fn fat_pointer_to_tfc(&self) -> bft::FatPointerToTFC {
+        self.header.bft_info.with_certificate(self.certificate.clone())
     }
 
     /// Returns the block's transactions, in consensus order (the order they are encoded

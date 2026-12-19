@@ -63,7 +63,7 @@ fn kat_block() -> TFC {
             bits: 0x1f07_ffff,
             nonce: [0x04; 32],
             solution: vec![0x05; 3],
-            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            bft_info: zcash_primitives::bft::BftInfo::NULL,
         }],
         slashforks: vec![SlashForkConfig {
             pow_activation_height: BlockHeight64(20_736),

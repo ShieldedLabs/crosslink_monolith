@@ -175,7 +175,7 @@ mod tests {
             bits: 5,
             nonce: [6; 32],
             solution: vec![7; 1344],
-            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            bft_info: zcash_primitives::bft::BftInfo::NULL,
         };
         let block = TFC {
             version: 2,
@@ -292,7 +292,7 @@ mod tests {
     fn any_header() -> impl Strategy<Value = BcBlockHeader> {
         let solution = prop_oneof![proptest::collection::vec(any::<u8>(), 0..40), Just(vec![7; 1344])];
         (any::<i32>(), bytes::<32>(), bytes::<32>(), bytes::<32>(), any::<u32>(), any::<u32>(), bytes::<32>(), solution, any_fat_pointer()).prop_map(
-            |(version, prev_block, merkle_root, final_sapling_root, time, bits, nonce, solution, fat_pointer_to_tfc)| BcBlockHeader {
+            |(version, prev_block, merkle_root, final_sapling_root, time, bits, nonce, solution, fat_pointer)| BcBlockHeader {
                 version,
                 prev_block: BlockHash(prev_block),
                 merkle_root,
@@ -301,7 +301,7 @@ mod tests {
                 bits,
                 nonce,
                 solution,
-                fat_pointer_to_tfc,
+                bft_info: fat_pointer.bft_info(),
             },
         )
     }

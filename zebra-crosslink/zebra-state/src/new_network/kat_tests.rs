@@ -59,7 +59,7 @@ fn kat_block() -> TFC {
             bits: 0x1f07_ffff,
             nonce: [0x04; 32],
             solution: vec![0x05; 3],
-            fat_pointer_to_tfc: FatPointerToTFC::null(),
+            bft_info: zcash_primitives::bft::BftInfo::NULL,
         }],
         slashforks: vec![kat_slashfork()],
         do_not_include_until_bc_height: BlockHeight64(1234),
