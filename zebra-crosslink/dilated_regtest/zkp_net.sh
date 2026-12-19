@@ -208,7 +208,9 @@ run() {
   T0=$(date +%s); DEADLINE=$(( T0 + CAP - 14 ))   # the rest is for teardown and the log scan
   [ -f "$SNAP/READY" ] || { echo "no snapshot: run $0 chain until it prints READY"; exit 2; }
   PROVE=${PROVE:-1}   # PROVE=0: the same network without the prover, to time BFT alone.
-  [ "$PROVE" = 0 ] || [ -f "$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin" ] || { echo "no parameters: run $0 params"; exit 2; }
+  # IN_RUN=1: node 0 builds the parameters inside the run, in an empty folder of its own.
+  [ "${IN_RUN:-0}" = 1 ] && { PARAMS=$OUT/run_params; rm -rf "$PARAMS"; }
+  [ "$PROVE" = 0 ] || [ "${IN_RUN:-0}" = 1 ] || [ -f "$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin" ] || { echo "no parameters: run $0 params"; exit 2; }
   need_ports_free
   KEYFILE=$SNAP/keys; . "$SNAP/meta"
   rm -rf "$RUN"; mkdir -p "$RUN"
@@ -261,7 +263,8 @@ run() {
   echo "--- leaves proven by node0 (tree index signatures step_ms) ---"
   grep -o 'zkp prover: proved tree=[^"]*' "$L" | sed 's/zkp prover: proved //' | \
     awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } printf "%-4s %3s  sigs=%s  step_ms=%s  verify_ms=%s  %s%s ed25519=%s verified=%s\n", v["tree"], v["index"], v["signatures"], v["step_ms"], v["verify_ms"], (v["bft_height"] ? "bft_height=" v["bft_height"] : "marker"), (v["pow_height"] ? " pow_height=" v["pow_height"] : ""), (v["ed25519_signatures"] ? v["ed25519_signatures"] : "-"), v["verified"]; delete v }'
-  grep -o 'zkp prover: loaded public parameters[^"]*' "$L" | head -1
+  grep -o 'zkp prover: \(loaded\|built\) public parameters[^"]*' "$L" | head -1
+  grep -h 'zkp prover: \(loaded\|built\) public parameters' "$L" | grep -o '^ts=[^ ]*' | head -1 | sed 's/^/  at /'
   echo "--- signatures per certificate ---"
   grep -o 'zkp prover: proved tree=[A-Za-z]* index=[0-9]* [^"]*signatures=[0-9]*' "$L" | grep -v marker | grep -o ' signatures=[0-9]*' | sort | uniq -c
   echo "--- Ed25519 signatures per certificate on chain ---"

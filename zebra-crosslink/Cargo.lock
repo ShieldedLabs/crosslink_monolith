@@ -8458,6 +8458,7 @@ dependencies = [
  "metrics",
  "mset",
  "network-trace",
+ "nova-snark",
  "once_cell",
  "peer-networking",
  "proptest",
