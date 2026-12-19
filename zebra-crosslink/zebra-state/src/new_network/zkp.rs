@@ -19,9 +19,13 @@
 //!   proven, so the tree never rewinds.
 //!
 //! A proof of the first `n` leaves of a tree, checked once, lets a node take certificates without
-//! signatures: it recomputes each leaf from what it has validated and compares it with the leaf
-//! the proof covers, by position in the TFC tree ([certificate_is_valid]), and, for a PoW block's
-//! pointer, also by membership in the PoW tree ([pow_pointer_is_valid]).
+//! signatures ([certificate_verdict]): it recomputes a certificate's leaf from the certificate and
+//! its own roster for the height, and takes the certificate if any proof it has checked, of either
+//! tree, covers that leaf. A leaf hashes the TFC id, BFT height, round, bitmap, `R` and roster
+//! commitment, so a verifying proof that covers it shows that a quorum of that roster signed that
+//! template, wherever the leaf sits. So a node keeps the leaves of every verifying proof, and two
+//! verifying proofs never compete. A certificate without signatures that no proof held covers is
+//! undetermined, never invalid: the node asks peers for proofs and judges it again.
 //!
 //! Every certificate is proven by one fixed circuit, so the seat count is fixed for the network:
 //! its `active_roster_max_n`, with empty seats past the roster's members.
@@ -31,9 +35,9 @@
 //! signatures by `r_b`, their BLAKE3 Merkle root, and may carry one Epoch aggregate proof in their
 //! place. Aggregates exist only at the circuit's four seats.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crosslink_zkp::cert::{commitment_of, roster_commitment, seat_leaves, seat_message, seat_root, tree_leaf};
 use crosslink_zkp::circuit::{self, Ivc, StepWitness};
@@ -50,6 +54,8 @@ use super::bft::VotingRoster;
 
 /// A proof of the first `n` leaves of one [Tree], with the `n` leaves it covers.
 pub const PACKET_TYPE_ZKP_PROOF: u8 = 0x47;
+/// Asks a peer for the proofs it holds ([held_proof_packets]). No body.
+pub const PACKET_TYPE_ZKP_PROOF_REQ: u8 = 0x48;
 /// Most leaves one proof message may carry.
 pub const PROOF_LEAVES_MAX: u64 = 1 << 16;
 /// Most bytes of compressed proof one message may carry.
@@ -346,18 +352,72 @@ impl Tree {
     }
 }
 
-struct Proven {
-    seats: usize,
-    leaves: Vec<F>,
-    /// `leaves` as bytes, for membership.
-    set: HashSet<[u8; 32]>,
+/// What a certificate check says. Only `Invalid` is final.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Valid,
+    /// Something the certificate carries is wrong, whatever else arrives.
+    Invalid,
+    /// Its signatures are absent and no proof this node holds covers its leaf. It may become valid
+    /// when a proof, or the certificate with its signatures, arrives.
+    Undetermined,
 }
 
-static PROVEN: [RwLock<Option<Proven>>; 2] = [RwLock::new(None), RwLock::new(None)];
+/// Most leaves kept that no certificate has been found by yet. Past it the oldest of them are
+/// dropped: a certificate one of them would have let through is undetermined again until a proof
+/// covering it comes again. Every leaf costs a prover a circuit step, about a second, so filling
+/// this takes days of proving.
+const UNUSED_LEAVES_MAX: usize = 4 * PROOF_LEAVES_MAX as usize;
 
-/// How many leaves of `tree` the proof this node holds covers.
+/// The leaves of every verifying proof this node has taken, of either tree.
+struct Held {
+    seats: usize,
+    /// Each leaf, with whether a certificate has been found by it. Those are kept for good: only
+    /// a quorum of a real roster makes a leaf a certificate is found by, so they are few.
+    leaves: HashMap<[u8; 32], bool>,
+    /// Leaves not yet found by, oldest first. May also hold ones found by since.
+    unused: VecDeque<[u8; 32]>,
+    unused_count: usize,
+    /// Per tree: the longest verifying proof message taken, type byte included, with its leaf
+    /// count. Served to peers that ask.
+    longest: [Option<(u64, Vec<u8>)>; 2],
+}
+
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+/// Set when a certificate is found undetermined; taken by the sync loop, which asks a peer for
+/// proofs.
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+/// How many leaves the longest proof of `tree` this node has taken covers.
 pub fn proven_len(tree: Tree) -> u64 {
-    PROVEN[tree as usize].read().unwrap().as_ref().map_or(0, |p| p.leaves.len() as u64)
+    HELD.lock().unwrap().as_ref().and_then(|held| held.longest[tree as usize].as_ref()).map_or(0, |(n, _)| *n)
+}
+
+/// Whether a certificate has been found undetermined since the last call.
+pub fn take_wanted() -> bool {
+    WANTED.swap(false, Ordering::Relaxed)
+}
+
+/// The longest proof message of each tree this node has taken, to serve a peer that asks.
+pub fn held_proof_packets() -> Vec<Vec<u8>> {
+    HELD.lock().unwrap().as_ref().map_or(Vec::new(), |held| held.longest.iter().flatten().map(|(_, packet)| packet.clone()).collect())
+}
+
+/// Whether a proof this node has taken covers `leaf`, marking it found by if so.
+fn held_covers(leaf: &F, seats: usize) -> bool {
+    let mut held = HELD.lock().unwrap();
+    let Some(held) = held.as_mut().filter(|held| held.seats == seats) else { return false };
+    match held.leaves.get_mut(&f_to_bytes(leaf)) {
+        Some(found) => {
+            if !*found {
+                *found = true;
+                held.unused_count -= 1;
+            }
+            true
+        }
+        None => false,
+    }
 }
 
 /// The stand-in key that signs the PoW tree's marker certificate. Anyone can derive it: the marker
@@ -400,34 +460,32 @@ pub fn adds_pow_leaf(parent: &FatPointerToTFC, pointer: &FatPointerToTFC) -> boo
     pointer.zk.is_some() && committed_bytes(parent) != committed_bytes(pointer)
 }
 
-/// Whether `fat_pointer`, a hash-based certificate, certifies the block it names at `bft_height`
-/// under `voting`. With signatures: each of both schemes verifies over its seat's message, and they
-/// hash to `R` and `r_b`. With an aggregate: it verifies for the public input this node builds.
-/// With neither: the TFC tree proof this node checked holds the certificate's leaf at
-/// `bft_height - 1`. The caller has checked the precommit template's height and kind.
+/// [certificate_verdict] is [Verdict::Valid].
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
-    is_valid(fat_pointer, zk, bft_height, voting, false)
+    certificate_verdict(fat_pointer, zk, bft_height, voting) == Verdict::Valid
 }
 
-/// As [certificate_is_valid], for the fat pointer a PoW block carries: without signatures or an
-/// aggregate it is also valid if the PoW tree proof this node checked holds its leaf anywhere.
-/// The leaf hashes the TFC id, BFT height, round, bitmap, `R` and the roster commitment this node
-/// computes itself, so membership alone means a quorum of that roster signed that template.
-pub fn pow_pointer_is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
-    is_valid(fat_pointer, zk, bft_height, voting, true)
-}
-
-fn is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster, pow: bool) -> bool {
-    let Some(seats) = seats() else { return false };
+/// Whether `fat_pointer`, a hash-based certificate, certifies the block it names at `bft_height`
+/// under `voting`, that height's roster. The caller has checked that the template names
+/// `bft_height` and is a precommit; the leaf binds the height through the template.
+/// With signatures: each of both schemes verifies over its seat's message, and they hash to `R`
+/// and `r_b`. With an aggregate: it verifies for the public input this node builds; undetermined
+/// on a node without the Epoch circuit, which cannot tell. With neither: valid if a proof this node
+/// has taken covers its leaf, else undetermined. A bitmap that is no minimal quorum of `voting`, or
+/// an `R` that is no field element, is invalid in every form.
+pub fn certificate_verdict(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHeight64, voting: &VotingRoster) -> Verdict {
+    debug_assert_eq!(fat_pointer.get_vote_template().height, bft_height);
+    let verdict = |valid: bool| if valid { Verdict::Valid } else { Verdict::Invalid };
+    let Some(seats) = seats() else { return Verdict::Invalid };
     if !fat_pointer.signatures.is_empty() || quorum(zk.bitmap, voting).is_none() {
-        return false;
+        return Verdict::Invalid;
     }
-    let Some(r) = f_from_bytes(&zk.r) else { return false };
+    let Some(r) = f_from_bytes(&zk.r) else { return Verdict::Invalid };
     match (&zk.entries, &zk.aggregate) {
-        (Some(_), Some(_)) => false,
+        (Some(_), Some(_)) => Verdict::Invalid,
         (Some(entries), None) => {
-            let Some(sigs) = decode_entries(entries, zk.bitmap, seats) else { return false };
-            let Some((pks, _)) = roster_fields(voting, seats) else { return false };
+            let Some(sigs) = decode_entries(entries, zk.bitmap, seats) else { return Verdict::Invalid };
+            let Some((pks, _)) = roster_fields(voting, seats) else { return Verdict::Invalid };
             let template = &fat_pointer.vote_for_block_without_finalizer_public_key;
             let t = vote_digest(template, &voting.vote_namespace);
             let winternitz = sigs.iter().all(|(j, sig)| {
@@ -435,30 +493,29 @@ fn is_valid(fat_pointer: &FatPointerToTFC, zk: &ZkCertificate, bft_height: BftHe
                 lms::verify(&pk, &seat_message(t, pk), sig)
             }) && seat_root(&seat_leaves(seats, &sigs)) == r;
             if !winternitz {
-                return false;
+                return Verdict::Invalid;
             }
             let t_b = blincs_identity(template, &voting.vote_namespace);
             let blincs_sigs: Vec<(u16, &[u8])> = entries.iter().map(|entry| (entry.index, &entry.blincs[..])).collect();
-            blincs_sigs.iter().all(|&(j, sig)| {
-                let pk = blincs_key(&voting.roster[usize::from(j)].pub_key).public();
-                blincs::verify(&pk, &epoch::seat_message(&t_b, &pk), sig)
-            }) && blincs_root(seats, &blincs_sigs) == zk.r_b
+            verdict(
+                blincs_sigs.iter().all(|&(j, sig)| {
+                    let pk = blincs_key(&voting.roster[usize::from(j)].pub_key).public();
+                    blincs::verify(&pk, &epoch::seat_message(&t_b, &pk), sig)
+                }) && blincs_root(seats, &blincs_sigs) == zk.r_b,
+            )
         }
         (None, Some(proof)) => {
-            let Some(statement) = aggregate_statement(fat_pointer, zk, voting) else { return false };
-            let Some(circuit) = epoch_circuit() else { return false };
-            circuit.verify(&statement, proof).is_ok()
+            let Some(statement) = aggregate_statement(fat_pointer, zk, voting) else { return Verdict::Invalid };
+            let Some(circuit) = epoch_circuit() else { return Verdict::Undetermined };
+            verdict(circuit.verify(&statement, proof).is_ok())
         }
         (None, None) => {
-            let Some(leaf) = leaf_of(fat_pointer, voting, seats) else { return false };
-            let by_tfc = bft_height.0.checked_sub(1).is_some_and(|index| {
-                let proven = PROVEN[Tree::Tfc as usize].read().unwrap();
-                proven.as_ref().is_some_and(|p| p.seats == seats && p.leaves.get(index as usize) == Some(&leaf))
-            });
-            by_tfc || pow && {
-                let proven = PROVEN[Tree::Pow as usize].read().unwrap();
-                proven.as_ref().is_some_and(|p| p.seats == seats && p.set.contains(&f_to_bytes(&leaf)))
+            let Some(leaf) = leaf_of(fat_pointer, voting, seats) else { return Verdict::Invalid };
+            if held_covers(&leaf, seats) {
+                return Verdict::Valid;
             }
+            WANTED.store(true, Ordering::Relaxed);
+            Verdict::Undetermined
         }
     }
 }
@@ -566,11 +623,11 @@ pub fn read_proof(body: &[u8]) -> Option<(Tree, usize, Vec<u8>, Vec<F>)> {
     r.0.is_empty().then_some((tree, seats, proof, leaves))
 }
 
-/// Checks a proof message and, if it covers more of its tree than the proof held for that tree,
-/// keeps its leaves. Returns the tree and how many of its leaves this node now holds. A proof whose
-/// leaves disagree with those already held for its tree is refused: both cannot be the chain's.
-/// A PoW tree proof starts with [pow_marker_leaf] and a TFC tree proof does not, so neither
-/// passes as the other.
+/// Checks a proof message and, if it verifies, keeps its leaves beside those of every proof taken
+/// before, whatever they are: a proof is refused only for what it carries itself. Returns the tree
+/// and the leaf count of the longest proof of that tree now held. A PoW tree proof starts with
+/// [pow_marker_leaf] and a TFC tree proof does not; one that says otherwise is refused, so that
+/// what a node serves for each tree is that tree's.
 pub fn accept_proof(body: &[u8]) -> Result<(Tree, u64), &'static str> {
     let Some(seats) = seats() else { return Err("this node takes no hash-based certificates") };
     let (tree, their_seats, proof, leaves) = read_proof(body).ok_or("malformed proof message")?;
@@ -581,47 +638,60 @@ pub fn accept_proof(body: &[u8]) -> Result<(Tree, u64), &'static str> {
         return Err("the proof is for the other tree");
     }
     let n = leaves.len() as u64;
+    let keys: Vec<[u8; 32]> = leaves.iter().map(f_to_bytes).collect();
+    let adds = |held: &Option<Held>| match held.as_ref().filter(|held| held.seats == seats) {
+        None => true,
+        Some(held) => held.longest[tree as usize].as_ref().is_none_or(|(longest, _)| n > *longest) || keys.iter().any(|key| !held.leaves.contains_key(key)),
+    };
+    // A proof that would change nothing is not verified: that keeps a repeated message cheap.
     {
-        // Checked again below, after the proof: the cheap refusals come before verifying it.
-        let proven = PROVEN[tree as usize].read().unwrap();
-        if let Some(held) = proven.as_ref() {
-            if held.leaves.len() >= leaves.len() {
-                return Ok((tree, held.leaves.len() as u64));
-            }
-            if held.leaves[..] != leaves[..held.leaves.len()] {
-                return Err("the proof's leaves disagree with the proof held");
-            }
+        let held = HELD.lock().unwrap();
+        if !adds(&held) {
+            return Ok((tree, held.as_ref().and_then(|held| held.longest[tree as usize].as_ref()).map_or(0, |(longest, _)| *longest)));
         }
     }
     let root = CertTree::from_leaves(&leaves).root_as_of(n);
     if circuit::verify_compressed(&proof, seats, n) != Some(root) {
         return Err("the proof does not verify for these leaves");
     }
-    let mut proven = PROVEN[tree as usize].write().unwrap();
-    if let Some(held) = proven.as_ref() {
-        // Another peer's proof may have been taken since `held` was read.
-        if held.leaves.len() >= leaves.len() {
-            return Ok((tree, held.leaves.len() as u64));
-        }
-        if held.leaves[..] != leaves[..held.leaves.len()] {
-            return Err("the proof's leaves disagree with the proof held");
+    let mut held = HELD.lock().unwrap();
+    if held.as_ref().is_none_or(|held| held.seats != seats) {
+        *held = Some(Held { seats, leaves: HashMap::new(), unused: VecDeque::new(), unused_count: 0, longest: [None, None] });
+    }
+    let held = held.as_mut().unwrap();
+    for key in keys {
+        if !held.leaves.contains_key(&key) {
+            held.leaves.insert(key, false);
+            held.unused.push_back(key);
+            held.unused_count += 1;
         }
     }
-    let set = leaves.iter().map(f_to_bytes).collect();
-    *proven = Some(Proven { seats, leaves, set });
-    Ok((tree, n))
+    while held.unused_count > UNUSED_LEAVES_MAX {
+        let Some(key) = held.unused.pop_front() else { break };
+        if held.leaves.get(&key) == Some(&false) {
+            held.leaves.remove(&key);
+            held.unused_count -= 1;
+        }
+    }
+    let longest = &mut held.longest[tree as usize];
+    if longest.as_ref().is_none_or(|(held_n, _)| n > *held_n) {
+        let mut packet = Vec::with_capacity(1 + body.len());
+        packet.push(PACKET_TYPE_ZKP_PROOF);
+        packet.extend_from_slice(body);
+        *longest = Some((n, packet));
+    }
+    Ok((tree, longest.as_ref().unwrap().0))
 }
 
 #[cfg(test)]
 pub(crate) fn forget_proof() {
-    for proven in &PROVEN {
-        *proven.write().unwrap() = None;
-    }
+    *HELD.lock().unwrap() = None;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use tenderlink::SortedRosterMember;
     use zcash_primitives::bft::{FatPointerToTFC, TFCHash};
 
@@ -869,6 +939,15 @@ mod tests {
             }), copy(&voting)));
             for (what, fp, voting) in defects {
                 assert!(!check(&fp, &voting), "accepted a certificate with a changed {what}");
+                // Only what is missing is undetermined: no signatures and no proof, or an
+                // aggregate on a node without the circuit to check it.
+                let missing = match what {
+                    "the signatures, gone with no proof" => true,
+                    "an aggregate with no circuit" => epoch_circuit().is_none(),
+                    _ => false,
+                };
+                let verdict = certificate_verdict(&fp, fp.zk.as_ref().unwrap(), BftHeight64(height), &voting);
+                assert_eq!(verdict, if missing { Verdict::Undetermined } else { Verdict::Invalid }, "{what}");
             }
         }
     }
@@ -923,7 +1002,7 @@ mod tests {
 
         for (height, fp, voting) in &certs {
             let stripped = fp.stripped();
-            assert!(!certificate_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting));
+            assert_eq!(certificate_verdict(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting), Verdict::Undetermined);
         }
         let mut flipped = body.to_vec();
         let at = PROOF_AT + rng.below(1000) as usize;
@@ -943,14 +1022,14 @@ mod tests {
         for (height, fp, voting) in &certs {
             let stripped = fp.stripped();
             assert!(certificate_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting));
-            // A PoW block may carry the parent link's certificate, which the TFC tree covers.
-            assert!(pow_pointer_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(*height), voting));
-            // The same certificate at another height is another leaf.
+            // The same certificate naming another height is another leaf.
             let other = if *height == 3 { 1 } else { height + 1 };
-            assert!(!certificate_is_valid(&stripped, stripped.zk.as_ref().unwrap(), BftHeight64(other), voting));
+            let mut moved = stripped.clone();
+            moved.vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&other.to_le_bytes());
+            assert_eq!(certificate_verdict(&moved, moved.zk.as_ref().unwrap(), BftHeight64(other), voting), Verdict::Undetermined);
             let mut changed = stripped.clone();
             changed.zk.as_mut().unwrap().r[1] ^= 1;
-            assert!(!certificate_is_valid(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting));
+            assert_ne!(certificate_verdict(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting), Verdict::Valid);
         }
         forget_proof();
     }
@@ -1030,13 +1109,20 @@ mod tests {
     }
 
     /// A random run of final PoW blocks whose pointers repeat their parent's, name the parent's
-    /// TFC by another quorum, or move on to a later TFC by its parent link's quorum or another.
-    /// The TFC tree proof covers the parent links alone; a pointer by another quorum is taken
-    /// without signatures only once the PoW tree proof covers its leaf. Each tree's proof is
-    /// refused as the other's, and a tampered PoW proof, leaf or bitmap, or a longer PoW proof
-    /// that disagrees with the one held, is refused.
+    /// TFC by another quorum, or move on to a later TFC by its parent link's quorum or another,
+    /// and five verifying proofs: the TFC tree short of its last leaf and whole, a rival TFC tree
+    /// proof of the same links in another order and one certificate more, and the PoW tree short
+    /// of its last leaf and whole. Each tree's proof is refused as the other's, and a tampered
+    /// proof byte or leaf, or a proof message with leaves added, is refused.
+    ///
+    /// Then, in several random orders of proofs and certificates arriving, every certificate that
+    /// has arrived is judged again after each arrival, as the node does on each pass: a parent
+    /// link or pointer without signatures is valid exactly when a proof taken so far covers its
+    /// leaf and undetermined before, a certificate with a wrong signature or a bitmap that is no
+    /// minimal quorum is invalid from the start to the end, and one with a changed `R` is never
+    /// valid. Every order ends with the same certificates taken, all the honest ones.
     #[test]
-    fn a_pow_tree_proof_stands_in_for_the_signatures_miners_chose() {
+    fn certificates_are_taken_the_same_whatever_order_they_and_their_proofs_arrive_in() {
         let _held = PROOF_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         enable(SEATS);
         forget_proof();
@@ -1044,10 +1130,15 @@ mod tests {
         let tfc_heights = 2 + rng.below(2);
         let mut links: Vec<(FatPointerToTFC, VotingRoster)> = Vec::new();
         let mut tfc_prover = Prover::new(Tree::Tfc, SEATS);
+        // (what, message, leaves) of each verifying proof.
+        let mut proofs: Vec<(&str, Vec<u8>, Vec<F>)> = Vec::new();
         for height in 1..=tfc_heights {
             let voting = random_roster(&mut rng);
             let signers = minimal_signers(&mut rng, &voting);
             let fp = sign_certificate(template_at(rng.bytes32(), height, rng.below(4) as u32), &voting, &signers, SEATS);
+            if height == tfc_heights {
+                proofs.push(("the TFC tree short of its last leaf", tfc_prover.proof_packet().unwrap(), tfc_prover.leaves.clone()));
+            }
             tfc_prover.prove(&step_witness(&fp, &voting, SEATS).unwrap()).unwrap();
             links.push((fp, voting));
         }
@@ -1091,34 +1182,40 @@ mod tests {
             cur = Some((height, full));
         }
 
+        let added = blocks.iter().filter(|(_, _, adds)| *adds).count();
+        let last_adding = blocks.iter().rposition(|(_, _, adds)| *adds).unwrap();
         let mut pow_prover = Prover::new(Tree::Pow, SEATS);
         let mut parent = FatPointerToTFC::null();
-        for (pointer, height, adds) in &blocks {
+        for (i, (pointer, height, adds)) in blocks.iter().enumerate() {
+            if i == last_adding && added > 1 {
+                proofs.push(("the PoW tree short of its last leaf", pow_prover.proof_packet().unwrap(), pow_prover.leaves.clone()));
+            }
             let voting = &links[*height as usize - 1].1;
             assert_eq!(pow_prover.prove_pow_block(&parent, pointer, voting), Ok(*adds));
             parent = pointer.clone();
         }
-        let added = blocks.iter().filter(|(_, _, adds)| *adds).count();
         assert_eq!(pow_prover.leaves.len(), 1 + added);
         assert_eq!(pow_prover.leaves[0], pow_marker_leaf(SEATS));
         println!("{} PoW blocks over {tfc_heights} TFC heights: {added} PoW leaves, {repeats} repeats, {others} by another quorum", blocks.len());
-
-        let valid_stripped = |fp: &FatPointerToTFC, height: u64, pow: bool| {
-            let stripped = fp.stripped();
-            let zk = stripped.zk.as_ref().unwrap();
-            let voting = &links[height as usize - 1].1;
-            if pow {
-                pow_pointer_is_valid(&stripped, zk, BftHeight64(height), voting)
-            } else {
-                certificate_is_valid(&stripped, zk, BftHeight64(height), voting)
-            }
-        };
-        for (pointer, height, _) in &blocks {
-            assert!(!valid_stripped(pointer, *height, true));
-        }
-
         let tfc_packet = tfc_prover.proof_packet().unwrap();
         let pow_packet = pow_prover.proof_packet().unwrap();
+        proofs.push(("the TFC tree", tfc_packet.clone(), tfc_prover.leaves.clone()));
+        proofs.push(("the PoW tree", pow_packet.clone(), pow_prover.leaves.clone()));
+
+        // The rival: the same links in another order, then one of them by another quorum or round.
+        let mut order: Vec<usize> = (0..links.len()).collect();
+        shuffle(&mut rng, &mut order);
+        if order.iter().enumerate().all(|(i, &j)| i == j) {
+            order.swap(0, 1);
+        }
+        let mut rival = Prover::new(Tree::Tfc, SEATS);
+        for &j in &order {
+            rival.prove(&step_witness(&links[j].0, &links[j].1, SEATS).unwrap()).unwrap();
+        }
+        let extra_at = rng.below(tfc_heights) as usize;
+        let extra = other_quorum(&mut rng, &links[extra_at].0, &links[extra_at].1);
+        rival.prove(&step_witness(&extra, &links[extra_at].1, SEATS).unwrap()).unwrap();
+        proofs.push(("a rival TFC tree proof, reordered and longer", rival.proof_packet().unwrap(), rival.leaves.clone()));
         let (tfc_body, pow_body) = (&tfc_packet[1..], &pow_packet[1..]);
         let mut as_pow = tfc_body.to_vec();
         as_pow[0] = Tree::Pow as u8;
@@ -1139,59 +1236,130 @@ mod tests {
         let leaf = rng.below(1 + added as u64) as usize;
         bad_leaf[PROOF_AT + proof_len + 32 * leaf] ^= 1;
         assert!(accept_proof(&bad_leaf).is_err(), "took a PoW proof with leaf {leaf} changed");
-        assert_eq!((proven_len(Tree::Tfc), proven_len(Tree::Pow)), (0, 0));
-
-        // The TFC tree alone: a PoW pointer is taken stripped only if it is the parent link's.
-        assert_eq!(accept_proof(tfc_body), Ok((Tree::Tfc, tfc_heights)));
-        for (pointer, height, _) in &blocks {
-            let is_link = committed(pointer) == committed(&links[*height as usize - 1].0);
-            assert_eq!(valid_stripped(pointer, *height, true), is_link);
-            assert_eq!(valid_stripped(pointer, *height, false), is_link);
-        }
-
-        assert_eq!(accept_proof(pow_body), Ok((Tree::Pow, 1 + added as u64)));
-        for (pointer, height, _) in &blocks {
-            let is_link = committed(pointer) == committed(&links[*height as usize - 1].0);
-            assert!(valid_stripped(pointer, *height, true));
-            // The TFC tree's answers are unchanged.
-            assert_eq!(valid_stripped(pointer, *height, false), is_link);
-            let voting = &links[*height as usize - 1].1;
-            let stripped = pointer.stripped();
-            let zk = stripped.zk.as_ref().unwrap();
-            let others: Vec<u16> = (1..1u16 << voting.roster.len()).filter(|&b| b != zk.bitmap && quorum(b, voting).is_some()).collect();
-            for what in ["R", "the TFC id", "the round"] {
-                let mut changed = stripped.clone();
-                match what {
-                    "R" => changed.zk.as_mut().unwrap().r[rng.below(31) as usize] ^= 1,
-                    "the TFC id" => changed.vote_for_block_without_finalizer_public_key[rng.below(32) as usize] ^= 1,
-                    _ => changed.vote_for_block_without_finalizer_public_key[40] ^= 1,
-                }
-                assert!(!pow_pointer_is_valid(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting), "took a pointer with {what} changed");
-            }
-            // Another quorum's bitmap with this pointer's R names signatures no proof checked,
-            // unless some block carried exactly that certificate.
-            for b in others {
-                let mut changed = stripped.clone();
-                changed.zk.as_mut().unwrap().bitmap = b;
-                let carried = blocks.iter().any(|(p, h, _)| h == height && committed(p) == committed(&changed));
-                assert_eq!(pow_pointer_is_valid(&changed, changed.zk.as_ref().unwrap(), BftHeight64(*height), voting), carried, "bitmap {b:#b}");
-            }
-        }
-
-        // A longer PoW proof message is refused if one of the held leaves past the marker is
-        // changed in it, before its proof is verified; with them unchanged, its proof must verify.
+        // A proof message with leaves added to a proof's: its proof does not verify for them.
         let proof = &pow_body[PROOF_AT..PROOF_AT + proof_len];
         let mut longer = pow_prover.leaves.clone();
         for _ in 0..1 + rng.below(3) {
             longer.push(F::from(rng.next()));
         }
         assert_eq!(accept_proof(&proof_packet(Tree::Pow, SEATS, proof, &longer)[1..]), Err("the proof does not verify for these leaves"));
-        let changed = 1 + rng.below(added as u64) as usize;
-        longer[changed] = F::from(rng.next());
-        assert_eq!(accept_proof(&proof_packet(Tree::Pow, SEATS, proof, &longer)[1..]), Err("the proof's leaves disagree with the proof held"));
-        assert_eq!(proven_len(Tree::Pow), 1 + added as u64);
-        // A shorter or equal proof changes nothing.
-        assert_eq!(accept_proof(pow_body), Ok((Tree::Pow, 1 + added as u64)));
+        assert_eq!((proven_len(Tree::Tfc), proven_len(Tree::Pow)), (0, 0));
+
+        // What arrives: each parent link and each block's pointer without signatures, the
+        // rival's extra certificate without them, and, for one link, the certificate with its
+        // signatures, one with a signature byte changed, one with a bitmap that is no minimal
+        // quorum, and three without signatures that no proof covers: `R`, the TFC id or the
+        // round changed.
+        let mut items: Vec<(Kind, FatPointerToTFC, usize)> = Vec::new();
+        for (j, (fp, _)) in links.iter().enumerate() {
+            items.push((Kind::Stripped, fp.stripped(), j));
+        }
+        for (pointer, height, _) in &blocks {
+            items.push((Kind::Stripped, pointer.stripped(), *height as usize - 1));
+        }
+        items.push((Kind::Stripped, extra.stripped(), extra_at));
+        let j = rng.below(tfc_heights) as usize;
+        let (fp, voting) = &links[j];
+        items.push((Kind::Signed, fp.clone(), j));
+        let mut bad_signature = fp.clone();
+        {
+            let entries = bad_signature.zk.as_mut().unwrap().entries.as_mut().unwrap();
+            let e = rng.below(entries.len() as u64) as usize;
+            let byte = rng.below(ZK_SIGNATURE_BYTES as u64) as usize;
+            entries[e].signature[byte] ^= 1 << rng.below(8);
+        }
+        items.push((Kind::Wrong, bad_signature, j));
+        let zk = fp.zk.as_ref().unwrap();
+        // One more seat makes a quorum that is not minimal; with every seat signing already, none.
+        let wider = (0..voting.roster.len()).map(|s| zk.bitmap | 1 << s).find(|&b| b != zk.bitmap).unwrap_or(0);
+        let mut bad_bitmap = fp.stripped();
+        bad_bitmap.zk.as_mut().unwrap().bitmap = wider;
+        items.push((Kind::Wrong, bad_bitmap, j));
+        let mut changed_r = fp.stripped();
+        changed_r.zk.as_mut().unwrap().r[rng.below(31) as usize] ^= 1;
+        items.push((Kind::Unproven, changed_r, j));
+        let mut changed_id = fp.stripped();
+        changed_id.vote_for_block_without_finalizer_public_key[rng.below(32) as usize] ^= 1;
+        items.push((Kind::Unproven, changed_id, j));
+        let mut changed_round = fp.stripped();
+        changed_round.vote_for_block_without_finalizer_public_key[40] ^= 1;
+        items.push((Kind::Unproven, changed_round, j));
+
+        let leaf_key = |fp: &FatPointerToTFC, at: usize| leaf_of(fp, &links[at].1, SEATS).map(|leaf| f_to_bytes(&leaf));
+        let mut first: Option<Vec<bool>> = None;
+        for run in 0..3 {
+            forget_proof();
+            let mut events: Vec<(bool, usize)> = (0..proofs.len()).map(|i| (true, i)).chain((0..items.len()).map(|j| (false, j))).collect();
+            shuffle(&mut rng, &mut events);
+            let mut covered: HashSet<[u8; 32]> = HashSet::new();
+            let mut arrived = vec![false; items.len()];
+            let mut taken = vec![false; items.len()];
+            for &(is_proof, i) in &events {
+                if is_proof {
+                    let (what, packet, leaves) = &proofs[i];
+                    assert!(accept_proof(&packet[1..]).is_ok(), "run {run} refused {what}");
+                    covered.extend(leaves.iter().map(f_to_bytes));
+                } else {
+                    arrived[i] = true;
+                }
+                for (j, (kind, fp, at)) in items.iter().enumerate() {
+                    if !arrived[j] {
+                        continue;
+                    }
+                    let verdict = certificate_verdict(fp, fp.zk.as_ref().unwrap(), BftHeight64(*at as u64 + 1), &links[*at].1);
+                    let expected = match kind {
+                        Kind::Signed => Some(Verdict::Valid),
+                        Kind::Wrong => Some(Verdict::Invalid),
+                        Kind::Stripped if leaf_key(fp, *at).is_some_and(|key| covered.contains(&key)) => Some(Verdict::Valid),
+                        Kind::Stripped => Some(Verdict::Undetermined),
+                        Kind::Unproven => None,
+                    };
+                    match expected {
+                        Some(expected) => assert_eq!(verdict, expected, "run {run}, item {j} ({kind:?})"),
+                        None => assert_ne!(verdict, Verdict::Valid, "run {run}, item {j} ({kind:?})"),
+                    }
+                    assert!(!taken[j] || verdict == Verdict::Valid, "run {run}: item {j} was taken, then not");
+                    taken[j] = verdict == Verdict::Valid;
+                }
+            }
+            for (j, (kind, _, _)) in items.iter().enumerate() {
+                assert_eq!(taken[j], matches!(kind, Kind::Signed | Kind::Stripped), "run {run}, item {j} ({kind:?})");
+            }
+            assert_eq!((proven_len(Tree::Tfc), proven_len(Tree::Pow)), (tfc_heights + 1, 1 + added as u64));
+            match &first {
+                None => first = Some(taken),
+                Some(first) => assert_eq!(first, &taken, "run {run} took another set"),
+            }
+        }
+
+        // A proof taken again changes nothing, and what this node serves is the longest proof of
+        // each tree, which another node takes.
+        assert_eq!(accept_proof(tfc_body), Ok((Tree::Tfc, tfc_heights + 1)));
+        let served = held_proof_packets();
+        assert_eq!(served.len(), 2);
         forget_proof();
+        for packet in &served {
+            assert!(accept_proof(&packet[1..]).is_ok());
+        }
+        assert_eq!((proven_len(Tree::Tfc), proven_len(Tree::Pow)), (tfc_heights + 1, 1 + added as u64));
+        forget_proof();
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Kind {
+        /// With its signatures.
+        Signed,
+        /// An honest certificate without its signatures.
+        Stripped,
+        /// Carrying something wrong.
+        Wrong,
+        /// Without signatures, and covered by no proof.
+        Unproven,
+    }
+
+    fn shuffle<T>(rng: &mut Rng, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            v.swap(i, rng.below(i as u64 + 1) as usize);
+        }
     }
 }
