@@ -186,6 +186,6 @@ pub use keccak_bench::benchmark;
 mod native;
 pub use native::native;
 mod batch;
-pub use batch::{join_batch, use_batch};
+pub use batch::{EngineAdvice, engine_advice, engine_public, join_batch, roster_key, use_batch};
 mod packed;
 pub use packed::use_packed;

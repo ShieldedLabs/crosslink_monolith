@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod circuit;
+pub mod engine;
 mod pcs;
 mod recursive;
 mod sumcheck;

@@ -18,6 +18,13 @@ pub struct Reduction {
 }
 
 impl Reduction {
+    pub fn claim(&self) -> F {
+        self.claim
+    }
+    pub fn weights(&self) -> &[F] {
+        &self.weights
+    }
+
     pub fn new(rho: F, selector: Vec<F>) -> Self {
         Self {
             point: Vec::with_capacity(selector.len()),

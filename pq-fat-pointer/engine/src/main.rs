@@ -1,0 +1,244 @@
+mod gkr;
+mod guest;
+mod reduction;
+use anyhow::{Result, bail, ensure};
+use crosslink_lean::{engine_advice, engine_public, use_batch};
+use lean_vm_core::{
+    BaseProver,
+    cpu::{prove_with, public_input_bytes},
+};
+use native_blake3::engine::Trace;
+use pq_statement::{Batch, Statement};
+use primitives::field::F192 as F;
+use reduction::Engine;
+use std::{env, fs, time::Instant};
+
+fn memory(rows: &[native_blake3::Call], log: usize) -> Vec<Vec<F>> {
+    let mut result = vec![F::ZERO; 1 << (log + 4)];
+    for i in 0..1 << log {
+        let row = &rows[i.min(rows.len() - 1)];
+        for (j, &[a, b, c, d]) in row.as_chunks::<4>().0.iter().enumerate() {
+            result[i + (j << log)] = F::new(
+                u64::from(a) | (u64::from(b) << 32),
+                u64::from(c) | (u64::from(d) << 32),
+                0,
+            );
+        }
+    }
+    result
+        .as_chunks::<1024>()
+        .0
+        .iter()
+        .map(|c| c.to_vec())
+        .collect()
+}
+
+fn log_calls(s: &Statement) -> Result<usize> {
+    s.context.check().map_err(anyhow::Error::msg)?;
+    ensure!(
+        s.context.seats <= 8,
+        "native integration experiment supports up to eight seats"
+    );
+    Ok(10 + s.context.seats.next_power_of_two().ilog2() as usize)
+}
+
+fn verify(program: &isa::Program, statement: &Statement, proof: &[u8], gkr: bool) -> Result<()> {
+    let log = log_calls(statement)?;
+    let input = public_input_bytes(&engine_public(statement)?);
+    verifier::verify_execution_with(program.bytecode(), &input, proof, log, |t| {
+        reduction::verify(t, log, gkr)
+    })?;
+    Ok(())
+}
+
+fn prove(program: &isa::Program, batch: &Batch, gkr: bool) -> Result<Vec<u8>> {
+    let start = Instant::now();
+    let statement = batch.statement().map_err(anyhow::Error::msg)?;
+    let log = log_calls(&statement)?;
+    let mut h = engine_advice(batch)?;
+    h.streams.push(("io".into(), memory(&h.calls, log)));
+    let engine = Engine {
+        trace: Trace::new(&h.calls, log)?,
+        log,
+        gkr,
+    };
+    let prep = start.elapsed();
+    let (bytes, stats) = prove_with(
+        program,
+        &h.streams,
+        engine_public(&statement)?,
+        1,
+        Some(&engine),
+    )?;
+    let prove_time = start.elapsed();
+    let now = Instant::now();
+    verify(program, &statement, &bytes, gkr)?;
+    eprintln!(
+        "seats={} cycles={} mem={} committed={} bytes={} prep_s={:.4} prove_s={:.4} verify_ms={:.3} elapsed_s={:.4}",
+        statement.context.seats,
+        stats.cycles,
+        stats.memory_used,
+        stats.total_committed,
+        bytes.len(),
+        prep.as_secs_f64(),
+        prove_time.as_secs_f64(),
+        now.elapsed().as_secs_f64() * 1e3,
+        start.elapsed().as_secs_f64()
+    );
+    Ok(bytes)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let [method, mode, file, path] = args.as_slice() else {
+        bail!("use direct|gkr prove BATCH PROOF or direct|gkr verify PUBLIC PROOF")
+    };
+    let gkr = match method.as_str() {
+        "gkr" => true,
+        "direct" => false,
+        _ => bail!("choose direct or gkr"),
+    };
+    use_batch()?;
+    let start = Instant::now();
+    match mode.as_str() {
+        "prove" => {
+            BaseProver::set_low_memory(false);
+            BaseProver::init();
+            let b: Batch = bincode::deserialize(&fs::read(file)?)?;
+            let s = b.statement().map_err(anyhow::Error::msg)?;
+            let p = guest::compile_leaf(log_calls(&s)?);
+            fs::write(path, prove(&p, &b, gkr)?)?;
+        }
+        "verify" => {
+            let s: Statement = bincode::deserialize(&fs::read(file)?)?;
+            let p = guest::compile_leaf(log_calls(&s)?);
+            let proof = fs::read(path)?;
+            let now = Instant::now();
+            verify(&p, &s, &proof, gkr)?;
+            eprintln!(
+                "verified bytes={} verify_ms={:.3}",
+                proof.len(),
+                now.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        _ => bail!("invalid command"),
+    }
+    eprintln!("cold_s={:.4}", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lean_vm_core::cpu::execute;
+    use native_blake3::engine::{FOLDED, TRIPLES, Triple, transpose, wires};
+
+    #[test]
+    fn transpose_matches_forward_blake3() {
+        let f = |i: usize| {
+            let n = (i as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+            F::new(n, n.rotate_left(11), n.rotate_right(15))
+        };
+        let vals: Vec<_> = (0..FOLDED).map(f).collect();
+        let weights: Vec<_> = (0..TRIPLES)
+            .map(|i| Triple {
+                x: f(3 * i + 1),
+                y: f(3 * i + 2),
+                z: f(3 * i + 3),
+            })
+            .collect();
+        let mut triples = vec![Triple::default(); TRIPLES];
+        wires(&vals, F::ONE, &mut triples);
+        let forward: F = weights
+            .iter()
+            .zip(triples)
+            .map(|(a, b)| a.x * b.x + a.y * b.y + a.z * b.z)
+            .sum();
+        let (adj, c) = transpose(&weights);
+        assert_eq!(adj.len(), FOLDED);
+        let reverse: F = adj.into_iter().zip(vals).map(|(a, b)| a * b).sum();
+        assert_eq!(forward, reverse + c);
+    }
+
+    #[test]
+    fn proof_binds_statement_and_native_trace() -> Result<()> {
+        use_batch()?;
+        BaseProver::init();
+        let mut batch: Batch =
+            bincode::deserialize(include_bytes!("../../lean/tests/vectors/pair.batch"))?;
+        let st = batch.statement().unwrap();
+        let log = log_calls(&st)?;
+        let p = guest::compile_leaf(log);
+        let pi = engine_public(&st)?;
+        let input = public_input_bytes(&pi);
+        let mut h = engine_advice(&batch)?;
+        h.streams.push(("io".into(), memory(&h.calls, log)));
+        let execution = execute(&p, &h.streams, pi)?;
+        ensure!(execution.unconstrained_reads.is_empty());
+        for gkr in [false, true] {
+            let proof = prove(&p, &batch, gkr)?;
+            ensure!(verify(&p, &st, &proof, !gkr).is_err());
+            ensure!(verifier::verify_execution(p.bytecode(), &input, &proof).is_err());
+            for i in [0, 24, proof.len() / 2, proof.len() - 1] {
+                let mut bad = proof.clone();
+                bad[i] ^= 1;
+                ensure!(verify(&p, &st, &bad, gkr).is_err());
+            }
+            ensure!(verify(&p, &st, &proof[..proof.len() - 1], gkr).is_err());
+            let mut trailing = proof.clone();
+            trailing.push(0);
+            ensure!(verify(&p, &st, &trailing, gkr).is_err());
+            let changes: &[fn(&mut Statement)] = &[
+                |s| s.context.vote.height += 1,
+                |s| s.context.bitmap[0] ^= 2,
+                |s| s.roster[0] ^= 1,
+                |s| s.context.seats = 3,
+            ];
+            for change in changes {
+                let mut bad = st.clone();
+                change(&mut bad);
+                ensure!(verify(&p, &bad, &proof, gkr).is_err());
+            }
+            // The VM execution and the native trace are individually valid.
+            // Swap two complete compressions on one side of their binding.
+            let mut swapped = h.calls.clone();
+            swapped.swap(0, 1);
+            let engine = Engine {
+                trace: Trace::new(&swapped, log)?,
+                log,
+                gkr,
+            };
+            let (bad, _) = prove_with(&p, &h.streams, pi, 1, Some(&engine))?;
+            ensure!(
+                verify(&p, &st, &bad, gkr).is_err(),
+                "accepted unrelated BLAKE3 trace"
+            );
+            for i in 0..4 {
+                let check =
+                    verifier::verify_execution_with(p.bytecode(), &input, &proof, log, |t| {
+                        let mut claims = reduction::verify(t, log, gkr)?;
+                        if i == 3 {
+                            claims.slices[17] += verifier::E::ONE;
+                        } else {
+                            claims.memory_values[i] += verifier::E::ONE;
+                        }
+                        Ok(claims)
+                    });
+                ensure!(check.is_err(), "accepted altered opening");
+            }
+        }
+        batch.rows[0].stake = 5;
+        batch.rows[1].stake = 1;
+        batch.rows[1].signature = None;
+        batch.context.bitmap[0] = 1;
+        let mut third = batch.rows[1].clone();
+        third.key[0] ^= 1;
+        batch.rows.push(third);
+        batch.context.seats = 3;
+        let p = guest::compile_leaf(log_calls(&batch.statement().unwrap())?);
+        prove(&p, &batch, true)?;
+        batch.rows[0].stake = 4;
+        ensure!(prove(&p, &batch, true).is_err());
+        Ok(())
+    }
+}

@@ -23,9 +23,16 @@ a larger batch from the project directory, run
 `cargo run --release --manifest-path statement/Cargo.toml --example fixture -- 1024 /tmp/v.batch /tmp/v.public`.
 The `check BATCH` command performs native validation alone.
 
+## Native BLAKE3 experiment
+
+The [single-commitment engine](engine/README.md) moves BLAKE3 out of
+the guest proof verifier. It compares direct sumcheck and a layered
+GKR reduction on one through eight seats. For a tree of recursive
+proofs use the batch guest below.
+
 ## Batched BLINCS-128
 
-Select `batch` for the fastest complete guest. One sumcheck and one
+Select `batch` for recursive aggregation. One sumcheck and one
 WHIR opening cover up to eight seats. The guest checks the original
 BLAKE3 votes, roster, public bitmap and strict stake quorum. It uses
 the same log inverse rate of 1 for inner and outer proofs. Each guest

@@ -1,11 +1,50 @@
 # Measurements
 
-Single runs on a Linux KVM guest exposing 16 vCPUs on an Intel Core
+Unless specified otherwise, single runs on a Linux KVM guest exposing 16 vCPUs on an Intel Core
 i7-13700HX. Peak RSS was measured with GNU time. The host had more than
 8 GiB available. Proving times include witness generation, sequential
 child proofs and their verification after program initialization. Verify
 times are separate verifier runs with the program initialized. The release
 build uses the local CPU and leanVM log inverse rate 1.
+
+## Native BLAKE3 in the execution proof
+
+[Raw results](measurements/engine-small.txt) from the [single-commitment
+experiment](engine/README.md). Original BLINCS-128 signatures, ordered
+roster, bitmap and quorum use the same test fixtures as the recursive
+batch guest. The new verifier runs in Rust. Both methods share the
+call-axis sumcheck. GKR adds a product layer and a wiring layer.
+
+The two- and four-seat rows are single runs. Eight-seat figures use
+seven alternating pairs, median times and maximum peak RSS. Warm
+proving includes witness generation and the immediate self-check.
+Verification is a separate process timed after initialization.
+
+| Seats | Reduction | Warm prove | Proof bytes | Verify | Peak RSS |
+|---:|---|---:|---:|---:|---:|
+| 2 | Direct | 0.1291 s | 556,608 | 10.23 ms | 181 MiB |
+| 2 | GKR | 0.1352 s | 273,720 | 10.91 ms | 180 MiB |
+| 4 | Direct | 0.1891 s | 554,320 | 10.78 ms | 273 MiB |
+| 4 | GKR | 0.1847 s | 272,136 | 10.11 ms | 272 MiB |
+| 8 | Direct | 0.2772 s | 598,112 | 10.82 ms | 443 MiB |
+| 8 | GKR | 0.2698 s | 315,704 | 9.89 ms | 443 MiB |
+
+Eight-seat direct and GKR warm ranges were 0.2661–0.2909 s and
+0.2640–0.2738 s. Excluding the immediate self-check, the medians were
+0.2640 and 0.2583 s. Cold medians were 0.3458 and 0.3384 s. The clear
+advantage of GKR is its 47.2% smaller proof. The timing ranges overlap.
+
+Both methods take 192,509 guest steps and commit 7,910,912 words.
+The GKR median is 3.62× faster than the shared-proof guest below
+and 29.6× faster than the paired packed baseline. This comparison
+includes a specialized leaf program with no child-proof verifier.
+The native formats support up to eight seats and cannot yet be joined
+by the existing recursive guest. No 1,024-signature run was attempted.
+
+At 29.65 signatures/s the measured GKR throughput is about 20.7× below
+the earlier upstream XMSS benchmark. The comparison uses different
+batch sizes, signature schemes, proof settings and public statements.
+It does not establish full-tree throughput or a five-second latency.
 
 ## Shared BLAKE3 proof for up to eight seats
 

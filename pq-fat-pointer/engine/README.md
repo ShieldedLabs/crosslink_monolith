@@ -1,0 +1,121 @@
+# BLAKE3 in leanVM's execution proof
+
+This experimental backend puts the VM trace, Keccak and BLAKE3 under
+one commitment and one WHIR opening. It produces a single execution
+proof for a complete roster of one through eight seats. The verifier
+needs the expected vote, roster commitment, seat count and bitmap.
+Consensus supplies the expected statement and enforces roster admission.
+
+The [GKR reduction](src/gkr.rs) is the recommended experiment. It gave
+a 47.2% smaller eight-vote proof than the direct reduction at similar
+proving time. Both use the original BLINCS-128 signatures and BLAKE3
+roster. See [measurements](../BENCHMARKS.md).
+
+## Reproduce
+
+Run in this directory. The setup script fetches the exact
+[leanVM revision](https://github.com/leanEthereum/leanVM/tree/029b584a0d74aa62dd1868b7aabda2a5ed406f16)
+into the ignored `upstream/` directory and applies the [local patch](leanvm.patch).
+Set `LEANVM_SOURCE` to a local Git checkout containing that commit for
+offline use. Cargo path overrides are scoped to this package. The existing
+recursive prover continues to use its pinned upstream revision.
+
+```sh
+./setup.sh
+cargo build --locked --release
+cargo test --locked --release
+cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 8 /tmp/e.batch /tmp/e.public
+target/release/crosslink-engine gkr prove /tmp/e.batch /tmp/e.proof
+target/release/crosslink-engine gkr verify /tmp/e.public /tmp/e.proof
+target/release/crosslink-engine direct prove /tmp/e.batch /tmp/d.proof
+target/release/crosslink-engine direct verify /tmp/e.public /tmp/d.proof
+./bench.sh /tmp/e.batch /tmp/e.public 7
+```
+
+The host chooses the method. The verifier checks that choice in the
+transcript. Both use log inverse rate 1. The benchmark requires GNU
+time and alternates which method runs first. The deterministic test
+keys are public.
+
+## What the guest does
+
+The [guest](guest/leaf.py) checks the vote binding, addresses, chain
+lengths, authentication paths, signer positions, stake and strict quorum.
+It reads the result of each BLAKE3 compression from a fixed memory window.
+The guest contains no BLAKE3 proof parser, transcript, folded-column check
+or Merkle opening. Keccak still handles the public statement and bitmap.
+
+Let N be 1,024 times the next power of two of the roster length.
+The window occupies absolute VM cells [16N, 32N). The 36 little-endian
+u32 words of each compression occupy nine 128-bit cells, with the high
+field limb zero. Cell j of call i is at address 16N + jN + i.
+The remaining seven columns are zero. Each seat has 561 signature slots.
+The tail contains the binary roster in heap order. Non-signers and
+padding have valid unused rows, and the final call repeats through N.
+
+## What the proof binds
+
+1. The patched CPU prover appends the packed trace, 256 u64 words per
+   call, at an aligned offset above all original VM columns. The verifier
+   derives the same offset and occupied lanes. Both bind a protocol tag
+   and the call log before announcing the VM sizes. A single root and
+   immediate out-of-domain sample cover the expanded stack.
+2. After the original Keccak reduction, the [BLAKE3 hook](src/reduction.rs)
+   uses the same Fiat–Shamir state for the batched sumcheck over calls.
+   Carry bits are witness coordinates. All 10,752 carry equations and 256
+   output equations are checked through their random linear combination.
+3. The reduction yields one claim on the 64 bit slices of the appended
+   block and three point claims on the VM memory limbs. Memory coordinates
+   are the call challenges, four fresh column challenges and the fixed
+   address selector. These bind the actual VM reads, including the zero
+   high limb, to the same compressed inputs and outputs.
+4. Keccak and BLAKE3 share one ring-switch map sampled after both sets of
+   slices are fixed. Boolean high coordinates select their separate stack
+   regions. Each claim gets a distinct batching power. One WHIR opening
+   checks both reductions, all memory and CPU claims and the OOD claim.
+
+## Two ways to finish the call sumcheck
+
+**Direct** sends 11,904 folded fields. The verifier evaluates every
+linear wire form and the final gate relation, samples eight word
+coordinates and four memory coordinates, and derives both opening claims.
+This is a useful reference for the packed circuit.
+
+**GKR** uses the same first sumcheck, then a BLAKE3-specific product
+layer and a linear wiring layer. Explicit carries let the product layer
+cover all rounds in parallel. A literal round-by-round port of Keccak's
+chi reduction would need a different treatment of additions and carries.
+The measured GKR implementation is this hybrid with the call sumcheck.
+
+* At gate j the product layer uses X = rho^j x, Y = y and Z = rho^j z.
+  Fourteen sumcheck rounds reduce the weighted sum of XY + Z to three
+  evaluations. Sending the constant and quadratic coefficient suffices
+  because the previous claim fixes the sum at zero and one.
+* The prover supplies both nonzero memory limb evaluations. A fresh
+  challenge combines the five evaluations. A [reverse pass through
+  BLAKE3](../native-blake3/src/circuit.rs) computes the corresponding
+  linear weights on the folded input and carry bits, including the
+  constant contribution of the IV.
+* Eight more rounds reduce the weighted sum over 256 words to 64 slices.
+  The verifier checks the terminal inner product and passes those slices
+  into the common WHIR opening. This sends 28 + 3 + 2 + 16 + 64 = 113
+  fields after the call sumcheck. The net saving in this section is
+  282,984 bytes. Total proof sizes also depend on the opening paths.
+
+## Limits
+
+This is an unaudited prototype. Existing Clean models cover selected
+constraints. They do not establish end-to-end correctness of the new
+transcript, wiring transpose or PCS composition. Tests compare the
+forward and transposed wiring, reject swapped valid native calls with
+unchanged VM memory, check each memory limb and a ring slice, and
+exercise tampering, sparse participation, padding and quorum boundaries.
+
+The [recursive batch prover](../lean) remains the implementation for
+larger trees. Its recursive verifier expects the original stack layout
+and one ring claim. To accept native leaves it needs the extended
+transcript, both ring terms, the memory selectors and the new wiring
+check, plus binding of each subtree's public index and stake totals.
+Passing an ordinary VM proof for the lookup-only guest would omit the
+compression relation. The native verifier therefore always requires
+the extension. No distributed native end-to-end timing is implied.

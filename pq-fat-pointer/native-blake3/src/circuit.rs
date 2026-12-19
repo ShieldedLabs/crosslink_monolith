@@ -26,7 +26,7 @@ pub struct Triple<T = F192> {
 trait Execution {
     type Word: Copy;
     fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word;
-    fn mix(x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word;
+    fn mix(&mut self, x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word;
 }
 
 fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], mut m: [E::Word; 16]) {
@@ -40,9 +40,9 @@ fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], mut m: [E::Word; 16
                 for (word, rd, rb) in [(m[i], 16, 12), (m[i + 1], 8, 7)] {
                     let ab = exec.add(s[a], s[b]);
                     s[a] = exec.add(ab, word);
-                    s[d] = E::mix(s[d], s[a], rd);
+                    s[d] = exec.mix(s[d], s[a], rd);
                     s[c] = exec.add(s[c], s[d]);
-                    s[b] = E::mix(s[b], s[c], rb);
+                    s[b] = exec.mix(s[b], s[c], rb);
                 }
             }
         }
@@ -75,7 +75,7 @@ impl Execution for Trace {
     }
 
     #[inline]
-    fn mix(x: u32, y: u32, rotate: u32) -> u32 {
+    fn mix(&mut self, x: u32, y: u32, rotate: u32) -> u32 {
         (x ^ y).rotate_right(rotate)
     }
 }
@@ -163,7 +163,7 @@ impl<T: Bit> Execution for Linear<'_, T> {
     }
 
     #[inline]
-    fn mix(x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word {
+    fn mix(&mut self, x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word {
         core::array::from_fn(|i| {
             let j = (i + rotate as usize) & 31;
             x[j].xor(y[j])
@@ -218,6 +218,86 @@ pub fn wires(values: &[F192], one: F192, out: &mut [Triple]) {
 /// Evaluate 64 transposed witnesses, one Boolean instance per lane of a u64.
 pub fn wires_u64(values: &[u64], one: u64, out: &mut [Triple<u64>]) {
     evaluate(values, one, out);
+}
+
+// A reverse pass through precisely the same schedule gives the public
+// transpose of the linear wiring map, including the four constant IV words.
+pub(crate) fn transpose(weights: &[Triple]) -> (Vec<F192>, F192) {
+    const INPUTS: usize = IO_BITS / 32 + ADDS;
+    const OFFSET: usize = INPUTS + 4;
+    enum Op {
+        Add(usize, usize, usize),
+        Mix(usize, usize, usize),
+    }
+    #[derive(Default)]
+    struct Tape {
+        ops: Vec<Op>,
+        adds: usize,
+    }
+    impl Execution for Tape {
+        type Word = usize;
+        fn add(&mut self, a: usize, b: usize) -> usize {
+            let next = OFFSET + self.ops.len();
+            self.ops.push(Op::Add(a, b, self.adds));
+            self.adds += 1;
+            next
+        }
+        fn mix(&mut self, a: usize, b: usize, r: u32) -> usize {
+            let next = OFFSET + self.ops.len();
+            self.ops.push(Op::Mix(a, b, r as usize));
+            next
+        }
+    }
+    let mut tape = Tape::default();
+    let mut s = core::array::from_fn(|i| match i {
+        0..8 => i,
+        8..12 => INPUTS + i - 8,
+        _ => 24 + i - 12,
+    });
+    rounds(&mut tape, &mut s, core::array::from_fn(|i| 8 + i));
+    let mut adj = vec![[F192::ZERO; 32]; OFFSET + tape.ops.len()];
+    for i in 0..8 {
+        for j in 0..32 {
+            let w = weights[ADDS * 32 + i * 32 + j].z;
+            for t in [s[i], s[i + 8], 28 + i] {
+                adj[t][j] += w;
+            }
+        }
+    }
+    for (index, op) in tape.ops.into_iter().enumerate().rev() {
+        let out = adj[OFFSET + index];
+        match op {
+            Op::Mix(a, b, rot) => {
+                for (j, w) in out.into_iter().enumerate() {
+                    let bit = (j + rot) & 31;
+                    adj[a][bit] += w;
+                    adj[b][bit] += w;
+                }
+            }
+            Op::Add(a, b, add) => {
+                let carry = IO_BITS / 32 + add;
+                for (j, w) in out.into_iter().enumerate() {
+                    let Triple { x, y, z } = weights[32 * add + j];
+                    adj[a][j] += w + x;
+                    adj[b][j] += w + y;
+                    adj[carry][j] += z;
+                    if j > 0 {
+                        adj[carry][j - 1] += w + x + y + z;
+                    }
+                }
+            }
+        }
+    }
+    let mut constant = F192::ZERO;
+    for (i, iv) in IV.into_iter().enumerate() {
+        for (j, &weight) in adj[INPUTS + i].iter().enumerate() {
+            if iv >> j & 1 == 1 {
+                constant += weight;
+            }
+        }
+    }
+    adj.truncate(INPUTS);
+    (adj.into_flattened(), constant)
 }
 
 #[cfg(test)]
