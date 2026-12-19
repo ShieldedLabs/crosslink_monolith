@@ -71,4 +71,40 @@ theorem add32 {a b s c : ℕ} (r : Ripple 32 a b 0 s c) :
   obtain ⟨h, hs⟩ := r.correct
   omega
 
+/-- The parallel witness generator computes one word containing the
+    carry out of each bit position, including the high bit. -/
+def carryWord (x y : BitVec 32) : BitVec 32 :=
+  (x &&& y) ||| ((x ^^^ y) &&& ~~~(x + y))
+
+theorem carry_bits (x y : BitVec 32) (i : Fin 32) :
+    (carryWord x y).getLsbD i = BitVec.carry (i.val + 1) x y false := by
+  simp only [carryWord, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_xor,
+    BitVec.getLsbD_not, BitVec.getLsbD_add i.isLt, i.isLt, decide_true,
+    Bool.true_and, BitVec.carry_succ]
+  cases x.getLsbD i <;> cases y.getLsbD i <;> cases BitVec.carry i x y false <;> decide
+
+def fieldBit (b : Bool) : F 2 := if b then 1 else 0
+
+/-- Each generated carry satisfies the Clean adder specification, and
+    the adder's output equals the bit in the wrapping sum. -/
+theorem trace_adder (x y : BitVec 32) (i : Fin 32) :
+    let a := fieldBit (x.getLsbD i)
+    let b := fieldBit (y.getLsbD i)
+    let c := fieldBit (BitVec.carry i x y false)
+    adder.Spec ⟨a, b, c, fieldBit ((carryWord x y).getLsbD i)⟩ ∧
+      output a b c = fieldBit ((x + y).getLsbD i) := by
+  dsimp only
+  rw [carry_bits, BitVec.carry_succ, BitVec.getLsbD_add i.isLt]
+  simp only [adder, exact]
+  cases x.getLsbD i <;> cases y.getLsbD i <;> cases BitVec.carry i x y false <;> decide
+
+/-- Adjacent words are packed with the earlier word in the low half. -/
+theorem pack_pair (lo hi : BitVec 32) (i : Fin 32) :
+    let w := lo.setWidth 64 ||| (hi.setWidth 64 <<< 32)
+    w.getLsbD i = lo.getLsbD i ∧ w.getLsbD (32 + i.val) = hi.getLsbD i := by
+  dsimp only
+  have h := i.isLt
+  simp [h, show i.val < 64 by omega,
+    show ¬32 + i.val < 32 by omega, show 32 + i.val < 64 by omega]
+
 end FatPointer.Blake3

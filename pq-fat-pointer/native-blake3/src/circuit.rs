@@ -50,66 +50,97 @@ fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], mut m: [E::Word; 16
     }
 }
 
-struct Trace {
-    packed: [u64; 256],
+struct Trace<const N: usize> {
+    carries: [[u32; N]; ADDS],
     word: usize,
 }
 
-impl Trace {
-    fn push(&mut self, value: u32) {
-        self.packed[self.word / 2] |= u64::from(value) << (32 * (self.word & 1));
-        self.word += 1;
-    }
-}
-
-impl Execution for Trace {
-    type Word = u32;
+impl<const N: usize> Execution for Trace<N> {
+    type Word = [u32; N];
 
     #[inline]
-    fn add(&mut self, x: u32, y: u32) -> u32 {
-        let sum = x.wrapping_add(y);
+    fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word {
+        let sum = core::array::from_fn(|i| x[i].wrapping_add(y[i]));
         // If the input bits differ, carry-out is the complement of the
         // sum bit. Equal input bits generate their common value.
-        self.push((x & y) | ((x ^ y) & !sum));
+        self.carries[self.word] =
+            core::array::from_fn(|i| (x[i] & y[i]) | ((x[i] ^ y[i]) & !sum[i]));
+        self.word += 1;
         sum
     }
 
     #[inline]
-    fn mix(&mut self, x: u32, y: u32, rotate: u32) -> u32 {
-        (x ^ y).rotate_right(rotate)
+    fn mix(&mut self, x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word {
+        core::array::from_fn(|i| (x[i] ^ y[i]).rotate_right(rotate))
     }
 }
 
-fn trace(input: &[u32; 28]) -> (Trace, [u32; 8]) {
+fn trace<const N: usize>(inputs: [&[u32; 28]; N]) -> (Trace<N>, [[u32; N]; 8]) {
     let mut trace = Trace {
-        packed: [0; 256],
-        word: 36,
+        carries: [[0; N]; ADDS],
+        word: 0,
     };
-    let mut s = [0; 16];
-    s[..8].copy_from_slice(&input[..8]);
-    s[8..12].copy_from_slice(&IV);
-    s[12..].copy_from_slice(&input[24..28]);
-    rounds(&mut trace, &mut s, input[8..24].try_into().unwrap());
-    debug_assert_eq!(trace.word, 36 + ADDS);
-    (trace, core::array::from_fn(|i| s[i] ^ s[i + 8]))
+    let column = |j: usize| core::array::from_fn(|i| inputs[i][j]);
+    let mut s = core::array::from_fn(|j| match j {
+        0..8 => column(j),
+        8..12 => [IV[j - 8]; N],
+        _ => column(j + 12),
+    });
+    rounds(&mut trace, &mut s, core::array::from_fn(|i| column(i + 8)));
+    debug_assert_eq!(trace.word, ADDS);
+    let answers = core::array::from_fn(|j| core::array::from_fn(|i| s[j][i] ^ s[j + 8][i]));
+    (trace, answers)
+}
+
+impl<const N: usize> Trace<N> {
+    fn checked(calls: [&[u32; 36]; N]) -> Option<Self> {
+        let (trace, answers) = trace(calls.map(|io| io.first_chunk().unwrap()));
+        for (j, column) in answers.iter().enumerate() {
+            for (io, &word) in calls.iter().zip(column) {
+                if io[28 + j] != word {
+                    return None;
+                }
+            }
+        }
+        Some(trace)
+    }
+
+    fn pack<const WORDS: usize>(&self, lane: usize, io: &[u32; 36]) -> [u64; WORDS] {
+        const { assert!(WORDS * 2 >= 36 + ADDS) };
+        let mut row = [0; WORDS];
+        let join = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
+        for (dst, &[lo, hi]) in row.iter_mut().zip(io.as_chunks::<2>().0) {
+            *dst = join(lo, hi);
+        }
+        for (dst, [lo, hi]) in row[18..].iter_mut().zip(self.carries.as_chunks::<2>().0) {
+            *dst = join(lo[lane], hi[lane]);
+        }
+        row
+    }
 }
 
 /// Compute the first eight output words, for generating benchmark calls.
 pub fn compress(input: &[u32; 28]) -> [u32; 8] {
-    trace(input).1
+    trace([input]).1.map(|[word]| word)
 }
 
 /// Build the packed witness only when all eight claimed output words match.
 pub fn try_witness(io: &[u32; 36]) -> Option<[u64; 256]> {
-    let (mut trace, answer) = trace(io[..28].try_into().unwrap());
-    if answer != io[28..] {
-        return None;
+    Some(Trace::checked([io])?.pack(0, io))
+}
+
+/// Evaluate eight independent compressions in lockstep. The three strips
+/// hold the same 192-word prefixes as the individual witnesses.
+pub fn try_strips(calls: [&[u32; 36]; 8]) -> Option<[[[u64; 64]; 8]; 3]> {
+    let trace = Trace::checked(calls)?;
+    let mut strips = [[[0; 64]; 8]; 3];
+    for (i, io) in calls.into_iter().enumerate() {
+        let row = trace.pack::<192>(i, io);
+        for (strip, words) in strips.iter_mut().zip(row.as_chunks::<64>().0) {
+            strip[i] = *words;
+        }
     }
-    trace.word = 0;
-    for &word in io {
-        trace.push(word);
-    }
-    Some(trace.packed)
+    Some(strips)
 }
 
 pub(crate) trait Bit: Copy + Default {
@@ -340,12 +371,12 @@ mod tests {
             expected_sum |= sum << i;
             rejected |= (1 ^ ok) << i;
             let mut t = Trace {
-                packed: [0; 256],
+                carries: [[0; 1]; ADDS],
                 word: 0,
             };
-            let word = t.add((2 * a + cin) as u32, (2 * b + cin) as u32);
+            let [word] = t.add([(2 * a + cin) as u32], [(2 * b + cin) as u32]);
             assert_eq!(u64::from(word >> 1 & 1), sum);
-            assert_eq!(t.packed[0] >> 1 & 1 == cout, ok == 1);
+            assert_eq!(u64::from(t.carries[0][0] >> 1 & 1) == cout, ok == 1);
         }
         let mut gates = [Triple::default(); 32];
         let mut circuit = Linear {
@@ -384,6 +415,27 @@ mod tests {
         write(28, &out);
         io[24..28].copy_from_slice(&[counter as u32, (counter >> 32) as u32, n as u32, 27]);
         io
+    }
+
+    #[test]
+    fn eight_calls_match_scalar_strips_and_check_every_digest_word() {
+        for start in (0..64).step_by(8) {
+            let mut calls = core::array::from_fn(|i| example(start + i as u32));
+            let strips = try_strips(calls.each_ref()).unwrap();
+            for (i, call) in calls.iter().enumerate() {
+                let row = try_witness(call).unwrap();
+                for (actual, expected) in strips.iter().zip(row.as_chunks::<64>().0) {
+                    assert_eq!(&actual[i], expected);
+                }
+            }
+            for lane in 0..8 {
+                for j in 28..36 {
+                    calls[lane][j] ^= 1 << (start % 32);
+                    assert!(try_strips(calls.each_ref()).is_none());
+                    calls[lane][j] ^= 1 << (start % 32);
+                }
+            }
+        }
     }
 
     fn packed() -> Vec<u64> {

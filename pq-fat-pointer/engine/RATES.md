@@ -687,3 +687,45 @@ little change in its reduction. Both builds had 4.25 GiB median peak
 RSS. All 48 WHIR proofs verified at 303,688 bytes and matched along
 with their reduction diagnostics. These timings exclude the application
 work and verification described above.
+
+## Filling the witness in groups of eight
+
+The flat prover now records the compression inputs and outputs directly.
+It generates eight traces together and writes complete 64-word rows
+into all three strips. This removes the need to clear the whole stack
+before filling it. It retains the earlier first-touch pass on medium
+buffers and still explicitly initializes every padded lane.
+
+The [fresh run](../measurements/flat-witness-small.csv) compares 32
+alternating pairs per size against `f5fb40ac` with the same 8 GiB
+address-space limit. Median times include the full statement checks
+and exclude the independent verification printed by the prover.
+
+| Signatures | Reference prep | New prep | Reference prove | New prove | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 4.30 ms | 3.95 ms | 49.55 ms | 49.15 ms | 16/32 |
+| 16 | 5.30 ms | 5.25 ms | 84.90 ms | 85.35 ms | 13/32 |
+| 32 | 6.60 ms | 6.60 ms | 107.85 ms | 108.40 ms | 21/32 |
+| 64 | 10.20 ms | 9.55 ms | 190.95 ms | 187.30 ms | 22/32 |
+
+In the [repeated run](../measurements/flat-witness-jobs.csv), each
+build processed six jobs per process, 14 process pairs per size.
+These medians cover jobs two through six.
+
+| Signatures | Reference prep | New prep | Reference prove | New prove | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.60 ms | 0.90 ms | 33.10 ms | 33.10 ms | 37/70 |
+| 16 | 2.20 ms | 1.30 ms | 62.25 ms | 62.35 ms | 35/70 |
+| 32 | 4.00 ms | 2.00 ms | 89.35 ms | 86.30 ms | 51/70 |
+| 64 | 7.65 ms | 3.85 ms | 167.30 ms | 161.20 ms | 49/70 |
+
+Repeated preparation was faster in 267 of 280 pairs. Total time improved
+most at 32 and 64 signatures. The median process peak at 64 signatures
+was 387.37 MiB for the reference and 387.43 MiB for the new code.
+All 928 proofs verified and matched byte for byte for each input.
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
+./bench-sumcheck.py --reference "$REF" --passes 14 --jobs 6 --resources /tmp/flat-{8,16,32,64}.batch
+cargo test --release --locked --manifest-path ../lean/Cargo.toml --lib flat_calls_match_guest_lookups -- --ignored
+```

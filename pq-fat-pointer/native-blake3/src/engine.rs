@@ -60,7 +60,7 @@ impl Trace {
 
 /// The first 186 words hold all I/O and carry bits. Store three aligned
 /// 64-word strips per block. This leaves six unused words instead of 70.
-pub use super::circuit::try_witness;
+pub use super::circuit::{try_strips, try_witness};
 
 pub fn reduce_blocks(
     strips: &[[u64; 64]],

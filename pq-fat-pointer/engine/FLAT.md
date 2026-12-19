@@ -78,8 +78,13 @@ witness, challenges, commitment and proof.
    and WOTS digits from the disclosed values. Each value is also
    constrained to equal the corresponding BLAKE3 output.
 3. The prover commits one packed trace covering 561 calls per selected
-   seat, including vote binding. Each row contains 18 I/O words and 168
-   carry words of 64 bits. Three 64-word strips hold a row. Groups of
+   seat, including vote binding. It records the calls without generating
+   guest lookup indices. The [witness generator](../native-blake3/src/circuit.rs)
+   evaluates eight compressions together, checks all eight output words
+   per call and writes complete groups into three strips. Each row
+   contains 18 I/O words and 168 carry words of 64 bits. Six more words
+   complete the third 64-word strip. These six words and all padding
+   rows are zero, including unused lanes of a partial group. Groups of
    rows form aligned blocks within each strip. For 1,024 signers the
    574,464 calls occupy nine blocks of 65,536 rows in each strip. The
    prover commits 113,246,208 words. It takes the out-of-domain sample

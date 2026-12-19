@@ -84,18 +84,23 @@ pub(crate) fn query(
     let mut bytes = [[0; 4]; 8];
     reader.fill(bytes.as_flattened_mut());
     let answer = bytes.map(u32::from_le_bytes);
-    if !crate::packed::active() {
-        h.push("answer", answer.map(u64::from));
-    }
-    h.cells("idx", vec![cells::count(h.calls.len())]);
-    h.calls.push(Call {
+    let call = Call {
         key,
         block,
         counter,
         n,
         flags,
         answer,
-    });
+    };
+    if let Some(trace) = &mut h.flat_calls {
+        trace.push(call.words());
+    } else {
+        if !crate::packed::active() {
+            h.push("answer", answer.map(u64::from));
+        }
+        h.cells("idx", vec![cells::count(h.calls.len())]);
+        h.calls.push(call);
+    }
     answer
 }
 pub(crate) fn groups(h: &mut Hints, identity: Hash, end: usize) -> Vec<(Claim, Vec<Call>)> {

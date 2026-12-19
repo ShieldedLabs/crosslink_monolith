@@ -235,7 +235,7 @@ pub fn prove_with(
 const PREFAULT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
 const ZEROED_BYTES: usize = if PREFAULT { 4 << 20 } else { 32 << 20 };
 
-// The witness needs a zero tail and the grouped wiring sums start at zero.
+// The grouped wiring sums start at zero.
 // For medium buffers, touch a word per 2 MiB region before workers fill
 // multiple strips at once. On larger buffers the extra pass stops paying
 // for itself. Correctness is independent of the OS page size.
@@ -250,6 +250,60 @@ fn zeroed_words(words: usize) -> Vec<F64> {
             .for_each(|region| region[0] = F64::ZERO);
     }
     data
+}
+
+// Each element is a complete group of eight rows of a single strip.
+// The stride is a multiple of 1024, including for the smallest instance.
+fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result<Vec<F64>> {
+    type Tile = [[F64; 64]; 8];
+    assert!(stride.is_multiple_of(8) && active <= stride);
+    let tiles = stride / 8;
+    let mut storage = primitives::uninit_vec::<Tile>(3 * tiles);
+    let bytes = storage.len() * size_of::<Tile>();
+    if PREFAULT && (ZEROED_BYTES..=(256 << 20)).contains(&bytes) {
+        storage
+            .par_chunks_mut((2 << 20) / size_of::<Tile>())
+            .for_each(|region| {
+                region[0].write([[F64::ZERO; 64]; 8]);
+            });
+    }
+    let (a, bc) = storage.split_at_mut(tiles);
+    let (b, c) = bc.split_at_mut(tiles);
+    a.par_iter_mut()
+        .zip_eq(b)
+        .zip_eq(c)
+        .enumerate()
+        .try_for_each(|(i, ((a, b), c))| -> Result<()> {
+            let first = 8 * i;
+            let n = active.saturating_sub(first).min(8);
+            let mut strips = if n == 0 {
+                [[[0; 64]; 8]; 3]
+            } else {
+                // Repeat the final input only inside the SIMD operation.
+                // Its unused lanes are cleared before committing.
+                let inputs = core::array::from_fn(|j| {
+                    let k = first + j.min(n - 1);
+                    &calls[k / CALLS][k % CALLS]
+                });
+                engine::try_strips(inputs).ok_or_else(|| anyhow::anyhow!("invalid compression"))?
+            };
+            if n != 8 {
+                for strip in &mut strips {
+                    strip[n..].fill([0; 64]);
+                }
+            }
+            let words = primitives::cast_slice::<_, Tile>(&strips);
+            a.write(words[0]);
+            b.write(words[1]);
+            c.write(words[2]);
+            Ok(())
+        })?;
+    // SAFETY: the three equal disjoint slices cover storage. Every successful
+    // iteration writes one complete Tile to each slice, including zero padding.
+    // An error or panic drops the MaybeUninit storage before this conversion.
+    Ok(unsafe { primitives::assume_init_vec(storage) }
+        .into_flattened()
+        .into_flattened())
 }
 
 fn prove_calls(
@@ -269,25 +323,9 @@ fn prove_calls(
         buffer.release_unless_fits(ctx.active());
     }
     let shape = ctx.shape();
-    let mut stack = zeroed_words(shape.committed_len());
     let stride = ctx.groups() << ctx.block_log();
-    let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
-    let (a, bc) = strips.split_at_mut(stride);
-    let (b, c) = bc.split_at_mut(stride);
-    a.par_iter_mut()
-        .zip(b)
-        .zip(c)
-        .take(ctx.active())
-        .enumerate()
-        .try_for_each(|(i, ((a, b), c))| -> Result<()> {
-            let call = &calls[i / CALLS][i % CALLS];
-            let row =
-                engine::try_witness(call).ok_or_else(|| anyhow::anyhow!("invalid compression"))?;
-            a.copy_from_slice(&row[..64]);
-            b.copy_from_slice(&row[64..128]);
-            c.copy_from_slice(&row[128..192]);
-            Ok(())
-        })?;
+    let stack = witness_stack(&calls, ctx.active(), stride)?;
+    assert_eq!(stack.len(), shape.committed_len());
     drop(calls);
     let prepared = start.elapsed();
     let mut ps = ProverState::new(domain(rate).words(), ctx.seed.words());
@@ -439,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn witness_stack_starts_zeroed_in_all_three_strips() {
+    fn wiring_buffers_start_zeroed() {
         for n in [1, 32, 48] {
             let active = n * CALLS;
             let words = stack_shape(active).committed_len();
@@ -453,6 +491,45 @@ mod tests {
                 assert_eq!(strip[active], [0; 64]);
             }
         }
+    }
+
+    #[test]
+    fn witness_stack_matches_scalar_rows_for_every_padding_length() -> Result<()> {
+        let (_, _, calls) = prepare(&pair())?;
+        let calls: Vec<_> = calls.into_iter().cycle().take(8).collect();
+        // Each signer adds 561 rows, so the eight sizes cover every tail
+        // length, including groups that cross from one signer to another.
+        for count in 1..=8 {
+            let active = count * CALLS;
+            let stride = stack_shape(active).committed_len() / 192;
+            let stack = witness_stack(&calls, active, stride)?;
+            let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
+            assert_eq!(strips.len(), 3 * stride);
+            for (i, call) in calls.iter().flatten().take(active).enumerate() {
+                let row = engine::try_witness(call).unwrap();
+                for strip in 0..3 {
+                    assert_eq!(strips[strip * stride + i], row[64 * strip..][..64]);
+                }
+            }
+            for strip in strips.chunks_exact(stride) {
+                assert!(strip[active..].iter().all(|r| *r == [0; 64]));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_compression_aborts_stack_construction() -> Result<()> {
+        let (_, _, mut calls) = prepare(&pair())?;
+        let active = calls.len() * CALLS;
+        let stride = stack_shape(active).committed_len() / 192;
+        for i in [0, 7, CALLS - 1, active - 1] {
+            calls[i / CALLS][i % CALLS][35] ^= 1;
+            assert!(witness_stack(&calls, active, stride).is_err());
+            calls[i / CALLS][i % CALLS][35] ^= 1;
+        }
+        witness_stack(&calls, active, stride)?;
+        Ok(())
     }
 
     #[test]

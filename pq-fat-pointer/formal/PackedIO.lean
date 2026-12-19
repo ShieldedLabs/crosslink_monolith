@@ -1,6 +1,7 @@
 module
 
 public import Terminal
+public import Mathlib.Logic.Equiv.Fin.Basic
 
 @[expose] public section
 
@@ -109,5 +110,34 @@ theorem lane_transpose {B : Type} [Field B] (coord : K →+ B) (basis : Fin 64 �
   apply Finset.sum_congr rfl
   intro i _
   cases bits j i <;> simp [mul_comm]
+
+/-- Storage order when filling the witness in parallel. Each combination
+of strip, group, lane and word writes exactly one location, and every
+location has one such source. -/
+def stackIndex (tiles : ℕ) :
+    (Fin 3 × Fin tiles × Fin 8 × Fin 64) ≃ Fin (3 * (tiles * (8 * 64))) :=
+  (Equiv.prodCongr (Equiv.refl _) <|
+    (Equiv.prodCongr (Equiv.refl _) finProdFinEquiv).trans finProdFinEquiv).trans finProdFinEquiv
+
+theorem stack_position (tiles : ℕ) (s : Fin 3) (i : Fin tiles) (j : Fin 8) (w : Fin 64) :
+    (stackIndex tiles (s, i, j, w)).val =
+      ((s.val * tiles + i.val) * 8 + j.val) * 64 + w.val := by
+  simp [stackIndex, finProdFinEquiv]
+  ring
+
+/-- The last group can repeat its last active input for computation.
+Only active lanes reach the commitment. This includes zero active lanes. -/
+theorem stack_padding {α : Type} [Zero α] (row : ℕ → α) (active i : ℕ) (lane : Fin 8) :
+    let n := min (active - 8 * i) 8
+    (if lane.val < n then row (8 * i + min lane.val (n - 1)) else 0) =
+    if 8 * i + lane.val < active then row (8 * i + lane.val) else 0 := by
+  dsimp only
+  have h := lane.isLt
+  split_ifs with h₁ h₂
+  · congr 1
+    omega
+  · omega
+  · omega
+  · rfl
 
 end FatPointer.PackedIO

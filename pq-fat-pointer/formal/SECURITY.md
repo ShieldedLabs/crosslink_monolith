@@ -93,6 +93,16 @@ the cost of replacing ideal challenges with a hash transcript.
   The Rust tests `strip_slices_match_direct_bit_evaluations_with_padding`
   and `prepared_lanes_match_direct_projection` check the two halves of
   this computation against direct evaluation on partial stacks.
+  `stackIndex` and `stack_position` describe the bijection from strip,
+  group, lane and word to stack offset. `stack_padding` shows that
+  filling spare lanes with a repeated input before masking yields
+  the zero-padded row sequence. Rust initializes three equally sized
+  slices in parallel. Its call to `assume_init_vec` requires every slot
+  to have been written on success. The proof models the layout only.
+  It does not check Rayon's execution or Rust memory safety.
+  `witness_stack_matches_scalar_rows_for_every_padding_length` and
+  `invalid_compression_aborts_stack_construction` exercise successful
+  fills, partial groups, all padding lengths and early errors.
   The proof of the count and these algebraic lemmas use separate models.
   Connecting all of them to the actual transcript reader remains open.
 
@@ -102,6 +112,14 @@ the cost of replacing ideal challenges with a hash transcript.
   reconstruct every 128-bit input and produce the prescribed 64 digits.
   [Wots](Wots.lean) proves the 89-step schedule preserves endpoints.
   [Blake3](Blake3.lean) proves the Clean full adder and ripple addition.
+  `carry_bits` and `trace_adder` connect the witness generator's
+  32-bit carry expression to the Clean adder specification at every
+  position. `pack_pair` checks the little-endian packing of two words.
+  `eight_calls_match_scalar_strips_and_check_every_digest_word` compares
+  the parallel and scalar witnesses against the same BLAKE3 examples
+  and flips each claimed output word in each lane. The separate
+  `flat_calls_match_guest_lookups` test compares all 561 calls with the
+  guest's schedule. A full refinement of BLAKE3 remains open.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
   each set bit of the key (`bitSums_eq`). The first two rounds
