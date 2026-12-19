@@ -15,6 +15,14 @@ pub(crate) struct Call {
 }
 
 impl Call {
+    pub(crate) fn words(self) -> [u32; 36] {
+        let mut out = [0; 36];
+        out[..8].copy_from_slice(&self.key);
+        out[8..24].copy_from_slice(&self.block);
+        out[24..28].copy_from_slice(&self.ctrl());
+        out[28..].copy_from_slice(&self.answer);
+        out
+    }
     fn ctrl(self) -> [u32; 4] {
         [
             self.counter as u32,

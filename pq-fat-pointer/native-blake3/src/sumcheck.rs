@@ -1,0 +1,189 @@
+//! Prove every full-adder and output relation at every call. For call index t,
+//! F(t) = sum_j rho^j (x_j(t) y_j(t) + z_j(t)). Each wire is multilinear.
+//! The sumcheck polynomial is eq(r,t) F(t), cubic in each variable. We
+//! factor out the current equality coordinate, so each message is quadratic.
+
+use crate::circuit::{TRIPLES, Triple, wires, wires_u64};
+use crate::{CALL_LOG, CALLS, USED_BITS, WORDS};
+use anyhow::{Result, ensure};
+use fiat_shamir_prover::FiatShamirState;
+use primitives::field::{F192 as F, F192Unreduced, powers};
+use primitives::multilinear::{eq_table_serial, poly_eval};
+use rayon::prelude::*;
+
+pub struct Reduction {
+    pub point: Vec<F>,
+    weights: Vec<F>,
+    selector: Vec<F>,
+    claim: F,
+}
+
+impl Reduction {
+    pub fn new(fs: &mut FiatShamirState) -> Self {
+        Self {
+            point: Vec::with_capacity(CALL_LOG),
+            weights: powers(fs.sample(), TRIPLES),
+            selector: fs.sample_vec(CALL_LOG),
+            claim: F::ZERO,
+        }
+    }
+
+    pub fn round(&mut self, fs: &mut FiatShamirState, coeff: [F; 3]) -> Result<F> {
+        let r = self.selector[self.point.len()];
+        // (1 + r) q(0) + r q(1), with q the message after factoring out eq.
+        ensure!(
+            self.claim == coeff[0] + r * (coeff[1] + coeff[2]),
+            "invalid sumcheck round"
+        );
+        for c in coeff {
+            fs.observe(c);
+        }
+        let t = fs.sample();
+        self.claim = poly_eval(&coeff, t);
+        self.point.push(t);
+        Ok(t)
+    }
+
+    pub fn finish(&self, folded: &[F]) -> Result<()> {
+        ensure!(self.point.len() == CALL_LOG, "incomplete sumcheck");
+        let mut gates = vec![Triple::default(); TRIPLES];
+        wires(folded, F::ONE, &mut gates);
+        let evaluation: F = gates
+            .iter()
+            .zip(&self.weights)
+            .map(|(g, &w)| w * (g.x * g.y + g.z))
+            .sum();
+        ensure!(self.claim == evaluation, "BLAKE3 constraint mismatch");
+        Ok(())
+    }
+}
+
+// A column of each triple holds one bit per call. The Boolean circuit runs
+// on 64 calls at a time and its largest intermediate stays packed.
+type Planes = Vec<Vec<Triple<u64>>>;
+
+fn planes(trace: &[[u64; WORDS]]) -> Planes {
+    trace
+        .par_chunks(64)
+        .map(|rows| {
+            let mut bits = vec![0u64; USED_BITS];
+            for (lane, row) in rows.iter().enumerate() {
+                for (dst, &word) in bits.as_chunks_mut::<64>().0.iter_mut().zip(row) {
+                    for (i, x) in dst.iter_mut().enumerate() {
+                        *x |= ((word >> i) & 1) << lane;
+                    }
+                }
+            }
+            let mut out = vec![Triple::default(); TRIPLES];
+            wires_u64(&bits, u64::MAX, &mut out);
+            debug_assert!(out.iter().all(|g| g.x & g.y == g.z));
+            out
+        })
+        .collect()
+}
+
+// Table of the MLE of every 8-bit column at a fixed point. Divide a longer
+// column into bytes and XOR the corresponding entries of each table.
+pub fn byte_tables(eq: &[F]) -> Vec<[F; 256]> {
+    eq.chunks(8)
+        .map(|chunk| {
+            let mut table = [F::ZERO; 256];
+            for (i, &w) in chunk.iter().enumerate() {
+                for b in 0..(1 << i) {
+                    table[(1 << i) + b] = table[b] + w;
+                }
+            }
+            table
+        })
+        .collect()
+}
+
+// F((1+t)a+t b) = F(a) + t(F(a)+F(b)) + t(1+t) D(a,b).
+// Only the quadratic part D needs fresh products. The linear z terms
+// have zero second difference, including the final output relations.
+fn curvature(p: &Planes, weights: &[F], prefix: &[F]) -> Vec<F> {
+    let eq = eq_table_serial(prefix);
+    let width = eq.len();
+    let tables = byte_tables(&eq);
+    let pairs = CALLS / (2 * width);
+    // Near the end of the sumcheck only one or two call pairs
+    // remain. Parallelize across gates as well on these rounds.
+    let stripes = (64usize / pairs).max(1);
+    let chunk = weights.len().div_ceil(stripes);
+    let partial: Vec<F> = (0..pairs * stripes)
+        .into_par_iter()
+        .map(|part| {
+            let pair = part / stripes;
+            let pos = 2 * pair * width;
+            let base = pos / 64;
+            if width <= 4 {
+                // Up to four calls per side: bucket identical bit patterns
+                // before multiplying by the random field values.
+                let mut buckets = [F::ZERO; 256];
+                let mask = (1u64 << width) - 1;
+                let delta = |bits: u64| (((bits ^ (bits >> width)) >> (pos % 64)) & mask) as usize;
+                for (g, &w) in p[base].iter().zip(weights) {
+                    buckets[delta(g.x) | (delta(g.y) << width)] += w;
+                }
+                let t = &tables[0];
+                return (0..1usize << (2 * width))
+                    .map(|i| buckets[i] * t[i & mask as usize] * t[i >> width])
+                    .sum();
+            }
+
+            let mut acc = F192Unreduced::ZERO;
+            let start = (part % stripes) * chunk;
+            for (offset, &weight) in weights[start..(start + chunk).min(weights.len())]
+                .iter()
+                .enumerate()
+            {
+                let j = start + offset;
+                let mut x = F::ZERO;
+                let mut y = F::ZERO;
+                for (k, table) in tables.iter().enumerate() {
+                    let low = pos + 8 * k;
+                    let high = low + width;
+                    let a = p[low / 64][j];
+                    let b = p[high / 64][j];
+                    let delta =
+                        |a: u64, b: u64| (((a >> (low % 64)) ^ (b >> (high % 64))) & 255) as usize;
+                    x += table[delta(a.x, b.x)];
+                    y += table[delta(a.y, b.y)];
+                }
+                acc ^= (x * y).mul_unreduced(weight);
+            }
+            acc.reduce()
+        })
+        .collect();
+    partial
+        .chunks_exact(stripes)
+        .map(|s| s.iter().copied().sum())
+        .collect()
+}
+
+pub fn prove(fs: &mut FiatShamirState, trace: &[[u64; WORDS]]) -> Result<(Reduction, Vec<F>)> {
+    let p = planes(trace);
+    let mut reduction = Reduction::new(fs);
+    // The witness builder checks all Boolean rows. Each starts at zero.
+    let mut values = vec![F::ZERO; CALLS];
+    let mut messages = Vec::with_capacity(3 * CALL_LOG);
+    for i in 0..CALL_LOG {
+        let d = curvature(&p, &reduction.weights, &reduction.point);
+        let tail = eq_table_serial(&reduction.selector[i + 1..]);
+        let mut coeff = [F::ZERO; 3];
+        for (j, &w) in tail.iter().enumerate() {
+            coeff[0] += w * values[2 * j];
+            coeff[1] += w * (values[2 * j] + values[2 * j + 1] + d[j]);
+            coeff[2] += w * d[j];
+        }
+        let t = reduction.round(fs, coeff)?;
+        messages.extend(coeff);
+        for (j, delta) in d.into_iter().enumerate() {
+            let a = values[2 * j];
+            let b = values[2 * j + 1];
+            values[j] = a + t * (a + b + (F::ONE + t) * delta);
+        }
+        values.truncate(tail.len());
+    }
+    Ok((reduction, messages))
+}

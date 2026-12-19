@@ -17,7 +17,7 @@ use zkdsl_compiler::{compile, parse_with_replacements};
 pub fn unified_guest() -> &'static Program {
     static GUEST: OnceLock<Program> = OnceLock::new();
     GUEST.get_or_init(|| {
-        let _ = BENCH_MODE.get_or_init(|| false);
+        let _ = BENCH_MODE.get_or_init(|| Mode::Standard);
         // A guess at the guest's own size: right, it compiles once; wrong, one more round.
         let mut guess = 18;
         for _ in 0..8 {
@@ -51,7 +51,9 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
     }
     replacements.insert("GROUP_PLACEHOLDER".into(), crate::GROUP.to_string());
     replacements.insert("GROUPS_PLACEHOLDER".into(), crate::GROUPS.to_string());
-    let source = if *BENCH_MODE.get_or_init(|| false) {
+    let mode = *BENCH_MODE.get_or_init(|| Mode::Standard);
+
+    let source = if mode == Mode::Keccak {
         [
             include_str!("../guest/recursion.py"),
             include_str!("../guest/keccak_blincs.py"),
@@ -66,7 +68,7 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
             include_str!("../guest/wots.py"),
             include_str!("../guest/blincs.py"),
             include_str!("../guest/seat.py"),
-            include_str!("../guest/tree.py"),
+            &tree_source(mode),
         ]
         .join("\n")
     };
@@ -101,4 +103,30 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
 }
 
 // One program per process, fixed before the first proof or verification.
-pub(crate) static BENCH_MODE: OnceLock<bool> = OnceLock::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Standard,
+    Keccak,
+    Native,
+}
+pub(crate) static BENCH_MODE: OnceLock<Mode> = OnceLock::new();
+
+fn tree_source(mode: Mode) -> String {
+    let tree = include_str!("../guest/tree.py");
+    if mode != Mode::Native {
+        return tree.to_owned();
+    }
+    let (header, tail) = tree
+        .split_once("    # BEGIN NODE BODY")
+        .expect("missing node start");
+    let (_, recursive) = tail.split_once("    # END NODE BODY").unwrap();
+    format!(
+        "{}\n{header}    assert kind == 4
+    sub[0] = 4
+    a, b = native_node(child, n, end, ident[0], ident[1])
+    own[0] = a
+    own[1] = b
+{recursive}",
+        include_str!("../guest/native.py")
+    )
+}

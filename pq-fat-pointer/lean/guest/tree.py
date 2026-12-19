@@ -13,6 +13,7 @@ def main():
     own = StackBuf(2)
     sub = StackBuf(1)
     end = hint_witness("end")
+    # BEGIN NODE BODY
     if kind == 1:
         assert n == 1
         a, b = compression_group(b3_tables())
@@ -37,6 +38,7 @@ def main():
             own[0] = a
             own[1] = b
 
+    # END NODE BODY
     g_squares = exponent_tables()
     for xc in mul_range(1, n):
         carried = child_carried * xc ** DEFER_STMT_CELLS

@@ -114,7 +114,7 @@ fn check(public: &Statement) -> Result<Claim> {
 }
 pub fn benchmark(args: &[String]) -> Result<()> {
     guest::BENCH_MODE
-        .set(true)
+        .set(guest::Mode::Keccak)
         .map_err(|_| anyhow!("benchmark requires a fresh process"))?;
     let cold = Instant::now();
     init();

@@ -44,7 +44,7 @@ fn index(ctx: &Context, node: &Node) -> usize {
     usize::from((ctx.seats.next_power_of_two() + node.start) / node.width)
 }
 
-fn claim(ctx: &Context, node: &Node) -> Claim {
+pub(crate) fn claim(ctx: &Context, node: &Node) -> Claim {
     let i = index(ctx, node);
     let totals = if i == 1 {
         [0, 0]
@@ -100,13 +100,13 @@ fn finish(h: &mut Hints, ctx: &Context, node: &Node) -> Result<()> {
     }
     Ok(())
 }
-fn subtree(batch: &Batch, start: u16, width: u16) -> Result<Node> {
+pub(crate) fn subtree(batch: &Batch, start: u16, width: u16) -> Result<Node> {
     let (start_at, end) = (usize::from(start), usize::from(start) + usize::from(width));
     let rows = &batch.rows[start_at.min(batch.rows.len())..end.min(batch.rows.len())];
     leaf(&batch.context, start, width, rows).map_err(anyhow::Error::msg)
 }
 type Groups = Vec<(Claim, Vec<calls::Call>)>;
-fn signed_seat(batch: &Batch, start: u16) -> Result<(Job, Groups)> {
+pub(crate) fn signed_seat(batch: &Batch, start: u16) -> Result<(Job, Groups)> {
     let ctx = &batch.context;
     let node = subtree(batch, start, 1)?;
     let mut h = Hints::default();
@@ -142,7 +142,7 @@ fn signed_seat(batch: &Batch, start: u16) -> Result<(Job, Groups)> {
         groups,
     ))
 }
-fn parent(ctx: &Context, left: Node, right: Node, proofs: [Vec<u8>; 2]) -> Result<Job> {
+pub(crate) fn parent(ctx: &Context, left: Node, right: Node, proofs: [Vec<u8>; 2]) -> Result<Job> {
     let node = fold(vec![left.clone(), right.clone()]).map_err(anyhow::Error::msg)?;
     let mut h = Hints::default();
     h.cells("half", vec![cells::count(left.width.into())]);

@@ -108,3 +108,30 @@ machines with zero transfer time. With process startup this rises to
 5.231 s. Each worker sends about 341 kB. All jobs were measured sequentially
 on one machine. The network and simultaneous eight-machine latency are
 unmeasured. This is a Keccak-only result.
+
+## Native BLAKE3 with original BLINCS-128 signatures
+
+[Single runs](measurements/native-blake3.txt) include the recursive vote
+tree, public call table and external compression proofs for the first two
+rows. Verification uses a separate invocation. The last row isolates the
+hash component and sums the time spent inside its prove and verify calls.
+
+| Scope | Prove | Verify | Bytes | Peak RSS |
+|---|---:|---:|---:|---:|
+| 1 vote | 0.4382 s | 17.43 ms | 835,712 | 695 MiB |
+| 2 votes | 1.4413 s | 24.41 ms | 1,365,692 | 1,066 MiB |
+| Hashes only for 1,024 votes | 15.1655 s | 2.3472 s | 337,735,384 | 191 MiB |
+
+The pair spent 58.30 ms on compression proofs, about 694 ms on two vote
+leaves and 641 ms on the recursive merge. Batching many votes per leaf
+and increasing merge fan-in are priorities. The default recursive pair
+took 22.15 s and had a much smaller 314,544-byte proof.
+
+The hash-only run prepared 574,464 calls in 0.6678 s, then proved and
+verified 561 batches sequentially, discarding each proof after verification.
+The byte count combines 255,012,568 proof bytes and 82,722,816 table
+bytes before framing. This omits recursive vote proving, the vote root
+and the cost of holding a complete certificate. At this throughput even
+the compression stage alone requires over 3× the single-host throughput
+to finish within five seconds. Full recursive verification of the native
+component remains open.

@@ -180,3 +180,5 @@ fn compression_proof() -> Result<()> {
 
 mod keccak_bench;
 pub use keccak_bench::benchmark;
+mod native;
+pub use native::native;

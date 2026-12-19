@@ -1,0 +1,112 @@
+# Batched BLAKE3 compression proofs
+
+This experimental Rust crate proves the first 256 output bits of 1 through
+1,024 ordered BLAKE3 compression calls. Both prover and verifier take the
+public call table separately. The verifier needs the whole table. Its size
+is 144 bytes per call, in addition to the proof.
+
+```rust
+pub type Call = [u32; 36];
+pub fn compress(input: &[u32; 28]) -> [u32; 8];
+pub fn prove(calls: &[Call]) -> anyhow::Result<Vec<u8>>;
+pub fn verify(calls: &[Call], proof: &[u8]) -> anyhow::Result<()>;
+```
+
+| Word indices | Meaning |
+| --- | --- |
+| 0–7 | Chaining value, the key for a single keyed block |
+| 8–23 | Message block, already padded to 64 bytes |
+| 24–25 | Counter, low then high |
+| 26 | Block length in bytes |
+| 27 | Flags |
+| 28–35 | Claimed output |
+
+All words use little-endian encoding. The circuit checks the raw compression
+relation for the supplied words. A caller proving BLINCS must independently
+enforce the key, message derivation, padding, lengths, flags and address
+schedule. The surrounding protocol must authenticate the same calls in the
+same order, including their count, and check signature and voting semantics.
+This crate alone provides neither recursive aggregation nor privacy.
+
+## Running locally
+
+```sh
+export RUSTFLAGS='-C target-cpu=native'
+cargo test --release --locked
+cargo run --release --locked -- 3
+```
+
+The binary generates 1,024 single-block keyed XOF calls with the Rust
+`blake3` library. The argument sets the number of prove/verify repetitions.
+The printed proof size excludes the public table. For a shorter batch the
+prover repeats the last call until it fills the fixed shape. The original
+length is bound into Fiat–Shamir. The tests include reference XOF calls
+of 16, 32, 48 and 64 bytes, corruption of each of the 36 call words,
+inconsistent carries, changed valid calls, reordering, truncation and
+mutations of the proof and opening inputs.
+
+## Construction
+
+Each row has 16,384 bits. Its 1,152 public bits precede 10,752 carry bits
+and 4,480 zeros. The 336 two-input additions arise from six additions per
+G function, eight G functions per round and seven rounds. Bit zero has
+incoming carry zero. Over characteristic two, each bit constrains
+
+```text
+(x + carry_in) (y + carry_in) + carry_in + carry_out = 0
+sum = x + y + carry_in
+```
+
+The first equation fixes the outgoing carry for Boolean inputs. The second
+is a linear substitution. XOR and rotations also use linear substitutions.
+Another 256 equations check the output bits. Concrete execution and
+evaluation of the linear forms share the round schedule in `src/circuit.rs`.
+
+1. Commit the 1,024 rows as 2^18 words in GF(2^64), packing the bits
+   least significant first. The outer commitment digest covers the WHIR
+   domain, shape, Merkle root and out-of-domain answer. The outer
+   Fiat–Shamir transcript starts with the label `Crosslink BLAKE3 calls/1024 v1`
+   and absorbs the statement hash and commitment digest. The statement hash
+   is Keccak-256 of the little-endian u64 count followed by the unpadded
+   list of calls in row order.
+2. Combine the 11,008 residuals with successive powers of a fresh field
+   challenge. The resulting polynomial F is quadratic in each call
+   coordinate. For a fresh 10-coordinate point r, sumcheck tests that
+   the sum of eq(r,t) F(t) over Boolean call indices t is zero. The current
+   equality factor is implicit. Each round sends three coefficients of q,
+   checks the previous claim against q₀ + rᵢ(q₁ + q₂), then evaluates q
+   at a new challenge. Arithmetic uses GF(2^192).
+3. At the final call point, the verifier folds the public bits locally,
+   reads the folded carries and checks the final constraint evaluation.
+   The transcript absorbs the carries before sampling 14 fresh coordinates
+   for the bit axis. The verifier combines all columns, including the
+   zero tail, into one claimed evaluation.
+4. Open that evaluation at the 14 bit coordinates followed by the 10 call
+   coordinates, least significant first. The ring switch checks the 64
+   bit slices of the packed words. WHIR batches this claim with the
+   out-of-domain claim. The verifier checks the outer seed, point and
+   value against the echoes in the opening and requires exact consumption.
+
+The proof starts with 32 bytes of commitment, 720 bytes of sumcheck
+messages and 258,048 bytes of folded carries, followed by a variable-size
+WHIR opening. Field elements use three little-endian u64 limbs.
+
+## Assumptions and dependencies
+
+The check relies on binding of the packed commitment and ring switch,
+the binary field representation, collision resistance of Keccak-256 and
+the Fiat–Shamir random oracle model. Packing fixes each committed word's
+Boolean coordinates. Sampling after commitment prevents choosing the
+witness in response to the constraint weights. Sampling the bit point
+after absorbing the folded carries binds those claims and the locally
+reconstructed public bits to the committed rows through a single random
+multilinear evaluation. The folded carries are disclosed. This composition
+has no independent audit or end-to-end security proof.
+
+The field, transcript, polynomial commitment and WHIR code come from
+[leanVM](https://github.com/leanEthereum/leanVM/tree/029b584a0d74aa62dd1868b7aabda2a5ed406f16).
+The proof uses its rate 1/2 WHIR configuration and upstream query counts
+and grinding settings. See [the verifier adapter](vendor/verifier/README.md)
+for provenance of the seven unchanged upstream modules, the local entry
+point and the [MIT](vendor/verifier/LICENSE-MIT) and
+[Apache 2.0](vendor/verifier/LICENSE-APACHE) licenses.

@@ -1,0 +1,316 @@
+//! A single BLAKE3 compression over an already padded block.
+//!
+//! Words 0..36 contain the eight chaining words, sixteen message words,
+//! counter halves, block length, flags, and eight claimed output words.
+//! Each addition then contributes one word of carry-out bits. All words
+//! are little-endian, with bit zero first. Unused witness bits are zero
+//! on construction and no constraint reads them.
+
+use primitives::field::F192;
+
+const IV: [u32; 4] = [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a];
+const PERM: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+const ADDS: usize = 7 * 8 * 6;
+const IO_BITS: usize = 36 * 32;
+pub const TRIPLES: usize = ADDS * 32 + 256;
+
+/// Each constraint checks x * y + z = 0 in characteristic two.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Triple<T = F192> {
+    pub x: T,
+    pub y: T,
+    pub z: T,
+}
+
+// Use exactly the same addition order for concrete and linear evaluations.
+trait Execution {
+    type Word: Copy;
+    fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word;
+    fn mix(x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word;
+}
+
+fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], mut m: [E::Word; 16]) {
+    for _ in 0..7 {
+        for pass in 0..2 {
+            for a in 0..4 {
+                let b = 4 + (a + pass) % 4;
+                let c = 8 + (a + 2 * pass) % 4;
+                let d = 12 + (a + 3 * pass) % 4;
+                let i = 8 * pass + 2 * a;
+                for (word, rd, rb) in [(m[i], 16, 12), (m[i + 1], 8, 7)] {
+                    let ab = exec.add(s[a], s[b]);
+                    s[a] = exec.add(ab, word);
+                    s[d] = E::mix(s[d], s[a], rd);
+                    s[c] = exec.add(s[c], s[d]);
+                    s[b] = E::mix(s[b], s[c], rb);
+                }
+            }
+        }
+        m = PERM.map(|i| m[i]);
+    }
+}
+
+struct Trace {
+    packed: [u64; 256],
+    word: usize,
+}
+
+impl Trace {
+    fn push(&mut self, value: u32) {
+        self.packed[self.word / 2] |= u64::from(value) << (32 * (self.word & 1));
+        self.word += 1;
+    }
+}
+
+impl Execution for Trace {
+    type Word = u32;
+
+    #[inline]
+    fn add(&mut self, x: u32, y: u32) -> u32 {
+        let sum = x.wrapping_add(y);
+        // If the input bits differ, carry-out is the complement of the
+        // sum bit. Equal input bits generate their common value.
+        self.push((x & y) | ((x ^ y) & !sum));
+        sum
+    }
+
+    #[inline]
+    fn mix(x: u32, y: u32, rotate: u32) -> u32 {
+        (x ^ y).rotate_right(rotate)
+    }
+}
+
+fn trace(input: &[u32; 28]) -> (Trace, [u32; 8]) {
+    let mut trace = Trace {
+        packed: [0; 256],
+        word: 36,
+    };
+    let mut s = [0; 16];
+    s[..8].copy_from_slice(&input[..8]);
+    s[8..12].copy_from_slice(&IV);
+    s[12..].copy_from_slice(&input[24..28]);
+    rounds(&mut trace, &mut s, input[8..24].try_into().unwrap());
+    debug_assert_eq!(trace.word, 36 + ADDS);
+    (trace, core::array::from_fn(|i| s[i] ^ s[i + 8]))
+}
+
+/// Compute the first eight output words, for generating benchmark calls.
+pub fn compress(input: &[u32; 28]) -> [u32; 8] {
+    trace(input).1
+}
+
+/// Build the packed witness only when all eight claimed output words match.
+pub fn try_witness(io: &[u32; 36]) -> Option<[u64; 256]> {
+    let (mut trace, answer) = trace(io[..28].try_into().unwrap());
+    if answer != io[28..] {
+        return None;
+    }
+    trace.word = 0;
+    for &word in io {
+        trace.push(word);
+    }
+    Some(trace.packed)
+}
+
+trait Bit: Copy + Default {
+    fn xor(self, rhs: Self) -> Self;
+}
+
+impl Bit for u64 {
+    #[inline]
+    fn xor(self, rhs: Self) -> Self {
+        self ^ rhs
+    }
+}
+
+impl Bit for F192 {
+    #[inline]
+    fn xor(self, rhs: Self) -> Self {
+        self + rhs
+    }
+}
+
+struct Linear<'a, T> {
+    carries: &'a [T],
+    out: &'a mut [Triple<T>],
+    pos: usize,
+}
+
+impl<T: Bit> Execution for Linear<'_, T> {
+    type Word = [T; 32];
+
+    #[inline]
+    fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word {
+        let p = self.pos;
+        self.pos += 32;
+        let carry = &self.carries[p..p + 32];
+        let dst = &mut self.out[p..p + 32];
+        let mut sum = [T::default(); 32];
+        let mut cin = T::default();
+        for i in 0..32 {
+            let left = x[i].xor(cin);
+            // For bits, (x + cin)(y + cin) + cin is the majority bit.
+            // Supply only linear forms here. The sumcheck evaluates the product.
+            dst[i] = Triple {
+                x: left,
+                y: y[i].xor(cin),
+                z: cin.xor(carry[i]),
+            };
+            sum[i] = left.xor(y[i]);
+            cin = carry[i];
+        }
+        sum
+    }
+
+    #[inline]
+    fn mix(x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word {
+        core::array::from_fn(|i| {
+            let j = (i + rotate as usize) & 31;
+            x[j].xor(y[j])
+        })
+    }
+}
+
+fn evaluate<T: Bit>(values: &[T], one: T, out: &mut [Triple<T>]) {
+    let word = |i: usize| -> [T; 32] { values[i * 32..][..32].try_into().unwrap() };
+    let mut s = [[T::default(); 32]; 16];
+    for (i, cell) in s[..8].iter_mut().enumerate() {
+        *cell = word(i);
+    }
+    for (i, iv) in IV.into_iter().enumerate() {
+        s[i + 8] = core::array::from_fn(|j| {
+            if (iv >> j) & 1 != 0 {
+                one
+            } else {
+                T::default()
+            }
+        });
+        s[i + 12] = word(i + 24);
+    }
+    let mut exec = Linear {
+        carries: &values[IO_BITS..],
+        out,
+        pos: 0,
+    };
+    rounds(&mut exec, &mut s, core::array::from_fn(|i| word(i + 8)));
+    debug_assert_eq!(exec.pos, ADDS * 32);
+    for i in 0..8 {
+        let claimed = word(28 + i);
+        for j in 0..32 {
+            let z = s[i][j].xor(s[i + 8][j]).xor(claimed[j]);
+            exec.out[exec.pos] = Triple {
+                x: T::default(),
+                y: T::default(),
+                z,
+            };
+            exec.pos += 1;
+        }
+    }
+    debug_assert_eq!(exec.pos, TRIPLES);
+}
+
+/// Evaluate all linear forms on a folded witness. Pass the same linear
+/// combination of ones as used when folding the input witnesses.
+pub fn wires(values: &[F192], one: F192, out: &mut [Triple]) {
+    evaluate(values, one, out);
+}
+
+/// Evaluate 64 transposed witnesses, one Boolean instance per lane of a u64.
+pub fn wires_u64(values: &[u64], one: u64, out: &mut [Triple<u64>]) {
+    evaluate(values, one, out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Compute the output independently using the standard BLAKE3 library.
+    fn example(lane: u32) -> [u32; 36] {
+        let key = [lane as u8; 32];
+        let counter = (9 << 54) | (u64::from(lane) << 25) | 0x2345_6789;
+        let n = [16, 32, 48, 64][lane as usize % 4];
+        let mut msg = [0; 64];
+        for (i, b) in msg[..n].iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37) ^ lane as u8;
+        }
+        let mut out = [0; 32];
+        let mut reader = blake3::Hasher::new_keyed(&key)
+            .update(&msg[..n])
+            .finalize_xof();
+        reader.set_position(counter * 64);
+        reader.fill(&mut out);
+        let mut io = [0; 36];
+        let mut write = |index: usize, data: &[u8]| {
+            for (i, &word) in data.as_chunks::<4>().0.iter().enumerate() {
+                io[index + i] = u32::from_le_bytes(word);
+            }
+        };
+        write(0, &key);
+        write(8, &msg);
+        write(28, &out);
+        io[24..28].copy_from_slice(&[counter as u32, (counter >> 32) as u32, n as u32, 27]);
+        io
+    }
+
+    fn packed() -> Vec<u64> {
+        let mut values = vec![0; 16384];
+        for lane in 0..64 {
+            let io = example(lane);
+            assert_eq!(compress(io[..28].try_into().unwrap()), io[28..]);
+            let w = try_witness(&io).unwrap();
+            assert!(w[(36 + ADDS) / 2..].iter().all(|&x| x == 0));
+            for (i, v) in values.iter_mut().enumerate() {
+                *v |= ((w[i / 64] >> (i % 64)) & 1) << lane;
+            }
+        }
+        values
+    }
+
+    #[test]
+    fn simultaneous_evaluation_rejects_corrupt_carries_and_outputs() {
+        let mut v = packed();
+        let mut out = vec![Triple::default(); TRIPLES];
+        wires_u64(&v, u64::MAX, &mut out);
+        assert!(out.iter().all(|t| t.x & t.y == t.z));
+        for idx in [IO_BITS, IO_BITS + ADDS * 32 - 1, 28 * 32, IO_BITS - 1] {
+            v[idx] ^= 4;
+            wires_u64(&v, u64::MAX, &mut out);
+            let errors = out.iter().fold(0, |acc, t| acc | ((t.x & t.y) ^ t.z));
+            assert_eq!(errors, 4);
+            v[idx] ^= 4;
+        }
+    }
+
+    #[test]
+    fn linear_forms_commute_with_folding() {
+        let v = packed();
+        let mut lanes = vec![Triple::default(); TRIPLES];
+        wires_u64(&v, u64::MAX, &mut lanes);
+        let fold = |bits: u64| {
+            let a = if bits & 1 != 0 {
+                F192::new(2, 3, 4)
+            } else {
+                F192::ZERO
+            };
+            let b = if bits >> 63 != 0 {
+                F192::new(5, 6, 7)
+            } else {
+                F192::ZERO
+            };
+            a + b
+        };
+        let input = v.into_iter().map(fold).collect::<Vec<_>>();
+        let mut folded = vec![Triple::default(); TRIPLES];
+        wires(&input, fold(u64::MAX), &mut folded);
+        for (f, b) in folded.iter().zip(lanes) {
+            assert_eq!((f.x, f.y, f.z), (fold(b.x), fold(b.y), fold(b.z)));
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_answer() {
+        let mut io = example(7);
+        io[35] ^= 1;
+        assert!(try_witness(&io).is_none());
+    }
+}

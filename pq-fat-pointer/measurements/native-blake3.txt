@@ -1,0 +1,20 @@
+kind=4 children=0 cycles=355125 committed=11409408 bytes=300264 prove_s=0.3938 verify_ms=14.936
+native_ms=27.91 calls=561 vm_bytes=300264 table_bytes=80784 total_bytes=835712
+prove_s=0.4382
+	Command being timed: "target/release/crosslink-lean native prove /tmp/pq-1.batch /tmp/nlast1.proof"
+	Maximum resident set size (kbytes): 711648
+	Exit status: 0
+Separate verification for 1 vote(s)
+kind=4 children=0 cycles=354039 committed=10426368 bytes=293448 prove_s=0.3574 verify_ms=13.493
+kind=4 children=0 cycles=354039 committed=10426368 bytes=292680 prove_s=0.3364 verify_ms=13.864
+kind=4 children=2 cycles=595998 committed=16891904 bytes=294968 prove_s=0.6413 verify_ms=17.507
+native_ms=58.30 calls=1122 vm_bytes=294968 table_bytes=161568 total_bytes=1365692
+prove_s=1.4413
+	Command being timed: "target/release/crosslink-lean native prove /tmp/pq-2.batch /tmp/nlast2.proof"
+	Maximum resident set size (kbytes): 1091568
+	Exit status: 0
+Separate verification for 2 vote(s)
+compression component only: calls=574464 batches=561 preparation_s=0.6678 prove_s=15.1655 verify_s=2.3472 proof_bytes=255012568 table_bytes=82722816
+	Command being timed: "target/release/crosslink-lean native hashes /tmp/pq-1024.batch"
+	Maximum resident set size (kbytes): 196016
+	Exit status: 0

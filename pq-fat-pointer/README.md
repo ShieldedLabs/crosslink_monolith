@@ -1,7 +1,7 @@
 # Experimental Crosslink fat pointers
 
 This branch uses leanVM to prove BLINCS-128 votes. The Rust host generates
-witnesses for the zkDSL program in [lean/guest](lean/guest). Verification
+witnesses for the zkDSL program in [lean/guest](lean/guest). Default verification
 takes a vote, roster length, 32-byte ordered roster commitment, 1024-bit
 signer bitmap and a single recursive proof. Pin the vote and roster from
 consensus. Key uniqueness is a roster admission requirement. This is an
@@ -50,6 +50,34 @@ and the root file `node-0-WIDTH`.
 
 See [measurements](BENCHMARKS.md), [Clean proofs and their scope](formal/README.md)
 and [upstream source attribution](lean/UPSTREAM.md).
+
+## Experimental native BLAKE3 certificates
+
+The [Rust component](native-blake3/README.md) batches up to 1,024 compression
+calls per proof. This mode retains the original BLINCS keys and signatures.
+Run these commands from the lean directory. The last one uses the large
+fixture generated above and times the compression component in isolation.
+
+```sh
+cargo test --release --locked --lib native_roundtrip -- --ignored
+cargo run --release --locked -- native prove tests/vectors/pair.batch /tmp/pair.native
+cargo run --release --locked -- native verify tests/vectors/pair.public /tmp/pair.native
+cargo run --release --locked -- native hashes /tmp/v.batch
+```
+
+The recursive guest binds each vote to its ordered compression records.
+Merges bind both child commitments. The external verifier reconstructs
+the root from the bitmap and records, verifies the vote proof against
+that root and verifies each compression proof against the corresponding
+records. The certificate exposes intermediate values and grows linearly
+with the signer count. Use the default path for a single recursive proof.
+The Clean models do not cover this new proof protocol.
+
+The wire format starts with ASCII `CLB3v001`, then a length-prefixed
+recursive proof, 561 consecutive 144-byte records per set bitmap bit in
+roster order, and one length-prefixed WHIR proof per consecutive group
+of up to 1,024 records. Lengths are little-endian u32 byte counts.
+The verifier rejects trailing bytes.
 
 ## Keccak benchmark
 

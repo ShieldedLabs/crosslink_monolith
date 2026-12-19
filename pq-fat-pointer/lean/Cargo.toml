@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+native-blake3 = { path = "../native-blake3" }
 anyhow = "1"
 blake3 = "1.8"
 bincode = "1.3"
