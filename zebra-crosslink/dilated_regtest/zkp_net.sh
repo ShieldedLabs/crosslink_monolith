@@ -12,7 +12,7 @@
 #
 # N (default 4) finalizers, SEATS (default N) circuit seats, which is also the network's
 # active_roster_max_n; node 0 proves. Needs zebrad and crosslink-wallet built with the ph*
-# wrappers (Release), curl and jq. Written for Git Bash on Windows; output in out/zkp_n<N>_s<SEATS>.
+# wrappers (Release), curl and python. Written for Git Bash on Windows; output in out/zkp_n<N>_s<SEATS>.
 #
 # Ports, node n: RPC 9432+10n, P2P 9433+10n (lightwalletd and wallet STP on P2P+10000..10002),
 # crosslink network 13101+n, BFT 13401+n, wallet 0's RPC 9490.
@@ -28,8 +28,8 @@ WALLET=${WALLET:-$REPO/crosslink-wallet/target/release-iter/crosslink-wallet.exe
 MULT=${MULT:-20}
 CAP=${CAP:-110}; STAGE=${STAGE:-105}
 BOND=10000000
-PERIOD=${PERIOD:-60}; WINDOW=${WINDOW:-30}; DELAY=${DELAY:-31}
-STAKING=${STAKING:-60}; ROSTER=${ROSTER:-100}; ACTIVATION=${ACTIVATION:-200}
+PERIOD=${PERIOD:-100}; WINDOW=${WINDOW:-80}; DELAY=${DELAY:-81}
+STAKING=${STAKING:-100}; ROSTER=${ROSTER:-200}; ACTIVATION=${ACTIVATION:-300}
 TFC_LEAVES=${TFC_LEAVES:-4}; POW_LEAVES=${POW_LEAVES:-4}   # PoW leaves past the marker
 MINER=tmF1xjfhsSzhy55dmhorzTnKjtHhZmPKzts
 SEEDS=("This is node one." "This is node two." "This is node three." "This is node four." "This is node five." "This is node six." "This is node seven.")
@@ -44,12 +44,22 @@ left() { if [ -n "${DEADLINE:-}" ]; then l=$(( DEADLINE - $(date +%s) )); [ $l -
 rpc() { curl -s -m "$(left)" -X POST "http://127.0.0.1:$(rpc_port "$1")" -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":${3:-[]}}"; }
 wrpc() { curl -s -m "$(left)" -X POST "http://127.0.0.1:$WPORT" -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":${2:-[]}}"; }
 num() { case "$1" in ''|*[!0-9]*) echo 0;; *) echo "$1";; esac; }
-tip() { num "$(rpc "$1" getblockcount | jq -r '.result // 0' 2>/dev/null)"; }
-fin() { num "$(rpc "$1" get_tfl_final_block_height_and_hash | jq -r '.result.height // 0' 2>/dev/null)"; }
-hash_at() { rpc "$1" getblockhash "[$2]" | jq -r '.result // "-"' 2>/dev/null; }
-spendable() { num "$(wrpc wallet_spendable_funds | jq -r '.result.spendable_zats // 0' 2>/dev/null)"; }
-positions() { num "$(wrpc wallet_staking_positions | jq -r '[.result.active[]? | length] | add // 0' 2>/dev/null)"; }
-mempool() { num "$(rpc 0 getrawmempool | jq -r '.result | length' 2>/dev/null)"; }
+# jx <python expression over the reply j and its result r> <default>: one value from a JSON-RPC reply.
+jx() {
+  python -c "import sys, json
+try: j = json.load(sys.stdin)
+except Exception: j = {}
+r = j.get('result') if isinstance(j, dict) else None
+try: v = $1
+except Exception: v = None
+print(sys.argv[1] if v is None else json.dumps(v) if isinstance(v, (dict, list)) else v)" "$2"
+}
+tip() { num "$(rpc "$1" getblockcount | jx r 0)"; }
+fin() { num "$(rpc "$1" get_tfl_final_block_height_and_hash | jx "r['height']" 0)"; }
+hash_at() { rpc "$1" getblockhash "[$2]" | jx r -; }
+spendable() { num "$(wrpc wallet_spendable_funds | jx "r['spendable_zats']" 0)"; }
+positions() { num "$(wrpc wallet_staking_positions | jx "sum(len(v) for v in r['active'].values())" 0)"; }
+mempool() { num "$(rpc 0 getrawmempool | jx "len(r)" 0)"; }
 say() { echo "$(date +%T) $*"; }
 over() { [ "$(date +%s)" -ge "$DEADLINE" ]; }
 
@@ -64,7 +74,7 @@ need_ports_free() {
 }
 
 # The peer strings follow from each node's seed string alone; read from a node's own log line.
-peer_of() { grep -o 'event=network.listening address=[^ ]*' "$1" | head -1 | sed 's/.*address=//; s/"//g'; }
+peer_of() { grep 'event=network.listening ' "$1" | grep -o ' address=[^ ]*' | head -1 | sed 's/.*address=//; s/"//g'; }
 
 render() {  # render <dir> <n> <peers> <prover-line>
   sed "s|@DIR@|$(win "$1")|g; s|@N@|$2|g; s|@START@|$START|; s|@MULT@|$MULT|; s|@MINER@|$MINER|;
@@ -109,6 +119,7 @@ params() {
   start_node "$D" 0
   until grep -q 'zkp prover: built public parameters\|zkp prover: loaded public parameters' "$D/node0.log" 2>/dev/null; do
     grep -q 'could not save\|shutting down Zebra due to an error' "$D/node0.log" "$D/node0.err" 2>/dev/null && break
+    kill -0 "$(cat "$D/node0.pid")" 2>/dev/null || { echo "FAIL: the node exited:"; tail -2 "$D/node0.err" | cut -c1-300; exit 1; }
     over && { echo "FAIL: no parameters after ${PARAMS_TIMEOUT:-900} s"; exit 1; }
     sleep 2
   done
@@ -147,16 +158,23 @@ chain() {
      --rpc-listen "127.0.0.1:$WPORT" --seed-file "$(win "$SNAP/w0/wallet.seed")" > "$SNAP/wallet0.log" 2> "$SNAP/wallet0.err" < /dev/null) &
   echo $! > "$SNAP/wallet0.pid"
   until wrpc wallet_spendable_funds | grep -q '"result"'; do over && { echo "PARTIAL: wallet not up"; exit 1; }; sleep 1; done
+  until [ "$(num "$(wrpc wallet_spendable_funds | jx "r['tip_height']" 0)")" -ge "$(tip 0)" ]; do over && { echo "PARTIAL: wallet behind"; exit 1; }; sleep 1; done
   say "stage at tip $(tip 0), spendable $(spendable), positions $(positions)"
   gen() { rpc 0 generate "[$1]" > /dev/null; }
   # Funding, as d28_network.py: the faucet spends shielded notes, so mature the miner's shield first.
   if [ "$(positions)" -lt "$N" ] && [ "$(spendable)" -lt $(( (N - $(positions)) * BOND + 1000000 )) ]; then
-    [ "$(tip 0)" -lt 40 ] && gen $(( 40 - $(tip 0) ))
-    until [ "$(spendable)" -gt 0 ]; do over && { echo "PARTIAL: no shielded miner funds yet"; exit 1; }; gen 1; sleep 1; done
+    if [ ! -f "$SNAP/shielded" ]; then
+      [ "$(tip 0)" -lt 40 ] && gen $(( 40 - $(tip 0) ))
+      until [ "$(mempool)" -gt 0 ]; do over && { echo "PARTIAL: no miner shield in the mempool yet; wallet: $(wrpc wallet_spendable_funds | jx r -)"; exit 1; }; sleep 1; done
+      gen 3
+      until [ "$(num "$(wrpc wallet_spendable_funds | jx "r['tip_height']" 0)")" -ge "$(tip 0)" ]; do over && { echo "PARTIAL: wallet behind"; exit 1; }; sleep 1; done
+      sleep 2; touch "$SNAP/shielded"
+    fi
     while [ "$(spendable)" -lt $(( N * BOND + 1000000 )) ]; do
       [ $(( DEADLINE - $(date +%s) )) -gt 25 ] || { echo "PARTIAL: rerun to finish funding"; exit 1; }
       before=$(spendable)
-      say "faucet: $(wrpc requestfaucetdonation "[{\"address\":\"$(wrpc wallet_spendable_funds | jq -r .result.address)\"}]" | jq -c '.result // .error')"
+      say "faucet: $(wrpc requestfaucetdonation "[{\"address\":\"$(wrpc wallet_spendable_funds | jx "r['address']" '')\"}]" | jx "j.get('error') if r is None else r" -)"
+      until [ "$(mempool)" -gt 0 ]; do over && { echo "PARTIAL: faucet transaction not in the mempool"; exit 1; }; sleep 1; done
       until [ "$(spendable)" -gt "$before" ]; do over && { echo "PARTIAL: faucet funds not mature"; exit 1; }; gen 1; sleep 1; done
     done
   fi
@@ -167,8 +185,8 @@ chain() {
     k=$(positions); n=$k
     f=$(grep -o "event=finalizer\.address .*address=zfinv1[A-Za-z0-9_-]*" "$SNAP/node$n.log" | head -1 | sed 's/.*address=//')
     [ -n "$f" ] || { echo "FAIL: node$n logged no finalizer address"; exit 1; }
-    cmd=$(jq -cn --arg f "$f" --argjson a "$BOND" '{CreateNewDelegationBond:{amount_zats:$a,target_finalizer:$f}}')
-    say "bond -> node$n: $(wrpc wallet_staking_action "[$cmd]" | jq -c '.result.txid // .error')"
+    cmd=$(printf '{"CreateNewDelegationBond":{"amount_zats":%s,"target_finalizer":"%s"}}' "$BOND" "$f")
+    say "bond -> node$n: $(wrpc wallet_staking_action "[$cmd]" | jx "j.get('error') if r is None else r" -)"
     until [ "$(positions)" -gt "$k" ]; do over && { echo "PARTIAL: bond to node$n not confirmed"; exit 1; }; [ "$(mempool)" -gt 0 ] && gen 1; sleep 1; done
     until [ "$(spendable)" -ge $(( (N - k - 1) * BOND + 1000000 )) ] || [ $((k + 1)) -ge "$N" ]; do over && { echo "PARTIAL: change not spendable"; exit 1; }; gen 1; sleep 1; done
   done
@@ -180,7 +198,7 @@ chain() {
   done
   for n in $NODES; do until [ "$(tip $n)" -ge "$target" ]; do over && { echo "PARTIAL: node$n behind"; exit 1; }; sleep 0.5; done; done
   say "positions $(positions), tips $(for n in $NODES; do printf '%s ' "$(tip $n)"; done)"
-  echo "TIP_TIME=$(rpc 0 getblock "[\"$(hash_at 0 "$target")\",1]" | jq -r '.result.time // 0')" >> "$SNAP/meta"
+  echo "TIP_TIME=$(rpc 0 getblock "[\"$(hash_at 0 "$target")\",1]" | jx "r['time']" 0)" >> "$SNAP/meta"
   stop_dir "$SNAP"; trap - EXIT
   touch "$SNAP/READY"
   echo "READY: $SNAP at height $target in $(( $(date +%s) - T0 )) s"
@@ -189,7 +207,8 @@ chain() {
 run() {
   T0=$(date +%s); DEADLINE=$(( T0 + CAP - 14 ))   # the rest is for teardown and the log scan
   [ -f "$SNAP/READY" ] || { echo "no snapshot: run $0 chain until it prints READY"; exit 2; }
-  [ -f "$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin" ] || { echo "no parameters: run $0 params"; exit 2; }
+  PROVE=${PROVE:-1}   # PROVE=0: the same network without the prover, to time BFT alone.
+  [ "$PROVE" = 0 ] || [ -f "$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin" ] || { echo "no parameters: run $0 params"; exit 2; }
   need_ports_free
   KEYFILE=$SNAP/keys; . "$SNAP/meta"
   rm -rf "$RUN"; mkdir -p "$RUN"
@@ -198,7 +217,7 @@ run() {
   now=$(date +%s); START=$(( (MULT * now - TIP_TIME - 30) / (MULT - 1) ))
   trap 'stop_dir "$RUN"; kill ${SAMPLER:-} 2>/dev/null' EXIT
   for n in $NODES; do
-    prover=""; [ "$n" = 0 ] && prover="zkp_prover_params = \"$(win "$PARAMS")\""
+    prover=""; [ "$n" = 0 ] && [ "$PROVE" != 0 ] && prover="zkp_prover_params = \"$(win "$PARAMS")\""
     render "$RUN" $n "$(peers_for $n)" "$prover"; start_node "$RUN" $n
   done
   WINPID=$(cat "/proc/$(cat "$RUN/node0.pid")/winpid" 2>/dev/null)
@@ -259,7 +278,7 @@ run() {
   done
   for n in $NODES; do
     d=$(grep -c 'event=bft\.certificate_committed ' "$RUN/node$n.log")
-    lastd=$(grep 'event=bft\.certificate_committed ' "$RUN/node$n.log" | tail -1 | grep -o '^[0-9T:.-]*' | head -1)
+    lastd=$(grep 'event=bft\.certificate_committed ' "$RUN/node$n.log" | tail -1 | grep -o '^ts=[^ ]*' | cut -c4-)
     say "node$n tip=${T[$n]} fin=${F[$n]} decided=$d last_decision=${lastd:-none} hash@$lo=${H[$n]:0:16}"
     [ "$d" -ge $(( TFC_LEAVES + 1 )) ] || fail "node$n decided only $d TFCs"
     [ $(( T[0] - T[n] )) -le 2 ] && [ $(( T[n] - T[0] )) -le 2 ] || fail "node$n tip ${T[$n]} vs node0 ${T[0]}"
