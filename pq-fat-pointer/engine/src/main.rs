@@ -134,6 +134,10 @@ fn main() -> Result<()> {
             "use flat|direct|gkr prove BATCH PROOF, verify PUBLIC PROOF or direct|gkr throughput BATCH"
         )
     };
+    if method == "merge" {
+        use_batch()?;
+        return flat::recursion::run(mode, file, rest);
+    }
     if method == "flat" {
         let [path] = rest else {
             bail!("use flat prove BATCH PROOF or flat verify PUBLIC PROOF")

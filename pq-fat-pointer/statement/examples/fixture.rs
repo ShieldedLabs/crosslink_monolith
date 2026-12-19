@@ -10,7 +10,7 @@ fn main() {
     let vote = Vote {
         namespace: [9; 32],
         tfc_hash: [42; 32],
-        height: 10,
+        height: args.get(4).map_or(10, |h| h.parse().unwrap()),
         round: PRECOMMIT | 2,
     };
     let mut context = Context {

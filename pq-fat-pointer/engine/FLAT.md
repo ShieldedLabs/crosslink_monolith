@@ -77,8 +77,8 @@ configuration and the default Rayon thread count. For quick tests, use
 The proof discloses the roster and path metadata, 135,168 bytes at full
 participation. No external signature file is needed to verify it. The
 verifier's roster work and wiring calculation scale linearly with the
-seat and signer counts. The proof cannot currently be used as a child
-of the recursive guest. There is no zero-knowledge guarantee.
+seat and signer counts. The [merge guest](MERGE.md) can combine complete flat proofs by
+recursively verifying their WHIR openings. There is no zero-knowledge guarantee.
 
 This is an unaudited experimental composition. The existing Clean models
 cover selected constraints. They do not establish end-to-end correctness

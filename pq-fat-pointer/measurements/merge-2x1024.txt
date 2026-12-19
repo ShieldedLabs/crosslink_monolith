@@ -1,0 +1,66 @@
+24ca04a129f5a28413ed5443bb3a0b5e679410923c195c582d5b3081755a5303  ../lean/tests/vectors/packed-1024.public
+577c537dcdcbef6d9a7b8b119c258a41714a63d5bedf7d4733937f84df3865ff  tests/vectors/flat-1024.proof
+7887660753bcd204c1c7f5e44f878a217232a144aca9cd50e8c67947e78bad39  /tmp/rec-full-11.public
+f28f5d89e7f75c469a6bb20df83963c02e10c39d3a25c6e43a36e1239bc32d29  /tmp/rec-full-11.proof
+address_limit_kib=8388608
+pass=1
+program=32768 setup_ms=48.559
+cycles=330351 committed=10371072 vm_bytes=294856 vm_ms=381.097
+children=2 mu=27 prep_ms=40.167 prove_ms=421.723
+verified bytes=529114 verify_ms=42.737
+merge_with_check_ms=464.496
+cold_ms=513.422
+wall_s=0.52 peak_rss_kib=861148
+independent
+program=32768 setup_ms=56.925
+verified bytes=529114 verify_ms=46.697
+cold_ms=103.800
+pass=2
+program=32768 setup_ms=54.258
+cycles=330351 committed=10371072 vm_bytes=294856 vm_ms=398.835
+children=2 mu=27 prep_ms=45.331 prove_ms=444.703
+verified bytes=529114 verify_ms=45.451
+merge_with_check_ms=490.210
+cold_ms=544.920
+wall_s=0.55 peak_rss_kib=856116
+independent
+program=32768 setup_ms=56.420
+verified bytes=529114 verify_ms=43.605
+cold_ms=100.226
+pass=3
+program=32768 setup_ms=49.830
+cycles=330351 committed=10371072 vm_bytes=294856 vm_ms=377.220
+children=2 mu=27 prep_ms=41.506 prove_ms=419.175
+verified bytes=529114 verify_ms=40.769
+merge_with_check_ms=460.000
+cold_ms=510.291
+wall_s=0.51 peak_rss_kib=860800
+independent
+program=32768 setup_ms=51.605
+verified bytes=529114 verify_ms=44.942
+cold_ms=96.697
+pass=4
+program=32768 setup_ms=50.083
+cycles=330351 committed=10371072 vm_bytes=294856 vm_ms=363.671
+children=2 mu=27 prep_ms=41.305 prove_ms=405.412
+verified bytes=529114 verify_ms=36.779
+merge_with_check_ms=442.238
+cold_ms=492.760
+wall_s=0.49 peak_rss_kib=858748
+independent
+program=32768 setup_ms=52.588
+verified bytes=529114 verify_ms=45.156
+cold_ms=97.920
+pass=5
+program=32768 setup_ms=51.341
+cycles=330351 committed=10371072 vm_bytes=294856 vm_ms=406.829
+children=2 mu=27 prep_ms=40.602 prove_ms=447.895
+verified bytes=529114 verify_ms=36.724
+merge_with_check_ms=484.661
+cold_ms=536.462
+wall_s=0.54 peak_rss_kib=854656
+independent
+program=32768 setup_ms=52.465
+verified bytes=529114 verify_ms=47.693
+cold_ms=100.304
+f2b24f219740748381dccec787e0198ec43a130ac8193528b64eeca664d0609a  /tmp/tmp.AWhLgqAbwX/root

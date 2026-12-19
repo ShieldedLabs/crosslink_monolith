@@ -192,3 +192,24 @@ pub use batch::{
 };
 mod packed;
 pub use packed::use_packed;
+
+/// Constants and Merkle witnesses for the standalone flat opening guest.
+/// Reuse the rate-one tables of the batch guest without compiling its CPU program.
+pub fn opening_constants() -> std::collections::BTreeMap<String, String> {
+    assert!(batch::active());
+    placeholders::placeholder_map(18)
+}
+
+pub fn opening_witness(
+    mu: usize,
+    lanes: usize,
+    read: &verifier::Read,
+) -> Vec<(&'static str, Vec<F192>)> {
+    let (cfg, _, depths) = child::whir_levels(mu, 1).expect("checked WHIR shape");
+    child::merkle_hints(
+        cfg.queries,
+        &depths,
+        (1 << verifier::INITIAL_FOLDING_FACTOR) - lanes,
+        &read.openings,
+    )
+}

@@ -7,6 +7,15 @@ child proofs and their verification after program initialization. Verify
 times are separate verifier runs with the program initialized. The release
 build uses the local CPU and leanVM log inverse rate 1.
 
+## Recursive merge of two complete fat pointers
+
+[Five measurements](measurements/merge-2x1024.txt) of two distinct
+1,024-signature precommits gave a median 421.723 ms to prove the parent
+from existing flat proofs and 45.156 ms to verify the 529,114-byte
+certificate independently. The median process wall time was 0.52 s.
+See [merge](engine/MERGE.md) for the timing boundaries and the public
+work per vote.
+
 ## Single non-recursive proof for 1,024 BLINCS-128 signatures
 
 The [flat backend](engine/FLAT.md) proved the original 1,024 signatures

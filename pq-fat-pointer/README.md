@@ -38,6 +38,13 @@ cd engine
 cargo run --locked --release -- flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
 ```
 
+## Several complete votes
+
+The [merge prover](engine/MERGE.md) checks the WHIR openings of two to eight
+flat proofs in one leanVM execution. The resulting certificate includes
+a public reduction for each vote. The final verifier checks each reduction
+and a single execution proof.
+
 ## Native BLAKE3 experiment
 
 The [single-commitment engine](engine/README.md) moves BLAKE3 out of

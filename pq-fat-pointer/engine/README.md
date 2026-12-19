@@ -4,6 +4,8 @@ For one non-recursive proof over up to 1,024 signatures, use
 [`flat`](FLAT.md). Its verifier checks roster and signer metadata
 and a specialized circuit directly with leanVM's proof machinery.
 
+Use [merge](MERGE.md) to combine complete flat proofs for separate votes.
+
 ## BLAKE3 in leanVM's execution proof
 
 This experimental backend puts the VM trace, Keccak and BLAKE3 under

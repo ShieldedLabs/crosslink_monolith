@@ -2,6 +2,7 @@
 //! guest proof parsing, child proofs or separate commitment per signer.
 mod links;
 mod packing;
+pub mod recursion;
 mod wiring;
 
 use anyhow::{Result, ensure};
@@ -37,6 +38,16 @@ fn words<const N: usize>(bytes: &[u8]) -> [u64; N] {
     std::array::from_fn(|j| u64::from_le_bytes(bytes[8 * j..8 * j + 8].try_into().unwrap()))
 }
 
+fn stack_shape(active: usize) -> StackShape {
+    let block_log = (active.next_power_of_two().ilog2() as usize - 4).max(10);
+    let strips = 3 * active.div_ceil(1 << block_log);
+    let high = strips.next_power_of_two().ilog2() as usize;
+    StackShape {
+        mu: block_log + 6 + high,
+        n_lanes: strips << (verifier::INITIAL_FOLDING_FACTOR - high),
+    }
+}
+
 struct Instance {
     key: [u64; 4],
     paths: Vec<Path>,
@@ -59,9 +70,7 @@ impl Instance {
         (3 * self.groups()).next_power_of_two().ilog2() as usize
     }
     fn shape(&self) -> StackShape {
-        let mu = self.block_log() + 6 + self.high_log();
-        let n_lanes = (3 * self.groups()) << (verifier::INITIAL_FOLDING_FACTOR - self.high_log());
-        StackShape { mu, n_lanes }
+        stack_shape(self.active())
     }
     fn parse<'a>(s: &Statement, proof: &'a [u8]) -> Result<(Self, &'a [u8])> {
         ensure!(proof.len() <= MAX_BYTES, "oversized flat certificate");
@@ -254,7 +263,20 @@ fn prove_calls(
     Ok(proof)
 }
 
-pub fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
+// The same reduction drives standalone verification and the public part
+// of each recursive child. Never accept this intermediate claim by itself.
+struct Opening<'a, W> {
+    transcript: Transcript<'a>,
+    shape: StackShape,
+    root: Digest,
+    target: verifier::E,
+    basis: W,
+}
+
+fn reduce<'a>(
+    s: &Statement,
+    proof: &'a [u8],
+) -> Result<Opening<'a, impl Fn(&[verifier::E]) -> verifier::E + use<>>> {
     let (ctx, tail) = Instance::parse(s, proof)?;
     let shape = ctx.shape();
     let mut t = Transcript::new(tail, Digest(keccak256::hash(LABEL)), ctx.seed, true);
@@ -273,13 +295,13 @@ pub fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
     claims.push((z, ood));
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let a = t.sample();
-    let combine = |v: Vec<verifier::E>| {
+    let combine = move |v: Vec<verifier::E>| {
         v.into_iter()
             .rev()
             .fold(verifier::E::ZERO, |s, x| a * (s + x))
     };
     let target = target + combine(claims.iter().map(|c| c.1).collect());
-    verifier::verify_whir(&mut t, shape.mu, shape.n_lanes, RATE, target, root, &|x| {
+    let basis = move |x: &[verifier::E]| {
         weight(x)
             + combine(
                 claims
@@ -287,8 +309,34 @@ pub fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
                     .map(|(p, _)| verifier::eq_eval(p, x))
                     .collect(),
             )
-    })?;
-    t.finish()?;
+    };
+    Ok(Opening {
+        transcript: t,
+        shape,
+        root,
+        target,
+        basis,
+    })
+}
+
+pub fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
+    let Opening {
+        mut transcript,
+        shape,
+        root,
+        target,
+        basis,
+    } = reduce(s, proof)?;
+    verifier::verify_whir(
+        &mut transcript,
+        shape.mu,
+        shape.n_lanes,
+        RATE,
+        target,
+        root,
+        &basis,
+    )?;
+    transcript.finish()?;
     Ok(())
 }
 

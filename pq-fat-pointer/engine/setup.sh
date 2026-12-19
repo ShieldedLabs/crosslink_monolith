@@ -16,15 +16,16 @@ if [[ $(git -C upstream rev-parse HEAD) != "$rev" ]]; then
     echo "Unexpected leanVM revision in engine/upstream" >&2
     exit 1
 fi
-# Flat aggregation additionally uses three existing verifier operations
-# directly. Support both a fresh checkout and the original engine patch.
-if git -C upstream apply --reverse --check ../flat.patch 2>/dev/null; then
-    echo "leanVM extensions already applied"
-    exit 0
+# flat.patch touches context lines in leanvm.patch. Check it first.
+if ! git -C upstream apply --reverse --check ../flat.patch 2>/dev/null; then
+    if ! git -C upstream apply --reverse --check ../leanvm.patch 2>/dev/null; then
+        git -C upstream apply --check ../leanvm.patch
+        git -C upstream apply ../leanvm.patch
+    fi
+    git -C upstream apply --check ../flat.patch
+    git -C upstream apply ../flat.patch
 fi
-if ! git -C upstream apply --reverse --check ../leanvm.patch 2>/dev/null; then
-    git -C upstream apply --check ../leanvm.patch
-    git -C upstream apply ../leanvm.patch
+if ! git -C upstream apply --reverse --check ../recursion.patch 2>/dev/null; then
+    git -C upstream apply --check ../recursion.patch
+    git -C upstream apply ../recursion.patch
 fi
-git -C upstream apply --check ../flat.patch
-git -C upstream apply ../flat.patch
