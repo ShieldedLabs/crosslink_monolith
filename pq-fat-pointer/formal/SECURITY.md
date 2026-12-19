@@ -145,6 +145,20 @@ the cost of replacing ideal challenges with a hash transcript.
   `linear_forms_commute_with_folding` and compares the on-demand
   differences with explicitly materialized field rows and gate products
   in `dense_step_matches_separate_fold_and_gate_evaluation`.
+* [HashRounds](HashRounds.lean) proves completeness of the honest
+  BLAKE3 sumcheck at the level of field-valued triples. For any power of
+  two rows of valid compressions or zeros, `complete` starts with a zero
+  claim and proves each round check and the last row's weighted residual.
+  The proof works for arbitrary gate weights, selectors and challenges
+  over a field of characteristic two. It accounts for low-coordinate-first
+  pairing, the first message with no stored residuals and the omission
+  of the 256 output gates from the quadratic term. The final residual uses
+  all 11,008 gates. The result stops at the folded triples. The flat
+  prover uses two further GKR layers to reduce this residual to an
+  opening of 64 slices. Proving that connection, verifying the Rust
+  implementation and proving soundness are separate obligations.
+  The Rust test `factored_round_matches_direct_polynomial` checks the
+  coefficient and update code against direct polynomial evaluation.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
   each set bit of the key (`bitSums_eq`). The first two rounds

@@ -45,7 +45,8 @@ for file in "$out"/*.olean; do
   name=${file##*/}
   modules+=("${name%.olean}")
 done
-official_lean -o "$out/Audit.olean" Audit.lean
+official_lean -o "$out/Audit.olean" Audit.lean | tee "$work/audit.log"
+python3 "$root/check-registry.py" "$work"
 # Explicit module names are essential because the proof libraries have
 # different roots. Without arguments leanchecker only selects FatPointer.
 "$bin/lake" env "$bin/leanchecker" -v "${modules[@]}"
@@ -64,7 +65,22 @@ official_lean --run Blake3Vectors.lean | diff -u "$root/blake3.tsv" -
 (cd "$root/../engine" && cargo run --release --locked --example compression_vectors) |
   official_lean --run CheckCompression.lean
 cd "$root"
-RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --manifest-path ../native-blake3/Cargo.toml --lib clean_adder_agreement
-cargo test --manifest-path ../blincs/Cargo.toml --lib wots_schedule_agrees_with_lean
-cargo test --manifest-path ../statement/Cargo.toml --test agreement
-cargo test --release --locked --manifest-path ../engine/Cargo.toml --lib agrees_with_lean
+
+# A successful cargo exit alone also permits zero matching tests.
+rust_check() {
+  local name=$1
+  shift
+  cargo test --locked "$@" -- "$name" --exact --format pretty --color never | tee "$work/rust-test"
+  if ! grep -Fxq "test $name ... ok" "$work/rust-test"; then
+    echo "Required agreement test $name did not run successfully" >&2
+    exit 1
+  fi
+}
+RUSTFLAGS='-C target-cpu=native' rust_check circuit::tests::clean_adder_agreement \
+  --release --manifest-path ../native-blake3/Cargo.toml --lib
+rust_check tests::wots_schedule_agrees_with_lean --manifest-path ../blincs/Cargo.toml --lib
+rust_check agrees_with_lean --manifest-path ../statement/Cargo.toml --test agreement
+cd ../engine
+rust_check flat::recursion::tests::unranking_agrees_with_lean --release --lib
+rust_check flat::recursion::tests::boundary_agrees_with_lean --release --lib
+rust_check flat::roster_agreement::flat_roster_agrees_with_lean --release --lib

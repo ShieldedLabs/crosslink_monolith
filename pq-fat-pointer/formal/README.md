@@ -4,7 +4,8 @@ Start with the [security results and open obligations](SECURITY.md).
 The flat and recursive engines have partial Lean proofs with explicit
 assumptions. The original gate and stake models below use Clean.
 
-Run the following from this directory with Elan and Cargo available.
+Run the following from this directory with Elan, Cargo and Python 3.11+
+available.
 The engine setup pins a separate leanVM checkout. Lake reads
 `lean-toolchain` and `lake-manifest.json` for the exact Lean and
 [Clean](https://github.com/Verified-zkEVM/clean) versions. The first build
@@ -37,9 +38,10 @@ official toolchain through Elan, copies sources and the manifest to an
 empty directory, and links only the dependency packages. It disables
 Lake's artifact cache, rebuilds every local proof library, audits the
 declarations, and explicitly names every library for kernel replay by
-`leanchecker`. The vector checks use the same fresh build. Leap is optional
-for this command. Existing local `.olean` files, Leap caches and inherited
-Lean search paths are excluded.
+`leanchecker`. The vector checks use the same fresh build. This command
+can run without Leap. It excludes existing local `.olean` files, Leap
+caches and inherited Lean search paths. By default it reuses the official
+artifacts for imported dependencies.
 
 Use `./check-agreement.sh --kernel-only` for the source rebuild, audit and
 local replay without the Rust agreement tests. Add `--replay-imports`
@@ -51,12 +53,16 @@ starting from an empty kernel environment. This can take several minutes.
 constants and theorems in all listed proof modules. It permits only
 `propext`, `Quot.sound` and `Classical.choice`. The count includes
 compiler-generated declarations. Register new proof modules in both
-`lakefile.toml` and the audit list.
+`lakefile.toml` and the audit list. [check-registry.py](check-registry.py)
+compares the Lean sources to the libraries, default build targets, audited
+names and fresh replay inputs. It excludes `.lake` and the explicitly
+listed executable scripts. A missing registration fails the check.
 
 The agreement script regenerates the small input sets and compares them
-with the checked-in TSV files before running the corresponding Rust tests.
-The larger BLAKE3 check streams the witness and gate values directly
-from Rust to Lean.
+with the checked-in TSV files. It requires each of six named Rust tests
+to run and pass, including the engine tests under the engine's Cargo
+configuration. The larger BLAKE3 check streams the witness and gate
+values directly from Rust to Lean.
 
 | File | Cases | Coverage |
 | --- | ---: | --- |
