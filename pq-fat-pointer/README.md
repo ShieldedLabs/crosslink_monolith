@@ -45,6 +45,7 @@ cargo build --release --locked
 cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 8 /tmp/b.batch /tmp/b.public
 target/release/crosslink-lean batch prove /tmp/b.batch /tmp/b.proof
 target/release/crosslink-lean batch verify /tmp/b.public /tmp/b.proof
+target/release/crosslink-lean batch verify tests/vectors/packed-1024.public tests/vectors/batch-1024.proof
 cargo test --release --locked --lib batch_guest_constraints -- --ignored
 cargo test --release --locked --test batch
 ```

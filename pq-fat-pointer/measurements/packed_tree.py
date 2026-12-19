@@ -1,4 +1,4 @@
-"""Summarize one complete sequential 'packed prove' log in postorder.
+"""Summarize one complete sequential 'packed prove' or 'batch prove' log in postorder.
 
 The critical path assumes unlimited warm workers. The per-node logs omit
 witness generation before Job.run, including the inner BLAKE3 proofs.

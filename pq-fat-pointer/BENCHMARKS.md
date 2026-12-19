@@ -7,6 +7,70 @@ child proofs and their verification after program initialization. Verify
 times are separate verifier runs with the program initialized. The release
 build uses the local CPU and leanVM log inverse rate 1.
 
+## 1,024 BLINCS-128 signatures with BLAKE3
+
+The batch prover took **189.3120 s warm** to produce one independently
+verified quorum proof, 6.08× faster than the earlier packed run on the
+same input. All 1,024 seats signed. The [public statement](lean/tests/vectors/packed-1024.public)
+is byte-for-byte identical for both guests. Each requires its own verifier.
+
+| Recursive prover | Warm | Cold | Root bytes | Warm verify | Peak RSS |
+|---|---:|---:|---:|---:|---:|
+| Packed | 1,151.5376 s | 1,151.9463 s | 336,112 | 18.30 ms | 4.32 GiB |
+| Batch | 189.3120 s | 189.6873 s | 328,528 | 19.49 ms | 4.11 GiB |
+
+[Batch log](measurements/batch-1024.txt) and [root proof](lean/tests/vectors/batch-1024.proof).
+One release run with sequential jobs. The five fresh verifier processes
+took a median 19.494 ms warm (18.461–20.633 ms) and 416.5 ms cold.
+Fixture generation and the preliminary native signature check are separate.
+The 8 GiB limit was not enforced.
+
+| Stage | Votes per job | Jobs | Mean | Slowest | Sum |
+|---|---:|---:|---:|---:|---:|
+| Leaf | 8 | 128 | 0.884 s | 1.083 s | 113.19 s |
+| Binary merge | 16 | 64 | 0.678 s | 0.835 s | 43.37 s |
+| Eight-way merge | 128 | 8 | 2.066 s | 2.231 s | 16.52 s |
+| Eight-way root | 1,024 | 1 | 2.826 s | 2.826 s | 2.83 s |
+
+Each job includes its self-check. Another 13.403 s outside these timers
+includes witness preparation. Sharing a compression proof across eight
+seats reduces leaf VM steps from 1,000,501,999 to 119,396,991. The 73
+merges take another 49,718,684 steps. The recorded jobs alone have a
+6.937 s critical path even with unlimited parallelism. Assigning each
+128-seat subtree to one worker gives 25.943 s including the root job.
+Both estimates omit preparation, startup, transport and coordination.
+This tree misses the five-second target even under these assumptions.
+
+Reproduce from this directory with the deterministic public test fixture.
+
+```sh
+cargo run --release --manifest-path statement/Cargo.toml --example fixture -- 1024 /tmp/pq-1024.batch /tmp/pq-1024.public
+python3 measurements/packed_tree.py < measurements/batch-1024.txt
+cd lean
+cargo build --locked --release
+target/release/crosslink-lean batch check /tmp/pq-1024.batch
+target/release/crosslink-lean batch prove /tmp/pq-1024.batch /tmp/batch-1024.proof
+target/release/crosslink-lean batch verify /tmp/pq-1024.public /tmp/batch-1024.proof
+target/release/crosslink-lean batch verify tests/vectors/packed-1024.public tests/vectors/batch-1024.proof
+```
+
+### Native throughput on the same signatures
+
+[Raw log](measurements/engine-1024.txt) and [commands](engine/README.md#throughput-across-1024-signatures).
+Each method made one sequential pass, direct first. Every eight signatures
+form a separate local roster with its own commitment, bitmap and quorum.
+The warm loop proves and immediately verifies all 128 groups. These are
+independent proofs. Neither run certifies the original roster as a whole.
+
+| Method | Warm | Cold | Signatures/s | Median self-check | Total bytes | Peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct | 35.9841 s | 36.0590 s | 28.46 | 12.04 ms | 76,510,720 | 510 MiB |
+| Hybrid GKR | 36.0847 s | 36.1684 s | 28.38 | 11.08 ms | 40,292,672 | 512 MiB |
+
+GKR cuts total proof bytes by 47.3%. The elapsed times differ by 0.28%,
+too little to establish a speed advantage from a single pass. Neither
+time includes a recursive merge.
+
 ## Native BLAKE3 in the execution proof
 
 [Raw results](measurements/engine-small.txt) from the [single-commitment
@@ -39,7 +103,8 @@ The GKR median is 3.62× faster than the shared-proof guest below
 and 29.6× faster than the paired packed baseline. This comparison
 includes a specialized leaf program with no child-proof verifier.
 The native formats support up to eight seats and cannot yet be joined
-by the existing recursive guest. No 1,024-signature run was attempted.
+by the existing recursive guest. The full throughput run above uses
+these formats independently.
 
 At 29.65 signatures/s the measured GKR throughput is about 20.7× below
 the earlier upstream XMSS benchmark. The comparison uses different
@@ -90,8 +155,8 @@ For 128 parallel eight-seat leaves, a five-second budget leaves 4.0243 s
 for all merges, transfer and coordination at the measured median leaf
 time. Seven binary rounds would need to average under 575 ms each with
 zero network costs. The two-child runs ranged from 0.562 to 0.699 s
-before self-checks. Child proof shapes affect the timings. There is
-no measured 1,024-seat result for this guest.
+before self-checks. Child proof shapes affect the timings. The full batch run above uses
+one binary and two eight-way merge levels.
 
 ## Packed BLAKE3 with one recursive proof
 

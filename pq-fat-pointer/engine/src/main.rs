@@ -88,10 +88,46 @@ fn prove(program: &isa::Program, batch: &Batch, gkr: bool) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// This measures throughput only. Each proof binds a distinct eight-seat
+// subroster, with its own bitmap and quorum. No native merge is implied.
+fn throughput(file: &str, method: &str, gkr: bool) -> Result<()> {
+    let cold = Instant::now();
+    BaseProver::set_low_memory(false);
+    BaseProver::init();
+    let program = guest::compile_leaf(13);
+    let batch: Batch = bincode::deserialize(&fs::read(file)?)?;
+    batch.statement().map_err(anyhow::Error::msg)?;
+    ensure!(
+        batch.rows.len().is_multiple_of(8) && batch.rows.iter().all(|s| s.signature.is_some()),
+        "expected a multiple of eight seats, all signed"
+    );
+    let mut context = batch.context.clone();
+    context.seats = 8;
+    context.bitmap = [0; 32];
+    context.bitmap[0] = 255;
+    let mut bytes = 0;
+    let start = Instant::now();
+    for rows in batch.rows.as_chunks::<8>().0 {
+        let part = Batch {
+            context: context.clone(),
+            rows: rows.to_vec(),
+        };
+        bytes += prove(&program, &part, gkr)?.len();
+    }
+    eprintln!(
+        "method={method} signatures={} independent_proofs={} sum_bytes={bytes} warm_s={:.4} cold_s={:.4}",
+        batch.rows.len(),
+        batch.rows.len() / 8,
+        start.elapsed().as_secs_f64(),
+        cold.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [method, mode, file, path] = args.as_slice() else {
-        bail!("use direct|gkr prove BATCH PROOF or direct|gkr verify PUBLIC PROOF")
+    let [method, mode, file, rest @ ..] = args.as_slice() else {
+        bail!("use direct|gkr prove BATCH PROOF, verify PUBLIC PROOF or throughput BATCH")
     };
     let gkr = match method.as_str() {
         "gkr" => true,
@@ -99,6 +135,12 @@ fn main() -> Result<()> {
         _ => bail!("choose direct or gkr"),
     };
     use_batch()?;
+    if mode == "throughput" && rest.is_empty() {
+        return throughput(file, method, gkr);
+    }
+    let [path] = rest else {
+        bail!("expected one proof path")
+    };
     let start = Instant::now();
     match mode.as_str() {
         "prove" => {

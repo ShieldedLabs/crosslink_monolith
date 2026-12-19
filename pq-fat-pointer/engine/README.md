@@ -37,6 +37,25 @@ transcript. Both use log inverse rate 1. The benchmark requires GNU
 time and alternates which method runs first. The deterministic test
 keys are public.
 
+### Throughput across 1,024 signatures
+
+Run both methods on the same deterministic fixture as the recursive prover.
+
+```sh
+cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 1024 /tmp/pq-1024.batch /tmp/pq-1024.public
+target/release/crosslink-engine direct throughput /tmp/pq-1024.batch
+target/release/crosslink-engine gkr throughput /tmp/pq-1024.batch
+```
+
+Each process initializes once and consumes consecutive groups of eight
+signed rows. Each group keeps its original vote, keys, signatures and
+stake weights. It has a local roster commitment, bitmap and quorum.
+The process proves and verifies each group sequentially, then discards
+the proof. Warm time covers this loop. Cold time also includes setup,
+file loading and checking the full input statement. The byte count sums
+all 128 proofs. Only the recursive batch prover produces a single proof
+bound to the original 1,024-seat commitment.
+
 ## What the guest does
 
 The [guest](guest/leaf.py) checks the vote binding, addresses, chain

@@ -8,6 +8,18 @@ use std::fs;
 fn batch_certificate_and_sparse_workers() -> anyhow::Result<()> {
     use_batch()?;
     init();
+
+    // Reuse the packed run's public inputs to check the full recursive
+    // certificate without reproving all 1,024 signatures in CI.
+    let mut full: pq_statement::Statement =
+        bincode::deserialize(include_bytes!("vectors/packed-1024.public"))?;
+    assert_eq!(full.context.seats, 1024);
+    assert_eq!(full.context.bitmap, [u32::MAX; 32]);
+    let root = include_bytes!("vectors/batch-1024.proof");
+    verify(&full, root)?;
+    full.context.bitmap[31] ^= 1 << 31;
+    assert!(verify(&full, root).is_err());
+
     let mut b: Batch = bincode::deserialize(include_bytes!("vectors/pair.batch"))?;
     let statement = b.statement().unwrap();
     let proof = prove(&b, 0, 2, None)?;
