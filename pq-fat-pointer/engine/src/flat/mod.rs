@@ -648,10 +648,24 @@ mod tests {
 
     #[test]
     fn active_selector_matches_dense_evaluation() {
-        let p: Vec<_> = (0..10).map(|i| F::new(3 * i + 1, 9 * i, 7)).collect();
-        let eq = eq_table_serial(&p);
-        for n in [1, 2, 63, 64, 561, 1023, 1024] {
-            assert_eq!(active_weight(&p, n), eq[..n].iter().copied().sum());
+        // Include the empty point, every prefix up through 2,048 calls,
+        // and points on the Boolean cube where a coordinate is zero or one.
+        for log in 0..=11 {
+            for point in [
+                vec![F::ZERO; log],
+                vec![F::ONE; log],
+                (0..log as u64).map(|i| F::new(i % 2, 0, 0)).collect(),
+                (0..log as u64)
+                    .map(|i| F::new(3 * i + 1, 9 * i, 7))
+                    .collect(),
+            ] {
+                let mut sum = F::ZERO;
+                for (n, v) in eq_table_serial(&point).into_iter().enumerate() {
+                    assert_eq!(active_weight(&point, n), sum, "log={log}, n={n}");
+                    sum += v;
+                }
+                assert_eq!(active_weight(&point, 1 << log), sum);
+            }
         }
     }
 }

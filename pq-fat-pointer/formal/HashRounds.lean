@@ -183,18 +183,27 @@ theorem message_eval (t : K) (s : List K) (a b delta : Column K d) :
   intro i _
   ring
 
-/-- Check each factored message in transcript order, then compare to the
-    residual computed directly on the last row of triples. -/
-def accepted (w : Gate → K) :
-    {k : ℕ} → Table K k → Column K k → (Fin k → K) → (Fin k → K) → K → Prop
-  | 0, a, _, _, _, claim => claim = residual w (a 0)
-  | k+1, a, v, s, t, claim =>
+/-- The argument to the terminal residual in `accepted`. -/
+def folded : {k : ℕ} → Table K k → (Fin k → K) → Row K
+  | 0, a, _ => a 0
+  | _+1, a, t =>
+    folded (fun i => foldRow (pair a 0 i) (pair a 1 i) (t 0)) (Fin.tail t)
+
+/-- Check each factored message in transcript order and pass the
+    terminal claim to the gate layer. -/
+def reaches (w : Gate → K) :
+    {k : ℕ} → Table K k → Column K k → (Fin k → K) → (Fin k → K) → K → K → Prop
+  | 0, _, _, _, _, claim, target => claim = target
+  | k+1, a, v, s, t, claim, target =>
     let delta : Column K k := fun i => curvature w (pair a 0 i) (pair a 1 i)
     let m := message (List.ofFn (Fin.tail s)) (pair v 0) (pair v 1) delta
     claim = check m (s 0) ∧
-      accepted w (fun i => foldRow (pair a 0 i) (pair a 1 i) (t 0))
+      reaches w (fun i => foldRow (pair a 0 i) (pair a 1 i) (t 0))
         (fun i => update (pair v 0 i) (pair v 1 i) (delta i) (t 0))
-        (Fin.tail s) (Fin.tail t) (eval m (t 0))
+        (Fin.tail s) (Fin.tail t) (eval m (t 0)) target
+
+def accepted (w : Gate → K) (a : Table K d) (v : Column K d) (s t : Fin d → K) (c : K) :=
+  reaches w a v s t c (residual w (folded a t))
 
 theorem all_rounds (two : (1 : K) + 1 = 0) (w : Gate → K)
     (a : Table K d) (v : Column K d) (s t : Fin d → K)
@@ -202,9 +211,9 @@ theorem all_rounds (two : (1 : K) + 1 = 0) (w : Gate → K)
     accepted w a v s t (mass (List.ofFn s) v) := by
   induction d with
   | zero =>
-    simp [accepted, mass, Wiring.eqWeight, hv]
+    simp [accepted, reaches, folded, mass, Wiring.eqWeight, hv]
   | succ k ih =>
-    rw [accepted]
+    rw [accepted, reaches, folded]
     dsimp only
     constructor
     · rw [message_check two, List.ofFn_succ]
@@ -220,7 +229,7 @@ theorem all_rounds (two : (1 : K) + 1 = 0) (w : Gate → K)
 
 /-- Completeness on valid compressions and zero rows, for any choices of
     weights, selectors and challenges. This is a statement about the field
-    table. It assumes the final opening supplies the folded triples. -/
+    table. It ends at the residual of the folded triples, before GKR. -/
 theorem complete (two : (1 : K) + 1 = 0) (w : Gate → K) (a : Table K d)
     (s t : Fin d → K) (h : ∀ i, initial (a i)) : accepted w a 0 s t 0 := by
   have ok := all_rounds two w a 0 s t (fun i => initial_outputs _ (h i))

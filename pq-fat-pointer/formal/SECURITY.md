@@ -153,12 +153,31 @@ the cost of replacing ideal challenges with a hash transcript.
   over a field of characteristic two. It accounts for low-coordinate-first
   pairing, the first message with no stored residuals and the omission
   of the 256 output gates from the quadratic term. The final residual uses
-  all 11,008 gates. The result stops at the folded triples. The flat
-  prover uses two further GKR layers to reduce this residual to an
-  opening of 64 slices. Proving that connection, verifying the Rust
-  implementation and proving soundness are separate obligations.
+  all 11,008 gates. The result stops at the folded triples.
   The Rust test `factored_round_matches_direct_polynomial` checks the
   coefficient and update code against direct polynomial evaluation.
+* [HashSelector](HashSelector.lean) proves `active_mass`, the low-bit
+  scan for the IV selector on active calls. It includes the full cube,
+  the zero prefix and every intermediate length. `projection` proves
+  that folding the triples is equivalent to evaluating the same linear
+  forms on the 11,904 folded bits and the folded IV selector, given those
+  formulas for each row. The Rust test
+  `active_selector_matches_dense_evaluation` checks every prefix up to
+  2,048 rows at Boolean and extension-field points.
+* [HashLayers](HashLayers.lean) connects the honest BLAKE3 claim to both
+  layers of [gkr.rs](../engine/src/gkr.rs). `Layer.complete` proves
+  the call reduction reaches a claim that agrees with the 14-round gate
+  reduction, the combined wire and memory claim, and the eight-round
+  reduction to 64 slices. It accounts for both zero-padded tables,
+  the gate weight on the first and third coordinates, the IV constant,
+  the two memory limbs and the low-bit-first pairing of whole blocks.
+  The hypothesis supplies per-row linear formulas. The model defines
+  the transpose by sums of coefficients. The Rust reverse pass, the
+  encoding of field elements, binding the supplied slices to the
+  commitment and soundness remain separate obligations. The test
+  `both_layers_match_direct_wires_and_slices` checks the actual Rust
+  transpose and transcript against direct sums for arbitrary field
+  inputs with three choices each of selector and batching challenge.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
   each set bit of the key (`bitSums_eq`). The first two rounds

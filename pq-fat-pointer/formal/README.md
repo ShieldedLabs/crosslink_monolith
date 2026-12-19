@@ -59,7 +59,7 @@ names and fresh replay inputs. It excludes `.lake` and the explicitly
 listed executable scripts. A missing registration fails the check.
 
 The agreement script regenerates the small input sets and compares them
-with the checked-in TSV files. It requires each of six named Rust tests
+with the checked-in TSV files. It requires each of eight named Rust tests
 to run and pass, including the engine tests under the engine's Cargo
 configuration. The larger BLAKE3 check streams the witness and gate
 values directly from Rust to Lean.
@@ -185,8 +185,20 @@ lake build Compression
 These theorems are relative to the stated word-level schedule. The live
 comparison checks selected executions of the optimized Rust code.
 Separate obligations include the schedule of calls made by BLINCS,
-padding and domain flags, the commitment to the bits and the reduction
-of the gate equations to a field evaluation.
+padding and domain flags, and the commitment to the bits.
+
+## From compression gates to 64 slices
+
+[HashRounds.lean](HashRounds.lean) proves that valid compression rows
+and zero rows start at a zero claim and satisfy the factored BLAKE3
+sumcheck at every round. [HashSelector.lean](HashSelector.lean) relates
+the folded triples to the active-row selector and the folded input,
+output and carry bits. [HashLayers.lean](HashLayers.lean) proves
+`FatPointer.HashRounds.Layer.complete` for the two further GKR layers.
+The verifier checks the last claim using 64 field values, one per lane.
+This theorem assumes that the given linear forms evaluate to the
+specified triples on every row. It concerns honest field arithmetic.
+The proof does not cover the Rust reverse pass or WHIR authentication.
 
 ## Flat and recursive protocols
 

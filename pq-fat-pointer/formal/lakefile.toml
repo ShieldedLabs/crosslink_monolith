@@ -5,6 +5,7 @@ defaultTargets = [
   "FlatRoster", "Wiring", "WhirRows", "Security", "Encoding", "LinkSecurity",
   "Terminal", "WireGuard", "Binding", "Folds", "PackedIO", "Assurance",
   "Unrank", "Buckets", "GroupedWiring", "Compression", "LinearWires", "HashRounds",
+  "HashSelector", "HashLayers",
 ]
 
 [leanOptions]
@@ -36,6 +37,12 @@ name = "LinearWires"
 
 [[lean_lib]]
 name = "HashRounds"
+
+[[lean_lib]]
+name = "HashSelector"
+
+[[lean_lib]]
+name = "HashLayers"
 
 [[lean_lib]]
 name = "Recursion"
