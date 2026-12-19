@@ -137,7 +137,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Snapshot.** The proof-of-work block a trailing finality certificate finalizes: the parent of the first header it carries. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `snapshot_block_hash`.
 
-**Sticky fork choice.** A node switches to a chain only if it contains the node's local finality and has more work than its best chain. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
+**Sticky fork choice.** A node applies Zcash fork choice only to eligible chains that contain the node's local finality. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
 
 **Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 

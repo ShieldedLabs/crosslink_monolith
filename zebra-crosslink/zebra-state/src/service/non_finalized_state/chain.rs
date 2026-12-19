@@ -2,7 +2,6 @@
 //! starting at the finalized tip.
 
 use std::{
-    cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::{Deref, DerefMut, RangeInclusive},
     sync::Arc,
@@ -438,11 +437,8 @@ impl Chain {
 
     /// Is the internal state of `self` the same as `other`?
     ///
-    /// [`Chain`] has custom [`Eq`] and [`Ord`] implementations based on proof of work,
-    /// which are used to select the best chain. So we can't derive [`Eq`] for [`Chain`].
-    ///
-    /// Unlike the custom trait impls, this method returns `true` if the entire internal state
-    /// of two chains is equal.
+    /// Chain equality compares work and tip identity. This method also checks
+    /// the entire internal state of both chains.
     ///
     /// If the internal states are different, it returns `false`,
     /// even if the blocks in the two chains are equal.
@@ -3079,97 +3075,12 @@ impl UpdateWith<(ValueBalance<NegativeAllowed>, Height, usize)> for Chain {
     }
 }
 
-impl Ord for Chain {
-    /// Chain order for the [`NonFinalizedState`][1]'s `chain_set`.
-    ///
-    /// Chains with higher cumulative Proof of Work are [`Ordering::Greater`],
-    /// breaking ties using the tip block hash.
-    ///
-    /// Despite the consensus rules, Zebra uses the tip block hash as a
-    /// tie-breaker. Zebra blocks are downloaded in parallel, so download
-    /// timestamps may not be unique. (And Zebra currently doesn't track
-    /// download times, because [`Block`](block::Block)s are immutable.)
-    ///
-    /// This departure from the consensus rules may delay network convergence,
-    /// for as long as the greater hash belongs to the later mined block.
-    /// But Zebra nodes should converge as soon as the tied work is broken.
-    ///
-    /// "At a given point in time, each full validator is aware of a set of candidate blocks.
-    /// These form a tree rooted at the genesis block, where each node in the tree
-    /// refers to its parent via the hashPrevBlock block header field.
-    ///
-    /// A path from the root toward the leaves of the tree consisting of a sequence
-    /// of one or more valid blocks consistent with consensus rules,
-    /// is called a valid block chain.
-    ///
-    /// In order to choose the best valid block chain in its view of the overall block tree,
-    /// a node sums the work ... of all blocks in each valid block chain,
-    /// and considers the valid block chain with greatest total work to be best.
-    ///
-    /// To break ties between leaf blocks, a node will prefer the block that it received first.
-    ///
-    /// The consensus protocol is designed to ensure that for any given block height,
-    /// the vast majority of nodes should eventually agree on their best valid block chain
-    /// up to that height."
-    ///
-    /// <https://zips.z.cash/protocol/protocol.pdf#blockchain>
-    ///
-    /// # Correctness
-    ///
-    /// `Chain::cmp` is used in a `BTreeSet`, so the fields accessed by `cmp` must not have
-    /// interior mutability.
-    ///
-    /// `cmp` returns [`Ordering::Equal`] only when both the cumulative work and
-    /// the tip hash match. The [`NonFinalizedState::chain_set`][2] is a
-    /// `BTreeSet<Arc<Chain>>`, so an attempt to insert a chain that compares
-    /// equal to an existing entry is a no-op rather than a process-fatal panic.
-    /// Callers that need to replace such a chain must remove the existing entry
-    /// first.
-    ///
-    /// [1]: super::NonFinalizedState
-    /// [2]: super::NonFinalizedState::chain_set
-    fn cmp(&self, other: &Self) -> Ordering {
-        if self.partial_cumulative_work != other.partial_cumulative_work {
-            self.partial_cumulative_work
-                .cmp(&other.partial_cumulative_work)
-        } else {
-            let self_hash = self
-                .blocks
-                .values()
-                .last()
-                .expect("always at least 1 element")
-                .hash;
-
-            let other_hash = other
-                .blocks
-                .values()
-                .last()
-                .expect("always at least 1 element")
-                .hash;
-
-            // This comparison is a tie-breaker within the local node, so it does not need to
-            // be consistent with the ordering on `ExpandedDifficulty` and `block::Hash`.
-            self_hash.0.cmp(&other_hash.0)
-        }
-    }
-}
-
-impl PartialOrd for Chain {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 impl PartialEq for Chain {
-    /// Chain equality for [`NonFinalizedState::chain_set`][1], using proof of
-    /// work, then the tip block hash as a tie-breaker.
-    ///
-    /// Two chains with the same cumulative work and tip hash are equal; the
-    /// `chain_set` uses this to keep tip hashes unique.
-    ///
-    /// [1]: super::NonFinalizedState::chain_set
+    /// A duplicate tip on the same work is the same chain. Only the owning
+    /// non-finalized state knows which of two distinct tied tips arrived first.
     fn eq(&self, other: &Self) -> bool {
-        self.partial_cmp(other) == Some(Ordering::Equal)
+        self.partial_cumulative_work == other.partial_cumulative_work
+            && self.tip_block().map(|b| b.hash) == other.tip_block().map(|b| b.hash)
     }
 }
 

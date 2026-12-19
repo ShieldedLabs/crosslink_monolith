@@ -5163,3 +5163,92 @@ mod staking_signature {
         assert!(check(&tx_with(None)).is_ok());
     }
 }
+
+/// The mempool asks the state about a transaction's nullifiers and anchors before any of its
+/// signature, proof or script checks start, so a transaction the state rejects never costs them
+/// (upstream Zebra's GHSA-2wx4-g5cf-32pf). Here the transaction's only input fails its script, and
+/// the state's answer is held back: the verification must wait for the state rather than fail on
+/// the script, and fail on the script once the state has answered.
+#[tokio::test]
+async fn mempool_request_checks_the_state_before_its_scripts() {
+    let mut state: MockService<_, _, _, _> = MockService::build().for_prop_tests();
+    let verifier = MempoolTxVerifier::new_for_tests(&Network::Mainnet, state.clone());
+
+    let height = NetworkUpgrade::Canopy
+        .activation_height(&Network::Mainnet)
+        .expect("Canopy activation height is specified");
+    let fund_height = (height - 1).expect("fake source fund block height is too small");
+
+    // A standard P2SH spend whose redeem script is OP_FALSE: it passes the mempool's standardness
+    // gate, which runs before the state check, and fails in the script interpreter.
+    const OP_FALSE: u8 = 0x00;
+    let mut p2sh_lock_bytes = vec![0xa9, 0x14];
+    // HASH160([OP_FALSE]) = RIPEMD160(SHA256([0x00])).
+    p2sh_lock_bytes.extend_from_slice(&[
+        0x9f, 0x7f, 0xd0, 0x96, 0xd3, 0x7e, 0xd2, 0xc0, 0xe3, 0xf7, 0xf0, 0xcf, 0xc9, 0x24, 0xbe,
+        0xef, 0x4f, 0xfc, 0xeb, 0x68,
+    ]);
+    p2sh_lock_bytes.push(0x87);
+    let previous_outpoint = transparent::OutPoint { hash: Hash([2u8; 32]), index: 0 };
+    let previous_utxo = transparent::Utxo::new(
+        transparent::Output {
+            value: Amount::try_from(10001).expect("valid amount"),
+            lock_script: transparent::Script::new(&p2sh_lock_bytes),
+        },
+        fund_height,
+        false,
+    );
+    let tx = Transaction::V4 {
+        inputs: vec![transparent::Input::PrevOut {
+            outpoint: previous_outpoint,
+            unlock_script: transparent::Script::new(&[0x01, OP_FALSE]),
+            sequence: 0,
+        }],
+        outputs: vec![transparent::Output {
+            value: Amount::try_from(1).expect("valid amount"),
+            lock_script: transparent::Script::new(&[0]),
+        }],
+        lock_time: LockTime::unlocked(),
+        expiry_height: height,
+        joinsplit_data: None,
+        sapling_shielded_data: None,
+    };
+
+    let state_answers = tokio::spawn(async move {
+        state
+            .expect_request(zebra_state::Request::UnspentBestChainUtxo(previous_outpoint))
+            .await
+            .expect("verifier should ask the state for the spent output")
+            .respond(zebra_state::Response::UnspentBestChainUtxo(Some(previous_utxo)));
+
+        // Held back, so the test can see whether anything finishes without it.
+        state
+            .expect_request_that(|req| {
+                matches!(req, zebra_state::Request::CheckBestChainTipNullifiersAndAnchors(_))
+            })
+            .await
+            .expect("verifier should ask the state about nullifiers and anchors")
+    });
+
+    let verification = verifier.oneshot(MempoolRequest { transaction: tx.into(), height });
+    tokio::pin!(verification);
+
+    let early = timeout(std::time::Duration::from_secs(2), &mut verification).await;
+    assert!(early.is_err(), "the verification must wait for the state, got: {early:?}");
+
+    state_answers
+        .await
+        .expect("the state task completes")
+        .respond(zebra_state::Response::ValidBestChainTipNullifiersAndAnchors);
+
+    // A script failure comes back through the async checks as a `zebra_script::Error`, which the
+    // conversion to `TransactionError` does not know, as in the block tests above.
+    let result = timeout(test_timeout(), verification).await.expect("the verification completes");
+    assert_eq!(
+        result,
+        Err(TransactionError::InternalDowncastError(
+            "downcast to known transaction error type failed, original error: ScriptInvalid".to_string()
+        )),
+        "the script fails once the state has answered"
+    );
+}

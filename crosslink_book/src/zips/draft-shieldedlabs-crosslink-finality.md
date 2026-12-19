@@ -820,8 +820,7 @@ The notation $\preceq$, $\mathrm{lca}$, $\mathsf{prune}_k$, $\mathsf{LF}$ and $\
 as defined under Terminology. Blocks $a$ and $b$ conflict when neither $a \preceq b$ nor
 $b \preceq a$.
 
-- A chain is identified by its tip block. $\mathsf{work}(C)$ is the total work of chain $C$
-  [^protocol]. $\mathsf{height}(a)$ is the height of block $a$.
+- A chain is identified by its tip block. $\mathsf{height}(a)$ is the height of block $a$.
 - $\mathsf{fin}$ is the node's local finality. $\mathit{best}$ is its best chain.
 - A chain is eligible if all of its blocks are valid and none of them is not yet determinable (see
   Validity of proof-of-work blocks).
@@ -831,28 +830,16 @@ $b \preceq a$.
 Rule F1. A node MUST hold $\mathit{best}$ and $\mathsf{fin}$ with
 $\mathsf{fin} \preceq \mathit{best}$ at all times.
 
-Rule F2. When an eligible chain $\mathit{new}$ comes into view, the node switches to it if and only
-if
+Rule F2. A node MUST determine $\mathit{best}$ exclusively by applying the Zcash fork-choice
+rules (§ 3.3 ‘The Block Chain’ [^protocol-blockchain]) to the set of eligible chains $C$ satisfying
 
-$$\mathsf{fin} \preceq \mathit{new} \quad \text{and} \quad \mathsf{work}(\mathit{new}) > \mathsf{work}(\mathit{best}).$$
+$$\mathsf{fin} \preceq C.$$
 
-A chain of equal work does not displace $\mathit{best}$: between chains of equal work a node keeps
-the one it saw first, as Zcash nodes do [^protocol]. In words, the node never follows a chain that
-excludes $\mathsf{fin}$ and never follows one with no more work than its own. Before activation
-$\mathsf{fin}$ has no value, and the condition $\mathsf{fin} \preceq \mathit{new}$ holds of every
-chain.
+Before activation, $\mathsf{fin}$ has no value and this condition holds for every chain.
+The reorganization limit that Zcash nodes enforce still applies (see BFT finality).
 
-Rule F3. A BFT decision does not change $\mathit{best}$ directly. It can change the block that a fat
-pointer names, and so the candidate of a chain (Local finality).
-
-By F1 and F2, $\mathit{best}$ is the chain with the most work among the eligible chains that contain
-$\mathsf{fin}$. A chain that contains the present $\mathsf{fin}$ contained every earlier one, so it
-was eligible earlier, and the pairwise rule selects the greatest of them. The result depends on
-$\mathsf{fin}$, which is the node's own memory, so two nodes that see the same chains in a different
-order can end on different chains until the chain that contains both their local finalities has more
-work. The reorganization limit that Zcash nodes enforce applies on top of F2: a node does not switch
-to a chain that forks deeper below its tip than the limit allows, whatever F2 says, and this ZIP
-does not change that limit (see BFT finality).
+Each node applies F2 using its own $\mathsf{fin}$. Two nodes that see the same chains in a
+different order can reach different local finalities and choose different best chains.
 
 ### Local finality
 
@@ -923,8 +910,8 @@ Let $\sigma = 4$, let $P_n$ be the block at height $n$ of one chain, and let $\m
 Suppose a lighter branch $A$ carries a fat pointer that moves $\mathsf{fin}$ past the fork point,
 and a heavier branch $B$ does not. A node that processes $A$ first sets $\mathsf{fin}$ on $A$ and
 then refuses $B$. A node that processes $B$ first keeps $\mathsf{fin}$ at or below the fork point
-and switches to $A$ once $A$ has more work. Under Linearity no later snapshot is on $B$ past the
-fork point.
+and switches to $A$ when the Zcash fork-choice rules select $A$. Under Linearity no later
+snapshot is on $B$ past the fork point.
 
 ### Linearity and proof-of-work reorganizations
 
@@ -991,7 +978,7 @@ decided TFC, and the snapshots of decided TFCs lie on one chain.
 
 Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whether or not it is
 $\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it contains $\mathsf{fin}$,
-so it is eligible by F2, and the node switches to it by work alone.
+so F2 allows the node to consider it under the Zcash fork-choice rules.
 
 | Quantity | Defined by | Kind |
 |---|---|---|
@@ -1294,10 +1281,12 @@ alone could give honest nodes conflicting local finalities.
 
 ## Rationale for fork choice and local finality
 
-The BFT chain only raises a floor, and only to blocks the node's own work-selected chain has
-$\sigma$ deep, so a BFT decision never causes a switch, and proof of work keeps choosing the chain
-above the floor. A node whose finality excludes a heavier chain does not follow it, and gives up its
-own liveness for as long as that chain dominates; in exchange a subverted BFT protocol can choose
+Under F2, a BFT decision cannot directly change $\mathit{best}$. Receiving a missing TFC can
+make a chain eligible (see Determinability). The node then applies the same fork-choice rules.
+
+Local finality advances only to blocks the node's best chain has buried $\sigma$ deep.
+A node whose finality excludes a heavier chain gives up its own liveness for as long as that
+chain dominates. In exchange, a subverted BFT protocol can choose
 when to finalize a block that the node's chain has buried $\sigma$ deep, and nothing else. A block
 producer therefore uses nothing from the BFT chain beyond the rules of this ZIP to decide which
 proof-of-work chain to extend. Any further constraint would let an adversary that has subverted the
@@ -1321,9 +1310,6 @@ Honest nodes reach one chain through different histories, so their local finalit
 prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it
 would differ between honest validators at the same BFT height. Prefix compatibility is not enough
 for a consensus input: it needs a proof that every validator derives the same value.
-
-Between chains of equal work a node keeps the one it saw first, as Zcash nodes do, so sticky fork
-choice never switches chains on a tie.
 
 ## Rationale for voting and safety
 
@@ -1451,11 +1437,10 @@ that height derive the same roster.
 
 Liveness, in outline. The outline is not a proof.
 
-- **Proof of work.** Sticky fork choice refuses only chains that exclude $\mathsf{fin}$. By Local
-  fin-depth and Prefix Consistency, every chain that the honest hash rate extends contains every
-  honest node's $\mathsf{fin}$. A node therefore refuses the honest chain only after a failure of
-  Prefix Consistency, and while it holds, honest nodes follow the chain with the most honest work. A
-  stall of the BFT chain freezes $\mathsf{fin}$ and leaves selection above it as plain most-work.
+- **Proof of work.** F2 excludes only chains that do not contain $\mathsf{fin}$. By Local fin-depth
+  and Prefix Consistency, every chain that the honest hash rate extends contains every honest
+  node's $\mathsf{fin}$. While these properties hold, F2 excludes no such chain. A stall of the
+  BFT chain freezes $\mathsf{fin}$ and leaves Zcash fork choice above it unchanged.
 - **BFT chain.** A height decides when more than two thirds of the stake is honest, messages arrive
   within bounded Tendermint's timeouts, and a proposal exists that honest finalizers will vote for:
   one whose snapshot is $\sigma$ deep on their own best chains and strictly extends the previous
@@ -1501,7 +1486,7 @@ TODO: Link the reference implementation.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
 
-TODO: Equal-work chains are ordered by tip hash and not by first seen. The code sets $\mathsf{fin}$ on the first block that names a TFC and not at activation (L3), so it has no value until then.
+TODO: The code sets $\mathsf{fin}$ on the first block that names a TFC and not at activation (L3), so it has no value until then.
 
 TODO: The check of a fat pointer accepts a fat pointer with no signatures and round 0 against a roster of zero stake, at any BFT height and not only for the genesis TFC, where the Fat pointer rules accept only the genesis TFC's (GitHub issue #547). The node's admission of a decision from a peer refuses such a height past genesis.
 

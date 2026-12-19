@@ -361,11 +361,7 @@ graph TD
     class P5 fin
 ```
 
-The node's current chain ends at `P8`, and `fin = P5`. It switches from its current chain to a new one if and only if the following holds. A chain of equal work does not displace the current one.
-
-```text
-fin ⪯ new  and  work(new) > work(current)
-```
+The node's current chain ends at `P8`, and `fin = P5`. The node applies Zcash fork choice only to eligible chains that contain `P5`.
 
 - **`Q9`: more work, contains `fin = P5`.** Switch. Raw work-based fork choice does the same.
 - **`C9`: more work, forks at `P3`, below `fin`.** No switch, whatever C's work. Raw fork choice switches and leaves `fin` off `best`.

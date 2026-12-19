@@ -169,14 +169,21 @@ const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParamet
         ..HARNESS_PARAMETERS
     };
 
+/// The directory a restarting test's driver runs its lives in, when the caller names one; a new
+/// directory in the temp directory otherwise.
+const TEST_LIVES_DIR_ENV: &str = "CROSSLINK_TEST_LIVES_DIR";
+
 /// Runs a test file with a RESTART as lives (see `test_format`'s # Restarts): this test again, in
 /// a new process for each life, on one directory, until a life ends other than at a RESTART, whose
 /// exit code is the test's. With CROSSLINK_FUZZ_COVERAGE, each life writes its own edges and the
 /// test's are all of them; an aborting life writes them just before it aborts (TEST_BEFORE_ABORT).
 fn run_lives(bytes: &[u8]) -> ! {
     use zebra_crosslink::test_format::{read_life_carry, TEST_LIFE_DIR_ENV};
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    let dir = std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()));
+    // The fuzzer names the directory, so it can delete one whose driver it killed.
+    let dir = std::env::var_os(TEST_LIVES_DIR_ENV).map(PathBuf::from).unwrap_or_else(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()))
+    });
     std::fs::create_dir_all(&dir).expect("the lives directory creates");
     let exe = std::env::current_exe().expect("the test binary path");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -1658,30 +1665,13 @@ fn crosslink_test_basic_finality() {
     );
     let n = 18; // TODO: this fails with higher numbers due to block verification
     let mut pow = vec![gen.tip.clone()];
-    let _side: Vec<Arc<Block>> = vec![];
-    let mut genb = gen.clone();
-    let mut side_gen = None;
-    for i2 in 1..n+1 {
-        if i2 == 2 {
-            side_gen = Some(genb.clone());
-            pow.push(genb.next_block(&miner_addr2));
+    for i in 1..=n {
+        // pow[2] and pow[3] extend the same parent.
+        pow.push(if i == 2 {
+            gen.clone().next_block(&miner_addr2)
         } else {
-            pow.push(gen.next_block(&miner_addr));
-        }
-        genb = gen.clone()
-    }
-
-    // pow[2] and pow[3] are siblings of equal work, and the fork choice breaks that tie on the
-    // greater tip hash (Chain::cmp). The checks below expect pow[3] to win. Block hashes move with
-    // anything in the coinbase, so pick a side miner that makes pow[2] lose instead of relying on
-    // how the hashes happen to fall.
-    let mut side_miner_byte = 1u8;
-    while pow[2].hash().0 > pow[3].hash().0 {
-        side_miner_byte += 1;
-        let side_miner = zcash_keys::address::Address::Transparent(
-            zcash_transparent::address::TransparentAddress::PublicKeyHash([side_miner_byte; 20]),
-        );
-        pow[2] = side_gen.clone().expect("pow[2] is the side block").next_block(&side_miner);
+            gen.next_block(&miner_addr)
+        });
     }
 
     // Nothing above `pow[0]` (which `bonded_start` loaded) is loaded yet, so every one of these
@@ -1696,9 +1686,9 @@ fn crosslink_test_basic_finality() {
         tf.push_instr_load_pow(&pow[i], 0);
 
         for i2 in 0..n {
-            // `pow[2]` and `pow[3]` are the two children of `pow[1]`, and the fork choice takes
-            // `pow[3]`, so `pow[2]` is off the best chain from the moment its sibling arrives.
-            let finality = if i2 > i || (i2 == 2 && i >= 3) {
+            // pow[2] wins the tie. Only pow[4] gives pow[3]'s branch more work.
+            let off_best = (i2 == 3 && i == 3) || (i2 == 2 && i >= 4);
+            let finality = if i2 > i || off_best {
                 Some(TFLBlockFinality::CantBeFinalized)
             } else {
                 Some(TFLBlockFinality::NotYetFinalized)
@@ -1728,8 +1718,8 @@ fn crosslink_test_basic_finality() {
         let bft = next_signed_pos(pos_h, fat_ptr, &window);
         push_decided_pos(&mut tf, &bft, 0);
 
-        // A decision alone moves nothing (Rule F3 of the Trailing Finality ZIP): `fin` follows `candidate(bc_best)`,
-        // so the chain has to cite the decision before the blocks below its snapshot are final.
+        // Under Rule L1 of the Trailing Finality ZIP, `fin` follows `candidate(bc_best)`.
+        // The best chain must cite the decision for its snapshot to advance local finality.
         // These blocks sit above `pow[n]`, so they change none of the expectations below.
         gen.next_block(&miner_addr);
         tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &bft.0.fat_ptr), 0);
@@ -2167,9 +2157,9 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     let bft = next_signed_pos(pos_h, fat_ptr, &pow[10..13]);
     push_decided_pos(&mut tf, &bft, 0);
 
-    // The next block cites that decision. The decision alone finalizes nothing (Rule F3
-    // of the Trailing Finality ZIP): `fin` reaches pow[9] only once the best chain carries the fat pointer, and it is
-    // `fin` that the fork below has to conflict with.
+    // The next block cites that decision. Under Rule L1 of the Trailing Finality ZIP,
+    // `fin` reaches pow[9] only once the best chain carries the fat pointer.
+    // The fork below must conflict with `fin`.
     gen.next_block(&miner_addr);
     pow.push(point_tip_at_bft(&mut gen, &bft.0.fat_ptr));
     tf.push_instr_load_pow(pow.last().unwrap(), 0);
@@ -3500,15 +3490,12 @@ fn crosslink_check_pos_answers_without_storing() {
 
 /// Which block is the tip, not just how long the chain is.
 ///
-/// Of two siblings with equal work the node's tip is the one with the greater hash, whichever
-/// arrived first (`Chain::cmp` in zebra-state). That departs from the protocol, which prefers the
-/// block received first; upstream zebra changed to first-received in PR 11341, which this fork
-/// does not have. This pins what the node does today, in both arrival orders, so the day the tie
-/// rule changes this fails and says so.
+/// The node keeps the first eligible tip on equal work in either hash order.
+/// Restoring a saved tie must preserve that choice.
 ///
 /// A block the node mines itself is named by the slot it was mined into.
 #[test]
-fn crosslink_pow_tip_by_hash() {
+fn crosslink_pow_tip_first_seen() {
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
 
@@ -3527,15 +3514,13 @@ fn crosslink_pow_tip_by_hash() {
         let ours = gen.next_block(&miner);
         let theirs = sibling_gen.next_block(&other_miner);
         let (lesser, greater) = if ours.hash().0 < theirs.hash().0 { (&ours, &theirs) } else { (&theirs, &ours) };
-        if greater_arrives_first {
-            tf.push_instr_load_pow(greater, 0);
-            tf.push_instr_load_pow(lesser, 0);
-        } else {
-            tf.push_instr_load_pow(lesser, 0);
-            tf.push_instr_load_pow(greater, 0);
-        }
-        tf.push_instr_expect_pow_tip(&greater.hash(), 0);
-        tf.push_instr_expect_pow_tip(&lesser.hash(), SHOULD_FAIL);
+        let (first, second) = if greater_arrives_first { (greater, lesser) } else { (lesser, greater) };
+        tf.push_instr_load_pow(first, 0);
+        tf.push_instr_load_pow(second, 0);
+        tf.push_instr_expect_pow_tip(&first.hash(), 0);
+        tf.push_instr_expect_pow_tip(&second.hash(), SHOULD_FAIL);
+        tf.push_instr_restart(false);
+        tf.push_instr_expect_pow_tip(&first.hash(), 0);
 
         // more work ends the tie: a block on our branch makes it the best chain either way
         let heavier = gen.next_block(&miner);
@@ -4516,8 +4501,8 @@ fn diagram_scene_3(bonded: bool, fork_flags: u32) -> (TF, Vec<Arc<Block>>, Vec<A
     pow.push(point_tip_at_bft(&mut gen, &bft1.0.fat_ptr));
     tf.push_instr_load_pow(pow.last().unwrap(), 0);
 
-    // Snapshot P5. Everything after this conflicts with it. P9 cites it: a decision alone
-    // moves nothing (Rule F3 of the Trailing Finality ZIP), so without the citation `fin` would stop at P4.
+    // Snapshot P5. Everything after this conflicts with it. Without P9's citation,
+    // `fin` would stop at P4 under Rule L1 of the Trailing Finality ZIP.
     let bft2 = diagram_next_pos(bonded, pos_h, fat_ptr, &pow[5..8]);
     diagram_push_pos(bonded, &mut tf, &bft2);
     gen.next_block(&miner_addr);

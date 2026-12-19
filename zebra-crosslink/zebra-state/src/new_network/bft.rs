@@ -2781,9 +2781,10 @@ impl BftRunner {
     /// which checks it gets and how some outcomes are answered (`Admission`); they run as one
     /// pipeline, and nothing is written until they pass. Then its row is written, it is applied to
     /// the chain in one step (`apply_decision`), and its tip published. A row that cannot be
-    /// written refuses the decision with nothing applied; it is taken when it comes again. Its
-    /// snapshot is not finalized here: a decision only moves the final snapshot (Rule F3 of the Trailing Finality ZIP). Only an
-    /// import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
+    /// written refuses the decision with nothing applied; it is taken when it comes again.
+    /// A decision can advance the BFT-final snapshot (Rule B1 of the Trailing Finality ZIP).
+    /// Local finality advances through the best chain under Rule L1.
+    /// Only an import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
     /// Tenderlink follows the published tip instead. Tenderlink's own decision can still panic
     /// here on a broken internal invariant; a conflict, block-rule failure or signature failure
     /// is reported, never a halt or a crash.
