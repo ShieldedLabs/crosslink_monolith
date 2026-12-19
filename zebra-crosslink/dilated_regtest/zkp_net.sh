@@ -261,10 +261,11 @@ run() {
     fi
   done
   # The nodes' final state, asked of all nodes at once to keep teardown short.
-  for n in $NODES; do ( echo "$(tip $n) $(fin $n)" > "$RUN/final$n" ) & done; wait
+  # A bare wait would also wait for the memory sampler, which never ends.
+  Q=""; for n in $NODES; do ( echo "$(tip $n) $(fin $n)" > "$RUN/final$n" ) & Q="$Q $!"; done; wait $Q
   for n in $NODES; do read -r T[$n] F[$n] < "$RUN/final$n"; done
   lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
-  for n in $NODES; do ( hash_at $n "$lo" > "$RUN/hash$n" ) & done; wait
+  Q=""; for n in $NODES; do ( hash_at $n "$lo" > "$RUN/hash$n" ) & Q="$Q $!"; done; wait $Q
   for n in $NODES; do H[$n]=$(cat "$RUN/hash$n"); done
   kill $SAMPLER 2>/dev/null; SAMPLER=""
   stop_dir "$RUN"; trap - EXIT
