@@ -114,6 +114,39 @@ the cost of replacing ideal challenges with a hash transcript.
   The proof of the count and these algebraic lemmas use separate models.
   Connecting all of them to the actual transcript reader remains open.
 
+## Interactive BLAKE3 compression check
+
+Fix the entire Boolean witness table **before** the verifier samples any
+of these challenges. Suppose at least one active row has an incorrect
+carry tape or digest for its padded compression input. Under independent
+uniform challenges in a characteristic-two field of size q, and given
+the **exact 64 final slices of that table**, the probability that the
+arithmetic reduction accepts is at most **(11,055 + 3d) / q**.
+Here d is the logarithm of the padded call count.
+
+| Step | Why an incorrect claim can survive | Error contribution |
+| --- | --- | ---: |
+| [Gate powers](HashBinding.lean) | At least one nonzero residual in 11,008 gates gives a nonzero polynomial of degree at most 11,007. | 11,007 / q |
+| [Row selector](HashBinding.lean) | The residuals across the rows are evaluated at d coordinates. | d / q |
+| [Call sumcheck](HashProtocol.lean) | A checked quadratic is fixed before each fresh challenge. | 2d / q |
+| [Gate reduction](HashProtocol.lean) | Fourteen rounds reduce 16,384 padded gates to one triple. | 28 / q |
+| [Joint claim](HashSoundness.lean) | A false terminal product requires a different triple. Its three coordinates and the two memory limbs are batched at a fresh scalar. | 4 / q |
+| [Word reduction](HashSoundness.lean) | Eight rounds reduce the 256 padded words to 64 slices. | 16 / q |
+
+`HashRounds.Soundness.interactive` counts all accepting paths for
+adaptive prover messages. The memory query comes after the triple and
+before the two limbs. Any wrong gate product gives different tuples
+for every one of those memory queries, so this argument adds no error
+for the four memory coordinates. It makes no independent claim about
+the correctness of the memory limbs. `full_size` specializes the count
+to d ≤ 20 and q = 2^192, giving **11,115 / 2^192**.
+
+This is a component bound in the interactive model. The verifier still
+needs to authenticate the slices. The calculation excludes the link
+check, commitment scheme, Fiat–Shamir, implementation errors and the
+connection from the padded inputs to BLINCS-128. It does not give a
+security level for a fat pointer.
+
 ## Other checked components
 
 * [Unrank](Unrank.lean) proves that the four greedy WOTS rank selections
@@ -173,8 +206,8 @@ the cost of replacing ideal challenges with a hash transcript.
   the two memory limbs and the low-bit-first pairing of whole blocks.
   The hypothesis supplies per-row linear formulas. The model defines
   the transpose by sums of coefficients. The Rust reverse pass, the
-  encoding of field elements, binding the supplied slices to the
-  commitment and soundness remain separate obligations. The test
+  encoding of field elements and binding the supplied slices to the
+  commitment remain separate obligations. The test
   `both_layers_match_direct_wires_and_slices` checks the actual Rust
   transpose and transcript against direct sums for arbitrary field
   inputs with three choices each of selector and batching challenge.

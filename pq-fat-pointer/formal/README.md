@@ -223,6 +223,15 @@ random sample. This is an exhaustive comparison of the binary
 coefficients for these implementations. It does not certify the
 compiler or prove Rust linearity on arbitrary inputs.
 
+[HashBinding.lean](HashBinding.lean) proves that a bad active compression
+gives a nonzero gate residual and bounds the two initial batching steps.
+[HashProtocol.lean](HashProtocol.lean) models adaptive messages with a
+tree whose next message can depend on the challenges already seen.
+[HashSoundness.lean](HashSoundness.lean) counts accepting paths through
+both message formats, the gate triple check and the joint memory claim.
+The theorem assumes exact access to the final slices. See the
+[interactive bound and its scope](SECURITY.md#interactive-blake3-compression-check).
+
 ## Flat and recursive protocols
 
 [SECURITY.md](SECURITY.md) gives the conditional correctness and soundness

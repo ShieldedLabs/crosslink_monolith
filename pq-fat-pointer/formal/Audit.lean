@@ -15,6 +15,9 @@ import HashRounds
 import HashSelector
 import HashLayers
 import FieldWires
+import HashBinding
+import HashProtocol
+import HashSoundness
 import Security
 import Encoding
 import WhirRows
@@ -32,7 +35,7 @@ run_cmd do
     `FlatRoster, `Wiring, `WhirRows, `Security, `Encoding, `LinkSecurity,
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
     `Unrank, `Buckets, `GroupedWiring, `Compression, `LinearWires, `HashRounds, `HashSelector,
-    `HashLayers, `FieldWires]
+    `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do
