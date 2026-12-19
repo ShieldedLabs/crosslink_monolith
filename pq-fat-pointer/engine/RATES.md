@@ -111,8 +111,8 @@ column includes witness preparation and excludes verification.
 Switching to field rows at round eight trades memory for fewer packed
 lookups. For 574,464 calls, the first dense buffer holds 2,244 rows of
 11,905 field elements at 24 bytes each, or about 611 MiB compared with
-153 MiB after ten rounds. The prover releases the packed planes before
-allocating those rows. It also avoids copying about 79 MiB of signature
+153 MiB after ten rounds. This build released the packed planes before
+allocating those rows. It also avoided copying about 79 MiB of signature
 calls into a contiguous vector. These are buffer sizes. See the subsequent [full-size runs](../BENCHMARKS.md) for measured peak RSS and latency.
 
 To reproduce, build both binaries in their respective engine directories
@@ -298,7 +298,8 @@ cargo build --release --locked --example whir_geometry
 ## Combined measurements after fusing the first four rounds
 
 The [paired run](../measurements/flat-prefault-small.csv) compares
-`a1b41742` with three changes on the same laptop VM, using profile 1.
+`a1b41742` with `c958081e` on the same laptop VM, using profile 1.
+The latter build included three changes.
 
 * The BLAKE3 circuit accumulates two rounds of histograms while producing
   the bit planes. Two more rounds share a scan of each 16-call group.
@@ -343,7 +344,7 @@ used the 8 GiB address-space limit. Neither generated a 1,024-signature
 proof. The full-size signature measurements in
 [BENCHMARKS.md](../BENCHMARKS.md) still refer to the older executable.
 
-Use the height-10 fixtures from the previous section. Set `REF` to the
+Use the height-10 fixtures from the combined comparison above. Set `REF` to the
 release engine binary built at `a1b41742` with its own patches.
 
 ```sh
@@ -351,4 +352,68 @@ release engine binary built at `a1b41742` with its own patches.
 cargo build --release --locked
 ./bench-sumcheck.py --reference "$REF" --passes 30 --resources /tmp/flat-{8,16,32,64}.batch
 ./bench-sumcheck.py --jobs 5 --passes 12 --resources /tmp/flat-{8,16,32,64}.batch
+```
+
+## Reusing the packed BLAKE3 allocation
+
+For 574,464 compression calls the prover needs 8,976 packed planes
+(1,472.63 MiB) through round eight. It then needs 2,244 dense rows
+(611.45 MiB). The dense rows can overwrite the same allocation once
+the last packed read finishes. The process no longer relies on jemalloc
+returning thousands of freed buffers to the OS before allocating the
+field rows. At fewer than 256 planes, workers still allocate individual
+rows. With 561 calls per signature the switch occurs at 30 signatures.
+
+The [live commitment test](../measurements/trace-resident.csv) ran six
+alternating pairs of processes with three jobs each on the same VM under
+the 8 GiB address-space limit. Median peak RSS fell from **5.35 GiB to
+4.24 GiB** and was lower in every pair. The peak is for the entire
+process. The timing variation between runs was large enough that the
+memory saving is the more reliable result.
+
+| Synthetic operation | Jobs per build | `c958081e` median | Shared buffer median |
+| --- | ---: | ---: | ---: |
+| First BLAKE3 reduction | 6 | 997.71 ms | 988.17 ms |
+| Later BLAKE3 reductions | 12 | 1,057.76 ms | 993.90 ms |
+| First commit, reduction and opening | 6 | 2,143.04 ms | 2,082.65 ms |
+| Later commits, reductions and openings | 12 | 2,144.38 ms | 1,977.90 ms |
+
+The [example](examples/whir_geometry.rs) generates independent synthetic
+compression inputs and writes their valid witness rows to the three
+strips. It holds the WHIR commitment live during the BLAKE3 reduction.
+It checks the final gate equation with the active-row weight, records
+the block and final evaluations for comparison, and separately verifies
+the WHIR opening. The transcripts are independent. Every job matched
+the reference in both outputs, a 305,480-byte WHIR transcript and
+2,858,400 bytes of diagnostic data.
+
+`trace_us` includes the gate check and recording evaluations.
+`total_us` adds commitment and opening. Witness construction, initial
+point claims and WHIR verification are outside this timer. The exercise
+omits signatures, quorum checks and the binding between the two
+reductions. It cannot determine a full proof time, size or memory peak.
+
+[Twenty pairs of fresh processes per input](../measurements/flat-reuse-small.csv)
+also checked actual signature proofs against `c958081e`. All 160 proofs
+verified and matched byte for byte. The measurements show a small cost
+at 8 and 16 signatures. At 64 signatures, median peak RSS dropped from
+393 to 372 MiB.
+
+| Signatures | Reference prove | Updated prove | Faster pairs |
+| ---: | ---: | ---: | ---: |
+| 8 | 41.45 ms | 42.80 ms | 9/20 |
+| 16 | 76.45 ms | 78.40 ms | 10/20 |
+| 32 | 113.90 ms | 112.20 ms | 13/20 |
+| 64 | 201.85 ms | 198.20 ms | 14/20 |
+
+To reproduce, copy the updated example into a separate `c958081e`
+checkout, run setup and build the example there. Use that executable
+as `REF_GEOMETRY` in the checkout with buffer reuse. Use the engine
+from the same reference revision for `REF`.
+
+```sh
+./setup.sh
+cargo build --release --locked --bins --example whir_geometry
+./bench-geometry.py --with-trace --reference "$REF_GEOMETRY" --passes 6 --repetitions 3
+./bench-sumcheck.py --resources --reference "$REF" --passes 20 /tmp/flat-{8,16,32,64}.batch
 ```

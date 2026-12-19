@@ -67,8 +67,7 @@ impl Reduction {
 // on 64 calls at a time and its largest intermediate stays packed.
 type Pair = [u64; 2];
 
-struct Plane {
-    pairs: Vec<Pair>,
+struct PlaneSums {
     first: [F; 32],
     // Low, high and mixed products for the next interpolation. Round
     // two reuses the first four slots after round one has consumed them.
@@ -115,7 +114,7 @@ impl Histograms {
         }
     }
 
-    fn finish(mut self, pairs: Vec<Pair>) -> Plane {
+    fn finish(mut self) -> PlaneSums {
         let mut first = [F::ZERO; 32];
         let mut products = [[F::ZERO; 3]; 16];
         for (out, b) in first.as_chunks_mut::<8>().0.iter_mut().zip(&mut self.first) {
@@ -129,11 +128,7 @@ impl Histograms {
         {
             bit_sums(b, out.as_flattened_mut());
         }
-        Plane {
-            pairs,
-            first,
-            products,
-        }
+        PlaneSums { first, products }
     }
 }
 
@@ -174,19 +169,38 @@ fn transpose(values: &mut [u64; 64]) {
     }
 }
 
+// Give each worker local storage for short traces. At full size both
+// representations share one contiguous allocation instead.
+fn row_slices<'a, T: Clone + Default + Send + Sync>(
+    storage: &'a mut [T],
+    local: &'a mut Vec<Vec<T>>,
+    rows: usize,
+    width: usize,
+) -> Vec<&'a mut [T]> {
+    if storage.is_empty() {
+        *local = (0..rows)
+            .into_par_iter()
+            .map(|_| vec![T::default(); width])
+            .collect();
+        local.iter_mut().map(Vec::as_mut_slice).collect()
+    } else {
+        storage[..rows * width].chunks_exact_mut(width).collect()
+    }
+}
+
 fn planes(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
-    call_log: usize,
     zero_pad: bool,
     weights: &[F],
-) -> Vec<Plane> {
-    let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
-    (0..chunks)
+    storage: &mut [&mut [Pair]],
+) -> Vec<PlaneSums> {
+    storage
         .into_par_iter()
+        .enumerate()
         .map_init(
             || vec![0u64; USED_BITS],
-            |bits, index| {
+            |bits, (index, pairs)| {
                 for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                     *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
                     transpose(dst);
@@ -198,7 +212,6 @@ fn planes(
                     u64::MAX
                 };
                 let mut hist = Histograms::new();
-                let mut pairs = vec![[0u64; 2]; CARRY_BITS];
                 for_each_wire(bits, mask, |i, g| {
                     debug_assert_eq!(g.x & g.y, g.z);
                     if i < CARRY_BITS {
@@ -206,7 +219,7 @@ fn planes(
                         hist.add(g.x, g.y, weights[i]);
                     }
                 });
-                hist.finish(pairs)
+                hist.finish()
             },
         )
         .collect()
@@ -272,20 +285,27 @@ fn nibble_and_byte_sums(
 
 // Only accumulate challenge-independent terms in advance. The next
 // challenge is sampled from the transcript after binding each message.
-fn early_curvature(columns: &mut [Plane], weights: &[F], prefix: &[F], pairs: usize) -> Vec<F> {
+fn early_curvature(
+    columns: &mut [PlaneSums],
+    storage: &[&[Pair]],
+    weights: &[F],
+    prefix: &[F],
+    pairs: usize,
+) -> Vec<F> {
     let mut out = vec![F::ZERO; pairs];
     let products = (prefix.len() == 2).then(|| nibble_products(prefix));
     out.par_chunks_exact_mut(32 >> prefix.len())
         .zip(columns)
+        .zip(storage)
         .with_min_len(if prefix.len() == 2 { 1 } else { 8 })
-        .for_each(|(dst, column)| {
+        .for_each(|((dst, column), chunk)| {
             match prefix {
                 [] => dst.copy_from_slice(&column.first),
                 [_, _] => {
                     let products = products.as_ref().unwrap();
                     for (i, v) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                         let [p, q, a, b, c] =
-                            nibble_and_byte_sums(&column.pairs, weights, products, 16 * i);
+                            nibble_and_byte_sums(chunk, weights, products, 16 * i);
                         *v = [p, q];
                         column.products[i] = [a, b, c];
                     }
@@ -414,57 +434,60 @@ pub fn prove(
 
 const DENSE_LOG: usize = 8;
 
+// Every packed plane casts to a whole number of extension-field elements.
+// Two planes suffice for one dense row including its active-row selector.
+const PLANE_BYTES: usize = CARRY_BITS * size_of::<Pair>();
+const _: () = assert!(align_of::<Pair>() >= align_of::<F>());
+const _: () = assert!(PLANE_BYTES.is_multiple_of(size_of::<F>()));
+const _: () = assert!(2 * PLANE_BYTES >= (USED_BITS + 1) * size_of::<F>());
+
 // Each column byte holds one witness bit from eight consecutive calls.
 // leanVM folds all 64 bits of a word against the same equality weights.
 fn dense_rows(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
     point: &[F],
-) -> Vec<Vec<F>> {
+    storage: &mut [&mut [F]],
+) {
     const CHUNKS: usize = (1 << DENSE_LOG) / 8;
     let eq = eq_table_serial(point);
     let fold = primitives::bit_fold::BitFold::new(&eq);
-    (0..active.div_ceil(eq.len()))
-        .into_par_iter()
-        .map(|idx| {
-            let base = idx * eq.len();
-            let n = (active - base).min(eq.len());
-            let mut out = vec![F::ZERO; USED_BITS + 1];
-            out[..USED_BITS]
-                .par_chunks_exact_mut(64)
-                .enumerate()
-                .with_min_len(8)
-                .for_each(|(word, dst)| {
-                    let mut cols = [[0u8; 64]; CHUNKS];
-                    for (k, col) in cols[..n.div_ceil(8)].iter_mut().enumerate() {
-                        let mut input = [0u8; 64];
-                        for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                            *a = read(base + 8 * k + lane, word).to_le_bytes();
-                        }
-                        primitives::bits::bit_transpose_64bytes(&input, col);
+    storage.par_iter_mut().enumerate().for_each(|(idx, out)| {
+        let base = idx * eq.len();
+        let n = (active - base).min(eq.len());
+        out[..USED_BITS]
+            .par_chunks_exact_mut(64)
+            .enumerate()
+            .with_min_len(8)
+            .for_each(|(word, dst)| {
+                let mut cols = [[0u8; 64]; CHUNKS];
+                for (k, col) in cols[..n.div_ceil(8)].iter_mut().enumerate() {
+                    let mut input = [0u8; 64];
+                    for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        *a = read(base + 8 * k + lane, word).to_le_bytes();
                     }
-                    fold.fold_columns(&cols, dst.try_into().unwrap());
-                });
-            out[USED_BITS] = eq[..n].iter().copied().sum();
-            out
-        })
-        .collect()
+                    primitives::bits::bit_transpose_64bytes(&input, col);
+                }
+                fold.fold_columns(&cols, dst.try_into().unwrap());
+            });
+        out[USED_BITS] = eq[..n].iter().copied().sum();
+    });
 }
 
 // The polar term uses only differences of linear forms. Apply the
 // circuit to each difference once and immediately consume its products.
 // Keep just one folded witness per block instead of rereading all planes.
-fn dense_curvature(rows: &[Vec<F>], weights: &[F], pairs: usize) -> Vec<F> {
+fn dense_curvature(rows: &[&mut [F]], weights: &[F], pairs: usize) -> Vec<F> {
     let mut d = vec![F::ZERO; pairs];
     rows.par_chunks(2).zip(d.par_iter_mut()).for_each_init(
         || vec![F::ZERO; USED_BITS + 1],
         |delta, (ab, value)| {
             if let [a, b] = ab {
-                for ((v, &l), &r) in delta.iter_mut().zip(a).zip(b) {
+                for ((v, &l), &r) in delta.iter_mut().zip(a.iter()).zip(b.iter()) {
                     *v = l + r;
                 }
             } else {
-                delta.copy_from_slice(&ab[0]);
+                delta.copy_from_slice(ab[0]);
             }
             let mut acc = F192Unreduced::ZERO;
             for_each_wire(&delta[..USED_BITS], delta[USED_BITS], |i, g| {
@@ -478,14 +501,14 @@ fn dense_curvature(rows: &[Vec<F>], weights: &[F], pairs: usize) -> Vec<F> {
     d
 }
 
-fn fold_dense(rows: &mut Vec<Vec<F>>, t: F) {
+fn fold_dense(rows: &mut Vec<&mut [F]>, t: F) {
     rows.par_chunks_mut(2).for_each(|ab| {
         if let [a, b] = ab {
             for (l, &r) in a.iter_mut().zip(b.iter()) {
                 *l += t * (*l + r);
             }
         } else {
-            for v in &mut ab[0] {
+            for v in ab[0].iter_mut() {
                 *v += t * *v;
             }
         }
@@ -570,82 +593,101 @@ pub(super) fn prove_inner(
 ) -> Result<Reduced> {
     let zero_pad = block_log.is_some();
 
-    let zeros = vec![[0, 0]; CARRY_BITS];
-    let mut dense = Vec::new();
-    let mut blocks = Vec::new();
     let mut reduction = Reduction::new(
         challenge(&[]),
         (0..call_log).map(|_| challenge(&[])).collect(),
     );
-    let mut columns = planes(
-        &read,
-        active,
-        call_log,
-        zero_pad,
-        &reduction.weights[..CARRY_BITS],
-    );
-    // The witness builder checks all Boolean rows. Each starts at zero.
+    // Standalone traces repeat the final row. Store an extra plane of
+    // repetitions if space permits. Block traces share a zero plane.
+    let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
+    // At 256 planes the scratch allocation is 42 MiB. Smaller traces
+    // benefit from distributing short allocations across workers.
+    let mut storage = if zero_pad && chunks >= 256 {
+        vec![[0u64; 2]; chunks * CARRY_BITS]
+    } else {
+        Vec::new()
+    };
+    // The Boolean witness rows all start with zero residual. The same
+    // transcript and folded residuals span both representations.
     let mut values = Vec::new();
     let mut messages = Vec::with_capacity(3 * call_log);
-    for i in 0..call_log {
-        if zero_pad && i == DENSE_LOG {
-            columns.clear();
-            dense = dense_rows(&read, active, &reduction.point);
-        }
-        if block_log == Some(i) {
-            blocks = dense.clone();
-        }
-        let pairs = 1 << (call_log - i - 1);
-        let mut d = if i < 4 {
-            early_curvature(
-                &mut columns,
-                &reduction.weights[..CARRY_BITS],
-                &reduction.point,
-                pairs,
-            )
-        } else if dense.is_empty() {
-            let mut p: Vec<_> = columns.iter().map(|c| c.pairs.as_slice()).collect();
-            let pad = if zero_pad {
-                zeros.as_slice()
-            } else {
-                p[p.len() - 1]
-            };
-            p.resize((1 << call_log) / 64, pad);
-            curvature(
-                &p,
-                &reduction.weights[..CARRY_BITS],
-                &reduction.point,
-                pairs,
-                active + usize::from(zero_pad),
-            )
-        } else {
-            dense_curvature(&dense, &reduction.weights, pairs)
-        };
-        let coeff = coefficients(&reduction.selector[i + 1..], &values, &d);
+    let mut advance = |r: &mut Reduction, mut d: Vec<F>| -> Result<F> {
+        let coeff = coefficients(&r.selector[r.point.len() + 1..], &values, &d);
         let t = challenge(&coeff);
-        if !dense.is_empty() {
-            fold_dense(&mut dense, t);
-        }
-        reduction.round(coeff, t)?;
+        r.round(coeff, t)?;
         messages.extend(coeff);
-        if pairs > 1 {
+        if d.len() > 1 {
             fold_values(&values, &mut d, t);
             values = d;
         }
+        Ok(t)
+    };
+
+    // Finish every packed read before lending the same bytes to the
+    // dense rows. Only the last, repeated plane is needed for padding
+    // standalone traces. Block traces share a single zero plane.
+    {
+        let mut local = Vec::new();
+        let mut rows = row_slices(&mut storage, &mut local, chunks, CARRY_BITS);
+        let mut columns = planes(
+            &read,
+            active,
+            zero_pad,
+            &reduction.weights[..CARRY_BITS],
+            &mut rows,
+        );
+        let mut packed: Vec<_> = rows.into_iter().map(|row| &*row).collect();
+        let zeros = vec![[0, 0]; CARRY_BITS];
+        let pad = if zero_pad {
+            zeros.as_slice()
+        } else {
+            packed[packed.len() - 1]
+        };
+        packed.resize((1 << call_log) / 64, pad);
+
+        let packed_rounds = if zero_pad { DENSE_LOG } else { call_log };
+        for i in 0..packed_rounds {
+            let pairs = 1 << (call_log - i - 1);
+            let weights = &reduction.weights[..CARRY_BITS];
+            let d = if i < 4 {
+                early_curvature(&mut columns, &packed, weights, &reduction.point, pairs)
+            } else {
+                curvature(
+                    &packed,
+                    weights,
+                    &reduction.point,
+                    pairs,
+                    active + usize::from(zero_pad),
+                )
+            };
+            advance(&mut reduction, d)?;
+        }
     }
+
     let mut rows = BlockRows::default();
     if let Some(log) = block_log {
-        // The last dense row is already the evaluation at reduction.point.
-        // Drop the selector coordinate, which the embedding computes separately.
-        let mut folded = dense.pop().expect("a nonempty trace has a final row");
-        folded.truncate(USED_BITS);
+        let mut local = Vec::new();
+        let mut dense = row_slices(
+            primitives::cast_slice_mut(&mut storage),
+            &mut local,
+            active.div_ceil(1 << DENSE_LOG),
+            USED_BITS + 1,
+        );
+        // Overwrite every coordinate, including the partial row's IV selector.
+        dense_rows(&read, active, &reduction.point, &mut dense);
+        for i in DENSE_LOG..call_log {
+            if log == i {
+                rows.blocks = dense.iter().map(|row| row[..USED_BITS].to_vec()).collect();
+            }
+            let d = dense_curvature(&dense, &reduction.weights, 1 << (call_log - i - 1));
+            let t = advance(&mut reduction, d)?;
+            fold_dense(&mut dense, t);
+        }
+        // The embedding computes the selector coordinate separately.
+        rows.folded = dense[0][..USED_BITS].to_vec();
         if log == call_log {
-            blocks.push(folded.clone());
+            rows.blocks.push(rows.folded.clone());
         }
-        for row in &mut blocks {
-            row.truncate(USED_BITS);
-        }
-        rows = BlockRows { blocks, folded };
     }
     Ok(((reduction, messages), rows))
 }
@@ -653,6 +695,16 @@ pub(super) fn prove_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_planes_fit_dense_rows_for_all_block_traces() {
+        // The public block API accepts ceil(log2(active)) in 10..=20.
+        for active in 513usize..=1 << 20 {
+            let planes = active.div_ceil(64);
+            let rows = active.div_ceil(1 << DENSE_LOG);
+            assert!(planes >= 2 * rows, "active={active}");
+        }
+    }
 
     #[test]
     fn factored_round_matches_direct_polynomial() {
@@ -722,7 +774,15 @@ mod tests {
                 x.wrapping_mul(0x9e37_79b9_7f4a_7c15)
                     .rotate_left((i % 64) as u32)
             };
-            let mut rows = dense_rows(read, active, &point[..DENSE_LOG]);
+            let mut storage = vec![F::ONE; active.div_ceil(size) * (USED_BITS + 1)];
+            let mut local = Vec::new();
+            let mut rows = row_slices(
+                &mut storage,
+                &mut local,
+                active.div_ceil(size),
+                USED_BITS + 1,
+            );
+            dense_rows(read, active, &point[..DENSE_LOG], &mut rows);
             let mut depth = DENSE_LOG;
             loop {
                 let eq = eq_table_serial(&point[..depth]);
@@ -809,7 +869,7 @@ mod tests {
                     for (&[x, y], &w) in chunk.iter().zip(&weights) {
                         hist.add(x, y, w);
                     }
-                    hist.finish(chunk.clone())
+                    hist.finish()
                 })
                 .collect();
             for depth in 0..=5 {
@@ -818,7 +878,7 @@ mod tests {
                 let width = eq.len();
                 let pairs = 512 / width;
                 let out = if depth < 4 {
-                    early_curvature(&mut packed, &weights, prefix, pairs)
+                    early_curvature(&mut packed, &planes, &weights, prefix, pairs)
                 } else {
                     curvature(&planes, &weights, prefix, pairs, active + 1)
                 };

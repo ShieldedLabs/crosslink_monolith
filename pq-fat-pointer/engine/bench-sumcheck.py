@@ -39,6 +39,7 @@ def trial(executable, batch, rate, jobs, resources):
 
 
 def compare(args):
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     limit = 8 * 1024**3
     soft, hard = resource.getrlimit(resource.RLIMIT_AS)
     if soft == resource.RLIM_INFINITY or soft > limit:

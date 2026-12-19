@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two builds on identical synthetic WHIR openings, including warm calls."""
+"""Compare synthetic WHIR openings, optionally with a live BLAKE3 trace."""
 import argparse
 import csv
 import io
@@ -11,35 +11,43 @@ import tempfile
 
 
 def compare(args):
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     limit = 8 * 1024**3
     soft, hard = resource.getrlimit(resource.RLIMIT_AS)
     if soft == resource.RLIM_INFINITY or soft > limit:
         resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
     builds = [("reference", args.reference), ("current", args.engine)]
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["pass", "engine", "iteration", "commit_us", "open_us", "total_us",
-                     "verify_us", "bytes", "process_peak_kib"])
+    fields = ["iteration", "commit_us", "open_us", "total_us", "verify_us", "bytes"]
+    if args.with_trace:
+        fields.append("trace_us")
+    writer.writerow(["pass", "engine", *fields, "process_peak_kib"])
     reference = None
     with tempfile.TemporaryDirectory() as root:
         for i in range(args.passes):
             for name, exe in (builds if i % 2 == 0 else reversed(builds)):
-                path = Path(root) / f"{name}-{i}.whir"
+                outputs = [Path(root) / f"{name}-{i}.whir"]
+                if args.with_trace:
+                    outputs.append(outputs[0].with_suffix(".trace"))
                 result = subprocess.run(
                     ["time", "-f", "%M", "-o", Path(root) / "rss",
-                     exe, str(args.repetitions), path],
+                     exe, str(args.repetitions), *outputs],
                     text=True, stdout=subprocess.PIPE, check=True,
                 )
                 peak = int((Path(root) / "rss").read_text())
-                proof = path.read_bytes()
+                proof = tuple(path.read_bytes() for path in outputs)
                 if reference is None:
                     reference = proof
                 if reference != proof:
                     sys.exit(f"Transcript changed on pass {i + 1} ({name})")
-                rows = list(csv.DictReader(io.StringIO(result.stdout)))
-                if len(rows) != args.repetitions:
+                reader = csv.DictReader(io.StringIO(result.stdout))
+                rows = list(reader)
+                if reader.fieldnames != fields or len(rows) != args.repetitions:
                     sys.exit(f"Incomplete results on pass {i + 1} ({name})")
-                for row in rows:
-                    writer.writerow([i + 1, name, *row.values(), peak])
+                for index, row in enumerate(rows, start=1):
+                    if int(row["iteration"]) != index or int(row["bytes"]) != len(proof[0]):
+                        sys.exit(f"Unexpected iteration or length on pass {i + 1} ({name})")
+                    writer.writerow([i + 1, name, *(row[k] for k in fields), peak])
                 sys.stdout.flush()
 
 
@@ -49,6 +57,8 @@ if __name__ == "__main__":
     parser.add_argument("--engine", default="target/release/examples/whir_geometry")
     parser.add_argument("--passes", type=int, default=8)
     parser.add_argument("--repetitions", type=int, default=4)
+    parser.add_argument("--with-trace", action="store_true",
+                        help="run a synthetic BLAKE3 reduction while the commitment is live")
     args = parser.parse_args()
     if min(args.passes, args.repetitions) < 1:
         parser.error("passes and repetitions must be positive")

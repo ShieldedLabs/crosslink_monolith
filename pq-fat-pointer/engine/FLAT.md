@@ -91,11 +91,14 @@ table of prior statements, signatures or proofs for reuse.
    worker sums a tile against the same low-coordinate weights, then
    multiplies the partial sums by the weight of that tile. This gives
    the same three round coefficients by [distributivity](../formal/Buckets.lean).
-   After eight rounds, the prover releases the bit planes and uses
-   leanVM's `BitFold` to fold each group of 256 calls into a field row.
-   It streams the remaining products
-   directly from the linear forms, saving rows at the block boundary for
-   the commitment opening and reusing the final row for the gate check. The
+   After eight rounds, leanVM's `BitFold` folds each group of 256 calls
+   into a field row. At 256 or more packed planes, the prover overwrites
+   the packed buffer with these rows. Smaller traces use separate
+   worker allocations. Each row includes a coordinate for the active-row
+   indicator, including the final partial group. The prover streams the
+   remaining products directly from the linear forms, saving rows at the
+   block boundary for the commitment opening and reusing the final row
+   for the gate check. The
    [GKR layers](src/gkr.rs) reduce the remaining gates to 64 slices.
    A further [sumcheck](src/flat/packing.rs) maps the virtual row layout
    onto the three committed strips.
