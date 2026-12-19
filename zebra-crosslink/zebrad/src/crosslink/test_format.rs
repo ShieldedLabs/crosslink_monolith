@@ -205,7 +205,8 @@ fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32], hot_scheme: zcas
 /// [FIXTURE_INTENT_COUNTERS]: an identity's stamp costs about 2^20 hashes once per cold key and
 /// chain, and a scene names some 65 fixtures, so test processes take the counter instead of
 /// grinding again. A kept counter whose candidate fails the stamp (the derivation changed) is
-/// ground again, so a stale entry costs time, never a wrong identity.
+/// ground again. The check is one candidate's stamp, not that no earlier one passes, so a stale
+/// entry is caught all but about once in 2^20; the table is printed from fresh grinds.
 pub fn fixture_intent_counter(secret: &[u8; 32], chain_id: [u8; 32]) -> Option<u64> {
     if chain_id != test_chain_id() {
         return None;

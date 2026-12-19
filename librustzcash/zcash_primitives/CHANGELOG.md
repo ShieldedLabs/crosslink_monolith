@@ -23,7 +23,8 @@ workspace.
   BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES, BLINCS_SEED_CONTEXT, Error::ColdSalt,
   Error::NotHot}`: BLINCS cold keys. `ColdSecretKey` is behind the new `cold-signing` feature.
 - `bft::identity`: `K`, the intent commitment, the identity and the zfinv2 work stamp.
-- `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, node_cold_seed}`
+- `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, node_cold_seed, node_cold_key}`
+  (`node_cold_key` behind `cold-signing`)
 - `block::Block::{certificate, fat_pointer_to_tfc}`
 
 ### Fixed

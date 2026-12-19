@@ -1099,9 +1099,9 @@ impl FinalizerAddress {
         self.verify() && !(small_order_finalizer_keys_refused_at(params, height) && self.pub_key.is_small_order())
     }
 
-    /// An identity's unsigned address (PoC shortcut S8). An identity is the hash of a cold key,
-    /// which has no Ed25519 key to sign [FINALIZER_ADDRESS_MSG] with, so its address carries an
-    /// all-zero signature ([FinalizerAddress::verify_on]).
+    /// An identity's unsigned address (PoC shortcut S8). An identity is derived from a cold key
+    /// (`bft::identity`), which has no Ed25519 key to sign [FINALIZER_ADDRESS_MSG] with, so its
+    /// address carries an all-zero signature ([FinalizerAddress::verify_on]).
     pub fn of_identity(identity: PubKeyID) -> Self {
         Self { pub_key: identity, sig: TMSig::NIL }
     }
