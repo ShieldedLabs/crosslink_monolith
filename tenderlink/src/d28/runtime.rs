@@ -335,20 +335,40 @@ impl Drop for ReceiveOutcome<'_> {
 /// a yield. Serialize the stop with synchronous signatures and final handoffs.
 /// Never hold this lock across an await, a host callback or engine storage I/O.
 #[derive(Clone, Default)]
-pub struct Participation(Arc<std::sync::Mutex<bool>>);
+pub struct Participation(Arc<std::sync::Mutex<OutputState>>);
+
+#[derive(Default)]
+struct OutputState {
+    stopped: bool,
+    proposals_paused: bool,
+}
 
 impl Participation {
     pub fn stop(&self) {
-        let mut stopped = self.0.lock().unwrap();
-        if !*stopped {
-            *stopped = true;
+        let mut state = self.0.lock().unwrap();
+        if !state.stopped {
+            state.stopped = true;
             record_output(Output::Stop);
         }
     }
 
-    fn permit(&self) -> super::Result<std::sync::MutexGuard<'_, bool>> {
+    /// Ordinary process shutdown closes output without recording a B4 conflict.
+    pub fn shutdown(&self) {
+        self.0.lock().unwrap().stopped = true;
+    }
+
+    /// Pausing proposal signatures leaves voting and transport running.
+    pub fn pause_proposals(&self, pause: bool) {
+        self.0.lock().unwrap().proposals_paused = pause;
+    }
+
+    pub fn proposals_paused(&self) -> bool {
+        self.0.lock().unwrap().proposals_paused
+    }
+
+    fn permit(&self) -> super::Result<std::sync::MutexGuard<'_, OutputState>> {
         let guard = self.0.lock().map_err(|_| Error::Inactive)?;
-        if *guard {
+        if guard.stopped {
             return Err(Error::Inactive);
         }
         Ok(guard)
@@ -599,7 +619,10 @@ impl Sink for Events {
         kind: Option<VoteKind>,
         sign: impl FnOnce() -> super::Result<T>,
     ) -> super::Result<T> {
-        let _permit = self.participation.permit()?;
+        let permit = self.participation.permit()?;
+        if kind.is_none() && permit.proposals_paused {
+            return Err(Error::Stale);
+        }
         let signed = sign()?;
         record_output(match kind {
             Some(VoteKind::Enter) => Output::Enter,
@@ -3287,6 +3310,30 @@ mod tests {
             MessageCounts::default()
         );
         assert!(engine.view().unwrap().pending.is_some());
+    }
+
+    #[test]
+    fn proposal_pause_covers_late_validation_and_recovery_but_allows_votes() {
+        let (config, key, mut engine, mut events, _) = metrics_fixture();
+        let c = engine.c().clone();
+        engine.init(&c, 2, 0, &mut events).unwrap();
+        let tag = engine.proposal_tag().unwrap();
+        config.participation.pause_proposals(true);
+        engine.supply_proposal(tag, b"late", Status::Valid, &mut events).unwrap();
+        assert!(engine.view().unwrap().proposal_intent.is_some());
+        assert!(engine.storage().own_header().is_none());
+        let mut engine = Engine::recover_with_emission(
+            engine.into_storage(), key, Emission::Guided, &mut events,
+        ).unwrap();
+        assert!(engine.storage().own_header().is_none());
+        engine.vote(VoteKind::Prevote, None, &mut events).unwrap();
+        assert!(engine.storage().own(VoteKind::Prevote).is_some());
+
+        config.participation.pause_proposals(false);
+        engine.init(&c, 4, 0, &mut events).unwrap();
+        let tag = engine.proposal_tag().unwrap();
+        engine.supply_proposal(tag, b"fresh", Status::Valid, &mut events).unwrap();
+        assert!(engine.view().unwrap().proposal_published);
     }
 
     #[test]

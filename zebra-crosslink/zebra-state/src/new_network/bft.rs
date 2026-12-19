@@ -46,8 +46,10 @@ use crate::CrosslinkVerdict;
 /// The highest TFC version this node understands, and the one it proposes.
 pub const TFC_VERSION_LATEST: u32 = 2;
 
-/// While set, this node proposes no new TFCs.
-pub static BFT_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Pause fresh proposals and serialize the change with signing any proposal already in flight.
+pub fn pause_proposals(pause: bool) {
+    PARTICIPATION.pause_proposals(pause);
+}
 
 /// How often the sync thread reports the gap between the bc tip and the last final block.
 const DIAGNOSTIC_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8000);
@@ -290,21 +292,36 @@ pub fn bft_chain() -> &'static RwLock<BftChain> {
     &BFT_CHAIN
 }
 
-/// PoW blocks needed to validate a received BFT proposal: its snapshot, or its parent's, each with
-/// when a validation last asked for it.
-///
-/// Tenderlink can deliver a proposal before the PoW synchronizer sees its snapshot. Keep the exact
-/// missing hashes here so the sync loop can request them directly instead of waiting for them to
-/// happen to appear in a peer's moving near-tip window.
-///
-/// Any proposer names any hash here, so the set is bounded: an entry expires unless a validation
-/// asks for it again within `MISSING_POW_BLOCK_FRESHNESS`, and it never holds more than
-/// `MAX_MISSING_POW_BLOCKS`. Tenderlink re-validates a proposal that failed on every tick while
-/// the network is still voting on it, so a hash stays wanted exactly as long as that. Blocks on
-/// the decided chain are kept in `DECIDED_MISSING_POW_BLOCKS` instead, which neither expires nor
-/// evicts.
-static MISSING_POW_BLOCKS: LazyLock<Mutex<HashMap<Hash, std::time::Instant>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A late validator or status callback must never refill either queue after B4.
+/// Check the stop condition and modify the queues under the same lock.
+#[derive(Default)]
+struct MissingBlocks {
+    /// Proposers can request arbitrary snapshots, so these requests expire and are bounded.
+    requested: HashMap<Hash, std::time::Instant>,
+    /// Only verified decisions and their ancestors qualify for the reorg-limit check.
+    /// They stay queued until found or until the node drops BFT.
+    decided: HashSet<Hash>,
+    /// The wait continues as a missing block is replaced by its parent.
+    waiting: Option<(std::time::Instant, std::time::Instant)>,
+    /// Why BFT stopped and when we last reported it. Only a resync clears the stop.
+    dropped: Option<(String, std::time::Instant)>,
+}
+
+static MISSING: LazyLock<Mutex<MissingBlocks>> = LazyLock::new(Default::default);
+
+fn mark_decided_missing(hash: Hash) {
+    let mut missing = MISSING.lock().unwrap();
+    if missing.dropped.is_none() {
+        missing.decided.insert(hash);
+    }
+}
+
+fn promote_requested_block(hash: Hash) {
+    let mut missing = MISSING.lock().unwrap();
+    if missing.requested.contains_key(&hash) {
+        missing.decided.insert(hash);
+    }
+}
 
 /// Thirty seconds is many BFT ticks and a few rounds; not measured against a live network.
 const MISSING_POW_BLOCK_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(30);
@@ -315,10 +332,11 @@ const MISSING_POW_BLOCK_FRESHNESS: std::time::Duration = std::time::Duration::fr
 const MAX_MISSING_POW_BLOCKS: usize = 16;
 
 fn needs_pow_block(hash: Hash) -> (TMStatus, TMStatusReason) {
-    if bft_is_dropped() {
+    let mut missing = MISSING.lock().unwrap();
+    if missing.dropped.is_some() {
         return (TMStatus::Fail, TMStatusReason::BftDropped);
     }
-    note_missing_pow_block(&mut MISSING_POW_BLOCKS.lock().unwrap(), hash, super::clock());
+    note_missing_pow_block(&mut missing.requested, hash, super::clock());
     (TMStatus::Fail, TMStatusReason::NeedsBlock { hash: zcash_primitives::block::BlockHash(hash.0) })
 }
 
@@ -361,19 +379,19 @@ pub(super) fn missing_pow_blocks(read_state: &ReadState) -> Vec<Hash> {
         }
     }
     // A dropped BFT is reported again every DROPPED_BFT_REPORT_INTERVAL.
-    if let Some((message, last_report)) = DROPPED_BFT.lock().unwrap().as_mut() {
+    let mut queues = MISSING.lock().unwrap();
+    if let Some((message, last_report)) = queues.dropped.as_mut() {
         if last_report.elapsed() >= DROPPED_BFT_REPORT_INTERVAL {
             tracing::error!("{message}");
             *last_report = std::time::Instant::now();
         }
         return Vec::new();
     }
-    let mut missing = MISSING_POW_BLOCKS.lock().unwrap();
-    retain_missing_pow_blocks(&mut missing, super::clock(), |hash| read_state.known_block(hash).is_some());
-    let mut decided = DECIDED_MISSING_POW_BLOCKS.lock().unwrap();
+    let MissingBlocks { requested: missing, decided, waiting, .. } = &mut *queues;
+    retain_missing_pow_blocks(missing, super::clock(), |hash| read_state.known_block(hash).is_some());
     decided.retain(|hash| read_state.known_block(*hash).is_none());
     metrics::gauge!("state.crosslink.bft_decided_missing_pow_blocks").set(decided.len() as f64);
-    let report = decided_missing_report(&mut DECIDED_MISSING_SINCE.lock().unwrap(), decided.len(), super::clock());
+    let report = decided_missing_report(waiting, decided.len(), super::clock());
     if let (Some(waited), Some(example)) = (report, decided.iter().next()) {
         tracing::warn!(
             "crosslink: BFT has waited {} min for {} PoW block(s) on the decided chain that no peer has \
@@ -384,11 +402,6 @@ pub(super) fn missing_pow_blocks(read_state: &ReadState) -> Vec<Hash> {
     }
     missing.keys().chain(decided.iter().filter(|hash| !missing.contains_key(*hash))).copied().collect()
 }
-
-/// While `DECIDED_MISSING_POW_BLOCKS` is not empty: since when, and when it was last reported.
-/// The set as a whole is timed, not each hash, because following previous-block hashes swaps one
-/// hash for its parent while the wait goes on.
-static DECIDED_MISSING_SINCE: Mutex<Option<(std::time::Instant, std::time::Instant)>> = Mutex::new(None);
 
 /// How long the decided chain has waited, when that is due to be reported again: every
 /// `DROPPED_BFT_REPORT_INTERVAL` while `missing` blocks are still missing, as a dropped BFT is.
@@ -410,34 +423,18 @@ fn decided_missing_report(
     Some(now.saturating_duration_since(*since))
 }
 
-/// PoW blocks this node lacks that are a decided snapshot or one of its ancestors.
-///
-/// A proposal alone puts a hash in `MISSING_POW_BLOCKS`, and one proposer can name any block. A
-/// hash enters this set only once the proposal naming it holds a decision's worth of precommits
-/// from this node's own roster, and from there only by following previous-block hashes. Every
-/// hash here is therefore on the chain that Π_bft decided, which is what makes it safe to drop
-/// BFT when one of them turns out to conflict with a committed block.
-static DECIDED_MISSING_POW_BLOCKS: LazyLock<Mutex<HashSet<Hash>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
-
 pub(crate) fn is_decided_missing_pow_block(hash: Hash) -> bool {
-    DECIDED_MISSING_POW_BLOCKS.lock().unwrap().contains(&hash)
+    MISSING.lock().unwrap().decided.contains(&hash)
 }
 
 /// Move the search for where the decided chain joins this node's chains from `hash` to its parent.
 pub(super) fn decided_missing_pow_block_needs_parent(hash: Hash, parent: Hash) {
-    let mut decided = DECIDED_MISSING_POW_BLOCKS.lock().unwrap();
-    decided.remove(&hash);
-    decided.insert(parent);
+    let mut queues = MISSING.lock().unwrap();
+    if queues.dropped.is_none() {
+        queues.decided.remove(&hash);
+        queues.decided.insert(parent);
+    }
 }
-
-/// Why this node stopped taking part in BFT, and when it last said so.
-///
-/// Following Π_bft's decision would take a reorganization below the committed tip, which one
-/// finalized database cannot do. The node stays on its own chain as proof of work with `fin`
-/// frozen, and only a resync brings it back (Rule B4 of the Trailing Finality ZIP).
-static DROPPED_BFT: LazyLock<Mutex<Option<(String, std::time::Instant)>>> =
-    LazyLock::new(|| Mutex::new(None));
 
 const DROPPED_BFT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -456,7 +453,7 @@ pub(crate) fn has_tenderlink_task() -> bool {
 
 /// Whether this node has stopped taking part in BFT (see `drop_bft`).
 pub fn bft_is_dropped() -> bool {
-    DROPPED_BFT.lock().unwrap().is_some()
+    MISSING.lock().unwrap().dropped.is_some()
 }
 
 /// Stop BFT on this node because following Π_bft needs `decided`, a block on the decided chain
@@ -487,8 +484,8 @@ pub(crate) fn drop_bft(reason: String, decided: (Height, Hash), db: &ZebraDb) {
 /// Stop BFT on this node, with `reason` in the standing report.
 fn stop_bft(reason: String, db_path: &std::path::Path) {
     PARTICIPATION.stop(); // Also reached directly during restore.
-    let mut dropped = DROPPED_BFT.lock().unwrap();
-    if dropped.is_some() {
+    let mut queues = MISSING.lock().unwrap();
+    if queues.dropped.is_some() {
         return;
     }
     let message = format!(
@@ -498,10 +495,13 @@ fn stop_bft(reason: String, db_path: &std::path::Path) {
         crate::constants::MAX_BLOCK_REORG_HEIGHT, db_path.display(),
     );
     tracing::error!("{message}");
-    *dropped = Some((message, std::time::Instant::now()));
+    *queues = MissingBlocks {
+        dropped: Some((message, std::time::Instant::now())),
+        ..Default::default()
+    };
+    drop(queues);
     metrics::gauge!("state.crosslink.bft_dropped").set(1.0);
-    MISSING_POW_BLOCKS.lock().unwrap().clear();
-    DECIDED_MISSING_POW_BLOCKS.lock().unwrap().clear();
+    metrics::gauge!("state.crosslink.bft_decided_missing_pow_blocks").set(0.0);
     if let Some(task) = TENDERLINK_TASK.lock().unwrap().take() {
         task.abort();
     }
@@ -527,8 +527,8 @@ fn note_decided_missing_pow_blocks(bft_state: &TMState) {
             continue;
         }
         let threshold = tenderlink::decision_threshold(total_stake, round.strict_quorum);
-        if round.counts.yes_precommits >= threshold && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
-            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
+        if round.counts.yes_precommits >= threshold {
+            promote_requested_block(Hash(hash.0));
         }
     }
 }
@@ -1542,7 +1542,8 @@ pub(super) struct BftRunner {
     has_signing_image: bool,
     /// The lock on this node's D28 signing image (`d28_image::lock`), held from the start for as
     /// long as the node runs; `None` without a launch.
-    image_lock: Option<std::fs::File>,
+    image_lock: Option<Arc<std::fs::File>>,
+    task: Option<tokio::task::JoinHandle<()>>,
     /// The height `restore` stopped at, below stored rows it could not take in because this
     /// state lacked a snapshot: `feed_stored` takes them in, one by one, as they become the next
     /// height with their snapshot held. `None` once no stored row is left above the chain.
@@ -2332,6 +2333,13 @@ struct PendingBootstrap {
     fat_pointer: FatPointerToTFC,
 }
 
+impl Drop for BftRunner {
+    fn drop(&mut self) {
+        // Also close output if the writer exits without awaiting shutdown.
+        self.cancel_task();
+    }
+}
+
 impl BftRunner {
     /// Restore the persisted chain and start tenderlink if it holds anything. Must run after
     /// genesis is committed: the restore resolves snapshots against the bc-chain.
@@ -2363,6 +2371,7 @@ impl BftRunner {
             start_floor: None,
             has_signing_image: false,
             image_lock: None,
+            task: None,
             stored_from: None,
             screened_certificate: None,
         };
@@ -2376,7 +2385,7 @@ impl BftRunner {
             });
             // Either D28 file counts, whatever it holds: a damaged image is no fresh key.
             runner.has_signing_image = super::d28_image::exists(image_path);
-            runner.image_lock = Some(lock);
+            runner.image_lock = Some(Arc::new(lock));
         }
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no signing image holds
@@ -2600,7 +2609,7 @@ impl BftRunner {
     }
 
     fn propose(&self, read_state: &ReadState) -> Option<TFC> {
-        if BFT_PAUSE.load(std::sync::atomic::Ordering::Relaxed) {
+        if PARTICIPATION.proposals_paused() {
             return None;
         }
         let params = &self.rules.params;
@@ -2940,7 +2949,7 @@ impl BftRunner {
                 if snapshot_height(block_writer, snapshot).is_none() {
                     if does(MARK_MISSING_SNAPSHOT) {
                         // On the decided chain: fetched whatever height a peer alleges, and never expired.
-                        DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot);
+                        mark_decided_missing(snapshot);
                         block_writer.trace_finality(network_trace::finality::Event::Need(snapshot));
                     }
                     break 'admit Err(Refusal::not_yet(format!("the snapshot of BFT height {height} is not held yet")));
@@ -2974,7 +2983,7 @@ impl BftRunner {
                             // The proposal holds a decision's worth of precommits, so the block it
                             // needs is on the decided chain: fetched whatever height a peer alleges,
                             // and BFT is dropped if it turns out to conflict with a committed block.
-                            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
+                            mark_decided_missing(Hash(hash.0));
                             block_writer.trace_finality(network_trace::finality::Event::Need(Hash(hash.0)));
                         }
                         return Ok(self.park_decision(ParkedDecision {
@@ -3041,7 +3050,7 @@ impl BftRunner {
                     if snapshot_height(block_writer, snapshot_hash).is_none()
                         && (does(MARK_MISSING_SNAPSHOT) || does(PARK_UNSETTLED))
                     {
-                        DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot_hash);
+                        mark_decided_missing(snapshot_hash);
                         block_writer.trace_finality(network_trace::finality::Event::Need(snapshot_hash));
                     }
                     if does(PARK_UNSETTLED) {
@@ -3484,7 +3493,10 @@ impl BftRunner {
             access: tenderlink::d28::runtime::AccessD28(Arc::new(publish_d28_status)),
             read_tip: tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
         };
+        // The backend can still be writing when the sync thread exits or aborts the task.
+        let image_lock = self.image_lock.clone().expect("a launch owns the signing image");
         let task = self.rt.spawn(async move {
+            let _image_lock = image_lock;
             if let Err(error) = tenderlink::d28::runtime::run(launch.signing_key, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
@@ -3494,6 +3506,26 @@ impl BftRunner {
             }
         });
         *TENDERLINK_TASK.lock().unwrap() = Some(task.abort_handle());
+        self.task = Some(task);
+    }
+
+    fn cancel_task(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let task = self.task.take()?;
+        PARTICIPATION.shutdown();
+        TENDERLINK_TASK.lock().unwrap().take();
+        task.abort();
+        Some(task)
+    }
+
+    /// Finish any synchronous work before the writer releases the signing image.
+    pub(super) async fn shutdown(&mut self) {
+        if let Some(task) = self.cancel_task() {
+            if let Err(error) = task.await {
+                if !error.is_cancelled() {
+                    tracing::error!("Tenderlink task failed during shutdown: {error}");
+                }
+            }
+        }
     }
 }
 
@@ -3523,9 +3555,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         // This is retained, fully verified decision evidence, not an untrusted
         // status or an incomplete certificate. Reuse the existing missing-block path.
         if let (Status::Invalid, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
-            if !bft_is_dropped() && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
-                DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
-            }
+            promote_requested_block(Hash(hash.0));
         }
         let stored = {
             let chain = BFT_CHAIN.read().unwrap();
@@ -3943,7 +3973,7 @@ mod tests {
             *BFT_CHAIN.write().unwrap() = BftChain::new();
             DECIDED_TIP.send_replace(None);
             publish_parked_decision_height(None);
-            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().clear();
+            MISSING.lock().unwrap().decided.clear();
         }
     }
 
@@ -4057,7 +4087,7 @@ mod tests {
                 }
                 assert!(Arc::ptr_eq(DECIDED_TIP.borrow().as_ref().unwrap(), &previous));
                 assert_eq!(fixture.runner.parked_decision.is_some(), source == Source::Tenderlink);
-                assert!(!DECIDED_MISSING_POW_BLOCKS.lock().unwrap().contains(&host_pow_block(1).hash()),
+                assert!(!MISSING.lock().unwrap().decided.contains(&host_pow_block(1).hash()),
                     "a held block with missing aggregate is not repaired by fetching that block");
 
                 fixture.aggregate(1, Some(host_stakes(23)));
@@ -4151,6 +4181,56 @@ mod tests {
             fixture.writer.restore_crosslink_fin();
             assert_eq!(db.crosslink_fin(), Some(later));
             assert_eq!(crate::new_network::fin::fin(), Some(later));
+        });
+    }
+
+    #[test]
+    fn signing_image_stays_locked_until_cancelled_task_exits() {
+        isolated_host_test("signing_image_stays_locked_until_cancelled_task_exits", || {
+            let _init = zebra_test::init();
+            let mut f = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            f.aggregate(1, Some(host_stakes(10)));
+            let (genesis, pointer) = f.runner.rules.build_bootstrap_genesis(&f.read).unwrap();
+            f.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
+            let mut launch = test_bft_launch();
+            let path = launch.image_path.clone();
+            let keypair = tenderlink::stp::new_keypair_from_connect_magic1(super::super::CRYPTO_MAGIC).unwrap();
+            let transport = tenderlink::transport::SharedTransport::new(
+                vec![keypair.clone()], 0, None, (1_000_000, 512 * 1024, 8 << 20),
+            );
+            launch.network = Some(BftNetwork { transport, keypair, port: 0, seeds: vec![] });
+            let mut runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
+                &f.read, &mut f.writer, f.runtime.handle().clone());
+            runner.catching_up = false;
+            runner.tick(&f.read, &mut f.writer);
+
+            // The single-thread runtime cannot poll the task until we enter it.
+            let task = runner.task.as_ref().unwrap().abort_handle();
+            drop(runner);
+            assert!(!task.is_finished());
+            assert!(super::super::d28_image::lock(&path).is_err());
+            f.runtime.block_on(async { tokio::task::yield_now().await });
+            assert!(task.is_finished());
+            assert!(super::super::d28_image::lock(&path).is_ok());
+            assert!(!super::super::d28_image::exists(&path));
+            assert!(!bft_is_dropped());
+        });
+    }
+
+    #[test]
+    fn stopped_bft_rejects_late_missing_block_requests() {
+        isolated_host_test("stopped_bft_rejects_late_missing_block_requests", || {
+            let hash = Hash([1; 32]);
+            needs_pow_block(hash);
+            promote_requested_block(hash);
+            assert!(is_decided_missing_pow_block(hash));
+            stop_bft("test".into(), std::path::Path::new("fixture"));
+            assert!(matches!(needs_pow_block(hash).1, TMStatusReason::BftDropped));
+            promote_requested_block(hash);
+            mark_decided_missing(hash);
+            decided_missing_pow_block_needs_parent(hash, Hash([2; 32]));
+            let queues = MISSING.lock().unwrap();
+            assert!(queues.decided.is_empty() && queues.requested.is_empty());
         });
     }
 

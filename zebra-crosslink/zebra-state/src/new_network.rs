@@ -1979,6 +1979,40 @@ pub fn wake_sync_loop_now() {
     wake_sync_thread_now();
 }
 
+/// The mining switch version at template acquisition. Never mark changes seen on
+/// this receiver. Even a quick off/on cycle must retire work from the old session.
+#[derive(Clone, Debug)]
+pub struct MiningSession(tokio::sync::watch::Receiver<bool>);
+
+impl MiningSession {
+    pub fn new(enabled: &tokio::sync::watch::Receiver<bool>) -> Self {
+        Self(enabled.clone())
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.if_current(|| ()).is_some()
+    }
+
+    /// The read guard excludes a switch change until the synchronous handoff finishes.
+    pub fn if_current<T>(&self, handoff: impl FnOnce() -> T) -> Option<T> {
+        let enabled = self.0.borrow();
+        (*enabled && !enabled.has_changed()).then(handoff)
+    }
+}
+
+#[test]
+fn mining_switch_fences_work_even_after_reenable() {
+    let (switch, mut enabled) = tokio::sync::watch::channel(true);
+    let old = MiningSession::new(&enabled);
+    assert_eq!(old.if_current(|| 1), Some(1));
+    switch.send_replace(false);
+    assert!(!old.is_current());
+    switch.send_replace(true);
+    enabled.borrow_and_update();
+    assert!(old.if_current(|| panic!("stale block submitted")).is_none());
+    assert!(MiningSession::new(&enabled).is_current());
+}
+
 /// Submit a block to new_network and wait for its verdict.
 ///
 /// Applies backpressure rather than dropping: nothing re-submits a miner's solved block, so a
@@ -1987,7 +2021,16 @@ pub async fn submit_block_to_new_network(
     block: std::sync::Arc<Block>,
     timeout: std::time::Duration,
 ) -> Result<IngestOutcome, String> {
-    submit_to_new_network(block, false, timeout).await
+    submit_to_new_network(block, false, timeout, None).await
+}
+
+/// Internal mining shares the RPC admission path, with one final check after backpressure.
+pub async fn submit_mined_block(
+    block: std::sync::Arc<Block>,
+    timeout: std::time::Duration,
+    session: &MiningSession,
+) -> Result<IngestOutcome, String> {
+    submit_to_new_network(block, false, timeout, Some(session)).await
 }
 
 /// Submit a block the caller vouches for, such as one from a chain prefix this node exported
@@ -2002,13 +2045,14 @@ pub async fn submit_trusted_block_to_new_network(
     block: std::sync::Arc<Block>,
     timeout: std::time::Duration,
 ) -> Result<IngestOutcome, String> {
-    submit_to_new_network(block, true, timeout).await
+    submit_to_new_network(block, true, timeout, None).await
 }
 
 async fn submit_to_new_network(
     block: std::sync::Arc<Block>,
     trusted: bool,
     timeout: std::time::Duration,
+    session: Option<&MiningSession>,
 ) -> Result<IngestOutcome, String> {
     let Some(tx) = BLOCK_SUBMISSION_SENDER.get() else {
         return Err("new_network is not running".to_string());
@@ -2021,7 +2065,12 @@ async fn submit_to_new_network(
     };
 
     let (reply, rx) = tokio::sync::oneshot::channel();
-    permit.send(BlockSubmission { block, reply, trusted });
+    let send = || permit.send(BlockSubmission { block, reply, trusted });
+    if let Some(session) = session {
+        session.if_current(send).ok_or("mining session ended")?;
+    } else {
+        send();
+    }
     wake_sync_thread_now();
 
     match tokio::time::timeout(timeout, rx).await {
@@ -4544,6 +4593,7 @@ pub fn sync(
             sync_wakes.wait(loop_start + woken_tick_min, idle_until, &mut bft_runner, &read_state, &mut block_writer);
         }
     }
+    rt.block_on(bft_runner.shutdown());
     rt.block_on(block_writer.finish_backup());
     tracing::info!("NewNet: writer stopped after completing in-flight commits");
 }

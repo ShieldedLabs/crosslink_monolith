@@ -502,7 +502,8 @@ pub struct ProposalTag {
 /// dependencies only on the persistent rho grid. Neither is a core await.
 pub trait Sink {
     /// Run the local signer only while the host permits participation. None denotes
-    /// a proposal header. This also covers recovery, ENTER and timeout votes for nil.
+    /// a proposal header. A paused host may return Stale before invoking a proposal
+    /// signer. This also covers recovery, ENTER and timeout votes for nil.
     fn with_signing_permit<T>(&self, _kind: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T>
     where
         Self: Sized,
@@ -1607,9 +1608,14 @@ impl<S: Storage> Engine<S> {
             _ => {
                 // The body and proposal intent must be durable before signing.
                 self.checkpoint()?;
-                let h = sink.with_signing_permit(None, || {
+                let h = match sink.with_signing_permit(None, || {
                     Header::try_sign(self.c(), &self.key, content)
-                })?;
+                }) {
+                    // A pause can overtake validation or recovery. Keep the durable
+                    // intent reserved and let this round time out normally.
+                    Err(Error::Stale) => return Ok(()),
+                    result => result?,
+                };
                 self.store.write_own_header(h)?;
                 h
             }

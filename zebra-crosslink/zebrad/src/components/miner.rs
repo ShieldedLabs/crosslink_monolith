@@ -33,14 +33,19 @@ use zebra_rpc::{
         GetBlockTemplateCapability::{CoinbaseTxn, LongPoll},
         GetBlockTemplateParameters,
         GetBlockTemplateRequestMode::Template,
-        HexData,
+        HexData, SubmitBlockResponse,
     },
     methods::{RpcImpl, RpcServer},
     proposal_block_from_template,
 };
-use zebra_state::WatchReceiver;
-
 use zebra_rpc::config::mining::Config as MiningConfig;
+use zebra_state::{new_network::MiningSession, WatchReceiver};
+
+#[derive(Clone, Debug)]
+struct MiningTemplate {
+    block: Arc<Block>,
+    session: MiningSession,
+}
 
 /// The default miner address when `mining.miner_address` is unset: the first external P2PKH
 /// address (BIP 44 account 0, index 0) of the wallet whose 24-word phrase encodes the node's
@@ -328,7 +333,7 @@ where
 /// Generates block templates using `rpc`, and sends them to mining threads using `template_sender`.
 // Note(Sam): Very very noisy.
 //#[instrument(skip(rpc, template_sender))]
-pub async fn generate_block_templates<
+async fn generate_block_templates<
     Mempool,
     State,
     ReadState,
@@ -347,7 +352,7 @@ pub async fn generate_block_templates<
         BlockVerifierRouter,
         SyncStatus,
     >,
-    template_sender: watch::Sender<Option<Arc<Block>>>,
+    template_sender: watch::Sender<Option<MiningTemplate>>,
 ) -> Result<(), Report>
 where
     Mempool: Service<
@@ -387,30 +392,37 @@ where
     SyncStatus: ChainSyncStatus + Clone + Send + Sync + 'static,
     AddressBook: AddressBookPeers + Clone + Send + Sync + 'static,
 {
-    // Pass the correct arguments, even if Zebra currently ignores them.
-    let mut parameters =
-        GetBlockTemplateParameters::new(Template, None, vec![LongPoll, CoinbaseTxn], None, None);
+    let initial = || GetBlockTemplateParameters::new(Template, None, vec![LongPoll, CoinbaseTxn], None, None);
+    let mut parameters = initial();
+    let mut enabled = crate::crosslink::MINING_ENABLED.subscribe();
 
-    // The mining switch (`stp_service::MINING_ENABLED`), read on every lap.
-    let mut cached_is_mining;
-
-    // Shut down the task when all the template receivers are dropped, or Zebra shuts down.
     while !template_sender.is_closed() && !is_shutting_down() {
-        cached_is_mining = crate::crosslink::MINING_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
-        if !cached_is_mining {
-            // Drop the current template so the solver threads stop mining the last one.
-            if template_sender.borrow().is_some() {
-                info!("mining disabled");
-                let _ = template_sender.send(None);
+        let (on, changed) = {
+            let state = enabled.borrow_and_update();
+            (*state, state.has_changed())
+        };
+        if changed {
+            parameters = initial();
+            template_sender.send_replace(None);
+        }
+        if !on {
+            select! {
+                changed = enabled.changed() => changed?,
+                _ = template_sender.closed() => break,
             }
-            zebra_debug_time::sleep(BLOCK_TEMPLATE_REFRESH_LIMIT).await;
             continue;
         }
 
-        // On the first pass after re-enabling, `parameters` may still carry the long-poll id from
-        // before we were disabled, so this call can block until the template changes or times out.
-        // That's a one-time delay on the first block after resuming; it self-corrects below.
-        let template: Result<_, _> = rpc.get_block_template(Some(parameters.clone())).await;
+        let session = MiningSession::new(&enabled);
+        let template = select! {
+            changed = enabled.changed() => {
+                changed?;
+                parameters = initial();
+                template_sender.send_replace(None);
+                continue;
+            }
+            result = rpc.get_block_template(Some(parameters.clone())) => result,
+        };
 
         // Wait for the chain to sync so we get a valid template.
         let Ok(template) = template else {
@@ -463,16 +475,18 @@ where
         // advances by the multiplier on every poll. The block keeps the timestamp it was
         // built with, which stays valid — anything that would invalidate it (a new tip,
         // new transactions) changes another header field and does cancel the solve.
-        template_sender.send_if_modified(|old_block| {
-            if let Some(old_header) = old_block.as_ref().map(|b| b.header.clone()) {
-                let mut new_header = zebra_chain::block::Header::clone(&block.header);
-                new_header.time = old_header.time;
-                if new_header == *old_header {
-                    return false;
+        session.if_current(|| {
+            template_sender.send_if_modified(|old| {
+                if let Some(previous) = old {
+                    let mut new_header = zebra_chain::block::Header::clone(&block.header);
+                    new_header.time = previous.block.header.time;
+                    if new_header == *previous.block.header {
+                        return false;
+                    }
                 }
-            }
-            *old_block = Some(Arc::new(block));
-            true
+                *old = Some(MiningTemplate { block: Arc::new(block), session: session.clone() });
+                true
+            });
         });
 
         // If the blockchain is changing rapidly, limit how often we'll update the template.
@@ -492,7 +506,7 @@ where
 /// It can run for minutes or hours if the network difficulty is high. Mining uses a thread with
 /// low CPU priority.
 #[instrument(skip(template_receiver, rpc))]
-pub async fn run_mining_solver<
+async fn run_mining_solver<
     Mempool,
     State,
     ReadState,
@@ -504,7 +518,7 @@ pub async fn run_mining_solver<
     solver_id: u8,
     low_priority: bool,
     skip_pow: bool,
-    mut template_receiver: WatchReceiver<Option<Arc<Block>>>,
+    mut template_receiver: WatchReceiver<Option<MiningTemplate>>,
     rpc: RpcImpl<
         Mempool,
         State,
@@ -576,7 +590,7 @@ where
         template_receiver.mark_as_seen();
         let template = template_receiver.cloned_watch_data();
 
-        let Some(template) = template else {
+        let Some(MiningTemplate { block: template, session }) = template.filter(|t| t.session.is_current()) else {
             if solver_id == 0 {
                 info!(
                     ?solver_id,
@@ -604,7 +618,9 @@ where
         // Set up the cancellation conditions for the miner.
         let mut cancel_receiver = template_receiver.clone();
         let old_header = zebra_chain::block::Header::clone(&template.header);
+        let solve_session = session.clone();
         let cancel_fn = move || match cancel_receiver.has_changed() {
+            _ if !solve_session.is_current() => Err(SolverCancelled),
             // Guard against get_block_template() providing an identical header. This could happen
             // if something irrelevant to the block data changes, the time was within 1 second, or
             // there is a spurious channel change.
@@ -617,7 +633,7 @@ where
                     && Some(old_header.clone())
                         != cancel_receiver
                             .cloned_watch_data()
-                            .map(|b| zebra_chain::block::Header::clone(&b.header))
+                            .map(|t| zebra_chain::block::Header::clone(&t.block.header))
                 {
                     Err(SolverCancelled)
                 } else {
@@ -667,17 +683,19 @@ where
         //       blocks.
         let mut any_success = false;
         for block in blocks {
+            if !session.is_current() {
+                break;
+            }
             let data = block
                 .zcash_serialize_to_vec()
                 .expect("serializing to Vec never fails");
 
-            match rpc.submit_block(HexData(data), None).await {
-                Ok(success) => {
+            match rpc.submit_block_with_session(HexData(data), Some(&session)).await {
+                Ok(SubmitBlockResponse::Accepted) => {
                     info!(
                         ?height,
                         hash = ?block.hash(),
                         ?solver_id,
-                        ?success,
                         "successfully mined a new block",
                     );
                     any_success = true;
@@ -686,6 +704,10 @@ where
                     // They are all siblings at the same height, so at most one can ever win;
                     // submitting the rest only makes every node on the network verify and
                     // commit blocks it will immediately discard. Stop at the one that stuck.
+                    break;
+                }
+                Ok(SubmitBlockResponse::ErrorResponse(reason)) => {
+                    debug!(?height, ?solver_id, ?reason, "mined block was not accepted");
                     break;
                 }
                 Err(error) => info!(
@@ -736,7 +758,7 @@ where
                     shutdown_result?;
                     template_receiver
                         .cloned_watch_data()
-                        .and_then(|block| block.coinbase_height())
+                        .and_then(|t| t.block.coinbase_height())
                         .is_none_or(|next_height| next_height <= height)
                 }
                 // Don't wait past the deadline: we could have mined on a fork, in which case

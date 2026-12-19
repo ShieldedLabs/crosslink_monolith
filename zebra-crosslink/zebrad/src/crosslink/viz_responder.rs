@@ -411,20 +411,21 @@ impl VizScene {
 /// The instruction strings of the test-format file loaded last, shown by every visualizer.
 pub static LOADED_INSTR_STRINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Starts running a .zeccltf test-format file given as its bytes, as the visualizer's "load"
-/// does: its instructions become what every visualizer lists, and the run starts in the
-/// background. Untrusted input: the instructions are checked as they run.
-pub fn load_test_format(tfl_handle: NodeHandle, bytes: Vec<u8>) -> Result<(), String> {
+/// Parse and format the test outside the peer lock. Only publish and start it if
+/// the caller still has a live connection when it invokes the returned closure.
+pub(super) fn prepare_test_format(tfl_handle: NodeHandle, bytes: Vec<u8>) -> Result<impl FnOnce(), String> {
     let tf = test_format::TF::read_from_bytes(&bytes)?;
-    *LOADED_INSTR_STRINGS.lock().unwrap() = tf.instrs.iter()
+    let instructions = tf.instrs.iter()
         .map(|instr| test_format::TFInstr::string_from_instr(&bytes, instr))
         .collect();
-    *TEST_INSTR_C.lock().unwrap() = 0;
-    TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
-    tokio::task::spawn(async move {
-        test_format::read_instrs(tfl_handle, &bytes, &tf.instrs, test_format::ReadOptions::UNTRUSTED).await;
-    });
-    Ok(())
+    Ok(move || {
+        *LOADED_INSTR_STRINGS.lock().unwrap() = instructions;
+        *TEST_INSTR_C.lock().unwrap() = 0;
+        TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
+        tokio::task::spawn(async move {
+            test_format::read_instrs(tfl_handle, &bytes, &tf.instrs, test_format::ReadOptions::UNTRUSTED).await;
+        });
+    })
 }
 
 /// Answers visualizer requests from the node's state. One per client: it remembers what that
