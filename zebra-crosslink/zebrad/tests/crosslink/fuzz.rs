@@ -1448,6 +1448,10 @@ struct EngineFuzz {
     gen_cites: Vec<FatPointerToTFC>,
     /// The newest decision the writer can name, which a block may cite, with its snapshot.
     citable: Option<(FatPointerToTFC, u32)>,
+    /// Each decision the writer can name, with its height and round, so it can be signed again.
+    decisions: Vec<(TFC, u64, u32)>,
+    /// Blocks offered that name the decision their parent cites with other bytes.
+    recited: u32,
     /// The height of `fin` the node must hold: the snapshot of the newest decision a best tip
     /// has cited.
     fin: Option<u32>,
@@ -1722,6 +1726,45 @@ impl EngineFuzz {
         if flags != 0 {
             self.expect_finality(c);
         }
+    }
+
+    /// A block on the tip naming the decision the tip cites with other bytes: signed again by
+    /// another set of the finalizers, or at another round, or with a byte changed past the TFC
+    /// hash. It is refused for good, and the tip stays. Its miner is its own, so no block offered
+    /// later has its hash.
+    fn recite(&mut self, c: &mut Choices) {
+        let cited = self.cite.points_at_block_hash();
+        let Some((block, height, round)) = self.decisions.iter().find(|(block, ..)| block.blake3_hash() == cited).cloned() else {
+            return self.extend(c);
+        };
+        let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
+        let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
+        let resigned_at = |round: u32, mask: usize| {
+            let signers: Vec<&[u8]> = seeds.iter().enumerate().filter(|&(i, _)| mask & 1 << i != 0).map(|(_, &seed)| seed).collect();
+            signed_fat_pointer(&block, height, round, &signers, &VoteNamespace::NIL)
+        };
+        let full = (1 << seeds.len()) - 1;
+        let other_round = round + 1 + c.below(3) as u32;
+        let pointer = match c.below(3) {
+            0 => resigned_at(round, 1 + c.below(full - 1)),
+            1 => resigned_at(other_round, full),
+            _ => {
+                let mut bytes = self.cite.to_bytes();
+                let at = 32 + c.below(bytes.len() - 32);
+                bytes[at] ^= 1 << c.below(8);
+                FatPointerToTFC::try_from_bytes(&bytes).unwrap_or_else(|| resigned_at(other_round, full))
+            }
+        };
+        assert_eq!(pointer.points_at_block_hash(), cited);
+        assert_ne!(pointer, self.cite);
+
+        self.sides = self.sides.wrapping_add(1);
+        let miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([self.sides | 0x80; 20]));
+        let refused = cited_block(&mut self.scene.gen.clone(), &miner, &[], &pointer);
+        self.tf.push_instr_load_pow(&refused, SHOULD_FAIL);
+        self.tf.push_instr_expect_rejection_reason("names its parent's TFC with other bytes", 0);
+        self.tf.push_instr_expect_pow_tip(&self.scene.gen.tip.hash(), 0);
+        self.recited += 1;
     }
 
     /// The oldest mature coinbase no pending transaction spends.
@@ -2190,6 +2233,7 @@ impl EngineFuzz {
         // A decision is cited only while the writer can name it.
         if self.parent_known {
             self.citable = Some((self.parent.clone(), snapshot));
+            self.decisions.push((block.clone(), self.height, self.round));
         }
         self.height += 1;
         self.round = 0;
@@ -2286,6 +2330,10 @@ impl EngineFuzz {
     }
 }
 
+/// Blocks every engine input generated in this process offered that name their parent's TFC with
+/// other bytes.
+static ENGINE_RECITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let node_proposes_round_0 = c.below(2) == 0;
@@ -2309,14 +2357,14 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),
         key: TestKey::new(b"crosslink test miner"), pending: Vec::new(), held: Vec::new(), bonds_made: 0,
-        cite: FatPointerToTFC::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, fin: None,
+        cite: FatPointerToTFC::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, decisions: Vec::new(), recited: 0, fin: None,
         side_blocks: Vec::new(), next_stranger: STRANGERS_FROM, parent_known: true, round_start_tip: 0,
     };
     f.round_start_tip = f.tip_height();
     // BFT starts at the activation height the scene loaded up to.
     f.tick();
     for _ in 0..2 + c.below(10) {
-        match c.below(14) {
+        match c.below(15) {
             0..=2 => {
                 for _ in 0..1 + c.below(3) {
                     f.extend(c);
@@ -2329,9 +2377,12 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             7 => f.bond(c),
             8 => f.garbage_packet(c),
             9 => f.fancy_tx(c),
+            10 => f.recite(c),
             _ => f.decide(c),
         }
     }
+    eprintln!("engine input: {} block(s) naming their parent's TFC with other bytes", f.recited);
+    ENGINE_RECITED.fetch_add(f.recited, std::sync::atomic::Ordering::Relaxed);
     f.tf.push_instr_expect_node_alive(0);
     f.tf.push_instr_expect_staking_replay_matches(0);
     f.expect_staking_totals();
@@ -2344,6 +2395,96 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
 fn crosslink_fuzz_directed_the_engine_decides_each_height_whatever_order_its_messages_arrive_in() {
     set_test_name(function_name!());
     test_bytes(generate_engine(&mut directed_choices()));
+}
+
+/// The node took bft1 with SUPPLIED_FINALIZER's certificate at one round, and a PoW block cites
+/// bft1 with that finalizer's certificate at a later round, which the node does not hold. A child
+/// naming bft1 with any other bytes is refused for good: the node's own certificate, a later round
+/// again, or a signature with a bit flipped. A child with the parent's bytes is taken, and so is
+/// the block the node mines from its own template, which must copy them. The draw picks the
+/// rounds, the children and their order, and whether FeaturenetUpgrade2 binds the pointer.
+#[test]
+fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_pointer_bytes() {
+    set_test_name(function_name!());
+    let mut c = directed_choices();
+    let (mut tf, network) = fat_pointer_binding_node((c.below(2) == 0).then_some(FAT_POINTER_BINDING_UPGRADE));
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 1..6 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(pow.last().unwrap(), 0);
+    }
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    push_decided_pos(&mut tf, &next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0), 0);
+    let node_round = c.below(4) as u32;
+    let bft1 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], node_round);
+    push_decided_pos(&mut tf, &bft1, 0);
+
+    let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
+    let at_round = |round: u32| signed_fat_pointer(&bft1.0.block, 1, round, &[seed.as_bytes()], &VoteNamespace::NIL);
+    let parent_round = node_round + 1 + c.below(3) as u32;
+    let parents = at_round(parent_round);
+    assert_ne!(parents, bft1.0.fat_ptr);
+    gen.next_block(&miner);
+    let mut tip = point_tip_at_bft(&mut gen, &parents);
+    tf.push_instr_load_pow(&tip, 0);
+    tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+
+    let mut sides = 0u8;
+    for _ in 0..2 + c.below(4) {
+        if c.below(3) == 0 {
+            gen.next_block(&miner);
+            tip = point_tip_at_bft(&mut gen, &parents);
+            tf.push_instr_load_pow(&tip, 0);
+            tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+            continue;
+        }
+        let pointer = match c.below(3) {
+            0 => bft1.0.fat_ptr.clone(),
+            1 => at_round(parent_round + 1 + c.below(3) as u32),
+            _ => {
+                let mut pointer = parents.clone();
+                pointer.signatures[0].vote_signature[c.below(64)] ^= 1 << c.below(8);
+                pointer
+            }
+        };
+        assert_eq!(pointer.points_at_block_hash(), parents.points_at_block_hash());
+        assert_ne!(pointer, parents);
+        sides += 1;
+        let side_miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([sides | 0x80; 20]));
+        let mut side = gen.clone();
+        side.next_block(&side_miner);
+        let refused = point_tip_at_bft(&mut side, &pointer);
+        tf.push_instr_load_pow(&refused, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("names its parent's TFC with other bytes", 0);
+        tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    }
+
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The engine generator offers blocks that name their parent's TFC with other bytes, which the
+/// node must refuse: counted over engine inputs from fresh seeds, written but not run.
+#[test]
+fn crosslink_fuzz_engine_inputs_offer_children_naming_the_parents_tfc_with_other_bytes() {
+    use std::hash::{BuildHasher, Hasher};
+
+    let seed: u64 = match std::env::var("CROSSLINK_FUZZ_SEED") {
+        Ok(seed) => seed.parse().expect("CROSSLINK_FUZZ_SEED is a number"),
+        Err(_) => std::collections::hash_map::RandomState::new().build_hasher().finish(),
+    };
+    eprintln!("fuzz seed {seed}");
+    let inputs = 48;
+    for i in 0..inputs {
+        generate_engine(&mut Choices::from_seed(seed.wrapping_add(i), 4096));
+    }
+    let recited = ENGINE_RECITED.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("{recited} block(s) naming their parent's TFC with other bytes over {inputs} engine inputs");
+    assert!(recited > 0, "seed {seed}: no engine input offered a block naming its parent's TFC with other bytes");
 }
 // ---- End of BFT through the engine ----
 
