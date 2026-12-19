@@ -1,0 +1,55 @@
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		15.8.3
+BuildVersion:		24H241
+hw.ncpu: 3
+hw.memsize: 7516192768
+machdep.cpu.brand_string: Apple M1 (Virtual)
+hw.optional.arm.FEAT_AES: 1
+hw.optional.arm.FEAT_PMULL: 1
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: aarch64-apple-darwin
+release: 1.100.1
+LLVM version: 23.1.5
+[build]
+rustflags = ["-C", "target-cpu=native"]
+[net]
+git-fetch-with-cli = true
+
+# Virtual Apple Silicon can report only NEON with target-cpu=native.
+# The Apple M1 baseline enables PMULL for leanVM field arithmetic.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "target-cpu=apple-m1"]
+target_feature="aes"
+target_feature="crc"
+target_feature="dit"
+target_feature="dotprod"
+target_feature="dpb"
+target_feature="dpb2"
+target_feature="fcma"
+target_feature="fhm"
+target_feature="flagm"
+target_feature="fp16"
+target_feature="frintts"
+target_feature="jsconv"
+target_feature="lor"
+target_feature="lse"
+target_feature="neon"
+target_feature="paca"
+target_feature="pacg"
+target_feature="pan"
+target_feature="pmuv3"
+target_feature="ras"
+target_feature="rcpc"
+target_feature="rcpc2"
+target_feature="rdm"
+target_feature="sb"
+target_feature="sha2"
+target_feature="sha3"
+target_feature="ssbs"
+target_feature="vh"
+vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+vm.swapusage: total = 1024.00M  used = 110.69M  free = 913.31M  (encrypted)
