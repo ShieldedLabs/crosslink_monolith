@@ -830,16 +830,13 @@ $b \preceq a$.
 Rule F1. A node MUST hold $\mathit{best}$ and $\mathsf{fin}$ with
 $\mathsf{fin} \preceq \mathit{best}$ at all times.
 
-Rule F2. A node MUST apply the Zcash fork-choice rules (§ 3.3 ‘The Block Chain’
-[^protocol-blockchain]) to the set of eligible chains $C$ satisfying
+Rule F2. A node MUST determine $\mathit{best}$ exclusively by applying the Zcash fork-choice
+rules (§ 3.3 ‘The Block Chain’ [^protocol-blockchain]) to the set of eligible chains $C$ satisfying
 
 $$\mathsf{fin} \preceq C.$$
 
 Before activation, $\mathsf{fin}$ has no value and this condition holds for every chain.
 The reorganization limit that Zcash nodes enforce still applies (see BFT finality).
-
-Rule F3. A BFT decision does not change $\mathit{best}$ directly. It can change the block that a fat
-pointer names, and so the candidate of a chain (Local finality).
 
 Each node applies F2 using its own $\mathsf{fin}$. Two nodes that see the same chains in a
 different order can reach different local finalities and choose different best chains.
@@ -1284,10 +1281,12 @@ alone could give honest nodes conflicting local finalities.
 
 ## Rationale for fork choice and local finality
 
-The BFT chain only raises a floor, and only to blocks the node's own work-selected chain has
-$\sigma$ deep, so a BFT decision never causes a switch, and proof of work keeps choosing the chain
-above the floor. A node whose finality excludes a heavier chain does not follow it, and gives up its
-own liveness for as long as that chain dominates; in exchange a subverted BFT protocol can choose
+Under F2, a BFT decision cannot directly change $\mathit{best}$. Receiving a missing TFC can
+make a chain eligible (see Determinability). The node then applies the same fork-choice rules.
+
+Local finality advances only to blocks the node's best chain has buried $\sigma$ deep.
+A node whose finality excludes a heavier chain gives up its own liveness for as long as that
+chain dominates. In exchange, a subverted BFT protocol can choose
 when to finalize a block that the node's chain has buried $\sigma$ deep, and nothing else. A block
 producer therefore uses nothing from the BFT chain beyond the rules of this ZIP to decide which
 proof-of-work chain to extend. Any further constraint would let an adversary that has subverted the
