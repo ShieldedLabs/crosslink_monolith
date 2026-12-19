@@ -477,7 +477,7 @@ pub fn prove(
     Ok(prove_inner(challenge, |i, j| trace[i][j], active, call_log, None)?.0)
 }
 
-const DENSE_LOG: usize = 8;
+pub(super) const DENSE_LOG: usize = 8;
 
 // Every packed plane casts to a whole number of extension-field elements.
 // Two planes suffice for one dense row including its active-row selector.

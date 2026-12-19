@@ -18,14 +18,20 @@ fn coefficients(ctx: &Instance, opening: &verifier::BlakeOpening) -> (Vec<F>, Ve
     (low, coeff)
 }
 
+type Lane = [F; 64];
+
 pub(super) fn prove(
     ps: &mut ProverState,
     ctx: &Instance,
     opening: &verifier::BlakeOpening,
-    blocks: &[Vec<F>],
-) -> pcs::RingSwitchOpen {
+    rows: &engine::BlockRows,
+) -> (pcs::RingSwitchOpen, Option<Vec<Lane>>) {
     let (mut low, coeff) = coefficients(ctx, opening);
-    let words = eq_table_serial(&low[..6]);
+    let lane_log = ctx.lane_log();
+    let row_log = lane_log.unwrap_or_else(|| ctx.block_log());
+    let subblocks = eq_table_serial(&low[6 + row_log..]);
+    let per_block = subblocks.len();
+    let lanes = rows.strip_slices(ctx.groups() * per_block, low.first_chunk().unwrap());
     let random = ps.sample_vec(64);
     let mut gates = vec![Triple::default(); coeff.len() * 64];
     for (i, group) in gates.as_chunks_mut::<64>().0.iter_mut().enumerate() {
@@ -35,10 +41,10 @@ pub(super) fn prove(
         if i >= 3 * ctx.groups() {
             continue;
         }
-        let x = &blocks[i % ctx.groups()];
-        let start = (i / ctx.groups()) * 4096;
-        for (word, &w) in x[start..].as_chunks::<64>().0.iter().zip(&words) {
-            for (g, &bit) in group.iter_mut().zip(word) {
+        // Fold only the remaining call coordinates to recover the
+        // original block evaluations before the next transcript step.
+        for (lane, &w) in lanes[i * per_block..].iter().zip(&subblocks) {
+            for (g, &bit) in group.iter_mut().zip(lane) {
                 g.y += w * bit;
             }
         }
@@ -46,13 +52,14 @@ pub(super) fn prove(
     low.extend(prove_layer(ps, &mut gates, 64));
     let slices: Vec<_> = gates.iter().map(|g| g.y).collect();
     ps.add_scalars(&slices);
-    pcs::RingSwitchOpen {
+    let ring = pcs::RingSwitchOpen {
         offset: 0,
         claims: vec![pcs::RingSwitchClaim {
             suffix_point: low,
             s_hat_v: Some(slices),
         }],
-    }
+    };
+    (ring, lane_log.map(|_| lanes))
 }
 
 pub(super) fn verify(
@@ -84,19 +91,21 @@ pub(super) fn verify(
     Ok((low.iter().map(to_scalar).collect(), slices))
 }
 
-// The first strip contains every I/O word. Evaluate the wiring query
-// separately in each used block, then batch all with the same WHIR.
-pub(super) fn points(
-    ps: &mut ProverState,
-    ctx: &Instance,
-    rows: &[[u64; 64]],
-    claim: pcs::StackClaim,
-) -> Vec<pcs::StackClaim> {
-    use primitives::field::{Weights8, dot_base};
+/// Only the first strip contributes to the transmitted block values.
+/// The initial WHIR rounds also need the wiring query on the other
+/// strips, because they combine lanes before evaluating the weights.
+pub fn wire_values(rows: &[[u64; 64]], low: &[F], lane_log: Option<usize>) -> (Vec<F>, Vec<F>) {
+    use primitives::field::{F192Unreduced as Acc, Weights8, dot_base};
 
-    let pcs::StackClaim::Point { low_point, .. } = claim;
-    let mut low = low_point[..6].to_vec();
-    low.extend(&low_point[8..8 + ctx.block_log()]);
+    assert_eq!(low[5], F::ZERO);
+    let boundary = lane_log.map_or(low.len(), |bits| bits + 6);
+    assert!(rows.len().is_multiple_of(3 << (low.len() - 6)));
+    let stride = rows.len() / 3;
+    let data = if lane_log.is_some() {
+        rows
+    } else {
+        &rows[..stride]
+    };
     // Every row uses the same 32 column weights. Pack them once for
     // leanVM's mixed base/extension-field dot product.
     let words: Vec<_> = eq_table_serial(&low[..5])
@@ -105,19 +114,47 @@ pub(super) fn points(
         .iter()
         .map(Weights8::new)
         .collect();
-    let calls = eq_table_serial(&low[6..]);
-    let values: Vec<F> = rows
+    let calls = eq_table_serial(&low[6..boundary]);
+    // Accumulate complete row products before reducing once per lane.
+    let lanes: Vec<F> = data
         .par_chunks(calls.len())
         .map(|block| {
             block
                 .par_iter()
                 .zip(&calls)
-                .map(|(row, &r)| dot_base(&words, primitives::cast_slice(&row[..32])).reduce() * r)
-                .sum()
+                .with_min_len(128)
+                .map(|(row, &r)| {
+                    dot_base(&words, primitives::cast_slice(&row[..32]))
+                        .reduce()
+                        .mul_unreduced(r)
+                })
+                .reduce(|| Acc::ZERO, |a, b| a ^ b)
+                .reduce()
         })
         .collect();
+    if lane_log.is_none() {
+        return (lanes, Vec::new());
+    }
+    let high = eq_table_serial(&low[boundary..]);
+    let values = lanes[..stride / calls.len()]
+        .chunks_exact(high.len())
+        .map(|block| block.iter().zip(&high).map(|(&v, &w)| v * w).sum())
+        .collect();
+    (values, lanes)
+}
+
+pub(super) fn points(
+    ps: &mut ProverState,
+    ctx: &Instance,
+    rows: &[[u64; 64]],
+    claim: pcs::StackClaim,
+) -> (Vec<pcs::StackClaim>, Vec<F>) {
+    let pcs::StackClaim::Point { low_point, .. } = claim;
+    let mut low = low_point[..6].to_vec();
+    low.extend(&low_point[8..8 + ctx.block_log()]);
+    let (values, lanes) = wire_values(rows, &low, ctx.lane_log());
     ps.add_scalars(&values);
-    values
+    let claims = values
         .into_iter()
         .enumerate()
         .map(|(i, value)| pcs::StackClaim::Point {
@@ -125,7 +162,8 @@ pub(super) fn points(
             low_point: low.clone(),
             value,
         })
-        .collect()
+        .collect();
+    (claims, lanes)
 }
 
 pub(super) fn verify_points(

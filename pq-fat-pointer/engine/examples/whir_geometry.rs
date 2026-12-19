@@ -1,9 +1,12 @@
-//! Measure the flat prover's largest WHIR geometry. An optional second
-//! output enables an independent synthetic BLAKE3 reduction while the
-//! commitment is live. Neither mode produces signatures or a quorum proof.
+//! Measure the flat prover's largest WHIR geometry. Optionally run
+//! a synthetic BLAKE3 reduction with a live commitment and compare
+//! direct and cached full-point openings. No signatures or quorum proof.
 use anyhow::{Result, bail, ensure};
 use fiat_shamir_prover::ProverState;
-use lean_vm_core::{cpu::StackShape, pcs};
+use lean_vm_core::{
+    cpu::{StackShape, to_scalar},
+    pcs,
+};
 use native_blake3::engine;
 use primitives::{
     field::{F64, F192},
@@ -25,7 +28,17 @@ const GROUPS: usize = 9;
 const SLICE_LOG: usize = 13;
 const ACTIVE: usize = 574_464;
 const BLOCK_LOG: usize = LOW - 6;
+const LANE_VARS: usize = SHAPE.mu - verifier::INITIAL_FOLDING_FACTOR;
 const SEED: Digest = Digest([0; 32]);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ring {
+    Short,
+    Direct,
+    Reuse,
+}
+
+type Lane = [F192; 64];
 
 fn domain() -> Digest {
     Digest(keccak256::hash(b"Crosslink synthetic WHIR geometry v1"))
@@ -81,12 +94,18 @@ fn message(with_trace: bool) -> Vec<F64> {
 
 // Check the final gate equation, including the zero-padded IV selector.
 // Retain the messages and row evaluations for byte-level comparisons.
-fn reduce_trace(msg: &[F64]) -> Result<Vec<u8>> {
+fn reduce_trace(msg: &[F64], suffix: Option<&mut [F192]>) -> Result<(Vec<u8>, Vec<Lane>)> {
     let mut ps = ProverState::from_label(b"Crosslink synthetic BLAKE3 memory check");
-    let (r, rows) = engine::reduce_blocks_and_fold(
+    let row_log = if suffix.is_some() {
+        LANE_VARS - 6
+    } else {
+        BLOCK_LOG
+    };
+    let (r, rows) = engine::reduce_strips_at(
         primitives::cast_slice(msg),
         ACTIVE,
         BLOCK_LOG,
+        row_log,
         |coefficients| {
             ps.add_scalars(coefficients);
             ps.sample()
@@ -101,23 +120,42 @@ fn reduce_trace(msg: &[F64]) -> Result<Vec<u8>> {
         .map(|(g, &w)| w * (g.x * g.y + g.z))
         .sum();
     ensure!(
-        claim == r.claim() && rows.blocks.len() == GROUPS,
+        claim == r.claim() && rows.blocks.len() == ACTIVE.div_ceil(1 << row_log),
         "bad compression reduction"
     );
+    // In both full-point modes use the reduction's actual call coordinates
+    // and save identical rows. The two paths differ in how they compute
+    // the OOD and wire evaluations and the initial WHIR projection.
+    let lanes = if let Some(suffix) = suffix {
+        suffix[6..LANE_VARS].copy_from_slice(&r.point[..row_log]);
+        rows.strip_slices(SHAPE.n_lanes / 3, suffix.first_chunk().unwrap())
+    } else {
+        Vec::new()
+    };
     for row in rows.blocks {
         ps.add_scalars(&row);
     }
     ps.add_scalars(&rows.folded);
-    Ok(ps.into_proof())
+    Ok((ps.into_proof(), lanes))
 }
 
 // Independently reconstruct the ten point claims (including OOD) and
 // the ring-switched bit claim, then check the entire WHIR transcript.
-fn verify(bytes: &[u8]) -> Result<()> {
+fn verify(bytes: &[u8], calls: Option<&[F192]>) -> Result<()> {
     let mut t = Transcript::new(bytes, domain(), SEED, true);
-    let low = t.samples(LOW);
-    let mut suffix = t.samples(SLICE_LOG);
+    let mut low = t.samples(LOW);
+    if calls.is_some() {
+        low[5] = E::ZERO;
+    }
+    let mut suffix = t.samples(if calls.is_some() { SHAPE.mu } else { SLICE_LOG });
     suffix.resize(SHAPE.mu, E::ZERO);
+    // These shared coordinates are external inputs to this isolated WHIR
+    // check. The actual fat pointer verifier derives them from its transcript.
+    if let Some(calls) = calls {
+        for (x, t) in suffix[6..LANE_VARS].iter_mut().zip(calls) {
+            *x = to_scalar(t);
+        }
+    }
     let root = t.next_digest()?;
     let z = t.samples(SHAPE.mu);
     let ood = t.next_scalar()?;
@@ -152,32 +190,85 @@ fn verify(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn run(i: usize, with_trace: bool) -> Result<(Vec<u8>, Vec<u8>)> {
+fn run(i: usize, with_trace: bool, mode: Ring) -> Result<(Vec<u8>, Vec<u8>)> {
     let msg = message(with_trace);
     let mut ps = ProverState::new(domain().words(), SEED.words());
-    let low = ps.sample_vec(LOW);
-    let claims: Vec<_> = (0..GROUPS)
-        .map(|index| {
-            let offset = index << LOW;
-            pcs::StackClaim::Point {
-                offset,
-                low_point: low.clone(),
-                value: mle_eval_par(&msg[offset..][..1 << LOW], &low),
-            }
-        })
-        .collect();
-    // The real circuit supplies the 64 slices. Fix the high coordinates
-    // to zero so we can compute valid slices from just the first 8192 words.
-    let mut suffix_point = ps.sample_vec(SLICE_LOG);
+    let full = mode != Ring::Short;
+    let mut low = ps.sample_vec(LOW);
+    let legacy = if full {
+        // As in the wiring proof, only the first 32 words of each row are queried.
+        low[5] = F192::ZERO;
+        Vec::new()
+    } else {
+        msg.as_chunks::<{ 1 << LOW }>()
+            .0
+            .iter()
+            .take(GROUPS)
+            .map(|block| mle_eval_par(block, &low))
+            .collect()
+    };
+    let mut suffix_point = ps.sample_vec(if full { SHAPE.mu } else { SLICE_LOG });
     let mut bits = [F192::ZERO; 64];
-    for (word, w) in msg.iter().zip(eq_table_serial(&suffix_point)) {
-        let mut x = word.0;
-        while x != 0 {
-            bits[x.trailing_zeros() as usize] += w;
-            x &= x - 1;
+    if !full {
+        // Legacy geometry fixes the high coordinates to zero.
+        for (word, w) in msg.iter().zip(eq_table_serial(&suffix_point)) {
+            let mut x = word.0;
+            while x != 0 {
+                bits[x.trailing_zeros() as usize] += w;
+                x &= x - 1;
+            }
+        }
+        suffix_point.resize(SHAPE.mu, F192::ZERO);
+    }
+    let start = Instant::now();
+    let (committed, ood) = if mode == Ring::Reuse {
+        pcs::commit_with_lanes(&mut ps, &msg, SHAPE, 1)
+    } else {
+        (pcs::commit(&mut ps, &msg, SHAPE, 1), Vec::new())
+    };
+    let commit = start.elapsed();
+    let (trace, lanes) = if with_trace {
+        reduce_trace(&msg, full.then_some(&mut suffix_point[..]))?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    if full {
+        ensure!(lanes.len() == SHAPE.n_lanes);
+        for (lane, w) in lanes
+            .iter()
+            .zip(eq_table_serial(&suffix_point[LANE_VARS..]))
+        {
+            for (bit, &x) in bits.iter_mut().zip(lane) {
+                *bit += w * x;
+            }
         }
     }
-    suffix_point.resize(SHAPE.mu, F192::ZERO);
+    let trace_time = if with_trace {
+        start.elapsed() - commit
+    } else {
+        std::time::Duration::ZERO
+    };
+    // Charge both paths for producing the wire claims, including the extra
+    // lanes the reused projection needs to fold the first six rounds.
+    let (values, wires) = if full {
+        crosslink_engine::flat::wire_values(
+            primitives::cast_slice(&msg),
+            &low,
+            (mode == Ring::Reuse).then_some(LANE_VARS - 6),
+        )
+    } else {
+        (legacy, Vec::new())
+    };
+    ensure!(values.len() == GROUPS);
+    let claims: Vec<_> = values
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| pcs::StackClaim::Point {
+            offset: index << LOW,
+            low_point: low.clone(),
+            value,
+        })
+        .collect();
     let ring = pcs::RingSwitchOpen {
         offset: 0,
         claims: vec![pcs::RingSwitchClaim {
@@ -185,27 +276,24 @@ fn run(i: usize, with_trace: bool) -> Result<(Vec<u8>, Vec<u8>)> {
             s_hat_v: Some(bits.to_vec()),
         }],
     };
-    let start = Instant::now();
-    let committed = pcs::commit(&mut ps, &msg, SHAPE, 1);
-    let commit = start.elapsed();
-    let (trace, trace_time) = if with_trace {
-        let trace = reduce_trace(&msg)?;
-        (trace, start.elapsed() - commit)
-    } else {
-        (Vec::new(), std::time::Duration::ZERO)
-    };
     ps.add_scalars(&bits);
-    ps.add_scalars(
-        &claims
-            .iter()
-            .map(pcs::StackClaim::value)
-            .collect::<Vec<_>>(),
-    );
-    pcs::open(&mut ps, committed, msg, &claims, &ring);
+    ps.add_scalars(&values);
+    let evaluations = (mode == Ring::Reuse).then(|| {
+        let mut points = vec![wires; GROUPS];
+        points.push(ood);
+        pcs::LaneEvaluations {
+            points,
+            ring: lanes,
+        }
+    });
+    pcs::open_with_lanes(&mut ps, committed, msg, &claims, &ring, evaluations);
     let bytes = ps.into_proof();
     let total = start.elapsed();
     let check = Instant::now();
-    verify(&bytes)?;
+    verify(
+        &bytes,
+        full.then_some(&ring.claims[0].suffix_point[6..LANE_VARS]),
+    )?;
     print!(
         "{i},{},{},{},{},{}",
         commit.as_micros(),
@@ -223,20 +311,28 @@ fn run(i: usize, with_trace: bool) -> Result<(Vec<u8>, Vec<u8>)> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (count, path, trace) = match args.as_slice() {
-        [count, path] => (count, path, None),
-        [count, path, extra] if path != extra => (count, path, Some(extra)),
-        _ => bail!("use whir_geometry REPETITIONS OUTPUT [TRACE_OUTPUT]"),
+    let (count, path, trace, mode) = match args.as_slice() {
+        [count, path] => (count, path, None, Ring::Short),
+        [count, path, extra] if path != extra => (count, path, Some(extra), Ring::Short),
+        [count, path, extra, mode] if path != extra => {
+            let mode = match mode.as_str() {
+                "direct" => Ring::Direct,
+                "reuse" => Ring::Reuse,
+                _ => bail!("expected direct or reuse"),
+            };
+            (count, path, Some(extra), mode)
+        }
+        _ => bail!("use whir_geometry REPETITIONS OUTPUT [TRACE_OUTPUT [direct|reuse]]"),
     };
     let count: usize = count.parse()?;
     ensure!(count > 0, "expected a positive repetition count");
     let with_trace = trace.is_some();
     let extra = if with_trace { ",trace_us" } else { "" };
     println!("iteration,commit_us,open_us,total_us,verify_us,bytes{extra}");
-    let reference = run(1, with_trace)?;
+    let reference = run(1, with_trace, mode)?;
     for i in 2..=count {
         ensure!(
-            run(i, with_trace)? == reference,
+            run(i, with_trace, mode)? == reference,
             "transcript changed on iteration {i}"
         );
     }

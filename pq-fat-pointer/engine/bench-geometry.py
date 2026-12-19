@@ -29,9 +29,12 @@ def compare(args):
                 outputs = [Path(root) / f"{name}-{i}.whir"]
                 if args.with_trace:
                     outputs.append(outputs[0].with_suffix(".trace"))
+                mode = []
+                if args.compare_lanes:
+                    mode = ["direct" if name == "reference" else "reuse"]
                 result = subprocess.run(
                     ["time", "-f", "%M", "-o", Path(root) / "rss",
-                     exe, str(args.repetitions), *outputs],
+                     exe, str(args.repetitions), *outputs, *mode],
                     text=True, stdout=subprocess.PIPE, check=True,
                 )
                 peak = int((Path(root) / "rss").read_text())
@@ -53,13 +56,20 @@ def compare(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reference", required=True)
+    parser.add_argument("--reference")
     parser.add_argument("--engine", default="target/release/examples/whir_geometry")
     parser.add_argument("--passes", type=int, default=8)
     parser.add_argument("--repetitions", type=int, default=4)
     parser.add_argument("--with-trace", action="store_true",
                         help="run a synthetic BLAKE3 reduction while the commitment is live")
+    parser.add_argument("--compare-lanes", action="store_true",
+                        help="compare direct and reused full-point openings on the same synthetic trace")
     args = parser.parse_args()
+    if args.compare_lanes:
+        args.with_trace = True
+        args.reference = args.reference or args.engine
+    elif not args.reference:
+        parser.error("--reference is required unless comparing lane projections")
     if min(args.passes, args.repetitions) < 1:
         parser.error("passes and repetitions must be positive")
     compare(args)

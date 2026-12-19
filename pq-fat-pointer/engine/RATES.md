@@ -284,10 +284,10 @@ and verification are separate. The 305,960 bytes are a benchmark
 transcript. This run includes no BLINCS signatures or quorum checks and
 cannot determine the new full-size proof time or memory peak.
 
-To repeat with the old codeword allocation, copy the example into a
-separate `a1b41742` checkout and build it there after setup. Use its
-executable for `REF_GEOMETRY`. The reference and current examples must
-use the same source and allocator settings.
+To repeat with the old codeword allocation, copy the example from
+`c958081e` into a separate `a1b41742` checkout and build it there after
+setup. Use its executable for `REF_GEOMETRY` and run the commands below
+at `c958081e`. This uses the same source and allocator settings.
 
 ```sh
 ./setup.sh
@@ -469,3 +469,70 @@ matched the corresponding reference data exactly.
 To reproduce, use the same commands as in the previous section with
 both references built at `fe43d718` and `--passes 30` for
 `bench-sumcheck.py`. Keep the six passes for `bench-geometry.py`.
+
+## Reusing lane evaluations
+
+The [lane patch](whir-lanes.patch) reuses the BLAKE3 bit slices, the
+wiring point and the out-of-domain sample during the first six WHIR
+rounds. The [layout](FLAT.md#reusing-lane-evaluations) makes each
+projection a table with one row per committed lane. The prover checks
+that the high-coordinate combination of each column agrees with the
+corresponding claim. The proof format, transcript order and verifier
+are unchanged.
+
+The [signature run](../measurements/flat-lanes-small.csv) used 30
+alternating pairs of fresh processes for each height-10 fixture,
+comparing against `15d8390b`. Both builds used profile 1 with an 8 GiB
+address-space limit. All 240 self-verified proofs matched their
+corresponding reference bytes. At eight signatures a block spans four
+lanes. Saving that many rows cost more than reuse saved in the pilot,
+so the prover uses the ordinary projection for this case.
+
+| Signatures | Reference open | Updated open | Reference prove | Updated prove | Paired time saved | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 12.30 ms | 12.35 ms | 37.65 ms | 37.45 ms | −0.15 ms | 13/30 |
+| 16 | 26.50 ms | 25.10 ms | 70.30 ms | 69.35 ms | 1.70 ms | 16/30 |
+| 32 | 30.40 ms | 28.55 ms | 101.85 ms | 101.00 ms | 1.30 ms | 20/30 |
+| 64 | 58.75 ms | 53.90 ms | 184.05 ms | 183.20 ms | 2.15 ms | 19/30 |
+
+Columns are medians. Paired savings use the time difference within
+each pair. Opening was faster in 70 of 90 pairs on the three sizes
+that used the cache. At 64 signatures, median wiring time increased
+from 7.55 ms to 9.20 ms because the prover also evaluates the wiring
+point on the second and third strips. Total proving includes that cost.
+
+The [synthetic comparison](../measurements/trace-lanes.csv) uses one
+binary and the same 574,464 independent compression witnesses in each
+mode. The ring claim uses all 27 coordinates. Its 15 low call
+coordinates come from the BLAKE3 reduction. Both paths save the same
+18 rows and the same final evaluation. The direct path recomputes
+the WHIR projection from the witness. The other uses the saved
+evaluations. The synthetic verifier takes the shared call coordinates
+as inputs and checks the WHIR transcript. The BLAKE3 gate check is
+separate. These timings exclude witness generation, signatures, quorum
+checks and verification. They cannot establish the time for a full
+1,024-signature proof.
+
+| Synthetic operation | Jobs per path | Direct median | Reuse median |
+| --- | ---: | ---: | ---: |
+| First opening | 8 | 490.42 ms | 467.53 ms |
+| Later openings | 16 | 488.96 ms | 458.85 ms |
+| First commit, reduction and opening | 8 | 2,056.24 ms | 2,037.76 ms |
+| Later commits, reductions and openings | 16 | 1,969.22 ms | 1,931.24 ms |
+
+Here opening includes computing the wire claims in both modes. It
+was faster in 23 of 24 pairs. The combined timer was faster in 20.
+All 48 WHIR transcripts verified and were identical at 303,688 bytes.
+All BLAKE3 diagnostics matched. Median process peak RSS was 4.25 GiB
+on both paths. The host was the same 16-vCPU i7-13700HX VM.
+
+Build the reference in its own checkout using its own setup script.
+Use its release engine as `REF`. The synthetic comparison exercises
+both paths of the new example.
+
+```sh
+./setup.sh
+cargo build --release --locked --bins --example whir_geometry
+./bench-sumcheck.py --reference "$REF" --passes 30 --resources /tmp/flat-{8,16,32,64}.batch
+./bench-geometry.py --compare-lanes --passes 8 --repetitions 3
+```

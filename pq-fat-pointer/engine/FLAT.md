@@ -101,9 +101,9 @@ table of prior statements, signatures or proofs for reuse.
    the packed buffer with these rows. Smaller traces use separate
    worker allocations. Each row includes a coordinate for the active-row
    indicator, including the final partial group. The prover streams the
-   remaining products directly from the linear forms, saving rows at the
-   block boundary for the commitment opening and reusing the final row
-   for the gate check. The
+   remaining products directly from the linear forms. It saves the rows
+   needed for the commitment opening and reuses the final row for the
+   gate check. The
    [GKR layers](src/gkr.rs) reduce the remaining gates to 64 slices.
    A further [sumcheck](src/flat/packing.rs) maps the virtual row layout
    onto the three committed strips.
@@ -121,6 +121,33 @@ table of prior statements, signatures or proofs for reuse.
 6. The ring-switched hash claim, the wiring point claims and the
    out-of-domain claim share one WHIR opening with log inverse rate 1.
    Verification requires complete consumption of the transcript.
+
+## Reusing lane evaluations
+
+The first six WHIR rounds fold the committed lanes. Each lane is a
+contiguous slice of the unencoded witness. Its contribution to these
+rounds depends on the low coordinates of the opening point. The
+[prover patch](whir-lanes.patch) can take those contributions directly
+from the preceding reductions.
+
+* The commitment routine retains the out-of-domain evaluation of each
+  lane and combines them to give the original value sent after the root.
+* For the ring claim, [BLAKE3](../native-blake3/src/engine.rs) saves
+  the call folds at the lane boundary. Folding the remaining six word
+  coordinates gives 64 field elements per lane, one per bit. The
+  transpose of these slices supplies the 192 ring columns of the initial
+  WHIR projection. Any wholly padded lane contributes zero.
+* The wiring queries share their low coordinates across blocks. Evaluate
+  them once per lane in all three strips. Only the first strip supplies
+  the transmitted values. The others also contribute to the cross terms
+  when WHIR folds the lanes.
+
+The prover recombines each column at its high coordinates and checks
+agreement with the bound value before using the projection. These are
+internal consistency checks. The verifier independently checks the same
+proof as before. The prover uses the ordinary projection from the
+witness if the lane boundary precedes the switch to field rows or
+if there are more than two lanes per block.
 
 ## Tradeoffs and scope
 

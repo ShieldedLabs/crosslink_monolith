@@ -73,6 +73,15 @@ the cost of replacing ideal challenges with a hash transcript.
   recurrence over padded rows, point reversal and the final dot product.
   [PackedIO.verify_iff](PackedIO.lean) proves the low-word opening equation
   from exact individual block openings on a common layout with zero padding.
+  `PackedIO.lane_values` proves that combining low-point evaluations
+  with lane weights recovers the full point evaluation. `lane_slice`
+  checks the word, call and lane ordering for one bit of a 64-word
+  strip. `lane_transpose` proves the projection identity given an
+  additive coordinate map and a packing basis. It leaves the concrete
+  field representation and the implementation of the transpose abstract.
+  The Rust tests `strip_slices_match_direct_bit_evaluations_with_padding`
+  and `prepared_lanes_match_direct_projection` check the two halves of
+  this computation against direct evaluation on partial stacks.
   The proof of the count and these algebraic lemmas use separate models.
   Connecting all of them to the actual transcript reader remains open.
 

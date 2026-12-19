@@ -25,7 +25,7 @@ if ! git -C upstream apply --reverse --check ../flat.patch 2>/dev/null; then
     git -C upstream apply --check ../flat.patch
     git -C upstream apply ../flat.patch
 fi
-for patch in recursion.patch whir.patch whir-prefault.patch; do
+for patch in recursion.patch whir.patch whir-prefault.patch whir-lanes.patch; do
     if ! git -C upstream apply --reverse --check "../$patch" 2>/dev/null; then
         git -C upstream apply --check "../$patch"
         git -C upstream apply "../$patch"

@@ -2,6 +2,8 @@
 //! guest proof parsing, child proofs or separate commitment per signer.
 mod links;
 mod packing;
+#[doc(hidden)]
+pub use packing::wire_values;
 pub mod recursion;
 mod wiring;
 
@@ -86,6 +88,12 @@ impl Instance {
     }
     fn shape(&self) -> StackShape {
         stack_shape(self.active())
+    }
+    // Skip lane caching if the reduction has no field rows yet or
+    // retaining more than two rows per block would cost the saving.
+    fn lane_log(&self) -> Option<usize> {
+        let log = self.shape().mu - verifier::INITIAL_FOLDING_FACTOR - 6;
+        (log >= engine::MIN_FOLD_LOG && log + 1 >= self.block_log()).then_some(log)
     }
     fn parse<'a>(s: &Statement, proof: &'a [u8]) -> Result<(Self, &'a [u8])> {
         ensure!(proof.len() <= MAX_BYTES, "oversized flat certificate");
@@ -268,23 +276,38 @@ fn prove_calls(
     drop(calls);
     let prepared = start.elapsed();
     let mut ps = ProverState::new(domain(rate).words(), ctx.seed.words());
-    let commitment = pcs::commit(&mut ps, &stack, shape, rate);
+    let (commitment, ood) = if ctx.lane_log().is_some() {
+        pcs::commit_with_lanes(&mut ps, &stack, shape, rate)
+    } else {
+        (pcs::commit(&mut ps, &stack, shape, rate), Vec::new())
+    };
     let committed = start.elapsed();
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
-    let (r, engine::BlockRows { blocks, folded }) =
-        engine::reduce_blocks_and_fold(strips, ctx.active(), ctx.block_log(), |msg| {
+    let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
+    let (r, reductions) =
+        engine::reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
             ps.add_scalars(msg);
             ps.sample()
         })?;
-    let opening =
-        super::gkr::prove_scaled(&mut ps, &r, &folded, active_weight(&r.point, ctx.active()));
-    let ring = packing::prove(&mut ps, &ctx, &opening, &blocks);
+    let opening = super::gkr::prove_scaled(
+        &mut ps,
+        &r,
+        &reductions.folded,
+        active_weight(&r.point, ctx.active()),
+    );
+    let (ring, lanes) = packing::prove(&mut ps, &ctx, &opening, &reductions);
+    drop(reductions);
     let hashed = start.elapsed();
     let rows = &strips[..stride];
     let claim = links::prove(&mut ps, &ctx, rows);
-    let claims = packing::points(&mut ps, &ctx, rows, claim);
+    let (claims, wires) = packing::points(&mut ps, &ctx, strips, claim);
+    let evaluations = lanes.map(|ring| {
+        let mut points = vec![wires; claims.len()];
+        points.push(ood);
+        pcs::LaneEvaluations { points, ring }
+    });
     let wired = start.elapsed();
-    pcs::open(&mut ps, commitment, stack, &claims, &ring);
+    pcs::open_with_lanes(&mut ps, commitment, stack, &claims, &ring, evaluations);
     proof.extend(ps.into_proof());
     let time = start.elapsed();
     let now = Instant::now();

@@ -49,4 +49,46 @@ theorem verify_iff (rows : Rows K g b) (w : Fin 5 → K) (r : Fin b → K) (hi :
       value (words rows r hi) w = value sent w := by
   rw [funext exactOpen, combine]
 
+/-- Each committed lane supplies its low-point evaluation. This covers
+the OOD claim over the whole stack and a wiring block starting at a lane
+boundary. The omitted lanes in the final partial cube are zero. -/
+theorem lane_values (q : Fin g → Fin (2^b) → K) (lo : Fin b → K) (hi : List K) :
+    (∑ l, eqWeight hi l.val * value (q l) lo) =
+    ∑ l, ∑ i, eqWeight (List.ofFn lo ++ hi) (l.val * 2^b + i.val) * q l i := by
+  simp only [value, offset, Finset.mul_sum, mul_assoc]
+
+/-- For a single fixed bit in a 64-word strip, first fold calls down to
+one row per lane, then words, then lanes. This is the direct evaluation
+in little-endian word, call and lane order. -/
+theorem lane_slice (q : Fin g → Fin (2^b) → Fin (2^6) → K)
+    (w : Fin 6 → K) (r : Fin b → K) (hi : List K) :
+    (∑ l, eqWeight hi l.val *
+      value (fun j => value (fun i => q l i j) r) w) =
+    ∑ l, ∑ i, ∑ j, eqWeight (List.ofFn w ++ (List.ofFn r ++ hi))
+      ((l.val * 2^b + i.val) * 2^6 + j.val) * q l i j := by
+  simp only [value, offset, Finset.mul_sum]
+  apply Finset.sum_congr rfl
+  intro l _
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro i _
+  apply Finset.sum_congr rfl
+  intro j _
+  ring
+
+/-- Fix one additive coordinate of the extension field. Packing this
+coordinate of each of the 64 slices gives its column of the projection
+of the original words. The basis and coordinate map are parameters. -/
+theorem lane_transpose {B : Type} [Field B] (coord : K →+ B) (basis : Fin 64 → B)
+    (bits : Fin g → Fin 64 → Bool) (weight : Fin g → K) :
+    (∑ i, basis i * coord (∑ j, if bits j i then weight j else 0)) =
+    ∑ j, coord (weight j) * ∑ i, if bits j i then basis i else 0 := by
+  simp only [map_sum, Finset.mul_sum]
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro j _
+  apply Finset.sum_congr rfl
+  intro i _
+  cases bits j i <;> simp [mul_comm]
+
 end FatPointer.PackedIO
