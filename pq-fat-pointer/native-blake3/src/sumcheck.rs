@@ -386,73 +386,38 @@ pub fn prove(
     Ok(prove_inner(challenge, |i, j| trace[i][j], active, call_log, None)?.0)
 }
 
-// Sum several byte lookups per destination load and store.
-#[inline]
-fn fold_tables<const N: usize>(
-    read: &impl Fn(usize, usize) -> u64,
-    base: usize,
-    start: usize,
-    words: &mut [[F; 64]],
-    tables: &[[F; 256]; N],
-) {
-    for (word, dst) in words.iter_mut().enumerate() {
-        let mut folded = [[0u8; 64]; N];
-        for (k, bits) in folded.iter_mut().enumerate() {
-            let mut input = [0u8; 64];
-            for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                *a = read(base + k * 8 + lane, start + word).to_le_bytes();
-            }
-            primitives::bits::bit_transpose_64bytes(&input, bits);
-        }
-        for (i, v) in dst.iter_mut().enumerate() {
-            for k in 0..N {
-                *v += tables[k][folded[k][i] as usize];
-            }
-        }
-    }
-}
-
-// The first eight coordinates cover 256 calls. Switch representations
-// before the packed lookups outgrow the cache. This is independent of
-// the block size used for the final commitment opening.
 const DENSE_LOG: usize = 8;
 
-// Collapse each group of 2^point.len() zero-padded calls to a field row.
+// Each column byte holds one witness bit from eight consecutive calls.
+// leanVM folds all 64 bits of a word against the same equality weights.
 fn dense_rows(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
     point: &[F],
 ) -> Vec<Vec<F>> {
+    const CHUNKS: usize = (1 << DENSE_LOG) / 8;
     let eq = eq_table_serial(point);
-    let tables = byte_tables(&eq);
+    let fold = primitives::bit_fold::BitFold::new(&eq);
     (0..active.div_ceil(eq.len()))
         .into_par_iter()
         .map(|idx| {
             let base = idx * eq.len();
             let n = (active - base).min(eq.len());
             let mut out = vec![F::ZERO; USED_BITS + 1];
-            // Divide the columns between workers even for a single block.
-            // Keep each tile of output hot while streaming over byte tables.
-            const TILE: usize = 8;
             out[..USED_BITS]
-                .par_chunks_mut(TILE * 64)
+                .par_chunks_exact_mut(64)
                 .enumerate()
-                .for_each(|(tile, chunk)| {
-                    let words = chunk.as_chunks_mut::<64>().0;
-                    let tables = &tables[..n.div_ceil(8)];
-                    let (groups, tail) = tables.as_chunks::<4>();
-                    for (group, ts) in groups.iter().enumerate() {
-                        fold_tables(&read, base + group * 32, tile * TILE, words, ts);
+                .with_min_len(8)
+                .for_each(|(word, dst)| {
+                    let mut cols = [[0u8; 64]; CHUNKS];
+                    for (k, col) in cols[..n.div_ceil(8)].iter_mut().enumerate() {
+                        let mut input = [0u8; 64];
+                        for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                            *a = read(base + 8 * k + lane, word).to_le_bytes();
+                        }
+                        primitives::bits::bit_transpose_64bytes(&input, col);
                     }
-                    for (j, table) in tail.iter().enumerate() {
-                        fold_tables(
-                            &read,
-                            base + groups.len() * 32 + j * 8,
-                            tile * TILE,
-                            words,
-                            std::array::from_ref(table),
-                        );
-                    }
+                    fold.fold_columns(&cols, dst.try_into().unwrap());
                 });
             out[USED_BITS] = eq[..n].iter().copied().sum();
             out
@@ -513,6 +478,61 @@ pub struct BlockRows {
     pub folded: Vec<F>,
 }
 
+// The selector factors into low weights shared by every tile and
+// one high weight per tile. Keep the low table within 24 KiB.
+fn coefficients(selector: &[F], values: &[F], d: &[F]) -> [F; 3] {
+    let (low, high) = selector.split_at(selector.len().min(10));
+    let low = eq_table_serial(low);
+    let high = eq_table_serial(high);
+    assert_eq!(low.len() * high.len(), d.len());
+    assert!(values.is_empty() || values.len() == 2 * d.len());
+    d.par_chunks_exact(low.len())
+        .zip_eq(high.par_iter())
+        .enumerate()
+        .map(|(i, (chunk, &weight))| {
+            let mut sums = [F192Unreduced::ZERO; 3];
+            if values.is_empty() {
+                // Every original Boolean row has zero residual, so
+                // the first round's polynomial is t(1+t) times d.
+                for (&w, &delta) in low.iter().zip(chunk) {
+                    sums[2] ^= w.mul_unreduced(delta);
+                }
+                let c = sums[2].reduce() * weight;
+                return [F::ZERO, c, c];
+            }
+            let pairs = values.as_chunks::<2>().0;
+            let start = i * low.len();
+            for ((&w, &delta), &[a, b]) in low.iter().zip(chunk).zip(&pairs[start..]) {
+                sums[0] ^= w.mul_unreduced(a);
+                sums[1] ^= w.mul_unreduced(a + b + delta);
+                sums[2] ^= w.mul_unreduced(delta);
+            }
+            sums.map(|s| s.reduce() * weight)
+        })
+        .reduce(
+            || [F::ZERO; 3],
+            |a, b| core::array::from_fn(|i| a[i] + b[i]),
+        )
+}
+
+// The round message is already bound before this call. Reuse the
+// curvature buffer for the next round's values.
+fn fold_values(values: &[F], d: &mut [F], t: F) {
+    let polar = t * (F::ONE + t);
+    if values.is_empty() {
+        d.par_iter_mut()
+            .with_min_len(1024)
+            .for_each(|v| *v *= polar);
+    } else {
+        d.par_iter_mut()
+            .zip_eq(values.par_chunks_exact(2))
+            .with_min_len(1024)
+            .for_each(|(v, pair)| {
+                *v = pair[0] + t * (pair[0] + pair[1]) + polar * *v;
+            });
+    }
+}
+
 type TranscriptResult = (Reduction, Vec<F>);
 type Reduced = (TranscriptResult, BlockRows);
 pub(super) fn prove_inner(
@@ -533,7 +553,7 @@ pub(super) fn prove_inner(
         (0..call_log).map(|_| challenge(&[])).collect(),
     );
     // The witness builder checks all Boolean rows. Each starts at zero.
-    let mut values = vec![F::ZERO; 1 << call_log];
+    let mut values = Vec::new();
     let mut messages = Vec::with_capacity(3 * call_log);
     for i in 0..call_log {
         if zero_pad && i == DENSE_LOG {
@@ -543,7 +563,8 @@ pub(super) fn prove_inner(
         if block_log == Some(i) {
             blocks = dense.clone();
         }
-        let d = if dense.is_empty() {
+        let pairs = 1 << (call_log - i - 1);
+        let mut d = if dense.is_empty() {
             let mut p: Vec<_> = columns.iter().map(Vec::as_slice).collect();
             let pad = if zero_pad {
                 zeros.as_slice()
@@ -555,31 +576,23 @@ pub(super) fn prove_inner(
                 &p,
                 &reduction.weights[..CARRY_BITS],
                 &reduction.point,
-                values.len() / 2,
+                pairs,
                 active + usize::from(zero_pad),
             )
         } else {
-            dense_curvature(&dense, &reduction.weights, values.len() / 2)
+            dense_curvature(&dense, &reduction.weights, pairs)
         };
-        let tail = eq_table_serial(&reduction.selector[i + 1..]);
-        let mut coeff = [F::ZERO; 3];
-        for (j, &w) in tail.iter().enumerate() {
-            coeff[0] += w * values[2 * j];
-            coeff[1] += w * (values[2 * j] + values[2 * j + 1] + d[j]);
-            coeff[2] += w * d[j];
-        }
+        let coeff = coefficients(&reduction.selector[i + 1..], &values, &d);
         let t = challenge(&coeff);
         if !dense.is_empty() {
             fold_dense(&mut dense, t);
         }
         reduction.round(coeff, t)?;
         messages.extend(coeff);
-        for (j, delta) in d.into_iter().enumerate() {
-            let a = values[2 * j];
-            let b = values[2 * j + 1];
-            values[j] = a + t * (a + b + (F::ONE + t) * delta);
+        if pairs > 1 {
+            fold_values(&values, &mut d, t);
+            values = d;
         }
-        values.truncate(tail.len());
     }
     let mut rows = BlockRows::default();
     if let Some(log) = block_log {
@@ -603,17 +616,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiled_rows_match_direct_evaluation() {
+    fn factored_round_matches_direct_polynomial() {
+        let mut seed = 0x2267_99aa_dd57_0739u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut scalar = || F::new(random(), random(), random());
+        for log in [0, 1, 8, 9, 10, 11, 14] {
+            let n = 1 << log;
+            let selector: Vec<_> = (0..log).map(|_| scalar()).collect();
+            let eq = eq_table_serial(&selector);
+            let d: Vec<_> = (0..n).map(|_| scalar()).collect();
+            let t = scalar();
+            for first in [true, false] {
+                let values: Vec<_> = if first {
+                    Vec::new()
+                } else {
+                    (0..2 * n).map(|_| scalar()).collect()
+                };
+                let actual = coefficients(&selector, &values, &d);
+                let mut folded = d.clone();
+                fold_values(&values, &mut folded, t);
+                let mut expected = [F::ZERO; 3];
+                for j in 0..n {
+                    let (a, b) = if first {
+                        (F::ZERO, F::ZERO)
+                    } else {
+                        (values[2 * j], values[2 * j + 1])
+                    };
+                    expected[0] += eq[j] * a;
+                    expected[1] += eq[j] * (a + b + d[j]);
+                    expected[2] += eq[j] * d[j];
+                    assert_eq!(folded[j], a + t * (a + b + (F::ONE + t) * d[j]));
+                }
+                assert_eq!(actual, expected, "log={log}, first={first}");
+            }
+        }
+    }
+
+    #[test]
+    fn dense_rows_match_direct_evaluation() {
         let point: Vec<_> = (1..=10).map(|i| F::new(7 * i, i * i, 11 * i)).collect();
-        // A full block, then each possible number of leftover byte tables,
-        // and finally an odd number of blocks to exercise the zero sibling.
+        // Exercise partial and complete bytes, full blocks, and the
+        // zero sibling in a tree with an odd number of blocks.
         let size = 1 << DENSE_LOG;
         for active in [
             size + 1,
+            size + 7,
+            size + 8,
             size + 9,
             size + 17,
             size + 32,
             size + 33,
+            2 * size - 1,
+            2 * size,
             2 * size + 1,
         ] {
             let read = |i: usize, j: usize| {
@@ -632,7 +691,7 @@ mod tests {
                     let base = block * eq.len();
                     let n = (active - base).min(eq.len());
                     assert_eq!(row[USED_BITS], eq[..n].iter().copied().sum::<F>());
-                    // Include tile boundaries, all three strips and the short final tile.
+                    // Include both strip boundaries and the final word.
                     for word in [0, 7, 8, 63, 64, 127, 128, USED_BITS / 64 - 1] {
                         for bit in [0, 1, 7, 8, 31, 63] {
                             let expected: F = (0..n)

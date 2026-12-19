@@ -1,10 +1,12 @@
 module
 
 public import LinkSumcheck
+public import PackedIO
+public import Mathlib.Logic.Equiv.Fin.Basic
 
 @[expose] public section
 
-/-! Algebra for the four-call and eight-call differences in
+/-! Algebra for packed differences and the factored selector in
 native-blake3/src/sumcheck.rs. A key represents two four-bit patterns.
 An entry holds the product of their two multilinear evaluations.
 The layout of the bits inside the machine word is checked separately
@@ -45,6 +47,31 @@ theorem byte_round (two : (1 : K)+1 = 0)
   intro i _
   rw [← fold_product two]
   unfold step
+  ring
+
+/-- Each of the three coefficient sums can use one low-coordinate
+table per tile. The flattened index is the low position plus the tile
+number times the tile size. This includes the one-tile case. -/
+theorem factored_coefficient {b g : ℕ} (low : Fin b → K) (high : List K)
+    (v : Fin (g * 2^b) → K) :
+    (∑ i : Fin g, Wiring.eqWeight high i.val *
+      ∑ j : Fin (2^b), Wiring.eqWeight (List.ofFn low) j.val *
+        v (finProdFinEquiv (i, j))) =
+    ∑ k, Wiring.eqWeight (List.ofFn low ++ high) k.val * v k := by
+  rw [← Equiv.sum_comp finProdFinEquiv, Fintype.sum_prod_type]
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [Finset.mul_sum]
+  apply Finset.sum_congr rfl
+  intro j _
+  have index : (finProdFinEquiv (i, j)).val = i.val * 2^b + j.val := by
+    rw [finProdFinEquiv_apply_val, Nat.mul_comm, Nat.add_comm]
+  rw [index, PackedIO.offset, mul_assoc]
+
+/-- Hoisting the polar factor out of the per-pair fold preserves
+the evaluation of the quadratic, including the zero first row. -/
+theorem fold_value (a b d t : K) :
+    a + t * (a + b) + t * (1 + t) * d = a + t * (a + b + (1 + t) * d) := by
   ring
 
 end FatPointer.Buckets

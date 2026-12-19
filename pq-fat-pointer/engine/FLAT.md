@@ -61,8 +61,13 @@ The verifier rejects duplicate wiring destinations using a per-row bitmask.
    of the active-row indicator so padding rows can be zero. In the
    first four rounds, histograms combine random weights for equal bit
    patterns. Rounds five and six process four independent gates together.
-   After eight rounds, the prover releases the bit planes and folds each
-   group of 256 calls into a field row. It streams the remaining products
+   The prover splits the selector after at most ten coordinates. Each
+   worker sums a tile against the same low-coordinate weights, then
+   multiplies the partial sums by the weight of that tile. This gives
+   the same three round coefficients by [distributivity](../formal/Buckets.lean).
+   After eight rounds, the prover releases the bit planes and uses
+   leanVM's `BitFold` to fold each group of 256 calls into a field row.
+   It streams the remaining products
    directly from the linear forms, saving rows at the block boundary for
    the commitment opening and reusing the final row for the gate check. The
    [GKR layers](src/gkr.rs) reduce the remaining gates to 64 slices.
@@ -73,9 +78,12 @@ The verifier rejects duplicate wiring destinations using a per-row bitmask.
    output must equal the corresponding input word. The signature nodes
    themselves are witness values. A random row weighting and 18 column
    weights combine the fixed and copied words. A [second sumcheck](src/flat/links.rs)
-   reduces this dot product to evaluations of the first strip. The
-   verifier reconstructs the weights independently in parallel from
-   the statement and prefix.
+   reduces this dot product to evaluations of the first strip. After
+   each challenge, the prover folds a pair of rows and immediately
+   computes their contribution to the next message. It reuses the
+   space for the high half of the weights to store folded I/O values.
+   The verifier reconstructs the weights independently in parallel
+   from the statement and prefix.
 6. The ring-switched hash claim, the wiring point claims and the
    out-of-domain claim share one WHIR opening with log inverse rate 1.
    Verification requires complete consumption of the transcript.

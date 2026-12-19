@@ -88,6 +88,12 @@ the cost of replacing ideal challenges with a hash transcript.
   low, high and XOR evaluations. The Rust test
   `packed_rounds_match_direct_products` checks the machine-word operations
   on padded and unpadded inputs against direct sums for the first six rounds.
+  `Buckets.factored_coefficient` proves that splitting the selector into
+  low and high tables gives the same coefficient sum at the flattened
+  row indices. `Buckets.fold_value` checks the shared quadratic factor.
+  The Rust test `factored_round_matches_direct_polynomial` compares the
+  three coefficients and every folded value with direct evaluation on
+  both sides of the 1,024-pair tile boundary.
 * [Encoding](Encoding.lean) covers little-endian limbs, eight header cells,
   192-bit value packing, hint constraints, odd-length padding and ordered
   child digests. [Binding](Binding.lean) proves injectivity before hashing

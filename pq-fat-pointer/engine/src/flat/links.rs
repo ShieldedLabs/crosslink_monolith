@@ -35,6 +35,31 @@ fn coeff(a: &Row, b: &Row, x: &Row, y: &Row) -> (F, F) {
 fn add((a, b): (F, F), (x, y): (F, F)) -> (F, F) {
     (a + x, b + y)
 }
+// The challenge is fixed before folding. Each worker folds two rows
+// and immediately consumes them for the next polynomial, saving a
+// separate read of both full tables.
+fn fold_and_coeff(
+    weights: &mut [Row],
+    values: &mut [Row],
+    fold: impl Fn(usize, &mut Row, &mut Row) + Sync,
+) -> (F, F) {
+    let half = weights.len() / 2;
+    let (a, b) = weights.split_at_mut(half);
+    let (x, y) = values.split_at_mut(half);
+    a.par_iter_mut()
+        .zip_eq(b)
+        .zip_eq(x)
+        .zip_eq(y)
+        .enumerate()
+        .with_min_len(32)
+        .map(|(i, (((a, b), x), y))| {
+            fold(i, a, x);
+            fold(i + half, b, y);
+            coeff(a, b, x, y)
+        })
+        .reduce(|| (F::ZERO, F::ZERO), add)
+}
+
 fn round(ps: &mut ProverState, (a, c): (F, F), point: &mut Vec<F>) -> F {
     ps.add_scalars(&[a, c]);
     let t = ps.sample();
@@ -44,19 +69,21 @@ fn round(ps: &mut ProverState, (a, c): (F, F), point: &mut Vec<F>) -> F {
 
 pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::StackClaim {
     let log = ctx.log();
-    let rand = eq_table_serial(&ps.sample_vec(log));
+    let rand = primitives::multilinear::eq_table(&ps.sample_vec(log));
     let columns: Row = ps.sample_vec(IO).try_into().unwrap();
-    let mut weights = vec![[F::ZERO; IO]; ctx.active()];
-    weights
-        .par_chunks_mut(CALLS)
-        .zip(&ctx.paths)
+    let mut weights = vec![[F::ZERO; IO]; 1 << log];
+    weights[..ctx.active()]
+        .par_chunks_exact_mut(CALLS)
+        .zip_eq(&ctx.paths)
         .enumerate()
         .for_each(|(i, (part, p))| {
             wiring::build(part, &rand[i * CALLS..], &columns, ctx.key, p);
         });
-    let mut point = Vec::new();
+    drop(rand);
+    let mut point = Vec::with_capacity(log);
     let mut width = 1 << (log - 1);
     let (lo, hi) = weights.split_at_mut(width);
+    let active_hi = &hi[..ctx.active() - width];
     // Padding contributes zero to both polynomials. After the high
     // weights end, the two products coincide on every remaining row.
     let first = lo
@@ -69,7 +96,7 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
                 s ^= a[j].mul_base_unreduced(F64(rows[i][j]));
             }
             let s = s.reduce();
-            let Some(b) = hi.get(i) else {
+            let Some(b) = active_hi.get(i) else {
                 return (s, s);
             };
             let y = &rows[i + width];
@@ -81,44 +108,35 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
         })
         .reduce(|| (F::ZERO, F::ZERO), add);
     let t = round(ps, first, &mut point);
-    let mut vals: Vec<Row> = lo
-        .par_iter_mut()
-        .enumerate()
-        .with_min_len(64)
-        .map(|(i, a)| {
-            combine(a, hi.get(i).unwrap_or(&[F::ZERO; IO]), t);
-            let y = rows.get(i + width).unwrap_or(&[0; 64]);
-            std::array::from_fn(|j| F::new(rows[i][j], 0, 0) + t.mul_base(F64(rows[i][j] ^ y[j])))
-        })
-        .collect();
-    while width > 1 {
-        let (a, b) = weights[..width].split_at_mut(width / 2);
-        let (x, y) = vals[..width].split_at_mut(width / 2);
-        width /= 2;
-        // Keep late rounds local. Small tasks cost more to distribute
-        // across worker queues than the remaining field operations.
-        let sums = (0..width)
-            .into_par_iter()
-            .with_min_len(64)
-            .map(|i| coeff(&a[i], &b[i], &x[i], &y[i]))
-            .reduce(|| (F::ZERO, F::ZERO), add);
+    // The high half can hold the I/O values once its weights have been folded.
+    let vals = hi;
+    let mut sums = fold_and_coeff(lo, vals, |i, a, x| {
+        combine(a, x, t);
+        let y = rows.get(i + width).unwrap_or(&[0; 64]);
+        *x = std::array::from_fn(|j| F::new(rows[i][j], 0, 0) + t.mul_base(F64(rows[i][j] ^ y[j])));
+    });
+    while width > 2 {
         let t = round(ps, sums, &mut point);
-        a.par_iter_mut()
-            .zip(x)
-            .enumerate()
-            .with_min_len(64)
-            .for_each(|(i, (w, v))| {
-                combine(w, &b[i], t);
-                combine(v, &y[i], t);
-            });
+        let (a, b) = lo[..width].split_at_mut(width / 2);
+        let (x, y) = vals[..width].split_at_mut(width / 2);
+        sums = fold_and_coeff(a, x, |i, w, v| {
+            combine(w, &b[i], t);
+            combine(v, &y[i], t);
+        });
+        width /= 2;
     }
+    // Only the evaluation of the I/O table is needed after the last round.
+    let t = round(ps, sums, &mut point);
+    let (x, y) = vals.split_at_mut(1);
+    combine(&mut x[0], &y[0], t);
     point.reverse();
     // Pad the 18-word query to a 32-word subcube. Include the 14 real
     // carry words there before sampling the final five coordinates.
-    let eq = eq_table_serial(&point);
     let mut last = [F::ZERO; 32];
     last[..IO].copy_from_slice(&vals[0]);
-    let tail = rows
+    drop(weights);
+    let eq = primitives::multilinear::eq_table(&point);
+    let tail = rows[..ctx.active()]
         .par_iter()
         .zip(&eq)
         .with_min_len(64)
@@ -150,6 +168,45 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
 
 fn dot(a: &[F], b: &[F]) -> F {
     a.iter().zip(b).map(|(&x, &y)| x * y).sum()
+}
+
+#[test]
+fn fused_round_matches_separate_passes() {
+    let t = F::new(23, 41, 97);
+    for width in [2, 4, 64, 128, 1024] {
+        let table = |offset: u64| -> Vec<Row> {
+            (0..width)
+                .map(|i| {
+                    std::array::from_fn(|j| {
+                        let n = (i * IO + j) as u64 + offset;
+                        F::new(n, n * n, n.rotate_left(31))
+                    })
+                })
+                .collect()
+        };
+        let mut weights = table(1);
+        let mut values = table(17);
+        values[width / 3..].fill([F::ZERO; IO]);
+        let next = table(7);
+        let mut expected = weights.clone();
+        for i in 0..width {
+            for j in 0..IO {
+                expected[i][j] += t * (weights[i][j] + values[i][j]);
+            }
+        }
+        // Reuse the high weights for values as soon as each row is folded.
+        let actual = fold_and_coeff(&mut weights, &mut values, |i, w, v| {
+            combine(w, v, t);
+            *v = next[i];
+        });
+        let mid = width / 2;
+        let sums = (0..mid)
+            .map(|i| coeff(&expected[i], &expected[i + mid], &next[i], &next[i + mid]))
+            .fold((F::ZERO, F::ZERO), add);
+        assert_eq!(actual, sums);
+        assert_eq!(weights, expected);
+        assert_eq!(values, next);
+    }
 }
 
 pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {

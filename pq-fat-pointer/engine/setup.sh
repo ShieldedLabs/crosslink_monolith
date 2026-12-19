@@ -29,3 +29,7 @@ if ! git -C upstream apply --reverse --check ../recursion.patch 2>/dev/null; the
     git -C upstream apply --check ../recursion.patch
     git -C upstream apply ../recursion.patch
 fi
+if ! git -C upstream apply --reverse --check ../whir.patch 2>/dev/null; then
+    git -C upstream apply --check ../whir.patch
+    git -C upstream apply ../whir.patch
+fi

@@ -126,3 +126,51 @@ for n in 8 16 32; do
 done
 ./bench-sumcheck.py --reference /path/to/reference --passes 30 /tmp/flat-8.batch /tmp/flat-16.batch /tmp/flat-32.batch
 ```
+
+## Parallel folding and WHIR scheduling
+
+Each comparison below uses the release build of `89ad7712` that produced
+the [full-size measurement](../BENCHMARKS.md) as its reference. The
+16-vCPU i7-13700HX KVM guest ran 30 alternating pairs per row, each in
+fresh processes with an 8 GiB virtual address-space limit. The times
+are medians from witness preparation through proof serialization. All
+360 proofs passed the self-check and matched the reference bytes for
+their input and profile.
+
+| Signatures | Log inverse rate | Reference | Updated | Time saved | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 1 | 48.25 ms | 43.60 ms | 9.6% | 25/30 |
+| 16 | 1 | 86.25 ms | 78.95 ms | 8.5% | 27/30 |
+| 32 | 1 | 131.70 ms | 120.75 ms | 8.3% | 28/30 |
+| 32 | 2 | 172.40 ms | 168.80 ms | 2.1% | 20/30 |
+| 32 | 3 | 235.55 ms | 228.40 ms | 3.0% | 20/30 |
+| 32 | 4 | 379.90 ms | 382.35 ms | −0.6% | 15/30 |
+
+The [default profile](../measurements/whir-small.csv) benefited most.
+At 32 signatures the median BLAKE3 phase fell from 45.30 to 43.00 ms,
+wiring from 7.35 to 5.10 ms, and opening from 35.65 to 30.10 ms.
+The [other profiles](../measurements/whir-32-profiles.csv) showed
+smaller gains or a tie in paired wins. Profile 4 had a slightly higher
+median. The reference and updated executables use the same verifier,
+transcript, query counts and rate for each comparison.
+
+The prover shares low selector weights across tiles, folds 256 calls
+at a time with leanVM's bit kernels, and reuses the high half of the
+wiring weights for the folded I/O table. The [x86-64 patch](whir.patch)
+gives each worker more transform blocks when cosets alone cannot
+supply more than one per worker. It also finishes base codewords up
+to 256 MiB in the existing retained buffer. Larger domains use the
+usual policy. The full-size default codeword exceeds this cutoff, so
+these results do not establish a new 1,024-signature time.
+
+To reproduce, use the fixture loop above and build the reference in
+a separate checkout of `89ad7712`. Supply its executable as `REF`.
+
+```sh
+./setup.sh
+cargo build --release --locked
+./bench-sumcheck.py --reference "$REF" --passes 30 /tmp/flat-{8,16,32}.batch
+for rate in 2 3 4; do
+  ./bench-sumcheck.py --reference "$REF" --passes 30 --log-inv-rate "$rate" /tmp/flat-32.batch
+done
+```
