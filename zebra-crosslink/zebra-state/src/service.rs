@@ -1201,13 +1201,20 @@ impl Service<ReadRequest> for ReadStateService {
             }
 
             ReadRequest::CrosslinkBlockFinality(hash) => {
-                Ok(ReadResponse::CrosslinkBlockFinality(
-                    crate::new_network::fin::block_finality(
-                        &state.latest_non_finalized_state(),
-                        &state.db,
-                        hash,
-                    ),
-                ))
+                // The writer publishes fin before publishing its selected-chain snapshot.
+                // Sample the marker on both sides of the snapshot. If it changed, or the
+                // snapshot has not caught up with it, try again with one coherent view.
+                let (selected, marker) = crate::new_network::fin::sample_status_view(
+                    crate::new_network::fin::fin,
+                    || state.latest_non_finalized_state(),
+                    |chain, marker| crate::new_network::fin::marker_on_best(chain, &state.db, marker),
+                ).ok_or_else(|| std::io::Error::other(
+                    "could not sample a consistent Crosslink finality view",
+                ))?;
+                let answer = crate::new_network::fin::block_finality_with_marker(
+                    &selected, &state.db, hash, marker,
+                );
+                Ok(ReadResponse::CrosslinkBlockFinality(answer))
             }
 
             ReadRequest::CrosslinkTxFinality(hash) => {

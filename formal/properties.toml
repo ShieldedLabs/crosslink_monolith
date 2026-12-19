@@ -1493,6 +1493,79 @@ inspect = ["Scenario#same_citation_scene", "Writer#crosslink_update_fin", "Write
 "Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
+[[property]]
+id = "FC-S018"
+title = "Block status follows local finality"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule S1. A node reports a block as final exactly when the block is an ancestor
+of its local fin or is fin itself."""
+assumptions = []
+proof = """
+The finite model compares every query on two sibling branches, every marker position,
+and an absent marker. Replay compares 450 actual block-status responses with the
+ancestry of the marker recorded by the writer."""
+limitation = """
+The recorded run is one node history. Concurrent reads need a coherent marker and
+selected-chain snapshot. The model includes a faulty mixed-snapshot policy."""
+
+[property.rule]
+id = "S1"
+kind = "invariant"
+depends_on = ["F1", "L2"]
+assumes = ["ValidPaths", "CompletedUpdate"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["ReportsFinal"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Block status on competing branches"
+origin = "Trailing Finality draft ZIP · S1"
+model = "models/BlockStatus.tla"
+configs = ["models/S1Baseline.cfg", "models/S1Strict.cfg", "models/S1HeightOnly.cfg", "models/S1Mixed.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S018-C01"
+kind = "behaviour"
+invariant = "S1"
+claim = """
+Check absent fin, the marker itself, ancestors, descendants, unknown blocks and
+sibling blocks at the marker height. Reject strict height comparison, height-only
+membership, and a reader using a stale branch with a newer marker."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Actual block-status responses"
+origin = "Existing code"
+model = "traces/StatusReplay.tla"
+configs = ["traces/S1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C02"
+kind = "behaviour"
+invariant = "ObservedS1"
+claim = """
+Join each status read to its marker's ancestry in the writer trace. Match the
+trace to 450 ordered status queries and their answers in the Zebra test harness."""
+inspect = ["Status replay#status_rows", "Status replay#status_contract",
+           "Reader#block_finality_with_marker", "Reader#marker_on_best",
+           "Scenario#crosslink_test_basic_finality"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Status replay" = "formal/fork_choice/traces/status.py"
+"Replay tests" = "formal/fork_choice/traces/test_status.py"
+"Reader" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"Read service" = "zebra-crosslink/zebra-state/src/service.rs"
+"Status probe" = "zebra-crosslink/network-trace/src/status.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
 [[candidate]]

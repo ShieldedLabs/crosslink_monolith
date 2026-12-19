@@ -3,7 +3,7 @@
 ## Consensus specification
 
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,
-L1–L4, B1–B4, R1 and C1–C4.
+L1–L4, B1–B4, R1, C1–C4 and S1.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
 
@@ -23,6 +23,10 @@ Omit `--open` to write `formal/reports/index.html` without launching a browser. 
 to include the last local run, `--report path/to/results.json` for a specific run, or
 `--all-reports` for the latest local run of each property. Evidence reflects the exported
 checkout. A different commit, changed inputs or changes during a run mark the result stale.
+
+The [public property browser](https://crosslink-consensus-rules.charmingblueberry4096.chatgpt.site)
+mirrors `formal/reports/index.html`. Update and publish both copies together. The Site source
+checkout is `~/crosslink_consensus_site`, with the generated page at `dist/index.html`.
 
 Open **Consensus rule hierarchy** and select a node to highlight its prerequisites and
 dependents. The overview hides redundant arrows. **Direct links** shows all immediate
@@ -131,7 +135,7 @@ FC-S005 checks L3 and FC-S006 checks the effect of a BFT decision alone. FC-S008
 FC-S011 check B1 through B4 respectively. FC-S012 checks R1 and FC-S013 checks L4.
 FC-S014 and FC-S015 check C1 and C4 in opposite directions.
 FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
-tip change on two nodes holding different TFCs.
+tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -152,6 +156,7 @@ python3 -B formal/tools/verify.py --property FC-S014 --strict
 python3 -B formal/tools/verify.py --property FC-S015 --strict
 python3 -B formal/tools/verify.py --property FC-S016 --strict
 python3 -B formal/tools/verify.py --property FC-S017 --strict
+python3 -B formal/tools/verify.py --property FC-S018 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
@@ -254,6 +259,10 @@ For [C3](fork_choice/README.md#local-finality-under-conflicting-tfcs), `fast` ch
 a two-node model and two faulty finality policies. The `extensive` tier tests conflicts
 across different times and failures of the PoW premise. The `medium` tier replays two
 isolated Zebra runs with conflicting TFCs.
+
+For [S1](fork_choice/README.md#block-status-and-local-finality), `fast` checks both PoW
+branches, unknown blocks and each marker height. The `extensive` tier mutates answers.
+The `medium` tier joins Zebra's status responses to the writer's ancestry trace.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

@@ -26,7 +26,7 @@ ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
 FINALITY_RULES = {
     "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4", "FC-S012": "R1",
-    "FC-S013": "L4", "FC-S014": "C1", "FC-S015": "C4", "FC-S016": "C3", "FC-S017": "C2",
+    "FC-S013": "L4", "FC-S014": "C1", "FC-S015": "C4", "FC-S016": "C3", "FC-S017": "C2", "FC-S018": "S1",
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
 FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
@@ -51,7 +51,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
+    if FORK_RULES.get(property_id) in ("S1", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -460,6 +460,8 @@ def execute(tier, property_id="NET-S001"):
             run_storage_checks(directory, run, out, rows, tier)
         elif rule == "L3":
             run_activation_checks(directory, run, out, rows, tier)
+        elif rule == "S1":
+            run_status_checks(directory, run, out, rows, tier)
         elif rule in ("C2", "C3"):
             run_agreement_checks(directory, run, out, rows, tier, rule)
         elif rule in ("C1", "C4"):
@@ -515,6 +517,7 @@ def run_fork_choice(prop, run, out):
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "S1": "Check status on both PoW branches at every marker height",
                      "C1": "Check TFC citations along one PoW chain",
                      "C2": "Compare L1 updates with different held TFCs",
                      "C3": "Check finality across all pairs of node steps",
@@ -536,6 +539,8 @@ def run_fork_choice(prop, run, out):
         "Finalize": "Detect copying the BFT snapshot into fin",
         "Clear": "Detect losing the local marker on a decision",
         "Latest": "Detect using the newest TFC instead of the cited TFC",
+        "Strict": "Detect excluding the marker itself",
+        "Mixed": "Detect mixing an old branch with a newer marker",
         "Shallow": "Detect a confirmation depth one block too short",
         "CopyDecision": "Detect immediate finalization of conflicting snapshots",
         "Rank": "Detect a switch to a sibling at equal height",
@@ -581,6 +586,28 @@ def run_fork_choice(prop, run, out):
     for file in group["configs"]:
         name = Path(file).stem
         run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
+
+
+def run_status_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Malformed captures and mutated answers",
+            PYTHON + ["-m", "unittest", "-v", "test_status"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    trace, status = out / "status.trace", out / "status.reads"
+    name = "crosslink_test_basic_finality"
+    if run("Medium", name,
+           cargo("test", "-p", "zebrad", "--test", "crosslink", name,
+                 "--", "--exact", "--nocapture"),
+           extra={"FORK_TRACE": str(trace), "BLOCK_STATUS_TRACE": str(status),
+                  "CROSSLINK_TEST_TIMINGS": "off"}, require="EXPECT_POW_BLOCK_FINALITY"):
+        log = out / rows[-1]["log"]
+        run("Medium", "Match ordered queries and status responses",
+            PYTHON + [traces / "status.py", trace, status, log])
+        run("Medium", "TLC S1 status replay",
+            PYTHON + [traces / "replay.py", trace, "--rule", "S1", "--status", status],
+            require="Model checking completed. No error has been found.")
 
 
 def run_agreement_checks(directory, run, out, rows, tier, rule):

@@ -95,6 +95,7 @@ def check(config):
                "B1": "Snapshots.tla"}
     participation = ("B3", "B4")
     modules.update(dict.fromkeys(("C1", "C4"), "Ancestry.tla"))
+    modules["S1"] = "BlockStatus.tla"
     modules["C2"] = "Holdings.tla"
     modules["C3"] = "Agreement.tla"
     modules["L4"] = "Batch.tla"
@@ -104,13 +105,14 @@ def check(config):
     rule = next((r for r in (*modules, "F2", "L1") if config.startswith(r)), "F1")
     module = modules.get(rule, "ForkChoice.tla")
     result = subprocess.run(
-        [shutil.which("tlc") or "tlc", "-workers", "1", "-dump", config, "-config", config + ".cfg",
+        [shutil.which("tlc") or "tlc", "-workers", "1", "-metadir", config + ".states",
+         "-dump", config, "-config", config + ".cfg",
          module],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
     )
     print(result.stdout)
     case = config.removeprefix(rule)
-    if case in ("Latest", "Shallow", "CopyDecision", "Rank", "Taller", "ClearPointer", "Repeat",
+    if case in ("Mixed", "Strict", "Latest", "Shallow", "CopyDecision", "Rank", "Taller", "ClearPointer", "Repeat",
                 "Null", "Regress", "Offer", "Citation", "Marker", "Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
                 "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task", "LostRecord", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
@@ -119,8 +121,8 @@ def check(config):
                 "OldSnapshot", "BestSibling", "Header", "StaleTip", "StaleWatch"):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
-        # PrefixStep and Holdings enumerate complete transitions as initial states.
-        suffix = " by the initial state:" if rule in ("B2", "C2") else "."
+        # Some models enumerate complete observations as initial states.
+        suffix = " by the initial state:" if rule in ("B2", "C2", "S1") else "."
         return result.returncode == 12 and f"Invariant {rule} is violated{suffix}" in result.stdout
     if result.returncode or "Model checking completed. No error has been found." not in result.stdout:
         return False
@@ -131,6 +133,10 @@ def check(config):
         for step in [("G", "X", "X"), ("G", "Y", "H"), ("H", "G", "H"), ("H", "B", "H")]:
             if step not in steps:
                 raise ValueError(f"Missing B2 induction step: {step}")
+    elif rule == "S1":
+        # Both branches, every fin position (including absent), all seven queries.
+        if len(string_states(dump)) != 2 * 5 * 7:
+            raise ValueError("Missing S1 block queries")
     elif rule == "C2":
         # One pair for every previous marker, citation, depth and B4 status.
         cases = set()

@@ -22,6 +22,13 @@ Contains(chain, block) ==
 FinalizedPrefix(bestChain, fin) ==
     Contains(bestChain, fin)
 
+\* ## S1. Report exactly the finalized prefix
+\*
+\* finalized is the path from genesis through fin, including both ends.
+\* It is empty before fin exists. Only the answer "Finalized" asserts finality.
+ReportsFinal(query, finalized, answer) ==
+    (answer = "Finalized") <=> Contains(finalized, query)
+
 \* ## F2. Select a tip using the previous fin
 \*
 \* Compare the incumbent with one newly eligible chain. Both paths start

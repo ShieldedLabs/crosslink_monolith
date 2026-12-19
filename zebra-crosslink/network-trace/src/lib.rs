@@ -17,6 +17,7 @@ pub mod fin;
 pub mod finality;
 pub mod fork;
 pub mod snapshot;
+pub mod status;
 mod wire;
 pub use wire::WireTrace;
 

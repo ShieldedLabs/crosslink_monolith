@@ -78,17 +78,18 @@ fn publish(height: Height, hash: Hash) {
 /// The finality status of the bc-block `hash` (the block status view of Rule WL1 of the Trailing
 /// Finality ZIP).
 ///
-/// `fin` and the best chain are read together here, so the answer cannot mix two moments. The
-/// three states are the table's: at or below `fin` on the best chain, on the best chain above
+/// The three states are at or below `fin` on the best chain, on the best chain above
 /// it, or not on the best chain at all -- which is also the answer for a block this node has
 /// never seen.
 ///
 /// @Todo: The block status view of Rule WL1 carries a confirmation count with the middle state. The count is not carried
 /// here because it would change `TFLBlockFinality`, and with it the test format stage 3 set.
-pub(crate) fn block_finality(
+/// Classify a block using a marker sampled with the selected-chain snapshot.
+pub(crate) fn block_finality_with_marker(
     non_finalized_state: &NonFinalizedState,
     db: &ZebraDb,
     hash: Hash,
+    marker: Option<(Height, Hash)>,
 ) -> crate::crosslink::TFLBlockFinality {
     use crate::crosslink::TFLBlockFinality::*;
 
@@ -97,20 +98,85 @@ pub(crate) fn block_finality(
         .and_then(|chain| chain.height_by_hash(hash))
         .or_else(|| db.height(hash));
 
-    let Some(height) = height else {
+    // A missing block needs no marker lookup unless we are tracing the query.
+    if height.is_none() && !network_trace::status::enabled() {
         return CantBeFinalized;
-    };
+    }
+    let answer = height.map_or(CantBeFinalized, |h| classify(h, marker));
+    network_trace::status::observe(hash, marker.map(|(_, id)| id), &answer);
+    answer
+}
 
-    finality_at_height(height)
+/// A marker must be on the selected chain used for the answer.
+pub(crate) fn marker_on_best(
+    non_finalized_state: &NonFinalizedState,
+    db: &ZebraDb,
+    marker: Option<(Height, Hash)>,
+) -> bool {
+    marker.is_none_or(|(height, hash)| {
+        non_finalized_state
+            .best_chain()
+            .and_then(|chain| chain.hash_by_height(height))
+            .or_else(|| db.hash(height)) == Some(hash)
+    })
+}
+
+/// Sample the marker around a selected-chain snapshot. The writer can publish
+/// the marker before publishing its new chain, so also check chain membership.
+pub(crate) fn sample_status_view<S>(
+    mut marker: impl FnMut() -> Option<(Height, Hash)>,
+    mut selected: impl FnMut() -> S,
+    mut contains: impl FnMut(&S, Option<(Height, Hash)>) -> bool,
+) -> Option<(S, Option<(Height, Hash)>)> {
+    let start = std::time::Instant::now();
+    loop {
+        let before = marker();
+        let chain = selected();
+        if before == marker() && contains(&chain, before) {
+            return Some((chain, before));
+        }
+        if start.elapsed() > std::time::Duration::from_secs(2) {
+            return None;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod status_view_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn retries_when_the_marker_changes_or_the_chain_lags() {
+        let old = Some((Height(1), Hash([1; 32])));
+        let new = Some((Height(2), Hash([2; 32])));
+        let calls = Cell::new(0);
+        let view = sample_status_view(
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n == 0 { old } else { new }
+            },
+            || if calls.get() <= 3 { "old chain" } else { "new chain" },
+            |chain, marker| chain == &"new chain" && marker == new,
+        );
+        assert_eq!(view, Some(("new chain", new)));
+        assert!(calls.get() >= 6);
+    }
 }
 
 /// The finality status of a block on the best chain at `height`.
 ///
 /// `fin` lies on the best chain and so does the block, so the height decides ancestry.
 pub(crate) fn finality_at_height(height: Height) -> crate::crosslink::TFLBlockFinality {
+    classify(height, fin())
+}
+
+fn classify(height: Height, marker: Option<(Height, Hash)>) -> crate::crosslink::TFLBlockFinality {
     use crate::crosslink::TFLBlockFinality::*;
 
-    match fin() {
+    match marker {
         Some((fin_height, _)) if height <= fin_height => Finalized,
         _ => NotYetFinalized,
     }

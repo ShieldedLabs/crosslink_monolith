@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Crosslink · Properties</title>
+<title>Crosslink Rules</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font:16px/1.55 system-ui,sans-serif;color:#202e3b;display:grid;grid-template-columns:320px minmax(0,1fr)}
@@ -75,7 +75,7 @@ var sub{font-style:normal}
 @media(max-width:760px){body{display:block}aside{height:37vh;padding:10px}main{height:63vh;padding:20px}aside strong,footer{display:none}nav{margin:2px 0}h1{font-size:1.5rem}}
 </style>
 <aside>
-<strong>Crosslink properties</strong>
+<strong>Crosslink Rules</strong>
 <a class="rules" href="#rules">Consensus rule hierarchy</a>
 <input type="search" id="query" placeholder="Search properties or checks" aria-label="Search properties">
 <select id="origin" aria-label="Filter by origin"><option value="">All origins</option></select>
@@ -247,7 +247,8 @@ function dependencyMap(parent) {
         add(button,'span',item.title);
         nodes.set(id,button);
         button.onclick = () => {
-          selected = id;
+          selected = selected === id ? null : id;
+          if (!selected) nearby = false;
           render();
           nodes.get(id).focus({preventScroll:true});
         };
@@ -271,8 +272,6 @@ let graphResize;
 function hierarchy() {
   article.replaceChildren();
   $('main').scrollTop = 0;
-  add(article,'div','Consensus · '+order.length+' verification suites','meta');
-  add(article,'h1','Rule hierarchy');
   dependencyMap(article);
   add(article,'h2','Review order');
   ruleTable(article,order);
@@ -391,7 +390,7 @@ function refresh() {
   }
   for (const items of groups.values()) items.sort(compareProperties);
   const previousScroll = nav.scrollTop;
-  const overview = location.hash === '#rules';
+  const overview = location.hash === '#rules' || (!location.hash && !term && !origin.value);
   const selected = overview ? null : visible.find(p=>p.id===location.hash.slice(1)) || exact || groups.values().next().value?.[0];
   $('#count').textContent = visible.length+' of '+entries.length+' properties';
   nav.replaceChildren();

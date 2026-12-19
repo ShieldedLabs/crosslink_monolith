@@ -90,7 +90,7 @@ def transitions(text, rule, activation=None):
     if not text.startswith("ForkChoice 2\n"):
         raise ValueError(f"{rule} requires a version 2 writer capture")
     # Validate the shared sequence, parent links, heights, marker and suffix evidence.
-    observations(text, allow_undefined=rule in ("F2", "L3"))
+    observations(text, allow_undefined=rule in ("F2", "L3", "S1"))
     initial, *commits = text.splitlines()[1:]
     _, _, height, old, *marker = initial.split()
     if height != "0":
@@ -99,6 +99,10 @@ def transitions(text, rule, activation=None):
     parents, work, snapshots = {old: None}, {old: 0}, {old: "-"}
     parameters = None
     rows = []
+    if rule == "S1":
+        if before not in ("-", old):
+            raise ValueError("unknown initial marker")
+        rows.append(dict(sequence=1, fin=before, finalized=[] if before == "-" else [old]))
     if rule == "L3":
         if activation is None:
             raise ValueError("L3 needs FromChain heights h1 and h2")
@@ -148,6 +152,13 @@ def transitions(text, rule, activation=None):
                 break
             rows.append(dict(sequence=int(number), height=int(selected_height), h2=h2,
                              atH1=roster[selected], fin=after))
+        elif rule == "S1":
+            # Walk from the actual marker. Neither the selected tip nor a height
+            # comparison establishes which block at a given height is final.
+            if after != "-" and after not in parents:
+                raise ValueError(f"unknown marker at observation {number}")
+            rows.append(dict(sequence=int(number), fin=after,
+                             finalized=[] if after == "-" else path(after)))
         elif rule == "F2":
             # TLC integers are bounded. Compress each pair to ordered ranks without rounding.
             ranks = {w: i for i, w in enumerate(sorted({work[old], work[child]}))}
@@ -323,12 +334,14 @@ def literal(value):
         return str(value)
     if not re.fullmatch(r"-|(?:[0-9]+:)?[0-9a-f]{64}|Load|Written|Synced|Failed|Cache|Notify"
                         r"|Enter|Proposal|Prevote|Precommit|Handoff|Stop"
-                        r"|Applied|Restored|Dropped|[0-9]+:[0-9]+", value):
+                        r"|Finalized|NotYetFinalized|CantBeFinalized|Applied|Restored|Dropped|[0-9]+:[0-9]+", value):
         raise ValueError("invalid block identity")
     return f'"{value}"'
 
 
-def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=None):
+def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=None, status=None):
+    if (status is not None) != (rule == "S1"):
+        raise ValueError("--status is required for S1 only")
     if (peer is not None) != (rule in ("C2", "C3")):
         raise ValueError("--peer is required for C2 and C3 only")
     if bft is not None and rule != "L4":
@@ -342,6 +355,10 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
         rows = participation_rows(text, rule)
         module = "TransitionReplay" if rule == "L1" else "ParticipationReplay"
         config = rule + ".cfg"
+    elif rule == "S1":
+        from status import status_rows
+        rows = status_rows(transitions(text, rule), status)
+        module, config = "StatusReplay", "S1.cfg"
     elif rule == "C2":
         from agreement import holdings_rows
         rows = holdings_rows(text, peer)
@@ -412,8 +429,9 @@ def replay(text, rule="F1", process_only=False, activation=None, bft=None, peer=
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1", "C1", "C2", "C3", "C4"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1", "C1", "C2", "C3", "C4", "S1"), default="F1")
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--status", type=Path, help="S1 BLOCK_STATUS_TRACE from the same node")
     source.add_argument("--peer", type=Path, help="C2 or C3 second node's BFT_FINALITY_TRACE")
     source.add_argument("--bft", type=Path, help="L4 BFT_FINALITY_TRACE from the same run")
     source.add_argument("--heights", nargs=2, type=int, metavar=("H1", "H2"),
@@ -429,7 +447,8 @@ if __name__ == "__main__":
             args.heights = activation_contract(text, args.activation_log.read_text())
         result = replay(text, args.rule, args.process_only, args.heights,
                         args.bft.read_text() if args.bft else None,
-                        args.peer.read_text() if args.peer else None)
+                        args.peer.read_text() if args.peer else None,
+                        args.status.read_text() if args.status else None)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(result.stdout)

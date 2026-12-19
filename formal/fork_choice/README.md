@@ -18,6 +18,29 @@
 | FC-S017 · C2 | [HoldingsIndependent][spec] | Do other TFCs affect fin with the same L1 inputs? |
 | FC-S016 · C3 | [PowProtectsFinality][spec] | Can conflicting TFCs break finality if PoW prefixes agree? |
 | FC-S015 · C4 | [SnapshotsOnOnePath][spec] | Do the snapshots of one BFT chain follow one PoW path? |
+| FC-S018 · S1 | [ReportsFinal][spec] | Does a final status name precisely the prefix ending at fin? |
+
+## Block status and local finality
+
+S1 asks whether a node reports `Finalized` precisely for `fin` and its ancestors.
+A block at the same height on another branch is outside that prefix. [The test
+scene](../../zebra-crosslink/zebrad/tests/crosslink.rs#L1696) queries the node's
+real status service 450 times, before and after local finality appears.
+
+The `BLOCK_STATUS_TRACE` probe records the queried hash, observed marker and actual
+answer. The adapter joins each marker to its ancestry in the matching `FORK_TRACE`
+writer history and checks the order and responses against the test harness. TLC
+then compares every answer with [ReportsFinal][spec].
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py writer.trace --rule S1 --status reads.trace
+```
+
+A controlled query paused across a reorganization found that the previous reader
+could combine an old selected chain with a newer `fin` and report a sibling as final.
+The reader now samples `fin` around the selected-chain snapshot and retries until
+both agree. A deterministic Rust test checks the retry when the marker changes or
+the chain snapshot lags. Unresolved live races remain a human review item.
 
 ## Finalized prefix
 
