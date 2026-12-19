@@ -147,18 +147,52 @@ def transitions(text, rule):
     return rows
 
 
+def storage_rows(text):
+    """One append-only capture, with a fresh sequence at each startup."""
+    if not text.endswith("\n"):
+        raise ValueError("empty trace or partial final row")
+    rows = []
+    for line, raw in enumerate(text.splitlines(), 1):
+        match = re.fullmatch(
+            r"([1-9][0-9]*) (Load|Written|Synced|Failed|Cache|Notify) (-|(?:0|[1-9][0-9]{0,9}):[0-9a-f]{64})",
+            raw,
+        )
+        if not match:
+            raise ValueError(f"malformed storage row {line}")
+        number, event, marker = match.groups()
+        if event == "Load":
+            expected = 1
+        elif not rows or marker == "-":
+            raise ValueError(f"missing startup or block identity at row {line}")
+        if marker != "-" and int(marker.split(":")[0]) >= 2**32:
+            raise ValueError(f"invalid height at row {line}")
+        if int(number) != expected:
+            raise ValueError(f"sequence gap at row {line}")
+        rows.append(dict(sequence=line, event=event, marker=marker))
+        expected += 1
+    if not any(r["event"] in {"Cache", "Notify", "Load"} for r in rows[1:]):
+        raise ValueError("no report or restart to check")
+    return rows
+
+
 def literal(value):
     if isinstance(value, list):
         return "<<" + ", ".join(map(literal, value)) + ">>"
     if isinstance(value, int):
         return str(value)
-    if not re.fullmatch(r"-|[0-9a-f]{64}", value):
+    if not re.fullmatch(r"-|(?:[0-9]+:)?[0-9a-f]{64}|Load|Written|Synced|Failed|Cache|Notify", value):
         raise ValueError("invalid block identity")
     return f'"{value}"'
 
 
-def replay(text, rule="F1"):
-    if rule == "F1":
+def replay(text, rule="F1", process_only=False):
+    if process_only and rule != "L2":
+        raise ValueError("--process-only applies only to L2")
+    if rule == "L2":
+        rows = storage_rows(text)
+        module, config = "StorageReplay", "L2Process.cfg" if process_only else "L2.cfg"
+        print("Process exit only." if process_only else "Requiring durable writes before publication.")
+    elif rule == "F1":
         states, skipped = observations(text)
         rows = [dict(sequence=n, chain=path, fin=fin) for n, path, fin in states]
         print(f"Skipped {skipped} observations before fin was defined.")
@@ -192,10 +226,12 @@ def replay(text, rule="F1"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2"), default="F1")
+    parser.add_argument("--process-only", action="store_true",
+                        help="L2 diagnostic only: assume the operating system survives")
     args = parser.parse_args()
     try:
-        result = replay(args.trace.read_text(), args.rule)
+        result = replay(args.trace.read_text(), args.rule, args.process_only)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(result.stdout)

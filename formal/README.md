@@ -93,16 +93,18 @@ model and evidence.
 
 From the repository root, select one property with Python 3.11 or newer.
 The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
-traces. FC-S001 checks F1, FC-S002 checks F2 and FC-S003 checks L1. Run them independently
-so a failure of one rule leaves the other results visible.
+traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1 and FC-S004 checks L2.
+Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
 ```sh
 python3 -B formal/tools/verify.py --property FC-S001 --strict
 python3 -B formal/tools/verify.py --property FC-S002 --strict
 python3 -B formal/tools/verify.py --property FC-S003 --strict
+python3 -B formal/tools/verify.py --property FC-S004 --strict
 python3 -B formal/tools/export.py --open --report formal/reports/FC-S001.json \
-  --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json
+  --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json \
+  --report formal/reports/FC-S004.json
 ```
 
 Omitting `--property` selects the NET-S001 seed retry suite.
@@ -114,9 +116,9 @@ python3 -B formal/tools/verify.py
 ### Prerequisites
 
 All properties require Git and TLC. On Nix, the `tlaplus` package provides TLC 2.19.
-The fork choice fast tier needs only these tools and Python. Its extensive checks also require
-Rust. The medium and full fork choice runs and all NET-S001 runs require Cargo, rustc and IPv6
-UDP loopback. Cargo resolves build dependencies during the run.
+The fork choice fast tier needs only these tools and Python. The extensive tier for F1, F2
+and L1 also requires Rust. Medium and full fork choice runs and all NET-S001 runs require
+Cargo, rustc and IPv6 UDP loopback. Cargo resolves build dependencies during the run.
 
 On Linux, the NET-S001 medium and full runs also require rootless user and network namespaces,
 `ip` and `unshare`, and the two-node test runs only in an isolated network namespace. On
@@ -140,7 +142,7 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 
 ### Select a tier
 
-Use `--tier` to select checks within a property. For the fork choice properties, use these tiers.
+Use `--tier` to select checks within a property. For F1, F2 and L1, use these tiers.
 
 | Option | Checks |
 | --- | --- |
@@ -150,6 +152,13 @@ Use `--tier` to select checks within a property. For the fork choice properties,
 | `--tier all` | Default. Run every group, ending with replay of the three writer traces. |
 
 See [Capture and replay](fork_choice/README.md#capture-and-replay) for standalone node traces.
+
+For [FC-S004 · L2](fork_choice/README.md#durable-local-finality), `fast` checks the crash model
+and five faulty variants. The `extensive` tier tests trace validation and replay with deliberate
+corruptions. The `medium` tier runs the node across an abort and a normal exit, checks the
+observations against the test log and replays them in TLC. Only the full durability replay
+checks the ordering required for machine failure. The process-only diagnostic is weaker.
+The default `all` tier runs all three groups.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use shielded_transport_pigeon::stp::{ConnectionKey, STPAddress};
 
+pub mod fin;
 pub mod fork;
 mod wire;
 pub use wire::WireTrace;

@@ -131,7 +131,7 @@ impl Drop for RemoveDirOnDrop {
 /// Wrapper struct to ensure low-level database writes go through the correct API.
 ///
 /// [`rocksdb::WriteBatch`] is a batched set of database updates,
-/// which must be written to the database using `DiskDb::write(batch)`.
+/// which must be written using `DiskDb::write` or `DiskDb::write_synced`.
 #[must_use = "batches must be written to the database"]
 #[derive(Default)]
 pub struct DiskWriteBatch {
@@ -1177,6 +1177,13 @@ impl DiskDb {
     /// Writes `batch` to the database.
     pub(crate) fn write(&self, batch: DiskWriteBatch) -> Result<(), rocksdb::Error> {
         self.db.write(batch.batch)
+    }
+
+    /// Wait for the write-ahead log to reach durable storage before returning success.
+    pub(crate) fn write_synced(&self, batch: DiskWriteBatch) -> Result<(), rocksdb::Error> {
+        let mut options = rocksdb::WriteOptions::default();
+        options.set_sync(true);
+        self.db.write_opt(batch.batch, &options)
     }
 
     // Private methods
