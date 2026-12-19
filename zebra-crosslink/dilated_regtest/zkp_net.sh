@@ -4,7 +4,8 @@
 # the PoW tree (zebra-state new_network/zkp_prover.rs). Built on net4.sh: N finalizers, each bonded
 # from wallet 0's faucet funds before the roster height, BFT bootstrapped from the chain.
 #
-#   zkp_net.sh params   build Nova's public parameters for SEATS seats into the cache, once
+#   zkp_net.sh params   build Nova's public parameters for SEATS seats once and cache their
+#                       commitment keys, from which run's prover rebuilds them in seconds
 #   zkp_net.sh chain    fund, bond and mine the chain to just below BFT activation, in stages of
 #                       at most STAGE seconds; rerun until it prints READY. Kept as a snapshot.
 #   zkp_net.sh run      from a copy of the snapshot: activate BFT, prove, check, stop. Stops
@@ -112,7 +113,7 @@ wait_rpc() {  # wait_rpc <n>
 
 params() {
   [ -x "$ZEBRAD" ] || { echo "no zebrad at $ZEBRAD"; exit 2; }
-  f=$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin
+  f=$PARAMS/crosslink_zkp_commitment_keys_${SEATS}_seats.bin
   [ -f "$f" ] && echo "already built: $f ($(stat -c %s "$f") bytes); timing a node's load of it"
   need_ports_free
   D=$OUT/params_node; rm -rf "$D"; mkdir -p "$D/seed0" "$PARAMS"
@@ -120,7 +121,7 @@ params() {
   render "$D" 0 "" "zkp_prover_params = \"$(win "$PARAMS")\""
   trap 'stop_dir "$D"' EXIT
   start_node "$D" 0
-  until grep -q 'zkp prover: built public parameters\|zkp prover: loaded public parameters' "$D/node0.log" 2>/dev/null; do
+  until grep -q 'zkp prover: saved [0-9]* bytes of public parameters\|zkp prover: loaded public parameters' "$D/node0.log" 2>/dev/null; do
     grep -q 'could not save\|shutting down Zebra due to an error' "$D/node0.log" "$D/node0.err" 2>/dev/null && break
     kill -0 "$(cat "$D/node0.pid")" 2>/dev/null || { echo "FAIL: the node exited:"; tail -2 "$D/node0.err" | cut -c1-300; exit 1; }
     over && { echo "FAIL: no parameters after ${PARAMS_TIMEOUT:-900} s"; exit 1; }
@@ -213,7 +214,7 @@ run() {
   PROVE=${PROVE:-1}   # PROVE=0: the same network without the prover, to time BFT alone.
   # IN_RUN=1: node 0 builds the parameters inside the run, in an empty folder of its own.
   [ "${IN_RUN:-0}" = 1 ] && { PARAMS=$OUT/run_params; rm -rf "$PARAMS"; }
-  [ "$PROVE" = 0 ] || [ "${IN_RUN:-0}" = 1 ] || [ -f "$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin" ] || { echo "no parameters: run $0 params"; exit 2; }
+  [ "$PROVE" = 0 ] || [ "${IN_RUN:-0}" = 1 ] || [ -f "$PARAMS/crosslink_zkp_commitment_keys_${SEATS}_seats.bin" ] || { echo "no parameters: run $0 params"; exit 2; }
   need_ports_free
   KEYFILE=$SNAP/keys; . "$SNAP/meta"
   rm -rf "$RUN"; mkdir -p "$RUN"

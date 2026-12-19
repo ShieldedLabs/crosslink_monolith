@@ -3628,8 +3628,6 @@ checksum = "549e471b99ccaf2f89101bec68f4d244457d5a95a9c3d0672e9564124397741d"
 [[package]]
 name = "nova-snark"
 version = "0.76.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9bb3809a6c70057ea722c1c4fe5097cf29a3479d0b4671f3cddb1d81043bb31"
 dependencies = [
  "bincode 2.0.1",
  "bitvec",

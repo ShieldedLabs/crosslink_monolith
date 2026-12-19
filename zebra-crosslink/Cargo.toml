@@ -195,6 +195,11 @@ zip32 = { version = "0.2.1", default-features = false }
 config = { version = "0.15.14", default-features = false, features = ["toml"] }
 which = "8.0.0"
 
+[patch.crates-io]
+# Nova with an accessor and a constructor for its commitment keys, so that the background prover
+# loads its public parameters from a cache in seconds; see the header of its Cargo.toml.
+nova-snark = { path = "../nova-snark" }
+
 [workspace.metadata.release]
 
 # We always do releases from the main branch
