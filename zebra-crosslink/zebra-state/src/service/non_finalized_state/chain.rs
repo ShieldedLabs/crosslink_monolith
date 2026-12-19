@@ -3271,3 +3271,524 @@ mod bond_status_tests {
         assert_eq!(chain.delegation_bonds[&key], (bond, BondStatusInChain::Active));
     }
 }
+
+/// Fuzzes the staking value pools against the bonds and banks they back.
+///
+/// Each run seeds a chain with random bonds and banks, then pushes blocks, pops the tip and
+/// finalizes the root at random. A block carries the random staking actions that
+/// `check::delegation::invalid_staking_actions` lets through, so the validator and the commit
+/// path are checked against each other: a block the validator accepts must push cleanly.
+#[cfg(test)]
+mod staking_pool_fuzz {
+    use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+    use rand_chacha::ChaCha20Rng;
+    use zcash_primitives::{
+        bft::{finalizer_key_from_seed, BondSalt, BondSignature, FinalizerAddress, TMSig},
+        transaction::{StakingAction, StakingActionKind},
+    };
+    use zebra_chain::{
+        amount::DeferredPoolBalanceChange, block::Block, parameters::NetworkUpgrade,
+        serialization::ZcashDeserializeInto, transaction::LockTime,
+    };
+
+    use super::*;
+    use crate::{
+        arbitrary::Prepare,
+        request::FinalizedBlock,
+        service::finalized_state::{DiskWriteBatch, FinalizedState, ZebraDb},
+        Config,
+    };
+
+    const LONG_RUNS: u32 = 2;
+    const SHORT_RUNS: u32 = 150;
+
+    #[derive(Debug, Default)]
+    struct Seen {
+        creates: u32,
+        unbonds: u32,
+        withdrawals: u32,
+        withdrawals_of_bonds_created_in_run: u32,
+        retargets: u32,
+        conversions: u32,
+        rejected: u32,
+        burned_bonds: u32,
+        popped_tips: u32,
+        finalized_blocks: u32,
+        blocks_paying_bonds: u32,
+        blocks_paying_banks: u32,
+        blocks_paying_before_featurenet_upgrade_1: u32,
+        accepted_spends_of_bond_txids: u32,
+    }
+
+    /// A value up to `max`, with every bit length as likely as any other.
+    fn log_uniform(rng: &mut ChaCha20Rng, max: u64) -> u64 {
+        let bits = rng.gen_range(0..=64 - max.leading_zeros());
+        if bits == 0 {
+            return 0;
+        }
+        rng.gen_range(0..=(u64::MAX >> (64 - bits))).min(max)
+    }
+
+    fn random_key(rng: &mut ChaCha20Rng) -> BondKey {
+        let mut key = [0u8; 32];
+        rng.fill_bytes(&mut key);
+        BondKey(key)
+    }
+
+    fn zats(amount: u64) -> Amount<NonNegative> {
+        Amount::try_from(amount).expect("the fuzzer keeps amounts below MAX_MONEY")
+    }
+
+    /// The template's coinbase at `height` on top of `parent`, followed by `staking`.
+    fn block_at(template: &Block, height: Height, parent: block::Hash, staking: Vec<Arc<Transaction>>) -> Arc<Block> {
+        let mut block = template.clone();
+        let mut coinbase = block.transactions.remove(0);
+        let input = match Arc::make_mut(&mut coinbase) {
+            V1 { inputs, .. } => &mut inputs[0],
+            V2 { inputs, .. } => &mut inputs[0],
+            V3 { inputs, .. } => &mut inputs[0],
+            V4 { inputs, .. } => &mut inputs[0],
+            V5 { inputs, .. } => &mut inputs[0],
+            V6 { inputs, .. } => &mut inputs[0],
+            VCrosslink { inputs, .. } => &mut inputs[0],
+        };
+        match input {
+            transparent::Input::Coinbase { height: coinbase_height, .. } => *coinbase_height = height,
+            _ => panic!("the template's first transaction is its coinbase"),
+        }
+        block.transactions = std::iter::once(coinbase).chain(staking).collect();
+        Arc::make_mut(&mut block.header).previous_block_hash = parent;
+        Arc::new(block)
+    }
+
+    /// The bonded, unbonded and finalizer reward totals the chain's bonds and banks account
+    /// for. A burned bond's value stays in the pool it was burned in, which `burned_from` holds.
+    fn backed_pools(chain: &Chain, burned_from: &HashMap<BondKey, BondStatusInChain>) -> (u64, u64, u64) {
+        let (mut bonded, mut unbonded) = (0u64, 0u64);
+        for (key, (bond, status)) in chain.delegation_bonds.iter() {
+            let status = match status {
+                BondStatusInChain::Burned => burned_from.get(key).expect("the fuzzer records every burn"),
+                status => status,
+            };
+            match status {
+                BondStatusInChain::Active => bonded += u64::from(bond.amount),
+                BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
+                BondStatusInChain::Withdrawn { .. } | BondStatusInChain::Burned => {}
+            }
+        }
+        (bonded, unbonded, chain.finalizer_rewards.values().sum())
+    }
+
+    fn tracked_pools(pools: &ValueBalance<NonNegative>) -> (u64, u64, u64) {
+        (
+            u64::from(pools.staking_bonded_amount()),
+            u64::from(pools.staking_unbonded_amount()),
+            u64::from(pools.finalizer_rewards_amount()),
+        )
+    }
+
+    /// The bonds in `status`, the one whose last action is oldest first.
+    fn bonds_by_age(chain: &Chain, wanted: fn(&BondStatusInChain) -> bool) -> Vec<BondKey> {
+        let mut bonds: Vec<(Height, BondKey)> = chain
+            .delegation_bonds
+            .iter()
+            .filter(|(_, (_, status))| wanted(status))
+            .map(|(key, (bond, status))| match status {
+                BondStatusInChain::Unbonding { unbonded_at } => (unbonded_at.height, *key),
+                _ => (bond.created_at.height, *key),
+            })
+            .collect();
+        bonds.sort();
+        bonds.into_iter().map(|(_, key)| key).collect()
+    }
+
+    struct BlockContext<'a> {
+        chain: &'a Chain,
+        db: &'a ZebraDb,
+        finalizers: &'a [FinalizerAddress],
+        power_of_10: bool,
+        spending: bool,
+        keys: Vec<BondKey>,
+        active: Vec<BondKey>,
+        unbonding: Vec<BondKey>,
+    }
+
+    /// One staking action: usually one the chain should accept, sometimes one with a wrong
+    /// amount, key, finalizer or bond txid.
+    fn candidate(rng: &mut ChaCha20Rng, block: &BlockContext, in_block_txids: &HashMap<BondKey, TxId>) -> StakingAction {
+        let BlockContext { chain, db, finalizers, .. } = *block;
+        let finalizer = |rng: &mut ChaCha20Rng| -> FinalizerAddress {
+            let address = *finalizers.choose(rng).expect("every run has a finalizer");
+            if rng.gen_ratio(1, 25) {
+                FinalizerAddress { sig: TMSig([9; 64]), ..address }
+            } else {
+                address
+            }
+        };
+        // Leans towards the oldest bonds, the ones past the staking action delay.
+        let pick = |rng: &mut ChaCha20Rng, preferred: &[BondKey]| -> BondKey {
+            let from = if !preferred.is_empty() && rng.gen_ratio(4, 5) { preferred } else { &block.keys[..] };
+            if from.is_empty() || rng.gen_ratio(1, 30) {
+                return random_key(rng);
+            }
+            let limit = rng.gen_range(0..from.len());
+            from[rng.gen_range(0..=limit)]
+        };
+        let spends = |rng: &mut ChaCha20Rng, key: BondKey| -> Option<TxId> {
+            let current = if block.spending {
+                in_block_txids.get(&key).copied().or_else(|| {
+                    chain.delegation_bonds.get(&key).map(|(bond, _status)| check::delegation::bond_txid(bond, Some(chain), db))
+                })
+            } else {
+                None
+            };
+            match rng.gen_range(0..25) {
+                0 => Some(TxId::from_bytes(random_key(rng).0)),
+                1 => None,
+                _ => current,
+            }
+        };
+        let signature = BondSignature::NIL;
+        let bond_salt = BondSalt([0; 32]);
+
+        match rng.gen_range(0..100) {
+            0..=24 => {
+                let amount_zats = if block.power_of_10 && !rng.gen_ratio(1, 20) {
+                    10u64.pow(rng.gen_range(0..=10))
+                } else {
+                    log_uniform(rng, 10u64.pow(10))
+                };
+                let unique_pubkey = if rng.gen_ratio(1, 30) { pick(rng, &block.keys) } else { random_key(rng) };
+                StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey, bond_salt, target_finalizer: finalizer(rng), signature }
+            }
+            25..=44 => {
+                let unique_pubkey = pick(rng, &block.active);
+                StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends: spends(rng, unique_pubkey) }
+            }
+            45..=64 => {
+                let unique_pubkey = pick(rng, &block.unbonding);
+                let amount = chain.delegation_bonds.get(&unique_pubkey).map_or(0, |(bond, _status)| u64::from(bond.amount));
+                let amount_zats = match rng.gen_range(0..20) {
+                    0 => amount + 1,
+                    1 => amount.saturating_sub(1),
+                    _ => amount,
+                };
+                StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends: spends(rng, unique_pubkey) }
+            }
+            65..=79 => {
+                let unique_pubkey = pick(rng, &block.active);
+                let target = chain.delegation_bonds.get(&unique_pubkey).map(|(bond, _status)| bond.target_finalizer);
+                let from_finalizer = match finalizers.iter().find(|address| Some(address.pub_key) == target) {
+                    Some(address) if !rng.gen_ratio(1, 15) => *address,
+                    _ => finalizer(rng),
+                };
+                StakingAction::RetargetDelegationBond {
+                    unique_pubkey,
+                    signature,
+                    from_finalizer,
+                    to_finalizer: finalizer(rng),
+                    spends: spends(rng, unique_pubkey),
+                }
+            }
+            _ => {
+                let this_finalizer = finalizers.choose(rng).expect("every run has a finalizer").pub_key;
+                let bank = chain.finalizer_rewards.get(&this_finalizer).copied().unwrap_or(0);
+                let amount_zats = match rng.gen_range(0..10) {
+                    0 => bank + 1,
+                    1 => 0,
+                    2..=4 => bank,
+                    _ => rng.gen_range(0..=bank),
+                };
+                StakingAction::ConvertFinalizerRewardToDelegationBond {
+                    unique_pubkey: random_key(rng),
+                    signature,
+                    bond_salt,
+                    this_finalizer,
+                    amount_zats,
+                    finalizer_signature: TMSig::NIL,
+                }
+            }
+        }
+    }
+
+    /// After every block, every popped tip and every finalized root, each staking pool equals
+    /// the sum of the bonds or banks it backs, and no block pays out more than its staking
+    /// share of the subsidy. Popping the tip restores the chain exactly, and the finalized
+    /// state's pools after a block equal the chain's pools after that block.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn staking_pools_equal_the_bonds_and_banks_they_back() {
+        let _init_guard = zebra_test::init();
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+
+        let network = Network::new_default_testnet();
+        let template: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
+            .zcash_deserialize_into()
+            .expect("the block vector deserializes");
+        let finalized_state = FinalizedState::new(
+            &Config::ephemeral(),
+            &network,
+            #[cfg(feature = "elasticsearch")]
+            false,
+        )
+        .expect("opening an ephemeral database should succeed");
+        let db = &finalized_state.db;
+
+        let activation = |upgrade: NetworkUpgrade| upgrade.activation_height(&network).expect("Testnet schedules the upgrade").0;
+        let fnu1 = activation(NetworkUpgrade::FeaturenetUpgrade1);
+        let fnu3 = activation(NetworkUpgrade::FeaturenetUpgrade3);
+        let fnu4 = activation(NetworkUpgrade::FeaturenetUpgrade4);
+        let pos_start = network.pos_issuance_start_height().expect("Testnet pays staking issuance").0;
+        let delay = network.crosslink_parameters().staking.action_delay;
+        let mut seen = Seen::default();
+
+        for run in 0..LONG_RUNS + SHORT_RUNS {
+            // A long run outlasts two staking action delays, so a bond it creates can unbond
+            // and withdraw inside it.
+            let long = run < LONG_RUNS;
+            let steps: u32 = if long { rng.gen_range(5 * delay..=5 * delay + 1_000) } else { rng.gen_range(10..=150) };
+
+            // Before FeaturenetUpgrade1, across it, between it and FeaturenetUpgrade3, across
+            // that, and from it on. A long run finalizes as it goes, so it stays below
+            // FeaturenetUpgrade3, where a bond's txid is read from blocks the test database
+            // does not hold.
+            let era = if long { [0, 2][run as usize % 2] } else { rng.gen_range(0..5) };
+            let start = match era {
+                0 if pos_start + 2 + steps < fnu1 => rng.gen_range(pos_start + 1..fnu1 - steps),
+                1 => fnu1 - rng.gen_range(1..=steps),
+                3 => fnu3 - rng.gen_range(1..=steps),
+                4 => rng.gen_range(fnu3..fnu4 - steps),
+                _ => rng.gen_range(fnu1..fnu3 - steps),
+            }
+            .max(1);
+            let can_finalize = start + steps < fnu3;
+            let context = format!("seed {seed} run {run} start {start}");
+
+            let finalizers: Vec<FinalizerAddress> = (0..rng.gen_range(1..=20))
+                .map(|_| {
+                    let mut finalizer_seed = [0u8; 16];
+                    rng.fill_bytes(&mut finalizer_seed);
+                    FinalizerAddress::create(&finalizer_key_from_seed(&finalizer_seed).0)
+                })
+                .collect();
+
+            let mut burned_from: HashMap<BondKey, BondStatusInChain> = HashMap::new();
+            let (mut bonded, mut unbonded) = (0u64, 0u64);
+            let mut bonds = Vec::new();
+            for _ in 0..rng.gen_range(0..=40) {
+                let key = random_key(&mut rng);
+                let past = |rng: &mut ChaCha20Rng| {
+                    let height = start.saturating_sub(rng.gen_range(1..=2 * delay)).max(1);
+                    TransactionLocation::from_usize(Height(height), rng.gen_range(1..4))
+                };
+                let amount = log_uniform(&mut rng, 10u64.pow(13));
+                let target = finalizers.choose(&mut rng).expect("every run has a finalizer").pub_key;
+                let bond = disk_format::DelegationBond {
+                    bond_txid: Some(TxId::from_bytes(random_key(&mut rng).0)),
+                    ..disk_format::DelegationBond::new(zats(amount), target, past(&mut rng))
+                };
+                let status = match rng.gen_range(0..10) {
+                    0..=4 => {
+                        bonded += amount;
+                        disk_format::BondStatus::Active
+                    }
+                    5..=7 => {
+                        unbonded += amount;
+                        disk_format::BondStatus::Unbonding { unbonded_at: past(&mut rng) }
+                    }
+                    8 => disk_format::BondStatus::Withdrawn { withdrawn_at: past(&mut rng) },
+                    _ => {
+                        bonded += amount;
+                        burned_from.insert(key, BondStatusInChain::Active);
+                        disk_format::BondStatus::Burned
+                    }
+                };
+                bonds.push((key, bond, status));
+            }
+            let mut banks: Vec<(PubKeyID, u64)> = Vec::new();
+            for address in &finalizers {
+                if rng.gen_bool(0.5) {
+                    banks.push((address.pub_key, log_uniform(&mut rng, 10u64.pow(12))));
+                }
+            }
+
+            let mut pools = ValueBalance::<NonNegative>::zero();
+            pools.set_staking_bonded_amount(zats(bonded));
+            pools.set_staking_unbonded_amount(zats(unbonded));
+            pools.set_finalizer_rewards_amount(zats(banks.iter().map(|(_, bank)| bank).sum()));
+
+            let mut chain = Chain::new(&network, Height(start - 1), NoteCommitmentTrees::default(), Default::default(), pools, bonds, banks);
+            assert_eq!(tracked_pools(&chain.chain_value_pools), backed_pools(&chain, &burned_from), "{context}: seeded");
+
+            let mut tip = start - 1;
+            let mut tip_hash = block::Hash([0; 32]);
+            let mut undo: Vec<(Chain, HashMap<BondKey, BondStatusInChain>, block::Hash)> = Vec::new();
+            let mut pools_after: BTreeMap<Height, ValueBalance<NonNegative>> = BTreeMap::new();
+            let mut finalized_pools = pools;
+            let mut created_in_run: HashSet<BondKey> = HashSet::new();
+            let mut unique = 0u32;
+
+            for _ in 0..steps {
+                let len = chain.blocks.len();
+                let op = rng.gen_range(0..100);
+
+                if can_finalize && len >= 2 && (op < 8 || len > 30) {
+                    let (block, treestate, bond_rewards, commissions, burns, unbonding_amounts) = chain.pop_root();
+                    let height = block.height;
+                    let finalized = FinalizedBlock::from_contextually_verified(
+                        block,
+                        treestate,
+                        DeferredPoolBalanceChange::zero(),
+                        bond_rewards,
+                        commissions,
+                        burns,
+                        unbonding_amounts,
+                    );
+                    let mut batch = DiskWriteBatch::new();
+                    batch
+                        .prepare_chain_value_pools_batch(db, &finalized, HashMap::new(), finalized_pools)
+                        .unwrap_or_else(|error| panic!("{context}: the finalized state refused the pools of {height:?}: {error:?}"));
+                    db.write_batch(batch).expect("writing to an ephemeral database should succeed");
+                    finalized_pools = db.finalized_value_pool();
+                    assert_eq!(
+                        finalized_pools,
+                        pools_after.remove(&height).expect("every pushed block's pools are recorded"),
+                        "{context}: the finalized pools after {height:?} differ from the chain's",
+                    );
+                    undo.clear();
+                    seen.finalized_blocks += 1;
+                } else if len >= 2 && !undo.is_empty() && op < 14 {
+                    let (before, burned_before, hash_before) = undo.pop().expect("checked above");
+                    chain.pop_tip();
+                    assert!(chain.eq_internal_state(&before), "{context}: popping {tip} did not restore the chain");
+                    burned_from = burned_before;
+                    tip_hash = hash_before;
+                    pools_after.remove(&Height(tip));
+                    tip -= 1;
+                    seen.popped_tips += 1;
+                } else {
+                    let height = Height(tip + 1);
+                    let before = (chain.clone(), burned_from.clone(), tip_hash);
+
+                    // The live path burns before it validates the block's actions, and files
+                    // the burns under the block once it is pushed.
+                    let mut burns = Vec::new();
+                    if rng.gen_ratio(1, 25) {
+                        let chance = rng.gen_range(0.02..0.5);
+                        let burn_set: BTreeSet<BondKey> = bonds_by_age(&chain, |status| {
+                            matches!(status, BondStatusInChain::Active | BondStatusInChain::Unbonding { .. })
+                        })
+                        .into_iter()
+                        .filter(|_| rng.gen_bool(chance))
+                        .collect();
+                        burns = crate::service::burn_delegation_bonds(&mut chain.inner.delegation_bonds, &burn_set);
+                        burned_from.extend(burns.iter().copied());
+                        seen.burned_bonds += burns.len() as u32;
+                    }
+
+                    let block_context = BlockContext {
+                        chain: &chain,
+                        db,
+                        finalizers: &finalizers,
+                        power_of_10: height.0 >= fnu1,
+                        spending: height.0 >= fnu3,
+                        keys: bonds_by_age(&chain, |_| true),
+                        active: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Active)),
+                        unbonding: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Unbonding { .. })),
+                    };
+                    let mut in_block_txids: HashMap<BondKey, TxId> = HashMap::new();
+                    let mut candidates = Vec::new();
+                    let mut transactions = Vec::new();
+                    let mut invalid = Vec::new();
+                    for i in 0..rng.gen_range(0..=6) {
+                        let action = candidate(&mut rng, &block_context, &in_block_txids);
+                        unique += 1;
+                        let transaction = Arc::new(VCrosslink {
+                            network_upgrade: NetworkUpgrade::Nu6,
+                            lock_time: LockTime::unlocked(),
+                            expiry_height: Height(unique),
+                            inputs: Vec::new(),
+                            outputs: Vec::new(),
+                            sapling_shielded_data: None,
+                            orchard_shielded_data: None,
+                            ironwood_shielded_data: None,
+                            staking_action: Some(action),
+                        });
+                        let hash = transaction.hash();
+                        candidates.push((action, hash));
+                        transactions.push(transaction);
+                        invalid = check::delegation::invalid_staking_actions(&candidates, height, &chain, db);
+                        if !invalid.contains(&i) {
+                            in_block_txids.insert(action.bond_key(), TxId::from(hash));
+                        }
+                    }
+
+                    seen.rejected += invalid.len() as u32;
+                    let mut accepted = Vec::new();
+                    for (i, ((action, _hash), transaction)) in candidates.iter().zip(transactions).enumerate() {
+                        if invalid.contains(&i) {
+                            continue;
+                        }
+                        let key = action.bond_key();
+                        match action.kind() {
+                            StakingActionKind::CreateNewDelegationBond => {
+                                created_in_run.insert(key);
+                                seen.creates += 1;
+                            }
+                            StakingActionKind::BeginDelegationUnbonding => seen.unbonds += 1,
+                            StakingActionKind::WithdrawDelegationBond => {
+                                seen.withdrawals += 1;
+                                seen.withdrawals_of_bonds_created_in_run += created_in_run.contains(&key) as u32;
+                            }
+                            StakingActionKind::RetargetDelegationBond => seen.retargets += 1,
+                            StakingActionKind::ConvertFinalizerRewardToDelegationBond => seen.conversions += 1,
+                            StakingActionKind::Null => {}
+                        }
+                        seen.accepted_spends_of_bond_txids += action.spends().is_some() as u32;
+                        accepted.push(transaction);
+                    }
+
+                    let block = block_at(&template, height, tip_hash, accepted).prepare().test_with_zero_spent_utxos();
+                    tip_hash = block.hash;
+                    chain = chain
+                        .push(block)
+                        .unwrap_or_else(|error| panic!("{context}: the chain refused a block its validator accepted at {height:?}: {error:?}"));
+                    if !burns.is_empty() {
+                        chain.record_slash_burns(burns);
+                    }
+
+                    let paid_bonds: u64 = chain.bond_rewards.last().expect("a pushed block has a rewards entry").iter().map(|(_, reward)| reward).sum();
+                    let paid_banks: u64 =
+                        chain.finalizer_commissions.last().expect("a pushed block has a commissions entry").iter().map(|(_, commission)| commission).sum();
+                    assert!(
+                        paid_bonds + paid_banks <= crate::service::pos_block_reward(height, &network),
+                        "{context}: {height:?} paid {paid_bonds} to bonds and {paid_banks} to banks, more than its staking share",
+                    );
+                    seen.blocks_paying_bonds += (paid_bonds > 0) as u32;
+                    seen.blocks_paying_banks += (paid_banks > 0) as u32;
+                    seen.blocks_paying_before_featurenet_upgrade_1 += (paid_bonds + paid_banks > 0 && height.0 < fnu1) as u32;
+
+                    undo.push(before);
+                    pools_after.insert(height, chain.chain_value_pools);
+                    tip += 1;
+                }
+
+                assert_eq!(
+                    tracked_pools(&chain.chain_value_pools),
+                    backed_pools(&chain, &burned_from),
+                    "{context}: the (bonded, unbonded, finalizer rewards) pools differ from the bonds and banks at tip {tip}",
+                );
+            }
+        }
+
+        eprintln!("{seen:?}");
+        assert!(seen.creates >= 1, "{seen:?}");
+    }
+}
