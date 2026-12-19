@@ -915,18 +915,24 @@ snapshot is on $B$ past the fork point.
 
 ### Linearity and proof-of-work reorganizations
 
-Let $B$ be the newest decided TFC.
+Let $B$ be the newest decided TFC the node holds and $H$ the tip of its best proof-of-work chain.
 
-Rule R1. When the best chain of a node reorganizes onto a branch that forks below
-$\mathsf{snapshot}(B)$, no TFC after $B$ can be proposed from that branch, because its snapshot
-would not extend $\mathsf{snapshot}(B)$. A block on that branch cannot name $B$ or a later TFC,
-because Last Final Snapshot requires the snapshot to be its ancestor. So $\mathsf{candidate}$ stays
-at or below the fork point, and finality for that node resumes when a chain containing
-$\mathsf{snapshot}(B)$ is its best chain again.
+Rule R1. If the best chain does not contain $\mathsf{snapshot}(B)$, the node cannot propose a
+valid successor to $B$ using a snapshot from that chain. Linearity requires the snapshot of
+every successor to $B$ to lie on a chain containing $\mathsf{snapshot}(B)$.
 
-Under honest proposal at every block, $\mathsf{snapshot}(B)$ sits about $\sigma$ blocks below the
-proposer's tip, so a reorganization slightly deeper than $\sigma$ reaches this case. F2 admits such
-a reorganization, since $\mathsf{fin}$ is at or below $\mathsf{snapshot}(B)$.
+By Last Final Snapshot, no block on the best chain can name $B$ or any of its descendants.
+Under Final Agreement and Linearity, the snapshot cited by $H$, $\mathsf{candidate}(H)$ and
+$\mathsf{fin}$, whenever defined, all lie on the common prefix of the best chain and the chain
+ending at $\mathsf{snapshot}(B)$. For $\mathsf{fin}$ this follows from F1 and B2.
+
+This case can arise when the node learns of a decision on another branch or when its best
+chain reorganizes. For example, if $\mathsf{snapshot}(B)$ is $\sigma$ blocks below the tip,
+a reorganization that replaces the last $\sigma + 1$ blocks removes it from the best chain.
+F2 permits the switch only if the incoming chain contains $\mathsf{fin}$ when defined.
+
+Once the best chain contains $\mathsf{snapshot}(B)$, local finality can advance beyond the
+fork point under L1, provided the node can still follow the BFT chain under B4.
 
 ### Conflicting trailing finality certificates
 
