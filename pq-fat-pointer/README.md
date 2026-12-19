@@ -23,9 +23,48 @@ a larger batch from the project directory, run
 `cargo run --release --manifest-path statement/Cargo.toml --example fixture -- 1024 /tmp/v.batch /tmp/v.public`.
 The `check BATCH` command performs native validation alone.
 
-## Optimized BLINCS-128 with recursive BLAKE3 verification
+## Batched BLINCS-128
 
-Use `packed` for the optimized circuit. This mode uses the original BLINCS-128
+Select `batch` for the fastest complete guest. One sumcheck and one
+WHIR opening cover up to eight seats. The guest checks the original
+BLAKE3 votes, roster, public bitmap and strict stake quorum. It uses
+the same log inverse rate of 1 for inner and outer proofs. Each guest
+has a distinct verifier identity. See [timings](BENCHMARKS.md).
+
+Run from `lean/` with a deterministic eight-seat test fixture.
+
+```sh
+cargo build --release --locked
+cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 8 /tmp/b.batch /tmp/b.public
+target/release/crosslink-lean batch prove /tmp/b.batch /tmp/b.proof
+target/release/crosslink-lean batch verify /tmp/b.public /tmp/b.proof
+cargo test --release --locked --lib batch_guest_constraints -- --ignored
+cargo test --release --locked --test batch
+```
+
+The [host](lean/src/batch.rs) allocates 561 compression slots per
+seat. Unselected and padded entries use valid dummy compressions.
+Each 128-bit column of a seat is contiguous for direct lookup. The
+[guest](lean/guest/batch.py) hashes chunks of 153 cells, then a separate
+roster chunk of two records per seat in binary heap order with slot zero
+reserved. It hashes all these digests before sampling challenges, checks
+the folded I/O and gates, and verifies the opening. The [vote checks](lean/guest/batch_blincs.py)
+reuse the compact WOTS rank schedule with BLAKE3 table reads. The
+[tree](lean/guest/batch_tree.py) reconstructs positions, roster and bitmap
+and accumulates stake in the exponent. One proof leaves each worker.
+
+Use `batch subtree BATCH START WIDTH DIR` for a worker, then
+`batch join BATCH START WIDTH DIR FAN` with 2, 4 or 8 consecutive,
+equally sized child proofs. Files are named `node-START-WIDTH`.
+Without an explicit fan-in, the host uses `clamp(WIDTH / 8, 2, 8)`.
+Automatic proving stops at eight positions per leaf. A 1,024-seat tree
+therefore has 128 leaves and successive levels of 64, 8 and 1 merges.
+For optimization runs use two to eight signatures and force smaller
+worker ranges to exercise recursion.
+
+## Packed BLINCS-128 with recursive BLAKE3 verification
+
+Use `packed` to reproduce the earlier measurements. This mode uses the original BLINCS-128
 signatures, vote identity, public keys, ordered roster and stake rules. It
 uses leanVM's Keccak for transcript and internal commitment operations.
 All signature hashes and roster hashes use BLAKE3. Verification requires

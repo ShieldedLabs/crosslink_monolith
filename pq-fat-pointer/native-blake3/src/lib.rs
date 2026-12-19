@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use sumcheck::Reduction;
 
 pub use circuit::compress;
-pub use recursive::recursive_witness;
+pub use recursive::{batch_witness, recursive_witness};
 pub type Call = [u32; 36];
 const CALL_LOG: usize = 10;
 pub const CALLS: usize = 1 << CALL_LOG;
@@ -43,8 +43,13 @@ fn transcript(calls: &[Call], root: &[u8; 32]) -> FiatShamirState {
     fs
 }
 
-fn padded(calls: &[Call], i: usize) -> &Call {
-    &calls[i.min(calls.len() - 1)]
+// Every padding row equals the final active row. Fold its suffix of
+// equality weights once, before touching the much larger witness.
+fn row_weights(point: &[F], active: usize) -> Vec<F> {
+    let mut weights = eq_table_serial(point);
+    weights[active - 1] = weights[active - 1..].iter().copied().sum();
+    weights.truncate(active);
+    weights
 }
 
 // Accumulate eq-weighted columns over the Boolean call axis. Each set bit
@@ -61,8 +66,7 @@ fn fold_words(out: &mut [F], row: &[u64], factor: F) {
 
 fn fold_public(calls: &[Call], point: &[F]) -> Vec<F> {
     let mut values = vec![F::ZERO; USED_BITS];
-    for (i, w) in eq_table_serial(point).into_iter().enumerate() {
-        let row = padded(calls, i);
+    for (row, w) in calls.iter().zip(row_weights(point, calls.len())) {
         let packed: [u64; 18] =
             core::array::from_fn(|j| u64::from(row[j * 2]) | u64::from(row[j * 2 + 1]) << 32);
         fold_words(&mut values[..IO_BITS], &packed, w);
@@ -105,10 +109,11 @@ fn read_scalar(bytes: &[u8]) -> F {
     F::new(limb(0), limb(8), limb(16))
 }
 
-fn build_rows(calls: &[Call]) -> Result<Vec<[u64; WORDS]>> {
+fn build_rows(calls: &[Call], call_log: usize) -> Result<Vec<[u64; WORDS]>> {
+    let capacity = 1 << call_log;
     // Padding repeats a complete checked row, including all carry columns.
     ensure!(
-        (1..=CALLS).contains(&calls.len()),
+        (1..=capacity).contains(&calls.len()),
         "batch length out of range"
     );
     let mut rows = calls
@@ -119,15 +124,15 @@ fn build_rows(calls: &[Call]) -> Result<Vec<[u64; WORDS]>> {
                 .ok_or_else(|| anyhow::anyhow!("incorrect BLAKE3 output at call {i}"))
         })
         .collect::<Result<Vec<_>>>()?;
-    if rows.len() < CALLS {
-        rows.resize(CALLS, rows[rows.len() - 1]);
+    if rows.len() < capacity {
+        rows.resize(capacity, rows[rows.len() - 1]);
     }
     Ok(rows)
 }
 
 fn fold_rows(rows: &[[u64; WORDS]], point: &[F]) -> Vec<F> {
     let mut folded = vec![F::ZERO; USED_BITS];
-    let weights = eq_table_serial(point);
+    let weights = row_weights(point, rows.len());
     // Each task keeps 256 field accumulators in L1. The last stripe
     // contains only 128 columns, still a whole number of packed words.
     folded
@@ -143,7 +148,7 @@ fn fold_rows(rows: &[[u64; WORDS]], point: &[F]) -> Vec<F> {
 
 /// Prove 1..=1024 public calls. Repeating the last call fills an incomplete batch.
 pub fn prove(calls: &[Call]) -> Result<Vec<u8>> {
-    let rows = build_rows(calls)?;
+    let rows = build_rows(calls, CALL_LOG)?;
     let commitment = pcs::commit(rows.as_flattened());
     let mut fs = transcript(calls, &commitment.root);
     let (reduction, rounds) = sumcheck::prove(
@@ -154,8 +159,9 @@ pub fn prove(calls: &[Call]) -> Result<Vec<u8>> {
             fs.sample()
         },
         &rows,
+        calls.len(),
     )?;
-    let folded = fold_rows(&rows, &reduction.point);
+    let folded = fold_rows(&rows[..calls.len()], &reduction.point);
     let Opening { seed, point, value } = reduce(fs, reduction, &folded)?;
     let mut proof = Vec::with_capacity(PREFIX_BYTES + 200 * 1024);
     proof.extend(commitment.root);
@@ -184,7 +190,7 @@ pub fn verify(calls: &[Call], proof: &[u8]) -> Result<()> {
         .iter()
         .map(|chunk| read_scalar(chunk));
     let mut fs = transcript(calls, &root);
-    let mut reduction = Reduction::new(fs.sample(), core::array::from_fn(|_| fs.sample()));
+    let mut reduction = Reduction::new(fs.sample(), fs.sample_vec(CALL_LOG));
     for _ in 0..CALL_LOG {
         let coeff = core::array::from_fn(|_| fields.next().unwrap());
         for c in coeff {

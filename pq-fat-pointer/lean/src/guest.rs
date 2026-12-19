@@ -64,7 +64,7 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
     let source = if mode == Mode::Keccak {
         [
             include_str!("../guest/recursion.py"),
-            include_str!("../guest/keccak_blincs.py"),
+            &keccak_source(),
             include_str!("../guest/keccak_tree.py"),
         ]
         .join("\n")
@@ -72,13 +72,8 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
         [
             include_str!("../guest/recursion.py"),
             &compress_source(mode),
-            if mode == Mode::Packed {
-                include_str!("../guest/packed.py")
-            } else {
-                include_str!("../guest/calls.py")
-            },
-            include_str!("../guest/wots.py"),
-            include_str!("../guest/blincs.py"),
+            &calls_source(mode),
+            &blincs_source(mode),
             &seat_source(mode),
             &tree_source(mode),
         ]
@@ -121,12 +116,47 @@ pub(crate) enum Mode {
     Keccak,
     Native,
     Packed,
+    Batch,
 }
 pub(crate) static BENCH_MODE: OnceLock<Mode> = OnceLock::new();
 
+pub(crate) fn keccak_source() -> String {
+    include_str!("../guest/keccak_blincs.py")
+        .replace("# CELL_TABLES", include_str!("../guest/cell_tables.py"))
+        .replace("# CELL_RANKS", include_str!("../guest/cell_ranks.py"))
+}
+
+fn blincs_source(mode: Mode) -> String {
+    if mode == Mode::Batch {
+        [
+            include_str!("../guest/cell_tables.py"),
+            include_str!("../guest/cell_ranks.py"),
+            include_str!("../guest/batch_blincs.py"),
+        ]
+        .join("\n")
+    } else {
+        [
+            include_str!("../guest/wots.py"),
+            include_str!("../guest/blincs.py"),
+        ]
+        .join("\n")
+    }
+}
+
+fn calls_source(mode: Mode) -> String {
+    let source = match mode {
+        Mode::Packed => include_str!("../guest/packed.py"),
+        Mode::Batch => include_str!("../guest/batch.py"),
+        _ => return include_str!("../guest/calls.py").into(),
+    };
+    source
+        .replace("# PACKED_GATES", include_str!("../guest/packed_gates.py"))
+        .replace("# PACKED_SLICES", include_str!("../guest/packed_slices.py"))
+}
+
 fn compress_source(mode: Mode) -> String {
     let original = include_str!("../guest/compress.py");
-    if mode != Mode::Packed {
+    if !matches!(mode, Mode::Packed | Mode::Batch) {
         return original.into();
     }
     let (_, rounds) = original.split_once("@inline\ndef b3_g(").unwrap();
@@ -138,7 +168,7 @@ fn compress_source(mode: Mode) -> String {
 
 fn seat_source(mode: Mode) -> String {
     let seat = include_str!("../guest/seat.py");
-    if mode != Mode::Packed {
+    if !matches!(mode, Mode::Packed | Mode::Batch) {
         return seat.into();
     }
     let (_, body) = seat.split_once("@inline\ndef pack_words").unwrap();
@@ -163,6 +193,11 @@ fn seat_source(mode: Mode) -> String {
         );
         source = source.replace(from, to);
     }
+    if mode == Mode::Batch {
+        let (head, tail) = source.split_once("def seat(").unwrap();
+        let (_, merge) = tail.split_once("def merge(").unwrap();
+        return format!("{head}def merge({merge}");
+    }
     source
 }
 
@@ -175,10 +210,16 @@ fn tree_source(mode: Mode) -> String {
     let (_, recursive) = tail.split_once("    # END NODE BODY").unwrap();
     let (nodes, kind, entry) = match mode {
         Mode::Native => (include_str!("../guest/native.py"), 4, "native_node"),
+        Mode::Batch => (include_str!("../guest/batch_tree.py"), 2, "batch_node"),
         Mode::Packed => (include_str!("../guest/packed_tree.py"), 2, "packed_node"),
         _ => unreachable!(),
     };
-    let header = if mode == Mode::Packed {
+    let nodes = if matches!(mode, Mode::Packed | Mode::Batch) {
+        format!("{}\n{nodes}", include_str!("../guest/packed_branch.py"))
+    } else {
+        nodes.to_owned()
+    };
+    let header = if matches!(mode, Mode::Packed | Mode::Batch) {
         header.replace("GROUPS", "8")
     } else {
         header.to_owned()

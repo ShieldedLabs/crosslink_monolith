@@ -60,7 +60,7 @@ pub fn wots(
         .into_iter()
         .rev()
         .fold(0u128, |n, w| (n << 32) | u128::from(w));
-    if h.keccak {
+    if h.keccak || crate::batch::active() {
         let mut digits = Vec::with_capacity(18);
         for (start, width) in [(0, 57usize), (57, 7), (64, 28), (92, 24), (116, 12)] {
             let rank = (digest >> start) & ((1u128 << width) - 1);
@@ -73,7 +73,7 @@ pub fn wots(
         h.push("wbits", (0..128).map(|i| ((digest >> i) & 1) as u64));
     }
     let ds = digits(digest);
-    if h.keccak {
+    if h.keccak || crate::batch::active() {
         h.cells(
             "kdigits",
             ds.map(|d| crate::cells::count(d as usize)).to_vec(),
@@ -90,7 +90,9 @@ pub fn wots(
         let mut x: [u32; 4] = core::array::from_fn(|j| {
             u32::from_le_bytes(sig[16 * c + 4 * j..][..4].try_into().unwrap())
         });
-        h.push("wsig", x.map(u64::from));
+        if !crate::batch::active() {
+            h.push("wsig", x.map(u64::from));
+        }
         for step in 4 - u64::from(d)..4 {
             let mut block = [0; 16];
             block[..4].copy_from_slice(&x);
@@ -128,8 +130,10 @@ mod tests {
         let node = [3229446798, 82372969, 680966133, 580842130];
         let base = 809532928 | (37752517u64 << 32);
         let pk_base = 1276125056 | (41943985u64 << 32);
-        let mut h = Hints::default();
-        h.direct = true;
+        let mut h = Hints {
+            direct: true,
+            ..Hints::default()
+        };
         let expected = [665242355, 3575277858, 1746028641, 4276652195];
         assert_eq!(
             wots(&mut h, key, node, base, pk_base, &sig[3104..4128]),
@@ -174,7 +178,9 @@ def main():
             .unwrap()
             .1[0];
         let other = codes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .position(|chunk| chunk != &codes[..4])
             .unwrap();
         for j in 0..4 {

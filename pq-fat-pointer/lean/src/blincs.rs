@@ -8,7 +8,9 @@ type Key = [u32; 8];
 
 fn read_node(h: &mut Hints, bytes: &[u8]) -> Node {
     let x = core::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap()));
-    h.push("bsig", x.map(u64::from));
+    if !crate::batch::active() {
+        h.push("bsig", x.map(u64::from));
+    }
     x
 }
 
@@ -49,6 +51,9 @@ fn climb(
 /// compares the root with the last four words of the roster public key.
 pub fn verify_blincs(h: &mut Hints, pk: [u32; 12], identity: Key, sig: &[u8]) -> Node {
     assert_eq!(sig.len(), 6656);
+    if crate::batch::active() {
+        h.cells("sig", crate::cells::pack_bytes(sig));
+    }
     let key: Key = pk[..8].try_into().unwrap();
     let msg = hash(h, identity, &pk, 0);
     let salt = [read_node(h, sig), read_node(h, &sig[16..])];
@@ -57,7 +62,11 @@ pub fn verify_blincs(h: &mut Hints, pk: [u32; 12], identity: Key, sig: &[u8]) ->
     let digest = hash(h, key, &inner, 2 << 54);
     h.push(
         "bbits",
-        digest[..if h.keccak { 8 } else { 7 }]
+        digest[..if h.keccak || crate::batch::active() {
+            8
+        } else {
+            7
+        }]
             .iter()
             .flat_map(|&word| (0..32).map(move |i| u64::from((word >> i) & 1))),
     );

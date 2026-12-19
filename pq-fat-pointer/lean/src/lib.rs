@@ -149,6 +149,9 @@ impl Job {
         let (raw, stats) =
             TieredProver::prove(guest, &self.hints.witness(), pi.map(|x| to_scalar(&x)), 1)
                 .map_err(anyhow::Error::msg)?;
+        if std::env::var_os("DBG_PROF").is_some() {
+            eprintln!("tables={:?} mem={}", stats.table_heights, stats.memory_used);
+        }
         let bytes = proof::encode(&defer, &raw);
         let elapsed = start.elapsed();
         let time = Instant::now();
@@ -182,5 +185,7 @@ mod keccak_bench;
 pub use keccak_bench::benchmark;
 mod native;
 pub use native::native;
+mod batch;
+pub use batch::{join_batch, use_batch};
 mod packed;
 pub use packed::use_packed;

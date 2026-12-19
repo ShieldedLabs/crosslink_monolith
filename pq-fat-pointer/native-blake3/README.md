@@ -1,9 +1,10 @@
 # Batched BLAKE3 compression proofs
 
-This experimental Rust crate proves the first 256 output bits of 1 through
-1,024 ordered BLAKE3 compression calls. Both prover and verifier take the
-public call table separately. The verifier needs the whole table. Its size
-is 144 bytes per call, in addition to the proof.
+This experimental Rust crate proves the first 256 output bits of BLAKE3
+compression calls. The standalone prover supports 1 through 1,024 ordered
+calls. Both prover and verifier take the public call table separately.
+Its size is 144 bytes per call, in addition to the proof. For a recursive
+guest, `batch_witness` supports up to 4,504 calls in one proof.
 
 ```rust
 pub type Call = [u32; 36];
@@ -106,6 +107,33 @@ directly with 64 bit slices. Checked native replay verifies sumcheck, the
 folded public columns and WHIR before returning 12,062 scalars and three
 groups of 223, 56 and 32 Merkle paths in upstream read order. These arrays
 supply advice to the guest. The standalone proof format remains separate.
+
+### Multi-signature guest advice
+
+`batch_witness(calls, digest)` takes 563 calls per seat. Each seat has
+561 signature slots and the shared tail holds two roster slots per seat. It
+repeats the final call of the whole batch to fill the padded row count.
+The IV is `[0x33424c43, 2, log2(rows), 0]`. The guest must bind the same
+ordered calls to the external digest and check the folded input and output
+bits, including the contribution of every repeated row.
+
+| Signatures | Calls | Padded rows | Advice scalars | Merkle paths by level |
+| ---: | ---: | ---: | ---: | --- |
+| 1 | 563 | 1,024 | 12,062 | 223, 56, 32 |
+| 2 | 1,126 | 2,048 | 12,083 | 223, 56, 32 |
+| 4 | 2,252 | 4,096 | 12,064 | 223, 56, 32, 22 |
+| 8 | 4,504 | 8,192 | 12,073 | 223, 56, 32, 22 |
+
+The folded columns begin at zero-based scalar index `3 + 3 * log2(rows)`.
+To bind them, encode each field as three little-endian u64 limbs and hash
+each consecutive group of 64 fields with Keccak-256. Hash the concatenation
+of the 186 digests with Keccak-256, preserving order. Absorb this final
+digest as two 128-bit halves before sampling the 14 bit coordinates.
+The returned advice supplies all 11,904 fields in place of the digest so
+the guest can recompute it. The next 64 scalars are the bit slices.
+
+Tests exercise all four shapes with synthetic compression calls and
+independently replay this encoding from the returned guest advice.
 
 ## Assumptions and dependencies
 

@@ -31,3 +31,19 @@ pub(super) fn word_bytes(words: impl IntoIterator<Item = F192>) -> Vec<u8> {
     bytes.resize(bytes.len().next_multiple_of(16), 0);
     bytes
 }
+
+pub(super) fn pack_bytes(bytes: &[u8]) -> Vec<F192> {
+    assert!(bytes.len().is_multiple_of(16));
+    bytes
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|b| {
+            F192::new(
+                u64::from_le_bytes(b[..8].try_into().unwrap()),
+                u64::from_le_bytes(b[8..].try_into().unwrap()),
+                0,
+            )
+        })
+        .collect()
+}

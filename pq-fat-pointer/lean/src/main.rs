@@ -4,7 +4,10 @@ use pq_statement::{Batch, Statement};
 use std::{env, fs, path::Path, time::Instant};
 fn main() -> Result<()> {
     let mut args: Vec<_> = env::args().skip(1).collect();
-    if args.first().is_some_and(|s| s == "packed") {
+    if args.first().is_some_and(|s| s == "batch") {
+        args.remove(0);
+        crosslink_lean::use_batch()?;
+    } else if args.first().is_some_and(|s| s == "packed") {
         args.remove(0);
         crosslink_lean::use_packed()?;
     } else if args.first().is_some_and(|s| s == "native") {
@@ -60,6 +63,14 @@ fn main() -> Result<()> {
                 start.elapsed().as_secs_f64()
             );
         }
+        [mode, path, s, n, dir, fan] if mode == "join" => {
+            let batch = read(path)?;
+            let dir = Path::new(dir);
+            let start = s.parse()?;
+            let width = n.parse()?;
+            let proof = crosslink_lean::join_batch(&batch, start, width, dir, fan.parse()?)?;
+            fs::write(dir.join(format!("node-{start}-{width}")), proof)?;
+        }
         [mode, path, s, n, dir] if mode == "group" || mode == "join" || mode == "subtree" => {
             let batch = read(path)?;
             batch.context.check().map_err(anyhow::Error::msg)?;
@@ -78,7 +89,7 @@ fn main() -> Result<()> {
             fs::write(dir.join(format!("{name}-{start}-{number}")), proof)?;
         }
         _ => bail!(
-            "use [packed] check BATCH | [packed] prove BATCH PROOF | [packed] verify PUBLIC PROOF | group BATCH SEAT INDEX DIR | [packed] join|subtree BATCH START WIDTH DIR"
+            "use [packed|batch] check BATCH | [packed|batch] prove BATCH PROOF | [packed|batch] verify PUBLIC PROOF | group BATCH SEAT INDEX DIR | [packed|batch] join|subtree BATCH START WIDTH DIR | batch join BATCH START WIDTH DIR FAN"
         ),
     }
     Ok(())

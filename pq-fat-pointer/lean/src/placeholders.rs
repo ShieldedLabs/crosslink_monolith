@@ -279,7 +279,7 @@ fn constants(ph: &mut Placeholders) {
         ("PCS_MIN_MU", &verifier::MIN_STACKED_LOG),
         ("LANES_0", &(1usize << verifier::INITIAL_FOLDING_FACTOR)),
         ("STMT_HEADER", &8usize),
-        ("LIG_N_RATES", &(MAX_LOG_INV_RATE - MIN_LOG_INV_RATE + 1)),
+        ("LIG_N_RATES", &(max_rate() - MIN_LOG_INV_RATE + 1)),
         ("LOG2_BYTECODE_COLS", &BUS_BITS),
     ];
     for &(name, value) in constants {
@@ -798,6 +798,17 @@ impl OpeningShape {
     }
 }
 
+// Every batch child uses the same rate as the BLAKE3 subproof. The
+// verifier checks the rate selector before dispatch. Compiling only this
+// case keeps the recursive bytecode below the next power of two.
+fn max_rate() -> usize {
+    if crate::batch::active() {
+        1
+    } else {
+        MAX_LOG_INV_RATE
+    }
+}
+
 /// The stacked opening's candidate tables, one per committed size and rate: every size the native verifier accepts of
 /// an execution of the guest's bytecode, `min_execution_stacked_log(kbc)..=MAX_STACKED_LOG`.
 fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
@@ -824,7 +835,7 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     );
     // The guest's rate selector is `g^rate / g`.
     const _: () = assert!(MIN_LOG_INV_RATE == 1);
-    let cands: Vec<OpeningShape> = (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
+    let cands: Vec<OpeningShape> = (MIN_LOG_INV_RATE..=max_rate())
         .flat_map(|r| (minm..=maxm).map(move |m| OpeningShape::new(m, r)))
         .collect();
     let maxlev = cands.iter().map(OpeningShape::levels).max().unwrap();

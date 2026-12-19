@@ -10,7 +10,10 @@ pub fn use_packed() -> Result<()> {
 }
 
 pub(crate) fn active() -> bool {
-    guest::BENCH_MODE.get() == Some(&guest::Mode::Packed)
+    matches!(
+        guest::BENCH_MODE.get(),
+        Some(guest::Mode::Packed | guest::Mode::Batch)
+    )
 }
 
 // The guest shape fixes both the number of records and the WHIR stack.
@@ -80,35 +83,56 @@ pub(super) fn build(
     width: u16,
     input: Option<&std::path::Path>,
 ) -> Result<Vec<u8>> {
+    let batched = crate::batch::active();
+    if batched && width <= 8 && input.is_none() {
+        return crate::batch::leaf(batch, start, width)?.run(false);
+    }
     if width == 1 {
+        ensure!(!batched, "join requires at least two seats");
         return seat(batch, start)?.run(false);
     }
-    let mut job = branch(batch, start, width)?;
     if width == 2 && input.is_none() {
+        let mut job = branch(batch, start, width)?;
         for i in 0..2 {
             append(&mut job.hints, seat(batch, start + i)?.hints);
         }
-    } else {
-        let fan = (width / 2).clamp(2, 8);
-        let unit = width / fan;
-        job.hints.cells("unit", vec![cells::count(unit.into())]);
-        let mut span = width / 2;
-        while span > unit {
-            for i in 0..width / span {
-                append(&mut job.hints, branch(batch, start + i * span, span)?.hints);
-            }
-            span /= 2;
+        return job.run(false);
+    }
+    let leaf_width = if batched { 8 } else { 2 };
+    merge(batch, start, width, input, (width / leaf_width).clamp(2, 8))
+}
+
+pub(super) fn merge(
+    batch: &pq_statement::Batch,
+    start: u16,
+    width: u16,
+    input: Option<&std::path::Path>,
+    fan: u16,
+) -> Result<Vec<u8>> {
+    ensure!(
+        matches!(fan, 2 | 4 | 8) && width.is_power_of_two() && width >= fan,
+        "expected 2, 4 or 8 equal subtrees"
+    );
+    let mut job = branch(batch, start, width)?;
+    let hints = &mut job.hints;
+    let unit = width / fan;
+    hints.cells("unit", vec![cells::count(unit.into())]);
+    let mut span = width / 2;
+    while span > unit {
+        for i in 0..width / span {
+            append(hints, branch(batch, start + i * span, span)?.hints);
         }
-        for i in 0..fan {
-            let s = start + i * unit;
-            let child = tree::subtree(batch, s, unit)?;
-            let proof = match input {
-                Some(dir) => std::fs::read(dir.join(format!("node-{s}-{unit}")))?,
-                None => build(batch, s, unit, None)?,
-            };
-            job.children
-                .push((tree::claim(&batch.context, &child), proof));
-        }
+        span /= 2;
+    }
+    for i in 0..fan {
+        let s = start + i * unit;
+        let child = tree::subtree(batch, s, unit)?;
+        let proof = match input {
+            Some(dir) => std::fs::read(dir.join(format!("node-{s}-{unit}")))?,
+            None => build(batch, s, unit, None)?,
+        };
+        job.children
+            .push((tree::claim(&batch.context, &child), proof));
     }
     job.run(false)
 }

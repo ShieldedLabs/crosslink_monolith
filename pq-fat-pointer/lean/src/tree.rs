@@ -3,7 +3,7 @@ use pq_statement::{Batch, Context, Node, Statement, fold, leaf, quorum};
 use std::fs;
 use std::path::Path;
 
-fn words<const N: usize>(bytes: &[u8]) -> [u32; N] {
+pub(super) fn words<const N: usize>(bytes: &[u8]) -> [u32; N] {
     std::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap()))
 }
 
@@ -83,7 +83,7 @@ pub fn verify(statement: &Statement, proof: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn weight(h: &mut Hints, v: u64) {
+pub(super) fn weight(h: &mut Hints, v: u64) {
     if packed::active() {
         h.cells(
             "weight",
@@ -96,7 +96,7 @@ fn weight(h: &mut Hints, v: u64) {
         h.push("weight", (0..44).map(|i| v >> i & 1));
     }
 }
-fn finish(h: &mut Hints, ctx: &Context, node: &Node) -> Result<()> {
+pub(super) fn finish(h: &mut Hints, ctx: &Context, node: &Node) -> Result<()> {
     let i = index(ctx, node);
     h.cells("index", vec![cells::count(i)]);
     h.cells("width", vec![cells::count(node.width.into())]);

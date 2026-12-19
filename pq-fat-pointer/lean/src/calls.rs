@@ -103,7 +103,9 @@ pub(crate) fn groups(h: &mut Hints, identity: Hash, end: usize) -> Vec<(Claim, V
     assert_eq!(calls.len(), 561);
     calls.resize(GROUPS * GROUP, calls[0]);
     calls
-        .chunks_exact(GROUP)
+        .as_chunks::<GROUP>()
+        .0
+        .iter()
         .map(|group| {
             let hashes = group.iter().copied().map(Call::digest).collect::<Vec<_>>();
             let digest = keccak256::hash(hashes.as_flattened());

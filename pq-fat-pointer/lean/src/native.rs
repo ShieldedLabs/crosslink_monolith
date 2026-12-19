@@ -34,7 +34,9 @@ fn leaf_root(rows: &[Call]) -> Hash {
     // The VM pads its last group by repeating the first authenticated row.
     digests.resize(GROUPS * GROUP, digests[0]);
     let groups: Vec<_> = digests
-        .chunks_exact(GROUP)
+        .as_chunks::<GROUP>()
+        .0
+        .iter()
         .map(|g| keccak256::hash(g.as_flattened()))
         .collect();
     keccak256::hash(groups.as_flattened())
@@ -52,7 +54,12 @@ fn table_root(ctx: &Context, rows: &[Call]) -> Hash {
         })
         .collect();
     while level.len() > 1 {
-        level = level.chunks_exact(2).map(|x| combine(x[0], x[1])).collect();
+        level = level
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|x| combine(x[0], x[1]))
+            .collect();
     }
     level[0]
 }
@@ -144,7 +151,9 @@ fn verify(public: &Statement, mut wire: &[u8]) -> Result<()> {
     );
     let proof = read_proof(&mut wire)?;
     let rows: Vec<Call> = take(&mut wire, n * RECORD)?
-        .chunks_exact(RECORD)
+        .as_chunks::<RECORD>()
+        .0
+        .iter()
         .map(|row| {
             std::array::from_fn(|i| u32::from_le_bytes(row[4 * i..][..4].try_into().unwrap()))
         })

@@ -3,19 +3,6 @@ use super::*;
 use pq_statement::{Batch, Seat, Statement};
 use std::fs;
 
-fn packed(bytes: &[u8]) -> Vec<F192> {
-    assert!(bytes.len().is_multiple_of(16));
-    bytes
-        .chunks_exact(16)
-        .map(|b| {
-            F192::new(
-                u64::from_le_bytes(b[..8].try_into().unwrap()),
-                u64::from_le_bytes(b[8..].try_into().unwrap()),
-                0,
-            )
-        })
-        .collect()
-}
 fn root(rows: &[Seat]) -> Hash {
     if rows.len() == 1 {
         let row = &rows[0];
@@ -45,8 +32,8 @@ fn leaf(h: &mut Hints, row: &Seat, identity: Hash) -> Result<()> {
         blincs::verify_blincs(&mut advice, pk, id, sig) == pk[8..],
         "invalid Keccak signature"
     );
-    h.cells("pk", packed(&row.key));
-    h.cells("sig", packed(sig));
+    h.cells("pk", cells::pack_bytes(&row.key));
+    h.cells("sig", cells::pack_bytes(sig));
     for (name, entries) in advice.streams {
         if matches!(name.as_str(), "bbits" | "ranks" | "kdigits") {
             for entry in entries {
@@ -172,7 +159,9 @@ pub fn benchmark(args: &[String]) -> Result<()> {
             }
             while roots.len() > 1 {
                 roots = roots
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|p| keccak256::hash(p.as_flattened()))
                     .collect();
             }
@@ -276,7 +265,7 @@ def main():
 "#,
             crate::placeholders::placeholder_map(18)["Y_TOWER_PLACEHOLDER"],
             crate::placeholders::placeholder_map(18)["INV_GEN_PLACEHOLDER"],
-            include_str!("../guest/keccak_blincs.py")
+            crate::guest::keccak_source()
         );
         let program = isa::Program::from(zkdsl_compiler::compile(
             &zkdsl_compiler::parse(&source).unwrap(),

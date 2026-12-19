@@ -7,6 +7,53 @@ child proofs and their verification after program initialization. Verify
 times are separate verifier runs with the program initialized. The release
 build uses the local CPU and leanVM log inverse rate 1.
 
+## Shared BLAKE3 proof for up to eight seats
+
+[Paired runs](measurements/batch-small.txt) alternate the two guests
+on identical original eight-signature BLINCS-128 fixtures. The eight-seat
+rows report medians of the three labelled passes and maximum peak RSS.
+Two and four seats are single runs. The VM self-check is included in
+proving time. A separate process verifies each output.
+
+| Guest | Seats | Warm prove | Cold prove | Root bytes | Warm verify | Peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| batch | 2 | 0.6617 s | 1.0343 s | 297,000 | 13.99 ms | 1.07 GiB |
+| batch | 4 | 0.7341 s | 1.1350 s | 299,384 | 13.18 ms | 1.10 GiB |
+| packed | 8 | 7.9842 s | 8.3834 s | 315,488 | 17.74 ms | 2.94 GiB |
+| batch | 8 | 0.9757 s | 1.3597 s | 342,864 | 13.57 ms | 1.73 GiB |
+
+Batching improves warm eight-signature proving time by 8.18× and
+increases root size by 8.7%. The [profile](measurements/batch-profile.txt)
+counts 933,181 VM steps. The 258,931 multiplications fit below the
+262,144-row table threshold. A single leaf covers all eight signatures,
+4,488 vote and signature compressions and 15 roster hashes plus a spare
+row. The guest still verifies the inner BLAKE3 proof.
+
+At 8.2 signatures/s the leaf throughput is about 75× behind the earlier
+upstream XMSS result of 1,300 in 2.12 s. This compares different
+signature schemes, batch sizes, statements and rates. The eight-seat
+test includes no merge of child VM proofs.
+
+### Real recursive merges on the eight-seat fixture
+
+Each final join used the same eight signers. Workers first proved
+individual votes, then combined them into groups of one, two or four
+as needed. Each row times the final join alone, including verification
+of children, excluding its own self-check. Peak RSS is for that join.
+
+| Children | VM steps | Join | Root bytes | Separate verify | Peak RSS |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 491,344 | 0.6985 s | 295,544 | 19.17 ms | 1.00 GiB |
+| 4 | 943,111 | 1.0625 s | 339,136 | 19.51 ms | 1.67 GiB |
+| 8 | 2,031,648 | 2.0900 s | 366,040 | 19.53 ms | 3.43 GiB |
+
+For 128 parallel eight-seat leaves, a five-second budget leaves 4.0243 s
+for all merges, transfer and coordination at the measured median leaf
+time. Seven binary rounds would need to average under 575 ms each with
+zero network costs. The two-child runs ranged from 0.562 to 0.699 s
+before self-checks. Child proof shapes affect the timings. There is
+no measured 1,024-seat result for this guest.
+
 ## Packed BLAKE3 with one recursive proof
 
 All of these runs use original BLINCS-128 keys and signatures. Each
