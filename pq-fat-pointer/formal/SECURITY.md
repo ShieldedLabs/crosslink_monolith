@@ -147,6 +147,29 @@ check, commitment scheme, Fiat–Shamir, implementation errors and the
 connection from the padded inputs to BLINCS-128. It does not give a
 security level for a fat pointer.
 
+## Interactive packing check
+
+[HashPacking.sound](HashPacking.lean) treats the first set of 64
+slice values as an untrusted message. If that message differs from
+the virtual slices, a dot product with 64 independent, uniform field
+elements agrees with probability at most 1/q. The prover can adapt
+the h subsequent reduction messages to earlier challenges. Assuming
+exact final evaluations of the packed stack, the entire packing check
+accepts the incorrect message with probability at most **(1 + 2h) / q**.
+The physical table has 2^h block positions after padding.
+
+[HashLayout](HashLayout.lean) proves two deterministic identities.
+`slices` reconstructs the virtual 64 values from three strips, assuming
+unused whole groups are zero and the stored groups fit in the stack.
+`physical_slice` identifies each of the final evaluations with a direct
+sum over the word addresses of that stack. These results apply to
+arbitrary field entries, including invalid active compressions.
+The [Rust test](../engine/src/flat/packing.rs) compares the two sets
+of slice values directly against bits in the same stack and checks
+that changing the last virtual slice fails verification. It covers the
+three lane reuse modes. This is an implementation test at selected
+points. The physical evaluation still needs authentication.
+
 ## Other checked components
 
 * [Unrank](Unrank.lean) proves that the four greedy WOTS rank selections

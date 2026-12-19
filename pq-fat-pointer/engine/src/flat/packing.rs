@@ -230,6 +230,97 @@ pub(super) fn verify_points(
 }
 
 #[test]
+fn packing_matches_virtual_and_physical_bit_slices() -> Result<()> {
+    crate::select_test_guest();
+    let batch: Batch =
+        bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch"))?;
+    let (statement, prefix, mut calls) = prepare(&batch)?;
+    let (mut ctx, _) = Instance::parse(&statement, &prefix)?;
+    let mut coverage = [false; 3];
+    for n in [1, 3, 10, 17, 19, 32] {
+        calls.resize(n, calls[0].clone());
+        // Vary the row order without changing any individual compression.
+        for (i, group) in calls.iter_mut().enumerate() {
+            group.rotate_left(i);
+        }
+        ctx.paths.resize(n, ctx.paths[0]);
+        let stride = ctx.groups() << ctx.block_log();
+        let stack = witness_stack(&calls, ctx.active(), stride)?;
+        let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
+        let log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
+        let mut ps = ProverState::new(domain(1).words(), ctx.seed.words());
+        let (r, rows) =
+            engine::reduce_strips_at(strips, ctx.active(), ctx.block_log(), log, |m| {
+                ps.add_scalars(m);
+                ps.sample()
+            })?;
+        let mut opening = crate::gkr::prove_scaled(
+            &mut ps,
+            &r,
+            &rows.folded,
+            active_weight(&r.point, ctx.active()),
+        );
+        // Evaluate the raw bits directly, without the packed projection or
+        // any prover folds. The map selects a virtual or physical word index.
+        let direct = |point: &[F], index: fn(usize, usize) -> usize| {
+            let low = eq_table_serial(&point[..8]);
+            let high = eq_table_serial(&point[8..]);
+            let mut out = [F::ZERO; 64];
+            for (i, &F64(mut word)) in stack.iter().enumerate() {
+                let j = index(i, stride);
+                let weight = low[j % 256] * high[j / 256];
+                while word != 0 {
+                    out[word.trailing_zeros() as usize] += weight;
+                    word &= word - 1;
+                }
+            }
+            out
+        };
+        let point: Vec<_> = opening.point.iter().copied().map(from_scalar).collect();
+        let virtual_slices = direct(&point, |i, stride| {
+            let row = i / 64;
+            (row % stride) * 256 + (row / stride) * 64 + i % 64
+        });
+        assert_eq!(
+            virtual_slices.map(|x| to_scalar(&x)).as_slice(),
+            opening.slices
+        );
+
+        // Isolate the packing transcript so both ends see the same initial
+        // state, then compare its output at the actual verifier point.
+        let mut ps = ProverState::new(domain(1).words(), ctx.seed.words());
+        let (ring, lanes) = prove(&mut ps, &ctx, &opening, &rows);
+        coverage[if lanes.is_some() {
+            1 + ctx.block_log() - log
+        } else {
+            0
+        }] = true;
+        let proof = ps.into_proof();
+        let read = |opening: &verifier::BlakeOpening| -> Result<_> {
+            let mut reader = Transcript::new(&proof, domain(1), ctx.seed, true);
+            let result = verify(&mut reader, &ctx, opening)?;
+            reader.finish()?;
+            Ok(result)
+        };
+        let (point, slices) = read(&opening)?;
+        assert_eq!(ring.offset, 0);
+        assert_eq!(ring.claims.len(), 1);
+        let claim = &ring.claims[0];
+        assert_eq!(
+            point,
+            claim.suffix_point.iter().map(to_scalar).collect::<Vec<_>>()
+        );
+        let physical = direct(&claim.suffix_point, |i, _| i);
+        assert_eq!(claim.s_hat_v.as_deref(), Some(physical.as_slice()));
+        assert_eq!(slices, physical.map(|x| to_scalar(&x)));
+        opening.slices[63] += verifier::E::ONE;
+        assert!(read(&opening).is_err());
+    }
+    assert_eq!(coverage, [true; 3]);
+    Ok(())
+}
+
+#[test]
 fn wire_rows_match_direct_messages_blocks_and_lanes() -> Result<()> {
     crate::select_test_guest();
     let batch: Batch =

@@ -65,7 +65,7 @@ names and fresh replay inputs. It excludes `.lake` and the explicitly
 listed executable scripts. A missing registration fails the check.
 
 The agreement script regenerates the small input sets and compares them
-with the checked-in TSV files. It requires each of eight named Rust tests
+with the checked-in TSV files. It requires each of nine named Rust tests
 to run and pass, including the engine tests under the engine's Cargo
 configuration. The larger BLAKE3 check streams the witness and gate
 values directly from Rust to Lean.
@@ -231,6 +231,17 @@ tree whose next message can depend on the challenges already seen.
 both message formats, the gate triple check and the joint memory claim.
 The theorem assumes exact access to the final slices. See the
 [interactive bound and its scope](SECURITY.md#interactive-blake3-compression-check).
+
+[HashPacking.lean](HashPacking.lean) checks the next sumcheck over
+the packed blocks, including the dot product with 64 fresh weights.
+[HashLayout.lean](HashLayout.lean) proves the equality between the
+virtual 256-word rows and the three stored 64-word strips. The
+remaining 70 virtual words are zero. The final point evaluates the
+stack in word, low call and high block order. The Rust test
+`packing_matches_virtual_and_physical_bit_slices` compares both sets
+of 64 values with direct evaluation of the raw stack at the two
+points. It uses reordered compression calls from a fixture to test
+the layout independently of signature wiring.
 
 ## Flat and recursive protocols
 

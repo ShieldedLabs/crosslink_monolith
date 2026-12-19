@@ -6,7 +6,7 @@ defaultTargets = [
   "Terminal", "WireGuard", "Binding", "Folds", "PackedIO", "Assurance",
   "Unrank", "Buckets", "GroupedWiring", "Compression", "LinearWires", "HashRounds",
   "HashSelector", "HashLayers", "FieldWires", "HashBinding", "HashProtocol",
-  "HashSoundness",
+  "HashSoundness", "HashPacking", "HashLayout",
 ]
 
 [leanOptions]
@@ -56,6 +56,12 @@ name = "HashProtocol"
 
 [[lean_lib]]
 name = "HashSoundness"
+
+[[lean_lib]]
+name = "HashPacking"
+
+[[lean_lib]]
+name = "HashLayout"
 
 [[lean_lib]]
 name = "Recursion"
