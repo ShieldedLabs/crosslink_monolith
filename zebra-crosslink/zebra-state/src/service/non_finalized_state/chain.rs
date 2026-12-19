@@ -3504,7 +3504,15 @@ mod staking_pool_fuzz {
             pools.set_staking_unbonded_amount(zats(unbonded));
             pools.set_finalizer_rewards_amount(zats(banks.iter().map(|(_, bank)| bank).sum()));
 
-            let mut chain = Chain::new(&network, Height(start - 1), NoteCommitmentTrees::default(), Default::default(), pools, bonds, banks);
+            // Past Heartwood a chain extends its finalized tip's history tree, so the tip gets one.
+            let trees = NoteCommitmentTrees::default();
+            let history_tree = HistoryTree::from_block(
+                &network,
+                block_at(&template, Height(start - 1), block::Hash([0; 32]), Vec::new()),
+                BlockCommitmentTreeRoots { sapling: &trees.sapling.root(), orchard: &trees.orchard.root(), ironwood: &trees.ironwood.root() },
+            )
+            .expect("a history tree starts from any block");
+            let mut chain = Chain::new(&network, Height(start - 1), trees, Arc::new(history_tree), pools, bonds, banks);
             assert_eq!(tracked_pools(&chain.chain_value_pools), backed_pools(&chain, &burned_from), "{context}: seeded");
 
             let mut tip = start - 1;
