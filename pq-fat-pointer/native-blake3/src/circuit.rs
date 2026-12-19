@@ -224,6 +224,52 @@ pub fn wires_u64(values: &[u64], one: u64, out: &mut [Triple<u64>]) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn clean_adder_agreement() {
+        // Exercise all assignments together. Bit 0 generates the desired
+        // incoming carry so bit 1 can test the full-adder constraint.
+        let mut x = [0u64; 32];
+        let mut y = [0u64; 32];
+        let mut carries = [0u64; 32];
+        let mut expected_sum = 0;
+        let mut rejected = 0;
+        let lines = include_str!("../../formal/blake3.tsv").lines();
+        assert_eq!(lines.clone().count(), 16);
+        for (i, line) in lines.enumerate() {
+            let [a, b, cin, cout, sum, ok]: [u64; 6] = line
+                .split_whitespace()
+                .map(|w| w.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            assert_eq!(8 * a + 4 * b + 2 * cin + cout, i as u64);
+            x[0] |= cin << i;
+            y[0] |= cin << i;
+            x[1] |= a << i;
+            y[1] |= b << i;
+            carries[0] |= cin << i;
+            carries[1] |= cout << i;
+            expected_sum |= sum << i;
+            rejected |= (1 ^ ok) << i;
+            let mut t = Trace {
+                packed: [0; 256],
+                word: 0,
+            };
+            let word = t.add((2 * a + cin) as u32, (2 * b + cin) as u32);
+            assert_eq!(u64::from(word >> 1 & 1), sum);
+            assert_eq!(t.packed[0] >> 1 & 1 == cout, ok == 1);
+        }
+        let mut gates = [Triple::default(); 32];
+        let mut circuit = Linear {
+            carries: &carries,
+            out: &mut gates,
+            pos: 0,
+        };
+        assert_eq!(circuit.add(x, y)[1], expected_sum);
+        let g = gates[1];
+        assert_eq!((g.x & g.y) ^ g.z, rejected);
+    }
+
     // Compute the output independently using the standard BLAKE3 library.
     fn example(lane: u32) -> [u32; 36] {
         let key = [lane as u8; 32];

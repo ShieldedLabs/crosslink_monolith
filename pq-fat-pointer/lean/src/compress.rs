@@ -24,6 +24,10 @@ pub fn u32check(h: &mut Hints, x: u32) {
 }
 
 pub fn check_word(h: &mut Hints, x: u32) {
+    if crate::packed::active() {
+        h.push("bytes", x.to_le_bytes().map(|b| power(b.into())));
+        return;
+    }
     h.push("small", (0..32).map(|i| u64::from((x >> i) & 1)));
 }
 
@@ -47,7 +51,9 @@ fn add<const SMALL: bool>(h: &mut Hints, a: u32, b: u32, c: u32) -> u32 {
 }
 
 fn rotate<const SMALL: bool>(h: &mut Hints, x: u32, r: u32) -> u32 {
-    if SMALL {
+    if SMALL && crate::packed::active() {
+        check_word(h, x.rotate_right(r));
+    } else if SMALL {
         check_word(h, x);
     } else if r == 16 {
         u32check(h, x);

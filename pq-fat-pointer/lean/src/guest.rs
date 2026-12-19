@@ -39,6 +39,14 @@ pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
 
 pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
     let mut replacements = placeholder_map(kbc);
+    replacements.insert(
+        "PACKED_IV_PLACEHOLDER".into(),
+        "[1779033703, 3144134277, 1013904242, 2773480762]".into(),
+    );
+    replacements.insert(
+        "PACKED_PERM_PLACEHOLDER".into(),
+        "[2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]".into(),
+    );
     for (slot, tag) in [
         ("LEAF_KEY_PLACEHOLDER", "leaf"),
         ("NODE_KEY_PLACEHOLDER", "node"),
@@ -63,11 +71,15 @@ pub(super) fn compile_guest(kbc: usize) -> CompiledProgram {
     } else {
         [
             include_str!("../guest/recursion.py"),
-            include_str!("../guest/compress.py"),
-            include_str!("../guest/calls.py"),
+            &compress_source(mode),
+            if mode == Mode::Packed {
+                include_str!("../guest/packed.py")
+            } else {
+                include_str!("../guest/calls.py")
+            },
             include_str!("../guest/wots.py"),
             include_str!("../guest/blincs.py"),
-            include_str!("../guest/seat.py"),
+            &seat_source(mode),
             &tree_source(mode),
         ]
         .join("\n")
@@ -108,25 +120,75 @@ pub(crate) enum Mode {
     Standard,
     Keccak,
     Native,
+    Packed,
 }
 pub(crate) static BENCH_MODE: OnceLock<Mode> = OnceLock::new();
 
+fn compress_source(mode: Mode) -> String {
+    let original = include_str!("../guest/compress.py");
+    if mode != Mode::Packed {
+        return original.into();
+    }
+    let (_, rounds) = original.split_once("@inline\ndef b3_g(").unwrap();
+    format!(
+        "{}\n@inline\ndef b3_g({rounds}",
+        include_str!("../guest/roster.py")
+    )
+}
+
+fn seat_source(mode: Mode) -> String {
+    let seat = include_str!("../guest/seat.py");
+    if mode != Mode::Packed {
+        return seat.into();
+    }
+    let (_, body) = seat.split_once("@inline\ndef pack_words").unwrap();
+    // Keep a single implementation of stake, padding and vote rules.
+    // Fail at compile time of the guest if an edit changes an adapter site.
+    let mut source = format!("@inline\ndef pack_words{body}");
+    for (count, from, to) in [
+        (6, "weight(", "roster_weight(lut, "),
+        (3, "certify(", "certify(lut, "),
+        (2, "b3(0,", "b3(lut,"),
+        (1, "def merge(child,", "def merge(lut, child,"),
+        (1, "def seat(child,", "def seat(lut, child,"),
+        (1, "check_word(words[j])", "encode(lut, words[j], 1)"),
+        (1, "2 * GROUPS * GROUP", "36 * GROUPS * GROUP"),
+        (1, "assert n == GEN ** GROUPS", "assert n == 1"),
+        (1, "bind_groups(tabs, child)", "packed_verify(tabs * GEN)"),
+    ] {
+        assert_eq!(
+            source.matches(from).count(),
+            count,
+            "unexpected guest adapter sites for {from}"
+        );
+        source = source.replace(from, to);
+    }
+    source
+}
+
 fn tree_source(mode: Mode) -> String {
     let tree = include_str!("../guest/tree.py");
-    if mode != Mode::Native {
+    if mode == Mode::Standard {
         return tree.to_owned();
     }
-    let (header, tail) = tree
-        .split_once("    # BEGIN NODE BODY")
-        .expect("missing node start");
+    let (header, tail) = tree.split_once("    # BEGIN NODE BODY").unwrap();
     let (_, recursive) = tail.split_once("    # END NODE BODY").unwrap();
+    let (nodes, kind, entry) = match mode {
+        Mode::Native => (include_str!("../guest/native.py"), 4, "native_node"),
+        Mode::Packed => (include_str!("../guest/packed_tree.py"), 2, "packed_node"),
+        _ => unreachable!(),
+    };
+    let header = if mode == Mode::Packed {
+        header.replace("GROUPS", "8")
+    } else {
+        header.to_owned()
+    };
     format!(
-        "{}\n{header}    assert kind == 4
-    sub[0] = 4
-    a, b = native_node(child, n, end, ident[0], ident[1])
+        "{nodes}\n{header}    assert kind == {kind}
+    sub[0] = {kind}
+    a, b = {entry}(child, n, end, ident[0], ident[1])
     own[0] = a
     own[1] = b
-{recursive}",
-        include_str!("../guest/native.py")
+{recursive}"
     )
 }

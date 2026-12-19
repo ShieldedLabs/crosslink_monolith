@@ -19,12 +19,12 @@ pub struct Commitment {
     pub root: [u8; 32],
     words: Vec<F64>,
     log_n: usize,
-    transcript: ProverState,
+    pub(super) transcript: ProverState,
     ood: StackClaim,
     data: ProverData,
 }
 
-fn scalar(v: F192) -> E {
+pub(super) fn scalar(v: F192) -> E {
     E::new(v.c0, v.c1, v.c2)
 }
 
@@ -33,12 +33,17 @@ pub(super) fn commit(bits: &[u64]) -> Commitment {
     assert!(bits.len().is_power_of_two());
     let log_n = bits.len().ilog2() as usize;
     assert!((verifier::MIN_STACKED_LOG..=verifier::MAX_STACKED_LOG).contains(&log_n));
-    let words: Vec<_> = bits.iter().copied().map(F64).collect();
-    let (tree, data) = whir::commit(&words, log_n, LOG_INV_RATE);
-    let mut transcript = ProverState::new(
+    let transcript = ProverState::new(
         Digest(keccak256::hash(LABEL)).words(),
         packed_verifier::shape(log_n).words(),
     );
+    commit_with(bits, transcript)
+}
+
+pub(super) fn commit_with(bits: &[u64], mut transcript: ProverState) -> Commitment {
+    let log_n = bits.len().ilog2() as usize;
+    let words: Vec<_> = bits.iter().copied().map(F64).collect();
+    let (tree, data) = whir::commit(&words, log_n, LOG_INV_RATE);
     transcript.add_root(&tree.root);
     let ood = ood_sample(&mut transcript, &words, log_n);
     let root = packed_verifier::commitment(log_n, tree.root, scalar(ood.value()));
@@ -58,6 +63,16 @@ pub(super) fn open(
     bit_point: &[F192],
     value: F192,
 ) -> Result<Vec<u8>> {
+    let mut c = c;
+    // Standalone openings echo the public opening claim. The recursive
+    // format derives this claim from the same transcript as the PCS.
+    c.transcript.add_root(&transcript_seed);
+    c.transcript.add_scalars(bit_point);
+    c.transcript.add_scalar(value);
+    open_bound(c, bit_point, value)
+}
+
+pub(super) fn open_bound(c: Commitment, bit_point: &[F192], value: F192) -> Result<Vec<u8>> {
     ensure!(bit_point.len() == c.log_n + 6, "wrong packed point length");
     let (low, high) = bit_point.split_at(6);
     let slices = fold_1b_rows(&c.words, &eq_table(high));
@@ -71,12 +86,7 @@ pub(super) fn open(
         "the packed evaluation disagrees with the reduction"
     );
 
-    // ProverState transmits each observation. The verifier compares these
-    // echoes with its external statement before reading the slice values.
     let mut t = c.transcript;
-    t.add_root(&transcript_seed);
-    t.add_scalars(bit_point);
-    t.add_scalar(value);
     t.add_scalars(&slices);
     let ring = RingSwitchOpen {
         offset: 0,

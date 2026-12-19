@@ -23,7 +23,69 @@ a larger batch from the project directory, run
 `cargo run --release --manifest-path statement/Cargo.toml --example fixture -- 1024 /tmp/v.batch /tmp/v.public`.
 The `check BATCH` command performs native validation alone.
 
-## How the proof works
+## Optimized BLINCS-128 with recursive BLAKE3 verification
+
+Use `packed` for the optimized circuit. This mode uses the original BLINCS-128
+signatures, vote identity, public keys, ordered roster and stake rules. It
+uses leanVM's Keccak for transcript and internal commitment operations.
+All signature hashes and roster hashes use BLAKE3. Verification requires
+one root proof and the public statement. The verifier selects the program
+explicitly, so a proof for a benchmark guest cannot select its own rules.
+
+Run from `lean/` after building with `cargo build --locked --release`.
+The last two commands use the generated 1,024-seat fixture above.
+
+```sh
+target/release/crosslink-lean packed prove tests/vectors/pair.batch /tmp/pair.packed
+target/release/crosslink-lean packed verify tests/vectors/pair.public /tmp/pair.packed
+cargo test --release --locked --lib packed_guest_constraints -- --ignored
+cargo test --release --locked --test packed -- --include-ignored
+target/release/crosslink-lean packed prove /tmp/v.batch /tmp/v.proof
+target/release/crosslink-lean packed verify /tmp/v.public /tmp/v.proof
+```
+
+### How compression fits inside the proof
+
+1. Each selected seat makes 561 real calls, including the vote binding.
+   The host fills four spare records with the first valid call, then
+   repeats the final record to fit the 1,024-row bit commitment. The
+   [native Rust component](native-blake3/src/recursive.rs) builds a
+   sumcheck and packed WHIR opening for that table.
+2. The [zkDSL verifier](lean/guest/packed.py) hashes the ordered records
+   before drawing any batching challenges. It checks all 36 input and
+   output columns at the random call point, evaluates the 10,752 carry
+   constraints and 256 output constraints on folded columns, then checks
+   all 64 bit slices, ring switching, the out-of-domain claim and WHIR.
+   The guest uses these same records for the addressed BLINCS calls.
+   The table and inner proof are witnesses to the VM proof. They stay
+   with the prover. The protocol offers no zero-knowledge guarantee.
+3. [Roster arithmetic](lean/guest/roster.py) uses one shared byte lookup
+   table per VM job. A [leaf](lean/guest/packed_tree.py) checks up to two
+   roster entries. Each merge verifies two, four or eight child proofs
+   and reconstructs every binary roster node between them. The root
+   enforces the strict stake threshold and binds the bitmap and vote.
+4. The ordinary leanVM verifier checks the final execution and deferred
+   bytecode claim against the packed program. The [Clean proofs](formal/README.md)
+   cover selected constraints including the full adder. The integrated
+   protocol has no end-to-end formal proof or independent audit.
+
+### Parallel workers
+
+A worker can run `packed subtree BATCH START WIDTH DIR` for an aligned
+range. The output is `DIR/node-START-WIDTH`. To merge from disk, run
+`packed join BATCH START WIDTH DIR` after all child files have arrived.
+The width is the number of roster positions including any padding.
+For widths 2, 4, 8 and 16 or more, join expects 2, 2, 4 and 8 equally
+sized children respectively. Each worker needs the original batch.
+
+For 1,024 positions, assign one 128-position subtree to each of eight
+workers at starts 0, 128, 256, 384, 512, 640, 768 and 896. Collect the
+eight files into a fresh directory. The final coordinator runs
+`packed join BATCH 0 1024 DIR` and returns `DIR/node-0-1024`.
+Alternatively distribute all 512 two-position jobs, then merge in
+successive rounds of widths 16, 128 and 1,024.
+
+## Reference BLAKE3 circuit without the packed component
 
 * Each signature needs 560 BLAKE3 compressions plus one to bind the vote
   to the full public key. Five independent proofs each check 113 calls.
@@ -70,7 +132,7 @@ Merges bind both child commitments. The external verifier reconstructs
 the root from the bitmap and records, verifies the vote proof against
 that root and verifies each compression proof against the corresponding
 records. The certificate exposes intermediate values and grows linearly
-with the signer count. Use the default path for a single recursive proof.
+with the signer count. Use the packed or default path for a single recursive proof.
 The Clean models do not cover this new proof protocol.
 
 The wire format starts with ASCII `CLB3v001`, then a length-prefixed

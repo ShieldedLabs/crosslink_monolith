@@ -1,6 +1,6 @@
 name = "FatPointer"
 version = "0.1.0"
-defaultTargets = ["FatPointer", "Tree", "Wots"]
+defaultTargets = ["FatPointer", "Tree", "Wots", "Blake3"]
 
 [leanOptions]
 autoImplicit = false
@@ -19,3 +19,6 @@ name = "Tree"
 
 [[lean_lib]]
 name = "Wots"
+
+[[lean_lib]]
+name = "Blake3"

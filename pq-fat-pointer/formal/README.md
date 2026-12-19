@@ -8,11 +8,13 @@ machine. Validators can verify proofs without installing Lean.
 
 The script builds the proofs, regenerates the 277 predicate cases from
 `Vectors.lean`, compares them with `vectors.tsv`, and checks the
-five digit schedules from `WotsVectors.lean` against `wots.tsv`. It then runs
-the Rust agreement tests against the native reference functions. Run both
+five digit schedules from `WotsVectors.lean` against `wots.tsv`. It also
+regenerates 16 full-adder assignments in `blake3.tsv`. It then runs
+the Rust agreement tests against the native reference functions. Run the
 Rust checks against the committed vectors without Lean using
 
 ```sh
+RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --manifest-path ../native-blake3/Cargo.toml --lib clean_adder_agreement
 cargo test --manifest-path ../statement/Cargo.toml --test agreement
 cargo test --manifest-path ../blincs/Cargo.toml --lib wots_schedule_agrees_with_lean
 ```
@@ -65,9 +67,24 @@ indices for every chain of the 32-byte reference vote. It reconstructs the
 public root with the four-step schedule and compares it with both the
 optimized Rust verifier and the Epoch implementation.
 
+## BLAKE3 additions
+
+[Blake3.lean](Blake3.lean) models one full adder over the two-element
+field in Clean. Its assertion checks the product used in the packed
+BLAKE3 circuit. `gate_iff` relates it to integer addition with one input
+carry and one output carry. `Ripple.correct` proves the value and range
+of a chain of these gates. `add32` shows that discarding the final carry
+gives addition modulo 2³² when the incoming carry is zero.
+
+The Rust test `clean_adder_agreement` checks all 16 assignments in parallel
+against the linear wire forms used by sumcheck. It also checks the carry
+word produced by the native witness generator. The theorem concerns the
+Boolean rows before multilinear folding. It assumes the wiring and bit
+representation modeled by `Ripple`.
+
 ## Scope
 
-These proofs model stake arithmetic and WOTS scheduling. The field
+These proofs cover stake arithmetic, WOTS scheduling and the packed full adder. The field
 bound belongs to the Clean model. The native Rust verifier uses integer arithmetic. The zkDSL guest uses
 bounded powers of the binary field generator and a nonnegative slack
 for the strict inequality.

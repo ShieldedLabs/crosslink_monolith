@@ -6,6 +6,8 @@
 from snark_lib import *
 GROUP = GROUP_PLACEHOLDER
 GROUPS = GROUPS_PLACEHOLDER
+PACKED_IV = PACKED_IV_PLACEHOLDER
+PACKED_PERM = PACKED_PERM_PLACEHOLDER
 
 # ---------------------------------------------------------------- proof stream
 # The proof stream rides ONE padded witness hint (the guest walks only the prefix

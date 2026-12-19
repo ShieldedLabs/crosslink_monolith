@@ -5,6 +5,7 @@
 
 mod circuit;
 mod pcs;
+mod recursive;
 mod sumcheck;
 
 use anyhow::{Result, ensure};
@@ -15,6 +16,7 @@ use rayon::prelude::*;
 use sumcheck::Reduction;
 
 pub use circuit::compress;
+pub use recursive::recursive_witness;
 pub type Call = [u32; 36];
 const CALL_LOG: usize = 10;
 pub const CALLS: usize = 1 << CALL_LOG;
@@ -103,26 +105,31 @@ fn read_scalar(bytes: &[u8]) -> F {
     F::new(limb(0), limb(8), limb(16))
 }
 
-/// Prove 1..=1024 public calls. Repeating the last call fills an incomplete batch.
-pub fn prove(calls: &[Call]) -> Result<Vec<u8>> {
+fn build_rows(calls: &[Call]) -> Result<Vec<[u64; WORDS]>> {
+    // Padding repeats a complete checked row, including all carry columns.
     ensure!(
         (1..=CALLS).contains(&calls.len()),
         "batch length out of range"
     );
-    let rows: Vec<_> = (0..CALLS)
-        .into_par_iter()
-        .map(|i| {
-            circuit::try_witness(padded(calls, i))
+    let mut rows = calls
+        .par_iter()
+        .enumerate()
+        .map(|(i, call)| {
+            circuit::try_witness(call)
                 .ok_or_else(|| anyhow::anyhow!("incorrect BLAKE3 output at call {i}"))
         })
-        .collect::<Result<_>>()?;
-    let commitment = pcs::commit(rows.as_flattened());
-    let mut fs = transcript(calls, &commitment.root);
-    let (reduction, rounds) = sumcheck::prove(&mut fs, &rows)?;
+        .collect::<Result<Vec<_>>>()?;
+    if rows.len() < CALLS {
+        rows.resize(CALLS, rows[rows.len() - 1]);
+    }
+    Ok(rows)
+}
+
+fn fold_rows(rows: &[[u64; WORDS]], point: &[F]) -> Vec<F> {
     let mut folded = vec![F::ZERO; USED_BITS];
-    let weights = eq_table_serial(&reduction.point);
-    // Give each task disjoint adjacent columns, keeping its accumulator
-    // in L1 while streaming the packed rows.
+    let weights = eq_table_serial(point);
+    // Each task keeps 256 field accumulators in L1. The last stripe
+    // contains only 128 columns, still a whole number of packed words.
     folded
         .par_chunks_mut(256)
         .enumerate()
@@ -131,6 +138,24 @@ pub fn prove(calls: &[Call]) -> Result<Vec<u8>> {
                 fold_words(part, &row[4 * stripe..], w);
             }
         });
+    folded
+}
+
+/// Prove 1..=1024 public calls. Repeating the last call fills an incomplete batch.
+pub fn prove(calls: &[Call]) -> Result<Vec<u8>> {
+    let rows = build_rows(calls)?;
+    let commitment = pcs::commit(rows.as_flattened());
+    let mut fs = transcript(calls, &commitment.root);
+    let (reduction, rounds) = sumcheck::prove(
+        |coeff| {
+            for &c in coeff {
+                fs.observe(c);
+            }
+            fs.sample()
+        },
+        &rows,
+    )?;
+    let folded = fold_rows(&rows, &reduction.point);
     let Opening { seed, point, value } = reduce(fs, reduction, &folded)?;
     let mut proof = Vec::with_capacity(PREFIX_BYTES + 200 * 1024);
     proof.extend(commitment.root);
@@ -159,9 +184,13 @@ pub fn verify(calls: &[Call], proof: &[u8]) -> Result<()> {
         .iter()
         .map(|chunk| read_scalar(chunk));
     let mut fs = transcript(calls, &root);
-    let mut reduction = Reduction::new(&mut fs);
+    let mut reduction = Reduction::new(fs.sample(), core::array::from_fn(|_| fs.sample()));
     for _ in 0..CALL_LOG {
-        reduction.round(&mut fs, core::array::from_fn(|_| fields.next().unwrap()))?;
+        let coeff = core::array::from_fn(|_| fields.next().unwrap());
+        for c in coeff {
+            fs.observe(c);
+        }
+        reduction.round(coeff, fs.sample())?;
     }
     let mut folded = fold_public(calls, &reduction.point);
     for (x, v) in folded[IO_BITS..].iter_mut().zip(fields) {

@@ -16,7 +16,7 @@ mod whir;
 pub use field::E;
 pub use hash::Digest;
 use multilinear::{eq_eval, multilinear_eval};
-use transcript::Transcript;
+pub use transcript::Transcript;
 pub use transcript::{Read, SECURITY_BITS};
 
 mod layout {
@@ -99,6 +99,26 @@ pub fn verify(
     require(t.next_scalars(point.len())? == point, VerifierError::Claim)?;
     require(t.next_scalar()? == value, VerifierError::Claim)?;
 
+    verify_tail(t, root, &z, ood, point, value).map(drop)
+}
+
+/// Finish an already bound opening, returning the scalars and Merkle paths
+/// seen during verified replay in guest consumption order.
+pub fn verify_tail(
+    mut t: Transcript<'_>,
+    root: Digest,
+    z: &[E],
+    ood: E,
+    point: &[E],
+    value: E,
+) -> Result<Read, VerifierError> {
+    let log_n = z.len();
+    require(
+        t.checked()
+            && point.len() == 6 + log_n
+            && (layout::MIN_STACKED_LOG..=layout::MAX_STACKED_LOG).contains(&log_n),
+        VerifierError::WhirShape,
+    )?;
     // As in leanVM's verify_keccak_batch, bind all slices before drawing the
     // map challenges. The same batching scalar weights target and basis.
     let slices = t.next_scalars(layout::K_BITS)?;
@@ -115,7 +135,7 @@ pub fn verify(
         LOG_INV_RATE,
         target + lambda * ood,
         root,
-        &|x| weight(x) + lambda * eq_eval(&z, x),
+        &|x| weight(x) + lambda * eq_eval(z, x),
     )?;
-    t.finish().map(drop)
+    t.finish()
 }

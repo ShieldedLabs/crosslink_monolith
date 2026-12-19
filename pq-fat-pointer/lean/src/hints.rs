@@ -1,6 +1,7 @@
 use lean_vm_core::cpu::to_scalar;
 use primitives::field::F192;
 pub(crate) type SubHints = Vec<(&'static str, Vec<F192>)>;
+#[cfg_attr(test, derive(Clone))]
 #[derive(Default)]
 pub(crate) struct Hints {
     pub streams: Vec<(String, Vec<Vec<F192>>)>,

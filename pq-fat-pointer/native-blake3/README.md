@@ -45,7 +45,7 @@ of 16, 32, 48 and 64 bytes, corruption of each of the 36 call words,
 inconsistent carries, changed valid calls, reordering, truncation and
 mutations of the proof and opening inputs.
 
-## Construction
+## Standalone construction
 
 Each row has 16,384 bits. Its 1,152 public bits precede 10,752 carry bits
 and 4,480 zeros. The 336 two-input additions arise from six additions per
@@ -90,6 +90,22 @@ evaluation of the linear forms share the round schedule in `src/circuit.rs`.
 The proof starts with 32 bytes of commitment, 720 bytes of sumcheck
 messages and 258,048 bytes of folded carries, followed by a variable-size
 WHIR opening. Field elements use three little-endian u64 limbs.
+
+## Recursive guest advice
+
+`recursive_witness(calls, digest)` takes exactly 565 ordered calls, including
+any padding supplied by the caller. It repeats the last call to reach 1,024.
+The caller must bind the external 32-byte digest to the ordered calls. The
+recursive verifier must also check their folded input and output bits.
+
+The guest protocol uses a single leanVM transcript with IV
+`[0x33424c43, 1, 0, 0]` and the external digest. It commits directly to the
+WHIR root and out-of-domain answer before sumcheck. It transmits all 11,904
+folded columns before sampling the 14 bit coordinates. The opening follows
+directly with 64 bit slices. Checked native replay verifies sumcheck, the
+folded public columns and WHIR before returning 12,062 scalars and three
+groups of 223, 56 and 32 Merkle paths in upstream read order. These arrays
+supply advice to the guest. The standalone proof format remains separate.
 
 ## Assumptions and dependencies
 

@@ -801,8 +801,14 @@ impl OpeningShape {
 /// The stacked opening's candidate tables, one per committed size and rate: every size the native verifier accepts of
 /// an execution of the guest's bytecode, `min_execution_stacked_log(kbc)..=MAX_STACKED_LOG`.
 fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
+    // The packed guest also opens the BLAKE3 stack of 2^18 words.
+    // Include that shape even when the smallest VM execution is larger.
     let (minm, maxm) = (
-        verifier::min_execution_stacked_log(kbc),
+        if crate::packed::active() {
+            18
+        } else {
+            verifier::min_execution_stacked_log(kbc)
+        },
         verifier::MAX_STACKED_LOG,
     );
     let n_log_sizes = maxm - minm + 1;

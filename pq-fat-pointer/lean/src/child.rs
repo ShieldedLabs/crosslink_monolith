@@ -189,7 +189,7 @@ fn block_group_order(kbc: usize, sides: &[Vec<Block>; 3]) -> Vec<F192> {
 /// queries reach. The guest leaves unconstrained what no path needs, harmlessly: node 0 and the children of a node it
 /// does not hash, and the flags of cells 0 and 1 and of an unreached cap leaf under a hashed parent, which nothing
 /// reads.
-fn merkle_hints(
+pub(super) fn merkle_hints(
     queries: &[usize],
     depth: &[usize],
     zeros: usize,

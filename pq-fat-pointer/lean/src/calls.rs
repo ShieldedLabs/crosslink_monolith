@@ -84,7 +84,9 @@ pub(crate) fn query(
     let mut bytes = [[0; 4]; 8];
     reader.fill(bytes.as_flattened_mut());
     let answer = bytes.map(u32::from_le_bytes);
-    h.push("answer", answer.map(u64::from));
+    if !crate::packed::active() {
+        h.push("answer", answer.map(u64::from));
+    }
     h.cells("idx", vec![cells::count(h.calls.len())]);
     h.calls.push(Call {
         key,

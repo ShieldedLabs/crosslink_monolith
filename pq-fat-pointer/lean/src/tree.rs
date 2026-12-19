@@ -84,7 +84,17 @@ pub fn verify(statement: &Statement, proof: &[u8]) -> Result<()> {
 }
 
 fn weight(h: &mut Hints, v: u64) {
-    h.push("weight", (0..44).map(|i| v >> i & 1));
+    if packed::active() {
+        h.cells(
+            "weight",
+            v.to_le_bytes()[..6]
+                .iter()
+                .map(|&b| cells::count(usize::from(b)))
+                .collect(),
+        );
+    } else {
+        h.push("weight", (0..44).map(|i| v >> i & 1));
+    }
 }
 fn finish(h: &mut Hints, ctx: &Context, node: &Node) -> Result<()> {
     let i = index(ctx, node);
@@ -129,7 +139,9 @@ pub(crate) fn signed_seat(batch: &Batch, start: u16) -> Result<(Job, Groups)> {
             }
             let root = blincs::verify_blincs(&mut h, pk, id, sig);
             ensure!(root == pk[8..], "BLINCS witness mismatch");
-            groups = calls::groups(&mut h, identity, end(ctx));
+            if !packed::active() {
+                groups = calls::groups(&mut h, identity, end(ctx));
+            }
         }
     }
     finish(&mut h, ctx, &node)?;
@@ -143,13 +155,23 @@ pub(crate) fn signed_seat(batch: &Batch, start: u16) -> Result<(Job, Groups)> {
     ))
 }
 pub(crate) fn parent(ctx: &Context, left: Node, right: Node, proofs: [Vec<u8>; 2]) -> Result<Job> {
+    let mut job = branch(ctx, &left, &right)?;
+    job.children = [&left, &right]
+        .into_iter()
+        .zip(proofs)
+        .map(|(c, p)| (claim(ctx, c), p))
+        .collect();
+    Ok(job)
+}
+
+pub(super) fn branch(ctx: &Context, left: &Node, right: &Node) -> Result<Job> {
     let node = fold(vec![left.clone(), right.clone()]).map_err(anyhow::Error::msg)?;
     let mut h = Hints::default();
     h.cells("half", vec![cells::count(left.width.into())]);
     let roots = words::<16>(&[left.root, right.root].concat());
     h.push("roots", roots.map(u64::from));
     roster(&mut h, "node", roots, 64, node.root);
-    let children = [&left, &right];
+    let children = [left, right];
     h.cells(
         "bitmaps",
         children
@@ -173,17 +195,14 @@ pub(crate) fn parent(ctx: &Context, left: Node, right: Node, proofs: [Vec<u8>; 2
     Ok(Job {
         claim: claim(ctx, &node),
         hints: h,
-        children: children
-            .into_iter()
-            .zip(proofs)
-            .map(|(c, p)| (claim(ctx, c), p))
-            .collect(),
+        children: vec![],
     })
 }
 
 /// Generate one independent compression proof for distribution across workers.
 pub fn group(batch: &Batch, start: u16, number: usize) -> Result<Vec<u8>> {
     batch.statement().map_err(anyhow::Error::msg)?;
+    ensure!(!packed::active(), "packed mode uses subtree workers");
     let (_, groups) = signed_seat(batch, start)?;
     let (claim, calls) = groups.get(number).ok_or_else(|| anyhow!("no such group"))?;
     calls::job(*claim, calls).run(false)
@@ -198,6 +217,9 @@ pub fn prove(batch: &Batch, start: u16, width: u16, input: Option<&Path>) -> Res
         index(&batch.context, &node) != 1 || quorum(node.signed, node.total),
         "insufficient stake"
     );
+    if packed::active() {
+        return packed::build(batch, start, width, input);
+    }
     build(batch, start, width, input)
 }
 fn build(batch: &Batch, start: u16, width: u16, input: Option<&Path>) -> Result<Vec<u8>> {

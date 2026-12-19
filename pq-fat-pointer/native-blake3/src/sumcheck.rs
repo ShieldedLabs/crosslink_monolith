@@ -6,7 +6,6 @@
 use crate::circuit::{TRIPLES, Triple, wires, wires_u64};
 use crate::{CALL_LOG, CALLS, USED_BITS, WORDS};
 use anyhow::{Result, ensure};
-use fiat_shamir_prover::FiatShamirState;
 use primitives::field::{F192 as F, F192Unreduced, powers};
 use primitives::multilinear::{eq_table_serial, poly_eval};
 use rayon::prelude::*;
@@ -14,34 +13,30 @@ use rayon::prelude::*;
 pub struct Reduction {
     pub point: Vec<F>,
     weights: Vec<F>,
-    selector: Vec<F>,
+    selector: [F; CALL_LOG],
     claim: F,
 }
 
 impl Reduction {
-    pub fn new(fs: &mut FiatShamirState) -> Self {
+    pub fn new(rho: F, selector: [F; CALL_LOG]) -> Self {
         Self {
             point: Vec::with_capacity(CALL_LOG),
-            weights: powers(fs.sample(), TRIPLES),
-            selector: fs.sample_vec(CALL_LOG),
+            weights: powers(rho, TRIPLES),
+            selector,
             claim: F::ZERO,
         }
     }
 
-    pub fn round(&mut self, fs: &mut FiatShamirState, coeff: [F; 3]) -> Result<F> {
+    pub fn round(&mut self, coeff: [F; 3], t: F) -> Result<()> {
         let r = self.selector[self.point.len()];
         // (1 + r) q(0) + r q(1), with q the message after factoring out eq.
         ensure!(
             self.claim == coeff[0] + r * (coeff[1] + coeff[2]),
             "invalid sumcheck round"
         );
-        for c in coeff {
-            fs.observe(c);
-        }
-        let t = fs.sample();
         self.claim = poly_eval(&coeff, t);
         self.point.push(t);
-        Ok(t)
+        Ok(())
     }
 
     pub fn finish(&self, folded: &[F]) -> Result<()> {
@@ -161,9 +156,13 @@ fn curvature(p: &Planes, weights: &[F], prefix: &[F]) -> Vec<F> {
         .collect()
 }
 
-pub fn prove(fs: &mut FiatShamirState, trace: &[[u64; WORDS]]) -> Result<(Reduction, Vec<F>)> {
+/// Both transcript formats bind all three coefficients before the next challenge.
+pub fn prove(
+    mut challenge: impl FnMut(&[F]) -> F,
+    trace: &[[u64; WORDS]],
+) -> Result<(Reduction, Vec<F>)> {
     let p = planes(trace);
-    let mut reduction = Reduction::new(fs);
+    let mut reduction = Reduction::new(challenge(&[]), core::array::from_fn(|_| challenge(&[])));
     // The witness builder checks all Boolean rows. Each starts at zero.
     let mut values = vec![F::ZERO; CALLS];
     let mut messages = Vec::with_capacity(3 * CALL_LOG);
@@ -176,7 +175,8 @@ pub fn prove(fs: &mut FiatShamirState, trace: &[[u64; WORDS]]) -> Result<(Reduct
             coeff[1] += w * (values[2 * j] + values[2 * j + 1] + d[j]);
             coeff[2] += w * d[j];
         }
-        let t = reduction.round(fs, coeff)?;
+        let t = challenge(&coeff);
+        reduction.round(coeff, t)?;
         messages.extend(coeff);
         for (j, delta) in d.into_iter().enumerate() {
             let a = values[2 * j];

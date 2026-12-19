@@ -3,11 +3,13 @@ use crosslink_lean::{group, init, prove, verify};
 use pq_statement::{Batch, Statement};
 use std::{env, fs, path::Path, time::Instant};
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    if args.first().is_some_and(|s| s == "native") {
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "packed") {
+        args.remove(0);
+        crosslink_lean::use_packed()?;
+    } else if args.first().is_some_and(|s| s == "native") {
         return crosslink_lean::native(&args[1..]);
-    }
-    if args.first().is_some_and(|s| s == "keccak") {
+    } else if args.first().is_some_and(|s| s == "keccak") {
         return crosslink_lean::benchmark(&args[1..]);
     }
     let read = |path: &str| -> Result<Batch> { Ok(bincode::deserialize(&fs::read(path)?)?) };
@@ -76,7 +78,7 @@ fn main() -> Result<()> {
             fs::write(dir.join(format!("{name}-{start}-{number}")), proof)?;
         }
         _ => bail!(
-            "use check BATCH | prove BATCH PROOF | verify PUBLIC PROOF | group BATCH SEAT INDEX DIR | join|subtree BATCH START WIDTH DIR"
+            "use [packed] check BATCH | [packed] prove BATCH PROOF | [packed] verify PUBLIC PROOF | group BATCH SEAT INDEX DIR | [packed] join|subtree BATCH START WIDTH DIR"
         ),
     }
     Ok(())

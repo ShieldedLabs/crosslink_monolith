@@ -182,3 +182,5 @@ mod keccak_bench;
 pub use keccak_bench::benchmark;
 mod native;
 pub use native::native;
+mod packed;
+pub use packed::use_packed;
