@@ -155,6 +155,13 @@ bit constraints even when the supplied values are wrong.
 explicit eight G invocations. `rotate_xor_bit` checks the masked bit
 position used by the linear evaluator for every rotation.
 
+[LinearWires.lean](LinearWires.lean) proves `wires_xor` for the entire
+seven-round schedule. Taking the XOR of two input rows, including their
+supplied carries and claimed outputs, gives the pointwise XOR of the
+three linear forms of every gate. This is true even if a claim is false.
+`xor_initial` shows why the four IV words cancel when both rows are
+active. The nonlinear products are evaluated after taking differences.
+
 The [Rust example](../engine/examples/compression_vectors.rs) takes both
 signatures from the test batch and records the actual three-strip witness
 and all three linear forms at each gate. [CheckCompression.lean](CheckCompression.lean)
@@ -169,7 +176,7 @@ lake build Compression
   lake env lean --run CheckCompression.lean
 ```
 
-The theorem is relative to the stated word-level schedule. The live
+These theorems are relative to the stated word-level schedule. The live
 comparison checks selected executions of the optimized Rust code.
 Separate obligations include the schedule of calls made by BLINCS,
 padding and domain flags, the commitment to the bits and the reduction

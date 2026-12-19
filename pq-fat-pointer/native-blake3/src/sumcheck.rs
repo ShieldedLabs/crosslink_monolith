@@ -3,7 +3,7 @@
 //! The sumcheck polynomial is eq(r,t) F(t), cubic in each variable. We
 //! factor out the current equality coordinate, so each message is quadratic.
 
-use crate::circuit::{TRIPLES, Triple, for_each_wire, wires};
+use crate::circuit::{TRIPLES, Triple, for_each_wire, for_each_wire_at, wires};
 use crate::{CARRY_BITS, USED_BITS, WORDS};
 use anyhow::{Result, ensure};
 use primitives::field::{F192 as F, F192Unreduced, powers};
@@ -583,16 +583,15 @@ const _: () = assert!(2 * PLANE_BYTES >= (USED_BITS + 1) * size_of::<F>());
 
 // Each column byte holds one witness bit from eight consecutive calls.
 // leanVM folds all 64 bits of a word against the same equality weights.
-fn dense_rows(
+fn dense_row_builder(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
-    point: &[F],
-    storage: &mut [&mut [F]],
-) {
+    eq: Vec<F>,
+) -> impl Fn(usize, &mut [F]) + Sync {
     const CHUNKS: usize = (1 << DENSE_LOG) / 8;
-    let eq = eq_table_serial(point);
+    assert_eq!(eq.len(), 1 << DENSE_LOG);
     let fold = primitives::bit_fold::BitFold::new(&eq);
-    storage.par_iter_mut().enumerate().for_each(|(idx, out)| {
+    move |idx, out| {
         let base = idx * eq.len();
         let n = (active - base).min(eq.len());
         out[..USED_BITS]
@@ -611,7 +610,7 @@ fn dense_rows(
                 fold.fold_columns(&cols, dst.try_into().unwrap());
             });
         out[USED_BITS] = eq[..n].iter().copied().sum();
-    });
+    }
 }
 
 fn fold_pair(rows: &mut [&mut [F]], t: F) {
@@ -632,43 +631,45 @@ fn fold_pair(rows: &mut [&mut [F]], t: F) {
 
 // Once the previous challenge is bound, fold two adjacent pairs and
 // immediately evaluate the circuit on the difference of their results.
-// This avoids a separate read of the whole folded table. In the first
-// dense round the rows already have the required prefix.
+// The first step builds its own rows from packed words. Later steps
+// only use the rows retained by the previous step.
 fn dense_step(
     rows: &mut Vec<&mut [F]>,
     weights: &[F],
     pairs: usize,
     previous: Option<F>,
+    build: &(impl Fn(usize, &mut [F]) + Sync),
 ) -> Vec<F> {
     let stride = if previous.is_some() { 2 } else { 1 };
     assert!(rows.len().div_ceil(2 * stride) <= pairs);
     let mut d = vec![F::ZERO; pairs];
     rows.par_chunks_mut(2 * stride)
         .zip(d.par_iter_mut())
-        .for_each_init(
-            || vec![F::ZERO; USED_BITS + 1],
-            |delta, (ab, value)| {
-                if let Some(t) = previous {
-                    for pair in ab.chunks_mut(2) {
-                        fold_pair(pair, t);
-                    }
+        .enumerate()
+        .for_each(|(idx, (ab, value))| {
+            if let Some(t) = previous {
+                for pair in ab.chunks_mut(2) {
+                    fold_pair(pair, t);
                 }
-                if let Some(b) = ab.get(stride) {
-                    for ((v, &l), &r) in delta.iter_mut().zip(ab[0].iter()).zip(b.iter()) {
-                        *v = l + r;
-                    }
-                } else {
-                    delta.copy_from_slice(ab[0]);
+            } else {
+                for (j, row) in ab.iter_mut().enumerate() {
+                    build(2 * idx + j, row);
                 }
-                let mut acc = F192Unreduced::ZERO;
-                for_each_wire(&delta[..USED_BITS], delta[USED_BITS], |i, g| {
-                    if i < CARRY_BITS {
-                        acc ^= (g.x * g.y).mul_unreduced(weights[i]);
-                    }
-                });
-                *value = acc.reduce();
-            },
-        );
+            }
+            let mut acc = F192Unreduced::ZERO;
+            let consume = |i: usize, g: Triple| {
+                if i < CARRY_BITS {
+                    acc ^= (g.x * g.y).mul_unreduced(weights[i]);
+                }
+            };
+            let a = &*ab[0];
+            if let Some(b) = ab.get(stride) {
+                for_each_wire_at(|i| a[i] + b[i], a[USED_BITS] + b[USED_BITS], consume);
+            } else {
+                for_each_wire(&a[..USED_BITS], a[USED_BITS], consume);
+            }
+            *value = acc.reduce();
+        });
     if previous.is_some() {
         // Only the row references move. Each pair's low row now holds
         // the witness needed by the block opening and the next step.
@@ -831,7 +832,7 @@ pub(super) fn prove_inner(
             USED_BITS + 1,
         );
         // Overwrite every coordinate, including the partial row's IV selector.
-        dense_rows(&read, active, &reduction.point, &mut dense);
+        let build = dense_row_builder(&read, active, eq_table_serial(&reduction.point));
         let mut previous = None;
         for i in DENSE_LOG..call_log {
             let d = dense_step(
@@ -839,6 +840,7 @@ pub(super) fn prove_inner(
                 &reduction.weights,
                 1 << (call_log - i - 1),
                 previous,
+                &build,
             );
             if log == i {
                 rows.blocks = dense.iter().map(|row| row[..USED_BITS].to_vec()).collect();
@@ -949,7 +951,9 @@ mod tests {
                 active.div_ceil(size),
                 USED_BITS + 1,
             );
-            dense_rows(read, active, &point[..DENSE_LOG], &mut rows);
+            let build = dense_row_builder(read, active, eq_table_serial(&point[..DENSE_LOG]));
+            let pairs = rows.len().div_ceil(2);
+            dense_step(&mut rows, &weights, pairs, None, &build);
             let mut depth = DENSE_LOG;
             loop {
                 let eq = eq_table_serial(&point[..depth]);
@@ -976,7 +980,7 @@ mod tests {
                     break;
                 }
                 let pairs = rows.len().div_ceil(4);
-                dense_step(&mut rows, &weights, pairs, Some(point[depth]));
+                dense_step(&mut rows, &weights, pairs, Some(point[depth]), &build);
                 depth += 1;
             }
         }
@@ -1017,7 +1021,15 @@ mod tests {
                 let mut data = original.clone();
                 let mut rows: Vec<_> = data.iter_mut().map(Vec::as_mut_slice).collect();
                 let pairs = expected.len().div_ceil(2).next_power_of_two();
-                let actual = dense_step(&mut rows, &weights, pairs, previous);
+                if previous.is_none() {
+                    for row in &mut rows {
+                        row.fill(F::ZERO);
+                    }
+                }
+                let actual = dense_step(&mut rows, &weights, pairs, previous, &|idx, row| {
+                    assert!(previous.is_none());
+                    row.copy_from_slice(&original[idx]);
+                });
                 assert_eq!(rows.len(), expected.len());
                 for (a, b) in rows.iter().zip(&expected) {
                     assert_eq!(&**a, b);

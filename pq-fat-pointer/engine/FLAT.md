@@ -121,10 +121,12 @@ witness, challenges, commitment and proof.
    into a field row. At 256 or more packed planes, the prover overwrites
    the packed buffer with these rows. Smaller traces use separate
    worker allocations. Each row includes a coordinate for the active-row
-   indicator, including the final partial group. The prover streams the
-   remaining products directly from the linear forms. Once the transcript
-   supplies a challenge, each worker folds up to two adjacent pairs and
-   evaluates the next round on their difference in the same pass.
+   indicator, including the final partial group. Each worker builds one
+   adjacent pair and immediately evaluates its gate products. Once the
+   transcript supplies a challenge, the worker folds up to two adjacent
+   pairs and evaluates the next round on their difference in the same
+   pass. The [linear forms](../formal/LinearWires.lean) read the difference
+   coordinate by coordinate, without allocating a third field row.
    The last challenge requires only a fold. The prover saves the rows
    needed for the commitment opening and reuses the final row for the
    gate check. The

@@ -161,23 +161,23 @@ impl Bit for F192 {
     }
 }
 
-struct Linear<'a, T, Emit> {
-    carries: &'a [T],
+struct Linear<Read, Emit> {
+    carry: Read,
     emit: Emit,
     pos: usize,
 }
 
-impl<T: Bit, Emit: FnMut(usize, Triple<T>)> Execution for Linear<'_, T, Emit> {
+impl<T: Bit, Read: Fn(usize) -> T, Emit: FnMut(usize, Triple<T>)> Execution for Linear<Read, Emit> {
     type Word = [T; 32];
 
     #[inline]
     fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word {
         let p = self.pos;
         self.pos += 32;
-        let carry = &self.carries[p..p + 32];
         let mut sum = [T::default(); 32];
         let mut cin = T::default();
         for i in 0..32 {
+            let cout = (self.carry)(p + i);
             let left = x[i].xor(cin);
             // For bits, (x + cin)(y + cin) + cin is the majority bit.
             // Supply only linear forms here. The sumcheck evaluates the product.
@@ -186,11 +186,11 @@ impl<T: Bit, Emit: FnMut(usize, Triple<T>)> Execution for Linear<'_, T, Emit> {
                 Triple {
                     x: left,
                     y: y[i].xor(cin),
-                    z: cin.xor(carry[i]),
+                    z: cin.xor(cout),
                 },
             );
             sum[i] = left.xor(y[i]);
-            cin = carry[i];
+            cin = cout;
         }
         sum
     }
@@ -207,7 +207,17 @@ impl<T: Bit, Emit: FnMut(usize, Triple<T>)> Execution for Linear<'_, T, Emit> {
 // Stream the linear forms in gate order so each consumer can retain
 // just the components it uses, or immediately accumulate the product.
 pub(crate) fn for_each_wire<T: Bit>(values: &[T], one: T, emit: impl FnMut(usize, Triple<T>)) {
-    let word = |i: usize| -> [T; 32] { values[i * 32..][..32].try_into().unwrap() };
+    for_each_wire_at(|i| values[i], one, emit)
+}
+
+// Read one coordinate at a time so the dense sumcheck can supply the
+// difference of two witnesses without materializing another field row.
+pub(crate) fn for_each_wire_at<T: Bit>(
+    read: impl Fn(usize) -> T,
+    one: T,
+    emit: impl FnMut(usize, Triple<T>),
+) {
+    let word = |i: usize| core::array::from_fn(|j| read(32 * i + j));
     let mut s = [[T::default(); 32]; 16];
     for (i, cell) in s[..8].iter_mut().enumerate() {
         *cell = word(i);
@@ -223,7 +233,7 @@ pub(crate) fn for_each_wire<T: Bit>(values: &[T], one: T, emit: impl FnMut(usize
         s[i + 12] = word(i + 24);
     }
     let mut exec = Linear {
-        carries: &values[IO_BITS..],
+        carry: |i| read(IO_BITS + i),
         emit,
         pos: 0,
     };
@@ -380,7 +390,7 @@ mod tests {
         }
         let mut gates = [Triple::default(); 32];
         let mut circuit = Linear {
-            carries: &carries,
+            carry: |i| carries[i],
             emit: |i, g| gates[i] = g,
             pos: 0,
         };

@@ -137,6 +137,14 @@ the cost of replacing ideal challenges with a hash transcript.
   and 16 corrupted rows. This is a test of Rust agreement, with the
   universal theorem limited to the Lean schedule. Correct encoding of
   the padded input and its binding to the signature remain external.
+* [LinearWires](LinearWires.lean) checks additivity of all three linear
+  forms over Boolean rows before taking any products, including the
+  IV cancellation, permutations, supplied carries and final claimed
+  outputs. This holds for arbitrary word values. It does not yet prove
+  the extension-field implementation. Rust checks the latter with
+  `linear_forms_commute_with_folding` and compares the on-demand
+  differences with explicitly materialized field rows and gate products
+  in `dense_step_matches_separate_fold_and_gate_evaluation`.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
   each set bit of the key (`bitSums_eq`). The first two rounds

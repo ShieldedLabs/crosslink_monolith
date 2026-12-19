@@ -800,3 +800,35 @@ and both the opening bytes and reduction diagnostics agreed.
 ./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
 ./bench-geometry.py --reuse-lanes --reference "$REF_GEOMETRY" --passes 8 --repetitions 3
 ```
+
+## Reading row differences on demand
+
+The first field round builds and evaluates pairs together. Later rounds
+fold the pairs and use the same circuit. The circuit now obtains each
+difference directly from the two source coordinates. This avoids
+materializing 11,905 field elements per pair. The reference is
+`82520144`, with the same challenges, opening points and gates.
+
+The [small comparison](../measurements/flat-lazy-small.csv) ran 32
+fresh process pairs at each of 8, 16, 32 and 64 signatures. The
+BLAKE3 stage won 74 of 128 comparisons with two ties. At 64 signatures
+the median fell from 65.65 to 64.70 ms. End-to-end wins were mixed at
+62 of 128 with one tie. All 256 proofs verified and matched the
+corresponding reference proof byte for byte.
+
+The [synthetic comparison](../measurements/trace-lazy.csv) used the same
+commands as the preceding section, with 574,464 independent compression
+calls and no signatures. Warm medians pool iterations two and three
+of each process. The combined measurement omits the vote, roster,
+signature preparation and wiring. It includes the WHIR commitment,
+the BLAKE3 reduction and the WHIR opening.
+
+| Iterations | Reference reduction | New reduction | Faster reductions | Reference combined | New combined | Faster combined |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 952.05 ms | 906.35 ms | 5/8 | 2,143.77 ms | 2,075.25 ms | 5/8 |
+| Warm | 929.52 ms | 908.73 ms | 10/16 | 2,037.97 ms | 1,982.52 ms | 11/16 |
+
+Both builds used a median peak RSS of 4.25 GiB. The commitment and
+opening times also varied between runs, so the reduction time is the
+more specific measure of this change. Every WHIR proof verified, and
+both the opening bytes and reduction diagnostics matched.
