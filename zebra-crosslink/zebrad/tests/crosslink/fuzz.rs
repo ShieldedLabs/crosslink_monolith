@@ -2445,6 +2445,13 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             }
         }
     }
+    // Citations come late in an input, so half the inputs with a decision end on a recital.
+    if f.recited == 0 && !f.decisions.is_empty() && c.below(2) == 0 {
+        if f.cite == FatPointerToTFC::null() {
+            f.extend(c);
+        }
+        f.recite(c);
+    }
     eprintln!("engine input: {} block(s) naming their parent's TFC with other bytes", f.recited);
     ENGINE_RECITED.fetch_add(f.recited, std::sync::atomic::Ordering::Relaxed);
     f.tf.push_instr_expect_node_alive(0);
