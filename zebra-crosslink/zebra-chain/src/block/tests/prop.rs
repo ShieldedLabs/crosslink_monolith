@@ -27,6 +27,43 @@ use super::super::{
 
 const DEFAULT_BLOCK_ROUNDTRIP_PROPTEST_CASES: u32 = 16;
 
+fn blake2b(personal: &[u8; 16], input: &[u8]) -> [u8; 32] {
+    blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(personal)
+        .hash(input)
+        .as_bytes()
+        .try_into()
+        .expect("32 byte array")
+}
+
+/// `(K, S, H(bft_info ‖ K ‖ S))` for `pointer`, composed from its serialized bytes apart from the
+/// code under test.
+fn composed_fat_pointer_commitment(pointer: &FatPointerToTFC) -> ([u8; 32], [u8; 32], [u8; 32]) {
+    let serialized = pointer.to_bytes();
+    let (bft_info, rest) = serialized.split_at(BFT_INFO_SIZE);
+    let (count, pairs) = rest.split_at(2);
+    let keys: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[..32].to_vec()).collect();
+    let signatures: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[32..].to_vec()).collect();
+    let signers_digest = blake2b(b"ZcashCLFatPtrKey", &[count, &keys[..]].concat());
+    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", &signatures);
+    let commitment = blake2b(
+        b"ZcashCLFatPtrCmt",
+        &[bft_info, &signers_digest[..], &signatures_digest[..]].concat(),
+    );
+    (signers_digest, signatures_digest, commitment)
+}
+
+/// `(K, S, commitment)` of `pointer` as the code computes them.
+fn fat_pointer_parts(pointer: &FatPointerToTFC) -> ([u8; 32], [u8; 32], [u8; 32]) {
+    let signers: Vec<PubKeyID> = pointer.signatures.iter().map(|s| s.pub_key).collect();
+    (
+        fat_pointer_signers_digest(&signers),
+        fat_pointer_signatures_digest(pointer),
+        fat_pointer_commitment(pointer),
+    )
+}
+
 proptest! {
     #[test]
     fn block_hash_roundtrip(hash in any::<Hash>()) {
@@ -132,10 +169,15 @@ proptest! {
     }
 
     /// From FeaturenetUpgrade5 a non-null pointer's commitment is a two-level tree: ZIP 244's
-    /// commitment, zero terminator and all, on the left, and `H(bft_info ‖ S)` on the right.
+    /// commitment, zero terminator and all, on the left, and `H(bft_info ‖ K ‖ S)` on the right.
     /// From FeaturenetUpgrade2 until then the whole pointer's digest is ZIP 244's terminator, and
     /// a null pointer keeps ZIP 244's commitment at every height. Changing a root, `bft_info` or
     /// a signature changes the commitment wherever the commitment covers it.
+    ///
+    /// A header carrying the commitment is written and read back, and its parsed commitment
+    /// matches the one recomputed from the pointer it was read with, as the state's check
+    /// recomputes it. From FeaturenetUpgrade5 that pointer stripped of its signatures, kept as
+    /// `bft_info`, its signers and `S`, rebuilds the same commitment.
     #[test]
     fn block_commitments_pair_zip_244_with_the_fat_pointer(
         history in any::<[u8; 32]>(),
@@ -147,18 +189,10 @@ proptest! {
         height in 1u32..60,
         changed_byte in any::<prop::sample::Index>(),
         changed_bit in 0u8..8,
+        header in any::<Header>(),
     ) {
         let _init_guard = zebra_test::init();
 
-        let blake2b = |personal: &[u8; 16], input: &[u8]| -> [u8; 32] {
-            blake2b_simd::Params::new()
-                .hash_length(32)
-                .personal(personal)
-                .hash(input)
-                .as_bytes()
-                .try_into()
-                .expect("32 byte array")
-        };
         let upgrade_5 = upgrade_2 + upgrade_5_gap;
         let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
             nu5: Some(1),
@@ -185,14 +219,48 @@ proptest! {
         } else if height < upgrade_5 {
             zip_244(blake2b(b"ZcashCLFatPtrHsh", &serialized))
         } else {
-            let signatures = blake2b(b"ZcashCLFatPtrSig", &serialized[BFT_INFO_SIZE..]);
-            let fat_pointer = blake2b(
-                b"ZcashCLFatPtrCmt",
-                &[&serialized[..BFT_INFO_SIZE], &signatures[..]].concat(),
-            );
+            let (_, _, fat_pointer) = composed_fat_pointer_commitment(&pointer);
             blake2b(b"ZcashCLBlkCommit", &[zip_244([0; 32]), fat_pointer].concat())
         };
         prop_assert_eq!(commitment(history, auth, &pointer), expected);
+
+        let mut header = header;
+        header.version = 5;
+        header.fat_pointer_to_tfc = pointer.clone();
+        header.commitment_bytes = expected.into();
+        let read_back: Header = header.zcash_serialize_to_vec()?.zcash_deserialize_into()?;
+        prop_assert_eq!(&read_back, &header);
+        match read_back.commitment(&network, Height(height)) {
+            Ok(Commitment::ChainHistoryBlockTxAuthCommitment(actual)) => {
+                prop_assert_eq!(<[u8; 32]>::from(actual), expected);
+                prop_assert_eq!(commitment(history, auth, &read_back.fat_pointer_to_tfc), expected);
+            }
+            other => prop_assert!(
+                NetworkUpgrade::Heartwood.activation_height(&network) == Some(Height(height)),
+                "a block commitment at height {} parsed as {:?}",
+                height,
+                other,
+            ),
+        }
+        if uses_bft_info_commitment(&network, Height(height), &read_back.fat_pointer_to_tfc) {
+            let received = &read_back.fat_pointer_to_tfc;
+            let bft_info = received.vote_for_block_without_finalizer_public_key;
+            let signers: Vec<PubKeyID> = received.signatures.iter().map(|s| s.pub_key).collect();
+            let signatures_digest = fat_pointer_signatures_digest(received);
+            let stripped = fat_pointer_commitment_from_parts(&bft_info, &signers, &signatures_digest);
+            let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
+                &ChainHistoryMmrRootHash::from(history),
+                &merkle::AuthDataRoot::from(auth),
+                &[0; 32],
+            );
+            prop_assert_eq!(
+                <[u8; 32]>::from(ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
+                    &zip_244,
+                    &stripped,
+                )),
+                expected
+            );
+        }
 
         let mut changed_history = history;
         changed_history[changed_byte.index(32)] ^= 1 << changed_bit;
@@ -218,6 +286,85 @@ proptest! {
                 changed == pointer || height < upgrade_2,
             );
         }
+    }
+
+    /// `K` binds who signed and `S` what they signed. A changed signature byte changes `S` and
+    /// the commitment and leaves `K`; a signer changed, added, removed or moved changes `K` and
+    /// the commitment. The commitment from a pointer's stripped parts is its full commitment, and
+    /// both match a composition of the hashes written out apart from the code.
+    #[test]
+    fn fat_pointer_commitment_binds_signers_apart_from_signatures(
+        pointer in any_fat_pointer(),
+        signer in any::<prop::sample::Index>(),
+        other_signer in any::<prop::sample::Index>(),
+        changed_byte in any::<prop::sample::Index>(),
+        changed_bit in 0u8..8,
+        added_key in any::<[u8; 32]>(),
+        added_signature in any::<([u8; 32], [u8; 32])>(),
+    ) {
+        let _init_guard = zebra_test::init();
+
+        let (signers_digest, signatures_digest, commitment) = fat_pointer_parts(&pointer);
+        prop_assert_eq!(
+            (signers_digest, signatures_digest, commitment),
+            composed_fat_pointer_commitment(&pointer)
+        );
+        let signers: Vec<PubKeyID> = pointer.signatures.iter().map(|s| s.pub_key).collect();
+        prop_assert_eq!(
+            fat_pointer_commitment_from_parts(
+                &pointer.vote_for_block_without_finalizer_public_key,
+                &signers,
+                &signatures_digest,
+            ),
+            commitment
+        );
+
+        let n = pointer.signatures.len();
+        if n > 0 {
+            let i = signer.index(n);
+
+            let mut changed = pointer.clone();
+            changed.signatures[i].vote_signature[changed_byte.index(64)] ^= 1 << changed_bit;
+            let (changed_signers, changed_signatures, changed_commitment) = fat_pointer_parts(&changed);
+            prop_assert_eq!(changed_signers, signers_digest);
+            prop_assert_ne!(changed_signatures, signatures_digest);
+            prop_assert_ne!(changed_commitment, commitment);
+
+            let mut changed = pointer.clone();
+            changed.signatures[i].pub_key.0[changed_byte.index(32)] ^= 1 << changed_bit;
+            let (changed_signers, changed_signatures, changed_commitment) = fat_pointer_parts(&changed);
+            prop_assert_ne!(changed_signers, signers_digest);
+            prop_assert_eq!(changed_signatures, signatures_digest);
+            prop_assert_ne!(changed_commitment, commitment);
+
+            let mut removed = pointer.clone();
+            removed.signatures.remove(i);
+            let (removed_signers, _, removed_commitment) = fat_pointer_parts(&removed);
+            prop_assert_ne!(removed_signers, signers_digest);
+            prop_assert_ne!(removed_commitment, commitment);
+
+            let j = other_signer.index(n);
+            if pointer.signatures[i].pub_key != pointer.signatures[j].pub_key {
+                let mut moved = pointer.clone();
+                moved.signatures.swap(i, j);
+                let (moved_signers, _, moved_commitment) = fat_pointer_parts(&moved);
+                prop_assert_ne!(moved_signers, signers_digest);
+                prop_assert_ne!(moved_commitment, commitment);
+            }
+        }
+
+        let mut vote_signature = [0; 64];
+        vote_signature[..32].copy_from_slice(&added_signature.0);
+        vote_signature[32..].copy_from_slice(&added_signature.1);
+        let mut added = pointer.clone();
+        added.signatures.insert(
+            signer.index(n + 1),
+            FatPointerSignature { pub_key: PubKeyID(added_key), vote_signature },
+        );
+        let (added_signers, _, added_commitment) = fat_pointer_parts(&added);
+        prop_assert_ne!(added_signers, signers_digest);
+        prop_assert_ne!(added_commitment, commitment);
+        prop_assert_eq!(added_commitment, composed_fat_pointer_commitment(&added).2);
     }
 }
 

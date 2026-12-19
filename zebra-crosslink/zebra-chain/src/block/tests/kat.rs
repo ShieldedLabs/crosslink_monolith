@@ -4,6 +4,7 @@
 
 use crate::block::{
     fat_pointer_commitment, fat_pointer_digest, fat_pointer_signatures_digest,
+    fat_pointer_signers_digest,
     merkle::AuthDataRoot, ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash,
     FatPointerSignature, FatPointerToTFC, PubKeyID,
 };
@@ -84,23 +85,62 @@ fn kat_hash_block_commitments() {
     );
 }
 
-/// The 2-signer pointer's `S`, its half of the commitment, and the `hashBlockCommitments` that
-/// pairs that half with ZIP 244's commitment over the same roots.
+/// The 2-signer pointer's `K` and `S`, its half of the commitment, and the
+/// `hashBlockCommitments` that pairs that half with ZIP 244's commitment over the same roots.
+/// Each digest is also composed here by hand from the serialized pointer, so the constants and
+/// the code check each other.
 #[test]
 fn kat_hash_block_commitments_beside_zip_244() {
+    let blake2b = |personal: &[u8; 16], input: &[u8]| -> [u8; 32] {
+        blake2b_simd::Params::new()
+            .hash_length(32)
+            .personal(personal)
+            .hash(input)
+            .as_bytes()
+            .try_into()
+            .expect("32 byte array")
+    };
     let fat_pointer = kat_fat_pointer();
+    let serialized = fat_pointer.to_bytes();
+    let (bft_info, rest) = serialized.split_at(44);
+    let (count, pairs) = rest.split_at(2);
+    let keys: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[..32].to_vec()).collect();
+    let signatures: Vec<u8> = pairs.chunks(96).flat_map(|pair| pair[32..].to_vec()).collect();
+    let signers_digest = blake2b(b"ZcashCLFatPtrKey", &[count, &keys[..]].concat());
+    let signatures_digest = blake2b(b"ZcashCLFatPtrSig", &signatures);
+    let commitment = blake2b(
+        b"ZcashCLFatPtrCmt",
+        &[bft_info, &signers_digest[..], &signatures_digest[..]].concat(),
+    );
+
+    let signers: Vec<PubKeyID> = fat_pointer.signatures.iter().map(|s| s.pub_key).collect();
+    assert_eq!(fat_pointer_signers_digest(&signers), signers_digest);
+    assert_eq!(fat_pointer_signatures_digest(&fat_pointer), signatures_digest);
+    assert_eq!(fat_pointer_commitment(&fat_pointer), commitment);
+
     let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
         &ChainHistoryMmrRootHash::from([0x11; 32]),
         &AuthDataRoot::from([0x22; 32]),
         &[0; 32],
     );
     assert_eq!(
+        hex::encode(fat_pointer_signers_digest(&signers)),
+        "0caee64dfa8c82ec0a6ddd137d040aa2b7c0f66c550e6b987d1dfbf671fa3eb1"
+    );
+    assert_eq!(
         hex::encode(fat_pointer_signatures_digest(&fat_pointer)),
-        "5b9f1c3cb7d3dd9084f68875a82ea499143e6884a04e78263520018879c2dcac"
+        "b580d33fc10508c2e3b2584998d6a8d54255eeeef30f4b1526749e9ad4302d59"
     );
     assert_eq!(
         hex::encode(fat_pointer_commitment(&fat_pointer)),
-        "46ac2c1d04a903e7800635accd803658c83bc78cf62aa2de60351753e7e9e364"
+        "3272e72e0974797e2dd12a23e831751f6a777e6da6cba90007803eda9bdf1673"
+    );
+    assert_eq!(
+        <[u8; 32]>::from(ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
+            &zip_244,
+            &commitment,
+        )),
+        blake2b(b"ZcashCLBlkCommit", &[<[u8; 32]>::from(zip_244), commitment].concat())
     );
     assert_eq!(
         hex::encode(<[u8; 32]>::from(
@@ -109,6 +149,6 @@ fn kat_hash_block_commitments_beside_zip_244() {
                 &fat_pointer_commitment(&fat_pointer),
             )
         )),
-        "1f1783a5ad4d16c94c01417441eebeebb2ecfefd808829d429ef2399e730ff7e"
+        "76d6ca6619377999823b6144886a329cbfc41b2a84f268b551948d5669bde8c7"
     );
 }
