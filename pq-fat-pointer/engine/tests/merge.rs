@@ -136,6 +136,44 @@ fn resident_workspace_survives_vote_and_size_changes() {
 }
 
 #[test]
+fn resident_merges_check_every_job() {
+    let work = Workspace::new("resident-parent");
+    let keys = [FixtureKey::new([27; 32]), FixtureKey::new([28; 32])];
+    work.child(&keys[..1], 10, "a", "pa");
+    work.child(&keys[..1], 11, "b", "pb");
+    work.child(&keys, 12, "c", "pc");
+    work.run(&["merge", "prove", "base", "a", "pa", "b", "pb"], true);
+    let jobs = ["merge", "prove-many", "2"];
+    let first = ["x", "a", "pa", "b", "pb"];
+    let second = ["y", "b", "pb", "a", "pa"];
+    work.run(&[&jobs[..], &first, &second].concat(), true);
+    let read = |path: &str| fs::read(work.0.join(path)).unwrap();
+    assert_eq!(read("base"), read("x"));
+    assert_ne!(read("x"), read("y"));
+    work.run(&["merge", "verify", "x", "a", "b"], true);
+    work.run(&["merge", "verify", "y", "b", "a"], true);
+    work.run(&["merge", "verify", "y", "a", "b"], false);
+    // A bad child or a new shape after a good job must still be rejected.
+    for (i, bad) in [["bad", "b", "pa", "a", "pa"], ["bad", "c", "pc", "c", "pc"]]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("ok-{i}");
+        let valid = [name.as_str(), "a", "pa", "b", "pb"];
+        work.run(&[&jobs[..], &valid, &bad].concat(), false);
+        assert_eq!(read(&name), read("base"));
+        assert!(!work.0.join("bad").exists());
+    }
+    work.run(&[&jobs[..], &["x", "b", "pb", "a", "pa"]].concat(), false);
+    assert_eq!(read("x"), read("base"));
+    work.run(&jobs, false);
+    work.run(&[&jobs[..], &first[..4]].concat(), false);
+    work.run(&["merge", "prove-many", "1", "bad", "a", "pa"], false);
+    work.run(&["merge", "prove-many", "9"], false);
+    work.run(&["merge", "prove-many", "not-a-number"], false);
+}
+
+#[test]
 fn two_votes_on_the_same_roster() {
     let work = Workspace::new("two");
     let keys = [FixtureKey::new([23; 32])];

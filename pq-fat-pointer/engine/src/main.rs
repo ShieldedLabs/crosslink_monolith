@@ -140,7 +140,7 @@ fn main() -> Result<()> {
     };
     let [method, mode, file, rest @ ..] = args else {
         bail!(
-            "use [--log-inv-rate N] flat prove|prove-many|verify, merge prove|verify or direct|gkr prove|verify|throughput ..."
+            "use [--log-inv-rate N] flat prove|prove-many|verify, merge prove|prove-many|verify or direct|gkr prove|verify|throughput ..."
         )
     };
     if method == "merge" {

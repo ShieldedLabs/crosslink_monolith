@@ -38,6 +38,55 @@ For short iterations use two eight-signature fixtures with different
 heights. The CLI takes alternating public and proof paths when proving
 and just the public paths in the same order when verifying.
 
+## Reusing the guest across merges
+
+Use `merge prove-many N` for a sequence of jobs with the same arity
+(2–8), WHIR profile, stack log and lane specialization. Each job takes
+one new output path and N public/proof pairs. For example, to prove both
+orders of two existing votes and check the second certificate, run
+
+```sh
+bin=target/release/crosslink-engine
+"$bin" merge prove-many 2 \
+  /tmp/ab.parent /tmp/rec-10.public /tmp/rec-10.proof /tmp/rec-11.public /tmp/rec-11.proof \
+  /tmp/ba.parent /tmp/rec-11.public /tmp/rec-11.proof /tmp/rec-10.public /tmp/rec-10.proof
+"$bin" merge verify /tmp/ba.parent /tmp/rec-11.public /tmp/rec-10.public
+```
+
+The process compiles a `MergePlan` once. Every job checks its own
+statements, recomputes the child reductions and verifies the new parent
+before writing it. It refuses existing output paths and stops on the
+first failure. Earlier completed jobs retain their outputs. A change of
+shape needs a new invocation. The same API is available directly to
+Rust callers through [MergePlan](src/flat/recursion.rs).
+
+In [24 paired trials](../measurements/merge-resident-2x8.csv), the median
+wall time per parent, including setup, I/O and process exit, fell from
+**362.27 ms to 282.48 ms** when the four jobs shared a process. That is
+22.0% less wall time. All 24 pairs improved. These were two eight-signature
+votes, profile 1, precomputed flat proofs, on the 16-vCPU Linux laptop VM
+under an 8 GiB address-space cap.
+
+| Median per job | Fresh (96) | First in process (24) | Later in process (72) |
+| --- | ---: | ---: | ---: |
+| Read statements and prepare program | 43.04 ms | 42.39 ms | 0.014 ms |
+| Prove including child checks | 297.15 ms | 299.38 ms | 242.58 ms |
+| Prove and self-check | 309.18 ms | 311.91 ms | 254.97 ms |
+| Independent verification after setup | 13.08 ms | 13.28 ms | 12.92 ms |
+
+The two child orders produced certificates of 303,898 and 304,218
+bytes respectively. All 192 certificates matched their corresponding
+reference bytes and verified in fresh processes. Maximum resident-process
+RSS was 769,404 KiB. In the CSV, `cold_ms`, `process_us`, `peak_kib` and
+`minor_faults` describe a whole process, repeated on each of its jobs.
+For wall time, sum `process_us / process_jobs` over the four rows per
+pass and mode, divide by four, then take the median across passes.
+
+```sh
+./bench-merge-pairs.py --passes 24 --resident 4 \
+  /tmp/rec-10.public /tmp/rec-10.proof /tmp/rec-11.public /tmp/rec-11.proof > /tmp/resident.csv
+```
+
 ## Parallel first writes on Linux
 
 In the [paired test of two eight-signature votes](../measurements/merge-pages-2x8.csv),

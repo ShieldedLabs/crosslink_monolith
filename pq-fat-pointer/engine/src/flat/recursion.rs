@@ -1,14 +1,14 @@
 //! One leanVM proof for an ordered set of flat WHIR openings.
 //! The public reductions and terminal basis evaluations stay native.
 use super::{MAX_BYTES, Opening, reduce};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::Program;
 use lean_vm_core::cpu::{from_scalar, prove, public_input_bytes};
 use pq_statement::Statement;
 use primitives::field::{F192 as F, g_pow};
 use rayon::prelude::*;
-use std::{cell::RefCell, fs, time::Instant};
+use std::{cell::RefCell, fs, io::Write, time::Instant};
 use verifier::E;
 
 const STREAM: usize = 512;
@@ -429,12 +429,53 @@ impl MergePlan {
 }
 
 pub fn run(rate: usize, mode: &str, file: &str, paths: &[String]) -> Result<()> {
+    let cold = Instant::now();
+    let mut compiled = None;
+    if mode == "prove-many" {
+        let arity = file.parse::<usize>().context("expected merge arity")?;
+        ensure!(
+            (2..=MAX_CHILDREN).contains(&arity),
+            "expected 2 to 8 children"
+        );
+        let width = 1 + 2 * arity;
+        ensure!(
+            !paths.is_empty() && paths.len().is_multiple_of(width),
+            "each job needs one output followed by {arity} public/proof pairs"
+        );
+        // Only the fixed guest and runtime stay resident. Each parent has
+        // its own ordered statements, checked children and fresh transcript.
+        for (i, job) in paths.chunks_exact(width).enumerate() {
+            let start = Instant::now();
+            run_job(rate, mode, &job[0], &job[1..], &mut compiled)
+                .with_context(|| format!("merge job {}", i + 1))?;
+            eprintln!(
+                "job={} job_ms={:.3}",
+                i + 1,
+                start.elapsed().as_secs_f64() * 1000.
+            );
+        }
+    } else {
+        run_job(rate, mode, file, paths, &mut compiled)?;
+    }
+    eprintln!("cold_ms={:.3}", cold.elapsed().as_secs_f64() * 1000.);
+    Ok(())
+}
+
+fn run_job(
+    rate: usize,
+    mode: &str,
+    file: &str,
+    paths: &[String],
+    compiled: &mut Option<MergePlan>,
+) -> Result<()> {
     use bincode::Options;
     let cold = Instant::now();
     let width = match mode {
-        "prove" => 2,
+        "prove" | "prove-many" => 2,
         "verify" => 1,
-        _ => bail!("merge prove OUTPUT PUBLIC PROOF ... or merge verify PROOF PUBLIC ..."),
+        _ => bail!(
+            "merge prove OUTPUT PUBLIC PROOF ..., merge prove-many ARITY OUTPUT PUBLIC PROOF ... or merge verify PROOF PUBLIC ..."
+        ),
     };
     ensure!(
         paths.len().is_multiple_of(width) && paths.len() <= width * MAX_CHILDREN,
@@ -454,9 +495,12 @@ pub fn run(rate: usize, mode: &str, file: &str, paths: &[String]) -> Result<()> 
     } else {
         None
     };
-    let plan = match &certificate {
-        Some(proof) => MergePlan::for_verification(&statements, rate, proof)?,
-        None => MergePlan::new(&statements, rate)?,
+    let plan = match compiled {
+        Some(plan) => plan,
+        None => compiled.insert(match &certificate {
+            Some(proof) => MergePlan::for_verification(&statements, rate, proof)?,
+            None => MergePlan::new(&statements, rate)?,
+        }),
     };
     eprintln!(
         "program={} setup_ms={:.3}",
@@ -486,9 +530,12 @@ pub fn run(rate: usize, mode: &str, file: &str, paths: &[String]) -> Result<()> 
             "merge_with_check_ms={:.3}",
             job.elapsed().as_secs_f64() * 1000.
         );
-        fs::write(file, proof)?;
+        if mode == "prove-many" {
+            fs::File::create_new(file)?.write_all(&proof)?;
+        } else {
+            fs::write(file, proof)?;
+        }
     }
-    eprintln!("cold_ms={:.3}", cold.elapsed().as_secs_f64() * 1000.);
     Ok(())
 }
 
