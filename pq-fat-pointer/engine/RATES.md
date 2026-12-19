@@ -14,6 +14,68 @@ arrive. Reuse it for another set of the same dimensions and arity. Call
 `MergePlan::for_verification` also selects the original CLWHIR01 guest
 when needed. Use one prover at a time per process.
 
+## Combined small-batch comparison
+
+These are signed BLINCS-128 votes, profile 1, at height 10. Each process
+ran with an 8 GiB address-space limit on the 16-vCPU i7-13700HX Linux
+KVM guest. The executable at `9860885f` is compared with independently
+rebuilt releases using their own leanVM patches. All builds used Rust
+1.99.1 and the engine's native CPU flags. Each pass alternated which
+executable ran first. The timings include witness preparation through
+proof serialization. The self-check is timed separately.
+
+The [fresh-process comparison](../measurements/flat-combined-fresh.csv)
+used 32 paired runs per size. The reference at `a1b41742` predates the
+first four fused rounds and the WHIR page initialization changes.
+
+| Signatures | Reference median | Prove median | Faster pairs | Median self-check | Proof bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 42.10 ms | 37.00 ms | 29/32 | 3.655 ms | 227,880 |
+| 16 | 81.20 ms | 69.25 ms | 31/32 | 4.603 ms | 229,872 |
+| 32 | 124.15 ms | 99.70 ms | 32/32 | 4.383 ms | 244,328 |
+| 64 | 246.75 ms | 184.65 ms | 32/32 | 5.521 ms | 260,496 |
+
+The [resident comparison](../measurements/flat-combined-resident.csv)
+used 14 paired processes per size, with five independent proofs per
+process. The reference at `c958081e` already supports resident jobs,
+the first four fused rounds and parallel page initialization. Warm
+medians pool jobs two through five. Each peak is the median of 14
+whole-process measurements. Both `peak_kib` and `process_us` repeat
+on the five rows of each process.
+
+| Signatures | Reference warm | Prove warm | Faster pairs | Reference peak | New peak |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 40.10 ms | 36.10 ms | 43/56 | 116.1 MiB | 130.9 MiB |
+| 16 | 63.35 ms | 61.35 ms | 35/56 | 156.8 MiB | 184.0 MiB |
+| 32 | 96.95 ms | 86.80 ms | 50/56 | 254.1 MiB | 229.4 MiB |
+| 64 | 179.35 ms | 157.20 ms | 50/56 | 436.7 MiB | 373.9 MiB |
+
+Median resident memory increased at 8 and 16 signatures. The two
+larger inputs trigger the reusable BLAKE3 workspace and use less
+memory. At 64 signatures the median warm BLAKE3 reduction took
+59.80 ms, the WHIR commitment 37.00 ms and the WHIR opening 51.45 ms.
+Setup and wiring took 3.90 and 5.30 ms. Component medians need not
+sum to the median total. The 816 proofs in both comparisons were
+self-checked and matched the corresponding reference bytes. Separate
+checks of regenerated inputs also produced identical bytes on all
+three revisions. These measurements provide no new 1,024-signature
+time.
+
+Build each reference in a separate checkout with `./setup.sh` followed
+by `cargo build --release --locked`. Point `FRESH` and `RESIDENT` at
+their respective binaries. To reproduce from the engine directory, run
+
+```sh
+for n in 8 16 32 64; do
+  cargo run --release --locked --manifest-path ../statement/Cargo.toml \
+    --example fixture -- "$n" "/tmp/flat-$n.batch" "/tmp/flat-$n.public" 10
+done
+./bench-sumcheck.py --reference "$FRESH" --passes 32 --resources \
+  /tmp/flat-{8,16,32,64}.batch > /tmp/fresh.csv
+./bench-sumcheck.py --reference "$RESIDENT" --passes 14 --jobs 5 --resources \
+  /tmp/flat-{8,16,32,64}.batch > /tmp/resident.csv
+```
+
 ## Small proving jobs
 
 These are medians of seven interleaved runs per configuration under an
