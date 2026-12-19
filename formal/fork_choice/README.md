@@ -27,9 +27,9 @@ F2 and L1 compare consecutive states. For each admission, the model saves the pr
 tip, previous fin and incoming block in `last`. The checks read the resulting state. They
 never call the model's `SwitchTo` or `Advance` operators.
 
-- F2 uses membership of the old finalized hash in the new chain, strictly greater work and
-  the ZIP's additional reorganization limit. A reorganization of exactly the limit is allowed.
-  Before fin exists the work and depth tests still apply.
+- F2 restricts Zcash fork choice to eligible chains containing the old finalized hash, if
+  defined. The model uses the current node's tie policy and reorganization limit. It switches
+  only for strictly greater work and allows a reorganization of exactly the limit.
 - L1 uses the selected tip even if F2 failed. On a tip change, the candidate is the earlier of
   the cited snapshot and the block sigma steps behind the tip. Both lie on the selected path
   by assumption. The old finalized hash must occur on the prefix ending at the candidate
@@ -44,6 +44,9 @@ fixes the work added by each block and the snapshot its certificate names. A das
 pointer. The model treats the certificates and their ancestry as valid inputs. It omits block
 validation, voting, miners, missing data, pruning, persistence and restarts.
 
+Candidate P-111 asks whether a BFT decision alone can override fork choice. The model and
+writer replay observe block admissions. Neither checks a decision arriving on its own.
+
 TLC explores every parent-first arrival order on this tree. TLC merges histories that
 agree on the known blocks, selected tip, fin and last transition. Each step covers selection
 and the local finality update. Intermediate Rust writes are outside this boundary.
@@ -55,7 +58,7 @@ G -- A -- B -- C -- D -- E
 +--- R -- S -- T
 ```
 
-1. **Select a tip.** F2 compares cumulative work and the height of the common ancestor
+1. **Select a tip.** The model compares cumulative work and the height of the common ancestor
    against the finality and reorganization limits. A tie keeps the incumbent.
 2. **Update fin.** L1 looks at the snapshot named by the selected tip and the block two
    steps behind that tip. Their common ancestor can advance fin. A missing pointer or

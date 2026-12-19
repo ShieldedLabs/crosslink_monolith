@@ -54,7 +54,8 @@ Common(a, b) ==
     ELSE IF Height(a) >= Height(b) THEN Common(Tree[a].parent, b)
     ELSE Common(a, Tree[b].parent)
 
-\* F2. Preserve the current tip on a tie, and observe the reorg limit.
+\* F2 restricts fork choice to chains containing fin. The modeled
+\* node preserves the current tip on a tie and observes the reorg limit.
 \* HeightOnly deliberately substitutes the new tip for the fork point.
 SwitchTo(b) ==
     LET fork == Common(best, b)

@@ -8,7 +8,8 @@ EXTENDS Sequences, Naturals
 Contains(path, block) ==
     \E i \in 1..Len(path) : path[i] = block
 
-\* Work values may be replaced by ranks preserving order and equality.
+\* The strict work comparison models the node's tie policy. F2 delegates
+\* that policy to Zcash fork choice. Ranks must preserve order and equality.
 \* Check both directions. Keeping the old tip forever must fail too.
 BestChain(old, incoming, oldWork, newWork, fin, limit, selected) ==
     LET allowed == Len(old) <= limit \/ Contains(incoming, old[Len(old) - limit])

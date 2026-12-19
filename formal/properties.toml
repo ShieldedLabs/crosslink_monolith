@@ -257,19 +257,20 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP · F2"
 directory = "formal/fork_choice"
 requirement = """
-Switch to an eligible incoming chain exactly when it has more cumulative work, includes the
-current finalized block if defined, and respects the reorganization limit. Keep the current
-tip on equal work."""
+Rule F2. Determine the best chain exclusively by applying Zcash fork choice to eligible
+chains that contain the locally finalized block, if defined."""
 assumptions = [
     "Each admission presents one eligible chain. Its parent is already known.",
     "Both paths start at a common root. Work comparisons preserve exact sums and ties.",
+    "The model represents the current node's policy of retaining the incumbent on equal work.",
 ]
 proof = """
 TLC checks each modeled arrival under two reorganization limits. Three faulty policies must
 fail. Writer replay compares the actual selected tip with the required tip after each admission."""
 limitation = """
-Replay requires a complete capture from genesis. It cannot detect a valid block rejected before
-admission or verify the difficulty calculation."""
+The check assumes a tie policy and observes block admissions only. It cannot establish that a
+BFT decision alone leaves the best tip unchanged (P-111). Replay requires a complete capture
+from genesis. It cannot detect a valid block rejected before admission or verify difficulty."""
 
 [property.human_review]
 spec = "spec/BestChain.tla"
@@ -290,8 +291,8 @@ id = "FC-S002-C01"
 kind = "behaviour"
 invariant = "F2"
 claim = """
-Compare each selected tip with the rule applied to the previous best chain, previous fin
-and arriving chain. Detect switching on ties, freezing the tip and ignoring ancestry."""
+Compare each selected tip with the modeled choice given the previous best chain, previous fin
+and arriving chain. Detect deviations from the assumed tie policy, a frozen tip and ignored ancestry."""
 inspect = ["Model checks#check", "Model checks#check_coverage"]
 
 [property.correspondence.writer]
@@ -306,7 +307,7 @@ kind = "behaviour"
 invariant = "ObservedF2"
 claim = """
 Rebuild both paths from recorded parent hashes. Sum the work of every block on each path,
-including losing arrivals, and compare the selected hash with F2's prescribed result."""
+including losing arrivals, and compare the selected hash with the modeled choice."""
 inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions"]
 
 [[property.correspondence.writer.claims]]
@@ -1275,3 +1276,14 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = "Calls emit the expected events in order with correct fields."
+
+[[candidate]]
+id = "P-111"
+category = "Safety"
+title = "A BFT decision cannot override fork choice"
+origin = "Derived from Trailing Finality draft ZIP · F2"
+requirement = """
+If the eligible chains, local finality and other Zcash fork-choice inputs stay unchanged,
+learning a BFT decision must leave the best tip unchanged. A newly available certificate
+can make a chain eligible, in which case the node applies F2 again."""
+source = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
