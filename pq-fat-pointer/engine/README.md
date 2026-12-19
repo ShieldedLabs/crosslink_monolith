@@ -26,13 +26,20 @@ Run in this directory. The setup script fetches the exact
 into the ignored `upstream/` directory. It applies the [execution patch](leanvm.patch),
 [verifier exports](flat.patch), [recursive transcript access](recursion.patch),
 [WHIR scheduling changes](whir.patch), [parallel codeword initialization](whir-prefault.patch),
-[reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch)
-and the [ARM64 NEON transpose](arm-bitfold.patch). See [Apple Silicon benchmarks](ARM64.md).
+[reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch),
+the [ARM64 NEON transpose](arm-bitfold.patch), [ARM64 encoding changes](arm-whir.patch)
+and [NEON rotations on CPUs without SHA3](arm-keccak.patch).
+See [ARM64 benchmarks](ARM64.md).
 Rerun `./setup.sh` after updating
 the branch to bring an existing checkout up to date.
 Set `LEANVM_SOURCE` to a local Git checkout containing that commit for
 offline use. Cargo path overrides are scoped to this package. The existing
 recursive prover continues to use its pinned upstream revision.
+
+For a longer build that enables whole-program optimization, use
+`cargo build --locked --profile release-lto --bin crosslink-engine`.
+The binary is `target/release-lto/crosslink-engine`. The standard
+`release` profile keeps its original settings.
 
 The lane patch only changes proving. It reuses low-coordinate evaluations
 of the commitment, hash and wiring claims. [The benchmark](RATES.md#reusing-lane-evaluations)

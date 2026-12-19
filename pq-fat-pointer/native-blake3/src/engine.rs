@@ -7,8 +7,8 @@ pub fn transpose(weights: &[Triple]) -> (Vec<F>, F) {
     super::circuit::transpose(weights)
 }
 pub const FOLDED: usize = USED_BITS;
-/// Earliest row boundary available without another pass through the witness.
-pub const MIN_FOLD_LOG: usize = sumcheck::DENSE_LOG;
+/// First supported opening boundary, independent of the prover's internal layout.
+pub const MIN_FOLD_LOG: usize = 8;
 
 impl BlockRows {
     /// Evaluate the 64 bit slices of each lane at the six word coordinates.

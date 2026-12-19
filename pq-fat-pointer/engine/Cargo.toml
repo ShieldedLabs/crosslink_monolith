@@ -33,3 +33,9 @@ dispatch = { path = "upstream/crates/dispatch" }
 
 [dev-dependencies]
 pq-blincs = { path = "../blincs", features = ["fixtures"] }
+
+# Opt in for benchmark and deployment builds. Keep normal release builds fast to compile.
+[profile.release-lto]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

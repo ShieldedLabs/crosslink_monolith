@@ -16,6 +16,20 @@ abbrev Cell := Limb × Limb
 abbrev Word := Limb × Limb × Limb
 abbrev Digest := Cell × Cell
 
+/-- The non-SHA3 NEON implementation of a Keccak lane rotation.
+SLI keeps the lowest n bits of the right shift in its destination. -/
+theorem shift_insert_rotate (x : BitVec 64) (n : Fin 64) :
+    (x <<< n.val) ||| ((x >>> (64 - n.val)) &&& (BitVec.allOnes 64 >>> (64 - n.val))) =
+      x.rotateLeft n.val := by
+  rw [BitVec.rotateLeft_def, Nat.mod_eq_of_lt n.isLt]
+  apply congrArg (fun y => (x <<< n.val) ||| y)
+  apply BitVec.eq_of_getLsbD_eq
+  intro i _
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_allOnes]
+  by_cases h : (64 - n.val) + i < 64
+  · simp [h]
+  · simp [BitVec.getLsbD_of_ge x _ (Nat.le_of_not_gt h)]
+
 /-- Least significant byte first, with leading high zeros retained. -/
 def little : ℕ → ℕ → List Byte
   | 0, _ => []
