@@ -4,6 +4,7 @@
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::sync::{LazyLock, Mutex};
 
 pub type Locations = Vec<(u32, usize)>;
 
@@ -28,7 +29,37 @@ pub struct State<H> {
     pub record: Option<H>,
 }
 
-pub struct FinalityTrace(File);
+/// A single append stream orders the writer and the Tenderlink runtime. Restore
+/// can close participation before the writer records the new process's Boot.
+static CAPTURE: LazyLock<io::Result<Option<Mutex<File>>>> = LazyLock::new(|| {
+    let Some(path) = std::env::var_os("BFT_FINALITY_TRACE") else {
+        return Ok(None);
+    };
+    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    Ok(Some(Mutex::new(file)))
+});
+
+pub struct FinalityTrace(&'static Mutex<File>);
+
+#[derive(Debug)]
+pub enum Output {
+    Enter,
+    Prevote,
+    Precommit,
+    Proposal,
+    Handoff,
+    Stop,
+}
+
+/// Record successful local signatures, the last boundary before transport
+/// ownership, and the moment the node closes both paths.
+pub fn record_output(event: Output) {
+    if let Ok(Some(file)) = &*CAPTURE {
+        if let Err(error) = writeln!(file.lock().unwrap(), "Output {event:?}") {
+            tracing::error!(%error, "cannot record BFT output");
+        }
+    }
+}
 
 fn locations(mut bonds: Locations) -> String {
     if bonds.is_empty() {
@@ -44,11 +75,10 @@ fn locations(mut bonds: Locations) -> String {
 
 impl FinalityTrace {
     pub fn from_env(limit: u32, sigma: u64) -> io::Result<Option<Self>> {
-        let Some(path) = std::env::var_os("BFT_FINALITY_TRACE") else {
+        let Some(file) = CAPTURE.as_ref().map_err(io::Error::other)? else {
             return Ok(None);
         };
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-        writeln!(file, "BftFinality 1 {limit} {sigma}")?;
+        writeln!(file.lock().unwrap(), "BftFinality 2 {limit} {sigma}")?;
         Ok(Some(Self(file)))
     }
 
@@ -80,6 +110,6 @@ impl FinalityTrace {
             state.task,
             hash(state.record)
         );
-        self.0.write_all(row.as_bytes())
+        self.0.lock().unwrap().write_all(row.as_bytes())
     }
 }

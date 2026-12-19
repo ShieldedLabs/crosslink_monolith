@@ -138,7 +138,12 @@ impl Store<'_> {
         Ok(())
     }
 }
-trait Sink {}
+// This extraction checks durable signing order with participation enabled.
+trait Sink {
+    fn with_signing_permit<T>(&self, _: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T> {
+        sign()
+    }
+}
 struct NoSink;
 impl Sink for NoSink {}
 enum Target { All }
@@ -167,7 +172,7 @@ impl Engine<'_> {
     // Extracted check and finish surround the private slice as public callers must.
     fn guarded_materialize(&mut self, k: VoteKind) -> Result<()> {
         self.check()?;
-        let r = self.materialize(k);
+        let r = self.materialize(k, &NoSink);
         self.finish(r)
     }
     fn guarded_vote(&mut self, k: VoteKind, id: Option<Id>) -> Result<()> {

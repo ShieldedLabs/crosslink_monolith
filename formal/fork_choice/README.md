@@ -257,7 +257,8 @@ to validate a proposal before voting.
 ### Replay B2–B4 and L1
 
 Use a fresh absolute `BFT_FINALITY_TRACE` path from genesis through all restarts of one
-database. The [writer][participation-probe] records startup, admissions, decisions, missing
+database. B4 needs version 2. Other rules can still replay version 1.
+The [writer][participation-probe] records startup, admissions, decisions, missing
 blocks and confirmed conflicts. Capture small test histories. Each observation can enumerate
 the branch's bonds. The [adapter](traces/participation.py) rebuilds paths from admissions
 and compares them with the harness log. It retains discarded branches across restarts.
@@ -270,8 +271,24 @@ python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule L1
 
 The fixtures create bonds without withdrawals or retargeting. B3 checks creation locations
 on the snapshot path and aggregate availability. B4 checks the task handle, stop record,
-decisions and marker at writer boundaries. Inspect the vote callback separately for votes
-already in flight. Neither check establishes network liveness.
+decisions and marker at writer boundaries. Neither check establishes network liveness.
+
+### B4 signing and transport
+
+Aborting an async task can leave a synchronous operation in progress. Tenderlink shares a
+lock with the node's stop path. It holds the lock while signing a vote or proposal header
+and again when offering a batch to synthetic peers or STP. B4 closes both paths before
+the stop record is written. A signed vote waiting in the runtime cannot leave after that.
+STP can still deliver packets handed off earlier.
+
+[NoOutputAfterStop][spec] checks `Output` rows between successive writer observations.
+An active interval can contain signatures and handoffs. The first conflict must end in
+`Output Stop`. A restart from a stopped database emits only that stop, which can precede
+the writer's header. Replay includes trailing events after the last writer observation.
+The signing scenario checks that both vote phases actually produce observations.
+`Handoff` covers any nonempty BFT batch, including status and evidence. It records the
+offer, without claiming acceptance or delivery. A complete capture and successful storage
+of the stop record are assumptions.
 
 ## Scope of the fork choice model
 

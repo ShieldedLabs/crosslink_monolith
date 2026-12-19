@@ -949,16 +949,18 @@ origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
 Rule B4. When following the decision would exceed the reorganization limit, stop BFT,
-freeze local fin and continue PoW. The stop persists across restarts of this database."""
+stop signing and handing off BFT messages, freeze local fin and continue PoW. The stop persists across restarts of this database."""
 assumptions = []
 proof = """
 Compare the paths at the last irreplaceable block. At the exact limit a switch is possible.
 Past it the node must clear its Tenderlink task, retain the conflict hash, accept no new
-decision and preserve fin. A missing block alone cannot justify stopping."""
+decision and preserve fin. Check that local votes and proposal headers are signed only
+before the stop, and that no BFT batch is offered to transport after it. A missing block
+alone cannot justify stopping."""
 limitation = """
-The task handle and completed decisions are observable proxies for participation. They
-cannot exclude an in-flight signature. The scenarios exercise further mining and successful
-storage. They do not establish mining liveness, operator notification or recovery by resync."""
+STP may deliver messages accepted before the stop. A handoff records a transport offer,
+not delivery. The checks assume a successful stop record and complete instrumentation.
+They do not establish mining liveness, operator notification or recovery by resync."""
 
 [property.rule]
 id = "B4"
@@ -968,8 +970,8 @@ assumes = ["ValidPaths", "CompletedUpdate", "KnownConflict"]
 
 [property.human_review]
 spec = "formal/consensus/spec/Finality.tla"
-statements = ["StopsAtLimit"]
-definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit"]
+statements = ["StopsAtLimit", "NoOutputAfterStop"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit", "Contains"]
 
 [property.correspondence.model]
 title = "Competing branches and restart"
@@ -979,6 +981,7 @@ configs = [
     "models/B4Baseline.cfg", "models/B4Premature.cfg", "models/B4Continue.cfg",
     "models/B4Task.cfg", "models/B4LostRecord.cfg", "models/B4Resume.cfg",
     "models/B4Thaw.cfg", "models/B4StopWaiting.cfg",
+    "models/B4LateSign.cfg", "models/B4LateSend.cfg",
 ]
 
 [[property.correspondence.model.claims]]
@@ -987,7 +990,7 @@ kind = "behaviour"
 invariant = "B4"
 claim = """
 Exercise both conflict paths. Detect stopping early or late, a retained task, a lost
-record, a new decision or an advancing marker while stopped."""
+record, a late signature or handoff, a new decision or an advancing marker while stopped."""
 inspect = ["Model checks#check", "Model checks#participation_coverage"]
 
 [property.correspondence.writer]
@@ -1002,20 +1005,27 @@ kind = "behaviour"
 invariant = "ObservedB4"
 claim = """
 Check the depth commit and the conflicting block fetched for a parked decision. Follow
-the stop record and marker through two restarts and a later citation."""
+the stop record and marker through two restarts and a later citation. A live signing round
+exercises both vote phases. Replay includes output between writer updates and at EOF."""
 inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
            "Writer#crosslink_drop_bft_if_commit_conflicts", "Writer#crosslink_update_fin",
-           "BFT runner#stop_bft", "BFT runner#restore", "Sync loop#sync"]
+           "BFT runner#stop_bft", "BFT runner#restore", "Sync loop#sync",
+           "Recorder#record_output", "Tenderlink engine#materialize",
+           "Tenderlink engine#complete_proposal", "Tenderlink runtime#exchange"]
 
 [[property.correspondence.writer.claims]]
 id = "FC-S011-C03"
 kind = "manual"
 claim = """
-Check that the vote callback refuses proposals after the stop flag is set and that the
-runner cannot respawn. Removing a task handle alone cannot rule out an in-flight vote."""
-inspect = ["BFT runner#spawn_tenderlink", "BFT runner#stop_bft", "BFT runner#bft_is_dropped"]
+Confirm the same participation gate protects local signing, recovery, replay and both
+transport paths. Check the host closes it before recording the conflict and on restore."""
+inspect = ["BFT runner#spawn_tenderlink", "BFT runner#drop_bft", "BFT runner#stop_bft",
+           "Tenderlink runtime#stop", "Tenderlink runtime#with_signing_permit",
+           "Tenderlink runtime#b4_stop_blocks_a_vote_already_queued_for_transport"]
 
 [property.artifacts]
+"Tenderlink engine" = "tenderlink/src/d28.rs"
+"Tenderlink runtime" = "tenderlink/src/d28/runtime.rs"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
 "Model checks" = "formal/fork_choice/check.py"

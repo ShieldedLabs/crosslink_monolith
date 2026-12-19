@@ -26,6 +26,7 @@ use super::{
     wire,
 };
 use crate::transport::Channel;
+use network_trace::finality::{Output, record_output};
 use crate::{
     BftAddressMap, BlockValue, ClosureToProposeNewBlock, ClosureToPushDecidedBlock,
     ClosureToReadDecidedTip, ClosureToUpdatePeers, ClosureToValidateProposedBlock, ConnectionKey,
@@ -330,9 +331,34 @@ impl Drop for ReceiveOutcome<'_> {
     }
 }
 
+/// One irreversible stop per runtime. Cancellation alone only takes effect at
+/// a yield. Serialize the stop with synchronous signatures and final handoffs.
+/// Never hold this lock across an await, a host callback or engine storage I/O.
+#[derive(Clone, Default)]
+pub struct Participation(Arc<std::sync::Mutex<bool>>);
+
+impl Participation {
+    pub fn stop(&self) {
+        let mut stopped = self.0.lock().unwrap();
+        if !*stopped {
+            *stopped = true;
+            record_output(Output::Stop);
+        }
+    }
+
+    fn permit(&self) -> super::Result<std::sync::MutexGuard<'_, bool>> {
+        let guard = self.0.lock().map_err(|_| Error::Inactive)?;
+        if *guard {
+            return Err(Error::Inactive);
+        }
+        Ok(guard)
+    }
+}
+
 /// All time values used by D28 and its request scheduler are milliseconds.
 /// Consensus rho/timeouts must be identical on every node in the configuration.
 pub struct RuntimeConfig {
+    pub participation: Participation,
     pub initial_height: u64,
     pub initial_roster: Vec<SortedRosterMember>,
     pub vote_namespace: Id,
@@ -383,6 +409,7 @@ impl RuntimeConfig {
         seeds: Vec<STPAddress>,
     ) -> Self {
         Self {
+            participation: Participation::default(),
             initial_height,
             initial_roster,
             vote_namespace,
@@ -551,12 +578,38 @@ fn poll_work<T>(work: &mut Option<Work<T>>, cx: &mut Context<'_>) -> Option<T> {
 
 #[derive(Default)]
 struct Events {
+    participation: Participation,
     // Guided automatic output is only three own bare votes, never bodies.
     votes: [Option<Vote>; 3],
     retries: [Option<BodyTag>; 2],
     votes_for: VotesFor,
 }
+impl Events {
+    fn new(config: &RuntimeConfig, votes_for: VotesFor) -> Self {
+        Self {
+            participation: config.participation.clone(),
+            votes_for,
+            ..Self::default()
+        }
+    }
+}
 impl Sink for Events {
+    fn with_signing_permit<T>(
+        &self,
+        kind: Option<VoteKind>,
+        sign: impl FnOnce() -> super::Result<T>,
+    ) -> super::Result<T> {
+        let _permit = self.participation.permit()?;
+        let signed = sign()?;
+        record_output(match kind {
+            Some(VoteKind::Enter) => Output::Enter,
+            Some(VoteKind::Prevote) => Output::Prevote,
+            Some(VoteKind::Precommit) => Output::Precommit,
+            None => Output::Proposal,
+        });
+        Ok(signed)
+    }
+
     fn send(&mut self, _: Target, frame: Frame<'_>) {
         debug_assert!(frame.proposal.is_none() && frame.groups.is_empty());
         if let Some(vote) = frame.outer {
@@ -1642,6 +1695,12 @@ impl Network {
                 self.payload.offer_merkle(engine, &self.peers, key, &capacity, config, now, &mut push, &mut payload_offered, leaf_bytes)
             })?;
         }
+        // Cover both the synthetic peer path and STP, including queued votes,
+        // recovery replays and requested evidence. STP may deliver earlier offers later.
+        let permit = config.participation.permit().map_err(core_error)?;
+        if !push.send_unreliable.is_empty() || !push.send_bulk.is_empty() || !push.send_bft_live.is_empty() {
+            record_output(Output::Handoff);
+        }
         if let (Some(metrics), Some(counts)) = (&config.metrics, offered) {
             metrics.offer(counts);
             metrics.payload.offer(payload_offered);
@@ -1663,6 +1722,7 @@ impl Network {
         self.pull = measure(config.metrics.as_ref().map(|m| &m.transport_service), || {
             self.handle.service(push)
         }).ok_or_else(|| io::Error::other("D28 shared transport stopped"))?;
+        drop(permit);
         for peer in &self.synthetic {
             let key = peer.address.connection_key();
             self.pull.current_connections.push((peer.address.clone(), peer.handshake_hash));
@@ -1944,7 +2004,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
     let mut namespace = config.vote_namespace;
     let public_key = PubKeyID(VerificationKeyBytes::from(&key).into());
     let mut work = HostWork::default();
-    let mut events = Events { votes_for: host.votes_for.clone(), ..Events::default() };
+    let mut events = Events::new(&config, host.votes_for.clone());
     let start = zebra_debug_time::std_instant_now();
     let mut last_tick = 0;
     let mut checkpoint_at = 1_000;
@@ -2087,7 +2147,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                 continue;
             };
             work.retire();
-            events = Events { votes_for: host.votes_for.clone(), ..Events::default() };
+            events = Events::new(&config, host.votes_for.clone());
             network.reset_scope(&config);
             engine
                 .init(agreed, height, 0, &mut events)
@@ -2785,7 +2845,7 @@ mod tests {
             .unwrap();
         let mut engine =
             Engine::boot(super::super::MemoryStore::default(), key.clone(), c.clone()).unwrap();
-        let mut events = Events::default();
+        let mut events = Events::new(&config, VotesFor::default());
         engine.init(&c, 1, 0, &mut events).unwrap();
         let mut network = Network::new(&config).unwrap();
         network.pull.current_connections = (1..=2)
@@ -3227,6 +3287,54 @@ mod tests {
             MessageCounts::default()
         );
         assert!(engine.view().unwrap().pending.is_some());
+    }
+
+    #[test]
+    fn b4_stop_blocks_new_votes_and_recovery_of_unsigned_intents() {
+        let (config, key, mut engine, mut events, _) = metrics_fixture();
+        config.participation.stop();
+        // Timeout votes bypass the proposal eligibility callback. Interrupt
+        // one just after its intent becomes durable, then reopen that image.
+        let k = VoteKind::Prevote;
+        assert_eq!(engine.vote(k, None, &mut events), Err(Error::Inactive));
+        assert!(engine.view().unwrap().intents[k.index()].is_some());
+        assert!(engine.storage().own(k).is_none());
+        let mut restored = Events::new(&config, VotesFor::default());
+        let result = Engine::recover_with_emission(
+            engine.into_storage(), key, Emission::Guided, &mut restored,
+        );
+        assert!(matches!(result, Err(Error::Inactive)));
+    }
+
+    #[test]
+    fn b4_stop_blocks_a_vote_already_queued_for_transport() {
+        let (config, key, mut engine, mut events, mut network) = metrics_fixture();
+        for (index, peer) in network.peers.iter_mut().enumerate() {
+            peer.member = Some(index as u32);
+        }
+        engine.set_emission(Emission::Guided);
+        engine.vote(VoteKind::Prevote, None, &mut events).unwrap();
+        assert!(events.votes[VoteKind::Prevote.index()].is_some());
+        config.participation.stop();
+        let error = network.exchange(Some(&mut engine), &config, &key, &mut events, 0).unwrap_err();
+        assert_eq!(error.to_string(), core_error(Error::Inactive).to_string());
+        assert_eq!(config.metrics.unwrap().snapshot().offered.bare_votes.messages, 0);
+    }
+
+    #[test]
+    fn b4_stop_serializes_with_the_signer() {
+        let (config, _) = fixture();
+        let events = Events::new(&config, VotesFor::default());
+        events.with_signing_permit(Some(VoteKind::Precommit), || {
+            assert!(matches!(config.participation.0.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+            Ok(())
+        }).unwrap();
+        config.participation.stop();
+        for kind in [None, Some(VoteKind::Enter), Some(VoteKind::Prevote), Some(VoteKind::Precommit)] {
+            let result: super::super::Result<()> =
+                events.with_signing_permit(kind, || panic!("signer ran after stop"));
+            assert_eq!(result, Err(Error::Inactive));
+        }
     }
 
     #[test]

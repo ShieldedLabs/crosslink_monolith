@@ -771,7 +771,7 @@ impl<S: Storage> Engine<S> {
                         }
                         self.commit(d)?;
                         if step == Step::Prevote {
-                            self.materialize(VoteKind::Precommit)?;
+                            self.materialize(VoteKind::Precommit, sink)?;
                             self.emit_vote(VoteKind::Precommit, Target::All, sink)?;
                         }
                         continue;
@@ -1110,9 +1110,9 @@ impl<S: Storage> Engine<S> {
             return Ok(());
         }
         if self.d().step != Step::PreRound {
-            self.complete_proposal()?;
+            self.complete_proposal(sink)?;
             for k in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
-                self.materialize(k)?;
+                self.materialize(k, sink)?;
             }
             for k in [VoteKind::Prevote, VoteKind::Precommit] {
                 if let Some(v) = self.own_current(k).copied() {

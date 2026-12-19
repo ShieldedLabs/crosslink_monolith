@@ -132,6 +132,17 @@ StopsAtLimit(best, bft, record, stopped, task, decided, before, after) ==
     /\ IF CanFollowBFT(best, bft) THEN ~stopped
        ELSE stopped /\ ~task /\ ~decided /\ after = before
 
+\* One writer interval contains local signatures, transport handoffs
+\* and the moment B4 shut both off. Work may finish before Stop. No
+\* output may follow it, even in that interval or during a restart.
+\* Transport delivery of an earlier handoff is outside this boundary.
+NoOutputAfterStop(best, bft, boot, outputs) ==
+    IF bft.prior # "-" THEN outputs = IF boot THEN <<"Stop">> ELSE <<>>
+    ELSE IF CanFollowBFT(best, bft) THEN ~Contains(outputs, "Stop")
+    ELSE /\ Len(outputs) > 0
+         /\ outputs[Len(outputs)] = "Stop"
+         /\ ~Contains(SubSeq(outputs, 1, Len(outputs) - 1), "Stop")
+
 \* ## L2. Publish and recover a marker
 \*
 \* Compare the whole stored value (height and hash in Rust). A reader or

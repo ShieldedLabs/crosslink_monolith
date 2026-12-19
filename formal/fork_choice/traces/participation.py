@@ -28,9 +28,18 @@ def history(text):
     rows = []
     config = None
     boot = False
+    outputs = []
     for n, line in enumerate(text.splitlines(), 1):
+        # These events share the writer's append order. Restoration may
+        # close output before the writer has even produced its Boot row.
+        if line.startswith("Output "):
+            output = line.removeprefix("Output ")
+            if output not in ("Enter", "Proposal", "Prevote", "Precommit", "Handoff", "Stop"):
+                raise ValueError(f"invalid BFT output at {n}")
+            outputs.append(output)
+            continue
         if line.startswith("BftFinality "):
-            if boot or not re.fullmatch(r"BftFinality 1 [0-9]+ [0-9]+", line):
+            if boot or not re.fullmatch(r"BftFinality [12] [0-9]+ [0-9]+", line):
                 raise ValueError(f"invalid header at {n}")
             if config and config != line:
                 raise ValueError("network parameters changed")
@@ -74,6 +83,7 @@ def history(text):
         if confirmed != "-" and confirmed not in paths:
             raise ValueError(f"no observed path to conflict at {n}")
         rows.append(dict(sequence=n, event=event, args=args, snapshot=snapshot,
+                         boot=event == "Boot", outputs=outputs,
                          path=paths.get(snapshot, []), fin=fin, held=boolean(held),
                          aggregate=boolean(aggregate), required=deposits.get(snapshot, []),
                          bonds=locations(bonds), missing=event == "Need", queued=boolean(queued),
@@ -82,13 +92,18 @@ def history(text):
                          record=record, task=boolean(task), decided=event == "Decision",
                          before=previous["fin"] if previous else fin, commit=event == "Commit",
                          oldTip=previous["best"][-1] if previous else best, cited=citations[best]))
+        outputs = []
     if boot or not any(r["path"] for r in rows):
         raise ValueError("incomplete history or no decision")
+    # Catch a late send even when no writer transition follows it.
+    rows[-1]["outputs"].extend(outputs)
     return rows
 
 
 def participation_rows(text, rule):
     rows = history(text)
+    if rule == "B4" and "BftFinality 1 " in text:
+        raise ValueError("B4 requires a version 2 trace with signing and handoff observations")
     evidence = "path confirmed limit prior"
     if rule == "L1":
         updates = [dict(sequence=r["sequence"], oldTip=r["oldTip"], chain=r["best"],
@@ -101,7 +116,7 @@ def participation_rows(text, rule):
     fields = {
         "B2": "fin path",
         "B3": evidence + " best held aggregate required bonds missing queued",
-        "B4": evidence + " best record stopped task decided before fin",
+        "B4": evidence + " best record stopped task decided before fin boot outputs",
     }[rule].split()
     return [{k: row[k] for k in ["sequence", *fields]} for row in rows]
 
@@ -120,7 +135,14 @@ def contract(text, log, scene):
     boots = [r for r in rows if r["event"] == "Boot"]
     if len(boots) != 1 + log.count("RESTART at instruction "):
         raise ValueError("restart missing from history")
-    if scene == "parked":
+    if scene == "signing":
+        outputs = [event for r in rows for event in r["outputs"]]
+        signatures = [event for event in outputs if event != "Handoff"]
+        if ("EXPECT_BFT_SENT (kind 2 at 1.0" not in log or len(decisions) != 2
+                or signatures[:4] != ["Enter", "Proposal", "Prevote", "Precommit"]
+                or "Handoff" not in outputs[outputs.index("Precommit") + 1:]):
+            raise ValueError("missing the live finalizer's signatures or transport handoff")
+    elif scene == "parked":
         needs = [r["args"][0] for r in rows if r["missing"] and r["task"]]
         conflicts = [r["args"][0] for r in rows if r["event"] == "Conflict"]
         roster = re.search(r"roster_height: (\d+)", log)

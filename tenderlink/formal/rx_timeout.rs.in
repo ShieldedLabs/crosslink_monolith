@@ -73,7 +73,10 @@ struct Descriptor {
     intents: [Option<VoteContent>; 3], proposal_intent: Option<()>, proposal_published: bool,
     entry: Option<CertKind>,
 }
-trait Sink {}
+// Model the default host policy. B4 stop races are checked by the runtime tests.
+trait Sink {
+    fn votes_for(&mut self, _: Proposal) -> bool { true }
+}
 struct Noop;
 impl Sink for Noop {}
 #[derive(Clone, Copy)]
@@ -106,7 +109,7 @@ impl Engine {
     }
     // Models successful materialization only, not crypto/durable authority. Existing
     // current OWN with different intent is an error, as in production materialize.
-    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+    fn materialize(&mut self, k: VoteKind, _sink: &impl Sink) -> Result<()> {
         if self.me == usize::MAX { return Ok(()); }
         if let Some(content) = self.d().intents[k.index()] {
             if self.own_current(k).is_some_and(|v| v.content != content) { return Err(Error::Corrupt); }
@@ -151,6 +154,8 @@ impl Engine {
     @ARM@
     @EXPIRED@
     @START@
+    @WITHHOLDS@
+    @POLKA_DUE@
     @DRIVE@
 }
 fn vote(s: usize, r: Round, k: VoteKind, id: Option<Id>) -> Vote {

@@ -213,6 +213,7 @@ after dropping BFT. The default `all` tier runs all three groups.
 For [B2–B4](fork_choice/README.md#when-the-decided-branch-loses), `fast` checks the bounded
 models and deliberate faults. The `extensive` tier corrupts individual observations. The
 `medium` tier replays three node histories and compares them with the test harness.
+B4 also replays a live signing round and tests stopping during signing, recovery and handoff.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

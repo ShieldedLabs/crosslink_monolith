@@ -106,7 +106,7 @@ def check(config):
     print(result.stdout)
     case = config.removeprefix(rule)
     if case in ("Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
-                "Premature", "StopWaiting", "Continue", "Task", "LostRecord", "Resume", "Thaw",
+                "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task", "LostRecord", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
                 "Early", "Async", "IgnoreError", "WrongHash", "Forget",
                 "WaitForTFC", "WrongBranch", "Reset", "Switch", "Finalize", "Clear",

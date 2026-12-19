@@ -274,6 +274,7 @@ def literal(value):
     if isinstance(value, int):
         return str(value)
     if not re.fullmatch(r"-|(?:[0-9]+:)?[0-9a-f]{64}|Load|Written|Synced|Failed|Cache|Notify"
+                        r"|Enter|Proposal|Prevote|Precommit|Handoff|Stop"
                         r"|Applied|Restored|Dropped|[0-9]+:[0-9]+", value):
         raise ValueError("invalid block identity")
     return f'"{value}"'
@@ -284,7 +285,7 @@ def replay(text, rule="F1", process_only=False, activation=None):
         raise ValueError("--process-only applies only to L2")
     if activation is not None and rule != "L3":
         raise ValueError("activation parameters apply only to L3")
-    if rule in ("B2", "B3", "B4") or (rule == "L1" and text.startswith("BftFinality ")):
+    if rule in ("B2", "B3", "B4") or (rule == "L1" and text.startswith(("BftFinality ", "Output "))):
         from participation import participation_rows
         rows = participation_rows(text, rule)
         module = "TransitionReplay" if rule == "L1" else "ParticipationReplay"

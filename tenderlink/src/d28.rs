@@ -501,6 +501,15 @@ pub struct ProposalTag {
 /// `acquire` requests a fresh local candidate; `retry` retries retained validity
 /// dependencies only on the persistent rho grid. Neither is a core await.
 pub trait Sink {
+    /// Run the local signer only while the host permits participation. None denotes
+    /// a proposal header. This also covers recovery, ENTER and timeout votes for nil.
+    fn with_signing_permit<T>(&self, _kind: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T>
+    where
+        Self: Sized,
+    {
+        sign()
+    }
+
     fn send(&mut self, target: Target, frame: Frame<'_>);
     fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>);
     fn acquire(&mut self, _tag: ProposalTag) {}
@@ -1200,7 +1209,7 @@ impl<S: Storage> Engine<S> {
             _ => {}
         }
     }
-    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+    fn materialize(&mut self, k: VoteKind, sink: &impl Sink) -> Result<()> {
         if self.me == usize::MAX {
             // Observers also retain entry/lock transitions without signer output.
             return self.publication_checkpoint();
@@ -1223,7 +1232,9 @@ impl<S: Storage> Engine<S> {
                 // The complete intent/lock/evidence image must precede signing,
                 // not merely precede emission of the resulting OWN record.
                 self.checkpoint()?;
-                let v = Vote::try_sign(self.c(), &self.key, intent)?;
+                let v = sink.with_signing_permit(Some(k), || {
+                    Vote::try_sign(self.c(), &self.key, intent)
+                })?;
                 self.store.write_own(k, v)?;
                 v
             }
@@ -1260,7 +1271,7 @@ impl<S: Storage> Engine<S> {
             signer: self.me as u32,
         });
         self.commit(d)?;
-        self.materialize(k)?;
+        self.materialize(k, sink)?;
         let mut d = self.d().clone();
         match k {
             VoteKind::Prevote => d.step = Step::Prevote,
@@ -1479,7 +1490,7 @@ impl<S: Storage> Engine<S> {
             self.replied.fill(false);
             self.acquiring = false;
         }
-        self.materialize(VoteKind::Enter)?;
+        self.materialize(VoteKind::Enter, sink)?;
         self.emit_vote(VoteKind::Enter, Target::All, sink)?;
         self.request_proposal(sink)?;
         Ok(())
@@ -1563,11 +1574,11 @@ impl<S: Storage> Engine<S> {
         let mut d = self.d().clone();
         d.proposal_intent = Some(ProposalIntent { content, slot });
         self.commit(d)?;
-        self.complete_proposal()?;
+        self.complete_proposal(sink)?;
         self.emit_proposal(Target::All, sink)?;
         self.drive(sink)
     }
-    fn complete_proposal(&mut self) -> Result<()> {
+    fn complete_proposal(&mut self, sink: &impl Sink) -> Result<()> {
         let Some(intent) = self.d().proposal_intent else {
             return Ok(());
         };
@@ -1596,7 +1607,9 @@ impl<S: Storage> Engine<S> {
             _ => {
                 // The body and proposal intent must be durable before signing.
                 self.checkpoint()?;
-                let h = Header::try_sign(self.c(), &self.key, content)?;
+                let h = sink.with_signing_permit(None, || {
+                    Header::try_sign(self.c(), &self.key, content)
+                })?;
                 self.store.write_own_header(h)?;
                 h
             }

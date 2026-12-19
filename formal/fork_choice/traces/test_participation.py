@@ -6,15 +6,15 @@ from participation import contract, history
 from replay import replay
 
 G, H, A, B, X, Y = [c * 64 for c in "012345"]
-HEADER = "BftFinality 1 1 1\n"
+HEADER = "BftFinality 2 1 1\n"
 PREFIX = HEADER + f"""Boot | {G} - - false false - false false false -
 Commit {H} {G} - 1:1 | {H} {G} - false false - false false false -
 Commit {B} {H} - - | {B} {G} - false false - false false false -
 Decision | {B} {G} {B} true true 1:1 false false true -
 Commit {A} {H} - - | {A} {G} {B} true true 1:1 false false true -
 """
-STOP = f"Commit {X} {A} - - | {X} {G} {B} false false - false true false {B}\n"
-RESTART = HEADER + f"Boot | {X} {G} {B} false false - false true false {B}\n"
+STOP = f"Output Stop\nCommit {X} {A} - - | {X} {G} {B} false false - false true false {B}\n"
+RESTART = "Output Stop\n" + HEADER + f"Boot | {X} {G} {B} false false - false true false {B}\n"
 MINE = f"Commit {Y} {X} {H} - | {Y} {G} {B} false false - false true false {B}\n"
 TRACE = PREFIX + STOP + RESTART + MINE
 
@@ -90,6 +90,18 @@ class L1(Replay):
 
 
 class B4(Replay):
+    def test_outputs_before_during_and_after_stop(self):
+        work = "Output Prevote\nOutput Handoff\n"
+        self.check(PREFIX + work + STOP + RESTART + MINE, True)
+        self.check(TRACE.replace("Output Stop\n", "", 1))
+        self.check(TRACE.replace("Output Stop\n", "Output Stop\nOutput Precommit\n", 1))
+        self.check(TRACE.replace(RESTART, work + RESTART))
+        self.check(TRACE + "Output Handoff\n")
+        with self.assertRaisesRegex(ValueError, "version 2"):
+            replay(TRACE.replace("BftFinality 2", "BftFinality 1"), "B4")
+        with self.assertRaises(ValueError):
+            history(TRACE + "Output Unknown\n")
+
     def test_missing_block_alone_does_not_stop_bft(self):
         need = f"Need {X} | {A} {G} {B} true true 1:1 true false true -\n"
         self.check(PREFIX + need, True)

@@ -518,6 +518,8 @@ def run_fork_choice(prop, run, out):
         "Bond": "Detect a missing bond on the decided branch",
         "Aggregate": "Detect a missing stake aggregate",
         "SkipFetch": "Detect a missing decided-block request",
+        "LateSign": "Detect a signature after the stop within one writer interval",
+        "LateSend": "Detect handing off a queued vote after restart",
         "StopWaiting": "Detect treating a missing block as an irreversible conflict",
         "Premature": "Detect stopping at exactly the reorganization limit",
         "Continue": "Detect continuing after an irreversible conflict",
@@ -625,12 +627,19 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
                       f"test_participation.{rule}"], traces, require="OK")
     if tier not in ("medium", "all"):
         return
+    if rule == "B4":
+        run("Medium", "Tenderlink signing, recovery and queued handoff at B4",
+            cargo("test", "--lib", "d28::runtime::tests::b4_stop", cwd=ROOT / "tenderlink"),
+            ROOT / "tenderlink", require="3 passed")
     binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
     for scene, name in (
+        ("signing", "crosslink_bft_round_decides_the_nodes_proposal"),
         ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
         ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
         ("parked", "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"),
     ):
+        if scene == "signing" and rule != "B4":
+            continue
         if rule == "L1" and scene == "fork":
             # The first marker appears on the last admission. No L1 step follows.
             continue

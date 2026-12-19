@@ -441,7 +441,12 @@ static DROPPED_BFT: LazyLock<Mutex<Option<(String, std::time::Instant)>>> =
 
 const DROPPED_BFT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The running tenderlink task. Aborting it ends its network thread, which closes its socket.
+/// Close signing and network handoff synchronously, even if the task is in a poll
+/// that will finish after cancellation. A new process restores the stop from its DB.
+static PARTICIPATION: LazyLock<tenderlink::d28::runtime::Participation> =
+    LazyLock::new(tenderlink::d28::runtime::Participation::default);
+
+/// The running Tenderlink task, cancelled after its output has been disabled.
 static TENDERLINK_TASK: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
 
 /// Whether the runner still has a registered Tenderlink task at a trace boundary.
@@ -465,6 +470,8 @@ pub(crate) fn drop_bft(reason: String, decided: (Height, Hash), db: &ZebraDb) {
     if bft_is_dropped() {
         return;
     }
+    // Fence output before recording the conflict, including during the DB write.
+    PARTICIPATION.stop();
     if let Err(err) = db.write_crosslink_bft_dropped(decided.0, decided.1) {
         // The drop goes ahead: the depth commit is never held back, so a node whose BFT has stalled stays a working proof-of-work node. A restart
         // without the record resumes BFT below the missing snapshot, fetches the decided chain
@@ -479,6 +486,7 @@ pub(crate) fn drop_bft(reason: String, decided: (Height, Hash), db: &ZebraDb) {
 
 /// Stop BFT on this node, with `reason` in the standing report.
 fn stop_bft(reason: String, db_path: &std::path::Path) {
+    PARTICIPATION.stop(); // Also reached directly during restore.
     let mut dropped = DROPPED_BFT.lock().unwrap();
     if dropped.is_some() {
         return;
@@ -3391,6 +3399,7 @@ impl BftRunner {
             initial_height.0, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
             network.transport, network.seeds,
         );
+        config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
         let image_path = launch.image_path.clone();
