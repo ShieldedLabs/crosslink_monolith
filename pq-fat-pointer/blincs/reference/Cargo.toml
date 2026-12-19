@@ -1,0 +1,13 @@
+[package]
+name = "pq-blincs-reference"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Compile the original host code directly, without pulling in its Epoch backend.
+[lib]
+path = "../../../crosslink_zkp_epoch/src/blincs.rs"
+
+[dependencies]
+blake3 = "1.8"
+rayon = "1"

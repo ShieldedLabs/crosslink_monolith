@@ -1,0 +1,29 @@
+[package]
+name = "pq-fat-pointer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "pq-fat-pointer"
+
+[[bin]]
+name = "pq-fat-pointer"
+path = "src/main.rs"
+required-features = ["prover"]
+
+[features]
+default = ["prover"]
+prover = ["risc0-zkvm/prove", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:rayon"]
+
+[dependencies]
+anyhow = "1"
+bincode = "1.3"
+pq-statement = { path = "statement" }
+risc0-binfmt = { version = "=3.0.6", optional = true }
+risc0-zkos-v1compat = { version = "=2.2.3", optional = true }
+rayon = { version = "1", optional = true }
+hex = "0.4"
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = ["std", "disable-dev-mode"] }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+debug = false

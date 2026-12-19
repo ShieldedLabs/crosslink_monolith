@@ -1,0 +1,77 @@
+# Checking the fat-pointer constraints
+
+Run `./check-agreement.sh` here with Elan and Cargo available. Lake reads
+`lean-toolchain` and `lake-manifest.json` for the exact Lean and
+[Clean](https://github.com/Verified-zkEVM/clean) versions. The first build
+downloads Mathlib and may require several GiB of disk on the development
+machine. Validators can verify proofs without installing Lean.
+
+The script builds the proofs, regenerates the 277 predicate cases from
+`Vectors.lean`, compares them with `vectors.tsv`, and checks the
+five digit schedules from `WotsVectors.lean` against `wots.tsv`. It then runs
+the Rust agreement tests against the functions used by the guest. Run both
+Rust checks against the committed vectors without Lean using
+
+```sh
+cargo test --manifest-path ../statement/Cargo.toml --test agreement
+cargo test --manifest-path ../blincs/Cargo.toml --lib wots_schedule_agrees_with_lean
+```
+
+## What the proofs establish
+
+`FatPointer.lean` defines three Clean circuits. Each definition includes a
+soundness proof for arbitrary satisfying assignments and a completeness
+proof for the supplied witness generator under the stated assumptions.
+
+* `seat` checks two Boolean flags and a nonzero active stake. A selected seat
+  must have a valid signature and contributes its full stake. An unselected
+  seat contributes zero. `seat_iff` relates this assertion to the executable
+  `seatWeight` predicate for weights that fit in the field.
+* `mergeCircuit` checks the sums of both child counts in a prime field of
+  order greater than 2⁴⁵. It assumes the child bounds checked by the guest.
+  `merge_bounds` proves these bounds are preserved. `partition` proves that
+  accepted sibling ranges cover the parent exactly, with no overlap.
+* `quorumCircuit` uses Clean's 44-bit less-than circuit on twice the total
+  and three times the signed stake. With at most 1,024 seats and 32-bit
+  stakes, both products fit in 44 bits. Its specification uses the executable
+  `quorum` predicate. `quorum_iff` proves the strict threshold is equivalent
+  to at least `floor(2 * total / 3) + 1` for valid counts.
+
+`Tree.lean` models a batch as a tree of seats. `Fold.bounds` proves
+the intermediate stake bounds. `Fold.exact` proves ordered coverage and
+exact stake sums. At the root, `certificate` establishes that each index
+occurs exactly once, every selected member has a valid signature bit and
+positive stake, and signed stake exceeds two thirds of the full roster
+stake. Padding carries zero stake.
+
+## WOTS chain schedule
+
+`Wots.lean` treats each layer's 64 digits as any permutation of the BLINCS
+buckets. The digits 0 through 4 occur 23, 14, 12, 9 and 6 times respectively.
+`layer_cost` proves that the Rust schedule makes exactly
+`23 × 0 + 14 × 1 + 12 × 2 + 9 × 3 + 6 × 4 = 89` chain calls.
+`signature_cost` proves that three layers require 267 calls, saving 501
+compared with the 768 chain calls in the four-step Epoch circuit.
+
+For each digit `d`, the prototype computes all four candidate hashes and
+selects the candidate at step `s` if `d ≥ 4 − s`. The Clean assertion
+`gate` proves the selection rule for a field element. `gate_iff` connects
+it to the step condition. `same_endpoint` and `all_endpoints` prove that
+starting directly at step `4 − d` preserves every chain endpoint for any
+step-specific hash, with the original address and step numbers.
+
+The Rust test `wots_schedule_agrees_with_lean` checks gate bits and step
+indices for every chain of the 32-byte reference vote. It reconstructs the
+public root with the four-step schedule and compares it with both the
+optimized Rust verifier and the Epoch implementation.
+
+## Scope
+
+These proofs model stake arithmetic and WOTS scheduling. The field
+bound belongs to the Clean model. The Rust guest uses integer arithmetic.
+The tests provide differential evidence for the two implementations.
+The model takes authenticated child claims, a common vote and roster,
+the signer bitmap and BLINCS verification results as inputs. It leaves
+digit unranking, the underlying hash function, full signature verification,
+commitment hashing, serialization, guest execution
+and proof-system security outside the formal claim.
