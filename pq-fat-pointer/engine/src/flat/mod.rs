@@ -26,7 +26,22 @@ use verifier::{Digest, Transcript};
 use wiring::{CALLS, Path};
 
 const LABEL: &[u8] = b"Crosslink BLINCS128 flat WHIR v2";
-const RATE: usize = 1;
+// Keep the default transcript byte-identical. For other profiles the
+// verifier selects the rate and binds it before the first commitment.
+fn check_rate(rate: usize) -> Result<()> {
+    ensure!(
+        (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate),
+        "unsupported log inverse rate"
+    );
+    Ok(())
+}
+
+fn domain(rate: usize) -> Digest {
+    if rate == 1 {
+        return Digest(keccak256::hash(LABEL));
+    }
+    Digest(keccak256::hash(&[LABEL, &[rate as u8]].concat()))
+}
 const MAX_BYTES: usize = 1 << 20;
 const ROSTER: usize = 52;
 const HINT: usize = 80;
@@ -184,10 +199,17 @@ fn active_weight(point: &[F], n: usize) -> F {
     })
 }
 
-pub fn prove(batch: &Batch) -> Result<Vec<u8>> {
+#[cfg(test)]
+fn prove(batch: &Batch) -> Result<Vec<u8>> {
+    prove_at(batch, 1)
+}
+
+pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
+    check_rate(rate)?;
+    crosslink_lean::use_batch()?;
     let start = Instant::now();
     let (s, proof, calls) = prepare(batch)?;
-    prove_calls(s, proof, calls, start)
+    prove_calls(s, proof, calls, start, rate)
 }
 
 fn prove_calls(
@@ -195,6 +217,7 @@ fn prove_calls(
     mut proof: Vec<u8>,
     calls: Vec<Call>,
     start: Instant,
+    rate: usize,
 ) -> Result<Vec<u8>> {
     let (ctx, _) = Instance::parse(&s, &proof)?;
     ensure!(calls.len() == ctx.active(), "incorrect signature count");
@@ -216,8 +239,8 @@ fn prove_calls(
     )?;
     drop(calls);
     let prepared = start.elapsed();
-    let mut ps = ProverState::new(Digest(keccak256::hash(LABEL)).words(), ctx.seed.words());
-    let commitment = pcs::commit(&mut ps, &stack, shape, RATE);
+    let mut ps = ProverState::new(domain(rate).words(), ctx.seed.words());
+    let commitment = pcs::commit(&mut ps, &stack, shape, rate);
     let committed = start.elapsed();
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
     let (r, blocks) = engine::reduce_blocks(strips, ctx.active(), ctx.block_log(), |msg| {
@@ -245,7 +268,7 @@ fn prove_calls(
     proof.extend(ps.into_proof());
     let time = start.elapsed();
     let now = Instant::now();
-    verify(&s, &proof)?;
+    verify_at(&s, &proof, rate)?;
     eprintln!(
         "signatures={} calls={} words={} bytes={} prep_s={:.4} commit_s={:.4} hash_s={:.4} links_s={:.4} open_s={:.4} prove_s={:.4} verify_ms={:.3}",
         ctx.paths.len(),
@@ -276,10 +299,11 @@ struct Opening<'a, W> {
 fn reduce<'a>(
     s: &Statement,
     proof: &'a [u8],
+    rate: usize,
 ) -> Result<Opening<'a, impl Fn(&[verifier::E]) -> verifier::E + use<>>> {
     let (ctx, tail) = Instance::parse(s, proof)?;
     let shape = ctx.shape();
-    let mut t = Transcript::new(tail, Digest(keccak256::hash(LABEL)), ctx.seed, true);
+    let mut t = Transcript::new(tail, domain(rate), ctx.seed, true);
     let root = t.next_digest()?;
     let z = t.samples(shape.mu);
     let ood = t.next_scalar()?;
@@ -319,19 +343,25 @@ fn reduce<'a>(
     })
 }
 
-pub fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
+#[cfg(test)]
+fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
+    verify_at(s, proof, 1)
+}
+
+pub fn verify_at(s: &Statement, proof: &[u8], rate: usize) -> Result<()> {
+    check_rate(rate)?;
     let Opening {
         mut transcript,
         shape,
         root,
         target,
         basis,
-    } = reduce(s, proof)?;
+    } = reduce(s, proof, rate)?;
     verifier::verify_whir(
         &mut transcript,
         shape.mu,
         shape.n_lanes,
-        RATE,
+        rate,
         target,
         root,
         &basis,
@@ -439,7 +469,8 @@ mod tests {
         for (i, j) in [(0, CALLS), (6, 7), (201, 202), (CALLS - 1, 2 * CALLS - 1)] {
             let mut altered = calls.clone();
             altered.swap(i, j);
-            let err = prove_calls(s.clone(), prefix.clone(), altered, Instant::now()).unwrap_err();
+            let err =
+                prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1).unwrap_err();
             assert!(err.to_string().contains("signature wiring failed"), "{err}");
         }
         Ok(())
@@ -465,5 +496,116 @@ mod tests {
         for n in [1, 2, 63, 64, 561, 1023, 1024] {
             assert_eq!(active_weight(&p, n), eq[..n].iter().copied().sum());
         }
+    }
+}
+
+#[cfg(test)]
+mod roster_agreement {
+    use super::*;
+    use pq_statement::{Context, PRECOMMIT, Vote};
+
+    /// The Lean predicate starts from decoded inputs. Exercise the production
+    /// byte parser with those inputs, including malformed headers and rows.
+    /// The hints are synthetic, so this checks admission, not signatures.
+    #[test]
+    fn flat_roster_agrees_with_lean() -> Result<()> {
+        let mut covered = [false; 2];
+        for line in include_str!("../../../formal/flat.tsv").lines() {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [
+                name,
+                n,
+                height,
+                precommit,
+                duplicate,
+                base,
+                special,
+                weight,
+                words,
+                count,
+                signed,
+                total,
+                expected,
+            ] = fields.as_slice()
+            else {
+                panic!("bad Lean vector {line}");
+            };
+            let words = words
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<Vec<u32>, _>>()?;
+            let context = Context {
+                seats: n.parse()?,
+                vote: Vote {
+                    namespace: [9; 32],
+                    tfc_hash: [42; 32],
+                    height: height.parse()?,
+                    round: if precommit.parse()? { PRECOMMIT | 2 } else { 2 },
+                },
+                bitmap: words.try_into().expect("32 words"),
+            };
+            let duplicate = duplicate.parse::<u16>()?;
+            let special = special.parse::<u16>()?;
+            let expected = expected.parse::<bool>()?;
+            let count = count.parse::<usize>()?;
+            let mut rows = Vec::new();
+            let mut prefix = Vec::new();
+            let mut selected = Vec::new();
+            let mut sums = (0u64, 0u64);
+            for i in 0..context.seats {
+                let mut key = vec![0; 48];
+                let id = if i == duplicate { 0 } else { i };
+                key[..2].copy_from_slice(&id.to_le_bytes());
+                let stake: u32 = if i == special { weight } else { base }.parse()?;
+                prefix.extend_from_slice(&key);
+                prefix.extend(stake.to_le_bytes());
+                sums.1 += u64::from(stake);
+                if context.selected(i) {
+                    sums.0 += u64::from(stake);
+                    selected.push(u64::from(id));
+                }
+                rows.push(Seat {
+                    key,
+                    stake,
+                    signature: None,
+                });
+            }
+            assert_eq!(sums, (signed.parse()?, total.parse()?), "{line}");
+            let ones: u32 = context.bitmap.iter().map(|w| w.count_ones()).sum();
+            assert_eq!(count, ones as usize, "{line}");
+            for i in 0..count {
+                prefix.extend((i as u64).to_le_bytes());
+                prefix.resize(prefix.len() + HINT - 8, 0);
+            }
+
+            let batch = Batch { context, rows };
+            // Invalid rosters have no legitimate root. Demand rejection on
+            // their specific admission error, never a dummy root mismatch.
+            let admission = batch.statement();
+            let statement = admission.clone().unwrap_or_else(|_| Statement {
+                context: batch.context.clone(),
+                roster: [0; 32],
+            });
+            let parsed = Instance::parse(&statement, &prefix);
+            assert_eq!(parsed.is_ok(), expected, "{line}");
+            covered[usize::from(expected)] = true;
+            if let Err(reason) = admission {
+                assert_eq!(parsed.err().unwrap().to_string(), reason, "{name}");
+            } else if let Ok((instance, tail)) = parsed {
+                assert!(tail.is_empty());
+                assert_eq!(instance.paths.len(), count, "{line}");
+                assert_eq!(selected.len(), count, "{line}");
+                for (j, (path, key)) in instance.paths.iter().zip(selected).enumerate() {
+                    assert_eq!(path.pk[0], key, "{line}");
+                    assert_eq!(path.digest[0], j as u64, "{line}");
+                }
+                assert!(Instance::parse(&statement, &prefix[..prefix.len() - 1]).is_err());
+                let mut changed = statement;
+                changed.roster[0] ^= 1;
+                assert!(Instance::parse(&changed, &prefix).is_err());
+            }
+        }
+        assert_eq!(covered, [true, true]);
+        Ok(())
     }
 }

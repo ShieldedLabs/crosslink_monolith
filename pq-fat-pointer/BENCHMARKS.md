@@ -9,17 +9,17 @@ build uses the local CPU and leanVM log inverse rate 1.
 
 ## Recursive merge of two complete fat pointers
 
-[Five measurements](measurements/merge-2x1024.txt) of two distinct
-1,024-signature precommits gave a median 421.723 ms to prove the parent
-from existing flat proofs and 45.156 ms to verify the 529,114-byte
-certificate independently. The median process wall time was 0.52 s.
+[Five measurements](measurements/merge-2x1024-v2.txt) of two distinct
+1,024-signature precommits gave a median 428.441 ms to prove the parent
+from existing flat proofs and 19.704 ms to verify the 520,922-byte
+certificate independently. The median process wall time was 0.50 s.
 See [merge](engine/MERGE.md) for the timing boundaries and the public
 work per vote.
 
 ## Single non-recursive proof for 1,024 BLINCS-128 signatures
 
 The [flat backend](engine/FLAT.md) proved the original 1,024 signatures
-on one precommit in **3.52 s median process wall time**. All five fresh
+on one precommit in **3.3214 s median proving time** and **3.36 s median process wall time**. All five fresh
 processes finished within 5 s under a Linux 8 GiB virtual address-space
 limit. The highest peak RSS was **4.93 GiB**. This is the same 16-vCPU
 i7-13700HX KVM host as the recursive run. The host has more physical RAM
@@ -28,16 +28,16 @@ latency across machines or votes.
 
 | Pass | Prove | Process wall | Separate verify | Peak RSS |
 |---:|---:|---:|---:|---:|
-| 1 | 4.1907 s | 4.24 s | 27.376 ms | 5,164,184 KiB |
-| 2 | 3.2408 s | 3.30 s | 32.833 ms | 5,168,760 KiB |
-| 3 | 3.5526 s | 3.60 s | 31.364 ms | 5,159,584 KiB |
-| 4 | 3.4611 s | 3.52 s | 29.149 ms | 5,163,964 KiB |
-| 5 | 3.3445 s | 3.39 s | 28.984 ms | 5,164,308 KiB |
+| 1 | 4.7477 s | 4.78 s | 11.290 ms | 5,169,400 KiB |
+| 2 | 3.3853 s | 3.42 s | 12.478 ms | 5,153,116 KiB |
+| 3 | 3.2676 s | 3.31 s | 166.986 ms | 5,161,064 KiB |
+| 4 | 3.2753 s | 3.31 s | 10.319 ms | 5,158,244 KiB |
+| 5 | 3.3214 s | 3.36 s | 15.136 ms | 5,163,236 KiB |
 
-[Raw runs](measurements/flat-1024.txt) · [Saved proof](engine/tests/vectors/flat-1024.proof) · [Public statement](lean/tests/vectors/packed-1024.public)
+[Raw runs](measurements/flat-1024-v2.txt) · [Saved proof](engine/tests/vectors/flat-1024.proof) · [Public statement](lean/tests/vectors/packed-1024.public)
 
 All five proofs were identical at **446,032 bytes**. Median standalone
-verification was **29.149 ms**. Prove time counts work from an in-memory
+verification was **12.478 ms**. Prove time counts work from an in-memory
 batch through serialization of the proof, including witness preparation.
 Process wall time also includes startup, input I/O, an immediate self-check,
 writing the proof and exit. The separate verification timer runs after

@@ -8,9 +8,11 @@ pub(super) fn active() -> bool {
 
 /// Select the optimized guest before initialization or verification.
 pub fn use_batch() -> Result<()> {
-    guest::BENCH_MODE
-        .set(guest::Mode::Batch)
-        .map_err(|_| anyhow!("guest already selected"))
+    ensure!(
+        *guest::BENCH_MODE.get_or_init(|| guest::Mode::Batch) == guest::Mode::Batch,
+        "another guest already selected"
+    );
+    Ok(())
 }
 
 const CALLS: usize = 561;

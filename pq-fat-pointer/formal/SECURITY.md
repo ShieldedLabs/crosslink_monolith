@@ -1,0 +1,115 @@
+# Security claims for the flat prover and recursive merge
+
+**Status: partial formal verification.** The Lean kernel checks the stated models.
+An end-to-end proof of the deployed Rust and zkDSL verifier is still open.
+In particular, an accepted certificate does not yet have a proved computational
+soundness bound for the deployed Fiat–Shamir protocol. These results are for
+engineering review. They do not establish production readiness.
+
+## What a certificate should mean
+
+The verifier's caller fixes the ordered public statements, verifier version,
+WHIR profile and consensus context. Each statement fixes a vote, roster length,
+ordered roster commitment and signer bitmap. Each selected distinct key must
+have a valid BLINCS-128 signature on its vote. Stake must exceed two thirds
+**within each vote**. A merge checks two to eight statements. Repeating one
+adds no stake. If consensus requires different heights or unique votes the
+caller must enforce that policy. The certificate reveals roster data and
+intermediate digests. Zero knowledge is outside the design.
+
+## Top-level results
+
+* [Assurance.invalid_vote](Assurance.lean) localizes an invalid accepted
+  aggregate to one or more of three events in the model. The execution proof
+  could pass without a satisfying guest execution. Different child or ordered
+  list bytes could hash to the same digest. Or a standalone child could pass
+  while authentication, roster validation or a selected signature fails.
+  The theorem assumes injective field encoding and a fixed point dimension.
+  It proves a logical implication. Bounding the event probabilities for an
+  efficient adversary requires additional cryptographic arguments.
+* [Security.conditional_soundness](Security.lean) establishes the intended
+  predicate for every input given a bound guest execution, agreement of the
+  host and guest records, correct native admission and authentication, and
+  standalone signature soundness. The last premise is substantial.
+  `conditional_completeness` constructs acceptance given standalone builders
+  and a complete VM prover. [Recursive.join_iff](Recursion.lean) proves that
+  splitting the native and guest checks preserves the standalone terminal
+  equation at the same point. An opening witness in these theorems is a
+  mathematical object. The results provide no efficient extractor.
+* [FlatRoster.check_iff](FlatRoster.lean) proves equivalence between decoded
+  admission and the specification for 1–1,024 positive-stake, distinct keys,
+  nonzero height, a precommit, in-range bits and strict weighted quorum.
+  The model proves exact sums, count of distinct signers, prefix and integer
+  bounds, and the connection to Clean's quorum circuit. Two accepted rosters
+  with identical ordered keys and weights have signer intersection above
+  one third of the stake. `Security.no_conflict` excludes a conflicting
+  pair if at most one third of the stake is faulty and honest keys follow
+  the non-equivocation rule for that pair. Consensus must supply the rule.
+
+## Interactive wiring check
+
+Fix a trace and expanded wiring schedule before sampling challenges. Let
+`q = 2^192` and let `d ≤ 20` cover up to 1,024 × 561 rows after padding.
+Assume a field of characteristic two and size q, independent uniform challenges,
+the true committed trace at opening time and correct honest folds.
+
+| Step | Kernel-checked result | Error contribution |
+| --- | --- | ---: |
+| [Wiring](Wiring.lean) | Agreement of tiled streaming and dense evaluators. A violated wire gives a nonzero residual polynomial of total degree at most d + 1 when destinations are distinct. | (d + 1) / q |
+| [LinkSumcheck](LinkSumcheck.lean) | The compressed quadratic has the required endpoints. A false starting claim can agree with the honest terminal claim on at most the stated fraction of paths, even with adaptive messages. | 2d / q |
+| [Terminal](Terminal.lean) | A different 32-word vector sent before five fresh coordinates has a nonzero difference polynomial of degree at most five. | 5 / q |
+
+[LinkSecurity.interactive](LinkSecurity.lean) combines the first two counts.
+`Terminal.full_size` counts full transcripts including the last query. The
+combined bound is **(3d + 6) / q ≤ 66 / 2^192** for this interactive wiring
+check on a fixed invalid trace. It excludes every other proof component and
+the cost of replacing ideal challenges with a hash transcript.
+
+* [WireGuard.batch_distinct_iff](WireGuard.lean) relates a 32-bit seen mask
+  and sticky overlap flag to distinct destination cells across signature
+  blocks. The [Rust verifier](../engine/src/flat/wiring.rs) now enforces
+  that precondition. A shared source may still feed multiple destinations.
+* [Folds.complete](Folds.lean) covers the honest high-coordinate-first
+  recurrence over padded rows, point reversal and the final dot product.
+  [PackedIO.verify_iff](PackedIO.lean) proves the low-word opening equation
+  from exact individual block openings on a common layout with zero padding.
+  The proof of the count and these algebraic lemmas use separate models.
+  Connecting all of them to the actual transcript reader remains open.
+
+## Other checked components
+
+* [Unrank](Unrank.lean) proves that the four greedy WOTS rank selections
+  reconstruct every 128-bit input and produce the prescribed 64 digits.
+  [Wots](Wots.lean) proves the 89-step schedule preserves endpoints.
+  [Blake3](Blake3.lean) proves the Clean full adder and ripple addition.
+* [Encoding](Encoding.lean) covers little-endian limbs, eight header cells,
+  192-bit value packing, hint constraints, odd-length padding and ordered
+  child digests. [Binding](Binding.lean) proves injectivity before hashing
+  at a fixed dimension and identifies the actual byte inputs in a binding
+  failure. Keccak remains abstract.
+* [WhirRows.grouped_iff_paired](WhirRows.lean) proves the grouped opening
+  scheduler preserves slot coverage, uniqueness and predecessor checks,
+  including tails and repeated sampled positions. It assumes the generator
+  powers have the required order, faithful loop and memory semantics, and a
+  common row predicate. It does not verify the WHIR row predicate itself.
+
+## Remaining obligations for end-to-end assurance
+
+1. Prove that the emitted schedule covers exactly BLINCS-128 verification,
+   including all FORS and hypertree paths, addresses, message binding,
+   signature inputs, key encoding and every BLAKE3 round. Establish the
+   connection between the bit constraints and committed words.
+2. Prove the remaining sumchecks, GKR, packing, ring switch, WHIR binding and
+   execution argument with concrete parameters for each enabled profile.
+   Account for concurrent proofs, all random challenges, transcript domain
+   separation and Fiat–Shamir in the intended adversary model.
+3. Connect canonical parsing, roster commitment, point and digest encoding,
+   compiler, memory, arithmetic and Rust implementations to these models.
+   Establish sound extraction or an equivalent computational reduction
+   for the recursive proof. State the hash and signature assumptions needed
+   for the intended post-quantum claim.
+4. Validate consensus policy, resource limits and malformed-input behavior.
+   Seek independent review before use with real stake.
+
+Run the [reproduction checks](README.md) to build the proofs, audit axiom
+dependencies and compare the model with selected Rust executions.

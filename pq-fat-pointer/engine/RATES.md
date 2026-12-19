@@ -1,0 +1,68 @@
+# Flat and merge WHIR profiles
+
+The optional `--log-inv-rate N` flag precedes `flat` or `merge`. The
+caller must choose the same N from 1 through 4 when proving and verifying
+the children and parent. The child profile determines the leanVM WHIR
+parameter table and transcript domain. The outer execution proof uses
+rate 1. The verifier takes the expected child profile from its caller.
+The default remains 1 for compatibility and lower child memory usage.
+
+The library exposes `flat::prove_at`, `flat::verify_at` and `MergePlan`.
+Use `MergePlan::new(&statements, rate)` to compile the guest before proofs
+arrive. Reuse it for another set of the same dimensions and arity. Call
+`prove` then `verify` to self-check. For a received certificate,
+`MergePlan::for_verification` also selects the original CLWHIR01 guest
+when needed. Use one prover at a time per process.
+
+## Small proving jobs
+
+These are medians of seven interleaved runs per configuration under an
+8 GiB address-space limit on the same 16-vCPU laptop VM. Each child
+contains **eight signatures**, one at height 10 and one at height 11.
+The reference is commit `023bafa2`. The script checks byte equality for the
+default flat proofs and checks every merged proof in a separate process.
+See the [raw measurements](../measurements/merge-rates-2x8.csv).
+
+| Child profile | Flat per child, ms | Parent, ms | Sequential total, ms | Parent bytes | Verify, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference | 57.00 | 420.566 | 539.466 | 310,682 | 13.753 |
+| 1 | 55.65 | 412.713 | 525.213 | 303,898 | 13.176 |
+| 2 | 66.85 | 250.342 | 384.426 | 286,770 | 13.023 |
+| 3 | 88.40 | 232.214 | 410.541 | 280,562 | 12.861 |
+| 4 | 130.45 | 187.923 | 443.023 | 304,858 | 12.952 |
+
+Per-child times pool both votes. The sequential total takes the median
+of the two flat prove intervals plus the parent prove interval from each
+trial. The parent interval includes checking the children and preparing
+the witness. Timers exclude guest compilation, file I/O and self-check.
+Verification starts with a compiled plan.
+
+Profile 4 was fastest for merging existing proofs. Profile 2 minimized
+sequential total time. Higher redundancy increases memory and proving
+work for a child. The sweep leaves full-size proving latency and peak
+memory for these profiles unmeasured. Keep profile 1 for the established
+1,024-signature workload pending full-size validation.
+
+## Saved full-size proofs
+
+Nine alternating runs against the same saved proofs measured independent
+verification with initialized guests. [Raw data](../measurements/verify-saved-1024.csv)
+covers the 1,024-signature flat proof and a 529,114-byte CLWHIR01 merge
+of two such votes. Median flat verification was 11.125 ms compared with
+28.579 ms at the reference commit. Median legacy merge verification was
+18.388 ms compared with 45.345 ms. This exercises the streamed wiring
+evaluator with its destination guard. These timings exclude proof generation.
+
+## Reproduce the rate sweep
+
+Run in this directory. Use the optional `--reference PATH` to include a
+separate build of the reference executable.
+
+```sh
+./setup.sh
+cargo build --locked --release
+for h in 10 11; do
+  cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 8 /tmp/rec-$h.batch /tmp/rec-$h.public "$h"
+done
+./bench-rates.py /tmp/rec-10 /tmp/rec-11 --passes 7 > /tmp/rates.csv
+```

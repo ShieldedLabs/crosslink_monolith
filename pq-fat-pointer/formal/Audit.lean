@@ -1,0 +1,41 @@
+import Unrank
+import Assurance
+import PackedIO
+import Folds
+import Binding
+import Lean
+import Tree
+import Wots
+import Blake3
+import Security
+import Encoding
+import WhirRows
+import Terminal
+import WireGuard
+
+open Lean
+
+-- Check every theorem and definition in the local proof modules, including dependencies.
+-- Reject admissions, evaluation oracles and new axioms in the proof chain.
+run_cmd do
+  let env ← getEnv
+  let modules := [
+    `FatPointer, `Tree, `Wots, `Blake3, `Recursion, `LinkSumcheck,
+    `FlatRoster, `Wiring, `WhirRows, `Security, `Encoding, `LinkSecurity,
+    `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
+    `Unrank]
+  let allowed := [``propext, ``Classical.choice, ``Quot.sound]
+  let mut count : Nat := 0
+  for mod in modules do
+    let some idx := env.getModuleIdx? mod | throwError "Missing proof module {mod}"
+    let before := count
+    for info in env.header.moduleData[idx.toNat]!.constants do
+      match info with
+      | .axiomInfo _ => throwError "Axiom {info.name} in {mod}"
+      | .thmInfo _ | .defnInfo _ | .opaqueInfo _ =>
+        for a in ← collectAxioms info.name do
+          unless allowed.contains a do throwError "Unexpected axiom {a} in {info.name}"
+        count := count + 1
+      | _ => continue
+    if before == count then throwError "No declarations checked in {mod}"
+  logInfo m!"Checked axiom dependencies of {count} declarations across {modules.length} modules"

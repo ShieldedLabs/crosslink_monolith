@@ -1,22 +1,49 @@
 # Checking the fat-pointer constraints
 
-Run `./check-agreement.sh` here with Elan and Cargo available. Lake reads
+Start with the [security results and open obligations](SECURITY.md).
+The flat and recursive engines have partial Lean proofs with explicit
+assumptions. The original gate and stake models below use Clean.
+
+Run the following from this directory with Elan and Cargo available.
+The engine setup pins a separate leanVM checkout. Lake reads
 `lean-toolchain` and `lake-manifest.json` for the exact Lean and
 [Clean](https://github.com/Verified-zkEVM/clean) versions. The first build
 downloads Mathlib and may require several GiB of disk on the development
 machine. Validators can verify proofs without installing Lean.
 
-The script builds the proofs, regenerates the 277 predicate cases from
-`Vectors.lean`, compares them with `vectors.tsv`, and checks the
-five digit schedules from `WotsVectors.lean` against `wots.tsv`. It also
-regenerates 16 full-adder assignments in `blake3.tsv`. It then runs
-the Rust agreement tests against the native reference functions. Run the
-Rust checks against the committed vectors without Lean using
+```sh
+../engine/setup.sh
+./check-agreement.sh
+(cd ../engine && cargo test --locked --release -- --include-ignored --test-threads=1)
+```
+
+For proof-only checks run `lake build && lake env lean Audit.lean`.
+[Audit.lean](Audit.lean) checks axiom dependencies of definitions, opaque
+constants and theorems in all listed proof modules. It permits only
+`propext`, `Quot.sound` and `Classical.choice`. The count includes
+compiler-generated declarations. Register new proof modules in both
+`lakefile.toml` and the audit list.
+
+The agreement script regenerates each set of inputs and compares it with
+the checked-in TSV before running the corresponding Rust tests.
+
+| File | Cases | Coverage |
+| --- | ---: | --- |
+| vectors.tsv | 277 | Original preflight predicates |
+| wots.tsv | 5 | Gated and optimized steps |
+| blake3.tsv | 16 | Full-adder assignments |
+| flat.tsv | 52 | Production roster parser with synthetic signature hints, including exact quorum and word boundaries |
+| unrank.tsv | 43 | BLINCS-128 rank slices and 64 digits |
+| encoding.tsv | 5 | Guest bytes against the native boundary encoder at even and odd dimensions |
+
+The vectors are implementation checks. They establish agreement on those
+cases only. Run the Rust checks against the committed vectors without Lean using
 
 ```sh
 RUSTFLAGS='-C target-cpu=native' cargo test --release --locked --manifest-path ../native-blake3/Cargo.toml --lib clean_adder_agreement
 cargo test --manifest-path ../statement/Cargo.toml --test agreement
 cargo test --manifest-path ../blincs/Cargo.toml --lib wots_schedule_agrees_with_lean
+cargo test --release --locked --manifest-path ../engine/Cargo.toml --lib agrees_with_lean
 ```
 
 ## What the proofs establish
@@ -82,15 +109,9 @@ word produced by the native witness generator. The theorem concerns the
 Boolean rows before multilinear folding. It assumes the wiring and bit
 representation modeled by `Ripple`.
 
-## Scope
+## Flat and recursive protocols
 
-These proofs cover stake arithmetic, WOTS scheduling and the packed full adder. The field
-bound belongs to the Clean model. The native Rust verifier uses integer arithmetic. The zkDSL guest uses
-bounded powers of the binary field generator and a nonnegative slack
-for the strict inequality.
-The tests provide differential evidence for the two implementations.
-The model takes authenticated child claims, a common vote and roster,
-the signer bitmap and BLINCS verification results as inputs. It leaves
-digit unranking, the underlying hash function, full signature verification,
-commitment hashing, serialization, guest execution
-and proof-system security outside the formal claim.
+[SECURITY.md](SECURITY.md) gives the conditional correctness and soundness
+statements for the current engine, the interactive error calculation,
+consensus assumptions and the remaining obligations. The legacy tree
+model above uses signature-validity bits as inputs.

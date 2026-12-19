@@ -116,6 +116,7 @@ dependencies = [
  "keccak256",
  "lean_vm_core",
  "native-blake3",
+ "pq-blincs",
  "pq-statement",
  "primitives",
  "rayon",
@@ -265,6 +266,18 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pq-blincs"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "pq-blincs-reference",
+]
+
+[[package]]
+name = "pq-blincs-reference"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "rayon",
+]
 
 [[package]]
 name = "pq-statement"

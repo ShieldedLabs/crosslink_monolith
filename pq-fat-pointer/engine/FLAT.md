@@ -28,6 +28,11 @@ compares the result with the first proof. Use the upstream allocator
 configuration and the default Rayon thread count. For quick tests, use
 8 or 16 in the fixture command and separate file names.
 
+The default child WHIR profile is 1. See [RATES.md](RATES.md) for other
+profiles and the memory tradeoff. [Formal results](../formal/SECURITY.md)
+cover admission, wiring, the interactive link check and its assumptions.
+The verifier rejects duplicate wiring destinations using a per-row bitmask.
+
 ## What the verifier checks
 
 1. The caller supplies the expected vote, seat count, ordered roster

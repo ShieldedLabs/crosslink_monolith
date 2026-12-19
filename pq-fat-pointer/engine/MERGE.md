@@ -38,23 +38,26 @@ For short iterations use two eight-signature fixtures with different
 heights. The CLI takes alternating public and proof paths when proving
 and just the public paths in the same order when verifying.
 
-## Measurements
+## CLWHIR02 measurements
+
+For current small-fixture measurements, profile selection and the reusable
+Rust API, see [RATES.md](RATES.md). The full-size results below use profile 1.
 
 Five fresh processes on the i7-13700HX laptop (Linux KVM, 16 vCPUs,
-8 GiB address-space limit) produced byte-identical 529,114-byte
+8 GiB address-space limit) produced byte-identical 520,922-byte
 certificates. Each covered two votes and 2,048 signatures. The
-[raw log](../measurements/merge-2x1024.txt) records each interval.
+[raw log](../measurements/merge-2x1024-v2.txt) records each interval.
 
 | Operation | Median |
 | --- | ---: |
-| Parent proving including input proof checks and witness preparation | 421.723 ms |
-| Parent proving and self-check | 464.496 ms |
-| Whole merge process including startup, compilation of the guest and I/O | 0.52 s |
-| Independent verification with the guest initialized | 45.156 ms |
-| Independent verification including setup and reading files | 100.226 ms |
+| Parent proving including input proof checks and witness preparation | 428.441 ms |
+| Parent proving and self-check | 446.947 ms |
+| Whole merge process including startup, compilation of the guest and I/O | 0.50 s |
+| Independent verification with the guest initialized | 19.704 ms |
+| Independent verification including setup and reading files | 73.026 ms |
 
-The maximum prover RSS was 861,148 KiB. The parent VM executed 330,351
-steps and produced 294,856 bytes of the certificate. These figures
+The maximum prover RSS was 769,932 KiB. The parent VM executed 320,045
+steps and produced 286,664 bytes of the certificate. These figures
 exclude creating the two flat proofs and network transfers.
 
 ## What is bound
@@ -64,9 +67,11 @@ exclude creating the two flat proofs and network transfers.
    supplies the remaining WHIR witness. The prover processes children in
    parallel and checks the input proofs before constructing the parent.
 2. The [zkDSL guest](guest/merge.py) shares exponent tables and uses the
-   existing rate-one opening verifier. The compiler specializes the stack
+   opening verifier for the expected child profile. The compiler specializes the stack
    log and arity from the expected statements. For uniform committed widths
-   it pins the zero lane count and compiles one row layout. Mixed widths
+   it pins the zero lane count and compiles one row layout. The
+   [grouped scheduler](guest/open_groups.py) processes level-zero queries
+   in groups of 14 followed by individual tail rows. Mixed widths
    of the same log use the generic dispatch.
 3. The guest resumes the overwrite sponge just after a squeeze. Its public
    digest binds, in order, each root, all nine retained sponge lanes,
@@ -82,12 +87,15 @@ exclude creating the two flat proofs and network transfers.
    against every expected commitment. Child WHIR proofs and paths are
    absent from the certificate.
 
-The certificate starts with `CLWHIR01`. Each statement has one roster
+New certificates start with `CLWHIR02`. The verifier also understands
+`CLWHIR01` with the original paired guest and rate 1. Each statement has one roster
 reuse flag, a little-endian u32 reduction length, the reduction bytes
 (with roster omitted when reused) and 24 bytes per terminal coordinate.
 The remaining bytes are the parent execution proof. The verifier derives
 arity and dimensions from the supplied statements.
 
-This experimental composition has no zero-knowledge guarantee, independent
-audit or end-to-end Clean proof. The public data includes the roster and
+[Formal results and open obligations](../formal/SECURITY.md) cover the
+split verifier predicate, binding and query scheduling. An end-to-end
+security proof and independent audit remain open. There is no zero-knowledge
+guarantee. The public data includes the roster and
 intermediate signature digests.

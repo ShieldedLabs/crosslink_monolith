@@ -3,7 +3,7 @@
 //! Signature nodes are existential inputs. Every other input word is a
 //! constant or a copy of an earlier output. The final root is public.
 use super::*;
-use primitives::field::F64;
+use primitives::field::{F64, mul4};
 
 pub const CALLS: usize = 561;
 pub const IO: usize = 18;
@@ -16,16 +16,21 @@ pub struct Path {
     pub messages: [[u64; 2]; 3],
 }
 
-struct Builder<'a> {
+// One traversal of the signature schedule drives both the prover's dense
+// matrix and the verifier's evaluation of its multilinear extension.
+trait Wiring {
+    fn fix(&mut self, i: usize, j: usize, value: u64);
+    fn copy(&mut self, i: usize, j: usize, source: usize, n: usize);
+}
+
+struct Dense<'a> {
     rows: &'a mut [Row],
     random: &'a [F],
     columns: &'a Row,
     constant: F,
-    next: usize,
-    key: [u64; 4],
 }
 
-impl Builder<'_> {
+impl Wiring for Dense<'_> {
     fn fix(&mut self, i: usize, j: usize, value: u64) {
         let w = self.random[i] * self.columns[j];
         self.rows[i][j] += w;
@@ -40,19 +45,87 @@ impl Builder<'_> {
             self.rows[source][14 + k] += w;
         }
     }
+}
+
+// For a constraint on column j of row i, factor out columns[j] until
+// the very end. A fixed word contributes random[i] * value to fixed[j]
+// and random[i] * eq[i] to own[j]. A copy contributes that same
+// diagonal and random[i] * eq[source] to the source output column.
+// The wiring batching theorem assumes distinct destinations. Check that
+// property on the actual schedule, per signature. Reads of a source may
+// repeat. Only assignments to a destination set bits.
+struct Destinations {
+    seen: [u32; CALLS],
+    overlap: u32,
+}
+
+impl Destinations {
+    fn new() -> Self {
+        Self {
+            seen: [0; CALLS],
+            overlap: 0,
+        }
+    }
+
+    #[inline]
+    fn mark(&mut self, row: usize, col: usize) {
+        let bit = 1u32 << col;
+        self.overlap |= self.seen[row] & bit;
+        self.seen[row] |= bit;
+    }
+}
+
+struct Evaluation<'a> {
+    random: &'a [F; CALLS],
+    eq: &'a [F; CALLS],
+    diagonal: &'a [F; CALLS],
+    fixed: Row,
+    own: Row,
+    copies: [Row; 4],
+    destinations: Destinations,
+}
+
+impl Wiring for Evaluation<'_> {
+    #[inline]
+    fn fix(&mut self, i: usize, j: usize, value: u64) {
+        self.destinations.mark(i, j);
+        self.own[j] += self.diagonal[i];
+        if value != 0 {
+            self.fixed[j] += self.random[i].mul_base(F64(value));
+        }
+    }
+
+    #[inline]
+    fn copy(&mut self, i: usize, j: usize, source: usize, n: usize) {
+        let cross = self.random[i] * self.eq[source];
+        for k in 0..n {
+            self.destinations.mark(i, j + k);
+            self.own[j + k] += self.diagonal[i];
+            self.copies[k][j + k] += cross;
+        }
+    }
+}
+
+struct Builder<W> {
+    sink: W,
+    key: [u64; 4],
+    next: usize,
+}
+
+impl<W: Wiring> Builder<W> {
     fn call(&mut self, counter: u64, len: usize) -> usize {
         let i = self.next;
         self.next += 1;
         if i != 2 {
             for j in 0..4 {
-                self.fix(i, j, self.key[j]);
+                self.sink.fix(i, j, self.key[j]);
             }
         }
         for j in 4 + len / 8..12 {
-            self.fix(i, j, 0);
+            self.sink.fix(i, j, 0);
         }
-        self.fix(i, 12, counter);
-        self.fix(i, 13, len as u64 | (27 << 32));
+        self.sink.fix(i, 12, counter);
+        self.sink.fix(i, 13, len as u64 | (27 << 32));
         i
     }
     fn path(
@@ -67,7 +140,7 @@ impl Builder<'_> {
             let side = (index & 1) as usize;
             index >>= 1;
             let i = self.call(base | (u64::from(h) << shift) | index, 32);
-            self.copy(i, 4 + 2 * side, prev, 2);
+            self.sink.copy(i, 4 + 2 * side, prev, 2);
             prev = i;
         }
         prev
@@ -80,7 +153,7 @@ impl Builder<'_> {
                 let i = self.call(base | (level << shift) | j as u64, 64);
                 for k in 0..4 {
                     if let Some(prev) = nodes[4 * j + k] {
-                        self.copy(i, 4 + 2 * k, prev, 2);
+                        self.sink.copy(i, 4 + 2 * k, prev, 2);
                     }
                 }
                 nodes[j] = Some(i);
@@ -93,17 +166,17 @@ impl Builder<'_> {
     fn signature(&mut self, p: &Path) {
         let msg = self.call(0, 48);
         for (j, &v) in p.pk.iter().enumerate() {
-            self.fix(msg, 4 + j, v);
+            self.sink.fix(msg, 4 + j, v);
         }
         self.key = p.pk[..4].try_into().unwrap();
         let salt = self.call(1 << 54, 32);
         let inner = self.call(0, 32);
-        self.copy(inner, 0, salt, 4);
-        self.copy(inner, 4, msg, 4);
+        self.sink.copy(inner, 0, salt, 4);
+        self.sink.copy(inner, 4, msg, 4);
         let digest = self.call(2 << 54, 32);
-        self.copy(digest, 4, inner, 4);
+        self.sink.copy(digest, 4, inner, 4);
         for (j, &v) in p.digest.iter().enumerate() {
-            self.fix(digest, 14 + j, v);
+            self.sink.fix(digest, 14 + j, v);
         }
         let ht = ((p.digest[2] >> 48) | (p.digest[3] << 16)) & ((1 << 30) - 1);
         let mut roots = [None; 16];
@@ -124,8 +197,8 @@ impl Builder<'_> {
         let mut rem = ht;
         for (level, height) in [8, 8, 14].into_iter().enumerate() {
             let [a, b] = p.messages[level];
-            self.fix(node, 14, a);
-            self.fix(node, 15, b);
+            self.sink.fix(node, 14, a);
+            self.sink.fix(node, 15, b);
             let digits = crosslink_lean::wots_digits(u128::from(a) | (u128::from(b) << 64));
             let leaf = rem & ((1 << height) - 1);
             rem >>= height;
@@ -136,7 +209,7 @@ impl Builder<'_> {
                 for step in 4 - u64::from(d)..4 {
                     let i = self.call(base | ((c as u64) << 2) | step, 16);
                     if let Some(prev) = heads[c] {
-                        self.copy(i, 4, prev, 2);
+                        self.sink.copy(i, 4, prev, 2);
                     }
                     heads[c] = Some(i);
                 }
@@ -148,21 +221,228 @@ impl Builder<'_> {
             );
             node = self.path(node, leaf, (11 << 54) | (l << 40) | (rem << 18), 14, height);
         }
-        self.fix(node, 14, p.pk[4]);
-        self.fix(node, 15, p.pk[5]);
+        self.sink.fix(node, 14, p.pk[4]);
+        self.sink.fix(node, 15, p.pk[5]);
         assert_eq!(self.next, CALLS);
     }
 }
 
 pub fn build(dst: &mut [Row], random: &[F], columns: &Row, key: [u64; 4], p: &Path) -> F {
     let mut b = Builder {
-        rows: dst,
-        random,
-        columns,
+        sink: Dense {
+            rows: dst,
+            random,
+            columns,
+            constant: F::ZERO,
+        },
         key,
-        constant: F::ZERO,
         next: 0,
     };
     b.signature(p);
-    b.constant
+    b.sink.constant
+}
+
+// A signature spans 561 consecutive rows, rarely aligned with a power
+// of two. Factor the global equality table into its low/high coordinates,
+// expanding only the one or two low-coordinate ranges this signature uses.
+struct Weights {
+    low: Vec<F>,
+    high: Vec<F>,
+}
+
+impl Weights {
+    fn new(point: &[F]) -> Self {
+        let (low, high) = point.split_at(CALLS.next_power_of_two().ilog2() as usize);
+        Self {
+            low: eq_table_serial(low),
+            high: eq_table_serial(high),
+        }
+    }
+
+    fn at(&self, start: usize) -> [F; CALLS] {
+        let mut out = [F::ZERO; CALLS];
+        let mut rest = &mut out[..];
+        let mut index = start;
+        while !rest.is_empty() {
+            let hi = self.high[index / self.low.len()];
+            let lo = &self.low[index % self.low.len()..];
+            let n = lo.len().min(rest.len());
+            let (dst, tail) = rest.split_at_mut(n);
+            let (dst, dt) = dst.as_chunks_mut::<4>();
+            let (src, st) = lo[..n].as_chunks::<4>();
+            for (d, &v) in dst.iter_mut().zip(src) {
+                *d = mul4([hi; 4], v);
+            }
+            for (d, &v) in dt.iter_mut().zip(st) {
+                *d = hi * v;
+            }
+            index += n;
+            rest = tail;
+        }
+        out
+    }
+}
+
+pub fn evaluate(
+    paths: &[Path],
+    random: &[F],
+    point: &[F],
+    columns: &Row,
+    key: [u64; 4],
+) -> Result<(F, Row)> {
+    let random = Weights::new(random);
+    let eq = Weights::new(point);
+    paths
+        .par_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let r = random.at(i * CALLS);
+            let e = eq.at(i * CALLS);
+            let mut diagonal = [F::ZERO; CALLS];
+            let (d, tail) = diagonal.as_chunks_mut::<4>();
+            let (rr, rt) = r.as_chunks::<4>();
+            let (ee, et) = e.as_chunks::<4>();
+            for ((dst, &a), &b) in d.iter_mut().zip(rr).zip(ee) {
+                *dst = mul4(a, b);
+            }
+            for ((dst, &a), &b) in tail.iter_mut().zip(rt).zip(et) {
+                *dst = a * b;
+            }
+            let mut b = Builder {
+                sink: Evaluation {
+                    random: &r,
+                    eq: &e,
+                    diagonal: &diagonal,
+                    fixed: [F::ZERO; IO],
+                    own: [F::ZERO; IO],
+                    copies: [[F::ZERO; IO]; 4],
+                    destinations: Destinations::new(),
+                },
+                key,
+                next: 0,
+            };
+            b.signature(p);
+            ensure!(
+                b.sink.destinations.overlap == 0,
+                "duplicate wiring destination"
+            );
+            let dot = |a: &Row| a.iter().zip(columns).map(|(&x, &y)| x * y).sum::<F>();
+            let mut w: Row = std::array::from_fn(|j| b.sink.own[j] * columns[j]);
+            for (dst, copy) in w[14..].iter_mut().zip(&b.sink.copies) {
+                *dst += dot(copy);
+            }
+            Ok((dot(&b.sink.fixed), w))
+        })
+        .try_reduce(
+            || (F::ZERO, [F::ZERO; IO]),
+            |(c, x), (d, y)| Ok((c + d, std::array::from_fn(|i| x[i] + y[i]))),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The former verifier materialized every row of every signature.
+    fn dense(paths: &[Path], random: &[F], point: &[F], columns: &Row, key: [u64; 4]) -> (F, Row) {
+        let rand = eq_table_serial(random);
+        let eq = eq_table_serial(point);
+        paths
+            .par_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut local = vec![[F::ZERO; IO]; CALLS];
+                let c = build(&mut local, &rand[i * CALLS..], columns, key, p);
+                let mut w = [F::ZERO; IO];
+                for (row, &e) in local.iter().zip(&eq[i * CALLS..]) {
+                    for j in 0..IO {
+                        w[j] += e * row[j];
+                    }
+                }
+                (c, w)
+            })
+            .reduce(
+                || (F::ZERO, [F::ZERO; IO]),
+                |(c, x), (d, y)| (c + d, std::array::from_fn(|i| x[i] + y[i])),
+            )
+    }
+
+    #[test]
+    fn marks_do_not_cancel() {
+        let mut dst = Destinations::new();
+        for row in 0..CALLS {
+            for col in 0..IO {
+                dst.mark(row, col);
+            }
+        }
+        assert_eq!(dst.overlap, 0);
+        dst.mark(CALLS - 1, IO - 1);
+        dst.mark(CALLS - 1, IO - 1);
+        assert_eq!(dst.overlap, 1 << (IO - 1));
+    }
+
+    #[test]
+    fn wiring_matches_dense_columns() {
+        let mut seed = 0x750b6ada71d0c080_u64;
+        let mut word = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let key = std::array::from_fn(|_| word());
+        let mut paths: Vec<_> = (0..16)
+            .map(|_| Path {
+                pk: std::array::from_fn(|_| word()),
+                digest: std::array::from_fn(|_| word()),
+                messages: std::array::from_fn(|_| [word(), word()]),
+            })
+            .collect();
+        // Extreme path indices and WOTS ranks.
+        paths[0].digest.fill(0);
+        paths[0].messages.fill([0; 2]);
+        paths[1].digest.fill(u64::MAX);
+        paths[1].messages.fill([u64::MAX; 2]);
+        let mut field = || F::new(word(), word(), word());
+        let columns = std::array::from_fn(|_| field());
+        for n in [1, 2, 3, 7, 16] {
+            let batch = &paths[..n];
+            let log = (n * CALLS).next_power_of_two().ilog2() as usize;
+            let r: Vec<_> = (0..log).map(|_| field()).collect();
+            let t: Vec<_> = (0..log).map(|_| field()).collect();
+            let check = |r: &[F], t: &[F]| {
+                assert_eq!(
+                    evaluate(batch, r, t, &columns, key).unwrap(),
+                    dense(batch, r, t, &columns, key)
+                )
+            };
+            check(&r, &t);
+            // Boolean points isolate individual rows, including the
+            // boundary between signatures and between low-coordinate tiles.
+            let row = |x: usize| {
+                (0..log)
+                    .map(|i| if (x >> i) & 1 == 1 { F::ONE } else { F::ZERO })
+                    .collect::<Vec<_>>()
+            };
+            if n == 3 {
+                for i in [
+                    0,
+                    1,
+                    2,
+                    3,
+                    CALLS - 1,
+                    CALLS,
+                    1023,
+                    1024,
+                    n * CALLS - 1,
+                    n * CALLS,
+                ] {
+                    check(&row(i), &t);
+                    check(&r, &row(i));
+                }
+                check(&row(2), &row(1));
+                check(&row(2), &row(0));
+            }
+        }
+    }
 }

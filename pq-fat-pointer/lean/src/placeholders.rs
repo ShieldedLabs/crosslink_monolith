@@ -197,12 +197,21 @@ fn poly_factors(mut p: u64) -> Vec<u64> {
 /// The recursion program's placeholder map depends on table structure and bytecode
 /// size, so one compiled guest serves every proof layout.
 pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
+    with_rates(kbc, MIN_LOG_INV_RATE..=max_rate())
+}
+
+// The standalone merge guest calls open_stacked with a single, fixed
+// dispatch slot. Fill that slot from the selected upstream WHIR config.
+pub(super) fn with_rates(
+    kbc: usize,
+    rates: std::ops::RangeInclusive<usize>,
+) -> BTreeMap<String, String> {
     // Only block and coordinate structure is used here; stand-in sizes let us derive it before the guest's
     // bytecode exists.
     let layout = layout_of(kbc, 20, [1 << 10; N_TABLES]);
     let sides = [layout.push, layout.pull, layout.count];
     let mut ph = Placeholders::default();
-    constants(&mut ph);
+    constants(&mut ph, rates.clone().count());
     let (pool, coord_claims) = claim_pool(&sides, kbc);
     bus_placeholders(&mut ph, &sides, kbc, &coord_claims);
     claim_placeholders(&mut ph, &pool, kbc);
@@ -213,14 +222,14 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     assert!(bus_min_mu > 2);
     ph.set("BUS_MIN_MU", bus_min_mu);
     field_placeholders(&mut ph);
-    opening_placeholders(&mut ph, kbc);
+    opening_placeholders(&mut ph, kbc, rates);
     bytecode_placeholders(&mut ph, &sides, kbc);
     ph.0
 }
 
 /// The placeholders that do not depend on the bytecode: copies of the protocol's, the schemes' and this crate's
 /// constants.
-fn constants(ph: &mut Placeholders) {
+fn constants(ph: &mut Placeholders, n_rates: usize) {
     use verifier::keccak::{self, EMBED_BITS, PACK, PRODUCT_BITS};
     // The F192 tower F64[Y]/(Y^3 + Y + 1): Y_TOWER and Y_SQ embed Y and Y^2 for reassembling a word from its limbs;
     // Y_INV = Y^2 + 1 splits a word into its limbs.
@@ -279,7 +288,7 @@ fn constants(ph: &mut Placeholders) {
         ("PCS_MIN_MU", &verifier::MIN_STACKED_LOG),
         ("LANES_0", &(1usize << verifier::INITIAL_FOLDING_FACTOR)),
         ("STMT_HEADER", &8usize),
-        ("LIG_N_RATES", &(max_rate() - MIN_LOG_INV_RATE + 1)),
+        ("LIG_N_RATES", &n_rates),
         ("LOG2_BYTECODE_COLS", &BUS_BITS),
     ];
     for &(name, value) in constants {
@@ -811,7 +820,7 @@ fn max_rate() -> usize {
 
 /// The stacked opening's candidate tables, one per committed size and rate: every size the native verifier accepts of
 /// an execution of the guest's bytecode, `min_execution_stacked_log(kbc)..=MAX_STACKED_LOG`.
-fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
+fn opening_placeholders(ph: &mut Placeholders, kbc: usize, rates: std::ops::RangeInclusive<usize>) {
     // The packed guest also opens the BLAKE3 stack of 2^18 words.
     // Include that shape even when the smallest VM execution is larger.
     let (minm, maxm) = (
@@ -835,7 +844,7 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     );
     // The guest's rate selector is `g^rate / g`.
     const _: () = assert!(MIN_LOG_INV_RATE == 1);
-    let cands: Vec<OpeningShape> = (MIN_LOG_INV_RATE..=max_rate())
+    let cands: Vec<OpeningShape> = rates
         .flat_map(|r| (minm..=maxm).map(move |m| OpeningShape::new(m, r)))
         .collect();
     let maxlev = cands.iter().map(OpeningShape::levels).max().unwrap();

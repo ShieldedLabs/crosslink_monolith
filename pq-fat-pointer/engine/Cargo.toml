@@ -30,3 +30,6 @@ zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
 keccak256 = { path = "upstream/crates/keccak256" }
 pcs = { path = "upstream/crates/prover/pcs" }
 dispatch = { path = "upstream/crates/dispatch" }
+
+[dev-dependencies]
+pq-blincs = { path = "../blincs", features = ["fixtures"] }

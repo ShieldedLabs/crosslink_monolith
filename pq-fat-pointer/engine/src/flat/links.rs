@@ -1,23 +1,36 @@
 //! Sumcheck for the dot product of the public wiring matrix and the
 //! packed I/O words. Only the final random point touches WHIR.
 use super::*;
-use primitives::field::F64;
+use primitives::field::{F64, F192Unreduced as Acc, mul4};
 use wiring::{CALLS, IO, Row};
 
-fn combine(mut a: Row, b: &Row, t: F) -> Row {
-    for j in 0..IO {
-        a[j] += t * (a[j] + b[j]);
+// Combine 18 columns in groups of four where the CPU supports it.
+#[inline]
+fn combine(a: &mut Row, b: &Row, t: F) {
+    let (blocks, tail) = a.as_chunks_mut::<4>();
+    let (other, rest) = b.as_chunks::<4>();
+    for (lo, hi) in blocks.iter_mut().zip(other) {
+        let delta = mul4(std::array::from_fn(|j| lo[j] + hi[j]), [t; 4]);
+        for (x, d) in lo.iter_mut().zip(delta) {
+            *x += d;
+        }
     }
-    a
+    for (x, y) in tail.iter_mut().zip(rest) {
+        *x += t * (*x + *y);
+    }
 }
+
+#[inline]
 fn coeff(a: &Row, b: &Row, x: &Row, y: &Row) -> (F, F) {
-    let mut s = F::ZERO;
-    let mut d = F::ZERO;
+    // Addition in the binary field commutes with polynomial reduction.
+    // Reduce once per accumulated coefficient instead of once per word.
+    let mut s = Acc::ZERO;
+    let mut d = Acc::ZERO;
     for j in 0..IO {
-        s += a[j] * x[j];
-        d += (a[j] + b[j]) * (x[j] + y[j]);
+        s ^= a[j].mul_unreduced(x[j]);
+        d ^= (a[j] + b[j]).mul_unreduced(x[j] + y[j]);
     }
-    (s, d)
+    (s.reduce(), d.reduce())
 }
 fn add((a, b): (F, F), (x, y): (F, F)) -> (F, F) {
     (a + x, b + y)
@@ -44,26 +57,36 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
     let mut point = Vec::new();
     let mut width = 1 << (log - 1);
     let (lo, hi) = weights.split_at_mut(width);
-    let first = (0..width)
-        .into_par_iter()
-        .map(|i| {
-            let mut s = F::ZERO;
-            let mut c = F::ZERO;
-            let b = hi.get(i).unwrap_or(&[F::ZERO; IO]);
-            let y = rows.get(i + width).unwrap_or(&[0; 64]);
+    // Padding contributes zero to both polynomials. After the high
+    // weights end, the two products coincide on every remaining row.
+    let first = lo
+        .par_iter()
+        .enumerate()
+        .with_min_len(64)
+        .map(|(i, a)| {
+            let mut s = Acc::ZERO;
             for j in 0..IO {
-                s += lo[i][j].mul_base(F64(rows[i][j]));
-                c += (lo[i][j] + b[j]).mul_base(F64(rows[i][j] ^ y[j]));
+                s ^= a[j].mul_base_unreduced(F64(rows[i][j]));
             }
-            (s, c)
+            let s = s.reduce();
+            let Some(b) = hi.get(i) else {
+                return (s, s);
+            };
+            let y = &rows[i + width];
+            let mut c = Acc::ZERO;
+            for j in 0..IO {
+                c ^= (a[j] + b[j]).mul_base_unreduced(F64(rows[i][j] ^ y[j]));
+            }
+            (s, c.reduce())
         })
         .reduce(|| (F::ZERO, F::ZERO), add);
     let t = round(ps, first, &mut point);
     let mut vals: Vec<Row> = lo
         .par_iter_mut()
         .enumerate()
+        .with_min_len(64)
         .map(|(i, a)| {
-            *a = combine(*a, hi.get(i).unwrap_or(&[F::ZERO; IO]), t);
+            combine(a, hi.get(i).unwrap_or(&[F::ZERO; IO]), t);
             let y = rows.get(i + width).unwrap_or(&[0; 64]);
             std::array::from_fn(|j| F::new(rows[i][j], 0, 0) + t.mul_base(F64(rows[i][j] ^ y[j])))
         })
@@ -72,15 +95,22 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
         let (a, b) = weights[..width].split_at_mut(width / 2);
         let (x, y) = vals[..width].split_at_mut(width / 2);
         width /= 2;
+        // Keep late rounds local. Small tasks cost more to distribute
+        // across worker queues than the remaining field operations.
         let sums = (0..width)
             .into_par_iter()
+            .with_min_len(64)
             .map(|i| coeff(&a[i], &b[i], &x[i], &y[i]))
             .reduce(|| (F::ZERO, F::ZERO), add);
         let t = round(ps, sums, &mut point);
-        a.par_iter_mut().zip(x).enumerate().for_each(|(i, (w, v))| {
-            *w = combine(*w, &b[i], t);
-            *v = combine(*v, &y[i], t);
-        });
+        a.par_iter_mut()
+            .zip(x)
+            .enumerate()
+            .with_min_len(64)
+            .for_each(|(i, (w, v))| {
+                combine(w, &b[i], t);
+                combine(v, &y[i], t);
+            });
     }
     point.reverse();
     // Pad the 18-word query to a 32-word subcube. Include the 14 real
@@ -91,6 +121,7 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
     let tail = rows
         .par_iter()
         .zip(&eq)
+        .with_min_len(64)
         .fold(
             || [F::ZERO; 32 - IO],
             |mut v, (r, &e)| {
@@ -123,7 +154,7 @@ fn dot(a: &[F], b: &[F]) -> F {
 
 pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
     let log = ctx.log();
-    let rand = eq_table_serial(&samples(t, log));
+    let rand = samples(t, log);
     let columns: Row = samples(t, IO).try_into().unwrap();
     let mut rounds = Vec::new();
     for _ in 0..log {
@@ -134,26 +165,7 @@ pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
         ));
     }
     let point: Vec<_> = rounds.iter().rev().map(|r| r.2).collect();
-    let eq = eq_table_serial(&point);
-    let (constant, w) = ctx
-        .paths
-        .par_iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let mut local = vec![[F::ZERO; IO]; CALLS];
-            let c = wiring::build(&mut local, &rand[i * CALLS..], &columns, ctx.key, p);
-            let mut w = [F::ZERO; IO];
-            for (row, &e) in local.iter().zip(&eq[i * CALLS..]) {
-                for j in 0..IO {
-                    w[j] += e * row[j];
-                }
-            }
-            (c, w)
-        })
-        .reduce(
-            || (F::ZERO, [F::ZERO; IO]),
-            |(c, x), (d, y)| (c + d, std::array::from_fn(|i| x[i] + y[i])),
-        );
+    let (constant, w) = wiring::evaluate(&ctx.paths, &rand, &point, &columns, ctx.key)?;
     let claim = rounds
         .into_iter()
         .fold(constant, |s, (a, c, t)| a + t * (s + c + t * c));

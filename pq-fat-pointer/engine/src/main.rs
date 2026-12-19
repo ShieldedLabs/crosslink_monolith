@@ -1,9 +1,7 @@
 #[global_allocator]
 static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
-mod flat;
-mod gkr;
+use crosslink_engine::{flat, reduction};
 mod guest;
-mod reduction;
 use anyhow::{Result, bail, ensure};
 use crosslink_lean::{engine_advice, engine_public, use_batch};
 use lean_vm_core::{
@@ -129,14 +127,24 @@ fn throughput(file: &str, method: &str, gkr: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [method, mode, file, rest @ ..] = args.as_slice() else {
+    let (rate, args) = match args.as_slice() {
+        [flag, value, rest @ ..] if flag == "--log-inv-rate" => {
+            let rate = value.parse::<usize>()?;
+            ensure!(
+                (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate),
+                "expected log inverse rate 1 through 4"
+            );
+            (rate, rest)
+        }
+        args => (1, args),
+    };
+    let [method, mode, file, rest @ ..] = args else {
         bail!(
-            "use flat|direct|gkr prove BATCH PROOF, verify PUBLIC PROOF or direct|gkr throughput BATCH"
+            "use [--log-inv-rate N] flat|merge prove|verify ... or direct|gkr prove|verify|throughput ..."
         )
     };
     if method == "merge" {
-        use_batch()?;
-        return flat::recursion::run(mode, file, rest);
+        return flat::recursion::run(rate, mode, file, rest);
     }
     if method == "flat" {
         let [path] = rest else {
@@ -147,13 +155,13 @@ fn main() -> Result<()> {
         match mode.as_str() {
             "prove" => {
                 let batch: Batch = bincode::deserialize(&fs::read(file)?)?;
-                fs::write(path, flat::prove(&batch)?)?;
+                fs::write(path, flat::prove_at(&batch, rate)?)?;
             }
             "verify" => {
                 let st: Statement = bincode::deserialize(&fs::read(file)?)?;
                 let proof = fs::read(path)?;
                 let now = Instant::now();
-                flat::verify(&st, &proof)?;
+                flat::verify_at(&st, &proof, rate)?;
                 eprintln!(
                     "verified bytes={} verify_ms={:.3}",
                     proof.len(),
@@ -165,6 +173,7 @@ fn main() -> Result<()> {
         eprintln!("cold_s={:.4}", start.elapsed().as_secs_f64());
         return Ok(());
     }
+    ensure!(rate == 1, "rate selection applies to flat and merge");
     let gkr = match method.as_str() {
         "gkr" => true,
         "direct" => false,

@@ -45,6 +45,12 @@ flat proofs in one leanVM execution. The resulting certificate includes
 a public reduction for each vote. The final verifier checks each reduction
 and a single execution proof.
 
+See the [formal security results](formal/SECURITY.md) for what the
+Lean models establish, the assumptions on standalone execution and
+signatures, and the remaining work on end-to-end soundness. The
+[WHIR profile measurements](engine/RATES.md) cover small proving jobs
+and verification of saved full-size certificates.
+
 ## Native BLAKE3 experiment
 
 The [single-commitment engine](engine/README.md) moves BLAKE3 out of
