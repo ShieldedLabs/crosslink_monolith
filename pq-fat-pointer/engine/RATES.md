@@ -536,3 +536,49 @@ cargo build --release --locked --bins --example whir_geometry
 ./bench-sumcheck.py --reference "$REF" --passes 30 --resources /tmp/flat-{8,16,32,64}.batch
 ./bench-geometry.py --compare-lanes --passes 8 --repetitions 3
 ```
+
+## Reusing BLAKE3 storage across jobs
+
+The [signature comparison](../measurements/flat-workspace-small.csv)
+used 18 pairs of processes per size, alternating which build ran
+first. Each process produced five independent proofs of a height-10
+fixture. Profile 1, the 16-vCPU VM and the 8 GiB address-space limit
+were the same on both paths. The reference was `05ffc7a5`. All 360
+proofs verified and matched the corresponding reference bytes.
+
+| Signatures | Job | Reference hash | Reused hash | Reference prove | Reused prove | Faster proofs |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 32 | First | 40.10 ms | 39.85 ms | 107.15 ms | 105.35 ms | 8/18 |
+| 32 | Later | 37.50 ms | 34.90 ms | 93.60 ms | 89.40 ms | 52/72 |
+| 64 | First | 67.25 ms | 69.15 ms | 189.85 ms | 192.20 ms | 10/18 |
+| 64 | Later | 64.70 ms | 61.85 ms | 167.10 ms | 165.55 ms | 37/72 |
+
+These are medians. The first job allocates on both paths. The hash
+phase improved in 108 of 144 later pairs. At 64 signatures, the
+median paired gain in total proof time was only 0.25 ms. Median peak
+RSS increased from 227 to 241 MiB at 32 signatures and from 371 to
+399 MiB at 64.
+
+The [synthetic test](../measurements/trace-workspace.csv) ran two
+modes of the same binary with the full-point opening and the same
+574,464 independent compression calls as the lane comparison. It
+compares releasing the BLAKE3 workspace after each reduction with
+keeping it for the next job. All 48 WHIR transcripts verified and
+matched at 303,688 bytes. All reduction diagnostics matched.
+
+| Synthetic operation | Pairs | Released median | Retained median | Faster with retention |
+| --- | ---: | ---: | ---: | ---: |
+| First reduction | 8 | 940.84 ms | 932.53 ms | 4/8 |
+| Later reductions | 16 | 924.72 ms | 873.98 ms | 16/16 |
+| First commit, reduction and opening | 8 | 2,054.90 ms | 2,049.56 ms | 3/8 |
+| Later commits, reductions and openings | 16 | 1,912.19 ms | 1,885.42 ms | 14/16 |
+
+Retaining the buffer increased median peak RSS from 4.25 to 4.35 GiB.
+The synthetic timings exclude signature work, witness generation,
+wiring, quorum and verification. A one-shot proof releases the
+workspace immediately after the BLAKE3 reduction.
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 18 --jobs 5 --resources /tmp/flat-{32,64}.batch
+./bench-geometry.py --compare-workspace --passes 8 --repetitions 3
+```

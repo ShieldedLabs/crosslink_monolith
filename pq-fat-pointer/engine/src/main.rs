@@ -157,11 +157,12 @@ fn main() -> Result<()> {
             ("prove-many", _) => {
                 let (jobs, tail) = args[2..].as_chunks::<2>();
                 ensure!(tail.is_empty(), "expected one output path per batch");
-                // Keep the pools and allocator warm. Each call starts a new
-                // transcript and verifies the proof before writing it.
+                // Reuse storage only. Each job starts a new transcript and
+                // verifies its proof before writing it.
+                let mut workspace = flat::Workspace::default();
                 for [input, output] in jobs {
                     let batch: Batch = bincode::deserialize(&fs::read(input)?)?;
-                    let proof = flat::prove_at(&batch, rate)?;
+                    let proof = flat::prove_with(&batch, rate, Some(&mut workspace))?;
                     fs::File::create_new(output)?.write_all(&proof)?;
                 }
             }

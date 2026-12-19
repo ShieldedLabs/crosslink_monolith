@@ -94,23 +94,29 @@ fn message(with_trace: bool) -> Vec<F64> {
 
 // Check the final gate equation, including the zero-padded IV selector.
 // Retain the messages and row evaluations for byte-level comparisons.
-fn reduce_trace(msg: &[F64], suffix: Option<&mut [F192]>) -> Result<(Vec<u8>, Vec<Lane>)> {
+fn reduce_trace(
+    msg: &[F64],
+    suffix: Option<&mut [F192]>,
+    workspace: Option<&mut engine::Workspace>,
+) -> Result<(Vec<u8>, Vec<Lane>)> {
     let mut ps = ProverState::from_label(b"Crosslink synthetic BLAKE3 memory check");
     let row_log = if suffix.is_some() {
         LANE_VARS - 6
     } else {
         BLOCK_LOG
     };
-    let (r, rows) = engine::reduce_strips_at(
-        primitives::cast_slice(msg),
-        ACTIVE,
-        BLOCK_LOG,
-        row_log,
-        |coefficients| {
-            ps.add_scalars(coefficients);
-            ps.sample()
-        },
-    )?;
+    let (r, rows) = workspace
+        .unwrap_or(&mut engine::Workspace::default())
+        .reduce_strips_at(
+            primitives::cast_slice(msg),
+            ACTIVE,
+            BLOCK_LOG,
+            row_log,
+            |coefficients| {
+                ps.add_scalars(coefficients);
+                ps.sample()
+            },
+        )?;
     let iv = eq_table_serial(&r.point)[..ACTIVE].iter().copied().sum();
     let mut gates = vec![engine::Triple::default(); engine::TRIPLES];
     engine::wires(&rows.folded, iv, &mut gates);
@@ -190,7 +196,12 @@ fn verify(bytes: &[u8], calls: Option<&[F192]>) -> Result<()> {
     Ok(())
 }
 
-fn run(i: usize, with_trace: bool, mode: Ring) -> Result<(Vec<u8>, Vec<u8>)> {
+fn run(
+    i: usize,
+    with_trace: bool,
+    mode: Ring,
+    workspace: Option<&mut engine::Workspace>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let msg = message(with_trace);
     let mut ps = ProverState::new(domain().words(), SEED.words());
     let full = mode != Ring::Short;
@@ -228,7 +239,7 @@ fn run(i: usize, with_trace: bool, mode: Ring) -> Result<(Vec<u8>, Vec<u8>)> {
     };
     let commit = start.elapsed();
     let (trace, lanes) = if with_trace {
-        reduce_trace(&msg, full.then_some(&mut suffix_point[..]))?
+        reduce_trace(&msg, full.then_some(&mut suffix_point[..]), workspace)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -311,6 +322,7 @@ fn run(i: usize, with_trace: bool, mode: Ring) -> Result<(Vec<u8>, Vec<u8>)> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    let mut workspace = None;
     let (count, path, trace, mode) = match args.as_slice() {
         [count, path] => (count, path, None, Ring::Short),
         [count, path, extra] if path != extra => (count, path, Some(extra), Ring::Short),
@@ -318,21 +330,25 @@ fn main() -> Result<()> {
             let mode = match mode.as_str() {
                 "direct" => Ring::Direct,
                 "reuse" => Ring::Reuse,
-                _ => bail!("expected direct or reuse"),
+                "resident" => {
+                    workspace = Some(engine::Workspace::default());
+                    Ring::Reuse
+                }
+                _ => bail!("expected direct, reuse or resident"),
             };
             (count, path, Some(extra), mode)
         }
-        _ => bail!("use whir_geometry REPETITIONS OUTPUT [TRACE_OUTPUT [direct|reuse]]"),
+        _ => bail!("use whir_geometry REPETITIONS OUTPUT [TRACE_OUTPUT [direct|reuse|resident]]"),
     };
     let count: usize = count.parse()?;
     ensure!(count > 0, "expected a positive repetition count");
     let with_trace = trace.is_some();
     let extra = if with_trace { ",trace_us" } else { "" };
     println!("iteration,commit_us,open_us,total_us,verify_us,bytes{extra}");
-    let reference = run(1, with_trace, mode)?;
+    let reference = run(1, with_trace, mode, workspace.as_mut())?;
     for i in 2..=count {
         ensure!(
-            run(i, with_trace, mode)? == reference,
+            run(i, with_trace, mode, workspace.as_mut())? == reference,
             "transcript changed on iteration {i}"
         );
     }

@@ -474,7 +474,15 @@ pub fn prove(
     active: usize,
 ) -> Result<(Reduction, Vec<F>)> {
     let call_log = trace.len().ilog2() as usize;
-    Ok(prove_inner(challenge, |i, j| trace[i][j], active, call_log, None)?.0)
+    Ok(prove_inner(
+        challenge,
+        |i, j| trace[i][j],
+        active,
+        call_log,
+        None,
+        &mut [],
+    )?
+    .0)
 }
 
 pub(super) const DENSE_LOG: usize = 8;
@@ -635,6 +643,7 @@ pub(super) fn prove_inner(
     active: usize,
     call_log: usize,
     block_log: Option<usize>,
+    storage: &mut [Pair],
 ) -> Result<Reduced> {
     let zero_pad = block_log.is_some();
 
@@ -645,13 +654,7 @@ pub(super) fn prove_inner(
     // Standalone traces repeat the final row. Store an extra plane of
     // repetitions if space permits. Block traces share a zero plane.
     let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
-    // At 256 planes the scratch allocation is 42 MiB. Smaller traces
-    // benefit from distributing short allocations across workers.
-    let mut storage = if zero_pad && chunks >= 256 {
-        vec![[0u64; 2]; chunks * CARRY_BITS]
-    } else {
-        Vec::new()
-    };
+    debug_assert!(storage.is_empty() || storage.len() == chunks * CARRY_BITS);
     // The Boolean witness rows all start with zero residual. The same
     // transcript and folded residuals span both representations.
     let mut values = Vec::new();
@@ -673,7 +676,7 @@ pub(super) fn prove_inner(
     // standalone traces. Block traces share a single zero plane.
     {
         let mut local = Vec::new();
-        let mut rows = row_slices(&mut storage, &mut local, chunks, CARRY_BITS);
+        let mut rows = row_slices(storage, &mut local, chunks, CARRY_BITS);
         let mut columns = planes(
             &read,
             active,
@@ -713,7 +716,7 @@ pub(super) fn prove_inner(
     if let Some(log) = block_log {
         let mut local = Vec::new();
         let mut dense = row_slices(
-            primitives::cast_slice_mut(&mut storage),
+            primitives::cast_slice_mut(storage),
             &mut local,
             active.div_ceil(1 << DENSE_LOG),
             USED_BITS + 1,

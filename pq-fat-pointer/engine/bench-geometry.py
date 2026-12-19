@@ -32,6 +32,10 @@ def compare(args):
                 mode = []
                 if args.compare_lanes:
                     mode = ["direct" if name == "reference" else "reuse"]
+                elif args.compare_workspace:
+                    mode = ["reuse" if name == "reference" else "resident"]
+                elif args.reuse_lanes:
+                    mode = ["reuse"]
                 result = subprocess.run(
                     ["time", "-f", "%M", "-o", Path(root) / "rss",
                      exe, str(args.repetitions), *outputs, *mode],
@@ -62,14 +66,22 @@ if __name__ == "__main__":
     parser.add_argument("--repetitions", type=int, default=4)
     parser.add_argument("--with-trace", action="store_true",
                         help="run a synthetic BLAKE3 reduction while the commitment is live")
-    parser.add_argument("--compare-lanes", action="store_true",
-                        help="compare direct and reused full-point openings on the same synthetic trace")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--compare-lanes", action="store_true",
+                       help="compare direct and reused full-point openings on the same synthetic trace")
+    modes.add_argument("--compare-workspace", action="store_true",
+                       help="compare releasing and retaining BLAKE3 storage between full-point runs")
+    modes.add_argument("--reuse-lanes", action="store_true",
+                       help="use full-point openings with reused lanes on both builds")
     args = parser.parse_args()
-    if args.compare_lanes:
+    if args.compare_lanes or args.compare_workspace or args.reuse_lanes:
         args.with_trace = True
+    if args.compare_lanes or args.compare_workspace:
         args.reference = args.reference or args.engine
     elif not args.reference:
-        parser.error("--reference is required unless comparing lane projections")
+        parser.error("--reference is required unless comparing modes of the same build")
+    if args.compare_workspace and args.repetitions < 2:
+        parser.error("workspace comparison requires at least two repetitions")
     if min(args.passes, args.repetitions) < 1:
         parser.error("passes and repetitions must be positive")
     compare(args)

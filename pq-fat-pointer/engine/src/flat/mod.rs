@@ -2,6 +2,7 @@
 //! guest proof parsing, child proofs or separate commitment per signer.
 mod links;
 mod packing;
+pub use native_blake3::engine::Workspace;
 #[doc(hidden)]
 pub use packing::wire_values;
 pub mod recursion;
@@ -214,11 +215,21 @@ fn prove(batch: &Batch) -> Result<Vec<u8>> {
 }
 
 pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
+    prove_with(batch, rate, None)
+}
+
+/// Prove and verify one independent batch. Supply the same workspace to
+/// reuse BLAKE3 storage across sequential jobs, or None for one-shot use.
+pub fn prove_with(
+    batch: &Batch,
+    rate: usize,
+    workspace: Option<&mut Workspace>,
+) -> Result<Vec<u8>> {
     check_rate(rate)?;
     crosslink_lean::use_batch()?;
     let start = Instant::now();
     let (s, proof, calls) = prepare(batch)?;
-    prove_calls(s, proof, calls, start, rate)
+    prove_calls(s, proof, calls, start, rate, workspace)
 }
 
 const PREFAULT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
@@ -247,12 +258,16 @@ fn prove_calls(
     calls: SignatureCalls,
     start: Instant,
     rate: usize,
+    mut workspace: Option<&mut Workspace>,
 ) -> Result<Vec<u8>> {
     let (ctx, _) = Instance::parse(&s, &proof)?;
     ensure!(
         calls.len() == ctx.paths.len() && calls.iter().all(|sig| sig.len() == CALLS),
         "incorrect signature count"
     );
+    if let Some(buffer) = &mut workspace {
+        buffer.release_unless_fits(ctx.active());
+    }
     let shape = ctx.shape();
     let mut stack = zeroed_words(shape.committed_len());
     let stride = ctx.groups() << ctx.block_log();
@@ -284,8 +299,9 @@ fn prove_calls(
     let committed = start.elapsed();
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
     let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
-    let (r, reductions) =
-        engine::reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
+    let (r, reductions) = workspace
+        .unwrap_or(&mut Workspace::default())
+        .reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
             ps.add_scalars(msg);
             ps.sample()
         })?;
@@ -531,8 +547,8 @@ mod tests {
             let tmp = altered[i / CALLS][i % CALLS];
             altered[i / CALLS][i % CALLS] = altered[j / CALLS][j % CALLS];
             altered[j / CALLS][j % CALLS] = tmp;
-            let err =
-                prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1).unwrap_err();
+            let err = prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1, None)
+                .unwrap_err();
             assert!(err.to_string().contains("signature wiring failed"), "{err}");
         }
         Ok(())

@@ -91,28 +91,113 @@ pub fn reduce_strips_at(
     row_log: usize,
     challenge: impl FnMut(&[F]) -> F,
 ) -> Result<(Reduction, BlockRows)> {
-    ensure!((1..=1 << 20).contains(&active), "bad call count");
-    let log = active.next_power_of_two().ilog2() as usize;
-    ensure!((10..=log).contains(&block_log), "invalid block log");
-    ensure!(
-        (MIN_FOLD_LOG..=block_log).contains(&row_log),
-        "invalid row log"
-    );
-    let stride = active.next_multiple_of(1 << block_log);
-    ensure!(strips.len() == 3 * stride, "invalid strip length");
-    let ((r, _), blocks) = sumcheck::prove_inner(
-        challenge,
-        |i, j| strips[i + (j / 64) * stride][j % 64],
-        active,
-        log,
-        Some(row_log),
-    )?;
-    Ok((r, blocks))
+    Workspace::default().reduce_strips_at(strips, active, block_log, row_log, challenge)
+}
+
+/// Scratch space for sequential reductions. No challenges or evaluation
+/// points are cached. Drop the workspace to release its witness storage.
+#[derive(Default)]
+pub struct Workspace {
+    planes: Vec<[u64; 2]>,
+}
+
+impl Workspace {
+    /// Call before building a new commitment to avoid holding an obsolete
+    /// allocation alongside a differently sized witness.
+    pub fn release_unless_fits(&mut self, active: usize) {
+        if self.planes.len() / CARRY_BITS != active.div_ceil(64) {
+            self.planes = Vec::new();
+        }
+    }
+
+    /// The same reduction as [`reduce_strips_at`], reusing the space for
+    /// packed gates and dense field rows when the plane count is unchanged.
+    pub fn reduce_strips_at(
+        &mut self,
+        strips: &[[u64; 64]],
+        active: usize,
+        block_log: usize,
+        row_log: usize,
+        challenge: impl FnMut(&[F]) -> F,
+    ) -> Result<(Reduction, BlockRows)> {
+        ensure!((1..=1 << 20).contains(&active), "bad call count");
+        let log = active.next_power_of_two().ilog2() as usize;
+        ensure!((10..=log).contains(&block_log), "invalid block log");
+        ensure!(
+            (MIN_FOLD_LOG..=block_log).contains(&row_log),
+            "invalid row log"
+        );
+        let stride = active.next_multiple_of(1 << block_log);
+        ensure!(strips.len() == 3 * stride, "invalid strip length");
+        self.release_unless_fits(active);
+        // At 256 planes the scratch allocation is 42 MiB. Smaller traces
+        // benefit from distributing short allocations across workers.
+        // Both passes overwrite all their live words, even in the partial
+        // plane. Padding comes from a separate all-zero plane.
+        let chunks = active.div_ceil(64);
+        if chunks >= 256 && self.planes.is_empty() {
+            self.planes = vec![[0; 2]; chunks * CARRY_BITS];
+        }
+        let ((r, _), blocks) = sumcheck::prove_inner(
+            challenge,
+            |i, j| strips[i + (j / 64) * stride][j % 64],
+            active,
+            log,
+            Some(row_log),
+            &mut self.planes,
+        )?;
+        Ok((r, blocks))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_planes_overwrite_stale_bits_and_partial_rows() -> Result<()> {
+        const STRIDE: usize = 1 << 14;
+        let mut data = vec![[0; 64]; 3 * STRIDE];
+        let mut call = [0u32; 36];
+        call[24..28].copy_from_slice(&[7, 0, 64, 27]);
+        let hash = compress(call[..28].try_into().unwrap());
+        call[28..].copy_from_slice(&hash);
+        let row = try_witness(&call).unwrap();
+        for (strip, words) in data
+            .as_chunks_mut::<STRIDE>()
+            .0
+            .iter_mut()
+            .zip(row.as_chunks::<64>().0)
+        {
+            strip.fill(*words);
+        }
+        let run = |buffer: &mut Workspace, data: &[[u64; 64]], active| -> Result<_> {
+            let mut ps = fiat_shamir_prover::ProverState::from_label(b"recycled planes");
+            let (_, rows) = buffer.reduce_strips_at(data, active, 14, 12, |coeff| {
+                ps.add_scalars(coeff);
+                ps.sample()
+            })?;
+            Ok((ps.into_proof(), rows.blocks, rows.folded))
+        };
+        let mut buffer = Workspace::default();
+        run(&mut buffer, &data, STRIDE)?;
+        assert_eq!(buffer.planes.len(), 256 * CARRY_BITS);
+        let ptr = buffer.planes.as_ptr();
+        buffer.planes.fill([u64::MAX; 2]);
+        let partial = STRIDE - 37;
+        // Real traces have a zero-padded tail, including the final plane.
+        for strip in data.as_chunks_mut::<STRIDE>().0 {
+            strip[partial..].fill([0; 64]);
+        }
+        assert_eq!(
+            run(&mut buffer, &data, partial)?,
+            run(&mut Workspace::default(), &data, partial)?
+        );
+        assert_eq!(ptr, buffer.planes.as_ptr());
+        buffer.release_unless_fits(STRIDE - 64);
+        assert_eq!(buffer.planes.capacity(), 0);
+        Ok(())
+    }
 
     #[test]
     fn reject_unavailable_row_boundaries_before_sampling() {

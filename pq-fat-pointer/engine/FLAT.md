@@ -35,8 +35,10 @@ The verifier rejects duplicate wiring destinations using a per-row bitmask.
 
 ### Prove several votes in one process
 
-For a stream of independent votes, call `flat::prove_at` once per batch
-in the same process. The CLI can process a list of batches in order.
+For a stream of independent votes, create a `flat::Workspace::default()`
+and call `flat::prove_with(batch, rate, Some(&mut workspace))` for
+each batch. Use `flat::prove_at` for a single proof. The CLI can
+process a list of batches in order.
 For example, given two batches and unused output paths, run
 
 ```sh
@@ -50,9 +52,14 @@ job cannot overwrite a later input. Use the optional `--log-inv-rate`
 before `flat` to select a common profile for all jobs. To combine
 separate proofs, use [merge](MERGE.md).
 
-The worker pools and jemalloc cache survive between jobs. The cache
-can hold the process's peak memory until exit. The prover keeps no
-table of prior statements, signatures or proofs for reuse.
+The workspace retains the BLAKE3 buffer for traces of at least 256
+planes. Each reduction writes every active gate pair and dense field
+row before reading it. A change in plane count releases the previous
+allocation before building the new commitment. Drop the workspace to
+release its buffer. This does not securely erase witness data. The
+worker pools and jemalloc cache also survive between jobs, so memory
+usage can stay near the process peak. Every job recomputes the
+witness, challenges, commitment and proof.
 
 ## What the verifier checks
 
