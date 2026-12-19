@@ -213,14 +213,16 @@ pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
     prove_calls(s, proof, calls, start, rate)
 }
 
+// Small buffers benefit from touching the pages before starting the
+// workers. For larger buffers request zeroed pages directly so each
+// worker can first touch the portion it fills.
+const ZEROED_BYTES: usize = 32 << 20;
+
 fn witness_stack(words: usize) -> Vec<F64> {
-    // Small buffers benefit from touching the pages before starting
-    // the workers. For a large stack, request zeroed pages directly
-    // so each worker can first touch the portion it fills. Rust can
-    // collect the transparent F64 wrappers in the same allocation.
-    if words < (32 << 20) / size_of::<F64>() {
+    if words < ZEROED_BYTES / size_of::<F64>() {
         vec![F64::ZERO; words]
     } else {
+        // Rust can collect the transparent wrappers in the same allocation.
         vec![0u64; words].into_iter().map(F64).collect()
     }
 }

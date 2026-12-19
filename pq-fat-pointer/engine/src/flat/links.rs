@@ -67,11 +67,21 @@ fn round(ps: &mut ProverState, (a, c): (F, F), point: &mut Vec<F>) -> F {
     t
 }
 
-pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::StackClaim {
+fn wiring_point(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> (Vec<F>, Row) {
     let log = ctx.log();
     let rand = primitives::multilinear::eq_table(&ps.sample_vec(log));
     let columns: Row = ps.sample_vec(IO).try_into().unwrap();
-    let mut weights = vec![[F::ZERO; IO]; 1 << log];
+    let len = 1 << log;
+    // A row is an array of F192s, each represented by three u64 limbs.
+    // Only one backing buffer is allocated. It dies with the final fold.
+    let (mut small, mut words);
+    let weights: &mut [Row] = if len * size_of::<Row>() < ZEROED_BYTES {
+        small = vec![[F::ZERO; IO]; len];
+        &mut small
+    } else {
+        words = vec![0u64; len * (size_of::<Row>() / size_of::<u64>())];
+        primitives::cast_slice_mut(&mut words)
+    };
     weights[..ctx.active()]
         .par_chunks_exact_mut(CALLS)
         .zip_eq(&ctx.paths)
@@ -130,11 +140,15 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
     let (x, y) = vals.split_at_mut(1);
     combine(&mut x[0], &y[0], t);
     point.reverse();
+    (point, vals[0])
+}
+
+pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::StackClaim {
+    let (point, output) = wiring_point(ps, ctx, rows);
     // Pad the 18-word query to a 32-word subcube. Include the 14 real
     // carry words there before sampling the final five coordinates.
     let mut last = [F::ZERO; 32];
-    last[..IO].copy_from_slice(&vals[0]);
-    drop(weights);
+    last[..IO].copy_from_slice(&output);
     let eq = primitives::multilinear::eq_table(&point);
     let tail = rows[..ctx.active()]
         .par_iter()
@@ -168,6 +182,33 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
 
 fn dot(a: &[F], b: &[F]) -> F {
     a.iter().zip(b).map(|(&x, &y)| x * y).sum()
+}
+
+#[test]
+fn large_wiring_table_matches_direct_io_fold() -> Result<()> {
+    crate::select_test_guest();
+    let batch: Batch =
+        bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch"))?;
+    let (statement, prefix, _) = prepare(&batch)?;
+    let (mut ctx, _) = Instance::parse(&statement, &prefix)?;
+    // Repeat an existing path to cross the 65,536-row boundary. These
+    // synthetic rows exercise the fold only, without proving a vote.
+    ctx.paths.resize(117, ctx.paths[0]);
+    assert!((1 << ctx.log()) * size_of::<Row>() >= ZEROED_BYTES);
+    let rows: Vec<[u64; 64]> = (0..ctx.active())
+        .map(|i| std::array::from_fn(|j| ((64 * i + j) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+        .collect();
+    let mut ps = ProverState::new(domain(1).words(), ctx.seed.words());
+    let (point, folded) = wiring_point(&mut ps, &ctx, &rows);
+    let eq = eq_table_serial(&point);
+    let mut expected = [F::ZERO; IO];
+    for (row, weight) in rows.iter().zip(eq) {
+        for j in 0..IO {
+            expected[j] += weight.mul_base(F64(row[j]));
+        }
+    }
+    assert_eq!(folded, expected);
+    Ok(())
 }
 
 #[test]
