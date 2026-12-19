@@ -9,9 +9,17 @@ TEST = "tests::fork_trace_keeps_raw_edges_and_distinguishes_losing_commits"
 # The recorder is std-only. Build its test directly to avoid copying or editing the node.
 EDITS = {
     "baseline": None,
+    "replace_work_with_height": (
+        "input.work, input.limit, input.sigma",
+        "input.child.0, input.limit, input.sigma",
+    ),
+    "replace_snapshot_with_tip": (
+        'Snapshot::Hash(hash) => write!(line, "{hash}")?',
+        'Snapshot::Hash(_) => write!(line, "{}", best.1)?',
+    ),
     "report_admitted_as_best": (
         'write!(line, " {} {}", best.0, best.1)?;',
-        'let reported = admitted.map_or(best, |(child, _)| child);\n'
+        'let reported = admitted.map_or(best, |input| input.child);\n'
         'write!(line, " {} {}", reported.0, reported.1)?;',
     ),
     "replace_fin_with_best": (

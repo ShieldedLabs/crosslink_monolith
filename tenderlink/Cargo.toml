@@ -4,10 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-# The formal model's trace calls are in every build; each stays silent until its environment variable names a file.
-default = ["seed-trace"]
-seed-simulation = ["seed-trace"]
-seed-trace = ["dep:network-trace"]
+seed-simulation = []
 bench = ["dep:serde", "dep:serde_json", "tokio/io-util"]
 
 [[bin]]
@@ -26,7 +23,7 @@ split-debuginfo = "unpacked"  # produce separate .pdb files
 lto = false
 
 [dependencies]
-network-trace = { path = "../zebra-crosslink/network-trace", optional = true }
+network-trace = { path = "../zebra-crosslink/network-trace" }
 zebra-logging = { path = "../zebra-crosslink/zebra-logging", version = "0.1.0" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }

@@ -124,7 +124,6 @@ pub struct WriteBlockWorkerTask {
     /// The best chain tip as of the last commit, so the `fin` update runs on a change of best
     /// chain rather than on every commit (Rule L1 of the Trailing Finality ZIP).
     last_best_tip: Option<block::Hash>,
-    #[cfg(feature = "fork-trace")]
     fork_trace: Option<network_trace::fork::ForkTrace<block::Hash>>,
 }
 
@@ -159,13 +158,11 @@ impl WriteBlockWorkerTask {
             prev_finalized_note_commitment_trees: None,
             parent_error_map: IndexMap::new(),
             last_best_tip: None,
-            #[cfg(feature = "fork-trace")]
             fork_trace: None,
         }
     }
 
     /// Begin after both the block state and the local finality marker have been restored.
-    #[cfg(feature = "fork-trace")]
     pub(crate) fn start_fork_trace(&mut self) {
         match network_trace::fork::ForkTrace::from_env() {
             Ok(capture) => self.fork_trace = capture,
@@ -181,10 +178,9 @@ impl WriteBlockWorkerTask {
         }
     }
 
-    #[cfg(feature = "fork-trace")]
     fn trace_fork(
         &mut self,
-        admitted: Option<(network_trace::fork::Block<block::Hash>, block::Hash)>,
+        admitted: Option<network_trace::fork::Admission<block::Hash>>,
         (height, hash): (block::Height, block::Hash),
     ) {
         use network_trace::fork::Block;
@@ -411,7 +407,8 @@ impl WriteBlockWorkerTask {
         &mut self,
         queued_child: SemanticallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
-        #[cfg(feature = "fork-trace")]
+        // Keep the input header only when tracing. A losing block can be pruned during commit.
+        let trace_header = self.fork_trace.as_ref().map(|_| queued_child.block.header.clone());
         let child_height = queued_child.height.0;
         let child_hash = queued_child.hash;
         let parent_hash = queued_child.block.header.previous_block_hash;
@@ -484,11 +481,27 @@ impl WriteBlockWorkerTask {
 
         // One writer owns both observations. Include losing commits and retain
         // the selected tip identity even when finalization moved it into the DB.
-        #[cfg(feature = "fork-trace")]
-        self.trace_fork(
-            Some((network_trace::fork::Block(child_height, child_hash), parent_hash)),
-            (tip_block.height, tip_block.hash),
-        );
+        if let Some(header) = trace_header {
+            use network_trace::fork::{Admission, Block, Snapshot};
+            use zcash_primitives::bft::FatPointerToTFC;
+            let pointer = &header.fat_pointer_to_tfc;
+            let snapshot = if *pointer == FatPointerToTFC::null() {
+                Snapshot::Null
+            } else {
+                let chain = crate::new_network::bft::bft_chain().read().unwrap();
+                crate::new_network::fin::cited_snapshot(&chain, &self.finalized_state.db, pointer)
+                    .map_or(Snapshot::Unresolved, Snapshot::Hash)
+            };
+            let input = Admission {
+                child: Block(child_height, child_hash),
+                parent: parent_hash,
+                work: header.difficulty_threshold.to_work().map_or(0, |w| w.as_u128()),
+                limit: MAX_BLOCK_REORG_HEIGHT,
+                sigma: self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma,
+                snapshot,
+            };
+            self.trace_fork(Some(input), (tip_block.height, tip_block.hash));
+        }
 
         // Publish only after depth/BFT finalization has pruned the writer's chains. A
         // pre-prune clone can advertise a side-chain snapshot whose stakes are no longer held.

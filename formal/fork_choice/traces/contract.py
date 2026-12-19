@@ -22,6 +22,11 @@ def contract(trace, log):
     commits = [tuple(row[2:5]) for row in rows[1:] if row[1] == "Commit"]
     if commits != admitted or len(rows) != len(admitted) + 1:
         raise ValueError("admission count, order or block identities differ")
+    if trace.startswith("ForkChoice 2\n"):
+        loaded = set(re.findall(r"^ +P +LOAD_POS \([0-9a-f]{64}, snapshot: ([0-9a-f]{64}),", output, re.M))
+        cited = {row[-1] for row in rows[1:] if row[-1] != "-"}
+        if not cited or not cited <= loaded:
+            raise ValueError("expected snapshots from the harness's loaded certificates")
     for instruction, index in [("EXPECT_POW_TIP", 6), ("EXPECT_FINALIZED_TIP", 8)]:
         expected = re.findall(rf"^ +P +{instruction} \(([0-9a-f]{{64}})\)$", output, re.M)
         if expected != [rows[-1][index]]:

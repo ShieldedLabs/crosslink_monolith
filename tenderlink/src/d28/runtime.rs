@@ -2171,7 +2171,6 @@ mod tests {
         STPAddress::from(Ipv6Addr::LOCALHOST, port, &identity)
     }
 
-    #[cfg(feature = "seed-trace")]
     #[test]
     fn trace_contract_exchange_only_emits_a_bft_request_when_due() {
         let (mut config, key) = fixture();

@@ -8,6 +8,25 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 pub struct Block<H>(pub u32, pub H);
 
+/// Inputs of a successful admission, independent of which chain was selected.
+#[derive(Clone, Copy)]
+pub struct Admission<H> {
+    pub child: Block<H>,
+    pub parent: H,
+    pub work: u128,
+    pub limit: u32,
+    pub sigma: u64,
+    pub snapshot: Snapshot<H>,
+}
+
+/// A missing TFC lookup must not masquerade as a null pointer.
+#[derive(Clone, Copy)]
+pub enum Snapshot<H> {
+    Null,
+    Unresolved,
+    Hash(H),
+}
+
 /// One file per state writer. A complete line records one completed observation.
 pub struct ForkTrace<H> {
     file: File,
@@ -20,7 +39,7 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
     /// Never append another node's observations to an existing capture.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut file = File::create_new(path)?;
-        writeln!(file, "FC-S001 1")?;
+        writeln!(file, "ForkChoice 2")?;
         Ok(Self {
             file,
             sequence: 0,
@@ -41,7 +60,7 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
     /// to fin. A simple extension can reuse the previous observation's links.
     pub fn observe(
         &mut self,
-        admitted: Option<(Block<H>, H)>,
+        admitted: Option<Admission<H>>,
         best: Block<H>,
         fin: Option<Block<H>>,
         mut parent: impl FnMut(H) -> Option<H>,
@@ -50,7 +69,10 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
         self.sequence += 1;
         write!(line, "{}", self.sequence)?;
         match admitted {
-            Some((Block(height, hash), prev)) => write!(line, " Commit {height} {hash} {prev}")?,
+            Some(input) => {
+                let Block(height, hash) = input.child;
+                write!(line, " Commit {height} {hash} {}", input.parent)?;
+            }
             None => write!(line, " Initial")?,
         }
         write!(line, " {} {}", best.0, best.1)?;
@@ -66,7 +88,7 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
                     break;
                 }
                 let prev = match admitted {
-                    Some((block, prev)) if block.1 == cursor.1 => prev,
+                    Some(input) if input.child.1 == cursor.1 => input.parent,
                     _ => {
                         parent(cursor.1).ok_or_else(|| io::Error::other("missing tip ancestry"))?
                     }
@@ -76,6 +98,14 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
             }
         } else {
             write!(line, " -")?;
+        }
+        if let Some(input) = admitted {
+            write!(line, " | {} {} {} ", input.work, input.limit, input.sigma)?;
+            match input.snapshot {
+                Snapshot::Null => write!(line, "-")?,
+                Snapshot::Unresolved => write!(line, "?")?,
+                Snapshot::Hash(hash) => write!(line, "{hash}")?,
+            }
         }
         line.push(b'\n');
         self.file.write_all(&line)?;
@@ -99,21 +129,31 @@ mod tests {
         let c = Block(3, 'C');
         let x = Block(2, 'X');
         let y = Block(3, 'Y');
+        let admit = |child, parent| {
+            Some(Admission {
+                child,
+                parent,
+                work: 42,
+                limit: 7,
+                sigma: 2,
+                snapshot: Snapshot::Hash('A'),
+            })
+        };
         let unexpected = |_| panic!("ancestry was already recorded");
 
         trace.observe(None, b, Some(a), |hash| {
             assert_eq!(hash, 'B');
             Some('A')
         })?;
-        trace.observe(Some((c, 'B')), c, Some(a), unexpected)?;
-        trace.observe(Some((x, 'A')), c, Some(a), unexpected)?;
-        trace.observe(Some((y, 'X')), y, Some(a), |hash| {
+        trace.observe(admit(c, 'B'), c, Some(a), unexpected)?;
+        trace.observe(admit(x, 'A'), c, Some(a), unexpected)?;
+        trace.observe(admit(y, 'X'), y, Some(a), |hash| {
             assert_eq!(hash, 'X');
             Some('A')
         })?;
         // Even an inconsistent marker must reach the checker unmodified.
         trace.observe(
-            Some((Block(4, 'Z'), 'Y')),
+            admit(Block(4, 'Z'), 'Y'),
             Block(4, 'Z'),
             Some(b),
             unexpected,
@@ -123,8 +163,8 @@ mod tests {
         std::fs::remove_file(path)?;
         assert_eq!(
             text,
-            "FC-S001 1\n1 Initial 2 B 1 A A\n2 Commit 3 C B 3 C 1 A B\n\
-             3 Commit 2 X A 3 C 1 A\n4 Commit 3 Y X 3 Y 1 A X A\n5 Commit 4 Z Y 4 Z 2 B Y\n"
+            "ForkChoice 2\n1 Initial 2 B 1 A A\n2 Commit 3 C B 3 C 1 A B | 42 7 2 A\n\
+             3 Commit 2 X A 3 C 1 A | 42 7 2 A\n4 Commit 3 Y X 3 Y 1 A X A | 42 7 2 A\n5 Commit 4 Z Y 4 Z 2 B Y | 42 7 2 A\n"
         );
         Ok(())
     }
