@@ -181,14 +181,21 @@ const BOOTSTRAP_HARNESS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParamet
         ..HARNESS_PARAMETERS
     };
 
+/// The directory a restarting test's driver runs its lives in, when the caller names one; a new
+/// directory in the temp directory otherwise.
+const TEST_LIVES_DIR_ENV: &str = "CROSSLINK_TEST_LIVES_DIR";
+
 /// Runs a test file with a RESTART as lives (see `test_format`'s # Restarts): this test again, in
 /// a new process for each life, on one directory, until a life ends other than at a RESTART, whose
 /// exit code is the test's. With CROSSLINK_FUZZ_COVERAGE, each life writes its own edges and the
 /// test's are all of them; an aborting life writes them just before it aborts (TEST_BEFORE_ABORT).
 fn run_lives(bytes: &[u8]) -> ! {
     use zebrad::crosslink::test_format::{read_life_carry, TEST_LIFE_DIR_ENV};
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    let dir = std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()));
+    // The fuzzer names the directory, so it can delete one whose driver it killed.
+    let dir = std::env::var_os(TEST_LIVES_DIR_ENV).map(PathBuf::from).unwrap_or_else(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        std::env::temp_dir().join(format!("crosslink-lives-{}-{nanos}", std::process::id()))
+    });
     std::fs::create_dir_all(&dir).expect("the lives directory creates");
     let exe = std::env::current_exe().expect("the test binary path");
     let args: Vec<_> = std::env::args_os().skip(1).collect();

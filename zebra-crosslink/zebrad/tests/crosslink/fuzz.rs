@@ -752,11 +752,42 @@ fn move_double_spend(g: &mut FuzzGen, c: &mut Choices) {
 /// The node restarts, by exiting or by aborting as a crash does, and comes back on its state with
 /// the same chain and an empty mempool. Sometimes it loses its newest blocks first, as a backup that
 /// had not caught up would, and is given them again.
-fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
+fn move_restart(g: &mut FuzzGen, c: &mut Choices, may_schedule_upgrade: bool) {
     let abort = c.below(2) == 0;
     // No deeper than a fork, so far above every finalized block, which no restart loses.
     let lost = if c.unusual(96) { 1 + c.below((g.height() as usize).min(FORK_DEPTH_MAX)) } else { 0 };
-    if lost == 0 {
+    // Half of the restarts of an input that scheduled no upgrade come back on a release that
+    // schedules FeaturenetUpgrade2 a little above the tip, which the node must switch to at that
+    // height. The blocks and transactions built from here on are built for it.
+    if lost == 0 && may_schedule_upgrade && c.below(2) == 0 {
+        use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+        // Above any rival too, so no block the node holds is at a height the new schedule changes.
+        let activation = g.height().max(g.rival_height) + 1 + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32;
+        let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+            featurenet_upgrade_2: Some(activation),
+            ..Default::default()
+        });
+        g.tf.push_instr_restart_with_config(abort, &node_config);
+        g.network = test_network(&g.params, &node_config);
+        // A history tree keeps the network it was made on and starts a new tree at an upgrade by
+        // that network, so the trees are made again on the new one, block by block.
+        let mut history = HistoryTree::default();
+        for gen in &mut g.main {
+            gen.network = g.network.clone();
+            gen.history_tree = history.clone();
+            history
+                .push(
+                    &g.network,
+                    gen.tip.clone(),
+                    zebra_chain::primitives::zcash_history::BlockCommitmentTreeRoots {
+                        sapling: &gen.sapling_root,
+                        orchard: &gen.orchard_root,
+                        ironwood: &gen.ironwood_root,
+                    },
+                )
+                .expect("the generated chain's history pushes again on the new network");
+        }
+    } else if lost == 0 {
         g.tf.push_instr_restart(abort);
     } else {
         // usize to u32: lost is at most the height, a u32.
@@ -2242,6 +2273,24 @@ impl EngineFuzz {
         self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
     }
 
+    /// The node restarts, by exiting or aborting, just after a decision, with the engine in round
+    /// 0 of the next height. It comes back with its decided chain, and with the signing records of
+    /// the heights it voted in, so tenderlink is not held back, and enters the height again from
+    /// round 0, its timers starting now. Its mempool is empty.
+    fn restart(&mut self, c: &mut Choices) {
+        self.tf.push_instr_restart(c.below(2) == 0);
+        self.pending.clear();
+        self.chainable.clear();
+        self.expiring.clear();
+        self.held.clear();
+        self.tf.push_instr_expect_bft_restores(1, Some(false), 0);
+        self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
+        self.round_ticks = 0;
+        self.round_start_tip = self.tip_height();
+        self.tick();
+        self.tf.push_instr_expect_bft_step(self.height, 0, None, 0);
+    }
+
     /// Three ticks: what the node does with messages it was just sent. The engine applies its
     /// rules on a tick, and what one rule does there satisfies another only on the next: entering
     /// a round its messages pulled it into, then prevoting, then precommitting on the prevotes its
@@ -2334,6 +2383,14 @@ impl EngineFuzz {
 /// other bytes.
 static ENGINE_RECITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Whether engine inputs restart the node just after a decision (`EngineFuzz::restart`). Off: in
+/// every such input the node, back on the same height in round 0, neither prevoted nor precommitted
+/// the next proposal it was sent (the first campaign, seeds 80000011, 80000093, 80000217 and others
+/// in 80000000..80004000, failing "BFT sent: the node has not sent kind 0"), and some showed a
+/// synthetic finalizer's identity hello ack failing to read after the restart. Whether the restarted
+/// engine or the harness's synthetic links are at fault is not known yet.
+const ENGINE_RESTARTS: bool = false;
+
 fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let node_proposes_round_0 = c.below(2) == 0;
@@ -2378,7 +2435,14 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             8 => f.garbage_packet(c),
             9 => f.fancy_tx(c),
             10 => f.recite(c),
-            _ => f.decide(c),
+            _ => {
+                let height = f.height;
+                f.decide(c);
+                // Some restart just after a decision, the node having voted in it.
+                if ENGINE_RESTARTS && f.height > height && c.unusual(16) {
+                    f.restart(c);
+                }
+            }
         }
     }
     eprintln!("engine input: {} block(s) naming their parent's TFC with other bytes", f.recited);
@@ -2552,7 +2616,7 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
             move_finalize(&mut g, c);
         }
         if restart_at == Some(k) {
-            move_restart(&mut g, c);
+            move_restart(&mut g, c, upgrades == 0);
         }
         let m = enabled[c.below(enabled.len())];
         m(&mut g, c);
@@ -2715,9 +2779,12 @@ const GUIDED_KEEP_SECS: f64 = 10.0;
 fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let exe = std::env::current_exe().expect("the test binary path");
     let log_file = std::fs::File::create(log).expect("child log creates");
+    // A restarting input's lives run here; its driver deletes it, but not if it is killed.
+    let lives = log.with_extension("lives");
     let mut child = std::process::Command::new(exe)
         .args(["fuzz::crosslink_fuzz_one", "--exact", "--ignored", "--nocapture"])
         .envs(envs.iter().map(|(name, value)| (*name, value.as_str())))
+        .env(super::TEST_LIVES_DIR_ENV, &lives)
         .stdout(log_file.try_clone().expect("log handle clones"))
         .stderr(log_file)
         .spawn()
@@ -2725,12 +2792,16 @@ fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let start = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().expect("child status") {
+            let _ = std::fs::remove_dir_all(&lives);
             let text = std::fs::read_to_string(log).unwrap_or_default();
             return if status.success() && text.contains("Test done, shutting down") { Verdict::Pass } else { Verdict::Fail(signature(&text)) };
         }
         if start.elapsed().as_secs() >= CHILD_LIMIT_SECS {
             let _ = child.kill();
             let _ = child.wait();
+            // A life ends within half a second of its driver (`watch_the_driver`).
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = std::fs::remove_dir_all(&lives);
             return Verdict::Hang;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -3775,7 +3846,12 @@ fn crosslink_fuzz_census() {
             } else {
                 "pass"
             };
-            let doorway = if matches!(instr.kind, TFInstr::LOAD_POW | TFInstr::SUBMIT_TX) { instr.val[1] } else { 0 };
+            let doorway = match instr.kind {
+                TFInstr::LOAD_POW | TFInstr::SUBMIT_TX => instr.val[1],
+                // 1: blocks lost, 2: a new node config, 3: both (which the generator never writes).
+                TFInstr::RESTART => u64::from(instr.val[1] != 0) + 2 * u64::from(instr.data.size != 0),
+                _ => 0,
+            };
             *counts.entry((instr.kind as u8, doorway, outcome)).or_default() += 1;
             if instr.kind == TFInstr::EXPECT_BOND {
                 *bonds.entry(instr.val[1]).or_default() += 1;
