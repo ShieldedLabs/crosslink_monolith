@@ -4,6 +4,15 @@ Start with the [security results and open obligations](SECURITY.md).
 The flat and recursive engines have partial Lean proofs with explicit
 assumptions. The original gate and stake models below use Clean.
 
+The ARM64 prover uses an ordered nibble table and converts the packed
+trace to field rows one round earlier. In [Buckets.lean](Buckets.lean),
+`direct_eq_compact` proves the two weighted lookups agree and
+`packed_capacity_arm64` proves the existing buffer fits every supported
+trace, including a partially filled final row. In [Encoding.lean](Encoding.lean),
+`shift_insert_rotate` checks the 64-bit identity used by the NEON
+Keccak implementation. These proofs model the operations. The assembly
+and compiler remain outside the Lean model.
+
 Run the following from this directory with Elan, Cargo and Python 3.11+
 available.
 The engine setup pins a separate leanVM checkout. Lake reads

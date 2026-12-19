@@ -1,0 +1,24 @@
+Raspberry Pi 5 Model B Rev 1.0
+Linux 6.18.65+rpt-rpi-2712 aarch64
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+Architecture:                            aarch64
+CPU(s):                                  4
+Model name:                              Cortex-A76
+CPU max MHz:                             2400.0000
+L1d cache:                               256 KiB (4 instances)
+L1i cache:                               256 KiB (4 instances)
+L2 cache:                                2 MiB (4 instances)
+L3 cache:                                2 MiB (1 instance)
+16384
+ondemand
+MemTotal:        8255680 kB
+SwapTotal:       2097136 kB
+tmpfs
+Python 3.13.5
+throttled=0x50000
+Sat 19 Dec 23:21:24 UTC 2026
+SHA-256 digests of tested executables and harness files
+65c90a2634bdcffe69aa3be3296545265e92ea1681eaf29397ff04050179b0d6  base
+8b809d939c5a53693fd3878e050fd81ee76682796140991a6374615e552af225  tuned
+c55ca26e80af9ed7769725ff4439f98a4d83af3fbf6391a3cf4d61b341c9dd28  bench-full-pairs.py
+d47cc43d40e838c1fec8c5480d012b78c0d89569adf80b380b1a255511ae757c  bench_resources.py
