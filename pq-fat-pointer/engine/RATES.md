@@ -582,3 +582,34 @@ workspace immediately after the BLAKE3 reduction.
 ./bench-sumcheck.py --reference "$REF" --passes 18 --jobs 5 --resources /tmp/flat-{32,64}.batch
 ./bench-geometry.py --compare-workspace --passes 8 --repetitions 3
 ```
+
+## Grouped wiring and shared word evaluations
+
+The [wiring table](src/flat/wiring.rs) stores nine weights and nine
+values per active call. At 574,464 active calls the allocation is
+248,168,448 bytes (236.67 MiB). The padded table at `972b187c` used
+432 MiB. This is a buffer size calculation. The whole prover has
+other allocations that peak at different times.
+
+The [small proof run](../measurements/flat-grouped-small.csv) compares
+against `972b187c` in 32 alternating pairs of fresh processes for each
+height-10 fixture. The wiring timer includes the sumcheck, evaluating
+the 32 terminal words and preparing the WHIR point claims. Each of
+the 256 profile-1 proofs verified and matched its reference bytes.
+The host and 8 GiB address-space limit are unchanged.
+
+| Signatures | Reference wiring | Grouped wiring | Faster wiring | Reference prove | Grouped prove | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.05 ms | 0.70 ms | 30/32 | 37.15 ms | 38.15 ms | 13/32 |
+| 16 | 3.40 ms | 2.40 ms | 31/32 | 67.15 ms | 66.80 ms | 16/32 |
+| 32 | 4.35 ms | 2.90 ms | 31/32 | 100.45 ms | 97.10 ms | 23/32 |
+| 64 | 9.65 ms | 6.25 ms | 30/32 | 181.40 ms | 176.35 ms | 20/32 |
+
+Timings are medians. Wiring improved in 122 of 128 pairs with one tie.
+Total proving time improved in 72 pairs with one tie. At eight
+signatures the wiring saving was smaller than the variation in the
+other phases. These runs do not measure full-size proving latency.
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
+```

@@ -1,4 +1,5 @@
 import Buckets
+import GroupedWiring
 import Unrank
 import Assurance
 import PackedIO
@@ -24,7 +25,7 @@ run_cmd do
     `FatPointer, `Tree, `Wots, `Blake3, `Recursion, `LinkSumcheck,
     `FlatRoster, `Wiring, `WhirRows, `Security, `Encoding, `LinkSecurity,
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
-    `Unrank, `Buckets]
+    `Unrank, `Buckets, `GroupedWiring]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

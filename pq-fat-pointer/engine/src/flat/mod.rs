@@ -235,7 +235,7 @@ pub fn prove_with(
 const PREFAULT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
 const ZEROED_BYTES: usize = if PREFAULT { 4 << 20 } else { 32 << 20 };
 
-// The witness and wiring folds both rely on the inactive tail being zero.
+// The witness needs a zero tail and the grouped wiring sums start at zero.
 // For medium buffers, touch a word per 2 MiB region before workers fill
 // multiple strips at once. On larger buffers the extra pass stops paying
 // for itself. Correctness is independent of the OS page size.
@@ -315,8 +315,8 @@ fn prove_calls(
     drop(reductions);
     let hashed = start.elapsed();
     let rows = &strips[..stride];
-    let claim = links::prove(&mut ps, &ctx, rows);
-    let (claims, wires) = packing::points(&mut ps, &ctx, strips, claim);
+    let point = links::prove(&mut ps, &ctx, rows);
+    let (claims, wires) = packing::points(&mut ps, &ctx, strips, &point);
     let evaluations = lanes.map(|ring| {
         let mut points = vec![wires; claims.len()];
         points.push(ood);

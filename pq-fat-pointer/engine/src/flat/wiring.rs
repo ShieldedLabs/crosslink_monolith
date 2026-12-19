@@ -16,13 +16,14 @@ pub struct Path {
     pub messages: [[u64; 2]; 3],
 }
 
-// One traversal of the signature schedule drives both the prover's dense
-// matrix and the verifier's evaluation of its multilinear extension.
+// The prover, the verifier and the dense test oracle traverse the
+// same schedule. Only the prover groups columns before folding.
 trait Wiring {
     fn fix(&mut self, i: usize, j: usize, value: u64);
     fn copy(&mut self, i: usize, j: usize, source: usize, n: usize);
 }
 
+#[cfg(test)]
 struct Dense<'a> {
     rows: &'a mut [Row],
     random: &'a [F],
@@ -30,6 +31,7 @@ struct Dense<'a> {
     constant: F,
 }
 
+#[cfg(test)]
 impl Wiring for Dense<'_> {
     fn fix(&mut self, i: usize, j: usize, value: u64) {
         let w = self.random[i] * self.columns[j];
@@ -47,10 +49,6 @@ impl Wiring for Dense<'_> {
     }
 }
 
-// For a constraint on column j of row i, factor out columns[j] until
-// the very end. A fixed word contributes random[i] * value to fixed[j]
-// and random[i] * eq[i] to own[j]. A copy contributes that same
-// diagonal and random[i] * eq[source] to the source output column.
 // The wiring batching theorem assumes distinct destinations. Check that
 // property on the actual schedule, per signature. Reads of a source may
 // repeat. Only assignments to a destination set bits.
@@ -75,6 +73,42 @@ impl Destinations {
     }
 }
 
+// The first five groups have weights random[i] or zero. Move the
+// column factors into the values, even when the row has no constraint
+// on that group. Later folds mix different rows' weights and values.
+// Output words can receive copy weights from arbitrary other rows,
+// so keep their four columns as separate groups.
+pub const GROUPS: usize = 9;
+pub type GroupedRow = [[F; GROUPS]; 2]; // weights, values
+
+struct Grouped<'a> {
+    rows: &'a mut [GroupedRow],
+    random: &'a [F],
+    columns: &'a Row,
+    destinations: Destinations,
+}
+
+impl Wiring for Grouped<'_> {
+    fn fix(&mut self, i: usize, j: usize, _: u64) {
+        self.destinations.mark(i, j);
+        if j >= 14 {
+            self.rows[i][0][5 + (j - 14)] += self.random[i] * self.columns[j];
+        }
+    }
+
+    fn copy(&mut self, i: usize, j: usize, source: usize, n: usize) {
+        assert!(j + n <= 14);
+        for k in 0..n {
+            self.destinations.mark(i, j + k);
+            self.rows[source][0][5 + k] += self.random[i] * self.columns[j + k];
+        }
+    }
+}
+
+// For a constraint on column j of row i, factor out columns[j] until
+// the very end. A fixed word contributes random[i] * value to fixed[j]
+// and random[i] * eq[i] to own[j]. A copy contributes that same
+// diagonal and random[i] * eq[source] to the source output column.
 struct Evaluation<'a> {
     random: &'a [F; CALLS],
     eq: &'a [F; CALLS],
@@ -227,6 +261,7 @@ impl<W: Wiring> Builder<W> {
     }
 }
 
+#[cfg(test)]
 pub fn build(dst: &mut [Row], random: &[F], columns: &Row, key: [u64; 4], p: &Path) -> F {
     let mut b = Builder {
         sink: Dense {
@@ -240,6 +275,52 @@ pub fn build(dst: &mut [Row], random: &[F], columns: &Row, key: [u64; 4], p: &Pa
     };
     b.signature(p);
     b.sink.constant
+}
+
+/// Fill one signature's zero-initialized rows. The mask checks are
+/// the hypotheses of GroupedWiring.folded_product.
+pub fn group(
+    dst: &mut [GroupedRow],
+    random: &[F],
+    columns: &Row,
+    key: [u64; 4],
+    p: &Path,
+    data: &[[u64; 64]],
+) {
+    let mut builder = Builder {
+        sink: Grouped {
+            rows: dst,
+            random,
+            columns,
+            destinations: Destinations::new(),
+        },
+        key,
+        next: 0,
+    };
+    builder.signature(p);
+    let mask = builder.sink.destinations;
+    assert_eq!(mask.overlap, 0);
+    for i in 0..CALLS {
+        let seen = mask.seen[i];
+        // The key, counter and flags are always bound. Each pair of
+        // message words must be bound together or left free together.
+        assert_eq!(seen & 0x300f, 0x300f);
+        assert_eq!((seen ^ (seen >> 1)) & 0x550, 0);
+        let [weights, values] = &mut dst[i];
+        let word = |j: usize| columns[j].mul_base_unreduced(F64(data[i][j]));
+        weights[0] = random[i];
+        values[0] = (word(0) ^ word(1) ^ word(2) ^ word(3) ^ word(12) ^ word(13)).reduce();
+        for k in 0..4 {
+            let j = 4 + 2 * k;
+            weights[1 + k] = if seen & (1 << j) != 0 {
+                random[i]
+            } else {
+                F::ZERO
+            };
+            values[1 + k] = (word(j) ^ word(j + 1)).reduce();
+            values[5 + k] = F::from(F64(data[i][14 + k]));
+        }
+    }
 }
 
 // A signature spans 561 consecutive rows, rarely aligned with a power

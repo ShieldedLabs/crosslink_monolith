@@ -119,11 +119,16 @@ witness, challenges, commitment and proof.
    output must equal the corresponding input word. The signature nodes
    themselves are witness values. A random row weighting and 18 column
    weights combine the fixed and copied words. A [second sumcheck](src/flat/links.rs)
-   reduces this dot product to evaluations of the first strip. After
-   each challenge, the prover folds a pair of rows and immediately
-   computes their contribution to the next message. It reuses the
-   space for the high half of the weights to store folded I/O values.
-   The verifier reconstructs the weights independently in parallel
+   reduces this dot product to evaluations of the first strip.
+   The prover groups six always-bound inputs together, then each
+   of four message pairs, and keeps the four outputs separate.
+   It moves the input column factors into the values and checks the
+   destination masks before using the nine groups. Even an unbound
+   input contributes to its grouped value because later folds mix
+   rows with different masks. See the [folding identity](../formal/GroupedWiring.lean).
+   The prover stores only active rows and uses zero for missing rows.
+   Each folded pair immediately contributes to the next message.
+   The verifier still reconstructs all 18 weights independently
    from the statement and prefix.
 6. The ring-switched hash claim, the wiring point claims and the
    out-of-domain claim share one WHIR opening with log inverse rate 1.
@@ -144,10 +149,13 @@ from the preceding reductions.
   coordinates gives 64 field elements per lane, one per bit. The
   transpose of these slices supplies the 192 ring columns of the initial
   WHIR projection. Any wholly padded lane contributes zero.
-* The wiring queries share their low coordinates across blocks. Evaluate
-  them once per lane in all three strips. Only the first strip supplies
-  the transmitted values. The others also contribute to the cross terms
-  when WHIR folds the lanes.
+* The wiring queries share their low coordinates across blocks. Fold
+  the calls in each lane into 32 words. Combine the first strip's
+  rows at the remaining call coordinates to recover the 18 I/O and
+  14 carry words that enter the transcript. Sample the five word
+  coordinates and use the same lane rows for the WHIR opening. Only
+  the first strip supplies the transmitted values. The others also
+  contribute to the cross terms when WHIR folds the lanes.
 
 The prover recombines each column at its high coordinates and checks
 agreement with the bound value before using the projection. These are

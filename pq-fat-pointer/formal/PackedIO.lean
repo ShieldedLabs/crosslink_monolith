@@ -57,6 +57,25 @@ theorem lane_values (q : Fin g → Fin (2^b) → K) (lo : Fin b → K) (hi : Lis
     ∑ l, ∑ i, eqWeight (List.ofFn lo ++ hi) (l.val * 2^b + i.val) * q l i := by
   simp only [value, offset, Finset.mul_sum, mul_assoc]
 
+/-- The same 32 words per lane give the terminal wiring message
+before sampling word challenges and the opening after sampling them. -/
+def wireRow (rows : Rows K g b) (r : Fin b → K) (i : Fin g) (j : Fin 32) : K :=
+  value (fun k => rows i k j) r
+
+theorem wire_message (rows : Rows K g b) (r : Fin b → K) (hi : List K) (j : Fin 32) :
+    (∑ i, eqWeight hi i.val * wireRow rows r i j) = words rows r hi j :=
+  lane_values (fun i k => rows i k j) r hi
+
+theorem wire_opening (rows : Rows K g b) (r : Fin b → K) (w : Fin 5 → K) (i : Fin g) :
+    value (wireRow rows r i) w = block rows w r i := by
+  simp only [block, wireRow, value, Finset.mul_sum, Finset.sum_mul]
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro k _
+  apply Finset.sum_congr rfl
+  intro j _
+  ring
+
 /-- For a single fixed bit in a 64-word strip, first fold calls down to
 one row per lane, then words, then lanes. This is the direct evaluation
 in little-endian word, call and lane order. -/

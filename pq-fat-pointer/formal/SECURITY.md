@@ -69,12 +69,23 @@ the cost of replacing ideal challenges with a hash transcript.
   and sticky overlap flag to distinct destination cells across signature
   blocks. The [Rust verifier](../engine/src/flat/wiring.rs) now enforces
   that precondition. A shared source may still feed multiple destinations.
+* [GroupedWiring.folded_product](GroupedWiring.lean) proves the nine-group
+  prover dot product agrees with the 18-column wiring matrix after arbitrary
+  linear combinations of active rows. It uses the same distinct-destination
+  guard and the prover's two additional bitmask checks. `input_weight`
+  derives the coefficient from the guard and `mask_eq` checks the exact
+  grouping of the input columns. The model keeps all four dense output
+  coefficients. `grouped_rounds_match_every_dense_message` compares the
+  Rust source accumulation and folded transcript with an independent dense
+  evaluation of the shared schedule.
 * [Folds.complete](Folds.lean) covers the honest high-coordinate-first
   recurrence over padded rows, point reversal and the final dot product.
   [PackedIO.verify_iff](PackedIO.lean) proves the low-word opening equation
   from exact individual block openings on a common layout with zero padding.
   `PackedIO.lane_values` proves that combining low-point evaluations
-  with lane weights recovers the full point evaluation. `lane_slice`
+  with lane weights recovers the full point evaluation. `wire_message`
+  and `wire_opening` check both uses of the 32 words per lane, before
+  and after sampling the five word coordinates. `lane_slice`
   checks the word, call and lane ordering for one bit of a 64-word
   strip. `lane_transpose` proves the projection identity given an
   additive coordinate map and a packing basis. It leaves the concrete

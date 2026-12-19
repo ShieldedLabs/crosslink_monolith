@@ -91,68 +91,102 @@ pub(super) fn verify(
     Ok((low.iter().map(to_scalar).collect(), slices))
 }
 
-/// Only the first strip contributes to the transmitted block values.
-/// The initial WHIR rounds also need the wiring query on the other
-/// strips, because they combine lanes before evaluating the weights.
-pub fn wire_values(rows: &[[u64; 64]], low: &[F], lane_log: Option<usize>) -> (Vec<F>, Vec<F>) {
-    use primitives::field::{F192Unreduced as Acc, Weights8, dot_base};
+// Fold the low call coordinates first, leaving the 32 words separate.
+// One pass now supplies both the last sumcheck message and every WHIR
+// lane evaluation. The five word coordinates are sampled only after
+// the transcript has absorbed the 32 uncombined values.
+type WireRow = [[F; 8]; 4];
 
-    assert_eq!(low[5], F::ZERO);
-    let boundary = lane_log.map_or(low.len(), |bits| bits + 6);
-    assert!(rows.len().is_multiple_of(3 << (low.len() - 6)));
-    let stride = rows.len() / 3;
+fn wire_rows(rows: &[[u64; 64]], calls: &[F], lane_log: Option<usize>) -> Vec<WireRow> {
+    use primitives::field::{Prod8, mul_base_splat8};
+
+    assert!(rows.len().is_multiple_of(3 << calls.len()));
+    let boundary = lane_log.unwrap_or(calls.len());
+    let weights = eq_table_serial(&calls[..boundary]);
     let data = if lane_log.is_some() {
         rows
     } else {
-        &rows[..stride]
+        &rows[..rows.len() / 3]
     };
-    // Every row uses the same 32 column weights. Pack them once for
-    // leanVM's mixed base/extension-field dot product.
-    let words: Vec<_> = eq_table_serial(&low[..5])
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(Weights8::new)
-        .collect();
-    let calls = eq_table_serial(&low[6..boundary]);
-    // Accumulate complete row products before reducing once per lane.
-    let lanes: Vec<F> = data
-        .par_chunks(calls.len())
-        .map(|block| {
-            block
-                .par_iter()
-                .zip(&calls)
+    data.par_chunks_exact(weights.len())
+        .map(|part| {
+            part.par_iter()
+                .zip_eq(&weights)
                 .with_min_len(128)
-                .map(|(row, &r)| {
-                    dot_base(&words, primitives::cast_slice(&row[..32]))
-                        .reduce()
-                        .mul_unreduced(r)
-                })
-                .reduce(|| Acc::ZERO, |a, b| a ^ b)
-                .reduce()
+                .fold(
+                    || [Prod8::ZERO; 4],
+                    |mut acc, (row, &w)| {
+                        let words: &[[F64; 8]] = primitives::cast_slice(&row[..32]);
+                        for (sum, x) in acc.iter_mut().zip(words) {
+                            *sum ^= mul_base_splat8(w, x);
+                        }
+                        acc
+                    },
+                )
+                .reduce(
+                    || [Prod8::ZERO; 4],
+                    |a, b| std::array::from_fn(|i| a[i] ^ b[i]),
+                )
+                .map(|v| v.reduce_lanes().to_array())
+        })
+        .collect()
+}
+
+// Only first-strip blocks are transmitted. WHIR also uses the other
+// strips when folding the lanes before computing the claim weights.
+fn wire_claims(parts: &[WireRow], low: &[F], lane_log: Option<usize>) -> (Vec<F>, Vec<F>) {
+    assert_eq!(low[5], F::ZERO);
+    let words = eq_table_serial(&low[..5]);
+    let lanes: Vec<F> = parts
+        .iter()
+        .map(|r| {
+            r.as_flattened()
+                .iter()
+                .zip(&words)
+                .map(|(&v, &w)| v * w)
+                .sum()
         })
         .collect();
-    if lane_log.is_none() {
+    let Some(log) = lane_log else {
         return (lanes, Vec::new());
-    }
-    let high = eq_table_serial(&low[boundary..]);
-    let values = lanes[..stride / calls.len()]
+    };
+    let high = eq_table_serial(&low[6 + log..]);
+    let values = lanes[..lanes.len() / 3]
         .chunks_exact(high.len())
         .map(|block| block.iter().zip(&high).map(|(&v, &w)| v * w).sum())
         .collect();
     (values, lanes)
 }
 
+/// Standalone version for the synthetic WHIR benchmark.
+pub fn wire_values(rows: &[[u64; 64]], low: &[F], lane_log: Option<usize>) -> (Vec<F>, Vec<F>) {
+    let parts = wire_rows(rows, &low[6..], lane_log);
+    wire_claims(&parts, low, lane_log)
+}
+
 pub(super) fn points(
     ps: &mut ProverState,
     ctx: &Instance,
     rows: &[[u64; 64]],
-    claim: pcs::StackClaim,
+    point: &[F],
 ) -> (Vec<pcs::StackClaim>, Vec<F>) {
-    let pcs::StackClaim::Point { low_point, .. } = claim;
-    let mut low = low_point[..6].to_vec();
-    low.extend(&low_point[8..8 + ctx.block_log()]);
-    let (values, lanes) = wire_values(rows, &low, ctx.lane_log());
+    let log = ctx.block_log();
+    let lane_log = ctx.lane_log();
+    let parts = wire_rows(rows, &point[..log], lane_log);
+    let boundary = lane_log.unwrap_or(log);
+    let first_strip = ctx.groups() << (log - boundary);
+    let high = eq_table_serial(&point[boundary..]);
+    let mut last = [F::ZERO; 32];
+    for (part, w) in parts[..first_strip].iter().zip(high) {
+        for (dst, &word) in last.iter_mut().zip(part.as_flattened()) {
+            *dst += w * word;
+        }
+    }
+    ps.add_scalars(&last);
+    let mut low = ps.sample_vec(5);
+    low.push(F::ZERO);
+    low.extend(&point[..log]);
+    let (values, lanes) = wire_claims(&parts, &low, lane_log);
     ps.add_scalars(&values);
     let claims = values
         .into_iter()
@@ -193,4 +227,77 @@ pub(super) fn verify_points(
             (p, v)
         })
         .collect())
+}
+
+#[test]
+fn wire_rows_match_direct_messages_blocks_and_lanes() -> Result<()> {
+    crate::select_test_guest();
+    let batch: Batch =
+        bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch"))?;
+    let (statement, prefix, _) = prepare(&batch)?;
+    let (mut ctx, _) = Instance::parse(&statement, &prefix)?;
+    let mut coverage = [false; 3];
+    for n in [1, 3, 8, 10, 13, 17, 19, 32] {
+        ctx.paths.resize(n, ctx.paths[0]);
+        let stride = ctx.groups() << ctx.block_log();
+        let mut rows = vec![[0u64; 64]; 3 * stride];
+        for (i, row) in rows.iter_mut().enumerate() {
+            if i % stride < ctx.active() {
+                *row = std::array::from_fn(|j| {
+                    ((64 * i + j + 1) as u64).wrapping_mul(0x517c_c1b7_2722_0a95)
+                });
+            }
+        }
+        let mut actual = ProverState::new(domain(1).words(), ctx.seed.words());
+        let mut expected = ProverState::new(domain(1).words(), ctx.seed.words());
+        let point = actual.sample_vec(ctx.log());
+        assert_eq!(point, expected.sample_vec(ctx.log()));
+        let (claims, lanes) = points(&mut actual, &ctx, &rows, &point);
+        let mut last = [F::ZERO; 32];
+        for (row, w) in rows[..stride].iter().zip(eq_table_serial(&point)) {
+            for j in 0..32 {
+                last[j] += w.mul_base(F64(row[j]));
+            }
+        }
+        expected.add_scalars(&last);
+        let mut low = expected.sample_vec(5);
+        low.push(F::ZERO);
+        low.extend(&point[..ctx.block_log()]);
+        let reference = |data: &[[u64; 64]], log: usize| -> Vec<F> {
+            let weights = eq_table_serial(&low[..6 + log]);
+            data.chunks_exact(1 << log)
+                .map(|group| {
+                    group
+                        .as_flattened()
+                        .iter()
+                        .zip(&weights)
+                        .map(|(&x, &w)| w.mul_base(F64(x)))
+                        .sum()
+                })
+                .collect()
+        };
+        let values = reference(&rows[..stride], ctx.block_log());
+        expected.add_scalars(&values);
+        assert_eq!(actual.into_proof(), expected.into_proof());
+        assert_eq!(claims.len(), values.len());
+        for (i, claim) in claims.into_iter().enumerate() {
+            let pcs::StackClaim::Point {
+                offset,
+                low_point,
+                value,
+            } = claim;
+            assert_eq!(offset, i << low.len());
+            assert_eq!(low_point, low);
+            assert_eq!(value, values[i]);
+        }
+        if let Some(log) = ctx.lane_log() {
+            coverage[1 + ctx.block_log() - log] = true;
+            assert_eq!(lanes, reference(&rows, log));
+        } else {
+            coverage[0] = true;
+            assert!(lanes.is_empty());
+        }
+    }
+    assert_eq!(coverage, [true; 3]);
+    Ok(())
 }
