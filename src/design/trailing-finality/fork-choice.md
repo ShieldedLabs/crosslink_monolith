@@ -12,12 +12,11 @@ A node keeps track of its best chain and the block it treats as final, $\mathsf{
 Zcash fork choice only to eligible chains that contain $\mathsf{fin}$. Two nodes that see the same
 chains in a different order can finalize different blocks and choose different best chains.
 
-A BFT decision never changes the best chain directly. It can change which block a fat pointer
-names, and so the candidate of a chain, below.
+Under F2, a BFT decision cannot directly change the best chain. A node waiting for a missing TFC
+can finish checking a block when the TFC arrives. If the chain becomes eligible, the node applies
+the same Zcash fork-choice rules to it.
 
-Proof of work keeps choosing the chain. The BFT chain only raises a floor, and only to blocks the
-node's own work-selected chain has buried $\sigma$ deep, so a decision never causes a switch. The
-node refuses any chain that would make it abandon a block it has reported as final, even if that
+The node refuses any chain that would make it abandon a block it has reported as final, even if that
 chain dominates and the node gives up its own liveness. While the BFT chain stalls, $\mathsf{fin}$
 stays where it is and Zcash fork choice continues above it.
 
