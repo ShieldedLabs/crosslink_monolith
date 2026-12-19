@@ -104,11 +104,15 @@ the cost of replacing ideal challenges with a hash transcript.
   [Blake3](Blake3.lean) proves the Clean full adder and ripple addition.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
-  each set bit of the key (`bitSums_eq`). The first two rounds use
-  eight-bit and six-bit keys respectively. `binary_round` proves the
-  interpolation for the latter. Summing gate weights by pairs of four-bit
-  patterns preserves the table dot product. `byte_round` combines three
-  lookups for the eight-call product. Both interpolation proofs assume
+  each set bit of the key (`bitSums_eq`). The first two rounds
+  share five-bit keys. `product_bit`, `woven` and `split_bits` check
+  products of XOR differences and their positions in the packed words.
+  `binary_round` proves the interpolation from three of those bits.
+  `product_bound` and `distinct_products` check the range and uniqueness of
+  nonzero unordered nibble pairs. `nibble_lookup` proves the weighted
+  table dot product including zero factors and both factor orders.
+  `byte_round` combines three lookups for the eight-call product.
+  Both interpolation proofs assume
   the keys represent the low, high and XOR evaluations. For rounds five
   and six, `weighted_bytes` proves that grouping weighted left inputs by
   bytes of the right input gives the direct product sum. `byte_sum` and
@@ -123,8 +127,10 @@ the cost of replacing ideal challenges with a hash transcript.
   including differences that span several packed words.
   `weighted_bytes_cover_all_keys_and_scalar_tails` exercises every
   right-input key, repeated values and incomplete batches of four gates.
-  `histogram_bits_include_each_weight_exactly_once` exercises each
-  possible six-bit and eight-bit key in isolation.
+  `five_bit_keys_cover_every_pair_in_every_position` and
+  `compact_nibble_table_covers_both_orders_and_zero` check all 256
+  input pairs. `histogram_bits_include_each_weight_exactly_once`
+  exercises all five-, six- and eight-bit keys in isolation.
   `Buckets.factored_coefficient` proves that splitting the selector into
   low and high tables gives the same coefficient sum at the flattened
   row indices. `Buckets.fold_value` checks the shared quadratic factor.

@@ -613,3 +613,44 @@ other phases. These runs do not measure full-size proving latency.
 ```sh
 ./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
 ```
+
+## Smaller BLAKE3 lookup tables
+
+The first two rounds share 16 histograms of 32 buckets instead of
+four of 256 and eight of 64. On AVX2 the bucket storage falls from
+48 to 16 KiB. Grouping unordered nonzero nibble pairs halves the
+bucket space in rounds three and four from 40 to 20 KiB.
+
+The [small proof run](../measurements/flat-tables-small.csv)
+used the same 32-pair procedure with `299ebe36` as reference.
+All 256 proofs verified with identical bytes for a given fixture.
+
+| Signatures | Reference hash | Compact hash | Reference prove | Compact prove | Faster proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 12.40 ms | 12.35 ms | 38.90 ms | 39.65 ms | 12/32 |
+| 16 | 23.55 ms | 23.50 ms | 70.70 ms | 70.20 ms | 18/32 |
+| 32 | 38.90 ms | 39.15 ms | 100.95 ms | 100.90 ms | 15/32 |
+| 64 | 67.75 ms | 66.55 ms | 184.85 ms | 182.80 ms | 23/32 |
+
+The effect on small proofs was mixed. The [synthetic comparison](../measurements/trace-tables.csv)
+at 574,464 independent BLAKE3 calls showed a more consistent effect.
+Both builds reused lane projections and released the BLAKE3 workspace
+between jobs. The reference and current modes each ran in eight fresh
+processes, three jobs per process, alternating order by pair.
+
+| Synthetic operation | Reference median | Compact median | Faster with compact tables |
+| --- | ---: | ---: | ---: |
+| First reduction | 950.04 ms | 925.39 ms | 6/8 |
+| Later reductions | 952.84 ms | 918.42 ms | 15/16 |
+| First commit, reduction and opening | 2,081.08 ms | 2,052.94 ms | 6/8 |
+| Later commits, reductions and openings | 1,970.65 ms | 1,946.22 ms | 12/16 |
+
+All 48 WHIR proofs verified at 303,688 bytes and matched along with
+their reduction diagnostics. Median process peak RSS was 4.25 GiB
+for both builds. The synthetic times exclude witness generation, the
+wiring sumcheck, signature and stake checks, and verification.
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
+./bench-geometry.py --reuse-lanes --reference "$REF_GEOMETRY" --passes 8 --repetitions 3
+```

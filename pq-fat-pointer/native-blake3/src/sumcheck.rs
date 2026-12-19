@@ -97,59 +97,52 @@ impl Bucket {
     }
 }
 
-// Accumulate both sets of keys while the circuit emits the gate inputs.
-// For 64 calls there are 32 adjacent pairs and 16 groups of four calls.
-struct Histograms {
-    first: [[Bucket; 256]; 4],
-    second: [[Bucket; 64]; 8],
-}
+// One five-bit key for each four calls. Bits 0 and 2 hold the two
+// adjacent-pair products. Bits 1, 3 and 4 are the low, high and mixed
+// products for the next round. The two rounds now share 16 KiB of
+// aligned buckets on AVX2.
+struct Histograms([[Bucket; 32]; 16]);
 
 impl Histograms {
     fn new() -> Self {
-        Self {
-            first: [[Bucket::default(); 256]; 4],
-            second: [[Bucket::default(); 64]; 8],
-        }
+        Self([[Bucket::default(); 32]; 16])
     }
 
     #[inline(always)]
     fn add(&mut self, x: u64, y: u64, w: F) {
-        // Compact the 32 adjacent-pair products into the low byte of
-        // each 16-bit lane. Each table holds eight binary products.
-        let m = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x5555_5555_5555_5555;
-        let m = (m | (m >> 1)) & 0x3333_3333_3333_3333;
-        let m = (m | (m >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
-        let m = m | (m >> 4);
-        for (k, b) in self.first.iter_mut().enumerate() {
-            b[usize::from((m >> (16 * k)) as u8)].add(w);
-        }
-
-        // Two diagonals and their mixed product per group. Pack the
-        // two triples in each byte into one six-bit histogram key.
+        let adjacent = (x ^ (x >> 1)) & (y ^ (y >> 1));
         let x = x ^ (x >> 2);
         let y = y ^ (y >> 2);
-        let diagonal = (x & y) & 0x3333_3333_3333_3333;
-        let mix = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x1111_1111_1111_1111;
-        let m = diagonal | (mix << 2);
-        for (bucket, byte) in self.second.iter_mut().zip(m.to_le_bytes()) {
-            let key = (byte & 7) | ((byte >> 1) & 56);
-            bucket[key as usize].add(w);
+        let diagonal = x & y;
+        let mix = (x ^ (x >> 1)) & (y ^ (y >> 1));
+        let packed = (adjacent & 0x5555_5555_5555_5555)
+            | ((diagonal & 0x1111_1111_1111_1111) << 1)
+            | ((diagonal & 0x2222_2222_2222_2222) << 2);
+        // Unpack alternate nibbles into bytes to make room for bit 4.
+        let low = (packed & 0x0f0f_0f0f_0f0f_0f0f) | ((mix & 0x0101_0101_0101_0101) << 4);
+        let high = ((packed >> 4) & 0x0f0f_0f0f_0f0f_0f0f) | (mix & 0x1010_1010_1010_1010);
+        for ((pair, a), b) in self
+            .0
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(low.to_le_bytes())
+            .zip(high.to_le_bytes())
+        {
+            pair[0][usize::from(a & 31)].add(w);
+            pair[1][usize::from(b & 31)].add(w);
         }
     }
 
     fn finish(mut self) -> PlaneSums {
         let mut first = [F::ZERO; 32];
         let mut products = [[F::ZERO; 3]; 16];
-        for (out, b) in first.as_chunks_mut::<8>().0.iter_mut().zip(&mut self.first) {
-            bit_sums(b, out);
-        }
-        for (out, b) in products
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(&mut self.second)
-        {
-            bit_sums(b, out.as_flattened_mut());
+        for (i, bins) in self.0.iter_mut().enumerate() {
+            let mut bits = [F::ZERO; 5];
+            bit_sums(bins, &mut bits);
+            first[2 * i] = bits[0];
+            first[2 * i + 1] = bits[2];
+            products[i] = [bits[1], bits[3], bits[4]];
         }
         PlaneSums { first, products }
     }
@@ -264,15 +257,38 @@ pub fn byte_tables(eq: &[F]) -> Vec<[F; 256]> {
         .collect()
 }
 
-// Two four-bit deltas fit in one byte. Group weights before field
-// multiplication. The same 256 products serve the entire round.
-fn nibble_products(prefix: &[F]) -> [F; 256] {
+// A pair containing zero contributes nothing. Multiplication commutes,
+// leaving 15*16/2 = 120 unordered nonzero pairs. Store row h at
+// h*(h-1)/2 + 1 through h*(h+1)/2. Reserve index 0 for all zero products.
+const PRODUCT_KEY: [u8; 256] = {
+    let mut index = [0; 256];
+    let mut h = 1;
+    while h <= 15 {
+        let mut l = 1;
+        while l <= h {
+            let key = (h * (h - 1) / 2 + l) as u8;
+            index[16 * h + l] = key;
+            index[16 * l + h] = key;
+            l += 1;
+        }
+        h += 1;
+    }
+    index
+};
+
+fn nibble_products(prefix: &[F]) -> [F; 128] {
     let eval = &byte_tables(&eq_table_serial(&prefix[..2]))[0];
-    core::array::from_fn(|i| eval[i & 15] * eval[i >> 4])
+    let mut table = [F::ZERO; 128];
+    for h in 1..16 {
+        for l in 1..=h {
+            table[usize::from(PRODUCT_KEY[16 * h + l])] = eval[l] * eval[h];
+        }
+    }
+    table
 }
 
 #[inline]
-fn bucket_sum(buckets: &[Bucket; 256], products: &[F; 256]) -> F {
+fn bucket_sum<const N: usize>(buckets: &[Bucket; N], products: &[F; N]) -> F {
     let mut sum = F192Unreduced::ZERO;
     for (&v, &p) in buckets.iter().zip(products) {
         sum ^= v.value.mul_unreduced(p);
@@ -286,10 +302,10 @@ fn bucket_sum(buckets: &[Bucket; 256], products: &[F; 256]) -> F {
 fn nibble_and_byte_sums(
     chunk: &[Pair],
     weights: &[F],
-    products: &[F; 256],
+    products: &[F; 128],
     shift: usize,
 ) -> [F; 5] {
-    let mut buckets = [[Bucket::default(); 256]; 5];
+    let mut buckets = [[Bucket::default(); 128]; 5];
     for (&[x, y], &w) in chunk.iter().zip(weights) {
         let x = x >> shift;
         let y = y >> shift;
@@ -300,7 +316,7 @@ fn nibble_and_byte_sums(
         let lo = (a & 15) | (b << 4);
         let hi = (a >> 4) | (b & 240);
         for (bucket, key) in buckets.iter_mut().zip([p, q, lo, hi, lo ^ hi]) {
-            bucket[key as usize].add(w);
+            bucket[usize::from(PRODUCT_KEY[usize::from(key)] & 127)].add(w);
         }
     }
     buckets.each_ref().map(|b| bucket_sum(b, products))
@@ -864,7 +880,7 @@ mod tests {
 
     #[test]
     fn histogram_bits_include_each_weight_exactly_once() {
-        for bits in [6, 8] {
+        for bits in [5, 6, 8] {
             for key in 0..1 << bits {
                 let mut buckets = vec![Bucket::default(); 1 << bits];
                 let weight = F::new(0x1234, key as u64, u64::MAX);
@@ -877,6 +893,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn five_bit_keys_cover_every_pair_in_every_position() {
+        // Each position sees all 256 pairs of four-bit patterns. Vary
+        // adjacent patterns too, to catch cross-nibble contamination.
+        for seed in 0..256u64 {
+            let key = |i: usize| (seed + 37 * i as u64) & 255;
+            let x = (0..16).fold(0, |a, i| a | ((key(i) & 15) << (4 * i)));
+            let y = (0..16).fold(0, |a, i| a | ((key(i) >> 4) << (4 * i)));
+            let w = F::new(0xdead_beef, seed, u64::MAX - seed);
+            let mut hist = Histograms::new();
+            hist.add(x, y, w);
+            let sums = hist.finish();
+            for i in 0..16 {
+                let a = key(i) & 15;
+                let b = key(i) >> 4;
+                let product = |mask: u64| {
+                    if (a & mask).count_ones() % 2 == 1 && (b & mask).count_ones() % 2 == 1 {
+                        w
+                    } else {
+                        F::ZERO
+                    }
+                };
+                assert_eq!(sums.first[2 * i], product(0b0011));
+                assert_eq!(sums.first[2 * i + 1], product(0b1100));
+                assert_eq!(
+                    sums.products[i],
+                    [product(0b0101), product(0b1010), product(0b1111)]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_nibble_table_covers_both_orders_and_zero() {
+        let mut seen = [false; 128];
+        let point = [F::new(1, 31, 47), F::new(3, 91, 11)];
+        let weights = eq_table_serial(&point);
+        let table = nibble_products(&point);
+        let eval = |bits: usize| -> F {
+            (0..4)
+                .filter(|&i| bits & (1 << i) != 0)
+                .map(|i| weights[i])
+                .sum()
+        };
+        for a in 0..16 {
+            for b in 0..16 {
+                let key = usize::from(PRODUCT_KEY[a + 16 * b]);
+                assert_eq!(key, usize::from(PRODUCT_KEY[b + 16 * a]));
+                assert_eq!(key == 0, a == 0 || b == 0);
+                assert_eq!(table[key], eval(a) * eval(b));
+                seen[key] = true;
+            }
+        }
+        assert!(seen[..=120].iter().all(|v| *v));
+        assert!(!seen[121..].iter().any(|v| *v));
     }
 
     #[test]

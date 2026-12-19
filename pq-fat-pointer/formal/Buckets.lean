@@ -62,19 +62,141 @@ theorem bitSums_eq (w : I → K) (n : ℕ) (key : I → Fin n → Bool) (i : Fin
       simp only [bitSums, Fin.cases_succ, merge]
       exact ih tail i
 
-def histogram (w : I → K) (key : I → Fin 256) (j : Fin 256) : K :=
+/-- The packed circuit computes binary products of two differences.
+Taking another difference in each input gives the mixed product. -/
+def delta (x : BitVec 64) (s : ℕ) := x ^^^ (x >>> s)
+
+theorem product_bit (x y : BitVec 64) (s j : ℕ) :
+    ((delta x s) &&& (delta y s)).getLsbD j =
+    ((x.getLsbD j ^^ x.getLsbD (s+j)) && (y.getLsbD j ^^ y.getLsbD (s+j))) := by
+  simp only [delta, BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_ushiftRight]
+
+/-- Interleave adjacent and diagonal products, then insert one mixed
+bit in each of the two keys produced per byte. -/
+def weave (a d : BitVec 64) : BitVec 64 :=
+  (a &&& 0x5555555555555555#64) |||
+  ((d &&& 0x1111111111111111#64) <<< 1) |||
+  ((d &&& 0x2222222222222222#64) <<< 2)
+
+def separate (z m : BitVec 64) : BitVec 64 × BitVec 64 :=
+  ((z &&& 0x0f0f0f0f0f0f0f0f#64) ||| ((m &&& 0x0101010101010101#64) <<< 4),
+   ((z >>> 4) &&& 0x0f0f0f0f0f0f0f0f#64) ||| (m &&& 0x1010101010101010#64))
+
+theorem woven (a d : BitVec 64) :
+    ∀ i : Fin 16, let j := 4*i.val
+    (weave a d).getLsbD j = a.getLsbD j ∧
+    (weave a d).getLsbD (j+1) = d.getLsbD j ∧
+    (weave a d).getLsbD (j+2) = a.getLsbD (j+2) ∧
+    (weave a d).getLsbD (j+3) = d.getLsbD (j+1) := by
+  simp +decide [Fin.forall_fin_succ, weave, BitVec.getLsbD_shiftLeft]
+
+theorem split_bits (z m : BitVec 64) :
+    ∀ i : Fin 8, let j := 8*i.val
+    (∀ k : Fin 4, (separate z m).1.getLsbD (j+k.val) = z.getLsbD (j+k.val) ∧
+        (separate z m).2.getLsbD (j+k.val) = z.getLsbD (j+4+k.val)) ∧
+    (separate z m).1.getLsbD (j+4) = m.getLsbD j ∧
+    (separate z m).2.getLsbD (j+4) = m.getLsbD (j+4) := by
+  simp +decide [Fin.forall_fin_succ, separate, BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_ushiftRight]
+def histogram {n : ℕ} (w : I → K) (key : I → Fin n) (j : Fin n) : K :=
   ∑ i, if key i = j then w i else 0
 
-def lookup (w : I → K) (key : I → Fin 256) (table : Fin 256 → K) : K :=
+def lookup {n : ℕ} (w : I → K) (key : I → Fin n) (table : Fin n → K) : K :=
   ∑ j, histogram w key j * table j
 
 /-- Weight accumulation followed by a table dot product is exact,
 including repeated keys and arbitrary weights. -/
-theorem lookup_eq (w : I → K) (key : I → Fin 256) (table : Fin 256 → K) :
+theorem lookup_eq {n : ℕ} (w : I → K) (key : I → Fin n) (table : Fin n → K) :
     lookup w key table = ∑ i, w i * table (key i) := by
   simp only [lookup, histogram, Finset.sum_mul, ite_mul, zero_mul]
   rw [Finset.sum_comm]
   simp
+
+/-- Nonzero nibble factors use the lower triangle, including its
+diagonal. Every pair with a zero factor shares the unused index zero. -/
+def triangularIndex (l h : ℕ) : ℕ := h * (h - 1) / 2 + l
+
+def productIndex (x y : Fin 16) : ℕ :=
+  if min x.val y.val = 0 then 0
+  else triangularIndex (min x.val y.val) (max x.val y.val)
+
+theorem product_bound : ∀ x y : Fin 16, productIndex x y ≤ 120 := by decide
+
+def productKey (x y : Fin 16) : Fin 128 :=
+  ⟨productIndex x y, Nat.lt_of_le_of_lt (product_bound x y) (by decide)⟩
+
+theorem key_symm (x y : Fin 16) : productKey x y = productKey y x := by
+  ext
+  simp [productKey, productIndex, Nat.min_comm x.val, Nat.max_comm x.val]
+
+private theorem triangle_row (l h : Fin 16) (pos : 0 < l) (le : l ≤ h) :
+    (productKey l h).val = triangularIndex l.val h.val := by
+  have hl : 0 < l.val := pos
+  have hh : l.val ≤ h.val := le
+  simp [productKey, productIndex, min_eq_left hh, max_eq_right hh, Nat.ne_of_gt hl]
+
+private theorem triangle_lt (a b c d : Fin 16) (ha : 0 < a) (hab : a ≤ b)
+    (hc : 0 < c) (hcd : c ≤ d) (hbd : b < d) : productKey a b < productKey c d := by
+  have upper : ∀ x y : Fin 16, x < y →
+      triangularIndex x.val x.val ≤ y.val * (y.val - 1) / 2 := by decide
+  have h := upper b d hbd
+  change (productKey a b).val < (productKey c d).val
+  rw [triangle_row a b ha hab, triangle_row c d hc hcd]
+  unfold triangularIndex at *
+  omega
+
+/-- The Rust table initialization makes exactly one write for each
+nonzero unordered pair. No two different sorted pairs share a slot. -/
+theorem distinct_products (a b c d : Fin 16) (ha : 0 < a) (hab : a ≤ b)
+    (hc : 0 < c) (hcd : c ≤ d) (e : productKey a b = productKey c d) : a = c ∧ b = d := by
+  rcases lt_trichotomy b d with h | h | h
+  · exact False.elim ((triangle_lt a b c d ha hab hc hcd h).ne e)
+  · subst d
+    have v := congrArg Fin.val e
+    rw [triangle_row a b ha hab, triangle_row c b hc hcd] at v
+    unfold triangularIndex at v
+    exact ⟨Fin.ext (Nat.add_left_cancel v), rfl⟩
+  · exact False.elim ((triangle_lt c d a b hc hcd ha hab h).ne e.symm)
+
+/-- Model writing each sorted, nonzero product into a zero table. -/
+def productTable (v : Fin 16 → K) (k : Fin 128) : K :=
+  ∑ h : Fin 16, ∑ l : Fin 16,
+    if 0 < l ∧ l ≤ h ∧ productKey l h = k then v l * v h else 0
+
+private theorem sorted_product (v : Fin 16 → K) (zero : v 0 = 0)
+    (x y : Fin 16) (le : x ≤ y) :
+    productTable v (productKey x y) = v x * v y := by
+  by_cases e : x = 0
+  · subst x
+    have none (l h : Fin 16) : ¬ (0 < l ∧ l ≤ h ∧ productKey l h = productKey 0 y) := by
+      rintro ⟨hl, hh, eq⟩
+      have key0 : (productKey 0 y).val = 0 := by simp [productKey, productIndex]
+      have he := congrArg Fin.val eq
+      rw [triangle_row l h hl hh, key0] at he
+      unfold triangularIndex at he
+      omega
+    simp [productTable, none, zero]
+  · have pos : 0 < x := by omega
+    have slot (l h : Fin 16) : (0 < l ∧ l ≤ h ∧ productKey l h = productKey x y) ↔
+        h = y ∧ l = x := by
+      constructor
+      · rintro ⟨hl, hh, eq⟩
+        exact (distinct_products l h x y hl hh pos le eq).symm
+      · rintro ⟨rfl, rfl⟩
+        exact ⟨pos, le, rfl⟩
+    simp only [productTable, slot, ite_and]
+    simp
+
+theorem nibble_lookup (v : Fin 16 → K) (zero : v 0 = 0) (w : I → K)
+    (x y : I → Fin 16) :
+    lookup w (fun i => productKey (x i) (y i)) (productTable v) =
+      ∑ i, w i * (v (x i) * v (y i)) := by
+  rw [lookup_eq]
+  apply Finset.sum_congr rfl
+  intro i _
+  rcases le_total (x i) (y i) with h | h
+  · rw [sorted_product v zero _ _ h]
+  · rw [key_symm, sorted_product v zero _ _ h, mul_comm (v (y i))]
 
 /-- Multiply each weight by the first input, then group the resulting
 values by each byte of the second input. The sum of the table dot
@@ -143,19 +265,18 @@ theorem combine_products (two : (1 : K)+1 = 0) (a b x y w : I → K) (t : K) :
   unfold step
   ring
 
-/-- Round one uses three bit positions of a six-bit histogram key.
-The premises describe the two diagonal products and the XOR product
-for one of the two adjacent groups of four calls. -/
+/-- The two diagonal products and the XOR product share three
+positions of a five-bit key with both adjacent-pair products. -/
 theorem binary_round (two : (1 : K)+1 = 0) (a b x y w : I → K)
-    (key : I → Fin 6 → Bool) (lo hi mix : Fin 6)
+    (key : I → Fin 5 → Bool) (lo hi mix : Fin 5)
     (low : ∀ i, (if key i lo then (1 : K) else 0) = a i * x i)
     (high : ∀ i, (if key i hi then (1 : K) else 0) = b i * y i)
     (mixed : ∀ i, (if key i mix then (1 : K) else 0) = (a i+b i) * (x i+y i)) (t : K) :
-    let s := bitSums 6 (fun k => ∑ j, if key j = k then w j else 0)
+    let s := bitSums 5 (fun k => ∑ j, if key j = k then w j else 0)
     s lo + t*(s lo + s hi + (1+t)*s mix) =
       ∑ i, w i * ((a i+t*(a i+b i))*(x i+t*(x i+y i))) := by
-  have select (bit : Fin 6) :
-      bitSums 6 (fun k => ∑ j, if key j = k then w j else 0) bit =
+  have select (bit : Fin 5) :
+      bitSums 5 (fun k => ∑ j, if key j = k then w j else 0) bit =
         ∑ i, w i * (if key i bit then 1 else 0) := by
     rw [bitSums_eq]
     simp [mul_ite]
@@ -166,7 +287,7 @@ theorem binary_round (two : (1 : K)+1 = 0) (a b x y w : I → K)
 their bitwise XOR in both operands. In the binary field the third
 evaluation is the sum of the other two for each operand. -/
 theorem byte_round (two : (1 : K)+1 = 0)
-    (a b x y w : I → K) (lo hi mix : I → Fin 256) (table : Fin 256 → K)
+    (a b x y w : I → K) (lo hi mix : I → Fin 128) (table : Fin 128 → K)
     (low : ∀ i, table (lo i) = a i * x i)
     (high : ∀ i, table (hi i) = b i * y i)
     (mixed : ∀ i, table (mix i) = (a i+b i) * (x i+y i)) (t : K) :

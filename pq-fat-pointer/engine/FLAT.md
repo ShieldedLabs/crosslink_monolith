@@ -88,9 +88,13 @@ witness, challenges, commitment and proof.
    carry and output equations. The IV uses the multilinear extension
    of the active-row indicator so padding rows can be zero. In the
    first two rounds, the circuit builds histograms as it emits bit
-   planes for groups of 64 calls. Collapsing a histogram one bit at a
-   time gives the weighted binary products. Rounds three and four share
-   a scan over each group of 16 calls and a 256-entry product table.
+   planes for groups of 64 calls. One five-bit key per four calls
+   describes two adjacent products, two diagonals and their mixed
+   product. Collapsing the histogram one bit at a time gives all
+   five weighted sums. Rounds three and four share a scan over each
+   group of 16 calls. Both use a 128-entry product table. Pairs with
+   a zero factor map to index zero. The other pairs use 120 slots,
+   since swapping two factors preserves their product.
    For each pair of rounds, the second interpolation waits until the
    transcript binds the first round's message and samples its challenge.
    Rounds five and six multiply four gate weights at a time by the left
