@@ -7,13 +7,59 @@ public import Mathlib.Logic.Equiv.Fin.Basic
 @[expose] public section
 
 /-! Algebra for packed differences and the factored selector in
-native-blake3/src/sumcheck.rs. A key represents two four-bit patterns.
-An entry holds the product of their two multilinear evaluations.
-The layout of the bits inside the machine word is checked separately
-against a direct evaluator in the Rust tests. -/
+native-blake3/src/sumcheck.rs. The first two rounds use the bits of a
+histogram key as binary products. For the next two, each key represents
+two four-bit patterns, and each table entry holds the product of their
+multilinear evaluations. The Rust tests check the machine-word layout
+against a direct evaluator. -/
 namespace FatPointer.Buckets
 open LinkSumcheck
 variable {K I : Type} [Field K] [Fintype I]
+
+/-- Keys here are written most significant bit first. At each step of
+`bit_sums` the upper half contributes the next answer. The two halves
+then collapse into a histogram indexed by the remaining bits. -/
+def bitSums : (n : ℕ) → ((Fin n → Bool) → K) → Fin n → K
+  | 0, _, i => Fin.elim0 i
+  | n + 1, h, i => Fin.cases
+      (∑ j : Fin n → Bool, h (Fin.cases true j))
+      (bitSums n fun j => h (Fin.cases false j) + h (Fin.cases true j)) i
+
+theorem bitSums_eq (w : I → K) (n : ℕ) (key : I → Fin n → Bool) (i : Fin n) :
+    bitSums n (fun k => ∑ j, if key j = k then w j else 0) i =
+      ∑ j, if key j i then w j else 0 := by
+  induction n with
+  | zero => exact Fin.elim0 i
+  | succ n ih =>
+    let tail (j : I) (k : Fin n) := key j k.succ
+    have split (j : I) (b : Bool) (k : Fin n → Bool) :
+        key j = Fin.cases b k ↔ key j 0 = b ∧ tail j = k := by
+      constructor
+      · intro h
+        simp [tail, h]
+      · rintro ⟨h0, ht⟩
+        funext r
+        cases r using Fin.cases with
+        | zero => simpa using h0
+        | succ s => simpa [tail] using congrFun ht s
+    cases i using Fin.cases with
+    | zero =>
+      simp only [bitSums, Fin.cases_zero, split]
+      rw [Finset.sum_comm]
+      apply Finset.sum_congr rfl
+      intro j _
+      cases key j 0 <;> simp
+    | succ i =>
+      have merge (k : Fin n → Bool) :
+          (∑ j, if key j = Fin.cases false k then w j else 0) +
+          (∑ j, if key j = Fin.cases true k then w j else 0) =
+          ∑ j, if tail j = k then w j else 0 := by
+        rw [← Finset.sum_add_distrib]
+        apply Finset.sum_congr rfl
+        intro j _
+        cases h : key j 0 <;> simp [split, h]
+      simp only [bitSums, Fin.cases_succ, merge]
+      exact ih tail i
 
 def histogram (w : I → K) (key : I → Fin 256) (j : Fin 256) : K :=
   ∑ i, if key i = j then w i else 0
@@ -29,6 +75,41 @@ theorem lookup_eq (w : I → K) (key : I → Fin 256) (table : Fin 256 → K) :
   rw [Finset.sum_comm]
   simp
 
+/-- Both scans can compute the three sums without knowing the next
+challenge. Interpolating after the challenge gives the same product
+as folding each gate's two inputs first. -/
+theorem combine_products (two : (1 : K)+1 = 0) (a b x y w : I → K) (t : K) :
+    let l := ∑ i, w i * (a i * x i)
+    let h := ∑ i, w i * (b i * y i)
+    let m := ∑ i, w i * ((a i + b i) * (x i + y i))
+    l + t*(l + h + (1+t)*m) =
+      ∑ i, w i * ((a i+t*(a i+b i))*(x i+t*(x i+y i))) := by
+  simp only [Finset.mul_sum, ← Finset.sum_add_distrib]
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [← fold_product two]
+  unfold step
+  ring
+
+/-- Round one uses three bit positions of a six-bit histogram key.
+The premises describe the two diagonal products and the XOR product
+for one of the two adjacent groups of four calls. -/
+theorem binary_round (two : (1 : K)+1 = 0) (a b x y w : I → K)
+    (key : I → Fin 6 → Bool) (lo hi mix : Fin 6)
+    (low : ∀ i, (if key i lo then (1 : K) else 0) = a i * x i)
+    (high : ∀ i, (if key i hi then (1 : K) else 0) = b i * y i)
+    (mixed : ∀ i, (if key i mix then (1 : K) else 0) = (a i+b i) * (x i+y i)) (t : K) :
+    let s := bitSums 6 (fun k => ∑ j, if key j = k then w j else 0)
+    s lo + t*(s lo + s hi + (1+t)*s mix) =
+      ∑ i, w i * ((a i+t*(a i+b i))*(x i+t*(x i+y i))) := by
+  have select (bit : Fin 6) :
+      bitSums 6 (fun k => ∑ j, if key j = k then w j else 0) bit =
+        ∑ i, w i * (if key i bit then 1 else 0) := by
+    rw [bitSums_eq]
+    simp [mul_ite]
+  simp only [select, low, high, mixed]
+  exact combine_products two a b x y w t
+
 /-- The three lookup keys denote the low nibble, high nibble and
 their bitwise XOR in both operands. In the binary field the third
 evaluation is the sum of the other two for each operand. -/
@@ -42,12 +123,8 @@ theorem byte_round (two : (1 : K)+1 = 0)
     let m := lookup w mix table
     l + t*(l + h + (1+t)*m) =
       ∑ i, w i * ((a i+t*(a i+b i))*(x i+t*(x i+y i))) := by
-  simp only [lookup_eq, low, high, mixed, Finset.mul_sum, ← Finset.sum_add_distrib]
-  apply Finset.sum_congr rfl
-  intro i _
-  rw [← fold_product two]
-  unfold step
-  ring
+  simp only [lookup_eq, low, high, mixed]
+  exact combine_products two a b x y w t
 
 /-- Each of the three coefficient sums can use one low-coordinate
 table per tile. The flattened index is the low position plus the tile

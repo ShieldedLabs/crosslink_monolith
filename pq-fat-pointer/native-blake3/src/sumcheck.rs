@@ -66,7 +66,91 @@ impl Reduction {
 // A column of each triple holds one bit per call. The Boolean circuit runs
 // on 64 calls at a time and its largest intermediate stays packed.
 type Pair = [u64; 2];
-type Planes = Vec<Vec<Pair>>;
+
+struct Plane {
+    pairs: Vec<Pair>,
+    first: [F; 32],
+    // Low, high and mixed products for the next interpolation. Round
+    // two reuses the first four slots after round one has consumed them.
+    products: [[F; 3]; 16],
+}
+
+// Accumulate both sets of keys while the circuit emits the gate inputs.
+// For 64 calls there are 32 adjacent pairs and 16 groups of four calls.
+struct Histograms {
+    first: [[F; 256]; 4],
+    second: [[F; 64]; 8],
+}
+
+impl Histograms {
+    fn new() -> Self {
+        Self {
+            first: [[F::ZERO; 256]; 4],
+            second: [[F::ZERO; 64]; 8],
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, x: u64, y: u64, w: F) {
+        // Compact the 32 adjacent-pair products into the low byte of
+        // each 16-bit lane. Each table holds eight binary products.
+        let m = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x5555_5555_5555_5555;
+        let m = (m | (m >> 1)) & 0x3333_3333_3333_3333;
+        let m = (m | (m >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+        let m = m | (m >> 4);
+        for (k, b) in self.first.iter_mut().enumerate() {
+            b[usize::from((m >> (16 * k)) as u8)] += w;
+        }
+
+        // Two diagonals and their mixed product per group. Pack the
+        // two triples in each byte into one six-bit histogram key.
+        let x = x ^ (x >> 2);
+        let y = y ^ (y >> 2);
+        let diagonal = (x & y) & 0x3333_3333_3333_3333;
+        let mix = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x1111_1111_1111_1111;
+        let m = diagonal | (mix << 2);
+        for (bucket, byte) in self.second.iter_mut().zip(m.to_le_bytes()) {
+            let key = (byte & 7) | ((byte >> 1) & 56);
+            bucket[key as usize] += w;
+        }
+    }
+
+    fn finish(mut self, pairs: Vec<Pair>) -> Plane {
+        let mut first = [F::ZERO; 32];
+        let mut products = [[F::ZERO; 3]; 16];
+        for (out, b) in first.as_chunks_mut::<8>().0.iter_mut().zip(&mut self.first) {
+            bit_sums(b, out);
+        }
+        for (out, b) in products
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(&mut self.second)
+        {
+            bit_sums(b, out.as_flattened_mut());
+        }
+        Plane {
+            pairs,
+            first,
+            products,
+        }
+    }
+}
+
+// Return the sum of weights with each key bit set. At every step the
+// upper half selects that bit, then adding it into the lower half
+// marginalizes the bit for the remaining sums.
+fn bit_sums(buckets: &mut [F], out: &mut [F]) {
+    debug_assert_eq!(buckets.len(), 1 << out.len());
+    for (i, x) in out.iter_mut().enumerate().rev() {
+        let (lo, hi) = buckets[..(2 << i)].split_at_mut(1 << i);
+        *x = F::ZERO;
+        for (a, &w) in lo.iter_mut().zip(hi.iter()) {
+            *x += w;
+            *a += w;
+        }
+    }
+}
 
 // Swap one row and column index bit per stage. After all six stages
 // column j holds bit j of each input word, in original lane order.
@@ -95,7 +179,8 @@ fn planes(
     active: usize,
     call_log: usize,
     zero_pad: bool,
-) -> Planes {
+    weights: &[F],
+) -> Vec<Plane> {
     let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
     (0..chunks)
         .into_par_iter()
@@ -112,14 +197,16 @@ fn planes(
                 } else {
                     u64::MAX
                 };
-                let mut pairs = Vec::with_capacity(CARRY_BITS);
+                let mut hist = Histograms::new();
+                let mut pairs = vec![[0u64; 2]; CARRY_BITS];
                 for_each_wire(bits, mask, |i, g| {
                     debug_assert_eq!(g.x & g.y, g.z);
                     if i < CARRY_BITS {
-                        pairs.push([g.x, g.y]);
+                        pairs[i] = [g.x, g.y];
+                        hist.add(g.x, g.y, weights[i]);
                     }
                 });
-                pairs
+                hist.finish(pairs)
             },
         )
         .collect()
@@ -141,61 +228,6 @@ pub fn byte_tables(eq: &[F]) -> Vec<[F; 256]> {
         .collect()
 }
 
-// In round zero the products are bits. A single pass over 64 packed
-// calls gives 32 pair differences. Accumulate eight 4-bit histograms
-// instead of scanning the entire gate table 32 times.
-fn first_round(chunk: &[Pair], weights: &[F], output: &mut [F]) {
-    let mut buckets = [[F::ZERO; 16]; 8];
-    for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let m = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x5555_5555_5555_5555;
-        let m = (m | (m >> 1)) & 0x3333_3333_3333_3333;
-        let m = (m | (m >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
-        for (t, b) in buckets.iter_mut().zip(m.to_le_bytes()) {
-            t[usize::from(b & 15)] += w;
-        }
-    }
-    for (dst, b) in output.as_chunks_mut::<4>().0.iter_mut().zip(&buckets) {
-        for (i, d) in dst.iter_mut().enumerate() {
-            *d = b
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| j & (1 << i) != 0)
-                .map(|(_, w)| *w)
-                .sum();
-        }
-    }
-}
-
-// In round one each side has two bits. Recover the cross term by
-// polarization. Three binary products per pair fit into each nibble.
-fn second_round(chunk: &[Pair], weights: &[F], t: F, output: &mut [F]) {
-    let mut buckets = [[F::ZERO; 64]; 8];
-    for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let x = x ^ (x >> 2);
-        let y = y ^ (y >> 2);
-        let diagonal = (x & y) & 0x3333_3333_3333_3333;
-        let mix = ((x ^ (x >> 1)) & (y ^ (y >> 1))) & 0x1111_1111_1111_1111;
-        let m = diagonal | (mix << 2);
-        for (bucket, byte) in buckets.iter_mut().zip(m.to_le_bytes()) {
-            let key = (byte & 7) | ((byte >> 1) & 56);
-            bucket[key as usize] += w;
-        }
-    }
-    for (dst, bucket) in output.as_chunks_mut::<2>().0.iter_mut().zip(&buckets) {
-        let mut sums = [[F::ZERO; 8]; 2];
-        for (i, &v) in bucket.iter().enumerate() {
-            sums[0][i & 7] += v;
-            sums[1][i >> 3] += v;
-        }
-        for (v, s) in dst.iter_mut().zip(sums) {
-            let a = s[1] + s[3] + s[5] + s[7];
-            let b = s[2] + s[3] + s[6] + s[7];
-            let c = s[4] + s[5] + s[6] + s[7];
-            *v = a + t * (a + b + (F::ONE + t) * c);
-        }
-    }
-}
-
 // Two four-bit deltas fit in one byte. Group weights before field
 // multiplication. The same 256 products serve the entire round.
 fn nibble_products(prefix: &[F]) -> [F; 256] {
@@ -212,40 +244,63 @@ fn bucket_sum(buckets: &[F; 256], products: &[F; 256]) -> F {
     sum.reduce()
 }
 
-fn nibble_round(chunk: &[Pair], weights: &[F], products: &[F; 256], dst: &mut [F]) {
-    // Four tables per pass keep all writes within 24 KiB.
-    for (half, output) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let mut buckets = [[F::ZERO; 256]; 4];
-        for (&[x, y], &w) in chunk.iter().zip(weights) {
-            let a = (x ^ (x >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
-            let b = (y ^ (y << 4)) & 0xf0f0_f0f0_f0f0_f0f0;
-            let keys = ((a | b) >> (32 * half)) as u32;
-            for (bucket, key) in buckets.iter_mut().zip(keys.to_le_bytes()) {
-                bucket[key as usize] += w;
-            }
-        }
-        for (v, bucket) in output.iter_mut().zip(&buckets) {
-            *v = bucket_sum(bucket, products);
-        }
-    }
-}
-
-fn byte_round(chunk: &[Pair], weights: &[F], products: &[F; 256], shift: usize, t: F) -> F {
-    // Interpolate the two nibbles. In characteristic two the product
-    // equals lo + t*(lo + hi + (1+t)*mixed), where mixed multiplies
-    // the XORs of the two halves of each operand.
-    let mut buckets = [[F::ZERO; 256]; 3];
+// The first two keys multiply four-bit deltas for round two. In the
+// same 16 calls, the last three keys split the eight-bit deltas for
+// round three into two halves and their XOR. All use the same table.
+fn nibble_and_byte_sums(
+    chunk: &[Pair],
+    weights: &[F],
+    products: &[F; 256],
+    shift: usize,
+) -> [F; 5] {
+    let mut buckets = [[F::ZERO; 256]; 5];
     for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let a = ((x ^ (x >> 8)) >> shift) as u8;
-        let b = ((y ^ (y >> 8)) >> shift) as u8;
+        let x = x >> shift;
+        let y = y >> shift;
+        let keys = ((x ^ (x >> 4)) & 0x0f0f) | ((y ^ (y << 4)) & 0xf0f0);
+        let [p, q] = (keys as u16).to_le_bytes();
+        let a = (x ^ (x >> 8)) as u8;
+        let b = (y ^ (y >> 8)) as u8;
         let lo = (a & 15) | (b << 4);
         let hi = (a >> 4) | (b & 240);
-        buckets[0][lo as usize] += w;
-        buckets[1][hi as usize] += w;
-        buckets[2][(lo ^ hi) as usize] += w;
+        for (bucket, key) in buckets.iter_mut().zip([p, q, lo, hi, lo ^ hi]) {
+            bucket[key as usize] += w;
+        }
     }
-    let [lo, hi, mixed] = buckets.each_ref().map(|b| bucket_sum(b, products));
-    lo + t * (lo + hi + (F::ONE + t) * mixed)
+    buckets.each_ref().map(|b| bucket_sum(b, products))
+}
+
+// Only accumulate challenge-independent terms in advance. The next
+// challenge is sampled from the transcript after binding each message.
+fn early_curvature(columns: &mut [Plane], weights: &[F], prefix: &[F], pairs: usize) -> Vec<F> {
+    let mut out = vec![F::ZERO; pairs];
+    let products = (prefix.len() == 2).then(|| nibble_products(prefix));
+    out.par_chunks_exact_mut(32 >> prefix.len())
+        .zip(columns)
+        .with_min_len(if prefix.len() == 2 { 1 } else { 8 })
+        .for_each(|(dst, column)| {
+            match prefix {
+                [] => dst.copy_from_slice(&column.first),
+                [_, _] => {
+                    let products = products.as_ref().unwrap();
+                    for (i, v) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let [p, q, a, b, c] =
+                            nibble_and_byte_sums(&column.pairs, weights, products, 16 * i);
+                        *v = [p, q];
+                        column.products[i] = [a, b, c];
+                    }
+                }
+                [t] | [_, _, t] => {
+                    // In characteristic two, the folded product is
+                    // lo + t*(lo + hi + (1+t)*mixed).
+                    for (v, &[lo, hi, mixed]) in dst.iter_mut().zip(&column.products) {
+                        *v = lo + *t * (lo + hi + (F::ONE + *t) * mixed);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        });
+    out
 }
 
 // Once the difference spans 16 or 32 calls, evaluate both factors
@@ -287,35 +342,6 @@ fn packed_products<const N: usize>(
 // Only the quadratic part D needs fresh products. The linear z terms
 // have zero second difference, including the final output relations.
 fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: usize) -> Vec<F> {
-    if prefix.len() <= 1 {
-        let mut out = vec![F::ZERO; pairs];
-        out.par_chunks_exact_mut(32 >> prefix.len())
-            .zip(&p[..active.div_ceil(64).min(p.len())])
-            .for_each(|(dst, chunk)| match prefix {
-                [] => first_round(chunk, weights, dst),
-                [t] => second_round(chunk, weights, *t, dst),
-                _ => unreachable!(),
-            });
-        return out;
-    }
-    if prefix.len() == 2 || prefix.len() == 3 {
-        let products = nibble_products(prefix);
-        let mut out = vec![F::ZERO; pairs];
-        let used = active.div_ceil(64).min(p.len());
-        if prefix.len() == 2 {
-            out.par_chunks_exact_mut(8)
-                .zip(&p[..used])
-                .for_each(|(dst, chunk)| nibble_round(chunk, weights, &products, dst));
-        } else {
-            out.par_iter_mut()
-                .take(used * 4)
-                .enumerate()
-                .for_each(|(i, dst)| {
-                    *dst = byte_round(p[i / 4], weights, &products, 16 * (i % 4), prefix[2])
-                });
-        }
-        return out;
-    }
     let eq = eq_table_serial(prefix);
     let width = eq.len();
     let tables = byte_tables(&eq);
@@ -544,13 +570,19 @@ pub(super) fn prove_inner(
 ) -> Result<Reduced> {
     let zero_pad = block_log.is_some();
 
-    let mut columns = planes(&read, active, call_log, zero_pad);
     let zeros = vec![[0, 0]; CARRY_BITS];
     let mut dense = Vec::new();
     let mut blocks = Vec::new();
     let mut reduction = Reduction::new(
         challenge(&[]),
         (0..call_log).map(|_| challenge(&[])).collect(),
+    );
+    let mut columns = planes(
+        &read,
+        active,
+        call_log,
+        zero_pad,
+        &reduction.weights[..CARRY_BITS],
     );
     // The witness builder checks all Boolean rows. Each starts at zero.
     let mut values = Vec::new();
@@ -564,8 +596,15 @@ pub(super) fn prove_inner(
             blocks = dense.clone();
         }
         let pairs = 1 << (call_log - i - 1);
-        let mut d = if dense.is_empty() {
-            let mut p: Vec<_> = columns.iter().map(Vec::as_slice).collect();
+        let mut d = if i < 4 {
+            early_curvature(
+                &mut columns,
+                &reduction.weights[..CARRY_BITS],
+                &reduction.point,
+                pairs,
+            )
+        } else if dense.is_empty() {
+            let mut p: Vec<_> = columns.iter().map(|c| c.pairs.as_slice()).collect();
             let pad = if zero_pad {
                 zeros.as_slice()
             } else {
@@ -715,6 +754,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn histogram_bits_include_each_weight_exactly_once() {
+        for bits in [6, 8] {
+            for key in 0..1 << bits {
+                let mut buckets = vec![F::ZERO; 1 << bits];
+                let weight = F::new(0x1234, key as u64, u64::MAX);
+                buckets[key] = weight;
+                let mut sums = vec![F::ONE; bits];
+                bit_sums(&mut buckets, &mut sums);
+                for (i, v) in sums.into_iter().enumerate() {
+                    let expected = if key & (1 << i) == 0 { F::ZERO } else { weight };
+                    assert_eq!(v, expected, "bits={bits} key={key} bit={i}");
+                }
+            }
+        }
+    }
+
     // Independent direct dot products on the original Boolean planes.
     // Exercise all offsets within each u64, including a partially filled
     // chunk and striping across gates in the last 16/32-lane rounds.
@@ -734,7 +790,7 @@ mod tests {
         let mut scalar = || F::new(random(), random(), random());
         let weights: Vec<_> = (0..gates).map(|_| scalar()).collect();
         let point: Vec<_> = (0..5).map(|_| scalar()).collect();
-        for active in [561usize, 1024] {
+        for active in [1usize, 63, 64, 65, 561, 1024] {
             let mut masked = data.clone();
             for (i, chunk) in masked.iter_mut().enumerate() {
                 let used = active.saturating_sub(i * 64).min(64);
@@ -745,12 +801,27 @@ mod tests {
                 }
             }
             let planes: Vec<_> = masked.iter().map(Vec::as_slice).collect();
+            let mut packed: Vec<_> = masked
+                .iter()
+                .take(active.div_ceil(64))
+                .map(|chunk| {
+                    let mut hist = Histograms::new();
+                    for (&[x, y], &w) in chunk.iter().zip(&weights) {
+                        hist.add(x, y, w);
+                    }
+                    hist.finish(chunk.clone())
+                })
+                .collect();
             for depth in 0..=5 {
                 let prefix = &point[..depth];
                 let eq = eq_table_serial(prefix);
                 let width = eq.len();
                 let pairs = 512 / width;
-                let out = curvature(&planes, &weights, prefix, pairs, active + 1);
+                let out = if depth < 4 {
+                    early_curvature(&mut packed, &weights, prefix, pairs)
+                } else {
+                    curvature(&planes, &weights, prefix, pairs, active + 1)
+                };
                 for (i, &actual) in out.iter().enumerate() {
                     let offset = i * 2 * width;
                     let eval = |bits: u64| -> F {

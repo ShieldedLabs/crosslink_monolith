@@ -82,12 +82,18 @@ the cost of replacing ideal challenges with a hash transcript.
   reconstruct every 128-bit input and produce the prescribed 64 digits.
   [Wots](Wots.lean) proves the 89-step schedule preserves endpoints.
   [Blake3](Blake3.lean) proves the Clean full adder and ripple addition.
-* [Buckets](Buckets.lean) proves that summing gate weights by four-bit
-  patterns preserves the table dot product. Three such lookups give the
-  eight-call product by interpolation, assuming the keys represent the
-  low, high and XOR evaluations. The Rust test
+* [Buckets](Buckets.lean) proves that collapsing a histogram by adding
+  its upper half into its lower half recovers the sum of weights for
+  each set bit of the key (`bitSums_eq`). The first two rounds use
+  eight-bit and six-bit keys respectively. `binary_round` proves the
+  interpolation for the latter. Summing gate weights by pairs of four-bit
+  patterns preserves the table dot product. `byte_round` combines three
+  lookups for the eight-call product. Both interpolation proofs assume
+  the keys represent the low, high and XOR evaluations. The Rust test
   `packed_rounds_match_direct_products` checks the machine-word operations
   on padded and unpadded inputs against direct sums for the first six rounds.
+  `histogram_bits_include_each_weight_exactly_once` exercises each
+  possible six-bit and eight-bit key in isolation.
   `Buckets.factored_coefficient` proves that splitting the selector into
   low and high tables gives the same coefficient sum at the flattened
   row indices. `Buckets.fold_value` checks the shared quadratic factor.

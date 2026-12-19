@@ -33,6 +33,27 @@ profiles and the memory tradeoff. [Formal results](../formal/SECURITY.md)
 cover admission, wiring, the interactive link check and its assumptions.
 The verifier rejects duplicate wiring destinations using a per-row bitmask.
 
+### Prove several votes in one process
+
+For a stream of independent votes, call `flat::prove_at` once per batch
+in the same process. The CLI can process a list of batches in order.
+For example, given two batches and unused output paths, run
+
+```sh
+target/release/crosslink-engine flat prove-many a.batch a.proof b.batch b.proof
+```
+
+Each job reads its own batch, starts a fresh transcript, checks the
+result and writes one proof. A failed job stops the list. Earlier
+proofs stay on disk. This command requires new output files so one
+job cannot overwrite a later input. Use the optional `--log-inv-rate`
+before `flat` to select a common profile for all jobs. To combine
+separate proofs, use [merge](MERGE.md).
+
+The worker pools and jemalloc cache survive between jobs. The cache
+can hold the process's peak memory until exit. The prover keeps no
+table of prior statements, signatures or proofs for reuse.
+
 ## What the verifier checks
 
 1. The caller supplies the expected vote, seat count, ordered roster
@@ -59,8 +80,13 @@ The verifier rejects duplicate wiring destinations using a per-row bitmask.
 4. The [call sumcheck](../native-blake3/src/sumcheck.rs) checks the
    carry and output equations. The IV uses the multilinear extension
    of the active-row indicator so padding rows can be zero. In the
-   first four rounds, histograms combine random weights for equal bit
-   patterns. Rounds five and six process four independent gates together.
+   first two rounds, the circuit builds histograms as it emits bit
+   planes for groups of 64 calls. Collapsing a histogram one bit at a
+   time gives the weighted binary products. Rounds three and four share
+   a scan over each group of 16 calls and a 256-entry product table.
+   For each pair of rounds, the second interpolation waits until the
+   transcript binds the first round's message and samples its challenge.
+   Rounds five and six process four independent gates together.
    The prover splits the selector after at most ten coordinates. Each
    worker sums a tile against the same low-coordinate weights, then
    multiplies the partial sums by the weight of that tile. This gives

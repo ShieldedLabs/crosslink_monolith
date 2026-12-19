@@ -213,18 +213,24 @@ pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
     prove_calls(s, proof, calls, start, rate)
 }
 
-// Small buffers benefit from touching the pages before starting the
-// workers. For larger buffers request zeroed pages directly so each
-// worker can first touch the portion it fills.
-const ZEROED_BYTES: usize = 32 << 20;
+const PREFAULT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
+const ZEROED_BYTES: usize = if PREFAULT { 4 << 20 } else { 32 << 20 };
 
-fn witness_stack(words: usize) -> Vec<F64> {
+// The witness and wiring folds both rely on the inactive tail being zero.
+// For medium buffers, touch a word per 2 MiB region before workers fill
+// multiple strips at once. On larger buffers the extra pass stops paying
+// for itself. Correctness is independent of the OS page size.
+fn zeroed_words(words: usize) -> Vec<F64> {
     if words < ZEROED_BYTES / size_of::<F64>() {
-        vec![F64::ZERO; words]
-    } else {
-        // Rust can collect the transparent wrappers in the same allocation.
-        vec![0u64; words].into_iter().map(F64).collect()
+        return vec![F64::ZERO; words];
     }
+    // Rust can collect the transparent wrappers in the same allocation.
+    let mut data: Vec<_> = vec![0u64; words].into_iter().map(F64).collect();
+    if PREFAULT && words <= (256 << 20) / size_of::<F64>() {
+        data.par_chunks_mut((2 << 20) / size_of::<F64>())
+            .for_each(|region| region[0] = F64::ZERO);
+    }
+    data
 }
 
 fn prove_calls(
@@ -240,7 +246,7 @@ fn prove_calls(
         "incorrect signature count"
     );
     let shape = ctx.shape();
-    let mut stack = witness_stack(shape.committed_len());
+    let mut stack = zeroed_words(shape.committed_len());
     let stride = ctx.groups() << ctx.block_log();
     let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
     let (a, bc) = strips.split_at_mut(stride);
@@ -398,7 +404,7 @@ mod tests {
         for n in [1, 32, 48] {
             let active = n * CALLS;
             let words = stack_shape(active).committed_len();
-            let mut stack = witness_stack(words);
+            let mut stack = zeroed_words(words);
             assert_eq!(stack.len(), words);
             let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
             let stride = strips.len() / 3;

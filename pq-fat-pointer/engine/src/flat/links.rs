@@ -74,14 +74,8 @@ fn wiring_point(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> (Ve
     let len = 1 << log;
     // A row is an array of F192s, each represented by three u64 limbs.
     // Only one backing buffer is allocated. It dies with the final fold.
-    let (mut small, mut words);
-    let weights: &mut [Row] = if len * size_of::<Row>() < ZEROED_BYTES {
-        small = vec![[F::ZERO; IO]; len];
-        &mut small
-    } else {
-        words = vec![0u64; len * (size_of::<Row>() / size_of::<u64>())];
-        primitives::cast_slice_mut(&mut words)
-    };
+    let mut words = zeroed_words(len * (size_of::<Row>() / size_of::<F64>()));
+    let weights: &mut [Row] = primitives::cast_slice_mut(&mut words);
     weights[..ctx.active()]
         .par_chunks_exact_mut(CALLS)
         .zip_eq(&ctx.paths)
@@ -150,23 +144,25 @@ pub fn prove(ps: &mut ProverState, ctx: &Instance, rows: &[[u64; 64]]) -> pcs::S
     let mut last = [F::ZERO; 32];
     last[..IO].copy_from_slice(&output);
     let eq = primitives::multilinear::eq_table(&point);
+    // Accumulate the 14 carry columns before reducing their field products.
     let tail = rows[..ctx.active()]
         .par_iter()
         .zip(&eq)
         .with_min_len(64)
         .fold(
-            || [F::ZERO; 32 - IO],
+            || [Acc::ZERO; 32 - IO],
             |mut v, (r, &e)| {
                 for j in IO..32 {
-                    v[j - IO] += e.mul_base(F64(r[j]));
+                    v[j - IO] ^= e.mul_base_unreduced(F64(r[j]));
                 }
                 v
             },
         )
         .reduce(
-            || [F::ZERO; 32 - IO],
-            |a, b| std::array::from_fn(|i| a[i] + b[i]),
-        );
+            || [Acc::ZERO; 32 - IO],
+            |a, b| std::array::from_fn(|i| a[i] ^ b[i]),
+        )
+        .map(Acc::reduce);
     last[IO..].copy_from_slice(&tail);
     ps.add_scalars(&last);
     let mut low = ps.sample_vec(5);

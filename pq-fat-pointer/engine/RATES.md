@@ -251,3 +251,104 @@ for n in 8 16 32 64; do
 done
 ./bench-sumcheck.py --reference "$REF" --passes 30 /tmp/flat-{8,16,32,64}.batch
 ```
+
+## WHIR memory access on Linux
+
+On x86-64 Linux the [codeword patch](whir-prefault.patch) writes one
+word per 2 MiB region in parallel for allocations of at least 4 MiB.
+The allocator requests transparent huge pages. Without this pass,
+workers writing different stripes of the transform can fault on the same
+page at once. The transform still initializes every word. The optimization
+does not depend on the OS granting huge pages for correctness.
+
+[Eight alternating pairs of processes](../measurements/whir-geometry.csv)
+compared the previous WHIR implementation at `a1b41742` with this patch.
+Each process ran four identical synthetic jobs, with the 8 GiB address-space
+limit. The host was the 16-vCPU i7-13700HX Linux VM. Every opening verified,
+and all 64 WHIR transcripts matched byte for byte. Median peak RSS was
+about 2.86 GiB per process for both builds.
+
+| WHIR job | Samples per build | Reference median | Updated median |
+| --- | ---: | ---: | ---: |
+| First in process | 8 | 1,468.56 ms | 1,137.53 ms |
+| Later in process | 24 | 1,014.31 ms | 1,015.99 ms |
+
+The [standalone benchmark](examples/whir_geometry.rs) uses 54 lanes of
+2²¹ pseudorandom field words, for 864 MiB before encoding, and the default
+rate. It opens nine aligned 2²²-word blocks at a common point, one
+out-of-domain sample and one ring-switched claim. Fixing the upper
+coordinates of that last claim to zero lets the harness prepare the 64
+slices directly from 8,192 words. Timings cover commitment, OOD sampling,
+opening and serialization. Witness generation, initial claim construction
+and verification are separate. The 305,960 bytes are a benchmark
+transcript. This run includes no BLINCS signatures or quorum checks and
+cannot determine the new full-size proof time or memory peak.
+
+To repeat with the old codeword allocation, copy the example into a
+separate `a1b41742` checkout and build it there after setup. Use its
+executable for `REF_GEOMETRY`. The reference and current examples must
+use the same source and allocator settings.
+
+```sh
+./setup.sh
+cargo build --release --locked --example whir_geometry
+./bench-geometry.py --reference "$REF_GEOMETRY" --passes 8 --repetitions 4 > /tmp/whir-geometry.csv
+```
+
+## Combined measurements after fusing the first four rounds
+
+The [paired run](../measurements/flat-prefault-small.csv) compares
+`a1b41742` with three changes on the same laptop VM, using profile 1.
+
+* The BLAKE3 circuit accumulates two rounds of histograms while producing
+  the bit planes. Two more rounds share a scan of each 16-call group.
+  Only terms independent of the next challenge move before it.
+* On x86-64 Linux, the witness and wiring tables use parallel first
+  writes for allocations from 4 through 256 MiB. Larger tables still
+  request zeroed pages directly. The WHIR codeword uses the separate
+  policy measured above.
+* For the wiring opening, the prover accumulates unreduced products
+  for the last 14 words of each row and uses leanVM's eight-weight dot
+  product for the 32-word claims.
+
+There were 30 alternating pairs of fresh processes per input. The
+updated build was faster in 117 of 120 pairs. All 240 proofs verified
+and matched their corresponding reference byte for byte.
+
+| Signatures | Reference prove | Updated prove | Time saved | Faster pairs | Updated wall |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 44.55 ms | 40.35 ms | 9.4% | 27/30 | 48.9 ms |
+| 16 | 82.70 ms | 73.05 ms | 11.7% | 30/30 | 82.8 ms |
+| 32 | 126.35 ms | 111.15 ms | 12.0% | 30/30 | 123.2 ms |
+| 64 | 228.60 ms | 201.75 ms | 11.7% | 30/30 | 218.1 ms |
+
+The [resident run](../measurements/flat-resident-small.csv) used 12
+processes per input, each proving that input five times. Each process
+built five independent transcripts and self-verified all of them. The
+first column of times uses 12 samples and the later column pools 48.
+The peak RSS column is the median of the 12 process peaks.
+
+| Signatures | First prove | Later prove | Later self-check | Proof bytes | Peak RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 42.05 ms | 34.40 ms | 3.735 ms | 227,880 | 116 MiB |
+| 16 | 74.45 ms | 65.70 ms | 4.288 ms | 229,872 | 157 MiB |
+| 32 | 116.15 ms | 98.25 ms | 4.433 ms | 244,328 | 254 MiB |
+| 64 | 204.55 ms | 174.65 ms | 5.054 ms | 260,496 | 433 MiB |
+
+All times are medians. Proving includes preparation and serialization.
+Wall time includes process startup, file I/O, verification and the GNU
+time wrapper. With `--resources` the CSV repeats the **whole process**
+duration and peak RSS for every job in that process. Both experiments
+used the 8 GiB address-space limit. Neither generated a 1,024-signature
+proof. The full-size signature measurements in
+[BENCHMARKS.md](../BENCHMARKS.md) still refer to the older executable.
+
+Use the height-10 fixtures from the previous section. Set `REF` to the
+release engine binary built at `a1b41742` with its own patches.
+
+```sh
+./setup.sh
+cargo build --release --locked
+./bench-sumcheck.py --reference "$REF" --passes 30 --resources /tmp/flat-{8,16,32,64}.batch
+./bench-sumcheck.py --jobs 5 --passes 12 --resources /tmp/flat-{8,16,32,64}.batch
+```

@@ -92,10 +92,19 @@ pub(super) fn points(
     rows: &[[u64; 64]],
     claim: pcs::StackClaim,
 ) -> Vec<pcs::StackClaim> {
+    use primitives::field::{Weights8, dot_base};
+
     let pcs::StackClaim::Point { low_point, .. } = claim;
     let mut low = low_point[..6].to_vec();
     low.extend(&low_point[8..8 + ctx.block_log()]);
-    let words = eq_table_serial(&low[..5]);
+    // Every row uses the same 32 column weights. Pack them once for
+    // leanVM's mixed base/extension-field dot product.
+    let words: Vec<_> = eq_table_serial(&low[..5])
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(Weights8::new)
+        .collect();
     let calls = eq_table_serial(&low[6..]);
     let values: Vec<F> = rows
         .par_chunks(calls.len())
@@ -103,14 +112,7 @@ pub(super) fn points(
             block
                 .par_iter()
                 .zip(&calls)
-                .map(|(row, &r)| {
-                    let w: F = row
-                        .iter()
-                        .zip(&words)
-                        .map(|(&x, &a)| a.mul_base(F64(x)))
-                        .sum();
-                    w * r
-                })
+                .map(|(row, &r)| dot_base(&words, primitives::cast_slice(&row[..32])).reduce() * r)
                 .sum()
         })
         .collect();

@@ -72,6 +72,43 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn resident_proofs_match_independent_jobs() {
+    let work = Workspace::new("resident");
+    let keys = [FixtureKey::new([17; 32]), FixtureKey::new([18; 32])];
+    work.child(&keys[..1], 10, "a", "pa");
+    fs::rename(work.0.join("input"), work.0.join("small")).unwrap();
+    work.child(&keys, 11, "b", "pb");
+    work.run(
+        &[
+            "flat",
+            "prove-many",
+            "small",
+            "x",
+            "input",
+            "y",
+            "small",
+            "z",
+        ],
+        true,
+    );
+    for (proof, reference) in [("x", "pa"), ("y", "pb"), ("z", "pa")] {
+        assert_eq!(
+            fs::read(work.0.join(proof)).unwrap(),
+            fs::read(work.0.join(reference)).unwrap()
+        );
+    }
+    work.run(&["flat", "verify", "a", "x"], true);
+    work.run(&["flat", "verify", "b", "y"], true);
+    work.run(&["flat", "verify", "a", "y"], false);
+    work.run(&["flat", "prove-many", "small", "bad", "input"], false);
+    assert!(!work.0.join("bad").exists());
+    // A later input must never be truncated by an earlier output.
+    let before = fs::read(work.0.join("input")).unwrap();
+    work.run(&["flat", "prove-many", "small", "input"], false);
+    assert_eq!(fs::read(work.0.join("input")).unwrap(), before);
+}
+
+#[test]
 fn two_votes_on_the_same_roster() {
     let work = Workspace::new("two");
     let keys = [FixtureKey::new([23; 32])];
