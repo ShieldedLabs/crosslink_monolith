@@ -260,9 +260,12 @@ run() {
       [ "$(verified_leaves Tfc)" -ge "$TFC_LEAVES" ] && [ "$(verified_leaves Pow)" -gt "$POW_LEAVES" ] && [ "${STOP_EARLY:-1}" = 1 ] && break
     fi
   done
-  for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
+  # The nodes' final state, asked of all nodes at once to keep teardown short.
+  for n in $NODES; do ( echo "$(tip $n) $(fin $n)" > "$RUN/final$n" ) & done; wait
+  for n in $NODES; do read -r T[$n] F[$n] < "$RUN/final$n"; done
   lo=${F[0]}; for n in $NODES; do [ "${F[$n]}" -lt "$lo" ] && lo=${F[$n]}; done
-  for n in $NODES; do H[$n]=$(hash_at $n "$lo"); done
+  for n in $NODES; do ( hash_at $n "$lo" > "$RUN/hash$n" ) & done; wait
+  for n in $NODES; do H[$n]=$(cat "$RUN/hash$n"); done
   kill $SAMPLER 2>/dev/null; SAMPLER=""
   stop_dir "$RUN"; trap - EXIT
   END=$(date +%s)
