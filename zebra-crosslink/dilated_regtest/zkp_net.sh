@@ -110,7 +110,7 @@ wait_rpc() {  # wait_rpc <n>
 params() {
   [ -x "$ZEBRAD" ] || { echo "no zebrad at $ZEBRAD"; exit 2; }
   f=$PARAMS/crosslink_zkp_public_parameters_${SEATS}_seats.bin
-  [ -f "$f" ] && { echo "already built: $f ($(stat -c %s "$f") bytes)"; exit 0; }
+  [ -f "$f" ] && echo "already built: $f ($(stat -c %s "$f") bytes); timing a node's load of it"
   need_ports_free
   D=$OUT/params_node; rm -rf "$D"; mkdir -p "$D/seed0" "$PARAMS"
   START=$(date +%s); DEADLINE=$(( START + ${PARAMS_TIMEOUT:-900} ))

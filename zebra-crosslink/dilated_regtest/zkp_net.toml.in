@@ -1,5 +1,5 @@
 # Rendered by zkp_net.sh for node @N@: net4.toml.in with a shorter calendar, the active roster cut
-# to the proof circuit's seat count, and the background prover on where @PROVER@ sets it.
+# to the proof circuit's seat count, and the background prover's line in [state] on node 0.
 [debug_time_dilation]
 start_unix_time = @START@
 multiplier = @MULT@

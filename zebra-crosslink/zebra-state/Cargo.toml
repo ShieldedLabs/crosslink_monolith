@@ -51,6 +51,8 @@ zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
 crosslink_zkp = { path = "../../crosslink_zkp" }
+# The version crosslink_zkp pins, for the prover's step parameters without its compression keys.
+nova-snark = "=0.76.0"
 # Needs the Epoch checkout beside this repository: crosslink_zkp/EPOCH_PORT.md, "Setup".
 crosslink_zkp_epoch = { path = "../../crosslink_zkp_epoch" }
 ed25519-zebra = { workspace = true }

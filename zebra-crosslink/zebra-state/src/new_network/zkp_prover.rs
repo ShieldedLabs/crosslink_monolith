@@ -23,10 +23,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crosslink_zkp::cert::{commitment_of, roster_commitment, seat_leaves, seat_message, seat_root, tree_leaf};
-use crosslink_zkp::circuit::{self, Ivc, StepWitness, TfcStep};
-use crosslink_zkp::hash::{f_from_hash, f_to_bytes, sha, F};
+use crosslink_zkp::circuit::{self, Ivc, StepWitness, TfcStep, S1, S2};
+use crosslink_zkp::hash::{f_from_hash, f_to_bytes, sha, E1, E2, F};
 use crosslink_zkp::lms;
 use crosslink_zkp::tree::CertTree;
+use nova_snark::nova::PublicParams;
+use nova_snark::traits::snark::RelaxedR1CSSNARKTrait as _;
 use zcash_primitives::bft::{BftHeight64, FatPointerToTFC};
 use zebra_chain::block::Height;
 
@@ -253,10 +255,19 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
         }
         Err(why) => {
             tracing::info!("zkp prover: no public parameters at {} ({why}); building them", path.display());
-            let p = circuit::params(seats);
+            // The step's parameters alone: circuit::params also builds the compression keys, which
+            // the running proofs never use and which take most of its time.
+            let step = TfcStep { w: StepWitness::dummy(seats) };
+            let pp = match PublicParams::<E1, E2, TfcStep>::setup(&step, &*S1::ck_floor(), &*S2::ck_floor()) {
+                Ok(pp) => &*Box::leak(Box::new(pp)),
+                Err(error) => {
+                    tracing::error!("zkp prover: building public parameters failed: {error:?}; nothing is proven");
+                    return;
+                }
+            };
             let built_ms = started.elapsed().as_millis();
             let saving = Instant::now();
-            match std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|()| write_params(&path, seats, &p.pp)) {
+            match std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|()| write_params(&path, seats, pp)) {
                 Ok(bytes) => tracing::info!(
                     "zkp prover: built public parameters for {seats} seats in {built_ms} ms; saved {bytes} bytes to {} in {} ms",
                     path.display(),
@@ -264,7 +275,7 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                 ),
                 Err(error) => tracing::warn!("zkp prover: built public parameters in {built_ms} ms; could not save them to {}: {error}", path.display()),
             }
-            &p.pp
+            pp
         }
     };
 
