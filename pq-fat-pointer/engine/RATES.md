@@ -765,3 +765,38 @@ identical bytes for a given input.
 ./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
 ./bench-sumcheck.py --reference "$REF" --passes 14 --jobs 5 --resources /tmp/flat-{8,16,32,64}.batch
 ```
+
+## Combining the field fold and the next gate evaluation
+
+After the first eight rounds, workers now compute the next gate
+products as soon as they have folded the two input pairs. The
+reference at `0206bba0` completes the entire fold before evaluating
+any gates. `dense_step_matches_separate_fold_and_gate_evaluation`
+checks intermediate rows and products including odd row counts,
+absent siblings and challenges zero and one.
+
+The [small runs](../measurements/flat-dense-small.csv) use 32 fresh
+pairs at each of 8, 16, 32 and 64 signatures. BLAKE3 was faster in
+69 of 128 pairs, with three ties. The total proof was faster in 61
+pairs. These results show no consistent advantage on small batches.
+All 256 proofs verified and matched byte for byte for each input.
+
+The [large synthetic runs](../measurements/trace-dense.csv) use
+574,464 independent compression calls while a WHIR commitment is live.
+Eight alternating process pairs each ran three iterations with lane
+reuse. Warm medians use iterations two and three. The combined time
+covers only the commitment, reduction and opening. No signatures,
+roster or wiring proofs are included.
+
+| Iterations | Reference reduction | New reduction | Faster reductions | Reference combined | New combined | Faster combined |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 980.18 ms | 905.59 ms | 5/8 | 2,191.45 ms | 2,069.87 ms | 5/8 |
+| Warm | 932.10 ms | 891.52 ms | 13/16 | 1,957.85 ms | 1,932.83 ms | 11/16 |
+
+Median peak RSS was 4.25 GiB in both builds. WHIR proofs verified,
+and both the opening bytes and reduction diagnostics agreed.
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 32 --resources /tmp/flat-{8,16,32,64}.batch
+./bench-geometry.py --reuse-lanes --reference "$REF_GEOMETRY" --passes 8 --repetitions 3
+```

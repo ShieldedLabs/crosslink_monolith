@@ -614,49 +614,71 @@ fn dense_rows(
     });
 }
 
-// The polar term uses only differences of linear forms. Apply the
-// circuit to each difference once and immediately consume its products.
-// Keep just one folded witness per block instead of rereading all planes.
-fn dense_curvature(rows: &[&mut [F]], weights: &[F], pairs: usize) -> Vec<F> {
-    let mut d = vec![F::ZERO; pairs];
-    rows.par_chunks(2).zip(d.par_iter_mut()).for_each_init(
-        || vec![F::ZERO; USED_BITS + 1],
-        |delta, (ab, value)| {
-            if let [a, b] = ab {
-                for ((v, &l), &r) in delta.iter_mut().zip(a.iter()).zip(b.iter()) {
-                    *v = l + r;
-                }
-            } else {
-                delta.copy_from_slice(ab[0]);
-            }
-            let mut acc = F192Unreduced::ZERO;
-            for_each_wire(&delta[..USED_BITS], delta[USED_BITS], |i, g| {
-                if i < CARRY_BITS {
-                    acc ^= (g.x * g.y).mul_unreduced(weights[i]);
-                }
-            });
-            *value = acc.reduce();
-        },
-    );
-    d
-}
-
-fn fold_dense(rows: &mut Vec<&mut [F]>, t: F) {
-    rows.par_chunks_mut(2).for_each(|ab| {
-        if let [a, b] = ab {
+fn fold_pair(rows: &mut [&mut [F]], t: F) {
+    match rows {
+        [a, b] => {
             for (l, &r) in a.iter_mut().zip(b.iter()) {
                 *l += t * (*l + r);
             }
-        } else {
-            for v in ab[0].iter_mut() {
+        }
+        [a] => {
+            for v in a.iter_mut() {
                 *v += t * *v;
             }
         }
-    });
-    for i in 0..rows.len().div_ceil(2) {
-        rows.swap(i, 2 * i);
+        _ => unreachable!("expected a row and its optional sibling"),
     }
-    rows.truncate(rows.len().div_ceil(2));
+}
+
+// Once the previous challenge is bound, fold two adjacent pairs and
+// immediately evaluate the circuit on the difference of their results.
+// This avoids a separate read of the whole folded table. In the first
+// dense round the rows already have the required prefix.
+fn dense_step(
+    rows: &mut Vec<&mut [F]>,
+    weights: &[F],
+    pairs: usize,
+    previous: Option<F>,
+) -> Vec<F> {
+    let stride = if previous.is_some() { 2 } else { 1 };
+    assert!(rows.len().div_ceil(2 * stride) <= pairs);
+    let mut d = vec![F::ZERO; pairs];
+    rows.par_chunks_mut(2 * stride)
+        .zip(d.par_iter_mut())
+        .for_each_init(
+            || vec![F::ZERO; USED_BITS + 1],
+            |delta, (ab, value)| {
+                if let Some(t) = previous {
+                    for pair in ab.chunks_mut(2) {
+                        fold_pair(pair, t);
+                    }
+                }
+                if let Some(b) = ab.get(stride) {
+                    for ((v, &l), &r) in delta.iter_mut().zip(ab[0].iter()).zip(b.iter()) {
+                        *v = l + r;
+                    }
+                } else {
+                    delta.copy_from_slice(ab[0]);
+                }
+                let mut acc = F192Unreduced::ZERO;
+                for_each_wire(&delta[..USED_BITS], delta[USED_BITS], |i, g| {
+                    if i < CARRY_BITS {
+                        acc ^= (g.x * g.y).mul_unreduced(weights[i]);
+                    }
+                });
+                *value = acc.reduce();
+            },
+        );
+    if previous.is_some() {
+        // Only the row references move. Each pair's low row now holds
+        // the witness needed by the block opening and the next step.
+        let n = rows.len().div_ceil(2);
+        for i in 0..n {
+            rows.swap(i, 2 * i);
+        }
+        rows.truncate(n);
+    }
+    d
 }
 
 /// With zero padding, the packed opening needs the evaluation at the
@@ -810,13 +832,22 @@ pub(super) fn prove_inner(
         );
         // Overwrite every coordinate, including the partial row's IV selector.
         dense_rows(&read, active, &reduction.point, &mut dense);
+        let mut previous = None;
         for i in DENSE_LOG..call_log {
+            let d = dense_step(
+                &mut dense,
+                &reduction.weights,
+                1 << (call_log - i - 1),
+                previous,
+            );
             if log == i {
                 rows.blocks = dense.iter().map(|row| row[..USED_BITS].to_vec()).collect();
             }
-            let d = dense_curvature(&dense, &reduction.weights, 1 << (call_log - i - 1));
-            let t = advance(&mut reduction, d)?;
-            fold_dense(&mut dense, t);
+            previous = Some(advance(&mut reduction, d)?);
+        }
+        // The final challenge has no following round to consume it.
+        if let Some(t) = previous {
+            fold_pair(&mut dense, t);
         }
         // The embedding computes the selector coordinate separately.
         rows.folded = dense[0][..USED_BITS].to_vec();
@@ -886,6 +917,7 @@ mod tests {
     #[test]
     fn dense_rows_match_direct_evaluation() {
         let point: Vec<_> = (1..=10).map(|i| F::new(7 * i, i * i, 11 * i)).collect();
+        let weights = vec![F::ONE; CARRY_BITS];
         // Exercise partial and complete bytes, full blocks, and the
         // zero sibling in a tree with an odd number of blocks.
         let size = 1 << DENSE_LOG;
@@ -943,8 +975,65 @@ mod tests {
                 if rows.len() == 1 {
                     break;
                 }
-                fold_dense(&mut rows, point[depth]);
+                let pairs = rows.len().div_ceil(4);
+                dense_step(&mut rows, &weights, pairs, Some(point[depth]));
                 depth += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn dense_step_matches_separate_fold_and_gate_evaluation() {
+        let weights = powers(F::new(19, 73, 41), CARRY_BITS);
+        let zero = vec![F::ZERO; USED_BITS + 1];
+        let mut gates = vec![Triple::default(); TRIPLES];
+        for n in 1..=9 {
+            let original: Vec<Vec<F>> = (0..n)
+                .map(|row| {
+                    (0..=USED_BITS)
+                        .map(|j| {
+                            let x = (row * (USED_BITS + 1) + j + 1) as u64;
+                            F::new(x * x, x, x.rotate_left(39))
+                        })
+                        .collect()
+                })
+                .collect();
+            for previous in [None, Some(F::ZERO), Some(F::ONE), Some(F::new(1, 2, 3))] {
+                let expected = if let Some(t) = previous {
+                    original
+                        .chunks(2)
+                        .map(|pair| {
+                            let b = pair.get(1).unwrap_or(&zero);
+                            pair[0]
+                                .iter()
+                                .zip(b)
+                                .map(|(&l, &r)| l + t * (l + r))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    original.clone()
+                };
+                let mut data = original.clone();
+                let mut rows: Vec<_> = data.iter_mut().map(Vec::as_mut_slice).collect();
+                let pairs = expected.len().div_ceil(2).next_power_of_two();
+                let actual = dense_step(&mut rows, &weights, pairs, previous);
+                assert_eq!(rows.len(), expected.len());
+                for (a, b) in rows.iter().zip(&expected) {
+                    assert_eq!(&**a, b);
+                }
+                for (i, &value) in actual.iter().enumerate() {
+                    let a = expected.get(2 * i).unwrap_or(&zero);
+                    let b = expected.get(2 * i + 1).unwrap_or(&zero);
+                    let delta: Vec<_> = a.iter().zip(b).map(|(&l, &r)| l + r).collect();
+                    wires(&delta[..USED_BITS], delta[USED_BITS], &mut gates);
+                    let direct: F = gates
+                        .iter()
+                        .zip(&weights)
+                        .map(|(g, &w)| w * g.x * g.y)
+                        .sum();
+                    assert_eq!(value, direct, "n={n}, pair={i}, previous={previous:?}");
+                }
             }
         }
     }
