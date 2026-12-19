@@ -58,9 +58,10 @@ The verifier rejects duplicate wiring destinations using a per-row bitmask.
    immediately after the commitment.
 4. The [call sumcheck](../native-blake3/src/sumcheck.rs) checks the
    carry and output equations. The IV uses the multilinear extension
-   of the active-row indicator so padding rows can be zero. For the
-   first two rounds, histograms combine the random gate weights for
-   many pairs at once. After ten rounds, the prover folds 1,024 calls
+   of the active-row indicator so padding rows can be zero. In the
+   first four rounds, histograms combine random weights for equal bit
+   patterns. Rounds five and six process four independent gates together.
+   After ten rounds, the prover folds 1,024 calls
    into one row of field elements and releases the bit planes. The
    [GKR layers](src/gkr.rs) reduce the remaining gates to 64 slices.
    A further [sumcheck](src/flat/packing.rs) maps the virtual row layout

@@ -82,6 +82,12 @@ the cost of replacing ideal challenges with a hash transcript.
   reconstruct every 128-bit input and produce the prescribed 64 digits.
   [Wots](Wots.lean) proves the 89-step schedule preserves endpoints.
   [Blake3](Blake3.lean) proves the Clean full adder and ripple addition.
+* [Buckets](Buckets.lean) proves that summing gate weights by four-bit
+  patterns preserves the table dot product. Three such lookups give the
+  eight-call product by interpolation, assuming the keys represent the
+  low, high and XOR evaluations. The Rust test
+  `packed_rounds_match_direct_products` checks the machine-word operations
+  on padded and unpadded inputs against direct sums for the first six rounds.
 * [Encoding](Encoding.lean) covers little-endian limbs, eight header cells,
   192-bit value packing, hint constraints, odd-length padding and ordered
   child digests. [Binding](Binding.lean) proves injectivity before hashing

@@ -66,3 +66,29 @@ for h in 10 11; do
 done
 ./bench-rates.py /tmp/rec-10 /tmp/rec-11 --passes 7 > /tmp/rates.csv
 ```
+
+## Packed BLAKE3 sumcheck
+
+[Thirty alternating pairs per fixture](../measurements/sumcheck-small.csv)
+compare commit `264742e0` with the new early-round lookup tables and
+four-gate field operations. Each pass starts fresh processes for the
+two executables, reversing their order on alternate passes. The runner
+requires every proof of a given batch to match byte for byte and caps
+virtual address space at 8 GiB. The proof format and verifier are unchanged.
+
+| Signatures | BLAKE3 phase, reference | BLAKE3 phase, current | Prove, reference | Prove, current |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 19.00 ms | 17.90 ms | 54.25 ms | 52.95 ms |
+| 16 | 36.20 ms | 31.55 ms | 99.60 ms | 95.80 ms |
+
+These medians describe the small fixtures. The full-size measurement in
+[BENCHMARKS.md](../BENCHMARKS.md) predates this change. To repeat, supply
+a reference binary built in the engine directory at that commit.
+
+```sh
+cargo build --release --locked
+for n in 8 16; do
+  cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- "$n" /tmp/flat-$n.batch /tmp/flat-$n.public 10
+done
+./bench-sumcheck.py --reference /path/to/reference /tmp/flat-8.batch /tmp/flat-16.batch
+```

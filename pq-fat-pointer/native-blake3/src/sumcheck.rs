@@ -192,6 +192,93 @@ fn second_round(chunk: &[Pair], weights: &[F], t: F, output: &mut [F]) {
     }
 }
 
+// Two four-bit deltas fit in one byte. Group weights before field
+// multiplication. The same 256 products serve the entire round.
+fn nibble_products(prefix: &[F]) -> [F; 256] {
+    let eval = &byte_tables(&eq_table_serial(&prefix[..2]))[0];
+    core::array::from_fn(|i| eval[i & 15] * eval[i >> 4])
+}
+
+#[inline]
+fn bucket_sum(buckets: &[F; 256], products: &[F; 256]) -> F {
+    let mut sum = F192Unreduced::ZERO;
+    for (&v, &p) in buckets.iter().zip(products) {
+        sum ^= v.mul_unreduced(p);
+    }
+    sum.reduce()
+}
+
+fn nibble_round(chunk: &[Pair], weights: &[F], products: &[F; 256], dst: &mut [F]) {
+    // Four tables per pass keep all writes within 24 KiB.
+    for (half, output) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut buckets = [[F::ZERO; 256]; 4];
+        for (&[x, y], &w) in chunk.iter().zip(weights) {
+            let a = (x ^ (x >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+            let b = (y ^ (y << 4)) & 0xf0f0_f0f0_f0f0_f0f0;
+            let keys = ((a | b) >> (32 * half)) as u32;
+            for (bucket, key) in buckets.iter_mut().zip(keys.to_le_bytes()) {
+                bucket[key as usize] += w;
+            }
+        }
+        for (v, bucket) in output.iter_mut().zip(&buckets) {
+            *v = bucket_sum(bucket, products);
+        }
+    }
+}
+
+fn byte_round(chunk: &[Pair], weights: &[F], products: &[F; 256], shift: usize, t: F) -> F {
+    // Interpolate the two nibbles. In characteristic two the product
+    // equals lo + t*(lo + hi + (1+t)*mixed), where mixed multiplies
+    // the XORs of the two halves of each operand.
+    let mut buckets = [[F::ZERO; 256]; 3];
+    for (&[x, y], &w) in chunk.iter().zip(weights) {
+        let a = ((x ^ (x >> 8)) >> shift) as u8;
+        let b = ((y ^ (y >> 8)) >> shift) as u8;
+        let lo = (a & 15) | (b << 4);
+        let hi = (a >> 4) | (b & 240);
+        buckets[0][lo as usize] += w;
+        buckets[1][hi as usize] += w;
+        buckets[2][(lo ^ hi) as usize] += w;
+    }
+    let [lo, hi, mixed] = buckets.each_ref().map(|b| bucket_sum(b, products));
+    lo + t * (lo + hi + (F::ONE + t) * mixed)
+}
+
+// Once the difference spans 16 or 32 calls, evaluate both factors
+// with two or four byte lookups. Process four independent gates at a
+// time so the field backend can vectorize both multiplications.
+fn packed_products<const N: usize>(
+    gates: &[Pair],
+    weights: &[F],
+    tables: &[[F; 256]; N],
+    shift: usize,
+) -> F {
+    let delta = |bits: u64| {
+        let x = ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+        let mut sum = F::ZERO;
+        for i in 0..N {
+            sum += tables[i][x[i] as usize]
+        }
+        sum
+    };
+    let mut sums = [F192Unreduced::ZERO; 4];
+    let (g, gt) = gates.as_chunks::<4>();
+    let (w, wt) = weights.as_chunks::<4>();
+    for (gs, ws) in g.iter().zip(w) {
+        let xy = primitives::field::mul4(gs.map(|g| delta(g[0])), gs.map(|g| delta(g[1])));
+        for (d, v) in sums
+            .iter_mut()
+            .zip(primitives::field::mul_unreduced4(xy, *ws))
+        {
+            *d ^= v;
+        }
+    }
+    for (g, &w) in gt.iter().zip(wt) {
+        sums[0] ^= (delta(g[0]) * delta(g[1])).mul_unreduced(w);
+    }
+    sums.into_iter().map(|x| x.reduce()).sum()
+}
+
 // F((1+t)a+t b) = F(a) + t(F(a)+F(b)) + t(1+t) D(a,b).
 // Only the quadratic part D needs fresh products. The linear z terms
 // have zero second difference, including the final output relations.
@@ -205,6 +292,24 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
                 [t] => second_round(chunk, weights, *t, dst),
                 _ => unreachable!(),
             });
+        return out;
+    }
+    if prefix.len() == 2 || prefix.len() == 3 {
+        let products = nibble_products(prefix);
+        let mut out = vec![F::ZERO; pairs];
+        let used = active.div_ceil(64).min(p.len());
+        if prefix.len() == 2 {
+            out.par_chunks_exact_mut(8)
+                .zip(&p[..used])
+                .for_each(|(dst, chunk)| nibble_round(chunk, weights, &products, dst));
+        } else {
+            out.par_iter_mut()
+                .take(used * 4)
+                .enumerate()
+                .for_each(|(i, dst)| {
+                    *dst = byte_round(p[i / 4], weights, &products, 16 * (i % 4), prefix[2])
+                });
+        }
         return out;
     }
     let eq = eq_table_serial(prefix);
@@ -225,69 +330,35 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
                 return F::ZERO;
             }
             let base = pos / 64;
-            if width == 4 {
-                // Four calls per side: bucket identical bit patterns
-                // before multiplying by the random field values.
-                let mut buckets = [F::ZERO; 256];
-                let mask = (1u64 << width) - 1;
-                let delta = |bits: u64| (((bits ^ (bits >> width)) >> (pos % 64)) & mask) as usize;
-                for (g, &w) in p[base].iter().zip(weights) {
-                    buckets[delta(g[0]) | (delta(g[1]) << width)] += w;
-                }
-                let t = &tables[0];
-                return (0..1usize << (2 * width))
-                    .map(|i| buckets[i] * t[i & mask as usize] * t[i >> width])
-                    .sum();
-            }
-
             let mut acc = F192Unreduced::ZERO;
             let start = (part % stripes) * chunk;
-            if width == 8 && stripes == 1 {
-                let mut sums = [F192Unreduced::ZERO; 4];
-                let delta = |x: u64| tables[0][(((x ^ (x >> 8)) >> (pos % 64)) & 255) as usize];
-                for (gs, ws) in p[base]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(weights.as_chunks::<4>().0)
-                {
-                    let xy =
-                        primitives::field::mul4(gs.map(|g| delta(g[0])), gs.map(|g| delta(g[1])));
-                    for (d, v) in sums
-                        .iter_mut()
-                        .zip(primitives::field::mul_unreduced4(xy, *ws))
-                    {
-                        *d ^= v;
+            let end = (start + chunk).min(weights.len());
+            if width < 64 {
+                let g = &p[base][start..end];
+                let w = &weights[start..end];
+                return match width {
+                    16 => {
+                        packed_products::<2>(g, w, tables.as_slice().try_into().unwrap(), pos % 64)
                     }
-                }
-                return sums.into_iter().map(|x| x.reduce()).sum();
+                    32 => {
+                        packed_products::<4>(g, w, tables.as_slice().try_into().unwrap(), pos % 64)
+                    }
+                    _ => unreachable!(),
+                };
             }
-            for (offset, &weight) in weights[start..(start + chunk).min(weights.len())]
-                .iter()
-                .enumerate()
-            {
+            for (offset, &weight) in weights[start..end].iter().enumerate() {
                 let j = start + offset;
                 let mut x = F::ZERO;
                 let mut y = F::ZERO;
-                if width < 64 {
-                    // Both halves live in the same 64-lane word.
-                    let g = p[base][j];
-                    let delta = |bits: u64| ((bits ^ (bits >> width)) >> (pos % 64)).to_le_bytes();
-                    for ((table, a), b) in tables.iter().zip(delta(g[0])).zip(delta(g[1])) {
-                        x += table[a as usize];
-                        y += table[b as usize];
-                    }
-                } else {
-                    // Read each pair once for all eight byte lookups.
-                    for (k, block) in tables.as_chunks::<8>().0.iter().enumerate() {
-                        let a = p[base + k][j];
-                        let b = p[base + k + width / 64][j];
-                        let dx = (a[0] ^ b[0]).to_le_bytes();
-                        let dy = (a[1] ^ b[1]).to_le_bytes();
-                        for i in 0..8 {
-                            x += block[i][dx[i] as usize];
-                            y += block[i][dy[i] as usize];
-                        }
+                // Read each pair once for all eight byte lookups.
+                for (k, block) in tables.as_chunks::<8>().0.iter().enumerate() {
+                    let a = p[base + k][j];
+                    let b = p[base + k + width / 64][j];
+                    let dx = (a[0] ^ b[0]).to_le_bytes();
+                    let dy = (a[1] ^ b[1]).to_le_bytes();
+                    for i in 0..8 {
+                        x += block[i][dx[i] as usize];
+                        y += block[i][dy[i] as usize];
                     }
                 }
                 acc ^= (x * y).mul_unreduced(weight);
@@ -480,4 +551,65 @@ pub(super) fn prove_inner(
         }
     }
     Ok(((reduction, messages), blocks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Independent direct dot products on the original Boolean planes.
+    // Exercise all offsets within each u64, including a partially filled
+    // chunk and striping across gates in the last 16/32-lane rounds.
+    #[test]
+    fn packed_rounds_match_direct_products() {
+        let mut seed = 0x1c2d_3e4f_5a6b_7890u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let gates = 333;
+        let data: Vec<Vec<Pair>> = (0..16)
+            .map(|_| (0..gates).map(|_| [random(), random()]).collect())
+            .collect();
+        let mut scalar = || F::new(random(), random(), random());
+        let weights: Vec<_> = (0..gates).map(|_| scalar()).collect();
+        let point: Vec<_> = (0..5).map(|_| scalar()).collect();
+        for active in [561usize, 1024] {
+            let mut masked = data.clone();
+            for (i, chunk) in masked.iter_mut().enumerate() {
+                let used = active.saturating_sub(i * 64).min(64);
+                let mask = ((1u128 << used) - 1) as u64;
+                for [x, y] in chunk {
+                    *x &= mask;
+                    *y &= mask;
+                }
+            }
+            let planes: Vec<_> = masked.iter().map(Vec::as_slice).collect();
+            for depth in 0..=5 {
+                let prefix = &point[..depth];
+                let eq = eq_table_serial(prefix);
+                let width = eq.len();
+                let pairs = 512 / width;
+                let out = curvature(&planes, &weights, prefix, pairs, active + 1);
+                for (i, &actual) in out.iter().enumerate() {
+                    let offset = i * 2 * width;
+                    let eval = |bits: u64| -> F {
+                        let selected = |lane| (bits >> (offset % 64 + lane)) & 1u64 != 0;
+                        eq.iter()
+                            .enumerate()
+                            .filter_map(|(j, &w)| (selected(j) != selected(j + width)).then_some(w))
+                            .sum()
+                    };
+                    let expected: F = planes[offset / 64]
+                        .iter()
+                        .zip(&weights)
+                        .map(|(&[x, y], &w)| w * eval(x) * eval(y))
+                        .sum();
+                    assert_eq!(actual, expected, "active={active} depth={depth} pair={i}");
+                }
+            }
+        }
+    }
 }

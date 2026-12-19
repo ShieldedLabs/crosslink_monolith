@@ -4,7 +4,7 @@ defaultTargets = [
   "FatPointer", "Tree", "Wots", "Blake3", "Recursion", "LinkSumcheck",
   "FlatRoster", "Wiring", "WhirRows", "Security", "Encoding", "LinkSecurity",
   "Terminal", "WireGuard", "Binding", "Folds", "PackedIO", "Assurance",
-  "Unrank",
+  "Unrank", "Buckets",
 ]
 
 [leanOptions]
@@ -72,3 +72,6 @@ name = "Assurance"
 
 [[lean_lib]]
 name = "Unrank"
+
+[[lean_lib]]
+name = "Buckets"
