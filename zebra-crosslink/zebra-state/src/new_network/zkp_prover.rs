@@ -242,6 +242,8 @@ struct Running {
     tree: Tree,
     ivc: Option<Ivc>,
     leaves: Vec<F>,
+    /// The number of leaves the proof was last verified at.
+    verified: usize,
     failed: bool,
 }
 
@@ -266,15 +268,15 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                 }
             };
             let built_ms = started.elapsed().as_millis();
-            let saving = Instant::now();
-            match std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|()| write_params(&path, seats, pp)) {
-                Ok(bytes) => tracing::info!(
-                    "zkp prover: built public parameters for {seats} seats in {built_ms} ms; saved {bytes} bytes to {} in {} ms",
-                    path.display(),
-                    saving.elapsed().as_millis()
-                ),
-                Err(error) => tracing::warn!("zkp prover: built public parameters in {built_ms} ms; could not save them to {}: {error}", path.display()),
-            }
+            tracing::info!("zkp prover: built public parameters for {seats} seats in {built_ms} ms");
+            let (dir, path) = (dir.to_path_buf(), path.clone());
+            std::thread::spawn(move || {
+                let saving = Instant::now();
+                match std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| write_params(&path, seats, pp)) {
+                    Ok(bytes) => tracing::info!("zkp prover: saved {bytes} bytes of public parameters to {} in {} ms", path.display(), saving.elapsed().as_millis()),
+                    Err(error) => tracing::warn!("zkp prover: could not save the public parameters to {}: {error}", path.display()),
+                }
+            });
             pp
         }
     };
@@ -298,8 +300,8 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
     };
 
     let marker = pow_marker_witness(seats);
-    let mut tfc = Running { tree: Tree::Tfc, ivc: None, leaves: Vec::new(), failed: false };
-    let mut pow = Running { tree: Tree::Pow, ivc: None, leaves: Vec::new(), failed: marker.leaf() != zkp::pow_marker_leaf(seats) };
+    let mut tfc = Running { tree: Tree::Tfc, ivc: None, leaves: Vec::new(), verified: 0, failed: false };
+    let mut pow = Running { tree: Tree::Pow, ivc: None, leaves: Vec::new(), verified: 0, failed: marker.leaf() != zkp::pow_marker_leaf(seats) };
     if pow.failed {
         tracing::error!("zkp prover: the PoW tree marker witness no longer gives zkp::pow_marker_leaf; the PoW tree is not proven");
     }
@@ -325,17 +327,30 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
         }
         let step_ms = proving.elapsed().as_millis();
         running.leaves.push(leaf);
-        let n = running.leaves.len() as u64;
-        let verifying = Instant::now();
-        let root = verify(running.ivc.as_ref().unwrap(), n);
-        let verified = root.is_some() && root == Some(CertTree::from_leaves(&running.leaves).root_as_of(n));
-        let verify_ms = verifying.elapsed().as_millis();
         let signatures = w.signed.iter().filter(|&&s| s).count();
         tracing::info!(
-            "zkp prover: proved tree={:?} index={index} {what} signatures={signatures} step_ms={step_ms} verify_ms={verify_ms} verified={verified} leaf={}",
+            "zkp prover: proved tree={:?} index={index} {what} signatures={signatures} step_ms={step_ms} leaf={}",
             running.tree,
             hex::encode(&f_to_bytes(&leaf)[..8]),
         );
+    };
+
+    // A verification costs about as much as a step, so a tree's proof is verified when the tree has
+    // caught up with the chain, not after every step.
+    let check = |running: &mut Running| {
+        let n = running.leaves.len();
+        if running.failed || n == running.verified {
+            return;
+        }
+        let verifying = Instant::now();
+        let root = verify(running.ivc.as_ref().unwrap(), n as u64);
+        let verified = root.is_some() && root == Some(CertTree::from_leaves(&running.leaves).root_as_of(n as u64));
+        tracing::info!(
+            "zkp prover: verified tree={:?} leaves={n} verified={verified} verify_ms={}",
+            running.tree,
+            verifying.elapsed().as_millis()
+        );
+        running.verified = n;
         if !verified {
             tracing::error!("zkp prover: the {:?} tree's running proof of {n} leaves does not verify; tree stopped", running.tree);
             running.failed = true;
@@ -378,6 +393,8 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                         }
                     }
                 }
+            } else {
+                check(&mut tfc);
             }
         }
 
@@ -411,6 +428,8 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                             }
                         }
                     }
+                } else {
+                    check(&mut pow);
                 }
             }
         }

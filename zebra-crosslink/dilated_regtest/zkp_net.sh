@@ -96,12 +96,15 @@ peers_for() {  # peers_for <n>: the other nodes' peer strings, from $KEYFILE
   echo "$out"
 }
 stop_dir() {  # stop every process whose pid file is in <dir>
-  for f in "$1"/*.pid; do
-    [ -f "$f" ] || continue
-    p=$(cat "$f"); kill "$p" 2>/dev/null
-    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done
-    kill -9 "$p" 2>/dev/null; rm -f "$f"
+  local pids="" p f
+  for f in "$1"/*.pid; do [ -f "$f" ] && { pids="$pids $(cat "$f")"; rm -f "$f"; }; done
+  [ -n "$pids" ] || return 0
+  kill $pids 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    alive=""; for p in $pids; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+    [ -z "$alive" ] && return 0; sleep 0.5
   done
+  kill -9 $alive 2>/dev/null
 }
 wait_rpc() {  # wait_rpc <n>
   until rpc "$1" getblockcount | grep -q '"result"'; do over && return 1; sleep 0.5; done
@@ -233,10 +236,15 @@ run() {
   # PoW never pauses once stake is placed (DILATED_REGTEST.md): a block every PACE seconds.
   PACE=${PACE:-0.5}
   last=0; STALLS=""; for n in $NODES; do D[$n]=0; done
+  # The leaves the last verification of <tree>'s running proof covered, 0 if it failed.
+  verified_leaves() { grep -o "zkp prover: verified tree=$1 leaves=[0-9]* verified=true" "$RUN/node0.log" | tail -1 | grep -o 'leaves=[0-9]*' | cut -d= -f2 | grep . || echo 0; }
   while ! over; do
     rpc 0 generate '[1]' > /dev/null; sleep "$PACE"
     t=$(( $(date +%s) - T0 ))
-    if [ $(( t / 10 )) -gt "$last" ]; then
+    # Once proving has begun, look every second for the stop condition; before, every ten.
+    if [ $(( t / 10 )) -gt "$last" ] || { grep -q 'zkp prover: proved' "$RUN/node0.log" && [ "$t" -gt "${lastq:-0}" ]; }; then
+      lastq=$t
+      [ $(( t / 10 )) -gt "$last" ] || { [ "$(verified_leaves Tfc)" -ge "$TFC_LEAVES" ] && [ "$(verified_leaves Pow)" -gt "$POW_LEAVES" ] && [ "${STOP_EARLY:-1}" = 1 ] && break; continue; }
       last=$(( t / 10 ))
       L=$RUN/node0.log
       tp=$(grep -c 'zkp prover: proved tree=Tfc' "$L"); pp=$(grep -c 'zkp prover: proved tree=Pow' "$L")
@@ -248,7 +256,7 @@ run() {
         D[$n]=$d
       done
       say "$line"
-      [ "$tp" -ge "$TFC_LEAVES" ] && [ "$pp" -gt "$POW_LEAVES" ] && [ "${STOP_EARLY:-1}" = 1 ] && break
+      [ "$(verified_leaves Tfc)" -ge "$TFC_LEAVES" ] && [ "$(verified_leaves Pow)" -gt "$POW_LEAVES" ] && [ "${STOP_EARLY:-1}" = 1 ] && break
     fi
   done
   for n in $NODES; do T[$n]=$(tip $n); F[$n]=$(fin $n); done
@@ -262,9 +270,11 @@ run() {
   L=$RUN/node0.log
   echo "--- leaves proven by node0 (tree index signatures step_ms) ---"
   grep -o 'zkp prover: proved tree=[^"]*' "$L" | sed 's/zkp prover: proved //' | \
-    awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } printf "%-4s %3s  sigs=%s  step_ms=%s  verify_ms=%s  %s%s ed25519=%s verified=%s\n", v["tree"], v["index"], v["signatures"], v["step_ms"], v["verify_ms"], (v["bft_height"] ? "bft_height=" v["bft_height"] : "marker"), (v["pow_height"] ? " pow_height=" v["pow_height"] : ""), (v["ed25519_signatures"] ? v["ed25519_signatures"] : "-"), v["verified"]; delete v }'
+    awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } printf "%-4s %3s  sigs=%s  step_ms=%s  sign_ms=%s  %s%s ed25519=%s\n", v["tree"], v["index"], v["signatures"], v["step_ms"], (v["sign_ms"] ? v["sign_ms"] : "-"), (v["bft_height"] ? "bft_height=" v["bft_height"] : "marker"), (v["pow_height"] ? " pow_height=" v["pow_height"] : ""), (v["ed25519_signatures"] ? v["ed25519_signatures"] : "-"); delete v }'
+  echo "--- verifications of the running proofs ---"
+  grep -o 'zkp prover: verified tree=[^"]*' "$L" | sed 's/zkp prover: //'
   grep -o 'zkp prover: \(loaded\|built\) public parameters[^"]*' "$L" | head -1
-  grep -h 'zkp prover: \(loaded\|built\) public parameters' "$L" | grep -o '^ts=[^ ]*' | head -1 | sed 's/^/  at /'
+  echo "  node started $(grep -o '^ts=[^ ]*' "$L" | head -1 | cut -c4-), parameters ready $(grep 'zkp prover: \(loaded\|built\) public parameters' "$L" | grep -o '^ts=[^ ]*' | head -1 | cut -c4-)"
   echo "--- signatures per certificate ---"
   grep -o 'zkp prover: proved tree=[A-Za-z]* index=[0-9]* [^"]*signatures=[0-9]*' "$L" | grep -v marker | grep -o ' signatures=[0-9]*' | sort | uniq -c
   echo "--- Ed25519 signatures per certificate on chain ---"
@@ -273,10 +283,11 @@ run() {
   [ "$tp" -ge "$TFC_LEAVES" ] || fail "node0 proved $tp TFC tree leaves, under $TFC_LEAVES"
   [ "$pp" -gt "$POW_LEAVES" ] || fail "node0 proved $((pp > 0 ? pp - 1 : 0)) PoW tree leaves past the marker, under $POW_LEAVES"
   for tree in Tfc Pow; do
-    v=$(grep -o "zkp prover: proved tree=$tree [^\"]*" "$L" | tail -1 | grep -o 'verified=[a-z]*')
+    v=$(grep -o "zkp prover: verified tree=$tree [^\"]*" "$L" | tail -1)
     a=$(grep -o "zkp prover: audit tree=$tree [^\"]*" "$L" | tail -1)
-    say "$tree: last proof $v; last audit: ${a#zkp prover: audit }"
-    [ "$v" = verified=true ] || fail "the $tree tree's running proof does not verify at the end"
+    say "$tree: last verification: ${v#zkp prover: verified }; last audit: ${a#zkp prover: audit }"
+    need=$TFC_LEAVES; [ $tree = Pow ] && need=$(( POW_LEAVES + 1 ))
+    echo "$v" | grep -q 'verified=true' && [ "$(echo "$v" | grep -o 'leaves=[0-9]*' | cut -d= -f2)" -ge "$need" ] || fail "the $tree tree's running proof was not verified at $need leaves or more"
     echo "$a" | grep -q 'match=true' || fail "the $tree tree's proven leaves are not the chain's"
   done
   for n in $NODES; do
