@@ -17,7 +17,36 @@ machine. Validators can verify proofs without installing Lean.
 (cd ../engine && cargo test --locked --release -- --include-ignored --test-threads=1)
 ```
 
-For proof-only checks run `lake build && lake env lean Audit.lean`.
+## Development and official replay
+
+Use [Leap](https://github.com/zksecurity/leap) for rapid incremental
+checks during development. Leap `4.35-0.10` built the proof modules and
+ran the axiom audit with this project's pinned Lean 4.35.0 and Clean
+revision on x86-64 Linux. With pinned dependencies already available,
+the following commands build a changed library, then the whole project.
+Leap's first conversion of dependencies can take longer than a rebuild.
+
+```sh
+leap build --offline Compression
+leap build --offline
+leap --offline lean Audit.lean
+```
+
+After each development cycle, run `./check-agreement.sh`. It selects the
+official toolchain through Elan, copies sources and the manifest to an
+empty directory, and links only the dependency packages. It disables
+Lake's artifact cache, rebuilds every local proof library, audits the
+declarations, and explicitly names every library for kernel replay by
+`leanchecker`. The vector checks use the same fresh build. Leap is optional
+for this command. Existing local `.olean` files, Leap caches and inherited
+Lean search paths are excluded.
+
+Use `./check-agreement.sh --kernel-only` for the source rebuild, audit and
+local replay without the Rust agreement tests. Add `--replay-imports`
+to either command for an additional `leanchecker --fresh` pass over the
+audit module and all of its imported declarations, including dependencies,
+starting from an empty kernel environment. This can take several minutes.
+
 [Audit.lean](Audit.lean) checks axiom dependencies of definitions, opaque
 constants and theorems in all listed proof modules. It permits only
 `propext`, `Quot.sound` and `Classical.choice`. The count includes
@@ -122,16 +151,20 @@ rotations, message permutation and final XORs. For a given padded block,
 carry words exactly when the tape is the generated tape and the eight
 claimed words equal the word-level compression. `gate_count` gives 11,008
 bit constraints even when the supplied values are wrong.
+`loopPlan_eq` checks the nested pass and column indexing against the
+explicit eight G invocations. `rotate_xor_bit` checks the masked bit
+position used by the linear evaluator for every rotation.
 
 The [Rust example](../engine/examples/compression_vectors.rs) takes both
 signatures from the test batch and records the actual three-strip witness
 and all three linear forms at each gate. [CheckCompression.lean](CheckCompression.lean)
 compares each output, carry and wire against the model for all 1,122
 calls. It also checks eight rows with a changed output word and eight with
-a changed carry. To run just this comparison after building Lean, use
+a changed carry. For a standalone comparison in your normal Lake build, use
 
 ```sh
 set -o pipefail
+lake build Compression
 (cd ../engine && cargo run --release --locked --example compression_vectors) |
   lake env lean --run CheckCompression.lean
 ```

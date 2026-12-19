@@ -212,6 +212,37 @@ def roundPlan (m : Vector Word 16) : List Half :=
   g 0 5 10 15 m[8] m[9] ++ g 1 6 11 12 m[10] m[11] ++
   g 2 7 8 13 m[12] m[13] ++ g 3 4 9 14 m[14] m[15]
 
+/-- The Rust loop computes b, c, d from the column and pass number.
+    Its order matters because every addition consumes a witness word. -/
+def loopPlan (m : Vector Word 16) : List Half :=
+  (List.finRange 2).flatMap fun pass =>
+    (List.finRange 4).flatMap fun col =>
+      let a := col.val
+      let p := pass.val
+      let i := 8 * p + 2 * a
+      g ⟨a, by omega⟩ ⟨4 + (a + p) % 4, by omega⟩
+        ⟨8 + (a + 2*p) % 4, by omega⟩ ⟨12 + (a + 3*p) % 4, by omega⟩
+        m[i] m[i+1]
+
+theorem loopPlan_eq (m : Vector Word 16) : loopPlan m = roundPlan m := by
+  rfl
+
+/-- The linear evaluator's masked source index implements the rotation
+    used by the word evaluator, including positions that wrap around. -/
+theorem rotate_xor_bit (x y : Word) (r : ℕ) (i : Fin 32) :
+    let j := (i.val + r) &&& 31
+    ((x ^^^ y).rotateRight r).getLsbD i = (x.getLsbD j ^^ y.getLsbD j) := by
+  dsimp only
+  have index : (i.val + r) &&& 31 = (i.val + r) % 32 :=
+    Nat.and_two_pow_sub_one_eq_mod _ 5
+  rw [index, BitVec.getLsbD_rotateRight, ← BitVec.getLsbD_xor]
+  split
+  · congr 1
+    omega
+  · rw [decide_eq_true i.isLt, Bool.true_and]
+    congr 1
+    omega
+
 def permutation : Vector (Fin 16) 16 := #v[2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
 
 def rounds : ℕ → Vector Word 16 → List Half
