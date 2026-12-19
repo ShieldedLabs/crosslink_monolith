@@ -2,7 +2,7 @@
 //!
 //! `fin` is not a function of the chain: it is memory of what this node has already called
 //! final, and the fork-choice floor that memory imposes (Rules L1 and F2 of the Trailing Finality ZIP). It advances
-//! only where the best chain changes, only to `candidate(bc_best)`, and never backwards.
+//! from the roster block at activation (L3) to later candidates on the best chain (L1).
 //!
 //! The in-memory copy here is a cache of the database row, so readers do not touch rocksdb; the
 //! row is what survives a restart. Both are written by [`advance`], which runs on the sync
@@ -10,6 +10,7 @@
 
 use std::sync::RwLock;
 
+use network_trace::fin::{observe, Event};
 use zcash_primitives::bft::{BftHeight, FatPointerToTFC};
 use zebra_chain::block::{Hash, Height};
 
@@ -36,20 +37,21 @@ pub fn fin_change_rx() -> tokio::sync::watch::Receiver<Option<(Height, Hash)>> {
 
 /// Load the stored `fin` into the cache at startup.
 pub(crate) fn load(db: &ZebraDb) {
-    if let Some((height, hash)) = db.crosslink_fin() {
-        *FIN.write().unwrap() = Some((height, hash));
-        FIN_CHANGE.send_replace(Some((height, hash)));
+    let stored = db.crosslink_fin();
+    observe(Event::Load, || stored.map(|(h, id)| (h.0, id)));
+    if let Some((height, hash)) = stored {
+        publish(height, hash);
         tracing::info!("crosslink fin: restored at height {} ({})", height.0, hash);
     }
 }
 
 /// Record that `fin` has moved to `hash` at `height`.
 ///
-/// The caller owns the test of Rule L1 of the Trailing Finality ZIP: it has already established that the new marker is a descendant
-/// of the old one and that the block is committed. A regression is a programmer error rather
+/// The caller has established that the block is committed and is either the initial
+/// marker (L3) or a descendant of the old one (L1). A regression is a programmer error rather
 /// than a recoverable condition, so it aborts instead of being silently ignored -- a `fin` that
 /// moved back would let the node abandon a block it had already called final.
-pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
+pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) -> Result<(), rocksdb::Error> {
     let previous = *FIN.read().unwrap();
     if let Some((previous_height, _)) = previous {
         assert!(
@@ -60,13 +62,17 @@ pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
         );
     }
 
-    if let Err(err) = db.write_crosslink_fin(height, hash) {
-        tracing::error!("could not store fin at height {}: {err}", height.0);
-        return;
-    }
+    db.write_crosslink_fin(height, hash)?;
+    publish(height, hash);
+    Ok(())
+}
 
+/// L2 covers both reader interfaces, including the first publication after restart.
+fn publish(height: Height, hash: Hash) {
     *FIN.write().unwrap() = Some((height, hash));
+    observe(Event::Cache, || fin().map(|(h, id)| (h.0, id)));
     FIN_CHANGE.send_replace(Some((height, hash)));
+    observe(Event::Notify, || FIN_CHANGE.borrow().map(|(h, id)| (h.0, id)));
 }
 
 /// The finality status of the bc-block `hash` (the block status view of Rule WL1 of the Trailing
@@ -152,7 +158,28 @@ pub(crate) fn chain_candidate(
         }
     };
 
-    let fat_pointer = &header.fat_pointer_to_tfc;
+    let snapshot_hash = cited_snapshot(bft, db, &header.fat_pointer_to_tfc)?;
+    let snapshot_height = chain
+        .and_then(|chain| chain.height_by_hash(snapshot_hash))
+        .or_else(|| db.height(snapshot_hash))?;
+    let sigma_height = Height(tip_height.0.saturating_sub(sigma as u32));
+
+    if snapshot_height <= sigma_height {
+        Some((snapshot_height, snapshot_hash))
+    } else {
+        let hash = chain
+            .and_then(|chain| chain.hash_by_height(sigma_height))
+            .or_else(|| db.hash(sigma_height))?;
+        Some((sigma_height, hash))
+    }
+}
+
+/// Resolve the raw TFC snapshot before applying confirmation depth or the local marker.
+pub(crate) fn cited_snapshot(
+    bft: &crate::new_network::bft::BftChain,
+    db: &ZebraDb,
+    fat_pointer: &FatPointerToTFC,
+) -> Option<Hash> {
     if *fat_pointer == FatPointerToTFC::null() {
         return None;
     }
@@ -173,19 +200,5 @@ pub(crate) fn chain_candidate(
     if tfc.headers.is_empty() {
         return None;
     }
-    let snapshot_hash = Hash(tfc.snapshot_block_hash().0);
-
-    let snapshot_height = chain
-        .and_then(|chain| chain.height_by_hash(snapshot_hash))
-        .or_else(|| db.height(snapshot_hash))?;
-    let sigma_height = Height(tip_height.0.saturating_sub(sigma as u32));
-
-    if snapshot_height <= sigma_height {
-        Some((snapshot_height, snapshot_hash))
-    } else {
-        let hash = chain
-            .and_then(|chain| chain.hash_by_height(sigma_height))
-            .or_else(|| db.hash(sigma_height))?;
-        Some((sigma_height, hash))
-    }
+    Some(Hash(tfc.snapshot_block_hash().0))
 }

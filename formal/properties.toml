@@ -165,11 +165,12 @@ inspect = ["Loopback#silent_seed_receives_fresh_handshakes_within_deadline"]
 id = "FC-S001"
 title = "Finalized prefix preservation"
 category = "Safety"
-origin = "Trailing Finality draft ZIP · F1"
+origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Whenever a node has a locally finalized block, that block must be either the tip of its
-best PoW chain or an ancestor of that tip."""
+Rule F1. A node must hold best and fin with fin⪯best at all times. In other
+words, whenever a node has a locally finalized block, that block must be either
+the tip of its best PoW chain or an ancestor of that tip."""
 assumptions = [
     "One node starts with a common anchor G as its best and locally finalized block.",
     "PoW blocks and certificates are valid. Parents arrive before children.",
@@ -245,10 +246,346 @@ inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
 "Writer replay" = "formal/fork_choice/traces/replay.py"
 "Replay tests" = "formal/fork_choice/traces/test_replay.py"
 "Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
-"Chain ordering" = "zebra-crosslink/zebra-state/src/service/non_finalized_state/chain.rs"
-"Branch pruning" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
+"Chain ordering and branch pruning" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
 "State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
 "Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+
+[[property]]
+id = "FC-S002"
+title = "Best chain selection"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule F2. Determine the best chain exclusively by applying Zcash fork choice to eligible
+chains that contain the locally finalized block, if defined."""
+assumptions = [
+    "Each admission presents one eligible chain. Its parent is already known.",
+    "Both paths start at a common root. Work comparisons preserve exact sums and ties.",
+    "The model represents the current node's policy of retaining the incumbent on equal work.",
+]
+proof = """
+TLC checks each modeled arrival under two reorganization limits. Three faulty policies must
+fail. Writer replay compares the actual selected tip with the required tip after each admission."""
+limitation = """
+The check assumes a tie policy and observes block admissions only. It cannot establish that a
+BFT decision alone leaves the best tip unchanged (P-111). Replay requires a complete capture
+from genesis. It cannot detect a valid block rejected before admission or verify difficulty."""
+
+[property.human_review]
+spec = "spec/BestChain.tla"
+statements = ["BestChain"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Fork choice model"
+origin = "Trailing Finality draft ZIP · F2"
+model = "models/ForkChoice.tla"
+configs = [
+    "models/F2Baseline.cfg", "models/F2ShortLimit.cfg", "models/F2TieSwitch.cfg",
+    "models/F2FreezeBest.cfg", "models/F2HeightOnly.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S002-C01"
+kind = "behaviour"
+invariant = "F2"
+claim = """
+Compare each selected tip with the modeled choice given the previous best chain, previous fin
+and arriving chain. Detect deviations from the assumed tie policy, a frozen tip and ignored ancestry."""
+inspect = ["Model checks#check", "Model checks#check_coverage"]
+
+[property.correspondence.writer]
+title = "Production writer traces"
+origin = "Existing code"
+model = "traces/TransitionReplay.tla"
+configs = ["traces/F2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S002-C02"
+kind = "behaviour"
+invariant = "ObservedF2"
+claim = """
+Rebuild both paths from recorded parent hashes. Sum the work of every block on each path,
+including losing arrivals, and compare the selected hash with the modeled choice."""
+inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S002-C03"
+kind = "manual"
+claim = """
+Check that each accepted block contributes its own work and the previous marker is used.
+Check that equal work preserves the incumbent in either hash order and across a restart."""
+inspect = ["Chain ordering#insert_with", "Binary scenarios#crosslink_pow_tip_first_seen",
+           "Trace contract#contract"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Recorder mutations" = "formal/fork_choice/mutations.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Writer replay" = "formal/fork_choice/traces/replay.py"
+"Replay tests" = "formal/fork_choice/traces/test_replay.py"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Chain ordering" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+
+[[property]]
+id = "FC-S003"
+title = "Local finality update"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule L1. When the best tip changes, take the common ancestor of its cited snapshot and the block
+sigma steps behind the new tip. Set fin to that candidate if it descends from or equals fin.
+Otherwise keep fin, including when the tip stays put or has no pointer."""
+assumptions = [
+    "Local finality is already initialized. Each observation covers one completed admission.",
+    "The cited snapshot is valid and lies on the selected chain. Sigma is the confirmation depth.",
+]
+proof = """
+TLC checks exact updates on the bounded tree under two reorganization limits. A frozen
+marker and an update from a losing branch must fail. Replay uses the actual selected chain,
+even when the selection violates F2."""
+limitation = """
+Replay needs a genesis capture and skips initialization. It shares TFC snapshot resolution
+with the node. It does not verify certificate validity, hazard reporting, persistence or
+intermediate writes."""
+
+[property.human_review]
+spec = "spec/LocalFinality.tla"
+statements = ["LocalFinality"]
+definitions = ["Candidate"]
+
+[property.correspondence.model]
+title = "Local finality model"
+origin = "Trailing Finality draft ZIP · L1"
+model = "models/ForkChoice.tla"
+configs = [
+    "models/L1Baseline.cfg", "models/L1ShortLimit.cfg", "models/L1FreezeFin.cfg",
+    "models/L1SideChain.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S003-C01"
+kind = "behaviour"
+invariant = "L1"
+claim = """
+Compare the new marker with the candidate computed from the selected path. A losing block
+cannot move fin, and a newer eligible candidate must advance it."""
+inspect = ["Model checks#check", "Model checks#check_coverage"]
+
+[property.correspondence.writer]
+title = "Production writer traces"
+origin = "Existing code"
+model = "traces/TransitionReplay.tla"
+configs = ["traces/L1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S003-C02"
+kind = "behaviour"
+invariant = "ObservedL1"
+claim = """
+Use the snapshot of the actual selected block and recorded sigma to check the exact marker
+after each admission with a defined previous marker."""
+inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S003-C03"
+kind = "manual"
+claim = """
+Confirm that the recorded snapshot precedes the depth clamp, and that the marker is read
+after the writer has finished updating finality."""
+inspect = ["Local finality#cited_snapshot", "Local finality#chain_candidate",
+           "State writer#crosslink_update_fin", "State writer#trace_fork"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Recorder mutations" = "formal/fork_choice/mutations.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Writer replay" = "formal/fork_choice/traces/replay.py"
+"Replay tests" = "formal/fork_choice/traces/test_replay.py"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+
+[[property]]
+id = "FC-S004"
+title = "Durable local finality"
+category = "Durability"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule L2. Durably store the exact finalized block before reporting it. Recover the last
+committed height and hash on restart, even if the node stopped before reporting them."""
+assumptions = [
+    "One writer advances fin under L1. Each write atomically replaces one marker.",
+    "A successful synchronous write survives machine failure. A failed write leaves the old row.",
+    "One complete trace follows the same database across processes. The first read is the baseline.",
+]
+proof = """
+TLC checks two advances with crashes at every modeled boundary. Five faulty policies must
+fail. Replay checks the actual cache, watch channel and startup reads in a restart scenario."""
+limitation = """
+The process-only diagnostic assumes the operating system survives. The full check requires
+evidence of a durable write. A failure identifies a missing guarantee, not observed data loss.
+Neither check simulates a physical power cut, device failure or database corruption."""
+
+[property.human_review]
+spec = "spec/DurableFinality.tla"
+statements = ["StoredBeforeReport", "KeptAcrossRestart"]
+definitions = []
+
+[property.correspondence.model]
+title = "Crash and recovery model"
+origin = "Trailing Finality draft ZIP · L2"
+model = "models/FinStorage.tla"
+configs = [
+    "models/L2Baseline.cfg", "models/L2Early.cfg", "models/L2Async.cfg",
+    "models/L2IgnoreError.cfg", "models/L2WrongHash.cfg", "models/L2Forget.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S004-C01"
+kind = "behaviour"
+invariant = "L2"
+claim = """
+Restart before or after each write and each publication. Check both reader interfaces
+against durable storage and each recovery against the last committed marker."""
+inspect = ["Model checks#check", "Model checks#storage_coverage"]
+
+[property.correspondence.writer]
+title = "Finality storage and restart traces"
+origin = "Existing code"
+model = "traces/StorageReplay.tla"
+configs = ["traces/L2.cfg", "traces/L2Process.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S004-C02"
+kind = "behaviour"
+invariant = "ObservedL2"
+claim = """
+Keep the expected marker across process boundaries. Check both reports and the restored
+height and hash. Only the diagnostic counts an ordinary write as durable."""
+inspect = ["Replay#storage_rows", "Local finality#load", "Local finality#publish",
+           "Local finality#advance", "Marker row#write_crosslink_fin"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S004-C03"
+kind = "manual"
+claim = """
+Check which RocksDB write options the marker uses and whether the recorded event matches
+the guarantee. Compare the probes with the three advances and two restarts in the binary test."""
+inspect = ["Database#write_synced", "Marker row#crosslink_fin", "Trace contract#storage_contract",
+           "Binary scenario#crosslink_fin_survives_restarts"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/replay.py"
+"Trace contract" = "formal/fork_choice/traces/storage_contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_storage.py"
+"Recorder" = "zebra-crosslink/network-trace/src/fin.rs"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"Marker row" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/fin.rs"
+"Database" = "zebra-crosslink/zebra-state/src/service/finalized_state/disk_db.rs"
+"Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S005"
+title = "Local finality at activation"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule L3. Before activation, fin is unset and L1 does not run. When the best chain first
+reaches height h2, set fin to its exact ancestor at height h1. Keep that marker until
+the first L1 update, even if the block at h2 changes."""
+assumptions = [
+    "BFT starts from the PoW chain. The gap from roster height h1 to activation h2 exceeds the reorganization limit.",
+    "Replay starts at genesis and covers the selected tips through activation, before a tip cites a TFC.",
+]
+proof = """
+TLC explores two possible roster blocks, a replacement at h2 and an extension. Four faulty
+policies must fail. Writer replay reconstructs the roster block from recorded parents and
+uses the actual best tip after each admission."""
+limitation = """
+The trace checks visible fin. It cannot distinguish a skipped L1 call from a call with no
+effect. Review that control flow separately. The check stops at the first selected tip
+with a non-null pointer. L1 covers subsequent updates and L2 covers durable publication."""
+
+[property.human_review]
+spec = "spec/InitialFinality.tla"
+statements = ["InitialFinality"]
+definitions = []
+
+[property.correspondence.model]
+title = "Activation model"
+origin = "Trailing Finality draft ZIP · L3"
+model = "models/Activation.tla"
+configs = [
+    "models/L3Baseline.cfg", "models/L3Early.cfg", "models/L3WaitForTFC.cfg",
+    "models/L3WrongBranch.cfg", "models/L3Reset.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S005-C01"
+kind = "behaviour"
+invariant = "L3"
+claim = """
+Detect an early marker, waiting for a certificate, choosing a sibling at the right
+height or losing the marker on a reorganization of the activation block."""
+inspect = ["Model checks#check", "Model checks#activation_coverage"]
+
+[property.correspondence.writer]
+title = "Activation on the production writer"
+origin = "Existing code"
+model = "traces/ActivationReplay.tla"
+configs = ["traces/L3.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S005-C02"
+kind = "behaviour"
+invariant = "ObservedL3"
+claim = """
+Read h1 and h2 from the binary harness, match every admission and compare the observed
+marker with the selected chain's h1 ancestor at activation. Include rows with unset fin."""
+inspect = ["Trace contract#activation_contract", "Replay#transitions", "State writer#trace_fork",
+           "Binary scenario#crosslink_bft_round_decides_the_nodes_proposal"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S005-C03"
+kind = "manual"
+claim = """
+Check that the node skips L1 before activation and initializes local finality at h2
+independently of BFT genesis and of a later block citing a TFC."""
+inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
+           "State writer#ensure_initial_fin", "State writer#restore_crosslink_fin",
+           "Local finality#advance", "BFT bootstrap#bootstrap",
+           "Binary scenario#crosslink_fin_at_activation_survives_restart",
+           "BFT bootstrap#host_integration_restores_missing_fin_past_activation",
+           "Parameters#roster_height", "Parameters#activation_height"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/replay.py"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_activation.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"BFT bootstrap" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Parameters" = "librustzcash/zcash_primitives/src/bft.rs"
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
@@ -1111,3 +1448,14 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = "Calls emit the expected events in order with correct fields."
+
+[[candidate]]
+id = "P-111"
+category = "Safety"
+title = "A BFT decision cannot override fork choice"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Derived from F2. If the eligible chains, local finality and other Zcash fork-choice inputs stay
+unchanged, learning a BFT decision must leave the best tip unchanged. A newly available certificate
+can make a chain eligible, in which case the node applies F2 again."""
+source = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"

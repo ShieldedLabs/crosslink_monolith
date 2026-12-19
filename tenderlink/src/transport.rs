@@ -399,7 +399,6 @@ impl PumpThread {
 pub struct NetworkThreadHandle {
     #[cfg(feature = "seed-simulation")]
     simulated: Option<simulation::Control>,
-    #[cfg(feature = "seed-trace")]
     seed_trace: Option<network_trace::SeedTrace>,
     endpoint: LockfreeEndpoint,
     pump: PumpThread,
@@ -649,7 +648,6 @@ impl SharedTransport {
     }
 
     /// Observe one configured seed on both consumers and the dispatcher.
-    #[cfg(feature = "seed-trace")]
     pub fn set_seed_trace(&self, trace: network_trace::SeedTrace) {
         let mut hub = lock(&self.0);
         let handle = &mut hub.handle;
@@ -814,7 +812,6 @@ impl Hub {
         }
         self.consumers[me as usize].wanted = wanted_connections;
 
-        #[cfg(feature = "seed-trace")]
         if let Some(trace) = &self.handle.seed_trace {
             let caller = match me {
                 Consumer::Base => network_trace::Caller::Base,
@@ -958,7 +955,6 @@ impl NetworkThreadHandle {
         let handle = Self {
             #[cfg(feature = "seed-simulation")]
             simulated: None,
-            #[cfg(feature = "seed-trace")]
             seed_trace: None,
             endpoint,
             pump: PumpThread {
@@ -1220,7 +1216,6 @@ impl NetworkThreadHandle {
                 if self.peers.get(&peer).is_some_and(|s| s.reconnecting) {
                     self.peers.remove(&peer);
                 }
-                #[cfg(feature = "seed-trace")]
                 if let Some(trace) = &self.seed_trace {
                     trace.failed(&address);
                 }
@@ -1241,11 +1236,9 @@ impl NetworkThreadHandle {
                 if let Some(state) = self.peers.get(&peer).filter(|state| state.is_connected()) {
                     received.push_back((peer, state.handshake_hash, data));
                 }
-                #[cfg(feature = "seed-trace")]
                 return; // Messages never change session visibility.
             }
         }
-        #[cfg(feature = "seed-trace")]
         if let Some(trace) = &self.seed_trace {
             trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
@@ -1267,7 +1260,6 @@ impl NetworkThreadHandle {
                 state.outboxes.iter_mut().for_each(Outbox::clear);
             }
         }
-        #[cfg(feature = "seed-trace")]
         if let Some(trace) = &self.seed_trace {
             trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
@@ -1279,7 +1271,6 @@ impl NetworkThreadHandle {
             state.closing = true;
             state.outboxes.iter_mut().for_each(Outbox::clear);
         }
-        #[cfg(feature = "seed-trace")]
         if let Some(trace) = &self.seed_trace {
             trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
@@ -1305,7 +1296,6 @@ impl NetworkThreadHandle {
         }
         self.connecting.insert(peer, now);
         self.pending_connects.push_back(address);
-        #[cfg(feature = "seed-trace")]
         if let Some(trace) = &self.seed_trace {
             trace.queued(self.pending_connects.back().unwrap());
         }
@@ -1341,7 +1331,6 @@ impl NetworkThreadHandle {
             if !accepted {
                 return; // ring full: retry from here next service, order preserved
             }
-            #[cfg(feature = "seed-trace")]
             if let Some(trace) = &self.seed_trace {
                 trace.handed_off(address);
             }
@@ -1445,7 +1434,7 @@ impl NetworkThreadHandle {
 #[cfg(feature = "seed-simulation")]
 pub mod simulation;
 
-#[cfg(all(test, feature = "seed-trace"))]
+#[cfg(test)]
 mod trace_contract;
 
 #[cfg(test)]

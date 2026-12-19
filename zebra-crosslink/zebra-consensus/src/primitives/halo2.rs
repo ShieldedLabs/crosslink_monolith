@@ -21,12 +21,12 @@ use zebra_chain::{parameters::NetworkUpgrade, transaction::SigHash};
 
 use crate::{error::TransactionError, BoxError};
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tower::Service;
 use tower_batch_control::{Batch, BatchControl, RequestWeight};
 use tower_fallback::Fallback;
 
-use super::spawn_fifo;
+use super::{spawn_fifo, FALLBACK_PERMITS};
 
 #[cfg(test)]
 mod tests;
@@ -217,7 +217,7 @@ impl Service<Item> for OrchardFallback {
     }
 
     fn call(&mut self, item: Item) -> Self::Future {
-        Verifier::verify_single_spawning(item, self.vk).boxed()
+        Verifier::verify_single_spawning(item, self.vk, FALLBACK_PERMITS.clone()).boxed()
     }
 }
 
@@ -494,9 +494,20 @@ impl Verifier {
     async fn verify_single_spawning(
         item: Item,
         vk: &'static ItemVerifyingKey,
+        permits: Arc<Semaphore>,
     ) -> Result<(), BoxError> {
+        // Security: see `FALLBACK_PERMITS`, which `permits` is outside tests.
+        let permit = permits.acquire_owned().await?;
+
         // Correctness: Do CPU-intensive work on a dedicated thread, to avoid blocking other futures.
-        if spawn_fifo(move || item.verify_single(vk)).await? {
+        // The job holds the permit, because dropping this future doesn't cancel the job.
+        let is_valid = spawn_fifo(move || {
+            let _permit = permit;
+            item.verify_single(vk)
+        })
+        .await?;
+
+        if is_valid {
             Ok(())
         } else {
             Err(TransactionError::Halo2VerificationFailed.into())

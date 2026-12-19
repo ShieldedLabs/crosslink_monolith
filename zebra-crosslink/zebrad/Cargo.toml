@@ -73,9 +73,6 @@ name = "bft_history_scan"
 path = "tests/bft_history_scan.rs"
 
 [features]
-seed-trace = ["zebra-state/seed-trace"]
-fork-trace = ["zebra-state/fork-trace"]
-
 # Keep DEBUG available to runtime filters in release builds.
 default-release-binaries = ["release_max_level_debug", "progress-bar", "prometheus", "sentry", "opentelemetry"]
 
@@ -86,7 +83,7 @@ ape = ["dep:cosmo-build"]
 
 
 # Default features for official ZF binary release builds
-default = ["release_max_level_debug", "progress-bar", "internal-miner", "seed-trace", "fork-trace"]
+default = ["release_max_level_debug", "progress-bar", "internal-miner"]
 
 # Production features that activate extra dependencies, or extra features in dependencies
 

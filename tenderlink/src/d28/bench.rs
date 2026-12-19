@@ -1048,7 +1048,6 @@ impl Cohort {
         value: BlockValue,
         pointer: FatPointerToBftBlock,
         at: f64,
-        chunks_empty: bool,
     ) {
         if self.failure.is_some() || self.completed {
             return;
@@ -1056,14 +1055,7 @@ impl Cohort {
         let check_start = self.now();
         let height = self.committed + 1;
         let id = ValueId(HashKeys::default().value_id.hash(&value.0));
-        if !chunks_empty
-            || !validate_body(
-                &value,
-                height,
-                self.committed_id,
-                &self.config,
-                &self.members,
-            )
+        if !validate_body(&value, height, self.committed_id, &self.config, &self.members)
             || !verify_pointer(&pointer, &self.members, height, id, &self.config.namespace())
         {
             self.failure = Some(format!(
@@ -1218,7 +1210,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
                 )
             })
         })),
-        push_decided: ClosureToPushDecidedBlock(Arc::new(move |body, pointer, chunks, _| {
+        push_decided: ClosureToPushDecidedBlock(Arc::new(move |body, pointer| {
             // Timestamp at actual local callback entry, before certificate checks,
             // shared cohort lock and ACK barrier; never a coordinator-delivered body.
             let entered = Instant::now();
@@ -1227,7 +1219,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
             {
                 let mut c = cohort.lock().unwrap();
                 let at = milliseconds(entered.duration_since(c.origin));
-                c.decision(node, body, pointer, at, chunks.is_empty());
+                c.decision(node, body, pointer, at);
             }
             Box::pin(async move {
                 loop {
@@ -2083,13 +2075,7 @@ mod tests {
         let body = mock_body(1, FatPointerToBftBlock::null(), 0).unwrap();
         let id = ValueId(HashKeys::default().value_id.hash(&body.0));
         for i in 0..3 {
-            c.decision(
-                i,
-                body.clone(),
-                pointer(4, &[0, 1, 2], 1, id),
-                i as f64 + 1.,
-                true,
-            );
+            c.decision(i, body.clone(), pointer(4, &[0, 1, 2], 1, id), i as f64 + 1.);
             assert_eq!(c.tip().height, zcash_primitives::bft::BftHeight64(0));
         }
         let mut partial = c.reports[0].clone();
@@ -2103,7 +2089,7 @@ mod tests {
         assert_eq!(latencies.quorum.unwrap().p50, 3.);
         assert!(latencies.all.is_none());
         assert!(c.measured_start.is_none());
-        c.decision(3, body, pointer(4, &[0, 2, 3], 1, id), 4., true);
+        c.decision(3, body, pointer(4, &[0, 2, 3], 1, id), 4.);
         assert_eq!(c.tip().height, zcash_primitives::bft::BftHeight64(1));
         assert!(c.measured_start.is_some());
         assert_eq!(c.reports[0].quorum_latency_ms, Some(3.));

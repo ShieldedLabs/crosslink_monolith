@@ -1,8 +1,10 @@
 name: Crosslink fuzz
 
 # Runs the Crosslink scenario fuzzer (zebrad/tests/crosslink/fuzz.rs) on each push to dev: the
-# crosslink test suite first, as a gate, then a time-boxed coverage-guided campaign on every core of
-# a Blacksmith runner. The campaign runs a binary built with SanitizerCoverage's edge counters and
+# crosslink test suite and the staking pool fuzzer first, then a time-boxed coverage-guided campaign
+# on every core of a Blacksmith runner. A failing suite fails the job and the campaign still runs:
+# a campaign that waits for a green suite stops finding bugs for as long as any one test is red.
+# The campaign runs a binary built with SanitizerCoverage's edge counters and
 # keeps its corpus on a sticky disk: each run first replays the corpus, then mutates its entries,
 # adds an input that hits a new edge or has a finding, and at the end distills the corpus to the
 # entries that cover its edges (plus findings, kept until they pass). A finding fails the job and
@@ -80,7 +82,13 @@ jobs:
       - name: Crosslink suite
         run: cargo nextest run --cargo-profile ci-fuzz -p zebrad --test crosslink --no-fail-fast
 
+      # Each run draws a fresh seed and prints it as CROSSLINK_FUZZ_SEED; set that to replay one.
+      - name: Staking pool fuzzer
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --cargo-profile ci-fuzz -p zebra-state --lib --no-capture staking_pools_equal_the_bonds_and_banks_they_back
+
       - name: Build the coverage-instrumented fuzzer
+        if: ${{ !cancelled() }}
         # Its own target directory, and an explicit target so build scripts and proc macros stay
         # uninstrumented. Only the test binary defines the counters' hook; the zebrad binary the
         # tests depend on is never run, so the hook is left unresolved there.
@@ -106,6 +114,7 @@ jobs:
           test -s fuzz-bin.txt && cat fuzz-bin.txt
 
       - name: Fuzz campaign
+        if: ${{ !cancelled() }}
         run: |
           BIN=$(cat fuzz-bin.txt)
           # Each run takes its own iteration numbers, which seed its fresh inputs and mutations.

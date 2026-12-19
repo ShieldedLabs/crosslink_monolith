@@ -183,8 +183,7 @@ fn kat_proposal_chunk_header() {
     }
 }
 
-/// K8: a proposal's id, and what its proposer signs per chunk and the signatures. Decided heights
-/// store these signatures, so a node that signs other bytes cannot check the stored ones.
+/// K8: a proposal's id, and what its proposer signs per chunk and the signatures.
 #[test]
 fn kat_proposal_chunks() {
     let hash_keys = HashKeys::default();
@@ -207,7 +206,6 @@ fn kat_proposal_chunks() {
     kat("chunk 0 sig", &sigs[0].0, "514621139fd7a4bb34e7aee3a7780b1a4cc6b3cf497b49042f8c1c1b5b5e3c977e7ce1f2f6778f10b8536c33a9673b1fd6887f29384614744f2c5e72ba1b0807");
     kat("chunk 1 sig", &sigs[1].0, "118ec1c274aecc967dfa964f0af586bfbdf737582134c7e9d072ba61e6457fe72aae081e8caa1b701e213f788de0354b3c19a2e78ac96e64efa73d6b3e73a40e");
     assert_eq!(sigs[1].0, sign_with_namespace(&key, &chunk_1, &KAT_NAMESPACE));
-    assert_eq!(first_bad_proposal_chunk_sig(kat_pub_key(&key), &value, value_id, KAT_HEIGHT, 7, 3, &KAT_NAMESPACE, &sigs), None);
 
     let packets = proposal_chunk_packets(&key, &value, value_id, KAT_HEIGHT, 7, 3, &KAT_NAMESPACE, 4);
     assert_eq!(packets.len(), 2);

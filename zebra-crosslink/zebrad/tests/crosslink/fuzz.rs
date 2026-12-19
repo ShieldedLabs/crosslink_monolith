@@ -752,11 +752,42 @@ fn move_double_spend(g: &mut FuzzGen, c: &mut Choices) {
 /// The node restarts, by exiting or by aborting as a crash does, and comes back on its state with
 /// the same chain and an empty mempool. Sometimes it loses its newest blocks first, as a backup that
 /// had not caught up would, and is given them again.
-fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
+fn move_restart(g: &mut FuzzGen, c: &mut Choices, may_schedule_upgrade: bool) {
     let abort = c.below(2) == 0;
     // No deeper than a fork, so far above every finalized block, which no restart loses.
     let lost = if c.unusual(96) { 1 + c.below((g.height() as usize).min(FORK_DEPTH_MAX)) } else { 0 };
-    if lost == 0 {
+    // Half of the restarts of an input that scheduled no upgrade come back on a release that
+    // schedules FeaturenetUpgrade2 a little above the tip, which the node must switch to at that
+    // height. The blocks and transactions built from here on are built for it.
+    if lost == 0 && may_schedule_upgrade && c.below(2) == 0 {
+        use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+        // Above any rival too, so no block the node holds is at a height the new schedule changes.
+        let activation = g.height().max(g.rival_height) + 1 + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32;
+        let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+            featurenet_upgrade_2: Some(activation),
+            ..Default::default()
+        });
+        g.tf.push_instr_restart_with_config(abort, &node_config);
+        g.network = test_network(&g.params, &node_config);
+        // A history tree keeps the network it was made on and starts a new tree at an upgrade by
+        // that network, so the trees are made again on the new one, block by block.
+        let mut history = HistoryTree::default();
+        for gen in &mut g.main {
+            gen.network = g.network.clone();
+            gen.history_tree = history.clone();
+            history
+                .push(
+                    &g.network,
+                    gen.tip.clone(),
+                    zebra_chain::primitives::zcash_history::BlockCommitmentTreeRoots {
+                        sapling: &gen.sapling_root,
+                        orchard: &gen.orchard_root,
+                        ironwood: &gen.ironwood_root,
+                    },
+                )
+                .expect("the generated chain's history pushes again on the new network");
+        }
+    } else if lost == 0 {
         g.tf.push_instr_restart(abort);
     } else {
         // usize to u32: lost is at most the height, a u32.
@@ -1579,14 +1610,19 @@ impl EngineFuzz {
     fn garbage_packet(&mut self, c: &mut Choices) {
         let k = self.next_stranger;
         self.next_stranger += 1;
-        let key = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes()).0;
+        let (key, stranger) = zebrad::crosslink::test_format::test_finalizer_key(synthetic_finalizer_seed(k).as_bytes());
         // Payload bytes come from their own stream, so a long packet does not use up `c`.
         let noise_seed = (c.below(1 << 16) as u64) << 16 | c.below(1 << 16) as u64;
         let mut noise = Choices::from_seed(noise_seed, 4096);
         let roster_n = self.scene.member_pub_keys.len();
+        // usize to u32: a roster index.
+        let signer = c.below(roster_n) as u32;
         // The writer cannot know the namespace the node's roster signs under, so these are real
-        // packets of a roster with the same members under another one.
-        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().map(|key| tenderlink::d28::Member { public_key: key.0, weight: 1 }).collect();
+        // packets of a roster with the same members under another one, the stranger sitting in
+        // the seat it claims: D28 signs only with the key of the member a vote names.
+        let members: Vec<tenderlink::d28::Member> = self.scene.member_pub_keys.iter().enumerate()
+            .map(|(i, key)| tenderlink::d28::Member { public_key: if i == signer as usize { stranger.0 } else { key.0 }, weight: 1 })
+            .collect();
         let timeouts = tenderlink::d28::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;
         let view = tenderlink::d28::runtime::EngineView {
@@ -1598,13 +1634,13 @@ impl EngineFuzz {
             active_roster_max_n: self.scene.active_roster_max_n,
             limits: tenderlink::d28::wire::Limits { max_members: roster_n, max_body },
         };
-        // usize to u32: a roster index.
-        let signer = c.below(roster_n) as u32;
         let mut packet = match c.below(5) {
             0 => tenderlink::d28::runtime::status_packet_wanting_the_proposal(&view, self.height, self.round.into(), c.below(1 << 16) as u64).expect("a status encodes"),
             1 => {
                 let id = (c.below(2) == 0).then(|| std::array::from_fn(|_| noise.byte()));
                 let kind = [tenderlink::d28::VoteKind::Enter, tenderlink::d28::VoteKind::Prevote, tenderlink::d28::VoteKind::Precommit][c.below(3)];
+                // An Enter vote names no value, so signing refuses one with an id.
+                let id = id.filter(|_| kind != tenderlink::d28::VoteKind::Enter);
                 tenderlink::d28::runtime::vote_packet(&view, &key, kind, self.height, self.round.into(), id, signer).expect("a vote encodes")
             }
             2 => {
@@ -2011,10 +2047,31 @@ impl EngineFuzz {
     }
 
     /// The most ticks the current round may have seen before its proposal arrives: the propose
-    /// timeout (2 s plus 500 ms a round) less two ticks of margin. A proposal any later finds the
-    /// node already prevoting nil, and the synthetic finalizers are not a quorum without it.
+    /// timeout less two ticks of margin. A proposal any later finds the node already prevoting
+    /// nil, and the synthetic finalizers are not a quorum without it.
     fn proposal_window_ticks(&self) -> u32 {
-        ((2000 + 500 * u64::from(self.round)) / BFT_TICK_MILLIS) as u32 - 2
+        (d28_timeout_millis(D28_PROPOSE_TIMEOUT_MILLIS, self.round) / BFT_TICK_MILLIS) as u32 - 2
+    }
+
+    /// Ticks until the engine leaves the current round, every synthetic finalizer having
+    /// precommitted in it, and moves the writer to the next round. D28 enters the next round when
+    /// its precommit timeout runs out, which starts once it holds a quorum of precommits; the
+    /// node's own precommit can be part of that quorum, and comes after its prevote timeout at
+    /// worst, which starts once it holds a quorum of prevotes, its own possibly after the timeout
+    /// that waits for a proposal once a quorum has prevoted. (Votes of a later round, one to a
+    /// packet as the synthetic finalizers send them, never pull D28 into that round: it jumps on
+    /// a third of the stake within one packet.) The ticks beyond the shortest wait are counted
+    /// against the next round, as `round_ticks`.
+    fn wait_out_round(&mut self, node_precommitted: bool) {
+        let precommit = d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, self.round).div_ceil(BFT_TICK_MILLIS);
+        let node_votes = if node_precommitted { 0 } else { 2 * d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, self.round) };
+        let longest = (node_votes + d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, self.round)).div_ceil(BFT_TICK_MILLIS) + 1;
+        for _ in 0..longest {
+            self.tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+        self.round += 1;
+        self.round_ticks = (longest - precommit) as u32;
+        self.tf.push_instr_expect_bft_step(self.height, self.round, None, 0);
     }
 
     /// The snapshot of the proposal the node makes at the start of its round, as `propose` makes
@@ -2062,17 +2119,14 @@ impl EngineFuzz {
     }
 
     /// Gives up the current round: every synthetic finalizer prevotes and precommits nil, and the
-    /// writer moves on to the next round without waiting out the timeouts. How long those take
-    /// depends on whether the node had anything to propose, which the writer does not model; the
-    /// next round's messages, from more than a third of the stake, pull the engine into that
-    /// round at once (tendermint's round catch-up), whatever this one is doing.
+    /// writer waits out the round's timeouts (`wait_out_round`). How long those take depends on
+    /// whether the node had anything to propose, which the writer does not model, so it waits for
+    /// the longest.
     fn nil_round(&mut self) {
         self.tick();
         self.votes(TF_BFT_NIL, &[0; 32]);
         self.votes(TF_BFT_PRECOMMIT | TF_BFT_NIL, &[0; 32]);
-        self.round += 1;
-        // The next round begins when its messages pull the engine into it.
-        self.round_ticks = 0;
+        self.wait_out_round(false);
         self.round_start_tip = self.tip_height();
     }
 
@@ -2233,6 +2287,24 @@ impl EngineFuzz {
         self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
     }
 
+    /// The node restarts, by exiting or aborting, just after a decision, with the engine in round
+    /// 0 of the next height. It comes back with its decided chain, and with the signing records of
+    /// the heights it voted in, so tenderlink is not held back, and enters the height again from
+    /// round 0, its timers starting now. Its mempool is empty.
+    fn restart(&mut self, c: &mut Choices) {
+        self.tf.push_instr_restart(c.below(2) == 0);
+        self.pending.clear();
+        self.chainable.clear();
+        self.expiring.clear();
+        self.held.clear();
+        self.tf.push_instr_expect_bft_restores(1, Some(false), 0);
+        self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
+        self.round_ticks = 0;
+        self.round_start_tip = self.tip_height();
+        self.tick();
+        self.tf.push_instr_expect_bft_step(self.height, 0, None, 0);
+    }
+
     /// Three ticks: what the node does with messages it was just sent. The engine applies its
     /// rules on a tick, and what one rule does there satisfies another only on the next: entering
     /// a round its messages pulled it into, then prevoting, then precommitting on the prevotes its
@@ -2267,7 +2339,7 @@ impl EngineFuzz {
     /// Locks the node on a value and decides it in a later round, through the valid-round rules.
     /// In the current round the synthetic proposer's value gets a quorum of prevotes, so the node
     /// locks it and precommits it, but the synthetic finalizers precommit nil. Each later round is
-    /// entered on its own synthetic prevotes. When the node proposes one, it must re-propose the
+    /// entered when the one before times out. When the node proposes one, it must re-propose the
     /// locked value. A synthetic proposer sometimes first offers another valid value, which the
     /// locked node must prevote nil, and then re-proposes the locked one with the round it got its
     /// prevotes in as its valid round, which the node must prevote. The locked value is decided.
@@ -2284,13 +2356,12 @@ impl EngineFuzz {
 
         let mut offered_other = false;
         loop {
-            self.round += 1;
-            self.round_ticks = 0;
+            // The node has precommitted the locked value, or nil, in the round given up.
+            self.wait_out_round(true);
             let proposer = self.proposer();
             self.tf.push_instr_expect_bft_proposer(proposer, self.height, self.round, 0);
             if proposer == TF_BFT_THE_NODE {
-                // Its prevotes pull the engine into the round, where the node proposes its valid
-                // value: the locked one.
+                // In the round the node proposes its valid value, the locked one.
                 self.votes(0, &id);
                 self.settle_ticks();
                 self.tf.push_instr_expect_bft_sent(2, self.height, self.round, Some(&id), 0);
@@ -2325,6 +2396,14 @@ impl EngineFuzz {
 /// Blocks every engine input generated in this process offered that name their parent's TFC with
 /// other bytes.
 static ENGINE_RECITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether engine inputs restart the node just after a decision (`EngineFuzz::restart`). Off: in
+/// every such input the node, back on the same height in round 0, neither prevoted nor precommitted
+/// the next proposal it was sent (the first campaign, seeds 80000011, 80000093, 80000217 and others
+/// in 80000000..80004000, failing "BFT sent: the node has not sent kind 0"), and some showed a
+/// synthetic finalizer's identity hello ack failing to read after the restart. Whether the restarted
+/// engine or the harness's synthetic links are at fault is not known yet.
+const ENGINE_RESTARTS: bool = false;
 
 fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
@@ -2370,7 +2449,14 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             8 => f.garbage_packet(c),
             9 => f.fancy_tx(c),
             10 => f.recite(c),
-            _ => f.decide(c),
+            _ => {
+                let height = f.height;
+                f.decide(c);
+                // Some restart just after a decision, the node having voted in it.
+                if ENGINE_RESTARTS && f.height > height && c.unusual(16) {
+                    f.restart(c);
+                }
+            }
         }
     }
     // Citations come late in an input, so half the inputs with a decision end on a recital.
@@ -2618,7 +2704,7 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
             move_finalize(&mut g, c);
         }
         if restart_at == Some(k) {
-            move_restart(&mut g, c);
+            move_restart(&mut g, c, upgrades == 0);
         }
         let m = enabled[c.below(enabled.len())];
         m(&mut g, c);
@@ -2781,9 +2867,12 @@ const GUIDED_KEEP_SECS: f64 = 10.0;
 fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let exe = std::env::current_exe().expect("the test binary path");
     let log_file = std::fs::File::create(log).expect("child log creates");
+    // A restarting input's lives run here; its driver deletes it, but not if it is killed.
+    let lives = log.with_extension("lives");
     let mut child = std::process::Command::new(exe)
         .args(["fuzz::crosslink_fuzz_one", "--exact", "--ignored", "--nocapture"])
         .envs(envs.iter().map(|(name, value)| (*name, value.as_str())))
+        .env(super::TEST_LIVES_DIR_ENV, &lives)
         .stdout(log_file.try_clone().expect("log handle clones"))
         .stderr(log_file)
         .spawn()
@@ -2791,12 +2880,16 @@ fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let start = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().expect("child status") {
+            let _ = std::fs::remove_dir_all(&lives);
             let text = std::fs::read_to_string(log).unwrap_or_default();
             return if status.success() && text.contains("Test done, shutting down") { Verdict::Pass } else { Verdict::Fail(signature(&text)) };
         }
         if start.elapsed().as_secs() >= CHILD_LIMIT_SECS {
             let _ = child.kill();
             let _ = child.wait();
+            // A life ends within half a second of its driver (`watch_the_driver`).
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = std::fs::remove_dir_all(&lives);
             return Verdict::Hang;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -3841,7 +3934,12 @@ fn crosslink_fuzz_census() {
             } else {
                 "pass"
             };
-            let doorway = if matches!(instr.kind, TFInstr::LOAD_POW | TFInstr::SUBMIT_TX) { instr.val[1] } else { 0 };
+            let doorway = match instr.kind {
+                TFInstr::LOAD_POW | TFInstr::SUBMIT_TX => instr.val[1],
+                // 1: blocks lost, 2: a new node config, 3: both (which the generator never writes).
+                TFInstr::RESTART => u64::from(instr.val[1] != 0) + 2 * u64::from(instr.data.size != 0),
+                _ => 0,
+            };
             *counts.entry((instr.kind as u8, doorway, outcome)).or_default() += 1;
             if instr.kind == TFInstr::EXPECT_BOND {
                 *bonds.entry(instr.val[1]).or_default() += 1;

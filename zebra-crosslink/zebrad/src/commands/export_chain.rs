@@ -93,32 +93,6 @@ impl ExportChainCmd {
             zebra_state::init(state_config, network, max_checkpoint_height, 0).await;
 
         let prefix = read_state.chain_prefix(self.height.map(Height))?;
-        let export = crate::crosslink::chain_prefix::write_prefix_file(
-            &network.crosslink_parameters(),
-            &prefix,
-            self.bft,
-            &self.output,
-        )?;
-
-        // What a node importing the file meets: a TFC decided after round 0 is checked against its
-        // proposal signatures, or, written with its certificate only, admitted on that quorum.
-        let written = &prefix.decisions[..export.tfcs.min(prefix.decisions.len())];
-        let (signed, certificate_only) = written
-            .iter()
-            .filter(|decision| decision.fat_pointer.get_vote_template().round > 0)
-            .fold((0, 0), |(signed, bare), decision| {
-                if decision.proposal_sigs.is_empty() { (signed, bare + 1) } else { (signed + 1, bare) }
-            });
-        println!(
-            "TFCs decided after round 0: {signed} with their proposal signatures, \
-             {certificate_only} with their certificate only"
-        );
-        if certificate_only > 0 {
-            println!(
-                "note: import-chain admits a TFC that carries only its certificate on that quorum, \
-                 but a node rebuilt from the file cannot re-serve its proposal"
-            );
-        }
-        Ok(export)
+        crate::crosslink::chain_prefix::write_prefix_file(&network.crosslink_parameters(), &prefix, self.bft, &self.output)
     }
 }

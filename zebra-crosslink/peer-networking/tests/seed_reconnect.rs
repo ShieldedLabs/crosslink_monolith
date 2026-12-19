@@ -55,7 +55,6 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
         .unwrap();
     manager.forget(&mut live, &seed);
     let disconnected = Instant::now();
-    #[cfg(feature = "seed-trace")]
     let mut trace = network_trace::WireTrace::disconnected();
     let mut last_start = disconnected;
     let mut first_hello = None;
@@ -63,7 +62,6 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
     loop {
         let mut push = NetworkThreadPush::default();
         manager.reconnect_seeds(&live, &mut push.initiate_connections);
-        #[cfg(feature = "seed-trace")]
         if !push.initiate_connections.is_empty() {
             trace.requested(disconnected.elapsed());
         }
@@ -71,11 +69,9 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
         assert!(live.is_empty());
         let received = receiver.recv(&mut packet);
         let now = Instant::now();
-        #[cfg(feature = "seed-trace")]
         let at = now - disconnected;
         if now - last_start > Duration::from_secs(90) {
             // Preserve the silent tail even if no further hello ever arrives.
-            #[cfg(feature = "seed-trace")]
             trace.finish(at).expect("write wire trace");
             panic!("missed fresh handshake deadline");
         }
@@ -97,13 +93,11 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
             continue;
         }
         let repeated = first_hello.as_deref() == Some(hello);
-        #[cfg(feature = "seed-trace")]
         trace.hello(at, repeated);
         if repeated {
             continue;
         }
         if first_hello.is_some() {
-            #[cfg(feature = "seed-trace")]
             trace.finish(at).expect("write wire trace");
             break;
         }
@@ -114,7 +108,6 @@ fn silent_seed_receives_fresh_handshakes_within_deadline() {
 
 /// The expected rows come from the call arguments and returned sessions, independently
 /// of the recorder. No synthetic transport events or per-process environment changes.
-#[cfg(feature = "seed-trace")]
 #[test]
 #[ignore = "needs IPv6 loopback"]
 fn production_observers_follow_seed_selection_and_shared_transport() {

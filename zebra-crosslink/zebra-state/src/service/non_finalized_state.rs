@@ -3,7 +3,7 @@
 //! [RFC0005]: https://zebra.zfnd.org/dev/rfcs/0005-state-updates.html
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     mem,
     path::{Path, PathBuf},
     sync::Arc,
@@ -52,15 +52,10 @@ pub use chain::BondStatusInChain;
 pub struct NonFinalizedState {
     // Chain Data
     //
-    /// Verified, non-finalized chains, in ascending work order.
-    ///
-    /// The best chain is [`NonFinalizedState::best_chain()`], or `chain_iter().next()`.
-    /// Using `chain_set.last()` or `chain_set.iter().next_back()` is deprecated,
-    /// callers should migrate to `chain_iter().next()`.
-    chain_set: BTreeSet<Arc<Chain>>,
-
-    /// Blocks that have been invalidated in, and removed from, the non finalized
-    /// state.
+    /// Ascending work, newest first within each tie. Iterating backwards gives the
+    /// best chain first. Admission order is local to this state, so two nodes can
+    /// legitimately prefer different tips with the same work (Trailing Finality F2).
+    chain_set: Vec<Arc<Chain>>,
 
     // Configuration
     //
@@ -289,9 +284,19 @@ impl NonFinalizedState {
     /// then limit the number of tracked chains.
     fn insert_with<F>(&mut self, chain: Arc<Chain>, chain_filter: F)
     where
-        F: FnOnce(&mut BTreeSet<Arc<Chain>>),
+        F: FnOnce(&mut Vec<Arc<Chain>>),
     {
-        self.chain_set.insert(chain);
+        // Insert before all tied tips so the incumbent stays best. Keep the new branch
+        // available for later extensions. A duplicate must not change its original rank.
+        let index = self.chain_set
+            .partition_point(|c| c.partial_cumulative_work < chain.partial_cumulative_work);
+        if !self.chain_set[index..]
+            .iter()
+            .take_while(|c| c.partial_cumulative_work == chain.partial_cumulative_work)
+            .any(|c| c == &chain)
+        {
+            self.chain_set.insert(index, chain);
+        }
 
         chain_filter(&mut self.chain_set);
 
@@ -311,13 +316,12 @@ impl NonFinalizedState {
             let drop_me = self
                 .chain_set
                 .iter()
-                .find(|chain| decided.map_or(true, |hash| !chain.contains_block_hash(hash)))
-                .cloned();
+                .position(|chain| decided.map_or(true, |hash| !chain.contains_block_hash(hash)));
 
             // Every remaining chain holds the decided block, so none of them may be dropped.
             let Some(drop_me) = drop_me else { break };
 
-            self.chain_set.remove(&drop_me);
+            self.chain_set.remove(drop_me);
         }
 
         self.update_metrics_bars();
@@ -331,10 +335,8 @@ impl NonFinalizedState {
     /// Finalize the lowest height block in the non-finalized portion of the best
     /// chain and update all side-chains to match.
     pub fn finalize(&mut self) -> FinalizableBlock {
-        // Chain::cmp uses the partial cumulative work, and the hash of the tip block.
-        // Neither of these fields has interior mutability.
-        // (And when the tip block is dropped for a chain, the chain is also dropped.)
-        #[allow(clippy::mutable_key_type)]
+        // Reinsert best first, then the remaining chains in preference order.
+        // Removing the shared root must preserve the order of equal-work tips.
         let chains = mem::take(&mut self.chain_set);
         let mut chains = chains.into_iter();
 
@@ -685,8 +687,7 @@ impl NonFinalizedState {
 
     /// Returns the first chain satisfying the given predicate.
     ///
-    /// If multiple chains satisfy the predicate, returns the chain with the highest difficulty.
-    /// (Using the tip block hash tie-breaker.)
+    /// Prefer the most work, then the first admitted tip at that work.
     pub fn find_chain<P>(&self, mut predicate: P) -> Option<Arc<Chain>>
     where
         P: FnMut(&Chain) -> bool,

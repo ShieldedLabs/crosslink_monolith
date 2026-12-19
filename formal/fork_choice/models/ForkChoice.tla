@@ -1,5 +1,5 @@
 ---------------------------- MODULE ForkChoice ----------------------------
-EXTENDS FinalizedPrefix
+EXTENDS FinalizedPrefix, BestChain, LocalFinality
 
 \* A small tree of valid blocks. Letters stand for distinct block hashes.
 \* G is a common anchor after activation, with fin already set to G.
@@ -35,9 +35,9 @@ Tree ==
 CONSTANTS Sigma, ReorgLimit, Fault
 ASSUME /\ Sigma \in 1..2
        /\ ReorgLimit \in Nat
-       /\ Fault \in {"None", "HeightOnly", "SideChain"}
+       /\ Fault \in {"None", "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin"}
 
-VARIABLES seen, best, fin
+VARIABLES seen, best, fin, last
 
 \* Reconstruct the selected chain from parent links, including its root.
 RECURSIVE Path(_), Work(_)
@@ -54,12 +54,14 @@ Common(a, b) ==
     ELSE IF Height(a) >= Height(b) THEN Common(Tree[a].parent, b)
     ELSE Common(a, Tree[b].parent)
 
-\* F2. Preserve the current tip on a tie, and observe the reorg limit.
+\* F2 restricts fork choice to chains containing fin. The modeled
+\* node preserves the current tip on a tie and observes the reorg limit.
 \* HeightOnly deliberately substitutes the new tip for the fork point.
 SwitchTo(b) ==
     LET fork == Common(best, b)
         floorTest == IF Fault = "HeightOnly" THEN Height(b) ELSE Height(fork)
-    IN  /\ Work(b) > Work(best)
+    IN  /\ Fault # "FreezeBest"
+        /\ Work(b) > Work(best) \/ (Fault = "TieSwitch" /\ Work(b) = Work(best))
         /\ Height(best) - Height(fork) <= ReorgLimit
         /\ floorTest >= Height(fin)
 
@@ -67,7 +69,7 @@ SwitchTo(b) ==
 \* Sigma steps behind the tip. A missing pointer produces no update.
 Advance(tip) ==
     LET snapshot == Tree[tip].snapshot
-    IN IF snapshot = "-" THEN fin
+    IN IF snapshot = "-" \/ Fault = "FreezeFin" THEN fin
        ELSE LET buried == Path(tip)[Len(Path(tip)) - Sigma]
                 candidate == Common(snapshot, buried)
             IN IF Height(candidate) > Height(fin) THEN candidate ELSE fin
@@ -76,20 +78,32 @@ Init ==
     /\ seen = {"G"}
     /\ best = "G"
     /\ fin = "G"
+    /\ last = [tip |-> "G", marker |-> "G", arrival |-> "G"]
 
 \* An observation is one complete update. Explore every parent-first
 \* arrival order, including blocks on branches the node declines to follow.
 \* SideChain deliberately updates fin even for a losing side branch.
 Receive(b) ==
     /\ Tree[b].parent \in seen
+    /\ last' = [tip |-> best, marker |-> fin, arrival |-> b]
     /\ seen' = seen \cup {b}
     /\ best' = IF SwitchTo(b) THEN b ELSE best
     /\ fin' = IF best' = b \/ Fault = "SideChain" THEN Advance(b) ELSE fin
 
 Next ==
-    IF seen = DOMAIN Tree THEN UNCHANGED <<seen, best, fin>>
+    IF seen = DOMAIN Tree THEN UNCHANGED <<seen, best, fin, last>>
     ELSE \E b \in (DOMAIN Tree) \ seen : Receive(b)
 
 \* The check observes the result. Neither action calls the specification.
 F1 == FinalizedPrefix(Path(best), fin)
+
+\* G never arrives. The initial state has no transition to check.
+F2 ==
+    last.arrival = "G" \/
+    BestChain(Path(last.tip), Path(last.arrival), Work(last.tip), Work(last.arrival),
+              last.marker, ReorgLimit, best)
+
+L1 ==
+    last.arrival = "G" \/
+    LocalFinality(last.tip, Path(best), Tree[best].snapshot, Sigma, last.marker, fin)
 ===========================================================================

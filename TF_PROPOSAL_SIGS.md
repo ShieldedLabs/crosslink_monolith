@@ -1,5 +1,10 @@
 # Proposal: decided BFT blocks with their proposal signatures in the test format
 
+**Superseded.** From the next chain, a decided TFC is its block and its certificate only: the
+node stores, syncs and exports no proposal signatures and no valid round, and `LOAD_POS` carries
+the block and fat pointer alone (a reader skips the signatures older files carry). The live BFT
+engine hands the host neither. Kept as history.
+
 Status: implemented in ef17e7ea ("test_format: LOAD_POS carries the proposer's chunk
 signatures"). The database stores `valid_round` from format 32 (#469), which closed the gap
 below. Chain prefix exports use it; see `CHAIN_PREFIX.md`. Kept as the record of the

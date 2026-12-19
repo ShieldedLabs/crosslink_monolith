@@ -170,12 +170,8 @@ fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallba
         validate: ClosureToValidateProposedBlock(Arc::new(|_| {
             Box::pin(async { (TMStatus::Pass, TMStatusReason::None) })
         })),
-        push_decided: ClosureToPushDecidedBlock(Arc::new(move |_, pointer, chunks, _| {
+        push_decided: ClosureToPushDecidedBlock(Arc::new(move |_, pointer| {
             assert_eq!(pointer.get_vote_template().height, zcash_primitives::bft::BftHeight64(1));
-            assert!(
-                chunks.is_empty(),
-                "D28 exports collected PC signatures, no legacy proposal-signing phase"
-            );
             pushed.fetch_add(1, Ordering::SeqCst);
             Box::pin(pending())
         })),
@@ -980,7 +976,7 @@ fn completed_decision_is_published_before_host_acknowledgment_retires_height() {
         let disk = Disk::new(&config);
         let snapshots = Arc::new(Mutex::new(Vec::new()));
         let mut callbacks = host(roster(1), Arc::new(AtomicUsize::new(0)));
-        callbacks.push_decided = ClosureToPushDecidedBlock(Arc::new(|_, _, _, _| {
+        callbacks.push_decided = ClosureToPushDecidedBlock(Arc::new(|_, _| {
             Box::pin(async {
                 HostTip {
                     height: zcash_primitives::bft::BftHeight64(1),

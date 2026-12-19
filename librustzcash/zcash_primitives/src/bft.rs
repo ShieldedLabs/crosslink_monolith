@@ -947,6 +947,8 @@ pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Param
 }
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
+pub mod scheme;
+
 pub mod serde_as {
     use super::{deserialize_hex32, deserialize_hex32_or_array, serialize_hex32};
     use zcash_protocol::TxId;

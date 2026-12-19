@@ -88,11 +88,13 @@ def catalogue(report=None):
     entries = verify.registry()
     for item in entries.values():
         sources.integrated(item)
-    if report:
-        data = json.loads(report.read_text(encoding="utf-8"))
+    reports = [report] if isinstance(report, Path) else report or []
+    digest = verify.fingerprint() if reports else None
+    for path in reports:
+        data = json.loads(path.read_text(encoding="utf-8"))
         item = entries[data["property"]["id"]]
         data["matches"] = (data["head"] == head and data["stable"]
-                           and data["digest"] == verify.fingerprint())
+                           and data["digest"] == digest)
         item["report"] = {key: data[key] for key in
                           ("started", "head", "dirty", "tier", "passed", "matches", "checks")}
     db = tomllib.loads((verify.ROOT / "formal/properties.toml").read_text(encoding="utf-8"))
@@ -114,8 +116,8 @@ def render(data):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", nargs="?", type=Path, const=verify.REPORTS / "results.json",
-                        help="include the latest local verification report or a named JSON file")
+    parser.add_argument("--report", action="append", nargs="?", type=Path, const=verify.REPORTS / "results.json",
+                        help="include the latest local verification report or a named JSON file (repeatable)")
     parser.add_argument("--open", action="store_true", help="open in the default browser")
     args = parser.parse_args()
     output = verify.REPORTS / "index.html"

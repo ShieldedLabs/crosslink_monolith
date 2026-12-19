@@ -6,42 +6,41 @@ Each case starts from what the node logs.
 ## Run each finalizer key in one place
 
 Every guard against signing a height twice relies on one rule: a finalizer key signs from one
-node, with one WAL (the record of every height and round the key signed). Two nodes with one
-key, or one key resumed with another node's WAL, can sign two values at a height, and a
-finalizer can be slashed for that. Nothing in the node can catch it (`ASSUME_ONE_WAL_PER_KEY`
-in `tenderlink/src/lib.rs`).
+node, with one signing image (D28's record of what the key signed and may still sign). Two nodes
+with one key, or one key resumed from another node's image or an older copy of its own, can
+sign two values at a height, and a finalizer can be slashed for that. Nothing in the node can
+catch it (`ASSUME_ONE_IMAGE_PER_KEY` in `zebra-state/src/new_network/d28_image.rs`).
 
-The WAL is a file in the seed's directory, `tenderlink.wal`. It is not secret, but it belongs
-to the key: deleting or rebuilding the state, as a resync does, keeps it, and the node refuses to
-open it for any other key.
+The signing image is two files in the seed's directory, `tenderlink_d28.img` and
+`tenderlink_d28.journal`. They are not secret, but they belong to the key: deleting or rebuilding
+the state, as a resync does, keeps them, and the node refuses an image written for any other key.
+A running node holds `tenderlink_d28.lock` there locked, which refuses a second node on the same
+image.
 
-- Stop the old node before you start another with its seed. The seed's lock refuses a second
-  node on the same machine; nothing can refuse one on another machine.
-- To move a node, move its seed and `tenderlink.wal` together, and never start the old one
-  again.
+- Stop the old node before you start another with its seed. The seed's lock and the image's
+  lock refuse a second node on the same machine; nothing can refuse one on another machine.
+- To move a node, move its seed, `tenderlink_d28.img` and `tenderlink_d28.journal` together,
+  and never start the old one again.
 - To rebuild a node as itself, use `import-chain --keep-identity` (see
-  [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its WAL in place.
-- Never delete `tenderlink.wal` to make a node sign: that is how a key signs a height twice.
+  [CHAIN_PREFIX.md](CHAIN_PREFIX.md)). It runs on the seed and its signing image in place.
+- Never delete `tenderlink_d28.img` or `tenderlink_d28.journal` to make a node sign: that is how
+  a key signs a height twice. A node whose seed is missing refuses to make a new one while
+  either file is there: restore the seed from backup.
 
-## The node lost chain data but kept its WAL
+## The node lost chain data but kept its signing image
 
-The node's WAL reaches a height its chain no longer does, as after its state was deleted to
-resync. It signs nothing at a height it holds no WAL record of, up to its WAL's highest height,
-and logs that height at start:
+The node's signing image reaches a height its chain no longer does, as after its state was
+deleted to resync. D28 signs nothing until the node's decided chain reaches the height the
+image holds, and resumes from the image there. Meanwhile the node follows the others. To get
+there:
 
-```text
-BFT: up to BFT height N, which its WAL or an import reaches, this node signs nothing at a height it holds no WAL record of
-```
-
-It follows the others there, and signs again once its chain passes height N. To get there:
-
-1. **Connect to other operators whose nodes hold TFCs above height N.** Any peer holding
+1. **Connect to other operators whose nodes hold TFCs above that height.** Any peer holding
    decided TFCs can serve them, not only finalizers. Add their addresses to
    `state.network_initial_peers` and restart.
-2. **Check that the node is fetching.** Its decided BFT height should climb toward N.
-3. **If no peer holds TFCs above N**, the node cannot pass N by itself. On a network where it is
-   the only finalizer, nothing is decided until it does, so the operator has to step in. Do not
-   delete the WAL to make it sign: that is how a key signs a height twice.
+2. **Check that the node is fetching.** Its decided BFT height should climb.
+3. **If no peer holds those TFCs**, the node cannot get there by itself. On a network where it
+   is the only finalizer, nothing is decided until it does, so the operator has to step in. Do
+   not delete the signing image to make it sign: that is how a key signs a height twice.
 
 ## A height stalls and will not recover by waiting
 
@@ -64,7 +63,7 @@ intervention.
 
 1. **Has the height decided?** Ask every operator and look on any node for a TFC at the
    stalled height. If one exists, this section does not apply: fetch it, as in "The node lost
-   chain data but kept its WAL".
+   chain data but kept its signing image".
 2. **Is enough stake online?** Nothing is decided while finalizers holding more than 1/3 of
    the stake are offline. Bring them back.
 3. **Is the network still partitioned?** Wait for it to heal, then give the height several more
@@ -96,8 +95,8 @@ intervention.
 ### Resetting
 
 Enough locked finalizers have to reset that the stake free to vote for a new proposal reaches
-2/3. No tool drops a lock at one height. Deleting `tenderlink.wal` is the wrong tool: it drops
-the record of every height the key signed, not only this one.
+2/3. No tool drops a lock at one height. Deleting the signing image is the wrong tool: it drops
+the record of everything the key signed, not only this height's lock.
 
 ### Case study: a stall on a short side chain
 
@@ -127,9 +126,9 @@ abandon.
 
 `import-chain` logs how the file went, and with `--exit` its status says so: 0 if every
 instruction did what the file expects, 1 if not or the file could not be read, 2 for a usage
-error. Up to the last TFC the file loads, the node signs nothing at a height it holds no WAL
-record of (`import-chain: up to BFT height N, the last TFC the file loads, ...`). If the file
-stops short of N, the node waits there as in the case above.
+error. D28 does not start until the decided chain passes the last TFC the file loads
+(`import-chain: D28 does not start until the decided chain passes BFT height N, ...`). If the
+file stops short of N, the node waits there as in the case above.
 
 1. **Read the errors.** `chain import: done ...; K of M instructions did not do what the file
    expects` is followed by the first 20 that did not, each with its index and why. `could not read`, `is not a test format

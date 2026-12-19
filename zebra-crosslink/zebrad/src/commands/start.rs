@@ -398,6 +398,7 @@ impl StartCmd {
     async fn start(&self) -> Result<(), Report> {
 
         let config = APPLICATION.config();
+        let bft_payload_mode = config.state.bft_payload_mode().map_err(|err| eyre!(err))?;
         // Resolve migration/errors before starting the network or database. The
         // handle keeps this identity locked until the node has finished shutting down.
         let seed = crate::seed::load(&config)?;
@@ -740,11 +741,12 @@ impl StartCmd {
             info!("public IP: {}", public_address);
             let bft_launch = zebra_state::new_network::bft::BftLaunch {
                 max_bft_addresses: config.state.network_max_bft_addresses,
+                payload_mode: bft_payload_mode,
                 signing_key: bft_signing_key,
                 public_address,
                 // new_network::sync fills this in with the node's shared transport.
                 network: None,
-                wal_path: zebra_state::new_network::tenderlink_wal::wal_path_for_seed(&crate::seed::path(&config)?),
+                image_path: zebra_state::new_network::d28_image::image_path_for_seed(&crate::seed::path(&config)?),
             };
             // Transactions relay over the node's own connections, through the mempool.
             let tx_relay_launch = zebra_state::new_network::tx_relay::TxRelayLaunch {
