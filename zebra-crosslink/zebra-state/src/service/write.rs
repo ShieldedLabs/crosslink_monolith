@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use indexmap::IndexMap;
+use network_trace::finality::{Event, FinalityTrace, State};
 use tokio::sync::watch;
 use zcash_primitives::bft::BftBootstrap;
 
@@ -126,6 +127,7 @@ pub struct WriteBlockWorkerTask {
     /// The best chain tip as of the last commit, so the `fin` update runs on a change of best
     /// chain rather than on every commit (Rule L1 of the Trailing Finality ZIP).
     last_best_tip: Option<block::Hash>,
+    finality_trace: Option<FinalityTrace>,
     fork_trace: Option<network_trace::fork::ForkTrace<block::Hash>>,
 }
 
@@ -161,11 +163,18 @@ impl WriteBlockWorkerTask {
             parent_error_map: IndexMap::new(),
             last_best_tip: None,
             fork_trace: None,
+            finality_trace: None,
         }
     }
 
     /// Begin after both the block state and the local finality marker have been restored.
     pub(crate) fn start_fork_trace(&mut self) {
+        let sigma = self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma;
+        match FinalityTrace::from_env(MAX_BLOCK_REORG_HEIGHT, sigma) {
+            Ok(capture) => self.finality_trace = capture,
+            Err(error) => tracing::error!(%error, "cannot start BFT finality trace"),
+        }
+        self.trace_finality(Event::Boot);
         match network_trace::fork::ForkTrace::from_env() {
             Ok(capture) => self.fork_trace = capture,
             Err(error) => tracing::error!(%error, "cannot start fork trace"),
@@ -177,6 +186,45 @@ impl WriteBlockWorkerTask {
             if let Some(tip) = tip {
                 self.trace_fork(None, tip);
             }
+        }
+    }
+
+    /// Sample after a complete writer transition. Only trace mode enumerates the bond inventory.
+    pub(crate) fn trace_finality(&mut self, event: Event<block::Hash>) {
+        use crate::new_network::bft;
+        let Some(trace) = &mut self.finality_trace else { return };
+        let db = &self.finalized_state.db;
+        let pow = &self.non_finalized_state;
+        let Some((_, best)) = pow.best_tip().or_else(|| db.tip()) else { return };
+        let snapshot = bft::bft_chain().read().unwrap().bft_final_snapshot().map(|s| s.hash);
+        let mut held = false;
+        let mut aggregate = false;
+        let mut bonds = Vec::new();
+        if let Some(hash) = snapshot {
+            if let Some(chain) = pow.find_chain(|chain| chain.contains_block_hash(hash)) {
+                held = true;
+                aggregate = chain.aggregated_stakes_at(hash).is_some();
+                bonds.extend(chain.delegation_bonds.values().map(|(bond, _)| {
+                    (bond.created_at.height.0, bond.created_at.index.as_usize())
+                }));
+            } else if db.height(hash).is_some() {
+                held = true;
+                aggregate = db.aggregated_stakes(&hash).is_some();
+                bonds.extend(db.all_bonds().map(|(_, bond, _)| {
+                    (bond.created_at.height.0, bond.created_at.index.as_usize())
+                }));
+            }
+        }
+        let queued = matches!(event, Event::Need(hash) if bft::is_decided_missing_pow_block(hash));
+        let state = State {
+            best, fin: fin::fin().map(|(_, hash)| hash), snapshot, held, aggregate, bonds, queued,
+            dropped: bft::bft_is_dropped(),
+            task: bft::has_tenderlink_task(),
+            record: db.crosslink_bft_dropped().map(|(_, hash)| hash),
+        };
+        if let Err(error) = trace.observe(event, state) {
+            tracing::error!(%error, "BFT finality trace stopped");
+            self.finality_trace = None;
         }
     }
 
@@ -481,6 +529,7 @@ impl WriteBlockWorkerTask {
     ) -> Result<(), ValidateContextError> {
         // Keep the input header only when tracing. A losing block can be pruned during commit.
         let trace_header = self.fork_trace.as_ref().map(|_| queued_child.block.header.clone());
+        let trace_block = self.finality_trace.as_ref().map(|_| queued_child.block.clone());
         let child_height = queued_child.height.0;
         let child_hash = queued_child.hash;
         let parent_hash = queued_child.block.header.previous_block_hash;
@@ -573,6 +622,20 @@ impl WriteBlockWorkerTask {
                 snapshot,
             };
             self.trace_fork(Some(input), (tip_block.height, tip_block.hash));
+        }
+
+        if let Some(block) = trace_block {
+            use zcash_primitives::transaction::StakingActionKind;
+            let cited = fin::cited_snapshot(
+                &crate::new_network::bft::bft_chain().read().unwrap(),
+                &self.finalized_state.db,
+                &block.header.fat_pointer_to_tfc,
+            );
+            let created = block.transactions.iter().enumerate().filter_map(|(index, tx)| {
+                (tx.staking_action()?.kind() == StakingActionKind::CreateNewDelegationBond)
+                    .then_some((child_height, index))
+            }).collect();
+            self.trace_finality(Event::Commit(child_hash, parent_hash, cited, created));
         }
 
         // Publish only after depth/BFT finalization has pruned the writer's chains. A

@@ -80,9 +80,21 @@ def decision_coverage(states):
     print("Decisions on both branches, unset and set markers, and later branch switch reached.")
 
 
+def participation_coverage(states):
+    reached = {(s["phase"], s["fin"]) for s in states}
+    for phase, marker in (("Boundary", "H"), ("Switch", "B"), ("Drop", "G"),
+                          ("Need", "G"), ("Conflict", "G"), ("Restart", "H"), ("Mine", "G")):
+        if (phase, marker) not in reached:
+            raise ValueError(f"Missing BFT witness: {phase} with fin {marker}")
+    print("Reached the exact limit, a switch, both stops, restart and continued mining.")
+
+
 def check(config):
     modules = {"L2": "FinStorage.tla", "L3": "Activation.tla", "Decision": "Decisions.tla",
                "B1": "Snapshots.tla"}
+    participation = ("B3", "B4")
+    modules["B2"] = "PrefixStep.tla"
+    modules.update(dict.fromkeys(participation, "Participation.tla"))
     rule = next((r for r in (*modules, "F2", "L1") if config.startswith(r)), "F1")
     module = modules.get(rule, "ForkChoice.tla")
     result = subprocess.run(
@@ -92,18 +104,29 @@ def check(config):
     )
     print(result.stdout)
     case = config.removeprefix(rule)
-    if case in ("HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
+    if case in ("Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
+                "Premature", "Continue", "Task", "LostRecord", "Resume", "Thaw",
+                "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
                 "Early", "Async", "IgnoreError", "WrongHash", "Forget",
                 "WaitForTFC", "WrongBranch", "Reset", "Switch", "Finalize", "Clear",
                 "OldSnapshot", "BestSibling", "Header", "StaleTip", "StaleWatch"):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
-        return result.returncode == 12 and f"Invariant {rule} is violated." in result.stdout
+        # PrefixStep enumerates complete transitions as initial states.
+        suffix = " by the initial state:" if rule == "B2" else "."
+        return result.returncode == 12 and f"Invariant {rule} is violated{suffix}" in result.stdout
     if result.returncode or "Model checking completed. No error has been found." not in result.stdout:
         return False
     dump = Path(config + ".dump").read_text()
     readers = {"L2": storage_coverage, "Decision": decision_coverage, "B1": snapshot_coverage}
-    if rule in readers:
+    if rule == "B2":
+        steps = {(s["before"], s["cited"], s["fin"]) for s in string_states(dump)}
+        for step in [("G", "X", "X"), ("G", "Y", "H"), ("H", "G", "H"), ("H", "B", "H")]:
+            if step not in steps:
+                raise ValueError(f"Missing B2 induction step: {step}")
+    elif rule in participation:
+        participation_coverage(string_states(dump))
+    elif rule in readers:
         readers[rule](string_states(dump))
     elif rule == "L3":
         activation_coverage(dump)

@@ -9,6 +9,9 @@
 | FC-S005 · L3 | [InitialFinality][spec] | Did fin first appear at h2 and identify the selected chain's h1 block? |
 | FC-S006 · F2 and L1 | [DecisionOnly](spec/DecisionIndependence.tla) | Did a BFT decision alone leave best and fin unchanged? |
 | FC-S008 · B1 | [SnapshotMatches](spec/BftFinalSnapshot.tla) | Do both BFT readers report the newest TFC's snapshot? |
+| FC-S009 · B2 | [FinalizedAncestor][spec] | Is fin on the path to the snapshot? |
+| FC-S010 · B3 | [RetainsDecision][spec] | Is the decided branch available with its bonds? |
+| FC-S011 · B4 | [StopsAtLimit][spec] | Did the node stop BFT and freeze fin at the right time? |
 
 ## Finalized prefix
 
@@ -210,6 +213,48 @@ missing publications and restarts.
 python3 -B formal/fork_choice/traces/replay.py "$BFT_SNAPSHOT_TRACE" --rule B1
 ```
 
+## When the decided branch loses
+
+Suppose the reorganization limit is two blocks and the newest held TFC names B.
+
+```text
+             A ── A2 ── A3    best
+            /
+    G ── H
+            \
+             B ── C           decided branch
+```
+
+- **B2** alone permits fin at G, H or B. A is a sibling of B and C is too new.
+  While A3 is best, F1 further restricts fin to G or H.
+  [PrefixStep](models/PrefixStep.tla) checks why the bound survives one update.
+  An earlier snapshot is on the same path by agreement and Linearity. L1
+  can advance only to an ancestor of a cited snapshot or to that snapshot itself. B4
+  preserves the old marker. The induction step is bounded to the two modeled branches.
+- **B3** still applies at A2. A switch would replace exactly two blocks. The node must
+  retain B and its bonds even while A2 wins. For a pending decision, the check observes
+  whether the node queues a missing block. Eventual delivery depends on peers.
+- **B4** applies at A3. The node can keep mining, but its local marker must stay fixed,
+  including across restart. The [model](models/Participation.tla) also covers discovering
+  the conflict when a peer supplies a missing block for a pending decision.
+
+### Replay B2–B4
+
+Use a fresh absolute `BFT_FINALITY_TRACE` path from genesis through all restarts of one
+database. The [writer][participation-probe] records startup, admissions, decisions, missing
+blocks and confirmed conflicts. Capture small test histories. Each observation can enumerate
+the branch's bonds. The [adapter](traces/participation.py) rebuilds paths from admissions
+and compares them with the harness log. It retains the discarded branch for B2 and B4.
+
+```sh
+python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule B4
+```
+
+The fixtures create bonds without withdrawals or retargeting. B3 checks creation locations
+on the snapshot path and aggregate availability. B4 checks the task handle, stop record,
+decisions and marker at writer boundaries. Inspect the vote callback separately for votes
+already in flight. Neither check establishes network liveness.
+
 ## Scope of the fork choice model
 
 [The model][model] starts after activation, with fin defined. G stands for the shared prefix up
@@ -356,12 +401,13 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [mutations]: mutations.py
 [scenes]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L4635
 [decision-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L2231
-[store]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2771
-[snapshot-probe]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L1980
-[apply-decision]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2054
-[dropped-replay]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L3208
+[store]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2776
+[snapshot-probe]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L1985
+[apply-decision]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L2059
+[dropped-replay]: ../../zebra-crosslink/zebra-state/src/new_network/bft.rs#L3219
 [b1]: ../../crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md#bft-finality
-[decision-state]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L184
+[participation-probe]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L193
+[decision-state]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L232
 [bootstrap-scene]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L5685
 [zip]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#best-chain
 [local-finality]: https://shieldedlabs.github.io/crosslink_book/zips/draft-shieldedlabs-crosslink-finality.html#local-finality
@@ -373,10 +419,10 @@ instrumentation. The model faults above test the fork-choice and finality rules.
 [order]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L285
 [best]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L859
 [candidate]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L147
-[restore]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L320
-[initial]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L332
-[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L359
+[restore]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L368
+[initial]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L380
+[update]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L407
 [prune]: ../../zebra-crosslink/zebra-state/src/service/non_finalized_state.rs#L395
 [advance]: ../../zebra-crosslink/zebra-state/src/new_network/fin.rs#L54
-[publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L580
+[publish]: ../../zebra-crosslink/zebra-state/src/service/write.rs#L643
 [tie]: ../../zebra-crosslink/zebrad/tests/crosslink.rs#L3562

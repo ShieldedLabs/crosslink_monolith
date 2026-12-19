@@ -79,13 +79,20 @@ class FinalityTests(unittest.TestCase):
     def test_review_order(self):
         properties = verify.registry()
         ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
-        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3"})
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4"})
         for rule, entry in self.entries.items():
             for dep in entry["rule"]["depends_on"]:
                 self.assertLess(ordered.index(dep), ordered.index(rule))
         f2 = properties["FC-S002"]
         self.assertIn(self.assumptions["IncumbentOnTie"], f2["assumptions"])
         self.assertEqual(set(f2["human_review"]["lines"]), {"Contains", "BestChain"})
+
+    def test_bft_dependencies(self):
+        derived = self.entries["B2"]["rule"]
+        self.assertEqual(derived["kind"], "derived_invariant")
+        self.assertEqual(set(derived["depends_on"]), {"B1", "L3", "L1", "B4"})
+        self.assertIn("LinearDecisions", derived["assumes"])
+        self.assertIn("B4", self.entries["B3"]["rule"]["depends_on"])
 
     def test_missing_and_circular_dependencies(self):
         deps = self.entries["F2"]["rule"]["depends_on"]

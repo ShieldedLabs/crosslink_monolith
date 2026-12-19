@@ -3931,11 +3931,13 @@ pub fn sync(
                                 (height, hash),
                                 &block_writer.finalized_state.db,
                             );
+                            block_writer.trace_finality(network_trace::finality::Event::Conflict(hash));
                         }
                         drop_block!(hash, "Block at height {} is already finalized", height.0);
                         continue 'process_packets;
                     } else if read_state.known_block(parent_hash).is_none() {
                         bft::decided_missing_pow_block_needs_parent(hash, parent_hash);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(parent_hash));
                     }
                 } else if !height_is_alleged {
                     // Deferred height checks for a by-hash request (see `height_is_alleged`).

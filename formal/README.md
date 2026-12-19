@@ -2,7 +2,8 @@
 
 ## Consensus specification
 
-Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2 and L1–L3.
+Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2, L1–L3 and B2–B4.
+[B1](fork_choice/spec/BftFinalSnapshot.tla) defines the snapshot those BFT checks use.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
 
@@ -115,7 +116,8 @@ model and evidence.
 From the repository root, select one property with Python 3.11 or newer.
 The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
 traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2,
-FC-S005 checks L3, FC-S006 checks the effect of a BFT decision alone and FC-S008 checks B1.
+FC-S005 checks L3 and FC-S006 checks the effect of a BFT decision alone. FC-S008 through
+FC-S011 check B1 through B4 respectively.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -127,10 +129,15 @@ python3 -B formal/tools/verify.py --property FC-S004 --strict
 python3 -B formal/tools/verify.py --property FC-S005 --strict
 python3 -B formal/tools/verify.py --property FC-S006 --strict
 python3 -B formal/tools/verify.py --property FC-S008 --strict
+python3 -B formal/tools/verify.py --property FC-S009 --strict
+python3 -B formal/tools/verify.py --property FC-S010 --strict
+python3 -B formal/tools/verify.py --property FC-S011 --strict
 python3 -B formal/tools/export.py --open --report formal/reports/FC-S001.json \
   --report formal/reports/FC-S002.json --report formal/reports/FC-S003.json \
   --report formal/reports/FC-S004.json --report formal/reports/FC-S005.json \
-  --report formal/reports/FC-S006.json --report formal/reports/FC-S008.json
+  --report formal/reports/FC-S006.json --report formal/reports/FC-S008.json \
+  --report formal/reports/FC-S009.json --report formal/reports/FC-S010.json \
+  --report formal/reports/FC-S011.json
 ```
 
 Omitting `--property` selects the NET-S001 seed retry suite.
@@ -200,6 +207,10 @@ For [FC-S008 · B1](fork_choice/README.md#bft-final-snapshot), `fast` checks the
 faulty policies. The `extensive` tier checks replay and the harness contract. The `medium` tier
 checks the recorder and replays bootstrap, competing branches, ordinary restarts and restart
 after dropping BFT. The default `all` tier runs all three groups.
+
+For [B2–B4](fork_choice/README.md#when-the-decided-branch-loses), `fast` checks the bounded
+models and deliberate faults. The `extensive` tier corrupts individual observations. The
+`medium` tier replays three node histories and compares them with the test harness.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

@@ -267,10 +267,12 @@ def storage_rows(text):
 def literal(value):
     if isinstance(value, list):
         return "<<" + ", ".join(map(literal, value)) + ">>"
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
     if isinstance(value, int):
         return str(value)
     if not re.fullmatch(r"-|(?:[0-9]+:)?[0-9a-f]{64}|Load|Written|Synced|Failed|Cache|Notify"
-                        r"|Applied|Restored|Dropped", value):
+                        r"|Applied|Restored|Dropped|[0-9]+:[0-9]+", value):
         raise ValueError("invalid block identity")
     return f'"{value}"'
 
@@ -280,7 +282,11 @@ def replay(text, rule="F1", process_only=False, activation=None):
         raise ValueError("--process-only applies only to L2")
     if activation is not None and rule != "L3":
         raise ValueError("activation parameters apply only to L3")
-    if rule == "B1":
+    if rule in ("B2", "B3", "B4"):
+        from participation import participation_rows
+        rows = participation_rows(text, rule)
+        module, config = "ParticipationReplay", rule + ".cfg"
+    elif rule == "B1":
         rows = snapshot_rows(text)
         module, config = "SnapshotReplay", "B1.cfg"
     elif rule == "Decision":
@@ -305,8 +311,7 @@ def replay(text, rule="F1", process_only=False, activation=None):
     records = ["[" + ", ".join(f"{k} |-> {literal(v)}" for k, v in row.items()) + "]"
                for row in rows]
     with tempfile.TemporaryDirectory() as tmp:
-        # The five local-finality rules share a specification. The independent
-        # decision and snapshot checks still have their own review files.
+        # The decision and B1 checks have their own review files.
         if rule in ("Decision", "B1"):
             spec = HERE.parent / "spec" / ("DecisionIndependence.tla" if rule == "Decision"
                                            else "BftFinalSnapshot.tla")
@@ -334,7 +339,7 @@ def replay(text, rule="F1", process_only=False, activation=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "Decision", "B1"), default="F1")
+    parser.add_argument("--rule", choices=("F1", "F2", "L1", "L2", "L3", "Decision", "B1", "B2", "B3", "B4"), default="F1")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--heights", nargs=2, type=int, metavar=("H1", "H2"),
                         help="L3 roster and activation heights for a FromChain network")

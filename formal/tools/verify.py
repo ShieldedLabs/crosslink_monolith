@@ -25,9 +25,10 @@ ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
 FINALITY_RULES = {
+    "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4",
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
-FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision", "FC-S008": "B1"}
+FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
 # build directory of whatever else builds this checkout.
@@ -49,7 +50,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("L2", "L3", "Decision", "B1"):
+    if FORK_RULES.get(property_id) in ("L2", "L3", "Decision", "B1", "B2", "B3", "B4"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -417,7 +418,8 @@ def execute(tier, property_id="NET-S001"):
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
-    for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE", "SEED_TRACE",
+    for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
+                "BFT_FINALITY_TRACE", "SEED_TRACE",
                 "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
@@ -452,6 +454,8 @@ def execute(tier, property_id="NET-S001"):
             run_activation_checks(directory, run, out, rows, tier)
         elif rule == "Decision":
             run_decision_checks(directory, run, out, rows, tier)
+        elif rule in ("B2", "B3", "B4"):
+            run_participation_checks(directory, run, out, rows, tier, rule)
         elif rule == "B1":
             run_snapshot_checks(directory, run, out, rows, tier)
         elif tier in ("extensive", "all"):
@@ -492,6 +496,9 @@ def run_fork_choice(prop, run, out):
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "B2": "Check preservation over all bounded prefix steps",
+                     "B3": "Check retention and missing-block requests on competing chains",
+                     "B4": "Check both stop paths, the exact boundary, restart and continued PoW",
                      "B1": "Check the newest snapshot through decisions and restarts",
                      "Decision": "Check decision independence on both branches",
                      "L3": "Check L3 through activation and reorganization"}.get(
@@ -503,6 +510,18 @@ def run_fork_choice(prop, run, out):
         "Switch": "Detect switching to the decided branch",
         "Finalize": "Detect copying the BFT snapshot into fin",
         "Clear": "Detect losing the local marker on a decision",
+        "Sibling": "Detect a marker on a sibling branch",
+        "Beyond": "Detect a marker beyond the decided snapshot",
+        "Evict": "Detect early eviction at the reorganization limit",
+        "Bond": "Detect a missing bond on the decided branch",
+        "Aggregate": "Detect a missing stake aggregate",
+        "SkipFetch": "Detect a missing decided-block request",
+        "Premature": "Detect stopping at exactly the reorganization limit",
+        "Continue": "Detect continuing after an irreversible conflict",
+        "Task": "Detect a surviving Tenderlink task",
+        "LostRecord": "Detect a forgotten stop at restart",
+        "Resume": "Detect accepting another decision after restart",
+        "Thaw": "Detect advancing fin after the stop",
         "OldSnapshot": "Detect carrying forward an older snapshot after BFT stops",
         "BestSibling": "Detect replacing the snapshot with a sibling on the best chain",
         "Header": "Detect choosing the first carried header instead of its parent",
@@ -592,6 +611,32 @@ def run_decision_checks(directory, run, out, rows, tier):
                 PYTHON + [traces / "decision_contract.py", path, log, scene])
             run("Medium", f"TLC decision replay · {scene}",
                 PYTHON + [traces / "replay.py", path, "--rule", "Decision"],
+                require="Model checking completed. No error has been found.")
+
+
+def run_participation_checks(directory, run, out, rows, tier, rule):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", f"{rule} replay mutations and trace validation",
+            PYTHON + ["-m", "unittest", "-v", "test_participation.Common",
+                      f"test_participation.{rule}"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    for scene, name in (
+        ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
+        ("parked", "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"),
+    ):
+        path = out / (scene + ".trace")
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"BFT_FINALITY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               require="SET_PARAMS"):
+            log = out / rows[-1]["log"]
+            run("Medium", f"Match admissions, decisions and restarts · {scene}",
+                PYTHON + [traces / "participation.py", path, log, scene])
+            run("Medium", f"TLC {rule} replay · {scene}",
+                PYTHON + [traces / "replay.py", path, "--rule", rule],
                 require="Model checking completed. No error has been found.")
 
 

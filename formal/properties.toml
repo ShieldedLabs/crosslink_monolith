@@ -1,6 +1,9 @@
 # Reviewed specs and artifacts are repository-relative. Correspondence files are
 # relative to the property directory. Rule dependencies point to other ZIP rules.
 [assumption]
+LinearDecisions = "Decided TFCs agree and their snapshots form a single ancestry path. The genesis snapshot is the roster block for chain activation."
+BondHistory = "The capture starts at genesis and covers bond creation without withdrawals or retargeting."
+KnownConflict = "Each confirmed conflict has an observed PoW path. The database preserves a successfully written stop record."
 ValidPaths = "Valid PoW paths start at a common root. Parents precede children."
 ValidCitation = "The selected tip’s cited snapshot, when present, lies on that chain."
 ValidIncumbent = "The incumbent contains the previous fin when defined."
@@ -716,6 +719,12 @@ Observations follow publication. They do not check all intervening reads, pendin
 rows, the correctness of the roster or the decision itself. The check concerns block identity,
 not whether the node still has the PoW block or can recover its height."""
 
+[property.rule]
+id = "B1"
+kind = "definition"
+depends_on = []
+assumes = []
+
 [property.human_review]
 spec = "formal/fork_choice/spec/BftFinalSnapshot.tla"
 statements = ["SnapshotMatches"]
@@ -778,6 +787,240 @@ inspect = ["BFT runner#apply_decision", "BFT runner#store_decision", "BFT runner
 "BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "TFC" = "librustzcash/zcash_primitives/src/bft.rs"
 "Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S009"
+title = "Finalized prefix of the decided branch"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B2. Once the node holds a decided TFC, its local fin, if defined, must be the snapshot
+of the newest held TFC or an ancestor of that snapshot."""
+assumptions = []
+proof = """
+At activation the roster block is the genesis snapshot. Each later snapshot extends the
+earlier ones. L1 advances at most to the cited snapshot and B4 freezes fin. TLC checks
+one step from every admissible prior marker on a bounded tree with two branches."""
+limitation = """
+The bounded check assumes agreement and Linearity. It cannot prove either premise or cover
+unbounded paths. Replay starts comparing hashes when the first snapshot appears."""
+
+[property.rule]
+id = "B2"
+kind = "derived_invariant"
+depends_on = ["B1", "L3", "L1", "B4"]
+assumes = ["ValidPaths", "ValidCitation", "LinearDecisions"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["FinalizedAncestor"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Bounded induction step"
+origin = "Trailing Finality draft ZIP · B2"
+model = "models/PrefixStep.tla"
+configs = [
+    "models/B2Baseline.cfg", "models/B2Sibling.cfg", "models/B2Beyond.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S009-C01"
+kind = "behaviour"
+invariant = "B2"
+claim = """
+Check all bounded prefixes, both branches, different confirmation depths and frozen markers.
+A sibling at the same height and a descendant beyond the snapshot must each fail."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "PoW and BFT history"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/B2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S009-C02"
+kind = "behaviour"
+invariant = "ObservedB2"
+claim = """
+Reconstruct the path from admitted parent hashes. Keep the path across restarts, even when
+Zebra has discarded that branch. Compare the observed marker with the full path."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "Writer#crosslink_update_fin", "BFT runner#apply_decision"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S010"
+title = "Retain the decided branch and fetch missing blocks"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B3. Until B4 applies, sync the chain leading to the BFT-final snapshot and keep its
+bonds, even when another PoW branch is best."""
+assumptions = []
+proof = """
+Check that the applied snapshot stays available with its stake aggregate and all observed
+bond creation locations on its path. Check that a missing block needed for a pending
+decision enters the decided-block fetch set."""
+limitation = """
+This checks retention and the start of sync. It cannot guarantee peer delivery or eventual
+sync. Bond locations establish presence only. Contents and balances require separate checks."""
+
+[property.rule]
+id = "B3"
+kind = "implementation_requirement"
+depends_on = ["B1", "B4"]
+assumes = ["ValidPaths", "BondHistory"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["RetainsDecision"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Competing branches and restart"
+origin = "Trailing Finality draft ZIP · B3"
+model = "models/Participation.tla"
+configs = [
+    "models/B3Baseline.cfg", "models/B3Evict.cfg", "models/B3Bond.cfg",
+    "models/B3Aggregate.cfg", "models/B3SkipFetch.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S010-C01"
+kind = "behaviour"
+invariant = "B3"
+claim = """
+Exercise retention at the reorganization limit and a pending decision. Detect eviction,
+a missing aggregate, a lost bond and failure to queue a request."""
+inspect = ["Model checks#check", "Model checks#participation_coverage"]
+
+[property.correspondence.writer]
+title = "PoW and BFT history"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/B3.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S010-C02"
+kind = "behaviour"
+invariant = "ObservedB3"
+claim = """
+Compare deposits on the snapshot path with the writer’s branch or database inventory.
+Observe the exact block in the fetch set before the conflict is resolved."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "BFT runner#store_decision", "BFT runner#missing_pow_blocks", "Chain set#insert_with"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Chain set" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S011"
+title = "Stop BFT at an irreversible fork"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B4. When following the decision would exceed the reorganization limit, stop BFT,
+freeze local fin and continue PoW. The stop persists across restarts of this database."""
+assumptions = []
+proof = """
+Compare the paths at the last irreplaceable block. At the exact limit a switch is possible.
+Past it the node must clear its Tenderlink task, retain the conflict hash, accept no new
+decision and preserve fin. Check L1 on active changes with a defined marker."""
+limitation = """
+The task handle and completed decisions are observable proxies for participation. They
+cannot exclude an in-flight signature. The scenarios exercise further mining and successful
+storage. They do not establish mining liveness, operator notification or recovery by resync."""
+
+[property.rule]
+id = "B4"
+kind = "transition"
+depends_on = ["B1", "F2", "L1"]
+assumes = ["ValidPaths", "CompletedUpdate", "KnownConflict"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["StopsAtLimit"]
+definitions = ["BeyondLimit"]
+
+[property.correspondence.model]
+title = "Competing branches and restart"
+origin = "Trailing Finality draft ZIP · B4"
+model = "models/Participation.tla"
+configs = [
+    "models/B4Baseline.cfg", "models/B4Premature.cfg", "models/B4Continue.cfg",
+    "models/B4Task.cfg", "models/B4LostRecord.cfg", "models/B4Resume.cfg",
+    "models/B4Thaw.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S011-C01"
+kind = "behaviour"
+invariant = "B4"
+claim = """
+Exercise both conflict paths. Detect stopping early or late, a retained task, a lost
+record, a new decision or an advancing marker while stopped."""
+inspect = ["Model checks#check", "Model checks#participation_coverage"]
+
+[property.correspondence.writer]
+title = "PoW and BFT history"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/B4.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S011-C02"
+kind = "behaviour"
+invariant = "ObservedB4"
+claim = """
+Check the depth commit and the conflicting block fetched for a parked decision. Follow
+the stop record and marker through two restarts and a later citation."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "Writer#crosslink_drop_bft_if_commit_conflicts", "Writer#crosslink_update_fin",
+           "BFT runner#stop_bft", "BFT runner#restore", "Sync loop#sync"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S011-C03"
+kind = "manual"
+claim = """
+Check that the vote callback refuses proposals after the stop flag is set and that the
+runner cannot respawn. Removing a task handle alone cannot rule out an in-flight vote."""
+inspect = ["BFT runner#spawn_tenderlink", "BFT runner#stop_bft", "BFT runner#bft_is_dropped"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Sync loop" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 

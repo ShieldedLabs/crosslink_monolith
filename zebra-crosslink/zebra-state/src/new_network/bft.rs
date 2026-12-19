@@ -420,7 +420,7 @@ fn decided_missing_report(
 static DECIDED_MISSING_POW_BLOCKS: LazyLock<Mutex<HashSet<Hash>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-pub(super) fn is_decided_missing_pow_block(hash: Hash) -> bool {
+pub(crate) fn is_decided_missing_pow_block(hash: Hash) -> bool {
     DECIDED_MISSING_POW_BLOCKS.lock().unwrap().contains(&hash)
 }
 
@@ -443,6 +443,11 @@ const DROPPED_BFT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::fr
 
 /// The running tenderlink task. Aborting it ends its network thread, which closes its socket.
 static TENDERLINK_TASK: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
+
+/// Whether the runner still has a registered Tenderlink task at a trace boundary.
+pub(crate) fn has_tenderlink_task() -> bool {
+    TENDERLINK_TASK.lock().unwrap().is_some()
+}
 
 /// Whether this node has stopped taking part in BFT (see `drop_bft`).
 pub fn bft_is_dropped() -> bool {
@@ -2928,6 +2933,7 @@ impl BftRunner {
                     if does(MARK_MISSING_SNAPSHOT) {
                         // On the decided chain: fetched whatever height a peer alleges, and never expired.
                         DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(snapshot));
                     }
                     break 'admit Err(Refusal::not_yet(format!("the snapshot of BFT height {height} is not held yet")));
                 }
@@ -2961,6 +2967,7 @@ impl BftRunner {
                             // needs is on the decided chain: fetched whatever height a peer alleges,
                             // and BFT is dropped if it turns out to conflict with a committed block.
                             DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
+                            block_writer.trace_finality(network_trace::finality::Event::Need(Hash(hash.0)));
                         }
                         return Ok(self.park_decision(ParkedDecision {
                             source,
@@ -3027,6 +3034,7 @@ impl BftRunner {
                         && (does(MARK_MISSING_SNAPSHOT) || does(PARK_UNSETTLED))
                     {
                         DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot_hash);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(snapshot_hash));
                     }
                     if does(PARK_UNSETTLED) {
                         return Ok(self.park_decision(ParkedDecision {
@@ -3100,6 +3108,9 @@ impl BftRunner {
         if let Some(trace) = &mut self.snapshot_trace {
             let event = if source == Source::Stored { SnapshotEvent::Restored } else { SnapshotEvent::Applied };
             trace_snapshot(trace, &BFT_CHAIN.read().unwrap(), event);
+        }
+        if source != Source::Stored {
+            block_writer.trace_finality(network_trace::finality::Event::Decision);
         }
         if let Some(before) = before {
             block_writer.trace_decision(before, &tip);

@@ -66,6 +66,49 @@ LocalFinality(oldTip, chain, snapshot, sigma, before, after) ==
              extends == Contains(SubSeq(chain, 1, n), before)
          IN after = IF extends THEN chain[n] ELSE before
 
+\* ## B2. Local finality is a prefix of BFT finality
+\*
+\* The path ends at the newest held TFC's snapshot. Under agreement and
+\* Linearity every earlier citation is on this path. L3 starts there and
+\* L1 can advance at most to the cited snapshot. B4 preserves that bound.
+\* Compare hashes, including after the node has discarded the branch.
+FinalizedAncestor(fin, path) ==
+    fin = "-" \/ Contains(path, fin)
+
+\* ## B3. Retain the decided branch and seek missing inputs
+\*
+\* The newest applied snapshot must remain available with its aggregate
+\* and the bonds created on its path. A missing input of a pending decision
+\* must enter the decided-block fetch set. Delivery requires a willing peer.
+RetainsDecision(stopped, path, held, aggregate, required, bonds, missing, queued) ==
+    IF stopped THEN TRUE
+    ELSE /\ missing => queued
+         /\ Len(path) > 0 =>
+             /\ held
+             /\ aggregate
+             /\ \A i \in 1..Len(required) : Contains(bonds, required[i])
+
+\* ## B4. Stop BFT when following the decision becomes impossible
+\*
+\* Compare both paths at the last block the node cannot replace, or
+\* at the required block itself if it is older. Exactly limit is allowed.
+BeyondLimit(best, path, limit) ==
+    IF Len(path) = 0 \/ Len(best) <= limit THEN FALSE
+    ELSE LET floor == Len(best) - limit
+             i == IF Len(path) < floor THEN Len(path) ELSE floor
+         IN best[i] # path[i]
+
+\* A previously recorded stop survives restart. Otherwise the required
+\* path ends at the applied snapshot or a confirmed missing ancestor.
+\* A stopped node accepts no new decision and keeps no Tenderlink task.
+\* Its PoW tip can move. Its local marker cannot, even on the drop step.
+StopsAtLimit(best, path, limit, prior, record, stopped, task, decided, before, after) ==
+    IF prior # "-" \/ BeyondLimit(best, path, limit)
+    THEN /\ stopped /\ ~task /\ ~decided
+         /\ record = (IF prior # "-" THEN prior ELSE path[Len(path)])
+         /\ after = before
+    ELSE /\ ~stopped /\ record = "-"
+
 \* ## L2. Publish and recover a marker
 \*
 \* Compare the whole stored value (height and hash in Rust). A reader or
