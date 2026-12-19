@@ -1,7 +1,7 @@
 //! The BLAKE3 trace and reduction only. The embedding VM supplies its
 //! transcript, binding of memory claims, commitment and opening.
 pub use super::circuit::{TRIPLES, Triple, wires};
-pub use super::sumcheck::Reduction;
+pub use super::sumcheck::{BlockRows, Reduction};
 use super::*;
 pub fn transpose(weights: &[Triple]) -> (Vec<F>, F) {
     super::circuit::transpose(weights)
@@ -40,6 +40,17 @@ pub fn reduce_blocks(
     block_log: usize,
     challenge: impl FnMut(&[F]) -> F,
 ) -> Result<(Reduction, Vec<Vec<F>>)> {
+    let (r, rows) = reduce_blocks_and_fold(strips, active, block_log, challenge)?;
+    Ok((r, rows.blocks))
+}
+
+/// Return the final row from the same sumcheck pass as the block evaluations.
+pub fn reduce_blocks_and_fold(
+    strips: &[[u64; 64]],
+    active: usize,
+    block_log: usize,
+    challenge: impl FnMut(&[F]) -> F,
+) -> Result<(Reduction, BlockRows)> {
     ensure!((1..=1 << 20).contains(&active), "bad call count");
     let log = active.next_power_of_two().ilog2() as usize;
     ensure!((10..=log).contains(&block_log), "invalid block log");

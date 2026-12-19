@@ -92,3 +92,38 @@ for n in 8 16; do
 done
 ./bench-sumcheck.py --reference /path/to/reference /tmp/flat-8.batch /tmp/flat-16.batch
 ```
+
+## Streaming BLAKE3 evaluation
+
+[Thirty alternating pairs per fixture](../measurements/streaming-small.csv)
+compare `f16a42e6` with the streaming prover on the 16-vCPU i7-13700HX KVM
+guest. The runner used the default rate, a fresh process per proof and
+an 8 GiB virtual address-space limit. All 180 proofs verified and matched
+the reference bytes for their fixture. These are medians. The prove
+column includes witness preparation and excludes verification.
+
+| Signatures | BLAKE3 phase, reference | BLAKE3 phase, streaming | Prove, reference | Prove, streaming | Reduction in proving time |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 17.40 ms | 13.60 ms | 53.15 ms | 49.10 ms | 7.6% |
+| 16 | 29.70 ms | 25.55 ms | 90.05 ms | 85.40 ms | 5.2% |
+| 32 | 54.10 ms | 46.05 ms | 143.60 ms | 135.65 ms | 5.5% |
+
+Switching to field rows at round eight trades memory for fewer packed
+lookups. For 574,464 calls, the first dense buffer holds 2,244 rows of
+11,905 field elements at 24 bytes each, or about 611 MiB compared with
+153 MiB after ten rounds. The prover releases the packed planes before
+allocating those rows. It also avoids copying about 79 MiB of signature
+calls into a contiguous vector. These are buffer sizes. Full-size peak
+RSS and latency have not been remeasured for this change.
+
+To reproduce, build both binaries in their respective engine directories
+using the same compiler and native CPU flags. Supply the reference build
+from `f16a42e6`.
+
+```sh
+cargo build --release --locked
+for n in 8 16 32; do
+  cargo run --release --locked --manifest-path ../statement/Cargo.toml --example fixture -- "$n" /tmp/flat-$n.batch /tmp/flat-$n.public 10
+done
+./bench-sumcheck.py --reference /path/to/reference --passes 30 /tmp/flat-8.batch /tmp/flat-16.batch /tmp/flat-32.batch
+```

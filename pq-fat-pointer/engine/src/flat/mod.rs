@@ -148,7 +148,10 @@ impl Instance {
     }
 }
 
-fn prepare(batch: &Batch) -> Result<(Statement, Vec<u8>, Vec<Call>)> {
+// Keep each signer's calls in the allocation filled by its worker.
+type SignatureCalls = Vec<Vec<Call>>;
+
+fn prepare(batch: &Batch) -> Result<(Statement, Vec<u8>, SignatureCalls)> {
     let s = batch.statement().map_err(anyhow::Error::msg)?;
     let identity = s.context.vote.identity();
     let mut prefix = Vec::new();
@@ -169,19 +172,17 @@ fn prepare(batch: &Batch) -> Result<(Statement, Vec<u8>, Vec<Call>)> {
                 .map(|sig| crosslink_lean::signature_calls(&row.key, identity, sig))
         })
         .collect::<Result<_>>()?;
-    let mut calls = Vec::with_capacity(CALLS * signatures.len());
     // The digest fixes FORS and hypertree indices. The FORS root and
     // the roots of the first two layers fix all three WOTS schedules.
     // The link equations pin each one to its actual compression output.
-    for sig in signatures {
+    for sig in &signatures {
         for (index, n) in [(3, 8), (200, 4), (318, 4), (436, 4)] {
             for &word in &sig[index][28..28 + n] {
                 prefix.extend(word.to_le_bytes());
             }
         }
-        calls.extend(sig);
     }
-    Ok((s, prefix, calls))
+    Ok((s, prefix, signatures))
 }
 
 // MLE of the indicator of the first n calls. The remaining rows
@@ -215,47 +216,46 @@ pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
 fn prove_calls(
     s: Statement,
     mut proof: Vec<u8>,
-    calls: Vec<Call>,
+    calls: SignatureCalls,
     start: Instant,
     rate: usize,
 ) -> Result<Vec<u8>> {
     let (ctx, _) = Instance::parse(&s, &proof)?;
-    ensure!(calls.len() == ctx.active(), "incorrect signature count");
+    ensure!(
+        calls.len() == ctx.paths.len() && calls.iter().all(|sig| sig.len() == CALLS),
+        "incorrect signature count"
+    );
     let shape = ctx.shape();
     let mut stack = vec![F64::ZERO; shape.committed_len()];
     let stride = ctx.groups() << ctx.block_log();
     let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
     let (a, bc) = strips.split_at_mut(stride);
     let (b, c) = bc.split_at_mut(stride);
-    a.par_iter_mut().zip(b).zip(c).zip(&calls).try_for_each(
-        |(((a, b), c), call)| -> Result<()> {
+    a.par_iter_mut()
+        .zip(b)
+        .zip(c)
+        .take(ctx.active())
+        .enumerate()
+        .try_for_each(|(i, ((a, b), c))| -> Result<()> {
+            let call = &calls[i / CALLS][i % CALLS];
             let row =
                 engine::try_witness(call).ok_or_else(|| anyhow::anyhow!("invalid compression"))?;
             a.copy_from_slice(&row[..64]);
             b.copy_from_slice(&row[64..128]);
             c.copy_from_slice(&row[128..192]);
             Ok(())
-        },
-    )?;
+        })?;
     drop(calls);
     let prepared = start.elapsed();
     let mut ps = ProverState::new(domain(rate).words(), ctx.seed.words());
     let commitment = pcs::commit(&mut ps, &stack, shape, rate);
     let committed = start.elapsed();
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
-    let (r, blocks) = engine::reduce_blocks(strips, ctx.active(), ctx.block_log(), |msg| {
-        ps.add_scalars(msg);
-        ps.sample()
-    })?;
-    let mut folded = vec![F::ZERO; engine::FOLDED];
-    for (block, w) in blocks
-        .iter()
-        .zip(eq_table_serial(&r.point[ctx.block_log()..]))
-    {
-        for (dst, &x) in folded.iter_mut().zip(block) {
-            *dst += x * w;
-        }
-    }
+    let (r, engine::BlockRows { blocks, folded }) =
+        engine::reduce_blocks_and_fold(strips, ctx.active(), ctx.block_log(), |msg| {
+            ps.add_scalars(msg);
+            ps.sample()
+        })?;
     let opening =
         super::gkr::prove_scaled(&mut ps, &r, &folded, active_weight(&r.point, ctx.active()));
     let ring = packing::prove(&mut ps, &ctx, &opening, &blocks);
@@ -468,7 +468,9 @@ mod tests {
         // Each compression is still correct, but the ordered calls are not.
         for (i, j) in [(0, CALLS), (6, 7), (201, 202), (CALLS - 1, 2 * CALLS - 1)] {
             let mut altered = calls.clone();
-            altered.swap(i, j);
+            let tmp = altered[i / CALLS][i % CALLS];
+            altered[i / CALLS][i % CALLS] = altered[j / CALLS][j % CALLS];
+            altered[j / CALLS][j % CALLS] = tmp;
             let err =
                 prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1).unwrap_err();
             assert!(err.to_string().contains("signature wiring failed"), "{err}");

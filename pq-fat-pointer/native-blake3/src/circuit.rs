@@ -112,7 +112,7 @@ pub fn try_witness(io: &[u32; 36]) -> Option<[u64; 256]> {
     Some(trace.packed)
 }
 
-trait Bit: Copy + Default {
+pub(crate) trait Bit: Copy + Default {
     fn xor(self, rhs: Self) -> Self;
 }
 
@@ -130,13 +130,13 @@ impl Bit for F192 {
     }
 }
 
-struct Linear<'a, T> {
+struct Linear<'a, T, Emit> {
     carries: &'a [T],
-    out: &'a mut [Triple<T>],
+    emit: Emit,
     pos: usize,
 }
 
-impl<T: Bit> Execution for Linear<'_, T> {
+impl<T: Bit, Emit: FnMut(usize, Triple<T>)> Execution for Linear<'_, T, Emit> {
     type Word = [T; 32];
 
     #[inline]
@@ -144,18 +144,20 @@ impl<T: Bit> Execution for Linear<'_, T> {
         let p = self.pos;
         self.pos += 32;
         let carry = &self.carries[p..p + 32];
-        let dst = &mut self.out[p..p + 32];
         let mut sum = [T::default(); 32];
         let mut cin = T::default();
         for i in 0..32 {
             let left = x[i].xor(cin);
             // For bits, (x + cin)(y + cin) + cin is the majority bit.
             // Supply only linear forms here. The sumcheck evaluates the product.
-            dst[i] = Triple {
-                x: left,
-                y: y[i].xor(cin),
-                z: cin.xor(carry[i]),
-            };
+            (self.emit)(
+                p + i,
+                Triple {
+                    x: left,
+                    y: y[i].xor(cin),
+                    z: cin.xor(carry[i]),
+                },
+            );
             sum[i] = left.xor(y[i]);
             cin = carry[i];
         }
@@ -171,7 +173,9 @@ impl<T: Bit> Execution for Linear<'_, T> {
     }
 }
 
-fn evaluate<T: Bit>(values: &[T], one: T, out: &mut [Triple<T>]) {
+// Stream the linear forms in gate order so each consumer can retain
+// just the components it uses, or immediately accumulate the product.
+pub(crate) fn for_each_wire<T: Bit>(values: &[T], one: T, emit: impl FnMut(usize, Triple<T>)) {
     let word = |i: usize| -> [T; 32] { values[i * 32..][..32].try_into().unwrap() };
     let mut s = [[T::default(); 32]; 16];
     for (i, cell) in s[..8].iter_mut().enumerate() {
@@ -189,7 +193,7 @@ fn evaluate<T: Bit>(values: &[T], one: T, out: &mut [Triple<T>]) {
     }
     let mut exec = Linear {
         carries: &values[IO_BITS..],
-        out,
+        emit,
         pos: 0,
     };
     rounds(&mut exec, &mut s, core::array::from_fn(|i| word(i + 8)));
@@ -198,11 +202,14 @@ fn evaluate<T: Bit>(values: &[T], one: T, out: &mut [Triple<T>]) {
         let claimed = word(28 + i);
         for j in 0..32 {
             let z = s[i][j].xor(s[i + 8][j]).xor(claimed[j]);
-            exec.out[exec.pos] = Triple {
-                x: T::default(),
-                y: T::default(),
-                z,
-            };
+            (exec.emit)(
+                exec.pos,
+                Triple {
+                    x: T::default(),
+                    y: T::default(),
+                    z,
+                },
+            );
             exec.pos += 1;
         }
     }
@@ -212,12 +219,13 @@ fn evaluate<T: Bit>(values: &[T], one: T, out: &mut [Triple<T>]) {
 /// Evaluate all linear forms on a folded witness. Pass the same linear
 /// combination of ones as used when folding the input witnesses.
 pub fn wires(values: &[F192], one: F192, out: &mut [Triple]) {
-    evaluate(values, one, out);
+    for_each_wire(values, one, |i, g| out[i] = g);
 }
 
 /// Evaluate 64 transposed witnesses, one Boolean instance per lane of a u64.
+#[cfg(test)]
 pub fn wires_u64(values: &[u64], one: u64, out: &mut [Triple<u64>]) {
-    evaluate(values, one, out);
+    for_each_wire(values, one, |i, g| out[i] = g);
 }
 
 // A reverse pass through precisely the same schedule gives the public
@@ -342,7 +350,7 @@ mod tests {
         let mut gates = [Triple::default(); 32];
         let mut circuit = Linear {
             carries: &carries,
-            out: &mut gates,
+            emit: |i, g| gates[i] = g,
             pos: 0,
         };
         assert_eq!(circuit.add(x, y)[1], expected_sum);

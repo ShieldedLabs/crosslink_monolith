@@ -61,8 +61,10 @@ The verifier rejects duplicate wiring destinations using a per-row bitmask.
    of the active-row indicator so padding rows can be zero. In the
    first four rounds, histograms combine random weights for equal bit
    patterns. Rounds five and six process four independent gates together.
-   After ten rounds, the prover folds 1,024 calls
-   into one row of field elements and releases the bit planes. The
+   After eight rounds, the prover releases the bit planes and folds each
+   group of 256 calls into a field row. It streams the remaining products
+   directly from the linear forms, saving rows at the block boundary for
+   the commitment opening and reusing the final row for the gate check. The
    [GKR layers](src/gkr.rs) reduce the remaining gates to 64 slices.
    A further [sumcheck](src/flat/packing.rs) maps the virtual row layout
    onto the three committed strips.
