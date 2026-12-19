@@ -16,22 +16,36 @@ merge command does not consume its own output.
 
 ## Reproduce the two-vote benchmark
 
-Run in this directory. The saved flat proof covers height 10. Generate
-the second proof at height 11 using the same deterministic test roster.
-These fixture keys are public. Use separate output paths for each job.
+Run in this directory on Linux with Bash and GNU time. Generate both
+votes using the same deterministic test roster. These keys are public.
+The five timed flat trials at each height and ten parent trials verify
+each output in a separate process. Use the first checked proof for
+each height as the input to all ten merges.
 
-```sh
+```bash
+(
+set -euo pipefail
 ./setup.sh
-cargo build --locked --release
-cargo test --locked --release
-cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 1024 /tmp/rec-full-11.batch /tmp/rec-full-11.public 11
-exe=target/release/crosslink-engine
-a=../lean/tests/vectors/packed-1024.public
-b=/tmp/rec-full-11.public
-"$exe" flat prove /tmp/rec-full-11.batch /tmp/rec-full-11.proof
-"$exe" merge prove /tmp/parent.proof "$a" tests/vectors/flat-1024.proof "$b" /tmp/rec-full-11.proof
-"$exe" merge verify /tmp/parent.proof "$a" "$b"
-./bench-merge.sh "$a" tests/vectors/flat-1024.proof "$b" /tmp/rec-full-11.proof 5
+(cd ../statement && cargo build --release --locked --example fixture)
+(cd ../lean && cargo build --release --locked --bin crosslink-lean)
+cargo build --locked --release --bin crosslink-engine
+out=$(mktemp -d)
+echo "Work directory $out"
+ulimit -v 8388608
+for h in 10 11; do
+  f="$out/h$h"
+  ../statement/target/release/examples/fixture 1024 "$f.batch" "$f.public" "$h"
+  ../lean/target/release/crosslink-lean check "$f.batch"
+done
+for h in 10 11; do
+  f="$out/h$h"
+  mkdir "$f"
+  TMPDIR="$f" ./bench-flat.sh "$f.batch" "$f.public" 5
+  cp "$f"/*/flat.proof "$f.proof"
+done
+cmp "$out/h10.proof" tests/vectors/flat-1024.proof
+TMPDIR="$out" ./bench-merge.sh "$out/h10.public" "$out/h10.proof" "$out/h11.public" "$out/h11.proof" 10
+)
 ```
 
 For short iterations use two eight-signature fixtures with different
@@ -112,7 +126,7 @@ two precomputed proofs. The order alternated each pass. The new build
 proved faster in 36 of 36 pairs. All 72 certificates were byte-identical
 (303,898 bytes) and each passed verification in a separate process.
 The largest peak RSS was 759,052 KiB. The two inputs here each have
-eight signatures. The full-size run below predates this optimization.
+eight signatures. The full-size run below includes this optimization.
 
 To reproduce, save the reference executable separately, build the new
 engine and use the small fixtures from the [rate sweep](RATES.md#reproduce-the-rate-sweep).
@@ -131,20 +145,20 @@ done
 For current small-fixture measurements, profile selection and the reusable
 Rust API, see [RATES.md](RATES.md). The full-size results below use profile 1.
 
-Five fresh processes on the i7-13700HX laptop (Linux KVM, 16 vCPUs,
+Ten fresh processes at `e6ab2dd0` on the i7-13700HX laptop (Linux KVM, 16 vCPUs,
 8 GiB address-space limit) produced byte-identical 520,922-byte
 certificates. Each covered two votes and 2,048 signatures. The
-[raw log](../measurements/merge-2x1024-v2.txt) records each interval.
+[raw log](../measurements/merge-2x1024-e6ab2dd0.txt) records each interval.
 
 | Operation | Median |
 | --- | ---: |
-| Parent proving including input proof checks and witness preparation | 428.441 ms |
-| Parent proving and self-check | 446.947 ms |
-| Whole merge process including startup, compilation of the guest and I/O | 0.50 s |
-| Independent verification with the guest initialized | 19.704 ms |
-| Independent verification including setup and reading files | 73.026 ms |
+| Parent proving including input proof checks and witness preparation | 364.764 ms |
+| Parent proving and self-check | 384.635 ms |
+| Whole merge process including startup, compilation of the guest and I/O | 445 ms |
+| Independent verification with the guest initialized | 23.367 ms |
+| Independent verification including setup and reading files | 86.984 ms |
 
-The maximum prover RSS was 769,932 KiB. The parent VM executed 320,045
+The maximum prover RSS was 750,812 KiB. The parent VM executed 320,045
 steps and produced 286,664 bytes of the certificate. These figures
 exclude creating the two flat proofs and network transfers.
 

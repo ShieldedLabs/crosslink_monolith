@@ -28,9 +28,10 @@ The `check BATCH` command performs native validation alone.
 Use the [flat engine](engine/FLAT.md) for one proof of up to 1,024 original
 BLINCS-128 signatures on one vote. It uses leanVM's WHIR and transcript
 directly with a specialized BLAKE3 and signature circuit. The proof includes
-roster keys, stakes and path metadata. The saved [measurements](BENCHMARKS.md)
-cover five runs under an 8 GiB process limit. Verify the full certificate
-without generating any keys from this directory.
+roster keys, stakes and path metadata. The [measurements](BENCHMARKS.md)
+cover ten flat proofs and ten recursive merges under an 8 GiB process
+limit. All ten flat processes finished within five seconds. Verify the
+full certificate without generating any keys from this directory.
 
 ```sh
 cd engine

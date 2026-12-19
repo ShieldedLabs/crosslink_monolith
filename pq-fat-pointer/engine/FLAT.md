@@ -6,6 +6,9 @@ specialized circuit uses leanVM's binary fields, Fiat–Shamir transcript,
 ring switch, WHIR prover and verifier. It skips the general zkDSL CPU
 execution trace. The original VM and recursive guests remain separate.
 
+The [full-size measurements](../BENCHMARKS.md) cover two distinct
+1,024-signature precommits and the [merge of their proofs](MERGE.md).
+
 ## Reproduce
 
 Run from `pq-fat-pointer/engine`. The example uses deterministic public
