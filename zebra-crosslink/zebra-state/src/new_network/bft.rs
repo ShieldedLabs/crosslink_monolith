@@ -4176,7 +4176,13 @@ mod tests {
             assert_eq!(finalized.final_snapshot, held.final_snapshot);
             assert!(finalized.stakes.is_empty());
             assert_eq!(fixture.writer.finalized_state.db.height(snapshot), Some(Height(1)));
-            let decision = fixture.decision(2, 1);
+
+            // Strict Linearity requires the next decision to extend the first snapshot.
+            // Keep exercising the finalized database as the source of the new snapshot.
+            let child = host_pow_block(2);
+            fixture.writer.handle_commit(child.clone().into()).unwrap();
+            fixture.writer.handle_crosslink_finalize(child.hash()).unwrap();
+            let decision = fixture.decision(2, 2);
             assert!(matches!(fixture.store(Source::Fetched, &decision), Ok(Stored::Decided)));
             assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, BftHeight64(2));
         });
