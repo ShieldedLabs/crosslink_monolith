@@ -3194,7 +3194,7 @@ mod staking_pool_fuzz {
     use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
     use rand_chacha::ChaCha20Rng;
     use zcash_primitives::{
-        bft::{finalizer_key_from_seed, BondSalt, BondSignature, FinalizerAddress, TMSig},
+        bft::{finalizer_key_from_node_secret, BondSalt, BondSignature, FinalizerAddress, TMSig},
         transaction::{StakingAction, StakingActionKind},
     };
     use zebra_chain::{
@@ -3484,9 +3484,9 @@ mod staking_pool_fuzz {
 
             let finalizers: Vec<FinalizerAddress> = (0..rng.gen_range(1..=20))
                 .map(|_| {
-                    let mut finalizer_seed = [0u8; 16];
-                    rng.fill_bytes(&mut finalizer_seed);
-                    FinalizerAddress::create(&finalizer_key_from_seed(&finalizer_seed).0)
+                    let mut finalizer_secret = [0u8; 32];
+                    rng.fill_bytes(&mut finalizer_secret);
+                    FinalizerAddress::create(&finalizer_key_from_node_secret(&finalizer_secret).0)
                 })
                 .collect();
 
@@ -3551,7 +3551,7 @@ mod staking_pool_fuzz {
                 let op = rng.gen_range(0..100);
 
                 if can_finalize && len >= 2 && (op < 8 || len > 30) {
-                    let (block, treestate, bond_rewards, commissions, burns, unbonding_amounts) = chain.pop_root();
+                    let (block, treestate, bond_rewards, commissions, burns, bank_burns, unbonding_amounts) = chain.pop_root();
                     let height = block.height;
                     let finalized = FinalizedBlock::from_contextually_verified(
                         block,
@@ -3560,6 +3560,7 @@ mod staking_pool_fuzz {
                         bond_rewards,
                         commissions,
                         burns,
+                        bank_burns,
                         unbonding_amounts,
                     );
                     let mut batch = DiskWriteBatch::new();
@@ -3672,7 +3673,7 @@ mod staking_pool_fuzz {
                         .push(block)
                         .unwrap_or_else(|error| panic!("{context}: the chain refused a block its validator accepted at {height:?}: {error:?}"));
                     if !burns.is_empty() {
-                        chain.record_slash_burns(burns);
+                        chain.record_slash_burns(SlashBurnReverts { bonds: burns, banks: Vec::new() });
                     }
 
                     let paid_bonds: u64 = chain.bond_rewards.last().expect("a pushed block has a rewards entry").iter().map(|(_, reward)| reward).sum();
