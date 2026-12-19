@@ -149,6 +149,29 @@ fn pow_marker_witness(seats: usize) -> StepWitness {
     w
 }
 
+/// The twins signed lately. Both trees prove the twin of each height's certificate, the PoW tree
+/// some steps behind the TFC tree, and signing is deterministic, so the second tree takes the
+/// first one's twin rather than signing again.
+struct Twins {
+    recent: std::collections::VecDeque<([u8; 44], Vec<usize>, FatPointerToTFC)>,
+}
+
+impl Twins {
+    const KEPT: usize = 64;
+
+    fn get(&mut self, template: [u8; 44], voting: &VotingRoster, signers: &[usize], seats: usize) -> FatPointerToTFC {
+        if let Some((_, _, twin)) = self.recent.iter().find(|(t, s, _)| *t == template && s == signers) {
+            return twin.clone();
+        }
+        let twin = zkp::sign_certificate(template, voting, signers, seats);
+        if self.recent.len() == Self::KEPT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((template, signers.to_vec(), twin.clone()));
+        twin
+    }
+}
+
 /// A certificate from the chain, ready to prove.
 struct Work {
     bft_height: u64,
@@ -194,7 +217,7 @@ impl PowWalk {
 
     /// The next final block whose pointer adds a leaf, with that pointer's twin. `None` when the
     /// walk has reached `fin`, or a pointer names a height whose roster this node does not hold yet.
-    fn next(&mut self, read_state: &ReadStateService, seats: usize) -> Option<(Work, FatPointerToTFC)> {
+    fn next(&mut self, read_state: &ReadStateService, twins: &mut Twins, seats: usize) -> Option<(Work, FatPointerToTFC)> {
         let (fin_height, fin_hash) = super::fin::fin()?;
         if read_state.block_header(crate::HashOrHeight::Height(fin_height)).map(|(_, _, hash, _)| hash) != Some(fin_hash) {
             return None;
@@ -212,7 +235,7 @@ impl PowWalk {
                     let bft_height = fp.get_vote_template().height.0;
                     let voting = voting_at(bft_height)?;
                     let signers = minimal_quorum(fp, &voting)?;
-                    let twin = zkp::sign_certificate(fp.vote_for_block_without_finalizer_public_key, &voting, &signers, seats);
+                    let twin = twins.get(fp.vote_for_block_without_finalizer_public_key, &voting, &signers, seats);
                     Some((twin, voting))
                 };
                 std::mem::swap(&mut self.source, &mut self.last_source);
@@ -248,6 +271,18 @@ struct Running {
 }
 
 fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
+    // The stand-in keys of the first roster take seconds to derive; derive them while the
+    // parameters are made, so the first step does not wait for them.
+    std::thread::spawn(|| loop {
+        if let Some(voting) = voting_at(1) {
+            for member in &voting.roster {
+                zkp::signing_key(&member.pub_key);
+                zkp::blincs_key(&member.pub_key);
+            }
+            return;
+        }
+        std::thread::sleep(IDLE);
+    });
     let path = params_path(dir, seats);
     let started = Instant::now();
     let pp: &'static _ = match read_params(&path, seats) {
@@ -306,6 +341,7 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
         tracing::error!("zkp prover: the PoW tree marker witness no longer gives zkp::pow_marker_leaf; the PoW tree is not proven");
     }
     let mut walk = PowWalk::new();
+    let mut twins = Twins { recent: std::collections::VecDeque::with_capacity(Twins::KEPT) };
     let mut pending_pow: Option<(Work, FatPointerToTFC)> = None;
 
     let prove = |running: &mut Running, w: &StepWitness, what: &str, work: Option<&Work>, twin: Option<&FatPointerToTFC>| {
@@ -371,7 +407,7 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
                         tfc.failed = true;
                     }
                     Some(signers) => {
-                        let twin = zkp::sign_certificate(fp.vote_for_block_without_finalizer_public_key, &voting, &signers, seats);
+                        let twin = twins.get(fp.vote_for_block_without_finalizer_public_key, &voting, &signers, seats);
                         let work = Work { bft_height: i + 1, pow_height: None, voting, ed25519_signers: fp.signatures.len() };
                         match zkp::step_witness(&twin, &work.voting, seats) {
                             None => {
@@ -406,7 +442,7 @@ fn run(dir: &Path, read_state: &ReadStateService, seats: usize) {
             } else {
                 let preparing = Instant::now();
                 if pending_pow.is_none() {
-                    pending_pow = walk.next(read_state, seats);
+                    pending_pow = walk.next(read_state, &mut twins, seats);
                 }
                 if let Some((work, twin)) = pending_pow.take() {
                     busy = true;
