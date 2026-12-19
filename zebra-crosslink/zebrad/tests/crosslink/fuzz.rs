@@ -1490,6 +1490,19 @@ fn cited_block(gen: &mut BlockGen, miner: &Address, txs: &[Arc<Transaction>], ci
     }
 }
 
+/// A hash-based certificate for `template` without signatures, its bitmap and roots drawn at
+/// random, so no proof covers it and no node can judge it.
+fn stripped_zk_pointer(c: &mut Choices, template: [u8; 44]) -> FatPointerToTFC {
+    let bitmap = c.below(1 << 16) as u16;
+    let r = std::array::from_fn(|_| c.byte());
+    let r_b = std::array::from_fn(|_| c.byte());
+    FatPointerToTFC {
+        vote_for_block_without_finalizer_public_key: template,
+        signatures: Vec::new(),
+        zk: Some(zcash_primitives::bft::ZkCertificate { bitmap, r, r_b, entries: None, aggregate: None }),
+    }
+}
+
 impl EngineFuzz {
     /// The stake each finalizer votes with at `snapshot`: its active bonds plus its bank, as the
     /// node aggregates them.
@@ -1724,9 +1737,9 @@ impl EngineFuzz {
     }
 
     /// A block on the tip naming the decision the tip cites with other bytes: signed again by
-    /// another set of the finalizers, or at another round, or with a byte changed past the TFC
-    /// hash. It is refused for good, and the tip stays. Its miner is its own, so no block offered
-    /// later has its hash.
+    /// another set of the finalizers, or at another round, or as a hash-based certificate without
+    /// signatures that no proof covers, or with a byte changed past the TFC hash. It is refused
+    /// for good, and the tip stays. Its miner is its own, so no block offered later has its hash.
     fn recite(&mut self, c: &mut Choices) {
         let cited = self.cite.points_at_block_hash();
         let Some((block, height, round)) = self.decisions.iter().find(|(block, ..)| block.blake3_hash() == cited).cloned() else {
@@ -1740,9 +1753,10 @@ impl EngineFuzz {
         };
         let full = (1 << seeds.len()) - 1;
         let other_round = round + 1 + c.below(3) as u32;
-        let pointer = match c.below(3) {
+        let pointer = match c.below(4) {
             0 => resigned_at(round, 1 + c.below(full - 1)),
             1 => resigned_at(other_round, full),
+            2 => stripped_zk_pointer(c, self.cite.vote_for_block_without_finalizer_public_key),
             _ => {
                 let mut bytes = self.cite.to_bytes();
                 let at = 32 + c.below(bytes.len() - 32);
@@ -2383,16 +2397,31 @@ fn crosslink_fuzz_directed_the_engine_decides_each_height_whatever_order_its_mes
 }
 
 /// The node took bft1 with SUPPLIED_FINALIZER's certificate at one round, and a PoW block cites
-/// bft1 with that finalizer's certificate at a later round, which the node does not hold. A child
-/// naming bft1 with any other bytes is refused for good: the node's own certificate, a later round
-/// again, or a signature with a bit flipped. A child with the parent's bytes is taken, and so is
-/// the block the node mines from its own template, which must copy them. The draw picks the
-/// rounds, the children and their order, and whether FeaturenetUpgrade2 binds the pointer.
+/// bft1 with that finalizer's certificate at a later round, which the node does not hold: an
+/// ed25519 one, or a hash-based one. A child naming bft1 with any other committed bytes is refused
+/// for good: the node's own certificate, a later round again, a signature or committed byte
+/// changed, the parent's template in the other certificate family, or a hash-based certificate
+/// without signatures that no proof covers. A child with the parent's committed bytes is taken,
+/// in any form of the certificate the node can judge, and so is the block the node mines from its
+/// own template, which must copy them. The draw picks the family, the rounds, the forms, the
+/// children and their order, and whether FeaturenetUpgrade2 binds the pointer.
 #[test]
 fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_pointer_bytes() {
     set_test_name(function_name!());
     let mut c = directed_choices();
-    let (mut tf, network) = fat_pointer_binding_node((c.below(2) == 0).then_some(FAT_POINTER_BINDING_UPGRADE));
+    // Signing hash-based certificates uses rayon, and the node refuses to start if rayon's global
+    // pool was built before it.
+    let bytes = rayon::ThreadPoolBuilder::new().build().expect("a rayon pool").install(|| parents_pointer_bytes_scene(&mut c));
+    test_bytes(bytes);
+}
+
+/// The scene of crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_pointer_bytes.
+fn parents_pointer_bytes_scene(c: &mut Choices) -> Vec<u8> {
+    use zebra_state::new_network::zkp;
+
+    let binding = c.below(2) == 0;
+    let hash_based = c.below(2) == 0;
+    let (mut tf, network) = fat_pointer_binding_node(binding.then_some(FAT_POINTER_BINDING_UPGRADE));
     let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
     let mut gen = bonded_start(&mut tf, network);
     let mut pow = vec![gen.tip.clone()];
@@ -2407,10 +2436,42 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
     push_decided_pos(&mut tf, &bft1, 0);
 
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
-    let at_round = |round: u32| signed_fat_pointer(&bft1.0.block, 1, round, &[seed.as_bytes()], &VoteNamespace::NIL);
+    let ed25519_at = |round: u32| signed_fat_pointer(&bft1.0.block, 1, round, &[seed.as_bytes()], &VoteNamespace::NIL);
+    // SUPPLIED_FINALIZER is the whole roster, so its seat alone is a minimal quorum whatever its
+    // stake, and the stake signs nothing.
+    let pub_key = zebrad::crosslink::test_format::test_finalizer_key(seed.as_bytes()).1;
+    let voting = zebra_state::new_network::bft::VotingRoster {
+        roster: vec![tenderlink::SortedRosterMember { pub_key, stake: SUPPLIED_STAKE, cumulative_stake: SUPPLIED_STAKE }],
+        vote_namespace: VoteNamespace::NIL,
+        strict_quorum: true,
+    };
+    let seats = HARNESS_PARAMETERS.active_roster_max_n;
+    let zk_at = |round: u32| zkp::sign_certificate(ed25519_at(round).vote_for_block_without_finalizer_public_key, &voting, &[0], seats);
+    let at_round = |round: u32| if hash_based { zk_at(round) } else { ed25519_at(round) };
+    // A form of `full` with the same committed bytes. Once FeaturenetUpgrade2 binds the pointer
+    // the node checks the certificate, and holds a form it cannot judge without refusing it, so a
+    // block the node must take then carries the signatures.
+    let form = |c: &mut Choices, full: &FatPointerToTFC, taken: bool| -> FatPointerToTFC {
+        if full.zk.is_none() || (taken && binding) {
+            return full.clone();
+        }
+        let mut out = full.stripped();
+        match c.below(4) {
+            0 => return full.clone(),
+            1 => {}
+            2 => {
+                let n = c.below(64);
+                out.zk.as_mut().unwrap().aggregate = Some((0..n).map(|_| c.byte()).collect());
+            }
+            _ => out.zk.as_mut().unwrap().entries = Some(Vec::new()),
+        }
+        out
+    };
+
     let parent_round = node_round + 1 + c.below(3) as u32;
-    let parents = at_round(parent_round);
-    assert_ne!(parents, bft1.0.fat_ptr);
+    let parents_full = at_round(parent_round);
+    let parents = form(c, &parents_full, true);
+    assert_ne!(zkp::committed_bytes(&parents), zkp::committed_bytes(&bft1.0.fat_ptr));
     gen.next_block(&miner);
     let mut tip = point_tip_at_bft(&mut gen, &parents);
     tf.push_instr_load_pow(&tip, 0);
@@ -2419,23 +2480,43 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
     let mut sides = 0u8;
     for _ in 0..2 + c.below(4) {
         if c.below(3) == 0 {
+            let repeat = form(c, &parents_full, true);
             gen.next_block(&miner);
-            tip = point_tip_at_bft(&mut gen, &parents);
+            tip = point_tip_at_bft(&mut gen, &repeat);
             tf.push_instr_load_pow(&tip, 0);
             tf.push_instr_expect_pow_tip(&tip.hash(), 0);
             continue;
         }
-        let pointer = match c.below(3) {
+        let pointer = match c.below(5) {
             0 => bft1.0.fat_ptr.clone(),
-            1 => at_round(parent_round + 1 + c.below(3) as u32),
-            _ => {
-                let mut pointer = parents.clone();
+            1 => {
+                let later = at_round(parent_round + 1 + c.below(3) as u32);
+                form(c, &later, false)
+            }
+            2 if hash_based => {
+                let mut changed = parents_full.clone();
+                let zk = changed.zk.as_mut().unwrap();
+                match c.below(3) {
+                    0 => zk.bitmap ^= 1 << c.below(16),
+                    1 => zk.r[c.below(32)] ^= 1 << c.below(8),
+                    _ => zk.r_b[c.below(32)] ^= 1 << c.below(8),
+                }
+                form(c, &changed, false)
+            }
+            2 => {
+                let mut pointer = parents_full.clone();
                 pointer.signatures[0].vote_signature[c.below(64)] ^= 1 << c.below(8);
                 pointer
             }
+            3 if hash_based => ed25519_at(parent_round),
+            3 => {
+                let other_family = zk_at(parent_round);
+                form(c, &other_family, false)
+            }
+            _ => stripped_zk_pointer(c, parents.vote_for_block_without_finalizer_public_key),
         };
         assert_eq!(pointer.points_at_block_hash(), parents.points_at_block_hash());
-        assert_ne!(pointer, parents);
+        assert_ne!(zkp::committed_bytes(&pointer), zkp::committed_bytes(&parents));
         sides += 1;
         let side_miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([sides | 0x80; 20]));
         let mut side = gen.clone();
@@ -2449,7 +2530,7 @@ fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_po
     tf.push_instr_mine_from_template_into(1, 0);
     tf.push_instr_expect_pow_tip_slot(1, 0);
     tf.push_instr_expect_node_alive(0);
-    test_bytes(tf.write_to_bytes());
+    tf.write_to_bytes()
 }
 
 /// The engine generator offers blocks that name their parent's TFC with other bytes, which the

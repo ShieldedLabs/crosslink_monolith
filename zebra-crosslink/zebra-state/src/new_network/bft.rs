@@ -1135,10 +1135,16 @@ fn decided_round_data(
     round_data
 }
 
-/// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
-/// round, anything. Two null pointers are equal, so a null child of a null parent is not.
+/// Whether `child` names the TFC `parent` names with any other committed bytes: other signers,
+/// another round, another certificate form, anything. Two null pointers are equal, so a null child
+/// of a null parent is not.
+///
+/// The committed form is what block hashes bind ([FatPointerToTFC::write_committed]): a hash-based
+/// certificate without its signatures or aggregate proof. Comparing anything more would let one
+/// node refuse for good a block another node takes, because one of them holds it stripped.
 pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
-    child.points_at_block_hash() == parent.points_at_block_hash() && child != parent
+    child.points_at_block_hash() == parent.points_at_block_hash()
+        && super::zkp::committed_bytes(child) != super::zkp::committed_bytes(parent)
 }
 
 /// Whether a bc-block may carry `child_fat_pointer` given its parent's pointer, and whether it
@@ -1185,9 +1191,11 @@ pub fn admit_fat_pointer(
         return Some(CrosslinkVerdict::Reject);
     }
 
-    // PERMANENT, decided purely from the two pointers' bytes: a block naming its parent's TFC
-    // carries its parent's pointer byte for byte. Pointers never go back, so on one chain every
-    // block naming a TFC is in one run, and every block of that run carries the same certificate.
+    // PERMANENT, decided purely from the two pointers' committed bytes: a block naming its
+    // parent's TFC carries its parent's pointer byte for byte. Pointers never go back, so on one
+    // chain every block naming a TFC is in one run, and every block of that run carries the same
+    // certificate. It runs before the certificate verdict and reads nothing a stripped copy lacks,
+    // so a certificate this node cannot judge yet never decides it.
     if names_parents_tfc_with_other_bytes(parent_fat_pointer, child_fat_pointer) {
         return Some(CrosslinkVerdict::Reject);
     }
@@ -1365,7 +1373,8 @@ pub fn admit_fat_pointer(
 /// the parent, and the template's chain contains the parent's -- so a template always has one.
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
 /// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
-/// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
+/// committed pointer bytes for it, since admission rejects a block naming its parent's TFC with
+/// any others.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
     params: &ZcashCrosslinkParameters,
@@ -1428,6 +1437,14 @@ pub fn fat_pointer_for_template(
     if let Some(one_based_height) = suitable_one_based_height {
         if let Some(pointer) = fat_pointer_to_block_at_height(chain, one_based_height) {
             return pointer;
+        }
+    }
+    // A parent that arrived stripped is passed on with this node's signatures for it when they
+    // commit to the same bytes, so peers without a proof can still check the block.
+    if parent_pointer.is_stripped() {
+        let held = parent_index.and_then(|i| fat_pointer_to_block_at_height(chain, i as u64 + 1));
+        if let Some(held) = held.filter(|held| !held.is_stripped() && !names_parents_tfc_with_other_bytes(&parent_pointer, held)) {
+            return held;
         }
     }
     parent_pointer
@@ -4914,12 +4931,20 @@ mod tests {
     /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
     /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
     /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
-    /// name one TFC and their serialized bytes differ, so another TFC and an identical pointer
+    /// name one TFC and their committed bytes differ, so another TFC and an identical pointer
     /// never trip it, and two valid certificates for one TFC always do.
+    ///
+    /// Then the same over hash-based certificates on rosters of one to four seats, each carried
+    /// with its signatures, stripped, with an aggregate, or with an empty signature list: the
+    /// answer is the same whatever form either pointer is held in, another form of one certificate
+    /// never trips it, and its ed25519 form, another quorum or round, or a changed committed byte
+    /// always does. A pair that passes adds a PoW tree leaf exactly when the child names another
+    /// TFC with a hash-based certificate.
     ///
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
+        use super::super::zkp;
         use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
@@ -5005,7 +5030,8 @@ mod tests {
                 };
 
                 let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
-                let same_bytes = child.to_bytes() == parent.to_bytes();
+                let same_bytes = zkp::committed_bytes(&child) == zkp::committed_bytes(&parent);
+                assert_eq!(same_bytes, child.to_bytes() == parent.to_bytes(), "seed {seed}: an ed25519 pointer is committed whole");
                 let rejected = names_parents_tfc_with_other_bytes(&parent, &child);
                 assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent:?}, child {child:?}");
                 assert!(!names_parents_tfc_with_other_bytes(&child, &child), "seed {seed}: a pointer differs from itself");
@@ -5029,6 +5055,136 @@ mod tests {
         assert!(
             identical > 1_500 && other_quorum > 150 && other_round > 300 && mangled > 500 && other_tfc > 1_000 && null_pair > 50,
             "seed {seed}: too few cases reached every path"
+        );
+
+        // Hash-based certificates on small rosters drawn from a pool of keys, since each new key
+        // costs a Winternitz and a BLINCS key. Each pointer is generated whole, with its
+        // signatures, and carried in a random form of it.
+        const ZK_SEATS: usize = 4;
+        zkp::enable(ZK_SEATS);
+        let pool: Vec<PubKeyID> = (0..6).map(|_| PubKeyID(rng.gen())).collect();
+        let (mut reformed, mut zk_other_quorum, mut zk_other_round, mut zk_mangled, mut other_form, mut zk_other_tfc, mut zk_null) = (0, 0, 0, 0, 0, 0, 0);
+        let carried = |rng: &mut ChaCha20Rng, full: &FatPointerToTFC| -> FatPointerToTFC {
+            if full.zk.is_none() {
+                return full.clone();
+            }
+            let mut out = full.stripped();
+            match rng.gen_range(0..4) {
+                0 => return full.clone(),
+                1 => {}
+                2 => out.zk.as_mut().unwrap().aggregate = Some((0..rng.gen_range(0..64)).map(|_| rng.gen::<u8>()).collect()),
+                _ => out.zk.as_mut().unwrap().entries = Some(Vec::new()),
+            }
+            out
+        };
+
+        for _ in 0..8 {
+            let strict = rng.gen_bool(0.5);
+            let n = rng.gen_range(1..=ZK_SEATS);
+            let mut members = pool.clone();
+            members.shuffle(&mut rng);
+            let stakes: Vec<RosterMember> = members[..n]
+                .iter()
+                .map(|&pub_key| RosterMember { pub_key, voting_power: rng.gen_range(1..=1_000), ..Default::default() })
+                .collect();
+            let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
+            let voting = VotingRoster { roster, vote_namespace: namespace_for_bft_height(&[], BftHeight64(1), strict), strict_quorum: strict };
+            let quorums: Vec<u16> = (1..1u16 << n).filter(|&bitmap| zkp::quorum(bitmap, &voting).is_some()).collect();
+            assert!(!quorums.is_empty(), "seed {seed}: a roster with no minimal quorum");
+            let mut signed: HashMap<(u8, u32, u16), FatPointerToTFC> = HashMap::new();
+            let mut sign = |tfc: u8, round: u32, bitmap: u16| -> FatPointerToTFC {
+                if tfc == 0 {
+                    return FatPointerToTFC::null();
+                }
+                signed
+                    .entry((tfc, round, bitmap))
+                    .or_insert_with(|| {
+                        let mut template = template(1, round | 0x8000_0000);
+                        template[..32].fill(tfc);
+                        let signers: Vec<usize> = (0..n).filter(|j| bitmap >> j & 1 == 1).collect();
+                        zkp::sign_certificate(template, &voting, &signers, ZK_SEATS)
+                    })
+                    .clone()
+            };
+
+            for _ in 0..40 {
+                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
+                let parent_round = rng.gen_range(0..3u32);
+                let parent_bitmap = quorums[rng.gen_range(0..quorums.len())];
+                let parent = sign(parent_tfc, parent_round, parent_bitmap);
+                let child = match rng.gen_range(0..8) {
+                    0 | 1 => parent.clone(),
+                    2 if parent_tfc != 0 => {
+                        let others: Vec<u16> = quorums.iter().copied().filter(|&bitmap| bitmap != parent_bitmap).collect();
+                        if others.is_empty() {
+                            sign(parent_tfc, parent_round + 1 + rng.gen_range(0..3), parent_bitmap)
+                        } else {
+                            sign(parent_tfc, parent_round, others[rng.gen_range(0..others.len())])
+                        }
+                    }
+                    3 if parent_tfc != 0 => sign(parent_tfc, parent_round + 1 + rng.gen_range(0..3), parent_bitmap),
+                    4 if parent_tfc != 0 => {
+                        let mut child = parent.clone();
+                        let zk = child.zk.as_mut().unwrap();
+                        match rng.gen_range(0..4) {
+                            0 => child.vote_for_block_without_finalizer_public_key[rng.gen_range(32..44)] ^= 1 << rng.gen_range(0..8),
+                            1 => zk.bitmap ^= 1 << rng.gen_range(0..16),
+                            2 => zk.r[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
+                            _ => zk.r_b[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
+                        }
+                        child
+                    }
+                    5 if parent_tfc != 0 => FatPointerToTFC { zk: None, ..parent.clone() },
+                    _ => {
+                        let tfc = rng.gen_range(0..=3u8);
+                        let bitmap = quorums[rng.gen_range(0..quorums.len())];
+                        sign(tfc, rng.gen_range(0..3), bitmap)
+                    }
+                };
+                let (parent_sent, child_sent) = (carried(&mut rng, &parent), carried(&mut rng, &child));
+
+                let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
+                let same_bytes = zkp::committed_bytes(&child) == zkp::committed_bytes(&parent);
+                let rejected = names_parents_tfc_with_other_bytes(&parent_sent, &child_sent);
+                assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent_sent:?}, child {child_sent:?}");
+                assert_eq!(rejected, names_parents_tfc_with_other_bytes(&parent, &child), "seed {seed}: the form a pointer is held in changed the answer");
+                assert!(!names_parents_tfc_with_other_bytes(&child, &carried(&mut rng, &child)), "seed {seed}: a pointer differs from another form of itself");
+
+                // With the rule in force, a block adds a PoW tree leaf exactly when it names
+                // another TFC than its parent with a hash-based certificate.
+                if !rejected {
+                    assert_eq!(
+                        zkp::adds_pow_leaf(&parent_sent, &child_sent),
+                        !same_tfc && child.zk.is_some(),
+                        "seed {seed}: parent {parent_sent:?}, child {child_sent:?}"
+                    );
+                }
+
+                let valid = |fp: &FatPointerToTFC| certificate_verdict(fp, BftHeight64(1), &voting) == Verdict::Valid;
+                let both_valid = valid(&parent) && valid(&child);
+                let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
+                match (same_tfc, same_bytes) {
+                    _ if parent_tfc == 0 && child == FatPointerToTFC::null() => zk_null += 1,
+                    (true, true) if parent_sent.to_bytes() != child_sent.to_bytes() => reformed += 1,
+                    (true, true) => {}
+                    (true, false) if child.zk.is_none() => other_form += 1,
+                    (true, false) if both_valid && same_vote => zk_other_quorum += 1,
+                    (true, false) if both_valid => zk_other_round += 1,
+                    (true, false) => zk_mangled += 1,
+                    (false, _) => zk_other_tfc += 1,
+                }
+                if same_tfc && !same_bytes && both_valid {
+                    assert!(rejected, "seed {seed}: two valid hash-based certificates for one TFC passed");
+                }
+            }
+        }
+        eprintln!(
+            "hash-based: another form {reformed}, another valid quorum {zk_other_quorum}, another valid round {zk_other_round}, \
+             other bytes {zk_mangled}, the ed25519 form {other_form}, another TFC {zk_other_tfc}, both null {zk_null}"
+        );
+        assert!(
+            reformed > 30 && zk_other_quorum > 0 && zk_other_round > 15 && zk_mangled > 15 && other_form > 10 && zk_other_tfc > 40 && zk_null > 0,
+            "seed {seed}: too few hash-based cases reached every path"
         );
     }
 

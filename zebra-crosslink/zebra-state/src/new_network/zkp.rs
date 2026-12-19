@@ -447,7 +447,7 @@ pub fn pow_marker_leaf(seats: usize) -> F {
 }
 
 /// The committed form of `fat_pointer`: what its hashes cover, never its signatures or aggregate.
-fn committed_bytes(fat_pointer: &FatPointerToTFC) -> Vec<u8> {
+pub fn committed_bytes(fat_pointer: &FatPointerToTFC) -> Vec<u8> {
     let mut out = Vec::new();
     fat_pointer.write_committed(&mut out).expect("writing to a Vec does not fail");
     out

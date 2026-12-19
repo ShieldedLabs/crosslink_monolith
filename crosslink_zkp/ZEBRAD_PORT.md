@@ -39,7 +39,10 @@ the first `n` of them stands in for their signatures when a node syncs.
   (`pow_marker_leaf`, one stand-in seat over a fixed message), then one leaf per final PoW block
   whose pointer's committed form (template, bitmap, `R`, `r_b`) differs from its parent block's
   (`adds_pow_leaf`), in block order. A block repeating its parent's pointer adds none, stripped or
-  not.
+  not. Consensus rule #171 (`names_parents_tfc_with_other_bytes`) refuses for good a block naming
+  its parent's TFC with other committed bytes, before the certificate is judged, so a block that
+  passes it adds a leaf exactly when it names a newer TFC with a hash-based certificate, and a
+  stripped copy of a block gets the same answer as the full one.
 - **Proof message** `ZKP_PROOF` (`0x47`): the tree (`0` TFC, `1` PoW), `n`, seat count, the
   compressed Nova proof, and the `n` leaves. The node checks the proof against the leaves' tree
   root and keeps its leaves beside those of every proof checked before, so a verifying proof that
