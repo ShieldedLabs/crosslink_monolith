@@ -2580,6 +2580,9 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
 
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.config.slashforks.clone());
     let mut replay = StakingReplay::new(&slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
+    // A burned bond's value stays in the pool it was burned in, so the pool check below needs
+    // the status each burned bond had before its burn.
+    let mut last_live_status = std::collections::HashMap::new();
     for (height, block) in blocks.iter().enumerate() {
         // Every block pays issuance: variable reward is disabled in Chain::push, and the stake
         // repair tool (stake_fixup.rs) replays with the same rule. If that changes, so must this.
@@ -2588,6 +2591,11 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         let height = zebra_chain::block::Height(height as u32);
         if let Err(err) = replay.apply_block(&internal_handle.network, height, block, pays_reward, block_at) {
             return (false, format!("staking replay: the chain does not replay at height {}: {err:?}", height.0));
+        }
+        for (key, (_bond, status)) in &replay.delegation_bonds {
+            if !matches!(status, BondStatusInChain::Burned) {
+                last_live_status.insert(*key, *status);
+            }
         }
     }
 
@@ -2635,7 +2643,45 @@ async fn staking_replay_matches(internal_handle: &TFLServiceHandle) -> (bool, St
         }
     }
 
-    let checked = format!("{} bonds and {} banks over {} blocks", replay.delegation_bonds.len(), replayed_banks.len(), blocks.len());
+    // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
+    // no bond or bank backs was minted from nothing.
+    let (mut bonded, mut unbonded) = (0u64, 0u64);
+    for (key, (bond, status)) in &replay.delegation_bonds {
+        let status = match status {
+            BondStatusInChain::Burned => last_live_status.get(key).unwrap_or(status),
+            status => status,
+        };
+        match status {
+            BondStatusInChain::Active => bonded += u64::from(bond.amount),
+            BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
+            BondStatusInChain::Withdrawn { .. } | BondStatusInChain::Burned => {}
+        }
+    }
+    let banked: u64 = replayed_banks.values().sum();
+    let pools = match tokio::time::timeout(NODE_ANSWER_WAIT, (internal_handle.call.read_state)(zebra_state::ReadRequest::TipPoolValues)).await {
+        Ok(Ok(zebra_state::ReadResponse::TipPoolValues { tip_hash, value_balance, .. })) => {
+            (Some(tip_hash) == blocks.last().map(|block| block.hash())).then_some(value_balance)
+        }
+        other => return (false, format!("staking replay: no verdict, the tip pools request answered {other:?}")),
+    };
+    let pools_checked = match pools {
+        Some(pools) => {
+            for (pool, in_pool, backed) in [
+                ("staking_bonded", u64::from(pools.staking_bonded_amount()), bonded),
+                ("staking_unbonded", u64::from(pools.staking_unbonded_amount()), unbonded),
+                ("finalizer_rewards", u64::from(pools.finalizer_rewards_amount()), banked),
+            ] {
+                if in_pool != backed {
+                    differences.push(format!("pool {pool}: the node's pool holds {in_pool}, the replayed bonds and banks account for {backed}"));
+                }
+            }
+            "pools checked"
+        }
+        None => "pools unchecked, the tip moved",
+    };
+
+    let checked =
+        format!("{} bonds and {} banks over {} blocks, {pools_checked}", replay.delegation_bonds.len(), replayed_banks.len(), blocks.len());
     if differences.is_empty() {
         (true, format!("staking replay matches the node: {checked}"))
     } else {
