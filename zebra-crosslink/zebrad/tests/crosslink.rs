@@ -5912,6 +5912,8 @@ enum ZkpSync {
     Signatures,
     /// A proof of every certificate below the tip, then those certificates without signatures.
     Proof,
+    /// As `Proof`, with the proof sent only after the node has met the certificates.
+    ProofLate,
     /// As `Proof`, with one byte of the proof changed.
     TamperedProof,
     /// As `Proof`, with one of the leaves the proof message lists changed.
@@ -5937,7 +5939,15 @@ fn crosslink_zkp_fresh_node_syncs_certificates_without_signatures_under_a_proof(
     test_bytes(zkp_sync_scene_bytes(ZkpSync::Proof));
 }
 
-/// A changed proof is refused, so the certificates it would have covered are too.
+/// Certificates without signatures met before their proof wait, undetermined, and are taken once
+/// the proof arrives.
+#[test]
+fn crosslink_zkp_fresh_node_takes_certificates_when_their_proof_comes_later() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::ProofLate));
+}
+
+/// A changed proof is refused, so the certificates it would have covered are not taken.
 #[test]
 fn crosslink_zkp_fresh_node_refuses_a_tampered_proof() {
     set_test_name(function_name!());
@@ -5951,7 +5961,7 @@ fn crosslink_zkp_fresh_node_refuses_a_proof_with_a_changed_leaf() {
     test_bytes(zkp_sync_scene_bytes(ZkpSync::TamperedLeaf));
 }
 
-/// Certificates without signatures and without a proof are refused.
+/// Certificates without signatures and without a proof are not taken.
 #[test]
 fn crosslink_zkp_fresh_node_refuses_certificates_without_signatures_or_proof() {
     set_test_name(function_name!());
@@ -6043,7 +6053,7 @@ fn zkp_sync_scene(mode: ZkpSync) -> Vec<u8> {
     });
 
     tf.push_instr_advance_time(1, 0);
-    if let Some(proof) = &proof {
+    if let (Some(proof), false) = (&proof, mode == ZkpSync::ProofLate) {
         tf.push_instr_recv_stp_packet(proof, PEER, 0);
     }
     tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(DECIDED + 1), PEER, 0);
@@ -6057,12 +6067,18 @@ fn zkp_sync_scene(mode: ZkpSync) -> Vec<u8> {
     }
 
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    if matches!(mode, ZkpSync::Signatures | ZkpSync::Proof) {
+    if mode == ZkpSync::ProofLate {
+        // Held, not refused: the proof then lets every height through.
+        tf.push_instr_expect_pos_chain_length(1, 0);
+        tf.push_instr_recv_stp_packet(proof.as_ref().unwrap(), PEER, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    if matches!(mode, ZkpSync::Signatures | ZkpSync::Proof | ZkpSync::ProofLate) {
         tf.push_instr_expect_pos_chain_length(DECIDED as usize + 1, 0);
         tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
         tf.push_instr_expect_bft_step(DECIDED + 1, 0, None, 0);
     } else {
-        // The genesis alone: the first fetched height has no valid certificate.
+        // The genesis alone: the first fetched height has no certificate this node can take.
         tf.push_instr_expect_pos_chain_length(1, 0);
     }
 

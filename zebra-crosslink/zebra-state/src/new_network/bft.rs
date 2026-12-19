@@ -36,6 +36,7 @@ use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::work::difficulty::CompactDifficulty;
 
 use super::ReadState;
+pub use super::zkp::Verdict;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
 use crate::service::finalized_state::ZebraDb;
@@ -935,40 +936,38 @@ pub fn roster_for_bft_height(
 /// increasing roster positions refuses duplicates, strangers and disorder together, and stops
 /// within the roster's length whatever the list holds.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
+    certificate_verdict(fat_pointer, bft_height, voting) == Verdict::Valid
+}
+
+/// [certificate_is_valid], saying apart a certificate that is wrong from a hash-based one this
+/// node cannot judge yet ([super::zkp::certificate_verdict]): no signatures, and no proof held
+/// that covers it. Only a hash-based certificate is ever undetermined.
+pub fn certificate_verdict(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> Verdict {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
-        return false;
+        return Verdict::Invalid;
     }
     if let Some(zk) = &fat_pointer.zk {
-        return super::zkp::certificate_is_valid(fat_pointer, zk, bft_height, voting);
+        return super::zkp::certificate_verdict(fat_pointer, zk, bft_height, voting);
     }
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return fat_pointer.signatures.is_empty() && vote.round == 0;
+        return if fat_pointer.signatures.is_empty() && vote.round == 0 { Verdict::Valid } else { Verdict::Invalid };
     }
     let mut signed_stake: u64 = 0;
     let mut next = 0;
     for signature in &fat_pointer.signatures {
         let Some(offset) = active[next..].iter().position(|member| member.pub_key == signature.pub_key) else {
-            return false;
+            return Verdict::Invalid;
         };
         signed_stake = signed_stake.saturating_add(active[next + offset].stake);
         next += offset + 1;
     }
     if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
-        return false;
+        return Verdict::Invalid;
     }
-    fat_pointer.validate_signatures(&voting.vote_namespace)
-}
-
-/// As [certificate_is_valid], for the fat pointer a PoW block carries: a hash-based one without
-/// signatures may also be covered by the PoW tree proof this node holds
-/// ([super::zkp::pow_pointer_is_valid]).
-pub fn pow_pointer_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
-    let Some(zk) = &fat_pointer.zk else { return certificate_is_valid(fat_pointer, bft_height, voting) };
-    let vote = fat_pointer.get_vote_template();
-    vote.height == bft_height && vote.typ && super::zkp::pow_pointer_is_valid(fat_pointer, zk, bft_height, voting)
+    if fat_pointer.validate_signatures(&voting.vote_namespace) { Verdict::Valid } else { Verdict::Invalid }
 }
 
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
@@ -1315,13 +1314,17 @@ pub fn admit_fat_pointer(
 
     // From FeaturenetUpgrade2 the pointer is a certificate and not only a hash: the votes that
     // decided the block, checked against the roster, namespace and quorum of its height.
-    // PERMANENT: those are fixed by the decided chain, and the pointer by the block. Checked
-    // after every deferral above, so a deferred block is not verified again on each retry.
+    // PERMANENT when invalid: those are fixed by the decided chain, and the pointer by the block.
+    // Checked after every deferral above, so a deferred block is not verified again on each
+    // retry. A hash-based certificate without signatures that no proof this node holds covers
+    // defers: it is judged again on each retry, and the sync loop asks peers for proofs.
     if let Some(h) = child_index {
         if read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, pow_block_height.0.into()) {
             let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-            if !pow_pointer_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
-                return Some(CrosslinkVerdict::Reject);
+            match certificate_verdict(child_fat_pointer, BftHeight64::from_index(h), voting) {
+                Verdict::Valid => {}
+                Verdict::Invalid => return Some(CrosslinkVerdict::Reject),
+                Verdict::Undetermined => return None,
             }
         }
     }
@@ -1430,7 +1433,16 @@ pub(super) enum FeedOutcome {
     /// certificate names another block, or it is labelled with the wrong height), which no honest
     /// peer sends. Otherwise the refusal may be this node's own state disagreeing.
     Refused { why: String, peer_fault: bool },
+    /// Not stored, and not refused: a certificate it carries has had no signatures and no proof
+    /// this node holds covered it for `UNDETERMINED_WAIT`. Dropped from the fetch window so the
+    /// height is fetched again, perhaps with signatures; no peer is blamed.
+    Undetermined { why: String },
 }
+
+/// How long a fetched decision whose certificate is undetermined holds the next height in the
+/// fetch window before it is dropped and fetched again. A made-up certificate without signatures
+/// costs nothing to send, so without this one peer could hold the height for good.
+const UNDETERMINED_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where a decision comes from. It sets which checks `BftRunner::store_decision` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1536,6 +1548,9 @@ enum RefusalKind {
     Refused,
     /// Cannot be settled yet (BFT dropped, a decision parked, validation failed for a reason that may pass later).
     NotYet,
+    /// A certificate it carries has no signatures and no proof this node holds covers it: not
+    /// wrong, only not judged yet.
+    NeedsProof,
 }
 
 impl Refusal {
@@ -1547,6 +1562,9 @@ impl Refusal {
     }
     fn not_yet(why: String) -> Self {
         Self { why, kind: RefusalKind::NotYet }
+    }
+    fn needs_proof(why: String) -> Self {
+        Self { why, kind: RefusalKind::NeedsProof }
     }
 }
 
@@ -1613,6 +1631,9 @@ pub(super) struct BftRunner {
     /// decision waiting for its snapshot is fed again on every PoW commit, and its signatures need
     /// checking only once there; the quorum check runs again before it is stored.
     screened_certificate: Option<(BftHeight64, FatPointerToTFC)>,
+    /// The height whose fetched decision has an undetermined certificate, and since when
+    /// (`feed_fetched`).
+    undetermined_since: Option<(BftHeight64, std::time::Instant)>,
 }
 
 /// How many blocks the best chain holds above `snapshot`, read from what a state answers: its
@@ -1764,9 +1785,13 @@ impl BftRules {
                     .voting_rosters
                     .get(parent_height.index())
                     .expect("voting_rosters is indexed like blocks, and the parent is decided");
-                if !certificate_is_valid(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
-                    tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
-                    return fail;
+                match certificate_verdict(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
+                    Verdict::Valid => {}
+                    Verdict::Invalid => {
+                        tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
+                        return fail;
+                    }
+                    Verdict::Undetermined => return (TMStatus::Fail, TMStatusReason::NeedsProof),
                 }
             }
         }
@@ -2479,6 +2504,7 @@ impl BftRunner {
             wal: None,
             stored_from: None,
             screened_certificate: None,
+            undetermined_since: None,
         };
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
@@ -2583,8 +2609,10 @@ impl BftRunner {
         };
         let stored = decided_block(&chain, height.index()).map(|stored| stored.blake3_hash());
         drop(chain);
-        if !certificate_is_valid(fat_pointer, height, &voting) {
-            return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") };
+        match certificate_verdict(fat_pointer, height, &voting) {
+            Verdict::Valid => {}
+            Verdict::Invalid => return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") },
+            Verdict::Undetermined => return DecidedCheck::NotChecked,
         }
         let Some(stored) = stored else { return DecidedCheck::NotChecked };
         report_conflicting_quorum(height, stored, fat_pointer, how);
@@ -2610,7 +2638,7 @@ impl BftRunner {
                     self.stored_from = None;
                     return taken;
                 }
-                Err(Refusal { kind: RefusalKind::NotYet, .. }) => return taken,
+                Err(Refusal { kind: RefusalKind::NotYet | RefusalKind::NeedsProof, .. }) => return taken,
                 Err(refusal) => {
                     tracing::warn!(
                         "crosslink: the stored BFT decision at height {next} cannot be taken in ({}); its height is decided from peers",
@@ -2637,9 +2665,22 @@ impl BftRunner {
         }
         let () = super::bft_sync::ASSUME_TFC_HAS_HEADERS;
         debug_assert!(!decision.block.headers.is_empty());
+        let height = BftHeight64(decision.height);
         match self.store_decision(Source::Fetched(decision.valid_round), &decision.block, &decision.fat_pointer, &decision.proposal_sigs, None, read_state, block_writer) {
             Ok(Stored::Decided | Stored::AlreadyDecided | Stored::Parked) => FeedOutcome::Fed,
             Err(Refusal { kind: RefusalKind::NotYet, .. }) => FeedOutcome::NotReady(decision),
+            Err(Refusal { why, kind: RefusalKind::NeedsProof }) => {
+                let now = super::clock();
+                let since = match self.undetermined_since {
+                    Some((at, since)) if at == height => since,
+                    _ => self.undetermined_since.insert((height, now)).1,
+                };
+                if now.saturating_duration_since(since) < UNDETERMINED_WAIT {
+                    return FeedOutcome::NotReady(decision);
+                }
+                self.undetermined_since = None;
+                FeedOutcome::Undetermined { why }
+            }
             Err(Refusal { why, kind: RefusalKind::Fault }) => FeedOutcome::Refused { why, peer_fault: true },
             Err(Refusal { why, kind: RefusalKind::Refused }) => FeedOutcome::Refused { why, peer_fault: false },
         }
@@ -3054,10 +3095,15 @@ impl BftRunner {
             // must be a valid certificate for this height, which needs only what this node holds;
             // otherwise any peer could hold a height with a block on a made-up snapshot. Checked once
             // per decision, not on every PoW commit while it waits; `CHECK_QUORUM` checks it again
-            // before it is stored.
+            // before it is stored. One this node cannot judge yet waits for a proof, for at most
+            // `UNDETERMINED_WAIT` if fetched.
             if does(CHECK_CERTIFICATE_EARLY) && self.screened_certificate.as_ref() != Some(&(height, fat_pointer.clone())) {
-                if !certificate_is_valid(fat_pointer, height, &voting) {
-                    break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                match certificate_verdict(fat_pointer, height, &voting) {
+                    Verdict::Valid => {}
+                    Verdict::Invalid => break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}"))),
+                    Verdict::Undetermined => break 'admit Err(Refusal::needs_proof(format!(
+                        "the fat pointer for BFT height {height} has no signatures, and no proof this node holds covers it",
+                    ))),
                 }
                 self.screened_certificate = Some((height, fat_pointer.clone()));
             }
@@ -3111,6 +3157,9 @@ impl BftRunner {
                             reply,
                         }, &format!("{reason:?}")));
                     }
+                    TMStatus::Fail if reason == TMStatusReason::NeedsProof => {
+                        break 'admit Err(Refusal::needs_proof(format!("BFT height {height}'s previous-block pointer has no signatures, and no proof this node holds covers it")));
+                    }
                     // A fetched decision waits in the fetch window; an import is answered at once.
                     TMStatus::Fail if reason.may_pass_later() => {
                         break 'admit Err(Refusal::not_yet(format!("PoS validation = {status:?}: {reason:?}")));
@@ -3137,8 +3186,12 @@ impl BftRunner {
             // quorum check, a node would hand miners, as the tip's certificate, a pointer its own
             // admission refuses.
             if does(CHECK_QUORUM) {
-                if !certificate_is_valid(fat_pointer, height, &voting) {
-                    break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
+                match certificate_verdict(fat_pointer, height, &voting) {
+                    Verdict::Valid => {}
+                    Verdict::Invalid => break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}"))),
+                    Verdict::Undetermined => break 'admit Err(Refusal::needs_proof(format!(
+                        "the fat pointer for BFT height {height} has no signatures, and no proof this node holds covers it",
+                    ))),
                 }
             } else if does(CHECK_SIGNATURES) && !fat_pointer.validate_signatures(&voting.vote_namespace) {
                 if does(FAULTS_ARE_BUGS) {
