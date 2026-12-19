@@ -174,3 +174,30 @@ for rate in 2 3 4; do
   ./bench-sumcheck.py --reference "$REF" --passes 30 --log-inv-rate "$rate" /tmp/flat-32.batch
 done
 ```
+
+## Allocating large witness buffers
+
+A 1,024-signature witness occupies 113,246,208 eight-byte words (864 MiB).
+For allocations of at least 32 MiB the prover requests a zeroed integer
+vector, then wraps the elements as `F64`. This lets the allocator return
+zeroed pages directly. The inactive rows in all three strips must still
+be zero. Smaller stacks use the original initialization.
+
+[Twenty alternating pairs per fixture](../measurements/stack-small.csv)
+compare this change alone with `ab36eec3`. These fixtures exercise the
+new path at the default profile and the same 8 GiB process limit. The
+original verifier and output bytes are unchanged.
+
+| Signatures | Stack | Preparation, reference | Preparation, updated | Prove, reference | Prove, updated |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 48 | 42 MiB | 12.80 ms | 11.45 ms | 193.05 ms | 190.65 ms |
+| 64 | 54 MiB | 16.60 ms | 13.90 ms | 230.50 ms | 226.05 ms |
+
+Preparation improved in 19 of 20 and 17 of 20 pairs respectively. The
+end-to-end difference was smaller, with 14 and 11 paired wins. All 80
+proofs verified and matched the corresponding reference. To reproduce,
+use the fixture loop above with 48 and 64, then run
+
+```sh
+./bench-sumcheck.py --reference "$REF" --passes 20 /tmp/flat-{48,64}.batch
+```

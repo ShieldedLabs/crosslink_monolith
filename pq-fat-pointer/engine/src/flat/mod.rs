@@ -213,6 +213,18 @@ pub fn prove_at(batch: &Batch, rate: usize) -> Result<Vec<u8>> {
     prove_calls(s, proof, calls, start, rate)
 }
 
+fn witness_stack(words: usize) -> Vec<F64> {
+    // Small buffers benefit from touching the pages before starting
+    // the workers. For a large stack, request zeroed pages directly
+    // so each worker can first touch the portion it fills. Rust can
+    // collect the transparent F64 wrappers in the same allocation.
+    if words < (32 << 20) / size_of::<F64>() {
+        vec![F64::ZERO; words]
+    } else {
+        vec![0u64; words].into_iter().map(F64).collect()
+    }
+}
+
 fn prove_calls(
     s: Statement,
     mut proof: Vec<u8>,
@@ -226,7 +238,7 @@ fn prove_calls(
         "incorrect signature count"
     );
     let shape = ctx.shape();
-    let mut stack = vec![F64::ZERO; shape.committed_len()];
+    let mut stack = witness_stack(shape.committed_len());
     let stride = ctx.groups() << ctx.block_log();
     let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
     let (a, bc) = strips.split_at_mut(stride);
@@ -377,6 +389,23 @@ mod tests {
     fn pair() -> Batch {
         crate::select_test_guest();
         bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch")).unwrap()
+    }
+
+    #[test]
+    fn witness_stack_starts_zeroed_in_all_three_strips() {
+        for n in [1, 32, 48] {
+            let active = n * CALLS;
+            let words = stack_shape(active).committed_len();
+            let mut stack = witness_stack(words);
+            assert_eq!(stack.len(), words);
+            let strips = primitives::cast_slice_mut::<_, [u64; 64]>(&mut stack);
+            let stride = strips.len() / 3;
+            for strip in strips.chunks_exact_mut(stride) {
+                assert!(strip.iter().all(|row| *row == [0; 64]));
+                strip[active - 1].fill(u64::MAX);
+                assert_eq!(strip[active], [0; 64]);
+            }
+        }
     }
 
     #[test]
