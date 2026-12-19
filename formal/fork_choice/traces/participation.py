@@ -50,7 +50,7 @@ def history(text):
         event, *args = inputs.split()
         if (not config or boot != (event == "Boot")
                 or len(args) != {"Boot": 0, "Commit": 4, "Decision": 0,
-                                 "Need": 1, "Conflict": 1}.get(event)):
+                                 "Need": 1, "Conflict": 1, "Proposal": 2}.get(event)):
             raise ValueError(f"unexpected event at {n}")
         boot = False
         best, fin, snapshot, held, aggregate, bonds, queued, stopped, task, record = state.split()
@@ -74,7 +74,11 @@ def history(text):
                 or any(h != "-" and h not in paths for h in (fin, snapshot, record))
                 or (event in ("Need", "Conflict") and not re.fullmatch(HASH, args[0]))):
             raise ValueError(f"unknown or malformed block at {n}")
+        if event == "Proposal" and any(h != "-" and not re.fullmatch(HASH, h) for h in args):
+            raise ValueError(f"malformed proposal at {n}")
         previous = rows[-1] if rows else None
+        if event == "Proposal" and (best != previous["best"][-1] or fin != previous["fin"]):
+            raise ValueError(f"proposal changed the selected tip or fin at {n}")
         if event == "Decision" and snapshot == "-":
             raise ValueError(f"missing decision snapshot at {n}")
         if previous and event != "Decision" and previous["snapshot"] != snapshot:
@@ -83,6 +87,7 @@ def history(text):
         if confirmed != "-" and confirmed not in paths:
             raise ValueError(f"no observed path to conflict at {n}")
         rows.append(dict(sequence=n, event=event, args=args, snapshot=snapshot,
+                         offered=args[1] if event == "Proposal" else "-",
                          boot=event == "Boot", outputs=outputs,
                          path=paths.get(snapshot, []), fin=fin, held=boolean(held),
                          aggregate=boolean(aggregate), required=deposits.get(snapshot, []),
@@ -113,7 +118,11 @@ def participation_rows(text, rule):
         if not updates:
             raise ValueError("no admissions with a defined previous marker for L1")
         return updates
+    if rule == "R1" and not any(r["event"] == "Proposal" and r["path"]
+                                and r["snapshot"] not in r["best"] and r["args"][0] != "-" for r in rows):
+        raise ValueError("no proposal request away from a decided snapshot")
     fields = {
+        "R1": "best path cited sigma fin offered",
         "B2": "fin path",
         "B3": evidence + " best held aggregate required bonds missing queued",
         "B4": evidence + " best record stopped task decided before fin boot outputs",
@@ -154,6 +163,27 @@ def contract(text, log, scene):
             raise ValueError("missing parked decision, conflicting block or subsequent mining")
     elif len(first) != 4 or decisions != [parents.get(child) for child in first]:
         raise ValueError("decision snapshots differ from the harness")
+    elif scene == "reorg":
+        probes = [r for r in rows if r["event"] == "Proposal"]
+        expected = re.findall(rf"^ +P +EXPECT_PROPOSAL_SNAPSHOT \(({HASH}|-)\)$", log, re.M)
+        if len(probes) != 3 or expected != [r["offered"] for r in probes]:
+            raise ValueError("proposal replies differ from the harness")
+        last = decisions[-1]
+        switches = [(r["snapshot"] in r["best"], r["cited"]) for prev, r in zip(rows, rows[1:])
+                    if r["commit"] and r["snapshot"] == last
+                    and (last in prev["best"]) != (last in r["best"])]
+        if switches != [(False, "-"), (True, "-")]:
+            raise ValueError("missing uncited switches away from and back to the decision")
+        for probe, away in zip(probes, (False, True, False)):
+            best = probe["best"]
+            n = len(best) - probe["sigma"]
+            if (probe["snapshot"] != last or probe["stopped"] or not probe["held"]
+                    or (last not in best) != away or n <= len(probe["path"])
+                    or probe["args"] != [best[n - 1], "-" if away else best[n - 1]]):
+                raise ValueError("expected a higher candidate before, during and after the fork")
+        if (probes[1]["cited"] != decisions[-2] or probes[1]["fin"] != decisions[-2]
+                or probes[2]["fin"] != last):
+            raise ValueError("missing common citation or finality on return")
     elif scene == "drop":
         last = decisions[-1]
         if (len(boots) != 3 or mined != 1 or log.count(f"EXPECT_BFT_DROPPED (true over {last})") != 3

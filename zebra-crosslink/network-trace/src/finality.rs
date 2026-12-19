@@ -12,6 +12,8 @@ pub enum Event<H> {
     Boot,
     Commit(H, H, Option<H>, Locations),
     Decision,
+    /// Snapshot considered by the host and snapshot in its actual response.
+    Proposal(Option<H>, Option<H>),
     Need(H),
     Conflict(H),
 }
@@ -94,6 +96,9 @@ impl FinalityTrace {
                 )
             }
             Event::Decision => "Decision".to_owned(),
+            Event::Proposal(candidate, offered) => {
+                format!("Proposal {} {}", hash(candidate), hash(offered))
+            }
             Event::Need(id) => format!("Need {id}"),
             Event::Conflict(id) => format!("Conflict {id}"),
         };

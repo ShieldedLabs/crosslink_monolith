@@ -30,8 +30,8 @@ class BrowserTests(unittest.TestCase):
         rules = {p["impact"]["id"]: p["impact"] for p in data["entries"] if "impact" in p}
         self.assertEqual(set(data["order"]), set(rules))
         self.assertEqual(set(rules["B4"]["used_by"]), {"L1", "B3", "B2"})
-        self.assertEqual(set(rules["B4"]["rerun"]), {"B4", "L1", "B3", "B2", "F1", "L2", "FC-S006"})
-        self.assertEqual(rules["B2"]["rerun"], ["B2"])
+        self.assertEqual(set(rules["B4"]["rerun"]), {"B4", "L1", "B3", "B2", "F1", "L2", "FC-S006", "R1"})
+        self.assertEqual(rules["B2"]["rerun"], ["B2", "R1"])
         for name, rule in rules.items():
             rerun = rule["rerun"]
             self.assertEqual(rerun[0], name)

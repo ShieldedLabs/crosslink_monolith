@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
 FINALITY_RULES = {
-    "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4",
+    "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4", "FC-S012": "R1",
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
 FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
@@ -50,7 +50,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("L2", "L3", "Decision", "B1", "B2", "B3", "B4"):
+    if FORK_RULES.get(property_id) in ("L2", "L3", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -461,7 +461,7 @@ def execute(tier, property_id="NET-S001"):
             run_activation_checks(directory, run, out, rows, tier)
         elif rule == "Decision":
             run_decision_checks(directory, run, out, rows, tier)
-        elif rule in ("B2", "B3", "B4"):
+        elif rule in ("B2", "B3", "B4", "R1"):
             run_participation_checks(directory, run, out, rows, tier, rule)
         elif rule == "B1":
             run_snapshot_checks(directory, run, out, rows, tier)
@@ -505,6 +505,7 @@ def run_fork_choice(prop, run, out):
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "R1": "Check proposal and prefix bounds across both branch switches",
                      "B2": "Check preservation over all bounded prefix steps",
                      "B3": "Check retention and missing-block requests on competing chains",
                      "B4": "Check both stop paths, the exact boundary, restart and continued PoW",
@@ -519,6 +520,9 @@ def run_fork_choice(prop, run, out):
         "Switch": "Detect switching to the decided branch",
         "Finalize": "Detect copying the BFT snapshot into fin",
         "Clear": "Detect losing the local marker on a decision",
+        "Offer": "Detect proposing by height alone",
+        "Citation": "Detect a citation beyond the fork",
+        "Marker": "Detect fin advancing beyond the fork",
         "Sibling": "Detect a marker on a sibling branch",
         "Beyond": "Detect a marker beyond the decided snapshot",
         "Evict": "Detect early eviction at the reorganization limit",
@@ -640,11 +644,14 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
             ROOT / "tenderlink", require="3 passed")
     binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
     for scene, name in (
+        ("reorg", "crosslink_reorg_below_decided_snapshot"),
         ("signing", "crosslink_bft_round_decides_the_nodes_proposal"),
         ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
         ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
         ("parked", "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"),
     ):
+        if (scene == "reorg") != (rule == "R1"):
+            continue
         if scene == "signing" and rule != "B4":
             continue
         if rule == "L1" and scene == "fork":

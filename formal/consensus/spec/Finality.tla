@@ -111,6 +111,22 @@ LocalFinality(oldTip, chain, snapshot, sigma, before, after, bft) ==
 FinalizedAncestor(fin, path) ==
     fin = "-" \/ Contains(path, fin)
 
+\* ## R1. Reorganization below the newest decided snapshot
+\*
+\* Both paths include their tips. While best excludes the decided snapshot,
+\* the host cannot offer a successor from best. A citation and its L1
+\* candidate must stay on the common prefix, as must any existing fin.
+\* "-" means absent. A null pointer supplies no candidate.
+ReorgBound(best, path, cited, sigma, fin, offered) ==
+    IF Len(path) = 0 THEN TRUE
+    ELSE ~Contains(best, path[Len(path)]) =>
+        /\ offered = "-"
+        /\ fin = "-" \/ (Contains(best, fin) /\ Contains(path, fin))
+        /\ IF cited = "-" THEN TRUE
+           ELSE /\ Contains(best, cited)
+                /\ Contains(path, cited)
+                /\ Contains(path, best[Candidate(best, cited, sigma)])
+
 \* ## B3. Retain the decided branch and seek missing inputs
 \*
 \* Keep the applied snapshot, its aggregate and the bonds on its path.

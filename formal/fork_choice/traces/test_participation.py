@@ -52,6 +52,21 @@ class Replay(unittest.TestCase):
             self.assertIn(f"Invariant Observed{rule} is violated", result.stdout)
 
 
+class R1(Replay):
+    def test_off_branch(self):
+        probe = f"Proposal {A} - | {A} {G} {B} true true 1:1 false false true -\n"
+        text = PREFIX + probe
+        self.check(text, True)
+        self.check(text.replace(f"Proposal {A} -", f"Proposal {A} {A}"))
+        self.check(text.replace(f"| {A} {G}", f"| {A} {A}"))
+        self.check(text.replace(f"Commit {A} {H} -", f"Commit {A} {H} {A}"))
+        for invalid in (PREFIX, text.replace(f"Proposal {A}", "Proposal -"),
+                        text.replace(f"Proposal {A}", "Proposal garbage"),
+                        text.replace(f"Proposal {A} - | {A}", f"Proposal {A} - | {B}")):
+            with self.assertRaises(ValueError):
+                replay(invalid, "R1")
+
+
 class B2(Replay):
     def test_prefix_across_restart(self):
         self.check(TRACE, True)

@@ -1038,6 +1038,85 @@ inspect = ["BFT runner#spawn_tenderlink", "BFT runner#drop_bft", "BFT runner#sto
 "Sync loop" = "zebra-crosslink/zebra-state/src/new_network.rs"
 "Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
+[[property]]
+id = "FC-S012"
+title = "Reorganization below the decided snapshot"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule R1. If the node’s best PoW chain does not contain the snapshot of the latest
+decided TFC, the node must not propose a new TFC using a snapshot from that chain.
+The snapshot cited by the best tip, the local finality candidate and fin must each,
+if defined, be either the fork point or one of its ancestors."""
+assumptions = []
+proof = """
+F1 and B2 put fin on both paths. A valid citation on best can only name an earlier
+snapshot on the common prefix. L1 caps its candidate at that citation. A new proposal
+from the divergent branch cannot strictly extend the newest decided snapshot."""
+limitation = """
+Checks fresh host replies and selected tips. TFC validity, PoW admission and agreement
+are premises. Returning to a compatible chain permits progress if BFT is active.
+R1 guarantees neither eventual return nor immediate advancement and cannot undo B4."""
+
+[property.rule]
+id = "R1"
+kind = "derived_invariant"
+depends_on = ["F1", "B1", "B2", "L1"]
+assumes = ["ValidPaths", "ValidCitation", "LinearDecisions"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["ReorgBound"]
+definitions = ["Contains", "Candidate"]
+
+[property.correspondence.model]
+title = "Switch away and return"
+origin = "Trailing Finality draft ZIP · R1"
+model = "models/Reorg.tla"
+configs = [
+    "models/R1Baseline.cfg", "models/R1Offer.cfg", "models/R1Citation.cfg", "models/R1Marker.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S012-C01"
+kind = "behaviour"
+invariant = "R1"
+claim = """
+Switch below the decision with absent or earlier citations. Check both a stationary
+marker and advancement on return. Reject a height-only proposal, an incompatible
+citation and a marker on the competing branch."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Live proposal responses"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/R1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S012-C02"
+kind = "behaviour"
+invariant = "ObservedR1"
+claim = """
+Ask the host before, during and after a reorganization with the same decision. Compare
+each candidate with the block sigma steps behind the tip in this short fixture and
+each reply with the harness. Check the common prefix on every observed row."""
+inspect = ["Binary scenarios#crosslink_reorg_below_decided_snapshot", "BFT runner#propose",
+           "BFT runner#handle", "Writer#trace_finality", "Recorder#observe",
+           "Replay#history", "Replay#contract", "Writer#crosslink_update_fin"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
 [[candidate]]

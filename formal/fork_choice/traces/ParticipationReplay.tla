@@ -6,6 +6,10 @@ VARIABLE row
 Init == row = 1
 Next == IF row = Len(Rows) THEN UNCHANGED row ELSE row' = row + 1
 
+ObservedR1 ==
+    LET r == Rows[row]
+    IN ReorgBound(r.best, r.path, r.cited, r.sigma, r.fin, r.offered)
+
 ObservedB2 ==
     LET r == Rows[row]
     IN Len(r.path) > 0 => FinalizedAncestor(r.fin, r.path)

@@ -680,6 +680,16 @@ pub async fn force_feed_tfc(block: Arc<TFC>, fat_pointer: FatPointerToTFC, impor
     rx.await.map_err(|_| "new_network dropped the force-feed reply".to_string())?
 }
 
+/// Ask the live proposal handler for a snapshot without signing or deciding the proposal.
+pub async fn proposal_snapshot() -> Result<Option<Hash>, String> {
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    if !send_request(BftRequest::Propose { reply }) {
+        return Err("new_network is not running".to_string());
+    }
+    let proposal = rx.await.map_err(|_| "new_network dropped the proposal reply".to_string())?;
+    Ok(proposal.map(|block| Hash(block.snapshot_block_hash().0)))
+}
+
 /// Whether `block` is valid on the current BFT chain: the check a proposal gets, answered at
 /// once, with nothing stored or decided.
 pub async fn validate_tfc(block: TFC) -> Result<(TMStatus, TMStatusReason), String> {
@@ -2587,7 +2597,13 @@ impl BftRunner {
             BftRequest::Bounded { .. } => unreachable!("bounded requests are not nested"),
             BftRequest::Propose { reply } => {
                 if !reply.is_closed() {
-                    let _ = reply.send(if bft_is_dropped() { None } else { self.propose(read_state) });
+                    let mut candidate = None;
+                    let proposal = if bft_is_dropped() { None } else { self.propose(read_state, &mut candidate) };
+                    block_writer.trace_finality(network_trace::finality::Event::Proposal(
+                        candidate,
+                        proposal.as_ref().map(|block| Hash(block.snapshot_block_hash().0)),
+                    ));
+                    let _ = reply.send(proposal);
                 }
             }
             BftRequest::Validate { block, reply } => {
@@ -2608,7 +2624,7 @@ impl BftRunner {
         }
     }
 
-    fn propose(&self, read_state: &ReadState) -> Option<TFC> {
+    fn propose(&self, read_state: &ReadState, candidate: &mut Option<Hash>) -> Option<TFC> {
         if PARTICIPATION.proposals_paused() {
             return None;
         }
@@ -2674,6 +2690,8 @@ impl BftRunner {
             tracing::info!("not proposing: no best-chain block at height {}", finality_candidate_height.0);
             return None;
         };
+
+        *candidate = Some(candidate_hash);
 
         // Strict Linearity (Trailing Finality ZIP): a proposal whose snapshot is not above the parent
         // bft-block's snapshot on its chain is invalid, so there is no point proposing it. The

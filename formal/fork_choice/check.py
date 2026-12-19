@@ -94,6 +94,7 @@ def check(config):
     modules = {"L2": "FinStorage.tla", "L3": "Activation.tla", "Decision": "Decisions.tla",
                "B1": "Snapshots.tla"}
     participation = ("B3", "B4")
+    modules["R1"] = "Reorg.tla"
     modules["B2"] = "PrefixStep.tla"
     modules.update(dict.fromkeys(participation, "Participation.tla"))
     rule = next((r for r in (*modules, "F2", "L1") if config.startswith(r)), "F1")
@@ -105,7 +106,7 @@ def check(config):
     )
     print(result.stdout)
     case = config.removeprefix(rule)
-    if case in ("Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
+    if case in ("Offer", "Citation", "Marker", "Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
                 "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task", "LostRecord", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
                 "Early", "Async", "IgnoreError", "WrongHash", "Forget",
@@ -125,6 +126,12 @@ def check(config):
         for step in [("G", "X", "X"), ("G", "Y", "H"), ("H", "G", "H"), ("H", "B", "H")]:
             if step not in steps:
                 raise ValueError(f"Missing B2 induction step: {step}")
+    elif rule == "R1":
+        reached = {(s["phase"], s["cited"], s["fin"], s["offered"]) for s in string_states(dump)}
+        for step in [("Before", "-", "G", "X"), ("Away", "-", "G", "-"),
+                     ("Away", "H", "H", "-"), ("Back", "-", "G", "Q"), ("Back", "A", "A", "Q")]:
+            if step not in reached:
+                raise ValueError(f"Missing R1 witness: {step}")
     elif rule in participation:
         participation_coverage(string_states(dump))
     elif rule in readers:

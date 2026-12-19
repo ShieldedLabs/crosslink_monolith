@@ -79,7 +79,7 @@ class FinalityTests(unittest.TestCase):
     def test_review_order(self):
         properties = verify.registry()
         ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
-        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4"})
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4", "R1"})
         for rule, entry in self.entries.items():
             for dep in entry["rule"]["depends_on"]:
                 self.assertLess(ordered.index(dep), ordered.index(rule))

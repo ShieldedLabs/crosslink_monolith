@@ -12,6 +12,7 @@
 | FC-S009 · B2 | [FinalizedAncestor][spec] | Is fin on the path to the snapshot? |
 | FC-S010 · B3 | [RetainsDecision][spec] | Is the decided branch available with its bonds? |
 | FC-S011 · B4 | [StopsAtLimit][spec] | Did the node stop BFT and freeze fin at the right time? |
+| FC-S012 · R1 | [ReorgBound][spec] | Does the host refuse to propose on the divergent branch? |
 
 ## Finalized prefix
 
@@ -254,12 +255,29 @@ The applied snapshot and a block fetched for a pending decision can differ. The 
 establish a conflict without replacing the B1 snapshot. A node waiting for data still has
 to validate a proposal before voting.
 
-### Replay B2–B4 and L1
+### Reorganization below the decided snapshot
+
+[R1](models/Reorg.tla) keeps the decision fixed while best switches away and back.
+A higher PoW block on the other branch cannot extend the decided snapshot. The host
+must refuse to propose from it. F1 and B2 bound fin to the common prefix. An absent
+citation gives no L1 candidate. An earlier citation caps the candidate at that snapshot.
+
+The fixture switches away with no citation, cites an earlier decision, then switches
+back before citing the newest decision. The host can propose again on return. The
+fixture demonstrates progress in one history with BFT active. B4 stops are permanent.
+
+`Proposal <considered> <offered>` records the host's candidate hash before the ancestry
+check and the snapshot in its reply. A dash means absent. This differs from
+`Output Proposal`, which records signing. R1 replay requires a proposal attempt with
+a candidate on the divergent branch. The fixture also checks both switches and all
+three replies independently against the node test.
+
+### Replay B2–B4, L1 and R1
 
 Use a fresh absolute `BFT_FINALITY_TRACE` path from genesis through all restarts of one
-database. B4 needs version 2. Other rules can still replay version 1.
+database. B4 needs version 2. R1 needs proposal rows.
 The [writer][participation-probe] records startup, admissions, decisions, missing
-blocks and confirmed conflicts. Capture small test histories. Each observation can enumerate
+blocks, confirmed conflicts and proposal responses. Capture small test histories. Each observation can enumerate
 the branch's bonds. The [adapter](traces/participation.py) rebuilds paths from admissions
 and compares them with the harness log. It retains discarded branches across restarts.
 Use L1 on a history containing an admission with a previously defined marker.
@@ -267,6 +285,7 @@ Use L1 on a history containing an admission with a previously defined marker.
 ```sh
 python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule B4
 python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule L1
+python3 -B formal/fork_choice/traces/replay.py "$BFT_FINALITY_TRACE" --rule R1
 ```
 
 The fixtures create bonds without withdrawals or retargeting. B3 checks creation locations

@@ -2223,6 +2223,67 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     test_bytes(tf.write_to_bytes());
 }
 
+// R1. Keep the same decision across both switches and ask the real proposal host each time.
+#[test]
+fn crosslink_reorg_below_decided_snapshot() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let other = diagram_fork_miner();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut pow = vec![gen.tip.clone()];
+
+    // pow[0..9], common to both branches.
+    for _ in 2..10 {
+        pow.push(gen.next_block(&miner_addr));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    for i in 0..3 {
+        let bft = next_signed_pos(pos_h, fat_ptr, &pow[i..i + 3]);
+        push_decided_pos(&mut tf, &bft, 0);
+    }
+
+    let common = fat_ptr.clone();
+    let mut alt = gen.clone();
+    for _ in 0..5 {
+        pow.push(gen.next_block(&miner_addr));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    // Decide pow[9] without citing it yet. The fork at pow[8] is still admissible.
+    let decision = next_signed_pos(pos_h, fat_ptr, &pow[10..13]);
+    push_decided_pos(&mut tf, &decision, 0);
+    tf.push_instr_expect_proposal_snapshot(Some(&pow[10].hash()), 0);
+
+    // A higher snapshot on the competing branch cannot extend pow[9].
+    for i in 0..7 {
+        alt.next_block(&other);
+        // Win first with a null pointer, then cite the earlier common decision.
+        if i == 6 {
+            point_tip_at_bft(&mut alt, &common);
+        }
+        tf.push_instr_load_pow(&alt.tip, 0);
+    }
+    tf.push_instr_expect_finalized_tip(Some(&pow[1].hash()), 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_proposal_snapshot(None, 0);
+
+    // Return to the original branch and cite the decision so fin can advance.
+    for i in 0..4 {
+        gen.next_block(&miner_addr);
+        if i == 3 {
+            point_tip_at_bft(&mut gen, fat_ptr);
+        }
+        pow.push(gen.tip.clone());
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    tf.push_instr_expect_finalized_tip(Some(&pow[9].hash()), 0);
+    tf.push_instr_expect_proposal_snapshot(Some(&pow[14].hash()), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
 // The fork-choice floor of Rule F2 of the Trailing Finality ZIP: a decision does not move the node, `fin` does, and
 // `fin` moves only where the best chain changes. The old shape of this test asserted the
 // opposite -- that deciding a snapshot collapsed the node onto that branch -- which is the

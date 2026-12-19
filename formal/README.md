@@ -2,7 +2,7 @@
 
 ## Consensus specification
 
-Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2, L1–L3 and B1–B4.
+Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2, L1–L3, B1–B4 and R1.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
 
@@ -127,7 +127,7 @@ From the repository root, select one property with Python 3.11 or newer.
 The [fork choice suites](fork_choice/README.md) each check the model and replay Rust writer
 traces. FC-S001 checks F1, FC-S002 checks F2, FC-S003 checks L1, FC-S004 checks L2,
 FC-S005 checks L3 and FC-S006 checks the effect of a BFT decision alone. FC-S008 through
-FC-S011 check B1 through B4 respectively.
+FC-S011 check B1 through B4 respectively. FC-S012 checks R1.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -142,6 +142,7 @@ python3 -B formal/tools/verify.py --property FC-S008 --strict
 python3 -B formal/tools/verify.py --property FC-S009 --strict
 python3 -B formal/tools/verify.py --property FC-S010 --strict
 python3 -B formal/tools/verify.py --property FC-S011 --strict
+python3 -B formal/tools/verify.py --property FC-S012 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
@@ -220,6 +221,11 @@ For [B2–B4](fork_choice/README.md#when-the-decided-branch-loses), `fast` check
 models and deliberate faults. The `extensive` tier corrupts individual observations. The
 `medium` tier replays three node histories and compares them with the test harness.
 B4 also replays a live signing round and tests stopping during signing, recovery and handoff.
+
+For [FC-S012 · R1](fork_choice/README.md#reorganization-below-the-decided-snapshot), `fast`
+checks both branch switches and three faults. The `extensive` tier corrupts replay inputs.
+The `medium` tier asks the live host to propose before, during and after the reorganization,
+compares the trace with the harness and replays it in TLC.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)
