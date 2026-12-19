@@ -9,6 +9,7 @@ import Lean
 import Tree
 import Wots
 import Blake3
+import Compression
 import Security
 import Encoding
 import WhirRows
@@ -25,7 +26,7 @@ run_cmd do
     `FatPointer, `Tree, `Wots, `Blake3, `Recursion, `LinkSumcheck,
     `FlatRoster, `Wiring, `WhirRows, `Security, `Encoding, `LinkSecurity,
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
-    `Unrank, `Buckets, `GroupedWiring]
+    `Unrank, `Buckets, `GroupedWiring, `Compression]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

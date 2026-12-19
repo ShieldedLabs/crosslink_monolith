@@ -127,7 +127,16 @@ the cost of replacing ideal challenges with a hash transcript.
   the parallel and scalar witnesses against the same BLAKE3 examples
   and flips each claimed output word in each lane. The separate
   `flat_calls_match_guest_lookups` test compares all 561 calls with the
-  guest's schedule. A full refinement of BLAKE3 remains open.
+  guest's schedule.
+* [Compression](Compression.lean) proves that the bitwise equations of
+  the seven-round compression model determine a unique tape of 336
+  carry words and the word-level digest for each padded input. The proof
+  includes the 256 output equations and the high carry of every addition.
+  The [streamed comparison](CheckCompression.lean) checks every
+  modeled linear form against the implementation for both test signatures
+  and 16 corrupted rows. This is a test of Rust agreement, with the
+  universal theorem limited to the Lean schedule. Correct encoding of
+  the padded input and its binding to the signature remain external.
 * [Buckets](Buckets.lean) proves that collapsing a histogram by adding
   its upper half into its lower half recovers the sum of weights for
   each set bit of the key (`bitSums_eq`). The first two rounds
@@ -184,8 +193,9 @@ the cost of replacing ideal challenges with a hash transcript.
 
 1. Prove that the emitted schedule covers exactly BLINCS-128 verification,
    including all FORS and hypertree paths, addresses, message binding,
-   signature inputs, key encoding and every BLAKE3 round. Establish the
-   connection between the bit constraints and committed words.
+   signature inputs and key encoding. Prove the Rust and zkDSL schedules
+   agree with the modeled BLAKE3 compression for all inputs. Establish
+   the connection between the bit constraints and committed words.
 2. Prove the remaining sumchecks, GKR, packing, ring switch, WHIR binding and
    execution argument with concrete parameters for each enabled profile.
    Account for concurrent proofs, all random challenges, transcript domain

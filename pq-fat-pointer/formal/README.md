@@ -24,8 +24,10 @@ constants and theorems in all listed proof modules. It permits only
 compiler-generated declarations. Register new proof modules in both
 `lakefile.toml` and the audit list.
 
-The agreement script regenerates each set of inputs and compares it with
-the checked-in TSV before running the corresponding Rust tests.
+The agreement script regenerates the small input sets and compares them
+with the checked-in TSV files before running the corresponding Rust tests.
+The larger BLAKE3 check streams the witness and gate values directly
+from Rust to Lean.
 
 | File | Cases | Coverage |
 | --- | ---: | --- |
@@ -94,7 +96,7 @@ indices for every chain of the 32-byte reference vote. It reconstructs the
 public root with the four-step schedule and compares it with both the
 optimized Rust verifier and the Epoch implementation.
 
-## BLAKE3 additions
+## BLAKE3 compression
 
 [Blake3.lean](Blake3.lean) models one full adder over the two-element
 field in Clean. Its assertion checks the product used in the packed
@@ -108,6 +110,37 @@ against the linear wire forms used by sumcheck. It also checks the carry
 word produced by the native witness generator. The theorem concerns the
 Boolean rows before multilinear folding. It assumes the wiring and bit
 representation modeled by `Ripple`.
+
+[Compression.lean](Compression.lean) applies the adder specification to
+all 32 bits of a word. `gates_iff` proves the carry word is unique,
+including its final bit. `sum_word` identifies the sum reconstructed by
+XOR with wrapping addition. A program indexed by its number of additions
+uses each reconstructed sum as input to the remaining operations.
+The seven-round schedule specifies the column and diagonal mixing steps,
+rotations, message permutation and final XORs. For a given padded block,
+`wires_iff` says that the modeled packed equations hold with 336 supplied
+carry words exactly when the tape is the generated tape and the eight
+claimed words equal the word-level compression. `gate_count` gives 11,008
+bit constraints even when the supplied values are wrong.
+
+The [Rust example](../engine/examples/compression_vectors.rs) takes both
+signatures from the test batch and records the actual three-strip witness
+and all three linear forms at each gate. [CheckCompression.lean](CheckCompression.lean)
+compares each output, carry and wire against the model for all 1,122
+calls. It also checks eight rows with a changed output word and eight with
+a changed carry. To run just this comparison after building Lean, use
+
+```sh
+set -o pipefail
+(cd ../engine && cargo run --release --locked --example compression_vectors) |
+  lake env lean --run CheckCompression.lean
+```
+
+The theorem is relative to the stated word-level schedule. The live
+comparison checks selected executions of the optimized Rust code.
+Separate obligations include the schedule of calls made by BLINCS,
+padding and domain flags, the commitment to the bits and the reduction
+of the gate equations to a field evaluation.
 
 ## Flat and recursive protocols
 
