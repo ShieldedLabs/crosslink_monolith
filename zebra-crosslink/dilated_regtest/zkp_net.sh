@@ -240,7 +240,8 @@ run() {
   # The leaves the last verification of <tree>'s running proof covered, 0 if it failed.
   verified_leaves() { grep -o "zkp prover: verified tree=$1 leaves=[0-9]* verified=true" "$RUN/node0.log" | tail -1 | grep -o 'leaves=[0-9]*' | cut -d= -f2 | grep . || echo 0; }
   while ! over; do
-    rpc 0 generate '[1]' > /dev/null; sleep "$PACE"
+    # Mined on the last node: node 0's RPC answers slowly while it makes the prover's parameters.
+    rpc $(( N - 1 )) generate '[1]' > /dev/null; sleep "$PACE"
     t=$(( $(date +%s) - T0 ))
     # Once proving has begun, look every second for the stop condition; before, every ten.
     if [ $(( t / 10 )) -gt "$last" ] || { grep -q 'zkp prover: proved' "$RUN/node0.log" && [ "$t" -gt "${lastq:-0}" ]; }; then
