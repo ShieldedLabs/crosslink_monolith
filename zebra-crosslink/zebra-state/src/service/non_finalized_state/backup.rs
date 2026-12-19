@@ -25,6 +25,10 @@ use crate::service::write::validate_and_commit_non_finalized;
 /// The minimum duration that Zebra will wait between updates to the non-finalized state backup cache.
 pub(crate) const MIN_DURATION_BETWEEN_BACKUP_UPDATES: Duration = Duration::from_secs(5);
 
+// Directory enumeration loses admission order. Save the incumbent only when
+// work alone cannot identify it. Older backups simply use replay order.
+const TIED_TIP: &str = "tied-tip";
+
 /// Accepts an optional path to the non-finalized state backup directory and a handle to the database.
 ///
 /// Looks for blocks above the finalized tip height in the backup directory (if a path was provided) and
@@ -64,6 +68,19 @@ pub(super) fn restore_backup(
                     ?height,
                     "failed to commit non-finalized block from backup directory"
                 );
+            }
+        }
+    }
+
+    // An incomplete or stale backup can never promote a lower-work branch.
+    if let Ok(bytes) = std::fs::read(backup_dir_path.join(TIED_TIP)) {
+        let chains = &mut non_finalized_state.chain_set;
+        if let Some(best) = chains.last() {
+            if let Some(index) = chains.iter().position(|chain| {
+                chain.partial_cumulative_work == best.partial_cumulative_work
+                    && chain.non_finalized_tip_hash().0 == bytes.as_slice()
+            }) {
+                chains[index..].rotate_left(1);
             }
         }
     }
@@ -110,6 +127,25 @@ pub(super) fn update_non_finalized_state_backup(
             saved = false;
             tracing::warn!(?delete_error, "failed to delete backup block file");
         }
+    }
+    let mut chains = non_finalized_state.chain_iter();
+    let tied_tip = match (chains.next(), chains.next()) {
+        (Some(best), Some(next)) if best.partial_cumulative_work == next.partial_cumulative_work => {
+            Some(best.non_finalized_tip_hash())
+        }
+        _ => None,
+    };
+    let path = backup_dir_path.join(TIED_TIP);
+    let result = match tied_tip {
+        Some(hash) if std::fs::read(&path).ok().as_deref() != Some(&hash.0) => {
+            write_backup_bytes(backup_dir_path, TIED_TIP, &hash.0)
+        }
+        None if path.exists() => std::fs::remove_file(path),
+        _ => Ok(()),
+    };
+    if let Err(err) = result {
+        tracing::warn!(?err, "failed to save equal-work tip preference");
+        saved = false;
     }
     saved
 }
@@ -402,6 +438,10 @@ fn process_backup_dir_entry(entry: DirEntry) -> Option<(block::Hash, PathBuf)> {
             return None;
         }
     };
+
+    if block_file_name == TIED_TIP {
+        return None;
+    }
 
     let block_hash: block::Hash = match block_file_name.parse() {
         Ok(block_hash) => block_hash,
