@@ -5,6 +5,7 @@ prove_s=0.4382
 	Maximum resident set size (kbytes): 711648
 	Exit status: 0
 Separate verification for 1 vote(s)
+verified bytes=835712 verify_ms=17.43
 kind=4 children=0 cycles=354039 committed=10426368 bytes=293448 prove_s=0.3574 verify_ms=13.493
 kind=4 children=0 cycles=354039 committed=10426368 bytes=292680 prove_s=0.3364 verify_ms=13.864
 kind=4 children=2 cycles=595998 committed=16891904 bytes=294968 prove_s=0.6413 verify_ms=17.507
@@ -14,6 +15,7 @@ prove_s=1.4413
 	Maximum resident set size (kbytes): 1091568
 	Exit status: 0
 Separate verification for 2 vote(s)
+verified bytes=1365692 verify_ms=24.41
 compression component only: calls=574464 batches=561 preparation_s=0.6678 prove_s=15.1655 verify_s=2.3472 proof_bytes=255012568 table_bytes=82722816
 	Command being timed: "target/release/crosslink-lean native hashes /tmp/pq-1024.batch"
 	Maximum resident set size (kbytes): 196016
