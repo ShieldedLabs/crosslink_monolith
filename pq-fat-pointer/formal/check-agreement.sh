@@ -6,12 +6,15 @@ cd "$(dirname "$0")"
 root=$PWD
 kernel_only=false
 fresh=false
-for arg in "$@"; do
-  case "$arg" in
+work=
+while (( $# )); do
+  case "$1" in
     --kernel-only) kernel_only=true ;;
     --replay-imports) fresh=true ;;
-    *) echo "usage: $0 [--kernel-only] [--replay-imports]" >&2; exit 2 ;;
+    --work-dir) work=${2:?missing --work-dir argument}; shift ;;
+    *) echo "usage: $0 [--kernel-only] [--replay-imports] [--work-dir NEW_ABSOLUTE_PATH]" >&2; exit 2 ;;
   esac
+  shift
 done
 
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
@@ -27,14 +30,21 @@ export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-5}
 if [[ ! -d .lake/packages ]]; then
   "$bin/lake" build
 fi
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-cp ./*.lean lean-toolchain lakefile.toml lake-manifest.json "$work/"
+# The combined verifier reuses these freshly checked artifacts downstream.
+if [[ -n "$work" ]]; then
+  [[ "$work" = /* ]] || { echo "work directory must be absolute" >&2; exit 2; }
+  mkdir -- "$work"
+else
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+fi
+cp -L ./*.lean lean-toolchain lakefile.toml lake-manifest.json "$work/"
 mkdir "$work/.lake"
 ln -s "$root/.lake/packages" "$work/.lake/packages"
 cd "$work"
 export LAKE_ARTIFACT_CACHE=false LAKE_CACHE_DIR="$work/.lake/cache"
 "$bin/lake" --no-cache build
+"$bin/lake" env printenv LEAN_PATH > lean.path
 
 official_lean() {
   "$bin/lake" env "$bin/lean" -t0 "$@"
@@ -55,6 +65,7 @@ if "$fresh"; then
 fi
 if "$kernel_only"; then exit 0; fi
 
+official_lean --run SignatureVectors.lean "$root/../blincs/tests/vote.sig"
 official_lean --run UnrankVectors.lean | diff -u "$root/unrank.tsv" -
 official_lean --run EncodingVectors.lean | diff -u "$root/encoding.tsv" -
 official_lean --run MergeVectors.lean | diff -u "$root/merge.tsv" -

@@ -27,11 +27,25 @@ import RingBatch
 import HashOpening
 import RingStack
 import MergeAuth
+import RosterSpec
 import Security
 import Encoding
 import WhirRows
 import Terminal
 import WireGuard
+import PilotDecoded
+import RosterReference
+import PilotBridge
+import RosterConformance
+import RosterExamples
+import ApplicationHash
+import ApplicationHashVectors
+import FlatStatement
+import RosterEncoding
+import SignatureLayout
+import SignatureSpec
+import FlatApplication
+import FlatWitness
 
 open Lean
 
@@ -45,7 +59,20 @@ run_cmd do
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
     `Unrank, `Buckets, `GroupedWiring, `Compression, `LinearWires, `HashRounds, `HashSelector,
     `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness, `HashPacking, `HashLayout,
-    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack, `MergeAuth]
+    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack, `MergeAuth, `RosterSpec,
+    `PilotDecoded,
+    `RosterReference,
+    `PilotBridge,
+    `RosterConformance,
+    `RosterExamples,
+    `ApplicationHash,
+    `ApplicationHashVectors,
+    `FlatStatement,
+    `RosterEncoding,
+    `SignatureLayout,
+    `SignatureSpec,
+    `FlatApplication,
+    `FlatWitness]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

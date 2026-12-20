@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Build both Lean projects from source, regenerate the Rust extraction, and
+# check the joint theorem in one fresh kernel environment.
+set -euo pipefail
+cd "$(dirname "$0")"
+v=$PWD
+full=()
+if [[ ${1:-} == --full ]]; then
+    full=(--full)
+    shift
+fi
+if [[ $# == 0 ]]; then
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+elif [[ $# == 2 && $1 == --work-dir && $2 == /* ]]; then
+    work=$2
+    mkdir -- "$work"
+else
+    echo 'usage: ./check.sh [--full] [--work-dir NEW_ABSOLUTE_PATH]' >&2
+    exit 2
+fi
+unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
+export ELAN_TOOLCHAIN
+ELAN_TOOLCHAIN=$(<../formal/lean-toolchain)
+cmp ../formal/lean-toolchain rust/proofs/lean-toolchain
+bin=$(dirname "$(elan which lean)")
+export PATH="$bin:$PATH" LAKE_ARTIFACT_CACHE=false
+export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-5}
+export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
+export PYTHONDONTWRITEBYTECODE=1
+
+../formal/check-agreement.sh --work-dir "$work/formal" | tee "$work/formal.log"
+./rust/check.sh --work-dir "$work/rust" | tee "$work/rust.log"
+
+# Both projects import exactly the same statement of the byte predicate.
+cmp "$work/formal/PilotDecoded.lean" "$work/rust/PilotDecoded.lean"
+mkdir "$work/joint"
+cp Admission.lean Replay.lean "$work/joint/"
+export LEAN_PATH
+LEAN_PATH="$work/joint:$(cat "$work/formal/lean.path"):$(cat "$work/rust/lean.path")"
+cd "$work/joint"
+"$bin/lean" -t0 -o Admission.olean Admission.lean
+"$bin/lean" -t0 -o Replay.olean Replay.lean | tee "$work/joint.log"
+"$bin/leanchecker" --fresh -v Replay 2>&1 | tee "$work/replay.log"
+grep -Fxq 'replaying Replay with --fresh' "$work/replay.log"
+python3 "$v/check_admission.py" --formal "$work/formal" --lean "$bin/lean" | tee "$work/cases.log"
+
+python3 "$v/check_application.py" --formal "$work/formal" --lean "$bin/lean" "${full[@]}" |
+    tee "$work/application.log"
+
+# Inventory the same inputs that the kernel checked. The only intentional
+# overlap is PilotDecoded. Review data do not trust pretty-printed types.
+read -ra formal <<< "$(sed -n 's/^Audited modules //p' "$work/formal/audit.log")"
+read -ra rust <<< "$(sed -n 's/^Audited modules //p' "$work/rust/audit.log")"
+mapfile -t modules < <(printf '%s\n' "${formal[@]}" "${rust[@]}" Admission | LC_ALL=C sort -u)
+LEAN_ABORT_ON_PANIC=1 "$bin/lean" -t0 --run "$work/formal/DeclarationExport.lean" "${modules[@]}" |
+    python3 "$v/inventory/index.py" --modules "${modules[@]}" > "$work/inventory.json"
+echo 'Combined fresh replay, admission, raw witnesses and declaration export passed.'

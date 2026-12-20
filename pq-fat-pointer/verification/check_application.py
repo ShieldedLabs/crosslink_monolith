@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Compare the Lean application relation with Rust on deterministic test votes.
+
+These are raw witness files containing signatures. The adapters parse an
+existing test format. Neither adapter verifies a succinct proof.
+"""
+import argparse
+import hashlib
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+STATEMENT = ROOT / "statement"
+CONTEXT = 206
+ROWS = CONTEXT + 8
+SIG = 6656
+RECORD = 8 + 48 + 4 + 1 + 8 + SIG
+
+
+def fixture(directory, examples, seats, height=10, source=None):
+    """Use only the test keys from statement/examples/fixture.rs."""
+    prefix = (source or directory) / f"h{height}"
+    statement, batch = prefix.with_suffix(".public"), prefix.with_suffix(".batch")
+    if source is None:
+        subprocess.run([examples / "fixture", str(seats), batch, statement, str(height)],
+                       cwd=STATEMENT, check=True)
+    pub, raw = statement.read_bytes(), batch.read_bytes()
+    if (len(pub) != 238 or len(raw) != ROWS + RECORD * seats or
+            pub[:CONTEXT] != raw[:CONTEXT] or
+            int.from_bytes(pub[76:78], "little") != seats or
+            int.from_bytes(pub[78:CONTEXT], "little") != 2**seats - 1 or
+            int.from_bytes(raw[CONTEXT:ROWS], "little") != seats):
+        raise ValueError(f"Unexpected layout of {seats}-seat test vote")
+    if seats == 1024:
+        digests = dict(line.split()[::-1] for line in
+                       (ROOT / "engine/measurements/blake3/full.sha256").read_text().splitlines())
+        for path, data in [(statement, pub), (batch, raw)]:
+            if hashlib.sha256(data).hexdigest() != digests[path.name]:
+                raise ValueError("Full fixture digest differs from baseline for " + path.name)
+    return pub, raw
+
+
+def flip(data, offset):
+    return data[:offset] + bytes([data[offset] ^ 1]) + data[offset+1:]
+
+
+def cases(directory, examples, full, source):
+    for n in (1, 3, 8):
+        yield f"all {n}", *fixture(directory, examples, n), True
+    pub, raw = fixture(directory, examples, 3)
+    rows = [raw[ROWS+i*RECORD:ROWS+(i+1)*RECORD] for i in range(3)]
+    stakes = [int.from_bytes(row[56:60], "little") for row in rows]
+    if stakes != [3, 2, 1]:
+        raise ValueError("Test roster must have stakes 3, 2 and 1")
+
+    def selected(mask):
+        st = pub[:78] + bytes([mask]) + pub[79:]
+        data = [row if mask >> i & 1 else row[:60] + b"\x00" for i, row in enumerate(rows)]
+        return st, st[:CONTEXT] + raw[CONTEXT:ROWS] + b"".join(data)
+
+    # Same keys, commitment and vote in all eight cases. Only masks 011 and
+    # 111 exceed four units out of six. Mask 101 is exactly two thirds.
+    for mask in range(8):
+        yield f"bitmap {mask:03b}", *selected(mask), mask in (3, 7)
+    sparse, body = selected(3)
+    yield "extra signature", sparse, body[:ROWS] + raw[ROWS:], False
+    yield "missing signature", pub, raw[:ROWS] + body[ROWS:], False
+    yield "extra statement byte", pub + b"!", raw, False
+    yield "truncated statement", pub[:-1], raw, False
+    yield "truncated last signature", pub, raw[:-1], False
+    yield "extra batch byte", pub, raw + b"!", False
+    yield "wrong commitment", flip(pub, 237), raw, False
+    yield "wrong public vote", flip(pub, 32), raw, False
+    for name, pos in (("namespace", 0), ("vote hash", 63), ("height", 64),
+                      ("round", 72), ("high bit", 90)):
+        yield name, flip(pub, pos), flip(raw, pos), False
+    for name, pos in (("key", 55), ("stake", 56), ("salt", 69), ("FORS", 69 + 32),
+                      ("hypertree", 69 + 32 + 192 * 16), ("last sibling", RECORD - 1)):
+        yield name, pub, flip(raw, ROWS + pos), False
+    yield "row order", pub, raw[:ROWS] + rows[1] + rows[0] + rows[2], False
+    yield "repeat key", pub, raw[:ROWS] + rows[0] + rows[0] + rows[2], False
+    wrong = rows[0][:69] + rows[1][69:] + rows[1][:69] + rows[0][69:]
+    yield "signatures exchanged", pub, raw[:ROWS] + wrong + rows[2], False
+    if full:
+        for h in [10, 11]:
+            yield f"h{h} full", *fixture(directory, examples, 1024, h, source), True
+
+
+def compare(formal, lean, full, source):
+    target = STATEMENT / "target"
+    subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target,
+                    "--example", "witness_check", "--example", "fixture"],
+                   cwd=STATEMENT, check=True)
+    examples = target / "release/examples"
+    with tempfile.TemporaryDirectory() as work:
+        labels, files = {}, []
+        for label, pub, raw, good in cases(Path(work), examples, full, source):
+            if label in labels:
+                raise ValueError("Repeated test case " + label)
+            labels[label] = "accept" if good else "reject"
+            for ext, data in [("public", pub), ("batch", raw)]:
+                out = Path(work) / f"case-{len(labels)}.{ext}"
+                out.write_bytes(data)
+                files.append(str(out))
+        for who, cmd in [("Rust", [examples / "witness_check"]),
+                         ("Lean", [*lean, "--run", "WitnessCli.lean"])]:
+            run = subprocess.run(cmd + files, cwd=formal, text=True,
+                                 stdout=subprocess.PIPE, check=True)
+            values = run.stdout.splitlines()
+            if len(values) != len(labels):
+                raise ValueError(f"{who} returned {len(values)} results for {len(labels)} cases")
+            for (label, want), actual in zip(labels.items(), values, strict=True):
+                if actual != want:
+                    raise ValueError(f"{who} on {label} returned {actual}, expected {want}")
+        passed = sum(v == "accept" for v in labels.values())
+        print(f"Raw witnesses. Lean and Rust agree on {len(labels)} decisions "
+              f"({passed} accepted, {len(labels)-passed} rejected).")
+        if full:
+            print("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--formal", type=Path, default=ROOT / "formal")
+    parser.add_argument("--lean", help="Pinned executable with LEAN_PATH already set")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--full", action="store_true", help="Regenerate two full signed votes")
+    tests.add_argument("--full-fixtures", type=Path, help="Reuse pinned h10 and h11 test files")
+    args = parser.parse_args()
+    compare(args.formal.resolve(), [args.lean] if args.lean else ["lake", "env", "lean"],
+            args.full or args.full_fixtures is not None, args.full_fixtures)

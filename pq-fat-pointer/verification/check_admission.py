@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Check both admission executables against independent, deterministic cases.
+
+Only reports the offset after the disclosed roster and opaque hint slots.
+No vote or commitment is authenticated by either admission function.
+"""
+import argparse
+import hashlib
+from itertools import product
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+LIMIT = 1 << 20
+
+
+def header(n, mask, height=1, round_no=1 << 31):
+    return (bytes(range(64)) + struct.pack("<QIH", height, round_no, n)
+            + mask.to_bytes(128, "little") + bytes(range(32)))
+
+
+def row(number, stake):
+    # Put a distinguishing byte near the end of some rows.
+    key = (number + 1).to_bytes(48, "big" if number & 1 else "little")
+    return key + struct.pack("<I", stake)
+
+
+def corpus():
+    statement = (ROOT / "lean/tests/vectors/packed-1024.public").read_bytes()
+    proof = (ROOT / "engine/tests/vectors/flat-1024.proof").read_bytes()
+    digests = dict(line.split()[::-1] for line in
+                   (ROOT / "engine/measurements/blake3/full.sha256").read_text().splitlines())
+    for name, data in [("h10.public", statement), ("h10.proof", proof)]:
+        if digests[name] != hashlib.sha256(data).hexdigest():
+            raise ValueError("Unexpected reference fixture " + name)
+    yield "signed fixture", statement, proof, 135168
+    for n in (1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 1023, 1024):
+        full = (1 << n) - 1
+        raw = b"".join(row(i, 0xffffffff) for i in range(n))
+        yield f"all {n}", header(n, full), raw + bytes(80*n), 132*n
+        if n < 1024:
+            yield f"unused bit {n}", header(n, full | (1 << n)), raw + bytes(80*(n+1)), None
+        # A single signer with exactly the least possible weight for strict quorum.
+        sparse = b"".join(row(i, 1) for i in range(n - 1))
+        single = header(n, 1 << (n - 1), 1 << 56, 0xffffffff)
+        yield f"sparse {n}", single, sparse + row(n-1, 2*n-1) + bytes(80), 52*n+80
+        if n > 1:
+            yield f"threshold {n}", single, sparse + row(n-1, 2*n-2) + bytes(80), None
+    for weights in product((1, 2, 5), repeat=3):
+        roster = b"".join(row(i, w) for i, w in enumerate(weights))
+        for mask in range(8):
+            selected = [w for i, w in enumerate(weights) if mask >> i & 1]
+            prefix = roster + bytes(80 * len(selected))
+            required = (2 * sum(weights)) // 3 + 1
+            expected = len(prefix) if sum(selected) >= required else None
+            yield f"quorum {weights}/{mask}", header(3, mask), prefix, expected
+    for k in range(48):
+        first = bytes(48) + struct.pack("<I", 1)
+        key = bytes(k) + bytes([1]) + bytes(47-k)
+        yield f"key byte {k}", header(2, 3), first + key + first[48:] + bytes(160), 264
+    s, p = header(1, 1), row(0, 1) + bytes(80)
+    for label, st, body in (
+        ("zero seats", header(0, 1), p), ("too many seats", header(1025, 1), p),
+        ("genesis", header(1, 1, height=0), p),
+        ("round", header(1, 1, round_no=0x7fffffff), p),
+        ("empty statement", b"", p), ("short statement", s[:-1], p),
+        ("extra statement byte", s + b"!", p), ("empty proof", s, b""),
+        ("short roster", s, p[:51]), ("short hints", s, p[:-1]),
+        ("zero stake", s, row(0, 0) + bytes(80)),
+        ("zero non-signer", header(2, 1), row(0, 3) + row(1, 0) + bytes(80)),
+        ("duplicate non-signer key", header(2, 1), row(0, 3) + row(0, 1) + bytes(80)),
+        ("oversize proof", s, p.ljust(LIMIT+1, b"!")),
+    ):
+        yield label, st, body, None
+    yield "payload at byte limit", s, p.ljust(LIMIT, b"!"), 132
+    yield "opaque suffix", s, p + b"opaque", 132
+    yield "opaque root and hints", s[:-32] + bytes(32), p[:52] + b"?" * 80, 132
+
+
+def compare(formal, rust, lean):
+    cases = list(corpus())
+    if not cases or len({row[0] for row in cases}) != len(cases):
+        raise ValueError("Missing or duplicate admission cases")
+    with tempfile.TemporaryDirectory() as work:
+        paths = []
+        for i, (_, statement, proof, _) in enumerate(cases):
+            for ext, content in [("st", statement), ("proof", proof)]:
+                path = Path(work) / f"{i}.{ext}"
+                path.write_bytes(content)
+                paths.append(str(path))
+        for name, cmd in [
+            ("Rust", [str(rust)]),
+            ("Lean", [*lean, "--run", "RosterCli.lean"]),
+        ]:
+            run = subprocess.run(cmd + paths, cwd=formal, check=True, stdout=subprocess.PIPE,
+                                 text=True)
+            results = run.stdout.splitlines()
+            if len(results) != len(cases):
+                raise ValueError(f"{name} returned {len(results)} lines for {len(cases)} cases")
+            for (label, _, _, used), value in zip(cases, results, strict=True):
+                expected = "reject" if used is None else str(used)
+                if value != expected:
+                    raise ValueError(f"{name} on {label} returned {value}, expected {expected}")
+    passed = sum(row[3] is not None for row in cases)
+    print(f"Roster admission only. Lean and Rust agree on {len(cases)} decisions "
+          f"({passed} exact offsets, {len(cases)-passed} rejections).")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--formal", type=Path, default=ROOT / "formal")
+    parser.add_argument("--rust", type=Path,
+                        default=ROOT / "verification/rust/target/release/examples/roster")
+    parser.add_argument("--lean", help="Pinned executable with LEAN_PATH already set")
+    args = parser.parse_args()
+    compare(args.formal.resolve(), args.rust.resolve(),
+            [args.lean] if args.lean else ["lake", "env", "lean"])
