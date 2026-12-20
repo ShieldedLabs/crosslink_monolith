@@ -99,6 +99,19 @@ theorem split_bits (z m : BitVec 64) :
     (separate z m).2.getLsbD (j+4) = m.getLsbD (j+4) := by
   simp +decide [Fin.forall_fin_succ, separate, BitVec.getLsbD_shiftLeft,
     BitVec.getLsbD_ushiftRight]
+
+/-- On ARM64 the eight bytes of weave are used in place. Gather the
+sixteen remaining products into two byte keys, one for each half. -/
+def mixedOctets (m : BitVec 64) : BitVec 64 :=
+  let pairs := (m &&& 0x0101010101010101#64) ||| ((m &&& 0x1010101010101010#64) >>> 3)
+  let quads := (pairs ||| (pairs >>> 6)) &&& 0x000f000f000f000f#64
+  quads ||| (quads >>> 12)
+
+theorem mixed_octets (m : BitVec 64) :
+    ∀ h : Fin 2, ∀ i : Fin 8, (mixedOctets m).getLsbD (32*h.val + i.val) =
+      m.getLsbD (32*h.val + 4*i.val) := by
+  simp +decide [Fin.forall_fin_succ, mixedOctets, BitVec.getLsbD_ushiftRight]
+
 def histogram {n : ℕ} (w : I → K) (key : I → Fin n) (j : Fin n) : K :=
   ∑ i, if key i = j then w i else 0
 
