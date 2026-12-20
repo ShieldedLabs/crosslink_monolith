@@ -1714,6 +1714,7 @@ pub use atomic::AtomicBlockStore;
 mod checked_body;
 mod core;
 mod metrics;
+mod observe;
 mod recovery;
 #[cfg(test)]
 mod tests;

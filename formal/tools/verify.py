@@ -427,8 +427,8 @@ def execute(tier, property_id="NET-S001"):
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
-                "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "SEED_TRACE",
-                "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
+                "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
+                "WALLET_TRACE", "TALLY_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):

@@ -212,6 +212,8 @@ pub struct ChainInner {
     /// Prior balance per slashed finalizer's reward bank emptied at each block height, to
     /// add back on revert. Indexed by block position in the chain (0 = first non-finalized block).
     pub(crate) bank_burns: Vec<Vec<(PubKeyID, u64)>>,
+    /// Terminations from activation blocks still in this fork.
+    pub(crate) terminated_finalizers: HashSet<PubKeyID>,
 
     // Note commitment trees
     //
@@ -407,6 +409,7 @@ impl Chain {
             bond_txids: Vec::new(),
             bond_burns: Vec::new(),
             bank_burns: Vec::new(),
+            terminated_finalizers: HashSet::new(),
             sprout_anchors: MultiSet::new(),
             sprout_anchors_by_height: Default::default(),
             sprout_trees_by_anchor: Default::default(),
@@ -2262,10 +2265,12 @@ impl Chain {
         // coinbase (`pos_subsidy`); a block that does not pay it burns it. No value pool moves
         // for a burn: the share was never issued.
         {
+            crate::service::staking_trace::after_actions(self, hash, height);
             let ChainInner { delegation_bonds, finalizer_rewards, chain_value_pools, .. } = &mut self.inner;
             let _ = pos_payout; // variable reward disabled; see above
             let (bond_rewards, commissions) = if height.0 > 0 {
                 let reward = crate::service::pos_block_reward(height, &self.network);
+                network_trace::staking::record(|| format!("Issue {hash} {reward}"));
                 crate::service::update_bonds_with_pos_issuance(&self.network, height, reward, delegation_bonds, finalizer_rewards)
             } else {
                 (Vec::new(), Vec::new())
@@ -2276,6 +2281,7 @@ impl Chain {
             chain_value_pools.set_finalizer_rewards_amount((chain_value_pools.finalizer_rewards_amount() + Amount::new(commission_total as i64)).unwrap());
             self.bond_rewards.push(bond_rewards);
             self.finalizer_commissions.push(commissions);
+            crate::service::staking_trace::after_rewards(self, hash);
         }
 
         // The validator set as of this block, taken once its bond state is final. `Chain` is the
@@ -2318,6 +2324,7 @@ impl Chain {
         let burn_set = self.slash_window_burns(db, finalizers, activation);
         let bonds = crate::service::burn_delegation_bonds(&mut self.inner.delegation_bonds, &burn_set);
         let banks = crate::service::burn_finalizer_banks(&mut self.inner.finalizer_rewards, finalizers);
+        self.inner.terminated_finalizers.extend(finalizers.iter().copied());
         SlashBurnReverts { bonds, banks }
     }
 
@@ -2451,6 +2458,9 @@ impl UpdateWith<ContextuallyVerifiedBlock> for Chain {
             // credits back out, so adding the prior balance restores the pre-block bank.
             let bank_burns = self.bank_burns.pop().expect("bank burns must exist for tip block");
             for (finalizer, prior) in bank_burns {
+                if !self.bank_burns.iter().flatten().any(|(key, _)| *key == finalizer) {
+                    self.terminated_finalizers.remove(&finalizer);
+                }
                 *self.finalizer_rewards.entry(finalizer).or_insert(0) += prior;
             }
         }

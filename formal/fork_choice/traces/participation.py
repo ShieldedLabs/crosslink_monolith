@@ -21,7 +21,7 @@ def boolean(value):
     return value == "true"
 
 
-def history(text):
+def history(text, *, require_decision=True):
     if not text.endswith("\n"):
         raise ValueError("truncated participation trace")
     paths, deposits, citations = {}, {}, {}
@@ -98,7 +98,7 @@ def history(text):
                          before=previous["fin"] if previous else fin, commit=event == "Commit",
                          oldTip=previous["best"][-1] if previous else best, cited=citations[best]))
         outputs = []
-    if boot or not any(r["path"] for r in rows):
+    if boot or not rows or (require_decision and not any(r["path"] for r in rows)):
         raise ValueError("incomplete history or no decision")
     # Catch a late send even when no writer transition follows it.
     rows[-1]["outputs"].extend(outputs)

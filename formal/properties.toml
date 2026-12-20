@@ -1993,8 +1993,8 @@ id = "P-054"
 category = "Rounds"
 title = "WeightedPacketJump"
 origin = "Tenderlink"
-requirement = "Jump to the highest round with witness weight at or above it."
-source = "tenderlink/src/d28.rs"
+requirement = "Jump to the highest later round with over one third of roster power at or above it in the frame, excluding self."
+source = "formal/consensus/spec/Voting.tla"
 
 [[candidate]]
 id = "P-055"
@@ -2441,6 +2441,104 @@ A missing aggregate cannot authorize a new height.
 Exclude each finalizer named by a slash fork starting at its BFT certificate
 height. The exclusion ends when the previous TFC's snapshot reaches the fork's
 PoW activation height. A PoW-only fork never excludes voters.
-This candidate covers VR1 and the slash-fork part of VR2. Hot-key eligibility,
-ranking and the active roster cap remain unchecked."""
+Rank eligible finalizers by descending stake, then descending big-endian key.
+Take the first ROSTER_SIZE or all if fewer qualify. Keep these voters and
+weights fixed until the next decision. An empty roster has no quorum.
+Hot-key rotation timing is modelled separately from the version 2 node."""
 source = "formal/consensus/spec/Roster.tla"
+
+[[candidate]]
+id = "P-112"
+category = "Validation"
+title = "S2 · Withdrawal finality"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+A withdrawal must extend a tip that cites a TFC and whose finality candidate
+is strictly above the bond's unbonding height. Neither the withdrawal block's
+own citation nor the node's local fin can satisfy this requirement (WD5)."""
+source = "formal/consensus/spec/Staking.tla"
+
+[[candidate]]
+id = "P-113"
+category = "Validation"
+title = "S2 · Staking actions on each branch"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Judge each action on its own parent chain after any slash burns and the earlier
+transactions of this block. An action cannot spend a later reward. A reorg
+must discard the removed branch's actions and restore the replacement's ledger."""
+source = "formal/consensus/spec/Staking.tla"
+
+[[candidate]]
+id = "P-114"
+category = "Safety"
+title = "S2 · Rewards independent of local finality"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Every PoW block pays from its own post-action balances and subsidy schedule.
+Neither the voting roster, citations nor local fin determine the payout.
+Divide the bond and commission pools before crediting either. Empty pools
+of recipients leave their share unissued."""
+source = "formal/consensus/spec/Rewards.tla"
+
+[[candidate]]
+id = "P-115"
+category = "Accountability"
+title = "BB1–BB6 · Slash burns"
+origin = "Slash Forks draft ZIP"
+requirement = """
+Before the activation block's transactions, burn exposed bonds and empty the
+terminated finalizers' lockboxes without changing pool totals. A terminated
+finalizer cannot convert even a later credit (BB5 and LC5)."""
+source = "formal/consensus/spec/Slashing.tla"
+
+[[candidate]]
+id = "P-116"
+category = "Safety"
+title = "W1 · Earliest withdrawal after exposure"
+origin = "Slash Forks draft ZIP"
+requirement = """
+A bond active at the end of a block in the slash window cannot be withdrawn
+before activation. The burn at activation precedes withdrawals in that block."""
+source = "formal/consensus/spec/Slashing.tla"
+
+[[candidate]]
+id = "P-117"
+category = "Safety"
+title = "WL1 · Wallet views"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Report the best tip, confirmations, local finality and block status. A transaction
+inherits its containing block's status on the selected chain. A mempool transaction
+has no block status. Notify only after storing the new marker."""
+source = "formal/consensus/spec/Wallet.tla"
+
+[[candidate]]
+id = "P-118"
+category = "Safety"
+title = "WL2 · Coherent status reads"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+For a block or transaction status, read best and fin as they stood at one
+moment during the request, even when a reorganization overlaps the lookup."""
+source = "formal/consensus/spec/Wallet.tla"
+
+[[candidate]]
+id = "P-119"
+category = "Safety"
+title = "WL3 · Confirmation and finality"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Confirmation alone never implies finality. A wallet should show depth separately
+and mark a transaction final only when the node reports it final."""
+source = "formal/consensus/spec/Wallet.tla"
+
+[[candidate]]
+id = "P-120"
+category = "Safety"
+title = "WL4 · Sync before reporting finality"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Report only confirmations until the selected chain contains the release checkpoint,
+fin reaches it and the header time of fin is recent enough."""
+source = "formal/consensus/spec/Wallet.tla"

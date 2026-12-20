@@ -1876,8 +1876,30 @@ pub(crate) async fn handle_instr(
 
         TestInstr::CallRpc { method, params } => match internal_handle.call.rpc_call.get() {
             None => test_check_outcome(false, false, "CALL_RPC: the node has no RPC implementation"),
-            Some(rpc_call) => match tokio::time::timeout(NODE_ANSWER_WAIT, rpc_call(method.clone(), params)).await {
-                Ok(Ok(result)) => test_check(flags, true, &format!("CALL_RPC {method}: result {result}")),
+            Some(rpc_call) => match tokio::time::timeout(NODE_ANSWER_WAIT, rpc_call(method.clone(), params.clone())).await {
+                Ok(Ok(result)) => {
+                    // Match the actual JSON-RPC response to the state read. Restrict
+                    // the test trace to wallet queries and public header fields.
+                    if matches!(method.as_str(), "getbestblockhash" | "getbestblockheightandhash"
+                            | "get_tfl_final_block_hash" | "get_tfl_final_block_height_and_hash"
+                            | "get_tfl_block_finality_from_hash" | "get_tfl_tx_finality_from_hash"
+                            | "notify_tfl_block_becomes_final_by_hash" | "notify_tfl_tx_becomes_final_by_hash"
+                            | "getblockheader") {
+                        network_trace::wallet::record(|| {
+                            let (Ok(args), Ok(mut reply)) = (
+                                serde_json::from_str::<serde_json::Value>(&params),
+                                serde_json::from_str::<serde_json::Value>(&result),
+                            ) else {
+                                return format!("InvalidRpc {method}");
+                            };
+                            if method == "getblockheader" {
+                                reply = serde_json::json!([reply["hash"], reply["height"], reply["confirmations"]]);
+                            }
+                            format!("Rpc {method} {args} {reply}")
+                        });
+                    }
+                    test_check(flags, true, &format!("CALL_RPC {method}: result {result}"));
+                }
                 Ok(Err(error)) => test_check(flags, false, &format!("CALL_RPC {method}: error {error}")),
                 Err(_) => test_check_outcome(false, false, &format!("CALL_RPC {method}: no verdict within {NODE_ANSWER_WAIT:?}")),
             },

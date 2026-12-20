@@ -8443,6 +8443,7 @@ dependencies = [
  "log",
  "metrics",
  "metrics-exporter-prometheus",
+ "network-trace",
  "nix 0.30.1",
  "num-integer",
  "once_cell",

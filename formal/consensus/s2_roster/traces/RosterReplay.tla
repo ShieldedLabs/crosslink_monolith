@@ -16,4 +16,8 @@ ObservedS2Roster ==
     IN /\ r.source = r.expected
        /\ RosterSource(r.snapshot, aggregates, r.previous, r.selected # <<>>, r.selected)
        /\ SlashEligible(r.height, r.snapshotHeight, r.rules, r.selected, r.eligible)
+       \* The v2 node uses one identity key per member. No key rotations
+       \* are inferred here. The draft hot-key filter has a separate model.
+       /\ VotingRoster(r.eligible, r.keys, r.cap, r.ranked, r.active)
+       /\ FrozenRoster(r.active, r.installed, r.decided, r.used)
 ===========================================================================

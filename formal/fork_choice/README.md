@@ -31,30 +31,119 @@ keys from its BFT certificate height until the previous TFC's PoW snapshot reach
 activation height. All overlapping exclusions apply, including when VR1 carried stakes forward.
 PoW-only rules never exclude a voter.
 
-The models check six faulty stake policies and 24 combinations of BFT and snapshot heights.
-Add `--node` to replay two Zebra runs with the same TFC history and best chain, different local
-`fin` values and a snapshot on another branch. TLC must detect substituting the balances at `fin`
-and delaying the exclusion of a voting finalizer by one height.
+The draft hot-key model starts with bootstrap keys and applies a valid rotation at H+1.
+The current version 2 node uses one key per identity. Replay therefore checks slash-fork
+exclusions only for VR2. It does not invent a hot-key history.
+
+`VotingRoster` checks member identity, exact power, descending stake, the larger big-endian
+key first in a tie and the active cap. `FrozenRoster` compares that result with each sampled
+Tenderlink engine configuration and the voters recorded for the next decision. Live samples
+are matched by BFT height, including when the engine trails the host. `EmptyCertificate`
+specifies the genesis exception. Its bounded check does not verify the Rust helper.
 
 ```sh
 python3 -B formal/consensus/s2_roster/check.py --node
 python3 -B -m unittest discover -s formal/consensus/s2_roster/traces
 ```
 
+Omit `--node` for the bounded checks alone. The node scenarios vary local `fin`, introduce a
+larger bond during a stall, fill two seats from a four-way tie, run a real vote and exclude the
+only finalizer. The runner also checks that TLC rejects deliberate errors in the node traces.
+
 For manual replay, set `BFT_ROSTER_TRACE` and `BFT_SNAPSHOT_TRACE` to fresh absolute paths
 before processing the snapshot blocks. Keep both files across restarts of the same database.
-`BftRoster 3` records each block's height, active bonds and lockbox balances. Each decision
-includes the configured slash forks and the uncapped roster. Replay sums balances by finalizer,
-joins the TFC publication by snapshot hash and checks both the stake lookup and the exclusions.
-Keys are represented by digests. Earlier versions lack these inputs and require a fresh capture.
+`BftRoster 4` records block inputs, decisions and installed voters. Member IDs are digests.
+The probe supplies their raw key order separately because digest order would break ties
+differently. Earlier versions lack these observations and require a fresh capture.
 
 ```sh
 python3 -B formal/consensus/s2_roster/traces/roster.py "$BFT_ROSTER_TRACE" "$BFT_SNAPSHOT_TRACE"
 ```
 
-Replay trusts Zebra's post-block balances and configured slash forks. For dropped history with
-unavailable balances, it checks only carry-forward. Hot-key eligibility, ordering, the active
-cap, rewards, staking validation and withdrawals remain outside this check.
+Replay trusts the post-block balances, raw key ordering and configured schedule. For dropped
+history with unavailable balances, it checks only carry-forward. A successful manual replay
+checks supplied observations. It cannot establish that a missing engine sample was unchanged.
+
+## Ledger state (S2 clauses 2–4, candidates)
+
+| Human review | What to check |
+| --- | --- |
+| [Rewards](../consensus/spec/Rewards.tla) | Every block pays. Check both pools and the opposite key tie rules. |
+| [Staking](../consensus/spec/Staking.tla) | Use the parent chain, earlier actions and a strict WD5 comparison. |
+| [Slashing](../consensus/spec/Slashing.tla) | Count exposure at block end and moves away inside the window. |
+
+```sh
+python3 -B formal/consensus/s2_ledger/check.py --node
+python3 -B -m unittest discover -s formal/consensus/s2_ledger/traces
+```
+
+Omit `--node` for just the bounded models and arithmetic checks. For manual replay, set
+`STAKING_TRACE` and `BFT_FINALITY_TRACE` to fresh paths before starting a single node from
+genesis. The files include transaction IDs, balances and key digests. Keep them private.
+
+```sh
+python3 -B formal/consensus/s2_ledger/check.py --replay "$STAKING_TRACE" "$BFT_FINALITY_TRACE"
+```
+
+Replay joins attempts to the writer's parent hashes. It checks contextual verdicts after
+semantic validation, then compares transfers with post-action balances. It assumes valid
+signatures, addresses and transaction balance rules. Only a first contextual rejection or a
+commit is supported. The node suite also compares the post-reward balances with the snapshot
+inputs in `BFT_ROSTER_TRACE` and checks the actual WD5 candidate in isolated withdrawals.
+
+The model uses natural numbers. [Wide](../consensus/s2_ledger/traces/Wide.tla) replaces
+only arithmetic in reward replay to fit real balances and products into TLC. Python supplies
+proposed quotients and residual payments. TLC verifies the division bounds, recipients,
+credits and pool totals. Before FeaturenetUpgrade1 it checks issuance and conservation only.
+The harness supplies a typed slash schedule on a short calendar to exercise burns while
+regtest still pays rewards. Passing scenarios do not cover conversions of post-burn credits
+by terminated keys ([BB5 and LC5](https://github.com/ShieldedLabs/crosslink_monolith/issues/297)).
+
+## Tenderlink voting (candidates)
+
+Review [Voting.tla](../consensus/spec/Voting.tla) for the strict thresholds, rule 11 and
+equivocation. The check interprets votes held for a jump as votes admitted from a single
+ordinary frame. Separate frames with insufficient weight cannot combine to move the round.
+
+```sh
+python3 -B formal/consensus/voting/check.py --node
+```
+
+`TALLY_TRACE` captures the engine's previous rows, admitted votes, jump certificate,
+resulting rows and both tallies before the next drive. Use a fresh file and pass it to
+`--replay`. Vote identities are local to one frame. Authentication, group admission,
+roster construction, decisions and subsequent timeouts lie outside this check.
+Powers share a common divisor that replay removes exactly. Replay refuses weights still
+too large for TLC. Legacy certificate thresholds need separate review.
+
+## Wallet views (WL1–WL4 candidates)
+
+Review [Wallet.tla](../consensus/spec/Wallet.tla). `BlockStatus` and `TxStatus` use the
+selected chain, `OneMoment` compares both inputs to a single view, and `MayCallFinal`
+rules out promoting confirmations to finality. `ReadyToReport` treats the recency limit
+as inclusive in either direction. The draft leaves the duration open.
+
+```sh
+python3 -B formal/consensus/wallet/check.py --node
+python3 -B -m unittest discover -s formal/consensus/wallet/traces
+```
+
+The fixture queries the node through JSON-RPC before and after a reorg. One transaction
+leaves the selected chain. Another occurs at different heights on both branches.
+The replay joins the state service's answers with the actual RPC results, the writer's
+block and transaction identities, and L2's durability trace. `WALLET_TRACE` contains
+requested hashes. The RPC rows come from the in-process test client only. To replay a
+saved run, pass `--replay` followed by the wallet, BFT finality and fin storage files.
+Only the live run compares the full workload with the harness log.
+
+Routine reads here are quiescent. `BeginTx` marks an additional lookup paused across
+a publication for a controlled concurrency test. Reading a marker separately after
+a transaction lookup can promote a discarded transaction to final. The bounded model
+and regression capture this error. The normal node run does not force this schedule.
+
+Depth comes from a separate header call. The status enum lacks a confirmation count.
+The fixture tests immediate replies from the notification methods and the marker watch,
+not delivery to a remote subscriber. Wallet presentation and WL4 have model checks only.
 
 ## Block status and local finality
 

@@ -532,6 +532,9 @@ pub struct Snapshot<'a> {
     pub public_key: PubKeyID,
     pub roster: &'a [SortedRosterMember],
     pub active_roster_max_n: usize,
+    /// Configuration the attached engine actually uses. There is no attached engine
+    /// while waiting for the host to catch up to an ahead-of-chain signing image.
+    pub engine_config: Option<&'a Config>,
     pub namespace: Id,
     pub locked_round: Option<u64>,
     pub valid_round: Option<u64>,
@@ -1858,6 +1861,7 @@ fn snapshot<'a, S: Storage>(
         public_key,
         roster,
         active_roster_max_n: config.active_roster_max_n,
+        engine_config: Some(engine.c()),
         namespace: engine.c().domain(),
         locked_round: d.locked_round,
         valid_round: d.valid_round,
@@ -2126,6 +2130,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
                             public_key,
                             roster: &roster,
                             active_roster_max_n: config.active_roster_max_n,
+                            engine_config: None,
                             namespace,
                             locked_round: d.locked_round,
                             valid_round: d.valid_round,

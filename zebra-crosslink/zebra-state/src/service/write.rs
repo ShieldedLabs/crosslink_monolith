@@ -533,6 +533,7 @@ impl WriteBlockWorkerTask {
             crate::new_network::bft::trace_pointer(&queued_child.block.header.fat_pointer_to_tfc)
         );
         let trace_block = self.finality_trace.as_ref().map(|_| queued_child.block.clone());
+        let wallet_txs = network_trace::wallet::enabled().then(|| queued_child.transaction_hashes.clone());
         let child_height = queued_child.height.0;
         let child_hash = queued_child.hash;
         let parent_hash = queued_child.block.header.previous_block_hash;
@@ -654,6 +655,12 @@ impl WriteBlockWorkerTask {
             self.sync_backup_dir.as_deref(),
             tip_block,
         );
+        if let Some(txs) = wallet_txs {
+            network_trace::wallet::record(|| {
+                let ids = txs.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+                format!("Commit {child_hash} {parent_hash} {ids}")
+            });
+        }
 
         // Update the metrics if semantic and contextual validation passes
         metrics::counter!("state.full_verifier.committed.block.count").increment(1);

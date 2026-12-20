@@ -11,6 +11,7 @@
 use std::sync::RwLock;
 
 use network_trace::fin::{observe, Event};
+use network_trace::wallet;
 use zcash_primitives::bft::{BftHeight, FatPointerToTFC};
 use zebra_chain::block::{Hash, Height};
 
@@ -99,11 +100,18 @@ pub(crate) fn block_finality_with_marker(
         .or_else(|| db.height(hash));
 
     // A missing block needs no marker lookup unless we are tracing the query.
-    if height.is_none() && !network_trace::status::enabled() {
+    if height.is_none() && !network_trace::status::enabled() && !wallet::enabled() {
         return CantBeFinalized;
     }
     let answer = height.map_or(CantBeFinalized, |h| classify(h, marker));
     network_trace::status::observe(hash, marker.map(|(_, id)| id), &answer);
+    wallet::record(|| {
+        let tip = crate::service::read::best_tip(non_finalized_state, db);
+        let best = wallet::point(tip.map(|(h, id)| (h.0, id)));
+        let fin = wallet::point(marker.map(|(h, id)| (h.0, id)));
+        let found = height.map_or_else(|| "-".into(), |h| h.0.to_string());
+        format!("Block {hash} {best} {fin} {found} {answer:?}")
+    });
     answer
 }
 
@@ -166,11 +174,18 @@ mod status_view_tests {
     }
 }
 
-/// The finality status of a block on the best chain at `height`.
-///
-/// `fin` lies on the best chain and so does the block, so the height decides ancestry.
-pub(crate) fn finality_at_height(height: Height) -> crate::crosslink::TFLBlockFinality {
-    classify(height, fin())
+/// Classify against the marker captured with this transaction's selected chain.
+pub(crate) fn mined_finality(
+    hash: zebra_chain::transaction::Hash,
+    tx: &crate::MinedTx,
+    marker: Option<(Height, Hash)>,
+) -> crate::crosslink::TFLBlockFinality {
+    let answer = classify(tx.height, marker);
+    wallet::record(|| {
+        let fin = wallet::point(marker.map(|(h, id)| (h.0, id)));
+        format!("Tx {hash} {} {fin} {} {} {answer:?}", tx.best_chain_tip_hash, tx.height.0, tx.confirmations)
+    });
+    answer
 }
 
 fn classify(height: Height, marker: Option<(Height, Hash)>) -> crate::crosslink::TFLBlockFinality {

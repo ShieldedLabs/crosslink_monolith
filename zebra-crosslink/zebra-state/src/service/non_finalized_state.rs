@@ -548,6 +548,8 @@ impl NonFinalizedState {
             _ => Default::default(),
         };
 
+        super::staking_trace::begin(&prepared, &new_chain, &self.slashfork_schedule);
+
         // Validate delegation bonds
         // Reads from disk
         check::delegation::validate_delegation_bonds(

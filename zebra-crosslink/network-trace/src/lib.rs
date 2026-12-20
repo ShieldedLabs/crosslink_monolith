@@ -16,9 +16,13 @@ pub mod ancestry;
 pub mod fin;
 pub mod finality;
 pub mod fork;
+mod lines;
 pub mod roster;
 pub mod snapshot;
+pub mod staking;
 pub mod status;
+pub mod tally;
+pub mod wallet;
 mod wire;
 pub use wire::WireTrace;
 

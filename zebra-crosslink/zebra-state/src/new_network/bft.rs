@@ -959,7 +959,7 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return fat_pointer.signatures.is_empty() && vote.round == 0;
+        return bft_height == BftHeight64(0) && fat_pointer.signatures.is_empty() && vote.round == 0;
     }
     let mut signed_stake: u64 = 0;
     let mut next = 0;
@@ -2095,7 +2095,7 @@ const ASSUME_SYNC_THREAD_SOLE_WRITER: () = ();
 /// height to decide are the tip's, set once per decision; nothing derives them again.
 const ASSUME_NEXT_ROSTER_IS_THE_TIPS: () = ();
 
-fn traced_stakes(stakes: impl Iterator<Item = (PubKeyID, u64)>) -> String {
+fn traced_sequence(stakes: impl Iterator<Item = (PubKeyID, u64)>, canonical: bool) -> String {
     let mut rows: Vec<_> = stakes.map(|(key, power)| {
         let id = blake3::hash(&key.0).to_hex();
         format!("{id}:{power}")
@@ -2103,8 +2103,29 @@ fn traced_stakes(stakes: impl Iterator<Item = (PubKeyID, u64)>) -> String {
     if rows.is_empty() {
         return "-".to_owned();
     }
-    rows.sort();
+    if canonical {
+        rows.sort();
+    }
     rows.join(",")
+}
+
+fn traced_stakes(stakes: impl Iterator<Item = (PubKeyID, u64)>) -> String {
+    traced_sequence(stakes, true)
+}
+
+fn traced_ranked(roster: &[SortedRosterMember]) -> String {
+    traced_sequence(roster.iter().map(|m| (m.pub_key, m.stake)), false)
+}
+
+/// Supply the raw public-key ordering independently of the stake sorter. Digest order
+/// and the byte-reversed Display representation both differ from the ZIP's key order.
+fn traced_key_order(stakes: &[RosterMember]) -> String {
+    if stakes.is_empty() {
+        return "-".to_owned();
+    }
+    let mut keys: Vec<_> = stakes.iter().map(|m| m.pub_key.0).collect();
+    keys.sort_unstable();
+    keys.iter().map(|k| blake3::hash(k).to_hex().to_string()).collect::<Vec<_>>().join(",")
 }
 
 /// Capture the inputs under the block being processed, before any later lookup by TFC snapshot.
@@ -2221,11 +2242,13 @@ fn apply_decision(
                 }
             }
             let schedule = if rules.is_empty() { "-".to_owned() } else { rules.join(",") };
-            let eligible = traced_stakes(next_roster.iter().map(|member| (member.pub_key, member.stake)));
+            let cap = network.crosslink_parameters().active_roster_max_n;
             format!(
-                "Decision {} {block_hash} {} {} {} {} {schedule} {eligible}",
+                "Decision {} {block_hash} {} {} {} {} {schedule} {} {} {cap} {} {}",
                 height.0, final_snapshot.hash, source.as_deref().unwrap_or("?"), before,
-                traced_roster(&chain.roster),
+                traced_roster(&chain.roster), traced_ranked(&next_roster),
+                traced_key_order(&chain.roster), traced_ranked(&next_voting.roster),
+                traced_ranked(&chain.voting_rosters[insert_i].roster),
             )
         });
     }
@@ -3637,6 +3660,11 @@ impl BftRunner {
 /// No historical round bank or new chain-facing structure is introduced.
 fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
     use tenderlink::d28::{Status, Step};
+    if let Some(config) = snapshot.engine_config {
+        network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
+            traced_sequence(config.members().iter().map(|m| (PubKeyID(m.public_key), m.weight)), false)
+        });
+    }
     let now_utc = chrono::Utc::now().timestamp();
     let active = &snapshot.roster[..snapshot.roster.len().min(snapshot.active_roster_max_n)];
     let finalizer_statuses = active.iter().enumerate().map(|(index, member)| {
@@ -4895,6 +4923,34 @@ mod tests {
                 valid,
                 "{} of 12 under the {} quorum", signers.len(), if strict_quorum { "strict" } else { "2f+1" },
             );
+        }
+    }
+
+    #[test]
+    fn vr5_empty_roster_blocks_external_decisions() {
+        isolated_host_test("vr5_empty_roster_blocks_external_decisions", || {
+            let _init = zebra_test::init();
+            for source in [Source::Fetched, Source::Imported { require_certificate: true }] {
+                let mut fixture = HostFixture::new(1);
+                fixture.aggregate(0, Some(Vec::new()));
+                let genesis = fixture.decision(0, 0);
+                assert!(matches!(fixture.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
+                let next = fixture.block(1, 1);
+                let pointer = FatPointerToTFC::from_parts(next.blake3_hash(), BftHeight64(1), 0, &[]);
+                let refusal = fixture.store(source, &(next, pointer)).err().expect("an empty roster has no quorum");
+                assert!(refusal.why.contains("no stake"), "{source:?}: {}", refusal.why);
+                assert_eq!(decided_len(), 1);
+            }
+        });
+    }
+
+    #[test]
+    fn vr5_empty_roster_accepts_only_genesis() {
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
+        for height in [0, 1, 2] {
+            let h = BftHeight64(height);
+            let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, &[]);
+            assert_eq!(certificate_is_valid(&pointer, h, &nil), height == 0, "BFT height {height}");
         }
     }
 

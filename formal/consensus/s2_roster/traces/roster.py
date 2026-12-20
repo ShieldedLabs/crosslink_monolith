@@ -3,28 +3,30 @@
 import argparse
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "fork_choice/traces"))
 from replay import snapshot_rows
+sys.path.insert(0, str(HERE.parents[1]))
+from checks import tlc
 
 SPEC = HERE.parents[1] / "spec/Roster.tla"
 HASH = r"[0-9a-f]{64}"
 MEMBER = rf"{HASH}:(?:0|[1-9][0-9]*)"
 
 
-def members(token, *, bonds=False):
+def members(token, *, bonds=False, ordered=False):
     if token == "-":
         return []
     if not re.fullmatch(rf"{MEMBER}(?:,{MEMBER})*", token):
         raise ValueError("malformed roster members")
     rows = token.split(",")
-    if rows != sorted(rows) or (not bonds and len({row.split(":")[0] for row in rows}) != len(rows)):
-        raise ValueError("unsorted or repeated roster member")
+    if not ordered and rows != sorted(rows):
+        raise ValueError("unordered stake aggregate")
+    if not bonds and len({row.split(":")[0] for row in rows}) != len(rows):
+        raise ValueError("repeated roster member")
     if any(int(row.split(":")[1]) >= 2**64 for row in rows):
         raise ValueError("voting power exceeds u64")
     return [(key, int(power)) for key, power in (row.split(":") for row in rows)]
@@ -58,15 +60,15 @@ def schedule(token):
 
 
 def roster_rows(text, snapshot_text):
-    if not text.startswith("BftRoster 3\n") or not text.endswith("\n"):
+    if not text.startswith("BftRoster 4\n") or not text.endswith("\n"):
         raise ValueError("wrong BFT roster header or partial final row")
     snapshots = snapshot_rows(snapshot_text)
     rows = []
     blocks = {}
     run = height = 0
-    run_rules = None
+    run_rules = cap = None
     for number, line in enumerate(text.splitlines(), 1):
-        if line == "BftRoster 3":
+        if line == "BftRoster 4":
             if run and height == 0:
                 raise ValueError("empty BFT roster process")
             run += 1
@@ -82,9 +84,26 @@ def roster_rows(text, snapshot_text):
             if blocks.setdefault(block, inputs) != inputs:
                 raise ValueError(f"conflicting stake inputs for block at line {number}")
             continue
-        if len(fields) != 9 or fields[0] != "Decision" or fields[1] != str(height):
+        if len(fields) == 4 and fields[0] == "Live":
+            _, voting_height, round_number, installed = fields
+            if (not re.fullmatch("[1-9][0-9]*", voting_height) or int(voting_height) > height
+                    or not re.fullmatch("0|[1-9][0-9]*", round_number) or int(round_number) >= 2**64):
+                raise ValueError(f"invalid live roster height or round at line {number}")
+            # The host can be several decisions ahead of a running Tenderlink engine.
+            owner = rows[len(rows) - height + int(voting_height) - 1]
+            if owner["dropped"]:
+                raise ValueError("a dropped historical decision installed a live roster")
+            owner["installed"].append(members(installed, ordered=True))
+            continue
+        if len(fields) != 13 or fields[0] != "Decision" or fields[1] != str(height):
             raise ValueError(f"invalid BFT roster row at line {number}")
-        _, _, tfc, snapshot, raw, previous, selected, rules, eligible = fields
+        (_, _, tfc, snapshot, raw, previous, selected, rules, ranked,
+         key_order, limit, active, voted) = fields
+        if not re.fullmatch("[1-9][0-9]*", limit) or int(limit) >= 2**31:
+            raise ValueError(f"invalid roster cap at line {number}")
+        if cap is not None and int(limit) != cap:
+            raise ValueError("roster cap changed within the capture")
+        cap = int(limit)
         if not re.fullmatch(HASH, tfc) or not re.fullmatch(HASH, snapshot):
             raise ValueError(f"invalid BFT hash at line {number}")
         if len(rows) >= len(snapshots):
@@ -109,12 +128,21 @@ def roster_rows(text, snapshot_text):
         chosen = members(selected)
         if prior != (rows[-1]["selected"] if height else []):
             raise ValueError("roster carry-forward differs from preceding decision")
-        if height and not rows[-1]["eligible"] and expected["event"] != "Dropped":
-            raise ValueError("advanced a live height without a voting roster")
+        keys = key_order.split(",") if key_order != "-" else []
+        if sorted(keys) != [key for key, _ in chosen]:
+            raise ValueError("key ordering must cover every VR1 identity exactly once")
+        voters = members(voted, ordered=True)
+        if height == 0 and voters:
+            raise ValueError("genesis has no voting roster")
+        if height and expected["event"] != "Dropped":
+            rows[-1]["used"] = voters
+        sequence = members(ranked, ordered=True)
         snapshot_height, totals = blocks.get(snapshot, (None, None))
         rows.append(dict(run=run, height=height, tfc=tfc, snapshot=snapshot,
                          expected=totals, snapshot_height=snapshot_height,
-                         rules=run_rules, eligible=members(eligible),
+                         rules=run_rules, eligible=sorted(sequence), ranked=sequence,
+                         keys=keys, cap=cap, active=members(active, ordered=True),
+                         dropped=expected["event"] == "Dropped", installed=[], used=None,
                          source=source, previous=prior, selected=chosen))
         height += 1
     if len(rows) != len(snapshots) or not height:
@@ -134,9 +162,13 @@ def check_rows(rows):
         raise ValueError("no held snapshots to check")
     # TLC integers are bounded. The property compares powers for equality and
     # zero only, so ordered ranks preserve every distinction it uses.
-    powers = sorted({0} | {power for row in known
-                            for field in ("expected", "source", "previous", "selected", "eligible")
-                            for _, power in row[field]})
+    def rosters(row):
+        for field in ("expected", "source", "previous", "selected", "eligible", "ranked", "active"):
+            yield row[field]
+        yield from row["installed"]
+        yield row["used"] or []
+
+    powers = sorted({0} | {power for row in known for group in rosters(row) for _, power in group})
     ranks = {power: rank for rank, power in enumerate(powers)}
 
     def seq(values):
@@ -157,23 +189,18 @@ def check_rows(rows):
 
     records = []
     for row in known:
+        keys = "<<" + ", ".join(f'"{key}"' for key in row["keys"]) + ">>"
+        installed = "<<" + ", ".join(map(seq, row["installed"])) + ">>"
+        decided = "TRUE" if row["used"] is not None else "FALSE"
         records.append(f'[snapshot |-> "{row["snapshot"]}", source |-> {seq(row["source"])}, '
                        f'height |-> {rank[row["height"] + 1]}, snapshotHeight |-> {rank[row["snapshot_height"]]}, '
+                       f'keys |-> {keys}, cap |-> {row["cap"]}, ranked |-> {seq(row["ranked"])}, '
+                       f'active |-> {seq(row["active"])}, installed |-> {installed}, '
+                       f'decided |-> {decided}, used |-> {seq(row["used"] or [])}, '
                        f'rules |-> {rules(row["rules"])}, eligible |-> {seq(row["eligible"])}, '
                        f'expected |-> {seq(row["expected"])}, '
                        f'previous |-> {seq(row["previous"])}, selected |-> {seq(row["selected"])}]')
-    with tempfile.TemporaryDirectory() as tmp:
-        for path in (SPEC, HERE / "RosterReplay.tla", HERE / "S2Roster.cfg"):
-            shutil.copy(path, tmp)
-        data = ",\n".join(records)
-        (Path(tmp) / "Replay.tla").write_text(
-            f"---- MODULE Replay ----\nEXTENDS RosterReplay\nObservations == <<\n{data}\n>>\n====\n")
-        result = subprocess.run(
-            [shutil.which("tlc") or "tlc", "-workers", "1", "-config", "S2Roster.cfg", "Replay.tla"],
-            cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
-        )
-    print(f"Checked {len(known)} held snapshots and {len(rows) - len(known)} dropped-history fallbacks.")
-    return result
+    return tlc(HERE / "RosterReplay.tla", HERE / "S2Roster.cfg", SPEC, records=records)
 
 
 if __name__ == "__main__":
@@ -182,7 +209,10 @@ if __name__ == "__main__":
     parser.add_argument("snapshot", type=Path, help="BFT_SNAPSHOT_TRACE from the same node")
     args = parser.parse_args()
     try:
-        result = replay(args.roster.read_text(), args.snapshot.read_text())
+        parsed = roster_rows(args.roster.read_text(), args.snapshot.read_text())
+        known = sum(row["source"] is not None for row in parsed)
+        print(f"{known} held snapshots and {len(parsed) - known} dropped-history fallbacks.")
+        result = check_rows(parsed)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(result.stdout)

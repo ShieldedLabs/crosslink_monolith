@@ -282,6 +282,7 @@ impl<S: Storage> Engine<S> {
         if let Some(p) = f.proposal {
             self.resolve_id(p.header.content.id, status)?;
         }
+        let tally = self.observe_tally(f);
         if self.d().step != Step::PreRound {
             self.jump(f, sink)?;
         }
@@ -312,6 +313,9 @@ impl<S: Storage> Engine<S> {
                     self.pc[signer] = Some(v);
                 }
             }
+        }
+        if let Some(tally) = tally {
+            self.finish_tally(tally);
         }
         if let Some(p) = f.proposal {
             if p.header.content.round == self.d().round {
