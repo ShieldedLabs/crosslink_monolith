@@ -1026,7 +1026,13 @@ pub(super) fn prove_inner(
                 &build,
             );
             if log == i {
-                rows.blocks = dense.iter().map(|row| row[..USED_BITS].to_vec()).collect();
+                // The next challenge overwrites these rows. Snapshot the
+                // active rows independently, keeping their original order
+                // for the lane projections and the packed opening.
+                rows.blocks = dense
+                    .par_iter()
+                    .map(|row| row[..USED_BITS].to_vec())
+                    .collect();
             }
             previous = Some(advance(&mut reduction, d)?);
         }
