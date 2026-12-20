@@ -13,6 +13,7 @@ model = "The adversary, auxiliary inputs, allowed hash access, oracle implementa
 quantum = "The quantum model permits coherent hash queries and quantum auxiliary state within independently justified bounds. Signing and proving requests exchange classical bytes. Any extraction theorem must justify its operations on quantum state."
 extraction = "Trust rustc to lower the source to MIR, Charon to produce LLBC and Aeneas to translate LLBC to Lean with loop conversion. The model depends on the specified slice and integer semantics. Native code generation, hardware, file adapters and the deployed verifier are outside this proof."
 machine = "The pilot assumes valid immutable borrowed slices with lengths representable by 64-bit usize and takes no configuration. The proposed full verifier takes readable caller-owned buffers and a resolved configuration with a separate slice limit of 2^63 minus one. OS failure and host resource exhaustion remain external."
+history = "Before the run, fix the initial signing log, authoritative roster, vote and compromised keys. A new log entry records a successful use before submission. Authenticate all uses, including replicas, once and in order. A model must justify the cutoff, faithful accounting and oracle semantics. The certificate does not supply the log."
 testing = "Test keys and signed fixtures are deterministic public data. The Lean batch decision begins at two byte arrays. The Rust bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
 
 [packet.SEC-01]
@@ -443,3 +444,47 @@ meaning = "Given the authorised record and lifetime limits, the selected positio
 limit = "This implication assumes the external signing and compromise records, the stake cap and the joint security premises. None is inferred from a bitmap or from a valid certificate alone."
 roots = ["FlatContract.AuthorisationGoal.endorsements", "FlatContract.SigningRecord.endorsed", "FlatContract.SigningRecord.Endorsed", "FlatContract.SigningRecord.BoundedCompromise", "FlatContract.SigningRecord.accountable", "FlatContract.SigningRecord.exposed"]
 trust = ["caller", "identity", "signature", "model", "quantum", "hash"]
+
+[packet.APP-10]
+title = "Which signer selections can ever reach quorum?"
+area = "Application"
+formal = "proved"
+implementation = "fixtures"
+question = "With freedom to choose test keys, stake and a new root, does every eligible nonempty bitmap admit an honestly signed example?"
+meaning = "A vote, length and bitmap have an example exactly when the header is valid and some in-range signer is marked. In the example family, selected members have weight w and the rest have one unit. For k marked positions among n, the exact threshold is k times w strictly above twice n minus twice k."
+limit = "The caller cannot change the root of a real vote. At 1,024 members with a single selected key and unit stakes elsewhere, 2,046 fails and 2,047 passes on different test rosters. Additional Rust and Lean fixtures use the same stake rule with separate public test keys."
+roots = ["FlatSpec.MaskExample.possible_iff", "FlatSpec.MaskExample.one_of_1024", "FlatSpec.MaskExample.valid_iff", "FlatSpec.MaskExample.materials", "FlatSpec.MaskExample.statement", "FlatSpec.MaskExample.witness", "FlatSpec.MaskExample.fixed_fields", "FlatSpec.MaskExample.total", "FlatSpec.MaskExample.selected_sum", "FlatSpec.MaskExample.unselected_sum", "FlatSpec.MaskExample.distinct"]
+trust = ["caller", "identity", "signature", "hash", "testing"]
+
+[packet.SEC-08]
+title = "When signing continues during the experiment"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "If signing queries can add new uses before submission, does the same extractor preserve the joint distribution of new events and the public submission?"
+meaning = "Fix the vote, roster, compromised keys and prior uses. Each experiment records new uses through submission. Erasing the log must reproduce the original distribution and each new use must consume a signing query. Compare both the history and the submitted output together, with one extractor for all allowed auxiliary inputs."
+limit = "This extra contract applies when the history is still growing. Separately matching submissions and log distributions cannot fix their correlation. Authentic logging, realistic oracle access and query accounting remain open. The committed roster and compromise set stay fixed throughout."
+roots = ["FlatContract.LoggedAuthorisation", "FlatContract.SigningLog", "FlatContract.LoggedOutput", "FlatContract.LoggedJoint", "FlatContract.LoggedJoint.observe", "FlatContract.LogClose", "FlatContract.SigningRecord.appendUses", "FlatContract.LoggedOutput.Bad", "FlatContract.LoggedOutput.Guarded", "FlatContract.LoggedOutput.Exhausted", "FlatContract.LoggedOutput.MachineBad", "FlatContract.LoggedJoint.RosterException", "FlatContract.LoggedJoint.SignatureException"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum"]
+
+[packet.THR-07]
+title = "Lifetime use and the cost of an overrun"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "How does the proposed log comparison account for signing uses that cross a key’s lifetime limit?"
+meaning = "Under SEC-08 and the compromise cap, the four error terms bound bad deliveries within the signing allowance. A bound on the probability of an overrun can be added. Alternatively prove that all actual histories stay within budget, for example by reserving capacity for every possible signing query."
+limit = "The experiment must faithfully record each use. No probability bound, reserve or actual signing policy is provided. The combined bound must remain useful after any overrun term. This statement covers the same observable failure on a conforming implementation only under that implementation’s correspondence assumptions."
+roots = ["FlatContract.LoggedAuthorisation.with_overrun", "FlatContract.LoggedAuthorisation.guarded", "FlatContract.LoggedAuthorisation.endorsements", "FlatContract.LoggedAuthorisation.implementation", "FlatContract.LoggedAuthorisation.reserved", "FlatContract.LoggedAuthorisation.fixed", "FlatContract.LoggedAuthorisation.knowledge", "FlatContract.SigningRecord.Reserved", "FlatContract.SigningRecord.within_of_reserved", "FlatContract.SigningRecord.append_count", "FlatContract.SigningLog.reserved", "FlatContract.LogClose.project", "FlatContract.LoggedOutput.machine_iff", "FlatContract.LoggedJoint.account"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-08]
+title = "One honest proof for both verifiers"
+area = "Protocol"
+formal = "conditional"
+implementation = "none"
+question = "For every enabled configuration, would the proposed goals give both verifiers the same honest output, failure probability and security obligations?"
+meaning = "On one sample from the honest prover the probability that either verifier fails equals the specified failure probability, including generation failure. A valid witness has a supported proof accepted by both. Classical and quantum bounds transfer separately to each verifier. At least one configuration must be enabled."
+limit = "This is conditional on a concrete protocol satisfying the goals and two actual refinement proofs. The equivalence for honest issuance requires a valid origin. It gives no guarantee about arbitrary accepted submissions. Signature authorisation remains a separate claim."
+roots = ["FlatContract.ProtocolGoals.implementations", "FlatContract.Execution.joint_failure", "FlatContract.Execution.common", "FlatContract.Execution.issuable_iff", "FlatContract.Execution.common_mask", "FlatContract.Issuable"]
+trust = ["caller", "machine", "format", "signature", "hash", "model", "quantum"]

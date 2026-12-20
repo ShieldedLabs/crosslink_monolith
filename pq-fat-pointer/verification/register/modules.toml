@@ -8,6 +8,7 @@ FlatWitness = "Executable decision on raw witnesses, with a theorem for both out
 WitnessEncoding = "Compositional fixed fields, optional values and ordered rows with exact prefix and suffix laws."
 DisclosedVote = "The two input arrays, exact raw batch encoding, decision and relation to application truth."
 FlatExistence = "An honest mathematical witness at every roster size and well-formed vote."
+FlatMasks = "Model actual signatures for arbitrary nonempty selections and prove the exact weighted boundary."
 ApplicationHash = "Single-chunk, domain-separated BLAKE3 input and output conventions."
 SignatureLayout = "Fixed-width signature fields, typed tree addresses, offsets and counters."
 SignatureSpec = "Raw BLINCS-128 signature verification on 32-byte application messages."
@@ -39,6 +40,8 @@ FlatAuthority = "Conditional composition of extraction, roster binding and signa
 
 FlatEndorsement = "Lifetime use counts and the marked stake outside a caller-supplied compromise set."
 FlatBitmap = "Conditional authorisation when the submitted bitmap is not known in advance."
+FlatLog = "Additional contract when new signing events can occur before submission."
+FlatCoverage = "Nonvacuity and joint completeness for one honest generation and two candidate verifiers."
 
 [admission]
 RosterSpec = "Byte predicate for decoded statement and disclosed roster."

@@ -68,6 +68,9 @@ import WitnessEncoding
 import DisclosedVote
 import FlatExecution
 import FlatBitmap
+import FlatMasks
+import FlatCoverage
+import FlatLog
 
 open Lean
 
@@ -116,7 +119,10 @@ run_cmd do
     `WitnessEncoding,
     `DisclosedVote,
     `FlatExecution,
-    `FlatBitmap]
+    `FlatBitmap,
+    `FlatMasks,
+    `FlatCoverage,
+    `FlatLog]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

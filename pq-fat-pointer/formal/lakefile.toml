@@ -43,6 +43,9 @@ defaultTargets = [
   "DisclosedVote",
   "FlatExecution",
   "FlatBitmap",
+  "FlatMasks",
+  "FlatCoverage",
+  "FlatLog",
 ]
 
 [leanOptions]
@@ -290,3 +293,12 @@ name = "FlatExecution"
 
 [[lean_lib]]
 name = "FlatBitmap"
+
+[[lean_lib]]
+name = "FlatMasks"
+
+[[lean_lib]]
+name = "FlatCoverage"
+
+[[lean_lib]]
+name = "FlatLog"

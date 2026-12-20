@@ -269,7 +269,8 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     exact(logs["application"], re.escape("The disclosed Lean plan matched direct verification on 28 decoded small witnesses."))
     if full:
         exact(logs["application"], re.escape("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests."))
-    if raw != ([47, 7, 40] if full else [45, 5, 40]):
+        exact(logs["application"], re.escape("Checked 14 sparse vote cases (7 accepted, 7 rejected)."))
+    if raw != ([61, 14, 47] if full else [45, 5, 40]):
         raise ValueError("Missing or changed raw application cases")
     extraction = json.loads((work / "rust/extraction.json").read_text())
     if extraction["profile"] != read(RUST / "extraction.toml"):
@@ -298,7 +299,8 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "pilot": pilot, "joint": joint, "extraction": extraction,
             "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,
             "corrupted": 16, "wires": 11905, "admission": [328, 145, 183],
-            "raw": raw, "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [
+            "raw": raw, "sparse": [14, 7, 7] if full else None,
+            "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [
                 [k, v["module"], v["sha256"], v["proofSha256"], sorted(v["axioms"])]
                 for k, v in sorted(index.items())])}
 

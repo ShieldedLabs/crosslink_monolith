@@ -45,6 +45,51 @@ def flip(data, offset):
     return data[:offset] + bytes([data[offset] ^ 1]) + data[offset+1:]
 
 
+def sparse_votes(examples, pub, raw):
+    """Exercise the exact weighted threshold at byte, word and endpoint boundaries."""
+    def example(n, weight, indices, good):
+        if (len(set(indices)) != len(indices) or not all(0 <= i < n for i in indices)
+                or not (8 < n <= 1024 and 0 < weight < 2**32)):
+            raise ValueError("Invalid sparse roster parameters")
+        k = len(indices)
+        if good != (2 * (n - k) < k * weight):
+            raise ValueError("Sparse test disagrees with the threshold equation")
+        # Rust reconstructs the ordered commitment. Independently check the
+        # generation of every other byte against the pinned public input.
+        cmd = [examples / "mask_fixture", str(n), str(weight), *map(str, indices)]
+        pair = subprocess.run(cmd, input=raw, stdout=subprocess.PIPE, check=True).stdout
+        statement, witness = pair[:238], pair[238:]
+        bitmap = sum(1 << i for i in indices)
+        context = pub[:76] + n.to_bytes(2, "little") + bitmap.to_bytes(128, "little")
+        body = bytearray(context + n.to_bytes(8, "little"))
+        for i in range(n):
+            offset = ROWS + RECORD * i
+            body.extend(raw[offset:offset+56])
+            if i in indices:
+                body.extend(weight.to_bytes(4, "little"))
+                body.extend(raw[offset+60:offset+RECORD])
+            else:
+                body.extend((1).to_bytes(4, "little") + bytes(1))
+        if (statement[:CONTEXT] != context or witness != body or
+                len(body) != ROWS + 61*n + (8+SIG)*k):
+            raise ValueError("Unexpected sparse test layout")
+        return f"sparse {n} {weight} {indices}", statement, witness, good
+
+    for n, indices in [(9, (7, 8)), (33, (31, 32)), (1023, (1022,)),
+                       (1024, (0,)), (1024, (1023,)), (1024, (0, 31, 32, 1023))]:
+        boundary, remainder = divmod(2 * (n - len(indices)), len(indices))
+        if remainder:
+            raise ValueError("Expected an integral two-thirds boundary")
+        tie = example(n, boundary, indices, False)
+        more = example(n, boundary + 1, indices, True)
+        if tie[1][CONTEXT:] == more[1][CONTEXT:]:
+            raise ValueError("The two sparse test roots should differ")
+        yield tie
+        yield more
+    yield example(1024, 1, (), False)
+    yield example(1024, 2**32-1, (1023,), True)
+
+
 def cases(directory, examples, full, source):
     for n in (1, 3, 8):
         yield f"all {n}", *fixture(directory, examples, n), True
@@ -102,13 +147,16 @@ def cases(directory, examples, full, source):
     yield "signatures exchanged", pub, raw[:ROWS] + wrong + rows[2], False
     if full:
         for h in [10, 11]:
-            yield f"h{h} full", *fixture(directory, examples, 1024, h, source), True
+            pub, raw = fixture(directory, examples, 1024, h, source)
+            yield f"h{h} full", pub, raw, True
+            if h == 10:
+                yield from sparse_votes(examples, pub, raw)
 
 
 def compare(formal, lean, full, source):
     target = STATEMENT / "target"
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target,
-                    "--example", "witness_check", "--example", "fixture"],
+                    "--example", "witness_check", "--example", "fixture", "--example", "mask_fixture"],
                    cwd=STATEMENT, check=True)
     examples = target / "release/examples"
     with tempfile.TemporaryDirectory() as work:
@@ -129,7 +177,7 @@ def compare(formal, lean, full, source):
             if len(values) != len(labels):
                 raise ValueError(f"{who} returned {len(values)} results for {len(labels)} cases")
             for (label, want), actual in zip(labels.items(), values, strict=True):
-                if who == "Lean" and not (label.startswith("layout ") or label.endswith(" full") or label in {
+                if who == "Lean" and not (label.startswith(("layout ", "sparse ")) or label.endswith(" full") or label in {
                     "extra statement byte", "truncated statement", "truncated last signature",
                     "extra batch byte", "wrong public vote",
                 }):
@@ -144,6 +192,9 @@ def compare(formal, lean, full, source):
         traced = sum(value.endswith(" traced") for value in values)
         print(f"The disclosed Lean plan matched direct verification on {traced} decoded small witnesses.")
         if full:
+            sparse = [v for k, v in labels.items() if k.startswith("sparse ")]
+            print(f"Checked {len(sparse)} sparse vote cases ({sparse.count('accept')} accepted, "
+                  f"{sparse.count('reject')} rejected).")
             print("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.")
 
 
