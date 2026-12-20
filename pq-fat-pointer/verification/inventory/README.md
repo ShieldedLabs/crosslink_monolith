@@ -39,14 +39,14 @@ environment uses the standard Lean printer for `do` expressions. This avoids
 the Aeneas `casesOn` printer indexing partially applied generated recursors.
 It has no effect on the digested kernel terms.
 
-Lean may generate the same equation lemma independently in several importing
-modules. For that case only the exporter checks the owner definition with
-Lean's equation API, requires no user source range and compares the complete
-theorem records including the private proof expressions by structural equality.
-All other repeated names fail, even for identical user-written theorems. A
-shared equation has one row with the first module in lexical order under
-`module`, remaining origins under `alsoIn`, and its defining constant under
-`equationFor`. Follow that constant for the source location. Count the row for
+Lean may generate the same equation or simplifier congruence lemma independently
+in several importing modules. The exporter checks the parent with Lean's equation
+API or its congruence extension, requires no user source range and compares the
+complete theorem records including private proof expressions by structural equality.
+All other repeated names fail, even for identical user-written theorems. A shared
+helper has one row with the first module in lexical order under `module`, remaining
+origins under `alsoIn`, and its defining constant under `equationFor` or
+`congruenceFor`. Follow that constant for the source location. Count the row for
 every origin to reproduce per-module audit counts. Keep it once for dependency
 graphs and counts of distinct declarations. The trailer checks all occurrences
 against each module's raw constant count.

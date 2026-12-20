@@ -44,17 +44,20 @@ def inventory(
         name = row["name"]
         if name in records:
             raise ValueError(f"duplicate declaration {name}")
-        # The exporter checks every occurrence of a shared, lazily generated
-        # equation before emitting one row. Duplicate stream rows remain errors.
+        # Only shared equation and congruence helpers confirmed by Lean can
+        # have multiple origins. Duplicate stream rows remain errors.
         owners = [row["module"]]
-        if "alsoIn" in row or "equationFor" in row:
+        origin = {"equationFor", "congruenceFor"} & row.keys()
+        if "alsoIn" in row or origin:
             parent, _, suffix = name.rpartition(".")
             extra = row.get("alsoIn")
-            if (not isinstance(extra, list) or not extra or row.get("equationFor") != parent
-                    or parent not in row["typeDeps"] or row["kind"] != "theorem"
+            field = "congruenceFor" if suffix == "congr_simp" else "equationFor"
+            if (not isinstance(extra, list) or not extra or origin != {field}
+                    or row[field] != parent or parent not in row["typeDeps"] or row["kind"] != "theorem"
                     or row["line"] is not None or row["endLine"] is not None
-                    or not (suffix == "eq_def" or (suffix.startswith("eq_") and suffix[3:].isdigit()))):
-                raise ValueError(f"invalid shared equation {name}")
+                    or not (suffix in ("eq_def", "congr_simp")
+                            or (suffix.startswith("eq_") and suffix[3:].isdigit()))):
+                raise ValueError(f"invalid shared helper {name}")
             owners.extend(extra)
             if owners != sorted(set(owners)):
                 raise ValueError(f"invalid module attribution for {name}")

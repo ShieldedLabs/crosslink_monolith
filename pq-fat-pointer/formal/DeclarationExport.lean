@@ -133,15 +133,19 @@ private def record (mod : Name) (localMods : NameSet) (c : ConstantInfo) : MetaM
     ("external", Json.mkObj external.toList), ("axioms", toJson (← collectAxioms c.name)),
     ("key", key), ("proof", if isProof then value else .null)]
 
--- Lean can realize the same equation lemma independently in two importing
--- modules. Demand more than import compatibility: even the private proof terms
--- must coincide. Never merge a user-written theorem or an ordinary definition.
-private def sameEquation (a b : ConstantInfo) : MetaM Bool := do
+-- Lean can realize an equation or simplifier congruence lemma independently
+-- in two imports. Require matching types and proofs, no source declaration,
+-- a reference to the parent, and identification by the relevant Lean extension.
+private def sameGenerated (a b : ConstantInfo) : MetaM Bool := do
   let .thmInfo x := a | return false
   let .thmInfo y := b | return false
   unless x == y && x.type.equal y.type && x.value.equal y.value do return false
   if (← findDeclarationRanges? x.name).isSome then return false
-  let some (parent, suffix) := Meta.declFromEqLikeName (← getEnv) x.name | return false
+  let env ← getEnv
+  if x.name == Name.str x.name.getPrefix Meta.congrSimpSuffix then
+    return x.type.getUsedConstants.contains x.name.getPrefix &&
+      (Meta.congrKindsExt.find? env x.name).isSome
+  let some (parent, suffix) := Meta.declFromEqLikeName env x.name | return false
   unless x.name.getPrefix == parent && x.type.getUsedConstants.contains parent do return false
   if suffix == Meta.unfoldThmSuffix then
     return (← Meta.getUnfoldEqnFor? parent) == some x.name
@@ -159,7 +163,7 @@ private def write (mods : List Name) : MetaM Unit := do
     for c in constants do
       let mut others := []
       if let some (prev, files) := origins.find? c.name then
-        unless !files.contains mod && (← sameEquation prev c) do
+        unless !files.contains mod && (← sameGenerated prev c) do
           throwError "Unexpected duplicate {c.name} in {mod} and {files}"
         others := files
       origins := origins.insert c.name (c, mod :: others)
@@ -170,7 +174,9 @@ private def write (mods : List Name) : MetaM Unit := do
     let mut row ← record mod localMods c
     unless rest.isEmpty do
       row := row.setObjVal! "alsoIn" (toJson rest)
-      row := row.setObjVal! "equationFor" (toJson c.name.getPrefix)
+      let field := if c.name == Name.str c.name.getPrefix Meta.congrSimpSuffix then
+        "congruenceFor" else "equationFor"
+      row := row.setObjVal! field (toJson c.name.getPrefix)
     IO.println row.compress
   IO.println (Json.mkObj [("counts", Json.mkObj counts.toList)]).compress
 

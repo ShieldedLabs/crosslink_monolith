@@ -20,6 +20,7 @@ proof_fixture = "86bc414bf592e25933c419ab40a2a4bb2e8533755e798cd3919caec0e9aec47
 theorems = 1422
 definitions = 1022
 additional_type_declarations = 145
+lean_inventory = "8f385a43826e64bed6839e553f1e570cffc9fdeefda309261c696c51f910c18b"
 
 [measurement]
 label = "Flat v3, profile 1"

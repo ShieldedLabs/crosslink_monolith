@@ -126,6 +126,28 @@ public theorem NAME (n : Nat) : score n = n + 1 := by simp only [score]
         with self.assertRaisesRegex(ValueError, "incomplete"):
             inventory(map(json.dumps, stream))
 
+    def test_congruence_helper_preserves_origins_and_kind(self):
+        source = "module\n@[expose] public def score (n : Nat) := n + 1\n"
+        helper = """module
+public import Example
+public theorem NAME (n m : Nat) (h : n = m) : score n = score m := score.congr_simp n m h
+"""
+        text = compile_source(
+            source, LeftUse=helper.replace("NAME", "leftUse"),
+            RightUse=helper.replace("NAME", "rightUse"),
+        )
+        shared = rows(text)["score.congr_simp"]
+        self.assertEqual(shared["module"], "LeftUse")
+        self.assertEqual(shared["alsoIn"], ["RightUse"])
+        self.assertEqual(shared["congruenceFor"], "score")
+        self.assertNotIn("equationFor", shared)
+        for replacement in ({"equationFor": "score"}, {"line": 5}, {"congruenceFor": "other"}):
+            stream = [json.loads(line) for line in text.splitlines()]
+            entry, = (r for r in stream if r.get("name") == "score.congr_simp")
+            entry.update(replacement)
+            with self.assertRaisesRegex(ValueError, "invalid shared"):
+                inventory(map(json.dumps, stream))
+
     def test_ordinary_duplicate_theorem_fails_even_when_the_proofs_match(self):
         clash = "module\npublic theorem clash : True := True.intro\n"
         with self.assertRaises(subprocess.CalledProcessError) as result:

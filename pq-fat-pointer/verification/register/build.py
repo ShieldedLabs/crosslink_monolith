@@ -75,6 +75,21 @@ def modules(index: Index, base: dict, added: dict) -> dict:
     return roster
 
 
+def original_declarations(index: Index, roster: dict, base: dict) -> dict:
+    """Check all declarations from the original 39 modules, including private proofs."""
+    rows = sorted([d["name"], d["kind"], d["module"], d["sha256"], d["proofSha256"],
+                   sorted(d["axioms"])] for d in index.values()
+                  if roster[d["module"]]["role"] in LEGACY)
+    counts = Counter(record[1] for record in rows)
+    signature = digest("baseline-lean", rows)
+    if (counts["theorem"] != base["theorems"] or counts["def"] != base["definitions"]
+            or len(rows) - counts["theorem"] - counts["def"] != base["additional_type_declarations"]
+            or signature != base["lean_inventory"]):
+        raise ValueError("Declarations changed in the preserved Lean baseline")
+    return {"digest": signature, "total": len(rows), "kinds": dict(counts),
+            "modules": len({row[2] for row in rows})}
+
+
 def history(records: dict, packets: dict) -> dict[str, list]:
     if set(records) != {"reviewers", "decisions"}:
         raise ValueError("Malformed human review history")
@@ -256,13 +271,14 @@ def catalog(index: Index, roster: dict, review: dict) -> tuple[dict, str]:
 def make(index: Index, checked: dict) -> tuple[dict, dict, str]:
     base = read(V / "baseline.toml")
     roster = modules(index, base, read(REGISTER / "modules.toml"))
+    original = original_declarations(index, roster, base)
     specs = read(REGISTER / "packets.toml")
     reviews = read(REGISTER / "reviews.toml")
     review = packets(index, specs, roster, reviews, base, checked)
     mapping, api = catalog(index, roster, review)
     counts = Counter(d["kind"] for d in index.values())
     registry = {"version": 1, "scope": "Flat only. Recursion excluded.",
-                "baseline": base["revision"], "source": checked["revision"],
+                "baseline": base["revision"], "original": original, "source": checked["revision"],
                 "checked": checked, "summary": {"distinct": len(index), "kinds": dict(counts),
                     "modules": len(roster), "coverage": dict(Counter(mapping.values())),
                     "human": dict(Counter(p["human"] for p in review.values())),

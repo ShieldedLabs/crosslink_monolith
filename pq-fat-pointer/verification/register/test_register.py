@@ -6,8 +6,8 @@ import tempfile
 import unittest
 
 from .__main__ import check, delta, write
-from .build import catalog, modules, packets
-from .core import closure
+from .build import catalog, modules, original_declarations, packets
+from .core import closure, digest
 from .capture import patched_tree
 
 # Synthetic inputs only. These examples are never published by the driver.
@@ -186,6 +186,17 @@ class Register(unittest.TestCase):
             self.checked["full"] = False
             with self.assertRaisesRegex(ValueError, "Full signed fixtures"):
                 write(*self.report(), root)
+
+    def test_legacy_source_cannot_silently_change(self):
+        rows = sorted([d["name"], d["kind"], d["module"], d["sha256"], d["proofSha256"], []]
+                      for d in self.index.values())
+        base = {"lean_inventory": digest("baseline-lean", rows), "theorems": 2,
+                "definitions": 1, "additional_type_declarations": 0}
+        roster = {"Example": {"role": "reuse"}}
+        self.assertEqual(original_declarations(self.index, roster, base)["total"], 3)
+        self.index["aux"]["proofSha256"] = "1" * 64
+        with self.assertRaisesRegex(ValueError, "preserved Lean baseline"):
+            original_declarations(self.index, roster, base)
 
     def test_build_tool_change(self):
         before = self.status()
