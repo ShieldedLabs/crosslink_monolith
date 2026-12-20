@@ -24,6 +24,43 @@
       "Quot.sound",
       "propext"
     ],
+    "baseline": {
+      "files": {
+        "engine/check-blake3.py": "e7e69444b7fee10453847c0ac7c8e7f103dc4692593a1b2cc9e953b44bcfe56d",
+        "engine/measurements/blake3/full.sha256": "350860b16fb68ad7b5b7197ff9501158bba64514f8587f9b31e7595f8e1a0bfd",
+        "engine/measurements/whir-tiles/x64-flat.csv": "311934d405bd1e1902ee8d3b87f6e3d34c90381a984134efa6153e70553e630c",
+        "engine/measurements/whir-tiles/x64-host.txt": "e436aa91ecd7d31a177e0d3a3bc114144a409926c9f5db23ed8aaddf9ef64631",
+        "engine/measurements/whir-tiles/x64-swapped-flat.csv": "a9b55f74f36227d5fff573bb8fc45e367dc5550b2d29c3792bc8170568aa7bfc",
+        "engine/measurements/whir-tiles/x64-swapped-host.txt": "38ff221a4b406d19578c1a3b3fc2aae9f02131f020109ff208b8f5f81d134bb6"
+      },
+      "measured": "0c65eb3afa68e4a5d988b298d304e2aee5dbb1cd",
+      "profile": {
+        "address_space_gib": 8,
+        "binary_sha256": "8ea62dfe36062304f1962cab9a55ebc4f428da4d48f84d273fef3f4242b81fe3",
+        "build": "cargo build --locked --profile release-lto with target-cpu=native",
+        "features": "default, host-products",
+        "label": "Flat v3, profile 1",
+        "max_prove_seconds": 1.5745,
+        "max_verify_ms": 8.836,
+        "max_wall_seconds": 1.607146,
+        "misses_proving": 0,
+        "misses_wall": 0,
+        "peak_rss_kib": 4559952,
+        "processor": "Intel Core i7-13700HX (Linux KVM, 16 vCPUs)",
+        "proof_sizes": [
+          445264,
+          445680
+        ],
+        "prove_seconds": 1.50025,
+        "rows_per_build": 24,
+        "rustc": "1.99.1",
+        "signatures": 1024,
+        "source": "engine/measurements/whir-tiles",
+        "verify_ms": 7.0955,
+        "wall_seconds": 1.5339815
+      },
+      "source": "7cde509bb38f1cc50071a13c9f2fc0ce81f82259"
+    },
     "compressions": 1122,
     "corrupted": 16,
     "extraction": {
@@ -145,7 +182,7 @@
       ]
     },
     "formal": {
-      "audited": 4332,
+      "audited": 4489,
       "modules": [
         "ApplicationHash",
         "ApplicationHashVectors",
@@ -155,13 +192,16 @@
         "Blake3",
         "Buckets",
         "Compression",
+        "DisclosedVote",
         "Encoding",
         "FatPointer",
         "FieldWires",
         "FlatApplication",
         "FlatAuthority",
+        "FlatBitmap",
         "FlatContract",
         "FlatEndorsement",
+        "FlatExecution",
         "FlatExistence",
         "FlatGames",
         "FlatGoals",
@@ -217,20 +257,22 @@
         "WhirRows",
         "WireGuard",
         "Wiring",
+        "WitnessEncoding",
         "Wots"
       ]
     },
     "format": 1,
     "fresh": "Replay",
     "full": true,
-    "inputs": "1053142d60464dfbf9bdd828f347f4ca29585317e7f61ec256b54593f009437f",
-    "inventory": "a4a4581de414ad6879d85cd215c94da0d1cdade29ab04f0572cc5e0c0ec81c43",
+    "inputs": "0dabbd9407ef1ffeb81b84ec1cff8f4a8f565802c7d3fce78f309fd53211cdcb",
+    "inventory": "b09faca1ffd348c879b99d5947fd8b61fe60423b8ea4a5e7824f657c7d0d79be",
     "joint": 9,
     "kernel": [
       "4.35.0",
       "x86_64-unknown-linux-gnu",
       "eb6cafb7290e8bd5f2937522d8d804f58f02bafc"
     ],
+    "layouts": 12,
     "orderedCalls": 1122,
     "pilot": {
       "audited": 317,
@@ -280,12 +322,16 @@
       "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
     },
     "raw": [
-      35,
+      47,
       7,
-      28
+      40
     ],
-    "revision": "e49d95004b58711bf543f5fe9ed8feba89da274c",
+    "revision": "29e0969f24a5a0004dae6370dcc731f01773fd20",
     "rosterTests": 6,
+    "signing": {
+      "bytes": 6656,
+      "fixture": "d06a41932dfab115b22890f3457582552de356013a995abce4ed4a52827e697e"
+    },
     "traced": 28,
     "wires": 11905
   },
@@ -362,6 +408,14 @@
       "path": "formal/Compression.lean",
       "role": "reuse"
     },
+    "DisclosedVote": {
+      "contents": "1e9cc52163b27d68a409b8f744271183b9d84dbcddf13af373d02e3764334211",
+      "detail": "The two input arrays, exact raw batch encoding, decision and relation to application truth.",
+      "names": "0d19aa9dc2472d5ebfe2f27c23fc7a4eb2d086a6fd2f284f8e1b01080612c2f8",
+      "occurrences": 35,
+      "path": "formal/DisclosedVote.lean",
+      "role": "application"
+    },
     "Encoding": {
       "contents": "17dd7ca2d2e9290e432c3b93bf74e487d2f7982ed80c862025361f0fe78019a8",
       "detail": "Earlier VM and child journal encoding.",
@@ -402,6 +456,14 @@
       "path": "formal/FlatAuthority.lean",
       "role": "contract"
     },
+    "FlatBitmap": {
+      "contents": "a6499b474e26f2f6cad7fa3f770fe07885b4c2a210be688a89a9bd740858fa69",
+      "detail": "Conditional authorisation when the submitted bitmap is not known in advance.",
+      "names": "6e4885940698797d536957b59e8e1b1f04976c49985553e25ad913d13861d658",
+      "occurrences": 23,
+      "path": "formal/FlatBitmap.lean",
+      "role": "contract"
+    },
     "FlatContract": {
       "contents": "f90e1894b1a3122bbd3eec5f168f8a500f2da03e63688583d4dc5a4d6780f80d",
       "detail": "Proposed proof format, mathematical honesty and public verification interface.",
@@ -416,6 +478,14 @@
       "names": "47e1f8c49cb7005adf52467a0f90ddcede8883b89e0373aa50b8ef5dc30f5a0c",
       "occurrences": 63,
       "path": "formal/FlatEndorsement.lean",
+      "role": "contract"
+    },
+    "FlatExecution": {
+      "contents": "c5adf0b344922e78cd56f7b2020383d5b38128c8dbd47af2b6068b9371671a75",
+      "detail": "Exact equivalence of honest and adversarial events assuming bounded format and verifier correspondence.",
+      "names": "3750b1e2b28e393d22df84503cbed827e9f2da3db5ba505f178c25a6a46cbc5d",
+      "occurrences": 43,
+      "path": "formal/FlatExecution.lean",
       "role": "contract"
     },
     "FlatExistence": {
@@ -906,6 +976,14 @@
       "path": "formal/Wiring.lean",
       "role": "adapt"
     },
+    "WitnessEncoding": {
+      "contents": "1c552aeda6f9336538fd5046c274acb8869cac8d6b13c084e238ed5e10ae8867",
+      "detail": "Compositional fixed fields, optional values and ordered rows with exact prefix and suffix laws.",
+      "names": "e4a336414a9b49ba9450b18210758ef4a02cc352ad1d736e8c8fce43b499d2bd",
+      "occurrences": 65,
+      "path": "formal/WitnessEncoding.lean",
+      "role": "application"
+    },
     "Wots": {
       "contents": "3a54efa9619869b4428585f26ef23a4b736ba4b0d0cb62c2e3dea3d6ed96f83b",
       "detail": "Fixed counts, chain endpoints and cost for WOTS-MT.",
@@ -936,14 +1014,14 @@
         "propext"
       ],
       "evidenceCount": 301,
-      "evidenceHash": "e1ec535479686190541d33757d1f8223cf20a46298ce7c209389f251374b6abb",
+      "evidenceHash": "45b91f46f264f23937c832069f33a6d379245de1d76def116655f659f7c3f9ac",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "The current signature message covers the vote and key. It omits the bitmap, roster, proof version and profile. Their binding belongs to the application checks and proof protocol.",
       "meaning": "Encode the 32-byte namespace, 32-byte vote hash, 64-bit height and 32-bit round. The height must be nonzero and the top round bit must be set. Derive the vote identity, then hash each complete 48-byte verification key under that identity.",
-      "meaningHash": "073bdf965739a3be65ee14ba71400895d559606c537d20c0dd0e413ad52ac09d",
+      "meaningHash": "637124babd4bcb985b5de4620a334a3f7e1efe6cb430fcb98816bf59c4124781",
       "question": "Are all intended vote fields signed under the intended key?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -971,14 +1049,14 @@
         "propext"
       ],
       "evidenceCount": 131,
-      "evidenceHash": "7b7ee232a97fe6b017068d0267437deb7c036af26a4d5f53414a31e7aa25f49f",
+      "evidenceHash": "5bdcf060581b3975812e4bfbe72b619e870815fa6ae9eaffc4b9a6ebd74f97f6",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "The statement carries the length separately. The tree digest alone has no explicit count field. Equality to the supplied root cannot establish its authority or unconditional uniqueness.",
       "meaning": "Widen each positive 32-bit stake to eight little-endian bytes after its key. Derive a leaf digest. Pad the right end with zero digests to the next power of two and hash left then right. A singleton uses its leaf directly.",
-      "meaningHash": "157004ef29a44124082045f8dcf6b493c472fd3a22e7994c84c7cc4cd2432069",
+      "meaningHash": "22514cc6a9f3f9bc0b361a8c82c48e1c245d07d4742363d51313c6a4abc91b07",
       "question": "Is the ordered roster reconstructed exactly as consensus intends?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1006,14 +1084,14 @@
         "propext"
       ],
       "evidenceCount": 168,
-      "evidenceHash": "fe9daaa1128bf55f18d1daa3a54676971e3ac79310a4d4b8f0ba2e895ef21d9e",
+      "evidenceHash": "497482bd5ce3fd1a8d6f6e4d9fefdfadb0fdf16c4fcd2a339e624b0680ca97ae",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "Two thirds exactly is rejected. IMP-01 connects the typed rule to the extracted pilot. Independent validator ownership and the authority of the roster are outside this predicate.",
       "meaning": "The roster has 1 to 1,024 positions. Every key is unique, including non-signers, every stake is positive, and no high bit can name an absent member. Three times selected stake must strictly exceed twice total stake.",
-      "meaningHash": "412f3461ec9b492b4fe42e7cab64bed56547a13cca02199db6fec442ff4b3453",
+      "meaningHash": "2a86cd89969c117e6d2fc8b114419fc40b1e65ff9718a630c0d3e1ae05b48c0c",
       "question": "Is every selected position counted once and every member counted in the denominator?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1044,14 +1122,14 @@
         "propext"
       ],
       "evidenceCount": 350,
-      "evidenceHash": "f823a77eb9e60b238cf012cf4d62668ed1dde8833c64987e36b03e48d7c016d9",
+      "evidenceHash": "dc248c7eea36151e83b3a75aec401abc04b1d67f0ed14964df8babb5c916a88c",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "Existence alone cannot establish that a prover knows the witness. Consensus finality, privacy and recursive composition lie outside this relation.",
       "meaning": "A witness contains the entire ordered roster and a signature exactly at each marked position. Reconstruct the public root, enforce admission and verify each required raw signature. A statement is true if such a witness exists.",
-      "meaningHash": "b43903fd2e73d2e4dbc71b573d11074415b2088a0258b41e55199c674eafb1f0",
+      "meaningHash": "99cad0b80e57f1bbd1e2ec1609b8fdc11067f4670a8a7882fb0dc3298afbcb1c",
       "question": "Does the relation require every selected signature on that one vote, under the exact reconstructed roster?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1081,7 +1159,7 @@
         "propext"
       ],
       "evidenceCount": 605,
-      "evidenceHash": "f92c855af1557f04c7b5d390c43110b4593b45b68fe0bc22d49ce0d9367fec55",
+      "evidenceHash": "1d0b2172e5ede8ee7842d0b3e53b977c3150fb5a8b6c7f62ce6004a33bd28e8f",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1114,14 +1192,14 @@
         "propext"
       ],
       "evidenceCount": 613,
-      "evidenceHash": "b5781ef12c139c1003a2c31ea47cb349ca5a14dab145afbfa651d4dd5730ef07",
+      "evidenceHash": "dcb44a5709656eb00fab0252a9d7675b7c41f73f9ea41b09d963c90ff4e814fa",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "This concerns the supplied witnesses. A rejected witness alone cannot establish that no other witness exists for a public statement.",
       "meaning": "With the first two positions signing, weights of 1, 1 and 1 give exactly two thirds and fail. Weights of 2, 1 and 1 give three quarters and pass. The two modeled witnesses use deterministic test inputs and their respective ordered roster roots.",
-      "meaningHash": "2f1942b20b3a7d8f67eb274f4b545e5477c87e2d840be508efcacf0d52ae9f28",
+      "meaningHash": "0d1f0938cff7fc9bdcbc77136a86e3a96fdca195f3c3e4688210d2f3f87488fd",
       "question": "Do two valid signatures out of three clear the threshold?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1147,14 +1225,14 @@
         "propext"
       ],
       "evidenceCount": 372,
-      "evidenceHash": "405762cc6570e9ab82c1fa8cc74824186348b2bdfe6894b49fbb4fe1233c0e84",
+      "evidenceHash": "066092ac472c80b89bc01aa235bcaf55423566000fc56667eaf5648d10136ed7",
       "formal": "conditional",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "The finite separation premise still needs a security argument. This result gives no probability bound and assumes no global injectivity of a fixed-width digest. Length remains a separate public field.",
       "meaning": "For the two rosters in question, equal digests of compared leaf inputs or compared parent inputs must imply equal inputs within that domain. Equal roots at the same length then force equality of all keys and stakes at each index.",
-      "meaningHash": "d8710382436c81b15707a90b6af56d69f4d9a7683cdec985b1dd4f0059fe2aaf",
+      "meaningHash": "7e40e67364532cd00869a77e51e1ff51fd90e33f2fe6efada36b4a0dae60020b",
       "question": "With the length fixed externally, which local property of BLAKE3 suffices to identify the ordered roster?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1182,14 +1260,14 @@
         "propext"
       ],
       "evidenceCount": 381,
-      "evidenceHash": "a75a6eac54379c2f4fcf2636a337bb0ba441ecff14beede84c6bca804b87863f",
+      "evidenceHash": "ef0644b7edf4c6d70a8e72dfe1bce2d94c4758a54a6591616d9e1d4aa4a3e43d",
       "formal": "conditional",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "This theorem concerns signature validity under a common public key. Identifying an honest person, proving equivocation and deciding finality require external evidence and policy.",
       "meaning": "On the same ordered roster, two strict quorums overlap by more than a third of total stake. With equal lengths, equal roots and the stated hash premise, two valid witnesses include signatures under the same key outside any such exclusion set.",
-      "meaningHash": "29a6aea54287e94d2d961e89fc1264f395e1c2418bfb7f714cf39860fb3b32be",
+      "meaningHash": "f0fcd14b038b06fa354a86ee27842a6d71bd31e863955813c24b0858cd881ede",
       "question": "Do two valid witnesses on one roster share a signing key outside a set carrying at most one third of the stake?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1216,14 +1294,14 @@
         "propext"
       ],
       "evidenceCount": 192,
-      "evidenceHash": "2235af74dda4c6e1eb5f9d574b4e8b698afe585ce063c44442b6741b57f5e642",
+      "evidenceHash": "f0b16e4d7a9fd0a8ca7e74ae71ab60f94fd9a4df60897d5fb66433e683410373",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "This is a proposed accounting model. The proof does not attest to the truth, completeness or availability of a log. Neither the verifier nor the application statement needs this record.",
       "meaning": "One proposed external record counts every signing event, including uses outside voting and repeated signatures. The limit of one billion applies per key, across replicas. An endorsement refers to the exact 76 vote bytes under that enrolled key.",
-      "meaningHash": "37e166b7ba04947215399db29fbe60c3a3ea59b90253dd632fbc4ee7e632d76f",
+      "meaningHash": "2093b418a2336ef6b256faf78ba25542b201a8a87da13ea5e448e7ec881076d2",
       "question": "How could a caller record actual endorsements and account for all copies of a signing key?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1253,14 +1331,14 @@
         "propext"
       ],
       "evidenceCount": 106,
-      "evidenceHash": "e969c08acfa06059c48bd15387f421fce12977ae5552f62d796b2caf0dfa6e0e",
+      "evidenceHash": "febdf03af0a744f84bdee2ce32a77e5e45607ff2aa54ce0533b88e65c29c4bd3",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "A decoded statement can still contain an invalid vote, roster length or signer set. Authentication and quorum have separate checks.",
       "meaning": "The public statement is exactly 238 bytes. A roster member occupies 52 disclosed bytes. The decoder is inverse to the encoder. The selected bit equals the corresponding bit in the little-endian bitmap word.",
-      "meaningHash": "9221c1e2ec6ec98c0031747dc28e09697207df856ade6c90f6639e142e4e0a3a",
+      "meaningHash": "5691b152cb231d4e649376d93893fea5891245fac008c2b818cbeac586d968cf",
       "question": "Are the lengths, offsets, endianness, bit order and re-encoding rules exact?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1288,7 +1366,7 @@
         "propext"
       ],
       "evidenceCount": 751,
-      "evidenceHash": "f752dc59419be4819edf4f8eca7368c07b96a305b41aef874ca9b081414838b2",
+      "evidenceHash": "7e8de549a8a9c8c134616edda578de2e8acfc59695574996e3a3a268da9edca7",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1318,6 +1396,53 @@
         "extraction"
       ]
     },
+    "ENC-03": {
+      "area": "Encoding",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 969,
+      "evidenceHash": "10d1da3625bf933731e27f8ccba03e7e422cb647863da068fae8fe7ad61d6ecc",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "fixtures",
+      "limit": "These are public test files containing the raw signatures. The theorem starts at the two Lean byte arrays. File I/O, Rust bincode and compact proof checking remain outside it. The public statement alone need not determine a unique witness.",
+      "meaning": "Every accepting pair decodes to one statement and one witness, with no trailing bytes. Exactly one disclosed BLAKE3 row sequence then works for that witness. The existence of an accepted batch is equivalent to application truth. A fully signed 1,024-member batch uses 6,886,614 bytes plus the separate 238-byte statement.",
+      "meaningHash": "dcf04c4e0a53bf62f479e5ebce0d7a8b688f0f70101bcaf9713e6885c58b4839",
+      "question": "Does the Lean checker accept exactly the byte pairs encoding a public statement and its valid disclosed witness?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatSpec.Disclosed.checkArrays_iff",
+        "FlatSpec.Disclosed.checkArrays",
+        "FlatSpec.Disclosed.check",
+        "FlatSpec.Disclosed.check_iff",
+        "FlatSpec.Disclosed.decode_exact",
+        "FlatSpec.Disclosed.batch_bytes",
+        "FlatSpec.Disclosed.header",
+        "FlatSpec.Disclosed.row_bytes",
+        "FlatSpec.Disclosed.batch_length",
+        "FlatSpec.Disclosed.no_suffix",
+        "FlatSpec.Disclosed.unique_iff",
+        "FlatSpec.Disclosed.exists_iff",
+        "FlatSpec.Disclosed.trace_iff",
+        "FlatSpec.Disclosed.full_nonempty",
+        "FlatSpec.Disclosed.size_of_acceptance",
+        "FlatSpec.Disclosed.Codec",
+        "FlatSpec.Disclosed.Codec.complete_iff",
+        "FlatSpec.Disclosed.Codec.splitRow_eq"
+      ],
+      "semanticCount": 444,
+      "title": "From signed files to a valid vote",
+      "trust": [
+        "caller",
+        "hash",
+        "signature",
+        "testing"
+      ]
+    },
     "HASH-01": {
       "area": "Primitives",
       "axioms": [
@@ -1326,14 +1451,14 @@
         "propext"
       ],
       "evidenceCount": 101,
-      "evidenceHash": "9edb9a1e2c750f4a411ef146ee1d2023233a6cf416667ac53c3845937ac373a2",
+      "evidenceHash": "49e48c53ee8e3f3c2604dcf8a7752033a792fc298d1eea97f74637a2b61c3052",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "This layer covers the calls used in the application. It omits general multi-chunk hashing, the proof transcript and any claim of cryptographic strength.",
       "meaning": "The model uses the existing word compressor with explicit little-endian words, modes, counters, block lengths and last-block flags. The application uses inputs of at most one chunk and 32-byte output windows.",
-      "meaningHash": "e19ba5540a3a871ecd4384b029cfd7d1b4cf0d12a90fecae62eba49d709a38e0",
+      "meaningHash": "101c5081c957b0f35b43aee3a6be91415dead842fcabb306a555142b3e421387",
       "question": "Are derive-key, keyed-hash and XOF windows encoded as intended?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1361,14 +1486,14 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "eeb167b5cf36a48de3a76619666a1fa8fb9c939bafd5ee95729bef85b7eebf36",
+      "evidenceHash": "fcc1d67e646acd203c15d2ef7135e61ceafb4f7ecdcb60505ad0c6f4d7f65a6a",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "This reasoning reads every row. A proof about a commitment, sampling procedure or polynomial check needs additional theorems.",
       "meaning": "Each step specifies the next block before receiving a response. All wire equations and exactly 336 carry words must match. The only successful sequence and result are the honest ones, even when later requests depend on earlier answers.",
-      "meaningHash": "7a54fe283f75d81fde9fb29d22a5fa3dbb35491455bceee903abecbb52f4ee19",
+      "meaningHash": "7e42e4ebb384767e622348d3b1d1497766f716cd7af82037f78c460772a644c4",
       "question": "Do disclosed compression constraints force the exact inputs, outputs and carries in the required order?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1396,14 +1521,14 @@
         "propext"
       ],
       "evidenceCount": 562,
-      "evidenceHash": "cf560f53b90543a52e124f3916ae4e1b9a49321f103d34058fd8edbeb4537fd5",
+      "evidenceHash": "73d9260223b998683536c0ebe07b2d2b2bc76ae3e520292c93c71f1f8e278697",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "The mathematical theorem concerns a disclosed signature. Ordered Rust requests and all output words are compared for two sample signatures only.",
       "meaning": "Four initial calls bind the message, 197 reconstruct the forest, three layers use 110 WOTS-MT calls each, and 30 reconstruct tree paths. The plan accepts the public root exactly for a valid raw signature and the one correct row sequence.",
-      "meaningHash": "7255f51acbf8df53a4ddd88983994b9aefa4476f02ed3a0de62cd9ff38d075b7",
+      "meaningHash": "cc3e13748a60251407f598f0fc3c11ee7cfe0e335713691374cdadfaa5199a67",
       "question": "Does the ordered sequence connect the vote and key to every application signature check?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1433,14 +1558,14 @@
         "propext"
       ],
       "evidenceCount": 924,
-      "evidenceHash": "22833c3a969ab2319304e6fdac81ae6fc1242c14c7e063a3207bfd462599f76a",
+      "evidenceHash": "1b820e8ed6c715845f6e9294a933b8640da7b85a3cb3f44896c354d128030700",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "Non-hash operations still evaluate their Lean definitions. The count describes the reference expansion. This result leaves the packed Rust trace, compact proof, transcript and soundness open.",
       "meaning": "For a fixed witness, an accepting sequence exists exactly when the application relation holds, and it is unique. With all 1,024 positions signing, a valid sequence exists with 574,464 signature calls plus 2,052 vote and roster calls.",
-      "meaningHash": "1954f2e80411ef96e620cd806f13a3f758584ae5cfa7f5699c8244eb12fdf217",
+      "meaningHash": "c05535dde8fee926efad39a4c70de14860fed85b80cf6d4ffdb1fc16a8522d77",
       "question": "What does checking the entire disclosed BLAKE3 computation establish about a supplied witness?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1469,7 +1594,7 @@
         "propext"
       ],
       "evidenceCount": 746,
-      "evidenceHash": "3a9ddca50af15843b16ad39e9b0667bd62fd5a50513daa6b579ad8466d35b506",
+      "evidenceHash": "dd346fd06354e74e7f3d409733774e907b0edb9d2f191067219c000c9323f4c6",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1504,14 +1629,14 @@
         "propext"
       ],
       "evidenceCount": 96,
-      "evidenceHash": "0e1deb65f5ca83f908215445f51411514c9222934032e29d09043684092ee2be",
+      "evidenceHash": "cfcbe29c3907105061d0da7d9fea1a375a1f3c5dfc92bd390f75778d3446c6c8",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "The qualifying theorem covers the executable Lean function. The test-only file reader, VM, compiler and compact proof verifier have separate boundaries.",
       "meaning": "Its own decoding, row checks and tally return a positive prefix length exactly when the public byte predicate holds. Absence of every admissible length is equivalent to rejection.",
-      "meaningHash": "2ac8aa1a372459b7889e4c45c6147ba960115ea70408cc4551e6cb41d0deffb7",
+      "meaningHash": "c6498ab1dc46ad155d02655353459a911f019a88d78417a7c26ff8ea357c1bc4",
       "question": "Does the separate Lean implementation meet the admission predicate for every pair of lists?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1535,14 +1660,14 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "1f450cef0b0c48bb156aa5f0a321aa4ee5178f010ef18f906c00ae476b545ead",
+      "evidenceHash": "3c2f67138b2b552a48750c78cb614a048107ecc1649c2768e51a20bd1b406367",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
-      "limit": "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. The batch file adapters have test coverage only.",
+      "limit": "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. ENC-03 covers the Lean batch decoder. The Rust batch reader has test coverage only.",
       "meaning": "For a typed public statement and a witness holding all signatures, the Lean Boolean is true precisely when application validity holds. The differential tests also run the Rust application logic.",
-      "meaningHash": "981a0fd07a2aa8f112ddfcc8f815a4483a6ad1131cfe7e691f59e8988d4e319a",
+      "meaningHash": "ba548993e2e65edf0a7852327394ac02159799bf7a38ae9929f43def821a05e5",
       "question": "Does the executable application checker agree with the declarative relation in both directions?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1568,14 +1693,14 @@
         "propext"
       ],
       "evidenceCount": 121,
-      "evidenceHash": "71f1f42f1a7589bb51cf745ff0f588c1ac41071980f8a54163433ab1a03f4f60",
+      "evidenceHash": "729be89695edabb06abee4b76e3b071880bdeac20e6b2e44c57110a234b6fa02",
       "formal": "open",
       "history": [],
       "human": "pending",
       "implementation": "none",
       "limit": "Full proof verification, accelerated primitives, resource traces and compiled-code correspondence remain open. The current extraction covers an isolated prefix checker.",
       "meaning": "The proposed goals cover normal acceptance and rejection. Faults and divergence are separate outcomes. Oversized input must be refused from lengths before reading buffer data, within fixed time and scratch-space bounds.",
-      "meaningHash": "0b3771f4c26faffee7f8434530399bcec5f7e5da5060e2479ea11d79c43b0c76",
+      "meaningHash": "676ec27ceb26c57447a7ceb25cf783d514e54f7df6081a6421255065ba5f6e71",
       "question": "Do the independent Lean verifier and the shipping Rust entry point terminate with the specified Boolean on all supported buffers?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1607,14 +1732,14 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "d8e15908bb6f631131a5e6d2725b1f91cf6e374bd29e210ea3f6b1dd50abe234",
+      "evidenceHash": "4f8c6b84b8de8e160d4ff0511b57b3e24901678b8128a1bbfb515d497b1b2013",
       "formal": "open",
       "history": [],
       "human": "pending",
       "implementation": "none",
       "limit": "The proof body, full transcript, commitment openings, arithmetic checks and acceptance algorithm have no concrete instantiation. The current v3 engine serves as a baseline.",
       "meaning": "The proposed contract parses one canonical statement and certificate. It requires an empty remainder, identical re-encoding, an enabled configuration, matching parameters and all public checks.",
-      "meaningHash": "48d4e1b94a9778b1a36ff814cff7a14a8e461bf254fc63159c85d948474dae31",
+      "meaningHash": "62dfa541908a160d3238a2fda4b4b94bf2ab24228f5fadacd903576371a01716",
       "question": "What must an enabled verifier check, in which order, on every input byte?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1645,14 +1770,14 @@
         "propext"
       ],
       "evidenceCount": 369,
-      "evidenceHash": "26bea0de104e485aeda2b43d5933a94c3ff437665dac21641c7139f729e2430f",
+      "evidenceHash": "9995f13be87ec325842daa63e251d7e4171b4f5410b6720649385fbc9ff35cde",
       "formal": "open",
       "history": [],
       "human": "pending",
       "implementation": "none",
       "limit": "The honest proof algorithm, its randomness, concrete parameters and a justified bound are open. The mathematical BLINCS signer only constructs the witness.",
       "meaning": "The generation law keeps failures. The proposed error bound covers failing to produce bytes and producing rejected bytes together. The bound must be less than one. Zero means every output in the support succeeds.",
-      "meaningHash": "f8fc10eeb424ea8235a44249f6ae6216d0afa092d989627e9f05457204d75d63",
+      "meaningHash": "201a9c5e5ea652a51b0d728f472584894f6714326813b88de7d95a9d7dd7376d",
       "question": "Must every valid witness lead to a proof the verifier accepts?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1679,14 +1804,14 @@
         "propext"
       ],
       "evidenceCount": 449,
-      "evidenceHash": "11b426cc6d0fbfcbb82a34f733d8935fedd9ae58d7576f800e1bd3f7c685a8be",
+      "evidenceHash": "5617f28033f84ff62f6c4aec8657c910bf72fd83aa1f02a0e48b028604ff10d7",
       "formal": "open",
       "history": [],
       "human": "pending",
       "implementation": "none",
       "limit": "The strict goal includes copied certificates. An alternative permits exact prior honest issuances only. No exception is approved. Knowledge of secret signing keys is outside both claims.",
       "meaning": "Select one eligible extractor per program before the auxiliary input. Bound its work, the probability of an accepted output missing a valid opening, and the distance between original and extracted public output distributions.",
-      "meaningHash": "dfde687f25dba71f1a8a1ead4010ed53437cf9f9cfdc86ead1b635d07862f1fc",
+      "meaningHash": "f3236597109a38587371bdfdf36a643d01200e3b3093861b90b10f081b112951",
       "question": "Does an efficient extractor return a roster and all selected signatures that give a valid opening of those exact public bytes?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1718,7 +1843,7 @@
         "propext"
       ],
       "evidenceCount": 442,
-      "evidenceHash": "b266964ff48f1df6b7dba7610455f9352fd6ac4432fac00beb0bd71904f6e0a7",
+      "evidenceHash": "1c461462d40fc0c213650199b3a6cb5d4d9516c99c0957a57ea6b6a3a368f3a1",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1752,7 +1877,7 @@
         "propext"
       ],
       "evidenceCount": 448,
-      "evidenceHash": "5c50aee54b16ce898b7c2e12b510aabe128cece51b1bbbdd459384b603da52f9",
+      "evidenceHash": "a5693ca6486a82cdeffc1d8ad6106bb1b900c7207a6e89a684e72286edbf2593",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1788,14 +1913,14 @@
         "propext"
       ],
       "evidenceCount": 406,
-      "evidenceHash": "4deb3bf5ca43323d3792f0ab09812690ddf3eeecca0c18668dfbf320097456fc",
+      "evidenceHash": "b212f933f0d6f0dc90109c186e88fc87d0ed02819c42f56a221d7d84d70fea14",
       "formal": "open",
       "history": [],
       "human": "pending",
       "implementation": "none",
       "limit": "A bound for the actual transcript and commitments is open. The caller still needs to pin the intended vote and roster.",
       "meaning": "The proposed experiment fixes one configuration and asks whether the same proof verifies for two different statement byte strings. Both statements may be true. Configuration substitution is separately excluded by the proposed decoder contract.",
-      "meaningHash": "ea96231b92ff630268c8b1924c2e6296c8e88e19fd9c4cf402198489051c075b",
+      "meaningHash": "0d7b638afb1030ad0c5f4969c654accf5842775fe93ad67b85a6f8c44072daaf",
       "question": "Can one proof be accepted with two different public statements?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1821,14 +1946,14 @@
         "propext"
       ],
       "evidenceCount": 447,
-      "evidenceHash": "aab77825d1d38f9b175268f9b27405c6237b1acf51519ad98a7d3174d23ab89f",
+      "evidenceHash": "57a86f52ab40dd3ed9725d8337a33b0fc8c822c2bfe04ad2582dfe2abffe9580",
       "formal": "open",
       "history": [],
       "human": "pending",
       "implementation": "none",
       "limit": "These bounds, the origin of the authorisation record and the concrete signature security argument are open. This fixed-record proposal does not model adaptive changes to the roster or compromise set.",
       "meaning": "One extractor must meet the knowledge, roster and signature bounds simultaneously. The caller fixes an expected statement and roster. The model also records which positions endorsed this vote or are considered compromised.",
-      "meaningHash": "ab5aa8b605f21a29f33cadce2ce18f3bf71d0b416e3d595556ecc581176a82f1",
+      "meaningHash": "69908398877b4f15cf1ac9358738006f76656f4f2c0e4c67414e30853ea7ee5b",
       "question": "Which externally authorised keys account for the selected stake on the exact vote?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1851,6 +1976,42 @@
         "hash"
       ]
     },
+    "SEC-07": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 486,
+      "evidenceHash": "c833ede17db0243ddaa2061d350e3efc98f332a5f5d410c8cccf59a88cebb679",
+      "formal": "open",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "This is an additional goal if the caller learns the bitmap from the submitter. Foreknowledge of the exact bitmap was part of the fixed-record formulation. A separate bound for each fixed bitmap is insufficient to justify this stronger premise.",
+      "meaning": "The issuer record, external roster and vote stay fixed. The experiment bounds the probability that any matching public bitmap has a roster or signature exception. One extractor per program must meet the bounds for the submitted choice.",
+      "meaningHash": "a582eda95ca379e54b220f07cbff2ce0f881b9a2621964ad5814aceb40e1b82b",
+      "question": "When only the vote, count and root are known in advance, can one extractor meet the required bounds for the bitmap actually submitted?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.BitmapAuthorisation",
+        "FlatContract.SigningRecord.withBitmap",
+        "FlatContract.SigningRecord.BadDelivery",
+        "FlatContract.SigningRecord.BadExecution"
+      ],
+      "semanticCount": 394,
+      "title": "If the submitter chooses the bitmap",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "model",
+        "quantum",
+        "hash",
+        "format"
+      ]
+    },
     "SIG-01": {
       "area": "Primitives",
       "axioms": [
@@ -1859,7 +2020,7 @@
         "propext"
       ],
       "evidenceCount": 156,
-      "evidenceHash": "3580e28712ed5a4ffcef020b7d5b0763a10c08cd68875fe5d04e35cc4ef719a6",
+      "evidenceHash": "a52943741bfe8bf10b61370cb2e9b4c6bd3254bf8bbfb004458ad3b16d2e7a4b",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1894,14 +2055,14 @@
         "propext"
       ],
       "evidenceCount": 328,
-      "evidenceHash": "66f14940398844f00cf76176d3b798db1eca726a25ae9cb58ba2d2dbb70d56e7",
+      "evidenceHash": "5a184bffcce69ee0c52b1f8eb4511cc484f892767890a3cf287416b0a277a9da",
       "formal": "definition",
       "history": [],
       "human": "pending",
       "implementation": "fixtures",
       "limit": "The application uses 32-byte messages. Separate upstream samples exercise internal stages on 0 and 28 bytes. The 1,025-byte sample starts at its published digest because the model covers one BLAKE3 chunk.",
       "meaning": "Parse 16 indices of 11 bits and a 30-bit slot. Recover the forest root and the successive 8, 8 and 14 level subtrees. Compare the reconstructed 16-byte top root with the public root in the supplied key.",
-      "meaningHash": "4797c171507525c91a70f60ca764e7e4793b5c74b5aa3e4b3610c267789fac02",
+      "meaningHash": "517125befab789fa29c1ff089009d5f3ccf83a82a94fb5db4aac6c583164c11c",
       "question": "Does verification follow the intended FORS trees, WOTS-MT chains and hypertree path order?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1943,7 +2104,7 @@
         "propext"
       ],
       "evidenceCount": 498,
-      "evidenceHash": "f1ca9e6d209b4d5dac1709278166032adede4e5232886e7dfd9d8e2d0e5c19a7",
+      "evidenceHash": "4ca449b3707a898dc929fd1b7d49287290da7a8f2348d32408affcbeb6f5912a",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1984,7 +2145,7 @@
         "propext"
       ],
       "evidenceCount": 435,
-      "evidenceHash": "4fa43a06371dd259f76c33bb9a97e100d1cce3bbdec18b2ce514257c7aec11b3",
+      "evidenceHash": "81de9970fb970f90577967263ec9c9ff701a5be89de09f135db6ba76e13bb5f4",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2017,7 +2178,7 @@
         "propext"
       ],
       "evidenceCount": 441,
-      "evidenceHash": "beaf6c617ff378e5b7a201545ba741d5e8c8adba75ac6b58224128aa4e7c586a",
+      "evidenceHash": "bd92f6a3d46d6749e581516ee860705cc6c3dfa5f0e9c0391082c3c691c35a2d",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2050,14 +2211,14 @@
         "propext"
       ],
       "evidenceCount": 480,
-      "evidenceHash": "ec1225d494180a9c57b39e1df49666090b76428a569b929a7db3bd5feb3b32df",
+      "evidenceHash": "c9f7e8b66b413927e900d7a95bf283fc3ebacd17c669fa88514e2fd4b6bfce8f",
       "formal": "conditional",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "The implication has no concrete instantiation. It requires strict extraction even for copied certificates, plus a trusted external record fixed for each auxiliary input.",
       "meaning": "A delivery outside the authorisation rule is bounded by adding extraction failure, the roster exception, the signature exception and the change in public output distribution. One extractor must satisfy all component bounds. Authorised positions cover strict quorum.",
-      "meaningHash": "6a8028720f35a37c4040560938906e2e68b086b268b534dd36e5102e0e355c89",
+      "meaningHash": "61da909bd7fe5d10a508dc50375b9b0741f59b54bd7506666ab4828258f7ab03",
       "question": "How do the assumptions on extraction, roster binding and actual returned signatures combine?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -2087,14 +2248,14 @@
         "propext"
       ],
       "evidenceCount": 511,
-      "evidenceHash": "436c35e141ad42e23d3020bb6740a0cc75137e5af675fd1f973eb648a1db6201",
+      "evidenceHash": "e45093e06ebd2d003616a366a08dc6b12ea7c865a8c594576ecb9e553c1aadac",
       "formal": "conditional",
       "history": [],
       "human": "pending",
       "implementation": "kernel",
       "limit": "This implication assumes the external signing and compromise records, the stake cap and the joint security premises. None is inferred from a bitmap or from a valid certificate alone.",
       "meaning": "Given the authorised record and lifetime limits, the selected positions outside the compromised set have recorded endorsements for this vote and hold strictly more than one third of total stake. The joint authorisation goal transfers its error bound to this statement.",
-      "meaningHash": "7e9b76b4c3628c2706fcc5089eba7c65d49d419e9fe2ac43f882677d285926ef",
+      "meaningHash": "983ba904d0db56db9cc3398b4c01db819b36336d03d81aa046ebc6a935046f53",
       "question": "How much selected stake lies outside a set of compromised keys with at most one third of all stake?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -2116,6 +2277,90 @@
         "hash"
       ]
     },
+    "THR-05": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 614,
+      "evidenceHash": "ddb33993aab04c700a0dd8944308428031848aebcb2dd22ec888f12faffd79b0",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "kernel",
+      "limit": "These equivalences require their premises. No deployed implementation, experiment semantics or security parameter is certified here. The verifier receives the public statement and compact certificate. Only the security experiment encodes and checks the extractor’s returned witness.",
+      "meaning": "Given the bounded format and correspondence on all representable buffers, the events agree exactly. Honest failure retains its full probability. A false statement has no accepted signed batch. The extractor must return an opening for exactly the claimed bytes, and the raw checker must accept that opening. Both directions hold in either model.",
+      "meaningHash": "12deef2d55a64c9018ed60cfd066d3f59d90b3f9434bf862f2057d0501bfd6b8",
+      "question": "Do both verifier implementations inherit the same completeness, computational, binding and strict knowledge goals?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.Execution.same_goals",
+        "FlatContract.Execution.Goals",
+        "FlatContract.Execution.accepted_iff",
+        "FlatContract.Execution.complete_iff",
+        "FlatContract.Execution.failure_mass",
+        "FlatContract.Execution.goals_iff",
+        "FlatContract.Execution.returned_iff",
+        "FlatContract.Execution.false_iff",
+        "FlatContract.Execution.unbound_iff",
+        "FlatContract.Execution.missing_iff",
+        "FlatContract.Opening.valid_iff",
+        "FlatContract.Opening.batch"
+      ],
+      "semanticCount": 447,
+      "title": "The same goals for Lean and Rust",
+      "trust": [
+        "caller",
+        "format",
+        "model",
+        "quantum",
+        "machine",
+        "signature",
+        "hash"
+      ]
+    },
+    "THR-06": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 557,
+      "evidenceHash": "d2467c3fffabe95e1436948fe3ae91d9c6b5047502540c5929765b1d87d1dda0",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "kernel",
+      "limit": "The external record and all four error terms still need justification. There is no probability bound for adaptive changes to the vote, roster or compromise set. This statement does not relax the requirement to verify the full public input.",
+      "meaning": "Matching the fixed vote, count and root leaves exactly one bitmap for those public bytes. Under the stronger joint bounds, the signing limit and the compromise assumption, an accepted delivery lacking the required endorsements has probability at most the sum of four error terms. This carries over to a conforming verifier on representable inputs.",
+      "meaningHash": "02b766928ae0a69c8f369072494cd41c311e50dcb815b3c188852030f9b4c1f0",
+      "question": "What would the stronger authorisation premise imply for a caller receiving the bitmap with a certificate?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.BitmapAuthorisation.implementation",
+        "FlatContract.BitmapAuthorisation.endorsements",
+        "FlatContract.BitmapAuthorisation.original",
+        "FlatContract.BitmapAuthorisation.fixed",
+        "FlatContract.SigningRecord.matching_iff",
+        "FlatContract.SigningRecord.bad_iff",
+        "FlatContract.SigningRecord.same_history"
+      ],
+      "semanticCount": 407,
+      "title": "Endorsements with a submitted bitmap",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "model",
+        "quantum",
+        "hash",
+        "format",
+        "machine"
+      ]
+    },
     "TRUST-01": {
       "area": "Trust",
       "axioms": [
@@ -2124,7 +2369,7 @@
         "propext"
       ],
       "evidenceCount": 304,
-      "evidenceHash": "3244994ed29646da583df1d6cee8ef5ff4c6316e439adbb522e83ceca70098f7",
+      "evidenceHash": "3ebb8d2301ec7156543f4cbee931adc680e1ed439045508b9df2b4a440726b73",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2156,7 +2401,7 @@
         "propext"
       ],
       "evidenceCount": 405,
-      "evidenceHash": "c239aeabd0b0412f8ced3fda17f78ca4f3079b8d00e2d40507dc99bb271bfef9",
+      "evidenceHash": "a86dec6e688fda3f85aa62ff798c838db8e836b61878b54222be4b55325b57c0",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2187,39 +2432,39 @@
   },
   "people": [],
   "scope": "Flat only. Recursion excluded.",
-  "source": "e49d95004b58711bf543f5fe9ed8feba89da274c",
+  "source": "29e0969f24a5a0004dae6370dcc731f01773fd20",
   "summary": {
     "coverage": {
       "adapt": 1046,
-      "compiler": 19,
-      "evidence": 880,
+      "compiler": 20,
+      "evidence": 913,
       "historical": 412,
-      "meaning": 680,
+      "meaning": 729,
       "reuse": 878,
-      "review": 256,
-      "support": 746
+      "review": 297,
+      "support": 788
     },
-    "distinct": 4917,
+    "distinct": 5083,
     "formal": {
-      "conditional": 7,
+      "conditional": 9,
       "definition": 8,
-      "open": 8,
-      "proved": 12
+      "open": 9,
+      "proved": 13
     },
     "human": {
-      "pending": 35
+      "pending": 39
     },
     "kinds": {
-      "ctor": 112,
-      "def": 1830,
-      "inductive": 83,
-      "recursor": 83,
-      "theorem": 2809
+      "ctor": 115,
+      "def": 1891,
+      "inductive": 86,
+      "recursor": 86,
+      "theorem": 2905
     },
-    "modules": 78
+    "modules": 82
   },
   "trust": {
-    "caller": "Consensus supplies the expected namespace, vote hash, height, round, ordered roster commitment, roster length and signer bitmap. The caller selects the enabled protocol and compares public inputs with that context.",
+    "caller": "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice.",
     "extraction": "Trust rustc to lower the source to MIR, Charon to produce LLBC and Aeneas to translate LLBC to Lean with loop conversion. The model depends on the specified slice and integer semantics. Native code generation, hardware, file adapters and the deployed verifier are outside this proof.",
     "format": "Config encodes all protocol parameters, version and profile. The proposed proof envelope is at most 1 MiB. Concrete transcript, parser, checks, enabled profiles and prover still require protocol design approval.",
     "foundation": "The official Lean kernel checks declarations and their imports. The allowed logical axioms are propositional extensionality, classical choice and quotient soundness. Declaration export, display, Git, dependency resolution and the review software need separate scrutiny.",
@@ -2229,7 +2474,7 @@
     "model": "The adversary, auxiliary inputs, allowed hash access, oracle implementations and extractor require independent semantics and resource accounting. A probability law describes measured outputs. It cannot certify a physical implementation or justify an ideal-to-concrete hash substitution.",
     "quantum": "The quantum model permits coherent hash queries and quantum auxiliary state within independently justified bounds. Signing and proving requests exchange classical bytes. Any extraction theorem must justify its operations on quantum state.",
     "signature": "The application uses the BLAKE3 variant in BLINCS specification revision 2026-12-10-r2, also called SLINCS-128 there. The one-billion-signature budget applies across replicas of each signing key. Authenticity requires a separate security argument, proper key generation, production randomness and key management.",
-    "testing": "Test keys and signed fixtures are deterministic public data. The batch reader, bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
+    "testing": "Test keys and signed fixtures are deterministic public data. The Lean batch decision begins at two byte arrays. The Rust bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
   },
   "version": 1
 }
