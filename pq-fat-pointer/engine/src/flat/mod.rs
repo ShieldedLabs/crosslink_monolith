@@ -361,11 +361,12 @@ fn prove_calls(
     let now = Instant::now();
     verify_at(&s, &proof, rate)?;
     eprintln!(
-        "signatures={} calls={} words={} bytes={} prep_s={:.4} commit_s={:.4} hash_s={:.4} links_s={:.4} open_s={:.4} prove_s={:.4} verify_ms={:.3}",
+        "signatures={} calls={} words={} bytes={} blake3_lanes={} prep_s={:.4} commit_s={:.4} hash_s={:.4} links_s={:.4} open_s={:.4} prove_s={:.4} verify_ms={:.3}",
         ctx.paths.len(),
         ctx.active(),
         shape.committed_len(),
         proof.len(),
+        proof_hash::lanes(),
         prepared.as_secs_f64(),
         (committed - prepared).as_secs_f64(),
         (hashed - committed).as_secs_f64(),

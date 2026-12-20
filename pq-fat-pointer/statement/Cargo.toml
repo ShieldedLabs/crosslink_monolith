@@ -6,9 +6,14 @@ publish = false
 
 [dependencies]
 pq-blincs = { path = "../blincs" }
-blake3 = { version = "1.8", features = ["pure"] }
+blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }
 bincode = "1.3"
+
+# Keep guest builds free of native assembly. Cargo unifies features, so
+# enabling "pure" for the host also disables the prover's NEON batch path.
+[target.'cfg(any(target_os = "zkvm", target_arch = "wasm32"))'.dependencies]
+blake3 = { version = "1.8", features = ["pure"] }
 
 [dev-dependencies]
 pq-blincs = { path = "../blincs", features = ["fixtures"] }
