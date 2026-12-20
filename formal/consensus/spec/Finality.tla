@@ -29,6 +29,31 @@ FinalizedPrefix(bestChain, fin) ==
 ReportsFinal(query, finalized, answer) ==
     (answer = "Finalized") <=> Contains(finalized, query)
 
+\* ## S2. Consensus results are independent of the node's local fin
+\*
+\* Compare two computations under the same network parameters. The input
+\* is the exact previous TFC for the next roster, or the exact PoW block
+\* for ledger validation. Its hash identifies its ancestry. Neither fin
+\* nor the local best tip is part of that input.
+SameConsensusInput(a, b) ==
+    /\ a.kind = b.kind
+    /\ a.input = b.input
+
+\* Compare all stages, since two different checks could still lead to
+\* the same final balance. This tests observable independence. A read of
+\* fin that never affects an output needs a separate code review.
+ConsensusIndependent(a, b) ==
+    SameConsensusInput(a, b) =>
+        CASE a.kind = "Roster" ->
+                 /\ a.snapshot = b.snapshot
+                 /\ a.stakes = b.stakes
+                 /\ a.eligible = b.eligible
+                 /\ a.voters = b.voters
+          [] a.kind = "Block" ->
+                 /\ a.rewards = b.rewards
+                 /\ a.actions = b.actions
+                 /\ a.withdrawals = b.withdrawals
+
 \* ## F2. Select a tip using the previous fin
 \*
 \* Compare the incumbent with one newly eligible chain. Both paths start

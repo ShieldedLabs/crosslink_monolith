@@ -96,6 +96,7 @@ def check(config):
     participation = ("B3", "B4")
     modules.update(dict.fromkeys(("C1", "C4"), "Ancestry.tla"))
     modules["S1"] = "BlockStatus.tla"
+    modules["S2"] = "Objective.tla"
     modules["C2"] = "Holdings.tla"
     modules["C3"] = "Agreement.tla"
     modules["L4"] = "Batch.tla"
@@ -112,7 +113,8 @@ def check(config):
     )
     print(result.stdout)
     case = config.removeprefix(rule)
-    if case in ("Mixed", "Strict", "Latest", "Shallow", "CopyDecision", "Rank", "Taller", "ClearPointer", "Repeat",
+    if case in ("Roster", "Rewards", "Actions", "Withdrawal",
+                "Mixed", "Strict", "Latest", "Shallow", "CopyDecision", "Rank", "Taller", "ClearPointer", "Repeat",
                 "Null", "Regress", "Offer", "Citation", "Marker", "Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
                 "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task", "LostRecord", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
@@ -122,7 +124,7 @@ def check(config):
         # TLC 2.19 exit 12 is an invariant violation. A parser error or a
         # different failing invariant must never count as a successful control.
         # Some models enumerate complete observations as initial states.
-        suffix = " by the initial state:" if rule in ("B2", "C2", "S1") else "."
+        suffix = " by the initial state:" if rule in ("B2", "C2", "S1", "S2") else "."
         return result.returncode == 12 and f"Invariant {rule} is violated{suffix}" in result.stdout
     if result.returncode or "Model checking completed. No error has been found." not in result.stdout:
         return False
@@ -133,6 +135,10 @@ def check(config):
         for step in [("G", "X", "X"), ("G", "Y", "H"), ("H", "G", "H"), ("H", "B", "H")]:
             if step not in steps:
                 raise ValueError(f"Missing B2 induction step: {step}")
+    elif rule == "S2":
+        # All pairs of distinct markers, both snapshots and all three citations.
+        if len(string_states(dump)) != 3 * 2 * 2 * 3:
+            raise ValueError("Missing S2 comparison")
     elif rule == "S1":
         # Both branches, every fin position (including absent), all seven queries.
         if len(string_states(dump)) != 2 * 5 * 7:

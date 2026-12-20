@@ -103,21 +103,24 @@ def check_decisions():
     reject([dict(empty, used=[])], "Deciding without any voters")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--node", action="store_true", help="also run and replay Zebra scenarios")
-    args = parser.parse_args()
+def models():
     for module, states in STATES.items():
         config = "S2RosterBaseline" if module == "RosterSource" else module
         expect(tlc(MODEL / f"{module}.tla", MODEL / f"{config}.cfg", SPEC), module, states=states)
     for fault in FAULTS:
         expect(tlc(MODEL / "RosterSource.tla", MODEL / f"S2Roster{fault}.cfg", SPEC),
                fault, violation="S2Roster")
-    if args.node:
-        check_pair()
-        check_frozen()
-        check_decisions()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--node", action="store_true", help="also run and replay Zebra scenarios")
+    mode.add_argument("--node-only", action="store_true", help="skip the bounded models")
+    args = parser.parse_args()
+    if not args.node_only:
+        models()
+    if args.node or args.node_only:
+        check_pair()
+        check_frozen()
+        check_decisions()

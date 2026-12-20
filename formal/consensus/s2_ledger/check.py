@@ -122,6 +122,9 @@ def actions():
 
     fault("Fresh bond unbonds", "Unbond", lambda r: r["height"] == r["bond"]["created"])
     fault("Conversion overdraw", "Convert", lambda r: r["action"]["amount"] > r["bank"])
+    fault("Convert a terminated finalizer's later credit", "Convert",
+          lambda r: r["terminated"] and not r["accepted"] and r["bond"]["state"] == "Missing"
+          and 0 < r["action"]["amount"] <= r["bank"])
     fault("Ignore previous retarget", "Retarget", lambda r: r["action"]["spends"] != r["bond"]["tx"])
     fault("Ignore source", "Retarget", lambda r: r["action"]["source"] != r["bond"]["target"]
           and r["action"]["spends"] == r["bond"]["tx"])
@@ -194,10 +197,23 @@ def rewards():
     fault("Missing lockbox pool balance", dict(upgrade, after=[*upgrade["after"][:2], wide(0)]))
 
 
+def models():
+    for name, states in (("Withdrawal", 1080), ("Actions", 6400), ("SlashWindow", 18108)):
+        path = HERE / "models" / name
+        expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *STAKING), name, states=states)
+    path = HERE / "models/Distribution"
+    expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), SPEC / "Rewards.tla"),
+           "S2 distribution", states=3888)
+    trace = HERE / "traces"
+    expect(tlc(trace / "Arithmetic.tla", trace / "Arithmetic.cfg", trace / "Wide.tla",
+               records=list(map(tla, arithmetic()))), "Wide arithmetic", states=100)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--node", action="store_true", help="also run and replay Zebra scenarios")
+    mode.add_argument("--node-only", action="store_true", help="skip the bounded models")
     mode.add_argument("--replay", nargs=2, type=Path, metavar=("STAKING_TRACE", "BFT_FINALITY_TRACE"),
                       help="check ledger effects, actions and burns from a complete capture")
     args = parser.parse_args()
@@ -210,16 +226,9 @@ def main():
             replay("Actions", checks, "Observed actions")
         replay("Rewards", reward_rows(ledger), "Observed issuance")
         return
-    for name, states in (("Withdrawal", 1080), ("Actions", 6400), ("SlashWindow", 18108)):
-        path = HERE / "models" / name
-        expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), *STAKING), name, states=states)
-    path = HERE / "models/Distribution"
-    expect(tlc(path.with_suffix(".tla"), path.with_suffix(".cfg"), SPEC / "Rewards.tla"),
-           "S2 distribution", states=3888)
-    trace = HERE / "traces"
-    expect(tlc(trace / "Arithmetic.tla", trace / "Arithmetic.cfg", trace / "Wide.tla",
-               records=list(map(tla, arithmetic()))), "Wide arithmetic", states=100)
-    if args.node:
+    if not args.node_only:
+        models()
+    if args.node or args.node_only:
         withdrawals()
         actions()
         rewards()

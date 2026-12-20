@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
 FINALITY_RULES = {
+    "FC-S019": "S2",
     "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4", "FC-S012": "R1",
     "FC-S013": "L4", "FC-S014": "C1", "FC-S015": "C4", "FC-S016": "C3", "FC-S017": "C2", "FC-S018": "S1",
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
@@ -51,7 +52,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("S1", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
+    if FORK_RULES.get(property_id) in ("S1", "S2", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
 
@@ -402,11 +403,11 @@ def fingerprint():
                "librustzcash/zcash_primitives/src/bft.rs",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
                "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
-    draft = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
-    paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, draft)
+    drafts = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-"
+    paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, drafts + "*.md")
     digest = hashlib.sha256()
     for path in sorted(paths.splitlines()):
-        if (ROOT / path).is_file() and (path == draft or Path(path).suffix != ".md"):
+        if (ROOT / path).is_file() and (path.startswith(drafts) or Path(path).suffix != ".md"):
             digest.update(path.encode() + b"\0")
             digest.update(hashlib.sha256((ROOT / path).read_bytes()).digest())
     return digest.hexdigest()
@@ -462,6 +463,8 @@ def execute(tier, property_id="NET-S001"):
             run_activation_checks(directory, run, out, rows, tier)
         elif rule == "S1":
             run_status_checks(directory, run, out, rows, tier)
+        elif rule == "S2":
+            run_objective_checks(directory, run, out, tier)
         elif rule in ("C2", "C3"):
             run_agreement_checks(directory, run, out, rows, tier, rule)
         elif rule in ("C1", "C4"):
@@ -517,6 +520,7 @@ def run_fork_choice(prop, run, out):
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "S2": "Compare consensus results with different local markers",
                      "S1": "Check status on both PoW branches at every marker height",
                      "C1": "Check TFC citations along one PoW chain",
                      "C2": "Compare L1 updates with different held TFCs",
@@ -531,6 +535,10 @@ def run_fork_choice(prop, run, out):
                      "Decision": "Check decision independence on both branches",
                      "L3": "Check L3 through activation and reorganization"}.get(
                          rule, f"Check {rule} across all arrival orders"),
+        "Roster": "Detect a roster drawn from fin",
+        "Actions": "Detect action validation against fin",
+        "Withdrawal": "Detect a withdrawal using the local marker",
+        "Rewards": "Detect withholding rewards before local finality",
         "Early": "Detect finality before activation" if rule == "L3" else "Detect publication before storage",
         "WaitForTFC": "Detect waiting for a cited TFC at activation",
         "WrongBranch": "Detect a roster block from another chain",
@@ -586,6 +594,26 @@ def run_fork_choice(prop, run, out):
     for file in group["configs"]:
         name = Path(file).stem
         run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
+
+
+def run_objective_checks(directory, run, out, tier):
+    if tier in ("extensive", "all"):
+        run("Extensive", "S2 comparison premises and individual output fields",
+            PYTHON + ["-m", "unittest", "-v", "test_objective"], directory / "traces", require="OK")
+    for suite, label in (("s2_roster", "Roster"), ("s2_ledger", "Ledger")):
+        folder = ROOT / "formal/consensus" / suite
+        if tier in ("fast", "all"):
+            run("Fast", f"{label} models", PYTHON + [folder / "check.py"])
+        if tier in ("extensive", "all"):
+            run("Extensive", f"{label} trace contracts and controls",
+                PYTHON + ["-m", "unittest", "discover", "-v", "-s", "traces"], folder, require="OK")
+        if tier in ("medium", "all"):
+            run("Medium", f"{label} node replay and mutations",
+                PYTHON + [folder / "check.py", "--node-only"])
+    if tier in ("medium", "all"):
+        run("Medium", "TLC S2 paired node replay and four output mutations",
+            PYTHON + [directory / "traces/objective.py", "--capture", out / "pairs"],
+            require="S2 paired TFC and PoW inputs:")
 
 
 def run_status_checks(directory, run, out, rows, tier):

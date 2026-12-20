@@ -19,8 +19,23 @@
 | FC-S016 · C3 | [PowProtectsFinality][spec] | Can conflicting TFCs break finality if PoW prefixes agree? |
 | FC-S015 · C4 | [SnapshotsOnOnePath][spec] | Do the snapshots of one BFT chain follow one PoW path? |
 | FC-S018 · S1 | [ReportsFinal][spec] | Does a final status name precisely the prefix ending at fin? |
+| FC-S019 · S2 | [ConsensusIndependent][spec] | Can local fin change a roster or a ledger result? |
 
-## Roster source (S2 clause 1 candidate)
+## Consensus independence
+
+Compare two runs of the node with different local markers immediately before the same
+decision or block admission. One pair changes the citation on a temporary branch. Both
+nodes then select the same tip and apply the same TFC from a sibling branch. The other
+pair admits the same withdrawal block on different local best chains. Replay compares
+the roster, rewards, staking results and withdrawal reads. It rejects mismatched inputs
+and identical markers. Matching outputs alone cannot rule out an unused read of `fin`
+or an error common to both nodes, so the suite also runs the clause checks below.
+
+To replay the four captures from a medium or full run, pass the `pairs` directory inside
+the reported output directory to `python3 -B formal/fork_choice/traces/objective.py`.
+Keep these local traces private.
+
+## Roster source (S2 clause 1)
 
 At BFT height H, [RosterSource](../consensus/spec/Roster.tla) takes positive stakes from the
 exact PoW snapshot named by the TFC at H-1. If nobody has stake, carry the previous stakes
@@ -64,7 +79,7 @@ Replay trusts the post-block balances, raw key ordering and configured schedule.
 history with unavailable balances, it checks only carry-forward. A successful manual replay
 checks supplied observations. It cannot establish that a missing engine sample was unchanged.
 
-## Ledger state (S2 clauses 2–4, candidates)
+## Ledger state (S2 clauses 2–4)
 
 | Human review | What to check |
 | --- | --- |
@@ -96,8 +111,9 @@ only arithmetic in reward replay to fit real balances and products into TLC. Pyt
 proposed quotients and residual payments. TLC verifies the division bounds, recipients,
 credits and pool totals. Before FeaturenetUpgrade1 it checks issuance and conservation only.
 The harness supplies a typed slash schedule on a short calendar to exercise burns while
-regtest still pays rewards. Passing scenarios do not cover conversions of post-burn credits
-by terminated keys ([BB5 and LC5](https://github.com/ShieldedLabs/crosslink_monolith/issues/297)).
+regtest still pays rewards. A terminated key receives a later commission but cannot convert
+it ([BB5 and LC5](https://github.com/ShieldedLabs/crosslink_monolith/issues/297)). This
+scenario starts at genesis. Upgrading an existing database needs separate coverage.
 
 ## Tenderlink voting (candidates)
 

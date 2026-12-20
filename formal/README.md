@@ -3,7 +3,7 @@
 ## Consensus specification
 
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,
-L1–L4, B1–B4, R1, C1–C4 and S1.
+L1–L4, B1–B4, R1, C1–C4 and S1–S2.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
 
@@ -136,6 +136,7 @@ FC-S011 check B1 through B4 respectively. FC-S012 checks R1 and FC-S013 checks L
 FC-S014 and FC-S015 check C1 and C4 in opposite directions.
 FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
 tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
+FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -157,6 +158,7 @@ python3 -B formal/tools/verify.py --property FC-S015 --strict
 python3 -B formal/tools/verify.py --property FC-S016 --strict
 python3 -B formal/tools/verify.py --property FC-S017 --strict
 python3 -B formal/tools/verify.py --property FC-S018 --strict
+python3 -B formal/tools/verify.py --property FC-S019 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
@@ -263,6 +265,10 @@ isolated Zebra runs with conflicting TFCs.
 For [S1](fork_choice/README.md#block-status-and-local-finality), `fast` checks both PoW
 branches, unknown blocks and each marker height. The `extensive` tier mutates answers.
 The `medium` tier joins Zebra's status responses to the writer's ancestry trace.
+
+For [S2](fork_choice/README.md#consensus-independence), `fast` compares pairs of markers
+and runs the roster and ledger models. The `medium` tier replays fresh node traces and
+checks mutations. The `extensive` tier tests the trace contracts and pairing assumptions.
 
 The table below covers
 [NET-S001](../zebra-crosslink/peer-networking/formal/seed_networking/README.md)

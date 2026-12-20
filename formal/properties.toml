@@ -1566,6 +1566,131 @@ inspect = ["Status replay#status_rows", "Status replay#status_contract",
 "Status probe" = "zebra-crosslink/network-trace/src/status.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
+[[property]]
+id = "FC-S019"
+title = "Consensus is independent of local finality"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule S2. Consensus must use objective chain data. The previous TFC determines the
+snapshot for the next roster. Each PoW block pays rewards and validates staking
+actions on its own branch. A withdrawal uses the parent chain’s finality candidate.
+Changing the node’s local fin must never change any of these results."""
+assumptions = [
+    "The paired nodes use the same network parameters. A hash identifies the entire TFC or block and its ancestry.",
+    "The captures start at genesis. The harness supplies authorized staking actions and valid transaction amounts.",
+]
+proof = """
+Compare two local markers for the same consensus input. Replay one paired roster
+and eleven paired block admissions, including two bond creations and a withdrawal.
+Check the four clauses separately against the roster and ledger specifications to
+detect cases where both nodes agree on a wrong result."""
+limitation = """
+Output equality cannot detect an unused read of fin. The pairs cover successful
+admissions. Separate scenarios cover rejections, slash burns and stalls. The v2
+node has no hot-key rotation. Legacy payouts have conservation checks only."""
+[property.rule]
+id = "S2"
+kind = "invariant"
+depends_on = ["B1", "L1"]
+assumes = ["ValidPaths"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["ConsensusIndependent"]
+definitions = ["SameConsensusInput"]
+
+[property.correspondence.model]
+title = "Two local markers and one consensus input"
+origin = "Trailing Finality draft ZIP"
+model = "models/Objective.tla"
+configs = ["models/S2Baseline.cfg", "models/S2Roster.cfg", "models/S2Rewards.cfg",
+           "models/S2Actions.cfg", "models/S2Withdrawal.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S019-C01"
+kind = "behaviour"
+invariant = "S2"
+claim = """
+Compare each pair of distinct markers, including an unset marker, across two
+snapshots and three parent citations. Substitute fin in each of the four clauses."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Paired Zebra runs"
+origin = "Existing code"
+model = "traces/ObjectiveReplay.tla"
+configs = ["traces/S2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C02"
+kind = "behaviour"
+invariant = "ObservedS2"
+claim = """
+Match the same TFC and blocks across runs with different pre-update markers.
+Compare exact keys, weights, actions, withdrawal reads, rewards and resulting balances."""
+inspect = ["Pairing#compare", "Pairing#roster_view", "Pairing#block_view",
+           "Scenario#roster_source_scene", "Scenario#crosslink_withdrawal_uses_its_own_parent"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C03"
+kind = "manual"
+claim = """
+S2.1. Check the link from the previous TFC to its snapshot’s positive stakes,
+carry-forward, slash exclusions, cap, tie order and the frozen voter list."""
+inspect = ["Roster spec", "Roster replay", "Roster checks#check_frozen",
+           "BFT host#snapshot_roster", "BFT host#roster_for_bft_height"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C04"
+kind = "manual"
+claim = """
+S2.2. Check the subsidy split and both allocations on the same post-action
+balances, including blocks admitted while BFT is stalled."""
+inspect = ["Rewards spec", "Rewards replay", "Ledger checks#rewards", "Probe#after_rewards"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C05"
+kind = "manual"
+claim = """
+S2.3. Follow each block’s own parent and apply slash burns before the first
+action. Verify the ordering of earlier actions, rejections and later rewards."""
+inspect = ["Staking spec", "Action replay", "Slashing spec", "Ledger adapter#ledger_rows",
+           "Ledger checks#actions", "Validation#validate_delegation_bonds"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C06"
+kind = "manual"
+claim = """
+S2.4. L1 supplies the candidate calculation only. Check the strict withdrawal
+boundary on the parent path, including the same transaction on two branches."""
+inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
+           "Validation#chain_finalized_height", "Validation#validate_withdrawal_finality"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
+"Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Pairing" = "formal/fork_choice/traces/objective.py"
+"Roster spec" = "formal/consensus/spec/Roster.tla"
+"Roster checks" = "formal/consensus/s2_roster/check.py"
+"Roster replay" = "formal/consensus/s2_roster/traces/RosterReplay.tla"
+"Staking spec" = "formal/consensus/spec/Staking.tla"
+"Slashing spec" = "formal/consensus/spec/Slashing.tla"
+"Rewards spec" = "formal/consensus/spec/Rewards.tla"
+"Rewards replay" = "formal/consensus/s2_ledger/traces/RewardsReplay.tla"
+"Action replay" = "formal/consensus/s2_ledger/traces/ActionsReplay.tla"
+"Withdrawal replay" = "formal/consensus/s2_ledger/traces/WithdrawalReplay.tla"
+"Ledger adapter" = "formal/consensus/s2_ledger/traces/actions.py"
+"Ledger checks" = "formal/consensus/s2_ledger/check.py"
+"BFT host" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Probe" = "zebra-crosslink/zebra-state/src/service/staking_trace.rs"
+"Validation" = "zebra-crosslink/zebra-state/src/service/check/delegation.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
 [[candidate]]
@@ -2427,59 +2552,6 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = "Calls emit the expected events in order with correct fields."
-
-[[candidate]]
-id = "P-111"
-category = "Membership"
-title = "S2 · BFT roster source"
-origin = "Trailing Finality draft ZIP"
-requirement = """
-For BFT height H, use only finalizers with positive stake at the exact PoW
-snapshot named by the TFC at H−1. If nobody has stake, carry forward the previous
-stakes unchanged. Without previous stakes, height 1 has no voting roster.
-A missing aggregate cannot authorize a new height.
-Exclude each finalizer named by a slash fork starting at its BFT certificate
-height. The exclusion ends when the previous TFC's snapshot reaches the fork's
-PoW activation height. A PoW-only fork never excludes voters.
-Rank eligible finalizers by descending stake, then descending big-endian key.
-Take the first ROSTER_SIZE or all if fewer qualify. Keep these voters and
-weights fixed until the next decision. An empty roster has no quorum.
-Hot-key rotation timing is modelled separately from the version 2 node."""
-source = "formal/consensus/spec/Roster.tla"
-
-[[candidate]]
-id = "P-112"
-category = "Validation"
-title = "S2 · Withdrawal finality"
-origin = "Trailing Finality draft ZIP"
-requirement = """
-A withdrawal must extend a tip that cites a TFC and whose finality candidate
-is strictly above the bond's unbonding height. Neither the withdrawal block's
-own citation nor the node's local fin can satisfy this requirement (WD5)."""
-source = "formal/consensus/spec/Staking.tla"
-
-[[candidate]]
-id = "P-113"
-category = "Validation"
-title = "S2 · Staking actions on each branch"
-origin = "Trailing Finality draft ZIP"
-requirement = """
-Judge each action on its own parent chain after any slash burns and the earlier
-transactions of this block. An action cannot spend a later reward. A reorg
-must discard the removed branch's actions and restore the replacement's ledger."""
-source = "formal/consensus/spec/Staking.tla"
-
-[[candidate]]
-id = "P-114"
-category = "Safety"
-title = "S2 · Rewards independent of local finality"
-origin = "Trailing Finality draft ZIP"
-requirement = """
-Every PoW block pays from its own post-action balances and subsidy schedule.
-Neither the voting roster, citations nor local fin determine the payout.
-Divide the bond and commission pools before crediting either. Empty pools
-of recipients leave their share unissued."""
-source = "formal/consensus/spec/Rewards.tla"
 
 [[candidate]]
 id = "P-115"
