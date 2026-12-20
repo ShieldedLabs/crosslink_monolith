@@ -1479,20 +1479,29 @@ impl Network {
                         .iter()
                         .position(|m| m.public_key == public.0)
                     {
-                        // One authenticated session per roster identity. A
-                        // second connection cannot multiply source priority.
-                        if self
+                        if self.peers[index].public.is_some_and(|old| old != public) {
+                            continue;
+                        }
+                        // The handshake hash is shared by both endpoints. Pick
+                        // the same session even when their hellos arrive in
+                        // opposite orders after simultaneous dials.
+                        if let Some(old) = self
                             .peers
                             .iter()
                             .enumerate()
-                            .any(|(i, p)| i != index && p.member == Some(member as u32))
+                            .position(|(i, p)| i != index && p.member == Some(member as u32))
                         {
-                            continue;
+                            if self.peers[old].handshake <= self.peers[index].handshake {
+                                continue;
+                            }
+                            self.peers[old].member = None;
+                            self.peers[old].public = None;
+                            self.peers[old].last_sequence = None;
+                            self.peers[old].discard_pending(&mut self.rx_usage, config.metrics.as_deref());
+                            self.receiver.remove(member as u32);
+                            self.responder.remove(member as u32);
                         }
                         let peer = &mut self.peers[index];
-                        if peer.public.is_some_and(|old| old != public) {
-                            continue;
-                        }
                         peer.public = Some(public);
                         peer.member = Some(member as u32);
                         outcome.processed = true;
@@ -2907,6 +2916,50 @@ mod tests {
         assert!(total.messages <= network.rx_limit.messages);
         assert!(total.bytes <= network.rx_limit.bytes);
         total
+    }
+
+    #[test]
+    fn crossed_dials_select_the_same_session_in_either_hello_order() {
+        for order in [[0, 1], [1, 0]] {
+            let (config, _, mut engine, mut events, mut network) = metrics_fixture();
+            let local = config.initial_roster[0].pub_key;
+            let remote = SigningKey::from([2; 32]);
+            let mut deliver = |net: &mut Network, i: usize, message| {
+                let key = net.peers[i].address.connection_key();
+                net.pull.received_unreliable_messages.push_back((key, message));
+                net.receive(&mut engine, &config, &mut events, local, 0).unwrap();
+            };
+            let hashes = [network.peers[0].handshake, network.peers[1].handshake];
+            let hello = |i: usize| hello_packet(&remote, &hashes[i]);
+            let [a, b] = order;
+            deliver(&mut network, a, hello(a));
+            let first = network.peers[a].generation;
+            // A hello bound to another session must never displace a valid one.
+            deliver(&mut network, b, hello(a));
+            assert_eq!(network.peers[a].member, Some(1));
+            assert_eq!(network.peers[b].member, None);
+            deliver(&mut network, b, hello(b));
+            assert_eq!(network.peers[0].member, Some(1));
+            assert_eq!(network.peers[1].member, None);
+            assert_eq!(network.peer_info().len(), 1);
+            let selected = network.peers[0].generation;
+            if a == 1 {
+                assert_ne!(selected, first);
+            } else {
+                assert_eq!(selected, first);
+            }
+            for i in [1, 0, 1] {
+                deliver(&mut network, i, hello(i));
+            }
+            assert_eq!(network.peers[0].generation, selected);
+            // When the winner disappears a fresh hello on the survivor can
+            // make progress, even if that session was discovered first.
+            network.pull.current_connections.retain(|(_, hash)| hash[0] == 2);
+            network.sessions(&config, 1).unwrap();
+            deliver(&mut network, 0, hello(1));
+            assert_eq!(network.peers[0].member, Some(1));
+            assert!(network.peers[0].generation > selected);
+        }
     }
 
     #[test]

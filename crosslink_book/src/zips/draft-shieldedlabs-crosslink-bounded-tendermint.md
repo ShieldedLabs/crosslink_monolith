@@ -548,10 +548,12 @@ $K_i$:
 
 A receiver ignores a hello whose signature does not verify, whose key is its own, or whose key is
 not a member of the voting roster, and ignores every BFT message from a connection that has not sent
-an acceptable hello. It accepts one connection per roster key and ignores a second. A finalizer
+an acceptable hello. When several connections prove the same roster key, it uses the one with the
+lexicographically smallest handshake hash and ignores BFT messages on the others. A finalizer
 sends its hello on each new connection and again from time to time. It sends BFT messages to proved
 roster peers, SHOULD hold connections to as many roster members as it can, and counts a vote
-whenever its signature verifies, whichever peer sent it. A finalizer that wants its address hidden
+whenever its signature verifies, whichever proved roster peer sent it on its selected connection.
+A finalizer that wants its address hidden
 from the public network SHOULD connect to the network through a relay it controls.
 
 TODO: The context string of the hello signature.
