@@ -33,4 +33,21 @@ def decisions(report: dict, source: Path = SOURCE) -> list[dict]:
     missing = {key for key, p in report["packets"].items() if p["formal"] == "open"} - referenced
     if not result or missing:
         raise ValueError(f"Open goals missing from the design brief {sorted(missing)}")
+    # Keep the open goals prominent and put every other review question
+    # in exactly one reading path alongside them. The first primary code
+    # is stable when the prose of the decision changes.
+    start = text.index("## Complete reading order")
+    stop = text.index("## Assumptions to challenge", start)
+    table = [row for row in text[start:stop].splitlines() if row.startswith("|")]
+    if table[:2] != ["| First question | Supporting questions |", "| --- | --- |"]:
+        raise ValueError("Missing reading order headers")
+    ordered = []
+    for item, row in zip(result, table[2:], strict=True):
+        first, support = row.strip("|").split(" | ")
+        if first.strip() != item["codes"][0]:
+            raise ValueError("Mismatched reading order for " + first.strip())
+        item["support"] = support.split()
+        ordered.extend([*item["codes"], *item["support"]])
+    if len(ordered) != len(set(ordered)) or set(ordered) != report["packets"].keys():
+        raise ValueError("Reading order must include every question exactly once")
     return result

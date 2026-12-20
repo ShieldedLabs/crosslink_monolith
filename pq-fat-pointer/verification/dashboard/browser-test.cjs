@@ -19,7 +19,8 @@ const questions = Object.keys(reg.packets);
 const boundariesExpected = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).separation.entries
   .map(row=>row.name).sort();
 for (const must of ["Admission.agree","Blake3Agreement.keyed","Blake3Agreement.derive",
-                    "Blake3Agreement.gates","FlatSpec.ValidFatPointer"]) {
+                    "Blake3Agreement.gates","FlatSpec.ValidFatPointer","FlatContract.Caller.read",
+                    "RustPilot.execute","Admission.execute_agrees","WotsAgreement.matches_iff"]) {
   assert.ok(boundariesExpected.includes(must), "omitted dependency evidence for "+must);
 }
 const registerHash=createHash("sha256").update(fs.readFileSync(path.join(folder,"register.json"))).digest("hex");
@@ -95,8 +96,16 @@ const server = http.createServer((req,res) => {
     await page.locator(".actions .button").click();
     await page.waitForSelector(".decisions");
     const links=await page.locator(".decisions li a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
-    assert.deepEqual(links,JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).decisions.flatMap(d=>d.codes));
-    for (const key of questions.filter(id=>reg.packets[id].formal==="open")) assert.ok(links.includes(key));
+    const agenda = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).decisions;
+    assert.deepEqual(links,agenda.flatMap(d=>d.codes.concat(d.support)));
+    assert.deepEqual([...links].sort(),[...questions].sort());
+    const primary=await page.locator(".decisions li>div>a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
+    const files=fs.readdirSync(folder).filter(name=>name.endsWith(".zip"));
+    assert.equal(files.length,1);
+    const offlineRequest=page.waitForEvent("download");
+    await page.click(".brief a.offline");
+    assert.deepEqual(fs.readFileSync(await (await offlineRequest).path()),fs.readFileSync(path.join(folder,files[0])));
+    for (const key of questions.filter(id=>reg.packets[id].formal==="open")) assert.ok(primary.includes(key));
     await page.locator('.brief .next a[href="#questions"]').click();
     await page.waitForSelector("#filters");
     await allQuestions(questions);
@@ -236,6 +245,10 @@ const server = http.createServer((req,res) => {
     const cases=caseBytes.toString().trimEnd().split("\n").slice(1).map(line=>line.split("\t"));
     assert.equal(cases.length,reg.checked.admission[0]+reg.checked.raw[0]);
     await show("#evidence",".independence");
+    const cargo=page.waitForEvent("download");
+    await page.locator('a[download][href="engine-dependencies.tsv"]').click();
+    assert.deepEqual(fs.readFileSync(await (await cargo).path()),
+                     fs.readFileSync(path.join(folder,"engine-dependencies.tsv")));
     await page.click('a[href="#examples"]');
     await page.waitForSelector(".example");
     assert.equal(await page.getAttribute("#sections [aria-current]","href"),"#evidence");
@@ -250,6 +263,18 @@ const server = http.createServer((req,res) => {
     }
     assert.deepEqual(visited.sort(),cases.map(([kind,label])=>
       (kind==="vote" ? "Raw vote " : "Roster admission ")+label).sort());
+    await page.selectOption("[name=scope]","vote");
+    const rejectedLater = cases.filter(c=>c[0]==="vote" && c[9]==="eligible" && c[6]==="reject").length;
+    assert.ok(rejectedLater>0);
+    await page.selectOption("[name=trace]","later");
+    assert.ok((await page.textContent("#matches")).endsWith(rejectedLater+" cases"));
+    await page.selectOption("[name=trace]","screen");
+    assert.equal(await page.locator(".example").count(),cases.filter(c=>c[0]==="vote" && c[9]==="reject").length);
+    await page.selectOption("[name=scope]","admission");
+    await page.selectOption("[name=trace]","direct");
+    assert.ok((await page.textContent("#matches")).endsWith("of "+reg.checked.direct[0]+" cases"));
+    await page.selectOption("[name=trace]","skipped");
+    assert.equal(await page.locator(".example").count(),reg.checked.admission[0]-reg.checked.direct[0]);
     await page.selectOption("[name=scope]","vote");
     await page.selectOption("[name=trace]","yes");
     assert.equal(await page.locator(".example").count(),reg.checked.traced);
@@ -266,6 +291,9 @@ const server = http.createServer((req,res) => {
       await found.locator("summary").click();
       const results=await found.locator("dd").allTextContents();
       assert.deepEqual(results.slice(0,3),row.slice(6,9));
+      assert.equal(results[3],row[9]==="eligible" ? "Eligible" : "Rejected");
+      assert.equal(results[4],row[0]==="admission" ? (row[10]==="skipped" ? "No direct run" : row[10])
+        : (row[11]==="yes" ? "Compared" : "Outside this case"));
       assert.deepEqual(results.slice(-2),row.slice(4,6));
     }
     await page.click("#clear");
@@ -286,6 +314,16 @@ const server = http.createServer((req,res) => {
         ["#evidence",".detail .note","evidence"]
       ]) {
         await show(route,sel);
+        if (label==="decision") {
+          const supports = page.locator(".decisions details");
+          for (const item of await supports.all()) {
+            await item.locator("summary").click();
+            await item.locator("a").first().waitFor();
+            await width("supporting questions "+n);
+            await item.locator("summary").click();
+          }
+          await page.evaluate(()=>window.scrollTo(0,0));
+        }
         if (label==="examples") {
           const download = page.locator('.page-heading a[download]');
           assert.equal(await download.evaluate(a=>{

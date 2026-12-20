@@ -15,7 +15,7 @@ from register.capture import ROOT, sha
 from register.core import Index
 from register import examples
 
-from . import brief, checksums, separation, worksheets
+from . import brief, checksums, engine, offline, separation, worksheets
 
 
 class StaticLinks(HTMLParser):
@@ -156,6 +156,9 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
         raise ValueError("Local and public registers differ")
     checksums.verify(out)
     examples.confirm((out / examples.FILE).read_bytes(), report["checked"]["examplesDigest"])
+    engine.check()
+    if (out / engine.FILE).read_bytes() != engine.TABLE.read_bytes():
+        raise ValueError("Published dependency table differs from the engine graph")
     check_page(out)
     revision = worksheets.review_pin()
     if (out / "index.html").read_text().count(f'<meta name="review-revision" content="{revision}">') != 1:
@@ -164,6 +167,7 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
     topics = json.loads((out / "names.json").read_text())
     if topics["decisions"] != brief.decisions(report):
         raise ValueError("Public design decisions differ from the review brief")
+    offline.check(out, report, topics["decisions"], revision)
     if topics["separation"] != separation.review(index):
         raise ValueError("Dependency boundary report differs from the checked definitions")
     for name, row in index.items():
@@ -174,7 +178,7 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
     check_terms(out, index, mapping)
     for file in out.rglob("*"):
         if file.is_symlink() or (file.is_file() and file.suffix not in
-                               {".js", ".css", ".html", ".svg", ".json", ".tsv", ".txt"}):
+                               {".js", ".css", ".html", ".svg", ".json", ".tsv", ".txt", ".zip"}):
             raise ValueError("Unexpected published file " + str(file))
         if file.is_file() and any(mark in file.read_bytes()
                                   for mark in (b"/home/di/", b"/tmp/blincs-", b"file:///")):

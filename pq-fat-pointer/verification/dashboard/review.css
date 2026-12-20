@@ -377,6 +377,9 @@ footer { background: var(--ink); color: white; }
 .expression .constructor>.codeblock { margin-top: .5rem; }
 
 .example-list { border-top: 1px solid var(--line); }
+.example-guide { display: grid; grid-template-columns: 1fr 1fr; gap: 1.7rem; margin-bottom: 1.8rem; }
+.example-guide p { margin: 0; padding: 0 0 0 1rem; border-left: 2px solid var(--line); color: var(--muted); }
+.example-guide strong { color: var(--ink); }
 .example { padding: 0; margin: 0; }
 .example summary { display: flex; gap: .8rem; align-items: baseline; padding: .9rem .8rem; }
 .example summary::before { content: "＋"; color: var(--green); font-weight: 650; }
@@ -394,6 +397,7 @@ footer { background: var(--ink); color: white; }
 .example[open] dd code { overflow-wrap: anywhere; }
 .independence h2 { margin-top: 2.1rem; }
 @media (max-width: 860px) {
+  .example-guide { grid-template-columns: minmax(0,1fr); gap: 1rem; }
   .example-grid { grid-template-columns: minmax(0,1fr) auto; }
   .example-grid strong { grid-column: 2; grid-row: 1; }
   .example-grid span { grid-row: 2; }
@@ -419,7 +423,12 @@ footer { background: var(--ink); color: white; }
   color: var(--ink); align-items: center; padding: .78rem .96rem;
 }
 .decisions li a:hover { background: var(--light); }
-.decisions li a+a { border-top: 1px solid var(--line); }
+.decisions li a+a, .decisions li details, .decisions li details a { border-top: 1px solid var(--line); }
+.decisions li details { margin: 0; padding: 0; border-bottom: none; }
+.decisions li details summary { padding: .72rem .96rem; font-size: .96rem; color: var(--green); }
+.decisions li details[open] summary { background: var(--light); }
+.offline { font-weight: 650; }
+.example-guide + .filters { margin-top: .4rem; }
 .decisions li b { font: 600 .9rem var(--mono); color: var(--green); }
 @media (max-width: 680px) {
   .decisions li { padding-block: 1.4rem; }

@@ -17,6 +17,12 @@ Use `python3 -B -m dashboard.inspect_lean "$replay" APP-04 IMP-01` from `pq-fat-
 
 The command uses the compiled modules from your own trusted replay. It does not execute the worksheet or take Lean code from a website. The kernel replay itself still belongs to `check.sh`.
 
+### Review one decision or the full collection
+
+The [design brief](../REVIEW.md) lists primary questions and a supporting reading order for each decision. The [build](../dashboard/brief.py) requires every open goal to appear among the primary questions and each question to belong to exactly one decision. The decision page links to the individual records. The labels guide reading and never assign a reviewer.
+
+Use **Download all worksheets** on the [decision page](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#decision) to get a ZIP containing the reading order, all worksheets, manual chapters, declaration roles, register and cases. Open `README.md` in the unpacked folder. The internal checksums help detect copying errors. To check provenance, use the static release checksums and a trusted copy of their digest. The collection contains no program to run and cannot submit a decision.
+
 ### Take one question offline
 
 Choose **Download review worksheet** on a question, or use its worksheet link in the manual. The text file contains the review prompts, limits, assumptions, statuses, both fingerprints, register digest, source links and the readable expressions of all named declarations. Use the register, the pinned source and the full replay to check the transitive dependencies and proof terms. Worksheet notes are private working material unless you share them. They cannot be submitted as a decision through the website.
@@ -31,7 +37,7 @@ Open a declaration and choose a question in **Review dependencies**. The browser
 
 ### Check which implementations share code
 
-The [separation check](../dashboard/separation.py) follows names in the local elaborated declarations. It checks type and definition edges, then the additional proof dependencies. The Lean algorithm can refer to the Lean prelude and its own module. The extracted algorithm can refer to its generated module, Aeneas and the prelude. Neither algorithm may depend on the other algorithm or the common roster predicate. Both correctness theorems must mention the same predicate in their statements, and the joint agreement proof must depend on both correctness results.
+The [separation check](../dashboard/separation.py) follows names in the local elaborated declarations. The public statement reader can use the byte layout and roster byte helpers. It cannot call a signature verifier or use a witness. The executable test adapter must invoke the translated Rust entry point and its agreement proof must use the certified input conversion. It checks type and definition edges, then the additional proof dependencies. The Lean algorithm can refer to the Lean prelude and its own module. The extracted algorithm can refer to its generated module, Aeneas and the prelude. Neither algorithm may depend on the other algorithm or the common roster predicate. Both correctness theorems must mention the same predicate in their statements, and the joint agreement proof must depend on both correctness results.
 
 For BLAKE3, the direct keyed and derivation roots must use only `Blake3Chunk` and the prelude. Their counterparts may use `ApplicationHash`, `Compression` and the prelude. Agreement statements must mention both computations. The gate proof must also use the original wire theorem and the new compression theorem.
 
@@ -43,7 +49,7 @@ For WOTS-MT, the sorted position equations in `WotsPlacement` cannot call the gr
 
 ### Inspect individual executions
 
-Open [Test cases](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#examples) to filter by outcome, stage, size, label, file digest or disclosed plan comparison. The [TSV](examples.tsv) includes the expected result and both observed answers. A positive integer is the admission offset. It carries no implication about proof validity. A raw vote decision instead checks the supplied witness against the statement. The file contains only deterministic case labels, sizes, hashes and outcomes.
+Open [Test cases](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#examples) to filter by outcome, stage, size, label, file digest or disclosed plan comparison. The [TSV](examples.tsv) includes the public screen verdict, expected result, Lean and native Rust answers and the outcome of direct Aeneas execution where applicable. The model column uses `skipped` for long roster scans and `outside` for raw votes. All 328 admission cases fall under the universal agreement theorem. A positive integer is the admission offset. It carries no implication about proof validity. A raw vote decision instead checks the supplied witness against the statement. The file contains only deterministic case labels, sizes, hashes and outcomes.
 
 The replay writes `admission.tsv` and `vote.tsv` in the work directory only after the subprocess outputs have matched their expected results. The register checks the scopes, sizes, offsets, digests, counts, uniqueness of labels within each scope and agreement with both implementations. Its build fingerprint includes the combined file digest. Re-running or changing a test leaves the semantic hash intact unless it also changes meaning or assumptions.
 

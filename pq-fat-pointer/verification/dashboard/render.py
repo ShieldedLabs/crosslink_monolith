@@ -14,7 +14,7 @@ from register.build import load_inventory, make
 from register.capture import REGISTER, receipt
 from register.core import Index
 from .validate import validate
-from . import brief, checksums, separation, worksheets
+from . import brief, checksums, engine, offline, separation, worksheets
 
 HERE = Path(__file__).resolve().parent
 MAX_CHUNK = 230_000
@@ -99,11 +99,13 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
     records = (REGISTER / examples.FILE).read_bytes()
     examples.confirm(records, report["checked"]["examplesDigest"])
     (out / examples.FILE).write_bytes(records)
+    shutil.copyfile(engine.TABLE, out / engine.FILE)
     revision = worksheets.review_pin()
     digest = worksheets.produce(out, report, index, revision)
     book.produce(report, index, out / "manual", revision, digest)
-    write_terms(out, index, classification, boundaries=separation.review(index),
-                decisions=brief.decisions(report))
+    decisions = brief.decisions(report)
+    offline.path(out, revision).write_bytes(offline.contents(out, report, decisions, revision))
+    write_terms(out, index, classification, boundaries=separation.review(index), decisions=decisions)
     seal_page(out, revision)
     (out / checksums.FILE).write_bytes(checksums.catalogue(out))
 

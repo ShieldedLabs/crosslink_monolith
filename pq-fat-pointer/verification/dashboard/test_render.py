@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 from inventory.index import digest
 from .render import pack, render, seal_page, write_terms
-from . import brief, checksums, inspect_lean, separation, worksheets
+from . import brief, checksums, engine, inspect_lean, offline, separation, worksheets
 from .validate import check_page, check_terms, StaticLinks
 
 
@@ -171,6 +172,33 @@ class Explorer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing"):
             worksheets.check(self.out, report, self.index, "2"*40)
 
+    def test_offline_review_bundle(self):
+        ref = "2"*40
+        report, sheet = self.prepare_worksheet(ref)
+        decisions = [{"question": "Which vote?", "recommendation": "Check it.",
+                      "codes": ["TEST-01"], "support": []}]
+        for name in ("surface.tsv", "examples.tsv"):
+            (self.out / name).write_text(name)
+        path = offline.path(self.out, ref)
+        path.write_bytes(offline.contents(self.out, report, decisions, ref))
+        offline.check(self.out, report, decisions, ref)
+        with ZipFile(path) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read("questions/TEST-01.txt"), sheet.read_bytes())
+            self.assertIn(b"Which vote?", archive.read("README.md"))
+            self.assertEqual(archive.read("ENGINE.md"), engine.DOC.read_bytes())
+            self.assertEqual(archive.read("dashboard/" + engine.FILE), engine.TABLE.read_bytes())
+            hashes = {name: value for line in archive.read("checksums.txt").decode().splitlines()
+                      for value, name in [line.split("  ")]}
+            self.assertEqual(set(hashes), set(archive.namelist()) - {"checksums.txt"})
+            for name, digest in hashes.items():
+                self.assertEqual(sha256(archive.read(name)).hexdigest(), digest)
+        with self.assertRaisesRegex(ValueError, "Offline collection"):
+            offline.check(self.out, report, decisions, "3"*40)
+        sheet.write_text("replaced")
+        with self.assertRaisesRegex(ValueError, "Offline collection"):
+            offline.check(self.out, report, decisions, ref)
+
     def test_partial_receipt_refused(self):
         for record in [{"full": False}, {"full": True, "fresh": ""}]:
             with self.assertRaisesRegex(ValueError, "Publication requires"):
@@ -183,9 +211,53 @@ class Explorer(unittest.TestCase):
             page.feed('<section id="title"></section><p id="title">Again</p>')
 
 
+class EngineDependencies(unittest.TestCase):
+    def setUp(self):
+        self.project = Path.cwd().resolve()
+        self.lock = {"package": [
+            {"name": "crosslink-engine", "version": "0.1.0"},
+            {"name": "unit", "version": "1.0",
+             "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": "a"*64},
+            {"name": "unit", "version": "2.0",
+             "source": "registry+https://github.com/rust-lang/crates.io-index", "checksum": "b"*64},
+            {"name": "model", "version": "1.2.3"}
+        ]}
+        self.root = f"0crosslink-engine v0.1.0 ({self.project}/engine)|host-products,default\n"
+        self.deps = f"1unit v1.0 (proc-macro)|\n1model v1.2.3 ({self.project}/model)|\n2unit v1.0|\n"
+
+    def build(self, deps):
+        return engine.graph(self.root + deps, self.lock, self.project)
+
+    def test_engine_deduplicates_edges_with_portable_paths(self):
+        tsv = self.build(self.deps)
+        self.assertNotIn(str(self.project), tsv)
+        self.assertIn("default,host-products\tmodel,unit", tsv)
+        self.assertEqual(tsv.count("a"*64), 1)
+        self.assertEqual(len(tsv.splitlines()), 4)
+
+    def test_engine_rejects_unrecognised_or_mixed_sources(self):
+        for extra in ("1absent v1.0|\n", "1unit v2.0|\n", "1unit v1.0|other\n",
+                      "1model v1.2.3 (/outside)|\n", "1model v1.2.3|\n", "1unit v1.0 (*)|\n",
+                      "4unit v1.0|\n", self.root):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.build(self.deps + extra)
+
+    def test_engine_checks_manifest_and_features(self):
+        self.root = self.root.replace("host-products,default", "default")
+        with self.assertRaisesRegex(ValueError, "host-products"):
+            self.build(self.deps)
+
+    def test_engine_checks_pin_and_location(self):
+        self.lock["package"][1]["checksum"] = ""
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.build(self.deps)
+        with self.assertRaisesRegex(ValueError, "Source location"):
+            engine.check_line(Path(__file__), "1", "main")
+
+
 class DecisionBrief(unittest.TestCase):
     def test_missing_open_goals_and_redirected_links(self):
-        report = {"packets": {"APP-01": {"formal": "open"}}}
+        report = {"packets": {"APP-01": {"formal": "open"}, "THR-01": {"formal": "conditional"}}}
         source = """## Read these questions first
 
 | Decision | Recommendation | Primary review |
@@ -193,11 +265,28 @@ class DecisionBrief(unittest.TestCase):
 | Meaning? | Decide this. | [APP-01](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/APP-01) |
 
 ## How the original Lean results fit
+
+## Complete reading order
+
+| First question | Supporting questions |
+| --- | --- |
+| APP-01 | THR-01 |
+
+## Assumptions to challenge
 """
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Review.md"
             path.write_text(source)
             self.assertEqual(brief.decisions(report, path)[0]["codes"], ["APP-01"])
+            self.assertEqual(brief.decisions(report, path)[0]["support"], ["THR-01"])
+            for extra in ["APP-01", "THR-01 THR-01", "NO-01"]:
+                with self.assertRaisesRegex(ValueError, "every question exactly once"):
+                    path.write_text(source.replace("THR-01", extra))
+                    brief.decisions(report, path)
+            path.write_text(source.replace("| APP-01 |", "| THR-01 |"))
+            with self.assertRaisesRegex(ValueError, "Mismatched reading order"):
+                brief.decisions(report, path)
+            path.write_text(source)
             report["packets"]["APP-02"] = {"formal": "open"}
             with self.assertRaisesRegex(ValueError, "Open goals missing"):
                 brief.decisions(report, path)
@@ -217,6 +306,13 @@ class IndependentReaders(unittest.TestCase):
         }
         def replace(name, module, **kwargs):
             self.index[name] = row(name, module, **kwargs)
+        replace("FlatContract.screen", "FlatPublic")
+        replace("FlatContract.Caller.read", "FlatPublic", types=["FlatContract.screen"])
+        replace("RustPilot.execute", "Pilot", types=["RustRoster.prefix_len"])
+        replace("RustPilot.packed_eq", "Pilot")
+        replace("RustPilot.execute_correct", "Pilot", proof=["RustPilot.packed_eq"])
+        replace("Admission.execute_agrees", "Admission", types=["RustPilot.execute", "RosterReference.check"],
+                proof=["RustPilot.execute_correct", "RosterReference.check_iff"])
         replace("RosterReference.check", "RosterReference", external={"Nat": "Init.Prelude"})
         replace("RustRoster.prefix_len", "RustRoster", external={"bytes": "Aeneas.Std"})
         replace("RosterReference.check_iff", "RosterConformance",
@@ -247,6 +343,32 @@ class IndependentReaders(unittest.TestCase):
     def test_importing_the_rust_model_fails_even_via_a_proof(self):
         self.index["RosterReference.check"]["proofDeps"] = ["RustRoster.prefix_len"]
         with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_public_screen_does_not_consult_a_witness(self):
+        self.index["FlatContract.screen"]["valueDeps"].append("FlatSpec.ValidFatPointer")
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_test_adapter_really_runs_the_translation(self):
+        self.index["RustPilot.execute"]["typeDeps"] = []
+        with self.assertRaisesRegex(ValueError, "must invoke the generated"):
+            separation.review(self.index)
+
+    def test_slice_bound_allows_mathlib_only_through_a_proof(self):
+        model = self.index["RustPilot.execute"]
+        model["external"]["Eq.trans_le"] = "Mathlib.Order.Basic"
+        model["proofDeps"].append("Eq.trans_le")
+        entries = {item["name"]: item for item in separation.review(self.index)["entries"]}
+        self.assertIn("Mathlib", entries["RustPilot.execute"]["all"]["libraries"])
+        self.assertNotIn("Mathlib", entries["RustPilot.execute"]["meaning"]["libraries"])
+        model["valueDeps"].append("Eq.trans_le")
+        with self.assertRaisesRegex(ValueError, "Unexpected imported dependency"):
+            separation.review(self.index)
+
+    def test_equivalence_needs_the_slice_proof(self):
+        self.index["RustPilot.execute_correct"]["proofDeps"] = []
+        with self.assertRaisesRegex(ValueError, "input conversion"):
             separation.review(self.index)
 
     def test_placement_equations_cannot_call_the_decoder(self):

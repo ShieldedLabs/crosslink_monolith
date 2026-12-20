@@ -32,9 +32,15 @@ HASH_LINKS = {
 # Allowed local modules and namespaces of directly referenced imported Lean
 # declarations. Imported library internals remain pinned external dependencies.
 SCOPE = {
+    "FlatContract.screen": ("Public structure", {"FlatStatement", "FlatPublic"}, {"Init", "Mathlib"}),
+    "FlatContract.Caller.read": ("Public statement reader", {"FlatStatement", "FlatPublic", "RosterSpec"},
+                                  {"Init", "Mathlib"}),
     "RosterSpec.Admits": ("Admission specification", SHARED, MATH),
     "RosterReference.check": ("Independent reader", REFERENCE, {"Init"}),
     "RustRoster.prefix_len": ("Extracted reader", PILOT, {"Init", "Aeneas"}),
+    "RustPilot.execute": ("Direct model test adapter", PILOT | {"Pilot"}, {"Init", "Aeneas"}),
+    "Admission.execute_agrees": ("Executable agreement theorem", REFERENCE_PROOF | RUST_PROOF,
+                                   MATH | {"Aeneas"}),
     "RosterReference.check_iff": ("Lean correctness proof", REFERENCE_PROOF, MATH),
     "Admission.rust_bytes": ("Rust correctness proof", RUST_PROOF, MATH | {"Aeneas"}),
     "Admission.agree": ("Agreement theorem", REFERENCE_PROOF | RUST_PROOF, MATH | {"Aeneas"}),
@@ -65,6 +71,10 @@ def inspect(index: Index, root: str, graph: set[str], *, proofs: bool) -> dict:
                for n in graph for f in fields for d in index[n][f] if d not in index}
     if used - local:
         raise ValueError(f"Unexpected local dependency of {root} in {sorted(used - local)}")
+    # The adapter's length bound uses Eq.trans_le in a separate proof.
+    # Keep Mathlib out of the executable computation and the generated model.
+    if proofs and root == "RustPilot.execute":
+        libraries = libraries | {"Mathlib"}
     if origins - libraries:
         raise ValueError(f"Unexpected imported dependency of {root} in {sorted(origins - libraries)}")
     return {"count": len(graph), "modules": sorted(used),
@@ -91,6 +101,15 @@ def review(index: Index) -> dict:
             raise ValueError(f"{proof} no longer joins {algorithm} to the admission specification")
     if not {"RosterReference.check_iff", "Admission.rust_bytes"} <= all_names["Admission.agree"]:
         raise ValueError("The agreement proof no longer depends on both correctness proofs")
+    if "FlatContract.screen" not in meanings["FlatContract.Caller.read"]:
+        raise ValueError("The public reader must include the structural screen")
+    if "RustRoster.prefix_len" not in meanings["RustPilot.execute"]:
+        raise ValueError("The model adapter must invoke the generated function")
+    if not {"RustPilot.execute", "RosterReference.check"} <= meanings["Admission.execute_agrees"]:
+        raise ValueError("The executable comparison must refer to both decisions")
+    if not {"RustPilot.packed_eq", "RustPilot.execute_correct", "RosterReference.check_iff"} <= \
+            all_names["Admission.execute_agrees"]:
+        raise ValueError("The executable comparison needs the input conversion and correctness proofs")
     overlap = all_names["RosterReference.check_iff"] & all_names["Admission.rust_bytes"]
     if {index[n]["module"] for n in overlap} - SHARED:
         raise ValueError("A shared proof term is outside the admission specification")

@@ -58,6 +58,8 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            '%%%\nshortTitle := "Flat certificates"\n%%%',
            "Flat only. Recursion excluded. This is the proposed application and security "
            "contract at the M2 design checkpoint.",
+           "Start with the [design decisions](../index.html#decision) to see the primary and supporting "
+           "questions in reading order or download all worksheets together. "
            f"Open obligations come first in the [review register](../index.html#questions). "
            f"Inspect the [Lean declarations](../index.html#declarations) or the "
            f"[checked code at {source[:10]}]({REPO}/tree/{source}/pq-fat-pointer).",
@@ -66,7 +68,10 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            f"Checked source revision `{source}`. The production baseline remains at "
            f"[{base['revision'][:10]}]({REPO}/tree/{base['revision']}/pq-fat-pointer). "
            "The numbers on the benchmark page concern production measurements. "
-           "They do not measure verification in Lean.",
+           "They do not measure verification in Lean. Read the "
+           f"[engine guide]({REPO}/blob/{revision or 'formal/blincs-flat'}/pq-fat-pointer/verification/ENGINE.md) "
+           "and the [resolved build dependencies](../engine-dependencies.tsv) "
+           "to distinguish the production entry points from the roster pilot.",
            f"The pinned official Lean kernel ({checked['kernel'][0]}) checked the combined import "
            f"closure using `leanchecker --fresh`. The full inventory includes "
            f"{summary['distinct']:,} distinct declarations in {summary['modules']} local modules, "
@@ -79,6 +84,10 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            f"`{checked['extraction']['profile']['target']['triple']}`. "
            f"The complete [profile]({REPO}/blob/{source}/pq-fat-pointer/verification/rust/extraction.toml) "
            "records the compilation options, features and dependency restrictions.",
+           f"The public screen returned {checked['screen'][1]} eligible and {checked['screen'][2]} "
+           f"ineligible results across {checked['screen'][0]} inputs. "
+           f"The Aeneas interpreter returned {checked['direct'][1]} positive offsets and "
+           f"{checked['direct'][2]} normal rejections in {checked['direct'][0]} direct executions. "
            f"The checks compared {checked['admission'][0]} admission decisions, "
            f"{checked['raw'][0]} raw witness decisions including two full 1,024-signature fixtures, "
            f"and {checked['traced']} decoded small cases against the ordered plan. "

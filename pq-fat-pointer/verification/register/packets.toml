@@ -77,9 +77,9 @@ area = "Protocol"
 formal = "open"
 implementation = "none"
 question = "What must an enabled verifier check, in which order, on every input byte?"
-meaning = "The proposed contract parses one canonical statement and certificate. It requires an empty remainder, identical re-encoding, an enabled configuration, matching parameters and all public checks."
+meaning = "The proposed contract requires a canonical statement with at least one signer and no out-of-range bits. It parses one certificate and requires an empty remainder, identical re-encoding, an enabled configuration, matching parameters and all public checks."
 limit = "The proof body, full transcript, commitment openings, arithmetic checks and acceptance algorithm have no concrete instantiation. The current v3 engine serves as a baseline."
-roots = ["FlatContract.System", "FlatContract.Format", "FlatContract.Accepts", "FlatContract.ValidHeader", "FlatContract.accepts_header", "FlatContract.rejects_disabled", "FlatContract.rejects_size", "FlatContract.rejects_remainder", "FlatContract.Format.encode_injective", "FlatContract.header_of_valid"]
+roots = ["FlatContract.System", "FlatContract.Format", "FlatContract.Accepts", "FlatContract.ValidHeader", "FlatContract.Eligible", "FlatContract.accepts_header", "FlatContract.eligible_of_valid", "FlatContract.rejects_ineligible", "FlatContract.rejects_empty", "FlatContract.rejects_disabled", "FlatContract.rejects_size", "FlatContract.rejects_remainder", "FlatContract.Format.encode_injective", "FlatContract.header_of_valid"]
 trust = ["caller", "format", "hash"]
 
 [packet.IMP-04]
@@ -244,7 +244,7 @@ implementation = "pilot"
 question = "Do the reference Lean code and extracted Rust model return the same offset or reject the same input?"
 meaning = "For every pair of byte lists whose lengths fit the modeled Rust slice width, the independent Lean function and extracted Rust function agree. Zero corresponds to rejection. Any positive result is exactly the offset after the reserved hint slots."
 limit = "This theorem covers the isolated v3 admission function. The deployed engine and the complete proof remain outside it."
-roots = ["Admission.agree", "Admission.rust_bytes", "Admission.rust_rejects", "Admission.typed", "Admission.on_witness", "RosterReference.check_iff", "RosterReference.check_none_iff", "PilotBridge.admits_iff"]
+roots = ["Admission.agree", "Admission.execute_agrees", "Admission.rust_bytes", "Admission.rust_rejects", "Admission.typed", "Admission.on_witness", "RosterReference.check_iff", "RosterReference.check_none_iff", "PilotBridge.admits_iff"]
 trust = ["machine", "extraction"]
 
 [packet.IMP-02]
@@ -332,7 +332,7 @@ implementation = "pilot"
 question = "Which translations, platform assumptions and external operations remain trusted?"
 meaning = "The extracted function terminates with a specified result on modeled slices. The receipt records hashes of the portable Rust source and generated model, pinned extraction tools, features, target and flags. A clean extraction must match byte for byte."
 limit = "The trusted translation includes rustc, Charon and Aeneas. The receipt does not certify an intermediate representation. Native compilation, hardware, accelerated paths, read traces, resource limits and deployed code are outside this proof."
-roots = ["Admission.rust_correct", "RustPilot.prefix_len_spec", "RustPilot.prefix_len_bytes", "RustRoster.prefix_len", "Pilot.Admits"]
+roots = ["Admission.rust_correct", "RustPilot.prefix_len_spec", "RustPilot.prefix_len_bytes", "RustPilot.execute", "RustPilot.execute_correct", "RustPilot.packedSlice", "RustPilot.packed_eq", "RustPilot.pack", "RustRoster.prefix_len", "Pilot.Admits"]
 trust = ["machine", "extraction"]
 
 [packet.TRUST-02]
@@ -543,3 +543,47 @@ meaning = "On one sample from the honest prover the probability that either veri
 limit = "This is conditional on a concrete protocol satisfying the goals and two actual refinement proofs. The equivalence for honest issuance requires a valid origin. It gives no guarantee about arbitrary accepted submissions. Signature authorisation remains a separate claim."
 roots = ["FlatContract.ProtocolGoals.implementations", "FlatContract.Execution.joint_failure", "FlatContract.Execution.common", "FlatContract.Execution.issuable_iff", "FlatContract.Execution.common_mask", "FlatContract.Issuable"]
 trust = ["caller", "machine", "format", "signature", "hash", "model", "quantum"]
+
+[packet.APP-11]
+title = "Public fields and caller checks"
+area = "Application"
+formal = "proved"
+implementation = "fixtures"
+question = "Which decisions can a caller make from the statement bytes and an independently supplied context?"
+meaning = "Test the positive precommit height, round bit, roster size, high bits and presence of a signer. A statement of this shape admits an honest example on some roster exactly when that test passes. Compare the entire vote, length and ordered root with the caller’s values. A fixed bitmap must match too. A submitted bitmap has a unique value in the checked bytes."
+limit = "This is a structural test and a pin comparison. Passing does not establish validity for the caller’s actual root, sufficiency of stake or the correctness of any signature. Only a certificate verifier can check the proof, using the same statement and externally approved configuration."
+roots = ["FlatContract.Caller.read_iff", "FlatContract.screen", "FlatContract.screen_iff", "FlatContract.screen_valid", "FlatContract.screen_possible", "FlatContract.Caller", "FlatContract.Caller.fixed", "FlatContract.Caller.submitted", "FlatContract.Caller.Matches", "FlatContract.Caller.compare", "FlatContract.Caller.read", "FlatContract.Caller.accepted_iff", "FlatContract.Caller.fixed_delivery", "FlatContract.Caller.bitmap_iff"]
+trust = ["caller", "identity", "format", "signature", "hash", "testing"]
+
+[packet.SEC-09]
+title = "A BLINCS message and a vote are different objects"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Can the same extractor justify the bounds needed to turn valid signatures on 32-byte messages into recorded endorsements of the exact vote?"
+meaning = "Use the actual messages from signing, including non-vote uses of a key. Account separately for a fresh message, a previous non-vote signature on the same bytes, a different vote with the same identity, and a different identity with the same key-bound message. Apply the bounds in the same execution as all extraction, roster and history claims."
+limit = "BLINCS unforgeability, the two hash binding properties, log authenticity and key-use policy all need separate justification. Signing uses include every replica and every other application. The log is experimental evidence, never a verifier input."
+roots = ["FlatContract.MessageAuthorisation", "FlatContract.MessageRecord", "FlatContract.SigningAction", "FlatContract.SigningAction.payload", "FlatContract.SigningAction.erase", "FlatContract.MessageOutput", "FlatContract.MessageJoint", "FlatContract.MessageLog", "FlatContract.MessageClose", "FlatContract.MessageJoint.history", "FlatContract.MessageJoint.Missing", "FlatContract.MessageJoint.Fresh", "FlatContract.MessageJoint.OtherUse", "FlatContract.MessageJoint.SameIdentity", "FlatContract.MessageJoint.SameMessage", "FlatContract.MessageJoint.Bounded", "FlatContract.MessageErrors", "FlatContract.MessageErrors.total"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum"]
+
+[packet.THR-09]
+title = "Accounting for prior signing inputs"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "Would the separate bounds on the four message events suffice for the signing-history argument?"
+meaning = "The signature exception is exactly the union of four events involving the same extracted opening. Add their bounds and project the detailed log to the ordered record of key uses. If uncompromised roster keys only sign other inputs of lengths different from 32, the non-vote event has probability zero. A dedicated key also satisfies that policy."
+limit = "The non-vote restriction must hold on all relevant histories including the joint run. The remaining error terms, the compromise cap, the lifetime reservation and verifier correspondence are premises for the machine result. The events can overlap, so the sum need not be tight."
+roots = ["FlatContract.MessageJoint.cases_iff", "FlatContract.MessageJoint.preserve", "FlatContract.MessageJoint.missing_iff", "FlatContract.MessageJoint.no_vote", "FlatContract.MessageJoint.Separated", "FlatContract.MessageJoint.no_other", "FlatContract.MessageJoint.separated", "FlatContract.MessageJoint.combine", "FlatContract.MessageLog.erase", "FlatContract.MessageClose.project", "FlatContract.MessageAuthorisation.logged", "FlatContract.MessageAuthorisation.reserved"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-10]
+title = "What strict extraction requires on copies"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "If a program in scope simply forwards an issued certificate, what must the extractor produce?"
+meaning = "For any set of accepted submissions, the real probability is bounded by the joint probability of reproducing an output in that set with a valid opening, plus extraction and distribution losses. If an accepted pair is more frequent than both losses combined, the extractor must sometimes reproduce that same pair with a valid opening. This includes an in-scope program that always forwards an issued pair."
+limit = "The result follows from strict knowledge soundness. It gives no construction or access to secret history. A concrete model must state which copy programs and auxiliary inputs fit its budget and which operations the extractor is allowed to perform."
+roots = ["FlatContract.KnowledgeSoundness.copied", "FlatContract.KnowledgeSoundness.frequent", "FlatContract.KnowledgeSoundness.events", "FlatContract.OpenedIn", "FlatContract.Experiment", "FlatContract.Prior"]
+trust = ["model", "quantum", "format", "signature", "hash"]

@@ -1,0 +1,82 @@
+"""Deterministic read-only collection for reviewers who work offline."""
+from __future__ import annotations
+
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+from manual.book import ROOT as MANUAL, STATUS
+from register.capture import sha
+from . import engine
+
+
+def path(out: Path, revision: str) -> Path:
+    return out / ("review-" + (revision or sha(out / "register.json")) + ".zip")
+
+
+def introduction(report: dict, decisions: list[dict], revision: str, digest: str) -> str:
+    lines = [
+        "# BLINCS-128 flat certificate review", "",
+        "**Recursion excluded.** This collection covers the proposed M2 contract for a single flat "
+        "certificate. The full compact protocol, independent Lean verifier and production "
+        "correspondence remain open.", "",
+        "Read [the technical chapters](chapters.md) for the application bytes and proof goals. "
+        "Begin each decision with its primary questions, then follow the supporting statements. "
+        "Reviewers need to check assumptions and definitions as well as theorem statements. "
+        "Use [the test cases](examples.tsv) to compare concrete results.", "",
+        "Every worksheet is a text file with the named Lean expressions, limitations and pinned "
+        "source links. The worksheet is a reading aid. It omits transitive terms and cannot record "
+        "approval. Reproduce the official build and check the links against the exact source "
+        "before recording a decision.", "",
+        f"* Checked inputs · `{report['source']}`",
+        f"* Review material · `{revision or 'local preview'}`",
+        f"* Register SHA-256 · `{digest}`",
+        "* [Question register](register.json) and [declaration roles](surface.tsv)",
+        "* [Existing Rust paths](ENGINE.md) and [build dependencies](dashboard/engine-dependencies.tsv)",
+        "* [File checksums](checksums.txt) for comparing the unpacked files. "
+        "Use a separately trusted release digest to authenticate the download.", "",
+    ]
+    for i, item in enumerate(decisions, 1):
+        lines += [f"## {i}. {item['question']}", "", item["recommendation"], ""]
+        for kind, label in [("codes", "Primary questions"), ("support", "Supporting questions")]:
+            lines += [f"### {label}", ""]
+            for code in item[kind]:
+                p = report["packets"][code]
+                lines.append(f"* [{code} · {p['title']}](questions/{code}.txt) · "
+                             f"{STATUS[p['formal']]} · Human review {p['human']}")
+            lines.append("")
+    return "\n".join(lines)
+
+
+def contents(out: Path, report: dict, decisions: list[dict], revision: str) -> bytes:
+    digest = sha(out / "register.json")
+    folder = out / "worksheets" / digest
+    files = {"README.md": introduction(report, decisions, revision, digest).encode(),
+             "chapters.md": (MANUAL / "chapters.md").read_bytes(),
+             "ENGINE.md": engine.DOC.read_bytes(),
+             "dashboard/" + engine.FILE: engine.TABLE.read_bytes()}
+    for file in ["register.json", "surface.tsv", "examples.tsv"]:
+        files[file] = (out / file).read_bytes()
+    for code in report["packets"]:
+        name = code + ".txt"
+        files["questions/" + name] = (folder / name).read_bytes()
+    files["checksums.txt"] = "".join(
+        f"{sha256(files[f]).hexdigest()}  {f}\n" for f in sorted(files)).encode("ascii")
+    # No host timestamps, filesystem owners, compression dependency or
+    # platform write permissions should influence the release bytes.
+    buf = BytesIO()
+    with ZipFile(buf, "w", ZIP_STORED) as archive:
+        for name in sorted(files):
+            entry = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, files[name])
+    return buf.getvalue()
+
+
+def check(out: Path, report: dict, decisions: list[dict], revision: str) -> None:
+    expected = path(out, revision)
+    if (set(out.rglob("*.zip")) != {expected} or
+            expected.read_bytes() != contents(out, report, decisions, revision)):
+        raise ValueError("Offline collection differs from the checked review files")

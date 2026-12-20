@@ -11,7 +11,7 @@ from register.capture import ROOT, git, sha
 # release once its inputs and presentation have a clean, immutable revision.
 REVIEW_FILES = (
     "verification/dashboard", "verification/manual", "verification/register",
-    "verification/CROSSWALK.md", "verification/README.md", "verification/REVIEW.md",
+    "verification/CROSSWALK.md", "verification/ENGINE.md", "verification/README.md", "verification/REVIEW.md",
 )
 
 

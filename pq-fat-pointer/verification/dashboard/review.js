@@ -118,9 +118,11 @@ function getIndex() {
     edges = data.edges;
     separation = data.separation;
     decisions = data.decisions;
-    const covered = new Set(decisions.flatMap(row=>row.codes));
-    if (items.some(([id,p]) => p.formal==="open" && !covered.has(id)) ||
-        [...covered].some(id=>!report.packets[id])) throw Error("Incomplete design brief.");
+    const primary = new Set(decisions.flatMap(row=>row.codes));
+    const order = decisions.flatMap(row=>row.codes.concat(row.support));
+    if (items.some(([id,p]) => p.formal==="open" && !primary.has(id)) ||
+        order.length!==items.length || new Set(order).size!==items.length ||
+        order.some(id=>!Object.hasOwn(report.packets,id))) throw Error("Incomplete design brief.");
     if (position.size!==names.length || edges.length!==names.length ||
         edges.some(groups => groups.length!==3 || groups.some(group=>!group.every(usableIndex)))) {
       throw Error("Invalid declaration graph.");
@@ -230,20 +232,27 @@ function overview() {
     <a href="manual/"><b>Technical manual</b><span>Follow the byte layout, signing equations, trust boundaries and review questions.</span></a></div>`;
 }
 
+const questionsByDecision = codes=>codes.map(id=>h`<a href="${route("question",id)}">
+  <b>${id}</b><span>${report.packets[id].title}</span>${state(report.packets[id])}</a>`);
+const offlineDownload = ()=>h`<a class="offline" download="blincs-review-${report.source.slice(0,10)}.zip"
+  href="review-${reviewRef||registerDigest}.zip">Download all worksheets (ZIP)</a>`;
+
 function decisionPage() {
   const text = advice=>advice.split("\u0060").map((s,i)=>i%2 ? mono(s) : s);
   return h`<section class="detail brief">
     ${heading("M2 · Application and security contract","Design decisions",
       "Decide what one valid certificate must establish and what the caller must supply. Approval starts work on the proof protocol. It grants no security claim or audit sign-off.")}
-    <p>These ${decisions.length} decisions cover every open goal. Follow the links for the exact Lean statements, assumptions and evidence. The protocol and the full verifier are still open.</p>
-    <p><a href="${reviewFolder}/REVIEW.md">Read the versioned brief</a> ·
+    <p>The ${decisions.length} decisions below cover every open goal. Begin with the primary questions.
+      Expand the supporting questions for related definitions and proofs. The list covers all ${items.length} questions once.</p>
+    <p>${offlineDownload()} · <a href="${reviewFolder}/REVIEW.md">Read the versioned brief</a> ·
       ${link("questions",null,"All review questions")} · ${link("examples",null,"Test cases")}</p>
     <ol class="decisions">
       ${decisions.map(d=>h`<li>
         <h2>${d.question}</h2>
         <p>${text(d.recommendation)}</p>
-        <div>${d.codes.map(id=>h`<a href="${route("question",id)}">
-          <b>${id}</b><span>${report.packets[id].title}</span>${state(report.packets[id])}</a>`)}</div>
+        <div>${questionsByDecision(d.codes)}
+        ${d.support.length>0 && h`<details><summary>Supporting questions (${d.support.length})</summary>
+          ${questionsByDecision(d.support)}</details>`}</div>
       </li>`)}
     </ol>
     <div class="note"><h3>Where the decision stops</h3>
@@ -273,18 +282,37 @@ async function getExamples() {
     throw Error("The individual examples do not match this release. Reload to fetch the current files.");
   }
   const lines = text.trimEnd().split("\n");
-  const header = "scope case statement_bytes input_bytes statement_sha256 input_sha256 expected lean rust disclosed_trace";
+  const header = "scope case statement_bytes input_bytes statement_sha256 input_sha256 expected lean rust public_screen aeneas disclosed_trace";
   if (lines.shift()!==header.replaceAll(" ","\t") || lines.length!==c.admission[0]+c.raw[0]) {
     throw Error("Incomplete examples record.");
   }
   const rows = lines.map(line=>{
-    const [scope,name,len,size,statement,input,want,lean,rust,trace] = line.split("\t");
-    if (!Object.hasOwn(caseGroups,scope) || want!==lean || want!==rust ||
+    const fields=line.split("\t");
+    const [scope,name,len,size,statement,input,want,lean,rust,screen,model,trace]=fields;
+    if (fields.length!==12 || !Object.hasOwn(caseGroups,scope) || want!==lean || want!==rust ||
+        !["eligible","reject"].includes(screen) || (screen==="reject" && want!=="reject") ||
+        (scope==="vote" ? model!=="outside" : ![want,"skipped"].includes(model)) ||
         !["yes","no"].includes(trace)) throw Error("Invalid example result.");
-    return {scope,name,len,size,statement,input,want,lean,rust,trace,
+    return {scope,name,len,size,statement,input,want,lean,rust,screen,model,trace,
             result:/^[1-9][0-9]*$/.test(want) ? "offset" : want};
   });
+  const direct=rows.filter(r=>r.model===r.want);
+  if (direct.length!==c.direct[0] || direct.filter(r=>r.want==="reject").length!==c.direct[2] ||
+      rows.length!==c.screen[0] || rows.filter(r=>r.screen==="eligible").length!==c.screen[1] ||
+      rows.filter(r=>r.trace==="yes").length!==c.traced) throw Error("Example counts disagree with this release.");
   model.rows = rows.filter(r=>r.scope==="vote").concat(rows.filter(r=>r.scope==="admission"));
+}
+function exampleGuide(rows) {
+  const votes=rows.filter(r=>r.scope==="vote");
+  const eligible=votes.filter(r=>r.screen==="eligible").length;
+  const valid=votes.filter(r=>r.want==="accept").length;
+  const c=report.checked;
+  return h`<div class="example-guide">
+    <p>Of ${votes.length} raw votes, <strong>${eligible} passed the public screen</strong>
+      and <strong>${valid} had a valid witness</strong>. Use “Rejected later” to see why the header alone is insufficient.</p>
+    <p>Lean and native Rust ran on all cases. Aeneas ran directly on ${c.direct[0]} of ${c.admission[0]} roster cases.
+      The ${link("lean","Admission.execute_agrees","agreement proof")} covers all representable inputs. Sizes refer to the proof or raw witness.</p>
+  </div>`;
 }
 function examplesTable(rows) {
   return h`<div class="example-list">${rows.map(r=>{
@@ -295,20 +323,30 @@ function examplesTable(rows) {
     return h`<details class="example">
       <summary><span class="example-grid"><b>${r.name}</b><span>${caseGroups[r.scope]}</span>
         <span>${format(r.size)} B</span><strong>${caption}</strong></span></summary>
-      ${tagValues([["Expected",r.want],["Lean",r.lean],["Rust",r.rust],
-        ["Disclosed hash plan",r.trace==="yes" ? "Compared" : "Outside this case"],
+      ${tagValues([["Expected",r.want],["Lean",r.lean],["Native Rust",r.rust],
+        ["Public screen",r.screen==="eligible" ? "Eligible" : "Rejected"],
+        prefix ? ["Aeneas model",r.model==="skipped" ? "No direct run" : r.model] :
+          ["Disclosed hash plan",r.trace==="yes" ? "Compared" : "Outside this case"],
         ["Statement bytes",format(r.len)],[length,format(r.size)],
         ["Statement SHA-256",mono(r.statement)],[data,mono(r.input)]])}
       <p>${prefix ? link("question","ENC-02","Read the admission rule") :
         link("lean","FlatSpec.Disclosed.checkArrays","See the raw vote checker")} ·
+        ${link("question","APP-11","Public screening")} ·
         <a href="${host}/blob/${report.source}/pq-fat-pointer/verification/${prefix ? "check_admission" : "check_application"}.py">Test generator</a></p>
     </details>`;
   })}</div>`;
 }
+function exampleMatch(key,r) {
+  if (key==="screen") return r.screen==="reject";
+  if (key==="later") return r.screen==="eligible" && r.want==="reject";
+  if (key==="direct") return r.model===r.want;
+  if (key==="skipped") return r.model==="skipped";
+  return filterMatch(key,r.trace);
+}
 function pickRows(list, state) {
   const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
   if (list==="examples") return state.rows.filter(r=>filterMatch(state.scope,r.scope)
-    && filterMatch(state.result,r.result) && filterMatch(state.trace,r.trace)
+    && filterMatch(state.result,r.result) && exampleMatch(state.trace,r)
     && hasWords(words,[r.name,caseGroups[r.scope],r.want,r.statement,r.input,r.size].join(" ")));
   return list === "questions" ? items.filter(([id,p]) =>
     filterMatch(state.formal,p.formal) && filterMatch(state.area,p.area) && filterMatch(state.human,p.human)
@@ -325,9 +363,9 @@ function listPage(kind) {
   const cases = kind==="examples";
   const head = cases ? h`<div class="trail">${link("evidence",null,"Back to replay evidence")}</div>
     ${heading("Replay evidence","Test cases",
-      "Open a row to compare the expected result, the Lean and Rust answers and both input fingerprints. Roster admission returns a byte offset. Only the raw vote checker reads the signatures.",
+      "Roster admission returns a byte offset. Raw vote verification checks every selected signature. Open a case for the public screen, both decisions and the input fingerprints.",
       h`<a class="alt-button" href="examples.tsv" download>Download TSV</a>`)}
-    <p class="subtle">The size shown is the second input, either a raw witness or a proof. The disclosed hash plan ran on ${report.checked.traced} small votes. These comparisons give no verdict on compact proof security.</p>` :
+    ${exampleGuide(model.rows)}` :
     kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
     ${heading("Review dependencies · "+model.id,report.packets[model.id].title,
       "Start with the named declarations. Type and definition dependencies contribute to the meaning. Proof-only dependencies also contribute to the checked evidence. Select an entry to see the path from this question.")}</div>` : question ?
@@ -336,7 +374,9 @@ function listPage(kind) {
     heading("Declaration browser","Lean declarations",
       "Inspect the exact statement, dependencies and source of any declaration. Historical entries are excluded from flat verification.");
   const extra = cases ? [dropdown("scope","Check",caseGroups,model.scope),
-      dropdown("result","Result",outcomes,model.result),dropdown("trace","Disclosed plan",{yes:"Compared",no:"Outside case"},model.trace)]
+      dropdown("result","Result",outcomes,model.result),dropdown("trace","Evidence",{
+        screen:"Screen rejected", later:"Rejected later", direct:"Aeneas ran", skipped:"Aeneas omitted",
+        yes:"Disclosed plan", no:"No plan run"},model.trace)]
     : question ? [
       dropdown("formal","Formal status",statuses,model.formal),
       dropdown("area","Area",sameOptions(items.map(([,p])=>p.area)),model.area),
@@ -628,7 +668,7 @@ async function declaration(name,context) {
 function independence() {
   const scope = (part) => h`<p>${format(part.count)} local declarations in ${joinWords(part.modules.map(m=>sourceLink(m)))}.</p>
     <p>${format(part.external)} imported names from ${joinWords(part.libraries.map(mono))}.</p>`;
-  const group = (name) => name.startsWith("FlatSpec.") ? "application"
+  const group = (name) => name.startsWith("FlatContract.") ? "public" : name.startsWith("FlatSpec.") ? "application"
     : /^(Blake3Chunk|ApplicationHash|Blake3Agreement)\./.test(name) ? "hash"
     : /^(WotsPlacement|WotsAgreement|FatPointer\.Wots)\./.test(name) ? "wots" : "roster";
   const list = (id) => separation.entries.filter(row=>group(row.name)===id).map(row=>h`<details data-origin="${row.name}"><summary>${row.title} · ${format(row.all.count)} local declarations</summary>
@@ -637,11 +677,15 @@ function independence() {
       <h4>Including proof dependencies</h4>${scope(row.all)}
     </details>`);
   return h`<section class="independence">
+    <h2>What can the caller check first?</h2>
+    <p>The ${link("question","APP-11","structural screen and caller comparison")} depend only on public fields and the caller’s pins. They can run without a roster, raw signature, signing history or proof.</p>
+    ${list("public")}
     <h2>Are the two roster readers independent?</h2>
     <p>The independent Lean algorithm uses its own declarations and Lean’s prelude. The extracted algorithm uses its generated declarations, Aeneas and the prelude. Neither algorithm depends on the other or calls the roster specification.</p>
     <p>Their correctness proofs meet at the same specification. They share ${separation.shared.length} local declarations from <code>FlatRoster</code> and <code>RosterSpec</code>. The agreement proof uses both results.</p>
     <details><summary>Shared declarations in the two proofs</summary>
       ${constants(separation.shared,"Shared proof dependencies")}</details>
+    <p>The direct test adapter builds equivalent input slices for the Aeneas interpreter and invokes the extracted function. The executable agreement theorem relies on the proof of that conversion. The ${link("examples",null,"test cases")} show which inputs ran directly.</p>
     ${list("roster")}
     <h2>How do the BLAKE3 definitions compare?</h2>
     <p>One definition uses the circuit’s word operations and indexes the blocks. A separate definition uses only Lean’s prelude and consumes the remaining bytes in order. The calculations share no local definitions. Their agreement covers the ${link("question","HASH-07","bounded byte operations")} and ${link("question","HASH-06","compression gates")}.</p>
@@ -677,7 +721,9 @@ function evidence() {
     ["Review roots",format(s.coverage.review)],
   ];
   const data = [
+    ["Public screen",c.screen[0]+" statements · "+c.screen[1]+" eligible · "+c.screen[2]+" rejected"],
     ["Roster admission",format(c.admission[0])+" cases · "+c.admission[1]+" exact offsets · "+c.admission[2]+" rejections"],
+    ["Aeneas executions",c.direct[0]+" cases · "+c.direct[1]+" exact offsets · "+c.direct[2]+" rejections"],
     ["Raw witnesses",c.raw[0]+" cases · "+c.raw[1]+" accepted · "+c.raw[2]+" rejected"],
     ["Full signed votes","Two 1,024-signature batches at heights 10 and 11"],
     ["Batch layout",c.layouts+" malformed layouts in the raw witness tests · all rejected"],
@@ -727,6 +773,9 @@ function evidence() {
     <p>The earlier Intel benchmark covers the existing v3 flat engine. Register generation checks
     the original files, executable labels, proof digests and medians. The Lean review adds no
     new production measurements.</p>
+    <p><a href="${reviewFolder}/ENGINE.md">Follow the Rust entry points</a> from the CLI to the final
+    opening or <a href="engine-dependencies.tsv" download>download the Cargo graph</a>. It lists normal
+    and build dependencies. The guide distinguishes those packages from the flat verification path.</p>
     ${tagValues([["Source",h`<a href="${host}/tree/${c.baseline.source}/pq-fat-pointer/${c.baseline.profile.source}">Original Intel measurements</a>`],
       ["Measured revision",mono(c.baseline.measured)],
       ["Verified flat runs",String(c.baseline.profile.rows_per_build)],

@@ -36,6 +36,14 @@ There are 1 through 1,024 positions. Position `i` uses bit `i mod 8` in bitmap b
 
 If `T` is total stake and `S` is marked stake, strict quorum requires `3S > 2T`. Equivalently, the least allowed marked stake is `floor(2T / 3) + 1`. The maximum total is `1,024 × (2³² − 1)`. The proof bounds the scaled sums below `2⁶⁴`. The mathematical definition uses natural numbers.
 
+## What can I check before seeing the roster?
+
+For a 238-byte statement, `FlatContract.screen` checks the nonzero height, precommit bit, advertised count from 1 to 1,024 and all 1,024 bitmap positions. Require at least one in-range signer and reject any out-of-range bit. The proposed acceptance rule now makes the empty selection an unconditional rejection. It cannot contribute positive stake on any roster. This rule preserves every valid witness, even when the eventual proof protocol has a nonzero soundness error.
+
+This test is exact for one limited question. Could any weighted example with this vote, length and bitmap be valid if we could choose the keys, stake and root? The proof constructs such an example whenever the check passes. The root on an actual chain is fixed independently. A header that passes can still accompany insufficient stake, a wrong root or invalid signatures.
+
+`Caller.read` also compares the vote, roster length and commitment with values supplied by the caller. With a fixed bitmap, the comparison includes all of its bytes. With a submitted bitmap, the reader returns the unique bitmap from the actual statement. After screening, feed the same statement bytes to a verifier with an independently approved configuration. The proof relating these two policies to the authorisation experiment assumes that verification also succeeds.
+
 ## Signed examples at the boundary
 
 Use the three distinct test keys in the Lean construction. Mark the first two, giving bitmap byte `0x03`. Generate both signatures from the signing equations for the same eligible vote. Rebuild the commitment for each roster.
@@ -209,6 +217,8 @@ Knowledge soundness asks for a stronger result. Choose one admissible extractor 
 
 The proposed strict goal includes copied certificates. A separate, weaker formulation permits exact previously issued statement and proof pairs in a pre-existing history. Each recorded pair must have an honest valid origin. This exception has no approval. The choice matters to a proof of knowledge for a transferable certificate.
 
+The copy requirement has a quantitative consequence. Fix a program, then use the same extractor for every permitted auxiliary input and every set of accepted submissions. The real probability of landing in that set is at most the probability that the joint execution lands there with a valid opening, plus the extraction and distribution losses. In particular, an in-scope program that always forwards an issued pair obliges that extractor to reproduce the exact pair with an opening with positive probability. The two losses must sum to less than one. The model must justify what information is available and how the extractor works.
+
 The Lean implication from knowledge to computational soundness adds extraction error and public distribution loss. Its hypotheses must still be met. The implication gives no numerical estimate for the production proof system.
 
 ## Classical and quantum scope
@@ -247,6 +257,21 @@ The conditional calculation first bounds bad deliveries while lifetime usage rem
 
 The signing history is part of a proposed security model. No log is sent to the certificate verifier. Faithful logging, event order, the cutoff at submission, complete accounting across replicas and the specific attacker and extractor semantics all require independent justification. The model does not cover changing the roster or compromise set during the experiment.
 
+## Which bytes did a signing key actually sign?
+
+An endorsement record names the 76-byte vote. BLINCS authenticates the 32-byte message derived from that vote and the enrolled key. Signature correctness alone cannot bridge the two. `MessageRecord` and `MessageLog` keep the input bytes of non-vote signatures too. Erasing those bytes must preserve the order and number of uses, with each use charged to the same key as before.
+
+Consider an extracted signature for a selected, uncompromised key on the authoritative roster while the lifetime allowance holds. Suppose the exact vote has no recorded endorsement under that key. Lean proves that the relevant signature exception is the union of four events.
+
+1. No signing action under this key used the target message. This is the case that needs an authenticity argument for a fresh BLINCS input.
+2. A different use of the key already signed those exact bytes. A signing policy can exclude this event, for example by dedicating a key to voting.
+3. A different vote signed by this key gave the same 32-byte vote identity.
+4. A different vote identity gave the same key-bound BLINCS message for this key.
+
+The last two cases concern separate BLAKE3 operations. The statement only compares values from actual histories. It requires no assumption of global injectivity. The events can overlap when there are several signing actions or missing endorsements.
+
+The proposed `MessageAuthorisation` goal requires bounds for all four events under one extractor and the same joint law. Their sum can replace the signature term in the previous calculation. A restriction excluding 32-byte non-vote inputs discharges only the second term and must cover all earlier uses, all replicas and any new signing in the joint run. Every other bound remains open.
+
 # Implementation and trust boundaries
 
 The independent Lean reference and a portable Rust implementation must each refine the same decision on their entire input domains. The outcome distinguishes a normal Boolean result, a fault and nontermination. Only a Boolean can satisfy the contract. Both acceptance and rejection matter. A successful comparison between two programs cannot by itself prove that the decision is secure.
@@ -270,6 +295,12 @@ The pilot takes two valid immutable borrowed slices and has no configuration arg
 The portable Rust 2024 pilot has no enabled crate features or external crate dependencies. The checked profile is little-endian `x86_64-unknown-linux-gnu` with optimisation level 3, overflow checking enabled and debug assertions disabled. [Charon](https://github.com/AeneasVerif/charon) extracts the pinned program and [Aeneas](https://github.com/AeneasVerif/aeneas) translates it to Lean. Regeneration checks the tool versions, input files, features and target, and compares the generated Lean text. Direct proofs establish termination with the specified result, including index and integer bounds. The joint proof connects this result to the independent Lean decision.
 
 Trust rustc to lower the source to MIR, Charon to produce LLBC, and Aeneas to generate Lean, including the conversion of loops to recursion. The receipt records input and generated model hashes. The correspondence trusts these translations and the specified arithmetic and slice semantics. It makes no claim about a deployed binary, compiler correctness, operating system behaviour, accelerated intrinsics or CPU dispatch. The existing optimized Rust verifier has no end-to-end correspondence theorem. The reference verifier of compact proofs is also still to be implemented.
+
+## Can I run the translated Rust function directly?
+
+The interpreter runs the Aeneas function on a subset of the roster examples. This includes the three-member quorum combinations, all 48 differing key-byte positions, lengths 31, 32 and 33, an out-of-range high bit at length 1,023 and both sides of the 1 MiB proof limit. Sixteen cases requiring long scans of large rosters have no direct interpreter result. The independent Lean code and native Rust reader run on all admission examples.
+
+The input adapter builds a length-indexed list for each slice. `RustPilot.packed_eq` proves equality with the original conversion. `Admission.execute_agrees` proves the adapter and the generated function give a normal result for every representable input, including those omitted from the interpreter tests. The adapter distinguishes an ordinary zero return from failure to obtain a value. Test harness execution, file operations, available stack space and native code generation remain separate assumptions.
 
 ## How to review a result
 
