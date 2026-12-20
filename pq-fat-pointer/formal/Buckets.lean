@@ -7,10 +7,11 @@ public import Mathlib.Logic.Equiv.Fin.Basic
 @[expose] public section
 
 /-! Algebra for packed differences and the factored selector in
-native-blake3/src/sumcheck.rs. The first two rounds use the bits of a
-histogram key as binary products. For the next two, each key represents
+native-blake3/src/sumcheck.rs. The histogram path uses the bits of a
+key as binary products for the first two rounds. For the next two, each key represents
 two four-bit patterns, and each table entry holds the product of their
-multilinear evaluations. Rounds five and six group weighted evaluations
+multilinear evaluations. The column path combines all four rounds using
+nine weighted products per pair of nibbles. Rounds five and six group weighted evaluations
 of one factor by each byte of the other. The Rust tests check the
 machine-word layout against a direct evaluator. -/
 namespace FatPointer.Buckets
@@ -344,6 +345,72 @@ theorem combine_products (two : (1 : K)+1 = 0) (a b x y w : I → K) (t : K) :
   rw [← fold_product two]
   unfold step
   ring
+
+/-- Pack two differences of adjacent nibbles and both halves of a
+byte difference into each 16-bit group. The fifth input is their XOR. -/
+def columnInputs (x : BitVec 64) : BitVec 64 × BitVec 64 :=
+  let a := delta x 4
+  ((delta x 8 &&& 0x00ff00ff00ff00ff#64) |||
+   ((a &&& 0x000f000f000f000f#64) <<< 8) |||
+   ((a &&& 0x0f000f000f000f00#64) <<< 4), delta a 8)
+
+theorem column_inputs (x : BitVec 64) :
+    ∀ i : Fin 4, ∀ k : Fin 4, let j := 16*i.val + k.val
+    (columnInputs x).1.getLsbD j = (delta x 8).getLsbD j ∧
+    (columnInputs x).1.getLsbD (j+4) = (delta x 8).getLsbD (j+4) ∧
+    (columnInputs x).1.getLsbD (j+8) = (delta x 4).getLsbD j ∧
+    (columnInputs x).1.getLsbD (j+12) = (delta x 4).getLsbD (j+8) ∧
+    (columnInputs x).2.getLsbD j =
+      ((delta x 8).getLsbD j ^^ (delta x 8).getLsbD (j+4)) := by
+  simp +decide [Fin.forall_fin_succ, columnInputs, delta, BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_ushiftRight, Bool.xor_left_comm, Bool.xor_comm]
+
+/-- Four single-bit sums per group occupy the low bit of each nibble.
+A fifth factored product fits in unused positions of two such words. -/
+def insertColumn (singles four one : BitVec 64) : BitVec 64 :=
+  (singles &&& 0x1111111111111111#64) |||
+  ((four &&& 0x0007000700070007#64) <<< 1) |||
+  ((four &&& 0x0008000800080008#64) <<< 2) |||
+  ((one &&& 0x0001000100010001#64) <<< 6)
+
+theorem insert_column (s f o : BitVec 64) :
+    ∀ i : Fin 4, let j := 16*i.val
+    (∀ k : Fin 4, (insertColumn s f o).getLsbD (j+4*k.val) = s.getLsbD (j+4*k.val)) ∧
+    (∀ k : Fin 3, (insertColumn s f o).getLsbD (j+1+k.val) = f.getLsbD (j+k.val)) ∧
+    (insertColumn s f o).getLsbD (j+5) = f.getLsbD (j+3) ∧
+    (insertColumn s f o).getLsbD (j+6) = o.getLsbD j := by
+  simp +decide [Fin.forall_fin_succ, insertColumn, BitVec.getLsbD_shiftLeft]
+
+def interpolate (lo hi mix t : K) : K := lo + t * (lo + hi + (1+t) * mix)
+
+def project (a b : I → K) (t : K) : I → K := fun i => a i + t * (a i + b i)
+
+def weighted (w a x : I → K) : K := ∑ i, w i * (a i * x i)
+
+theorem interpolate_weighted (two : (1 : K)+1 = 0) (a b x y w : I → K) (t : K) :
+    interpolate (weighted w a x) (weighted w b y) (weighted w (a+b) (x+y)) t =
+      weighted w (project a b t) (project x y t) := by
+  exact combine_products two a b x y w t
+
+/-- The nine column sums in a nibble can all be formed before either
+challenge. Evaluating them in transcript order is the direct dot product
+of the two multilinear evaluations, for arbitrary gate weights. -/
+theorem nine_columns (two : (1 : K)+1 = 0)
+    (a b c d x y z u w : I → K) (r t : K) :
+    interpolate
+      (interpolate (weighted w a x) (weighted w b y) (weighted w (a+b) (x+y)) r)
+      (interpolate (weighted w c z) (weighted w d u) (weighted w (c+d) (z+u)) r)
+      (interpolate (weighted w (a+c) (x+z)) (weighted w (b+d) (y+u))
+        (weighted w ((a+c)+(b+d)) ((x+z)+(y+u))) r) t =
+      weighted w (project (project a b r) (project c d r) t)
+        (project (project x y r) (project z u r) t) := by
+  have linear (i j k l : I → K) :
+      project (i+k) (j+l) r = project i j r + project k l r := by
+    funext m
+    simp only [project, Pi.add_apply]
+    ring
+  rw [interpolate_weighted two, interpolate_weighted two, interpolate_weighted two,
+      linear, linear, interpolate_weighted two]
 
 /-- The two diagonal products and the XOR product share three
 positions of a five-bit key with both adjacent-pair products. -/
