@@ -33,6 +33,7 @@ FlatContract = "Proposed proof format, mathematical honesty and public verificat
 FlatRefinement = "Proposed total acceptance, rejection and resource requirements."
 FlatGames = "Proposed classical and quantum security experiments and conditional implications."
 FlatGoals = "Named top-level goals for reviewers. The concrete protocol remains open."
+FlatExecution = "Exact equivalence of honest and adversarial events assuming bounded format and verifier correspondence."
 
 FlatAuthority = "Conditional composition of extraction, roster binding and signature provenance."
 

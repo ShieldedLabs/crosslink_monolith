@@ -194,6 +194,14 @@ The independent Lean reference and a portable Rust implementation must each refi
 
 For the complete verifier, the reference should handle mathematical finite buffers. The initial Rust contract quantifies over lengths up to `2⁶³ − 1`. It assumes readable owned slices, a prevalidated configuration and the platform semantics being modeled. File handling, the operating system and host resource failure require separate treatment. The resource observations must come from real execution semantics. Inventing a cost function would leave that obligation open.
 
+## Do both implementations have the same goals?
+
+Yes, conditional on both correspondence proofs and the bounded format. `FlatContract.Execution.same_goals` gives a precise comparison. Restrict the machine to representable buffers and treat only a returned Boolean true as acceptance. The mathematical acceptance predicate already implies those size bounds. The honest error event, including complete failure to return a proof, therefore has exactly the same probability on each implementation.
+
+The adversarial events also agree. False acceptance means accepting a statement for which no disclosed batch could pass. Rebinding requires the same proof to pass against two different statements. Strict extraction additionally checks the actual returned opening. Encoding that opening as a disclosed batch and checking it must succeed, and its public bytes must exactly match. The existence of an unrelated valid batch cannot substitute for a correct extractor output.
+
+The comparison preserves the original cost, error and distribution bounds. Satisfying either implementation contract still leaves a separate obligation to prove the security of the mathematical protocol under each model.
+
 ## What extraction covers
 
 The pilot takes two valid immutable borrowed slices and has no configuration argument. Each modeled length is bounded by `Usize.max`, which is `2⁶⁴ − 1` on the checked 64-bit target. That model bound does not imply a slice of that size can physically exist. The proposed complete verifier uses a smaller limit.

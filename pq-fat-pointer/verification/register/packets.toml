@@ -177,7 +177,7 @@ implementation = "fixtures"
 question = "Does the Lean checker accept exactly the byte pairs encoding a public statement and its valid disclosed witness?"
 meaning = "Every accepting pair decodes to one statement and one witness, with no trailing bytes. Exactly one disclosed BLAKE3 row sequence then works for that witness. The existence of an accepted batch is equivalent to application truth. A fully signed 1,024-member batch uses 6,886,614 bytes plus the separate 238-byte statement."
 limit = "These are public test files containing the raw signatures. The theorem starts at the two Lean byte arrays. File I/O, Rust bincode and compact proof checking remain outside it. The public statement alone need not determine a unique witness."
-roots = ["FlatSpec.Disclosed.checkArrays_iff", "FlatSpec.Disclosed.checkArrays", "FlatSpec.Disclosed.check", "FlatSpec.Disclosed.check_iff", "FlatSpec.Disclosed.decode_exact", "FlatSpec.Disclosed.batch_bytes", "FlatSpec.Disclosed.header", "FlatSpec.Disclosed.row_bytes", "FlatSpec.Disclosed.batch_length", "FlatSpec.Disclosed.no_suffix", "FlatSpec.Disclosed.unique_iff", "FlatSpec.Disclosed.exists_iff", "FlatSpec.Disclosed.trace_iff", "FlatSpec.Disclosed.full_nonempty", "FlatSpec.Disclosed.size_of_acceptance", "FlatSpec.Disclosed.Codec", "FlatSpec.Disclosed.Codec.complete_iff"]
+roots = ["FlatSpec.Disclosed.checkArrays_iff", "FlatSpec.Disclosed.checkArrays", "FlatSpec.Disclosed.check", "FlatSpec.Disclosed.check_iff", "FlatSpec.Disclosed.decode_exact", "FlatSpec.Disclosed.batch_bytes", "FlatSpec.Disclosed.header", "FlatSpec.Disclosed.row_bytes", "FlatSpec.Disclosed.batch_length", "FlatSpec.Disclosed.no_suffix", "FlatSpec.Disclosed.unique_iff", "FlatSpec.Disclosed.exists_iff", "FlatSpec.Disclosed.trace_iff", "FlatSpec.Disclosed.full_nonempty", "FlatSpec.Disclosed.size_of_acceptance", "FlatSpec.Disclosed.Codec", "FlatSpec.Disclosed.Codec.complete_iff", "FlatSpec.Disclosed.Codec.splitRow_eq"]
 trust = ["caller", "hash", "signature", "testing"]
 
 [packet.HASH-01]
@@ -256,6 +256,17 @@ meaning = "For a typed public statement and a witness holding all signatures, th
 limit = "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. ENC-03 covers the Lean batch decoder. The Rust batch reader has test coverage only."
 roots = ["FlatSpec.checkWitness_iff", "FlatSpec.checkAdmission_iff", "FlatSpec.checkSlot_iff", "FlatSpec.checkWitness"]
 trust = ["caller", "hash", "signature", "testing"]
+
+[packet.THR-05]
+title = "The same goals for Lean and Rust"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "Do both verifier implementations inherit the same completeness, computational, binding and strict knowledge goals?"
+meaning = "Given the bounded format and correspondence on all representable buffers, the events agree exactly. Honest failure retains its full probability. A false statement has no accepted signed batch. The extractor must return an opening for exactly the claimed bytes, and the raw checker must accept that opening. Both directions hold in either model."
+limit = "These equivalences require their premises. No deployed implementation, experiment semantics or security parameter is certified here. The verifier receives the public statement and compact certificate. Only the security experiment encodes and checks the extractor’s returned witness."
+roots = ["FlatContract.Execution.same_goals", "FlatContract.Execution.Goals", "FlatContract.Execution.accepted_iff", "FlatContract.Execution.complete_iff", "FlatContract.Execution.failure_mass", "FlatContract.Execution.goals_iff", "FlatContract.Execution.returned_iff", "FlatContract.Execution.false_iff", "FlatContract.Execution.unbound_iff", "FlatContract.Execution.missing_iff", "FlatContract.Opening.valid_iff", "FlatContract.Opening.batch"]
+trust = ["caller", "format", "model", "quantum", "machine", "signature", "hash"]
 
 [packet.THR-01]
 title = "What follows from extraction"

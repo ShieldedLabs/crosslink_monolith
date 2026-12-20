@@ -41,6 +41,7 @@ defaultTargets = [
   "FlatEndorsement",
   "WitnessEncoding",
   "DisclosedVote",
+  "FlatExecution",
 ]
 
 [leanOptions]
@@ -282,3 +283,6 @@ name = "WitnessEncoding"
 
 [[lean_lib]]
 name = "DisclosedVote"
+
+[[lean_lib]]
+name = "FlatExecution"

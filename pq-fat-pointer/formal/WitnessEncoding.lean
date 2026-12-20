@@ -130,6 +130,26 @@ def optional (c : Codec α) : Codec (Option α) where
         cases a <;> simp [Option.map_eq_some_iff, Prod.exists, c.law]
       · cases a <;> simp [zero, one]
 
+/-- A direct tuple split for execution. The standard dependent Fin.cases
+    uses induction, which can evaluate the earlier entries recursively
+    each time a later row is requested. Here every row has the same type. -/
+def splitRow (n : Nat) (α : Type) : (Fin (n+1) → α) ≃ α × (Fin n → α) where
+  toFun f := (f 0, fun i => f i.succ)
+  invFun r i :=
+    match i with
+    | ⟨0, _⟩ => r.1
+    | ⟨j+1, hj⟩ => r.2 ⟨j, Nat.lt_of_succ_lt_succ hj⟩
+  left_inv f := by
+    funext i
+    rcases i with ⟨_|i, _⟩ <;> rfl
+  right_inv _ := rfl
+
+theorem splitRow_eq (n : Nat) (α : Type) :
+    splitRow n α = (Fin.consEquiv fun _ => α).symm := by
+  apply Equiv.ext
+  intro f
+  rfl
+
 def vector (c : Codec α) : (n : Nat) → Codec (Fin n → α)
   | 0 =>
     { encode := fun _ => []
@@ -137,7 +157,7 @@ def vector (c : Codec α) : (n : Nat) → Codec (Fin n → α)
       law := by
         intro data f rest
         simp [Subsingleton.elim (fun i : Fin 0 => Fin.elim0 i) f] }
-  | n+1 => (c.pair (c.vector n)).via (Fin.consEquiv fun _ => α).symm
+  | n+1 => (c.pair (c.vector n)).via (splitRow n α)
 
 theorem vector_encoding (c : Codec α) {n : Nat} (f : Fin n → α) :
     (c.vector n).encode f = (List.ofFn fun i => c.encode (f i)).flatten := by
