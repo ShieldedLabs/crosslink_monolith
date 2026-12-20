@@ -55,6 +55,10 @@ prepare the next planes meanwhile.
 | Byte histograms (ARM64 before) | 163 ms | 0.325 s | 0.630 s |
 | SME | 97 ms | 0.257 s | 0.564 s |
 
+In the acceptance harness ([ARM64.md](ARM64.md)) the fresh 1,024-signature
+proof went from 0.697 s to 0.601 s and the warm one from 0.639 s to
+0.541 s, with the sumcheck stage at 0.281 s instead of 0.378 s.
+
 Six interleaved pairs, six wins, every proof byte-identical to the
 reference. Round 0 stays at about 97 ms after the bit-sliced circuit and
 the input transposes were removed from it, so it is bound by the unit's

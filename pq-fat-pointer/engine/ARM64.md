@@ -22,25 +22,29 @@ build, so that pair shares the machine's thermal state. Medians:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Original, `release` ([flat](measurements/m4max/original-release-flat.csv), [merge](measurements/m4max/original-release-merge.csv)) | 0.823 s | 0.820 s | 0.837 s | 55.1 ms | 45.7 ms |
 | Original, `release-lto` ([flat](measurements/m4max/original-lto-flat.csv), [merge](measurements/m4max/original-lto-merge.csv)) | 0.738 s | 0.704 s | 0.779 s | 46.9 ms | 30.2 ms |
-| **Final, `release`** ([flat](measurements/m4max/final-flat.csv), [merge](measurements/m4max/final-merge.csv)) | **0.697 s** | **0.639 s** | **0.741 s** | 46.5 ms | 31.6 ms |
+| GPU hashing and LTO, `release` | 0.697 s | 0.639 s | 0.741 s | 46.5 ms | 31.6 ms |
+| **Final, `release`, with the matrix unit** ([flat](measurements/m4max/final-flat.csv), [merge](measurements/m4max/final-merge.csv)) | **0.601 s** | **0.541 s** | **0.643 s** | 44.9 ms | 33.0 ms |
 
-Eight interleaved fresh runs of the three binaries on the height-10 batch,
-alternating order, put the final build at 0.686 s against 0.838 s for the
-prescribed original build and 0.743 s for its LTO build: 18.1% and 7.7%
-less, winning all eight pairs against each. The machine ran slower late in
-the session than early (the LTO original took 0.69 s in its first runs), so
-compare builds within one run, not across the table's first row and the rest.
-The merge's fresh time is unchanged by design, and its warm time is within
-the noise of the original LTO build: its commitments are small.
+Eight interleaved fresh runs on the height-10 batch, alternating order, put
+the GPU-and-LTO build at 0.686 s against 0.838 s for the prescribed original
+build and 0.743 s for its LTO build, winning all eight pairs against each;
+six more put the matrix-unit build at 0.564 s against 0.630 s for the
+GPU-and-LTO build, six of six, and the gate-storage prefault 1.2% ahead of
+the build before it, five of six. In all the proof is 27% faster than the
+prescribed original build and 19% faster than its LTO build. The machine
+ran slower late in the session than early (the LTO original took 0.69 s in
+its first runs), so compare builds within one run, not across rows of the
+table. The merge's fresh time is unchanged by design, and its warm time is
+within the noise of the original LTO build: its commitments are small.
 
 All 20 fresh flat processes and all 10 warm proofs finished far inside the
-five-second limit; the slowest fresh process took 0.967 s.
+five-second limit; the slowest fresh process took 0.866 s.
 Peak resident memory was 4.36 GiB for a fresh flat proof and 4.50 GiB for a
 process proving three in a row, under the 8 GiB limit. Separate
-verification takes 2.95 ms for a flat proof and 5.35 ms for a merge, 9.6 and
-11.5 ms as whole processes.
+verification takes 2.98 ms for a flat proof and 5.37 ms for a merge, about
+10 and 12 ms as whole processes.
 The flat proofs are 445,680 and 445,264 bytes and the parent 462,498 bytes,
-unchanged.
+unchanged, and every one is byte for byte the original build's.
 
 ### What changed
 
@@ -124,7 +128,9 @@ unchanged.
 
 ### Where the time goes now
 
-STAGE_SENTENCE Within the
+Stage medians of the final build's fresh 1,024-signature proofs: witness
+0.029 s, commitment 0.159 s, BLAKE3 sumcheck 0.281 s, wiring 0.010 s,
+opening 0.119 s. Within the
 BLAKE3 call sumcheck, rounds 0 to 3 are now the matrix unit's 75 ms floor
 plus the CPU work beside it (about 97 ms), rounds 4 to 6 about 90 ms of
 field products and bucket adds, and the dense row build of round 7 about
@@ -146,8 +152,9 @@ python3 bench-full.py --signatures 1024 --passes 5 "$out/results"
 echo "$out/results"
 ```
 
-`CROSSLINK_NO_GPU=1` selects the CPU builder in the same binary;
-`CROSSLINK_STAGE_RUSAGE=1`, `CROSSLINK_SPANS=1` and `CROSSLINK_GPU_TRACE=1`
+`CROSSLINK_NO_GPU=1` selects the CPU builder and `CROSSLINK_NO_SME=1` the
+byte histograms in the same binary; `CROSSLINK_STAGE_RUSAGE=1`,
+`CROSSLINK_SPANS=1` (`2` for every span in order) and `CROSSLINK_GPU_TRACE=1`
 print the stage, span and GPU timings used above. The raw CSV files of the
 two harness runs are in [measurements/m4max/](measurements/m4max/).
 
