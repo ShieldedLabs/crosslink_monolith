@@ -132,6 +132,7 @@ main { min-height: calc(100vh - 18rem); padding-block: 0 5rem; }
 .resources a b { font-size: 1.16rem; text-decoration: underline; }
 .resources span { display: block; color: var(--muted); margin-top: .65rem; }
 .page-heading { padding: 3rem 0 2.15rem; }
+.page-heading > .alt-button { flex-shrink: 0; white-space: nowrap; }
 .page-heading h1 { margin: .8rem 0 1rem; }
 .filters {
   display: grid; grid-template-columns: minmax(12rem,2fr) repeat(3,minmax(8rem,1fr)) auto;
@@ -274,7 +275,7 @@ footer { background: var(--ink); color: white; }
   .resources { gap: 0; }
   .resources a { border-bottom: 1px solid var(--line); }
   .section-heading { padding-top: 2rem; }
-  .page-heading { padding: 2.4rem 0 1.6rem; }
+  .page-heading { padding: 2.4rem 0 1.6rem; flex-direction: column; align-items: start; }
   .filters { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .7rem; padding: .95rem; }
   .filters label { min-width: 0; }
   .declaration { padding-inline: .5rem; grid-template-columns: repeat(3,1fr); gap: .5rem; align-items: start; }

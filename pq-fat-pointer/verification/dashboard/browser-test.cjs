@@ -287,6 +287,12 @@ const server = http.createServer((req,res) => {
       ]) {
         await show(route,sel);
         if (label==="examples") {
+          const download = page.locator('.page-heading a[download]');
+          assert.equal(await download.evaluate(a=>{
+            const span=document.createRange();
+            span.selectNodeContents(a);
+            return span.getClientRects().length;
+          }),1,"Download label must stay on one line at "+n);
           await page.fill("[name=q]","sparse 1024");
           const item = page.locator(".example").last();
           await item.locator("summary").click();
