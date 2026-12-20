@@ -2,11 +2,11 @@
 
 The `flat` backend takes up to 1,024 original BLAKE3 signatures on one
 vote. It produces one proof with one WHIR commitment and opening. The
-specialized circuit uses leanVM's binary fields, Fiat–Shamir transcript,
-ring switch, WHIR prover and verifier. It skips the general zkDSL CPU
+specialized circuit uses leanVM's binary fields, ring switch and WHIR
+with a [standard BLAKE3 transcript and commitments](BLAKE3.md). It skips the general zkDSL CPU
 execution trace. The original VM and recursive guests remain separate.
 
-The [full-size measurements](../BENCHMARKS.md) cover two distinct
+The [full-size measurements](BLAKE3.md) cover two distinct
 1,024-signature precommits and the [merge of their proofs](MERGE.md).
 
 ## Reproduce
@@ -77,8 +77,9 @@ witness, challenges, commitment and proof.
    contributes exactly once, in roster order.
 2. The prefix then contains 80 bytes per selected seat, the 32-byte
    message digest and three 16-byte WOTS messages. The protocol label
-   and Keccak digest of the serialized public statement followed by this
-   prefix seed the transcript. The verifier derives the path indices
+   including the verifier-selected rate and the domain-separated BLAKE3
+   hash of the serialized statement followed by this prefix seed the
+   transcript. The verifier derives the path indices
    and WOTS digits from the disclosed values. Each value is also
    constrained to equal the corresponding BLAKE3 output.
 3. The prover commits one packed trace covering 561 calls per selected
@@ -187,8 +188,8 @@ from the preceding reductions.
 
 The prover recombines each column at its high coordinates and checks
 agreement with the bound value before using the projection. These are
-internal consistency checks. The verifier independently checks the same
-proof as before. The prover uses the ordinary projection from the
+internal consistency checks. The verifier checks the resulting proof
+independently of this optimization. The prover uses the ordinary projection from the
 witness if the lane boundary precedes the switch to field rows or
 if there are more than two lanes per block.
 
@@ -197,13 +198,13 @@ if there are more than two lanes per block.
 The proof discloses the roster and path metadata, 135,168 bytes at full
 participation. No external signature file is needed to verify it. The
 verifier's roster work and wiring calculation scale linearly with the
-seat and signer counts. The [merge guest](MERGE.md) can combine complete flat proofs by
-recursively verifying their WHIR openings. There is no zero-knowledge guarantee.
+seat and signer counts. The [merge circuit](MERGE.md) proves the authentication
+paths and row equations for multiple complete votes in one parent. There is no zero-knowledge guarantee.
 
 This is an unaudited experimental composition. The existing Clean models
 cover selected constraints. They do not establish end-to-end correctness
 of this Rust proof system, including the new wiring, packing reduction
 and transcript. Tests cover a saved full proof, sparse participation,
 the strict quorum boundary, transcript changes and correctly computed
-hashes in the wrong positions. See the [measurements](../BENCHMARKS.md)
+hashes in the wrong positions. See the [measurements](BLAKE3.md)
 for timing boundaries and memory usage.

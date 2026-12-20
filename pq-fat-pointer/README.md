@@ -1,14 +1,38 @@
 # Experimental Crosslink fat pointers
 
-This branch uses leanVM to prove BLINCS-128 votes. The Rust host generates
-witnesses for the zkDSL program in [lean/guest](lean/guest). Default verification
-takes a vote, roster length, 32-byte ordered roster commitment, 1024-bit
-signer bitmap and a single recursive proof. Pin the vote and roster from
-consensus. Key uniqueness is a roster admission requirement. This is an
-unaudited research prototype with no zero knowledge requirement.
+The [default Rust engine](engine/README.md) proves a BLINCS-128 quorum
+on one vote, or merges several proven votes into one certificate. It uses
+standard BLAKE3 for signatures, the roster, commitments and the proof
+transcript. It reuses leanVM's binary-field and WHIR machinery with a
+specialized circuit. See [paired full-size benchmarks](engine/BLAKE3.md)
+for timing, memory, proof sizes and reproducible inputs on Linux and macOS.
 
-Run from this directory on a modern CPU with a recent stable Rust compiler.
-Use the included deterministic test batch only for development.
+* [Flat](engine/FLAT.md) takes up to 1,024 signatures and emits one
+  non-recursive proof.
+* [Merge](engine/MERGE.md) checks two to eight flat proofs and emits
+  one recursive certificate. Two full votes represent 2,048 signatures.
+  Each vote must pass its own quorum. A parent accepts only flat children.
+
+Pin the vote, seat count, ordered roster commitment, signer bitmap and
+proof profile from consensus. Verification checks distinct roster keys
+and signed stake strictly above two thirds. Proofs reveal roster and
+path data. This is an unaudited research prototype with [partial formal
+verification](formal/SECURITY.md) and no zero-knowledge requirement.
+The v3 engine requires new proofs for earlier mixed-hash statements.
+
+Verify the saved full-size proof from this directory with stable Rust.
+
+```sh
+cd engine
+./setup.sh
+cargo run --locked --release -- flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
+```
+
+## Earlier execution-proof experiments
+
+The remaining examples exercise separate historical prototypes. They have
+their own proof formats and are outside the v3 benchmark. Use the included
+deterministic test keys for development only.
 
 ```sh
 cd lean
@@ -22,35 +46,6 @@ The last test proves a fresh pair using separate workers' files. To generate
 a larger batch from the project directory, run
 `cargo run --release --manifest-path statement/Cargo.toml --example fixture -- 1024 /tmp/v.batch /tmp/v.public`.
 The `check BATCH` command performs native validation alone.
-
-## Single non-recursive proof
-
-Use the [flat engine](engine/FLAT.md) for one proof of up to 1,024 original
-BLINCS-128 signatures on one vote. It uses leanVM's WHIR and transcript
-directly with a specialized BLAKE3 and signature circuit. The proof includes
-roster keys, stakes and path metadata. The [measurements](BENCHMARKS.md)
-cover ten flat proofs and ten recursive merges under an 8 GiB process
-limit. All ten flat processes finished within five seconds. Verify the
-full certificate without generating any keys from this directory.
-
-```sh
-cd engine
-./setup.sh
-cargo run --locked --release -- flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
-```
-
-## Several complete votes
-
-The [merge prover](engine/MERGE.md) checks the WHIR openings of two to eight
-flat proofs in one leanVM execution. The resulting certificate includes
-a public reduction for each vote. The final verifier checks each reduction
-and a single execution proof.
-
-See the [formal security results](formal/SECURITY.md) for what the
-Lean models establish, the assumptions on standalone execution and
-signatures, and the remaining work on end-to-end soundness. The
-[WHIR profile measurements](engine/RATES.md) cover small proving jobs
-and verification of saved full-size certificates.
 
 ## Native BLAKE3 experiment
 

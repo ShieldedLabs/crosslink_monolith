@@ -1,9 +1,9 @@
 # Security claims for the flat prover and recursive merge
 
-**Status: partial formal verification.** The Lean kernel checks the stated models.
-An end-to-end proof of the deployed Rust and zkDSL verifier is still open.
+**Partial formal verification.** The Lean kernel checks the stated models.
+The v3 Rust verifier has no end-to-end formal proof.
 In particular, an accepted certificate does not yet have a proved computational
-soundness bound for the deployed Fiat–Shamir protocol. These results are for
+soundness bound for the v3 Fiat–Shamir protocol. These results are for
 engineering review. They do not establish production readiness.
 
 ## What a certificate should mean
@@ -17,7 +17,36 @@ adds no stake. If consensus requires different heights or unique votes the
 caller must enforce that policy. The certificate reveals roster data and
 intermediate digests. Zero knowledge is outside the design.
 
-## Top-level results
+## Recursive BLAKE3 authentication in v3
+
+The [current parent](../engine/MERGE.md) proves a set of opening equations
+and replays public reductions. [MergeAuth.lean](MergeAuth.lean) establishes
+the following deterministic properties.
+
+* `linked_iff`, `skip_prefix` and `path_iff` reduce linked satisfying
+  compression tapes to a keyed single-chunk BLAKE3 calculation with a
+  possible known prefix, followed by the ordered sibling path.
+  `batch_unique` and `batch_size` cover the fixed 24-byte projection slots.
+* `initial_projection` accounts for reversal of base-field lanes.
+  `extension_projection` expands each extension lane using its three
+  limbs. Both agree with adjacent folds over the modeled field.
+* `shared_leaf` preserves the weight of each repeated query.
+  `split_checks` shows that enforcing the projected value and continuing
+  with that scalar is equivalent to continuing with the direct batch. All
+  final-level queries still have to match their own expected values.
+
+These theorems assume the specified row and path equations. They do not
+derive the queries from a cryptographic transcript, prove the compiled
+Rust constraint generator equivalent, bound the probability that a bad
+opening passes the combined proof, or prove BLAKE3 binding. The interactive
+bounds below concern the stated subprotocols under their assumptions.
+They cannot be used as a soundness bound for the complete v3 protocol.
+
+## Scope of the earlier aggregate models
+
+The following execution-proof theorems refer to the previous zkDSL guest
+split. They do not certify the new parent. The roster specification still
+applies to each public vote.
 
 * [Assurance.invalid_vote](Assurance.lean) localizes an invalid accepted
   aggregate to one or more of three events in the model. The execution proof
@@ -336,7 +365,7 @@ give an end-to-end error probability.
   192-bit value packing, hint constraints, odd-length padding and ordered
   child digests. [Binding](Binding.lean) proves injectivity before hashing
   at a fixed dimension and identifies the actual byte inputs in a binding
-  failure. Keccak remains abstract.
+  failure for the earlier guest boundary. Its Keccak function is abstract.
 * [WhirRows.grouped_iff_paired](WhirRows.lean) proves the grouped opening
   scheduler preserves slot coverage, uniqueness and predecessor checks,
   including tails and repeated sampled positions. It assumes the generator
@@ -351,7 +380,7 @@ give an end-to-end error probability.
    agree with the modeled BLAKE3 compression for all inputs. Establish
    the connection between the bit constraints and committed words.
 2. Connect the separate arithmetic and wiring proofs, prove WHIR binding
-   and the execution argument with concrete parameters for each enabled profile.
+   and the recursive opening argument with concrete parameters for each enabled profile.
    Account for concurrent proofs, all random challenges, transcript domain
    separation and Fiat–Shamir in the intended adversary model.
 3. Connect canonical parsing, roster commitment, point and digest encoding,

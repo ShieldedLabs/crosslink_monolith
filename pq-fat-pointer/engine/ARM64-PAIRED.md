@@ -1,5 +1,9 @@
 # ARM64 paired proving benchmarks
 
+**Historical results.** See the [BLAKE3-only engine](BLAKE3.md) for current
+full-size results, methodology and commands. The timing and proof-format
+details below refer to earlier builds.
+
 The baseline is `ed24bb3f` built with the standard release profile. The
 candidate is `26086f97` built with `release-lto`. Each full proof ran in
 its own process. Tables report the median time and the highest resident
