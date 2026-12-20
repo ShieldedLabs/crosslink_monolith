@@ -20,14 +20,16 @@ DurableSync = "A successful synchronous write survives machine failure."
 
 [[property]]
 id = "NET-S001"
+aliases = ["P-100", "P-101", "P-102"]
 title = "Seed retry deadline"
 category = "Safety"
 origin = "Engineering requirement"
 directory = "zebra-crosslink/peer-networking/formal/seed_networking"
 requirement = """
 After detecting a disconnection, the node must send the first packet of a fresh handshake
-within 90 seconds and repeat at intervals of no more than 90 seconds until an authenticated
-connection is established in either direction."""
+within 90 seconds. Each such packet starts a new 90-second deadline for the next attempt.
+Queueing a dial or retransmitting a packet does not reset the deadline. The obligation
+ends when an authenticated connection is established in either direction."""
 assumptions = [
     "The node keeps running with a stable configured seed identity and address.",
     "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
@@ -3578,30 +3580,6 @@ category = "Performance"
 title = "Recovery time"
 origin = "Codex proposal"
 requirement = "Bound catch-up time given outage length and bandwidth."
-
-[[candidate]]
-id = "P-100"
-category = "Networking"
-title = "Repeated retries"
-origin = "Seed specification"
-requirement = "Each fresh first packet resets the 90 s clock until connected."
-source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
-
-[[candidate]]
-id = "P-101"
-category = "Networking"
-title = "Retry clock"
-origin = "Seed specification"
-requirement = "Queueing a dial or retransmitting a packet cannot reset the deadline."
-source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
-
-[[candidate]]
-id = "P-102"
-category = "Networking"
-title = "Inbound recovery"
-origin = "Seed specification"
-requirement = "An authenticated inbound session ends the retry obligation."
-source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
 
 [[candidate]]
 id = "P-103"

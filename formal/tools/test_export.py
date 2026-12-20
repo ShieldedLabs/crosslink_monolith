@@ -23,6 +23,7 @@ class BrowserTests(unittest.TestCase):
         self.assertTrue({"P-048", "P-049", "P-050"}.issubset(votes["aliases"]))
         self.assertEqual(votes["rule"]["source"]["title"], "Equivocation")
         seed = next(p for p in data["entries"] if p["id"] == "NET-S001")
+        self.assertTrue({"P-100", "P-101", "P-102"}.issubset(seed["aliases"]))
         self.assertEqual({link["title"]: link["path"] for link in seed["links"]},
                          seed["artifacts"])
         self.assertNotIn("report", seed)
