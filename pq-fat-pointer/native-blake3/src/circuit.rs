@@ -24,12 +24,15 @@ pub struct Triple<T = F192> {
 
 // Use exactly the same addition order for concrete and linear evaluations.
 trait Execution {
-    type Word: Copy;
-    fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word;
-    fn mix(&mut self, x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word;
+    type Word;
+    fn add(&mut self, x: &Self::Word, y: &Self::Word) -> Self::Word;
+    fn mix(&mut self, x: &Self::Word, y: &Self::Word, rotate: u32) -> Self::Word;
 }
 
-fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], mut m: [E::Word; 16]) {
+fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], m: [E::Word; 16]) {
+    // A dense word is 32 extension-field elements (768 bytes). Keep the
+    // message in place and permute only references between rounds.
+    let mut m = m.each_ref();
     for _ in 0..7 {
         for pass in 0..2 {
             for a in 0..4 {
@@ -38,11 +41,11 @@ fn rounds<E: Execution>(exec: &mut E, s: &mut [E::Word; 16], mut m: [E::Word; 16
                 let d = 12 + (a + 3 * pass) % 4;
                 let i = 8 * pass + 2 * a;
                 for (word, rd, rb) in [(m[i], 16, 12), (m[i + 1], 8, 7)] {
-                    let ab = exec.add(s[a], s[b]);
-                    s[a] = exec.add(ab, word);
-                    s[d] = exec.mix(s[d], s[a], rd);
-                    s[c] = exec.add(s[c], s[d]);
-                    s[b] = exec.mix(s[b], s[c], rb);
+                    let ab = exec.add(&s[a], &s[b]);
+                    s[a] = exec.add(&ab, word);
+                    s[d] = exec.mix(&s[d], &s[a], rd);
+                    s[c] = exec.add(&s[c], &s[d]);
+                    s[b] = exec.mix(&s[b], &s[c], rb);
                 }
             }
         }
@@ -59,7 +62,7 @@ impl<const N: usize> Execution for Trace<N> {
     type Word = [u32; N];
 
     #[inline]
-    fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word {
+    fn add(&mut self, x: &Self::Word, y: &Self::Word) -> Self::Word {
         let sum = core::array::from_fn(|i| x[i].wrapping_add(y[i]));
         // If the input bits differ, carry-out is the complement of the
         // sum bit. Equal input bits generate their common value.
@@ -70,7 +73,7 @@ impl<const N: usize> Execution for Trace<N> {
     }
 
     #[inline]
-    fn mix(&mut self, x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word {
+    fn mix(&mut self, x: &Self::Word, y: &Self::Word, rotate: u32) -> Self::Word {
         core::array::from_fn(|i| (x[i] ^ y[i]).rotate_right(rotate))
     }
 }
@@ -171,7 +174,7 @@ impl<T: Bit, Read: Fn(usize) -> T, Emit: FnMut(usize, Triple<T>)> Execution for 
     type Word = [T; 32];
 
     #[inline]
-    fn add(&mut self, x: Self::Word, y: Self::Word) -> Self::Word {
+    fn add(&mut self, x: &Self::Word, y: &Self::Word) -> Self::Word {
         let p = self.pos;
         self.pos += 32;
         let mut sum = [T::default(); 32];
@@ -196,7 +199,7 @@ impl<T: Bit, Read: Fn(usize) -> T, Emit: FnMut(usize, Triple<T>)> Execution for 
     }
 
     #[inline]
-    fn mix(&mut self, x: Self::Word, y: Self::Word, rotate: u32) -> Self::Word {
+    fn mix(&mut self, x: &Self::Word, y: &Self::Word, rotate: u32) -> Self::Word {
         core::array::from_fn(|i| {
             let j = (i + rotate as usize) & 31;
             x[j].xor(y[j])
@@ -288,13 +291,13 @@ pub(crate) fn transpose(weights: &[Triple]) -> (Vec<F192>, F192) {
     }
     impl Execution for Tape {
         type Word = usize;
-        fn add(&mut self, a: usize, b: usize) -> usize {
+        fn add(&mut self, &a: &usize, &b: &usize) -> usize {
             let next = OFFSET + self.ops.len();
             self.ops.push(Op::Add(a, b, self.adds));
             self.adds += 1;
             next
         }
-        fn mix(&mut self, a: usize, b: usize, r: u32) -> usize {
+        fn mix(&mut self, &a: &usize, &b: &usize, r: u32) -> usize {
             let next = OFFSET + self.ops.len();
             self.ops.push(Op::Mix(a, b, r as usize));
             next
@@ -387,7 +390,7 @@ mod tests {
                 carries: [[0; 1]; ADDS],
                 word: 0,
             };
-            let [word] = t.add([(2 * a + cin) as u32], [(2 * b + cin) as u32]);
+            let [word] = t.add(&[(2 * a + cin) as u32], &[(2 * b + cin) as u32]);
             assert_eq!(u64::from(word >> 1 & 1), sum);
             assert_eq!(u64::from(t.carries[0][0] >> 1 & 1) == cout, ok == 1);
         }
@@ -397,7 +400,7 @@ mod tests {
             emit: |i, g| gates[i] = g,
             pos: 0,
         };
-        assert_eq!(circuit.add(x, y)[1], expected_sum);
+        assert_eq!(circuit.add(&x, &y)[1], expected_sum);
         let g = gates[1];
         assert_eq!((g.x & g.y) ^ g.z, rejected);
     }
