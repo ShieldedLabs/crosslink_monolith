@@ -210,4 +210,53 @@ theorem prefix_len_bounds (s p : Slice U8) :
   · rw [List.length_drop]
     omega
 
+open Aeneas.Data.ListN
+
+/-- Carry the natural number length together with each partial slice.
+    The test adapter uses this operation to construct large inputs. -/
+def pack (b : List UInt8) : Σ n, ListN U8 n :=
+  b.foldr (fun x out => ⟨out.1 + 1, .cons ⟨x.toBitVec⟩ out.2⟩) ⟨0, .nil⟩
+
+theorem pack_list (b : List UInt8) :
+    (pack b).2.toList = b.map (fun x => (⟨x.toBitVec⟩ : U8)) := by
+  induction b with
+  | nil => rfl
+  | cons x xs ih => exact congrArg (List.cons _) ih
+
+theorem pack_length (b : List UInt8) : (pack b).1 = b.length := by
+  induction b with
+  | nil => rfl
+  | cons x xs ih => exact congrArg Nat.succ ih
+
+def packedSlice (b : List UInt8) (h : b.length ≤ Usize.max) : Slice U8 :=
+  let out := pack b
+  ⟨out.1, out.2, (pack_length b).trans_le h⟩
+
+theorem packed_eq (b : List UInt8) (h : b.length ≤ Usize.max) :
+    packedSlice b h = asSlice b h := by
+  apply Slice.ext
+  rw [asSlice, Slice.from_val]
+  exact pack_list b
+
+
+/-- Execute the unmodified extracted function. A normal rejection is
+    `some 0`. A panic or divergent result must never count as a rejection. -/
+def execute (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    Option Nat :=
+  match Aeneas.Std.Result.match (RustRoster.prefix_len (packedSlice s hs) (packedSlice p hp)) with
+  | .ok r => some r.val
+  | _ => none
+
+theorem execute_correct (s p : List UInt8) (hs : s.length ≤ Usize.max)
+    (hp : p.length ≤ Usize.max) :
+    ∃ r, execute s p hs hp = some r ∧ ∀ k : Nat,
+      Pilot.Admits s p k ↔ r = k ∧ 0 < k := by
+  have done := prefix_len_bytes s p hs hp
+  rw [execute, packed_eq, packed_eq]
+  generalize RustRoster.prefix_len (asSlice s hs) (asSlice p hp) = res at *
+  cases res using Result.cases with
+  | ret r => exact ⟨r.val, by simp, (spec_ok r).mp done⟩
+  | vis i k => simp at done
+  | div => simp at done
+
 end RustPilot

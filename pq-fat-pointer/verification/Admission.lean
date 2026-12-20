@@ -100,4 +100,20 @@ theorem on_witness {s : Statement} {w : Witness s} (valid : ValidFatPointer s w)
   have offset := ((ok _).mp h).1
   exact ⟨offset, (RosterReference.check_iff ..).mpr (offset.symm ▸ h)⟩
 
+/-- Every representable input has a normal result. This equality uses
+    the same executable adapter as the direct extracted-model tests. -/
+theorem execute_agrees (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    RustPilot.execute s p hs hp = some ((RosterReference.check s p).getD 0) := by
+  obtain ⟨r, normal, correct⟩ := RustPilot.execute_correct s p hs hp
+  rw [normal]
+  have same : ∀ k, RosterReference.check s p = some k ↔ r = k ∧ 0 < k :=
+    fun k => (RosterReference.check_iff ..).trans
+      ((PilotBridge.admits_iff ..).symm.trans (correct k))
+  cases h : RosterReference.check s p with
+  | none =>
+    have zero : r = 0 := Nat.eq_zero_of_not_pos (fun pos =>
+      (by simpa only [h, reduceCtorEq] using ((same r).mpr ⟨rfl, pos⟩ : RosterReference.check s p = some r)))
+    exact congrArg some zero
+  | some k => exact congrArg some ((same k).mp h).1
+
 end Admission

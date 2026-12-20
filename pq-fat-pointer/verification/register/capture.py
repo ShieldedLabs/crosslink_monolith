@@ -27,7 +27,7 @@ PILOT = RUST / "proofs"
 # Source of the proof build, test inputs, adapters and legacy Rust comparisons.
 # Exclude downstream review, manual and publication outputs to avoid a cycle.
 INPUTS = ("formal", "verification/rust", "verification/Admission.lean",
-          "verification/Replay.lean", "verification/baseline.toml",
+          "verification/Replay.lean", "verification/RunAdmission.lean", "verification/baseline.toml",
           "verification/check.sh", "verification/check_admission.py",
           "verification/check_application.py", "verification/inventory",
           "verification/register/*.py",
@@ -243,7 +243,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     pilot = check_audit(PILOT, work / "rust", counts, logs["rust"])
     for script in FORMAL.glob("*.lean"):
         check_copy(script, work / "formal" / script.name)
-    for name in ("Admission.lean", "Replay.lean"):
+    for name in ("Admission.lean", "Replay.lean", "RunAdmission.lean"):
         check_copy(V / name, work / "joint" / name)
     joint = int(exact(logs["joint"], r"Checked axiom dependencies of (\d+) declarations in Admission")[0])
     if joint != counts["Admission"] or set(counts) - {"Admission"} != set(formal["modules"] + pilot["modules"]):
@@ -267,6 +267,10 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     exact(logs["rust"], r"test result: ok\. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; .+")
     exact(logs["cases"], re.escape("Roster admission only. Lean and Rust agree on 328 decisions "
                                     "(145 exact offsets, 183 rejections)."))
+    direct = list(map(int, exact(logs["cases"], r"Extracted Aeneas model returned (\d+) normal results "
+                                  r"\((\d+) exact offsets, (\d+) rejections\)\.")))
+    if direct != [312, 134, 178]:
+        raise ValueError("Missing or changed direct model executions")
     raw = list(map(int, exact(logs["application"], r"Raw witnesses\. Lean and Rust agree on (\d+) decisions "
                                                    r"\((\d+) accepted, (\d+) rejected\)\.")))
     exact(logs["application"], re.escape("Raw decisions include 12 malformed layouts rejected in Lean and Rust."))
@@ -303,6 +307,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "pilot": pilot, "joint": joint, "extraction": extraction,
             "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,
             "corrupted": 16, "wires": 11905, "admission": [328, 145, 183], "placements": placements,
+            "direct": direct, "screen": [389, 338, 51] if full else [373, 323, 50],
             "examplesDigest": hashlib.sha256(examples.collect(work, full)).hexdigest(),
             "raw": raw, "sparse": [14, 7, 7] if full else None,
             "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [

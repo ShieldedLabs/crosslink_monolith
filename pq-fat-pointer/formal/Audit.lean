@@ -76,6 +76,9 @@ import Blake3Agreement
 import Blake3Application
 import WotsPlacement
 import WotsAgreement
+import FlatCopies
+import FlatMessages
+import FlatPublic
 
 open Lean
 
@@ -132,7 +135,10 @@ run_cmd do
     `Blake3Agreement,
     `Blake3Application,
     `WotsPlacement,
-    `WotsAgreement]
+    `WotsAgreement,
+    `FlatCopies,
+    `FlatMessages,
+    `FlatPublic]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

@@ -41,6 +41,13 @@ theorem header_of_valid {s : Statement} {w : Witness s} (h : ValidFatPointer s w
     ValidHeader s :=
   ⟨h.admission.vote, h.admission.size.1, h.admission.size.2, h.admission.highBits⟩
 
+/-- Nonempty participation is necessary independently of all unknown
+    stakes. Make rejection structural, outside any soundness error. -/
+def Eligible (s : Statement) : Prop := ValidHeader s ∧ s.signers.Nonempty
+
+theorem eligible_of_valid {s : Statement} {w : Witness s} (h : ValidFatPointer s w) :
+    Eligible s := ⟨header_of_valid h, h.admission.signers_nonempty⟩
+
 /-- Truth requires the *same* public bytes, independently of proof syntax. -/
 def TrueBytes (st : Bytes) : Prop :=
   ∃ s, st = Statement.encode s ∧ TrueStatement s
@@ -78,12 +85,12 @@ structure Format : Prop where
     an empty suffix and an exact configuration match are all required. -/
 def Accepts (r : Request) : Prop :=
   S.enabled c ∧ r.statement.length = 238 ∧ r.proof.length ≤ S.limit c ∧
-  ∃ s b, decodeStatement r.statement = some s ∧ ValidHeader s ∧
+  ∃ s b, decodeStatement r.statement = some s ∧ Eligible s ∧
     S.parse r.proof = some (b, []) ∧ r.proof = S.encode b ∧ S.config b = c ∧ S.checks c s b
 
 theorem accepts_iff (r : Request) :
     Accepts S c r ↔ S.enabled c ∧ r.proof.length ≤ S.limit c ∧
-      ∃ s b, r.statement = Statement.encode s ∧ ValidHeader s ∧
+      ∃ s b, r.statement = Statement.encode s ∧ Eligible s ∧
         S.parse r.proof = some (b, []) ∧ r.proof = S.encode b ∧ S.config b = c ∧ S.checks c s b := by
   unfold Accepts
   simp only [decode_iff]
@@ -93,9 +100,19 @@ theorem accepts_iff (r : Request) :
     exact ⟨on, e ▸ s.encode_length, len, s, b, e, h⟩
 
 theorem accepts_header {r : Request} (h : Accepts S c r) :
-    ∃! s : Statement, r.statement = s.encode ∧ ValidHeader s := by
+    ∃! s : Statement, r.statement = s.encode ∧ Eligible s := by
   obtain ⟨_, _, s, _, e, ok, _⟩ := (accepts_iff ..).mp h
   exact ⟨s, ⟨e, ok⟩, fun _ h' => Statement.encode_injective (h'.1.symm.trans e)⟩
+
+theorem rejects_ineligible {r : Request} {s : Statement} (bytes : r.statement = s.encode)
+    (bad : ¬ Eligible s) : ¬ Accepts S c r := by
+  intro accepted
+  obtain ⟨t, ⟨same, valid⟩, _⟩ := accepts_header S c accepted
+  exact bad ((Statement.encode_injective (same.symm.trans bytes)) ▸ valid)
+
+theorem rejects_empty {r : Request} {s : Statement} (bytes : r.statement = s.encode)
+    (empty : s.signers = ∅) : ¬ Accepts S c r :=
+  rejects_ineligible S c bytes (fun ok => ok.2.ne_empty empty)
 
 theorem rejects_disabled {r : Request} (off : ¬ S.enabled c) : ¬ Accepts S c r :=
   fun h => off h.1

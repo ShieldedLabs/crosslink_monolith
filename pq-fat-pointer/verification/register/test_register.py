@@ -293,7 +293,8 @@ class Register(unittest.TestCase):
             file = Path(tmp) / examples.FILE
             rows = [examples.describe("admission", "full", bytes(238), bytes(132), "132"),
                     examples.describe("vote", "short batch", bytes(238), b"", "reject")]
-            results = {"Lean": ["132", "reject traced"], "Rust": ["132", "reject"]}
+            results = {"Lean": ["132", "reject traced"], "Rust": ["132", "reject"],
+                       "Header": ["eligible", "reject"], "Aeneas": ["132", "outside"]}
             examples.record(file, rows, results)
             original = file.read_bytes()
             digest = sha(file)
@@ -306,10 +307,25 @@ class Register(unittest.TestCase):
             for bad in (original.replace(b"132\t132\t132", b"132\t133\t132"),
                         original.replace(b"132\t132\t132", b"134\t134\t134"),
                         original.replace(b"reject\treject", b"accept\treject"),
+                        original.replace(b"eligible", b"reject"),
+                        original.replace(b"eligible\t132", b"eligible\t133"),
+                        original.replace(b"outside", b"reject"),
                         original.replace(b"full", b"=full"),
                         original + original.removeprefix(examples.HEADER.encode())):
                 with self.assertRaises(ValueError):
                     examples.parse(bad)
+
+    def test_public_header(self):
+        raw = bytearray(238)
+        raw[64], raw[75], raw[76], raw[78] = 1, 128, 1, 1
+        self.assertEqual(examples.header_expected(raw), "eligible")
+        for offset, bad in [(64, 0), (75, 127), (76, 0), (77, 4), (78, 0), (78, 2), (205, 128)]:
+            changed = raw.copy()
+            changed[offset] = bad
+            self.assertEqual(examples.header_expected(changed), "reject")
+        self.assertEqual(examples.header_expected(raw[:-1]), "reject")
+        raw[76], raw[77], raw[78], raw[205] = 0, 4, 0, 128
+        self.assertEqual(examples.header_expected(raw), "eligible")
 
     def test_build_tool_change(self):
         before = self.status()

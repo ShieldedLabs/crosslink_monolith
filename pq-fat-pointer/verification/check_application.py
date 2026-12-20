@@ -188,6 +188,7 @@ def compare(formal, lean, full, source, report=None):
                 if actual != want:
                     raise ValueError(f"{who} on {label} returned {actual}, expected {want}")
             outputs[who] = values
+        outputs["Header"] = evidence.check_headers(formal, lean, files[::2])
         evidence.record(report, examples_run, outputs)
         passed = sum(v == "accept" for v in labels.values())
         print(f"Raw witnesses. Lean and Rust agree on {len(labels)} decisions "

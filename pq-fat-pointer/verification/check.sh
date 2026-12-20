@@ -43,7 +43,7 @@ python3 -B rust/test_extraction.py
 # Both projects import exactly the same statement of the byte predicate.
 cmp "$work/formal/PilotDecoded.lean" "$work/rust/PilotDecoded.lean"
 mkdir "$work/joint"
-cp Admission.lean Replay.lean "$work/joint/"
+cp Admission.lean Replay.lean RunAdmission.lean "$work/joint/"
 export LEAN_PATH
 LEAN_PATH="$work/joint:$(cat "$work/formal/lean.path"):$(cat "$work/rust/lean.path")"
 cd "$work/joint"
@@ -52,7 +52,7 @@ cd "$work/joint"
 "$bin/leanchecker" --fresh -v Replay 2>&1 | tee "$work/replay.log"
 grep -Fxq 'replaying Replay with --fresh' "$work/replay.log"
 python3 "$v/check_admission.py" --formal "$work/formal" --lean "$bin/lean" \
-    --evidence "$work/admission.tsv" | tee "$work/cases.log"
+    --aeneas "$work/joint/RunAdmission.lean" --evidence "$work/admission.tsv" | tee "$work/cases.log"
 
 python3 "$v/check_application.py" --formal "$work/formal" --lean "$bin/lean" --evidence "$work/vote.tsv" "${full[@]}" |
     tee "$work/application.log"

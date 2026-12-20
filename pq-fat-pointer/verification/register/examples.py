@@ -5,10 +5,31 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import re
+import subprocess
 
 FILE = "examples.tsv"
 HEADER = ("scope\tcase\tstatement_bytes\tinput_bytes\tstatement_sha256\tinput_sha256"
-          "\texpected\tlean\trust\tdisclosed_trace\n")
+          "\texpected\tlean\trust\tpublic_screen\taeneas\tdisclosed_trace\n")
+
+
+def header_expected(st: bytes) -> str:
+    """Without reading any roster, signature or proof."""
+    if len(st) != 238:
+        return "reject"
+    n = int.from_bytes(st[76:78], "little")
+    mask = int.from_bytes(st[78:206], "little")
+    ok = (any(st[64:72]) and st[75] >= 128 and 1 <= n <= 1024 and 0 < mask < 1 << n)
+    return "eligible" if ok else "reject"
+
+
+def check_headers(formal: Path, lean: list[str], paths: list[str]) -> list[str]:
+    cmd = [*lean, "--run", "PublicCli.lean", *paths]
+    values = subprocess.run(cmd, cwd=formal, text=True, stdout=subprocess.PIPE,
+                            check=True).stdout.splitlines()
+    for path, value in zip(paths, values, strict=True):
+        if header_expected(Path(path).read_bytes()) != value:
+            raise ValueError("Public statement screen disagreed with the expected result")
+    return values
 
 
 def describe(scope: str, name: str, statement: bytes, data: bytes, expected: str) -> list[str]:
@@ -20,9 +41,11 @@ def record(path: Path | None, items: list[list[str]], results: dict[str, list[st
     if path is None:
         return
     lines = [HEADER]
-    for row, lean, rust in zip(items, results["Lean"], results["Rust"], strict=True):
+    models = results.get("Aeneas", ["outside"] * len(items))
+    observed = zip(items, results["Lean"], results["Rust"], results["Header"], models, strict=True)
+    for row, lean, rust, public, model in observed:
         traced = lean.endswith(" traced")
-        lines.append("\t".join([*row, lean.removesuffix(" traced"), rust,
+        lines.append("\t".join([*row, lean.removesuffix(" traced"), rust, public, model,
                                  "yes" if traced else "no"]) + "\n")
     data = "".join(lines).encode()
     parse(data)
@@ -37,7 +60,7 @@ def parse(data: bytes) -> list[list[str]]:
     rows, seen = [], set()
     for line in text.removeprefix(HEADER).splitlines():
         row = line.split("\t")
-        scope, label, st, size, a, b, want, lean, rust, trace = row
+        scope, label, st, size, a, b, want, lean, rust, public, model, trace = row
         if (scope not in ("admission", "vote") or not re.fullmatch(r"[A-Za-z][ -~]*", label)
                 or (scope, label) in seen):
             raise ValueError("Invalid or repeated example identity")
@@ -48,6 +71,12 @@ def parse(data: bytes) -> list[list[str]]:
         if (lean != want or rust != want or trace not in ("yes", "no")
                 or (scope == "admission" and trace != "no")):
             raise ValueError("Inconsistent example results for " + label)
+        if ((scope == "admission" and model not in (want, "skipped"))
+                or (scope == "vote" and model != "outside")):
+            raise ValueError("Unexpected extracted-model result for " + label)
+        if (public not in ("reject", "eligible") or (public == "eligible" and st != "238")
+                or (public == "reject" and want != "reject")):
+            raise ValueError("Inconsistent public statement result for " + label)
         if want != "reject":
             if st != "238":
                 raise ValueError("Expected a complete public statement")
@@ -73,9 +102,15 @@ def collect(work: Path, full: bool) -> bytes:
     data = HEADER.encode() + b"".join(parts)
     rows = parse(data)
     totals = Counter((row[0], row[6] != "reject") for row in rows)
+    headers = Counter((row[0], row[9]) for row in rows)
+    if headers != {("admission", "eligible"): 283, ("admission", "reject"): 45,
+                   ("vote", "eligible"): 55 if full else 40, ("vote", "reject"): 6 if full else 5}:
+        raise ValueError("Unexpected totals for the public statement screen")
     if (totals != {("admission", True): 145, ("admission", False): 183,
                    ("vote", True): 14 if full else 5, ("vote", False): 47 if full else 40}
-            or sum(row[9] == "yes" for row in rows) != 28):
+            or sum(row[11] == "yes" for row in rows) != 28
+            or sum(row[10] == "reject" for row in rows) != 178
+            or sum(row[10].isdecimal() for row in rows) != 134):
         raise ValueError("The per-case decisions differ from the expected totals")
     return data
 

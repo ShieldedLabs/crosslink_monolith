@@ -51,6 +51,9 @@ defaultTargets = [
   "Blake3Application",
   "WotsPlacement",
   "WotsAgreement",
+  "FlatCopies",
+  "FlatMessages",
+  "FlatPublic",
 ]
 
 [leanOptions]
@@ -322,3 +325,12 @@ name = "WotsPlacement"
 
 [[lean_lib]]
 name = "WotsAgreement"
+
+[[lean_lib]]
+name = "FlatCopies"
+
+[[lean_lib]]
+name = "FlatMessages"
+
+[[lean_lib]]
+name = "FlatPublic"

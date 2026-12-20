@@ -81,7 +81,36 @@ def corpus():
     yield "opaque root and hints", s[:-32] + bytes(32), p[:52] + b"?" * 80, 132
 
 
-def compare(formal, rust, lean, report=None):
+def direct_cases(cases):
+    # The Aeneas interpreter constructs a list for each slice lookup.
+    # Run up to 33 rows, plus fast length and high-bit rejections including
+    # the last unused bit at length 1,023. The proof covers all lengths.
+    for i, (_, st, _, _) in enumerate(cases):
+        n = int.from_bytes(st[76:78], "little")
+        mask = int.from_bytes(st[78:206], "little")
+        if n <= 33 or n > 1024 or mask >> n:
+            yield i
+
+
+def run_model(adapter, lean, paths, cases):
+    chosen = list(direct_cases(cases))
+    inputs = [name for i in chosen for name in paths[2*i:2*i+2]]
+    cmd = [*lean, "-s", "1048576", "--run", str(adapter)]
+    run = subprocess.run(cmd + inputs, check=True, text=True, stdout=subprocess.PIPE)
+    results = ["skipped"] * len(cases)
+    for i, output in zip(chosen, run.stdout.splitlines(), strict=True):
+        label, _, _, used = cases[i]
+        expected = "reject" if used is None else str(used)
+        if output != expected:
+            raise ValueError(f"Aeneas on {label} returned {output}, expected {expected}")
+        results[i] = output
+    failed = results.count("reject")
+    print(f"Extracted Aeneas model returned {len(chosen)} normal results "
+          f"({len(chosen)-failed} exact offsets, {failed} rejections).")
+    return results
+
+
+def compare(formal, rust, lean, report=None, aeneas=None):
     cases = list(corpus())
     if not cases or len({row[0] for row in cases}) != len(cases):
         raise ValueError("Missing or duplicate admission cases")
@@ -107,6 +136,11 @@ def compare(formal, rust, lean, report=None):
                 if value != expected:
                     raise ValueError(f"{name} on {label} returned {value}, expected {expected}")
             outputs[name] = results
+        outputs["Header"] = evidence.check_headers(formal, lean, paths[::2])
+        if aeneas is not None:
+            outputs["Aeneas"] = run_model(aeneas, lean, paths, cases)
+        elif report is not None:
+            raise ValueError("An admission report needs the extracted model adapter")
     evidence.record(report, [evidence.describe("admission", label, statement, proof,
         "reject" if used is None else str(used)) for label, statement, proof, used in cases], outputs)
     passed = sum(row[3] is not None for row in cases)
@@ -120,7 +154,8 @@ if __name__ == "__main__":
     parser.add_argument("--rust", type=Path,
                         default=ROOT / "verification/rust/target/release/examples/roster")
     parser.add_argument("--lean", help="Pinned executable with LEAN_PATH already set")
+    parser.add_argument("--aeneas", type=Path, help="Official joint replay model adapter")
     parser.add_argument("--evidence", type=Path, help="New file for verified case results")
     args = parser.parse_args()
     compare(args.formal.resolve(), args.rust.resolve(),
-            [args.lean] if args.lean else ["lake", "env", "lean"], args.evidence)
+            [args.lean] if args.lean else ["lake", "env", "lean"], args.evidence, args.aeneas)
