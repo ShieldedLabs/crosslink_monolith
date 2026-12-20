@@ -63,7 +63,9 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            f"Open obligations come first in the [review register](../index.html#questions). "
            f"Inspect the [Lean declarations](../index.html#declarations) or the "
            f"[checked code at {source[:10]}]({REPO}/tree/{source}/pq-fat-pointer).",
-           (ROOT / "chapters.md").read_text().strip(),
+           (ROOT / "chapters.md").read_text().strip().replace(
+               "https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#",
+               "../index.html#"),
            "# Replay and evidence",
            f"Checked source revision `{source}`. The production baseline remains at "
            f"[{base['revision'][:10]}]({REPO}/tree/{base['revision']}/pq-fat-pointer). "
@@ -88,6 +90,8 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            f"ineligible results across {checked['screen'][0]} inputs. "
            f"The Aeneas interpreter returned {checked['direct'][1]} positive offsets and "
            f"{checked['direct'][2]} normal rejections in {checked['direct'][0]} direct executions. "
+           f"Both readers reconstructed all three regions for {checked['regions'][0]} successes, "
+           f"including {checked['regions'][1]} checked directly with the generated translation. "
            f"The checks compared {checked['admission'][0]} admission decisions, "
            f"{checked['raw'][0]} raw witness decisions including two full 1,024-signature fixtures, "
            f"and {checked['traced']} decoded small cases against the ordered plan. "
@@ -104,7 +108,7 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            "The [evidence page](../index.html#evidence) lists the pinned inputs, sample results "
            "and boundaries of the combined check. [Browse individual cases](../index.html#examples) "
            "or download the [case records](../examples.tsv) for the expected and observed results, "
-           "input lengths, file digests and disclosed trace comparisons. "
+           "input lengths, proof region sizes, file digests and disclosed trace comparisons. "
            "Download the [register](../register.json) "
            "to inspect both fingerprints for each question.",
            (f"Review material and reproduction instructions at [`{revision[:10]}`]"

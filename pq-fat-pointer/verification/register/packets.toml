@@ -587,3 +587,48 @@ meaning = "For any set of accepted submissions, the real probability is bounded 
 limit = "The result follows from strict knowledge soundness. It gives no construction or access to secret history. A concrete model must state which copy programs and auxiliary inputs fit its budget and which operations the extractor is allowed to perform."
 roots = ["FlatContract.KnowledgeSoundness.copied", "FlatContract.KnowledgeSoundness.frequent", "FlatContract.KnowledgeSoundness.events", "FlatContract.OpenedIn", "FlatContract.Experiment", "FlatContract.Prior"]
 trust = ["model", "quantum", "format", "signature", "hash"]
+
+
+[packet.IMP-05]
+title = "Returning the three borrowed regions"
+area = "Implementation"
+formal = "proved"
+implementation = "pilot"
+question = "Do both readers return every byte of the roster, hints and remaining proof in the right region, or both reject?"
+meaning = "The Rust pilot splits off the body first. The independent Lean code removes the roster first. For arbitrary representable buffers both give the same ordered regions. A positive result has the exact typed roster, 80 hint bytes per marked signer and every remaining byte. Normal rejection excludes any admissible offset."
+limit = "This covers the sequence of byte values in the Aeneas model, including both checked slice operations. The Rust borrow checker, provenance of physical memory, extraction, runtime costs and deployment require separate justification. Neither reader checks the hint or proof contents."
+roots = ["Admission.admit_typed", "RosterSpec.Parts", "RosterReference.admit", "RosterReference.admit_iff", "RosterReference.admit_none_iff", "FlatSpec.parts_iff", "RustRoster.admit", "RustPilot.readParts", "RustPilot.admit_spec", "RustPilot.executeParts", "RustPilot.executeParts_correct", "Admission.admit_agrees", "Admission.executeParts_agrees", "Admission.bad_lengths"]
+trust = ["machine", "extraction", "testing"]
+
+[packet.THR-11]
+title = "The opening for a caller’s actual decision"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "Under the proposed premises, what would a set of accepted observations require of a single extractor?"
+meaning = "The caller reads the exact vote, size and root with the submitted bitmap. If either verifier accepts, compare that observation and its detailed history with a joint outcome in the same event. Both verifiers accept the joint request. The returned opening has the authoritative roster, passes the disclosed check and has recorded endorsements outside the compromise set. One bound covers either verifier and all masks together."
+limit = "The implication assumes correspondence for both verifiers and the detailed authorisation bounds on one experiment. It requires a compromise cap and lifetime coverage. It gives no way for a verifier to recover the log or for an extractor to use hidden signing state. A frequent event has a matching joint outcome, with no promise about every single run."
+roots = ["FlatContract.MessageAuthorisation.events", "FlatContract.MessageOutput.AtCaller", "FlatContract.MessageOutput.Safe", "FlatContract.MessageJoint.Accounted", "FlatContract.MessageJoint.recorded", "FlatContract.MessageJoint.account", "FlatContract.MessageAuthorisation.frequent", "FlatContract.MessageOutput.Attested", "FlatContract.MessageOutput.Unattested", "FlatContract.MessageAuthorisation.unattested"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-12]
+title = "One recorded key across two observations"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "What external conditions justify naming a key marked and recorded on two votes?"
+meaning = "Compare two separate flat invocations with the same ordered members. Exclude the union of the keys compromised in either observation. When the excluded stake is at most one third, any two attested strict quorums have some remaining key marked on both and recorded for both votes. The probability of two caller acceptances without such a key is bounded by the sum of the two marginal error bounds."
+limit = "The caller must justify the common roster, the union cap, the two histories and the joint law. It need not assume independence. The result does not identify a human, decide whether two votes conflict, imply finality or verify a merged certificate."
+roots = ["FlatContract.MessageOutput.pair_bound", "FlatContract.MessageOutput.common", "FlatContract.MessageOutput.Recorded", "FlatContract.MessageOutput.Common", "FlatContract.MessageRecord.Comparable", "FlatContract.MessageRecord.excluded", "FlatContract.MessageRecord.comparable_of_binding"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-13]
+title = "Transferring claims between experiments"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "If security is proved in one experiment, what would justify applying it to the programs of interest?"
+meaning = "Translate every in-scope program and its advice into the proved experiment for the same configuration and adversary model. A bound on the difference between public output laws transfers soundness and binding. Strict knowledge also requires a uniform extractor translation, a cost bound and control of the full joint law. Charge each discrepancy to the appropriate error term."
+limit = "This sufficient condition uses statistical bounds on measured outputs. The simulation, the choice of programs, the cost semantics and the starting security results are open. It offers no transition between classical and quantum models, no change of verifier or hash function, and no signing-history transfer."
+roots = ["FlatContract.Simulation.transfer", "FlatContract.OutputSimulation", "FlatContract.Simulation", "FlatContract.Simulation.Allocation", "FlatContract.Simulation.sound", "FlatContract.Simulation.binding", "FlatContract.Simulation.knowledge"]
+trust = ["model", "quantum", "format", "hash"]

@@ -15,7 +15,7 @@ def path(out: Path, revision: str) -> Path:
     return out / ("review-" + (revision or sha(out / "register.json")) + ".zip")
 
 
-def introduction(report: dict, decisions: list[dict], revision: str, digest: str) -> str:
+def introduction(report: dict, decisions: list[dict], revision: str, digest: str, pairs: list[dict]) -> str:
     lines = [
         "# BLINCS-128 flat certificate review", "",
         "**Recursion excluded.** This collection covers the proposed M2 contract for a single flat "
@@ -46,13 +46,22 @@ def introduction(report: dict, decisions: list[dict], revision: str, digest: str
                 lines.append(f"* [{code} · {p['title']}](questions/{code}.txt) · "
                              f"{STATUS[p['formal']]} · Human review {p['human']}")
             lines.append("")
+    lines += ["## Reading the examples in pairs", "",
+              "Use the domain and case name to find each outcome in [examples.tsv](examples.tsv). "
+              "The explanations describe these measured inputs. The linked worksheets cover the precise claims.", ""]
+    for pair in pairs:
+        lines += ["### " + pair["title"], "", pair["intro"], ""]
+        for sample in pair["samples"]:
+            lines.append(f"* `{sample['scope']}` · `{sample['name']}` · {sample['caption']}. {sample['detail']}")
+        lines += ["", pair["meaning"], "", " · ".join(
+            f"[{code}](questions/{code}.txt)" for code in pair["questions"]), ""]
     return "\n".join(lines)
 
 
-def contents(out: Path, report: dict, decisions: list[dict], revision: str) -> bytes:
+def contents(out: Path, report: dict, decisions: list[dict], revision: str, pairs: list[dict]) -> bytes:
     digest = sha(out / "register.json")
     folder = out / "worksheets" / digest
-    files = {"README.md": introduction(report, decisions, revision, digest).encode(),
+    files = {"README.md": introduction(report, decisions, revision, digest, pairs).encode(),
              "chapters.md": (MANUAL / "chapters.md").read_bytes(),
              "ENGINE.md": engine.DOC.read_bytes(),
              "dashboard/" + engine.FILE: engine.TABLE.read_bytes()}
@@ -75,8 +84,8 @@ def contents(out: Path, report: dict, decisions: list[dict], revision: str) -> b
     return buf.getvalue()
 
 
-def check(out: Path, report: dict, decisions: list[dict], revision: str) -> None:
+def check(out: Path, report: dict, decisions: list[dict], revision: str, pairs: list[dict]) -> None:
     expected = path(out, revision)
     if (set(out.rglob("*.zip")) != {expected} or
-            expected.read_bytes() != contents(out, report, decisions, revision)):
+            expected.read_bytes() != contents(out, report, decisions, revision, pairs)):
         raise ValueError("Offline collection differs from the checked review files")

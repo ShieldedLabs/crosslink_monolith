@@ -14,7 +14,7 @@ from register.build import load_inventory, make
 from register.capture import REGISTER, receipt
 from register.core import Index
 from .validate import validate
-from . import brief, checksums, engine, offline, separation, worksheets
+from . import brief, checksums, comparisons, engine, offline, separation, worksheets
 
 HERE = Path(__file__).resolve().parent
 MAX_CHUNK = 230_000
@@ -34,7 +34,8 @@ def term(row: dict, used: list[str]) -> str:
 
 
 def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_CHUNK,
-                *, boundaries: dict | None = None, decisions: list | None = None) -> None:
+                *, boundaries: dict | None = None, decisions: list | None = None,
+                pairs: list | None = None) -> None:
     if classification.keys() != index.keys():
         raise ValueError("Every declaration needs a review classification")
     used = defaultdict(list)
@@ -75,7 +76,7 @@ def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_C
                if key in positions and key != entry[0]]
               for field in ("typeDeps", "valueDeps", "proofDeps")] for entry in names]
     (out / "names.json").write_text(pack({"names": names, "chunks": chunks, "edges": edges,
-                                          "separation": boundaries, "decisions": decisions}))
+                                          "separation": boundaries, "decisions": decisions, "pairs": pairs}))
 
 
 def seal_page(out: Path, revision: str = "") -> None:
@@ -104,8 +105,9 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
     digest = worksheets.produce(out, report, index, revision)
     book.produce(report, index, out / "manual", revision, digest)
     decisions = brief.decisions(report)
-    offline.path(out, revision).write_bytes(offline.contents(out, report, decisions, revision))
-    write_terms(out, index, classification, boundaries=separation.review(index), decisions=decisions)
+    pairs = comparisons.describe(report, records)
+    offline.path(out, revision).write_bytes(offline.contents(out, report, decisions, revision, pairs))
+    write_terms(out, index, classification, boundaries=separation.review(index), decisions=decisions, pairs=pairs)
     seal_page(out, revision)
     (out / checksums.FILE).write_bytes(checksums.catalogue(out))
 

@@ -78,8 +78,16 @@ These checks assume a trusted checkout, build machine, dependencies and review h
 Only after a real appointment, change the appropriate empty array in [reviews.toml](reviews.toml) into TOML array-of-table entries. Keep empty arrays at the top until they receive their first entry. Never use machine-generated reviewer identities, sample decisions or this design discussion as approval.
 
 * Each `[[reviewers]]` entry requires `id`, `name`, `packets` (an array of question IDs) and `appointment` (an HTTPS link to the owner's designation).
-* Each `[[decisions]]` entry requires the question `id`, reviewer `person`, `decision` (`"reviewed"` or `"withdrawn"`), quoted ISO calendar `date`, full 40-character `source` commit, 64-character `meaning` and `evidence` digests, HTTPS `record` of the review, and a nonempty `note`. Copy the values from `source`, `packets[ID].meaningHash` and `packets[ID].evidenceHash` in the reviewed lock. Independently check the external record and that commit. All of this material becomes public.
+* Each `[[decisions]]` entry requires the question `id`, reviewer `person`, `decision` (`"reviewed"` or `"withdrawn"`), quoted ISO calendar `date`, HTTPS `record` of the review, a nonempty `note` and all five coordinates below. Independently check the external record and the reviewed revision. All of this material becomes public.
 * Append to each question in date order. Withdrawals must match the active review's revision and fingerprints. Retain the old entries. The tool checks for removed appointments and history against the existing lock and the committed copy at HEAD before a refresh. Inspect the diff against the previous trusted release as part of code review.
+
+Run this read-only command from `pq-fat-pointer/verification`. Set `revision` to the full Git ID of the material that was examined. Use the release revision shown on the worksheet. The source revision alone may predate the register.
+
+```bash
+python3 -B -m register.anchors APP-01 "$revision"
+```
+
+The output gives `release` and `source` (40 hexadecimal digits each) and the SHA-256 digests `register`, `meaning` and `evidence` (64 digits each). Match all five to the reviewer’s copy. The register builder reads the committed snapshot with Git replacements disabled, checks both ancestor relationships and checks that the full replay record and per-case digest agree. The command grants no approval. It cannot establish that a reviewer was authorised or that the committed checks ran honestly.
 
 No active decision yields `pending`. A changed meaning yields `stale`. A matching meaning yields `reviewed` with separate current or changed evidence. A withdrawal returns the question to `pending`. Refreshing evidence cannot grant a human decision.
 

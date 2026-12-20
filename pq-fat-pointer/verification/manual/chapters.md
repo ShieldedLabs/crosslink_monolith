@@ -98,6 +98,18 @@ In the three-member example with two marked positions, success needs at least 31
 
 The independent Lean function returns `none` or `some offset`. The extracted Rust function returns zero or a positive offset. `Admission.typed` connects each result to the same typed rules on arbitrary representable input buffers. `Admission.agree` derives their agreement. Neither function is a complete verifier. The pilot preserves a v3 layout without requiring the next protocol to adopt it.
 
+## What does the caller receive?
+
+For a proof with `m` bytes, the pilot also returns three borrowed regions. The left boundary is inclusive and the right boundary is exclusive.
+
+* Roster `[0, 52n)`. These bytes encode an admissible ordered roster. Its root is still unchecked.
+* Hints `[52n, 52n + 80k)`. Each marked position has 80 reserved bytes. Their contents still need checking.
+* Remaining proof `[52n + 80k, m)`. Every remaining byte is returned in order. This region can be empty.
+
+The Lean reader takes the roster first, then separates the hints from the rest. The Rust reader sets the remaining proof aside first, then separates the roster from the hints. `Admission.admit_agrees` proves that these two computations agree on every byte, including where each region begins and ends. `Admission.admit_typed` also proves the converse. Any decomposition satisfying the typed admission rules yields exactly those three regions. On rejection there is no admissible offset.
+
+Compare [two checks on the same statement](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full). The signed fixture has 53,248 roster bytes and 81,920 reserved hint bytes. The opaque suffix case adds six bytes to the smallest successful prefix. The length and contents of this suffix are preserved unchanged. A recipient must still verify the full certificate.
+
 # BLAKE3 and signature equations
 
 The application uses standard BLAKE3 with 32-byte results, using its key derivation, keyed hashing and extendable output modes. The Lean model covers the bounded inputs needed here. See the [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/ac784c9f22a48327782f042ec2f4d8126b3b1744/blake3.tex#L200-L468) and the [pinned signature specification](https://github.com/ShieldedLabs/blincs-paper/blob/9823330ce6b0c512a507ab623e3b73f7960134cb/BLINCS_SPEC.tex).
@@ -229,6 +241,26 @@ The probability distributions here describe observed classical outputs. They lea
 
 The name BLINCS-128 and the 16-byte node width do not determine a concrete end-to-end soundness level. Signature authenticity, proof-system knowledge and the ensuing authorisation claim each require their own documented assumptions, cost model and error accounting.
 
+## When can one experiment justify another?
+
+Suppose a security result is available for an abstract experiment. Fix the same system, public configuration and adversary model in the experiment we care about. A proof must cover every in-scope program and auxiliary input, preserve the resource conditions and bound the change in the output distribution on every event. Call this last allowance `d`.
+
+For strict knowledge, the translation also needs a way back. For each program, translate a single extractor without knowing the individual auxiliary input. Check its cost. Bound the change in the full joint distribution of submissions and openings on every event by `j`. Looking only at submissions can hide a change in which witness an extractor returns.
+
+The sufficient condition `Simulation.transfer` assigns these allowances separately.
+
+```
+Obligation                               Additional allowance
+Soundness                                d
+Statement binding                        d
+Extraction failure                       j
+Change in public law due to extraction   d + j
+```
+
+Both soundness and binding still need bounds below one. The two knowledge allowances, added to the original knowledge bounds, must sum to less than one. The joint law enters both knowledge calculations. The two uses cover different events.
+
+This result only transfers a proved claim when the simulation hypotheses hold. No such simulation has been supplied. A change of hash function, a change of verifier or a move from classical to quantum computation each needs its own argument. A signing history would need a comparison that also retains that history.
+
 ## From returned signatures to authorisation
 
 The external record fixes the expected statement, authoritative members and positions allowed for the vote. The roster must have the expected commitment and meet all admission rules. Every marked position must belong to the allowed set, which accounts for endorsements and the positions treated as compromised. This initial formulation fixes that record for the auxiliary input. Dynamic roster changes and adaptive compromise are outside it.
@@ -272,6 +304,26 @@ The last two cases concern separate BLAKE3 operations. The statement only compar
 
 The proposed `MessageAuthorisation` goal requires bounds for all four events under one extractor and the same joint law. Their sum can replace the signature term in the previous calculation. A restriction excluding 32-byte non-vote inputs discharges only the second term and must cover all earlier uses, all replicas and any new signing in the joint run. Every other bound remains open.
 
+## What would an accepted observation mean?
+
+Pick an event that describes what the caller saw. For example, the caller read the expected vote, roster length and root, a particular position was marked, and at least one verifier accepted. The event may further restrict the bitmap, the certificate or the signing history. The history is available to the experiment alone.
+
+`MessageAuthorisation.events` states a conditional bound. It requires the format contract, both verifier correspondence proofs, the detailed authorisation premises, the compromise cap and the lifetime bound on the actual observations in the event. One extractor per program must work for every permitted auxiliary input and every such event.
+
+The real probability of the event is at most the joint probability of that event with a fully accounted opening, plus the extraction, roster, signature and distribution losses. The four signature exceptions enter once. There is no extra factor for the number of signer masks or implementations.
+
+In a fully accounted outcome both verifiers accept the same request. The opening checks as a disclosed batch with the submitted bitmap and the authoritative members. Each selected key outside the compromise set has a recorded vote action in the detailed history. The independent caller check recovers exactly the opening’s statement.
+
+With enough uses reserved on each key, `MessageAuthorisation.frequent` supplies an existence result. If the real probability of the event exceeds the sum of losses, at least one supported joint outcome has those properties. It need not correspond to a particular execution that a caller observed. The bounds, histories and extractor remain open obligations.
+
+## What follows for two separate votes?
+
+Suppose two observations have the same ordered members. Set aside all keys compromised in either observation. Require that their combined stake is at most one third. A separate cap for each observation could cover different keys and would leave the combined stake unspecified.
+
+The two strict quorums overlap in more than one third of the stake. If both observations have the required endorsements, at least one key in the overlap lies outside the combined compromise set. It is marked in both public statements and recorded for the respective votes in both histories.
+
+`MessageOutput.pair_bound` allows correlated observations. Given one law for the pair and valid error bounds on the two individual distributions, the chance of two caller acceptances without any such key is at most the sum of those bounds. Establishing the common roster, combined cap and individual bounds is essential. This compares two flat observations. It supplies no proof merge, conflict rule, attribution to a person or finality decision.
+
 # Implementation and trust boundaries
 
 The independent Lean reference and a portable Rust implementation must each refine the same decision on their entire input domains. The outcome distinguishes a normal Boolean result, a fault and nontermination. Only a Boolean can satisfy the contract. Both acceptance and rejection matter. A successful comparison between two programs cannot by itself prove that the decision is secure.
@@ -302,6 +354,8 @@ The interpreter runs the Aeneas function on a subset of the roster examples. Thi
 
 The input adapter builds a length-indexed list for each slice. `RustPilot.packed_eq` proves equality with the original conversion. `Admission.execute_agrees` proves the adapter and the generated function give a normal result for every representable input, including those omitted from the interpreter tests. The adapter distinguishes an ordinary zero return from failure to obtain a value. Test harness execution, file operations, available stack space and native code generation remain separate assumptions.
 
+The test driver also calls the unmodified Rust translation that returns all three slices. `Admission.executeParts_agrees` covers their contents and the normal rejection case. A direct run checks the two split points and reconstructs the entire input byte for byte. The 1 MiB case is slow in the Lean interpreter because the translated slice operations construct length-indexed lists. The Rust pilot borrows slices without copying the proof. The model relates the byte sequences. Rust reference validity and memory provenance remain separate assumptions.
+
 ## How to review a result
 
 Start with the unresolved security and protocol questions. Then inspect the application rule, its signed examples and the exact byte contract. Each review question below has a primary declaration, related Lean declarations, assumptions, limits and an independent human status.
@@ -312,4 +366,4 @@ The declaration browser shows each elaborated type, the defining expression when
 
 Use the Trace dependencies link on any review question to inspect its named roots, the other types and definitions which give them meaning and the additional terms used in proofs. Open a declaration to see one path back to the question. Some declarations affect the meaning of one question and only the proof of another. Assumptions and build inputs can also affect a review independently of those links.
 
-A change to a reviewed meaning or its assumptions makes that review stale. A change only to proof tactics can preserve semantic approval while requiring new build evidence. The Rust pilot also binds the exact reviewed source bytes. Even a Rust comment change requires re-review of those source-level claims. Review assignments and dated decisions have a separate history. Successful tests, automatic checks and design approval never grant human audit status.
+A change to a reviewed meaning or its assumptions makes that review stale. A change only to proof tactics can preserve semantic approval while requiring new build evidence. The Rust pilot also binds the exact reviewed source bytes. Even a Rust comment change requires re-review of those source-level claims. Review assignments and dated decisions have a separate history. The history ties each reviewed statement to a release commit, a checked source commit, the register digest and the statement and evidence fingerprints. Reviewers can reproduce these values from the committed snapshot. Verifying who made the decision and whether it was authorised still requires the external record. Successful tests, automatic checks and design approval never grant human audit status.

@@ -20,7 +20,9 @@ const boundariesExpected = JSON.parse(fs.readFileSync(path.join(folder,"names.js
   .map(row=>row.name).sort();
 for (const must of ["Admission.agree","Blake3Agreement.keyed","Blake3Agreement.derive",
                     "Blake3Agreement.gates","FlatSpec.ValidFatPointer","FlatContract.Caller.read",
-                    "RustPilot.execute","Admission.execute_agrees","WotsAgreement.matches_iff"]) {
+                    "RustPilot.execute","Admission.execute_agrees","WotsAgreement.matches_iff",
+                    "RustRoster.admit","RosterReference.admit","Admission.admit_typed",
+                    "RustPilot.executeParts","Admission.executeParts_agrees","Admission.bad_lengths"]) {
   assert.ok(boundariesExpected.includes(must), "omitted dependency evidence for "+must);
 }
 const registerHash=createHash("sha256").update(fs.readFileSync(path.join(folder,"register.json"))).digest("hex");
@@ -244,6 +246,49 @@ const server = http.createServer((req,res) => {
     assert.equal(createHash("sha256").update(caseBytes).digest("hex"),reg.checked.examplesDigest);
     const cases=caseBytes.toString().trimEnd().split("\n").slice(1).map(line=>line.split("\t"));
     assert.equal(cases.length,reg.checked.admission[0]+reg.checked.raw[0]);
+    const testsByID = new Map(cases.map(row=>[row[0]+"-"+row[1],row]));
+    const examplesFromPairs = new Set();
+    const pairs=JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).pairs;
+    assert.deepEqual(pairs.map(p=>p.key),["full","quorum","last","root","keys","limit"]);
+    for (const pair of pairs) {
+      const hash="#compare/"+pair.key;
+      await show(hash,".pair-grid");
+      assert.equal(await page.textContent(".comparison h1"),pair.title);
+      assert.equal(await page.locator(".pair-menu [aria-current]").getAttribute("href"),hash);
+      const linked = await page.locator(".comparison a.question").evaluateAll(links=>links.map(a=>a.hash));
+      assert.deepEqual(linked,pair.questions.map(k=>"#question/"+k));
+      assert.equal(await page.locator(".pair-grid article").count(),2);
+      for (let i=0;i<pair.samples.length;i++) {
+        const sample=pair.samples[i], key=sample.scope+"-"+sample.name;
+        const box=page.locator(".pair-grid article").nth(i);
+        const row=testsByID.get(key);
+        assert.equal(await box.getAttribute("data-case"),key);
+        assert.equal(await box.locator("h2").textContent(),sample.caption);
+        const result = row[6]==="reject" ? "Rejected" : row[6]==="accept" ? "Valid vote"
+          : "Offset "+Number(row[6]).toLocaleString("en-US");
+        assert.equal(await box.locator("strong").textContent(),result);
+        assert.equal(await box.locator(".pair-link").getAttribute("href"),"#case/"+encodeURIComponent(key));
+        examplesFromPairs.add(key);
+      }
+    }
+    for (const key of [...examplesFromPairs, "admission-quorum (1, 1, 1)/3", "vote-h11 full"]) {
+      await show("#case/"+encodeURIComponent(key),".case-view .example[open]");
+      const row=testsByID.get(key);
+      assert.equal(await page.textContent(".case-view h1"),row[1]);
+      const results=await page.locator(".case-view dd").allTextContents();
+      assert.deepEqual(results.slice(0,3),row.slice(6,9));
+      assert.deepEqual(results.slice(-2),row.slice(4,6));
+      assert.equal(await page.locator(".case-view .byte-map").count(),row[12]==="-" ? 0 : 1);
+      const should=pairs.filter(pair=>pair.samples.some(sample=>sample.scope+"-"+sample.name===key));
+      const actual=await page.locator(".case-view .paired-links a").evaluateAll(links=>links.map(a=>a.hash));
+      assert.deepEqual(actual,should.map(pair=>"#compare/"+pair.key));
+    }
+    await show("#question/IMP-05",".paired-links");
+    await page.locator('.paired-links a[href="#compare/full"]').click();
+    await page.locator(".pair-link").first().click();
+    await page.locator(".case-view .byte-map a").click();
+    await page.locator(".evidence-card").waitFor();
+    assert.ok(page.url().endsWith("#question/IMP-05"));
     await show("#evidence",".independence");
     const cargo=page.waitForEvent("download");
     await page.locator('a[download][href="engine-dependencies.tsv"]').click();
@@ -284,7 +329,8 @@ const server = http.createServer((req,res) => {
     await page.selectOption("[name=result]","offset");
     assert.ok((await page.textContent("#matches")).endsWith("of "+reg.checked.admission[1]+" cases"));
     await page.click("#clear");
-    for (const label of ["h10 full","h11 full","signed fixture","bitmap 101","unused bit 1023"]) {
+    for (const label of ["h10 full","h11 full","signed fixture","bitmap 101","unused bit 1023",
+                         "opaque suffix","payload at byte limit"]) {
       const row=cases.find(c=>c[1]===label);
       await page.fill("[name=q]",row[5]);
       const found=page.locator(".example").filter({has:page.getByText(label,{exact:true})});
@@ -295,6 +341,17 @@ const server = http.createServer((req,res) => {
       assert.equal(results[4],row[0]==="admission" ? (row[10]==="skipped" ? "No direct run" : row[10])
         : (row[11]==="yes" ? "Compared" : "Outside this case"));
       assert.deepEqual(results.slice(-2),row.slice(4,6));
+      const widths = await found.locator(".byte-map rect").evaluateAll(nodes=>
+        nodes.map(node=>[node.getAttribute("x"),node.getAttribute("width")]));
+      const expected = row.slice(12);
+      const [roster,hints,body] = expected;
+      assert.deepEqual(widths,roster==="-" ? [] : [["0",roster],[roster,hints],[row[6],body]],label);
+      if (widths.length) {
+        assert.equal(Number(roster)+Number(hints),Number(row[6]));
+        assert.equal(Number(row[6])+Number(body),Number(row[3]));
+        assert.equal(await found.locator(".byte-map li").count(),3);
+        assert.equal(await found.locator(".byte-map a").getAttribute("href"),"#question/IMP-05");
+      }
     }
     await page.click("#clear");
     const saved=page.waitForEvent("download");
@@ -311,6 +368,11 @@ const server = http.createServer((req,res) => {
         ["#lean/FlatContract.AuthorisationGoal.endorsements","h1.declaration-name","theorem"],
         ["#declarations",".declaration-rows","declarations"],
         ["#examples",".example-list","examples"],
+        ["#compare/full",".pair-grid","full"],
+        ["#compare/quorum",".pair-grid","quorum"],
+        ["#compare/last",".pair-grid","last"],
+        ["#case/admission-signed%20fixture",".case-view .byte-map","signed"],
+        ["#case/vote-sparse%201024%202047%20(1023%2C)",".case-view .example[open]","lastSigner"],
         ["#evidence",".detail .note","evidence"]
       ]) {
         await show(route,sel);
@@ -331,6 +393,14 @@ const server = http.createServer((req,res) => {
             span.selectNodeContents(a);
             return span.getClientRects().length;
           }),1,"Download label must stay on one line at "+n);
+          await page.fill("[name=q]","signed fixture");
+          const map = page.locator(".example").first();
+          await map.locator("summary").click();
+          const split = map.locator(".byte-map");
+          await split.waitFor();
+          await width("example regions "+n);
+          await split.evaluate(s=>s.scrollIntoView({block:"center"}));
+          if (n===1380 || n===390) await image("regions-"+n);
           await page.fill("[name=q]","sparse 1024");
           const item = page.locator(".example").last();
           await item.locator("summary").click();

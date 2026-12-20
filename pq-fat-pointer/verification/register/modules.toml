@@ -50,6 +50,9 @@ FlatCopies = "Consequences of the proposed strict extraction rule for replayed c
 FlatPublic = "Structural eligibility and comparison with public fields supplied by the caller."
 FlatMessages = "Separate the signed message, the exact vote and other uses of an enrolled key in authorisation."
 FlatCoverage = "Nonvacuity and joint completeness for one honest generation and two candidate verifiers."
+FlatAccountability = "A single joint opening and authoritative vote log for a caller’s observation, conditional on the security and implementation premises."
+FlatComparison = "Two separate flat observations under a common roster and one bound on the union of compromised keys."
+FlatSimulation = "Sufficient distribution and resource conditions for transferring security between experiments of the same model."
 
 [admission]
 RosterSpec = "Byte predicate for decoded statement and disclosed roster."

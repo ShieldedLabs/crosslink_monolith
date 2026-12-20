@@ -68,22 +68,22 @@
       134,
       178
     ],
-    "examplesDigest": "3b971eb37c291edb0ca454cd5f0aea0bf1c1c968dbc6acf17f071b643a7bf203",
+    "examplesDigest": "07cf61060df934305d8388d347bfaa353a974fc63234a5ade1fa9687e8581c12",
     "extraction": {
       "files": {
         "Cargo.lock": "71998ae39351afe28a002efeb5c2fc743c0f8dd95b0b99e9f8332eb4da4151ae",
         "Cargo.toml": "158d46fb18e964bf875793f334220f36b8a0f5ffe488223b94bf529ef3d8d66f",
         "check.sh": "d332e4cf3b64b9a1a8fb250d193d7a2e58e7f7d5cdba3945b6345aa06b542b0d",
-        "examples/roster.rs": "0a28cd569bac0948d10d0984aa2dfdde96c72f5f20a022a6b06e5ca5b8b8350a",
+        "examples/roster.rs": "141288e4478076058bd088191159ea262ef269ff2531c68905d8f6a10b250761",
         "extract.py": "535cc7421b670011c733e606a3133ba6c7d4b66f6d279e98129d24506fe36718",
         "extract.sh": "b684aa3db0c170b3cd0b4950bbda3527f5dfd4796b1f5e80be01c6b4e254341d",
         "extraction.toml": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-        "proofs/RustRoster.lean": "9788cebe5135a6f09f12c6b8674e0e51357a6bd4739e0eb40c8e65038e3b2542",
+        "proofs/RustRoster.lean": "554533e75f1a2ba4ceac2878bda647a13cb99602a097651f26e0550a893ca908",
         "proofs/lake-manifest.json": "c62fff798cb0e43dcf9af9866cfaba203867358b80aa34fbd2e262a02162bd36",
         "proofs/lakefile.toml": "ff8232637cd28e9ba09d56dbedccd30e394775dd3e8ecf52c1829ffec1c3fdab",
         "proofs/lean-toolchain": "ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c",
-        "src/lib.rs": "477953e090f6ee67df68c54e1570d6b0674bf2c37f26d8aac858fa629a92489a",
-        "tests/prefix.rs": "9b404d5fa9ef0e2dda72ecd1f9f6fc3a6f4cb499b72e1a29c73e62aa987c8aab"
+        "src/lib.rs": "f2b12825b848f9ac111832e6f2a7692d5fddde86c6957b38ab8953c9f0bf9be4",
+        "tests/prefix.rs": "5f7e0bf3b668835a5d1fea3b53ce3d6977abd6e9f2620259e3d6ffe4bd3405d3"
       },
       "profile": {
         "crate": {
@@ -188,7 +188,7 @@
       ]
     },
     "formal": {
-      "audited": 5042,
+      "audited": 5128,
       "modules": [
         "ApplicationHash",
         "ApplicationHashVectors",
@@ -205,9 +205,11 @@
         "Encoding",
         "FatPointer",
         "FieldWires",
+        "FlatAccountability",
         "FlatApplication",
         "FlatAuthority",
         "FlatBitmap",
+        "FlatComparison",
         "FlatContract",
         "FlatCopies",
         "FlatCoverage",
@@ -222,6 +224,7 @@
         "FlatPublic",
         "FlatRefinement",
         "FlatRoster",
+        "FlatSimulation",
         "FlatStatement",
         "FlatTrace",
         "FlatWitness",
@@ -281,9 +284,9 @@
     "format": 1,
     "fresh": "Replay",
     "full": true,
-    "inputs": "274fe7e38b18a4ec35aec0e3a86a54b8abfe10740d25d71780a1ebdfa628e1eb",
-    "inventory": "7bff2d86c3c5b8c6d18aa253198eea56b4468fb6d9aa9645c2c4d048b81570e9",
-    "joint": 10,
+    "inputs": "5a18ef966f1e0096b64918ac71efd03e14a27d8f978a21baf417d7ff3cfef032",
+    "inventory": "26a08bbc2afe632c7b03a27d236acca2519b9cf88858736babc36c928f2d0ff2",
+    "joint": 20,
     "kernel": [
       "4.35.0",
       "x86_64-unknown-linux-gnu",
@@ -292,7 +295,7 @@
     "layouts": 12,
     "orderedCalls": 1122,
     "pilot": {
-      "audited": 328,
+      "audited": 355,
       "modules": [
         "Pilot",
         "Pilot.Header",
@@ -347,8 +350,12 @@
       14,
       47
     ],
-    "revision": "167fd51c2619a120a468f7c1ddc2d14a533dac03",
-    "rosterTests": 6,
+    "regions": [
+      145,
+      134
+    ],
+    "revision": "9e788566aa65141e3f3259f2c2b517eaf4a1d87d",
+    "rosterTests": 8,
     "screen": [
       389,
       338,
@@ -368,10 +375,10 @@
   },
   "modules": {
     "Admission": {
-      "contents": "567a5a54ad9c8fb89b1e809d27fc74fce56eda16e2bbba12488b67bb00a6b6e6",
+      "contents": "f5989bd53bf1c6a65465d6e658b3a00d92c148b6c735ef9ff3922d8fe54200f5",
       "detail": "Joint correctness and agreement of the two admission paths.",
-      "names": "25e0faf74c12ced7bd806bd5ba0328da9bcc35b2224750ca391417ef3641b690",
-      "occurrences": 10,
+      "names": "b76df75d2d19d2d83d64266e066e9da1874fb52308f02ce80b158f4ab8f4ea5d",
+      "occurrences": 20,
       "path": "verification/Admission.lean",
       "role": "admission"
     },
@@ -495,6 +502,14 @@
       "path": "formal/FieldWires.lean",
       "role": "adapt"
     },
+    "FlatAccountability": {
+      "contents": "ca14f7c173f42cf6cf7a2d9f693a062b1e7b731a934bfea880df78d85df80c87",
+      "detail": "A single joint opening and authoritative vote log for a caller’s observation, conditional on the security and implementation premises.",
+      "names": "c05538566932b24f2ce5fe53ff15659c63ac5afa204c07d7db6a23559854ca87",
+      "occurrences": 18,
+      "path": "formal/FlatAccountability.lean",
+      "role": "contract"
+    },
     "FlatApplication": {
       "contents": "068d62e7ccc6a9aa5b6419a571d0dc327f379214e5cb7a35d57ce8671e91455e",
       "detail": "Vote messages, roster digest, signatures and the application witness relation.",
@@ -517,6 +532,14 @@
       "names": "6e4885940698797d536957b59e8e1b1f04976c49985553e25ad913d13861d658",
       "occurrences": 23,
       "path": "formal/FlatBitmap.lean",
+      "role": "contract"
+    },
+    "FlatComparison": {
+      "contents": "2517ded5504e1f1ac69eb7d05baf4b37abf0b40e1ae64d6e41002af5f4bc8d1d",
+      "detail": "Two separate flat observations under a common roster and one bound on the union of compromised keys.",
+      "names": "580d933ddf7b326b7cc6358cb00be0ffe7a6b49f45cc3e0ac0c82c527c5eea57",
+      "occurrences": 15,
+      "path": "formal/FlatComparison.lean",
       "role": "contract"
     },
     "FlatContract": {
@@ -630,6 +653,14 @@
       "occurrences": 110,
       "path": "formal/FlatRoster.lean",
       "role": "reuse"
+    },
+    "FlatSimulation": {
+      "contents": "be001cd9e9b180d6760e858b1cfac53b9dc0610184ed89bf578e2d894fd91747",
+      "detail": "Sufficient distribution and resource conditions for transferring security between experiments of the same model.",
+      "names": "de1d2b3ac9ba582508fa8efed3119b3fc6dad60f579e7f8e76d95f5e5d46e1ea",
+      "occurrences": 54,
+      "path": "formal/FlatSimulation.lean",
+      "role": "contract"
     },
     "FlatStatement": {
       "contents": "558a30bc15f117dc27be08c10fa45ce249e361e8cca9382c735e71e78332701c",
@@ -808,10 +839,10 @@
       "role": "adapt"
     },
     "Pilot": {
-      "contents": "5870938caf0a98494acd7fef754ea5db9eaa88a9c81c5faef741bd8316b96ad5",
+      "contents": "ca952b3dec8adc544844b5e5261718634167eee931ae447b913180ea732c9f50",
       "detail": "Portable prefix postcondition, totality and consumed length bounds.",
-      "names": "4158c493f1efe3389c2c0cba04e7483023c8cc1c8e3609cdd09c82eccbb8a0ca",
-      "occurrences": 69,
+      "names": "605db8b6783411a9a62595f8e402e17a165efe390a8f06c53c55fbe5132ce219",
+      "occurrences": 95,
       "path": "verification/rust/proofs/Pilot.lean",
       "role": "extraction"
     },
@@ -904,18 +935,18 @@
       "role": "application"
     },
     "RosterConformance": {
-      "contents": "b46bf10bf83bf30711c55e789ee39d87e32ca7f67c055f819af1fd7d2ed4a809",
+      "contents": "3f7934810d49a4e4c29b2af185e980c2b4b23d9115bf8ed154ca5c22361d023e",
       "detail": "Lean admission correctness, including rejection and suffix handling.",
-      "names": "d2e1407ac63a489df5ff618be2aeeffea3f2787eb6eedbc2cd5474afbb04af79",
-      "occurrences": 54,
+      "names": "05725520e1f16110e635587fecdd5466bdf1906c010351bfd6df579a31ba01cc",
+      "occurrences": 60,
       "path": "formal/RosterConformance.lean",
       "role": "admission"
     },
     "RosterEncoding": {
-      "contents": "a636b006f0e3be2e65db1451ed868a281309a74cdc2cae5a1a84fa8f3f3187ed",
+      "contents": "8096a8514c807288d1debe18deb3b6c679f89c208aefb4168b50e2ba58076fc4",
       "detail": "Relate abstract positions and typed rosters to complete statement bytes and proof prefixes.",
-      "names": "09eea4eee1bc801ca8cc98857e46850135c4429ece3fb5253029b6ca84f0fce9",
-      "occurrences": 32,
+      "names": "606d7d94ce287ea8a50947c7a8fd3414361d6a646bc5dec84c95239765319ed4",
+      "occurrences": 35,
       "path": "formal/RosterEncoding.lean",
       "role": "application"
     },
@@ -928,26 +959,26 @@
       "role": "examples"
     },
     "RosterReference": {
-      "contents": "44ff2efd67bb83945ea5c4ae709a294afb0f6a22bf2ae112bb34e5a44148b80f",
+      "contents": "b04c8d851bf014ceebf6a375271077f7d6e4c18ef580cfe6a4313a90952c4204",
       "detail": "Independent Lean admission algorithm.",
-      "names": "ed72c016ce6c91d71fe1bf629674add566829653ac51520b23a6f75dc841ebc4",
-      "occurrences": 28,
+      "names": "994226d591335bd4036d2919985f748a0bec7e5a2c614ca149901402f8ec736a",
+      "occurrences": 29,
       "path": "formal/RosterReference.lean",
       "role": "admission"
     },
     "RosterSpec": {
-      "contents": "e1a0096bbb18d8a2c3a969a17a6a3fa5aaa65aa25a1b1107005795886d81b08c",
+      "contents": "0e19378be3b3065dee1c567cede658c625712e57ad9ad5095992a6a81b4db6bf",
       "detail": "Byte predicate for decoded statement and disclosed roster.",
-      "names": "522929dfda6c9f854334e8049dff8bde0fe6c0b46d71444361beede0011de8f3",
-      "occurrences": 21,
+      "names": "546ea9afc80f054aa01b2a5276ed4e998c67b4b336d8b42f4632ecf016ca8258",
+      "occurrences": 22,
       "path": "formal/RosterSpec.lean",
       "role": "admission"
     },
     "RustRoster": {
-      "contents": "114260a3cabe6f4c0a7c8a764cf2b251843022250d833a84a11e48561ecbb664",
+      "contents": "4876514ca0521f508bca329e394fa801bfc93048afc82a4a2cf9c4d509fbd289",
       "detail": "Generated Lean model of the portable Rust prefix checker.",
-      "names": "e836c30be902ae5afc0c8b3b24caf497a1dda0bcab3e75321a245242ff0bd5e0",
-      "occurrences": 62,
+      "names": "3f57e67e9aeedce9497818554add42b050039f91aa9a86b00bed6adcd3c816f7",
+      "occurrences": 63,
       "path": "verification/rust/proofs/RustRoster.lean",
       "role": "extraction"
     },
@@ -1133,7 +1164,7 @@
         "propext"
       ],
       "evidenceCount": 301,
-      "evidenceHash": "c443688b4c24926f6676cdbb242125c0a8a96b9ec9bd1ef93cf56888003952c0",
+      "evidenceHash": "1931fd3d76c4cff0d5cccccdb33c08e475f4c19e4750c6ca8fd8b5515c70da95",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1168,7 +1199,7 @@
         "propext"
       ],
       "evidenceCount": 131,
-      "evidenceHash": "bc0e1e36b6145057b121b21588f0f8b1c356cc526a55783325d12175e871e910",
+      "evidenceHash": "8a93e9ff83618e0abe64410557d3224b33fb3ad4e7e9c08c1f0b30497d01c881",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1203,7 +1234,7 @@
         "propext"
       ],
       "evidenceCount": 168,
-      "evidenceHash": "e9ed25d14650bcc03e735e3b900e5a4347e05ec157753073f027dd3e7a201a94",
+      "evidenceHash": "d2283d86b8bf20d3014417d222c71a22df8f010c1cba7b2bca06ad344a0a546a",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1241,7 +1272,7 @@
         "propext"
       ],
       "evidenceCount": 350,
-      "evidenceHash": "598eb49f2712a6a3437cf576bc099cd4629fda77d95de810877c8ebfa2cfb343",
+      "evidenceHash": "e126f10bb44e98bb3365f40ae90746294ee6a49d6144f7a83fa0e756e5a07889",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1278,7 +1309,7 @@
         "propext"
       ],
       "evidenceCount": 605,
-      "evidenceHash": "56918faa7148f91099d6ab61b5a16d4291552d37d5386436f363ccecaaec5ada",
+      "evidenceHash": "bb54dbdc88e16940aadba1cb85c946db9841d0a143d7b486d669e751b1ad89b7",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1311,7 +1342,7 @@
         "propext"
       ],
       "evidenceCount": 613,
-      "evidenceHash": "a9590897fdbc122b7a91c5429f2439abfb3f1fbafea7c1f1bb9af888db991937",
+      "evidenceHash": "5d8a7464df0fcbd350cdf61e154e45917fe211a50f3eb65a4e1cd798c3a33443",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1344,7 +1375,7 @@
         "propext"
       ],
       "evidenceCount": 372,
-      "evidenceHash": "c5275aec273b66b7e84ea8c325597f5d152a6a6f878a8aebddc3cf6fa68cdc73",
+      "evidenceHash": "35047defc2325afb50bac729c85b89227e5f798d7b0fc313bac5f00f97354725",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1379,7 +1410,7 @@
         "propext"
       ],
       "evidenceCount": 381,
-      "evidenceHash": "b785de415da62646023ceb5a604afa64e99b5911fe1687b8754a525f927126c7",
+      "evidenceHash": "57bf1dbd79ed7d91ef6340af639ae07b8b70f1917965be6bbb4bd9c387278d7c",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1413,7 +1444,7 @@
         "propext"
       ],
       "evidenceCount": 192,
-      "evidenceHash": "f49804b60336fcf35b8841a9805c686fe8f7ed6895002f64bc48fd1b265996bd",
+      "evidenceHash": "c2f091cdf15c8bacaef7c84436a8252f56f4be0bfd386383db82a2d13317fc17",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1450,7 +1481,7 @@
         "propext"
       ],
       "evidenceCount": 578,
-      "evidenceHash": "c970b76670af6763e4489093960b47bc6db248ec617852ed24290eaf569419f6",
+      "evidenceHash": "ce91a6d28404bcfc563610624c93847643087afad604196e0ffa8aca94cbea3e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1491,7 +1522,7 @@
         "propext"
       ],
       "evidenceCount": 675,
-      "evidenceHash": "e1ebc855c63b460bebdcf6251a8da8fc8f596f4a2a3bbe677eb955eac1043551",
+      "evidenceHash": "3d86cd65e89e6bc71ba015a3187df0ab207a997d1053ad4da4d529c19fe2fc89",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1536,7 +1567,7 @@
         "propext"
       ],
       "evidenceCount": 106,
-      "evidenceHash": "de2b7fd608a9e3d1e52a039226c035cccb096a7e9e046ccaf5bf1be36ba5e381",
+      "evidenceHash": "7bd5953f5cf8a998874edbe859cd134bb63f5a204996650df04161d5013d3756",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1571,14 +1602,14 @@
         "propext"
       ],
       "evidenceCount": 751,
-      "evidenceHash": "351ab965a0a575cc52c6e113e0334894641fabeaadc0e0d1e0999b25a526b3c9",
+      "evidenceHash": "e34b00ce340638e7c8ffe2e726ea5e7688f53a38de0336b3a67ab0854cc33143",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "pilot",
       "limit": "Of the vote fields, only height eligibility and the precommit bit affect admission. The root, hint contents and suffix contents remain unconstrained. The result gives no read trace.",
       "meaning": "The v3 roster ends at 52 bytes per member. The offset returned includes 80 more bytes per selected signer and can equal the buffer length. The complete buffer is at most 1 MiB.",
-      "meaningHash": "3ba0e8be342166f604f62905f10c09df988570069ac4381747c90e4982cc4b33",
+      "meaningHash": "f69e7e55f19f807d3047ee51842a521a43a8c62b06ac875eea82e5afb466593a",
       "question": "Where does the disclosed roster end and what data does this decision leave unchecked?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1609,7 +1640,7 @@
         "propext"
       ],
       "evidenceCount": 969,
-      "evidenceHash": "51620a37a851ee6d6329e97f328993d578adcabdab3dea56da9d97dda0a2c6de",
+      "evidenceHash": "473e058e4b55c96230e467118515693d7e4fb4681b7348c3763b428342035ab4",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1656,7 +1687,7 @@
         "propext"
       ],
       "evidenceCount": 101,
-      "evidenceHash": "837a0c854d755b08bb40749a97aa9792618c332f4514877048ad7242b07eb7d2",
+      "evidenceHash": "9adc28ba0a9dc4b8add62ca16d4709af2d31cee4a2a615066dc65405f317f959",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1691,7 +1722,7 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "ddc404eb3fc29af0854f949597f39df7c00b1213debd6d25b94ef28dabd9f355",
+      "evidenceHash": "2d2a53a8cc00d65ee81e1a48b819b41659021cddcf5923ef4d9cbc3981523c30",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1726,7 +1757,7 @@
         "propext"
       ],
       "evidenceCount": 562,
-      "evidenceHash": "8e30a6855ef0c4d10467d18859e310d65bab9d8306baa2c3ed07ea0e42cb2638",
+      "evidenceHash": "5cfc9b763bf9f6b4dfe0f617a88bbebb1589f7e1cdaede097c7167451d7ffc11",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1763,7 +1794,7 @@
         "propext"
       ],
       "evidenceCount": 924,
-      "evidenceHash": "2cfadf2857c319a1de5c31222de6a7c93043ad84e2ef1a52404de33b293e3f29",
+      "evidenceHash": "27d6adacb4d81aed650ad109738925d345af4116f59374c5b02140a82f0dc673",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1798,7 +1829,7 @@
         "propext"
       ],
       "evidenceCount": 81,
-      "evidenceHash": "13c350bdb3fa4efc194bf7482450aeeb921324a753acf4c41d98085d65401d5b",
+      "evidenceHash": "7d9ecb20d84258ed98542392ca9fce89a0a4689a4931b3a8e2a96cbf7f18c3db",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1838,7 +1869,7 @@
         "propext"
       ],
       "evidenceCount": 264,
-      "evidenceHash": "c371fe9a5981eeb3f964822e6c8772663698e29e4537da4ea5cd091656ec6475",
+      "evidenceHash": "be7383af7045d6d6656d0e378bb7622bc915335609eec77a415c7f8493335eb2",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1871,7 +1902,7 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "565717387b9900ab6d6464c41f6d556e98a5d1be2106703c0e28ffb767a576f9",
+      "evidenceHash": "d1b9b669ee7b28e68f3fb16b740c01d87072a9c01a40967e1dd52c25a08fe62b",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1906,7 +1937,7 @@
         "propext"
       ],
       "evidenceCount": 838,
-      "evidenceHash": "3c3c6ee602ac51514fbcb95f92ad962fe3972a77afa6178a4d688b9058cd5c6d",
+      "evidenceHash": "49d64dde2a282e4ebed35157a32a03ff6fc147ea674ab1212d32fcfcb8ac654c",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1946,14 +1977,14 @@
         "propext"
       ],
       "evidenceCount": 760,
-      "evidenceHash": "3ce0b5947f7d68652c74d6fa4e696b6ce306d7277a22a666d21c2fb9ddac4e23",
+      "evidenceHash": "d6bc7d29118dc9b06486e69d73cad9bdac41af869827e44083ca6442742886a9",
       "formal": "proved",
       "history": [],
       "human": "pending",
       "implementation": "pilot",
       "limit": "This theorem covers the isolated v3 admission function. The deployed engine and the complete proof remain outside it.",
       "meaning": "For every pair of byte lists whose lengths fit the modeled Rust slice width, the independent Lean function and extracted Rust function agree. Zero corresponds to rejection. Any positive result is exactly the offset after the reserved hint slots.",
-      "meaningHash": "97649393a478392a24fcabbe1026e1ac35280323388aa203fff85fd9c5a8f28e",
+      "meaningHash": "f9ca30063e2dafdb4a80411956109971625038286993e6d1515fb7fc343a3456",
       "question": "Do the reference Lean code and extracted Rust model return the same offset or reject the same input?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -1982,7 +2013,7 @@
         "propext"
       ],
       "evidenceCount": 96,
-      "evidenceHash": "e5f301479b85b1eb4a92bcaf789e3540bc859666bc939a4780d2a27b7b90cb7c",
+      "evidenceHash": "2d04bbc55165c6235b51a59a669593b3d553564b73b53e7aa5c39462bb7ed503",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2013,7 +2044,7 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "587e87ade625db52ccd1a94c28820ca8058df3070ff33e72882634a598dfdf26",
+      "evidenceHash": "8427598a6775f66a38ae352423267d89374e80ee12b22ddfa0d8ea9c51730809",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2046,7 +2077,7 @@
         "propext"
       ],
       "evidenceCount": 123,
-      "evidenceHash": "9df5ee8257ba8cb1937ff2f90b4f6e5b97d6f5cf0ee712dd56f5bafd357ea355",
+      "evidenceHash": "f11599bd4379dc37cf1bbdd62e2f5d382d00778905bf5734f463f7af894c7307",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2077,6 +2108,48 @@
         "format"
       ]
     },
+    "IMP-05": {
+      "area": "Implementation",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 505,
+      "evidenceHash": "002cbe2a26c244b09e0af0810bcf3f7b6ca3aae207f26dc0741eae55a97a1efd",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "pilot",
+      "limit": "This covers the sequence of byte values in the Aeneas model, including both checked slice operations. The Rust borrow checker, provenance of physical memory, extraction, runtime costs and deployment require separate justification. Neither reader checks the hint or proof contents.",
+      "meaning": "The Rust pilot splits off the body first. The independent Lean code removes the roster first. For arbitrary representable buffers both give the same ordered regions. A positive result has the exact typed roster, 80 hint bytes per marked signer and every remaining byte. Normal rejection excludes any admissible offset.",
+      "meaningHash": "f18d1e815144ae1b02457eab497e0b3042d3e640746ddc8949a3b3dd9bfb9d78",
+      "question": "Do both readers return every byte of the roster, hints and remaining proof in the right region, or both reject?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "Admission.admit_typed",
+        "RosterSpec.Parts",
+        "RosterReference.admit",
+        "RosterReference.admit_iff",
+        "RosterReference.admit_none_iff",
+        "FlatSpec.parts_iff",
+        "RustRoster.admit",
+        "RustPilot.readParts",
+        "RustPilot.admit_spec",
+        "RustPilot.executeParts",
+        "RustPilot.executeParts_correct",
+        "Admission.admit_agrees",
+        "Admission.executeParts_agrees",
+        "Admission.bad_lengths"
+      ],
+      "semanticCount": 174,
+      "title": "Returning the three borrowed regions",
+      "trust": [
+        "machine",
+        "extraction",
+        "testing"
+      ]
+    },
     "PRO-01": {
       "area": "Protocol",
       "axioms": [
@@ -2085,7 +2158,7 @@
         "propext"
       ],
       "evidenceCount": 387,
-      "evidenceHash": "c09690876ec369eb1dcb05ad3e64903ceaa7150697f7b962995dec591c94d34b",
+      "evidenceHash": "ff9b5062d400cbc70bc05de4845153c5072bec8798f938ba5002a5447bdf57e2",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2127,7 +2200,7 @@
         "propext"
       ],
       "evidenceCount": 370,
-      "evidenceHash": "4b5ee828d9ca57f9dadd2c846c23c62d94a668ada67ba62811ae656efc7bd011",
+      "evidenceHash": "85db079aacf6784998025836bf471ecfaca70463936b7e619aed609ebdbd1cb5",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2161,7 +2234,7 @@
         "propext"
       ],
       "evidenceCount": 450,
-      "evidenceHash": "29020be05195822bef9f62dd4ffd666cc9d2b476bcaf8028c85b98f05c441760",
+      "evidenceHash": "be16c7b99fd60eded9751bc4114ae7a02f811d195237bbc8ce8724cb48209679",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2200,7 +2273,7 @@
         "propext"
       ],
       "evidenceCount": 443,
-      "evidenceHash": "529f4a91e997230586051b65307b8663eae94376cc2cf5978645f6f185832d7f",
+      "evidenceHash": "fe18250deafc7cd73cfb5ea83674083d8eaf16720a8385d047e7ddecfac12cbf",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2234,7 +2307,7 @@
         "propext"
       ],
       "evidenceCount": 449,
-      "evidenceHash": "7afc3ef2ff1e09a047c97cebe1bfcbc34eb3504233363b9b7b0ddcd850dd71fe",
+      "evidenceHash": "2a50670434178edd79d9d5bbb4ad2c9839b4a3ceb798b6e2aa67ee54812c4358",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2270,7 +2343,7 @@
         "propext"
       ],
       "evidenceCount": 407,
-      "evidenceHash": "cc4da2155e9418640676dcb8e90c76609d8aa1b7fc92b24ad57706984469977f",
+      "evidenceHash": "17a8f5438bbdc12f4afbfc2921a46267469275623cd7630370aff1dab8a92713",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2303,7 +2376,7 @@
         "propext"
       ],
       "evidenceCount": 448,
-      "evidenceHash": "34605a57b5d101afbc8ea0019480bbf5397957ec5ffbe513e5d792cf43d93a90",
+      "evidenceHash": "7927da4df17e1fc8cfb810e8dcb72f6d1a032708cd7a9094427568e9ae7dc276",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2341,7 +2414,7 @@
         "propext"
       ],
       "evidenceCount": 487,
-      "evidenceHash": "472ba2f1bd346937e08c1f1b168029c5886495fce0b03f48059b60df40ca1294",
+      "evidenceHash": "bdd82ccad5a2bac531a2e02eb85e70afd919c70573538df71b5245b2eff5e78c",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2377,7 +2450,7 @@
         "propext"
       ],
       "evidenceCount": 508,
-      "evidenceHash": "f6b8c798834f7aebf76f70cebba2284dbeebe4c84c67ee436a3fef563ba23d24",
+      "evidenceHash": "b88f5edd1e47fc37e4b6d0ed7096886825cb602172ac40473ef9345c9cf61fd5",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2423,7 +2496,7 @@
         "propext"
       ],
       "evidenceCount": 518,
-      "evidenceHash": "d5e599f10d8c2ad42c5f7a7261e16e85a463df10bb61b9e3d9d63e70b9fa1b41",
+      "evidenceHash": "ded5dcbfd2f2134d7b48fc8075165430b457d0e6b98da586c945d3ac962ad40e",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2474,7 +2547,7 @@
         "propext"
       ],
       "evidenceCount": 156,
-      "evidenceHash": "f52282f291389ee36b5a417c5a4c5b4a464bd1421884cf8f2aec370554d86b30",
+      "evidenceHash": "39998b4a5448deca8d2a82705461c6a5908b05546a4d9e468618c612817f832c",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2509,7 +2582,7 @@
         "propext"
       ],
       "evidenceCount": 328,
-      "evidenceHash": "9058c4673d5c080014a2f80913c54a00235a4444608fb0ad79ac84e08123df64",
+      "evidenceHash": "30ff4d46210032842ea4c96b3a786095a44fde3946f846d323d1e67871899ea8",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2558,7 +2631,7 @@
         "propext"
       ],
       "evidenceCount": 498,
-      "evidenceHash": "27441cdcb5d977304b4628a26f22159967722765b04412e2858ed24d5b7384e0",
+      "evidenceHash": "262dde394116377c4fb972930b3a917e63855f9457ccd01df8220457a7f4207e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2599,7 +2672,7 @@
         "propext"
       ],
       "evidenceCount": 110,
-      "evidenceHash": "52e2634839376de2832c84f3bcbe4d109dad40882e913e9e5fdb6d7204d1cb0d",
+      "evidenceHash": "45e990597705250803028a96e902f3e7aadb66f848e751bac8cb55bf1a3bbd91",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2640,7 +2713,7 @@
         "propext"
       ],
       "evidenceCount": 436,
-      "evidenceHash": "ecdbf4b7deba4d29cbed12aa4c756a0cb1a5b00b98766da09e1347a49314b4d3",
+      "evidenceHash": "8a13d2fded508d02227e3420a2678fc0649cd9262cc9bae63fba9b0b0eef7d8a",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2673,7 +2746,7 @@
         "propext"
       ],
       "evidenceCount": 442,
-      "evidenceHash": "9dafe0b53d98e3a4871cf139e119ea120f059cf053bd69400cc474f4d8c97be8",
+      "evidenceHash": "9cff92cdcdd5b7a150f04578ed466c459a2f41559dea031425c70e82dd2c06e8",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2706,7 +2779,7 @@
         "propext"
       ],
       "evidenceCount": 481,
-      "evidenceHash": "4764a2a24d303de6ac9067d37ae6f392ce5e90f33a3960cac1c3f15a64648e73",
+      "evidenceHash": "8fe6ee4f8d47b3310647b4178278c257be5c45643a95fe4e7243299cbfe2dabf",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2743,7 +2816,7 @@
         "propext"
       ],
       "evidenceCount": 512,
-      "evidenceHash": "295d66191c158f86094da2320eed6bb1f79c1004307e64790f34cfc3ec7bda6e",
+      "evidenceHash": "6bf86b3549f204d112d3adb275b29e103c8338c115c72752a37453d6f8cf735b",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2780,7 +2853,7 @@
         "propext"
       ],
       "evidenceCount": 615,
-      "evidenceHash": "1dacdbbb55eb4a1d7f9efa6228b064cb94237501ba44e5a07cccf570253a8cca",
+      "evidenceHash": "b9e11c4fd2f391fc81c395eae2ed90eaae84e40f9a2e7482035c4f3746248d20",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2824,7 +2897,7 @@
         "propext"
       ],
       "evidenceCount": 558,
-      "evidenceHash": "6f0de840312fd0ff7c3b7fde517b3d96619b8027883156283f48a5f52f0d9bcc",
+      "evidenceHash": "b6a8bbbec7f0726a00699a8aa9ab2ad9d3166db551abce172c7ec56c29c6cfd0",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2864,7 +2937,7 @@
         "propext"
       ],
       "evidenceCount": 595,
-      "evidenceHash": "ae8f4ec29ad76d6ca95595c1ffef56b6920e952b5c4689646ab2f07e97af6828",
+      "evidenceHash": "1077f93cf5826ea90f713b1f73c6deb4ba6b55b00272b8b4e4648da75bcc9104",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2912,7 +2985,7 @@
         "propext"
       ],
       "evidenceCount": 862,
-      "evidenceHash": "6956a25fdc377967c5e3aff656fbaf6ad00a766eafdd754788656eea59f5393d",
+      "evidenceHash": "cd64732b37f0bd02cf91a77502c969e935e2735a0e9edc056ac1b7801422a745",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2950,7 +3023,7 @@
         "propext"
       ],
       "evidenceCount": 649,
-      "evidenceHash": "e5dc0fc8c29f157e3ba0521b525aabba10d695fa95d8799d171f904d7458e1ec",
+      "evidenceHash": "55942cef782a88c7b76a0d108424ca850ce6518e7078159efa7397a8a60cf6b8",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2996,7 +3069,7 @@
         "propext"
       ],
       "evidenceCount": 428,
-      "evidenceHash": "b32a453abdce236c479b91bb6e09313ed764ee2e2f4352fac18d04ac269facca",
+      "evidenceHash": "9a8fa3701fdca9ff37e8b789e9b4b28e6f925047875de07bd2210d6c927e99c6",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3024,6 +3097,127 @@
         "hash"
       ]
     },
+    "THR-11": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 768,
+      "evidenceHash": "51440fb762f094f2ffd97d931447d3fda7417d0178dec65f3210073e39fc9a73",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "The implication assumes correspondence for both verifiers and the detailed authorisation bounds on one experiment. It requires a compromise cap and lifetime coverage. It gives no way for a verifier to recover the log or for an extractor to use hidden signing state. A frequent event has a matching joint outcome, with no promise about every single run.",
+      "meaning": "The caller reads the exact vote, size and root with the submitted bitmap. If either verifier accepts, compare that observation and its detailed history with a joint outcome in the same event. Both verifiers accept the joint request. The returned opening has the authoritative roster, passes the disclosed check and has recorded endorsements outside the compromise set. One bound covers either verifier and all masks together.",
+      "meaningHash": "80995234a3c9b2712fcb2048c5020c31723a2a1b82edc2707833da2f6ace6478",
+      "question": "Under the proposed premises, what would a set of accepted observations require of a single extractor?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.MessageAuthorisation.events",
+        "FlatContract.MessageOutput.AtCaller",
+        "FlatContract.MessageOutput.Safe",
+        "FlatContract.MessageJoint.Accounted",
+        "FlatContract.MessageJoint.recorded",
+        "FlatContract.MessageJoint.account",
+        "FlatContract.MessageAuthorisation.frequent",
+        "FlatContract.MessageOutput.Attested",
+        "FlatContract.MessageOutput.Unattested",
+        "FlatContract.MessageAuthorisation.unattested"
+      ],
+      "semanticCount": 535,
+      "title": "The opening for a caller’s actual decision",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "history",
+        "hash",
+        "format",
+        "model",
+        "quantum",
+        "machine"
+      ]
+    },
+    "THR-12": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 286,
+      "evidenceHash": "802255a5421d37403cd247cfece9d4a5ccfcb8fe5bc0e74fe8cc62788fbc61f3",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "The caller must justify the common roster, the union cap, the two histories and the joint law. It need not assume independence. The result does not identify a human, decide whether two votes conflict, imply finality or verify a merged certificate.",
+      "meaning": "Compare two separate flat invocations with the same ordered members. Exclude the union of the keys compromised in either observation. When the excluded stake is at most one third, any two attested strict quorums have some remaining key marked on both and recorded for both votes. The probability of two caller acceptances without such a key is bounded by the sum of the two marginal error bounds.",
+      "meaningHash": "b8244c9ab62c08b9c5ab4922e37821a7179b347c76a1bf6d4f4de0de9597fc4c",
+      "question": "What external conditions justify naming a key marked and recorded on two votes?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.MessageOutput.pair_bound",
+        "FlatContract.MessageOutput.common",
+        "FlatContract.MessageOutput.Recorded",
+        "FlatContract.MessageOutput.Common",
+        "FlatContract.MessageRecord.Comparable",
+        "FlatContract.MessageRecord.excluded",
+        "FlatContract.MessageRecord.comparable_of_binding"
+      ],
+      "semanticCount": 223,
+      "title": "One recorded key across two observations",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "history",
+        "hash",
+        "format",
+        "model",
+        "quantum",
+        "machine"
+      ]
+    },
+    "THR-13": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 467,
+      "evidenceHash": "939bf1d890e258e903e2ef268f4668745846e916bda8ae09b91d100a329b4003",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "This sufficient condition uses statistical bounds on measured outputs. The simulation, the choice of programs, the cost semantics and the starting security results are open. It offers no transition between classical and quantum models, no change of verifier or hash function, and no signing-history transfer.",
+      "meaning": "Translate every in-scope program and its advice into the proved experiment for the same configuration and adversary model. A bound on the difference between public output laws transfers soundness and binding. Strict knowledge also requires a uniform extractor translation, a cost bound and control of the full joint law. Charge each discrepancy to the appropriate error term.",
+      "meaningHash": "542a7e441efaaacf9c3a6a80cf1e46ea72624980fc410035f9e876c9781b33c4",
+      "question": "If security is proved in one experiment, what would justify applying it to the programs of interest?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.Simulation.transfer",
+        "FlatContract.OutputSimulation",
+        "FlatContract.Simulation",
+        "FlatContract.Simulation.Allocation",
+        "FlatContract.Simulation.sound",
+        "FlatContract.Simulation.binding",
+        "FlatContract.Simulation.knowledge"
+      ],
+      "semanticCount": 363,
+      "title": "Transferring claims between experiments",
+      "trust": [
+        "model",
+        "quantum",
+        "format",
+        "hash"
+      ]
+    },
     "TRUST-01": {
       "area": "Trust",
       "axioms": [
@@ -3032,14 +3226,14 @@
         "propext"
       ],
       "evidenceCount": 316,
-      "evidenceHash": "24fb0c8f155e4af3f15c62eda258359462cb6856e15c17420c621874344b6f73",
+      "evidenceHash": "6d499851c59ea64d25473c3ddb156c8bcc1e2e0eae3b74b67d23f444e2bc1dc1",
       "formal": "conditional",
       "history": [],
       "human": "pending",
       "implementation": "pilot",
       "limit": "The trusted translation includes rustc, Charon and Aeneas. The receipt does not certify an intermediate representation. Native compilation, hardware, accelerated paths, read traces, resource limits and deployed code are outside this proof.",
       "meaning": "The extracted function terminates with a specified result on modeled slices. The receipt records hashes of the portable Rust source and generated model, pinned extraction tools, features, target and flags. A clean extraction must match byte for byte.",
-      "meaningHash": "e152fbae13d642dba715b22e728c41c99eec8ac9c7a6cca3ea542c0e82ce6611",
+      "meaningHash": "c26e731052d2c30e96b7e36b478b43dc8ed6ba507611e91d84f11ad56007743c",
       "question": "Which translations, platform assumptions and external operations remain trusted?",
       "reviewedBuild": "unreviewed",
       "roots": [
@@ -3069,7 +3263,7 @@
         "propext"
       ],
       "evidenceCount": 406,
-      "evidenceHash": "f6292d4fe78df7c6222a7b6c2e4439573a00dde1fe3d1c760cec3fc8f874453e",
+      "evidenceHash": "f6f44f3cdcdda7ad784c0d18c345d76715757f212d72dbcca9ace0c1aa72e63f",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -3100,36 +3294,36 @@
   },
   "people": [],
   "scope": "Flat only. Recursion excluded.",
-  "source": "167fd51c2619a120a468f7c1ddc2d14a533dac03",
+  "source": "9e788566aa65141e3f3259f2c2b517eaf4a1d87d",
   "summary": {
     "coverage": {
       "adapt": 1046,
       "compiler": 23,
-      "evidence": 1068,
+      "evidence": 1105,
       "historical": 412,
-      "meaning": 834,
+      "meaning": 844,
       "reuse": 876,
-      "review": 453,
-      "support": 970
+      "review": 491,
+      "support": 1020
     },
-    "distinct": 5682,
+    "distinct": 5817,
     "formal": {
-      "conditional": 13,
+      "conditional": 16,
       "definition": 9,
       "open": 11,
-      "proved": 19
+      "proved": 20
     },
     "human": {
-      "pending": 52
+      "pending": 56
     },
     "kinds": {
-      "ctor": 128,
-      "def": 2105,
-      "inductive": 98,
-      "recursor": 98,
-      "theorem": 3253
+      "ctor": 132,
+      "def": 2153,
+      "inductive": 102,
+      "recursor": 102,
+      "theorem": 3328
     },
-    "modules": 93
+    "modules": 96
   },
   "trust": {
     "caller": "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice.",

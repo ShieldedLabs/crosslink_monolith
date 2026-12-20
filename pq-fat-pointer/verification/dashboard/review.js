@@ -50,7 +50,7 @@ const read = async path => {
   if (!res.ok) throw Error("Unable to load " + path);
   return res;
 };
-let report, items, names, byName, chunks, indexReady, position, edges, separation, decisions;
+let report, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
 const paths = new Map();
 const scopeClasses = {review:"Named for review",meaning:"Type or definition",evidence:"Proof only"};
 const edgeLabels = ["Type","Definition","Proof"];
@@ -118,6 +118,11 @@ function getIndex() {
     edges = data.edges;
     separation = data.separation;
     decisions = data.decisions;
+    pairs = data.pairs;
+    if (!Array.isArray(pairs) || !pairs.length || new Set(pairs.map(p=>p.key)).size!==pairs.length ||
+        pairs.some(p=>p.samples.length!==2 || p.questions.some(id=>!Object.hasOwn(report.packets,id)))) {
+      throw Error("Incomplete test case comparisons.");
+    }
     const primary = new Set(decisions.flatMap(row=>row.codes));
     const order = decisions.flatMap(row=>row.codes.concat(row.support));
     if (items.some(([id,p]) => p.formal==="open" && !primary.has(id)) ||
@@ -221,10 +226,10 @@ function overview() {
   <section class="reading">
     <article><p class="overline">Application</p><h2>What does a vote prove?</h2>
       <p>Every marked position must have a signature for the same precommit. Every roster member counts towards total stake. Exactly two thirds falls short.</p>
-      ${link("question","APP-04","Read the validity rule")} · ${link("question","APP-06","Signed examples")}</article>
+      ${link("question","APP-04","Read the validity rule")} · ${link("compare","quorum","Compare signed examples")}</article>
     <article><p class="overline">Implementation</p><h2>What does Rust check?</h2>
       <p>The extracted pilot decides whether a roster prefix is admissible. A positive offset leaves the roster commitment, hint contents and proof suffix unauthenticated.</p>
-      ${link("question","ENC-02","See the byte boundary")} · ${link("lean","Admission.agree","Agreement theorem")}</article>
+      ${link("compare","full","Compare the two checks")} · ${link("question","IMP-05","Read the split theorem")}</article>
   </section>
   <div class="section-heading"><div><p class="overline">Check the record</p><h2>Explore the evidence</h2></div></div>
   <div class="resources"><a href="#declarations"><b>Lean declarations</b><span>Search ${format(report.summary.distinct)} names, including internal helpers and historical modules.</span></a>
@@ -282,23 +287,31 @@ async function getExamples() {
     throw Error("The individual examples do not match this release. Reload to fetch the current files.");
   }
   const lines = text.trimEnd().split("\n");
-  const header = "scope case statement_bytes input_bytes statement_sha256 input_sha256 expected lean rust public_screen aeneas disclosed_trace";
+  const header = "scope case statement_bytes input_bytes statement_sha256 input_sha256 expected lean rust public_screen aeneas disclosed_trace roster_bytes hint_bytes body_bytes";
   if (lines.shift()!==header.replaceAll(" ","\t") || lines.length!==c.admission[0]+c.raw[0]) {
     throw Error("Incomplete examples record.");
   }
   const rows = lines.map(line=>{
     const fields=line.split("\t");
-    const [scope,name,len,size,statement,input,want,lean,rust,screen,model,trace]=fields;
-    if (fields.length!==12 || !Object.hasOwn(caseGroups,scope) || want!==lean || want!==rust ||
+    const [scope,name,len,size,statement,input,want,lean,rust,screen,model,trace,...parts]=fields;
+    const [roster,hints,body]=parts.map(Number);
+    const admitted=scope==="admission" && want!=="reject";
+    if (admitted ? (!parts.every(x=>/^(0|[1-9][0-9]*)$/.test(x)) || roster%52 || hints%80 ||
+        hints<80 || roster/52>1024 || hints/80>roster/52 ||
+        roster+hints!==Number(want) || roster+hints+body!==Number(size)) :
+        parts.some(x=>x!=="-")) throw Error("Invalid proof region boundaries.");
+    if (fields.length!==15 || !Object.hasOwn(caseGroups,scope) || want!==lean || want!==rust ||
         !["eligible","reject"].includes(screen) || (screen==="reject" && want!=="reject") ||
         (scope==="vote" ? model!=="outside" : ![want,"skipped"].includes(model)) ||
         !["yes","no"].includes(trace)) throw Error("Invalid example result.");
-    return {scope,name,len,size,statement,input,want,lean,rust,screen,model,trace,
+    return {scope,name,len,size,statement,input,want,lean,rust,screen,model,trace,roster,hints,body,
             result:/^[1-9][0-9]*$/.test(want) ? "offset" : want};
   });
   const direct=rows.filter(r=>r.model===r.want);
   if (direct.length!==c.direct[0] || direct.filter(r=>r.want==="reject").length!==c.direct[2] ||
       rows.length!==c.screen[0] || rows.filter(r=>r.screen==="eligible").length!==c.screen[1] ||
+      rows.filter(r=>r.result==="offset").length!==c.regions[0] ||
+      direct.filter(r=>r.result==="offset").length!==c.regions[1] ||
       rows.filter(r=>r.trace==="yes").length!==c.traced) throw Error("Example counts disagree with this release.");
   model.rows = rows.filter(r=>r.scope==="vote").concat(rows.filter(r=>r.scope==="admission"));
 }
@@ -311,25 +324,108 @@ function exampleGuide(rows) {
     <p>Of ${votes.length} raw votes, <strong>${eligible} passed the public screen</strong>
       and <strong>${valid} had a valid witness</strong>. Use “Rejected later” to see why the header alone is insufficient.</p>
     <p>Lean and native Rust ran on all cases. Aeneas ran directly on ${c.direct[0]} of ${c.admission[0]} roster cases.
-      The ${link("lean","Admission.execute_agrees","agreement proof")} covers all representable inputs. Sizes refer to the proof or raw witness.</p>
+      The ${link("lean","Admission.executeParts_agrees","split proof")} covers all representable inputs.
+      ${link("compare","full","Compare the two checks on the 1,024-signer fixture")}.</p>
   </div>`;
 }
-function examplesTable(rows) {
+function regions(r) {
+  if (r.result!=="offset") return "";
+  const used=Number(r.want), count=r.roster/52, signed=r.hints/80;
+  const sections=[
+    ["Roster",0,r.roster,format(count)+(count===1 ? " member" : " members")+" × 52 B"],
+    ["Hints",r.roster,r.hints,format(signed)+(signed===1 ? " signer" : " signers")+" × 80 B"],
+    ["Proof body",used,r.body,r.body ? "Returned intact" : "Empty body"]
+  ];
+  return h`<figure class="byte-map">
+    <figcaption><b>Where admission stops</b><span>Offset ${format(used)} of ${format(r.size)} bytes</span></figcaption>
+    <svg viewBox="0 0 ${r.size} 16" preserveAspectRatio="none" aria-hidden="true">
+      ${sections.map(([,start,length])=>h`<rect x="${start}" y="0" width="${length}" height="16"/>`)}
+    </svg>
+    <ol>${sections.map(([title,start,length,detail])=>h`<li>
+      <b>${title}</b> <span>${format(length)} B</span><small>${detail}</small>
+      <code>${length ? "["+format(start)+", "+format(start+length)+")" : "At "+format(start)}</code></li>`)}</ol>
+    <p>Only roster admission was checked here. The commitment, hint contents and proof body still
+      require authentication. ${link("question","IMP-05","Read the exact split theorem")}.</p>
+  </figure>`;
+}
+function caseKey(row) {
+  return row.scope+"-"+row.name;
+}
+function caseRow(key) {
+  const found = listState.examples.rows.find(row=>caseKey(row)===key);
+  if (!found) throw Error("This test case is absent from the current register.");
+  return found;
+}
+function compareMenu(selected) {
+  return h`<nav class="pair-menu" aria-label="Compare checked examples">
+    ${pairs.map(pair=>h`<a href="${route("compare",pair.key)}"
+      ${pair.key===selected && h`aria-current="page"`}>${pair.label}</a>`)}
+  </nav>`;
+}
+function comparisonPage(pair) {
+  const rows=pair.samples.map(sample=>caseRow(caseKey(sample)));
+  const [left,right]=rows;
+  const shared=left.statement===right.statement ? "Same statement digest" : "Different statement digests";
+  const other=left.scope!==right.scope ? "Different input formats" :
+    left.input===right.input ? "Same input digest" : "Different input digests";
+  const match=rows.every(row=>row.lean===row.rust && row.screen==="eligible");
+  if (!match) throw Error("The checked examples disagree with this comparison.");
+  return h`<section class="comparison">
+    <div class="trail">${link("examples",null,"All test cases")}<span>·</span>${link("evidence",null,"Replay evidence")}</div>
+    ${heading("Compare checked examples",pair.title,pair.intro)}
+    ${compareMenu(pair.key)}
+    <div class="pair-grid">${rows.map((row,i)=>{
+      const sample=pair.samples[i];
+      const caption=row.result==="offset" ? "Offset "+format(row.want) : outcomes[row.result];
+      return h`<article data-case="${caseKey(row)}">
+        <div class="pair-result"><span>${caseGroups[row.scope]}</span>
+          <strong class="${row.result}">${caption}</strong></div>
+        <h2>${sample.caption}</h2><p>${sample.detail}</p>
+        <a class="pair-link" href="${route("case",caseKey(row))}"><code>${row.name}</code>
+          <span>${format(row.size)} B · View case <span aria-hidden="true">→</span></span></a>
+      </article>`;
+    })}</div>
+    <p class="pair-facts">${shared} · ${other} · Both passed the public screen · Lean and Rust agreed</p>
+    <div class="pair-summary"><h2>How to read the results</h2><p>${pair.meaning}</p>
+      <p>Open either case for its input digests, decisions and test generator.</p></div>
+    <h2>Questions to review</h2>
+    ${openList(pair.questions.map(id=>[id,report.packets[id]]))}
+  </section>`;
+}
+function pairedLinks(relevant) {
+  return relevant.length ? h`<p class="paired-links">Compare checked examples
+    ${relevant.map(pair=>h`<span> · ${link("compare",pair.key,pair.label)}</span>`)}</p>` : "";
+}
+function casePage(row) {
+  const related = pairs.filter(pair=>pair.samples.some(sample=>caseKey(sample)===caseKey(row)));
+  const help = row.scope==="vote" ?
+    "This run checked a disclosed batch and the public statement. Compact verification remains open." :
+    "This run checked roster admission. A successful offset alone cannot authorise a vote.";
+  return h`<section class="case-view">
+    <div class="trail">${link("examples",null,"All test cases")}<span>·</span>${link("evidence",null,"Replay evidence")}</div>
+    ${heading(caseGroups[row.scope]+" · Checked example",row.name,help)}
+    ${pairedLinks(related)}
+    ${examplesTable([row],true)}
+  </section>`;
+}
+function examplesTable(rows, expanded=false) {
   return h`<div class="example-list">${rows.map(r=>{
     const prefix = r.scope==="admission";
     const caption = r.result==="offset" ? "Offset "+format(r.want) : outcomes[r.result];
     const length = prefix ? "Proof bytes" : "Raw witness bytes";
     const data = prefix ? "Proof SHA-256" : "Witness SHA-256";
-    return h`<details class="example">
+    return h`<details class="example" ${expanded && "open"}>
       <summary><span class="example-grid"><b>${r.name}</b><span>${caseGroups[r.scope]}</span>
         <span>${format(r.size)} B</span><strong>${caption}</strong></span></summary>
+      ${regions(r)}
       ${tagValues([["Expected",r.want],["Lean",r.lean],["Native Rust",r.rust],
         ["Public screen",r.screen==="eligible" ? "Eligible" : "Rejected"],
         prefix ? ["Aeneas model",r.model==="skipped" ? "No direct run" : r.model] :
           ["Disclosed hash plan",r.trace==="yes" ? "Compared" : "Outside this case"],
         ["Statement bytes",format(r.len)],[length,format(r.size)],
         ["Statement SHA-256",mono(r.statement)],[data,mono(r.input)]])}
-      <p>${prefix ? link("question","ENC-02","Read the admission rule") :
+      <p>${!expanded && h`${link("case",caseKey(r),"Link to this case")} · `}
+        ${prefix ? link("question","ENC-02","Read the admission rule") :
         link("lean","FlatSpec.Disclosed.checkArrays","See the raw vote checker")} ·
         ${link("question","APP-11","Public screening")} ·
         <a href="${host}/blob/${report.source}/pq-fat-pointer/verification/${prefix ? "check_admission" : "check_application"}.py">Test generator</a></p>
@@ -363,9 +459,9 @@ function listPage(kind) {
   const cases = kind==="examples";
   const head = cases ? h`<div class="trail">${link("evidence",null,"Back to replay evidence")}</div>
     ${heading("Replay evidence","Test cases",
-      "Roster admission returns a byte offset. Raw vote verification checks every selected signature. Open a case for the public screen, both decisions and the input fingerprints.",
+      "Open a successful roster case for the exact proof regions. Raw vote cases check a disclosed witness, including every selected signature.",
       h`<a class="alt-button" href="examples.tsv" download>Download TSV</a>`)}
-    ${exampleGuide(model.rows)}` :
+    ${exampleGuide(model.rows)}${compareMenu("")}` :
     kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
     ${heading("Review dependencies · "+model.id,report.packets[model.id].title,
       "Start with the named declarations. Type and definition dependencies contribute to the meaning. Proof-only dependencies also contribute to the checked evidence. Select an entry to see the path from this question.")}</div>` : question ?
@@ -497,8 +593,10 @@ function reviewHistory(p) {
     ${assigned.length ? h`<p>Designated reviewers include ${joinWords(assigned.map(person=>
       h`<a href="${person.appointment}">${person.name}</a>`))}.</p>` : h`<p>No reviewer has been designated for this question.</p>`}
     ${p.history.map(item=>h`<article><h4>${item.date} · ${item.person} · ${item.decision}</h4>
-      <p>${item.note}</p><a href="${item.record}">Review record</a>
-      ${tagValues([["Source",mono(item.source)],["Meaning",mono(item.meaning)],["Evidence",mono(item.evidence)]])}</article>`)}
+      <p>${item.note}</p><a href="${item.record}">Review record</a> ·
+      <a href="${host}/blob/${item.release}/pq-fat-pointer/verification/register/register.json">Reviewed register</a>
+      ${tagValues([["Review revision",mono(item.release)],["Register SHA-256",mono(item.register)],
+        ["Source",mono(item.source)],["Meaning",mono(item.meaning)],["Evidence",mono(item.evidence)]])}</article>`)}
   </details>`;
 }
 async function question(id) {
@@ -515,6 +613,7 @@ async function question(id) {
         <p class="big-question">${p.question}</p>
         <p>${p.meaning}</p>
         <div class="note"><h3>Scope and limits</h3><p>${p.limit}</p></div>
+        ${pairedLinks(pairs.filter(pair=>pair.questions.includes(id)))}
       </div>
       ${evidenceFor(p)}
     </div>
@@ -685,7 +784,7 @@ function independence() {
     <p>Their correctness proofs meet at the same specification. They share ${separation.shared.length} local declarations from <code>FlatRoster</code> and <code>RosterSpec</code>. The agreement proof uses both results.</p>
     <details><summary>Shared declarations in the two proofs</summary>
       ${constants(separation.shared,"Shared proof dependencies")}</details>
-    <p>The direct test adapter builds equivalent input slices for the Aeneas interpreter and invokes the extracted function. The executable agreement theorem relies on the proof of that conversion. The ${link("examples",null,"test cases")} show which inputs ran directly.</p>
+    <p>The direct test adapter builds equivalent input slices for the Aeneas interpreter and invokes both extracted functions. The executable agreement theorem relies on the proof of that conversion. The ${link("examples",null,"test cases")} show which inputs ran directly.</p>
     ${list("roster")}
     <h2>How do the BLAKE3 definitions compare?</h2>
     <p>One definition uses the circuit’s word operations and indexes the blocks. A separate definition uses only Lean’s prelude and consumes the remaining bytes in order. The calculations share no local definitions. Their agreement covers the ${link("question","HASH-07","bounded byte operations")} and ${link("question","HASH-06","compression gates")}.</p>
@@ -733,6 +832,7 @@ function evidence() {
     ["Small witness expansion",c.traced+" decoded cases matched the direct Lean check"],
     ["Signature calls",format(c.orderedCalls)+" ordered inputs and outputs from two signatures"],
     ["Wire checks",format(c.wires)+" columns and "+c.corrupted+" corrupted compression rows"],
+    ["Returned regions",format(c.regions[0])+" matched · "+format(c.regions[1])+" direct model comparisons"],
     ["Rust pilot tests",String(c.rosterTests)]
   ];
   return h`<section class="detail">
@@ -753,7 +853,9 @@ function evidence() {
       <p>Some inherited tests exercise historical or recursive components. They are regression checks only.</p>
       <ul>${c.agreement.map(name => h`<li>${mono(name)}</li>`)}</ul></details>
     <h2>Portable Rust extraction</h2>
-    <p>The extracted entry point is ${declLink("RustRoster.prefix_len")}. The model uses immutable input slices and checks admission up to the reserved hint boundary.</p>
+    <p>${declLink("RustRoster.prefix_len")} returns the admission offset.
+      ${declLink("RustRoster.admit")} returns the roster, hints and remaining proof.
+      Both use immutable input slices. The claims cover the returned bytes and rejection.</p>
     ${tagValues([["Extraction target",mono(ex.target.triple)],["Pointer width",ex.target.pointer_width+" bits"],
       ["Rust toolchain",mono(ex.pins.nightly)],["Charon",mono(ex.pins.charon)],["Aeneas",mono(ex.pins.aeneas)],
       ["Code generation flags",mono(ex.flags.rustc.join(" "))],["Test compiler",mono(c.pins.rustc)],
@@ -762,6 +864,13 @@ function evidence() {
     <p>Use a checkout of the <a href="${reviewFolder}">review material</a> with Git history and the <a href="${reviewFolder}/rust#reproduce-on-x86-64-linux">extraction prerequisites</a>. The checked source identifies the proof inputs. The review revision adds the resulting register and documentation. Run these commands from <code>pq-fat-pointer</code>.</p>
     ${codeBlock("Official replay and register check","./engine/setup.sh\ncd verification\n./rust/extract.sh --install\nrun=$(mktemp -d)\n./check.sh --full --work-dir \"$run/replay\"\npython3 -B -m register \"$run/replay\"")}
     <p>Leap accelerates iteration. The final check uses a clean official Lean build, regenerates the Rust model and runs <code>leanchecker --fresh</code> on the combined imports.</p>
+    ${reviewRef && h`<h3>Rebuild the entire review release</h3>
+    <p>Use the commit containing the <a href="${host}/blob/formal/blincs-flat/pq-fat-pointer/verification/RESULTS.md">release record</a>
+      whose review revision matches <code>${reviewRef}</code>. That record is added after the manual and dashboard are built.
+      Read it from a trusted checkout. The same extraction prerequisites apply.</p>
+    ${codeBlock("From the verification directory","run=$(mktemp -d)\npython3 -B -m dashboard.reproduce \"$run/full\"")}
+    <p>The command generates both full signed batches, runs the official checks, inspects all named declarations and
+      compares every public file with the recorded release. The result is in <code>matched.json</code>.</p>`}
     <details><summary>Source and evidence digests</summary>
       ${tagValues([["Build inputs",mono(c.inputs)],["Preserved declarations",mono(base.digest)],
         ["Current inventory",mono(c.inventory)],["Patched leanVM tree",mono(c.pins.patchedTree)],
@@ -792,7 +901,7 @@ async function render() {
   const event = ++sequence;
   const [type, part, context] = location.hash.slice(1).split("/");
   const kind = type || "overview";
-  const active = {question:"questions",scope:"questions",lean:"declarations",examples:"evidence",decision:"questions"}[kind] || kind;
+  const active = {question:"questions",scope:"questions",lean:"declarations",examples:"evidence",case:"evidence",compare:"evidence",decision:"questions"}[kind] || kind;
   for (const a of document.querySelectorAll("#sections a")) {
     if (a.hash === "#" + active) a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
@@ -810,9 +919,20 @@ async function render() {
       result=decisionPage();
       pageTitle="Design decisions";
     } else if (kind==="examples") {
-      await getExamples();
+      await Promise.all([getIndex(),getExamples()]);
       result=listPage(kind);
       pageTitle="Test cases";
+    } else if (kind==="compare") {
+      await Promise.all([getIndex(),getExamples()]);
+      const pair = pairs.find(p=>p.key===key);
+      if (!pair) throw Error("This comparison is absent from the current register.");
+      result=comparisonPage(pair);
+      pageTitle=pair.title;
+    } else if (kind==="case") {
+      await Promise.all([getIndex(),getExamples()]);
+      const row = caseRow(key);
+      result=casePage(row);
+      pageTitle=caseGroups[row.scope]+" · "+row.name;
     } else if (kind==="scope") {
       await getIndex();
       const rows = scopeRows(key);

@@ -44,6 +44,20 @@ SCOPE = {
     "RosterReference.check_iff": ("Lean correctness proof", REFERENCE_PROOF, MATH),
     "Admission.rust_bytes": ("Rust correctness proof", RUST_PROOF, MATH | {"Aeneas"}),
     "Admission.agree": ("Agreement theorem", REFERENCE_PROOF | RUST_PROOF, MATH | {"Aeneas"}),
+    "RosterSpec.Parts": ("Returned byte sequences", SHARED, MATH),
+    "RosterReference.admit": ("Independent reader with regions", REFERENCE, {"Init"}),
+    "RosterReference.admit_iff": ("Lean split correctness", REFERENCE_PROOF, MATH),
+    "RustRoster.admit": ("Generated slice operations", PILOT, {"Init", "Aeneas"}),
+    "RustPilot.admit_spec": ("Rust split correctness", RUST_PROOF, MATH | {"Aeneas"}),
+    "RustPilot.executeParts": ("Direct model with regions", PILOT | {"Pilot", "Pilot.Read"}, {"Init", "Aeneas"}),
+    "Admission.executeParts_agrees": ("Executable region comparison", REFERENCE_PROOF | RUST_PROOF,
+                                       MATH | {"Aeneas"}),
+    "Admission.admit_agrees": ("Slice agreement theorem", REFERENCE_PROOF | RUST_PROOF,
+                                MATH | {"Aeneas"}),
+    "Admission.admit_typed": ("Typed region theorem",
+                               REFERENCE_PROOF | RUST_PROOF | {"RosterEncoding", "FlatStatement"},
+                               MATH | {"Aeneas"}),
+    "Admission.bad_lengths": ("Length guards", PILOT | {"Admission"}, MATH | {"Aeneas"}),
     "Blake3Chunk.keyed": ("Direct keyed BLAKE3", DIRECT, {"Init"}),
     "Blake3Chunk.derive": ("Direct key derivation", DIRECT, {"Init"}),
     "ApplicationHash.xof": ("Indexed keyed BLAKE3", INDEXED, {"Init"}),
@@ -71,9 +85,18 @@ def inspect(index: Index, root: str, graph: set[str], *, proofs: bool) -> dict:
                for n in graph for f in fields for d in index[n][f] if d not in index}
     if used - local:
         raise ValueError(f"Unexpected local dependency of {root} in {sorted(used - local)}")
+    # In the test adapter, allow the returned byte conversion from Pilot.Read.
+    # No other helper from that module belongs in this direct comparison.
+    if root == "RustPilot.executeParts" and any(
+            n != "RustPilot.bytes" and index[n]["module"] == "Pilot.Read" for n in graph):
+        raise ValueError("Only the byte conversion may accompany the split adapter")
     # The adapter's length bound uses Eq.trans_le in a separate proof.
     # Keep Mathlib out of the executable computation and the generated model.
-    if proofs and root == "RustPilot.execute":
+    if proofs and root in {"RustPilot.execute", "RustPilot.executeParts"}:
+        extras = {(d, index[n]["external"][d]) for n in graph for f in fields
+                  for d in index[n][f] if d not in index and index[n]["external"][d].startswith("Mathlib.")}
+        if extras - {("Eq.trans_le", "Mathlib.Order.Basic")}:
+            raise ValueError("Unexpected library helper in the adapter proof")
         libraries = libraries | {"Mathlib"}
     if origins - libraries:
         raise ValueError(f"Unexpected imported dependency of {root} in {sorted(origins - libraries)}")
@@ -110,6 +133,34 @@ def review(index: Index) -> dict:
     if not {"RustPilot.packed_eq", "RustPilot.execute_correct", "RosterReference.check_iff"} <= \
             all_names["Admission.execute_agrees"]:
         raise ValueError("The executable comparison needs the input conversion and correctness proofs")
+    for reader, decision in [("RosterReference.admit", "RosterReference.check"),
+                             ("RustRoster.admit", "RustRoster.prefix_len"),
+                             ("RustPilot.executeParts", "RustRoster.admit")]:
+        if decision not in meanings[reader]:
+            raise ValueError(f"{reader} must call {decision}")
+    for theorem, endpoints in {
+        "RosterReference.admit_iff": {"RosterSpec.Parts", "RosterReference.admit"},
+        "RustPilot.admit_spec": {"RustRoster.admit", "RustPilot.readParts", "RustPilot.partition"},
+        "RustPilot.executeParts": {"RustPilot.readParts", "RustPilot.bytes"},
+        "Admission.executeParts_agrees": {"RustPilot.executeParts", "RosterReference.admit"},
+        "Admission.admit_agrees": {"RustRoster.admit", "RustPilot.readParts", "RosterReference.admit"},
+        "Admission.admit_typed": {"RustRoster.admit", "RosterSpec.Admits", "FlatSpec.Admissible",
+                                   "FlatSpec.rosterBytes", "RustPilot.readParts"},
+        "Admission.bad_lengths": {"RustRoster.admit", "RustRoster.prefix_len"},
+    }.items():
+        if not endpoints <= meanings[theorem]:
+            raise ValueError(f"{theorem} no longer describes the intended split")
+    for theorem, dependencies in {
+        "Admission.executeParts_agrees": {"RustPilot.executeParts_correct", "RustPilot.packed_eq",
+                                           "RustPilot.admit_spec", "RosterReference.check_iff"},
+        "Admission.admit_agrees": {"RustPilot.admit_spec", "RosterReference.check_iff"},
+        "Admission.admit_typed": {"Admission.admit_agrees", "RosterReference.admit_iff",
+                                   "RosterReference.admit_none_iff", "FlatSpec.parts_iff"},
+    }.items():
+        if not dependencies <= all_names[theorem]:
+            raise ValueError(f"{theorem} needs each split correctness proof")
+    if all_names["RosterReference.admit_iff"] & all_names["RustPilot.admit_spec"]:
+        raise ValueError("The region proofs must use separate byte definitions")
     overlap = all_names["RosterReference.check_iff"] & all_names["Admission.rust_bytes"]
     if {index[n]["module"] for n in overlap} - SHARED:
         raise ValueError("A shared proof term is outside the admission specification")

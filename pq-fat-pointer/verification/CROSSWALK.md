@@ -8,6 +8,8 @@ The future Lean verifier and production Rust verifier should prove the **same ac
 
 The [roster pilot](Admission.lean) demonstrates this approach today. [RosterSpec.Admits](../formal/RosterSpec.lean) defines a relation on two byte sequences and a positive offset. The [independent Lean reader](../formal/RosterReference.lean) returns an optional offset. The [portable Rust function](rust/src/lib.rs) returns zero on rejection. Both positive results and rejections agree under the pilot's machine assumptions. See [IMP-01](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/IMP-01).
 
+The same pattern applies when callers need the bytes themselves. [RosterSpec.Parts](../formal/RosterSpec.lean) defines the three regions. The Lean reader takes the roster first. The Rust reader isolates the remaining proof first. [Admission.admit_typed](Admission.lean) connects both to the exact typed decomposition. The extracted model has a normal rejection precisely when no decomposition is possible. See [IMP-05](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/IMP-05).
+
 For a future compact certificate, [FlatContract.Accepts](../formal/FlatContract.lean) is the shared decision for a given system, configuration and exact request. The proposed obligations are deliberately separate.
 
 | Who | Obligation |

@@ -31,12 +31,12 @@ Start with the primary questions in the decision table above. Each row here foll
 | --- | --- |
 | APP-11 | APP-02 APP-07 HASH-01 HASH-05 HASH-06 HASH-07 |
 | SEC-07 | THR-06 |
-| APP-03 | APP-05 APP-06 APP-10 APP-08 |
+| APP-03 | APP-05 APP-06 APP-10 APP-08 THR-12 |
 | APP-04 | ENC-03 IMP-03 SIG-01 SIG-02 SIG-04 SIG-03 HASH-02 HASH-03 HASH-04 HASH-08 |
 | THR-10 | THR-01 |
-| SEC-09 | APP-09 THR-07 THR-09 |
-| SEC-03 | THR-03 THR-04 |
-| IMP-04 | ENC-02 IMP-02 THR-02 THR-05 THR-08 |
+| SEC-09 | APP-09 THR-07 THR-09 THR-11 |
+| SEC-03 | THR-03 THR-04 THR-13 |
+| IMP-04 | ENC-02 IMP-02 THR-02 THR-05 THR-08 IMP-05 |
 
 A design decision records the intended meaning and scope. An audit decision records a person’s independent examination of specific Lean statements, assumptions and evidence. All audit decisions remain pending.
 
@@ -45,9 +45,9 @@ A design decision records the intended meaning and scope. An audit decision reco
 * A mathematical witness need not be the one originally submitted to a prover. Relating an extracted roster to the authoritative one requires the same external length and an argument that the commitment binds those ordered members. [The local separation premise](../formal/RosterCommitment.lean) is sufficient for that implication.
 * The proposed [signing record](../formal/FlatEndorsement.lean) illustrates what endorsement could mean in a security experiment. It is external to the certificate. It records exact vote bytes and counts all signing uses across replicas. An external record must be complete and authentic. Per-key accounting and the set of compromised keys cannot be recovered from a bitmap. In an experiment with new signing events the model must authenticate the ordered log up to submission. Matching just the distribution of submissions leaves the association with signing events unconstrained.
 * A [BLINCS signing input](../formal/FlatMessages.lean) is 32 bytes. An endorsement describes the 76-byte vote. Justify key separation, the two hash operations connecting the vote to that input, and authenticity for fresh messages. The detailed log comparison must cover all these uses in the same execution.
-* The security experiments describe probability laws of observed classical outputs. Real programs, allowed auxiliary states, oracle access, cost accounting, extraction methods and the relation between an ideal model and BLAKE3 remain obligations. For the quantum case this includes coherent hash access and any use of quantum state by an extractor.
-* More than one third of total stake is shared by two strict quorums on the same roster. This does not identify who operated a key. A certificate verifier cannot establish that the votes were conflicting or that the chain should finalise either one.
-* The current [Rust pilot](rust/README.md) checks the byte-level roster prefix only. Charon and Aeneas give a model of this isolated computation. Extending that work to production code requires a new extraction scope, proof, toolchain evidence and a separate plan for accelerated primitives.
+* The security experiments describe probability laws of observed classical outputs. Real programs, allowed auxiliary states, oracle access, cost accounting, extraction methods and the relation between an ideal model and BLAKE3 remain obligations. For the quantum case this includes coherent hash access and any use of quantum state by an extractor. [Transferring a knowledge claim](../formal/FlatSimulation.lean) between two experiments for the same model also requires control of the joint law with the extracted opening.
+* More than one third of total stake is shared by two strict quorums on the same roster. To infer [a recorded key on both votes](../formal/FlatComparison.lean), bound the combined stake of keys compromised in either observation by one third and justify the histories in both. This does not identify who operated a key. A certificate verifier cannot establish that the votes were conflicting or that the chain should finalise either one.
+* The current [Rust pilot](rust/README.md) checks the byte-level roster prefix, then returns the exact roster, hints and remaining proof. The contents of the returned regions still need authentication. Charon and Aeneas give a model of this isolated computation. Extending that work to production code requires a new extraction scope, proof, toolchain evidence and a separate plan for accelerated primitives.
 
 ## What comes next after approval
 

@@ -7,11 +7,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from inventory.index import digest
 from .render import pack, render, seal_page, write_terms
-from . import brief, checksums, engine, inspect_lean, offline, separation, worksheets
+from . import brief, checksums, comparisons, engine, inspect_lean, offline, reproduce, separation, worksheets
 from .validate import check_page, check_terms, StaticLinks
 
 
@@ -179,13 +180,18 @@ class Explorer(unittest.TestCase):
                       "codes": ["TEST-01"], "support": []}]
         for name in ("surface.tsv", "examples.tsv"):
             (self.out / name).write_text(name)
+        pairs = [{"title": "What changed?", "intro": "Compare two examples.", "meaning": "A check.",
+                  "questions": ["TEST-01"], "samples": [{"scope": "vote", "name": "all 3",
+                  "caption": "One vote", "detail": "All positions signed."}]}]
         path = offline.path(self.out, ref)
-        path.write_bytes(offline.contents(self.out, report, decisions, ref))
-        offline.check(self.out, report, decisions, ref)
+        path.write_bytes(offline.contents(self.out, report, decisions, ref, pairs))
+        offline.check(self.out, report, decisions, ref, pairs)
         with ZipFile(path) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.read("questions/TEST-01.txt"), sheet.read_bytes())
             self.assertIn(b"Which vote?", archive.read("README.md"))
+            self.assertIn(b"What changed?", archive.read("README.md"))
+            self.assertIn(b"All positions signed.", archive.read("README.md"))
             self.assertEqual(archive.read("ENGINE.md"), engine.DOC.read_bytes())
             self.assertEqual(archive.read("dashboard/" + engine.FILE), engine.TABLE.read_bytes())
             hashes = {name: value for line in archive.read("checksums.txt").decode().splitlines()
@@ -194,10 +200,10 @@ class Explorer(unittest.TestCase):
             for name, digest in hashes.items():
                 self.assertEqual(sha256(archive.read(name)).hexdigest(), digest)
         with self.assertRaisesRegex(ValueError, "Offline collection"):
-            offline.check(self.out, report, decisions, "3"*40)
+            offline.check(self.out, report, decisions, "3"*40, pairs)
         sheet.write_text("replaced")
         with self.assertRaisesRegex(ValueError, "Offline collection"):
-            offline.check(self.out, report, decisions, ref)
+            offline.check(self.out, report, decisions, ref, pairs)
 
     def test_partial_receipt_refused(self):
         for record in [{"full": False}, {"full": True, "fresh": ""}]:
@@ -209,6 +215,102 @@ class Explorer(unittest.TestCase):
         page = StaticLinks()
         with self.assertRaisesRegex(ValueError, "Duplicate section"):
             page.feed('<section id="title"></section><p id="title">Again</p>')
+
+
+class CasePairs(unittest.TestCase):
+    def setUp(self):
+        self.pair = next(pair for pair in comparisons.PAIRS if pair[0] == "limit")
+        self.report = {"packets": dict.fromkeys(self.pair[5])}
+
+    def describe(self, *, right_name="oversize proof", statement="a", model="reject",
+                 sections=("52", "80", "1048444")):
+        lines = [
+            ["payload at byte limit", "238", "1048576", "a"*64, "b"*64,
+             "132", "132", "132", "eligible", "132", "no", *sections],
+            [right_name, "238", "1048577", statement*64, "c"*64,
+             "reject", "reject", "reject", "eligible", model, "no", "-", "-", "-"],
+        ]
+        data = comparisons.examples.HEADER + "".join(
+            "admission\t" + "\t".join(row) + "\n" for row in lines)
+        with patch.object(comparisons, "PAIRS", [self.pair]):
+            return comparisons.describe(self.report, data.encode())
+
+    def test_limit_examples_use_the_same_public_bytes(self):
+        self.assertEqual(self.describe()[0]["samples"][1]["name"], "oversize proof")
+        with self.assertRaisesRegex(ValueError, "input relationship"):
+            self.describe(statement="f")
+
+    def test_model_must_have_run_on_both_limit_cases(self):
+        with self.assertRaisesRegex(ValueError, "direct model runs"):
+            self.describe(model="skipped")
+
+    def test_missing_case_or_question_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected example"):
+            self.describe(right_name="other input")
+        self.report["packets"].popitem()
+        with self.assertRaisesRegex(ValueError, "Missing review questions"):
+            self.describe()
+
+    def test_every_case_name_can_be_linked(self):
+        keys = [pair[0] for pair in comparisons.PAIRS]
+        self.assertEqual(len(keys), len(set(keys)))
+        for pair in comparisons.PAIRS:
+            self.assertRegex(pair[0], "^[a-z]+$")
+            self.assertNotEqual(pair[6][:2], pair[7][:2])
+
+
+class Reproduction(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+        (self.out / "manual").mkdir()
+        for name in ("index.html", "manual/index.html", "names.json", "surface.tsv"):
+            (self.out / name).write_text(name)
+        release = "1" * 40
+        files = {"register": self.out / "register.json", "examples": self.out / "examples.tsv",
+                 "offline": offline.path(self.out, release)}
+        self.record = {"source": "2"*40, "review": release, "inventory": "3"*64}
+        for key, path in files.items():
+            path.write_text(key)
+            self.record[key] = sha256(path.read_bytes()).hexdigest()
+        data = checksums.catalogue(self.out)
+        (self.out / checksums.FILE).write_bytes(data)
+        self.record["checksums"] = sha256(data).hexdigest()
+        self.text = "Test\n```toml\n" + "".join(
+            f'{k} = "{v}"\n' for k, v in self.record.items()) + "```\n"
+        self.report = {"source": self.record["source"], "checked": {
+            "examplesDigest": self.record["examples"], "inventory": self.record["inventory"]}}
+
+    def test_one_unambiguous_release(self):
+        self.assertEqual(reproduce.parse_record(self.text), self.record)
+        for edit in ("", self.text * 2, self.text.replace("source =", "old ="),
+                     self.text.replace(self.record["review"], "main"),
+                     self.text.replace(self.record["checksums"], self.record["checksums"][:40])):
+            with self.assertRaises(ValueError):
+                reproduce.parse_record(edit)
+
+    def test_input_fields_match_the_measured_revision(self):
+        def check(record):
+            reproduce.confirm_sources(record, self.report, self.record["review"], self.record["register"])
+        check(self.record)
+        for key in ("review", "source", "inventory", "register", "examples"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(dict(self.record, **{key: "9"*len(self.record[key])}))
+
+    def test_output_record_covers_the_offline_package(self):
+        reproduce.verify_files(self.out, self.record)
+        for key in ("register", "examples", "checksums", "offline"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                reproduce.verify_files(self.out, dict(self.record, **{key: "9"*64}))
+
+    def test_each_rendered_file_must_match(self):
+        (self.out / "manual/index.html").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "contents"):
+            reproduce.verify_files(self.out, self.record)
+        (self.out / checksums.FILE).write_bytes(checksums.catalogue(self.out))
+        with self.assertRaisesRegex(ValueError, "requested checksum"):
+            reproduce.verify_files(self.out, self.record)
 
 
 class EngineDependencies(unittest.TestCase):
@@ -319,6 +421,33 @@ class IndependentReaders(unittest.TestCase):
                 types=["RosterSpec.Admits", "RosterReference.check"])
         replace("Admission.rust_bytes", "Admission", types=["RosterSpec.Admits", "RustRoster.prefix_len"])
         replace("Admission.agree", "Admission", proof=["Admission.rust_bytes", "RosterReference.check_iff"])
+        replace("RosterReference.admit", "RosterReference", types=["RosterReference.check"])
+        replace("RosterReference.admit_iff", "RosterConformance",
+                types=["RosterReference.admit", "RosterSpec.Parts"])
+        replace("RosterReference.admit_none_iff", "RosterConformance")
+        replace("RustRoster.admit", "RustRoster", types=["RustRoster.prefix_len"])
+        replace("RustPilot.partition", "Pilot")
+        replace("RustPilot.bytes", "Pilot.Read")
+        replace("RustPilot.readParts", "Pilot", types=["RustPilot.bytes"])
+        replace("RustPilot.admit_spec", "Pilot",
+                types=["RustRoster.admit", "RustPilot.readParts", "RustPilot.partition"])
+        replace("RustPilot.executeParts", "Pilot", types=["RustRoster.admit", "RustPilot.readParts"])
+        replace("RustPilot.executeParts_correct", "Pilot", proof=["RustPilot.admit_spec", "RustPilot.packed_eq"])
+        replace("Admission.executeParts_agrees", "Admission",
+                types=["RustPilot.executeParts", "RosterReference.admit"],
+                proof=["RustPilot.executeParts_correct", "RosterReference.check_iff"])
+        replace("Admission.admit_agrees", "Admission",
+                types=["RustRoster.admit", "RustPilot.readParts", "RosterReference.admit"],
+                proof=["RustPilot.admit_spec", "RosterReference.check_iff"])
+        replace("FlatSpec.parts_iff", "RosterEncoding")
+        replace("FlatSpec.Admissible", "FlatStatement")
+        replace("FlatSpec.rosterBytes", "FlatStatement")
+        replace("Admission.admit_typed", "Admission",
+                types=["RustRoster.admit", "RosterSpec.Admits", "FlatSpec.Admissible",
+                       "FlatSpec.rosterBytes", "RustPilot.readParts"],
+                proof=["Admission.admit_agrees", "RosterReference.admit_iff",
+                       "RosterReference.admit_none_iff", "FlatSpec.parts_iff"])
+        replace("Admission.bad_lengths", "Admission", types=["RustRoster.admit", "RustRoster.prefix_len"])
         replace("Blake3Chunk.compress", "Blake3Chunk")
         replace("Blake3Chunk.keyed", "Blake3Chunk", types=["Blake3Chunk.compress"])
         replace("Blake3Chunk.derive", "Blake3Chunk", types=["Blake3Chunk.compress"])
@@ -343,6 +472,49 @@ class IndependentReaders(unittest.TestCase):
     def test_importing_the_rust_model_fails_even_via_a_proof(self):
         self.index["RosterReference.check"]["proofDeps"] = ["RustRoster.prefix_len"]
         with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_the_split_adapter_executes_the_rust_split(self):
+        self.index["RustPilot.executeParts"]["typeDeps"] = ["RustRoster.prefix_len"]
+        with self.assertRaisesRegex(ValueError, "must call RustRoster.admit"):
+            separation.review(self.index)
+
+    def test_the_independent_split_cannot_import_the_model(self):
+        self.index["RosterReference.admit"]["valueDeps"].append("RustRoster.admit")
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_the_typed_statement_mentions_the_roster(self):
+        self.index["Admission.admit_typed"]["typeDeps"].remove("FlatSpec.rosterBytes")
+        with self.assertRaisesRegex(ValueError, "intended split"):
+            separation.review(self.index)
+
+    def test_the_typed_proof_needs_the_negative_case(self):
+        self.index["Admission.admit_typed"]["proofDeps"].remove("RosterReference.admit_none_iff")
+        with self.assertRaisesRegex(ValueError, "each split correctness proof"):
+            separation.review(self.index)
+
+    def test_the_executable_regions_use_the_same_adapter_conversion(self):
+        self.index["RustPilot.executeParts_correct"]["proofDeps"].remove("RustPilot.packed_eq")
+        with self.assertRaisesRegex(ValueError, "each split correctness proof"):
+            separation.review(self.index)
+
+    def test_only_the_byte_conversion_can_be_reused_by_the_split_adapter(self):
+        self.index["RustPilot.other"] = dict(self.index["RustPilot.bytes"], name="RustPilot.other")
+        self.index["RustPilot.executeParts"]["valueDeps"].append("RustPilot.other")
+        with self.assertRaisesRegex(ValueError, "Only the byte conversion"):
+            separation.review(self.index)
+
+    def test_the_length_lemma_exception_is_narrow(self):
+        adapter = self.index["RustPilot.executeParts"]
+        adapter["external"]["unrelated"] = "Mathlib.Order.Basic"
+        adapter["proofDeps"].append("unrelated")
+        with self.assertRaisesRegex(ValueError, "Unexpected library helper"):
+            separation.review(self.index)
+
+    def test_the_split_proofs_cannot_share_a_parser(self):
+        self.index["RustPilot.admit_spec"]["proofDeps"].append("RosterSpec.Parts")
+        with self.assertRaisesRegex(ValueError, "separate byte definitions"):
             separation.review(self.index)
 
     def test_public_screen_does_not_consult_a_witness(self):

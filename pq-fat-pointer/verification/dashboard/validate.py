@@ -15,7 +15,7 @@ from register.capture import ROOT, sha
 from register.core import Index
 from register import examples
 
-from . import brief, checksums, engine, offline, separation, worksheets
+from . import brief, checksums, comparisons, engine, offline, separation, worksheets
 
 
 class StaticLinks(HTMLParser):
@@ -72,6 +72,8 @@ def check_links(out: Path, index: Index, report: dict) -> None:
                 continue
             if path == "/verification/index.html":
                 if key in {"questions", "declarations", "evidence", "examples", "decision", "overview"}:
+                    continue
+                if key.startswith("compare/") and key[8:] in {item[0] for item in comparisons.PAIRS}:
                     continue
                 if key.startswith("question/") and key[9:] in report["packets"]:
                     if origin.endswith("manual/index.html"):
@@ -167,7 +169,9 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
     topics = json.loads((out / "names.json").read_text())
     if topics["decisions"] != brief.decisions(report):
         raise ValueError("Public design decisions differ from the review brief")
-    offline.check(out, report, topics["decisions"], revision)
+    if topics["pairs"] != comparisons.describe(report, (out / examples.FILE).read_bytes()):
+        raise ValueError("Paired examples differ from the checked cases")
+    offline.check(out, report, topics["decisions"], revision, topics["pairs"])
     if topics["separation"] != separation.review(index):
         raise ValueError("Dependency boundary report differs from the checked definitions")
     for name, row in index.items():

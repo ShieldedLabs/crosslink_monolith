@@ -12,6 +12,7 @@ The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.s
 | --- | --- | --- |
 | Public input | [FlatSpec.Statement](../formal/FlatStatement.lean) and [FlatSpec.decode_admission](../formal/RosterEncoding.lean) | Canonical fixed-width fields, exactly one interpretation of roster rows and an explicit boundary after the hint slots. |
 | Roster admission | [Admission.agree](Admission.lean), [Admission.typed](Admission.lean) | An independent [Lean implementation](../formal/RosterReference.lean) and [Rust pilot](rust/src/lib.rs) extracted with Charon and Aeneas each implement the [same predicate](../formal/RosterSpec.lean). They agree on rejection and positive offsets for arbitrary representable inputs. |
+| Returned regions | [Admission.admit_agrees](Admission.lean), [Admission.admit_typed](Admission.lean) | Rust separates the remaining proof first. Lean takes the roster first. They return the same roster, hints and remaining bytes. Both readers reject precisely when no admissible prefix exists. |
 | Which masks can pass | [MaskExample.possible_iff](../formal/FlatMasks.lean) | Every nonempty, in-range bitmap on an eligible vote has some honest weighted example when the test roster and root may vary. The caller fixes a real roster root independently. |
 | Public screening | [Caller.read_iff](../formal/FlatPublic.lean), [Caller.bitmap_iff](../formal/FlatPublic.lean) | Check precommit fields, size, nonempty bitmap and caller pins without consulting a roster or proof. The proposed contract rejects empty selections unconditionally. [Strict quorum](../formal/FlatStatement.lean) implies every valid witness survives this requirement. |
 | Raw vote | [FlatSpec.ValidFatPointer](../formal/FlatApplication.lean), [FlatSpec.checkWitness_iff](../formal/FlatWitness.lean) | Validating a disclosed witness checks the vote, all selected signatures, distinct keys, strict stake quorum and the reconstructed ordered commitment. The [exact file decision](../formal/DisclosedVote.lean) covers both Lean byte arrays. Rust bincode and file I/O have test coverage only. |
@@ -21,11 +22,34 @@ The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.s
 | BLAKE3 rows | [HashTranscript.Plan.checks_iff](../formal/HashTranscript.lean), [SignatureTrace.checks_iff](../formal/SignatureTrace.lean), [FlatTrace.unique_iff](../formal/FlatTrace.lean) | With a fixed witness and direct non-hash operations, accepting every disclosed compression row is equivalent to validity. Exactly one row sequence works for a valid witness. |
 | Ordered commitment and overlap | [RosterCommitment](../formal/RosterCommitment.lean), [SignedQuorum](../formal/SignedQuorum.lean) | Equal roots identify the same roster given equal lengths and finite hash separation. Two strict quorums on that roster share more than a third of the stake. |
 | Authorisation | [FlatAuthority](../formal/FlatAuthority.lean), [FlatEndorsement](../formal/FlatEndorsement.lean), [FlatBitmap](../formal/FlatBitmap.lean), [FlatLog](../formal/FlatLog.lean), [FlatMessages](../formal/FlatMessages.lean) | Conditional composition for a completed signing history, a submitted bitmap and an optional model where signing continues. Signature provenance, log fidelity, roster binding, extraction and distribution loss need separate evidence. |
+| What the caller can infer | [FlatAccountability](../formal/FlatAccountability.lean), [FlatComparison](../formal/FlatComparison.lean) | Under explicit premises, one extractor covers all observations at the caller. Comparing two flat votes further requires a common roster and a cap on the combined stake compromised in either observation. |
+| Transfer between experiments | [FlatSimulation](../formal/FlatSimulation.lean) | A sufficient condition for transferring a claim for the same adversary model, configuration and system. The required simulation and original security results remain open. |
 | Compact certificate | [FlatContract](../formal/FlatContract.lean), [FlatRefinement](../formal/FlatRefinement.lean), [FlatGames](../formal/FlatGames.lean), [FlatGoals](../formal/FlatGoals.lean), [FlatCopies](../formal/FlatCopies.lean), [FlatExecution](../formal/FlatExecution.lean), [FlatCoverage](../formal/FlatCoverage.lean) | Proposed interfaces, experiments and implication theorems. The proof protocol, full independent Lean verifier, production Rust correspondence, completeness and classical and quantum security remain open. |
 
 The [dependency check](dashboard/separation.py) distinguishes the algorithms from their correctness proofs. The Lean roster reader uses only its module and Lean's prelude. The Rust model uses only its generated module, the prelude and Aeneas. The proofs share the roster specification. The two BLAKE3 calculations share no local definitions. The gate theorem uses both the original wire result and the new compressor agreement theorem. The raw application checker intentionally uses the specification's signature and hash definitions.
 
 The [pinned baseline](baseline.toml) preserves the source, measurement profile, proof fixture and the declaration digest of all 39 original Lean modules. This work adds new claims on the separate `formal/blincs-flat` branch. The old benchmarks concern the existing production engine. The pilot does not change that engine or extend its security claims.
+
+## Reproduce the published release in one command
+
+Use the release commit containing the [record](RESULTS.md) and complete the x86-64 Linux prerequisites below, including `./engine/setup.sh` and `./rust/extract.sh --install` in their indicated directories. From `pq-fat-pointer/verification` in a trusted checkout, run the following.
+
+```bash
+run=$(mktemp -d)
+python3 -B -m dashboard.reproduce "$run/full"
+```
+
+By default the command takes all expected digests from the release record in this checkout. If you also have a separately trusted SHA-256 digest of `checksums.txt`, append `--expect "$digest"` after setting `digest` to its 64 lowercase hexadecimal digits. A mismatch stops the run before it builds anything.
+
+The [reproduction tool](dashboard/reproduce.py) generates both full signed fixtures, rebuilds the local Lean libraries, replays all proofs with stock Lean, regenerates the Rust model and runs the agreement tests. It checks the published register and asks Lean for every named declaration and its transitive axioms. It also builds the manual, worksheets and dashboard from that replay and checks every generated file. It neither reads the public website nor writes to it.
+
+Look for `matched.json` in the new directory after success. It identifies the source, review material and file digests. The directory also contains `replay/` with the original logs and inventory, `declarations.txt` with Lean’s answers and `verification/` with the regenerated static files. A failed run leaves the partial evidence in place. Use a different empty destination for the next attempt. The Git history, dependencies, platform and external review process still require independent trust.
+
+To browse only the regenerated review files locally, serve that directory on loopback and open `http://127.0.0.1:8765/` in Firefox or Chromium. The link back to the benchmark page works on the published site.
+
+```bash
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$run/full/verification"
+```
 
 ## Reproduce the combined check
 
@@ -61,7 +85,8 @@ To reuse existing full fixtures, replace `--full` with `--full-fixtures /absolut
 Use [Leap](https://github.com/zksecurity/leap) for short iterations. The tested development build is `4.35-0.10`. From `pq-fat-pointer/formal` after the pinned packages and development cache are available, run the following.
 
 ```bash
-leap build --offline FlatTrace
+leap build --offline FlatTrace RosterEncoding PilotBridge
+leap build --offline FlatAccountability FlatComparison FlatSimulation
 leap build --offline FlatEndorsement FlatMasks FlatCoverage FlatLog FlatMessages FlatPublic FlatCopies
 leap --offline exe checkSignatureVectors ../blincs/tests/vote.sig
 ```
@@ -72,11 +97,13 @@ Leap and stock Lean differed on reducing literal UTF-8 domain strings and the si
 
 ## Reading the test evidence
 
+[Compare two results on the same statement](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full) or [check the strict stake threshold](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/quorum). The paired examples use the recorded outputs and link each case to its source, measurements and review questions.
+
 [Browse the cases](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#examples) or open [the checked TSV](register/examples.tsv). It contains each input’s SHA-256 and length, expected answer, public screen, Lean and native Rust results, any direct Aeneas execution and whether the disclosed plan was also run. No private keys or signature bytes are exported in that file.
 
 * The [public screening adapter](../formal/PublicCli.lean) handles every statement without reading either proof or witness bytes. It checks the header against a separate Python implementation, exercises both bitmap policies and varies the vote, count and commitment pins.
-* [Direct model runs](RunAdmission.lean) invoke the extracted Rust function on 312 admission cases. The generated code is unchanged. `RustPilot.packed_eq` certifies an equivalent, faster conversion to the Aeneas length-indexed slice representation. The 1 MiB fixtures require a larger stack for the interpreter’s list conversion. The direct test uses `lean -s 1048576` on these local fixtures. The other 16 cases require long row scans in a list-based model and are explicitly marked `skipped`. The proof [Admission.execute_agrees](Admission.lean) covers all representable slice lengths.
-* [Admission cases](check_admission.py) compare accepted offsets and rejection for 328 cases. They include the actual 1,024-member statement and proof prefix, partial buffers, maximum stakes, duplicate keys, unused bits and quorum boundaries.
+* [Direct model runs](RunAdmission.lean) invoke the extracted Rust functions on 312 admission cases. The generated code is unchanged. `RustPilot.packed_eq` certifies an equivalent, faster conversion to the Aeneas length-indexed slice representation. The 1 MiB fixtures require a larger stack for the interpreter’s list conversion. The direct test uses `lean -s 1048576` on these local fixtures. The other 16 cases require long row scans in a list-based model and are explicitly marked `skipped`. The proofs [Admission.execute_agrees](Admission.lean) and [Admission.executeParts_agrees](Admission.lean) cover all representable slice lengths. The interpreter rebuilds large lists for the translated slice operations. Allow several minutes for the 1 MiB test even in a short run. This cost belongs to the model test.
+* [Admission cases](check_admission.py) compare the offset, all three returned regions and rejection for 328 cases. On every success each reader checks that the three regions reproduce the input byte for byte. They include the actual 1,024-member statement and proof prefix, partial buffers, maximum stakes, duplicate keys, unused bits and quorum boundaries.
 * [Application cases](check_application.py) exercise all eight subsets of a three-member roster and vary the vote, commitment, order, signer presence, public keys and signature fields. Twelve of these cases check field widths, row counts, truncation and option tags. In full runs [14 sparse cases](../statement/examples/mask_fixture.rs) derived from the public height-10 fixture exercise the exact threshold and the next weight, including the last bit of a 1,024-member roster. The ordered commitment is recomputed for each stake assignment. The independent [Lean decoder](../formal/WitnessEncoding.lean) has exact prefix and suffix laws. Decoded small cases also compare the direct checker with the ordered reference expansion.
 * [WOTS-MT placements](../formal/WotsPlacement.lean) use sorted positions and binomial sums to check the chain counts without invoking the decoder. The [runner](../formal/UnrankVectors.lean) accepts 43 comparison rows and rejects seven variants per row, including an order change that preserves counts and total work. It emits the same TSV with no arguments.
 * [BLAKE3 vectors](../formal/ApplicationHashVectors.lean) compare both calculations with all 17 published keyed and derivation examples through 1,024 bytes and 11 keyed output windows at offset 64. Additional checks cover short and long keys, overlong inputs and boundary offsets. See [the standard](https://github.com/BLAKE3-team/BLAKE3-specs/blob/ac784c9f22a48327782f042ec2f4d8126b3b1744/blake3.tex#L200-L468) for the bounded operations.
