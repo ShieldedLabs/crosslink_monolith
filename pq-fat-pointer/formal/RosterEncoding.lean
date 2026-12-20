@@ -281,4 +281,28 @@ theorem decode_admission (statement proof : Bytes) (used : Nat) :
     rw [List.length_append, roster_length] at cap
     exact (admits_iff st rows rest used).mpr ⟨adm, eq, slots, cap⟩
 
+/-- Admission alone is insensitive to any change of eligible vote,
+    claimed commitment or tail contents at the same length. This is a
+    statement about results, with no claim about memory access patterns.
+    The complete witness checks the commitment and each selected signature. -/
+theorem admission_unchanged (v v' : Vote) (same : v.wellFormed ↔ v'.wellFormed)
+    (n : Unsigned 2) (bitmap : Octets 128) (root root' : Octets 32)
+    (rows : Fin n.val → Member) (xs ys : Bytes) (length : xs.length = ys.length) :
+    let a : Statement := ⟨v, n, bitmap, root⟩
+    let b : Statement := ⟨v', n, bitmap, root'⟩
+    RosterReference.check a.encode (rosterBytes (s := a) rows ++ xs) =
+      RosterReference.check b.encode (rosterBytes (s := b) rows ++ ys) := by
+  intro a b
+  have equivalent : Admissible a rows ↔ Admissible b rows := by
+    constructor
+    · intro h
+      exact ⟨same.mp h.vote, h.size, h.highBits, h.positive, h.distinct, h.quorum⟩
+    · intro h
+      exact ⟨same.mpr h.vote, h.size, h.highBits, h.positive, h.distinct, h.quorum⟩
+  apply Option.ext
+  intro used
+  rw [RosterReference.check_iff, RosterReference.check_iff,
+    admits_iff, admits_iff, equivalent, length]
+  rfl
+
 end FlatSpec

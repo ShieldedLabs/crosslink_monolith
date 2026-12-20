@@ -38,6 +38,7 @@ defaultTargets = [
   "ApplicationTrace",
   "SignatureTrace",
   "FlatTrace",
+  "FlatEndorsement",
 ]
 
 [leanOptions]
@@ -270,3 +271,6 @@ name = "SignatureTrace"
 
 [[lean_lib]]
 name = "FlatTrace"
+
+[[lean_lib]]
+name = "FlatEndorsement"

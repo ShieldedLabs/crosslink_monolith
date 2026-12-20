@@ -7,12 +7,12 @@ foundation = "The official Lean kernel checks declarations and their imports. Th
 caller = "Consensus supplies the expected namespace, vote hash, height, round, ordered roster commitment, roster length and signer bitmap. The caller selects the enabled protocol and compares public inputs with that context."
 identity = "A roster key identifies an exact 48-byte string. Distinct strings do not establish distinct people, independent ownership, key quality, current validator eligibility or consent."
 hash = "The byte and compression equations are the proposed interpretation of standard BLAKE3 for the bounded inputs used here. Agreement tests support interoperability. No collision, preimage, random-oracle or post-quantum guarantee follows from these equations."
-signature = "The application uses the BLAKE3 variant in BLINCS specification revision 2026-12-10-r2, also called SLINCS-128 there. Authenticity requires a separate signature security argument, correct key generation and key management."
+signature = "The application uses the BLAKE3 variant in BLINCS specification revision 2026-12-10-r2, also called SLINCS-128 there. The one-billion-signature budget applies across replicas of each signing key. Authenticity requires a separate security argument, proper key generation, production randomness and key management."
 format = "Config encodes all protocol parameters, version and profile. The proposed proof envelope is at most 1 MiB. Concrete transcript, parser, checks, enabled profiles and prover still require protocol design approval."
 model = "The adversary, auxiliary inputs, allowed hash access, oracle implementations and extractor require independent semantics and resource accounting. A probability law describes measured outputs. It cannot certify a physical implementation or justify an ideal-to-concrete hash substitution."
 quantum = "The quantum model permits coherent hash queries and quantum auxiliary state within independently justified bounds. Signing and proving requests exchange classical bytes. Any extraction theorem must justify its operations on quantum state."
-extraction = "Charon translates the pinned Rust MIR and Aeneas produces the Lean model. Trust their translations and the specified slice and integer semantics. The proof excludes code generation, hardware, file adapters and the deployed verifier."
-machine = "Callers supply owned readable input buffers and a resolved configuration. The initial portable target has 64-bit pointers. The interface leaves OS failure, host resource exhaustion and unmodeled platform behaviour outside its result."
+extraction = "Trust rustc to lower the source to MIR, Charon to produce LLBC and Aeneas to translate LLBC to Lean with loop conversion. The model depends on the specified slice and integer semantics. Native code generation, hardware, file adapters and the deployed verifier are outside this proof."
+machine = "The pilot assumes valid immutable borrowed slices with lengths representable by 64-bit usize and takes no configuration. The proposed full verifier takes readable caller-owned buffers and a resolved configuration with a separate slice limit of 2^63 minus one. OS failure and host resource exhaustion remain external."
 testing = "Test keys and signed fixtures are deterministic public data. The batch reader, bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
 
 [packet.SEC-01]
@@ -31,7 +31,7 @@ title = "Knowledge of all selected signatures"
 area = "Security"
 formal = "open"
 implementation = "none"
-question = "Does an efficient extractor return the actual roster and a valid signature for every selected position on those exact public bytes?"
+question = "Does an efficient extractor return a roster and all selected signatures that give a valid opening of those exact public bytes?"
 meaning = "Select one eligible extractor per program before the auxiliary input. Bound its work, the probability of an accepted output missing a valid opening, and the distance between original and extracted public output distributions."
 limit = "The strict goal includes copied certificates. An alternative permits exact prior honest issuances only. No exception is approved. Knowledge of secret signing keys is outside both claims."
 roots = ["FlatContract.KnowledgeSoundness", "FlatContract.Secure", "FlatContract.ExtractionFailure", "FlatContract.Opens", "FlatContract.Prior", "FlatContract.Issuable", "FlatContract.Close", "FlatContract.Opens.accountable"]
@@ -118,10 +118,10 @@ trust = ["caller", "hash", "identity"]
 title = "Unique keys and strict stake quorum"
 area = "Application"
 formal = "definition"
-implementation = "pilot"
+implementation = "kernel"
 question = "Is every selected position counted once and every member counted in the denominator?"
 meaning = "The roster has 1 to 1,024 positions. Every key is unique, including non-signers, every stake is positive, and no high bit can name an absent member. Three times selected stake must strictly exceed twice total stake."
-limit = "Two thirds exactly is rejected. Independent validator ownership and the authority of the roster are outside this predicate."
+limit = "Two thirds exactly is rejected. IMP-01 connects the typed rule to the extracted pilot. Independent validator ownership and the authority of the roster are outside this predicate."
 roots = ["FlatSpec.Admissible", "FlatSpec.Statement.signers", "FlatSpec.totalStake", "FlatSpec.signedStake", "FlatSpec.Admissible.signers_nonempty", "FlatSpec.Admissible.key_count", "FlatSpec.Admissible.bounds", "FlatSpec.Admissible.threshold", "FlatSpec.Admissible.same_bitmap", "FlatRoster.no_overflow", "FlatRoster.strict_boundary"]
 trust = ["caller", "identity"]
 
@@ -142,9 +142,9 @@ area = "Application"
 formal = "proved"
 implementation = "kernel"
 question = "Can a valid vote actually satisfy the full relation, including every required signature?"
-meaning = "For any well-formed vote and any size from 1 through 1,024, the model constructs a roster with unit stakes, distinct public seeds and an honest signature at every position. For 1,024, the raw witness checker accepts such a witness."
+meaning = "For any well-formed vote and any size from 1 through 1,024, the model constructs a roster with unit stakes, distinct seed halves and an equation-based test signature at every position. For 1,024, the raw witness checker accepts such a witness."
 limit = "This is an existence result about the application. It makes no assertion about real key entropy, whether a validator will sign, or whether a succinct proof can be generated."
-roots = ["FlatSpec.valid_for_size", "FlatSpec.valid_nonempty", "FlatSpec.Materials.valid_iff", "FlatSpec.Materials.distinct", "FlatSpec.selected_firstBits"]
+roots = ["FlatSpec.valid_for_size", "FlatSpec.valid_nonempty", "FlatSpec.Materials.valid_iff", "FlatSpec.Materials.distinct", "FlatSpec.samplePart_injective", "FlatSpec.selected_firstBits"]
 trust = ["signature", "hash"]
 
 [packet.ENC-01]
@@ -159,14 +159,14 @@ roots = ["FlatSpec.decode_iff", "FlatSpec.statementWire", "FlatSpec.memberWire",
 trust = ["caller"]
 
 [packet.ENC-02]
-title = "Admission and the first unread byte"
+title = "Admission and the offset after the hints"
 area = "Encoding"
 formal = "proved"
 implementation = "pilot"
 question = "Where does the disclosed roster end and what data does this decision leave unchecked?"
-meaning = "The v3 pilot reserves 52 bytes per roster member plus 80 per selected signer. The complete buffer is at most 1 MiB. The returned offset determines the remaining bytes, with no ambiguity in the decoded roster."
-limit = "A successful prefix check permits arbitrary hint contents, an opaque commitment and a remaining suffix. It cannot authenticate the vote."
-roots = ["FlatSpec.decode_admission", "RosterSpec.Admits", "FlatSpec.admits_iff", "FlatSpec.roster_unique", "FlatSpec.ValidFatPointer.admits", "FlatSpec.count_eq", "FlatSpec.signed_eq", "FlatSpec.total_eq", "RustPilot.prefix_len_bounds"]
+meaning = "The v3 roster ends at 52 bytes per member. The offset returned includes 80 more bytes per selected signer and can equal the buffer length. The complete buffer is at most 1 MiB."
+limit = "Of the vote fields, only height eligibility and the precommit bit affect admission. The root, hint contents and suffix contents remain unconstrained. The result gives no read trace."
+roots = ["FlatSpec.decode_admission", "RosterSpec.Admits", "FlatSpec.admission_unchanged", "FlatSpec.admits_iff", "FlatSpec.roster_unique", "FlatSpec.ValidFatPointer.admits", "Admission.typed", "FlatSpec.count_eq", "FlatSpec.signed_eq", "FlatSpec.total_eq", "RustPilot.prefix_len_bounds"]
 trust = ["machine", "extraction"]
 
 [packet.HASH-01]
@@ -197,9 +197,9 @@ area = "Primitives"
 formal = "definition"
 implementation = "fixtures"
 question = "Does verification follow the intended FORS trees, WOTS-MT chains and hypertree path order?"
-meaning = "Parse 16 indices of 11 bits and a 30-bit slot. Recover the forest root and the successive 8, 8 and 14 level subtrees. Compare the final 16 bytes with the public root in the supplied key."
-limit = "The public function here takes a 32-byte Crosslink message. One upstream 1,025-byte test starts at its published digest because the hash model covers one BLAKE3 chunk."
-roots = ["SignatureSpec.signedRoot", "SignatureSpec.reconstruct", "SignatureSpec.valid_iff", "SignatureSpec.compareRoot_iff", "SignatureSpec.stepCounts_recover", "SignatureSpec.steps_total", "SignatureSpec.steps_exact", "SignatureSpec.valid_lengths", "FlatSpec.Signed.iff_check"]
+meaning = "Parse 16 indices of 11 bits and a 30-bit slot. Recover the forest root and the successive 8, 8 and 14 level subtrees. Compare the reconstructed 16-byte top root with the public root in the supplied key."
+limit = "The application uses 32-byte messages. Separate upstream samples exercise internal stages on 0 and 28 bytes. The 1,025-byte sample starts at its published digest because the model covers one BLAKE3 chunk."
+roots = ["SignatureSpec.signedRoot", "SignatureSpec.reconstruct", "SignatureSpec.messageDigest", "SignatureSpec.messageHash", "SignatureSpec.parse", "SignatureSpec.parse_leaf_bit", "SignatureSpec.parse_slot_bit", "SignatureSpec.path", "SignatureSpec.forsRoot", "SignatureSpec.stepCounts", "FatPointer.Wots.digits", "FatPointer.Wots.unrank_correct", "SignatureSpec.wotsKey", "SignatureSpec.layerRoot", "SignatureSpec.valid_iff", "SignatureSpec.compareRoot_iff", "SignatureSpec.stepCounts_recover", "SignatureSpec.steps_total", "SignatureSpec.steps_exact", "SignatureSpec.valid_lengths", "FlatSpec.Signed.iff_check"]
 trust = ["hash", "signature", "testing"]
 
 [packet.SIG-03]
@@ -207,10 +207,10 @@ title = "Honest signature correctness"
 area = "Primitives"
 formal = "proved"
 implementation = "fixtures"
-question = "Do the modeled key generator and signer produce a signature accepted on exactly the intended input?"
+question = "Does the modeled signer succeed with its generated key, and does its signature verify for the supplied message?"
 meaning = "For every fixed-width seed, 32-byte message and signing randomizer, the internal signer succeeds on the generated key and its signature passes the modeled verifier."
-limit = "Functional correctness neither proves unforgeability nor checks the implementation of production signing, randomness, storage or side-channel defences."
-roots = ["SignatureSpec.Signing.signInternal_success", "SignatureSpec.Signing.keyGen", "SignatureSpec.Signing.signature_correct", "SignatureSpec.Signing.valid_signature", "SignatureSpec.Signing.honest_key", "SignatureSpec.Signing.SignAddress.disjoint", "SignatureSpec.Signing.SignAddress.counter_injective", "SignatureSpec.Signing.SignAddress.counter_bounds", "SignatureSpec.Signing.key_for_seed", "SignatureSpec.Signing.Tree.path_root"]
+limit = "Routine tests sample paths. A separate full test reconstructs one 6,656-byte fixture. Unforgeability, production signing, randomness, storage and side-channel defences remain outside the theorem."
+roots = ["SignatureSpec.Signing.signInternal_success", "SignatureSpec.Signing.keyGen", "SignatureSpec.Signing.signature_correct", "SignatureSpec.Signing.valid_signature", "SignatureSpec.Signing.honest_key", "SignatureSpec.Signing.chain_partition", "SignatureSpec.Signing.chain_correct", "SignatureSpec.Signing.Components.encode", "SignatureSpec.Signing.Components.read_encode", "SignatureSpec.Signing.SignAddress.disjoint", "SignatureSpec.Signing.SignAddress.counter_injective", "SignatureSpec.Signing.SignAddress.counter_bounds", "SignatureSpec.Signing.key_for_seed", "SignatureSpec.Signing.Tree.path_root"]
 trust = ["hash", "signature"]
 
 [packet.IMP-01]
@@ -219,7 +219,7 @@ area = "Implementation"
 formal = "proved"
 implementation = "pilot"
 question = "Do the reference Lean code and extracted Rust model return the same offset or reject the same input?"
-meaning = "For every pair of byte lists whose lengths fit the modeled Rust slice width, the independent Lean function and extracted Rust function agree. Zero corresponds to rejection. Any positive result is exactly the next unread offset."
+meaning = "For every pair of byte lists whose lengths fit the modeled Rust slice width, the independent Lean function and extracted Rust function agree. Zero corresponds to rejection. Any positive result is exactly the offset after the reserved hint slots."
 limit = "This theorem covers the isolated v3 admission function. The deployed engine and the complete proof remain outside it."
 roots = ["Admission.agree", "Admission.rust_bytes", "Admission.rust_rejects", "Admission.typed", "Admission.on_witness", "RosterReference.check_iff", "RosterReference.check_none_iff", "PilotBridge.admits_iff"]
 trust = ["machine", "extraction"]
@@ -274,8 +274,8 @@ area = "Trust"
 formal = "conditional"
 implementation = "pilot"
 question = "Which translations, platform assumptions and external operations remain trusted?"
-meaning = "The extracted function terminates with a specified result on modeled slices. The receipt binds the portable Rust source, extraction tools, dependencies, flags and target to the generated model. A clean extraction must match byte for byte."
-limit = "Aeneas and Charon are translation dependencies. Rust compilation, hardware, accelerated paths, I/O, system resource limits and the deployed binary remain outside this proof."
+meaning = "The extracted function terminates with a specified result on modeled slices. The receipt records hashes of the portable Rust source and generated model, pinned extraction tools, features, target and flags. A clean extraction must match byte for byte."
+limit = "The trusted translation includes rustc, Charon and Aeneas. The receipt does not certify an intermediate representation. Native compilation, hardware, accelerated paths, read traces, resource limits and deployed code are outside this proof."
 roots = ["Admission.rust_correct", "RustPilot.prefix_len_spec", "RustPilot.prefix_len_bytes", "RustRoster.prefix_len", "Pilot.Admits"]
 trust = ["machine", "extraction"]
 
@@ -307,7 +307,7 @@ area = "Application"
 formal = "proved"
 implementation = "kernel"
 question = "Do two valid signatures out of three clear the threshold?"
-meaning = "With the first two positions signing, weights of 1, 1 and 1 give exactly two thirds and fail. Weights of 2, 1 and 1 give three quarters and pass. Both witnesses use the honest signing equations with their respective ordered roster roots."
+meaning = "With the first two positions signing, weights of 1, 1 and 1 give exactly two thirds and fail. Weights of 2, 1 and 1 give three quarters and pass. The two modeled witnesses use deterministic test inputs and their respective ordered roster roots."
 limit = "This concerns the supplied witnesses. A rejected witness alone cannot establish that no other witness exists for a public statement."
 roots = ["FlatSpec.Boundary.two_thirds", "FlatSpec.Boundary.valid_iff", "FlatSpec.Boundary.stakes", "FlatSpec.Boundary.submitted", "FlatSpec.Boundary.request"]
 trust = ["caller", "signature", "hash"]
@@ -317,7 +317,7 @@ title = "When equal roots fix the same ordered members"
 area = "Application"
 formal = "conditional"
 implementation = "kernel"
-question = "With the length fixed externally, exactly which property of BLAKE3 is needed to identify the ordered roster?"
+question = "With the length fixed externally, which local property of BLAKE3 suffices to identify the ordered roster?"
 meaning = "For the two rosters in question, equal digests of compared leaf inputs or compared parent inputs must imply equal inputs within that domain. Equal roots at the same length then force equality of all keys and stakes at each index."
 limit = "The finite separation premise still needs a security argument. This result gives no probability bound and assumes no global injectivity of a fixed-width digest. Length remains a separate public field."
 roots = ["FlatSpec.ValidFatPointer.sameRoster", "FlatSpec.Commitment.BindingOn", "FlatSpec.Commitment.Separates", "FlatSpec.Commitment.BindingOn.ordered", "FlatSpec.Commitment.call_bounds", "FlatSpec.Member.leafInput_injective", "FlatSpec.branchInput_injective"]
@@ -377,3 +377,25 @@ meaning = "A delivery outside the authorisation rule is bounded by adding extrac
 limit = "The implication has no concrete instantiation. It requires strict extraction even for copied certificates, plus a trusted external record fixed for each auxiliary input."
 roots = ["FlatContract.AuthorisationGoal.delivery", "FlatContract.AuthorisationGoal.knowledge", "FlatContract.Authority.account", "FlatContract.Authority.bound", "FlatContract.Authority.Authorised.quorum", "FlatContract.Authority.Returned"]
 trust = ["caller", "identity", "model", "quantum", "signature", "hash"]
+
+[packet.APP-09]
+title = "Which signing events count"
+area = "Application"
+formal = "definition"
+implementation = "kernel"
+question = "How could a caller record actual endorsements and account for all copies of a signing key?"
+meaning = "One proposed external record counts every signing event, including uses outside voting and repeated signatures. The limit of one billion applies per key, across replicas. An endorsement refers to the exact 76 vote bytes under that enrolled key."
+limit = "This is a proposed accounting model. The proof does not attest to the truth, completeness or availability of a log. Neither the verifier nor the application statement needs this record."
+roots = ["FlatContract.SigningRecord", "FlatContract.SigningUse", "FlatContract.SigningUse.limit", "FlatContract.SigningUse.exact_vote", "FlatContract.SigningUse.aggregate", "FlatContract.SigningUse.another", "FlatContract.SigningUse.repeated", "FlatContract.SigningRecord.authority", "FlatContract.SigningRecord.WithinBudget"]
+trust = ["caller", "identity", "signature"]
+
+[packet.THR-04]
+title = "Stake with recorded endorsements"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "How much selected stake lies outside a set of compromised keys with at most one third of all stake?"
+meaning = "Given the authorised record and lifetime limits, the selected positions outside the compromised set have recorded endorsements for this vote and hold strictly more than one third of total stake. The joint authorisation goal transfers its error bound to this statement."
+limit = "This implication assumes the external signing and compromise records, the stake cap and the joint security premises. None is inferred from a bitmap or from a valid certificate alone."
+roots = ["FlatContract.AuthorisationGoal.endorsements", "FlatContract.SigningRecord.endorsed", "FlatContract.SigningRecord.Endorsed", "FlatContract.SigningRecord.BoundedCompromise", "FlatContract.SigningRecord.accountable", "FlatContract.SigningRecord.exposed"]
+trust = ["caller", "identity", "signature", "model", "quantum", "hash"]

@@ -9,8 +9,8 @@ verify the remaining certificate.
 ## What to review
 
 The portable [Rust function](src/lib.rs) takes statement and proof
-byte slices. It returns zero on rejection and the exact number of
-consumed proof bytes on success. It requires no allocation or external
+byte slices. It returns zero on rejection or the exact offset after the
+reserved hint slots on success. This offset can equal the proof length. It requires no allocation or external
 Rust dependencies. The [test driver](examples/roster.rs) handles file I/O
 separately.
 

@@ -34,6 +34,8 @@ FlatGoals = "Named top-level goals for reviewers. The concrete protocol remains 
 
 FlatAuthority = "Conditional composition of extraction, roster binding and signature provenance."
 
+FlatEndorsement = "Lifetime use counts and the marked stake outside a caller-supplied compromise set."
+
 [admission]
 RosterSpec = "Byte predicate for decoded statement and disclosed roster."
 RosterReference = "Independent Lean admission algorithm."

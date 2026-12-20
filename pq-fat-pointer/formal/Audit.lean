@@ -63,6 +63,7 @@ import HashTranscript
 import ApplicationTrace
 import SignatureTrace
 import FlatTrace
+import FlatEndorsement
 
 open Lean
 
@@ -106,7 +107,8 @@ run_cmd do
     `HashTranscript,
     `ApplicationTrace,
     `SignatureTrace,
-    `FlatTrace]
+    `FlatTrace,
+    `FlatEndorsement]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

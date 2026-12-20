@@ -9,8 +9,8 @@ public import FlatApplication
 # Admission of a single flat roster prefix
 
 Both executable paths meet the same specification independently. The
-last theorem then compares their results for every representable pair of
-input buffers, without a well-formedness or honest-generation premise.
+theorems agree and typed compare their results for every representable
+pair of input buffers without assuming an honest or well-formed input.
 The Rust side is the Aeneas model extracted from verification/rust.
 -/
 
@@ -49,7 +49,7 @@ theorem rust_rejects (s p : Slice U8) :
   · exact fun missing => Nat.eq_zero_of_not_pos fun pos =>
       missing ⟨r.val, (h r.val).mpr ⟨rfl, pos⟩⟩
 
-/-- Reject or return *the same* exact consumed length. File operations
+/-- Reject or return *the same* offset after reserved hints. File operations
     and authentication of the admitted data are outside this result. -/
 theorem agree (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
     RustRoster.prefix_len (asSlice s hs) (asSlice p hp) ⦃ r =>
@@ -83,9 +83,9 @@ theorem typed (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length �
   exact ⟨(h used).symm.trans (decode_admission ..),
     (RosterReference.check_iff ..).trans (decode_admission ..)⟩
 
-/-- Every proper prefix for a valid raw witness passes admission.
-    Hints need space, but their contents and the remaining certificate
-    are completely unconstrained. This does not entail proof acceptance. -/
+/-- The encoded roster of a valid witness passes with any sufficiently
+    long tail within the size cap. The tail must have room for all hints.
+    Hint and suffix contents are unconstrained. Proof verification is separate. -/
 theorem on_witness {s : Statement} {w : Witness s} (valid : ValidFatPointer s w)
     (tail : Bytes) (slots : 80 * s.signers.card ≤ tail.length)
     (cap : 52 * s.seats.val + tail.length ≤ 1048576)

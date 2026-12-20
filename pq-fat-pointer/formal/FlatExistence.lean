@@ -74,11 +74,25 @@ theorem selected_firstBits {s : Statement} {n : Nat}
     Bool.and_eq_true, decide_eq_true_eq]
   omega
 
-/-- A finite mathematical family with one unit of stake per member.
-    The public seed embeds the index injectively. No entropy claim is made. -/
+/-- Deterministic mathematical examples only. Within a roster, no two
+    inputs share a seed half or signing randomizer. This does not model
+    production entropy or freshness between signing sessions. -/
+def samplePart (n : Unsigned 2) (p : Fin n.val × Fin 3) : Digest :=
+  unsigned 32 ⟨3 * p.1.val + p.2.val, by have := n.isLt; omega⟩
+
+theorem samplePart_injective (n : Unsigned 2) : Function.Injective (samplePart n) := by
+  rintro ⟨i, a⟩ ⟨j, b⟩ same
+  have h : 3 * i.val + a.val = 3 * j.val + b.val :=
+    congrArg (@Fin.val (256^32)) ((unsigned 32).injective same)
+  have eqIndex : i = j := Fin.ext (by omega)
+  have eqPart : a = b := Fin.ext (by omega)
+  exact Prod.ext eqIndex eqPart
+
+/-- The three tags distinguish the secret half, public half and randomizer.
+    These small predictable values are unsuitable as production keys. -/
 def sample (n : Unsigned 2) : Materials n where
-  seed i := SignatureSpec.join padding ((unsigned 32) ⟨i.val, by have := n.isLt; omega⟩)
-  random _ := padding
+  seed i := SignatureSpec.join (samplePart n (i, 0)) (samplePart n (i, 1))
+  random i := samplePart n (i, 2)
   weight _ := 1
 
 private theorem sample_distinct (n : Unsigned 2) :
@@ -86,10 +100,10 @@ private theorem sample_distinct (n : Unsigned 2) :
   apply Materials.distinct
   intro i j eq
   simp only [sample, (seed_parts _ _).2] at eq
-  exact Fin.ext (congrArg (@Fin.val (256^32)) ((unsigned 32).injective eq))
+  exact congrArg Prod.fst (samplePart_injective n eq)
 
 /-- For every well-formed vote and *every* supported roster size, including
-    1,024, there exists a genuine witness selecting all n positions. -/
+    1,024, there exists a modeled witness selecting all n positions. -/
 theorem valid_for_size (v : Vote) (ok : v.wellFormed) (n : Nat)
     (lo : 1 ≤ n) (hi : n ≤ 1024) :
     ∃ (s : Statement) (w : Witness s), s.vote = v ∧ s.seats.val = n ∧
@@ -181,7 +195,7 @@ theorem valid_iff (v : Vote) (ok : v.wellFormed) (t : Unsigned 4) :
       rw [signed, total]
       omega
 
-/-- Both outcomes use genuine modeled signatures on the same well-formed
+/-- Both outcomes use modeled signatures on the same well-formed
     vote and the correct commitment for the respective roster. -/
 theorem two_thirds (v : Vote) (ok : v.wellFormed) :
     checkWitness (request v 1) (submitted v 1) = false ∧
