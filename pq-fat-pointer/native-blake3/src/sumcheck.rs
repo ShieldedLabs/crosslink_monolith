@@ -69,6 +69,8 @@ type Pair = [u64; 2];
 
 #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
 mod columns;
+#[cfg(any(test, target_arch = "aarch64"))]
+mod sme;
 
 struct PlaneSums {
     #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
@@ -322,15 +324,27 @@ fn planes_from(
 ) -> Vec<PlaneSums> {
     #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
     let folds = columns::prepare(weights, storage.len());
+    #[cfg(target_arch = "aarch64")]
+    let sme = sme::prepare(weights, storage.len());
     storage
         .into_par_iter()
         .enumerate()
         .map_init(
-            || vec![0u64; USED_BITS],
-            |bits, (index, pairs)| {
+            || {
+                #[cfg(target_arch = "aarch64")]
+                let ws = sme.as_ref().map(|_| sme::Workspace::new());
+                #[cfg(not(target_arch = "aarch64"))]
+                let ws: Option<()> = None;
+                (vec![0u64; USED_BITS], ws)
+            },
+            |(bits, ws), (index, pairs)| {
                 let index = first_plane + index;
                 for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                     *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
+                    #[cfg(target_arch = "aarch64")]
+                    if let Some(ws) = ws {
+                        ws.set_word(word, dst);
+                    }
                     transpose(dst);
                 }
 
@@ -339,6 +353,12 @@ fn planes_from(
                 } else {
                     u64::MAX
                 };
+                #[cfg(target_arch = "aarch64")]
+                if let (Some(t), Some(ws)) = (&sme, ws) {
+                    return sme::plane(bits, mask, ws, pairs, t);
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                let _ = ws;
                 #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
                 if let Some(f) = &folds {
                     return columns::plane(bits, mask, pairs, f, weights);

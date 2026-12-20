@@ -164,6 +164,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosslink-sme"
+version = "0.1.0"
+
+[[package]]
 name = "dispatch"
 version = "0.1.0"
 source = "git+https://github.com/leanEthereum/leanVM.git?rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16#029b584a0d74aa62dd1868b7aabda2a5ed406f16"
@@ -307,6 +311,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "crosslink-metal",
+ "crosslink-sme",
  "fiat_shamir_prover",
  "keccak256",
  "packed-verifier",

@@ -58,7 +58,7 @@ fn combine(m: u64, n: u64, singles: u64, pairs: u64) -> u64 {
 }
 
 #[inline(always)]
-fn masks([x, y]: Pair) -> ([u64; 4], u64) {
+pub(super) fn masks([x, y]: Pair) -> ([u64; 4], u64) {
     let (u, a) = inputs(x);
     let (v, b) = inputs(y);
     let (first, m) = quartet_products(x, y);

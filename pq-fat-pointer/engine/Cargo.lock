@@ -206,6 +206,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosslink-sme"
+version = "0.1.0"
+
+[[package]]
 name = "dispatch"
 version = "0.1.0"
 dependencies = [
@@ -343,6 +347,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "crosslink-metal",
+ "crosslink-sme",
  "fiat_shamir_prover",
  "keccak256",
  "packed-verifier",

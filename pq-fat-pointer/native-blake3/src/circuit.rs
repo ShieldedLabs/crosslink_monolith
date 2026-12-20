@@ -10,7 +10,7 @@ use primitives::field::F192;
 
 const IV: [u32; 4] = [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a];
 const PERM: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-const ADDS: usize = 7 * 8 * 6;
+pub(crate) const ADDS: usize = 7 * 8 * 6;
 const IO_BITS: usize = 36 * 32;
 pub const TRIPLES: usize = ADDS * 32 + 256;
 
@@ -144,6 +144,102 @@ pub fn try_strips(calls: [&[u32; 36]; 8]) -> Option<[[[u64; 64]; 8]; 3]> {
         }
     }
     Some(strips)
+}
+
+/// Several 32-bit words side by side, for the word-sliced passes.
+pub(crate) trait Lanes: Copy {
+    fn zero() -> Self;
+    fn xor(self, other: Self) -> Self;
+    fn and(self, other: Self) -> Self;
+    /// Every lane shifted up by one bit.
+    fn shl1(self) -> Self;
+    /// Every lane rotated right by `r` bits, `0 < r < 32`.
+    fn rotate_right(self, r: u32) -> Self;
+    /// `value` in the lanes whose bit of `mask` is set, zero elsewhere.
+    fn select(mask: u64, value: u32) -> Self;
+}
+
+impl<const N: usize> Lanes for [u32; N] {
+    #[inline(always)]
+    fn zero() -> Self {
+        [0; N]
+    }
+    #[inline(always)]
+    fn xor(self, o: Self) -> Self {
+        core::array::from_fn(|i| self[i] ^ o[i])
+    }
+    #[inline(always)]
+    fn and(self, o: Self) -> Self {
+        core::array::from_fn(|i| self[i] & o[i])
+    }
+    #[inline(always)]
+    fn shl1(self) -> Self {
+        self.map(|x| x << 1)
+    }
+    #[inline(always)]
+    fn rotate_right(self, r: u32) -> Self {
+        self.map(|x| x.rotate_right(r))
+    }
+    #[inline(always)]
+    fn select(mask: u64, value: u32) -> Self {
+        core::array::from_fn(|i| if (mask >> i) & 1 == 1 { value } else { 0 })
+    }
+}
+
+// The gate inputs of every adder of several calls as 32-bit words: bit i
+// is the x or y input of the adder's gate i. Each is the operand with the
+// carry into the bit, so the sum word is their XOR with the other operand,
+// as in the linear forms. The same schedule as `Linear`, so gate (a, i) is
+// bit i of word a. The calls run in lockstep for the vector units.
+struct Operands<'a, W: Lanes> {
+    carries: &'a [W; ADDS],
+    x: &'a mut [W; ADDS],
+    y: &'a mut [W; ADDS],
+    word: usize,
+}
+
+impl<W: Lanes> Execution for Operands<'_, W> {
+    type Word = W;
+
+    #[inline]
+    fn add(&mut self, x: &W, y: &W) -> W {
+        let cin = self.carries[self.word].shl1();
+        self.x[self.word] = x.xor(cin);
+        self.y[self.word] = y.xor(cin);
+        self.word += 1;
+        x.xor(*y).xor(cin)
+    }
+
+    #[inline]
+    fn mix(&mut self, x: &W, y: &W, rotate: u32) -> W {
+        x.xor(*y).rotate_right(rotate)
+    }
+}
+
+/// The x and y inputs of all product gates of the calls in the lanes, 32 per
+/// adder, from their 36 input and output words and 336 carry words. Bit i
+/// of `active` is clear for a padding call in lane i, whose IV constants are
+/// zero like the rest of its wires.
+pub(crate) fn adder_operands<W: Lanes>(
+    io: &[W; 36],
+    carries: &[W; ADDS],
+    active: u64,
+    x: &mut [W; ADDS],
+    y: &mut [W; ADDS],
+) {
+    let mut s: [W; 16] = core::array::from_fn(|j| match j {
+        0..8 => io[j],
+        8..12 => W::select(active, IV[j - 8]),
+        _ => io[j + 12],
+    });
+    let mut exec = Operands {
+        carries,
+        x,
+        y,
+        word: 0,
+    };
+    rounds(&mut exec, &mut s, core::array::from_fn(|i| io[i + 8]));
+    debug_assert_eq!(exec.word, ADDS);
 }
 
 pub(crate) trait Bit: Copy + Default {
@@ -507,6 +603,35 @@ mod tests {
         for (f, b) in folded.iter().zip(lanes) {
             assert_eq!((f.x, f.y, f.z), (fold(b.x), fold(b.y), fold(b.z)));
         }
+    }
+
+    #[test]
+    fn adder_operands_match_the_linear_forms_bit_for_bit() {
+        let v = packed();
+        let mut lanes = vec![Triple::default(); TRIPLES];
+        wires_u64(&v, u64::MAX, &mut lanes);
+        for lane in 0..64u32 {
+            let io = example(lane);
+            let w = try_witness(&io).unwrap();
+            let words: Vec<u32> = w.iter().flat_map(|&x| [x as u32, (x >> 32) as u32]).collect();
+            let mut x = [[0u32; 1]; ADDS];
+            let mut y = [[0u32; 1]; ADDS];
+            let io1: [[u32; 1]; 36] = io.map(|w| [w]);
+            let carries: [[u32; 1]; ADDS] = core::array::from_fn(|a| [words[36 + a]]);
+            adder_operands(&io1, &carries, 1, &mut x, &mut y);
+            for a in 0..ADDS {
+                for i in 0..32 {
+                    let g = lanes[32 * a + i];
+                    assert_eq!(u64::from((x[a][0] >> i) & 1), (g.x >> lane) & 1, "lane {lane} adder {a} bit {i}");
+                    assert_eq!(u64::from((y[a][0] >> i) & 1), (g.y >> lane) & 1, "lane {lane} adder {a} bit {i}");
+                }
+            }
+        }
+        // A padding call has every wire zero, IV included.
+        let mut x = [[1u32; 1]; ADDS];
+        let mut y = [[1u32; 1]; ADDS];
+        adder_operands(&[[0]; 36], &[[0]; ADDS], 0, &mut x, &mut y);
+        assert!(x.iter().chain(&y).all(|&w| w == [0]));
     }
 
     #[test]

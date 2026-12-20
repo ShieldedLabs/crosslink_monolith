@@ -68,6 +68,7 @@ hardware path to the verifier after the BLAKE3 changes. The
 [GPU Merkle patch](gpu-merkle.patch) keeps each codeword in a page-aligned
 buffer and hashes its leaves on the Apple GPU through the
 [metal crate](metal/src/lib.rs); see [GPU.md](GPU.md).
+[SME.md](SME.md) describes the first sumcheck rounds on the Arm matrix unit.
 See [ARM64 benchmarks](ARM64.md).
 Rerun `./setup.sh` after updating
 the branch to bring an existing checkout up to date.

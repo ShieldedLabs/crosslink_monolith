@@ -133,6 +133,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosslink-sme"
+version = "0.1.0"
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -230,6 +234,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "crosslink-metal",
+ "crosslink-sme",
  "fiat_shamir_prover",
  "keccak256",
  "packed-verifier",
