@@ -14,3 +14,6 @@ fiat_shamir_prover = { git = "https://github.com/leanEthereum/leanVM.git", rev =
 pcs = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
 primitives = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
 packed-verifier = { path = "vendor/verifier" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+crosslink-metal = { path = "../engine/metal" }

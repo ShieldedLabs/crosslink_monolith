@@ -40,11 +40,12 @@ if ! patch_applied x86-whir.patch && ! patch_applied arm-whir.patch; then
     apply_once whir.patch
     apply_once arm-whir.patch
 fi
-# GPU Merkle hashing changes context in the codeword initialization patch.
+# The GPU patch changes context in the codeword initialization and lane patches.
 if ! patch_applied gpu-merkle.patch; then
     apply_once whir-prefault.patch
+    apply_once whir-lanes.patch
 fi
-for patch in x86-whir.patch whir-lanes.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
+for patch in x86-whir.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
     apply_once "$patch"
 done
 # Also accepts an existing checkout with the mixed-hash patches.

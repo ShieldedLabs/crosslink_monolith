@@ -108,9 +108,14 @@ fn tile(chunk: &[Pair], weights: &[F], fold: &BitFold, sums: &mut Sums, tail: &m
     }
 }
 
-fn unpack([first_pairs, pairs, single, a]: Sums, mut tail: Tail) -> PlaneSums {
+fn unpack(sums: Sums, mut tail: Tail) -> PlaneSums {
     let mut rest = [F::ZERO; 4];
     bit_sums(&mut tail, &mut rest);
+    unpack_sums(sums, rest)
+}
+
+/// The plane's sums from the bit sums of its four key words and of the tail's four bits.
+pub(super) fn unpack_sums([first_pairs, pairs, single, a]: Sums, rest: [F; 4]) -> PlaneSums {
     let first = core::array::from_fn(|i| first_pairs[2 * i]);
     let products =
         core::array::from_fn(|i| [first_pairs[4 * i + 1], first_pairs[4 * i + 3], a[4 * i]]);

@@ -150,7 +150,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "crosslink-lean",
- "crosslink-metal-hash",
+ "crosslink-metal",
  "crosslink-proof-hash",
  "fiat_shamir_prover",
  "isa",
@@ -192,7 +192,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crosslink-metal-hash"
+name = "crosslink-metal"
 version = "0.1.0"
 dependencies = [
  "metal",
@@ -342,6 +342,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "crosslink-metal",
  "fiat_shamir_prover",
  "keccak256",
  "packed-verifier",
@@ -381,7 +382,7 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 name = "pcs"
 version = "0.1.0"
 dependencies = [
- "crosslink-metal-hash",
+ "crosslink-metal",
  "crosslink-proof-hash",
  "fiat_shamir_prover",
  "parallel",

@@ -67,11 +67,11 @@ impl Reduction {
 // on 64 calls at a time and its largest intermediate stays packed.
 type Pair = [u64; 2];
 
-#[cfg(any(test, target_feature = "gfni"))]
+#[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
 mod columns;
 
 struct PlaneSums {
-    #[cfg(any(test, target_feature = "gfni"))]
+    #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
     extra: Option<columns::Nibbles>,
     first: [F; 32],
     // Low, high and mixed products for the next interpolation. Round
@@ -179,7 +179,7 @@ impl Histograms {
         PlaneSums {
             first,
             products,
-            #[cfg(any(test, target_feature = "gfni"))]
+            #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
             extra: None,
         }
     }
@@ -220,7 +220,7 @@ impl ByteHistograms {
         PlaneSums {
             first: core::array::from_fn(|i| bits[2 * i]),
             products: core::array::from_fn(|i| [bits[4 * i + 1], bits[4 * i + 3], bits[64 + i]]),
-            #[cfg(any(test, target_feature = "gfni"))]
+            #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
             extra: None,
         }
     }
@@ -300,6 +300,7 @@ fn plane_sums(bits: &[u64], mask: u64, pairs: &mut [Pair], weights: &[F]) -> Pla
     hist.finish()
 }
 
+#[cfg(test)]
 fn planes(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
@@ -307,7 +308,19 @@ fn planes(
     weights: &[F],
     storage: &mut [&mut [Pair]],
 ) -> Vec<PlaneSums> {
-    #[cfg(any(test, target_feature = "gfni"))]
+    planes_from(read, 0, active, zero_pad, weights, storage)
+}
+
+// The planes from `first_plane` on, one per storage row.
+fn planes_from(
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    first_plane: usize,
+    active: usize,
+    zero_pad: bool,
+    weights: &[F],
+    storage: &mut [&mut [Pair]],
+) -> Vec<PlaneSums> {
+    #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
     let folds = columns::prepare(weights, storage.len());
     storage
         .into_par_iter()
@@ -315,6 +328,7 @@ fn planes(
         .map_init(
             || vec![0u64; USED_BITS],
             |bits, (index, pairs)| {
+                let index = first_plane + index;
                 for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                     *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
                     transpose(dst);
@@ -325,7 +339,7 @@ fn planes(
                 } else {
                     u64::MAX
                 };
-                #[cfg(any(test, target_feature = "gfni"))]
+                #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
                 if let Some(f) = &folds {
                     return columns::plane(bits, mask, pairs, f, weights);
                 }
@@ -415,6 +429,19 @@ fn bucket_sum<const N: usize>(buckets: &[Bucket; N], products: &[F; N]) -> F {
 // The first two keys multiply four-bit deltas for round two. In the
 // same 16 calls, the last three keys split the eight-bit deltas for
 // round three into two halves and their XOR. All use the same table.
+#[inline(always)]
+fn nibble_and_byte_keys(x: u64, y: u64, shift: usize) -> [u8; 5] {
+    let x = x >> shift;
+    let y = y >> shift;
+    let keys = ((x ^ (x >> 4)) & 0x0f0f) | ((y ^ (y << 4)) & 0xf0f0);
+    let [p, q] = (keys as u16).to_le_bytes();
+    let a = (x ^ (x >> 8)) as u8;
+    let b = (y ^ (y >> 8)) as u8;
+    let lo = (a & 15) | (b << 4);
+    let hi = (a >> 4) | (b & 240);
+    [p, q, lo, hi, lo ^ hi]
+}
+
 #[inline(never)]
 fn nibble_and_byte_sums(
     chunk: &[Pair],
@@ -424,15 +451,7 @@ fn nibble_and_byte_sums(
 ) -> [F; 5] {
     let mut buckets = [[Bucket::default(); PRODUCT_BUCKETS]; 5];
     for (&[x, y], &w) in chunk.iter().zip(weights) {
-        let x = x >> shift;
-        let y = y >> shift;
-        let keys = ((x ^ (x >> 4)) & 0x0f0f) | ((y ^ (y << 4)) & 0xf0f0);
-        let [p, q] = (keys as u16).to_le_bytes();
-        let a = (x ^ (x >> 8)) as u8;
-        let b = (y ^ (y >> 8)) as u8;
-        let lo = (a & 15) | (b << 4);
-        let hi = (a >> 4) | (b & 240);
-        for (bucket, key) in buckets.iter_mut().zip([p, q, lo, hi, lo ^ hi]) {
+        for (bucket, key) in buckets.iter_mut().zip(nibble_and_byte_keys(x, y, shift)) {
             bucket[product_index(key)].add(w);
         }
     }
@@ -458,7 +477,7 @@ fn early_curvature(
             match prefix {
                 [] => dst.copy_from_slice(&column.first),
                 [_, _] => {
-                    #[cfg(any(test, target_feature = "gfni"))]
+                    #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
                     if let Some(extra) = &column.extra {
                         extra.evaluate(prefix[0], prefix[1], dst, &mut column.products);
                         return;
@@ -645,12 +664,16 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
     };
 
     // A full plane can occupy one worker when at least 64 planes remain.
+    // On ARM64 the pairing shares the weight load and one pass over the gates.
     if width == 16
         && pairs >= 128
-        && cfg!(all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            target_feature = "vpclmulqdq"
+        && cfg!(any(
+            all(
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "vpclmulqdq"
+            ),
+            target_arch = "aarch64"
         ))
     {
         let tables = tables.as_slice().try_into().unwrap();
@@ -736,6 +759,7 @@ pub fn prove(
     Ok(prove_inner(
         challenge,
         |i, j| trace[i][j],
+        None,
         active,
         call_log,
         None,
@@ -937,9 +961,63 @@ fn fold_values(values: &[F], d: &mut [F], t: F) {
 
 type TranscriptResult = (Reduction, Vec<F>);
 type Reduced = (TranscriptResult, BlockRows);
+/// The committed trace as rows of 64 words in three strips of `stride` rows: what a GPU reads directly.
+pub(super) type Strips<'a> = (&'a [[u64; 64]], usize);
+
+// Replace the CPU histograms of the first four rounds with the GPU's bit sums when the
+// trace and the pair storage are shared with it. The pairs come back written for the
+// later rounds. Returns None where the CPU path applies.
+// How many leading whole planes the GPU takes, so that it and the CPU finish together.
+// Zero without a GPU or a shared trace. `CROSSLINK_GPU_PLANES` overrides the share.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn gpu_plane_count(trace: Option<Strips<'_>>, active: usize, storage: &[Pair]) -> usize {
+    // The share comes first: probing the GPU must not start Metal for nothing.
+    let share = crosslink_metal::sumcheck::plane_share();
+    if share == 0.0 {
+        return 0;
+    }
+    let Some((strips, _)) = trace else { return 0 };
+    let planes = active / 64;
+    if planes < 64 || storage.len() < planes * CARRY_BITS {
+        return 0;
+    }
+    if !crosslink_metal::sumcheck::first_rounds_available(strips.as_flattened(), storage) {
+        return 0;
+    }
+    ((planes as f64 * share) as usize).min(planes)
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+fn gpu_plane_count(_: Option<Strips<'_>>, _: usize, _: &[Pair]) -> usize {
+    0
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn gpu_planes(trace: Option<Strips<'_>>, planes: usize, weights: &[F], storage: &mut [Pair]) -> Option<Vec<PlaneSums>> {
+    let (strips, stride) = trace?;
+    let limbs: Vec<[u64; 3]> = weights.iter().map(|w| w.to_limbs()).collect();
+    // The GPU's planes are whole, so its active count is exact.
+    let sums = crosslink_metal::sumcheck::first_rounds(strips.as_flattened(), stride, planes * 64, &limbs, storage)?;
+    Some(
+        sums.iter()
+            .map(|plane| {
+                let f = |i: usize| F::from_limbs(plane[i]);
+                let words: [[F; 64]; 4] = core::array::from_fn(|w| core::array::from_fn(|b| f(64 * w + b)));
+                columns::unpack_sums(words, core::array::from_fn(|b| f(256 + b)))
+            })
+            .collect(),
+    )
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+fn gpu_planes(_: Option<Strips<'_>>, _: usize, _: &[F], _: &mut [Pair]) -> Option<Vec<PlaneSums>> {
+    None
+}
+
 pub(super) fn prove_inner(
     mut challenge: impl FnMut(&[F]) -> F,
     read: impl Fn(usize, usize) -> u64 + Sync,
+    trace: Option<Strips<'_>>,
     active: usize,
     call_log: usize,
     block_log: Option<usize>,
@@ -959,10 +1037,10 @@ pub(super) fn prove_inner(
     // transcript and folded residuals span both representations.
     let mut values = Vec::new();
     let mut messages = Vec::with_capacity(3 * call_log);
-    let trace = std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some();
+    let timing = std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some();
     let mut last = std::time::Instant::now();
     let mut advance = |r: &mut Reduction, mut d: Vec<F>| -> Result<F> {
-        if trace {
+        if timing {
             let now = std::time::Instant::now();
             eprintln!("round={} ms={:.2}", r.point.len(), (now - last).as_secs_f64() * 1e3);
             last = now;
@@ -983,14 +1061,31 @@ pub(super) fn prove_inner(
     // standalone traces. Block traces share a single zero plane.
     {
         let mut local = Vec::new();
-        let mut rows = row_slices(storage, &mut local, chunks, CARRY_BITS);
-        let mut columns = planes(
-            &read,
-            active,
-            zero_pad,
-            &reduction.weights[..CARRY_BITS],
-            &mut rows,
-        );
+        // A GPU takes the leading planes while the CPU does the rest; both
+        // write their gate pairs into their own part of the storage.
+        let gpu_count = if zero_pad { gpu_plane_count(trace, active, storage) } else { 0 };
+        let weights = &reduction.weights[..CARRY_BITS];
+        let (gpu_storage, cpu_storage) = storage.split_at_mut(gpu_count * CARRY_BITS);
+        let mut cpu_rows = row_slices(cpu_storage, &mut local, chunks - gpu_count, CARRY_BITS);
+        let (gpu_columns, cpu_columns) = std::thread::scope(|scope| {
+            let gpu = (gpu_count > 0).then(|| {
+                scope.spawn(|| gpu_planes(trace, gpu_count, weights, gpu_storage))
+            });
+            let cpu = planes_from(&read, gpu_count, active, zero_pad, weights, &mut cpu_rows);
+            let gpu = gpu.map(|g| g.join().expect("the GPU thread finished"));
+            (gpu, cpu)
+        });
+        let mut columns = match gpu_columns {
+            Some(Some(gpu)) => {
+                let mut all = gpu;
+                all.extend(cpu_columns);
+                all
+            }
+            Some(None) => panic!("the GPU accepted the trace but returned no sums"),
+            None => cpu_columns,
+        };
+        let mut rows: Vec<&mut [Pair]> = gpu_storage.chunks_exact_mut(CARRY_BITS).collect();
+        rows.extend(cpu_rows);
         let mut packed: Vec<_> = rows.into_iter().map(|row| &*row).collect();
         let zeros = vec![[0, 0]; CARRY_BITS];
         let pad = if zero_pad {

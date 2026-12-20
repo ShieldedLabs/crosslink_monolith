@@ -164,9 +164,13 @@ fn main() -> Result<()> {
         return flat::recursion::run(rate, mode, file, rest);
     }
     crosslink_engine::spans::Spans::install();
-    // Metal setup overlaps reading the batch and building the witness.
+    // Metal setup costs a fresh process some 40 ms of CPU. A flat proof hides
+    // it behind reading the batch and building the witness, and a list of
+    // merges amortizes it; one fresh merge is faster on the CPU alone.
     #[cfg(target_os = "macos")]
-    metal_hash::warm();
+    if method == "flat" || mode == "prove-many" {
+        crosslink_metal::warm();
+    }
     if let Some(n) = env::var("CROSSLINK_POOL_THREADS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())

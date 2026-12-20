@@ -100,11 +100,57 @@ pub fn reduce_strips_at(
     Workspace::default().reduce_strips_at(strips, active, block_log, row_log, challenge)
 }
 
+/// The packed gate storage: on the heap, or in memory shared with a GPU
+/// that writes the gates while it runs the first rounds.
+enum Planes {
+    Heap(Vec<[u64; 2]>),
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    Shared(crosslink_metal::sumcheck::SharedBuffer),
+}
+
+impl Default for Planes {
+    fn default() -> Self {
+        Self::Heap(Vec::new())
+    }
+}
+
+impl Planes {
+    fn allocate(pairs: usize) -> Self {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if crosslink_metal::sumcheck::plane_share() > 0.0
+            && let Some(shared) = crosslink_metal::sumcheck::SharedBuffer::zeroed(2 * pairs)
+        {
+            return Self::Shared(shared);
+        }
+        Self::Heap(vec![[0; 2]; pairs])
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Heap(v) => v.len(),
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            Self::Shared(s) => s.len() / 2,
+        }
+    }
+
+    fn words(&mut self) -> &mut [u64] {
+        match self {
+            Self::Heap(v) => v.as_flattened_mut(),
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            Self::Shared(s) => s.as_mut_slice(),
+        }
+    }
+
+    fn pairs(&mut self) -> &mut [[u64; 2]] {
+        self.words().as_chunks_mut::<2>().0
+    }
+}
+
 /// Scratch space for sequential reductions. No challenges or evaluation
 /// points are cached. Drop the workspace to release its witness storage.
 #[derive(Default)]
 pub struct Workspace {
-    planes: Vec<[u64; 2]>,
+    planes: Planes,
 }
 
 impl Workspace {
@@ -113,14 +159,14 @@ impl Workspace {
     /// reduction overwrites the packed gates before it reads any of them.
     /// Small traces that use worker-local buffers return an empty slice.
     pub fn scratch_words(&mut self) -> &mut [u64] {
-        self.planes.as_flattened_mut()
+        self.planes.words()
     }
 
     /// Call before building a new commitment to avoid holding an obsolete
     /// allocation alongside a differently sized witness.
     pub fn release_unless_fits(&mut self, active: usize) {
         if self.planes.len() / CARRY_BITS != active.div_ceil(64) {
-            self.planes = Vec::new();
+            self.planes = Planes::default();
         }
     }
 
@@ -149,16 +195,17 @@ impl Workspace {
         // Both passes overwrite all their live words, even in the partial
         // plane. Padding comes from a separate all-zero plane.
         let chunks = active.div_ceil(64);
-        if chunks >= 128 && self.planes.is_empty() {
-            self.planes = vec![[0; 2]; chunks * CARRY_BITS];
+        if chunks >= 128 && self.planes.len() == 0 {
+            self.planes = Planes::allocate(chunks * CARRY_BITS);
         }
         let ((r, _), blocks) = sumcheck::prove_inner(
             challenge,
             |i, j| strips[i + (j / 64) * stride][j % 64],
+            Some((strips, stride)),
             active,
             log,
             Some(row_log),
-            &mut self.planes,
+            self.planes.pairs(),
         )?;
         Ok((r, blocks))
     }
@@ -196,8 +243,8 @@ mod tests {
         let mut buffer = Workspace::default();
         run(&mut buffer, &data, STRIDE)?;
         assert_eq!(buffer.planes.len(), 256 * CARRY_BITS);
-        let ptr = buffer.planes.as_ptr();
-        buffer.planes.fill([u64::MAX; 2]);
+        let ptr = buffer.planes.pairs().as_ptr();
+        buffer.planes.pairs().fill([u64::MAX; 2]);
         let partial = STRIDE - 37;
         // Real traces have a zero-padded tail, including the final plane.
         for strip in data.as_chunks_mut::<STRIDE>().0 {
@@ -207,9 +254,9 @@ mod tests {
             run(&mut buffer, &data, partial)?,
             run(&mut Workspace::default(), &data, partial)?
         );
-        assert_eq!(ptr, buffer.planes.as_ptr());
+        assert_eq!(ptr, buffer.planes.pairs().as_ptr());
         buffer.release_unless_fits(STRIDE - 64);
-        assert_eq!(buffer.planes.capacity(), 0);
+        assert_eq!(buffer.planes.len(), 0);
         Ok(())
     }
 

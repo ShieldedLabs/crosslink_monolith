@@ -297,7 +297,7 @@ fn run(
             ring: lanes,
         }
     });
-    pcs::open_with_lanes(&mut ps, committed, msg, &claims, &ring, evaluations);
+    pcs::open_with_lanes(&mut ps, committed, pcs::Words::from(msg), &claims, &ring, evaluations);
     let bytes = ps.into_proof();
     let total = start.elapsed();
     let check = Instant::now();

@@ -44,18 +44,31 @@ pub const PAGE: usize = 16384;
 pub const MIN_REGISTER_BYTES: usize = 64 << 20;
 
 #[cfg(target_os = "macos")]
+pub mod sumcheck;
+
+#[cfg(target_os = "macos")]
 mod gpu {
     use super::{Hash, Leaf, TOP_NODES};
     use metal::*;
     use std::collections::BTreeMap;
     use std::sync::{Mutex, OnceLock};
 
-    pub(super) struct Context {
-        device: Device,
-        queue: CommandQueue,
+    pub(crate) struct Context {
+        pub(crate) device: Device,
+        pub(crate) queue: CommandQueue,
+        library: Library,
         chain: ComputePipelineState,
+        /// The sumcheck kernels, built on first use: the GPU compiles their
+        /// unrolled code for close to a second, and they are an opt-in experiment.
+        sumcheck: OnceLock<Option<SumcheckPipelines>>,
         /// Shared buffers over caller memory, by base address.
         registered: Mutex<BTreeMap<usize, Registered>>,
+    }
+
+    pub(crate) struct SumcheckPipelines {
+        pub(crate) transpose: ComputePipelineState,
+        pub(crate) histograms: ComputePipelineState,
+        pub(crate) reduce: ComputePipelineState,
     }
 
     struct Registered {
@@ -76,23 +89,42 @@ mod gpu {
             return None;
         }
         let device = Device::system_default()?;
-        let library = device
-            .new_library_with_source(include_str!("blake3.metal"), &CompileOptions::new())
-            .ok()?;
-        let function = library.get_function("chain", None).ok()?;
-        let chain = device
-            .new_compute_pipeline_state_with_function(&function)
-            .ok()?;
+        // Built by build.rs where the Metal toolchain exists; empty otherwise.
+        const LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crosslink.metallib"));
+        let library = if !LIBRARY.is_empty()
+            && let Ok(library) = device.new_library_with_data(LIBRARY)
+        {
+            library
+        } else {
+            let source = [include_str!("blake3.metal"), include_str!("sumcheck.metal")].concat();
+            match device.new_library_with_source(&source, &CompileOptions::new()) {
+                Ok(library) => library,
+                Err(e) => {
+                    if std::env::var_os("CROSSLINK_GPU_TRACE").is_some() {
+                        eprintln!("gpu: shader compile failed: {e}");
+                    }
+                    return None;
+                }
+            }
+        };
+        let chain = pipeline(&device, &library, "chain")?;
         let queue = device.new_command_queue();
         Some(Context {
             device,
             queue,
+            library,
             chain,
+            sumcheck: OnceLock::new(),
             registered: Mutex::new(BTreeMap::new()),
         })
     }
 
-    pub(super) fn context() -> Option<&'static Context> {
+    fn pipeline(device: &Device, library: &Library, name: &str) -> Option<ComputePipelineState> {
+        let function = library.get_function(name, None).ok()?;
+        device.new_compute_pipeline_state_with_function(&function).ok()
+    }
+
+    pub(crate) fn context() -> Option<&'static Context> {
         CONTEXT.get_or_init(init).as_ref()
     }
 
@@ -114,8 +146,21 @@ mod gpu {
     }
 
     impl Context {
+        /// The sumcheck kernels, compiled on first use.
+        pub(crate) fn sumcheck(&self) -> Option<&SumcheckPipelines> {
+            self.sumcheck
+                .get_or_init(|| {
+                    Some(SumcheckPipelines {
+                        transpose: pipeline(&self.device, &self.library, "transpose")?,
+                        histograms: pipeline(&self.device, &self.library, "histograms")?,
+                        reduce: pipeline(&self.device, &self.library, "reduce_sums")?,
+                    })
+                })
+                .as_ref()
+        }
+
         /// A shared buffer over page-aligned caller memory, without a copy.
-        pub(super) fn register(&self, ptr: *const u8, bytes: usize) {
+        pub(crate) fn register(&self, ptr: *const u8, bytes: usize) {
             // The pointer and length are page aligned, and the caller keeps
             // the memory alive and unmoved until it releases the buffer.
             let buffer = self.device.new_buffer_with_bytes_no_copy(
@@ -134,8 +179,16 @@ mod gpu {
             self.registered.lock().unwrap().remove(&(ptr as usize));
         }
 
+        /// Remember a Metal buffer of `len` bytes at `ptr`, its contents.
+        pub(crate) fn register_buffer(&self, buffer: Buffer, ptr: *const u8, len: usize) {
+            self.registered
+                .lock()
+                .unwrap()
+                .insert(ptr as usize, Registered { buffer, len });
+        }
+
         /// The registered buffer holding `data`, and `data`'s offset in it.
-        fn locate(&self, data: &[u8]) -> Option<(Buffer, usize)> {
+        pub(crate) fn locate(&self, data: &[u8]) -> Option<(Buffer, usize)> {
             let start = data.as_ptr() as usize;
             let registered = self.registered.lock().unwrap();
             let (&base, r) = registered.range(..=start).next_back()?;
@@ -318,6 +371,29 @@ mod gpu {
     }
 }
 
+/// Whether a process wants the GPU: set by [`warm`].
+#[cfg(target_os = "macos")]
+static WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a GPU hasher is ready. After [`warm`] this waits for the setup it
+/// started, which a flat proof's witness has usually already covered. Without
+/// a warm-up it never starts Metal: a process that did not ask for the GPU,
+/// such as one fresh merge, keeps the CPU path rather than paying the setup.
+pub fn ready() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+            gpu::context().is_some()
+        } else {
+            gpu::context_if_initialized().is_some()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Whether a GPU hasher is available. The first call initializes Metal.
 pub fn available() -> bool {
     #[cfg(target_os = "macos")]
@@ -334,6 +410,7 @@ pub fn available() -> bool {
 pub fn warm() {
     #[cfg(target_os = "macos")]
     if std::env::var_os("CROSSLINK_NO_GPU").is_none() {
+        WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
         std::thread::spawn(|| {
             let _ = available();
         });
@@ -342,13 +419,15 @@ pub fn warm() {
 
 /// Share `bytes` of page-aligned memory at `ptr` with the GPU without a copy,
 /// so leaves hashed from it need no staging. The memory must stay allocated
-/// and unmoved until [`release`]. Without a GPU, nothing happens.
+/// and unmoved until [`release`]. Without a GPU, or in a process that never
+/// asked for one with [`warm`], nothing happens.
 pub fn register(ptr: *const u8, bytes: usize) {
     #[cfg(target_os = "macos")]
     if bytes >= MIN_REGISTER_BYTES
         && (ptr as usize).is_multiple_of(PAGE)
         && bytes.is_multiple_of(PAGE)
-        && let Some(ctx) = gpu::context()
+        && ready()
+        && let Some(ctx) = gpu::context_if_initialized()
     {
         ctx.register(ptr, bytes);
     }

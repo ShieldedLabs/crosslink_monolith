@@ -95,7 +95,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crosslink-metal-hash"
+name = "crosslink-metal"
 version = "0.1.0"
 dependencies = [
  "blake3",

@@ -1,9 +1,9 @@
 [package]
-name = "crosslink-metal-hash"
+name = "crosslink-metal"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Standard BLAKE3 Merkle levels on the Apple GPU for large WHIR commitments"
+description = "Apple GPU kernels for the Crosslink prover: BLAKE3 Merkle levels"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.33"

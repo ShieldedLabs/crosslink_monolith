@@ -1,17 +1,58 @@
+diff --git a/crates/prover/lean_vm_core/src/pcs.rs b/crates/prover/lean_vm_core/src/pcs.rs
+index 721ca01..b687c18 100644
+--- a/crates/prover/lean_vm_core/src/pcs.rs
++++ b/crates/prover/lean_vm_core/src/pcs.rs
+@@ -29,6 +29,7 @@ use primitives::field::{F64, F192};
+ 
+ use ::pcs::ood::ood_sample;
+ use ::pcs::stack_open::open_stacked_with_lanes;
++pub use ::pcs::Words;
+ pub use ::pcs::stack_open::{LaneEvaluations, RingSwitchClaim, RingSwitchOpen, StackClaim};
+ use ::pcs::whir::{ProverData, commit as whir_commit};
+ 
+@@ -149,14 +150,14 @@ fn commit_inner(
+ /// The OOD sample's claim follows `points`. The opening consumes the commitment: it frees the codeword and tree once
+ /// the L0 queries are answered.
+ pub fn open(ps: &mut ProverState, c: Committed, q: Vec<F64>, points: &[StackClaim], ring: &RingSwitchOpen) {
+-    open_with_lanes(ps, c, q, points, ring, None)
++    open_with_lanes(ps, c, Words::from(q), points, ring, None)
+ }
+ 
+ /// Like `open`, optionally reusing the claims' evaluations per committed lane, OOD last.
+ pub fn open_with_lanes(
+     ps: &mut ProverState,
+     c: Committed,
+-    q: Vec<F64>,
++    q: Words,
+     points: &[StackClaim],
+     ring: &RingSwitchOpen,
+     lanes: Option<LaneEvaluations>,
 diff --git a/crates/prover/pcs/Cargo.toml b/crates/prover/pcs/Cargo.toml
-index bc338d0..88fb997 100644
+index bc338d0..e1656bc 100644
 --- a/crates/prover/pcs/Cargo.toml
 +++ b/crates/prover/pcs/Cargo.toml
 @@ -9,6 +9,7 @@ workspace = true
  
  [dependencies]
  proof-hash = { package = "crosslink-proof-hash", path = "../../../../proof-hash" }
-+metal-hash = { package = "crosslink-metal-hash", path = "../../../../metal-hash" }
++crosslink-metal = { path = "../../../../metal" }
  parallel.workspace = true
  primitives.workspace = true
  fiat_shamir_prover.workspace = true
+diff --git a/crates/prover/pcs/src/lib.rs b/crates/prover/pcs/src/lib.rs
+index ddbdd16..a390247 100644
+--- a/crates/prover/pcs/src/lib.rs
++++ b/crates/prover/pcs/src/lib.rs
+@@ -6,6 +6,7 @@
+ 
+ pub mod merkle;
+ pub mod ntt;
++pub use ntt::Words;
+ pub mod ood;
+ pub mod pack;
+ pub mod ring_switch;
 diff --git a/crates/prover/pcs/src/merkle.rs b/crates/prover/pcs/src/merkle.rs
-index 9f22a8a..72282a5 100644
+index 9f22a8a..daade91 100644
 --- a/crates/prover/pcs/src/merkle.rs
 +++ b/crates/prover/pcs/src/merkle.rs
 @@ -21,7 +21,7 @@
@@ -31,12 +72,12 @@ index 9f22a8a..72282a5 100644
 +/// and enough leaves to pay for the round trip. The decision must come before the encode,
 +/// so that no block of rows is hashed twice or not at all.
 +pub(crate) fn gpu_hashes(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize) -> bool {
-+    num_leaves >= metal_hash::MIN_LEAVES
++    num_leaves >= crosslink_metal::MIN_LEAVES
 +        && matches!(
 +            LeafHasher::new(8 * row_words, 8 * data_words, 8 * leaf_words),
 +            LeafHasher::Direct { .. }
 +        )
-+        && metal_hash::available()
++        && crosslink_metal::ready()
 +}
 +
 +/// A tree whose leaves the GPU hashes, block by block as the encode finishes them, and whose
@@ -45,7 +86,7 @@ index 9f22a8a..72282a5 100644
 +/// Only for a shape [`gpu_hashes`] accepted. The digests are the same standard BLAKE3
 +/// values [`MerkleBuilder`] computes.
 +pub(crate) struct GpuBuilder {
-+    tree: Mutex<metal_hash::Tree>,
++    tree: Mutex<crosslink_metal::Tree>,
 +    num_leaves: usize,
 +    row_words: usize,
 +    cut: usize,
@@ -60,12 +101,12 @@ index 9f22a8a..72282a5 100644
 +        else {
 +            unreachable!("gpu_hashes accepted a direct leaf image")
 +        };
-+        let leaf = metal_hash::Leaf {
++        let leaf = crosslink_metal::Leaf {
 +            bytes: row_bytes,
 +            cv: state.chaining_value(),
 +            start: state.starts_chunk(),
 +        };
-+        let tree = metal_hash::tree(leaf, num_leaves).expect("the GPU was available when the shape was accepted");
++        let tree = crosslink_metal::tree(leaf, num_leaves).expect("the GPU was available when the shape was accepted");
 +        Self {
 +            tree: Mutex::new(tree),
 +            num_leaves,
@@ -210,10 +251,10 @@ index efcee39..b353315 100644
                  done = Some(self.transform(&mut win, log_inv_rate, Source::Rows(msg), Some(on_rows), defer_deep));
 diff --git b/crates/prover/pcs/src/ntt/words.rs b/crates/prover/pcs/src/ntt/words.rs
 new file mode 100644
-index 0000000..2f4b704
+index 0000000..550675a
 --- /dev/null
 +++ b/crates/prover/pcs/src/ntt/words.rs
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,167 @@
 +//! A page-aligned owned buffer of words for a kept codeword.
 +//!
 +//! A codeword of gigabytes is read back by a GPU hasher where one exists. The GPU shares the
@@ -230,10 +271,19 @@ index 0000000..2f4b704
 +/// Apple silicon's page; a multiple of every other target's page.
 +const PAGE: usize = 16384;
 +
-+/// `len` words, page aligned, freed with the buffer.
++/// `len` words, page aligned, freed with the buffer. An empty one owns nothing.
 +pub struct Words {
 +    ptr: *mut F64,
 +    len: usize,
++}
++
++impl Default for Words {
++    fn default() -> Self {
++        Self {
++            ptr: std::ptr::NonNull::dangling().as_ptr(),
++            len: 0,
++        }
++    }
 +}
 +
 +// SAFETY: the buffer is uniquely owned plain memory, like a `Vec<F64>`.
@@ -252,18 +302,56 @@ index 0000000..2f4b704
 +    ///
 +    /// `fill` writes every element.
 +    pub unsafe fn filled(len: usize, fill: impl FnOnce(&mut [MaybeUninit<F64>])) -> Self {
++        // SAFETY: forwarded.
++        unsafe { Self::try_filled(len, |data| Ok::<(), ()>(fill(data))) }.expect("an infallible fill")
++    }
++
++    /// `len` words written by `fill`, or `fill`'s error, in which case the allocation is freed unread.
++    ///
++    /// # Safety
++    ///
++    /// `fill` writes every element when it returns `Ok`.
++    pub unsafe fn try_filled<E>(
++        len: usize,
++        fill: impl FnOnce(&mut [MaybeUninit<F64>]) -> Result<(), E>,
++    ) -> Result<Self, E> {
++        // SAFETY: forwarded.
++        unsafe { Self::try_filled_with(len, true, fill) }
++    }
++
++    /// [`Self::try_filled`], shared with the GPU only when `shared`. Memory the GPU never
++    /// reads skips the registration, which costs the driver a mapping of every page.
++    ///
++    /// # Safety
++    ///
++    /// `fill` writes every element when it returns `Ok`.
++    pub unsafe fn try_filled_with<E>(
++        len: usize,
++        shared: bool,
++        fill: impl FnOnce(&mut [MaybeUninit<F64>]) -> Result<(), E>,
++    ) -> Result<Self, E> {
++        if len == 0 {
++            fill(&mut [])?;
++            return Ok(Self::default());
++        }
 +        let layout = Self::layout(len);
 +        // SAFETY: the layout has a nonzero size.
 +        let ptr = unsafe { alloc(layout) }.cast::<F64>();
 +        if ptr.is_null() {
 +            handle_alloc_error(layout);
 +        }
-+        metal_hash::register(ptr.cast(), layout.size());
-+        // SAFETY: the allocation holds `len` words, which `fill` initializes by its contract.
-+        unsafe {
-+            fill(std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<F64>>(), len));
++        if shared {
++            crosslink_metal::register(ptr.cast(), layout.size());
 +        }
-+        Self { ptr, len }
++        // SAFETY: the allocation holds `len` words, which `fill` initializes by its contract.
++        let result = unsafe { fill(std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<F64>>(), len)) };
++        if let Err(e) = result {
++            crosslink_metal::release(ptr.cast());
++            // SAFETY: allocated above with this layout and not yet handed out.
++            unsafe { dealloc(ptr.cast(), layout) };
++            return Err(e);
++        }
++        Ok(Self { ptr, len })
 +    }
 +
 +    /// A copy of `words`.
@@ -279,10 +367,20 @@ index 0000000..2f4b704
 +
 +impl Drop for Words {
 +    fn drop(&mut self) {
++        if self.len == 0 {
++            return;
++        }
 +        let layout = Self::layout(self.len);
-+        metal_hash::release(self.ptr.cast());
-+        // SAFETY: allocated in `filled` with this layout.
++        crosslink_metal::release(self.ptr.cast());
++        // SAFETY: allocated in `try_filled` with this layout.
 +        unsafe { dealloc(self.ptr.cast(), layout) };
++    }
++}
++
++/// A copy of the vector's words, page aligned.
++impl From<Vec<F64>> for Words {
++    fn from(v: Vec<F64>) -> Self {
++        Self::copy_of(&v)
 +    }
 +}
 +
@@ -325,21 +423,88 @@ index 0000000..2f4b704
 +    }
 +}
 diff --git a/crates/prover/pcs/src/ntt.rs b/crates/prover/pcs/src/ntt.rs
-index 23b9c83..1e28913 100644
+index 23b9c83..071a6f1 100644
 --- a/crates/prover/pcs/src/ntt.rs
 +++ b/crates/prover/pcs/src/ntt.rs
-@@ -67,6 +67,7 @@ mod stage;
+@@ -67,6 +67,8 @@ mod stage;
  mod tests;
  mod twiddles;
  mod window;
 +mod words;
++pub use words::Words;
  
  pub(crate) use encode::{Codeword, Keep};
  pub(crate) use kernels::transpose_butterfly_lanes;
+diff --git a/crates/prover/pcs/src/stack_open.rs b/crates/prover/pcs/src/stack_open.rs
+index 4b3ec25..1537551 100644
+--- a/crates/prover/pcs/src/stack_open.rs
++++ b/crates/prover/pcs/src/stack_open.rs
+@@ -50,8 +50,9 @@
+ //! batching step of `thm:rbr`).
+ 
+ use fiat_shamir_prover::ProverState;
+-use primitives::field::{F64, F192, powers};
++use primitives::field::{F192, powers};
+ 
++use super::ntt::Words;
+ use super::ring_switch;
+ use super::whir::ProverData;
+ use verifier::{MAX_STACKED_CLAIMS, WhirConfig};
+@@ -139,13 +140,13 @@ impl RingSwitchOpen {
+ pub fn open_batch_mixed_whir_stacked(
+     ps: &mut ProverState,
+     log_n: usize,
+-    stack: Vec<F64>,
++    stack: impl Into<Words>,
+     prover_data: ProverData,
+     config: &WhirConfig,
+     point_claims: &[StackClaim],
+     ring: &RingSwitchOpen,
+ ) {
+-    open_stacked_with_lanes(ps, log_n, stack, prover_data, config, point_claims, ring, None)
++    open_stacked_with_lanes(ps, log_n, stack.into(), prover_data, config, point_claims, ring, None)
+ }
+ 
+ /// Low-coordinate evaluations for every committed lane, in stack order before the codeword's lane reversal.
+@@ -161,7 +162,7 @@ pub struct LaneEvaluations {
+ pub fn open_stacked_with_lanes(
+     ps: &mut ProverState,
+     log_n: usize,
+-    stack: Vec<F64>,
++    stack: Words,
+     prover_data: ProverData,
+     config: &WhirConfig,
+     point_claims: &[StackClaim],
+@@ -257,6 +258,7 @@ pub fn open_stacked_with_lanes(
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use primitives::field::F64;
+     use rand::{Rng, SeedableRng, rngs::StdRng};
+ 
+     use crate::whir::tests::{fold_ref, msg_ref};
+@@ -459,7 +461,7 @@ mod tests {
+                     &ring,
+                     &rings,
+                 );
+-                let mut lanes = LaneRounds::new(stack.clone(), projected, lane_block);
++                let mut lanes = LaneRounds::new(Words::copy_of(&stack), projected, lane_block);
+                 let context =
+                     format!("lane_vars={lane_vars}, lanes={lanes_count}, qkeccak_vars={qkeccak_vars}, offset={offset}");
+                 // The reference: the stack and the weight coefficient by coefficient, lanes interleaved, the stack's
 diff --git a/crates/prover/pcs/src/whir.rs b/crates/prover/pcs/src/whir.rs
-index 1042bec..3bc2a0c 100644
+index 1042bec..3b9c8a6 100644
 --- a/crates/prover/pcs/src/whir.rs
 +++ b/crates/prover/pcs/src/whir.rs
+@@ -23,7 +23,7 @@
+ //! `E`; the committed alphabet remains `K = GF(2^64)`.
+ 
+ use crate::merkle;
+-use crate::ntt::{AdditiveNttF64, Codeword, Keep};
++use crate::ntt::{AdditiveNttF64, Codeword, Keep, Words};
+ use crate::stack_open::Terms;
+ use fiat_shamir_prover::ProverState;
+ use fiat_shamir_prover::merkle::Hash;
 @@ -138,28 +138,34 @@ fn commit_keeping(message: &[F64], log_n: usize, log_inv_rate: usize, max_keep:
      let n_positions = 1usize << k_code;
      let row_words = n_lanes.next_multiple_of(8).min(1usize << INITIAL_FOLDING_FACTOR);
@@ -421,3 +586,74 @@ index 1042bec..3bc2a0c 100644
  
      LigeroWitness {
          ntt,
+@@ -653,7 +664,7 @@ fn fold_rounds(
+ pub(crate) fn recursive_prover_with_prepared_basis(
+     config: &WhirConfig,
+     log_n: usize,
+-    witness: Vec<F64>,
++    witness: Words,
+     b_initial: InitialBasis,
+     target: F192,
+     prover_data: ProverData,
+@@ -888,7 +899,7 @@ pub(crate) mod tests {
+                 let prove = |msg: &[F64]| {
+                     let (cm, pd) = commit(msg, log_n, pc.log_inv_rates[0]);
+                     let mut ps = fiat_shamir_prover::ProverState::from_label(b"whir-test");
+-                    open_batch_mixed_whir_stacked(&mut ps, log_n, msg.to_vec(), pd, &pc, &claims, &ring);
++                    open_batch_mixed_whir_stacked(&mut ps, log_n, Words::copy_of(msg), pd, &pc, &claims, &ring);
+                     (cm.root, ps.sample())
+                 };
+                 assert_eq!(prove(&witness[..used]), prove(&witness), "n_lanes = {n_lanes}");
+@@ -927,7 +938,7 @@ pub(crate) mod tests {
+                 let (cm, pd) = commit_keeping(&witness, log_n, pc.log_inv_rates[0], max_keep);
+                 assert_eq!(matches!(pd.codeword, Codeword::Nothing(..)), max_keep == 0);
+                 let mut ps = fiat_shamir_prover::ProverState::from_label(b"whir-test");
+-                open_batch_mixed_whir_stacked(&mut ps, log_n, witness.clone(), pd, &pc, &claims, &ring);
++                open_batch_mixed_whir_stacked(&mut ps, log_n, Words::copy_of(&witness), pd, &pc, &claims, &ring);
+                 (cm.root, ps.into_proof())
+             };
+             assert_eq!(prove(0), prove(usize::MAX), "log_inv_rate = {log_inv_rate}");
+diff --git a/crates/prover/pcs/src/whir_lanes.rs b/crates/prover/pcs/src/whir_lanes.rs
+index 646aec9..a935cc9 100644
+--- a/crates/prover/pcs/src/whir_lanes.rs
++++ b/crates/prover/pcs/src/whir_lanes.rs
+@@ -14,6 +14,7 @@ use primitives::field::{Acc8, F64, F192, Prod8, msg_lone8_ext, mul_base_splat8};
+ use primitives::multilinear::{eq_table, interp};
+ use std::mem::MaybeUninit;
+ 
++use crate::ntt::Words;
+ use crate::stack_open::Terms;
+ use crate::whir::{InitialBasis, SumcheckMessage};
+ 
+@@ -71,7 +72,7 @@ fn fold_lanes(stack: &[F64], lane_block: usize, weights: &[F192]) -> Vec<F192> {
+ 
+ pub(crate) struct LaneRounds {
+     /// The committed lanes, read by the projection and the last fold.
+-    stack: Vec<F64>,
++    stack: Words,
+     lane_block: usize,
+     terms: Terms,
+     n_terms: usize,
+@@ -83,7 +84,7 @@ pub(crate) struct LaneRounds {
+ }
+ 
+ impl LaneRounds {
+-    pub(crate) fn new(stack: Vec<F64>, basis: InitialBasis, lane_block: usize) -> Self {
++    pub(crate) fn new(stack: Words, basis: InitialBasis, lane_block: usize) -> Self {
+         let InitialBasis { a, mut terms } = basis;
+         let n_terms = terms.n_terms();
+         assert!(lane_block > 0 && stack.len().is_multiple_of(lane_block));
+@@ -129,11 +130,11 @@ impl LaneRounds {
+     }
+ 
+     /// The folded lane and its weight once the rounds are done, and the stack if `keep_stack`.
+-    pub(crate) fn finish(self, keep_stack: bool) -> (Vec<F192>, Vec<F192>, Vec<F64>) {
++    pub(crate) fn finish(self, keep_stack: bool) -> (Vec<F192>, Vec<F192>, Words) {
+         assert_eq!(self.a.len(), self.n_terms, "the rounds fold every lane");
+         let w = tracing::info_span!("Lift").in_scope(|| self.terms.lift(&self.a));
+         let weights = eq_table(&self.rs);
+         let f = tracing::info_span!("Fold lanes").in_scope(|| fold_lanes(&self.stack, self.lane_block, &weights));
+-        (f, w, if keep_stack { self.stack } else { Vec::new() })
++        (f, w, if keep_stack { self.stack } else { Words::default() })
+     }
+ }

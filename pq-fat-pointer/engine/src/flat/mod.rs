@@ -266,11 +266,12 @@ fn zeroed_words(words: usize) -> Vec<F64> {
 
 // Each element is a complete group of eight rows of a single strip.
 // The stride is a multiple of 1024, including for the smallest instance.
-fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result<Vec<F64>> {
+fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result<pcs::Words> {
     witness_with(active, stride, |k| &calls[k / CALLS][k % CALLS])
 }
 
 type Tile = [[F64; 64]; 8];
+const TILE_WORDS: usize = 8 * 64;
 
 // Each invocation needs three tiles and the compression trace. Keep
 // those out of the recursive iterator frames even in release-lto.
@@ -279,7 +280,7 @@ fn fill_tile<'a>(
     i: usize,
     active: usize,
     call: &impl Fn(usize) -> &'a Call,
-    [a, b, c]: [&mut std::mem::MaybeUninit<Tile>; 3],
+    [a, b, c]: [&mut [std::mem::MaybeUninit<F64>; TILE_WORDS]; 3],
 ) -> Result<()> {
     let first = 8 * i;
     let n = active.saturating_sub(first).min(8);
@@ -299,42 +300,50 @@ fn fill_tile<'a>(
             strip[n..].fill([0; 64]);
         }
     }
-    let words = primitives::cast_slice::<_, Tile>(&strips);
-    a.write(words[0]);
-    b.write(words[1]);
-    c.write(words[2]);
+    let words = primitives::cast_slice::<_, [F64; TILE_WORDS]>(&strips);
+    a.write_copy_of_slice(&words[0]);
+    b.write_copy_of_slice(&words[1]);
+    c.write_copy_of_slice(&words[2]);
     Ok(())
 }
 
+// The stack lives in a page-aligned buffer the GPU can read without a copy.
 fn witness_with<'a>(
     active: usize,
     stride: usize,
     call: impl Fn(usize) -> &'a Call + Sync,
-) -> Result<Vec<F64>> {
+) -> Result<pcs::Words> {
     assert!(stride.is_multiple_of(8) && active <= stride);
     let tiles = stride / 8;
-    let mut storage = primitives::uninit_vec::<Tile>(3 * tiles);
-    let bytes = storage.len() * size_of::<Tile>();
-    if PREFAULT && (ZEROED_BYTES..=(256 << 20)).contains(&bytes) {
-        storage
-            .par_chunks_mut((2 << 20) / size_of::<Tile>())
-            .for_each(|region| {
-                region[0].write([[F64::ZERO; 64]; 8]);
-            });
+    // Only the GPU sumcheck experiment reads the stack from the GPU.
+    #[cfg(target_os = "macos")]
+    let shared = crosslink_metal::sumcheck::plane_share() > 0.0;
+    #[cfg(not(target_os = "macos"))]
+    let shared = false;
+    // SAFETY: the three equal disjoint slices of tiles cover the words. Every
+    // successful iteration writes one complete tile to each slice, including
+    // zero padding. An error leaves the storage unread and freed.
+    unsafe {
+        pcs::Words::try_filled_with(3 * tiles * TILE_WORDS, shared, |words| {
+            let (storage, rest) = words.as_chunks_mut::<TILE_WORDS>();
+            debug_assert!(rest.is_empty());
+            let bytes = storage.len() * size_of::<Tile>();
+            if PREFAULT && (ZEROED_BYTES..=(256 << 20)).contains(&bytes) {
+                storage
+                    .par_chunks_mut((2 << 20) / size_of::<Tile>())
+                    .for_each(|region| {
+                        region[0][0].write(F64::ZERO);
+                    });
+            }
+            let (a, bc) = storage.split_at_mut(tiles);
+            let (b, c) = bc.split_at_mut(tiles);
+            a.par_iter_mut()
+                .zip_eq(b)
+                .zip_eq(c)
+                .enumerate()
+                .try_for_each(|(i, ((a, b), c))| fill_tile(i, active, &call, [a, b, c]))
+        })
     }
-    let (a, bc) = storage.split_at_mut(tiles);
-    let (b, c) = bc.split_at_mut(tiles);
-    a.par_iter_mut()
-        .zip_eq(b)
-        .zip_eq(c)
-        .enumerate()
-        .try_for_each(|(i, ((a, b), c))| fill_tile(i, active, &call, [a, b, c]))?;
-    // SAFETY: the three equal disjoint slices cover storage. Every successful
-    // iteration writes one complete Tile to each slice, including zero padding.
-    // An error or panic drops the MaybeUninit storage before this conversion.
-    Ok(unsafe { primitives::assume_init_vec(storage) }
-        .into_flattened()
-        .into_flattened())
 }
 
 fn prove_calls(
@@ -443,7 +452,7 @@ fn prove_stack(
     iv: Digest,
     seed: Digest,
     rate: usize,
-    stack: Vec<F64>,
+    stack: pcs::Words,
     proof: &mut Vec<u8>,
     workspace: Option<&mut Workspace>,
     start: Instant,
@@ -475,7 +484,7 @@ fn prove_stack(
     };
     let committed = start.elapsed();
     mark("commit", &mut cpu, &mut wall);
-    let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
+    let strips = primitives::cast_slice::<_, [u64; 64]>(&stack[..]);
     let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
     let mut local = Workspace::default();
     let workspace = workspace.unwrap_or(&mut local);
@@ -651,7 +660,7 @@ mod tests {
             let active = count * CALLS;
             let stride = stack_shape(active).committed_len() / 192;
             let stack = witness_stack(&calls, active, stride)?;
-            let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
+            let strips = primitives::cast_slice::<_, [u64; 64]>(&stack[..]);
             assert_eq!(strips.len(), 3 * stride);
             for (i, call) in calls.iter().flatten().take(active).enumerate() {
                 let row = engine::try_witness(call).unwrap();
