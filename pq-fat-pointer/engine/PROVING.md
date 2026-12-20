@@ -6,78 +6,80 @@ with 2,048 signatures in total. The verifier checks each vote, its roster
 commitment, its signer bitmap and its stake quorum. The prover uses the
 [v3 BLAKE3 protocol](BLAKE3.md), profile 1, on both hosts.
 
-## Borrowed BLAKE3 words and parallel block copies
+## Native verifier arithmetic and grouped wiring
 
-The reference is `d4fa0fce`. The measured build is `974ad96b`.
+The reference is `739a7ff7`. The measured build is `d14e53b1`.
 Each workload used 24 fresh processes per build on Intel and 12 on Apple. The
 percentage is the reduction in median proving time on the same runner.
 The wall, verification and peak memory figures describe the measured build.
 
 | Workload | Reference | Proving | Saved | Faster pairs | Wall | Separate verify | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Intel flat](measurements/borrowed-words/x64-flat.csv) | 1.49615 s | **1.49450 s** | 0.11% | 13/24 | 1.5314 s | 9.059 ms | 4.356 GiB |
-| [Intel merge](measurements/borrowed-words/x64-merge.csv) | 74.9580 ms | **71.7900 ms** | 4.23% | 16/24 | 89.383 ms | 14.459 ms | 215.8 MiB |
-| [Apple flat](measurements/borrowed-words/m4-flat.csv) | 1.49510 s | **1.46395 s** | 2.08% | 9/12 | 1.5029 s | 4.694 ms | 4.225 GiB |
-| [Apple merge](measurements/borrowed-words/m4-merge.csv) | 55.3915 ms | **54.6665 ms** | 1.31% | 12/12 | 67.627 ms | 8.505 ms | 153.3 MiB |
+| [Intel flat](measurements/native-field/x64-flat.csv) | 1.50630 s | **1.50320 s** | 0.21% | 14/24 | 1.5356 s | 7.343 ms | 4.354 GiB |
+| [Intel merge](measurements/native-field/x64-merge.csv) | 73.5750 ms | **69.2115 ms** | 5.93% | 21/24 | 84.798 ms | 11.491 ms | 216.9 MiB |
+| [Apple flat](measurements/native-field/m4-flat.csv) | 1.48320 s | **1.47865 s** | 0.31% | 7/12 | 1.5218 s | 4.011 ms | 4.228 GiB |
+| [Apple merge](measurements/native-field/m4-merge.csv) | 55.6520 ms | **55.1080 ms** | 0.98% | 8/12 | 67.718 ms | 7.672 ms | 153.3 MiB |
 
 ### What changed
 
-A word in the dense [BLAKE3 circuit](../native-blake3/src/circuit.rs)
-contains 32 extension-field elements and occupies 768 bytes. Each of
-the seven rounds now borrows its inputs and permutes references to the
-message words. The [sumcheck](../native-blake3/src/sumcheck.rs) copies
-the active rows in parallel at the block boundary, preserving the order
-required for the opening. The round schedule, proof format and verifier
-equations stay the same.
+The [host verifier](host-clmul.patch) uses PCLMULQDQ or PMULL for
+carry-less multiplication on targets that enable those instructions.
+The extension field, reduction polynomial, proof encoding and checks
+are unchanged. This also speeds up the two child checks inside a
+recursive proof. The [agreement tests](tests/host_products.rs) cover
+all 4,096 monomial pairs, edge values and 4,096 deterministic extension
+products. They ran on both machines and also ran with the portable
+implementation on Intel.
 
-CircleCI compared `fb246d20` and `d1fcffe7` on one virtual M4 Pro.
-Apple flat proving improved by 2.08% using the two medians and 1.36%
-using the median of pairwise changes. The candidate won 9 of 12 pairs.
-The median BLAKE3 stage fell from 721.0 to 692.9 ms. The sample
-coefficients of variation were 1.45% for candidate flat times and
-0.53% for merges. All 12 merges were faster. The Intel flat median
-changed by 0.11%, too little to distinguish from normal timing variation.
+The [wiring prover](src/flat/links.rs) now computes the contribution
+of a low row without a high partner while the row is still in cache.
+[GroupedWiring.split_first_round](../formal/GroupedWiring.lean) proves
+the same sum belongs in both coefficients. Rust compares the resulting
+transcript to the dense 18-column calculation, including partial batches.
+The wiring stage fell from 89.35 to 82.25 ms on Intel and from 17.50
+to 16.95 ms on Apple. The changes in overall flat proving time are
+too small to distinguish from run-to-run variation.
 
-### Order control and independent confirmation
+### Replication and verification
 
-The first 12 Intel pairs gave 1.48460 and 1.47830 s for flat proofs
-and 73.2560 and 70.9215 ms for merges. Swapping the executable names
-gave 1.50420 and 1.51415 s for [flat proofs](measurements/borrowed-words/x64-swapped-flat.csv)
-and 75.2640 and 73.9710 ms for [merges](measurements/borrowed-words/x64-swapped-merge.csv)
-in the same build order. The checker matches the
-[executable digests](measurements/borrowed-words/x64-swapped-host.txt)
-before pooling all 24 pairs. In the swapped files, `reference` denotes
-the candidate.
+On Intel, the first 12 pairs gave 72.223 and 69.188 ms for merging.
+[Swapping executable names](measurements/native-field/x64-swapped-merge.csv)
+gave 74.559 and 69.375 ms in the same build order. The checker matches
+the [executable digests](measurements/native-field/x64-swapped-host.txt)
+before pooling. In the swapped files, `reference` denotes the candidate.
+The median pairwise merge improvement was 5.13%. The preparation stage,
+which includes both child checks, fell from 14.4505 to 12.2600 ms.
 
-The headline merge comparison uses those 24 pairs. Because the two series
-differed, we also ran [80 separate Intel pairs](measurements/borrowed-words/x64-merge-confirm.csv)
-under the same memory limit. They gave medians of 73.5830 and 71.1305 ms,
-a 3.33% reduction with 50 wins. The median pairwise reduction was 2.70%.
-This file numbers trials and positions from zero. The first executable
-cycles through reference, candidate, candidate, reference. `reference4`
-and `refs5` are the same two binaries as `reference` and `blake3` in
-the primary series. Times are milliseconds, RSS is KiB and `sha` is
-the parent proof digest. Each certificate matched the reference bytes
-and passed the separate [v3 verifier](measurements/arm-bytes/x64-host.txt)
-identified there as `blake3`. These runs remain separate from the
-headline figures.
+CircleCI compared `d1fcffe7` and `70ff9e88` on the same virtual M4 Pro.
+Candidate times had sample coefficients of variation of 1.73% for flat
+proofs and 1.38% for merges. The change in Apple merge time was under
+1%. Both workloads verified faster in all 12 Apple pairs.
 
-Earlier measurements include [grouped keys](measurements/grouped-keys/),
-[parallel trees](measurements/parallel-trees/), [Intel columns](measurements/columns/)
-and [Apple byte tables](measurements/arm-bytes/). Compare builds on the
-same runner because host speed varies between sessions.
+| Separate verification | Reference | Measured | Time saved |
+| --- | ---: | ---: | ---: |
+| Intel flat | 8.744 ms | 7.343 ms | 16.02% |
+| Intel merge | 13.776 ms | 11.491 ms | 16.59% |
+| Apple flat | 4.6615 ms | 4.011 ms | 13.95% |
+| Apple merge | 8.5745 ms | 7.672 ms | 10.53% |
+
+Earlier series include [borrowed words](measurements/borrowed-words/),
+[grouped keys](measurements/grouped-keys/), [parallel trees](measurements/parallel-trees/),
+[Intel columns](measurements/columns/) and [Apple byte tables](measurements/arm-bytes/).
+Use the paired builds within each series to account for host speed variation.
+
+### Proof size and deadline
 
 All 36 measured flat processes finished within five seconds. The slowest
-wall times were 1.602 s on Intel and 1.555 s on Apple.
+wall times were 1.566 s on Intel and 1.566 s on Apple.
 The proofs were **445,680 bytes** for height 10 and **445,264 bytes** for
 height 11. The ordered parent was **462,498 bytes**. Every output matched
 the [v3 reference](measurements/blake3/full.sha256) byte for byte.
 
 ## Measurement scope
 
-The [Intel Core i7-13700HX](measurements/borrowed-words/x64-host.txt) ran in a Linux
+The [Intel Core i7-13700HX](measurements/native-field/x64-host.txt) ran in a Linux
 guest with 16 virtual CPUs and an 8 GiB process address-space limit.
-[CircleCI](measurements/borrowed-words/m4-host.txt) reported an Apple M4 Pro (Virtual)
+[CircleCI](measurements/native-field/m4-host.txt) reported an Apple M4 Pro (Virtual)
 with six virtual CPUs and 28 GiB of memory. The harness checked peak RSS
 on macOS. Each host used one runner for both builds. The Apple benchmark
 commit adds the temporary job definition to the tested prover sources.
@@ -94,7 +96,7 @@ measure two specific votes. They cannot establish worst-case latency.
 ## Check or reproduce
 
 From `pq-fat-pointer/engine`, run
-`python3 check-blake3.py --paired measurements/borrowed-words --pool-swapped` to validate the logs
+`python3 check-blake3.py --paired measurements/native-field --pool-swapped` to validate the logs
 and recalculate the medians. The original v3 rollout data remain available
 with `python3 check-blake3.py`. To rebuild the two versions from a full
 checkout with Bash, Rust, Python 3.10+ and GNU or BSD time, run the following.
@@ -104,8 +106,8 @@ set -euo pipefail
 tmp=$(mktemp -d)
 export RUST_MIN_STACK=8388608
 for name in reference blake3; do
-    rev=d4fa0fce
-    if [ "$name" = blake3 ]; then rev=974ad96b; fi
+    rev=739a7ff7
+    if [ "$name" = blake3 ]; then rev=d14e53b1; fi
     git worktree add --detach "$tmp/src-$name" "$rev"
     (cd "$tmp/src-$name/pq-fat-pointer/engine"
      ./setup.sh
@@ -137,5 +139,5 @@ printf 'Benchmark logs and proofs are in %s\n' "$tmp"
 
 The [formal check](../formal/README.md) uses official Lean 4.35.0 for the
 fresh source build, local kernel replay, import replay and executable
-agreement tests. The axiom audit covers 2,443 declarations across 39 modules.
+agreement tests. The axiom audit covers 2,444 declarations across 39 modules.
 The [security notes](../formal/SECURITY.md) describe the remaining gaps.

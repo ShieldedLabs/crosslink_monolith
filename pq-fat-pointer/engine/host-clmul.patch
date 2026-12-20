@@ -1,0 +1,58 @@
+--- a/crates/verifier/Cargo.toml
++++ b/crates/verifier/Cargo.toml
+@@ -10,3 +10,8 @@
+
+ [dependencies]
+ proof-hash = { package = "crosslink-proof-hash", path = "../../../proof-hash" }
++
++[dependencies.host-clmul]
++package = "crosslink-host-clmul"
++path = "../../../host-clmul"
++optional = true
+--- a/crates/verifier/src/field.rs
++++ b/crates/verifier/src/field.rs
+@@ -48,8 +48,27 @@
+     lo ^ v ^ (v << 1) ^ (v << 3) ^ (v << 4)
+ }
+
+-const fn base_mul(left: u64, right: u64) -> u64 {
+-    reduce(clmul(left, right))
++// Keep the portable const product public for callers and agreement tests.
++#[cfg(all(
++    feature = "host-clmul",
++    any(
++        all(target_arch = "x86_64", target_feature = "pclmulqdq"),
++        all(target_arch = "aarch64", target_feature = "aes")
++    )
++))]
++use host_clmul::product;
++#[cfg(not(all(
++    feature = "host-clmul",
++    any(
++        all(target_arch = "x86_64", target_feature = "pclmulqdq"),
++        all(target_arch = "aarch64", target_feature = "aes")
++    )
++)))]
++use clmul as product;
++
++#[inline]
++fn base_mul(left: u64, right: u64) -> u64 {
++    reduce(product(left, right))
+ }
+
+ /// GF(2^64) = F2\[x\]/(x^64 + x^4 + x^3 + x + 1)
+@@ -199,10 +218,10 @@
+     /// limbs.
+     fn mul(self, rhs: Self) -> Self {
+         let (a, b) = (self, rhs);
+-        let (p0, p1, p2) = (clmul(a.c0, b.c0), clmul(a.c1, b.c1), clmul(a.c2, b.c2));
+-        let e1 = clmul(a.c0 ^ a.c1, b.c0 ^ b.c1) ^ p0 ^ p1;
+-        let e2 = clmul(a.c0 ^ a.c2, b.c0 ^ b.c2) ^ p0 ^ p2 ^ p1;
+-        let e3 = clmul(a.c1 ^ a.c2, b.c1 ^ b.c2) ^ p1 ^ p2;
++        let (p0, p1, p2) = (product(a.c0, b.c0), product(a.c1, b.c1), product(a.c2, b.c2));
++        let e1 = product(a.c0 ^ a.c1, b.c0 ^ b.c1) ^ p0 ^ p1;
++        let e2 = product(a.c0 ^ a.c2, b.c0 ^ b.c2) ^ p0 ^ p2 ^ p1;
++        let e3 = product(a.c1 ^ a.c2, b.c1 ^ b.c2) ^ p1 ^ p2;
+         Self::new(reduce(p0 ^ e3), reduce(e1 ^ e3 ^ p2), reduce(e2 ^ p2))
+     }
+ }

@@ -16,6 +16,22 @@ cargo build --locked --profile release-lto --bin crosslink-engine
 target/release-lto/crosslink-engine flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
 ```
 
+## Host field arithmetic
+
+The default `host-products` feature uses PCLMULQDQ on x86-64 or PMULL
+on AArch64 when enabled by the compilation target. Both compute the
+same carry-less product used to verify WHIR and to check the children
+of a merge. The verifier keeps its original field reduction and its
+ban on unsafe code. The [two intrinsics](host-clmul/src/lib.rs) live
+in a separate dependency. Other targets use the portable verifier.
+Build with `--no-default-features` to select the portable verifier on
+the same CPU. This switch leaves the prover's SIMD settings unchanged.
+
+```sh
+cargo test --locked --release --test host_products
+cargo test --locked --release --no-default-features --test host_products
+```
+
 ## Optional VM experiment
 
 The rest of this document describes the eight-seat `vm-prototype`
@@ -43,9 +59,11 @@ into the ignored `upstream/` directory. It applies the [execution patch](leanvm.
 [reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch),
 the [ARM64 NEON transpose](arm-bitfold.patch), [ARM64 encoding changes](arm-whir.patch)
 and [NEON rotations on CPUs without SHA3](arm-keccak.patch).
-The [BLAKE3 patch](blake3-whir.patch) runs last. It switches WHIR and the
+The [BLAKE3 patch](blake3-whir.patch) switches WHIR and the
 transcript to the [shared hash library](proof-hash/src/lib.rs) and
 exposes the verifier's deferred row checks for the recursive circuit.
+The [host multiplication patch](host-clmul.patch) adds an optional
+hardware path to the verifier after the BLAKE3 changes.
 See [ARM64 benchmarks](ARM64.md).
 Rerun `./setup.sh` after updating
 the branch to bring an existing checkout up to date.

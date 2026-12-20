@@ -104,7 +104,9 @@ the cost of replacing ideal challenges with a hash transcript.
   guard and the prover's two additional bitmask checks. `input_weight`
   derives the coefficient from the guard and `mask_eq` checks the exact
   grouping of the input columns. The model keeps all four dense output
-  coefficients. `grouped_rounds_match_every_dense_message` compares the
+  coefficients. `split_first_round` proves that low rows with a zero high
+  partner contribute the same sum to both first-round coefficients.
+  `grouped_rounds_match_every_dense_message` compares the
   Rust source accumulation and folded transcript with an independent dense
   evaluation of the shared schedule.
 * [Folds.complete](Folds.lean) covers the honest high-coordinate-first

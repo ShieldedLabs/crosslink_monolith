@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["host-products"]
+host-products = ["verifier/host-clmul"]
 # Historical eight-seat guest experiment. The default CLI only has flat and merge.
 vm-prototype = []
 
