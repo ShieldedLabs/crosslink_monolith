@@ -62,4 +62,12 @@ def check (statement proof : List UInt8) : Option Nat :=
     else none
   else none
 
+/-- Split an admitted proof into the ordered roster, opaque hints and
+    exact remainder. Take the hints after removing the roster. -/
+def admit (s p : List UInt8) :
+    Option (List UInt8 × List UInt8 × List UInt8) :=
+  (check s p).map fun used =>
+    let width := 52 * little ((s.drop 76).take 2)
+    (p.take width, (p.drop width).take (used - width), p.drop used)
+
 end RosterReference

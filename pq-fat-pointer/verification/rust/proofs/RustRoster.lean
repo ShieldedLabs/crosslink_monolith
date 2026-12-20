@@ -262,4 +262,21 @@ def prefix_len
                 else ok 0#usize
       else ok 0#usize
 
+/-- [rust_roster::admit]:
+    Source: 'src/lib.rs', lines 128:0-136:1
+    Visibility: public -/
+def admit
+  (statement : Slice Std.U8) (proof : Slice Std.U8) :
+  Result (Option ((Slice Std.U8) × (Slice Std.U8) × (Slice Std.U8)))
+  := do
+  let used ← prefix_len statement proof
+  if used = 0#usize
+  then ok none
+  else
+    let («prefix», body) ← core.slice.Slice.split_at proof used
+    let i ← u16_at statement 76#usize
+    let i1 ← 52#usize * i
+    let (roster, hints) ← core.slice.Slice.split_at «prefix» i1
+    ok (some (roster, hints, body))
+
 end RustRoster

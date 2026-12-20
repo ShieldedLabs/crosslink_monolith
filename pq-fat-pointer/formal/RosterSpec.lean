@@ -73,4 +73,10 @@ theorem le_injective {a b : List UInt8} (h : a.length = b.length) :
       have keys : x = y := UInt8.toNat_inj.mp (by omega)
       rw [keys, ih (by simpa using h) (by omega)]
 
+/-- The input is the concatenation of the three regions. The prefix
+    ends after one entire hint for each selected roster position. -/
+def Parts (s p rows hints body : List UInt8) : Prop :=
+  Admits s p (rows.length + hints.length) ∧
+  rows.length = 52 * (input s p).seats ∧ p = rows ++ hints ++ body
+
 end RosterSpec

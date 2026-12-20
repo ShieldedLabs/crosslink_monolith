@@ -259,4 +259,68 @@ theorem execute_correct (s p : List UInt8) (hs : s.length ≤ Usize.max)
   | vis i k => simp at done
   | div => simp at done
 
+/-- The two outer cases distinguish a normal rejection from the three
+    byte sequences returned by the Rust admission function. -/
+def readParts : Option (Slice U8 × Slice U8 × Slice U8) →
+    Option (List UInt8 × List UInt8 × List UInt8)
+  | none => none
+  | some (rows, hints, body) => some (bytes rows, bytes hints, bytes body)
+
+def partition (s p : List UInt8) (used : Nat) :
+    Option (List UInt8 × List UInt8 × List UInt8) :=
+  if used = 0 then none else
+    let width := 52 * u16 s 76
+    some ((p.take used).take width, (p.take used).drop width, p.drop used)
+
+/-- A correct offset is sufficient to justify both Rust slice operations.
+    The proof gives their exact contents, including an empty proof body. -/
+theorem admit_spec (s p : Slice U8) :
+    RustRoster.admit s p ⦃ out =>
+      ∃ k, (∀ j : Nat, Admits (bytes s) (bytes p) j ↔ k = j ∧ 0 < j) ∧
+        readParts out = partition (bytes s) (bytes p) k ⦄ := by
+  unfold RustRoster.admit
+  apply spec_bind (prefix_len_spec s p)
+  intro used right
+  split
+  · have eq : used.val = 0 := by scalar_tac
+    rw [spec_ok]
+    exact ⟨used.val, right, by simp [partition, readParts, eq]⟩
+  have pos : 0 < used.val := by scalar_tac
+  obtain ⟨hs, _, _, _, _, hn, _, _, _, _, eq, fits⟩ :=
+    (right _).mpr ⟨rfl, pos⟩
+  rw [bytes_length] at hs fits
+  step as ⟨part, body, plen, _, first, last⟩
+  apply spec_bind (u16_at_spec s 76#usize (by scalar_tac))
+  intro i hi
+  have size : i.val = u16 (bytes s) 76 := by simpa using hi
+  step as ⟨width, product⟩
+  have cut : width.val = 52 * u16 (bytes s) 76 := by scalar_tac
+  step as ⟨rows, hints, _, _, front, back⟩
+  refine ⟨used.val, right, ?_⟩
+  simp only [readParts, partition, Nat.ne_of_gt pos, ↓reduceIte, bytes, front, back,
+    first, last, cut, List.map_take, List.map_drop]
+
+/-- The outer option records whether the translation returned normally.
+    Rejection is `some none`, never an interpreter failure. -/
+def executeParts (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    Option (Option (List UInt8 × List UInt8 × List UInt8)) :=
+  match Aeneas.Std.Result.match (RustRoster.admit (packedSlice s hs) (packedSlice p hp)) with
+  | .ok result => some (readParts result)
+  | _ => none
+
+theorem executeParts_correct (s p : List UInt8) (hs : s.length ≤ Usize.max)
+    (hp : p.length ≤ Usize.max) :
+    ∃ k, executeParts s p hs hp = some (partition s p k) ∧
+      ∀ j : Nat, Admits s p j ↔ k = j ∧ 0 < j := by
+  have done := admit_spec (asSlice s hs) (asSlice p hp)
+  simp only [bytes_asSlice] at done
+  rw [executeParts, packed_eq, packed_eq]
+  generalize RustRoster.admit (asSlice s hs) (asSlice p hp) = res at *
+  cases res using Result.cases with
+  | ret r =>
+    obtain ⟨k, good, out⟩ := (spec_ok r).mp done
+    exact ⟨k, by simp [out], good⟩
+  | vis i k => simp at done
+  | div => simp at done
+
 end RustPilot

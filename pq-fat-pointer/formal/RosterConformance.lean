@@ -166,4 +166,45 @@ theorem check_none_iff (statement proof : List UInt8) :
     check statement proof = none ↔ ¬ ∃ used, Admits statement proof used := by
   simp only [Option.eq_none_iff_forall_not_mem, Option.mem_def, check_iff, not_exists]
 
+theorem roster_width (s : List UInt8) :
+    little ((s.drop 76).take 2) = read s 76 2 := little_eq _
+
+/-- A split uses exactly the original bytes without inserting, dropping
+    or reordering any region. -/
+theorem admit_iff (s p rows hints body : List UInt8) :
+    admit s p = some (rows, hints, body) ↔ Parts s p rows hints body := by
+  have width : little ((s.drop 76).take 2) = (input s p).seats := roster_width s
+  rw [admit, width, Option.map_eq_some_iff]
+  constructor
+  · rintro ⟨k, ok, eq⟩
+    have valid := (check_iff ..).mp ok
+    let n := 52 * (input s p).seats
+    have bound : n ≤ k := by
+      unfold n
+      exact valid.2.2.2.1.symm ▸ Nat.le_add_right _ _
+    have fit := valid.2.2.2.2
+    have lhs : (p.take n).length = n := by rw [List.length_take]; omega
+    have rhs : ((p.drop n).take (k - n)).length = k - n := by
+      rw [List.length_take, List.length_drop]
+      omega
+    have restore : p = p.take n ++ (p.drop n).take (k-n) ++ p.drop k := by
+      conv => rhs; rw [List.append_assoc]
+      have drop : p.drop k = (p.drop n).drop (k-n) := by
+        rw [List.drop_drop, Nat.add_sub_of_le bound]
+      rw [drop, List.take_append_drop, List.take_append_drop]
+    change (p.take n, (p.drop n).take (k-n), p.drop k) = (rows, hints, body) at eq
+    obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj eq |>.imp_right Prod.mk.inj
+    refine ⟨?_, lhs, restore⟩
+    rwa [lhs, rhs, Nat.add_sub_of_le bound]
+  · rintro ⟨valid, n, same⟩
+    refine ⟨_, (check_iff ..).mpr valid, ?_⟩
+    dsimp only
+    rw [← n, same, Nat.add_sub_cancel_left]
+    rw [← List.length_append, List.drop_left, List.append_assoc,
+        List.take_left, List.drop_left, List.take_left]
+
+theorem admit_none_iff (s p : List UInt8) :
+    admit s p = none ↔ ¬ ∃ k, Admits s p k := by
+  rw [admit, Option.map_eq_none_iff, check_none_iff]
+
 end RosterReference

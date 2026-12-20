@@ -116,4 +116,84 @@ theorem execute_agrees (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.
     exact congrArg some zero
   | some k => exact congrArg some ((same k).mp h).1
 
+/-- Compare the two ways of splitting the proof. The independent reader
+    removes the roster first. The Rust pilot separates the body first. -/
+theorem parts_eq (s p : List UInt8) (k : Nat)
+    (ok : ∀ j : Nat, Pilot.Admits s p j ↔ k = j ∧ 0 < j) :
+    RustPilot.partition s p k = RosterReference.admit s p := by
+  have lengths : ∀ j, RosterReference.check s p = some j ↔ k = j ∧ 0 < j :=
+    fun j => (RosterReference.check_iff ..).trans ((PilotBridge.admits_iff ..).symm.trans (ok j))
+  by_cases zero : k = 0
+  · have no : RosterReference.check s p = none := by
+      rw [Option.eq_none_iff_forall_not_mem]
+      intro n hit
+      have := (lengths n).mp hit
+      omega
+    simp [RustPilot.partition, RosterReference.admit, no, zero]
+  · have pos := Nat.pos_of_ne_zero zero
+    have bound : 52 * Pilot.u16 s 76 ≤ k := by
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, size, _⟩ := (ok k).mpr ⟨rfl, pos⟩
+      omega
+    have hit := (lengths k).mpr ⟨rfl, pos⟩
+    simp only [RustPilot.partition, zero, ↓reduceIte, RosterReference.admit, hit,
+      Option.map_some, RosterReference.roster_width, PilotBridge.read_two]
+    simp only [List.take_take, min_eq_left bound, List.take_drop, Nat.add_sub_of_le bound]
+
+/-- No panic or divergence is an admissible way to reject. For a
+    successful result, compare each returned slice byte for byte. -/
+theorem admit_agrees (s p : List UInt8) (hs : s.length ≤ Usize.max)
+    (hp : p.length ≤ Usize.max) :
+    RustRoster.admit (asSlice s hs) (asSlice p hp) ⦃ out =>
+      RustPilot.readParts out = RosterReference.admit s p ⦄ := by
+  apply spec_mono (RustPilot.admit_spec (asSlice s hs) (asSlice p hp))
+  intro out post
+  simp only [bytes_asSlice] at post
+  obtain ⟨k, ok, same⟩ := post
+  exact same.trans (parts_eq s p k ok)
+
+/-- The Rust translation passes exactly three regions to its caller.
+    Normal rejection excludes every possible admissible prefix. Both
+    directions hold without any assumption of valid statement syntax. -/
+theorem admit_typed (s p : List UInt8) (hs : s.length ≤ Usize.max)
+    (hp : p.length ≤ Usize.max) :
+    RustRoster.admit (asSlice s hs) (asSlice p hp) ⦃ out =>
+      (out = none ↔ ¬ ∃ used, RosterSpec.Admits s p used) ∧
+      ∀ rows hints body : Bytes, RustPilot.readParts out = some (rows, hints, body) ↔
+        ∃ (st : Statement) (r : Roster st),
+          s = st.encode ∧ rows = rosterBytes r ∧ Admissible st r ∧
+          hints.length = 80 * st.signers.card ∧ p = rows ++ hints ++ body ∧
+          p.length ≤ 1048576 ⦄ := by
+  apply spec_mono (admit_agrees s p hs hp)
+  intro out same
+  constructor
+  · rw [← RosterReference.admit_none_iff, ← same]
+    cases out <;> simp [RustPilot.readParts]
+  · intro rows hints body
+    rw [same, RosterReference.admit_iff, parts_iff]
+
+/-- On the direct test adapter, a normal rejection is `some none`. -/
+theorem executeParts_agrees (s p : List UInt8) (hs : s.length ≤ Usize.max)
+    (hp : p.length ≤ Usize.max) :
+    RustPilot.executeParts s p hs hp = some (RosterReference.admit s p) := by
+  obtain ⟨k, returned, ok⟩ := RustPilot.executeParts_correct s p hs hp
+  rw [returned, parts_eq _ _ _ ok]
+
+/-- Both generated functions reduce to normal rejection under an invalid
+    length. This proof uses just the first branches of the generated
+    program. Elapsed time and allocation traces are outside the theorem. -/
+theorem bad_lengths (s p : Slice U8) (bad : s.val.length ≠ 238 ∨ 1048576 < p.val.length) :
+    RustRoster.prefix_len s p = Aeneas.Std.Result.ok 0#usize ∧
+      RustRoster.admit s p = Aeneas.Std.Result.ok none := by
+  have stop : RustRoster.prefix_len s p = Aeneas.Std.Result.ok 0#usize := by
+    unfold RustRoster.prefix_len
+    dsimp only
+    split
+    · rfl
+    split
+    · rfl
+    exfalso
+    scalar_tac
+  refine ⟨stop, ?_⟩
+  simp [RustRoster.admit, stop]
+
 end Admission

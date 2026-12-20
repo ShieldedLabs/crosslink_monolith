@@ -32,3 +32,7 @@ run_cmd do
 #print axioms Admission.execute_agrees
 #print axioms Admission.typed
 #print axioms Admission.on_witness
+#print axioms Admission.admit_agrees
+#print axioms Admission.admit_typed
+#print axioms Admission.executeParts_agrees
+#print axioms Admission.bad_lengths

@@ -54,6 +54,9 @@ defaultTargets = [
   "FlatCopies",
   "FlatMessages",
   "FlatPublic",
+  "FlatAccountability",
+  "FlatComparison",
+  "FlatSimulation",
 ]
 
 [leanOptions]
@@ -334,3 +337,12 @@ name = "FlatMessages"
 
 [[lean_lib]]
 name = "FlatPublic"
+
+[[lean_lib]]
+name = "FlatAccountability"
+
+[[lean_lib]]
+name = "FlatComparison"
+
+[[lean_lib]]
+name = "FlatSimulation"

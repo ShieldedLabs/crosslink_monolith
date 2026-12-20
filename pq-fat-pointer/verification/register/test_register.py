@@ -1,11 +1,14 @@
 """Small deterministic tests of coverage, evidence and review invalidation."""
 from copy import deepcopy
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from . import examples
+from . import anchors, examples
 from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
@@ -15,6 +18,16 @@ from .performance import measurement
 # Synthetic inputs only. These examples are never published by the driver.
 SRC = "3" * 40
 QUESTION = "EX-01"
+
+
+def fixture_git(root: Path, *args: str) -> str:
+    """Prevent inherited Git settings from redirecting test writes elsewhere."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    command = ["git", "--git-dir=" + str(root / ".git"), "--work-tree=" + str(root),
+               "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.devnull, *args]
+    return subprocess.check_output(command, cwd=root, text=True, stderr=subprocess.PIPE, env=env).strip()
 
 
 def item(name, kind, deps=None, proof_deps=None):
@@ -41,7 +54,10 @@ class Register(unittest.TestCase):
                                  "pilotManifest": "b" * 64},
                         "inputs": "0" * 64, "kernel": ["lean"], "fresh": "Replay",
                         "agreement": [], "admission": [], "raw": [], "full": True,
-                        "examplesDigest": "f" * 64}
+                        "examplesDigest": "f" * 64, "rosterTests": 1, "direct": [], "regions": [2, 1],
+                        "screen": [], "placements": [], "compressions": 1, "orderedCalls": 1,
+                        "wires": 1, "corrupted": 1, "sparse": [], "layouts": 1, "traced": 1,
+                        "signing": None}
         self.reviews = {"reviewers": [], "decisions": []}
         self.packet = self.spec["packet"][QUESTION]
 
@@ -63,6 +79,7 @@ class Register(unittest.TestCase):
             "decisions": [
                 {"id": QUESTION, "person": "human", "decision": "reviewed", "date": "2020-01-01",
                  "source": SRC, "meaning": p["meaningHash"], "evidence": p["evidenceHash"],
+                 "release": "2" * 40, "register": "3" * 64,
                  "record": "https://example.org/test", "note": "Regression test only."}]}
 
     def test_review_never_granted_by_run(self):
@@ -70,6 +87,16 @@ class Register(unittest.TestCase):
         self.checked["fresh"] = "different"
         self.assertEqual(self.status()["human"], "pending")
         self.assertEqual(self.reviews["decisions"], [])
+
+    def test_direct_and_slice_tests_are_evidence(self):
+        self.record()
+        old = deepcopy(self.checked)
+        for field in ("regions", "screen", "direct", "placements", "orderedCalls", "signing"):
+            self.checked = deepcopy(old)
+            self.checked[field] = [9, 7]
+            with self.subTest(field=field):
+                p = self.status()
+                self.assertEqual((p["human"], p["reviewedBuild"]), ("reviewed", "changed"))
 
     def test_transitive_change_invalidates(self):
         self.record()
@@ -164,7 +191,8 @@ class Register(unittest.TestCase):
         self.record()
         old = deepcopy(self.reviews)
         for field, val in [("person", "unknown"), ("id", "EX-02"), ("date", "2099-01-01"),
-                           ("source", "HEAD"), ("decision", "approved"), ("note", ""),
+                           ("source", "HEAD"), ("release", "HEAD"), ("register", "x"),
+                           ("decision", "approved"), ("note", ""),
                            ("record", "file:///evidence"), ("meaning", "...")]:
             self.reviews = deepcopy(old)
             self.reviews["decisions"][0][field] = val
@@ -291,7 +319,9 @@ class Register(unittest.TestCase):
     def test_per_case_decisions_must_be_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / examples.FILE
-            rows = [examples.describe("admission", "full", bytes(238), bytes(132), "132"),
+            header = bytearray(238)
+            header[64], header[75], header[76], header[78] = 1, 128, 1, 1
+            rows = [examples.describe("admission", "full", bytes(header), bytes(132), "132"),
                     examples.describe("vote", "short batch", bytes(238), b"", "reject")]
             results = {"Lean": ["132", "reject traced"], "Rust": ["132", "reject"],
                        "Header": ["eligible", "reject"], "Aeneas": ["132", "outside"]}
@@ -299,7 +329,8 @@ class Register(unittest.TestCase):
             original = file.read_bytes()
             digest = sha(file)
             examples.confirm(original, digest)
-            self.assertEqual(examples.parse(original)[1][-1], "yes")
+            self.assertEqual(examples.parse(original)[1][11], "yes")
+            self.assertEqual(examples.parse(original)[0][12:], ["52", "80", "0"])
             with self.assertRaisesRegex(ValueError, "differs from the replay"):
                 examples.confirm(original.replace(b"full", b"new"), digest)
             with self.assertRaises(FileExistsError):
@@ -311,6 +342,11 @@ class Register(unittest.TestCase):
                         original.replace(b"eligible\t132", b"eligible\t133"),
                         original.replace(b"outside", b"reject"),
                         original.replace(b"full", b"=full"),
+                        original.replace(b"52\t80\t0", b"51\t81\t0"),
+                        original.replace(b"52\t80\t0", b"52\t80\t1"),
+                        original.replace(b"52\t80\t0", b"-\t-\t-"),
+                        original.replace(b"52\t80\t0", b"52\t80\t00"),
+                        original.replace(b"-\t-\t-", b"52\t80\t0"),
                         original + original.removeprefix(examples.HEADER.encode())):
                 with self.assertRaises(ValueError):
                     examples.parse(bad)
@@ -403,14 +439,13 @@ class PatchedCheckout(unittest.TestCase):
             upstream.mkdir()
 
             def git(*args):
-                return subprocess.check_output(["git", *args], cwd=upstream, text=True).strip()
+                return fixture_git(upstream, *args)
 
             git("init", "--quiet")
             code = upstream / "file.rs"
             code.write_text("old\n")
             git("add", "file.rs")
-            git("-c", "user.name=Test", "-c", "user.email=review@example.org",
-                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test")
+            git("commit", "--quiet", "-m", "test")
             code.write_text("patched\n")
             (upstream.parent / "model.patch").write_text(git("diff") + "\n")
             git("add", "file.rs")
@@ -428,6 +463,94 @@ class PatchedCheckout(unittest.TestCase):
             (upstream / "extra.rs").write_text("unapproved\n")
             with self.assertRaisesRegex(ValueError, "Local leanVM"):
                 patched_tree(upstream, base)
+
+
+class DecisionEvidence(unittest.TestCase):
+    """Only disposable objects are committed. No approval data touches the real repository."""
+
+    def git(self, *args):
+        return fixture_git(self.root, *args)
+
+    def commit(self, label):
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", label)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.files = self.root / anchors.FOLDER
+        self.files.mkdir(parents=True)
+        self.git("init", "--quiet", "--object-format=sha1")
+        example = self.files / "examples.tsv"
+        example.write_text("fixture\n")
+        self.source = self.commit("test sources")
+        self.report = {
+            "version": 1, "source": self.source,
+            "checked": {"revision": self.source, "full": True, "fresh": "Replay",
+                        "examplesDigest": sha(example)},
+            "packets": {QUESTION: {"meaningHash": "5"*64, "evidenceHash": "6"*64}},
+        }
+        self.lock = self.files / "register.json"
+        self.lock.write_text(json.dumps(self.report) + "\n")
+        self.revision = self.commit("test register")
+        snapshot = anchors.release(self.revision, self.root)
+        self.item = dict(anchors.coordinates(QUESTION, self.revision, snapshot), id=QUESTION)
+
+    def test_exact_snapshot_survives_later_source_edits(self):
+        self.assertEqual(self.item["register"], sha(self.lock))
+        self.lock.write_text("new work\n")
+        self.commit("new work")
+        anchors.verify([self.item], self.root)
+        with self.assertRaisesRegex(ValueError, "absent"):
+            anchors.verify([dict(self.item, id="EX-02")], self.root)
+
+    def test_fixture_ignores_inherited_git_targets(self):
+        with tempfile.TemporaryDirectory() as name:
+            foreign = Path(name)
+            fixture_git(foreign, "init", "--quiet")
+            (foreign / "private").write_text("unrelated")
+            state = {"GIT_DIR": str(foreign / ".git"), "GIT_WORK_TREE": name,
+                     "GIT_INDEX_FILE": str(foreign / "index")}
+            with patch.dict(os.environ, state):
+                (self.root / "only-here").write_text("local fixture")
+                self.commit("isolated change")
+            self.assertEqual(self.git("show", "HEAD:only-here"), "local fixture")
+            self.assertFalse((foreign / "index").exists())
+            self.assertFalse(fixture_git(foreign, "ls-files"))
+            self.assertFalse(fixture_git(foreign, "for-each-ref"))
+
+    def test_every_field_is_bound(self):
+        for field in ("meaning", "evidence", "source", "register", "release"):
+            bad = dict(self.item)
+            bad[field] = "a" * len(bad[field])
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                anchors.verify([bad], self.root)
+        with self.assertRaisesRegex(ValueError, "full review revision"):
+            anchors.release("HEAD", self.root)
+
+    def test_unrelated_review_commit(self):
+        self.git("checkout", "-q", "--detach", self.source)
+        with self.assertRaisesRegex(ValueError, "unrelated revision"):
+            anchors.verify([self.item], self.root)
+
+    def test_review_cannot_name_a_partial_release(self):
+        for key, value in [("full", False), ("fresh", "skipped"), ("revision", "9"*40),
+                           ("examplesDigest", "9"*64)]:
+            draft = deepcopy(self.report)
+            draft["checked"][key] = value
+            self.lock.write_text(json.dumps(draft))
+            new = self.commit("incomplete check")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                anchors.release(new, self.root)
+
+    def test_wrong_fixture_rejected_even_with_unmodified_register(self):
+        (self.files / "examples.tsv").write_text("replacement\n")
+        rev = self.commit("mismatched example")
+        self.assertEqual(sha(self.lock), self.item["register"])
+        with self.assertRaisesRegex(ValueError, "examples"):
+            anchors.release(rev, self.root)
 
 
 if __name__ == "__main__":

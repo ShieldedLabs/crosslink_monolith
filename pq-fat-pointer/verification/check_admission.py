@@ -92,6 +92,21 @@ def direct_cases(cases):
             yield i
 
 
+def check_regions(name, case, output):
+    label, statement, proof, used = case
+    if used is None:
+        expected = "reject"
+    else:
+        rows = 52 * int.from_bytes(statement[76:78], "little")
+        hints = 80 * int.from_bytes(statement[78:206], "little").bit_count()
+        if used != rows + hints or used > len(proof):
+            raise ValueError(f"Invalid expected prefix in {label}")
+        expected = f"{used} {rows} {hints} {len(proof)-used}"
+    if output != expected:
+        raise ValueError(f"{name} on {label} returned {output}, expected {expected}")
+    return output.split()[0]
+
+
 def run_model(adapter, lean, paths, cases):
     chosen = list(direct_cases(cases))
     inputs = [name for i in chosen for name in paths[2*i:2*i+2]]
@@ -99,11 +114,7 @@ def run_model(adapter, lean, paths, cases):
     run = subprocess.run(cmd + inputs, check=True, text=True, stdout=subprocess.PIPE)
     results = ["skipped"] * len(cases)
     for i, output in zip(chosen, run.stdout.splitlines(), strict=True):
-        label, _, _, used = cases[i]
-        expected = "reject" if used is None else str(used)
-        if output != expected:
-            raise ValueError(f"Aeneas on {label} returned {output}, expected {expected}")
-        results[i] = output
+        results[i] = check_regions("Aeneas", cases[i], output)
     failed = results.count("reject")
     print(f"Extracted Aeneas model returned {len(chosen)} normal results "
           f"({len(chosen)-failed} exact offsets, {failed} rejections).")
@@ -126,16 +137,13 @@ def compare(formal, rust, lean, report=None, aeneas=None):
             ("Rust", [str(rust)]),
             ("Lean", [*lean, "--run", "RosterCli.lean"]),
         ]:
-            run = subprocess.run(cmd + paths, cwd=formal, check=True, stdout=subprocess.PIPE,
+            run = subprocess.run(cmd + ["--regions"] + paths, cwd=formal, check=True, stdout=subprocess.PIPE,
                                  text=True)
             results = run.stdout.splitlines()
             if len(results) != len(cases):
                 raise ValueError(f"{name} returned {len(results)} lines for {len(cases)} cases")
-            for (label, _, _, used), value in zip(cases, results, strict=True):
-                expected = "reject" if used is None else str(used)
-                if value != expected:
-                    raise ValueError(f"{name} on {label} returned {value}, expected {expected}")
-            outputs[name] = results
+            outputs[name] = [check_regions(name, case, result)
+                             for case, result in zip(cases, results, strict=True)]
         outputs["Header"] = evidence.check_headers(formal, lean, paths[::2])
         if aeneas is not None:
             outputs["Aeneas"] = run_model(aeneas, lean, paths, cases)
@@ -144,6 +152,10 @@ def compare(formal, rust, lean, report=None, aeneas=None):
     evidence.record(report, [evidence.describe("admission", label, statement, proof,
         "reject" if used is None else str(used)) for label, statement, proof, used in cases], outputs)
     passed = sum(row[3] is not None for row in cases)
+    if aeneas is not None:
+        direct = sum(1 for x in outputs["Aeneas"] if x not in {"skipped", "reject"})
+        print(f"Reconstructed all three regions byte for byte on {passed} Rust and Lean inputs, "
+              f"including {direct} direct model results.")
     print(f"Roster admission only. Lean and Rust agree on {len(cases)} decisions "
           f"({passed} exact offsets, {len(cases)-passed} rejections).")
 

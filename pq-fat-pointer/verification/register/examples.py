@@ -9,7 +9,8 @@ import subprocess
 
 FILE = "examples.tsv"
 HEADER = ("scope\tcase\tstatement_bytes\tinput_bytes\tstatement_sha256\tinput_sha256"
-          "\texpected\tlean\trust\tpublic_screen\taeneas\tdisclosed_trace\n")
+          "\texpected\tlean\trust\tpublic_screen\taeneas\tdisclosed_trace"
+          "\troster_bytes\thint_bytes\tbody_bytes\n")
 
 
 def header_expected(st: bytes) -> str:
@@ -33,8 +34,13 @@ def check_headers(formal: Path, lean: list[str], paths: list[str]) -> list[str]:
 
 
 def describe(scope: str, name: str, statement: bytes, data: bytes, expected: str) -> list[str]:
+    regions = ["-", "-", "-"]
+    if scope == "admission" and expected != "reject":
+        rows = 52 * int.from_bytes(statement[76:78], "little")
+        hints = 80 * int.from_bytes(statement[78:206], "little").bit_count()
+        regions = [str(rows), str(hints), str(len(data) - rows - hints)]
     return [scope, name, str(len(statement)), str(len(data)),
-            sha256(statement).hexdigest(), sha256(data).hexdigest(), expected]
+            sha256(statement).hexdigest(), sha256(data).hexdigest(), expected, *regions]
 
 
 def record(path: Path | None, items: list[list[str]], results: dict[str, list[str]]) -> None:
@@ -45,8 +51,8 @@ def record(path: Path | None, items: list[list[str]], results: dict[str, list[st
     observed = zip(items, results["Lean"], results["Rust"], results["Header"], models, strict=True)
     for row, lean, rust, public, model in observed:
         traced = lean.endswith(" traced")
-        lines.append("\t".join([*row, lean.removesuffix(" traced"), rust, public, model,
-                                 "yes" if traced else "no"]) + "\n")
+        lines.append("\t".join([*row[:7], lean.removesuffix(" traced"), rust, public, model,
+                                 "yes" if traced else "no", *row[7:]]) + "\n")
     data = "".join(lines).encode()
     parse(data)
     with path.open("xb") as out:
@@ -60,7 +66,7 @@ def parse(data: bytes) -> list[list[str]]:
     rows, seen = [], set()
     for line in text.removeprefix(HEADER).splitlines():
         row = line.split("\t")
-        scope, label, st, size, a, b, want, lean, rust, public, model, trace = row
+        scope, label, st, size, a, b, want, lean, rust, public, model, trace, roster, hints, body = row
         if (scope not in ("admission", "vote") or not re.fullmatch(r"[A-Za-z][ -~]*", label)
                 or (scope, label) in seen):
             raise ValueError("Invalid or repeated example identity")
@@ -85,6 +91,15 @@ def parse(data: bytes) -> list[list[str]]:
                     raise ValueError("Expected an application decision")
             elif not re.fullmatch("[1-9][0-9]*", want) or not int(want) <= int(size) <= 2**20:
                 raise ValueError("Expected a bounded prefix offset")
+        if scope == "admission" and want != "reject":
+            if not all(re.fullmatch(r"0|[1-9][0-9]*", v) for v in (roster, hints, body)):
+                raise ValueError("Missing proof region size for " + label)
+            n, k = int(roster) // 52, int(hints) // 80
+            if (not 1 <= k <= n <= 1024 or int(roster) != 52*n or int(hints) != 80*k or
+                    int(want) != 52*n + 80*k or int(size) != int(want) + int(body)):
+                raise ValueError("Invalid proof region boundaries for " + label)
+        elif (roster, hints, body) != ("-", "-", "-"):
+            raise ValueError("Only an admitted proof can have returned regions")
         rows.append(row)
     if not rows:
         raise ValueError("Empty example record")

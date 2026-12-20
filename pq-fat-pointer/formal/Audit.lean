@@ -79,6 +79,9 @@ import WotsAgreement
 import FlatCopies
 import FlatMessages
 import FlatPublic
+import FlatAccountability
+import FlatComparison
+import FlatSimulation
 
 open Lean
 
@@ -138,7 +141,10 @@ run_cmd do
     `WotsAgreement,
     `FlatCopies,
     `FlatMessages,
-    `FlatPublic]
+    `FlatPublic,
+    `FlatAccountability,
+    `FlatComparison,
+    `FlatSimulation]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

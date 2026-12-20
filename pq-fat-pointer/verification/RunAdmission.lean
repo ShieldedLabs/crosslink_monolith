@@ -9,11 +9,16 @@ open Aeneas.Std
 private def trial (s p : List UInt8) : IO Unit := do
   if hs : s.length ≤ Usize.max then
     if hp : p.length ≤ Usize.max then
-      match RustPilot.execute s p hs hp with
-      | some used =>
-        IO.println (if used = 0 then "reject" else toString used)
+      match RustPilot.execute s p hs hp, RustPilot.executeParts s p hs hp with
+      | some 0, some none =>
+        IO.println "reject"
         return
-      | none => throw (IO.userError "extracted computation failed to return a value")
+      | some used, some (some (rows, hints, body)) =>
+        unless used = rows.length + hints.length && (rows ++ hints ++ body == p) do
+          throw (IO.userError "inconsistent proof regions")
+        IO.println s!"{used} {rows.length} {hints.length} {body.length}"
+        return
+      | _, _ => throw (IO.userError "model failed or disagreed on admission")
   throw (IO.userError "slice length is unrepresentable")
 
 private def pairs : List String → IO Unit

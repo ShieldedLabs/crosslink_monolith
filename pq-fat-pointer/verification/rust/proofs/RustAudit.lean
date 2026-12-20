@@ -30,3 +30,5 @@ run_cmd do
 #print axioms RustPilot.prefix_len_bytes
 #print axioms RustPilot.prefix_len_bounds
 #print axioms RustPilot.execute_correct
+#print axioms RustPilot.admit_spec
+#print axioms RustPilot.executeParts_correct

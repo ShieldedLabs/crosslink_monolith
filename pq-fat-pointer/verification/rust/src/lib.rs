@@ -118,3 +118,19 @@ pub fn prefix_len(statement: &[u8], proof: &[u8]) -> usize {
     }
     used
 }
+
+/// The borrowed roster bytes, the reserved hints and the untouched proof body.
+/// Admission authorises no vote. The caller still needs all three slices.
+pub type Admitted<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+/// Return three adjacent subslices on success. Reject without producing a
+/// partial result. No allocation or copy of the proof is needed.
+pub fn admit<'p>(statement: &[u8], proof: &'p [u8]) -> Option<Admitted<'p>> {
+    let used = prefix_len(statement, proof);
+    if used == 0 {
+        return None;
+    }
+    let (prefix, body) = proof.split_at(used);
+    let (roster, hints) = prefix.split_at(52 * u16_at(statement, 76));
+    Some((roster, hints, body))
+}

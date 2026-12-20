@@ -305,4 +305,36 @@ theorem admission_unchanged (v v' : Vote) (same : v.wellFormed ↔ v'.wellFormed
     admits_iff, admits_iff, equivalent, length]
   rfl
 
+
+/-- A returned roster is the exact encoding of an admissible typed roster.
+    The second slice accounts for precisely the marked positions. The last
+    slice may be empty. No checks of hint or body contents are implicit. -/
+theorem parts_iff (s p rows hints body : Bytes) :
+    RosterSpec.Parts s p rows hints body ↔
+      ∃ (st : Statement) (r : Roster st),
+        s = st.encode ∧ rows = rosterBytes r ∧ Admissible st r ∧
+        hints.length = 80 * st.signers.card ∧
+        p = rows ++ hints ++ body ∧ p.length ≤ 1048576 := by
+  constructor
+  · rintro ⟨pass, width, parts⟩
+    obtain ⟨st, members, rest, rfl, raw, valid, consumed, _, cap⟩ :=
+      (decode_admission ..).mp pass
+    rw [seats_eq] at width
+    have exactRows : rows = rosterBytes members := by
+      have eq := parts.symm.trans raw
+      rw [List.append_assoc] at eq
+      have size : rows.length = (rosterBytes members).length := by
+        rw [roster_length, width]
+      have take := congrArg (List.take rows.length) eq
+      rw [List.take_left] at take
+      rw [size, List.take_left] at take
+      exact take
+    exact ⟨st, members, rfl, exactRows, valid, by omega, parts, cap⟩
+  · rintro ⟨st, members, rfl, rfl, valid, slots, rfl, cap⟩
+    refine ⟨(decode_admission ..).mpr ?_, ?_, rfl⟩
+    · refine ⟨st, members, hints ++ body, rfl, List.append_assoc .., valid, ?_, ?_, cap⟩
+      · rw [roster_length, slots]
+      · rw [List.length_append, slots]; omega
+    · rw [seats_eq, roster_length]
+
 end FlatSpec

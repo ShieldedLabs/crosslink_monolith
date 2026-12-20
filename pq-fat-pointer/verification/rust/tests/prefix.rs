@@ -113,3 +113,43 @@ fn exact_statement_minimum_proof_and_maximum_size() {
     p.push(0);
     assert_eq!(prefix_len(&s, &p), 0);
 }
+
+#[test]
+fn returned_regions_are_adjacent_borrowed_subslices() {
+    for n in [1, 3, 31, 32, 33, 1023, 1024] {
+        let (s, mut p) = fixture(n, &[n - 1], |i| if i + 1 == n { u32::MAX } else { 1 });
+        let used = p.len();
+        for (i, b) in p[52 * n..].iter_mut().enumerate() {
+            *b = (i + 11) as u8;
+        }
+        for suffix in [0, 1, 173, (1 << 20) - used] {
+            p.resize(used + suffix, 0xd7);
+            let (rows, hints, tail) = rust_roster::admit(&s, &p).expect("admissible fixture");
+            for (actual, expected) in [
+                (rows, &p[..52 * n]),
+                (hints, &p[52 * n..used]),
+                (tail, &p[used..]),
+            ] {
+                assert_eq!(actual, expected);
+                assert!(std::ptr::eq(actual, expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_admission_never_returns_a_partial_region() {
+    let (s, mut p) = fixture(3, &[0, 2], |i| if i == 0 { 2 } else { 1 });
+    for end in 0..p.len() {
+        assert!(rust_roster::admit(&s, &p[..end]).is_none());
+    }
+    assert!(rust_roster::admit(&s, &p).is_some());
+    p[48] = 1;
+    assert!(rust_roster::admit(&s, &p).is_none());
+    p[48] = 2;
+    p[52..100].fill(0);
+    assert!(rust_roster::admit(&s, &p).is_none());
+    let (s, mut p) = fixture(1, &[0], |_| 1);
+    p.resize((1 << 20) + 1, 0);
+    assert!(rust_roster::admit(&s, &p).is_none());
+}

@@ -264,13 +264,15 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     exact(logs["formal"], r"BLINCS-128 verification domains, WOTS-MT, transcripts .+ passed")
     exact(logs["formal"], r"BLINCS-128 signing domains, leaves, vote disclosures and sampled paths matched")
     exact(logs["rust"], r"Passed the Rust roster extraction, official Lean build, axiom audit and replay\.")
-    exact(logs["rust"], r"test result: ok\. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; .+")
+    exact(logs["rust"], r"test result: ok\. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; .+")
     exact(logs["cases"], re.escape("Roster admission only. Lean and Rust agree on 328 decisions "
                                     "(145 exact offsets, 183 rejections)."))
     direct = list(map(int, exact(logs["cases"], r"Extracted Aeneas model returned (\d+) normal results "
                                   r"\((\d+) exact offsets, (\d+) rejections\)\.")))
     if direct != [312, 134, 178]:
         raise ValueError("Missing or changed direct model executions")
+    exact(logs["cases"], re.escape("Reconstructed all three regions byte for byte on 145 Rust and Lean "
+                                    "inputs, including 134 direct model results."))
     raw = list(map(int, exact(logs["application"], r"Raw witnesses\. Lean and Rust agree on (\d+) decisions "
                                                    r"\((\d+) accepted, (\d+) rejected\)\.")))
     exact(logs["application"], re.escape("Raw decisions include 12 malformed layouts rejected in Lean and Rust."))
@@ -305,9 +307,9 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "signing": {"bytes": 6656, "fixture": base["signature_fixture"]} if full else None,
             "axioms": sorted(STANDARD), "fresh": "Replay", "formal": formal,
             "pilot": pilot, "joint": joint, "extraction": extraction,
-            "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,
+            "agreement": list(AGREEMENT), "rosterTests": 8, "compressions": 1122, "orderedCalls": 1122,
             "corrupted": 16, "wires": 11905, "admission": [328, 145, 183], "placements": placements,
-            "direct": direct, "screen": [389, 338, 51] if full else [373, 323, 50],
+            "direct": direct, "regions": [145, 134], "screen": [389, 338, 51] if full else [373, 323, 50],
             "examplesDigest": hashlib.sha256(examples.collect(work, full)).hexdigest(),
             "raw": raw, "sparse": [14, 7, 7] if full else None,
             "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [

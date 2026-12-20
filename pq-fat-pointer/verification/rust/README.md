@@ -1,17 +1,18 @@
 # Verified roster prefix for one flat vote
 
 **Flat only. Recursion is excluded.** This pilot checks roster admission
-and returns the offset of the remaining proof. A positive result alone
+and returns the exact roster, hint slots and remaining proof. A positive result alone
 cannot authorise a vote. The verifier must still bind the roster to the
 caller's commitment, check the hints, authenticate the signatures and
 verify the remaining certificate.
 
 ## What to review
 
-The portable [Rust function](src/lib.rs) takes statement and proof
-byte slices. It returns zero on rejection or the exact offset after the
-reserved hint slots on success. This offset can equal the proof length. It requires no allocation or external
-Rust dependencies. The [test driver](examples/roster.rs) handles file I/O
+The portable [Rust functions](src/lib.rs) take statement and proof
+byte slices. `prefix_len` returns zero on rejection or the exact offset
+after the reserved hint slots on success. This offset can equal the proof
+length. `admit` returns `None` on rejection or three borrowed slices on
+success. Neither function allocates memory or uses external crates. The [test driver](examples/roster.rs) handles file I/O
 separately.
 
 | Input | Checked here |
@@ -20,7 +21,7 @@ separately.
 | Bitmap | 1,024 bits from byte 78, least significant bit first in each byte. All positions outside the roster are clear. |
 | Roster | Each 52-byte row has a 48-byte key and positive little-endian 32-bit stake. Every pair of keys is distinct, including keys of non-signers. |
 | Quorum | Three times selected stake strictly exceeds twice total stake. Both totals and products fit in 64 bits. |
-| Envelope | At most 1 MiB. The roster and 80 bytes per selected signer must fit. The caller receives the exact offset after the last hint slot. Extra bytes belong to the rest of the proof. |
+| Envelope | At most 1 MiB. The roster and 80 bytes per selected signer must fit. Split at the end of the last hint and at the end of the roster. Preserve every byte from the two prefix regions and the remaining proof. |
 
 The namespace, vote hash, commitment and hint contents play no role in
 this decision. The check runs before authentication. It has at most
@@ -52,6 +53,15 @@ remaining suffix. These bounds follow from the strict quorum and roster
 limit. They apply even to prefixes whose authentication subsequently
 fails.
 
+For the return of three slices, `RustPilot.admit_spec` proves that both
+`split_at` calls are in range. `Admission.admit_agrees` relates the Rust
+model to the independent Lean reader, which removes the roster first.
+`Admission.admit_typed` specifies both outcomes. On success, the statement
+and roster are exact encodings, the hint length is 80 times the marked
+count and concatenating all three regions recovers the input. Rejection
+rules out any admissible prefix. `Admission.bad_lengths` isolates the
+statement size and proof cap checks on the generated code.
+
 The result uses Aeneas's total `WP.spec`. Its [semantics](https://github.com/AeneasVerif/aeneas/blob/5a392f4b80a4d0d05abc240eb2a7fa70622a9a35/backends/lean/Aeneas/Std/WP.lean)
 exclude both failure and divergence. Each loop proof decreases a natural
 remaining length. Only the list interface requires explicit premises
@@ -59,9 +69,11 @@ that both lengths fit in `usize`. Slices already carry this bound.
 
 ### Scope and trust assumptions
 
-The Lean theorem covers `RustRoster.prefix_len` and every helper reached
-from it in [the generated model](proofs/RustRoster.lean). The source claim
-concerns `rust_roster::prefix_len` in [src/lib.rs](src/lib.rs). The CLI,
+The Lean theorems cover `RustRoster.prefix_len`, `RustRoster.admit` and
+their helpers in [the generated model](proofs/RustRoster.lean). They
+describe the byte values of each region. Address identity, borrow checking
+and memory provenance remain outside that model. The source claim concerns
+`rust_roster::prefix_len` and `rust_roster::admit` in [src/lib.rs](src/lib.rs). The CLI,
 the [production engine](../../engine/src/flat/mod.rs), accelerated paths,
 the compiled binary and the rest of the cryptographic protocol carry
 separate obligations.
@@ -79,7 +91,7 @@ separate obligations.
   outside the logical execution model.
 * Correspondence with Rust depends on rustc's source-to-MIR translation,
   Charon's MIR-to-LLBC translation, Aeneas's translation including loop
-  conversion and its models of indexing, lengths, casts, shifts, checked
+  conversion and its models of indexing, slice splitting, lengths, casts, shifts, checked
   arithmetic and control flow. The [extraction recipe](extract.py) uses
   Rust 2024, overflow checks, the pinned sysroot and no optional features.
   Regeneration checks source/model synchronisation. It cannot establish

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from inventory.index import digest as kernel_digest, unique_keys
 
+from . import anchors
 from .capture import REGISTER, V, REVISION, read
 from .core import (Index, STANDARD, check_digest, closure, digest, evidence_fingerprint,
                    semantic_fingerprint, validate)
@@ -117,16 +118,17 @@ def history(records: dict, packets: dict) -> dict[str, list]:
     by_id = {code: [] for code in packets}
     for item in records["decisions"]:
         if set(item) != {"id", "person", "decision", "date", "source", "meaning",
-                         "evidence", "record", "note"}:
+                         "evidence", "record", "note", "release", "register"}:
             raise ValueError("Malformed review record")
         person = people.get(item["person"])
         code = item["id"]
         if not person or code not in person["packets"]:
             raise ValueError(f"No designated reviewer for {code}")
         if (item["decision"] not in {"reviewed", "withdrawn"} or
-                not REVISION.fullmatch(item["source"]) or not item["note"].strip()):
+                not REVISION.fullmatch(item["source"]) or not REVISION.fullmatch(item["release"]) or
+                not item["note"].strip()):
             raise ValueError(f"Malformed decision for {code}")
-        for field in ("meaning", "evidence"):
+        for field in ("register", "meaning", "evidence"):
             check_digest(item[field], code)
         link(item["record"])
         day = date.fromisoformat(item["date"])
@@ -139,7 +141,7 @@ def history(records: dict, packets: dict) -> dict[str, list]:
         if item["decision"] == "withdrawn":
             prior = by_id[code][-1] if by_id[code] else None
             if (prior is None or prior["decision"] != "reviewed" or
-                    any(item[k] != prior[k] for k in ("source", "meaning", "evidence"))):
+                    any(item[k] != prior[k] for k in ("release", "register", "source", "meaning", "evidence"))):
                 raise ValueError("Withdrawal requires a matching active review for " + code)
         by_id[code].append(item.copy())
     return by_id
@@ -241,8 +243,10 @@ def packets(index: Index, specification: dict, roster: dict, reviews: dict, base
             "meaning": semantic, "inputs": checked["inputs"], "kernel": checked["kernel"],
             "pins": checked["pins"],
             "extraction": checked["extraction"] if rust else None,
-            "checks": {k: checked[k] for k in ("fresh", "agreement", "admission", "raw", "full",
-                                                       "examplesDigest")}})
+            "checks": {k: checked[k] for k in (
+                "fresh", "agreement", "admission", "raw", "full", "examplesDigest", "rosterTests",
+                "direct", "regions", "screen", "placements", "compressions", "orderedCalls", "wires",
+                "corrupted", "sparse", "layouts", "traced", "signing")}})
         hist = history_by_id[code]
         human, artifact = review_state(hist, semantic, build)
         output[code] = {**spec, "meaningHash": semantic, "evidenceHash": build,
@@ -300,6 +304,7 @@ def make(index: Index, checked: dict) -> tuple[dict, dict, str]:
     specs = read(REGISTER / "packets.toml")
     reviews = read(REGISTER / "reviews.toml")
     review = packets(index, specs, roster, reviews, base, checked)
+    anchors.verify(reviews["decisions"])
     mapping, api = catalog(index, roster, review)
     counts = Counter(d["kind"] for d in index.values())
     registry = {"version": 1, "scope": "Flat only. Recursion excluded.",
