@@ -42,6 +42,10 @@ Trust the [translation from Rust to Lean](../rust/README.md#scope-and-trust-assu
 
 Initially trust native compilation, including LLVM, and compare production results against the independent reference using differential tests. Treat hardware and the operating system as external assumptions. Keep the IMP-04 proof requirement for each accelerated path. State the exact source, model and target covered by any verification claim. The correspondence proof for an extracted model leaves the deployed binary outside its scope.
 
+**TRUST-02 · Adversary and extractor models.** Require separate classical and quantum arguments. Both models allow prior certificates, preprocessing and auxiliary information, adaptive choices of statements and signer sets, signing and proving requests, and repeated attempts over the system's lifetime. The quantum model permits coherent evaluation of public hashes on superpositions. Requests to real signing and proving services and submissions to the verifier use classical bytes in both models.
+
+Specify [resource budgets](../../formal/FlatGames.lean#L20-L64) separately for the adversary and extractor, including work, memory, preprocessing, advice and queries. Count quantum gates, qubits and coherent hash queries where applicable. Justify the operations each extractor can perform, including its treatment of quantum state. Review whether the [experiment](../../formal/FlatGames.lean#L121-L146) covers the intended programs and inputs. Showing that at least one program fits the budget is insufficient. State and justify any idealised hash model and its applicability to the concrete BLAKE3 implementation. The concrete semantics, numerical budgets and lifetime bounds remain open.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
