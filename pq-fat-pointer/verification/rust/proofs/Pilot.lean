@@ -1,0 +1,213 @@
+module
+
+public import Pilot.Header
+public import Pilot.Rows
+public import Pilot.Tally
+
+/-!
+# Portable Rust flat roster admission
+
+`prefix_len_spec` uses Aeneas's total specification. Every pair of machine
+slices returns a value. Zero is the only rejection code, and every positive
+return is exactly the prefix length described by `Pilot.Admits`. Neither a
+panic nor a diverging execution can satisfy the postcondition.
+-/
+
+@[expose] public section
+open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP Pilot
+
+namespace RustPilot
+
+private theorem reject {s p : List UInt8} (h : ∀ k, ¬ Admits s p k) :
+    ok 0#usize ⦃ r => ∀ k : Nat, Admits s p k ↔ r.val = k ∧ 0 < k ⦄ := by
+  simp only [spec_ok]
+  intro k
+  exact iff_of_false (h k) (by simp_all)
+
+set_option maxHeartbeats 2000000 in
+theorem prefix_len_spec (s p : Slice U8) :
+    RustRoster.prefix_len s p ⦃ r => ∀ k : Nat,
+      Admits (bytes s) (bytes p) k ↔ r.val = k ∧ 0 < k ⦄ := by
+  unfold RustRoster.prefix_len
+  dsimp only
+  split
+  · have h : s.val.length ≠ 238 := by scalar_tac
+    apply reject
+    simp [Admits, h]
+  have hs : s.val.length = 238 := by scalar_tac
+  split
+  · have h : ¬ p.val.length ≤ 1048576 := by scalar_tac
+    apply reject
+    simp [Admits, h]
+  have hp : p.val.length ≤ 1048576 := by scalar_tac
+  apply spec_bind (nonzero_height_spec s hs)
+  intro height hh
+  split
+  case isFalse he =>
+    apply reject
+    intro k had
+    exact he (hh.mpr had.2.2.1)
+  rename_i he
+  have hheight := hh.mp he
+  step as ⟨top, htop⟩
+  have top_eq : byte (bytes s) 75 = top.val := by
+    rw [byte_eq _ _ (by omega), htop]
+  split
+  · have h : top.val < 128 := by scalar_tac
+    apply reject
+    intro k had
+    have low := had.2.2.2.1
+    omega
+  have htop' : 128 ≤ top.val := by scalar_tac
+  apply spec_bind (u16_at_spec s 76#usize (by scalar_tac))
+  intro n hn
+  have n_eq : u16 (bytes s) 76 = n.val := by simpa using hn.symm
+  split
+  · have h : n.val = 0 := by scalar_tac
+    apply reject
+    simp [Admits, n_eq, h]
+  have hpos : 0 < n.val := by scalar_tac
+  split
+  · have h : ¬ n.val ≤ 1024 := by scalar_tac
+    apply reject
+    simp [Admits, n_eq, h]
+  have hn' : n.val ≤ 1024 := by scalar_tac
+  step as ⟨roster, hroster⟩
+  split
+  · have h : p.val.length < roster.val := by scalar_tac
+    apply reject
+    intro k had
+    unfold Admits at had
+    rw [n_eq] at had
+    obtain ⟨_, hplen, _, _, _, _, _, _, _, _, hk, hlen⟩ := had
+    rw [bytes_length] at hlen
+    omega
+  have hp' : 52 * n.val ≤ p.val.length := by scalar_tac
+  apply spec_bind (clean_tail_spec s n hs)
+  intro clean hcl
+  split
+  case isFalse h =>
+    apply reject
+    intro k had
+    unfold Admits at had
+    rw [n_eq] at had
+    exact h (hcl.mpr had.2.2.2.2.2.2.1)
+  rename_i h
+  have hclean := hcl.mp h
+  apply spec_bind (valid_rows_spec p n hn' hp')
+  intro valid hv
+  split
+  case isFalse h =>
+    apply reject
+    intro k had
+    unfold Admits at had
+    rw [n_eq] at had
+    obtain ⟨_, _, _, _, _, _, _, weights, keys, _⟩ := had
+    exact h (hv.mpr ⟨weights, keys⟩)
+  rename_i h
+  obtain ⟨hw, hk⟩ := hv.mp h
+  apply spec_bind (tally_spec s p n hs hn' hp')
+  rintro ⟨t, a, c⟩ ⟨ht, ha, hc⟩
+  obtain ⟨ht', ha', hc'⟩ := totals_bound (bytes s) (bytes p) n.val
+  step as ⟨lhs, hl⟩
+  step as ⟨rhs, hr⟩
+  split
+  · have h : lhs.val ≤ rhs.val := by scalar_tac
+    apply reject
+    intro k had
+    unfold Admits at had
+    rw [n_eq] at had
+    obtain ⟨_, _, _, _, _, _, _, _, _, hq, _⟩ := had
+    omega
+  have hq : 3 * signed (bytes s) (bytes p) n.val > 2 * total (bytes p) n.val := by scalar_tac
+  step as ⟨hints, hhints⟩
+  step as ⟨used, hu⟩
+  have heq : used.val = 52 * n.val + 80 * count (bytes s) n.val := by omega
+  split
+  · have h : p.val.length < used.val := by scalar_tac
+    apply reject
+    intro k had
+    unfold Admits at had
+    rw [n_eq] at had
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, eq, len⟩ := had
+    rw [bytes_length] at len
+    omega
+  have hused : used.val ≤ p.val.length := by scalar_tac
+  rw [spec_ok]
+  intro k
+  unfold Admits
+  rw [n_eq, bytes_length, bytes_length]
+  constructor
+  · rintro ⟨_, _, _, _, _, _, _, _, _, _, eq, _⟩
+    omega
+  · rintro ⟨rfl, _⟩
+    exact ⟨hs, hp, hheight, top_eq.symm ▸ htop', hpos, hn', hclean, hw, hk, hq, heq, hused⟩
+
+/-- Reconstitute an Aeneas byte slice, preserving all byte values. The only
+    premise is that the length can be represented on this target. -/
+def asSlice (b : List UInt8) (h : b.length ≤ Usize.max) : Slice U8 :=
+  Slice.from (b.map (fun x => (⟨x.toBitVec⟩ : U8))) (by simpa)
+
+@[simp] theorem bytes_asSlice (b : List UInt8) (h : b.length ≤ Usize.max) :
+    bytes (asSlice b h) = b := by
+  simp [bytes, asSlice, Function.comp_def]
+
+theorem prefix_len_bytes (s p : List UInt8)
+    (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    RustRoster.prefix_len (asSlice s hs) (asSlice p hp) ⦃ r => ∀ k : Nat,
+      Admits s p k ↔ r.val = k ∧ 0 < k ⦄ := by
+  simpa only [bytes_asSlice] using prefix_len_spec (asSlice s hs) (asSlice p hp)
+
+private theorem zero_voters (s p : List UInt8) (n : Nat) :
+    count s n = 0 → signed s p n = 0 := by
+  induction n with
+  | zero => simp [signed]
+  | succ n ih =>
+    obtain ⟨_, ha, hc⟩ := totals_succ s p n
+    rw [ha, hc]
+    split
+    · omega
+    · simpa using ih
+
+/-- Successful results split the proof at the exact row and hint boundaries.
+The remaining bytes are available intact to the rest of the verifier. -/
+theorem prefix_len_bounds (s p : Slice U8) :
+    RustRoster.prefix_len s p ⦃ r =>
+      r.val = 0 ∨
+      (132 ≤ r.val ∧ r.val ≤ 135168 ∧ r.val ≤ p.val.length ∧
+       ∃ rows hints : List UInt8,
+         rows.length = 52 * u16 (bytes s) 76 ∧
+         hints.length = 80 * count (bytes s) (u16 (bytes s) 76) ∧
+         r.val = rows.length + hints.length ∧
+         bytes p = rows ++ hints ++ (bytes p).drop r.val ∧
+         r.val + ((bytes p).drop r.val).length = p.val.length) ⦄ := by
+  apply spec_mono (prefix_len_spec s p)
+  intro r hr
+  by_cases hz : r.val = 0
+  · exact Or.inl hz
+  have had := (hr r.val).mpr ⟨rfl, Nat.pos_of_ne_zero hz⟩
+  obtain ⟨_, _, _, _, hmin, hmax, _, _, _, hq, hsize, hlen⟩ := had
+  generalize u16 (bytes s) 76 = n at hq hmin hmax hsize ⊢
+  have hcount : 0 < count (bytes s) n := by
+    apply Nat.pos_of_ne_zero
+    intro none
+    have := zero_voters (bytes s) (bytes p) n none
+    omega
+  have hbound := (totals_bound (bytes s) (bytes p) n).2.2
+  let rows := ((bytes p).take r.val).take (52 * n)
+  let hints := ((bytes p).take r.val).drop (52 * n)
+  have hrows : rows.length = 52 * n := by
+    simp only [rows, List.length_take]
+    omega
+  have hhints : hints.length = 80 * count (bytes s) n := by
+    simp only [hints, List.length_drop, List.length_take]
+    omega
+  have hl : (bytes p).length = p.val.length := bytes_length _
+  refine Or.inr ⟨by omega, by omega, by omega, rows, hints, hrows, hhints,
+    by omega, ?_, ?_⟩
+  · unfold rows hints
+    rw [List.take_append_drop, List.take_append_drop]
+  · rw [List.length_drop]
+    omega
+
+end RustPilot
