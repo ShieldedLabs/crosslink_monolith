@@ -29,7 +29,7 @@ apply_once() {
 
 # In each pair the second patch changes context in the first. Check
 # the second first so both fresh and previously patched trees work.
-if ! patch_applied blake3-whir.patch; then
+if ! patch_applied host-clmul.patch && ! patch_applied blake3-whir.patch; then
     if ! patch_applied flat.patch; then
         apply_once leanvm.patch
         apply_once flat.patch
@@ -44,4 +44,7 @@ for patch in whir-prefault.patch whir-lanes.patch vm-pages.patch arm-bitfold.pat
     apply_once "$patch"
 done
 # Also accepts an existing checkout with the mixed-hash patches.
-apply_once blake3-whir.patch
+if ! patch_applied host-clmul.patch; then
+    apply_once blake3-whir.patch
+    apply_once host-clmul.patch
+fi

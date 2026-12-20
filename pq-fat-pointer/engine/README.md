@@ -16,6 +16,22 @@ cargo build --locked --profile release-lto --bin crosslink-engine
 target/release-lto/crosslink-engine flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
 ```
 
+## Host field arithmetic
+
+The default `host-products` feature uses PCLMULQDQ on x86-64 or PMULL
+on AArch64 when enabled by the compilation target. Both compute the
+same carry-less product used to verify WHIR and to check the children
+of a merge. The verifier keeps its original field reduction and its
+ban on unsafe code. The [two intrinsics](host-clmul/src/lib.rs) live
+in a separate dependency. Other targets use the portable verifier.
+Build with `--no-default-features` to select the portable verifier on
+the same CPU. This switch leaves the prover's SIMD settings unchanged.
+
+```sh
+cargo test --locked --release --test host_products
+cargo test --locked --release --no-default-features --test host_products
+```
+
 ## Optional VM experiment
 
 The rest of this document describes the eight-seat `vm-prototype`
