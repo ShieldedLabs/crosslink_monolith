@@ -57,18 +57,17 @@ class Sources:
         artifacts = entry["artifacts"]
         if rule := entry.get("rule"):
             path = artifacts["Draft ZIP"]
-            link = self.link(path, "Rule " + rule["id"])
+            link = self.link(path, "Rule " + rule["id"].removeprefix("TL"))
             if link["url"]:
-                lines = self.read(path)[0].splitlines()
-                line = next(i for i, text in enumerate(lines, 1) if text.startswith(link["title"] + "."))
+                line = verify.draft_line(rule["id"], self.read(path)[0])
                 link["url"] += f"#L{line}"
             rule["source"] = link
         for group in entry["correspondence"].values():
             files = [group[k] for k in ("spec", "model") if k in group] + group["configs"]
             group["links"] = [self.link(folder / file) for file in files]
             for claim in group["claims"]:
-                if "invariant" in claim:
-                    claim["operator"] = self.operator(folder / files[0], claim["invariant"])
+                if name := claim.get("invariant") or claim.get("temporal"):
+                    claim["operator"] = self.operator(folder / files[0], name)
                 claim["links"] = []
                 for ref in claim.get("inspect", []):
                     label, _, symbol = ref.partition("#")

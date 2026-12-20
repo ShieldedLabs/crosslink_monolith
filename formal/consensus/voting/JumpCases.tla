@@ -27,6 +27,15 @@ CorrectJump ==
         WeightedPacketJump(weights, me, current, Frame, r) =
             ((r = current \/ Reachable(r)) /\ \A t \in (r+1)..4 : ~Reachable(t))
 
+\* Rebuild the certificate from one position per seat. The correct target
+\* always has a witness. Adding duplicate or local signatures must fail.
+CorrectWitness ==
+    \A r \in (current+1)..3 :
+        LET proof == SelectSeq(SubSeq(Frame, 1, 3), LAMBDA v : v.signer # me /\ v.round >= r)
+        IN /\ JumpCertificate(weights, me, Frame, r, proof) = Reachable(r)
+           /\ ~JumpCertificate(weights, me, Frame, r, proof \o proof)
+           /\ me > 0 => ~JumpCertificate(weights, me, Frame, r, Append(proof, Frame[me]))
+
 StrictThresholds ==
     \A r \in 0..4 :
         LET seats == Support(Frame, me, r)

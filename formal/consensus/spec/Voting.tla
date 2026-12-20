@@ -5,7 +5,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 \* Positions in the ordered roster start at one. V and C denote prevote and
 \* precommit. E denotes round entry. The input is the ordered sequence of
 \* authenticated votes admitted from ONE ordinary frame at the active height.
-\* Treating "held" in rule 11 as frame-local is a review assumption.
+\* Rule 11 uses votes from this frame only. A prior frame cannot top up a jump.
 
 RECURSIVE Power(_, _)
 Power(weights, members) ==

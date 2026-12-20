@@ -2,15 +2,12 @@
 
 import argparse
 from math import gcd
-import os
 from pathlib import Path
-import subprocess
 import sys
-import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from checks import ROOT, expect, scene, tla, tlc
+from checks import engine_capture, expect, scene, tla, tlc
 
 ENGINE = (
     "packaged_jump_weighted_max_and_self_exclusion",
@@ -92,19 +89,6 @@ def check(data):
                records=list(map(tla, data)))
 
 
-def engine():
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "frames"
-        env = {k: v for k, v in os.environ.items() if not k.endswith("_TRACE")}
-        env["TALLY_TRACE"] = str(path)
-        result = subprocess.run(["cargo", "test", "--locked", "--lib", "--", "--test-threads=1",
-                                 *ENGINE], cwd=ROOT / "tenderlink", env=env, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
-        if result.returncode or not all(f"::{case} ... ok" in result.stdout for case in ENGINE):
-            raise SystemExit(result.stdout)
-        return rows(path.read_text())
-
-
 def faults(data):
     def reject(label, invariant, **row):
         expect(check([row]), label, violation=invariant)
@@ -125,6 +109,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--node", action="store_true", help="include live Zebra scenes")
+    mode.add_argument("--model-only", action="store_true")
+    mode.add_argument("--engine-only", action="store_true")
+    mode.add_argument("--node-only", action="store_true")
     mode.add_argument("--replay", type=Path, nargs="+", metavar="TALLY_TRACE")
     args = parser.parse_args()
     if args.replay:
@@ -132,12 +119,16 @@ def main():
             data = rows(path.read_text())
             expect(check(data), path.name, states=len(data))
         return
-    expect(tlc(HERE / "JumpCases.tla", HERE / "JumpCases.cfg", HERE.parent / "spec/Voting.tla"),
-           "Strict thresholds and weighted jumps", states=2048)
-    data = engine()
-    expect(check(data), "Tenderlink", states=len(data))
-    faults(data)
-    if args.node:
+    if not args.node_only and not args.engine_only:
+        expect(tlc(HERE / "JumpCases.tla", HERE / "JumpCases.cfg", HERE.parent / "spec/Voting.tla"),
+               "Strict thresholds and weighted jumps", states=2048)
+        expect(tlc(HERE / "TableCases.tla", HERE / "TableCases.cfg", HERE.parent / "spec/Voting.tla"),
+               "Equivocation and local votes", states=1728)
+    if not args.node_only and not args.model_only:
+        data = rows(engine_capture(ENGINE, "TALLY_TRACE")["TALLY_TRACE"])
+        expect(check(data), "Tenderlink", states=len(data))
+        faults(data)
+    if args.node or args.node_only:
         for case in NODE:
             data = rows(scene(case, "TALLY_TRACE")["TALLY_TRACE"])
             expect(check(data), case, states=len(data))

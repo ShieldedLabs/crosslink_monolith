@@ -1,4 +1,4 @@
-"""Run bounded candidate models and isolated Zebra captures without writing to the checkout."""
+"""Run bounded models and isolated Tenderlink or Zebra captures."""
 
 import os
 from pathlib import Path
@@ -49,6 +49,25 @@ def scene(name, *channels, capture_log=False):
         if capture_log:
             traces["log"] = result.stdout
         return traces
+
+
+def engine_capture(cases, *channels):
+    """Keep one Tenderlink test process serial so its trace records cannot interleave."""
+    cwd = ROOT / "tenderlink"
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = {key: Path(tmp) / key for key in channels}
+        env = {k: v for k, v in os.environ.items() if not k.endswith(("_TRACE", "_TRACE_DECISIONS"))}
+        if "TENDERLINK_TARGET_DIR" in env:
+            env["CARGO_TARGET_DIR"] = env["TENDERLINK_TARGET_DIR"]
+        env.update({key: str(path) for key, path in paths.items()})
+        result = subprocess.run(
+            cargo("test", "--lib", "--", "--test-threads=1", *cases, cwd=cwd),
+            cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=1200,
+        )
+        if result.returncode or not all(f"::{case} ... ok" in result.stdout for case in cases):
+            raise SystemExit(result.stdout)
+        return {key: path.read_text(encoding="utf-8") for key, path in paths.items()}
 
 
 def tlc(module, config, *dependencies, records=None):

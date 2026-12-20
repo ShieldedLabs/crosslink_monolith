@@ -2225,6 +2225,9 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
 }
 
 #[cfg(test)]
+mod catchup;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::net::Ipv6Addr;

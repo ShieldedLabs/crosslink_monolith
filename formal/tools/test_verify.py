@@ -18,7 +18,7 @@ class CorrespondenceTests(unittest.TestCase):
         (root / "Replay.tla").write_text("EXTENDS Claims\n")
         (root / "input.rs").write_text("fn capture() {}\n")
         self.config = root / "Replay.cfg"
-        self.config.write_text("INVARIANTS\n First\n Second\nPROPERTY Progress\n")
+        self.config.write_text("INVARIANTS\n First\n Second\n")
         self.claims = [
             dict(id="P-C01", kind="coverage", invariant="First", claim="First claim"),
             dict(id="P-C02", kind="behaviour", invariant="Second", claim="Second claim"),
@@ -44,6 +44,17 @@ class CorrespondenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     verify.review_correspondence(self.entry)
 
+    def test_temporal_properties_are_distinct_from_invariants(self):
+        self.config.write_text("INVARIANT First\nPROPERTIES\n Second\n")
+        with self.assertRaisesRegex(ValueError, "disabled .*Second.*unlisted .*Second"):
+            verify.review_correspondence(self.entry)
+        second = self.claims[1]
+        second["temporal"] = second.pop("invariant")
+        verify.review_correspondence(self.entry)
+        self.config.write_text("INVARIANT First\n\\* PROPERTY Second\n")
+        with self.assertRaisesRegex(ValueError, "disabled .*Second"):
+            verify.review_correspondence(self.entry)
+
     def test_missing_statement(self):
         self.spec.write_text("First == TRUE\n(*\nSecond == FALSE\n*)\n")
         with self.assertRaisesRegex(ValueError, "missing statements.*Second"):
@@ -64,6 +75,11 @@ class CorrespondenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing function"):
             verify.review_correspondence(self.entry)
 
+    def test_ambiguous_function_link(self):
+        self.entry["artifacts"]["Input"].write_text("fn capture() {}\nfn capture() {}\n")
+        with self.assertRaisesRegex(ValueError, "ambiguous definition"):
+            verify.review_correspondence(self.entry)
+
     def test_manual_claim_needs_evidence(self):
         self.claims[-1]["inspect"] = []
         with self.assertRaisesRegex(ValueError, "manual review"):
@@ -79,7 +95,8 @@ class FinalityTests(unittest.TestCase):
     def test_review_order(self):
         properties = verify.registry()
         ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
-        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4", "R1", "L4", "C1", "C2", "C3", "C4", "S1", "S2"})
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4", "R1", "L4", "C1", "C2", "C3", "C4", "S1", "S2", "TL11"})
+        self.assertEqual(properties["TL-L001"]["depends_on"], ["TL11"])
         for rule, entry in self.entries.items():
             for dep in entry["rule"]["depends_on"]:
                 self.assertLess(ordered.index(dep), ordered.index(rule))

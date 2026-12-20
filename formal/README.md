@@ -3,7 +3,9 @@
 ## Consensus specification
 
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,
-L1–L4, B1–B4, R1, C1–C4 and S1–S2.
+L1–L4, B1–B4, R1, C1–C4 and S1–S2. [Voting](consensus/spec/Voting.tla)
+covers Rule 11 of the Bounded Tendermint draft and its vote-counting rules.
+The hierarchy prefixes that draft's rule numbers with `TL`.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
 
@@ -105,17 +107,18 @@ assumptions, proof scope and limitations. Put its subsections before the next pr
 - **`[property.correspondence.<group>]`** sets a display `title` and `origin`, and shares
   a model, its configs and an optional spec.
   Paths start at the property directory. Add one `[[property.correspondence.<group>.claims]]`
-  entry per invariant with a unique subordinate ID such as `NET-S001-C01`, its `claim`,
-  `invariant` and `kind` (`behaviour`, `consistency` or `coverage`). Use `inspect` to point
-  to relevant evidence. For `kind = "manual"`, supply `inspect` and omit `invariant`.
+  entry per TLC check with a unique subordinate ID such as `NET-S001-C01`, its `claim`,
+  `invariant` or `temporal` operator and `kind` (`behaviour`, `consistency` or `coverage`).
+  Use `inspect` to point to relevant evidence. For `kind = "manual"`, supply `inspect`
+  and omit both operator fields.
 - **`[property.artifacts]`** maps those labels and other evidence to files. Artifact paths
   and the property directory are relative to the repository root.
 
 The runner currently locates TLA+ operators whose declaration starts in column one with the
 name, any parameters and `==` on the same line. It checks paths, IDs, function names and
-both directions of the mapping between claims and TLC `INVARIANT` or `INVARIANTS` lists.
-A new configuration with invariants also needs a registry entry. Temporal `PROPERTY` clauses
-are outside this check. TLC checks the TLA+ itself.
+both directions of the mapping between claims and TLC `INVARIANT` and `PROPERTY` lists,
+including the plural forms. A new configuration with either needs a registry entry.
+TLC checks the TLA+ itself.
 
 For migrated rules, the registry also checks the unique ZIP label, dependency graph and
 named premises. It looks for direct calls to the reviewed statements in both the model
@@ -137,6 +140,8 @@ FC-S014 and FC-S015 check C1 and C4 in opposite directions.
 FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
 tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
 FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
+TL-S001 checks Rule 11 and the resulting vote table. TL-L001 checks
+[catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
 
@@ -159,6 +164,8 @@ python3 -B formal/tools/verify.py --property FC-S016 --strict
 python3 -B formal/tools/verify.py --property FC-S017 --strict
 python3 -B formal/tools/verify.py --property FC-S018 --strict
 python3 -B formal/tools/verify.py --property FC-S019 --strict
+python3 -B formal/tools/verify.py --property TL-S001 --strict
+python3 -B formal/tools/verify.py --property TL-L001 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
 
@@ -174,6 +181,8 @@ All properties require Git and TLC. On Nix, the `tlaplus` package provides TLC 2
 The fork choice fast tier needs only these tools and Python. The extensive tier for F1, F2
 and L1 also requires Rust. Medium and full fork choice runs and all NET-S001 runs require
 Cargo, rustc and IPv6 UDP loopback. Cargo resolves build dependencies during the run.
+Tenderlink uses the same prerequisites for its Rust checks. Set `TENDERLINK_TARGET_DIR`
+to give its standalone engine tests a separate Cargo target directory.
 
 On Linux, the NET-S001 medium and full runs also require rootless user and network namespaces,
 `ip` and `unshare`, and the two-node test runs only in an isolated network namespace. On
@@ -196,6 +205,17 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 ```
 
 ### Select a tier
+
+| Tenderlink | Fast | Medium | Extensive |
+| --- | --- | --- | --- |
+| TL-S001 | Weighted jump and equivocation models | Four Zebra tally replays | Engine frames and six corruptions |
+| TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
+
+TL-L001 checks both a direct jump and entry through the previous round's precommit
+timer. Inspect the fairness clauses in [Pull.tla](consensus/catchup/Pull.tla).
+The model allows any finite delay. The [service argument](../tenderlink/D28-PROOF.md)
+requires bounded delivery and processing. The Rust tests inject messages at the
+transport boundary and check timer expiry separately from frame replay.
 
 Use `--tier` to select checks within a property. For F1, F2 and L1, use these tiers.
 

@@ -353,7 +353,7 @@ function show(p) {
     links(box, group.links);
     if (group.limitation) prose(add(box,'p','','warn'),group.limitation);
     for (const c of group.claims) {
-      const row = section(box, c.id+' · '+(c.invariant || 'Manual review'), matched.includes(c));
+      const row = section(box, c.id+' · '+(c.invariant || c.temporal || 'Manual review'), matched.includes(c));
       add(row, 'small', 'Origin · '+group.origin+' · '+c.kind);
       prose(add(row,'p'),c.claim);
       if (c.operator) operator(row,c.operator, true);

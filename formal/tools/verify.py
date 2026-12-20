@@ -31,6 +31,19 @@ FINALITY_RULES = {
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
 FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
+ZIP_RULES = {**FINALITY_RULES, "TL-S001": "TL11"}
+TENDERLINK = {
+    "TL-S001": (
+        ("fast", "Weighted jumps, witnesses and vote replacement", "--model-only"),
+        ("medium", "Four Zebra tally replays", "--node-only"),
+        ("extensive", "Tenderlink engine replays and corruptions", "--engine-only"),
+    ),
+    "TL-L001": (
+        ("fast", "Catch-up under fair service", "--model-only"),
+        ("medium", "Two guided endpoints under loss and delay", "--engine-only"),
+        ("extensive", "Service, evidence and clock counterexamples", "--controls-only"),
+    ),
+}
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
 # build directory of whatever else builds this checkout.
@@ -52,6 +65,9 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
+    if property_id in TENDERLINK:
+        return any(tier in ("all", t) and flag in ("--engine-only", "--node-only")
+                   for t, _, flag in TENDERLINK[property_id])
     if FORK_RULES.get(property_id) in ("S1", "S2", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
@@ -108,7 +124,10 @@ def prerequisites(tier, property_id="NET-S001"):
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
-    if not seed and tier == "extensive":
+    if property_id in TENDERLINK:
+        probe(["cargo", "--version"], ROOT / "tenderlink")
+        probe(["rustc", "--version"], ROOT / "tenderlink")
+    if not seed and tier == "extensive" and property_id not in TENDERLINK:
         return errors
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
@@ -189,12 +208,21 @@ def operator_body(source, name):
     return uncomment(definition(source, name)[2]).split("==", 1)[1]
 
 
+def draft_line(name, draft):
+    """Tenderlink numbers its algorithm steps separately from the Trailing Finality rules."""
+    prefix = "**" + name[2:] + "." if name.startswith("TL") else "Rule " + name + "."
+    lines = [i for i, line in enumerate(draft.splitlines(), 1) if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise ValueError(f"expected one Rule {name} in the draft ZIP")
+    return lines[0]
+
+
 def review_rule(entry, assumptions):
     """Check the link from a ZIP rule to both independent TLC observations."""
     rule = entry["rule"]
     key = entry["id"]
     name = rule["id"]
-    if name != FINALITY_RULES.get(key):
+    if name != ZIP_RULES.get(key):
         raise ValueError(f"{key} wrong rule ID: {name}")
     if rule["kind"] not in {"invariant", "transition", "implementation_requirement",
                            "derived_invariant", "definition", "validity_condition", "liveness"}:
@@ -210,8 +238,7 @@ def review_rule(entry, assumptions):
     entry["assumptions"] = [assumptions[ref] for ref in rule["assumes"]] + entry["assumptions"]
 
     draft = (ROOT / entry["artifacts"]["Draft ZIP"]).read_text(encoding="utf-8")
-    if len(re.findall(r"^Rule " + re.escape(name) + r"\.", draft, re.M)) != 1:
-        raise ValueError(f"{key} expected one Rule {name} in the draft ZIP")
+    draft_line(name, draft)
 
     review = entry["human_review"]
     spec = ROOT / review["spec"]
@@ -230,11 +257,19 @@ def review_rule(entry, assumptions):
         raise ValueError(f"{name} expected review definitions {sorted(used)}")
 
     for group, observation in (("model", name), ("writer", "Observed" + name)):
-        path = property_file(entry, entry["correspondence"][group]["model"])
-        model = uncomment(path.read_text(encoding="utf-8"))
-        if not re.search(r"^EXTENDS[ \t]+[^\n]*\b" + re.escape(spec.stem) + r"\b", model, re.M):
-            raise ValueError(f"{name} {path.name} must extend {spec.stem}")
-        body = operator_body(model, observation)
+        # A statement may have its own invariant or bounded model, e.g. vote
+        # replacement and jumping. Only count calls in listed, enabled checks.
+        groups = [group, "table"] if name == "TL11" and group == "model" else [group]
+        bodies = []
+        for label in groups:
+            evidence = entry["correspondence"][label]
+            path = property_file(entry, evidence["model"])
+            model = uncomment(path.read_text(encoding="utf-8"))
+            if not re.search(r"^EXTENDS[ \t]+[^\n]*\b" + re.escape(spec.stem) + r"\b", model, re.M):
+                raise ValueError(f"{name} {path.name} must extend {spec.stem}")
+            bodies.extend(operator_body(model, c["invariant"]) for c in evidence["claims"]
+                          if "invariant" in c)
+        body = "\n".join(bodies)
         for statement in review["statements"]:
             if not re.search(r"\b" + re.escape(statement) + r"\s*\(", body):
                 raise ValueError(f"{name} {observation} must call {statement}")
@@ -251,24 +286,27 @@ def rule_order(properties):
     return [rules[name] for name in TopologicalSorter(graph).static_order()]
 
 
-def invariants(config):
-    """Read single-line and multiline INVARIANT(S) lists in the project's TLC configs."""
+def configured_checks(config):
+    """Read the project's single-line and multiline TLC safety and temporal checks."""
     text = uncomment(config.read_text(encoding="utf-8"))
     names = set()
-    active = False
+    active = None
     for line in text.splitlines():
         tokens = line.split()
         if not tokens:
             continue
         if tokens[0] in ("INVARIANT", "INVARIANTS"):
-            active = True
+            active = "invariant"
+            tokens = tokens[1:]
+        elif tokens[0] in ("PROPERTY", "PROPERTIES"):
+            active = "temporal"
             tokens = tokens[1:]
         elif tokens[0] in ("INIT", "NEXT", "SPECIFICATION", "CONSTANT", "CONSTANTS",
-                            "PROPERTY", "PROPERTIES", "CONSTRAINT", "CONSTRAINTS",
+                            "CONSTRAINT", "CONSTRAINTS",
                             "CHECK_DEADLOCK", "SYMMETRY", "VIEW", "ALIAS"):
-            active = False
+            active = None
         if active:
-            names.update(tokens)
+            names.update((active, name) for name in tokens)
     return names
 
 
@@ -279,9 +317,11 @@ def review_evidence(entry, claim):
         if artifact not in entry["artifacts"]:
             raise ValueError(f"{cid} unknown artifact: {artifact}")
         path = ROOT / entry["artifacts"][artifact]
-        if symbol and not re.search(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
-                                    path.read_text(encoding="utf-8")):
-            raise ValueError(f"{cid} missing function: {ref}")
+        if symbol:
+            matches = re.findall(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
+                                 path.read_text(encoding="utf-8"))
+            if len(matches) != 1:
+                raise ValueError(f"{cid} missing function or ambiguous definition: {ref}")
 
 
 def review_correspondence(entry, shared_configs=None):
@@ -306,28 +346,29 @@ def review_correspondence(entry, shared_configs=None):
             if not claim.get("claim", "").strip():
                 raise ValueError(f"{cid} needs a claim")
             review_evidence(entry, claim)
+            checks = [(field, claim[field]) for field in ("invariant", "temporal") if field in claim]
             if claim.get("kind") == "manual":
-                if "invariant" in claim or not claim.get("inspect"):
-                    raise ValueError(f"{cid} manual review needs evidence and no invariant")
+                if checks or not claim.get("inspect"):
+                    raise ValueError(f"{cid} manual review needs evidence and no TLC check")
                 continue
-            invariant = claim.get("invariant")
-            if not invariant or invariant in expected:
-                raise ValueError(f"{cid} missing or duplicate invariant: {invariant}")
-            expected.add(invariant)
+            if (len(checks) != 1 or not isinstance(checks[0][1], str) or not checks[0][1]
+                    or checks[0] in expected):
+                raise ValueError(f"{cid} missing or duplicate TLC check: {checks}")
+            expected.add(checks[0])
         if expected:
             model = property_file(entry, group["model"])
             spec = property_file(entry, group.get("spec", group["model"]))
             if spec != model and not re.search(r"^EXTENDS\s+.*\b" + re.escape(spec.stem) + r"\b",
                                                uncomment(model.read_text(encoding="utf-8")), re.M):
                 raise ValueError(f"{label} {model.name} must extend {spec.stem}")
-            missing = expected - declarations(spec.read_text(encoding="utf-8")).keys()
+            missing = {n for _, n in expected} - declarations(spec.read_text(encoding="utf-8")).keys()
             if missing:
                 raise ValueError(f"{label} missing statements in {spec.name}: {sorted(missing)}")
             if not group.get("configs"):
                 raise ValueError(f"{label} needs a TLC configuration")
         for config in group.get("configs", []):
             path = property_file(entry, config)
-            actual = invariants(path)
+            actual = configured_checks(path)
             if expected != actual:
                 raise ValueError(f"{label} {config} disabled {sorted(expected - actual)}, "
                                  f"unlisted {sorted(actual - expected)}")
@@ -341,8 +382,8 @@ def review_correspondence(entry, shared_configs=None):
 def check_config_coverage(entry, covered):
     key = entry["id"]
     for config in (ROOT / entry["directory"]).rglob("*.cfg"):
-        if config.resolve() not in covered and invariants(config):
-            raise ValueError(f"{key} unlisted invariant configuration: {config}")
+        if config.resolve() not in covered and configured_checks(config):
+            raise ValueError(f"{key} unlisted TLC configuration: {config}")
 
 
 def registry():
@@ -370,24 +411,24 @@ def registry():
                     raise ValueError(f"{key} must check {expected}")
         if "rule" in entry:
             review_rule(entry, db["assumption"])
-        elif key in FINALITY_RULES:
+        elif key in ZIP_RULES:
             raise ValueError(f"{key} missing [property.rule]")
         properties[key] = entry
     for spec, missing in unlisted.items():
         if missing:
             raise ValueError(f"{spec} unlisted spec definitions: {sorted(missing)}")
-    missing_rules = FINALITY_RULES.keys() - properties.keys()
-    if missing_rules:
-        raise ValueError(f"missing finality properties: {sorted(missing_rules)}")
+    missing = (ZIP_RULES.keys() | TENDERLINK.keys()) - properties.keys()
+    if missing:
+        raise ValueError(f"missing properties: {sorted(missing)}")
     rule_order(properties)
     for entry in properties.values():
         if "depends_on" in entry:
             refs = entry["depends_on"]
             if ("rule" in entry or not isinstance(refs, list) or not refs
-                    or not all(ref in FINALITY_RULES.values() for ref in refs)
+                    or not all(ref in ZIP_RULES.values() for ref in refs)
                     or len(refs) != len(set(refs))):
                 raise ValueError(f"{entry['id']} invalid dependencies on ZIP rules")
-    # Properties sharing a model directory own distinct invariant configurations.
+    # Properties sharing a model directory own distinct TLC configurations.
     for entry in properties.values():
         check_config_coverage(entry, configs[entry["directory"]])
     return properties
@@ -452,7 +493,11 @@ def execute(tier, property_id="NET-S001"):
         return ok
 
     start = time.monotonic()
-    if property_id in FORK_RULES:
+    if property_id in TENDERLINK:
+        for level, label, flag in TENDERLINK[property_id]:
+            if tier in (level, "all"):
+                run(level.capitalize(), label, PYTHON + [ROOT / prop["directory"] / "check.py", flag])
+    elif property_id in FORK_RULES:
         rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]
         if tier in ("fast", "all"):
@@ -909,7 +954,7 @@ def run_seed(prop, run, out, report, tier):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--property", choices=("NET-S001", *FORK_RULES), default="NET-S001",
+    parser.add_argument("--property", choices=("NET-S001", *FORK_RULES, *TENDERLINK), default="NET-S001",
                         help="select a property (default NET-S001)")
     parser.add_argument("--tier", choices=("all", "fast", "medium", "extensive"), default="all")
     parser.add_argument("--strict", action="store_true", help="exit nonzero for failed checks")

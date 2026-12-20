@@ -122,6 +122,14 @@ claim = """
 The reference policy counts queue time even for a silent seed. Check its 89 s retry
 and 1 s dispatch bound. HungDial and SlowQueue should each violate this invariant."""
 
+[[property.correspondence.policy.claims]]
+id = "NET-S001-C12"
+kind = "behaviour"
+temporal = "Recovery"
+claim = """
+The reference model also checks eventual reconnection under TransportProgress.
+NET-S001 itself only requires timely attempts, even when the peer remains silent."""
+
 [property.correspondence.packet]
 title = "Network packet traces"
 origin = "Seed specification"
@@ -1691,6 +1699,193 @@ inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
 "Validation" = "zebra-crosslink/zebra-state/src/service/check/delegation.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
+[[property]]
+id = "TL-S001"
+title = "Round synchronisation and vote counting"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/voting"
+requirement = """
+Rule 11. For each ordinary frame, jump to the greatest later round supported by more
+than one third of the voting power at or above that round. Count each signer once and
+exclude the receiver. Then count votes in the resulting round under the equivocation
+rule. A quorum requires strictly more than two thirds of total power."""
+assumptions = [
+    "The roster is fixed for the height. Power is positive and voter identities are distinct.",
+    "Input votes have passed frame admission. Entry votes count only for jumping.",
+]
+proof = """
+Compare the jump and its certificate with an independent scan over small weighted
+rosters. Enumerate conflicting votes and compare the resulting vote table with a
+direct count. Replay ordered frames and actual vote tables from Tenderlink and Zebra.
+Six deliberately corrupted observations must fail."""
+limitation = """
+The probe starts after authentication and ends before further votes or timers run.
+TLC checks the recorded votes and power. Signature verification and roster construction
+are outside this check. A valid jump need not imply eventual catch-up."""
+
+[property.rule]
+id = "TL11"
+kind = "transition"
+depends_on = ["S2"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Voting.tla"
+statements = ["WeightedPacketJump", "JumpCertificate", "VoteTable", "Quorum"]
+definitions = ["Witness", "Power", "Signers", "Ballots", "Support", "Column", "Supported", "ExpectedColumn"]
+
+[property.correspondence.model]
+title = "One frame and a weighted roster"
+origin = "Bounded Tendermint draft ZIP"
+model = "JumpCases.tla"
+configs = ["JumpCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S001-C01"
+kind = "behaviour"
+invariant = "CorrectJump"
+claim = "Scan every possible target, counting each other seat once at its highest round."
+
+[[property.correspondence.model.claims]]
+id = "TL-S001-C02"
+kind = "behaviour"
+invariant = "StrictThresholds"
+claim = "Test both strict inequalities against independently rounded integer thresholds."
+
+[[property.correspondence.model.claims]]
+id = "TL-S001-C03"
+kind = "behaviour"
+invariant = "CorrectWitness"
+claim = "Check a witness for each supported jump. Reject a repeated signer or the receiving signer."
+
+[property.correspondence.table]
+title = "Conflicting votes"
+origin = "Bounded Tendermint draft ZIP · Equivocation"
+model = "TableCases.tla"
+configs = ["TableCases.cfg"]
+
+[[property.correspondence.table.claims]]
+id = "TL-S001-C04"
+kind = "behaviour"
+invariant = "CorrectTable"
+claim = "Only a quorum in this frame can replace a held vote. Preserve a signed local vote."
+
+[property.correspondence.writer]
+title = "Tenderlink and Zebra frame replay"
+origin = "Existing code"
+model = "TallyReplay.tla"
+configs = ["TallyReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S001-C05"
+kind = "behaviour"
+invariant = "ObservedJump"
+claim = "Compare the round and retained certificate with the votes admitted from this frame."
+inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S001-C06"
+kind = "behaviour"
+invariant = "ObservedRows"
+claim = "Clear old rows on a jump, merge at the resulting round and preserve local votes."
+inspect = ["Core#receive_inner", "Core#accepted_vote", "Core#rx_weight"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S001-C07"
+kind = "consistency"
+invariant = "ObservedPower"
+claim = "Recompute the counted power and quorum flags for both voting phases."
+inspect = ["Configuration#quorum", "Replay#parse", "Replay#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Configuration" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
+"Replay" = "formal/consensus/voting/check.py"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-L001"
+depends_on = ["TL11"]
+title = "Catch-up to a fixed round"
+category = "Liveness"
+origin = "Tenderlink"
+directory = "formal/consensus/catchup"
+requirement = """
+If an active finalizer is behind a peer at a fixed round, it eventually reaches at least
+that round, assuming fair service of complete evidence and continued online time."""
+assumptions = [
+    "Two correct, compatible endpoints stay online at one height with four equal seats. The source stays at round 2. No decision, restart or competing source intervenes.",
+    "Time advances. An undelivered packet eventually frees the slot. Any recurring opportunity to learn status, deliver a request, offer evidence, deliver the reply or process it eventually succeeds.",
+    "The source can provide either a jump witness or a precommit quorum for the preceding round.",
+]
+proof = """
+TLC explores loss, late processing, limited leases and increasing retry delays. Check
+both a direct jump and a jump to the previous round followed by precommit timeout.
+Remove a service assumption or break the evidence or timer to obtain an infinite
+counterexample. Separately, exercise six finite schedules through the Rust exchange loop."""
+limitation = """
+This is a conditional liveness result for a fixed gap. It gives no service deadline,
+no evidence that STP provides fair delivery, and no guarantee of agreement or termination.
+The Rust tests replace the transport and bypass the host. Only admitted frames enter TLC
+replay. The tests check the actual timeout boundary directly."""
+
+[property.human_review]
+spec = "formal/consensus/spec/RoundProgress.tla"
+statements = ["CatchesUp"]
+definitions = []
+
+[property.correspondence.model]
+title = "Status, leases and complete evidence"
+origin = "Tenderlink · PULL(C) and P1"
+model = "Pull.tla"
+configs = ["Baseline.cfg", "Status.cfg", "Request.cfg", "Offer.cfg", "Deliver.cfg", "Process.cfg",
+           "Bare.cfg", "Timer.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C01"
+kind = "behaviour"
+temporal = "Progress"
+claim = """
+TLC checks eventual catch-up under the fairness clauses of Spec. Each of the seven
+controls must yield a loop where the receiver remains behind."""
+inspect = ["Checks#controls", "Service argument", "Vote spec", "Planner#round_plan"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C02"
+kind = "manual"
+claim = """
+Compare the model assumptions with status admission, request renewal, responder
+scheduling and actual frame processing. A heartbeat or a transport acknowledgement
+cannot replace a complete response. The proof argument requires a bounded service time."""
+inspect = ["Guided service#request_for", "Guided service#semantic_progress", "Planner#serve",
+           "Runtime#exchange", "Runtime#receive", "Core#drive"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C03"
+kind = "manual"
+claim = """
+Inspect the two-endpoint assertions and tally coverage. Check loss of the first request
+or reply, an expired token, sustained reply loss and the exact predecessor timer boundary."""
+inspect = ["Checks#endpoints", "Runtime tests#guided_round_catchup_across_request_and_reply_loss",
+           "Runtime tests#guided_round_catchup_via_predecessor_requires_precommit_timeout"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Service argument" = "tenderlink/D28-PROOF.md"
+"Vote spec" = "formal/consensus/spec/Voting.tla"
+"Frame replay" = "formal/consensus/voting/TallyReplay.tla"
+"Checks" = "formal/consensus/catchup/check.py"
+"Guided service" = "tenderlink/src/d28/gossip/receiver.rs"
+"Planner" = "tenderlink/src/d28/gossip.rs"
+"Runtime" = "tenderlink/src/d28/runtime.rs"
+"Runtime tests" = "tenderlink/src/d28/runtime/catchup.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
 [[candidate]]
@@ -1753,14 +1948,6 @@ title = "Key compromise"
 origin = "Tenderlink"
 requirement = "Keys ever compromised for a height hold under ⅓ of its weight."
 source = "tenderlink/formal/ADVERSARY_MODEL.md"
-
-[[candidate]]
-id = "P-009"
-category = "Quorums"
-title = "Strict thresholds"
-origin = "Tenderlink"
-requirement = "A quorum needs over ⅔ of total weight and a witness needs over ⅓."
-source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
 id = "P-010"
@@ -2111,30 +2298,6 @@ category = "Rounds"
 title = "Entry evidence"
 origin = "Tenderlink"
 requirement = "Later rounds require a precommit quorum or a jump witness."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-054"
-category = "Rounds"
-title = "WeightedPacketJump"
-origin = "Tenderlink"
-requirement = "Jump to the highest later round with over one third of roster power at or above it in the frame, excluding self."
-source = "formal/consensus/spec/Voting.tla"
-
-[[candidate]]
-id = "P-055"
-category = "Rounds"
-title = "Jump witness"
-origin = "Tenderlink"
-requirement = "Count distinct signers in one authenticated frame, excluding self."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-056"
-category = "Rounds"
-title = "Jump ordering"
-origin = "Tenderlink"
-requirement = "Apply the jump before merging votes for the new round."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
