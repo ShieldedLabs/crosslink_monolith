@@ -31,9 +31,16 @@ FINALITY_RULES = {
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
 }
 FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
-ZIP_RULES = {**FINALITY_RULES, "TL-S001": "TL11"}
+CHOICE_RULES = {f"TL-S{n:03}": n for n in (2, 3, 4, 7, 8, 12)}
+ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11",
+             **{key: f"TL{n}" for key, n in CHOICE_RULES.items()}}
 TENDERLINK = {
-    "TL-S001": (
+    **dict.fromkeys(CHOICE_RULES, (
+        ("fast", "Bounded choices and counterfactual outcomes", "--model-only"),
+        ("medium", "Zebra voting and decision traces", "--node-only"),
+        ("extensive", "Engine choices, missing outputs and trace mutations", "--engine-only"),
+    )),
+    "TL-S011": (
         ("fast", "Weighted jumps, witnesses and vote replacement", "--model-only"),
         ("medium", "Four Zebra tally replays", "--node-only"),
         ("extensive", "Tenderlink engine replays and corruptions", "--engine-only"),
@@ -470,7 +477,8 @@ def execute(tier, property_id="NET-S001"):
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
                 "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
-                "WALLET_TRACE", "TALLY_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
+                "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX",
+                "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):
@@ -494,9 +502,11 @@ def execute(tier, property_id="NET-S001"):
 
     start = time.monotonic()
     if property_id in TENDERLINK:
+        select = ["--rule", str(CHOICE_RULES[property_id])] if property_id in CHOICE_RULES else []
         for level, label, flag in TENDERLINK[property_id]:
             if tier in (level, "all"):
-                run(level.capitalize(), label, PYTHON + [ROOT / prop["directory"] / "check.py", flag])
+                run(level.capitalize(), label,
+                    PYTHON + [ROOT / prop["directory"] / "check.py", *select, flag])
     elif property_id in FORK_RULES:
         rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]

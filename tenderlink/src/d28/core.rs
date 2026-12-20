@@ -337,6 +337,7 @@ impl<S: Storage> Engine<S> {
                                 )))
                 });
                 if replace {
+                    self.observe_evidence(p.header.content, f.groups);
                     let exact = self
                         .d()
                         .slot
@@ -596,7 +597,11 @@ impl<S: Storage> Engine<S> {
             && self
                 .d()
                 .slot
-                .is_some_and(|s| !sink.votes_for(self.proposal(s)))
+                .is_some_and(|s| {
+                    let approved = sink.votes_for(self.proposal(s));
+                    self.observe_approval(s, approved);
+                    !approved
+                })
     }
     /// Whether `drive` would act on Tendermint's line 36 now: the round's
     /// proposal is valid, holds a quorum of prevotes and is not this round's
@@ -616,6 +621,7 @@ impl<S: Storage> Engine<S> {
     fn decide_output(&mut self, sink: &mut impl Sink) -> Result<()> {
         self.publication_checkpoint()?;
         let p = self.d().pending.expect("decided package");
+        self.observe_decision(p);
         sink.decided(
             self.d().height,
             self.proposal(p.proposal),

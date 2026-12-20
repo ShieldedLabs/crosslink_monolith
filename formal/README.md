@@ -5,6 +5,8 @@
 Start with the [shared TLA+ predicates](consensus/spec/Finality.tla) for F1, F2,
 L1–L4, B1–B4, R1, C1–C4 and S1–S2. [Voting](consensus/spec/Voting.tla)
 covers Rule 11 of the Bounded Tendermint draft and its vote-counting rules.
+[Choices](consensus/spec/Choices.tla) covers the safety conditions for proposals,
+prevotes, precommits, locks and decisions under Rules 2–4, 7–8 and 12.
 The hierarchy prefixes that draft's rule numbers with `TL`.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
@@ -140,7 +142,8 @@ FC-S014 and FC-S015 check C1 and C4 in opposite directions.
 FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
 tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
 FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
-TL-S001 checks Rule 11 and the resulting vote table. TL-L001 checks
+The Tenderlink safety suite IDs end in the corresponding rule number.
+TL-S011 checks Rule 11 and the resulting vote table. TL-L001 checks
 [catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
@@ -164,7 +167,13 @@ python3 -B formal/tools/verify.py --property FC-S016 --strict
 python3 -B formal/tools/verify.py --property FC-S017 --strict
 python3 -B formal/tools/verify.py --property FC-S018 --strict
 python3 -B formal/tools/verify.py --property FC-S019 --strict
-python3 -B formal/tools/verify.py --property TL-S001 --strict
+python3 -B formal/tools/verify.py --property TL-S002 --strict
+python3 -B formal/tools/verify.py --property TL-S003 --strict
+python3 -B formal/tools/verify.py --property TL-S004 --strict
+python3 -B formal/tools/verify.py --property TL-S007 --strict
+python3 -B formal/tools/verify.py --property TL-S008 --strict
+python3 -B formal/tools/verify.py --property TL-S011 --strict
+python3 -B formal/tools/verify.py --property TL-S012 --strict
 python3 -B formal/tools/verify.py --property TL-L001 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
@@ -208,7 +217,8 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 
 | Tenderlink | Fast | Medium | Extensive |
 | --- | --- | --- | --- |
-| TL-S001 | Weighted jump and equivocation models | Four Zebra tally replays | Engine frames and six corruptions |
+| TL-S002–004, TL-S007–008, TL-S012 | Independent choices | Zebra scenarios | Engine replay and corruptions |
+| TL-S011 | Weighted jump and equivocation models | Four Zebra tally replays | Engine frames and six corruptions |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 
 TL-L001 checks both a direct jump and entry through the previous round's precommit
@@ -216,6 +226,23 @@ timer. Inspect the fairness clauses in [Pull.tla](consensus/catchup/Pull.tla).
 The model allows any finite delay. The [service argument](../tenderlink/D28-PROOF.md)
 requires bounded delivery and processing. The Rust tests inject messages at the
 transport boundary and check timer expiry separately from frame replay.
+
+To share one set of captures across all six choice checks, run
+`python3 -B formal/consensus/choices/check.py --node`. This shortcut leaves the
+per-property reports unchanged. To inspect a fresh, uninterrupted engine run, set
+`CHOICE_TRACE` to an unused file path in the node's environment, then run
+`python3 -B formal/consensus/choices/check.py --replay /path/to/trace`. The adapter
+expects a single writer and complete calls. A crash, signing interruption or a trace
+that starts during recovery can split an intent from its signature. Use a separate
+capture for each node. The format contains vote and proposal IDs, signer positions,
+weights and decisions. Keep captures local.
+
+The checks distinguish a proposal's validity from the host's willingness to vote.
+The latter may change. Each positive answer must authorize that exact proposal.
+A decision requires a valid body and precommit certificate, independent of the voting
+policy. Rule 7 follows the replacement rule and the [Lean transitions](../tenderlink/formal/unbounded_protocol.lean)
+when a node prevotes one value and later precommits another in the same round.
+Review this against the draft's separate one-value sentence.
 
 Use `--tier` to select checks within a property. For F1, F2 and L1, use these tiers.
 

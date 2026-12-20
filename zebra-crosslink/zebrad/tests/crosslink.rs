@@ -7253,6 +7253,34 @@ fn crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// The proposer sends B to the node and A to the other voters. A prevote
+/// quorum for A authorizes replacing B. The node cannot repeat its prevote.
+#[test]
+fn crosslink_bft_quorum_for_a_replacement_proposal() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("another member proposes");
+    let a = bft_proposal_value(&scene.height_1_proposal(20));
+    let b = bft_proposal_value(&scene.height_1_proposal(30));
+    let (id_a, id_b) = (bft_value_id(&a), bft_value_id(&b));
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &b, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id_b), 0);
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, 0, 1, 0, &id_a, 0);
+    }
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &a, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id_a), SHOULD_FAIL);
+    tf.push_instr_expect_bft_sent(1, 1, 0, Some(&id_a), 0);
+    tf.push_instr_expect_bft_sent(1, 1, 0, Some(&id_b), SHOULD_FAIL);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// The decide race: the node validates a proposal as Pass, then a depth commit drops the side
 /// chain holding its snapshot, then the rest of the roster precommits it. Tenderlink decides on the
 /// Pass it cached, and the node's re-validation now fails for the missing block. The decision is parked, not
@@ -7390,6 +7418,62 @@ fn crosslink_bft_node_locked_on_a_value_proposes_it_again() {
     tf.push_instr_expect_bft_sent(2, 1, 1, Some(&id_b), 0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// A late quorum can change the next proposal after a nil precommit. The lock
+/// stays on B in both schedules. The node proposes in round 2.
+fn bft_after_nil_precommit(late_quorum: bool) {
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false, false, true]);
+    assert_eq!(4 * scene.node_stake, scene.total_stake);
+    let (value_a, id_b) = bft_lock_on_b_then_round_1(&mut tf, &scene);
+    let id_a = bft_value_id(&value_a);
+    let proposer = u16::try_from(scene.proposer(1, 1)).expect("another member proposes");
+    tf.push_instr_bft_recv_proposal(proposer, 1, 1, -1, 0, &value_a, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 1, None, 0);
+
+    // Together with the node's nil prevote, two other votes start the timer.
+    // Two nil votes also complete a nil quorum, which acts immediately.
+    let [first, second, last] = scene.finalizers;
+    for k in [first, second] {
+        tf.push_instr_bft_recv_vote(k, if late_quorum { 0 } else { TF_BFT_NIL }, 1, 1, &id_a, 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if late_quorum {
+        tf.push_instr_expect_bft_sent(1, 1, 1, None, SHOULD_FAIL);
+        for _ in 0..d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
+            tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+    }
+    tf.push_instr_expect_bft_sent(1, 1, 1, None, 0);
+    if late_quorum {
+        tf.push_instr_bft_recv_vote(last, 0, 1, 1, &id_a, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_sent(1, 1, 1, Some(&id_a), SHOULD_FAIL);
+    }
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 1, &[0; 32], 0);
+    }
+    for _ in 0..=d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    let expected = if late_quorum { &id_a } else { &id_b };
+    tf.push_instr_expect_bft_sent(2, 1, 2, Some(expected), 0);
+    tf.push_instr_expect_bft_sent(0, 1, 2, Some(expected), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_late_quorum_changes_the_next_proposal_without_a_second_precommit() {
+    set_test_name(function_name!());
+    bft_after_nil_precommit(true);
+}
+
+#[test]
+fn crosslink_bft_nil_quorum_preserves_the_previous_proposal() {
+    set_test_name(function_name!());
+    bft_after_nil_precommit(false);
 }
 
 #[path = "crosslink/fuzz.rs"]

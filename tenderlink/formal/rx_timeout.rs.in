@@ -98,6 +98,7 @@ impl Engine {
         self.own[k.index()].as_ref().filter(|v| v.content.round == self.d().round && v.content.height == self.d().height)
     }
     fn proposal(&self, s: SlotRef) -> Proposal { self.proposals[s.index] }
+    fn observe_approval(&self, _: SlotRef, _: bool) {}
     // These shims do not advance time or mutate rows. Successful write semantics.
     fn commit(&mut self, d: Descriptor) -> Result<()> { self.descriptor = d; Ok(()) }
     fn request_proposal(&mut self, _: &mut impl Sink) -> Result<()> { Ok(()) }

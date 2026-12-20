@@ -1,0 +1,31 @@
+----------------------------- MODULE ChoiceReplay ---------------------------
+EXTENDS Choices
+CONSTANT Rows
+VARIABLE index
+Init == index = 1
+Next == IF index = Len(Rows) THEN UNCHANGED index ELSE index' = index + 1
+
+ObservedTL2 ==
+    LET a == Rows[index]
+    IN ProposalChoice(a.height, a.round, Len(a.weights), a.me, a.before.valid, a.p)
+
+ObservedTL3 ==
+    LET a == Rows[index]
+    IN FreshPrevote(a.p, a.before.lock, a.yes, a.expired, a.vote)
+
+ObservedTL4 ==
+    LET a == Rows[index]
+    IN ReproposalPrevote(a.weights, a.p, a.proof, a.before.lock, a.yes, a.expired, a.vote)
+
+ObservedTL7 ==
+    LET a == Rows[index]
+    IN AdoptValue(a.weights, a.step, a.p, a.me # 0, a.yes, a.counted, a.cert, a.before, a.after)
+
+ObservedTL8 ==
+    LET a == Rows[index]
+    IN NilPrecommit(a.weights, a.step, a.round, a.counted, a.expired, a.before, a.after)
+
+ObservedTL12 ==
+    LET a == Rows[index]
+    IN Decision(a.height, a.weights, a.p, a.cert)
+=============================================================================

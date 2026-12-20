@@ -1039,7 +1039,12 @@ impl<S: Storage> Engine<S> {
         self.finish(r)
     }
     fn commit(&mut self, d: Descriptor) -> Result<()> {
-        self.store.write_descriptor(&d)
+        let prior = self.observe_before(&d);
+        self.store.write_descriptor(&d)?;
+        if let Some(prior) = prior {
+            self.observe_change(&prior);
+        }
+        Ok(())
     }
     fn commit_progress(&mut self, d: Descriptor) -> Result<()> {
         self.store.write_progress_descriptor(&d)
@@ -1237,6 +1242,7 @@ impl<S: Storage> Engine<S> {
                     Vote::try_sign(self.c(), &self.key, intent)
                 })?;
                 self.store.write_own(k, v)?;
+                self.observe_signed(&v);
                 v
             }
         };
@@ -1648,6 +1654,7 @@ impl<S: Storage> Engine<S> {
         // Guided emission is a no-op, but retained headers can be attested by
         // the transport and body tags can escape through host validation.
         self.publication_checkpoint()?;
+        self.observe_proposed(header.content, intent.slot);
         self.acquiring = false;
         Ok(())
     }

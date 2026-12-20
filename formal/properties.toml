@@ -1700,7 +1700,458 @@ inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
 [[property]]
-id = "TL-S001"
+id = "TL-S002"
+title = "Proposal choice"
+category = "Proposals"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 2. Only the designated proposer may propose. It must use its latest valid value and its
+certificate round when one exists. Otherwise it may propose a fresh block."""
+assumptions = [
+    "The host supplies a valid fresh block. The last valid value comes from Rule 7.",
+]
+proof = """
+Use the draft’s four-seat rotation example and compare all candidate choices.
+Replay fresh proposals and proposals made after a round change."""
+limitation = """
+The probe matches a proposal intent to a published header and the hash of its body.
+The check covers selection. It assumes the host built a valid TFC and leaves delivery open."""
+
+[property.rule]
+id = "TL2"
+kind = "transition"
+depends_on = ["TL7"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["ProposalChoice"]
+definitions = ["Proposer"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL2.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S002-C01"
+kind = "behaviour"
+invariant = "TL2"
+claim = """Check the proposer, the value and the advertised round, including round zero."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL2Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S002-C02"
+kind = "behaviour"
+invariant = "ObservedTL2"
+claim = """Pair the proposal intent with the header and body published by the engine.
+After a late quorum, the next proposal can differ from the current lock."""
+inspect = ["Replay#project", "Checks#faults",
+           "Engine#supply_inner",
+           "Engine#complete_proposal",
+           "Probe#observe_proposed",
+           "Zebra#bft_after_nil_precommit"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S003"
+title = "Prevote on a fresh proposal"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 3. Prevote nil if the proposal is invalid, cannot yet be accepted or conflicts with a
+lock. Otherwise, prevote its value only when the host approves. If the host withholds
+approval, wait or prevote nil on timeout."""
+assumptions = [
+    "The engine has admitted a fresh proposal from the designated proposer. An outstanding host check has no answer yet.",
+]
+proof = """
+Enumerate lock, validity, pending check, approval and timeout combinations. Match the
+signed prevote to the actual proposal and decision inputs."""
+limitation = """
+This checks votes cast. It does not establish that the host answers in time or that
+every opportunity to prevote produces a vote."""
+
+[property.rule]
+id = "TL3"
+kind = "transition"
+depends_on = ["TL2", "TL7"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["FreshPrevote"]
+definitions = ["Conflict", "VoteChoice"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL3.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S003-C01"
+kind = "behaviour"
+invariant = "TL3"
+claim = """Compare the permitted vote set, including an empty set while waiting."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL3Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S003-C02"
+kind = "behaviour"
+invariant = "ObservedTL3"
+claim = """A positive host answer must match the proposal immediately preceding the vote.
+A conflicting fresh value still gets a nil prevote."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#withholds",
+           "Core#drive",
+           "Probe#observe_approval",
+           "Zebra#crosslink_bft_node_locked_on_a_value_does_not_prevote_a_fresh_one"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S004"
+title = "Prevote on a re-proposal"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 4. A re-proposed value needs a prevote certificate for its advertised earlier round.
+A different lock blocks a value vote if the lock is newer than that certificate.
+An invalid proposal gets a nil vote immediately. A valid proposal missing its
+certificate must wait or receive a nil vote on timeout."""
+assumptions = [
+    "The header and votes passed signature checks for the current height. The host determines validity and voting eligibility separately.",
+]
+proof = """
+Exercise earlier, equal and later certificate rounds against a lock.
+Count the actual votes from the admitted group or the proposer’s stored certificate.
+Compare the result with the engine’s justification flag."""
+limitation = """
+The focused engine cases include conflicting certificates to test the comparison
+in isolation. They do not claim those histories can arise with honest quorum overlap."""
+
+[property.rule]
+id = "TL4"
+kind = "transition"
+depends_on = ["TL2", "TL7", "TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["ReproposalPrevote"]
+definitions = ["Certificate", "VoteChoice", "Conflict"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL4.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S004-C01"
+kind = "behaviour"
+invariant = "TL4"
+claim = """Check each lock comparison, the validity rule for a negative answer and expiry without evidence."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL4Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S004-C02"
+kind = "behaviour"
+invariant = "ObservedTL4"
+claim = """Bind evidence to the same proposal header. Reject the wrong value or round,
+a repeated signer, a missing quorum and a vote that bypasses a newer lock."""
+inspect = ["Replay#project", "Checks#faults",
+           "Probe#observe_evidence",
+           "Core#receive_inner",
+           "Engine tests#reproposal_checks_prior_round_against_the_lock",
+           "Zebra#bft_after_nil_precommit"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S007"
+title = "Precommit and lock on a prevote quorum"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 7. A valid proposal with a prevote quorum and the host’s approval becomes the valid value.
+During the prevote step, also lock and precommit that value. During the precommit
+step, leave the lock and precommit unchanged."""
+assumptions = [
+    "Counted votes passed authentication for this height. An observer with no voting seat cannot sign.",
+]
+proof = """
+Compare the stored certificate with actual prevotes and the lock and vote on
+both sides of the update. Exercise a late quorum after a nil precommit and a
+replacement proposal after a different prevote."""
+limitation = """
+The draft’s voting section also says one value per round. The replacement test
+prevotes B and precommits A in the same round. This check follows Rule 7 and the existing
+Lean model, which allow different values across phases. The wording needs review."""
+
+[property.rule]
+id = "TL7"
+kind = "transition"
+depends_on = ["TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["AdoptValue"]
+definitions = ["Certificate"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL7.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S007-C01"
+kind = "behaviour"
+invariant = "TL7"
+claim = """Check both early and late quorums, vetoes, observer state and the strict two-thirds boundary."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL7Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S007-C02"
+kind = "behaviour"
+invariant = "ObservedTL7"
+claim = """Verify the exact certificate and counted votes. A late quorum may update the valid
+value without relocking or signing a second precommit."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#drive",
+           "Probe#observe_change",
+           "Zebra#bft_after_nil_precommit",
+           "Zebra#crosslink_bft_quorum_for_a_replacement_proposal",
+           "Lean transitions"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Lean transitions" = "tenderlink/formal/unbounded_protocol.lean"
+
+[[property]]
+id = "TL-S008"
+title = "Nil precommit"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 8. A node in the prevote step may precommit nil on a quorum of nil prevotes or
+on expiry of the prevote timer. Preserve the lock and the valid value."""
+assumptions = [
+    "The timer records online time. Counted votes have been admitted for the active height.",
+]
+proof = """
+Check each trigger and the exact threshold. Replay both paths on the node
+with a previous lock. Compare the lock and the valid value before and after the vote."""
+limitation = """
+The timer is sampled at the vote. Its original duration, start condition and progress
+need separate checks."""
+
+[property.rule]
+id = "TL8"
+kind = "transition"
+depends_on = ["TL7", "TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["NilPrecommit"]
+definitions = []
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL8.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S008-C01"
+kind = "behaviour"
+invariant = "TL8"
+claim = """Vary the vote value, weight, step and expiry independently."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL8Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S008-C02"
+kind = "behaviour"
+invariant = "ObservedTL8"
+claim = """Distinguish a nil quorum from a mixed quorum whose timer expires.
+Both leave the previous lock intact."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#drive",
+           "Core#arm",
+           "Core#expired",
+           "Zebra#bft_after_nil_precommit"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S012"
+title = "Decision on a precommit certificate"
+category = "Decisions"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 12. Decide a non-nil value only with a valid proposal and a quorum of distinct
+precommits for that exact value and proposal round. The current round and local
+voting preference do not constrain a decision."""
+assumptions = [
+    "The roster and signature domain are fixed for the height. Signature verification and the host’s TFC validity test are trusted.",
+]
+proof = """
+Check validity, body identity, proposal round, proposer, phase and exact voting power.
+Replay decisions from pre-round and later steps, including one with a host that
+refuses to vote and another with a different initial proposal."""
+limitation = """
+The pass condition concerns each handoff to the host. Agreement between nodes,
+durability, progress after handoff and eventual resolution of a pending value are separate."""
+
+[property.rule]
+id = "TL12"
+kind = "transition"
+depends_on = ["TL2", "TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["Decision"]
+definitions = ["Certificate", "Proposer"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL12.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S012-C01"
+kind = "behaviour"
+invariant = "TL12"
+claim = """Check the good case and alternatives including a nil ID, wrong body and a mere prevote quorum."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL12Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S012-C02"
+kind = "behaviour"
+invariant = "ObservedTL12"
+claim = """Match each decision to the pending proposal, rehash the body and tally the actual
+precommits. Reject mixed rounds, phases, IDs and duplicate signers."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#pin",
+           "Core#drive",
+           "Core#decide_output",
+           "Probe#observe_decision",
+           "Engine tests#host_veto_and_late_approval_have_distinct_effects",
+           "Zebra#crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S011"
 title = "Round synchronisation and vote counting"
 category = "Rounds"
 origin = "Bounded Tendermint draft ZIP"
@@ -1742,19 +2193,19 @@ model = "JumpCases.tla"
 configs = ["JumpCases.cfg"]
 
 [[property.correspondence.model.claims]]
-id = "TL-S001-C01"
+id = "TL-S011-C01"
 kind = "behaviour"
 invariant = "CorrectJump"
 claim = "Scan every possible target, counting each other seat once at its highest round."
 
 [[property.correspondence.model.claims]]
-id = "TL-S001-C02"
+id = "TL-S011-C02"
 kind = "behaviour"
 invariant = "StrictThresholds"
 claim = "Test both strict inequalities against independently rounded integer thresholds."
 
 [[property.correspondence.model.claims]]
-id = "TL-S001-C03"
+id = "TL-S011-C03"
 kind = "behaviour"
 invariant = "CorrectWitness"
 claim = "Check a witness for each supported jump. Reject a repeated signer or the receiving signer."
@@ -1766,7 +2217,7 @@ model = "TableCases.tla"
 configs = ["TableCases.cfg"]
 
 [[property.correspondence.table.claims]]
-id = "TL-S001-C04"
+id = "TL-S011-C04"
 kind = "behaviour"
 invariant = "CorrectTable"
 claim = "Only a quorum in this frame can replace a held vote. Preserve a signed local vote."
@@ -1778,21 +2229,21 @@ model = "TallyReplay.tla"
 configs = ["TallyReplay.cfg"]
 
 [[property.correspondence.writer.claims]]
-id = "TL-S001-C05"
+id = "TL-S011-C05"
 kind = "behaviour"
 invariant = "ObservedJump"
 claim = "Compare the round and retained certificate with the votes admitted from this frame."
 inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
 
 [[property.correspondence.writer.claims]]
-id = "TL-S001-C06"
+id = "TL-S011-C06"
 kind = "behaviour"
 invariant = "ObservedRows"
 claim = "Clear old rows on a jump, merge at the resulting round and preserve local votes."
 inspect = ["Core#receive_inner", "Core#accepted_vote", "Core#rx_weight"]
 
 [[property.correspondence.writer.claims]]
-id = "TL-S001-C07"
+id = "TL-S011-C07"
 kind = "consistency"
 invariant = "ObservedPower"
 claim = "Recompute the counted power and quorum flags for both voting phases."
@@ -1910,14 +2361,6 @@ title = "External validity"
 origin = "Tenderlink"
 requirement = "Every decided block satisfies the application’s validity rules."
 source = "tenderlink/formal/VALIDITY.md"
-
-[[candidate]]
-id = "P-004"
-category = "Safety"
-title = "Non-nil decision"
-origin = "Tenderlink"
-requirement = "Voting for nil can advance a round but cannot finalize a block."
-source = "tenderlink/formal/README.md"
 
 [[candidate]]
 id = "P-005"
@@ -2069,14 +2512,6 @@ requirement = "A replacement header cannot inherit another header’s evidence."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-025"
-category = "Proposals"
-title = "Prior-round evidence"
-origin = "Tenderlink"
-requirement = "A claimed valid round needs a polka for that block there."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-026"
 category = "Voting"
 title = "Sign once"
@@ -2085,43 +2520,11 @@ requirement = "An honest key chooses once per height, round and vote type, inclu
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-027"
-category = "Voting"
-title = "Host approval"
-origin = "Tenderlink"
-requirement = "Get host approval before each block vote or valid-value adoption."
-source = "tenderlink/formal/README.md"
-
-[[candidate]]
-id = "P-028"
-category = "Voting"
-title = "Lock discipline"
-origin = "Tenderlink"
-requirement = "A conflicting prevote needs a prior polka at or above the lock round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-029"
 category = "Voting"
 title = "Polka uniqueness"
 origin = "Tenderlink"
 requirement = "At most one block has a prevote quorum per height and round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-030"
-category = "Voting"
-title = "Precommit justification"
-origin = "Tenderlink"
-requirement = "A block precommit needs a same-round prevote quorum for it."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-031"
-category = "Voting"
-title = "Lock acquisition"
-origin = "Tenderlink"
-requirement = "Precommitting a block locks the node on that block in that round."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
@@ -2141,27 +2544,11 @@ requirement = "Lock round ≤ valid round ≤ current round when both roles exis
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-034"
-category = "Voting"
-title = "Late polka"
-origin = "Tenderlink"
-requirement = "After voting nil in precommit, update valid evidence without relocking."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-035"
 category = "Voting"
 title = "Round change"
 origin = "Tenderlink"
 requirement = "Advancing rounds preserves locks, valid evidence and pending decisions."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-036"
-category = "Decisions"
-title = "Certificate threshold"
-origin = "Tenderlink"
-requirement = "A quorum must precommit the same block in the same round."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
@@ -2178,14 +2565,6 @@ category = "Decisions"
 title = "Lock barrier"
 origin = "Tenderlink"
 requirement = "Once a block is certified, later polkas cannot conflict with it."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-039"
-category = "Decisions"
-title = "Body binding"
-origin = "Tenderlink"
-requirement = "Decide only after validating the body matching the certified ID."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]

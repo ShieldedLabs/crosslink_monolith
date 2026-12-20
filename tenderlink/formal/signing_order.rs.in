@@ -151,6 +151,10 @@ struct Engine<'a> { store: Store<'a>, me: usize, key: (), active: bool }
 impl Engine<'_> {
     fn c(&self) -> &Config { self.store.config().expect("sealed CONFIG") }
     fn d(&self) -> &Descriptor { self.store.descriptor().expect("initialized DESC") }
+    // Read-only tracing is disabled in the signing-order harness.
+    fn observe_before(&self, _: &Descriptor) -> Option<Descriptor> { None }
+    fn observe_change(&self, _: &Descriptor) {}
+    fn observe_signed(&self, _: &Vote) {}
     /* EXTRACT:CHECK */
     /* EXTRACT:CHECKPOINT */
     /* EXTRACT:PUBLICATION */

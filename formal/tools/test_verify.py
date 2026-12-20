@@ -95,7 +95,9 @@ class FinalityTests(unittest.TestCase):
     def test_review_order(self):
         properties = verify.registry()
         ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
-        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4", "R1", "L4", "C1", "C2", "C3", "C4", "S1", "S2", "TL11"})
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4",
+                                       "R1", "L4", "C1", "C2", "C3", "C4", "S1", "S2",
+                                       "TL2", "TL3", "TL4", "TL7", "TL8", "TL11", "TL12"})
         self.assertEqual(properties["TL-L001"]["depends_on"], ["TL11"])
         for rule, entry in self.entries.items():
             for dep in entry["rule"]["depends_on"]:
@@ -136,10 +138,12 @@ class FinalityTests(unittest.TestCase):
             verify.review_rule(self.entries["L2"], self.assumptions)
 
     def test_hidden_shared_definition(self):
-        entry = self.entries["L1"]
-        entry["human_review"]["definitions"].remove("Contains")
-        with self.assertRaisesRegex(ValueError, "expected review definitions.*Contains"):
-            verify.review_rule(entry, self.assumptions)
+        for name, operator in (("L1", "Contains"), ("TL4", "Certificate")):
+            with self.subTest(rule=name):
+                entry = self.entries[name]
+                entry["human_review"]["definitions"].remove(operator)
+                with self.assertRaisesRegex(ValueError, f"expected review definitions.*{operator}"):
+                    verify.review_rule(entry, self.assumptions)
 
     def test_adapters_must_call_both_storage_predicates(self):
         for group, name in [("model", "L2"), ("writer", "ObservedL2")]:

@@ -1,10 +1,16 @@
-//! Read-only adapter at the boundary between frame admission and drive.
+//! Read-only observations of frame admission, vote choices and decisions.
 
 use super::*;
-use network_trace::tally::{self, Ballot};
+use network_trace::{
+    choice::{self, number, value},
+    tally::{self, Ballot},
+};
 
 fn ballot(v: &Vote) -> Ballot {
-    let c = v.content;
+    content(v.content)
+}
+
+fn content(c: VoteContent) -> Ballot {
     let phase = match c.kind {
         VoteKind::Enter => "E",
         VoteKind::Prevote => "V",
@@ -57,5 +63,190 @@ impl<S: Storage> Engine<S> {
             (w, self.c().quorum(w))
         });
         t.finish(d.round, target, proof, self.table(), counts);
+    }
+
+    // Snapshot only semantic changes at this height. Capture the actual descriptor
+    // after a successful write. Countdown writes and retransmissions need no copy.
+    pub(super) fn observe_before(&self, next: &Descriptor) -> Option<Box<Descriptor>> {
+        if !choice::enabled() {
+            return None;
+        }
+        let old = self.store.descriptor()?;
+        (old.height == next.height
+            && (old.step != next.step
+                || old.round != next.round
+                || old.intents != next.intents
+                || old.locked_round != next.locked_round
+                || old.locked_id != next.locked_id
+                || old.valid_round != next.valid_round
+                || old.vc != next.vc
+                || old.pending != next.pending
+                || old.proposal_intent != next.proposal_intent))
+            .then(|| Box::new(old.clone()))
+    }
+
+    fn context(&self, d: &Descriptor) -> String {
+        format!(
+            "{} {} {} {:?}",
+            d.height,
+            d.round,
+            number(self.local_index()),
+            d.step
+        )
+    }
+
+    fn roster(&self) -> String {
+        self.c()
+            .members
+            .iter()
+            .map(|m| m.weight.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn observed_header(h: ProposalContent) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            h.height,
+            h.round,
+            h.signer,
+            number(h.valid_round),
+            value(Some(h.id))
+        )
+    }
+
+    fn observed_proposal(&self, s: SlotRef, d: &Descriptor) -> String {
+        let proposal = self.proposal(s);
+        format!(
+            "{}:{}:{:?}",
+            Self::observed_header(proposal.header.content),
+            value(Some(self.c().body_id(proposal.body))),
+            d.statuses[s.index]
+        )
+    }
+
+    fn observed_group(group: Group<'_>) -> String {
+        let (kind, r, id) = match group.kind {
+            CertKind::Polka { round, id } => ("V", round, Some(id)),
+            CertKind::Decision { round, id } => ("C", round, Some(id)),
+            _ => ("Other", 0, None),
+        };
+        format!(
+            "{kind}:{r}:{}/{}",
+            value(id),
+            choice::votes(group.votes.iter().map(ballot))
+        )
+    }
+
+    fn certified(&self, p: Certified, d: &Descriptor) -> String {
+        format!(
+            "{}/{}",
+            self.observed_proposal(p.proposal, d),
+            Self::observed_group(self.group(p.certificate))
+        )
+    }
+
+    pub(super) fn observe_evidence(&self, p: ProposalContent, groups: &[Group<'_>]) {
+        if choice::enabled() && p.valid_round.is_some() {
+            for (i, group) in groups.iter().enumerate() {
+                if self.group_ok[i] && matches!(group.kind, CertKind::Polka { .. }) {
+                    choice::record(|| {
+                        format!(
+                            "Proof {} {} {}",
+                            self.context(self.d()),
+                            Self::observed_header(p),
+                            Self::observed_group(*group)
+                        )
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn observe_proposed(&self, h: ProposalContent, slot: usize) {
+        choice::record(|| {
+            format!(
+                "Proposed {} {} {}",
+                self.context(self.d()),
+                Self::observed_header(h),
+                value(Some(self.c().body_id(self.store.body(slot))))
+            )
+        });
+    }
+
+    fn roles(&self, d: &Descriptor) -> String {
+        let proof = |p: Option<Certified>| p.map_or_else(|| "-".into(), |p| self.certified(p, d));
+        let intent =
+            |i: usize| d.intents[i].map_or_else(|| "-".into(), |v| choice::vote(content(v)));
+        let proposal = d
+            .proposal_intent
+            .map_or_else(|| "-".into(), |p| Self::observed_header(p.content));
+        format!(
+            "{}:{} {} {} {} {} {} {}",
+            number(d.locked_round),
+            value(d.locked_id),
+            number(d.valid_round),
+            proof(d.vc),
+            proof(d.pending),
+            intent(1),
+            intent(2),
+            proposal
+        )
+    }
+
+    pub(super) fn observe_change(&self, old: &Descriptor) {
+        choice::record(|| {
+            let d = self.d();
+            let slot = old
+                .slot
+                .map_or_else(|| "-".into(), |s| self.observed_proposal(s, old));
+            let checking = old.slot.is_some_and(|s| self.asking[s.index] > 0);
+            let timers = old
+                .timers
+                .map(|t| number(t.active.then_some(t.remaining)))
+                .join(",");
+            format!(
+                "Change {} {} {slot} {} {checking} {timers} {} {} {} {:?} {}",
+                self.context(old),
+                self.roster(),
+                old.justified,
+                choice::votes(self.table()),
+                self.roles(old),
+                d.round,
+                d.step,
+                self.roles(d)
+            )
+        });
+    }
+
+    pub(super) fn observe_approval(&self, slot: SlotRef, approved: bool) {
+        choice::record(|| {
+            format!(
+                "Host {} {} {approved}",
+                self.context(self.d()),
+                self.observed_proposal(slot, self.d())
+            )
+        });
+    }
+
+    pub(super) fn observe_signed(&self, vote: &Vote) {
+        choice::record(|| {
+            format!(
+                "Signed {} {}",
+                self.context(self.d()),
+                choice::vote(ballot(vote))
+            )
+        });
+    }
+
+    pub(super) fn observe_decision(&self, p: Certified) {
+        choice::record(|| {
+            format!(
+                "Decide {} {} {}",
+                self.context(self.d()),
+                self.roster(),
+                self.certified(p, self.d())
+            )
+        });
     }
 }
