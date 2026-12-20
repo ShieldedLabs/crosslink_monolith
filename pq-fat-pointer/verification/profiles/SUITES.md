@@ -12,6 +12,10 @@ The number describes a goal. No classical or quantum security level has been cer
 
 The caller must also pin the proof version, signature suite and exact security parameters. Within one abstract system, [same_config](../../formal/FlatContract.lean#L130-L139) proves that identical accepted proof bytes determine a single version, profile and parameter string. The [configuration](../../formal/FlatContract.lean#L20-L27) has no separate suite field. The compact protocol must specify how the configuration uniquely selects the suite and prove the verifier enforces it. The disclosed checker below tests labels separately.
 
+**SEC-06 · Roster authority.** Treat the chain as a trusted black box for the ordered validator keys and stakes applicable to the vote. Its roster-selection rules are outside the formalisation. The prover uses that roster. The [verifier’s caller](../../formal/FlatPublic.lean#L57-L86) independently pins the expected roster commitment and length from chain state. The proof must establish that the roster matches those inputs and that valid signatures from distinct selected keys cover a strict stake quorum.
+
+The [authorisation model](../../formal/FlatAuthority.lean#L20-L41) also considers which keys endorsed the vote or were compromised. Those assumptions remain separate from roster authority and open for review.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## What a reviewer should check
