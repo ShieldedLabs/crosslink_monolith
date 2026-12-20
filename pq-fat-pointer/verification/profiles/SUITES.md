@@ -24,6 +24,10 @@ Require soundness, knowledge of the selected signatures and statement binding fo
 
 Recording signing times, authenticating signing histories, enforcing lifetime key-use limits and establishing signer intent are outside the proof system. The [optional signing log](../../formal/FlatLog.lean#L5-L17) supports external authorisation analysis. It is neither a witness requirement nor a verifier input.
 
+**SEC-09 · Exact vote and signed message.** Require the proof system to enforce the canonical 76-byte vote encoding and the [specified BLAKE3 operations](../../formal/FlatApplication.lean#L25-L35), including domain separation. Derive the 32-byte vote identity from the encoded vote. Use that identity as the BLAKE3 key and the selected validator's entire public key as input. For every selected validator, enforce [BLINCS-128 verification](../../formal/FlatApplication.lean#L64-L71) under that same public key on the resulting 32-byte message.
+
+State any required BLAKE3 security properties and BLINCS unforgeability explicitly as assumptions wherever used. Proving those primitive guarantees, establishing signer intent and preventing other applications from using the same key are outside the proof system. The [message history model](../../formal/FlatMessages.lean#L5-L16) belongs to external endorsement analysis.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
