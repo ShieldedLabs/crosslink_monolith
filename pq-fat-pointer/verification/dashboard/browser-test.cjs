@@ -499,8 +499,16 @@ const server = http.createServer((req,res) => {
       }
       await page.goto(address+"manual/");
       assert.ok((await page.textContent("main")).includes("Recursion excluded"));
-      assert.equal(await page.locator('main a[href*="#question/"]').count(),questions.length);
-      assert.equal(await page.locator('main a[href*="worksheets/'+registerHash+'/"]').count(),questions.length);
+      // Chapters also link directly to individual questions. Require the
+      // catalogue and worksheets to cover each ID once, plus valid prose links.
+      const refs=await page.locator('main a[href*="#question/"]').evaluateAll(as=>
+        as.map(a=>[a.hash.slice("#question/".length),a.textContent.trim()]));
+      assert.ok(refs.every(([code])=>questions.includes(code)));
+      const entries=refs.filter(([,text])=>text==="View this question").map(([code])=>code);
+      assert.deepEqual(entries.sort(),[...questions].sort());
+      const worksheets=await page.locator('main a[href*="worksheets/'+registerHash+'/"]').evaluateAll(as=>
+        as.map(a=>a.pathname.split("/").pop()));
+      assert.deepEqual(worksheets.sort(),questions.map(code=>code+".txt").sort());
       await width("manual "+n);
       const over=await page.evaluate(()=>[...document.querySelectorAll("main,.content-wrapper,main section")]
         .filter(el=>el.scrollWidth>el.clientWidth+3).map(el=>el.className || el.tagName));
