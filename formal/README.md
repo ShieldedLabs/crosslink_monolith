@@ -226,6 +226,12 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 
+TLC stores signed 32-bit integers. For large rosters, [power.py](consensus/power.py)
+first divides by the common factor. If that still overflows, it tries smaller weights
+and exhaustively checks both strict thresholds on every subset (up to 16 seats).
+It rejects unsupported inputs. The separate vote tally uses four 16-bit columns to
+check the original 64-bit totals. Lean and the roster check use the original weights.
+
 TL-A001 uses three correct engines in one process, with a fourth seat free to
 equivocate. It matches counted votes to earlier signatures, then checks the local
 choices and the possible quorums across engines. The [Lean replay theorem](../tenderlink/formal/signed_replay.lean)

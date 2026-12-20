@@ -17,10 +17,19 @@ ObservedRows ==
     LET a == Rows[row]
     IN VoteTable(a.weights, a.before, a.own, a.frame, a.new, a.after)
 
+\* Check the reported sum in the original units even when only the threshold
+\* comparisons fit TLC after reducing the weights. Add four 16-bit columns.
+RECURSIVE RawSum(_, _, _, _, _)
+RawSum(raw, ids, reported, i, carry) ==
+    IF i = 5 THEN carry = 0
+    ELSE LET sum == carry + Power([j \in DOMAIN raw |-> raw[j][i]], ids)
+         IN /\ reported[i] = sum % 65536
+            /\ RawSum(raw, ids, reported, i+1, sum \div 65536)
+
 ObservedPower ==
     LET a == Rows[row]
     IN \A phase \in {"V", "C"} :
           LET ids == Signers({v \in Ballots(a.after) : v.phase = phase})
-          IN /\ a.counts[phase].power = Power(a.weights, ids)
+          IN /\ RawSum(a.raw, ids, a.counts[phase].power, 1, 0)
              /\ a.counts[phase].quorum = Quorum(a.weights, ids)
 =============================================================================

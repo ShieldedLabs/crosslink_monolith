@@ -6,7 +6,6 @@ Signatures, application validity and admission of prior-round certificates are t
 """
 
 from collections import defaultdict
-from math import gcd
 from pathlib import Path
 import re
 import sys
@@ -14,6 +13,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from checks import tla, tlc
+from power import reduced
 from voting.check import flag, number
 
 
@@ -23,11 +23,7 @@ def require(ok, detail):
 
 
 def weights(text):
-    values = [number(x) for x in text.split(",")]
-    require(all(values) and 3 * sum(values) < 2**64, "invalid voting power")
-    unit = gcd(*values)
-    require(3 * sum(values) // unit < 2**31, "power outside TLC range")
-    return [v // unit for v in values]
+    return list(reduced(tuple(map(number, text.split(",")))))
 
 
 def project(text, *, history=None):
@@ -91,7 +87,8 @@ def project(text, *, history=None):
         require(me <= len(w), "signer outside roster")
         require(step != "Decided" and r >= current, "change after decision or regression")
         if history is not None:
-            history.append(dict(height=height, weights=w, me=me, table=votes(counted),
+            history.append(dict(height=height, weights=list(map(number, powers.split(","))),
+                                me=me, table=votes(counted),
                                 start=(current, step, before, old[4], old[6]),
                                 end=(r, next_step, after, new[4], new[6])))
         if r > current or (step == "PreRound" and next_step == "Propose"):

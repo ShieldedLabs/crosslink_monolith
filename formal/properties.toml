@@ -2246,8 +2246,10 @@ inspect = ["Core#receive_inner", "Core#accepted_vote", "Core#rx_weight"]
 id = "TL-S011-C07"
 kind = "consistency"
 invariant = "ObservedPower"
-claim = "Recompute the counted power and quorum flags for both voting phases."
-inspect = ["Configuration#quorum", "Replay#parse", "Replay#faults"]
+claim = """Recompute both raw vote totals in four 16-bit columns. For the threshold tests,
+divide by a common factor or verify equal answers for every possible subset of signers.
+Reject any roster without a checked representation."""
+inspect = ["Configuration#quorum", "Replay#parse", "Power#reduced", "Replay#power_boundaries"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
@@ -2256,6 +2258,7 @@ inspect = ["Configuration#quorum", "Replay#parse", "Replay#faults"]
 "Probe" = "tenderlink/src/d28/observe.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
 "Replay" = "formal/consensus/voting/check.py"
+"Power" = "formal/consensus/power.py"
 "Engine tests" = "tenderlink/src/d28/tests.rs"
 "Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 

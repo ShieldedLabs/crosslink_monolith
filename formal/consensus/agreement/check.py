@@ -6,6 +6,7 @@ from pathlib import Path
 
 from history import HERE, execution, prove
 from checks import engine_capture, expect, tla, tlc
+from power import reduced
 from choices.replay import check, require
 
 SPEC = HERE.parent / "spec"
@@ -27,7 +28,7 @@ def replay(traces):
     def record(trace):
         # The hint is only needed for checking authority to escape a lock in Lean.
         events = [{k: v for k, v in e.items() if k != "prior"} for e in trace["events"]]
-        return tla(dict(trace, events=events))
+        return tla(dict(trace, events=events, weights=reduced(tuple(trace["weights"]))))
 
     return tlc(HERE / "AgreementReplay.tla", HERE / "Replay.cfg", *SOURCES,
                records=[record(t) for t in traces])

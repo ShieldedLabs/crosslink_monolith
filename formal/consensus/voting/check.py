@@ -1,13 +1,13 @@
 """Replay Tenderlink's admitted ordinary frames against the strict voting rules."""
 
 import argparse
-from math import gcd
 from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from checks import engine_capture, expect, scene, tla, tlc
+from power import limbs, reduced
 
 ENGINE = (
     "packaged_jump_weighted_max_and_self_exclusion",
@@ -46,10 +46,8 @@ def parse(line):
     n = len(weights)
     if event != "Receive" or not all(weights) or 3 * sum(weights) >= 2**64:
         raise ValueError("unexpected event or invalid roster")
-    # Scaling every power by the same positive divisor preserves both strict inequalities.
-    unit = gcd(*weights)
-    if 3 * sum(weights) // unit >= 2**31:
-        raise ValueError("reduced roster too large for TLC integers")
+    if n > 32768:
+        raise ValueError("roster too large for base-65536 column sums")
 
     def votes(field):
         out = []
@@ -61,10 +59,7 @@ def parse(line):
         return out
 
     def count(total, ok):
-        value, remainder = divmod(number(total), unit)
-        if remainder:
-            raise ValueError("tally is not a multiple of the common unit")
-        return dict(power=value, quorum=flag(ok))
+        return dict(power=limbs(number(total)), quorum=flag(ok))
 
     frame, own, before = votes(admitted), votes(signed), votes(prior)
     local = 0 if me == "-" else number(me)+1
@@ -73,7 +68,8 @@ def parse(line):
             or any(v["round"] != number(old) or v["phase"] == "E" for v in before)):
         raise ValueError("inconsistent frame or previous vote table")
     return dict(height=number(height), old=number(old), started=flag(started), me=local,
-                weights=[w//unit for w in weights], own=own, before=before, frame=frame,
+                weights=reduced(tuple(weights)), raw=list(map(limbs, weights)),
+                own=own, before=before, frame=frame,
                 new=number(new), target=0 if target == "-" else number(target), proof=votes(proof),
                 after=votes(table), counts=dict(V=count(pv, pv_ok), C=count(pc, pc_ok)))
 
@@ -105,6 +101,21 @@ def faults(data):
         jump["counts"], V=dict(jump["counts"]["V"], quorum=not jump["counts"]["V"]["quorum"]))))
 
 
+def power_boundaries():
+    """Exercise carries, an exact tie and a one-unit margin in the original units."""
+    unit = 2_000_000_000_000_000_000
+    raw = (unit-1, unit, unit+1)
+    counts = dict(V=dict(power=limbs(2*unit), quorum=False),
+                  C=dict(power=limbs(2*unit+1), quorum=True))
+    table = [dict(signer=n, round=0, phase=phase, value=1)
+             for phase, seats in (("V", (1,3)), ("C", (2,3))) for n in seats]
+    row = dict(started=True, me=0, old=0, new=0, target=0, proof=[], frame=[], own=[],
+               before=table, after=table, counts=counts, raw=list(map(limbs,raw)), weights=reduced(raw))
+    expect(check([row]), "Exact 64-bit sums at the two-thirds boundary", states=1)
+    wrong = dict(counts, V=dict(power=limbs(2*unit-1), quorum=False))
+    expect(check([dict(row, counts=wrong)]), "One missing unit", violation="ObservedPower")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -124,6 +135,7 @@ def main():
                "Strict thresholds and weighted jumps", states=2048)
         expect(tlc(HERE / "TableCases.tla", HERE / "TableCases.cfg", HERE.parent / "spec/Voting.tla"),
                "Equivocation and local votes", states=1728)
+        power_boundaries()
     if not args.node_only and not args.model_only:
         data = rows(engine_capture(ENGINE, "TALLY_TRACE")["TALLY_TRACE"])
         expect(check(data), "Tenderlink", states=len(data))
