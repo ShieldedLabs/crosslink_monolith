@@ -4,6 +4,16 @@
 
 The number describes a goal. No classical or quantum security level has been certified. The two models still need separate resource budgets, error bounds and supporting arguments. This decision neither assigns an error to a Lean goal nor authorises a particular proof protocol. The [M2 register](../register/README.md) retains all 58 pending human reviews.
 
+## Agreed security requirements
+
+**SEC-03 and SEC-04 · Classical and quantum soundness.** Cover the lifetime of the system, including adaptive choices based on prior certificates and repeated submissions. Require a separate argument for each adversary model. The [current experiment](../../formal/FlatGames.lean#L127-L146) records a public output. A lifetime claim still needs a model of the full history and a bound on any failure across attempts, including the resource assumptions and time horizon. The 160-bit planning target alone specifies none of these bounds.
+
+**SEC-05 · Statement binding.** For a fixed configuration, require a negligible probability that identical proof bytes verify against two different public byte strings, even if both statements are true. Cover the entire canonical 238-byte statement, including the signer bitmap. Multiple proofs for one statement are permitted. The [binding experiment](../../formal/FlatGames.lean#L151-L155) states the failure event. A bound for the compact proof remains open.
+
+The caller must also pin the proof version, signature suite and exact security parameters. Within one abstract system, [same_config](../../formal/FlatContract.lean#L130-L139) proves that identical accepted proof bytes determine a single version, profile and parameter string. The [configuration](../../formal/FlatContract.lean#L20-L27) has no separate suite field. The compact protocol must specify how the configuration uniquely selects the suite and prove the verifier enforces it. The disclosed checker below tests labels separately.
+
+These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
+
 ## What a reviewer should check
 
 The [new relation](FlatSuite.lean) accepts a mathematical signature suite as a parameter. A suite supplies key and signature lengths and a relation on a key, a 32-byte message and a signature. The caller must select an approved suite separately. For example, an arbitrary predicate that always holds would give no signature assurance. The only [executable reference](BlincsReference.lean) here is BLINCS-128.
