@@ -1,0 +1,25 @@
+FlatProtocol checked 421 declarations
+FlatProtocol.roundtrip (b : FlatProtocol.Body) : FlatProtocol.parse (FlatProtocol.encode b) = some (b, [])
+FlatProtocol.exact_parse {bs rest : FlatSpec.Bytes} {b : FlatProtocol.Body}
+  (h : FlatProtocol.parse bs = some (b, rest)) : bs = FlatProtocol.encode b ∧ rest = []
+FlatProtocol.frame_size (b : FlatProtocol.Body) : List.length (FlatProtocol.encode b) = 12 + ↑b.fst
+FlatProtocol.no_suffix (b : FlatProtocol.Body) {extra : FlatSpec.Bytes} (hne : extra ≠ []) :
+  FlatProtocol.parse (FlatProtocol.encode b ++ extra) = none
+FlatProtocol.call_count (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (h : FlatSpec.ValidFatPointer s w) :
+  (FlatProtocol.calls s w).length = 561 * s.signers.card
+FlatProtocol.accepts (emit : FlatProtocol.Emit) (c : FlatContract.Config) (r : FlatContract.Request) :
+  FlatContract.Accepts (FlatProtocol.system emit) c r ↔
+    c = FlatProtocol.cfg ∧
+      List.length r.proof ≤ FlatProtocol.cap ∧
+        ∃ s b,
+          r.statement = s.encode ∧ FlatContract.Eligible s ∧ r.proof = FlatProtocol.encode b ∧ FlatProtocol.checks s b
+FlatProtocol.independent (f g : FlatProtocol.Emit) (c : FlatContract.Config) (r : FlatContract.Request) :
+  FlatContract.Accepts (FlatProtocol.system f) c r ↔ FlatContract.Accepts (FlatProtocol.system g) c r
+FlatProtocol.candidate_format : FlatContract.Format FlatProtocol.candidate
+FlatProtocol.candidate_perfect_iff :
+  FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0 ↔
+    ∀ (s : FlatSpec.Statement) (w : FlatSpec.Witness s),
+      FlatSpec.ValidFatPointer s w →
+        ∃ b,
+          FlatProtocol.make FlatProtocol.Honest.emit FlatProtocol.cfg s w = some b ∧
+            12 + ↑b.fst ≤ FlatProtocol.cap ∧ FlatProtocol.checks s b

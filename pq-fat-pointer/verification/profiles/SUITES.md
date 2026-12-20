@@ -4,6 +4,8 @@
 
 The number describes a goal. No classical or quantum security level has been certified. The two models still need separate resource budgets, error bounds and supporting arguments. This decision neither assigns an error to a Lean goal nor authorises a particular proof protocol. The [M2 register](../register/README.md) retains all 58 pending human reviews.
 
+**M2 design accepted on 2026-12-20.** This authorises the [M3 protocol proposal](../protocol/README.md) for flat proofs. Perfect completeness and strict extraction, including copied certificates, remain requirements. The human audit queue and protocol approval are separate decisions.
+
 ## Agreed security requirements
 
 **SEC-03 and SEC-04 · Classical and quantum soundness.** Cover the lifetime of the system, including adaptive choices based on prior certificates and repeated submissions. Require a separate argument for each adversary model. The [current experiment](../../formal/FlatGames.lean#L127-L146) records a public output. A lifetime claim still needs a model of the full history and a bound on any failure across attempts, including the resource assumptions and time horizon. The 160-bit planning target alone specifies none of these bounds.
