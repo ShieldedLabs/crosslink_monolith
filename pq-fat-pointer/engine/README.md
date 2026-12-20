@@ -59,9 +59,11 @@ into the ignored `upstream/` directory. It applies the [execution patch](leanvm.
 [reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch),
 the [ARM64 NEON transpose](arm-bitfold.patch), [ARM64 encoding changes](arm-whir.patch)
 and [NEON rotations on CPUs without SHA3](arm-keccak.patch).
-The [BLAKE3 patch](blake3-whir.patch) runs last. It switches WHIR and the
+The [BLAKE3 patch](blake3-whir.patch) switches WHIR and the
 transcript to the [shared hash library](proof-hash/src/lib.rs) and
 exposes the verifier's deferred row checks for the recursive circuit.
+The [host multiplication patch](host-clmul.patch) adds an optional
+hardware path to the verifier after the BLAKE3 changes.
 See [ARM64 benchmarks](ARM64.md).
 Rerun `./setup.sh` after updating
 the branch to bring an existing checkout up to date.
