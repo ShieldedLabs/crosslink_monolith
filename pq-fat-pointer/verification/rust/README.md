@@ -80,19 +80,50 @@ separate obligations.
 * Correspondence with Rust depends on rustc's source-to-MIR translation,
   Charon's MIR-to-LLBC translation, Aeneas's translation including loop
   conversion and its models of indexing, lengths, casts, shifts, checked
-  arithmetic and control flow. The [extraction recipe](extract.sh) uses
-  Rust 2024, overflow checks, the default sysroot and no optional features.
+  arithmetic and control flow. The [extraction recipe](extract.py) uses
+  Rust 2024, overflow checks, the pinned sysroot and no optional features.
   Regeneration checks source/model synchronisation. It cannot establish
   the correctness of those translators or of native code generation.
+  The theorem gives no guarantee about a deployed machine-code binary.
 * The official Lean kernel checks the proofs. The local declaration
   audit allows only `propext`, `Classical.choice` and `Quot.sound` in
   their transitive axiom dependencies. Reviewers must still check the
   meaning of the definitions and assumptions.
 
+## Review the extraction inputs
+
+The [profile](extraction.toml) records the crate, target, compiler and
+translator flags, tool revisions and distribution digests. This profile
+is specific to the standalone pilot. It does not describe the production
+engine's release build or benchmark flags.
+
+* The check reads the locked Cargo dependency graph and selected features
+  for the target. It requires a single library source, no dependencies or
+  feature declarations and no build script. With the extraction compiler,
+  target and flags, `rustc --emit=dep-info=-` must report only
+  `src/lib.rs`. This also detects extra included files and compile-time
+  environment dependencies.
+* It compares the full `rustc --print cfg` output from the direct invocation
+  with the effective Cargo release configuration. It checks for little
+  endian, 64-bit pointers, the listed CPU features, enabled overflow
+  checks and disabled debug assertions. It checks the release library
+  and CLI artifacts for optimisation level 3 and empty feature sets.
+  These checks cover source selection and arithmetic settings. They
+  do not compare object code or certify every backend option.
+* The extraction uses the checked Charon and Aeneas binaries. The full
+  check also matches the Lean backend's Git revision and `charon-pin`
+  against the profile, checks the pinned Lean toolchain and compares
+  `System.Platform.numBits` with the Rust target's pointer width.
+
 ## Reproduce on x86-64 Linux
 
-Use Bash, curl, GNU coreutils, Git, Python 3.11+, a C linker, rustup and
-Elan. Run from this directory.
+Use Bash 4+, curl, tar, gzip, diff, GNU coreutils, Git, Python 3.11+, a C
+compiler and linker, rustup with its Cargo and rustc proxies, and Elan.
+The prebuilt tools require a glibc-compatible loader. On NixOS this was
+tested with [nix-ld](https://github.com/nix-community/nix-ld) enabled
+(`programs.nix-ld.enable = true`) and access to the GCC runtime and zlib
+(`stdenv.cc.cc` and `zlib`). A shell containing rustup alone may lack
+the loader at `/lib64/ld-linux-x86-64.so.2`. Run from this directory.
 
 ```sh
 ./extract.sh --install
@@ -116,7 +147,24 @@ proofs in a fresh directory, [audits reachable axioms](proofs/RustAudit.lean)
 and replays every local module. The first build can fetch upstream Lean
 dependencies. `--replay-imports` additionally replays all imports from an
 empty kernel environment. Pass `--work-dir /absolute/new/path` to keep
-that project, its `lean.path` and the audit log for downstream proofs.
+that project, its `lean.path`, audit log and `extraction.json`. The JSON
+records the profile, effective release configuration and SHA-256 digests
+of the local inputs and generated model. Its digest excludes temporary
+paths and timestamps. A successful extraction alone does not establish
+that the Lean replay passed.
+
+For a shorter extraction check, run `./extract.sh --check`. To exercise
+the checks against changed flags, dependencies, tool revisions and stale
+Lean output, run `python3 -B test_extraction.py`. Both commands use the
+installed tools. If a local Cargo configuration changes the effective
+target or arithmetic settings, the check reports the discrepancy.
+
+For Lean replay alone on another host, run `./check.sh --model-only`.
+This mode checks the frozen model and its proofs on the local Lean
+platform. It skips extraction and native tests and produces no Rust
+evidence. The standalone Rust crate can also be built with ordinary Cargo
+on other targets. Neither operation establishes correspondence for a new
+target.
 
 For development, use `./extract.sh --write` after editing the Rust library.
 Review the generated diff and run `leap build --offline Pilot` inside

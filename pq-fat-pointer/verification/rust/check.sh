@@ -7,11 +7,13 @@ cd "$(dirname "$0")"
 root=$PWD
 work=
 fresh=false
+model_only=false
 while (( $# )); do
   case "$1" in
     --work-dir) work=${2:?missing --work-dir argument}; shift 2 ;;
+    --model-only) model_only=true; shift ;;
     --replay-imports) fresh=true; shift ;;
-    *) echo "usage: $0 [--work-dir NEW_ABSOLUTE_PATH] [--replay-imports]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--work-dir NEW_ABSOLUTE_PATH] [--replay-imports] [--model-only]" >&2; exit 2 ;;
   esac
 done
 if [[ -n "$work" ]]; then
@@ -22,7 +24,11 @@ else
   trap 'rm -rf -- "$work"' EXIT
 fi
 
-./extract.sh --check
+if "$model_only"; then
+  echo 'Checking the frozen Lean model only. Rust extraction and tests are skipped.'
+else
+  ./extract.sh --check --evidence "$work/extraction.json"
+fi
 
 cd "$root/proofs"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
@@ -39,26 +45,11 @@ export LAKE_ARTIFACT_CACHE=false LAKE_CACHE_DIR="$work/cache"
 if [[ ! -d .lake/packages/aeneas || ! -d .lake/packages/mathlib ]]; then
   "$bin/lake" build Aeneas
 fi
-python3 - <<'PY'
-import json
-from pathlib import Path
-from subprocess import check_output, run
-import tomllib
-
-expected = "5a392f4b80a4d0d05abc240eb2a7fa70622a9a35"
-config = tomllib.loads(Path("lakefile.toml").read_text())
-if [d["rev"] for d in config["require"] if d["name"] == "aeneas"] != [expected]:
-    raise SystemExit("The Lean backend must match the Aeneas extraction release.")
-packages = json.loads(Path("lake-manifest.json").read_text())["packages"]
-if [p["rev"] for p in packages if p["name"] == "aeneas"] != [expected]:
-    raise SystemExit("Unexpected Aeneas revision in lake-manifest.json")
-for package in packages:
-    folder = Path(".lake/packages") / package["name"]
-    if check_output(["git", "rev-parse", "HEAD"], cwd=folder, text=True).strip() != package["rev"]:
-        raise SystemExit(f"Wrong Lean dependency revision in {folder}")
-    if run(["git", "diff", "--quiet", "HEAD", "--"], cwd=folder).returncode:
-        raise SystemExit(f"Modified Lean dependency in {folder}")
-PY
+if ! "$model_only"; then
+  width=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["profile"]["target"]["pointer_width"])' < "$work/extraction.json")
+  printf '#guard System.Platform.numBits == %d\n' "$width" | "$bin/lean" --stdin
+fi
+"$root/extract.sh" --backend
 cp lean-toolchain lake-manifest.json lakefile.toml ./*.lean "$work/"
 mkdir -p "$work/Pilot" "$work/.lake"
 cp Pilot/*.lean "$work/Pilot/"
@@ -101,4 +92,8 @@ if "$fresh"; then
   "$bin/lake" env "$bin/leanchecker" --fresh -v RustAudit 2>&1 | tee imports.log
   grep -Fxq 'replaying RustAudit with --fresh' imports.log
 fi
-echo "Passed the Rust roster extraction, official Lean build, axiom audit and replay."
+if "$model_only"; then
+  echo "Passed Lean model build, axiom audit and replay only."
+else
+  echo "Passed the Rust roster extraction, official Lean build, axiom audit and replay."
+fi
