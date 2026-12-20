@@ -14,7 +14,9 @@ The caller must also pin the proof version, signature suite and exact security p
 
 **SEC-06 · Roster authority.** Treat the chain as a trusted black box for the ordered validator keys and stakes applicable to the vote. Its roster-selection rules are outside the formalisation. The prover uses that roster. The [verifier’s caller](../../formal/FlatPublic.lean#L57-L86) independently pins the expected roster commitment and length from chain state. The proof must establish that the roster matches those inputs and that valid signatures from distinct selected keys cover a strict stake quorum.
 
-The [authorisation model](../../formal/FlatAuthority.lean#L20-L41) also considers which keys endorsed the vote or were compromised. Those assumptions remain separate from roster authority and open for review.
+**SEC-06 · Endorsement and compromised stake.** Assume that compromised keys control at most one third of the total stake in the authoritative roster. Require evidence under the [authorisation model](../../formal/FlatAuthority.lean#L20-L41) that every selected, uncompromised key endorsed the exact vote. The compromise cap is an external assumption. The verifier need not identify compromised keys.
+
+Given authorisation, a faithful signing history and the per-key usage limits, the [conditional Lean result](../../formal/FlatEndorsement.lean#L85-L149) uses the cap and a strict two-thirds quorum to establish that uncompromised endorsements cover more than one third of total stake. Without a cap, a valid quorum could consist entirely of compromised keys. The concrete authorisation argument remains open.
 
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
