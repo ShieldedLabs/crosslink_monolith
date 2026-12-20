@@ -46,6 +46,9 @@ defaultTargets = [
   "FlatMasks",
   "FlatCoverage",
   "FlatLog",
+  "Blake3Chunk",
+  "Blake3Agreement",
+  "Blake3Application",
 ]
 
 [leanOptions]
@@ -302,3 +305,12 @@ name = "FlatCoverage"
 
 [[lean_lib]]
 name = "FlatLog"
+
+[[lean_lib]]
+name = "Blake3Chunk"
+
+[[lean_lib]]
+name = "Blake3Agreement"
+
+[[lean_lib]]
+name = "Blake3Application"

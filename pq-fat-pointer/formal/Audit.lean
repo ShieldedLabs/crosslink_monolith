@@ -71,6 +71,9 @@ import FlatBitmap
 import FlatMasks
 import FlatCoverage
 import FlatLog
+import Blake3Chunk
+import Blake3Agreement
+import Blake3Application
 
 open Lean
 
@@ -122,7 +125,10 @@ run_cmd do
     `FlatBitmap,
     `FlatMasks,
     `FlatCoverage,
-    `FlatLog]
+    `FlatLog,
+    `Blake3Chunk,
+    `Blake3Agreement,
+    `Blake3Application]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

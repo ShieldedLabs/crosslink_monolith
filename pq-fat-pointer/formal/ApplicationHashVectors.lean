@@ -1,14 +1,18 @@
 module
 
 import ApplicationHash
+import Blake3Chunk
 meta import ApplicationHash
+meta import Blake3Chunk
 
 /-!
 Executable checks from the [official BLAKE3 vectors](https://github.com/BLAKE3-team/BLAKE3/blob/3d2992d47ca48a023da9f20dd458d1dadc3ab895/test_vectors/test_vectors.json)
 released under [CC0 1.0](https://github.com/BLAKE3-team/BLAKE3/blob/3d2992d47ca48a023da9f20dd458d1dadc3ab895/LICENSE_CC0).
 All 17 cases through 1024 bytes use the first 32 bytes of keyed_hash and
 derive_key. The 11 cases through 64 bytes also use keyed_hash bytes 64–95.
-These are runtime checks, separate from the results proved in ApplicationHash.
+Run both implementations and require each to match the published bytes.
+The negative examples below check the direct specification's domain guard.
+These are runtime checks, separate from the theorems in Blake3Agreement.
 -/
 
 namespace ApplicationHashVectors
@@ -24,7 +28,10 @@ private def hex (bs : List UInt8) : String :=
   String.ofList (bs.flatMap fun b => [Nat.digitChar (b.toNat / 16), Nat.digitChar (b.toNat % 16)])
 
 private def pair (n : Nat) (k d : String) : Bool :=
-  hex (keyed key (input n)) == k && hex (derive context (input n)) == d
+  let data := input n
+  hex (keyed key data) == k && hex (derive context data) == d &&
+    (Blake3Chunk.keyed key data).map hex == some k &&
+    (Blake3Chunk.derive context data).map hex == some d
 
 #guard pair 0
   "92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26"
@@ -78,18 +85,29 @@ private def pair (n : Nat) (k d : String) : Bool :=
   "75c46f6f3d9eb4f55ecaaee480db732e6c2105546f1e675003687c31719c7ba4"
   "7356cd7720d5b66b6d0697eb3177d9f8d73a4a5c5e968896eb6a689684302706"
 
-private def second (n : Nat) : String := hex (xof key (input n) 1)
+private def second (n : Nat) (expected : String) : Bool :=
+  let data := input n
+  hex (xof key data 1) == expected && (Blake3Chunk.keyed key data 1).map hex == some expected
 
-#guard second 0 == "3b73cbf97b797d5e59948c7ef788f54372df45e45e4293c7dc18c1d41144a975"
-#guard second 1 == "4e0cf7074885e92b0e3f125978b4154986d4fb202a3f331a3fb6cf349a3a70e4"
-#guard second 2 == "5f658be144bab0f6f16500dee4aa5967fc2c586d85a04caddec90fffb7633f46"
-#guard second 3 == "bab1a9c0f01def762a77e2e8545d4dec241e98a89b6db2e9a5b070fc110caae2"
-#guard second 4 == "1ecf81105f798d76a10ae413f3d925787d6216a7eb444e510fd56916f1d753a5"
-#guard second 5 == "cc6b38fa6024886f2c078bfe09b5d9e6584cd6c521c3bb52f4de7687b37117a2"
-#guard second 6 == "00842a5383c4d907c932f34490aaf00064de8cdb157357bde37c1504d2960034"
-#guard second 7 == "5d5fd6406c437b79bcaad6c7bdf1cf4bd56a893c3eb9510335a7a798548c6753"
-#guard second 8 == "340d13dd09b255ccd5112a94238f2be3c0b5b7ecde06580426a93e0708555a26"
-#guard second 63 == "47abb38291058c97474ef6ddd190d30fc318185c09ca1589d2024f0a6f16d45f"
-#guard second 64 == "93f77a21b17a152ebaca1695733fdb086e23cd0eb48c41c034d52523fc21236e"
+#guard second 0 "3b73cbf97b797d5e59948c7ef788f54372df45e45e4293c7dc18c1d41144a975"
+#guard second 1 "4e0cf7074885e92b0e3f125978b4154986d4fb202a3f331a3fb6cf349a3a70e4"
+#guard second 2 "5f658be144bab0f6f16500dee4aa5967fc2c586d85a04caddec90fffb7633f46"
+#guard second 3 "bab1a9c0f01def762a77e2e8545d4dec241e98a89b6db2e9a5b070fc110caae2"
+#guard second 4 "1ecf81105f798d76a10ae413f3d925787d6216a7eb444e510fd56916f1d753a5"
+#guard second 5 "cc6b38fa6024886f2c078bfe09b5d9e6584cd6c521c3bb52f4de7687b37117a2"
+#guard second 6 "00842a5383c4d907c932f34490aaf00064de8cdb157357bde37c1504d2960034"
+#guard second 7 "5d5fd6406c437b79bcaad6c7bdf1cf4bd56a893c3eb9510335a7a798548c6753"
+#guard second 8 "340d13dd09b255ccd5112a94238f2be3c0b5b7ecde06580426a93e0708555a26"
+#guard second 63 "47abb38291058c97474ef6ddd190d30fc318185c09ca1589d2024f0a6f16d45f"
+#guard second 64 "93f77a21b17a152ebaca1695733fdb086e23cd0eb48c41c034d52523fc21236e"
+
+#guard (Blake3Chunk.keyed (input 31) []).isNone
+#guard (Blake3Chunk.keyed (input 33) []).isNone
+#guard (Blake3Chunk.keyed key (input 1025)).isNone
+#guard (Blake3Chunk.keyed key [] (2^58)).isNone
+#guard (Blake3Chunk.keyed key [] (2^58 - 1)).isSome
+#guard (Blake3Chunk.derive (input 1025) []).isNone
+#guard (Blake3Chunk.derive [] (input 1025)).isNone
+#guard (Blake3Chunk.derive (input 1024) (input 1024)).isSome
 
 end ApplicationHashVectors
