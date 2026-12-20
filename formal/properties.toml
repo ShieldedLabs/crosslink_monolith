@@ -2427,3 +2427,15 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = "Calls emit the expected events in order with correct fields."
+
+[[candidate]]
+id = "P-111"
+category = "Membership"
+title = "S2 · BFT roster source"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+For BFT height H, use stake at the exact snapshot of the TFC at H-1.
+Carry forward the last roster with positive stake when that aggregate has no
+positive stake. Missing aggregates cannot authorize a new height.
+This candidate covers the roster source in clause 1, not all of Rule S2."""
+source = "formal/consensus/spec/Roster.tla"

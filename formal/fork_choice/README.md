@@ -20,6 +20,34 @@
 | FC-S015 · C4 | [SnapshotsOnOnePath][spec] | Do the snapshots of one BFT chain follow one PoW path? |
 | FC-S018 · S1 | [ReportsFinal][spec] | Does a final status name precisely the prefix ending at fin? |
 
+## Roster source (S2 clause 1 candidate)
+
+At BFT height H, the decided TFC at H-1 names the PoW snapshot whose stake aggregate supplies
+the next roster. [RosterSource](../consensus/spec/Roster.tla) checks the exact snapshot hash,
+the carry-forward when no member has positive power, and refusal when the aggregate is missing.
+It has no local fin or best-chain input. The bounded model tries differing local views, an
+empty aggregate, a zero-power entry and a missing aggregate. Five faulty policies must fail.
+
+```sh
+python3 -B formal/consensus/s2_roster/check.py
+```
+
+Set `BFT_ROSTER_TRACE` and `BFT_SNAPSHOT_TRACE` to fresh absolute paths for one node database;
+reuse the paths across its restarts. The roster trace records each admitted decision's TFC hash,
+snapshot hash, input aggregate, prior roster and chosen roster. Member IDs are digests of public
+keys. Replay pairs every row with the independently recorded TFC publication before checking the
+roster predicate with TLC.
+
+```sh
+python3 -B formal/consensus/s2_roster/traces/roster.py "$BFT_ROSTER_TRACE" "$BFT_SNAPSHOT_TRACE"
+```
+
+The trace checks which available aggregate the decision used and whether it carried the
+previous roster. It does not independently reconstruct stake balances from PoW transactions.
+Historical replay after BFT was dropped may lack an aggregate; those rows are checked for
+carry-forward but cannot authorize a live roster. Slash-fork exclusions, ordering, the active
+cap, rewards, staking validation and withdrawals remain outside this first S2 check.
+
 ## Block status and local finality
 
 S1 asks whether a node reports `Finalized` precisely for `fin` and its ancestors.

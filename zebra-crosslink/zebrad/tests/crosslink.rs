@@ -4428,6 +4428,36 @@ fn crosslink_bft_genesis_with_no_roster_is_refused() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// A known bond entry with zero voting power does not make a usable genesis roster.
+#[test]
+fn crosslink_bft_genesis_with_zero_power_bond_is_refused() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let (key, _) = zebrad::crosslink::test_format::test_finalizer_key(b"zero-power-bond");
+    let target = zcash_primitives::bft::FinalizerAddress::create(&key);
+    let upgrade = NetworkUpgrade::current(&network, zebra_chain::block::Height(1));
+    let bond = staking_tx_create_bond(upgrade, b"zero-power-bond", target, 0);
+    let mut gen = BlockGen::init_at_genesis_plus_1_with_txs(
+        network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr, &[bond],
+    );
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 2..4 {
+        pow.push(gen.next_block(&miner_addr));
+    }
+    for block in &pow {
+        tf.push_instr_load_pow(block, 0);
+    }
+
+    let bft = next_pos(&mut 0, &mut FatPointerToTFC::null(), &pow, &[]);
+    tf.push_instr_load_pos(&bft, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("nothing is bonded", 0);
+    tf.push_instr_expect_pos_chain_length(0, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
 #[test]
 fn crosslink_force_roster() {
     set_test_name(function_name!());
@@ -4450,50 +4480,31 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
 
-    // let (_, prv_key, pub_key) = test_finalizer_key(&[0]);
-
-    // tf.push_instr_roster_force_include(pub_key, 42000, 0);
-    // tf.push_instr_expect_roster_includes(pub_key, 42000, SHOULD_FAIL);
-
     let network = regtest_network(&HARNESS_PARAMETERS);
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
-
+    let miner = TestKey::new(b"newcomer miner");
+    let miner_addr = miner.address();
     let (prv_key, pub_key) =
         zebrad::crosslink::test_format::test_finalizer_key("some_pub_key".as_bytes());
-    // The roster is keyed on the finalizer address's pub_key (target_finalizer_pk), which is
-    // pub_key here, so EXPECT_ROSTER_INCLUDES(pub_key) below matches.
     let target = zcash_primitives::bft::FinalizerAddress::create(&prv_key);
-
-    // NOTE: the bond must be in the height-1 block: the TFC over headers 2..=4 has
-    // snapshot height 1, and the roster snapshot taken at finalization only sees bonds
-    // already in the finalized state. Amount 0 as the bond can't be funded (see
-    // staking_tx_create_bond).
-    let height_1_upgrade = NetworkUpgrade::current(&network, zebra_chain::block::Height(1));
-    let staking_tx = staking_tx_create_bond(height_1_upgrade, b"newcomer-bond", target, 0);
-    let mut gen = BlockGen::init_at_genesis_plus_1_with_txs(
-        network,
-        BlockGen::REGTEST_GENESIS_HASH,
-        &miner_addr,
-        &[staking_tx],
-    );
-
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     let mut pow_common = vec![gen.tip.clone()];
-    for _ in 2..5 {
+    while gen.mature_coinbase_for(&miner).is_none() {
         pow_common.push(gen.next_block(&miner_addr));
     }
-    for block in &pow_common[0..4] {
+    let input = gen.mature_coinbase_for(&miner).expect("mined coinbase matured");
+    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"newcomer-bond", target, 100_000_000, &miner, input);
+    pow_common.push(gen.next_block_with_txs(&miner_addr, &[bond]));
+    for _ in 0..3 {
+        pow_common.push(gen.next_block(&miner_addr));
+    }
+    for block in &pow_common {
         tf.push_instr_load_pow(block, 0);
     }
 
-    // The window is [2,3,4] so its snapshot -- the parent of its deepest header, which is what
-    // a TFC finalizes -- is height 1, the block carrying the bond.
+    // The three headers after the bond point back to its positive-stake block.
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
-    let bft = next_pos(pos_h, fat_ptr, &pow_common[1..4], &[]);
+    let bft = next_pos(pos_h, fat_ptr, &pow_common[pow_common.len() - 3..], &[]);
     tf.push_instr_load_pos(&bft, 0);
-
-    // NOTE: membership only: the bond is created with 0 stake, but finalizer rewards
-    // accrue to it by the time the roster snapshot is taken, so the exact voting power
-    // depends on the reward schedule
     tf.push_instr_expect_roster_includes(pub_key.0, TEST_STAKE_IGNORED, 0);
 
     test_bytes(tf.write_to_bytes());

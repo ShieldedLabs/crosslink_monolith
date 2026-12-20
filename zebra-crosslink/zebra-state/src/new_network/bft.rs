@@ -88,7 +88,7 @@ pub struct BftChain {
     /// genesis is decided.
     pub tip: Option<Arc<DecidedTip>>,
     /// The roster for the next height to decide: the stakes at the tip's snapshot, or the last
-    /// non-empty roster when those are empty (the ghost roster; see `apply_decision`).
+    /// positive-stake roster when the new aggregate has no positive power (see `apply_decision`).
     pub roster: Vec<RosterMember>,
     /// Who voted at each decided height, indexed like `blocks`: what checking that height's
     /// certificate needs. Heights with the same voting roster share one entry.
@@ -2096,9 +2096,26 @@ const ASSUME_SYNC_THREAD_SOLE_WRITER: () = ();
 const ASSUME_NEXT_ROSTER_IS_THE_TIPS: () = ();
 
 /// Adds an admitted decision to `chain` in one step: the block and `voted`, the roster that voted
-/// on it; the stakes at its snapshot, or the previous roster carried forward when they are empty
+/// on it; the stakes at its snapshot, or the previous roster carried forward when none have power
 /// (the ghost roster); and a new tip holding the next height's roster, derived here and nowhere
-/// else. Checks nothing cryptographic: the caller admitted the decision.
+/// else. `None` stakes are allowed only when replaying an already dropped historical chain.
+/// Checks nothing cryptographic: the caller admitted the decision.
+fn traced_roster(stakes: &[RosterMember]) -> String {
+    if stakes.is_empty() {
+        return "-".to_owned();
+    }
+    let mut rows: Vec<_> = stakes.iter().map(|member| {
+        let id = blake3::hash(&member.pub_key.0).to_hex();
+        format!("{id}:{}", member.voting_power)
+    }).collect();
+    rows.sort();
+    rows.join(",")
+}
+
+fn has_stake(stakes: &[RosterMember]) -> bool {
+    stakes.iter().any(|member| member.voting_power > 0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_decision(
     chain: &mut BftChain,
@@ -2108,7 +2125,7 @@ fn apply_decision(
     block_hash: TFCHash,
     fat_pointer: FatPointerToTFC,
     voted: Arc<VotingRoster>,
-    stakes: Vec<RosterMember>,
+    stakes: Option<Vec<RosterMember>>,
     snapshot_height: Option<Height>,
 ) -> Arc<DecidedTip> {
     let () = ASSUME_ADMITTED_BEFORE_APPLY;
@@ -2121,6 +2138,8 @@ fn apply_decision(
     assert!(insert_i == 0 || block.previous_block_hash() != TFCHash([0u8; 32]));
     assert!(!block.headers.is_empty());
     let final_snapshot = BftFinalSnapshot { hash: Hash(block.snapshot_block_hash().0), height: snapshot_height };
+    let roster_before = network_trace::roster::enabled().then(|| traced_roster(&chain.roster));
+    let roster_source = roster_before.as_ref().map(|_| stakes.as_ref().map(|rows| traced_roster(rows)));
     // Only roster reconstruction can carry a height forward. It never supplies the B1 snapshot.
     let roster_watermark = snapshot_height.or_else(|| chain.tip.as_ref().and_then(|tip| tip.roster_watermark));
     assert_eq!(chain.voting_rosters.len(), insert_i, "voting_rosters is indexed like blocks");
@@ -2138,10 +2157,10 @@ fn apply_decision(
         format!("Decide {block_hash} {parent} {}", final_snapshot.hash)
     });
 
-    if !stakes.is_empty() {
-        chain.roster = stakes;
+    if stakes.as_ref().is_some_and(|rows| has_stake(rows)) {
+        chain.roster = stakes.expect("positive stake aggregate is present");
     } else {
-        // Zero aggregated stakes, having previously had real stake.
+        // No positive aggregated stake, having previously had real stake.
         //
         // This is legitimately reachable: unbonding every active bond drives total stake to
         // zero, and the chain has to keep running across that gap. Neither adopting the empty
@@ -2152,7 +2171,7 @@ fn apply_decision(
         // branch above replaces it wholesale. Carrying over is implicit: `roster` is deliberately
         // NOT written here.
         //
-        // A present but incorrect empty aggregate can still indicate a torn stake cache.
+        // A present but incorrect zero-stake aggregate can still indicate a torn stake cache.
         // Missing aggregates are refused before reaching here (except dropped historical replay).
         // `zebrad --fixup-db-stake` remains the offline repair path.
         if chain.roster.iter().any(|val| val.voting_power > 1) {
@@ -2165,6 +2184,14 @@ fn apply_decision(
                 insert_i, final_snapshot, chain.roster.len(),
             );
         }
+    }
+
+    if let (Some(before), Some(source)) = (roster_before, roster_source) {
+        network_trace::roster::record(|| format!(
+            "Decision {} {block_hash} {} {} {} {}",
+            height.0, final_snapshot.hash, source.as_deref().unwrap_or("?"), before,
+            traced_roster(&chain.roster),
+        ));
     }
 
     // The roster for the NEXT height (tenderlink advances to it after this decision): its index is
@@ -2207,7 +2234,7 @@ fn links_to_tip(chain: &BftChain, block: &TFC) -> bool {
 }
 
 /// The exact snapshot and its available aggregate, resolved together from the live writer.
-/// Empty stakes are a known zero-stake snapshot, never a missing aggregate.
+/// An empty aggregate or one with zero-power entries is known, unlike a missing aggregate.
 struct SnapshotRoster {
     final_snapshot: (Height, Hash),
     stakes: Vec<RosterMember>,
@@ -3112,7 +3139,7 @@ impl BftRunner {
             // The stake at the genesis decision's snapshot is the next height's roster, so it must
             // have some, or BFT could never decide again (the bootstrap refuses to start tenderlink
             // on such a roster).
-            if does(CHECK_GENESIS_ROSTER) && height == BftHeight64(0) && snapshot.stakes.is_empty() {
+            if does(CHECK_GENESIS_ROSTER) && height == BftHeight64(0) && !has_stake(&snapshot.stakes) {
                 break 'admit Err(Refusal::refused(format!(
                     "the BFT genesis finalizes {}, where nothing is bonded, so BFT would have no roster",
                     snapshot.final_snapshot.1,
@@ -3165,7 +3192,7 @@ impl BftRunner {
             let mut chain = BFT_CHAIN.write().unwrap();
             apply_decision(
                 &mut chain, &self.rules.network, self.rules.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                voted, snapshot.stakes, Some(snapshot.final_snapshot.0),
+                voted, Some(snapshot.stakes), Some(snapshot.final_snapshot.0),
             )
         };
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
@@ -3297,8 +3324,8 @@ impl BftRunner {
             // BFT is stopped before replay; these carried rosters cannot authorize new decisions
             // or restart signing. Live/bootstrap/ordinary stored decisions must resolve both facts.
             let (height, stakes) = match snapshot_roster(block_writer, snapshot) {
-                Ok(held) => (Some(held.final_snapshot.0), held.stakes),
-                Err(_) => (dropped_snapshot_height(block_writer, snapshot, dropped), Vec::new()),
+                Ok(held) => (Some(held.final_snapshot.0), Some(held.stakes)),
+                Err(_) => (dropped_snapshot_height(block_writer, snapshot, dropped), None),
             };
             // Voted on by the roster the chain holds for its height, as when it was decided.
             let voted = next_voting(&chain, &self.rules.network, slashforks);
@@ -3867,7 +3894,7 @@ mod tests {
         let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, &[]);
         let voted = next_voting(chain, &Network::Mainnet, &[]);
         Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
-            snapshot.stakes, Some(snapshot.final_snapshot.0)))
+            Some(snapshot.stakes), Some(snapshot.final_snapshot.0)))
     }
 
     #[test]
@@ -4504,7 +4531,7 @@ mod tests {
             let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, &[]);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
-            apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, stakes, snapshot_height);
+            apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, Some(stakes), snapshot_height);
             assert_eq!(chain.bft_final_snapshot(), Some(BftFinalSnapshot { hash, height: snapshot_height }));
         }
 
