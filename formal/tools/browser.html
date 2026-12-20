@@ -14,7 +14,10 @@ h1{font-size:2rem;line-height:1.2;margin:12px 0}
 h2{font-size:1.12rem;margin:26px 0 8px}
 p,ul{margin:8px 0 16px}
 small,footer{font-size:.82rem;color:#516579}
-aside strong{font-size:1.15rem}
+.home{display:flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:7px;color:#006866}
+.home:hover{background:#e5edef}
+.home:focus-visible{outline:3px solid #e79430;outline-offset:2px}
+.home svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 input,select{width:100%;font:inherit;font-size:.9rem;padding:9px;border:1px solid #bdcbd2;border-radius:6px;background:white;margin:5px 0}
 nav{overflow:auto;flex:1;margin:10px -8px;padding:0 8px}
 nav strong{display:block;margin:12px 0 4px;color:#536978;text-transform:uppercase;font-size:.72rem;letter-spacing:.09em}
@@ -75,7 +78,9 @@ var sub{font-style:normal}
 @media(max-width:760px){body{display:block}aside{height:37vh;padding:10px}main{height:63vh;padding:20px}aside strong,footer{display:none}nav{margin:2px 0}h1{font-size:1.5rem}}
 </style>
 <aside>
-<strong>Crosslink Rules</strong>
+<a class="home" href="#rules" aria-label="Crosslink Rules home" title="Crosslink Rules home">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7"/></svg>
+</a>
 <a class="rules" href="#rules">Consensus rule hierarchy</a>
 <input type="search" id="query" placeholder="Search properties or checks" aria-label="Search properties">
 <select id="origin" aria-label="Filter by origin"><option value="">All origins</option></select>
@@ -413,6 +418,10 @@ $('footer').textContent = 'Source commit · '+head.slice(0,10);
 query.oninput = origin.onchange = () => {
   if (location.hash) history.replaceState(null,'',location.href.split('#')[0]);
   refresh();
+};
+$('.home').onclick = () => {
+  query.value = origin.value = '';
+  if (location.hash === '#rules') refresh();
 };
 window.onhashchange = () => {
   const target = entries.find(p=>p.id===location.hash.slice(1));
