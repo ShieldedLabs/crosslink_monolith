@@ -169,4 +169,20 @@ theorem folded_product (r : Fin n → F) (c : Col → F) (xs : List (Wire F n))
   simp only [right]
   exact combine _
 
+/-- Split the first quadratic message into paired and unpaired positions.
+An index can include both the row and its column group. The single sum
+over the unpaired positions can be computed when the rows are written. -/
+theorem split_first_round {ι : Type} [DecidableEq ι] (paired tail : Finset ι)
+    (disjoint : Disjoint paired tail) (a b x y : ι → F)
+    (padding : ∀ i ∈ tail, b i = 0 ∧ y i = 0) :
+    (∑ i ∈ paired ∪ tail, a i * x i,
+     ∑ i ∈ paired ∪ tail, (a i + b i) * (x i + y i)) =
+    ((∑ i ∈ paired, a i * x i) + ∑ i ∈ tail, a i * x i,
+     (∑ i ∈ paired, (a i + b i) * (x i + y i)) + ∑ i ∈ tail, a i * x i) := by
+  have same : (∑ i ∈ tail, (a i + b i) * (x i + y i)) = ∑ i ∈ tail, a i * x i := by
+    apply Finset.sum_congr rfl
+    intro i hi
+    rw [(padding i hi).1, (padding i hi).2, add_zero, add_zero]
+  rw [Finset.sum_union disjoint, Finset.sum_union disjoint, same]
+
 end FatPointer.GroupedWiring

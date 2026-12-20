@@ -377,7 +377,7 @@ impl Circuit for Forest {
             primitives::cast_slice_mut(&mut local)
         };
         self.fill_links(&random, rows, table);
-        links::prove_dot(ps, self.log(), table)
+        links::prove_dot(ps, self.log(), table, None)
     }
 
     fn verify_links(&self, t: &mut Transcript<'_>) -> Result<(Vec<F>, F)> {

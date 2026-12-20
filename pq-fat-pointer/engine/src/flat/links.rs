@@ -50,12 +50,18 @@ fn combine<const N: usize>(a: &mut Pair<N>, b: Option<&Pair<N>>, fold: Fold) {
 }
 
 #[inline]
-fn coeff<const N: usize>([w, x]: &Pair<N>, high: Option<&Pair<N>>) -> (F, F) {
+fn dot_wide<const N: usize>([w, x]: &Pair<N>) -> Acc {
     let mut s = Acc::ZERO;
     for j in 0..N {
         s ^= w[j].mul_unreduced(x[j]);
     }
-    let s = s.reduce();
+    s
+}
+
+#[inline]
+fn coeff<const N: usize>(low: &Pair<N>, high: Option<&Pair<N>>) -> (F, F) {
+    let [w, x] = low;
+    let s = dot_wide(low).reduce();
     let Some([v, y]) = high else {
         // Both differences reduce to their low terms above the active rows.
         return (s, s);
@@ -97,34 +103,55 @@ pub(super) fn prove(
         local = zeroed_words(words);
         primitives::cast_slice_mut(&mut local)
     };
-    table
+    // A low row without a high partner contributes the same dot product
+    // to both coefficients. Accumulate these rows while they are hot.
+    let width = 1 << (log - 1);
+    let high = table.len() - width;
+    let unpaired = table
         .par_chunks_exact_mut(CALLS)
         .zip_eq(&ctx.paths)
         .enumerate()
-        .for_each(|(i, (part, p))| {
+        .map(|(i, (part, p))| {
             let start = i * CALLS;
             wiring::group(part, &rand[start..], &columns, ctx.key, p, &rows[start..]);
-        });
+            // Intersect this signature's rows with [high, width).
+            let local = |i: usize| i.saturating_sub(start).min(CALLS);
+            part[local(high)..local(width)]
+                .iter()
+                .fold(Acc::ZERO, |sum, row| sum ^ dot_wide(row))
+        })
+        .reduce(|| Acc::ZERO, |a, b| a ^ b)
+        .reduce();
     drop(rand);
-    prove_dot(ps, log, table)
+    prove_dot(ps, log, table, Some(unpaired))
 }
 
 /// Sumcheck over call rows. Both circuits commit the same I/O layout,
 /// though signature wiring groups columns with identical coefficients.
+/// The caller may supply the sum for low rows with implicit zero partners.
 pub(super) fn prove_dot<const N: usize>(
     ps: &mut ProverState,
     log: usize,
     table: &mut [Pair<N>],
+    unpaired: Option<F>,
 ) -> Vec<F> {
     let mut point = Vec::with_capacity(log);
     let mut width = 1 << (log - 1);
     let (lo, hi) = table.split_at(width);
+    let lo = if unpaired.is_some() {
+        &lo[..hi.len()]
+    } else {
+        lo
+    };
     let mut sums = lo
         .par_iter()
         .enumerate()
         .with_min_len(64)
         .map(|(i, a)| coeff(a, hi.get(i)))
         .reduce(|| (F::ZERO, F::ZERO), add);
+    if let Some(s) = unpaired {
+        sums = add(sums, (s, s));
+    }
     let mut active = table.len();
     let mut scale = F::ONE;
     while width > 1 {
@@ -288,7 +315,7 @@ mod tests {
         let paths = ctx.paths.clone();
         // Repeating two schedules exercises arbitrary partial halves and
         // both allocation paths without proving any additional signatures.
-        for n in [1, 2, 3, 8, 11, 31, 152] {
+        for n in [1, 2, 3, 7, 8, 11, 14, 15, 31, 152] {
             ctx.paths = paths.iter().copied().cycle().take(n).collect();
             let rows: Vec<[u64; 64]> = (0..ctx.active())
                 .map(|i| {
