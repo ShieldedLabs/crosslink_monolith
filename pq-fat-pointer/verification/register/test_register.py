@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
+from . import examples
 from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
@@ -39,7 +40,8 @@ class Register(unittest.TestCase):
         self.checked = {"pins": {"lean": "lean", "formalManifest": "a" * 64,
                                  "pilotManifest": "b" * 64},
                         "inputs": "0" * 64, "kernel": ["lean"], "fresh": "Replay",
-                        "agreement": [], "admission": [], "raw": [], "full": True}
+                        "agreement": [], "admission": [], "raw": [], "full": True,
+                        "examplesDigest": "f" * 64}
         self.reviews = {"reviewers": [], "decisions": []}
         self.packet = self.spec["packet"][QUESTION]
 
@@ -254,6 +256,60 @@ class Register(unittest.TestCase):
         self.index["aux"]["proofSha256"] = "1" * 64
         with self.assertRaisesRegex(ValueError, "preserved Lean baseline"):
             original_declarations(self.index, roster, base)
+
+    def test_generated_lemma_still_has_its_original_owner(self):
+        helper = item("strict.eq_1", "theorem", ["strict"])
+        helper.update(line=None, equationFor="strict")
+        index = {helper["name"]: helper}
+        roster = {"Before": {"role": "application"}, "Example": {"role": "reuse"}}
+        rows = [["strict.eq_1", "theorem", "Example", "f" * 64, "0" * 64, []]]
+        base = {"lean_inventory": digest("baseline-lean", rows), "theorems": 1,
+                "definitions": 0, "additional_type_declarations": 0}
+        original = original_declarations(index, roster, base)
+        helper.update(module="Before", alsoIn=["Example"])
+        self.assertEqual(original_declarations(index, roster, base), original)
+        for changes in ({"alsoIn": []}, {"sha256": "1" * 64}, {"proofSha256": "2" * 64},
+                        {"axioms": ["Classical.choice"]}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "preserved Lean baseline"):
+                original_declarations({helper["name"]: helper | changes}, roster, base)
+
+    def test_new_owner_cannot_hide_excluded_origin(self):
+        self.base["historical"]["Old"] = "Excluded"
+        self.index["strict.eq_1"] = dict(item("strict.eq_1", "theorem", ["strict"]),
+                                         line=None, equationFor="strict", alsoIn=["Old"])
+        self.index["claim"]["proofDeps"].append("strict.eq_1")
+        with self.assertRaisesRegex(ValueError, "Excluded or unadapted"):
+            self.status()
+
+    def test_fixtures_are_build_evidence(self):
+        prior = self.status()
+        self.checked["examplesDigest"] = "e" * 64
+        current = self.status()
+        self.assertEqual(prior["meaningHash"], current["meaningHash"])
+        self.assertNotEqual(prior["evidenceHash"], current["evidenceHash"])
+
+    def test_per_case_decisions_must_be_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / examples.FILE
+            rows = [examples.describe("admission", "full", bytes(238), bytes(132), "132"),
+                    examples.describe("vote", "short batch", bytes(238), b"", "reject")]
+            results = {"Lean": ["132", "reject traced"], "Rust": ["132", "reject"]}
+            examples.record(file, rows, results)
+            original = file.read_bytes()
+            digest = sha(file)
+            examples.confirm(original, digest)
+            self.assertEqual(examples.parse(original)[1][-1], "yes")
+            with self.assertRaisesRegex(ValueError, "differs from the replay"):
+                examples.confirm(original.replace(b"full", b"new"), digest)
+            with self.assertRaises(FileExistsError):
+                examples.record(file, rows, results)
+            for bad in (original.replace(b"132\t132\t132", b"132\t133\t132"),
+                        original.replace(b"132\t132\t132", b"134\t134\t134"),
+                        original.replace(b"reject\treject", b"accept\treject"),
+                        original.replace(b"full", b"=full"),
+                        original + original.removeprefix(examples.HEADER.encode())):
+                with self.assertRaises(ValueError):
+                    examples.parse(bad)
 
     def test_build_tool_change(self):
         before = self.status()

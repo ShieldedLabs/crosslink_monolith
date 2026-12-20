@@ -75,11 +75,23 @@ def modules(index: Index, base: dict, added: dict) -> dict:
     return roster
 
 
+def baseline_owner(row: dict, roster: dict) -> str | None:
+    """Reconstruct which module named the helper in the original export.
+
+    The exporter accepts multiple origins only for identical generated lemmas.
+    Adding a later library may sort before a baseline module. Project the
+    complete, sorted owner list onto the baseline before picking its first
+    member. All origins still contribute to the per-module locks.
+    """
+    return next((m for m in [row["module"], *row.get("alsoIn", ())]
+                 if roster[m]["role"] in LEGACY), None)
+
+
 def original_declarations(index: Index, roster: dict, base: dict) -> dict:
     """Check all declarations from the original 39 modules, including private proofs."""
-    rows = sorted([d["name"], d["kind"], d["module"], d["sha256"], d["proofSha256"],
+    rows = sorted([d["name"], d["kind"], owner, d["sha256"], d["proofSha256"],
                    sorted(d["axioms"])] for d in index.values()
-                  if roster[d["module"]]["role"] in LEGACY)
+                  if (owner := baseline_owner(d, roster)) is not None)
     counts = Counter(record[1] for record in rows)
     signature = digest("baseline-lean", rows)
     if (counts["theorem"] != base["theorems"] or counts["def"] != base["definitions"]
@@ -215,7 +227,8 @@ def packets(index: Index, specification: dict, roster: dict, reviews: dict, base
         roots = spec["roots"]
         statements = closure(index, roots)
         proofs = closure(index, roots, proofs=True)
-        roles = {roster[index[x]["module"]]["role"] for x in proofs}
+        roles = {roster[m]["role"] for x in proofs
+                 for m in [index[x]["module"], *index[x].get("alsoIn", ())]}
         if roles & {"historical", "adapt"}:
             raise ValueError("Excluded or unadapted module in " + code)
         rust = "extraction" in roles
@@ -228,7 +241,8 @@ def packets(index: Index, specification: dict, roster: dict, reviews: dict, base
             "meaning": semantic, "inputs": checked["inputs"], "kernel": checked["kernel"],
             "pins": checked["pins"],
             "extraction": checked["extraction"] if rust else None,
-            "checks": {k: checked[k] for k in ("fresh", "agreement", "admission", "raw", "full")}})
+            "checks": {k: checked[k] for k in ("fresh", "agreement", "admission", "raw", "full",
+                                                       "examplesDigest")}})
         hist = history_by_id[code]
         human, artifact = review_state(hist, semantic, build)
         output[code] = {**spec, "meaningHash": semantic, "evidenceHash": build,
@@ -246,7 +260,7 @@ def catalog(index: Index, roster: dict, review: dict) -> tuple[dict, str]:
     meaning, proofs = closure(index, roots), closure(index, roots, proofs=True)
     mapping = {}
     for name, row in index.items():
-        role = roster[row["module"]]["role"]
+        role = roster[baseline_owner(row, roster) or row["module"]]["role"]
         if name in roots:
             mapping[name] = "review"
         elif name in meaning:

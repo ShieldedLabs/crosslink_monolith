@@ -49,6 +49,8 @@ defaultTargets = [
   "Blake3Chunk",
   "Blake3Agreement",
   "Blake3Application",
+  "WotsPlacement",
+  "WotsAgreement",
 ]
 
 [leanOptions]
@@ -314,3 +316,9 @@ name = "Blake3Agreement"
 
 [[lean_lib]]
 name = "Blake3Application"
+
+[[lean_lib]]
+name = "WotsPlacement"
+
+[[lean_lib]]
+name = "WotsAgreement"

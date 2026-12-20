@@ -12,6 +12,8 @@ import struct
 import subprocess
 import tempfile
 
+from register import examples as evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 1 << 20
 
@@ -79,7 +81,7 @@ def corpus():
     yield "opaque root and hints", s[:-32] + bytes(32), p[:52] + b"?" * 80, 132
 
 
-def compare(formal, rust, lean):
+def compare(formal, rust, lean, report=None):
     cases = list(corpus())
     if not cases or len({row[0] for row in cases}) != len(cases):
         raise ValueError("Missing or duplicate admission cases")
@@ -90,6 +92,7 @@ def compare(formal, rust, lean):
                 path = Path(work) / f"{i}.{ext}"
                 path.write_bytes(content)
                 paths.append(str(path))
+        outputs = {}
         for name, cmd in [
             ("Rust", [str(rust)]),
             ("Lean", [*lean, "--run", "RosterCli.lean"]),
@@ -103,6 +106,9 @@ def compare(formal, rust, lean):
                 expected = "reject" if used is None else str(used)
                 if value != expected:
                     raise ValueError(f"{name} on {label} returned {value}, expected {expected}")
+            outputs[name] = results
+    evidence.record(report, [evidence.describe("admission", label, statement, proof,
+        "reject" if used is None else str(used)) for label, statement, proof, used in cases], outputs)
     passed = sum(row[3] is not None for row in cases)
     print(f"Roster admission only. Lean and Rust agree on {len(cases)} decisions "
           f"({passed} exact offsets, {len(cases)-passed} rejections).")
@@ -114,6 +120,7 @@ if __name__ == "__main__":
     parser.add_argument("--rust", type=Path,
                         default=ROOT / "verification/rust/target/release/examples/roster")
     parser.add_argument("--lean", help="Pinned executable with LEAN_PATH already set")
+    parser.add_argument("--evidence", type=Path, help="New file for verified case results")
     args = parser.parse_args()
     compare(args.formal.resolve(), args.rust.resolve(),
-            [args.lean] if args.lean else ["lake", "env", "lean"])
+            [args.lean] if args.lean else ["lake", "env", "lean"], args.evidence)

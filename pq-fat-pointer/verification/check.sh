@@ -51,9 +51,10 @@ cd "$work/joint"
 "$bin/lean" -t0 -o Replay.olean Replay.lean | tee "$work/joint.log"
 "$bin/leanchecker" --fresh -v Replay 2>&1 | tee "$work/replay.log"
 grep -Fxq 'replaying Replay with --fresh' "$work/replay.log"
-python3 "$v/check_admission.py" --formal "$work/formal" --lean "$bin/lean" | tee "$work/cases.log"
+python3 "$v/check_admission.py" --formal "$work/formal" --lean "$bin/lean" \
+    --evidence "$work/admission.tsv" | tee "$work/cases.log"
 
-python3 "$v/check_application.py" --formal "$work/formal" --lean "$bin/lean" "${full[@]}" |
+python3 "$v/check_application.py" --formal "$work/formal" --lean "$bin/lean" --evidence "$work/vote.tsv" "${full[@]}" |
     tee "$work/application.log"
 
 # Inventory the same inputs that the kernel checked. The only intentional

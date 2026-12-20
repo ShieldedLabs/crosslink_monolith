@@ -67,7 +67,7 @@ if "$kernel_only"; then exit 0; fi
 
 official_lean --run SignatureVectors.lean "$root/../blincs/tests/vote.sig"
 official_lean --run SigningVectors.lean "$root/../blincs/tests/vote.sig"
-official_lean --run UnrankVectors.lean | diff -u "$root/unrank.tsv" -
+official_lean --run UnrankVectors.lean --check "$root/unrank.tsv"
 official_lean --run EncodingVectors.lean | diff -u "$root/encoding.tsv" -
 official_lean --run MergeVectors.lean | diff -u "$root/merge.tsv" -
 official_lean --run FlatVectors.lean | diff -u "$root/flat.tsv" -

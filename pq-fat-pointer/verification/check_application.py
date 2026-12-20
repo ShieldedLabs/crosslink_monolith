@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from register import examples as evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 STATEMENT = ROOT / "statement"
 CONTEXT = 206
@@ -153,18 +155,19 @@ def cases(directory, examples, full, source):
                 yield from sparse_votes(examples, pub, raw)
 
 
-def compare(formal, lean, full, source):
+def compare(formal, lean, full, source, report=None):
     target = STATEMENT / "target"
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target,
                     "--example", "witness_check", "--example", "fixture", "--example", "mask_fixture"],
                    cwd=STATEMENT, check=True)
     examples = target / "release/examples"
     with tempfile.TemporaryDirectory() as work:
-        labels, files = {}, []
+        labels, files, examples_run, outputs = {}, [], [], {}
         for label, pub, raw, good in cases(Path(work), examples, full, source):
             if label in labels:
                 raise ValueError("Repeated test case " + label)
             labels[label] = "accept" if good else "reject"
+            examples_run.append(evidence.describe("vote", label, pub, raw, labels[label]))
             for ext, data in [("public", pub), ("batch", raw)]:
                 out = Path(work) / f"case-{len(labels)}.{ext}"
                 out.write_bytes(data)
@@ -184,11 +187,13 @@ def compare(formal, lean, full, source):
                     want += " traced"
                 if actual != want:
                     raise ValueError(f"{who} on {label} returned {actual}, expected {want}")
+            outputs[who] = values
+        evidence.record(report, examples_run, outputs)
         passed = sum(v == "accept" for v in labels.values())
         print(f"Raw witnesses. Lean and Rust agree on {len(labels)} decisions "
               f"({passed} accepted, {len(labels)-passed} rejected).")
         structural = sum(label.startswith("layout ") for label in labels)
-        print(f"Rejected all {structural} additional file layout cases in Lean and Rust.")
+        print(f"Raw decisions include {structural} malformed layouts rejected in Lean and Rust.")
         traced = sum(value.endswith(" traced") for value in values)
         print(f"The disclosed Lean plan matched direct verification on {traced} decoded small witnesses.")
         if full:
@@ -205,6 +210,7 @@ if __name__ == "__main__":
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--full", action="store_true", help="Regenerate two full signed votes")
     tests.add_argument("--full-fixtures", type=Path, help="Reuse pinned h10 and h11 test files")
+    parser.add_argument("--evidence", type=Path, help="New file for verified case results")
     args = parser.parse_args()
     compare(args.formal.resolve(), [args.lean] if args.lean else ["lake", "env", "lean"],
-            args.full or args.full_fixtures is not None, args.full_fixtures)
+            args.full or args.full_fixtures is not None, args.full_fixtures, args.evidence)

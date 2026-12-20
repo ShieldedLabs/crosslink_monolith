@@ -16,7 +16,7 @@ import tempfile
 import tomllib
 
 from .core import Index, STANDARD, digest
-from . import performance
+from . import examples, performance
 
 ROOT = Path(__file__).resolve().parents[2]
 V = ROOT / "verification"
@@ -257,6 +257,10 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     exact(logs["formal"], r"Checked 1,122 signature compressions and 16 corrupted rows against Lean")
     exact(logs["formal"], r"Matched 1,122 ordered requests and responses from two signed Lean plans")
     exact(logs["formal"], r"Checked all 11,905 columns of the Rust BLAKE3 wire matrix against Lean")
+    placements = list(map(int, exact(logs["formal"],
+                                     r"WOTS-MT placement matched (\d+) rows and rejected (\d+) variants")))
+    if placements != [43, 301]:
+        raise ValueError("Missing or changed WOTS-MT comparison cases")
     exact(logs["formal"], r"BLINCS-128 verification domains, WOTS-MT, transcripts .+ passed")
     exact(logs["formal"], r"BLINCS-128 signing domains, leaves, vote disclosures and sampled paths matched")
     exact(logs["rust"], r"Passed the Rust roster extraction, official Lean build, axiom audit and replay\.")
@@ -265,7 +269,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
                                     "(145 exact offsets, 183 rejections)."))
     raw = list(map(int, exact(logs["application"], r"Raw witnesses\. Lean and Rust agree on (\d+) decisions "
                                                    r"\((\d+) accepted, (\d+) rejected\)\.")))
-    exact(logs["application"], re.escape("Rejected all 12 additional file layout cases in Lean and Rust."))
+    exact(logs["application"], re.escape("Raw decisions include 12 malformed layouts rejected in Lean and Rust."))
     exact(logs["application"], re.escape("The disclosed Lean plan matched direct verification on 28 decoded small witnesses."))
     if full:
         exact(logs["application"], re.escape("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests."))
@@ -298,7 +302,8 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "axioms": sorted(STANDARD), "fresh": "Replay", "formal": formal,
             "pilot": pilot, "joint": joint, "extraction": extraction,
             "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,
-            "corrupted": 16, "wires": 11905, "admission": [328, 145, 183],
+            "corrupted": 16, "wires": 11905, "admission": [328, 145, 183], "placements": placements,
+            "examplesDigest": hashlib.sha256(examples.collect(work, full)).hexdigest(),
             "raw": raw, "sparse": [14, 7, 7] if full else None,
             "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [
                 [k, v["module"], v["sha256"], v["proofSha256"], sorted(v["axioms"])]

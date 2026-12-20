@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import sys
 
+from . import examples
 from .build import load_inventory, make
 from .capture import REGISTER, ROOT, git, receipt
 
@@ -118,10 +119,16 @@ def main() -> None:
     checked = receipt(build, index, revision, full=not args.preview)
     report, _, api = make(index, checked)
     compare_committed_history(report)
+    records = examples.collect(build, full=not args.preview)
+    examples.confirm(records, checked["examplesDigest"])
+    public = REGISTER / examples.FILE
     if args.write:
         write(report, api, REGISTER)
+        public.write_bytes(records)
     elif not args.preview:
         check(report, api, REGISTER)
+    if not args.preview and public.read_bytes() != records:
+        raise ValueError("Per-case examples differ from the checked files")
     print(f"Checked {len(index):,} distinct declarations in {len(report['modules'])} modules.")
     summary = Counter(x["human"] for x in report["packets"].values())
     print(f"Human review of {len(report['packets'])} packets. " +
