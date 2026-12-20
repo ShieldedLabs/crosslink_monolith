@@ -1,8 +1,133 @@
 # ARM64 prover measurements
 
-**Historical results.** See the [BLAKE3-only engine](BLAKE3.md) for current
-full-size results, methodology and commands. The timing and proof-format
-details below refer to earlier builds.
+## Physical Apple M4 Max
+
+A MacBook Pro with an Apple M4 Max (12 performance and 4 efficiency
+cores, 40 GPU cores, 128 GiB), macOS 27.0, Rust 1.100.1. The branch at
+`7cde509b` is the original; the measured build is the commit that adds this
+section. Both proofs cover 1,024 BLINCS-128 signatures on precommits at heights 10 and
+11 with the deterministic public test keys; the merge joins the two. Every
+proof below is byte for byte the certificate the original produced, and the
+original's verifier accepted all of them in separate processes and rejected
+the swapped heights and the reversed statements.
+
+The prescribed harness ran five passes per build: ten fresh flat proofs,
+five processes of three proofs each (ten warm), ten fresh merges and
+fifteen merges in processes of three. The original was run twice, once
+built as prescribed with `cargo build --release` at the start of the
+session, and once with its `release-lto` profile directly before the final
+build, so that pair shares the machine's thermal state. Medians:
+
+| Build | Fresh prove | Warm prove | Fresh process | Fresh merge | Warm merge |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original, `release` ([flat](measurements/m4max/original-release-flat.csv), [merge](measurements/m4max/original-release-merge.csv)) | 0.823 s | 0.820 s | 0.837 s | 55.1 ms | 45.7 ms |
+| Original, `release-lto` ([flat](measurements/m4max/original-lto-flat.csv), [merge](measurements/m4max/original-lto-merge.csv)) | 0.738 s | 0.704 s | 0.779 s | 46.9 ms | 30.2 ms |
+| **Final, `release`** ([flat](measurements/m4max/final-flat.csv), [merge](measurements/m4max/final-merge.csv)) | **0.697 s** | **0.639 s** | **0.741 s** | 46.5 ms | 31.6 ms |
+
+Eight interleaved fresh runs of the three binaries on the height-10 batch,
+alternating order, put the final build at 0.686 s against 0.838 s for the
+prescribed original build and 0.743 s for its LTO build: 18.1% and 7.7%
+less, winning all eight pairs against each. The machine ran slower late in
+the session than early (the LTO original took 0.69 s in its first runs), so
+compare builds within one run, not across the table's first row and the rest.
+The merge's fresh time is unchanged by design, and its warm time is within
+the noise of the original LTO build: its commitments are small.
+
+All 20 fresh flat processes and all 10 warm proofs finished far inside the
+five-second limit; the slowest fresh process took 0.967 s.
+Peak resident memory was 4.36 GiB for a fresh flat proof and 4.50 GiB for a
+process proving three in a row, under the 8 GiB limit. Separate
+verification takes 2.95 ms for a flat proof and 5.35 ms for a merge, 9.6 and
+11.5 ms as whole processes.
+The flat proofs are 445,680 and 445,264 bytes and the parent 462,498 bytes,
+unchanged.
+
+### What changed
+
+* **Fat link-time optimization in the release profile.** The `release`
+  profile now has `lto = "fat"` and one codegen unit, the former
+  `release-lto` settings, which the prescribed `cargo build --release`
+  did not get. On this machine that alone takes the original from
+  0.823 s to 0.69 s. `release-lto` remains as a name for scripts.
+* **Merkle leaves hashed on the GPU** ([GPU.md](GPU.md)). The four WHIR
+  commitments of a flat proof hash 3.3 GB of standard BLAKE3 leaves, about
+  1.4 CPU seconds on NEON. A Metal kernel hashes each finished block of
+  codeword rows as the encode hands it over, from the same memory, with the
+  parent levels following; the CPU keeps the NTT and the top of the tree.
+  The GPU is used for direct leaf images of at least 65,536 leaves when the
+  whole codeword is kept, in processes that asked for it: flat proofs and
+  merge lists. One fresh merge keeps the CPU, because Metal's setup costs a
+  fresh process some 40 ms of CPU that a 45 ms proof cannot recover.
+* **Codewords and the witness stack in page-aligned buffers** (`pcs::Words`),
+  so the GPU shares them without a copy. leanVM's opening chain takes that
+  type; the change is in [gpu-merkle.patch](gpu-merkle.patch), which
+  `setup.sh` applies last.
+* **Round four of the BLAKE3 sumcheck pairs both 16-call halves** of a plane
+  in one pass on ARM64, as the x86-64 build already did, sharing the weight
+  load. About 4 ms of the 1,024-signature proof.
+
+### What did not pay, and why
+
+* **The first four sumcheck rounds on the GPU.** Correct, opt-in with
+  `CROSSLINK_GPU_PLANES`, and 200 to 250 ms against 160 ms on the CPU;
+  splitting the planes between the two gave nothing. [GPU.md](GPU.md) has
+  the three forms measured and the arithmetic. This GPU sustains about
+  0.7 T dependent 32-bit integer lane operations per second, 64-bit
+  operations cost 2.5 times more, and 32 KB of threadgroup memory leaves one
+  threadgroup per core once the 192-bit bucket tables are resident.
+* **Profile-guided optimization** of the engine from two full proofs:
+  −0.8% in eight interleaved pairs, three wins, noise.
+* **`target-cpu=native` (apple-m4)** instead of the configured `apple-m1`:
+  −0.09%, four of six pairs. The two targets differ in features the prover
+  does not use.
+* **Smaller NTT deep sub-blocks** (1 MiB to 4 MiB of codeword per task, to fit
+  a core's share of L2): user time unchanged, system time up to three times
+  higher from the extra page handling. The macOS budget of 16 MiB stands.
+* **Excluding the efficiency cores** from either thread pool, or both: no
+  change at 1,024 signatures.
+* **Vectorizing the histogram bucket add** (two NEON loads, two XORs, two
+  stores) and **skipping zero keys**: no change and a 30% slowdown
+  respectively. The ARM64 kernels for rounds 0 to 3 already run at the
+  microbenchmarked rate of the memory operations; the keys are random, so
+  the skip's branch mispredicts.
+* **Two 16-call groups per pass in round 2** to halve the reads of the packed
+  gate pairs: no change, the bucket adds bound the round.
+
+### Where the time goes now
+
+Stage medians of the final build's fresh 1,024-signature proofs: witness
+0.029 s, commitment 0.151 s, BLAKE3 sumcheck 0.378 s, wiring 0.010 s,
+opening 0.121 s. The
+BLAKE3 call sumcheck is half of the proof, and within it rounds 0 and 2 (the
+byte histograms) about 160 ms, rounds 4 to 6 about 85 ms and the dense row
+build of round 7 about 40 ms, each at the measured NEON rate of its loads,
+stores and carry-less products. The NTT is about 1.5 CPU seconds in the
+commit and 0.75 in the three deeper levels, 7.5 instructions per butterfly.
+Page faults on the 4 GiB a fresh process touches cost about 0.7 CPU seconds
+of system time; a process that proves repeatedly keeps its pages and runs
+about 6% faster.
+
+### Reproduce
+
+```sh
+./setup.sh
+cargo build --release --locked --bin crosslink-engine
+(cd ../statement && cargo build --release --locked --example fixture)
+out=$(mktemp -d)
+python3 bench-full.py --signatures 1024 --passes 5 "$out/results"
+echo "$out/results"
+```
+
+`CROSSLINK_NO_GPU=1` selects the CPU builder in the same binary;
+`CROSSLINK_STAGE_RUSAGE=1`, `CROSSLINK_SPANS=1` and `CROSSLINK_GPU_TRACE=1`
+print the stage, span and GPU timings used above. The raw CSV files of the
+two harness runs are in [measurements/m4max/](measurements/m4max/).
+
+## Earlier builds on virtual Macs and a Raspberry Pi
+
+**Historical results.** See the [BLAKE3-only engine](BLAKE3.md) for the
+v3 rollout and the section above for the physical M4 Max. The timing and
+proof-format details below refer to earlier builds.
 
 See the [paired ARM64 runs](ARM64-PAIRED.md) for the comparison of
 `ed24bb3f` and `26086f97` on a physical Raspberry Pi 5 and on one virtual

@@ -1,8 +1,9 @@
 # Measurements
 
 **Historical results.** See the [BLAKE3-only engine](engine/BLAKE3.md) for current
-full-size results, methodology and commands. The timing and proof-format
-details below refer to earlier builds.
+full-size results, methodology and commands, and [ARM64.md](engine/ARM64.md)
+for the physical Apple M4 Max with GPU Merkle hashing. The timing and
+proof-format details below refer to earlier builds.
 
 ## Single non-recursive proof for 1,024 BLINCS-128 signatures
 

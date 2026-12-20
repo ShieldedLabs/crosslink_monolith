@@ -12,9 +12,9 @@ efficiency cores, 40 GPU cores, 128 GiB), macOS 27.0, Rust 1.100.1.
 
 ## What changed
 
-* The [metal-hash crate](metal-hash/src/lib.rs) compiles one Metal
-  kernel at first use: a keyed single-chunk BLAKE3 of whole 64-byte
-  blocks per thread, with `CHUNK_END | ROOT` on the last block. The same
+* The [metal crate](metal/src/lib.rs) carries one hashing kernel, built
+  into a Metal library by `build.rs`: a keyed single-chunk BLAKE3 of whole
+  64-byte blocks per thread, with `CHUNK_END | ROOT` on the last block. The same
   kernel hashes 448- or 384-byte leaves and 64-byte parent nodes. A test
   compares every digest with the `blake3` crate on three leaf shapes.
 * [gpu-merkle.patch](gpu-merkle.patch) keeps each codeword in a
@@ -29,9 +29,9 @@ efficiency cores, 40 GPU cores, 128 GiB), macOS 27.0, Rust 1.100.1.
 * The GPU is used only for direct leaf images of whole blocks with at
   least 65,536 leaves, when the whole codeword is kept. Everything else,
   every other operating system, and any process with `CROSSLINK_NO_GPU`
-  set keep the CPU path. `metal_hash::warm()` runs the Metal setup on a
-  background thread during input parsing; the first process after a
-  rebuild pays about 40 ms to compile the shader, which macOS then caches.
+  set keep the CPU path. `crosslink_metal::warm()` runs the Metal setup
+  on a background thread during input parsing, in the processes that will
+  use it (see below).
 
 Two first attempts did not pay. Wrapping the finished codeword after the
 encode and hashing it in one dispatch cost 20 to 40 ms: the driver maps a
@@ -57,7 +57,16 @@ certificate and verified by a separately built verifier.
 The GPU build won all five pairs. Inside the commit stage the GPU finishes
 the 4.2M leaves within 0.2 ms of the NTT and the twelve parent levels in
 about 5 ms. The commit's remaining time is the NTT itself, about 1.5 CPU
-seconds over 12 busy threads.
+seconds over 12 busy threads. [ARM64.md](ARM64.md) has the full harness
+results against the original branch.
+
+Metal's setup, the device and the compiled pipelines, costs a fresh process
+about 40 ms of CPU. `crosslink_metal::warm` starts it on a background thread,
+and `ready` waits for it only in a process that called `warm`: the CLI does
+so for flat proofs, where the witness build covers the wait, and for merge
+lists, which amortize it; one fresh merge takes about 45 ms on the CPU and
+keeps the CPU. The shaders are compiled into a library by `build.rs` when
+the Metal toolchain is present, so no process compiles them from source.
 
 ## Reproduce
 
@@ -69,10 +78,49 @@ cargo build --locked --profile release-lto --bin crosslink-engine
 CROSSLINK_GPU_TRACE=1 target/release-lto/crosslink-engine flat prove /tmp/h10.batch /tmp/gpu.proof
 CROSSLINK_NO_GPU=1 target/release-lto/crosslink-engine flat prove /tmp/h10.batch /tmp/cpu.proof
 cmp /tmp/gpu.proof /tmp/cpu.proof
-(cd metal-hash && cargo test --release)
+(cd metal && cargo test --release)
 ```
 
 `CROSSLINK_GPU_TRACE=1` prints the wait for the last leaf dispatch and the
 time of the parent levels for each commitment. `CROSSLINK_STAGE_RUSAGE=1`
 prints wall, user and system time per proving stage, and
 `CROSSLINK_SPANS=1` the time inside each leanVM tracing span.
+
+## The first sumcheck rounds on the GPU: an experiment that did not pay
+
+The BLAKE3 call sumcheck's first four rounds take about 160 ms of the
+proof on the CPU: byte histograms of 192-bit gate weights keyed by bits of
+the Boolean gate inputs, about 30 bucket adds per gate per plane of 64
+calls. `sumcheck.metal` ports them: a `transpose` kernel bit-slices each
+plane of the committed trace, and a `histograms` kernel runs the bit-sliced
+BLAKE3 circuit with one SIMD group per G function column, rotations as
+lane shuffles and the diagonal passes exchanged through threadgroup
+memory, then forms the same 260 sums the x86-64 GFNI path uses, so the
+CPU finishes rounds 0 to 3 from them unchanged. The result is byte for
+byte the reference proof. Set `CROSSLINK_GPU_PLANES=0.4` to let the GPU
+take that share of the planes while the CPU does the rest.
+
+It is off by default because it is slower. Three forms were measured on
+the M4 Max at 1,024 signatures (8,976 planes):
+
+* Threadgroup-memory histograms, four 256-bucket tables of 24 bytes per
+  pass with `atomic_fetch_xor`, need eight passes over the bit-sliced trace.
+  The tables leave one threadgroup per GPU core, so each pass is
+  latency-bound at 18 to 22 ms (atomics about 6 ms of that): 220 to 250 ms
+  in all, after prefetching each G function's carries and skipping zero
+  keys. A standalone kernel with 256 free-running threads per table set
+  reaches 64 G bucket adds per second, but the circuit's dependent chain
+  cannot use that rate at that occupancy.
+* Table-free sums with `simd_ballot` lane masks and popcount parities,
+  one pass, 4 KB of threadgroup memory: about 200 ms. Every formulation of
+  the accumulation costs 300 to 500 lane operations per gate, and this GPU
+  sustains about 0.7 T dependent 32-bit integer lane operations per second
+  (64-bit operations cost 2.5 times more; ballots, shuffles, `popcount` and
+  `simd_xor` each about one operation).
+* Splitting the planes between the GPU and the CPU at shares of 0.3 to 0.5
+  did not shorten the rounds: the GPU's share ran slower per plane beside
+  the busy CPU, and the bit-slice transpose's first-touch cost does not
+  shrink with the share.
+
+The committed trace now lives in a page-aligned, GPU-registered buffer for
+this path, which also keeps the stack type (`pcs::Words`) uniform.
