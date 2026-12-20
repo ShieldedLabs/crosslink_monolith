@@ -49,7 +49,8 @@ theorem arbitrary_round_published {Value : Type} (r : Nat) (v : Value) :
   have hA : Local.Reachable Q A := Local.Reachable.initial
   have hB : Local.Reachable Q B := Local.Reachable.next hA (Transition.stage A () S)
   have path' : Path Q () B.view.durable (replace B.view.durable S ()) := by
-    simpa [replace_unit] using path
+    rw [replace_unit]
+    exact path
   have ready : B.staged () = some S := by simp [B, stagedAt]
   have hC : Local.Reachable Q C := Local.Reachable.next hB (Transition.barrier B () S ready path')
   have authC : C.view.durable.pc () r (some v) := by

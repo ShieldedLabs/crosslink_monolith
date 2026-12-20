@@ -13,6 +13,21 @@ Lean removes important round/value/roster/height bounds; Kani checks selected
 unchanged Rust slices at production integer widths. None is a whole-node Rust,
 backend, host, or cryptography refinement proof.
 
+### Recheck the Lean proofs
+
+From the repository root, run `python3 -B tenderlink/formal/check_lean.py` with Lean on
+the path. To target agreement and its imports, append `unbounded_protocol`. With elan
+and an installed Lean 4.35.0, the full command is
+
+```sh
+ELAN_TOOLCHAIN=leanprover/lean4:v4.35.0 python3 -B tenderlink/formal/check_lean.py
+```
+
+The runner builds fresh modules in import order in a temporary directory. It checks
+the existing `#print axioms` reports for dependencies beyond Lean's `propext`,
+`Classical.choice` and `Quot.sound`. A missing report or a reported proof hole fails
+the run. Read the statement and premises separately from the proof.
+
 **Start with [ASSUMPTIONS.md](ASSUMPTIONS.md)** for the exact safety claims,
 minimal structural premises, operational requirements, and remaining duties.
 [HOST_AUDIT.md](HOST_AUDIT.md) and the independent
