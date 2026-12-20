@@ -31,6 +31,10 @@ These are single proving runs with the default release profile while the Lean ch
 
 The two votes have different heights and identical roster bytes. In addition to the 13 registered trials, the Lean comparison matched the height-11 batch and returned 81,920 hint bytes and 310,096 bytes of remaining proof. Crossing the caller’s expected height in either direction rejected the submission under both bitmap policies. A shared roster does not make the votes interchangeable.
 
+## Supplemental model executions
+
+The [optional diagnostic](diagnostics/README.md) is separate from the release record below. It adds nine direct executions of the original translation and uses a Lean-proved equivalent reader to run all 328 admission cases. The [five equalities](diagnostics/declarations.txt) concern the test evaluator. The release's original direct test count stays at 312. Neither test makes an end-to-end compact verifier claim.
+
 ## Review sensitivity
 
 The [isolated comparison](register/README.md#check-a-change-to-the-quorum-rule) checked two copies of the real FlatStatement module with the official kernel. The immediate type and axioms of `FlatSpec.Admissible.signers_nonempty` stayed identical. A proof-only edit preserved its transitive meaning fingerprint. With the same revised proof script, changing strict quorum to inclusive quorum changed that fingerprint. Both edits changed the evidence fingerprint. Only temporary copies of the predicate were edited. No human approval was recorded.
