@@ -28,7 +28,7 @@ The [public property browser](https://crosslink-consensus-rules.charmingblueberr
 mirrors `formal/reports/index.html`. Update and publish both copies together. The Site source
 checkout is `~/crosslink_consensus_site`, with the generated page at `dist/index.html`.
 
-Open **Consensus rule hierarchy** and select a node to highlight its prerequisites and
+Click **Crosslink Rules** and select a node to highlight its prerequisites and
 dependents. The overview hides redundant arrows. **Direct links** shows all immediate
 connections, including those hidden in the overview. Open the selected rule using the link
 below the graph, or browse the table in review order. Each rule links to its
