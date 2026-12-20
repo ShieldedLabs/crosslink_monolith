@@ -6,45 +6,63 @@ with 2,048 signatures in total. The verifier checks each vote, its roster
 commitment, its signer bitmap and its stake quorum. The prover uses the
 [v3 BLAKE3 protocol](BLAKE3.md), profile 1, on both hosts.
 
-## Four rounds in a single pass on GFNI CPUs
+## Fewer table updates on ARM64
 
-The reference is `671d6c4a`. The measured build is `6f64d820`.
+The reference is `519f2630`. The measured build is `abe1a96d`.
 Times are medians of 12 fresh processes per build and workload. The
 percentage is the reduction in median proving time on the same runner.
 The wall, verification and peak memory figures describe the measured build.
+The Intel rows are controls. Only the ARM64 implementation changed.
 
 | Workload | Reference | Proving | Saved | Faster pairs | Wall | Separate verify | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Intel flat](measurements/columns/x64-flat.csv) | 1.93190 s | **1.78245 s** | 7.74% | 12/12 | 1.8248 s | 11.525 ms | 4.349 GiB |
-| [Intel merge](measurements/columns/x64-merge.csv) | 98.5570 ms | **94.1045 ms** | 4.52% | 9/12 | 114.853 ms | 18.061 ms | 263.2 MiB |
-| [Apple flat](measurements/columns/m4-flat.csv) | 1.61810 s | **1.60940 s** | 0.54% | 4/12 | 1.6609 s | 5.158 ms | 4.224 GiB |
-| [Apple merge](measurements/columns/m4-merge.csv) | 66.0720 ms | **65.6400 ms** | 0.65% | 9/12 | 80.990 ms | 9.772 ms | 189.5 MiB |
+| [Intel flat](measurements/arm-bytes/x64-flat.csv) | 1.72180 s | **1.57590 s** | control | 12/12 | 1.6100 s | 9.640 ms | 4.349 GiB |
+| [Intel merge](measurements/arm-bytes/x64-merge.csv) | 85.6205 ms | **84.5290 ms** | control | 7/12 | 103.836 ms | 15.831 ms | 266.4 MiB |
+| [Apple flat](measurements/arm-bytes/m4-flat.csv) | 1.58905 s | **1.52240 s** | 4.19% | 12/12 | 1.5673 s | 5.277 ms | 4.225 GiB |
+| [Apple merge](measurements/arm-bytes/m4-merge.csv) | 64.4715 ms | **63.1155 ms** | 2.10% | 12/12 | 78.028 ms | 9.679 ms | 190.2 MiB |
 
-On Intel, the [column routine](../native-blake3/src/sumcheck/columns.rs)
-collects binary products for four sumcheck rounds in one pass through
-512-gate tiles. It uses leanVM’s GFNI BitFold kernel. The prover waits for
-the relevant challenges before interpolating the stored sums. Median time
-in the BLAKE3 phase fell from 943.5 to 816.1 ms. The slow first reference
-trial (2.9126 s) is included. All twelve flat pairs favored the change.
+On ARM64, the [first two rounds](../native-blake3/src/sumcheck.rs)
+collect the same 80 binary products per 64 calls with ten byte keys.
+Eight keys hold the adjacent and diagonal products. Two keys gather the
+remaining mixed products. The aligned tables occupy 80 KiB and require
+ten updates per gate, down from sixteen. [Lean](../formal/Buckets.lean)
+checks the positions of all sixteen mixed bits. Rust compares each group
+of four calls against direct products for every choice of its two nibbles.
 
-The M4 keeps its ordered histogram implementation. Both differences there
-were under 1% and within the variation across runs. The Apple reference
-commit `331494b8` has the same prover sources as `671d6c4a`.
-The [Lean lemmas](../formal/Buckets.lean) cover bit placement and
-interpolation. Rust tests compare the two implementations over independent
-weights, partial planes and both endpoints of each challenge.
+On the M4 Pro the BLAKE3 phase fell from 817.6 to 747.7 ms. Both workloads
+were faster in every pair. The CircleCI build uses the same Rust sources
+as `abe1a96d`. Its test-only commit includes the runner configuration.
 
-All 24 measured flat processes finished within five seconds. The slowest
-wall times were 1.914 s on Intel and 1.702 s on Apple.
+### Intel control
+
+Intel still uses the [512-gate GFNI routine](../native-blake3/src/sumcheck/columns.rs).
+The two x64 executables have identical `.text` sections. Their SHA-256 is
+`2201f98d8fcd59bf40bebd08fb5370c0ffb21c97d644dfab24e807af7c7e3e31`.
+The apparent 8.47% Intel gain did not reproduce when we swapped
+the two executable labels. The medians then differed by 0.76%,
+from 1.68955 to 1.67675 s. The merge
+medians were 85.3450 and 83.8685 ms. Both series include all trials.
+
+The public Intel row keeps the [original GFNI measurements](measurements/columns/)
+of 1.78245 s and 94.1045 ms. The swapped [binary hashes](measurements/arm-bytes/x64-swapped-host.txt),
+[flat runs](measurements/arm-bytes/x64-swapped-flat.csv) and
+[merges](measurements/arm-bytes/x64-swapped-merge.csv) are included here
+to make the effect of host variation visible. In that control, `reference`
+is the new build. In the main table it is the earlier build.
+
+### Proof checks
+
+All 24 candidate flat processes in the main table finished within five seconds. The slowest
+wall times were 1.718 s on Intel and 1.601 s on Apple.
 The proofs were **445,680 bytes** for height 10 and **445,264 bytes** for
 height 11. The ordered parent was **462,498 bytes**. Every output matched
 the [v3 reference](measurements/blake3/full.sha256) byte for byte.
 
 ## Measurement scope
 
-The [Intel Core i7-13700HX](measurements/columns/x64-host.txt) ran in a Linux
+The [Intel Core i7-13700HX](measurements/arm-bytes/x64-host.txt) ran in a Linux
 guest with 16 virtual CPUs and an 8 GiB process address-space limit.
-[CircleCI](measurements/columns/m4-host.txt) reported an Apple M4 Pro (Virtual)
+[CircleCI](measurements/arm-bytes/m4-host.txt) reported an Apple M4 Pro (Virtual)
 with six virtual CPUs and 28 GiB of memory. The harness checked peak RSS
 on macOS. Each host used one runner for both builds. The Apple benchmark
 commit adds the temporary job definition to the tested prover sources.
@@ -61,8 +79,8 @@ measure two specific votes. They cannot establish worst-case latency.
 ## Check or reproduce
 
 From `pq-fat-pointer/engine`, run
-`python3 check-blake3.py --paired measurements/columns` to validate the logs
-and recalculate the medians. The original v3 rollout data remain available
+`python3 check-blake3.py --paired measurements/arm-bytes` to validate the logs
+and recalculate the medians, including the swapped control. The original v3 rollout data remain available
 with `python3 check-blake3.py`. To rebuild the two versions from a full
 checkout with Bash, Rust, Python 3.10+ and GNU or BSD time, run the following.
 
@@ -71,8 +89,8 @@ set -euo pipefail
 tmp=$(mktemp -d)
 export RUST_MIN_STACK=8388608
 for name in reference blake3; do
-    rev=671d6c4a
-    if [ "$name" = blake3 ]; then rev=6f64d820; fi
+    rev=519f2630
+    if [ "$name" = blake3 ]; then rev=abe1a96d; fi
     git worktree add --detach "$tmp/src-$name" "$rev"
     (cd "$tmp/src-$name/pq-fat-pointer/engine"
      ./setup.sh
@@ -100,5 +118,5 @@ printf 'Benchmark logs and proofs are in %s\n' "$tmp"
 
 The [formal check](../formal/README.md) uses official Lean 4.35.0 for the
 fresh source build, local kernel replay, import replay and executable
-agreement tests. The axiom audit covers 2,409 declarations across 39 modules.
+agreement tests. The axiom audit covers 2,413 declarations across 39 modules.
 The [security notes](../formal/SECURITY.md) describe the remaining gaps.

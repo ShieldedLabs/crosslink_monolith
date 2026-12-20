@@ -54,6 +54,25 @@ def read(root, machine, workload, manifests):
     return groups
 
 
+def check_swapped(root, manifests):
+    """A second Intel control series reverses the two executable names."""
+    def hashes(prefix):
+        lines = (root / f"{prefix}-host.txt").read_text().splitlines()
+        pairs = (line.split() for line in lines if line.endswith(("  reference", "  blake3")))
+        return {name: digest for digest, name in pairs}
+
+    normal = hashes("x64")
+    swapped = hashes("x64-swapped")
+    require(len(normal) == 2 and len(set(normal.values())) == 2, "Expected two distinct builds")
+    require(swapped == {"reference": normal["blake3"], "blake3": normal["reference"]},
+            "Control must swap the same two executables")
+    for kind, key in [("flat", "prove_s"), ("merge", "prove_ms")]:
+        rows = read(root, "x64-swapped", kind, manifests)
+        # In this series the earlier executable has the second label.
+        old, new = (median(Decimal(r[key]) for r in rows[b]) for b in ("blake3", "reference"))
+        print("x64 swapped control", kind, key, "earlier", old, "candidate", new)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", type=Path, metavar="DIR",
@@ -95,6 +114,8 @@ def main():
                 status = "PASS  " if ok else "FAIL  "
             print(f"{status}time saved {100 * (1 - after / before):.2f}%"
                   f"  strictly faster in {wins}/12 pairs")
+    if args.paired and any(root.glob("x64-swapped-*")):
+        check_swapped(root, manifests)
     if not passed:
         raise SystemExit("Qualification failed")
 

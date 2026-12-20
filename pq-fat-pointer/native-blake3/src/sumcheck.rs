@@ -79,15 +79,24 @@ struct PlaneSums {
     products: [[F; 3]; 16],
 }
 
-// A field element has three u64 coefficients. On AVX2, keep the
-// entire bucket in one aligned 256-bit vector. The last lane mirrors
-// the third coefficient and never participates in the field arithmetic.
+// A field element has three u64 coefficients. On AVX2 and ARM64,
+// align each bucket for one 256-bit or two 128-bit operations. The last
+// lane mirrors the third coefficient and stays out of the field arithmetic.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
-#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), repr(align(32)))]
+#[cfg_attr(
+    any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_feature = "avx2")
+    ),
+    repr(align(32))
+)]
 struct Bucket {
     value: F,
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_feature = "avx2")
+    ))]
     duplicate: u64,
 }
 
@@ -95,7 +104,10 @@ impl Bucket {
     #[inline(always)]
     fn add(&mut self, weight: F) {
         self.value += weight;
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        #[cfg(any(
+            target_arch = "aarch64",
+            all(target_arch = "x86_64", target_feature = "avx2")
+        ))]
         {
             self.duplicate ^= weight.c2;
         }
@@ -106,6 +118,7 @@ impl Bucket {
 // adjacent-pair products. Bits 1, 3 and 4 are the low, high and mixed
 // products for the next round. The two rounds now share 16 KiB of
 // aligned buckets on AVX2.
+#[cfg(any(test, not(target_arch = "aarch64")))]
 struct Histograms([[Bucket; 32]; 16]);
 
 #[inline(always)]
@@ -121,6 +134,7 @@ fn quartet_products(x: u64, y: u64) -> (u64, u64) {
     (packed, mix)
 }
 
+#[cfg(any(test, not(target_arch = "aarch64")))]
 impl Histograms {
     fn new() -> Self {
         Self([[Bucket::default(); 32]; 16])
@@ -158,6 +172,47 @@ impl Histograms {
         PlaneSums {
             first,
             products,
+            #[cfg(any(test, target_feature = "gfni"))]
+            extra: None,
+        }
+    }
+}
+
+// ARM64 uses eight keys for the adjacent and diagonal products,
+// then two more for the sixteen mixed products. With 32-byte buckets
+// the ten tables take 80 KiB and need ten updates per gate.
+#[cfg(any(test, target_arch = "aarch64"))]
+struct ByteHistograms([[Bucket; 256]; 10]);
+
+#[cfg(any(test, target_arch = "aarch64"))]
+impl ByteHistograms {
+    fn new() -> Self {
+        Self([[Bucket::default(); 256]; 10])
+    }
+
+    #[inline(always)]
+    fn add(&mut self, x: u64, y: u64, w: F) {
+        let (packed, mixed) = quartet_products(x, y);
+        // Gather bits 0, 4, ... 60 into the low byte of each 32-bit half.
+        let pairs = (mixed & 0x0101_0101_0101_0101) | ((mixed & 0x1010_1010_1010_1010) >> 3);
+        let quads = (pairs | (pairs >> 6)) & 0x000f_000f_000f_000f;
+        let octets = quads | (quads >> 12);
+        for (table, key) in self.0[..8].iter_mut().zip(packed.to_le_bytes()) {
+            table[usize::from(key)].add(w);
+        }
+        self.0[8][usize::from(octets as u8)].add(w);
+        self.0[9][usize::from((octets >> 32) as u8)].add(w);
+    }
+
+    fn finish(mut self) -> PlaneSums {
+        let mut bits = [[F::ZERO; 8]; 10];
+        for (table, out) in self.0.iter_mut().zip(&mut bits) {
+            bit_sums(table, out);
+        }
+        let bits = bits.as_flattened();
+        PlaneSums {
+            first: core::array::from_fn(|i| bits[2 * i]),
+            products: core::array::from_fn(|i| [bits[4 * i + 1], bits[4 * i + 3], bits[64 + i]]),
             #[cfg(any(test, target_feature = "gfni"))]
             extra: None,
         }
@@ -224,6 +279,9 @@ fn row_slices<'a, T: Clone + Default + Send + Sync>(
 // the parallel iterator's recursive splitter, including in LTO builds.
 #[inline(never)]
 fn plane_sums(bits: &[u64], mask: u64, pairs: &mut [Pair], weights: &[F]) -> PlaneSums {
+    #[cfg(target_arch = "aarch64")]
+    let mut hist = ByteHistograms::new();
+    #[cfg(not(target_arch = "aarch64"))]
     let mut hist = Histograms::new();
     for_each_wire(bits, mask, |i, g| {
         debug_assert_eq!(g.x & g.y, g.z);
@@ -1149,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn five_bit_keys_cover_every_pair_in_every_position() {
+    fn histogram_keys_cover_every_pair_in_every_position() {
         // Each position sees all 256 pairs of four-bit patterns. Vary
         // adjacent patterns too, to catch cross-nibble contamination.
         for seed in 0..256u64 {
@@ -1160,6 +1218,11 @@ mod tests {
             let mut hist = Histograms::new();
             hist.add(x, y, w);
             let sums = hist.finish();
+            let mut byte_hist = ByteHistograms::new();
+            byte_hist.add(x, y, w);
+            let other = byte_hist.finish();
+            assert_eq!(sums.first, other.first);
+            assert_eq!(sums.products, other.products);
             for i in 0..16 {
                 let a = key(i) & 15;
                 let b = key(i) >> 4;
