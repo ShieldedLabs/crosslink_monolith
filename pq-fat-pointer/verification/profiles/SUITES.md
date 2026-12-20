@@ -20,6 +20,10 @@ The proof system must establish the same signature, bitmap and quorum properties
 
 Require soundness, knowledge of the selected signatures and statement binding for the aggregator's actual choice in both adversary models. A separate bound for each bitmap fixed in advance is insufficient. The [existing Lean model](../../formal/FlatBitmap.lean#L5-L15) also considers external authorisation. Signing history, key compromise and fairness of inclusion remain outside proof verification.
 
+**SEC-08 · Signing during proof generation.** In both adversary models, allow the aggregator to obtain more signatures up to submission, including after proving begins, and adapt its selection to the signatures it receives. All proof-system guarantees must hold for the final submitted statement and proof. This requirement places no obligation on the prover to update a partial proof incrementally.
+
+Recording signing times, authenticating signing histories, enforcing lifetime key-use limits and establishing signer intent are outside the proof system. The [optional signing log](../../formal/FlatLog.lean#L5-L17) supports external authorisation analysis. It is neither a witness requirement nor a verifier input.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
