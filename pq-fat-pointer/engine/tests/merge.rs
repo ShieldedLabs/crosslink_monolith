@@ -100,6 +100,16 @@ fn resident_proofs_match_independent_jobs() {
     work.run(&["flat", "verify", "a", "x"], true);
     work.run(&["flat", "verify", "b", "y"], true);
     work.run(&["flat", "verify", "a", "y"], false);
+    for file in ["a", "input"] {
+        let mut data = fs::read(work.0.join(file)).unwrap();
+        data.push(0);
+        fs::write(work.0.join("extra"), data).unwrap();
+        if file == "a" {
+            work.run(&["flat", "verify", "extra", "x"], false);
+        } else {
+            work.run(&["flat", "prove", "extra", "bad"], false);
+        }
+    }
     work.run(&["flat", "prove-many", "small", "bad", "input"], false);
     assert!(!work.0.join("bad").exists());
     // A later input must never be truncated by an earlier output.

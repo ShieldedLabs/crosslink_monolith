@@ -114,7 +114,7 @@ fn read_batches(data: &mut &[u8], count: usize) -> Result<Vec<E>> {
 fn forest(trees: Vec<Tree>) -> Result<Forest> {
     let forest = Forest(trees);
     ensure!(
-        (513..=1 << 18).contains(&forest.active()),
+        (1..=1 << 18).contains(&forest.active()),
         "unsupported authentication trace size"
     );
     Ok(forest)

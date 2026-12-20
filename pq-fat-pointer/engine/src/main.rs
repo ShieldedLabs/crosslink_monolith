@@ -139,6 +139,10 @@ fn throughput(file: &str, method: &str, gkr: bool) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    use bincode::Options;
+    let encoding = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes();
     let args: Vec<_> = env::args().skip(1).collect();
     let (rate, args) = match args.as_slice() {
         [flag, value, rest @ ..] if flag == "--log-inv-rate" => {
@@ -163,7 +167,7 @@ fn main() -> Result<()> {
         let start = Instant::now();
         match (mode.as_str(), rest) {
             ("prove", [path]) => {
-                let batch: Batch = bincode::deserialize(&fs::read(file)?)?;
+                let batch: Batch = encoding.deserialize(&fs::read(file)?)?;
                 fs::write(path, flat::prove_at(&batch, rate)?)?;
             }
             ("prove-many", _) => {
@@ -173,13 +177,13 @@ fn main() -> Result<()> {
                 // verifies its proof before writing it.
                 let mut workspace = flat::Workspace::default();
                 for [input, output] in jobs {
-                    let batch: Batch = bincode::deserialize(&fs::read(input)?)?;
+                    let batch: Batch = encoding.deserialize(&fs::read(input)?)?;
                     let proof = flat::prove_with(&batch, rate, Some(&mut workspace))?;
                     fs::File::create_new(output)?.write_all(&proof)?;
                 }
             }
             ("verify", [path]) => {
-                let st: Statement = bincode::deserialize(&fs::read(file)?)?;
+                let st: Statement = encoding.deserialize(&fs::read(file)?)?;
                 let proof = fs::read(path)?;
                 let now = Instant::now();
                 flat::verify_at(&st, &proof, rate)?;

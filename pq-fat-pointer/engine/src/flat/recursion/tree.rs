@@ -318,7 +318,10 @@ impl Circuit for Forest {
 
     fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], _: &mut [u64]) -> Vec<F> {
         let random = ps.sample_vec(self.randoms());
-        let mut table = vec![[[F::ZERO; IO]; 2]; self.active()];
+        // prove_dot splits at half the padded domain. Unallocated entries
+        // above the split are implicit zeros.
+        let len = self.active().max(1 << (self.log() - 1));
+        let mut table = vec![[[F::ZERO; IO]; 2]; len];
         self.constraints(&random, |i, j, w| table[i][0][j] += w);
         table.par_iter_mut().zip(rows).for_each(|(t, row)| {
             t[1] = std::array::from_fn(|i| F::from(F64(row[i])));
@@ -334,5 +337,225 @@ impl Circuit for Forest {
             let rhs = self.constraints(&random, |i, j, w| coefficients[j] += eq[i] * w);
             Ok((rhs, coefficients))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verifier::{Digest, E, K};
+
+    fn word(i: usize) -> u32 {
+        ((i + 1) as u32).wrapping_mul(0x9e3779b9)
+    }
+    fn limb(i: usize) -> u64 {
+        ((i + 1) as u64).wrapping_mul(0x9e3779b97f4a7c15)
+    }
+    fn hash(words: Cv) -> proof_hash::Hash {
+        words
+            .map(u32::to_le_bytes)
+            .as_flattened()
+            .try_into()
+            .unwrap()
+    }
+
+    #[test]
+    fn authentication_agrees_with_lean() -> Result<()> {
+        let mut vectors = 0;
+        for line in include_str!("../../../../formal/merge.tsv").lines() {
+            let parts: Vec<_> = line.split('\t').collect();
+            let n = parts[0].parse::<usize>()?;
+            let skip = parts[1].parse::<usize>()?;
+            let index = parts[2].parse::<u64>()?;
+            let decode = |src: &str| -> Cv {
+                src.split(',')
+                    .map(|s| s.parse().unwrap())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap()
+            };
+            let image: Vec<_> = (0..16 * n)
+                .flat_map(|i| if i < 16 * skip { 0 } else { word(i) }.to_le_bytes())
+                .collect();
+            let leaf = proof_hash::leaf(&image);
+            assert_eq!(proof_hash::words(&leaf), decode(parts[3]));
+            let siblings: Vec<_> = (0..3)
+                .map(|j| hash(std::array::from_fn(|k| word(128 + 8 * j + k))))
+                .collect();
+            let mut root = leaf;
+            for (j, sibling) in siblings.iter().enumerate() {
+                root = if index >> j & 1 == 0 {
+                    proof_hash::hash_pair(&root, sibling)
+                } else {
+                    proof_hash::hash_pair(sibling, &root)
+                };
+            }
+            assert_eq!(proof_hash::words(&root), decode(parts[4]));
+            let req = WhirRequest {
+                root: Digest(root),
+                depth: 3,
+                positions: vec![index],
+                row_words: (n - skip) * 8,
+                word_weights: vec![E::ONE; n * 8],
+                checks: RowChecks::Individual(vec![E::ZERO]),
+            };
+            let path = MerklePath {
+                leaf_index: index,
+                leaf: image
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&w| K(u64::from_le_bytes(w)))
+                    .collect(),
+                siblings,
+            };
+            let (_, calls) = Tree::build(req, Some(&[path]))?;
+            assert_eq!(calls.len(), n - skip + 3);
+            assert_eq!(hash(output(&calls[n - skip - 1])), leaf);
+            assert_eq!(hash(output(calls.last().unwrap())), root);
+            let expected: Vec<_> = (0..n - 3)
+                .map(|i| E::new(limb(i * 3), limb(i * 3 + 1), limb(i * 3 + 2)))
+                .collect();
+            let bytes: Vec<u8> = parts[5].split(',').map(|x| x.parse().unwrap()).collect();
+            let mut input = &bytes[..];
+            assert_eq!(super::super::read_batches(&mut input, n - 3)?, expected);
+            assert!(input.is_empty());
+            assert_eq!(
+                bytes,
+                expected
+                    .iter()
+                    .flat_map(|v| v.to_bytes())
+                    .collect::<Vec<_>>()
+            );
+            vectors += 1;
+        }
+        assert_eq!(vectors, 5);
+        Ok(())
+    }
+
+    // Exercise the linear equations independently of both the child
+    // verifier and sumcheck. Repeated, unsorted queries share a subtree.
+    #[test]
+    fn constraints_cover_shared_paths_padding_and_both_row_checks() -> Result<()> {
+        let rows: Vec<Vec<K>> = (0..4)
+            .map(|r| {
+                (0..64)
+                    .map(|i| K(if i < 11 { 0 } else { limb(64 * r + i) }))
+                    .collect()
+            })
+            .collect();
+        let leaves: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                proof_hash::leaf(
+                    &row.iter()
+                        .flat_map(|k| k.0.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let parents = [
+            proof_hash::hash_pair(&leaves[0], &leaves[1]),
+            proof_hash::hash_pair(&leaves[2], &leaves[3]),
+        ];
+        let root = proof_hash::hash_pair(&parents[0], &parents[1]);
+        let positions = vec![2u64, 0, 3, 2];
+        let paths: Vec<_> = positions
+            .iter()
+            .map(|&q| {
+                let i = q as usize;
+                MerklePath {
+                    leaf_index: q,
+                    leaf: rows[i].clone(),
+                    siblings: vec![leaves[i ^ 1], parents[(i / 2) ^ 1]],
+                }
+            })
+            .collect();
+        let elem = |i| E::new(limb(i), limb(i + 1), limb(i + 2));
+        let word_weights: Vec<_> = (0..64).map(elem).collect();
+        let values: Vec<E> = paths
+            .iter()
+            .map(|p| p.leaf.iter().zip(&word_weights).map(|(&x, &w)| w * x).sum())
+            .collect();
+        let weights: Vec<_> = (80..84).map(elem).collect();
+        let batch = weights.iter().zip(&values).map(|(&w, &x)| w * x).sum();
+        for checks in [
+            RowChecks::Batched {
+                weights,
+                value: batch,
+            },
+            RowChecks::Individual(values),
+        ] {
+            let req = WhirRequest {
+                root: Digest(root),
+                depth: 2,
+                positions: positions.clone(),
+                row_words: 53,
+                word_weights: word_weights.clone(),
+                checks,
+            };
+            let (tree, calls) = Tree::build(req.clone(), Some(&paths))?;
+            let (public, empty) = Tree::build(req, None)?;
+            assert!(empty.is_empty());
+            assert_eq!(tree.len(), 3 * 7 + 3);
+            assert_eq!(tree.starts, vec![7, 0, 14, 7]);
+            assert_eq!(tree.starts, public.starts);
+            assert_eq!(tree.nodes, public.nodes);
+            // This many shared paths needs fewer than 512 actual calls.
+            // Exercise the entire padded reduction, including the final WHIR check.
+            let mut forest = super::super::forest(vec![public])?;
+            let seed = Digest([42; 32]);
+            let iv = super::super::domain(1);
+            let stride = forest.groups() << forest.block_log();
+            let stack = super::super::witness_with(calls.len(), stride, |i| &calls[i])?;
+            let mut proof = Vec::new();
+            super::super::prove_stack(
+                &forest,
+                iv,
+                seed,
+                1,
+                stack,
+                &mut proof,
+                None,
+                std::time::Instant::now(),
+            )?;
+            let opening = super::super::reduce_stack(&forest, &proof, iv, seed)?;
+            super::super::super::verify_opening(opening, 1)?;
+            let random: Vec<_> = (0..forest.randoms())
+                .map(|i| F::from(elem(i + 130)))
+                .collect();
+            let residual = |forest: &Forest, calls: &[Call]| {
+                let mut lhs = F::ZERO;
+                let rhs = forest.constraints(&random, |i, j, w| {
+                    let k = u64::from(calls[i][2 * j]) | u64::from(calls[i][2 * j + 1]) << 32;
+                    lhs += w.mul_base(F64(k));
+                });
+                lhs + rhs
+            };
+            assert_eq!(residual(&forest, &calls), F::ZERO);
+            for (i, j) in [
+                (0, 0),
+                (0, 4),
+                (0, 7),
+                (0, 12),
+                (0, 13),
+                (0, 14),
+                (1, 0),
+                (21, 0),
+                (21, 4),
+                (22, 8),
+                (23, 17),
+            ] {
+                let mut bad = calls.clone();
+                bad[i][2 * j] ^= 1;
+                assert_ne!(residual(&forest, &bad), F::ZERO, "row {i}, word {j}");
+            }
+            match &mut forest.0[0].request.checks {
+                RowChecks::Batched { value, .. } => *value += E::ONE,
+                RowChecks::Individual(values) => values[3] += E::ONE,
+            }
+            assert_ne!(residual(&forest, &calls), F::ZERO);
+        }
+        Ok(())
     }
 }

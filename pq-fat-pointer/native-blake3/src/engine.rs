@@ -10,6 +10,12 @@ pub const FOLDED: usize = USED_BITS;
 /// First supported opening boundary, independent of the prover's internal layout.
 pub const MIN_FOLD_LOG: usize = 8;
 
+/// Keep one full 1,024-call block even when many recursive paths coincide.
+/// Unused calls in the commitment and their IV selectors are zero.
+pub fn call_log(active: usize) -> usize {
+    (active.next_power_of_two().ilog2() as usize).max(10)
+}
+
 impl BlockRows {
     /// Evaluate the 64 bit slices of each lane at the six word coordinates.
     /// Each saved row already folds the low call coordinates. Unused words
@@ -129,7 +135,7 @@ impl Workspace {
         challenge: impl FnMut(&[F]) -> F,
     ) -> Result<(Reduction, BlockRows)> {
         ensure!((1..=1 << 20).contains(&active), "bad call count");
-        let log = active.next_power_of_two().ilog2() as usize;
+        let log = call_log(active);
         ensure!((10..=log).contains(&block_log), "invalid block log");
         ensure!(
             (MIN_FOLD_LOG..=block_log).contains(&row_log),

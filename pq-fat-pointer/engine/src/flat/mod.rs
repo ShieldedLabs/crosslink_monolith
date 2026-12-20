@@ -53,7 +53,7 @@ fn words<const N: usize>(bytes: &[u8]) -> [u64; N] {
 }
 
 fn stack_shape(active: usize) -> StackShape {
-    let block_log = (active.next_power_of_two().ilog2() as usize - 4).max(10);
+    let block_log = (engine::call_log(active) - 4).max(10);
     let strips = 3 * active.div_ceil(1 << block_log);
     let high = strips.next_power_of_two().ilog2() as usize;
     StackShape {
@@ -74,7 +74,7 @@ trait Circuit: Sync {
     fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F>;
     fn verify_links(&self, t: &mut Transcript<'_>) -> Result<(Vec<F>, F)>;
     fn log(&self) -> usize {
-        self.active().next_power_of_two().ilog2() as usize
+        engine::call_log(self.active())
     }
     fn block_log(&self) -> usize {
         (self.log() - 4).max(10)
@@ -270,12 +270,47 @@ fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result
     witness_with(active, stride, |k| &calls[k / CALLS][k % CALLS])
 }
 
+type Tile = [[F64; 64]; 8];
+
+// Each invocation needs three tiles and the compression trace. Keep
+// those out of the recursive iterator frames even in release-lto.
+#[inline(never)]
+fn fill_tile<'a>(
+    i: usize,
+    active: usize,
+    call: &impl Fn(usize) -> &'a Call,
+    [a, b, c]: [&mut std::mem::MaybeUninit<Tile>; 3],
+) -> Result<()> {
+    let first = 8 * i;
+    let n = active.saturating_sub(first).min(8);
+    let mut strips = if n == 0 {
+        [[[0; 64]; 8]; 3]
+    } else {
+        // Repeat the final input only inside the SIMD operation.
+        // Its unused lanes are cleared before committing.
+        let inputs = core::array::from_fn(|j| {
+            let k = first + j.min(n - 1);
+            call(k)
+        });
+        engine::try_strips(inputs).ok_or_else(|| anyhow::anyhow!("invalid compression"))?
+    };
+    if n != 8 {
+        for strip in &mut strips {
+            strip[n..].fill([0; 64]);
+        }
+    }
+    let words = primitives::cast_slice::<_, Tile>(&strips);
+    a.write(words[0]);
+    b.write(words[1]);
+    c.write(words[2]);
+    Ok(())
+}
+
 fn witness_with<'a>(
     active: usize,
     stride: usize,
     call: impl Fn(usize) -> &'a Call + Sync,
 ) -> Result<Vec<F64>> {
-    type Tile = [[F64; 64]; 8];
     assert!(stride.is_multiple_of(8) && active <= stride);
     let tiles = stride / 8;
     let mut storage = primitives::uninit_vec::<Tile>(3 * tiles);
@@ -293,31 +328,7 @@ fn witness_with<'a>(
         .zip_eq(b)
         .zip_eq(c)
         .enumerate()
-        .try_for_each(|(i, ((a, b), c))| -> Result<()> {
-            let first = 8 * i;
-            let n = active.saturating_sub(first).min(8);
-            let mut strips = if n == 0 {
-                [[[0; 64]; 8]; 3]
-            } else {
-                // Repeat the final input only inside the SIMD operation.
-                // Its unused lanes are cleared before committing.
-                let inputs = core::array::from_fn(|j| {
-                    let k = first + j.min(n - 1);
-                    call(k)
-                });
-                engine::try_strips(inputs).ok_or_else(|| anyhow::anyhow!("invalid compression"))?
-            };
-            if n != 8 {
-                for strip in &mut strips {
-                    strip[n..].fill([0; 64]);
-                }
-            }
-            let words = primitives::cast_slice::<_, Tile>(&strips);
-            a.write(words[0]);
-            b.write(words[1]);
-            c.write(words[2]);
-            Ok(())
-        })?;
+        .try_for_each(|(i, ((a, b), c))| fill_tile(i, active, &call, [a, b, c]))?;
     // SAFETY: the three equal disjoint slices cover storage. Every successful
     // iteration writes one complete Tile to each slice, including zero padding.
     // An error or panic drops the MaybeUninit storage before this conversion.

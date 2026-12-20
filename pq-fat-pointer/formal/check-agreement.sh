@@ -57,6 +57,7 @@ if "$kernel_only"; then exit 0; fi
 
 official_lean --run UnrankVectors.lean | diff -u "$root/unrank.tsv" -
 official_lean --run EncodingVectors.lean | diff -u "$root/encoding.tsv" -
+official_lean --run MergeVectors.lean | diff -u "$root/merge.tsv" -
 official_lean --run FlatVectors.lean | diff -u "$root/flat.tsv" -
 official_lean --run Vectors.lean | diff -u "$root/vectors.tsv" -
 official_lean --run WotsVectors.lean | diff -u "$root/wots.tsv" -
@@ -72,7 +73,7 @@ cd "$root"
 rust_check() {
   local name=$1
   shift
-  cargo test --locked "$@" -- "$name" --exact --format pretty --color never | tee "$work/rust-test"
+  cargo test --locked "$@" -- "$name" --exact --include-ignored --format pretty --color never | tee "$work/rust-test"
   if ! grep -Fxq "test $name ... ok" "$work/rust-test"; then
     echo "Required agreement test $name did not run successfully" >&2
     exit 1
@@ -80,11 +81,12 @@ rust_check() {
 }
 RUSTFLAGS='-C target-cpu=native' rust_check circuit::tests::clean_adder_agreement \
   --release --manifest-path ../native-blake3/Cargo.toml --lib
+rust_check batch::tests::flat_calls_match_guest_lookups --release --manifest-path ../lean/Cargo.toml --lib
 rust_check tests::wots_schedule_agrees_with_lean --manifest-path ../blincs/Cargo.toml --lib
 rust_check agrees_with_lean --manifest-path ../statement/Cargo.toml --test agreement
 cd ../engine
 rust_check flat::recursion::tests::unranking_agrees_with_lean --release --lib
-rust_check flat::recursion::tests::boundary_agrees_with_lean --release --lib
+rust_check flat::recursion::tree::tests::authentication_agrees_with_lean --release --lib
 rust_check flat::roster_agreement::flat_roster_agrees_with_lean --release --lib
 rust_check flat::tests::active_selector_matches_dense_evaluation --release --lib
 rust_check gkr::tests::both_layers_match_direct_wires_and_slices --release --lib

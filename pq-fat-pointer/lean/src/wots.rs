@@ -197,6 +197,7 @@ def main():
     fn unranking_round_trips_at_slice_boundaries() {
         for bit in 0..128 {
             for mut digest in [1u128 << bit, (1u128 << bit) - 1, !(1u128 << bit), u128::MAX] {
+                let ds = digits(digest);
                 for (digit, (count, bits)) in [(23, 57), (14, 35), (12, 24), (9, 12)]
                     .into_iter()
                     .enumerate()

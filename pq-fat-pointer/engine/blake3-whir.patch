@@ -462,19 +462,38 @@ index 396dd28..9f22a8a 100644
          let leaf_bytes = data.len() / num_leaves;
          let builder = MerkleBuilder::with_bytes(num_leaves, leaf_bytes, leaf_bytes, leaf_bytes, 0);
 diff --git a/crates/verifier/Cargo.toml b/crates/verifier/Cargo.toml
-index cb9ad41..2f7da23 100644
+index cb9ad41..d01f59b 100644
 --- a/crates/verifier/Cargo.toml
 +++ b/crates/verifier/Cargo.toml
-@@ -9,3 +9,4 @@ description = "Portable single-threaded verifier for leanVM execution proofs: st
+@@ -3,9 +3,10 @@ name = "verifier"
+ version.workspace = true
+ edition.workspace = true
+ publish = false
+-description = "Portable single-threaded verifier for leanVM execution proofs: std only, no explicit SIMD, no unsafe"
++description = "Crosslink fork of the leanVM verifier with BLAKE3 transcript and Merkle commitments"
+
+ [lints]
  workspace = true
 
  [dependencies]
 +proof-hash = { package = "crosslink-proof-hash", path = "../../../proof-hash" }
 diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
-index 0b1c96b..de719aa 100644
+index 0b1c96b..7aae6d3 100644
 --- a/crates/verifier/src/lib.rs
 +++ b/crates/verifier/src/lib.rs
-@@ -53,7 +53,7 @@ use multilinear::{dot, eq_kernel, multilinear_eval};
+@@ -1,8 +1,7 @@
+-//! A self-contained verifier for leanVM execution proofs: single threaded, std only, plain integer arithmetic.
++//! Crosslink's leanVM verifier fork. BLAKE3 handles the proof transcript
++//! and Merkle commitments. The VM's optional Keccak opcode is independent.
++//! The upstream Lean transcription does not cover these changes.
+ //!
+-//! Kept close enough to the Lean transcription (`formal/Spec/Verifier/`, a file per file of this crate, its constants in `formal/Spec/Verifier/Parameters.lean`) to read side by side: the same functions, in the same order, with the same constants.
+-//!
+-//! What the transcription has no counterpart for sits in modules of its own: the prepared [`Bytecode`] and what the statement of an aggregate adds, [`da`].
+ //!
+ //! One walk of the protocol serves two entry points. [`verify_execution`] checks the proof. [`replay_unchecked`] reads the same [`Summary`] out of it and checks nothing: every check it leaves out is behind `Transcript::checked`.
+
+@@ -53,7 +52,7 @@ use multilinear::{dot, eq_kernel, multilinear_eval};
  pub use ring_switch::ring_switch;
  use ring_switch::{ring_switch_with, sample_map};
  use std::ops::Range;
@@ -511,10 +530,10 @@ index 04ca465..dcfbb8e 100644
 
  /// One query's whole path, as a walk of an opening rebuilds it ([`crate::Read`]).
 diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
-index 85136d0..92769f5 100644
+index 85136d0..5518573 100644
 --- a/crates/verifier/src/transcript.rs
 +++ b/crates/verifier/src/transcript.rs
-@@ -8,7 +8,7 @@
+@@ -8,88 +8,49 @@
  //! the distinct positions, ascending, then each sibling no path gives, bottom level first, left to right.
 
  use crate::field::{E, K};
@@ -523,8 +542,11 @@ index 85136d0..92769f5 100644
  use crate::merkle::{MerklePath, hash_leaf, hash_pair};
  use crate::multilinear::poly_eval;
  use crate::{VerifierError, require};
-@@ -18,78 +18,39 @@ const DS_POW_NONCE: u64 = 4;
- /// Scalars that wait to be absorbed: four, a scalar taking four rate lanes, its three limbs and a tag.
+
+ const DS_OBSERVE: u64 = 1;
+ const DS_POW_NONCE: u64 = 4;
+-/// Scalars that wait to be absorbed: four, a scalar taking four rate lanes, its three limbs and a tag.
++/// Number of 32-byte observation slots in one BLAKE3 transcript step.
  pub const RATE_SCALARS: usize = 4;
 
 -/// A duplex sponge over Keccak-f\[1600\], in overwrite mode. The rate is lanes 0..16 and the capacity lanes 16..25. A
@@ -671,7 +693,7 @@ index 85136d0..92769f5 100644
          if self.checked {
              let mask = 1u64.checked_shl(bits).map_or(u64::MAX, |bit| bit - 1);
 diff --git a/crates/verifier/src/whir.rs b/crates/verifier/src/whir.rs
-index af88611..3a73184 100644
+index af88611..27ad066 100644
 --- a/crates/verifier/src/whir.rs
 +++ b/crates/verifier/src/whir.rs
 @@ -213,6 +213,49 @@ struct GluedClaim {
@@ -887,3 +909,38 @@ index af88611..3a73184 100644
          // The OOD claim takes lambda, the query batch lambda^2 times its own powers of lambda.
          claim += lambda * ood_value;
          glued.push(GluedClaim {
+@@ -360,6 +502,34 @@ mod tests {
+         }
+     }
+
++    /// A recursive projection sees the original leaf image. The flat verifier
++    /// instead expands its lanes first and folds adjacent pairs in order.
++    #[test]
++    fn projections_match_standalone_for_all_row_widths() {
++        let mut next = random_e(0xAC1D_0150_1E50_044A);
++        for fold_count in 1..=INITIAL_FOLDING_FACTOR {
++            let level = usize::from(fold_count != INITIAL_FOLDING_FACTOR);
++            if level > 0 && fold_count > SUBSEQUENT_FOLDING_FACTOR {
++                continue;
++            }
++            let alphas: Vec<_> = (0..fold_count).map(|_| next()).collect();
++            let weights = word_weights(level, &alphas);
++            let n = if level == 0 { 1 << fold_count } else { 3 << fold_count };
++            assert_eq!(weights.len(), n);
++            // The standard basis tests every coordinate, including leading zeros.
++            for i in 0..n {
++                let mut row = vec![K(0); n];
++                row[i] = K(next().c0);
++                let lanes = if level == 0 {
++                    row.iter().rev().map(|&x| E::from(x)).collect()
++                } else {
++                    ext_row(&row)
++                };
++                assert_eq!(weights[i] * row[i], fold_row(lanes, &alphas));
++            }
++        }
++    }
++
+     /// A row of lane values folds to the folded lane's value at its point.
+     #[test]
+     fn row_fold_is_the_folded_lane() {

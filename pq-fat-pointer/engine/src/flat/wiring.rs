@@ -280,6 +280,9 @@ pub fn build(dst: &mut [Row], random: &[F], columns: &Row, key: [u64; 4], p: &Pa
 /// Overwrite all weights and values of one signature. Only the four
 /// output weights need accumulation before the row can be written.
 /// The mask checks are the hypotheses of GroupedWiring.folded_product.
+// The per-signature scratch is ~54 KiB. With LTO, inlining this into
+// Rayon's recursive splitter can allocate it at each level.
+#[inline(never)]
 pub fn group(
     dst: &mut [GroupedRow],
     random: &[F],
@@ -366,6 +369,54 @@ impl Weights {
     }
 }
 
+// Keep three CALLS-sized arrays in the leaf worker frame only.
+#[inline(never)]
+fn evaluate_signature(
+    i: usize,
+    p: &Path,
+    random: &Weights,
+    eq: &Weights,
+    columns: &Row,
+    key: [u64; 4],
+) -> Result<(F, Row)> {
+    let r = random.at(i * CALLS);
+    let e = eq.at(i * CALLS);
+    let mut diagonal = [F::ZERO; CALLS];
+    let (d, tail) = diagonal.as_chunks_mut::<4>();
+    let (rr, rt) = r.as_chunks::<4>();
+    let (ee, et) = e.as_chunks::<4>();
+    for ((dst, &a), &b) in d.iter_mut().zip(rr).zip(ee) {
+        *dst = mul4(a, b);
+    }
+    for ((dst, &a), &b) in tail.iter_mut().zip(rt).zip(et) {
+        *dst = a * b;
+    }
+    let mut b = Builder {
+        sink: Evaluation {
+            random: &r,
+            eq: &e,
+            diagonal: &diagonal,
+            fixed: [F::ZERO; IO],
+            own: [F::ZERO; IO],
+            copies: [[F::ZERO; IO]; 4],
+            destinations: Destinations::new(),
+        },
+        key,
+        next: 0,
+    };
+    b.signature(p);
+    ensure!(
+        b.sink.destinations.overlap == 0,
+        "duplicate wiring destination"
+    );
+    let dot = |a: &Row| a.iter().zip(columns).map(|(&x, &y)| x * y).sum::<F>();
+    let mut w: Row = std::array::from_fn(|j| b.sink.own[j] * columns[j]);
+    for (dst, copy) in w[14..].iter_mut().zip(&b.sink.copies) {
+        *dst += dot(copy);
+    }
+    Ok((dot(&b.sink.fixed), w))
+}
+
 pub fn evaluate(
     paths: &[Path],
     random: &[F],
@@ -378,44 +429,7 @@ pub fn evaluate(
     paths
         .par_iter()
         .enumerate()
-        .map(|(i, p)| {
-            let r = random.at(i * CALLS);
-            let e = eq.at(i * CALLS);
-            let mut diagonal = [F::ZERO; CALLS];
-            let (d, tail) = diagonal.as_chunks_mut::<4>();
-            let (rr, rt) = r.as_chunks::<4>();
-            let (ee, et) = e.as_chunks::<4>();
-            for ((dst, &a), &b) in d.iter_mut().zip(rr).zip(ee) {
-                *dst = mul4(a, b);
-            }
-            for ((dst, &a), &b) in tail.iter_mut().zip(rt).zip(et) {
-                *dst = a * b;
-            }
-            let mut b = Builder {
-                sink: Evaluation {
-                    random: &r,
-                    eq: &e,
-                    diagonal: &diagonal,
-                    fixed: [F::ZERO; IO],
-                    own: [F::ZERO; IO],
-                    copies: [[F::ZERO; IO]; 4],
-                    destinations: Destinations::new(),
-                },
-                key,
-                next: 0,
-            };
-            b.signature(p);
-            ensure!(
-                b.sink.destinations.overlap == 0,
-                "duplicate wiring destination"
-            );
-            let dot = |a: &Row| a.iter().zip(columns).map(|(&x, &y)| x * y).sum::<F>();
-            let mut w: Row = std::array::from_fn(|j| b.sink.own[j] * columns[j]);
-            for (dst, copy) in w[14..].iter_mut().zip(&b.sink.copies) {
-                *dst += dot(copy);
-            }
-            Ok((dot(&b.sink.fixed), w))
-        })
+        .map(|(i, p)| evaluate_signature(i, p, &random, &eq, columns, key))
         .try_reduce(
             || (F::ZERO, [F::ZERO; IO]),
             |(c, x), (d, y)| Ok((c + d, std::array::from_fn(|i| x[i] + y[i]))),
