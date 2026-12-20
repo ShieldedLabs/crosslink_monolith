@@ -2286,7 +2286,7 @@ impl Chain {
             .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount)));
         let banks = self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank));
         if network_trace::roster::enabled() {
-            crate::new_network::bft::trace_stake_inputs(hash, active_bonds.clone(), banks.clone());
+            crate::new_network::bft::trace_stake_inputs(hash, height, active_bonds.clone(), banks.clone());
         }
         let stakes = crate::service::finalized_state::zebra_db::delegation::aggregate_stakes(active_bonds, banks);
         self.aggregated_stakes.push(stakes);

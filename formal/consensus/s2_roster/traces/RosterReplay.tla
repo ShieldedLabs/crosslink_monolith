@@ -15,4 +15,5 @@ ObservedS2Roster ==
         aggregates == [s \in {r.snapshot} |-> r.expected]
     IN /\ r.source = r.expected
        /\ RosterSource(r.snapshot, aggregates, r.previous, r.selected # <<>>, r.selected)
+       /\ SlashEligible(r.height, r.snapshotHeight, r.rules, r.selected, r.eligible)
 ===========================================================================

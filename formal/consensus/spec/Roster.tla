@@ -29,4 +29,17 @@ RosterSource(parentSnapshot, stakesByBlock, previous, ready, selected) ==
                       /\ selected = <<>>
     ELSE /\ ~ready
          /\ selected = <<>>
+
+\* # S2, clause 1: slash-fork exclusions (VR2, EX1 and EX4)
+\*
+\* Each rule names one key, its first excluded BFT height and its PoW activation.
+\* A key stays excluded while any rule covers it. Only the previous TFC's
+\* snapshot can end the exclusion, even when VR1 carried the stakes forward.
+\* This checks membership and power before hot-key checks, ranking and the cap.
+SlashEligible(height, snapshotHeight, rules, stakes, eligible) ==
+    LET excluded == {rule.key : rule \in
+            {r \in rules : /\ ~r.powOnly
+                           /\ r.start <= height
+                           /\ snapshotHeight < r.activation}}
+    IN eligible = SelectSeq(stakes, LAMBDA member : member.key \notin excluded)
 ===========================================================================

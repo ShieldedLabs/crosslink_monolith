@@ -4464,7 +4464,14 @@ fn roster_source_scene(later: bool) {
     use zcash_primitives::bft::FinalizerAddress;
     use zebrad::crosslink::test_format::test_finalizer_key;
 
-    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    // The incumbent votes through height 3. At height 4 only the newcomer is eligible.
+    let (_, incumbent) = test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes());
+    let config = format!(
+        "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\n\
+         bft_certificate_height = 4\nterminated_finalizers = [\"{incumbent}\"]\n",
+        2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD),
+    );
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &config);
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut gen = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));

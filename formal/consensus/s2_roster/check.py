@@ -1,4 +1,4 @@
-"""Check the bounded S2 roster source model and six faulty policies."""
+"""Check S2 roster sources, slash-fork windows and faulty policies."""
 
 import argparse
 import os
@@ -60,11 +60,20 @@ def check_pair():
     wrong = next(row["expected"] for row in early if row["snapshot"] == fin)
     if not wrong or wrong == early[-1]["expected"] or any(power == 0 for _, power in wrong):
         raise ValueError("expected a distinct, positive-stake aggregate at fin")
-    mutated = dict(early[-1], source=wrong, selected=wrong)
-    result = check_rows([*early[:-1], mutated])
-    if result.returncode != 12 or "Invariant ObservedS2Roster is violated" not in result.stdout:
-        raise SystemExit(f"failed to detect substitution of fin's stake aggregate\n{result.stdout}")
-    print("Detected substitution of fin's stake aggregate in the node trace.")
+    last = early[-1]
+    if (any(r["eligible"] != r["selected"] for r in early[:-1])
+            or len(last["selected"]) != 2 or len(last["eligible"]) != 1
+            or len(last["rules"]) != 1 or last["rules"][0][0] != 4
+            or last["rules"][0][2] != wrong[0][0]):
+        raise ValueError("expected the incumbent to be excluded for the first time at height 4")
+    for fault, mutated in [
+        ("using fin's balances", dict(last, source=wrong, selected=wrong, eligible=[])),
+        ("delaying a slash fork", dict(last, eligible=last["selected"])),
+    ]:
+        result = check_rows([*early[:-1], mutated])
+        if result.returncode != 12 or "Invariant ObservedS2Roster is violated" not in result.stdout:
+            raise SystemExit(f"failed to detect {fault}\n{result.stdout}")
+        print(f"Detected {fault} in the node trace.")
 
 
 def main():
@@ -74,29 +83,32 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp)
-        for path in (SPEC, MODEL / "RosterSource.tla"):
+        for path in (SPEC, MODEL / "RosterSource.tla", MODEL / "Exclusions.tla"):
             shutil.copy(path, target)
-        for case in CASES:
-            config = MODEL / f"S2Roster{case}.cfg"
+        expected_states = {"Baseline": 48, "Exclusions": 24}
+        for case in (*CASES, "Exclusions"):
+            module = "Exclusions" if case == "Exclusions" else "RosterSource"
+            config = MODEL / ("Exclusions.cfg" if case == "Exclusions" else f"S2Roster{case}.cfg")
             shutil.copy(config, target)
             result = subprocess.run(
                 [shutil.which("tlc") or "tlc", "-workers", "1",
                  "-metadir", str(target / (case + ".states")),
-                 "-config", config.name, "RosterSource.tla"],
+                 "-config", config.name, f"{module}.tla"],
                 cwd=target, text=True, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, timeout=120,
             )
-            if case == "Baseline":
+            if case in expected_states:
                 counts = re.search(r"(\d+) states generated, (\d+) distinct states found", result.stdout)
                 good = (result.returncode == 0
                         and "Model checking completed. No error has been found." in result.stdout
-                        and counts and int(counts[2]) == 48)
+                        and counts and int(counts[2]) == expected_states[case])
             else:
                 good = result.returncode == 12 and "Invariant S2Roster is violated" in result.stdout
             if not good:
                 print(result.stdout)
                 raise SystemExit(f"S2 roster model {case} failed its expected outcome")
-            print(f"{case}: {'48 states' if case == 'Baseline' else 'fault detected'}")
+            label = f"{expected_states[case]} states" if case in expected_states else "fault detected"
+            print(f"{case}: {label}")
 
     if args.node:
         check_pair()

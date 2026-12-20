@@ -2438,5 +2438,9 @@ For BFT height H, use only finalizers with positive stake at the exact PoW
 snapshot named by the TFC at H−1. If nobody has stake, carry forward the previous
 stakes unchanged. Without previous stakes, height 1 has no voting roster.
 A missing aggregate cannot authorize a new height.
-This candidate covers the stake source in S2 clause 1 and staking rule VR1."""
+Exclude each finalizer named by a slash fork starting at its BFT certificate
+height. The exclusion ends when the previous TFC's snapshot reaches the fork's
+PoW activation height. A PoW-only fork never excludes voters.
+This candidate covers VR1 and the slash-fork part of VR2. Hot-key eligibility,
+ranking and the active roster cap remain unchecked."""
 source = "formal/consensus/spec/Roster.tla"

@@ -26,9 +26,15 @@ At BFT height H, [RosterSource](../consensus/spec/Roster.tla) takes positive sta
 exact PoW snapshot named by the TFC at H-1. If nobody has stake, carry the previous stakes
 forward. Genesis can exist without a roster for height 1. Missing data cannot authorize voting.
 
-The bounded model checks six faulty policies. Add `--node` to replay two Zebra runs with the
-same TFC history and best chain, different local `fin` values and a snapshot on another branch.
-The check also substitutes the balances at `fin` and requires TLC to detect the error.
+`SlashEligible` checks the slash-fork part of VR2 before the active cap. A rule excludes its
+keys from its BFT certificate height until the previous TFC's PoW snapshot reaches the rule's
+activation height. All overlapping exclusions apply, including when VR1 carried stakes forward.
+PoW-only rules never exclude a voter.
+
+The models check six faulty stake policies and 24 combinations of BFT and snapshot heights.
+Add `--node` to replay two Zebra runs with the same TFC history and best chain, different local
+`fin` values and a snapshot on another branch. TLC must detect substituting the balances at `fin`
+and delaying the exclusion of a voting finalizer by one height.
 
 ```sh
 python3 -B formal/consensus/s2_roster/check.py --node
@@ -37,17 +43,18 @@ python3 -B -m unittest discover -s formal/consensus/s2_roster/traces
 
 For manual replay, set `BFT_ROSTER_TRACE` and `BFT_SNAPSHOT_TRACE` to fresh absolute paths
 before processing the snapshot blocks. Keep both files across restarts of the same database.
-`BftRoster 2` records active bonds and lockbox balances per block, using digests for member IDs.
-Replay sums them by finalizer, joins the TFC publication by snapshot hash and checks the lookup
-and roster against those sums. Version 1 lacks the block inputs and requires a fresh capture.
+`BftRoster 3` records each block's height, active bonds and lockbox balances. Each decision
+includes the configured slash forks and the uncapped roster. Replay sums balances by finalizer,
+joins the TFC publication by snapshot hash and checks both the stake lookup and the exclusions.
+Keys are represented by digests. Earlier versions lack these inputs and require a fresh capture.
 
 ```sh
 python3 -B formal/consensus/s2_roster/traces/roster.py "$BFT_ROSTER_TRACE" "$BFT_SNAPSHOT_TRACE"
 ```
 
-The check trusts Zebra's post-block bond and lockbox state. On dropped history with unavailable
-balances, it checks only carry-forward. Slash-fork exclusions, ordering, the active cap, rewards,
-staking validation and withdrawals remain outside this check.
+Replay trusts Zebra's post-block balances and configured slash forks. For dropped history with
+unavailable balances, it checks only carry-forward. Hot-key eligibility, ordering, the active
+cap, rewards, staking validation and withdrawals remain outside this check.
 
 ## Block status and local finality
 

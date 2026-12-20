@@ -2110,10 +2110,11 @@ fn traced_stakes(stakes: impl Iterator<Item = (PubKeyID, u64)>) -> String {
 /// Capture the inputs under the block being processed, before any later lookup by TFC snapshot.
 pub(crate) fn trace_stake_inputs(
     hash: Hash,
+    height: Height,
     bonds: impl Iterator<Item = (PubKeyID, u64)>,
     banks: impl Iterator<Item = (PubKeyID, u64)>,
 ) {
-    network_trace::roster::record(|| format!("Block {hash} {} {}", traced_stakes(bonds), traced_stakes(banks)));
+    network_trace::roster::record(|| format!("Block {hash} {} {} {}", height.0, traced_stakes(bonds), traced_stakes(banks)));
 }
 
 fn traced_roster(stakes: &[RosterMember]) -> String {
@@ -2202,20 +2203,32 @@ fn apply_decision(
         }
     }
 
-    if let (Some(before), Some(source)) = (roster_before, roster_source) {
-        network_trace::roster::record(|| format!(
-            "Decision {} {block_hash} {} {} {} {}",
-            height.0, final_snapshot.hash, source.as_deref().unwrap_or("?"), before,
-            traced_roster(&chain.roster),
-        ));
-    }
-
     // The roster for the NEXT height (tenderlink advances to it after this decision): its index is
     // the new chain length. Exclude finalizers terminated at that height, inclusive, so they are
     // already out of the roster that will vote on a slashfork block scheduled there.
     let next_bft_height = BftHeight64::from_index(chain.blocks.len());
     let (next_roster, next_voting) =
         roster_for_bft_height(network, slashforks, &chain.roster, next_bft_height, roster_watermark);
+    if let (Some(before), Some(source)) = (roster_before, roster_source) {
+        network_trace::roster::record(|| {
+            // Flatten each rule into one entry per affected key. Keep the full schedule,
+            // including future and PoW-only rules, so replay determines eligibility itself.
+            let mut rules = Vec::new();
+            for rule in slashforks {
+                for key in &rule.terminated_finalizers {
+                    let id = blake3::hash(&key.0).to_hex();
+                    rules.push(format!("{}:{}:{id}", rule.bft_certificate_height.0, rule.pow_activation_height.0));
+                }
+            }
+            let schedule = if rules.is_empty() { "-".to_owned() } else { rules.join(",") };
+            let eligible = traced_stakes(next_roster.iter().map(|member| (member.pub_key, member.stake)));
+            format!(
+                "Decision {} {block_hash} {} {} {} {} {schedule} {eligible}",
+                height.0, final_snapshot.hash, source.as_deref().unwrap_or("?"), before,
+                traced_roster(&chain.roster),
+            )
+        });
+    }
     // A decision no longer commits. It advances the final snapshot, which may name a block on a
     // chain that is not `bc_best`; `fin` moves only where the best chain changes, and only by the
     // Rule L1 of the Trailing Finality ZIP.
@@ -4511,6 +4524,34 @@ mod tests {
             headers: vec![header; 3],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: if version >= 2 { BlockHeight64(11) } else { BlockHeight64(0) },
+        }
+    }
+
+    #[test]
+    fn roster_excludes_only_during_each_slash_fork_window() {
+        let network = Network::new_regtest(Default::default());
+        let member = |id| RosterMember { pub_key: PubKeyID([id; 32]), voting_power: 10, ..Default::default() };
+        let stakes = [member(1), member(2), member(3)];
+        let rule = |start, activation, ids: &[u8]| SlashForkConfig {
+            bft_certificate_height: BftHeight64(start),
+            pow_activation_height: BlockHeight64(activation),
+            terminated_finalizers: ids.iter().map(|id| PubKeyID([*id; 32])).collect(),
+        };
+        let rules = [rule(2, 10, &[1, 2]), rule(u64::MAX, 15, &[3]), rule(3, 20, &[2])];
+        for (height, snapshot, expected) in [
+            (1, 9, vec![3, 2, 1]),
+            (2, 9, vec![3]),
+            (3, 9, vec![3]),
+            (3, 10, vec![3, 1]),
+            (4, 19, vec![3, 1]),
+            (4, 20, vec![3, 2, 1]),
+        ] {
+            let (eligible, voting) = roster_for_bft_height(
+                &network, &rules, &stakes, BftHeight64(height), Some(Height(snapshot)),
+            );
+            let keys = |roster: &[SortedRosterMember]| roster.iter().map(|m| m.pub_key.0[0]).collect::<Vec<_>>();
+            assert_eq!(keys(&eligible), expected, "BFT {height}, snapshot {snapshot}");
+            assert_eq!(keys(&voting.roster), expected);
         }
     }
 

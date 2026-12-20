@@ -43,30 +43,48 @@ def aggregate(bonds, banks):
     return sorted(totals.items())
 
 
+def schedule(token):
+    if token == "-":
+        return []
+    rules = []
+    for item in token.split(","):
+        if not re.fullmatch(rf"(?:0|[1-9][0-9]*):[1-9][0-9]*:{HASH}", item):
+            raise ValueError("malformed slash-fork schedule")
+        start, activation, key = item.split(":")
+        if max(int(start), int(activation)) >= 2**64:
+            raise ValueError("slash-fork height exceeds u64")
+        rules.append((int(start), int(activation), key))
+    return rules
+
+
 def roster_rows(text, snapshot_text):
-    if not text.startswith("BftRoster 2\n") or not text.endswith("\n"):
+    if not text.startswith("BftRoster 3\n") or not text.endswith("\n"):
         raise ValueError("wrong BFT roster header or partial final row")
     snapshots = snapshot_rows(snapshot_text)
     rows = []
     blocks = {}
     run = height = 0
+    run_rules = None
     for number, line in enumerate(text.splitlines(), 1):
-        if line == "BftRoster 2":
+        if line == "BftRoster 3":
             if run and height == 0:
                 raise ValueError("empty BFT roster process")
             run += 1
             height = 0
+            run_rules = None
             continue
         fields = line.split()
-        if len(fields) == 4 and fields[0] == "Block" and re.fullmatch(HASH, fields[1]):
-            _, block, bonds, banks = fields
-            totals = aggregate(bonds, banks)
-            if blocks.setdefault(block, totals) != totals:
+        if len(fields) == 5 and fields[0] == "Block" and re.fullmatch(HASH, fields[1]):
+            _, block, block_height, bonds, banks = fields
+            if not re.fullmatch(r"0|[1-9][0-9]*", block_height) or int(block_height) >= 2**32:
+                raise ValueError(f"invalid PoW height at line {number}")
+            inputs = (int(block_height), aggregate(bonds, banks))
+            if blocks.setdefault(block, inputs) != inputs:
                 raise ValueError(f"conflicting stake inputs for block at line {number}")
             continue
-        if len(fields) != 7 or fields[0] != "Decision" or fields[1] != str(height):
+        if len(fields) != 9 or fields[0] != "Decision" or fields[1] != str(height):
             raise ValueError(f"invalid BFT roster row at line {number}")
-        _, _, tfc, snapshot, raw, previous, selected = fields
+        _, _, tfc, snapshot, raw, previous, selected, rules, eligible = fields
         if not re.fullmatch(HASH, tfc) or not re.fullmatch(HASH, snapshot):
             raise ValueError(f"invalid BFT hash at line {number}")
         if len(rows) >= len(snapshots):
@@ -83,14 +101,20 @@ def roster_rows(text, snapshot_text):
             source = members(raw)
             if snapshot not in blocks:
                 raise ValueError(f"no independent stake inputs for snapshot at line {number}")
+        if run_rules is None:
+            run_rules = schedule(rules)
+        elif schedule(rules) != run_rules:
+            raise ValueError("slash-fork schedule changed within one process")
         prior = members(previous)
         chosen = members(selected)
         if prior != (rows[-1]["selected"] if height else []):
             raise ValueError("roster carry-forward differs from preceding decision")
-        if height and not prior and expected["event"] != "Dropped":
+        if height and not rows[-1]["eligible"] and expected["event"] != "Dropped":
             raise ValueError("advanced a live height without a voting roster")
+        snapshot_height, totals = blocks.get(snapshot, (None, None))
         rows.append(dict(run=run, height=height, tfc=tfc, snapshot=snapshot,
-                         expected=blocks.get(snapshot),
+                         expected=totals, snapshot_height=snapshot_height,
+                         rules=run_rules, eligible=members(eligible),
                          source=source, previous=prior, selected=chosen))
         height += 1
     if len(rows) != len(snapshots) or not height:
@@ -111,7 +135,7 @@ def check_rows(rows):
     # TLC integers are bounded. The property compares powers for equality and
     # zero only, so ordered ranks preserve every distinction it uses.
     powers = sorted({0} | {power for row in known
-                            for field in ("expected", "source", "previous", "selected")
+                            for field in ("expected", "source", "previous", "selected", "eligible")
                             for _, power in row[field]})
     ranks = {power: rank for rank, power in enumerate(powers)}
 
@@ -119,9 +143,23 @@ def check_rows(rows):
         return "<<" + ", ".join(
             f'[key |-> "{key}", power |-> {ranks[power]}]' for key, power in values) + ">>"
 
+    # Only order and equality matter for heights. Preserve both, including u64::MAX
+    # (the PoW-only sentinel), without exposing TLC to oversized integers.
+    heights = {h for row in known for h in (row["height"] + 1, row["snapshot_height"])}
+    heights.update(h for row in known for start, end, _ in row["rules"] for h in (start, end))
+    rank = {h: i for i, h in enumerate(sorted(heights))}
+
+    def rules(schedule):
+        return "{" + ", ".join(
+            f'[key |-> "{key}", start |-> {rank[start]}, activation |-> {rank[end]}, '
+            f'powOnly |-> {str(start == 2**64 - 1).upper()}]'
+            for start, end, key in schedule) + "}"
+
     records = []
     for row in known:
         records.append(f'[snapshot |-> "{row["snapshot"]}", source |-> {seq(row["source"])}, '
+                       f'height |-> {rank[row["height"] + 1]}, snapshotHeight |-> {rank[row["snapshot_height"]]}, '
+                       f'rules |-> {rules(row["rules"])}, eligible |-> {seq(row["eligible"])}, '
                        f'expected |-> {seq(row["expected"])}, '
                        f'previous |-> {seq(row["previous"])}, selected |-> {seq(row["selected"])}]')
     with tempfile.TemporaryDirectory() as tmp:
