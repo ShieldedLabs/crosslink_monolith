@@ -63,6 +63,22 @@ read -ra rust <<< "$(sed -n 's/^Audited modules //p' "$work/rust/audit.log")"
 mapfile -t modules < <(printf '%s\n' "${formal[@]}" "${rust[@]}" Admission | LC_ALL=C sort -u)
 LEAN_ABORT_ON_PANIC=1 "$bin/lean" -t0 --run "$work/formal/DeclarationExport.lean" "${modules[@]}" |
     python3 "$v/inventory/index.py" --include-terms --modules "${modules[@]}" > "$work/inventory.json"
+# Full releases also reproduce the entire public signing vector in Lean.
+# Build a native executable for this slow known-answer test. Keep its
+# generated objects separate from every audited local module.
+if (( ${#full[@]} )); then
+    (
+        unset LEAN_PATH LEAN_SRC_PATH
+        mkdir -p "$work/signing/.lake"
+        cp "$work/formal/"{*.lean,lean-toolchain,lakefile.toml,lake-manifest.json} "$work/signing/"
+        ln -s "$v/../formal/.lake/packages" "$work/signing/.lake/packages"
+        cd "$work/signing"
+        export LAKE_CACHE_DIR="$work/signing/.lake/cache"
+        "$bin/lake" --no-cache build checkSigningVectors > "$work/signing-build.log" 2>&1 ||
+            { tail -40 "$work/signing-build.log" >&2; exit 1; }
+        .lake/build/bin/checkSigningVectors --full "$v/../blincs/tests/vote.sig"
+    ) | tee "$work/signing.log"
+fi
 cd "$v"
 python3 -m register.capture > "$work/complete.json"
 cmp "$work/inputs.json" "$work/complete.json"

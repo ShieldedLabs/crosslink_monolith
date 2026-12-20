@@ -8,7 +8,8 @@ import unittest
 from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
-from .capture import completed_inputs, patched_tree, reference, sha
+from .capture import completed_inputs, patched_tree, reference, sha, ROOT, V, read
+from .performance import measurement
 
 # Synthetic inputs only. These examples are never published by the driver.
 SRC = "3" * 40
@@ -271,6 +272,19 @@ class Register(unittest.TestCase):
 
 
 class PatchedCheckout(unittest.TestCase):
+    def test_performance_uses_the_same_executable(self):
+        base = read(V / "baseline.toml")
+        self.assertEqual(24, measurement(ROOT, base)["profile"]["rows_per_build"])
+        base["measurement"]["binary_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "executables"):
+            measurement(ROOT, base)
+
+    def test_frozen_performance_cannot_drift(self):
+        base = read(V / "baseline.toml")
+        base["measurement"]["prove_seconds"] = 1.0
+        with self.assertRaisesRegex(ValueError, "baseline mismatch in prove_seconds"):
+            measurement(ROOT, base)
+
     def test_rust_comparison_includes_external_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "pq-fat-pointer"

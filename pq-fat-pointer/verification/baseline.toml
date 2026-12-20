@@ -19,6 +19,7 @@ blincs_revision = "2026-12-10-r2"
 # directly, without compiling the Epoch proof backend.
 blincs_reference = "crosslink_zkp_epoch/src/blincs.rs"
 blincs_reference_sha256 = "5b6f0118a0e75dcd0dd3f61d15a9d6e14c47b5ed79304cccd71d83a7ccd8ddda"
+signature_fixture = "d06a41932dfab115b22890f3457582552de356013a995abce4ed4a52827e697e"
 statement_fixture = "24ca04a129f5a28413ed5443bb3a0b5e679410923c195c582d5b3081755a5303"
 proof_fixture = "86bc414bf592e25933c419ab40a2a4bb2e8533755e798cd3919caec0e9aec47d"
 theorems = 1422
@@ -32,12 +33,19 @@ processor = "Intel Core i7-13700HX (Linux KVM, 16 vCPUs)"
 rustc = "1.99.1"
 features = "default, host-products"
 build = "cargo build --locked --profile release-lto with target-cpu=native"
+binary_sha256 = "8ea62dfe36062304f1962cab9a55ebc4f428da4d48f84d273fef3f4242b81fe3"
 rows_per_build = 24
 signatures = 1024
 prove_seconds = 1.50025
 wall_seconds = 1.5339815
 verify_ms = 7.0955
 peak_rss_kib = 4559952
+proof_sizes = [445264, 445680]
+max_prove_seconds = 1.5745
+max_wall_seconds = 1.607146
+max_verify_ms = 8.836
+misses_proving = 0
+misses_wall = 0
 address_space_gib = 8
 source = "engine/measurements/whir-tiles"
 

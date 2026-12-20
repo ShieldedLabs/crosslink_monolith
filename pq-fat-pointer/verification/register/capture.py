@@ -16,6 +16,7 @@ import tempfile
 import tomllib
 
 from .core import Index, STANDARD, digest
+from . import performance
 
 ROOT = Path(__file__).resolve().parents[2]
 V = ROOT / "verification"
@@ -85,7 +86,7 @@ def sources() -> dict[str, str]:
     paths = git(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",
                 "-z", "--", *INPUTS).split("\0")
     def relevant(file: str) -> bool:
-        return (file.endswith((".lean", ".toml", ".lock", ".rs", ".py", ".sh", ".tsv",
+        return (file in performance.files() or file.endswith((".lean", ".toml", ".lock", ".rs", ".py", ".sh", ".tsv",
                                ".sig", ".proof", ".public", ".batch", ".patch", "lake-manifest.json",
                                "lean-toolchain", "rust-toolchain", "full.sha256"))
                 or "/.cargo/" in file)
@@ -277,11 +278,22 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
         if state["inputs"].get("verification/rust/" + file) != expected:
             raise ValueError("Extraction input mismatch for " + file)
     base = read(V / "baseline.toml")
+    if full:
+        signing = (work / "signing.log").read_text()
+        exact(signing, "All 6656 bytes matched and the generated signature verified")
+        for script in FORMAL.glob("*.lean"):
+            check_copy(script, work / "signing" / script.name)
+        for name in ("lakefile.toml", "lean-toolchain", "lake-manifest.json"):
+            check_copy(FORMAL / name, work / "signing" / name)
+    if base["signature_fixture"] != sha(ROOT / "blincs/tests/vote.sig"):
+        raise ValueError("Sourced BLINCS signing vector differs from the baseline")
     if (base["statement_fixture"] != sha(ROOT / "lean/tests/vectors/packed-1024.public")
             or base["proof_fixture"] != sha(ROOT / "engine/tests/vectors/flat-1024.proof")):
         raise ValueError("Baseline proof or public input mismatch")
     return {"format": 1, "revision": revision, "kernel": list(kernel),
             "pins": state["pins"], "inputs": digest("inputs", state["inputs"]),
+            "baseline": performance.measurement(ROOT, base),
+            "signing": {"bytes": 6656, "fixture": base["signature_fixture"]} if full else None,
             "axioms": sorted(STANDARD), "fresh": "Replay", "formal": formal,
             "pilot": pilot, "joint": joint, "extraction": extraction,
             "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,

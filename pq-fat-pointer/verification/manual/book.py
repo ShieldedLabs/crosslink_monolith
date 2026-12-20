@@ -82,7 +82,10 @@ def document(report: dict, index: dict) -> str:
            f"The checks compared {checked['admission'][0]} admission decisions, "
            f"{checked['raw'][0]} raw witness decisions including two full 1,024-signature fixtures, "
            f"and {checked['traced']} decoded small cases against the ordered plan. "
-           f"Two signed fixtures matched all {checked['orderedCalls']:,} ordered BLAKE3 requests "
+           f"The file checks include {checked['layouts']} additional layout rejections. "
+           f"The compiled Lean signer independently reproduced all {checked['signing']['bytes']:,} "
+           "bytes of the public test signature and verified it. "
+           f"A separate pair of signatures matched all {checked['orderedCalls']:,} ordered BLAKE3 requests "
            f"and responses. The separate wire checks included {checked['corrupted']} corrupted rows "
            f"and {checked['wires']:,} matrix columns.",
            "The [evidence page](../index.html#evidence) lists the pinned inputs, sample results "
