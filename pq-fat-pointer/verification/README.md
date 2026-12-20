@@ -29,7 +29,14 @@ The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.s
 
 The [dependency check](dashboard/separation.py) distinguishes the algorithms from their correctness proofs. The Lean roster reader uses only its module and Lean's prelude. The Rust model uses only its generated module, the prelude and Aeneas. The proofs share the roster specification. The two BLAKE3 calculations share no local definitions. The gate theorem uses both the original wire result and the new compressor agreement theorem. The raw application checker intentionally uses the specification's signature and hash definitions.
 
-The [pinned baseline](baseline.toml) preserves the source, measurement profile, proof fixture and the declaration digest of all 39 original Lean modules. This work adds new claims on the separate `formal/blincs-flat` branch. The old benchmarks concern the existing production engine. The pilot does not change that engine or extend its security claims.
+The [pinned baseline](baseline.toml) preserves the source, measurement profile, proof fixture and the declaration digest of all 39 original Lean modules. Development of the custom prover and its formal specification continues on `zkpsigs`. The [signature suite checks](profiles/SUITES.md#checks) run on that branch.
+
+The published M2 evidence pins an earlier leanVM patch stack. The newer Metal integration on `zkpsigs` changes that stack, so the historical replay rejects the development checkout. To reproduce M2, run the instructions below in a separate clean worktree at the [release commit](https://github.com/ShieldedLabs/crosslink_monolith/tree/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification). From the repository root, run
+
+```bash
+git worktree add --detach ../crosslink-m2 c3c4fbdbac238bd60250e15542541b31ed23af4a
+cd ../crosslink-m2/pq-fat-pointer
+```
 
 ## Reproduce the published release in one command
 
