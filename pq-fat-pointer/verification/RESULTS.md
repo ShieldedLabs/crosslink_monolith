@@ -30,3 +30,17 @@ target/release/crosslink-engine flat verify ../lean/tests/vectors/packed-1024.pu
 ```
 
 The local executable had SHA-256 `073fb80f046012acf0cce96ed3ddc61b7a3001d7bd4cfa2e96cc48dfe10302aa`. The executable digest may vary across build environments. This single observation sits outside the one-command Lean replay. It provides no general theorem about compact verification and adds no performance measurement to the benchmark series.
+
+## Reproduction record
+
+Use the [one-command replay](README.md#reproduce-the-published-release-in-one-command) from this commit. The source revision identifies the checked inputs. The review revision identifies the material used to generate the release. The last five fields use SHA-256. The inventory digest covers the canonical declaration list, including proof hashes and axiom sets. The final two digests identify the [worksheet archive](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/review-9274609be7a5dc8fb107d64fbd9c0e47872d25ba.zip) and [checksums.txt](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/checksums.txt). Use a trusted copy of this record.
+
+```toml
+source = "9e788566aa65141e3f3259f2c2b517eaf4a1d87d"
+review = "9274609be7a5dc8fb107d64fbd9c0e47872d25ba"
+register = "908bb7ac0a74bacc4dc4988de18e007a86b9540f35cadab4d4b5a4548b52f8ed"
+examples = "07cf61060df934305d8388d347bfaa353a974fc63234a5ade1fa9687e8581c12"
+inventory = "26a08bbc2afe632c7b03a27d236acca2519b9cf88858736babc36c928f2d0ff2"
+offline = "ef66bdba8e3be3f5934a8910e0f124ac0b39f4a686d7047c4bc24a7ff92f38c4"
+checksums = "def4b2de00c35acc12552abd80990daed992cec621dd0093e23058bdbd2c6d42"
+```
