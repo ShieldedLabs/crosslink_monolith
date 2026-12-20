@@ -151,9 +151,52 @@ impl Planes {
 #[derive(Default)]
 pub struct Workspace {
     planes: Planes,
+    /// Packed gate storage whose pages the rayon pool is touching; see [`Self::prepare`].
+    pending: Option<std::sync::mpsc::Receiver<Vec<[u64; 2]>>>,
 }
 
 impl Workspace {
+    /// Allocate the packed gate storage for `active` calls now and touch its
+    /// pages on the rayon pool, so the page faults of a fresh process overlap
+    /// the commitment, which runs on the other pool, instead of the first
+    /// sumcheck round. The next reduction waits for the touching to finish.
+    pub fn prepare(&mut self, active: usize) {
+        self.release_unless_fits(active);
+        let chunks = active.div_ceil(64);
+        if chunks < 128 || self.planes.len() != 0 || self.pending.is_some() {
+            return;
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if crosslink_metal::sumcheck::plane_share() > 0.0 {
+            return;
+        }
+        let mut pairs = vec![[0u64; 2]; chunks * CARRY_BITS];
+        let (tx, rx) = std::sync::mpsc::channel();
+        rayon::spawn(move || {
+            // One write per 16 KiB page, from a value the compiler cannot
+            // know is the zero the allocation already holds. Four pieces:
+            // enough to finish within the commitment without crowding it.
+            const PAGE_PAIRS: usize = 16384 / size_of::<[u64; 2]>();
+            let touch = std::hint::black_box(0u64);
+            let piece = pairs.len().div_ceil(4);
+            pairs.par_chunks_mut(piece).for_each(|part| {
+                for page in part.chunks_mut(PAGE_PAIRS) {
+                    page[0] = [touch, 0];
+                }
+            });
+            let _ = tx.send(pairs);
+        });
+        self.pending = Some(rx);
+    }
+
+    fn take_pending(&mut self) {
+        if let Some(rx) = self.pending.take()
+            && let Ok(pairs) = rx.recv()
+        {
+            self.planes = Planes::Heap(pairs);
+        }
+    }
+
     /// Lend the packed allocation to the caller between reductions. The
     /// contents are unspecified and may contain witness data. The next
     /// reduction overwrites the packed gates before it reads any of them.
@@ -189,6 +232,7 @@ impl Workspace {
         );
         let stride = active.next_multiple_of(1 << block_log);
         ensure!(strips.len() == 3 * stride, "invalid strip length");
+        self.take_pending();
         self.release_unless_fits(active);
         // At 128 planes the scratch allocation is 21 MiB. Smaller traces
         // benefit from distributing short allocations across workers.

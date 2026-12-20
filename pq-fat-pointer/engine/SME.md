@@ -38,6 +38,10 @@ the weight bit's totals, is a bit of a sum.
 * The sums come back as the four key words' bit sums and the tail's, the
   shape `columns::unpack_sums` already takes, so rounds 1 to 3 interpolate
   from them as on x86-64 and round 2's histogram pass disappears.
+* The gate pairs that rounds 4 to 6 read, each gate's 64 call bits in one
+  word, come from a NEON transpose of the same operand words
+  (`lanes::calls_to_gates`), so neither the bit-sliced circuit nor the 186
+  input transposes of a plane run on this path.
 
 ## Measurements
 
@@ -52,10 +56,11 @@ prepare the next planes meanwhile.
 | SME | 97 ms | 0.257 s | 0.564 s |
 
 Six interleaved pairs, six wins, every proof byte-identical to the
-reference. The remaining time of round 0 is CPU work that does not
-overlap the kernel's wait for the shared unit: the bit-sliced circuit that
-writes the gate pairs for rounds 4 to 6 (about 27 us per plane), the key
-computation (28 us) and the input transposes.
+reference. Round 0 stays at about 97 ms after the bit-sliced circuit and
+the input transposes were removed from it, so it is bound by the unit's
+rate in situ, below the 8.2 billion a second it reaches alone: the
+preparation of the next planes on the other cores shares the caches the
+kernel streams its keys and weights through.
 
 Where it does not pay: the dense row build of round 7 is a product with a
 128-deep reduction whose 32-bit counts would be four times the rows they

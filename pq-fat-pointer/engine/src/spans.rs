@@ -1,6 +1,8 @@
 //! Diagnostic: total time inside each named `tracing` span of the leanVM
 //! prover, enabled with `CROSSLINK_SPANS=1`. Nested spans count toward
-//! their own name only. Busy time is summed over all threads.
+//! their own name only. Busy time is summed over all threads. With
+//! `CROSSLINK_SPANS=2` every span also prints its own busy time, its
+//! fields and when it closed, in order.
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -9,6 +11,7 @@ use tracing::{Event, Metadata, Subscriber};
 
 struct Open {
     name: &'static str,
+    fields: String,
     started: Option<Instant>,
     busy: Duration,
 }
@@ -18,14 +21,30 @@ pub struct Spans {
     next: std::sync::atomic::AtomicU64,
     open: Mutex<HashMap<u64, Open>>,
     totals: Mutex<HashMap<&'static str, (Duration, usize)>>,
+    verbose: bool,
+    epoch: Option<Instant>,
+}
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write;
+        let _ = write!(self.0, " {}={value:?}", field.name());
+    }
 }
 
 impl Spans {
     pub fn install() {
-        if std::env::var_os("CROSSLINK_SPANS").is_none() {
+        let Some(level) = std::env::var_os("CROSSLINK_SPANS") else {
             return;
-        }
-        let _ = tracing::subscriber::set_global_default(Spans::default());
+        };
+        let spans = Spans {
+            verbose: level == "2",
+            epoch: Some(Instant::now()),
+            ..Spans::default()
+        };
+        let _ = tracing::subscriber::set_global_default(spans);
     }
 
     pub fn report(label: &str) {
@@ -54,10 +73,13 @@ impl Subscriber for Spans {
     }
     fn new_span(&self, span: &Attributes<'_>) -> Id {
         let id = 1 + self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut fields = Fields(String::new());
+        span.record(&mut fields);
         self.open.lock().unwrap().insert(
             id,
             Open {
                 name: span.metadata().name(),
+                fields: fields.0,
                 started: None,
                 busy: Duration::ZERO,
             },
@@ -81,6 +103,15 @@ impl Subscriber for Spans {
     }
     fn try_close(&self, id: Id) -> bool {
         if let Some(o) = self.open.lock().unwrap().remove(&id.into_u64()) {
+            if self.verbose {
+                let at = self.epoch.map_or(0.0, |e| e.elapsed().as_secs_f64());
+                eprintln!(
+                    "span={:<14}{} busy_ms={:.2} closed_at_s={at:.4}",
+                    o.name,
+                    o.fields,
+                    o.busy.as_secs_f64() * 1e3
+                );
+            }
             let mut totals = self.totals.lock().unwrap();
             let e = totals.entry(o.name).or_insert((Duration::ZERO, 0));
             e.0 += o.busy;

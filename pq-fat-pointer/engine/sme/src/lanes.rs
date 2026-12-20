@@ -174,6 +174,57 @@ pub fn row_parities(counts: &[u32; 16], a_total: u32, corr: &[u32; 16]) -> u16 {
     }
 }
 
+
+/// One stage of a bit-matrix transpose on 64-bit rows: swap the `STEP`-bit blocks
+/// above the diagonal of each `2 * STEP` square with those below.
+#[inline(always)]
+unsafe fn transpose_stage<const STEP: i32>(v: &mut [uint64x2_t; 32], mask: u64) {
+    // SAFETY: NEON is part of every aarch64 target.
+    unsafe {
+        let m = vdupq_n_u64(mask);
+        let step = STEP as usize;
+        for block in v.chunks_exact_mut(2 * step) {
+            let (lo, hi) = block.split_at_mut(step);
+            for (a, b) in lo.iter_mut().zip(hi) {
+                let diff = vandq_u64(veorq_u64(vshrq_n_u64::<STEP>(*a), *b), m);
+                *a = veorq_u64(*a, vshlq_n_u64::<STEP>(diff));
+                *b = veorq_u64(*b, diff);
+            }
+        }
+    }
+}
+
+/// From the 64 calls' words of eight adders to the gates' call bits:
+/// `out[k][i]` has bit `c` set when bit `i` of `cols[c]`'s lane `k` is.
+///
+/// Two adders travel in the two 64-bit lanes of a register. The 64 call
+/// rows of 32 gate bits fold into 32 rows of 64 bits first, then five
+/// stages of the usual block-swapping transpose finish the job.
+pub fn calls_to_gates(cols: &[U32x8; 64], out: &mut [[u64; 32]; 8]) {
+    // SAFETY: NEON is part of every aarch64 target; every store is in bounds.
+    unsafe {
+        for pair in 0..4 {
+            let lanes = |c: usize| -> uint64x2_t {
+                let r = if pair < 2 { cols[c].0 } else { cols[c].1 };
+                let h = if pair % 2 == 0 { vget_low_u32(r) } else { vget_high_u32(r) };
+                vmovl_u32(h)
+            };
+            // The stage of step 32 on rows with zero high halves: row c takes
+            // row c + 32 above its own bits, and rows 32..64 become zero.
+            let mut v: [uint64x2_t; 32] = core::array::from_fn(|c| vorrq_u64(lanes(c), vshlq_n_u64::<32>(lanes(c + 32))));
+            transpose_stage::<16>(&mut v, 0x0000_ffff_0000_ffff);
+            transpose_stage::<8>(&mut v, 0x00ff_00ff_00ff_00ff);
+            transpose_stage::<4>(&mut v, 0x0f0f_0f0f_0f0f_0f0f);
+            transpose_stage::<2>(&mut v, 0x3333_3333_3333_3333);
+            transpose_stage::<1>(&mut v, 0x5555_5555_5555_5555);
+            for (i, row) in v.iter().enumerate() {
+                out[2 * pair][i] = vgetq_lane_u64::<0>(*row);
+                out[2 * pair + 1][i] = vgetq_lane_u64::<1>(*row);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +261,26 @@ mod tests {
             acc | ((((counts[i].wrapping_add(77).wrapping_add(corr[i])) >> 1) & 1) as u16) << i
         });
         assert_eq!(row_parities(&counts, 77, &corr), expected);
+    }
+
+    #[test]
+    fn calls_to_gates_transposes_every_bit() {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u32
+        };
+        let words: [[u32; 8]; 64] = core::array::from_fn(|_| core::array::from_fn(|_| rnd()));
+        let cols: [U32x8; 64] = words.map(|w| U32x8::load(&w));
+        let mut out = [[0u64; 32]; 8];
+        calls_to_gates(&cols, &mut out);
+        for k in 0..8 {
+            for i in 0..32 {
+                let expected = (0..64).fold(0u64, |acc, c| acc | (u64::from((words[c][k] >> i) & 1) << c));
+                assert_eq!(out[k][i], expected, "adder {k} gate {i}");
+            }
+        }
     }
 }

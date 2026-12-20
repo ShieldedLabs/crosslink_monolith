@@ -477,6 +477,10 @@ fn prove_stack(
     };
     let (mut cpu, mut wall) = (cpu_split(), start.elapsed());
     mark("prep", &mut cpu, &mut wall);
+    // The sumcheck's gate storage is faulted in while the commitment runs.
+    let mut local = Workspace::default();
+    let workspace = workspace.unwrap_or(&mut local);
+    workspace.prepare(ctx.active());
     let (commitment, ood) = if ctx.lane_log().is_some() {
         pcs::commit_with_lanes(&mut ps, &stack, shape, rate)
     } else {
@@ -486,8 +490,6 @@ fn prove_stack(
     mark("commit", &mut cpu, &mut wall);
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack[..]);
     let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
-    let mut local = Workspace::default();
-    let workspace = workspace.unwrap_or(&mut local);
     let (r, reductions) =
         workspace.reduce_strips_at(strips, ctx.active(), ctx.block_log(), row_log, |msg| {
             ps.add_scalars(msg);

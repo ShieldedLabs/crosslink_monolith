@@ -11,10 +11,12 @@
 //! are the operand word XOR the carry word shifted up by one, and the key
 //! bits are products of XORs of those words over subsets of the 64 calls.
 //! This repeats `columns::masks` with the roles of calls and gates swapped,
-//! which the test checks bit for bit, and needs no 64 x 64 transposes.
+//! which the test checks bit for bit. The gate pairs the later rounds read
+//! come from the same words by a NEON transpose, so the bit-sliced circuit
+//! and the input transposes are not run at all on this path.
 use super::{CARRY_BITS, F, Pair, PlaneSums};
 use crate::USED_BITS;
-use crate::circuit::{ADDS, Lanes, adder_operands, for_each_wire};
+use crate::circuit::{ADDS, Lanes, adder_operands};
 #[cfg(target_arch = "aarch64")]
 use crosslink_sme::lanes::U32x8;
 
@@ -250,14 +252,7 @@ fn store_slice(keys: &mut [u32], base: usize, slice: &[U32x8; 32], counts: &mut 
 
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
-pub(super) fn plane(bits: &[u64], mask: u64, ws: &mut Workspace, pairs: &mut [Pair], tables: &Tables) -> PlaneSums {
-    // The call-sliced gate inputs for the later rounds, as before.
-    for_each_wire(bits, mask, |i, g| {
-        debug_assert_eq!(g.x & g.y, g.z);
-        if i < CARRY_BITS {
-            pairs[i] = [g.x, g.y];
-        }
-    });
+pub(super) fn plane(mask: u64, ws: &mut Workspace, pairs: &mut [Pair], tables: &Tables) -> PlaneSums {
     let mut x = [U32x8::default(); ADDS];
     let mut y = [U32x8::default(); ADDS];
     for (cc, words) in ws.calls.iter().enumerate() {
@@ -268,6 +263,20 @@ pub(super) fn plane(bits: &[u64], mask: u64, ws: &mut Workspace, pairs: &mut [Pa
         for (chunk, (xs, ys)) in x.as_chunks::<LANES>().0.iter().zip(y.as_chunks::<LANES>().0).enumerate() {
             ws.x[chunk][c0..c0 + CALL_LANES].copy_from_slice(&crosslink_sme::lanes::transpose_8x8(xs));
             ws.y[chunk][c0..c0 + CALL_LANES].copy_from_slice(&crosslink_sme::lanes::transpose_8x8(ys));
+        }
+    }
+    // The call-sliced gate inputs the later rounds read: each gate's 64
+    // calls in one word, as the bit-sliced circuit would emit them.
+    let mut tx = [[0u64; 32]; LANES];
+    let mut ty = [[0u64; 32]; LANES];
+    for (chunk, (xs, ys)) in ws.x.iter().zip(&ws.y).enumerate() {
+        crosslink_sme::lanes::calls_to_gates(xs, &mut tx);
+        crosslink_sme::lanes::calls_to_gates(ys, &mut ty);
+        let gates = &mut pairs[chunk * LANES * 32..(chunk + 1) * LANES * 32];
+        for (k, (gx, gy)) in tx.iter().zip(&ty).enumerate() {
+            for (i, pair) in gates[32 * k..32 * k + 32].iter_mut().enumerate() {
+                *pair = [gx[i], gy[i]];
+            }
         }
     }
     let mut a = [0u32; 256];

@@ -339,23 +339,24 @@ fn planes_from(
             },
             |(bits, ws), (index, pairs)| {
                 let index = first_plane + index;
-                for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-                    *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
-                    #[cfg(target_arch = "aarch64")]
-                    if let Some(ws) = ws {
-                        ws.set_word(word, dst);
-                    }
-                    transpose(dst);
-                }
-
                 let mask = if zero_pad {
                     ((1u128 << active.saturating_sub(index * 64).min(64)) - 1) as u64
                 } else {
                     u64::MAX
                 };
+                // The matrix path takes the words as they are; the others bit-slice them.
+                for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                    *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
+                    #[cfg(target_arch = "aarch64")]
+                    if let Some(ws) = ws {
+                        ws.set_word(word, dst);
+                        continue;
+                    }
+                    transpose(dst);
+                }
                 #[cfg(target_arch = "aarch64")]
                 if let (Some(t), Some(ws)) = (&sme, ws) {
-                    return sme::plane(bits, mask, ws, pairs, t);
+                    return sme::plane(mask, ws, pairs, t);
                 }
                 #[cfg(not(target_arch = "aarch64"))]
                 let _ = ws;

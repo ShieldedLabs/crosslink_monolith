@@ -65,6 +65,19 @@ unchanged.
 * **Round four of the BLAKE3 sumcheck pairs both 16-call halves** of a plane
   in one pass on ARM64, as the x86-64 build already did, sharing the weight
   load. About 4 ms of the 1,024-signature proof.
+* **The first four sumcheck rounds on the Arm matrix unit** ([SME.md](SME.md)).
+  The 260 weight sums per plane that rounds 0 to 3 need are one GF(2)
+  bit-matrix product, and SME2's `BMOPA` does 16 key bits by 16 weight bits
+  over one adder's 32 gates per instruction; the chip sustains about 8.2
+  billion of them a second. The keys are derived word-sliced from the
+  adders' operand words, so no bit-sliced circuit or 64 x 64 transposes run
+  on this path, and the gate pairs the later rounds read come from a NEON
+  transpose of the same words. Rounds 0 to 3 take about 97 ms instead of
+  163; the two byte-histogram passes are gone. The kernel is detected at run
+  time; `CROSSLINK_NO_SME` selects the histograms.
+* **The sumcheck's gate storage is faulted in during the commitment**, on
+  the rayon pool while the NTT runs on the other pool, instead of in the
+  first sumcheck round.
 
 ### What did not pay, and why
 
@@ -92,20 +105,35 @@ unchanged.
   the skip's branch mispredicts.
 * **Two 16-call groups per pass in round 2** to halve the reads of the packed
   gate pairs: no change, the bucket adds bound the round.
+* **Shift-and-XOR reductions in the NTT butterfly** instead of the two
+  `PMULL` folds: 2.5 cycles per butterfly against 1.5 to 1.8 for the
+  present kernel in L1, on both one and twelve cores. Apple's carry-less
+  multiplier issues about as fast as an XOR, as the kernel's author noted.
+  The level-0 encode is 2.4 billion butterflies, so the kernel's rate puts
+  its floor near 80 ms; the 134 ms measured is the rest memory traffic and
+  the page faults of the fresh 1.9 GB codeword.
+* **CPU hashing for the small extension codewords** (below 600 MB or 1 GB),
+  to skip the GPU's per-buffer setup and the wait at the end of each level:
+  within noise at 600 MB, 15 ms worse at 1 GB.
+* **The dense row build (round 7) and the NTT on the matrix unit.** Both are
+  bit-matrix products too, but with a 128-deep reduction (the rows) or a
+  64-deep one (a twiddle multiply), each 32-bit count feeds one output bit,
+  so reading the tiles back costs more than the BitFold tables or the
+  `PMULL` butterflies they would replace. Rounds 4 to 6 need field products
+  per gate, which the unit does not do.
 
 ### Where the time goes now
 
-Stage medians of the final build's fresh 1,024-signature proofs: witness
-0.029 s, commitment 0.151 s, BLAKE3 sumcheck 0.378 s, wiring 0.010 s,
-opening 0.121 s. The
-BLAKE3 call sumcheck is half of the proof, and within it rounds 0 and 2 (the
-byte histograms) about 160 ms, rounds 4 to 6 about 85 ms and the dense row
-build of round 7 about 40 ms, each at the measured NEON rate of its loads,
-stores and carry-less products. The NTT is about 1.5 CPU seconds in the
-commit and 0.75 in the three deeper levels, 7.5 instructions per butterfly.
-Page faults on the 4 GiB a fresh process touches cost about 0.7 CPU seconds
-of system time; a process that proves repeatedly keeps its pages and runs
-about 6% faster.
+STAGE_SENTENCE Within the
+BLAKE3 call sumcheck, rounds 0 to 3 are now the matrix unit's 75 ms floor
+plus the CPU work beside it (about 97 ms), rounds 4 to 6 about 90 ms of
+field products and bucket adds, and the dense row build of round 7 about
+40 ms of BitFold table shuffles, each at the measured NEON rate. The NTT is
+about 1.5 CPU seconds in the commit and 0.75 in the three deeper levels,
+7.5 instructions per butterfly, and the level-0 encode alone 134 ms of
+wall time. Page faults on the 4 GiB a fresh process touches cost about 0.7
+CPU seconds of system time; a process that proves repeatedly keeps its
+pages and runs about 8% faster.
 
 ### Reproduce
 
