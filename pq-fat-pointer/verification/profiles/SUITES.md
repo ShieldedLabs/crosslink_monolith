@@ -32,6 +32,10 @@ State any required BLAKE3 security properties and BLINCS unforgeability explicit
 
 Require one canonical encoding per proof object. Consume the entire proof, reject trailing bytes and require the accepted bytes to match the canonical encoding. Reject unsupported versions, disabled configurations and any mismatch with the caller's pinned version, signature suite or security parameters. For identical inputs and configuration, verification must always terminate with the same Boolean decision. Malformed inputs must return false without panicking, crashing or hanging. The [abstract acceptance rule](../../formal/FlatContract.lean#L74-L89) and [implementation obligations](../../formal/FlatRefinement.lean#L15-L62) still require a concrete compact proof format and verified implementations.
 
+**IMP-04 · Verifier correspondence.** Prove the independent Lean verifier and the Charon/Aeneas extraction of the portable Rust verifier each implement the [same mathematical acceptance rule](../../formal/FlatGoals.lean#L52-L64). For every configuration and every input representable at the respective interface, including malformed inputs, each must terminate with the correct Boolean result. Panics, arithmetic faults, memory-access faults and divergence all violate this requirement. Reject oversized proofs from the buffer lengths alone before reading either buffer. Prove fixed bounds on the production verifier's early rejection work and scratch space.
+
+Use portable Rust as the production reference. Each accelerated path, including SIMD and GPU variants, needs its own [equivalence proof](../../formal/FlatRefinement.lean#L87-L99) for the relevant build and target before it can be described as formally verified. Equal Boolean results alone do not establish the resource bounds. Paths awaiting verification may remain available experimentally and must be labelled accordingly. The current extraction covers only roster admission. Full verifier correspondence remains open.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
