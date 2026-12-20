@@ -2,19 +2,20 @@
 //! For each 64 calls, the first two rounds need 32 + 3*16 binary sums.
 //! Rounds two and three need 8 + 3*4 products of four-bit evaluations.
 //! Each such product can be interpolated from nine binary sums. This
-//! leaves 260 sums, stored in five bit masks per gate. BitFold computes
-//! their weighted sums while the tile of gates is still in cache.
+//! leaves 260 sums per group of 64 calls. BitFold computes
+//! 256 sums in four words. A 16-entry histogram holds the last four.
 //!
 //! The table is local to one reduction. All challenges still come from
 //! the original transcript, after absorbing each round's coefficients.
-use super::{CARRY_BITS, F, Pair, PlaneSums, quartet_products};
+use super::{Bucket, CARRY_BITS, F, Pair, PlaneSums, bit_sums, quartet_products};
 use crate::circuit::for_each_wire;
 use primitives::bit_fold::BitFold;
 use rayon::prelude::*;
 
 const GATES: usize = 512;
 const _: () = assert!(CARRY_BITS.is_multiple_of(GATES));
-type Sums = [[F; 64]; 5];
+type Sums = [[F; 64]; 4];
+type Tail = [Bucket; 16];
 type Group = [[F; 9]; 5];
 
 pub(super) struct Nibbles(Box<[Group; 4]>);
@@ -43,37 +44,53 @@ fn inputs(x: u64) -> (u64, u64) {
     (packed, a ^ (a >> 8))
 }
 
-// Use bits 1,2,3,5,6 of each 16-call group for the fifth nibble's
-// products. Bits 0,4,8,12 stay with the other four nibbles.
+// In each nibble of the fourth word, bits zero and one hold the two
+// sets of mixed products. The four high pairs hold the singles and
+// pair products of the fifth nibble. Its mixed product goes to the key.
 #[inline(always)]
-fn insert(singles: u64, four: u64, one: u64) -> u64 {
-    (singles & 0x1111_1111_1111_1111)
-        | ((four & 0x0007_0007_0007_0007) << 1)
-        | ((four & 0x0008_0008_0008_0008) << 2)
-        | ((one & 0x0001_0001_0001_0001) << 6)
+fn combine(m: u64, n: u64, singles: u64, pairs: u64) -> u64 {
+    (m & 0x1111_1111_1111_1111)
+        | ((n & 0x1111_1111_1111_1111) << 1)
+        | ((singles & 0x0003_0003_0003_0003) << 2)
+        | ((singles & 0x000c_000c_000c_000c) << 4)
+        | ((pairs & 0x0003_0003_0003_0003) << 10)
+        | ((pairs & 0x000c_000c_000c_000c) << 12)
 }
 
 #[inline(always)]
-fn masks([x, y]: Pair) -> [u64; 5] {
+fn masks([x, y]: Pair) -> ([u64; 4], u64) {
     let (u, a) = inputs(x);
     let (v, b) = inputs(y);
     let (first, m) = quartet_products(x, y);
     let (pairs, n) = quartet_products(u, v);
     let (last, o) = quartet_products(a, b);
-    [first, pairs, u & v, insert(m, a & b, 0), insert(n, last, o)]
+    ([first, pairs, u & v, combine(m, n, a & b, last)], o)
+}
+
+#[inline(always)]
+fn tail_key(mixed: u64) -> usize {
+    // Copy bits 0, 16, 32 and 48 to bits 48..52.
+    let bits = mixed & 0x0001_0001_0001_0001;
+    ((bits.wrapping_mul(0x0001_0002_0004_0008) >> 48) & 15) as usize
 }
 
 // Transpose eight gates at a time. Each byte of a column now selects
 // eight gate weights. Sum all tiles before any interpolation.
 #[inline(never)]
-fn tile(chunk: &[Pair], fold: &BitFold, sums: &mut Sums) {
-    let mut columns = [[[0u8; 64]; GATES / 8]; 5];
+fn tile(chunk: &[Pair], weights: &[F], fold: &BitFold, sums: &mut Sums, tail: &mut Tail) {
+    let mut columns = [[[0u8; 64]; GATES / 8]; 4];
     for (j, gates) in chunk.as_chunks::<8>().0.iter().enumerate() {
-        let mut keys = [[[0u8; 8]; 8]; 5];
+        let mut keys = [[[0u8; 8]; 8]; 4];
+        let mut mixed = [0; 8];
         for (k, &gate) in gates.iter().enumerate() {
-            for (slot, word) in keys.iter_mut().zip(masks(gate)) {
+            let (words, bits) = masks(gate);
+            mixed[k] = bits;
+            for (slot, word) in keys.iter_mut().zip(words) {
                 slot[k] = word.to_le_bytes();
             }
+        }
+        for (i, bits) in mixed.into_iter().enumerate() {
+            tail[tail_key(bits)].add(weights[8 * j + i]);
         }
         for (src, dst) in keys.iter().zip(&mut columns) {
             primitives::bits::bit_transpose_64bytes(
@@ -91,7 +108,9 @@ fn tile(chunk: &[Pair], fold: &BitFold, sums: &mut Sums) {
     }
 }
 
-fn unpack([first_pairs, pairs, single, a, b]: Sums) -> PlaneSums {
+fn unpack([first_pairs, pairs, single, a]: Sums, mut tail: Tail) -> PlaneSums {
+    let mut rest = [F::ZERO; 4];
+    bit_sums(&mut tail, &mut rest);
     let first = core::array::from_fn(|i| first_pairs[2 * i]);
     let products =
         core::array::from_fn(|i| [first_pairs[4 * i + 1], first_pairs[4 * i + 3], a[4 * i]]);
@@ -108,19 +127,19 @@ fn unpack([first_pairs, pairs, single, a, b]: Sums) -> PlaneSums {
                 pairs[p + 1],
                 pairs[p + 2],
                 pairs[p + 3],
-                b[p],
+                a[p + 1],
             ]
         };
         let mixed = [
-            a[j + 1],
             a[j + 2],
             a[j + 3],
-            a[j + 5],
-            b[j + 1],
-            b[j + 2],
-            b[j + 3],
-            b[j + 5],
-            b[j + 6],
+            a[j + 6],
+            a[j + 7],
+            a[j + 10],
+            a[j + 11],
+            a[j + 14],
+            a[j + 15],
+            rest[i],
         ];
         [nibble(2), nibble(3), nibble(0), nibble(1), mixed]
     });
@@ -132,18 +151,32 @@ fn unpack([first_pairs, pairs, single, a, b]: Sums) -> PlaneSums {
 }
 
 #[inline(never)]
-pub(super) fn plane(bits: &[u64], mask: u64, pairs: &mut [Pair], folds: &[BitFold]) -> PlaneSums {
-    let mut sums = [[F::ZERO; 64]; 5];
+pub(super) fn plane(
+    bits: &[u64],
+    mask: u64,
+    pairs: &mut [Pair],
+    folds: &[BitFold],
+    weights: &[F],
+) -> PlaneSums {
+    let mut sums = [[F::ZERO; 64]; 4];
+    let mut tail = [Bucket::default(); 16];
     for_each_wire(bits, mask, |i, g| {
         debug_assert_eq!(g.x & g.y, g.z);
         if i < CARRY_BITS {
             pairs[i] = [g.x, g.y];
             if (i + 1).is_multiple_of(GATES) {
-                tile(&pairs[i + 1 - GATES..i + 1], &folds[i / GATES], &mut sums);
+                let span = i + 1 - GATES..i + 1;
+                tile(
+                    &pairs[span.clone()],
+                    &weights[span],
+                    &folds[i / GATES],
+                    &mut sums,
+                    &mut tail,
+                );
             }
         }
     });
-    unpack(sums)
+    unpack(sums, tail)
 }
 
 // The two low-coordinate challenges have now been sampled. Interpolate
@@ -207,11 +240,18 @@ mod tests {
                 histogram.add(x, y, w);
             }
             let reference = histogram.finish();
-            let mut sums = [[F::ZERO; 64]; 5];
-            for (part, fold) in gates.as_chunks::<GATES>().0.iter().zip(&folds) {
-                tile(part, fold, &mut sums);
+            let mut sums = [[F::ZERO; 64]; 4];
+            let mut tail = [Bucket::default(); 16];
+            for ((part, fold), ws) in gates
+                .as_chunks::<GATES>()
+                .0
+                .iter()
+                .zip(&folds)
+                .zip(weights.chunks_exact(GATES))
+            {
+                tile(part, ws, fold, &mut sums, &mut tail);
             }
-            let mut folded = unpack(sums);
+            let mut folded = unpack(sums, tail);
             assert_eq!(folded.first, reference.first);
             assert_eq!(folded.products, reference.products);
             let extra = folded.extra.unwrap();
@@ -247,12 +287,14 @@ mod tests {
             let spread = |nibble: u64| (nibble * 0x0001_0001_0001_0001) << (4 * (seed / 256));
             let x = 0x0c91_51a8_2f37_4bed ^ spread(seed & 15);
             let y = 0xead4_3cf5_b920_6178 ^ spread((seed >> 4) & 15);
-            let [first, pairs, diag, mix, extra] = masks([x, y]);
-            let mut sums = [[F::ZERO; 64]; 5];
-            for (s, m) in sums.iter_mut().zip([first, pairs, diag, mix, extra]) {
+            let (words, bits) = masks([x, y]);
+            let mut sums = [[F::ZERO; 64]; 4];
+            let mut tail = [Bucket::default(); 16];
+            tail[tail_key(bits)].add(F::ONE);
+            for (s, m) in sums.iter_mut().zip(words) {
                 *s = core::array::from_fn(|j| if m >> j & 1 == 1 { F::ONE } else { F::ZERO });
             }
-            let groups = unpack(sums).extra.unwrap();
+            let groups = unpack(sums, tail).extra.unwrap();
             for (j, g) in groups.0.iter().enumerate() {
                 let diffs = |w: u64| {
                     let w = w >> (16 * j);
