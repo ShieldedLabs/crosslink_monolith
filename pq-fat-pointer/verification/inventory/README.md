@@ -17,6 +17,7 @@ mapfile -t modules < <(python3 -c 'import tomllib; print(*tomllib.load(open("lak
 LEAN_ABORT_ON_PANIC=1 lake env lean -t0 --run DeclarationExport.lean "${modules[@]}" |
   python3 ../verification/inventory/index.py --lakefile lakefile.toml > /tmp/blincs-inventory.json
 python3 -B ../verification/inventory/test_inventory.py
+python3 -B ../verification/inventory/test_semantics.py
 ```
 
 For the Rust extraction project, run the exporter under its own Lean environment.
@@ -86,3 +87,23 @@ have structured body records in [DeclarationExport.lean](../../formal/Declaratio
 The digest uses compact UTF-8 JSON of `["blincs-lean-v1","statement",kernel]`.
 Proof terms use the tag `proof`. This is a fingerprint of elaborated syntax.
 Equivalent rewrites that elaborate differently can trigger review.
+
+## Testing review invalidation
+
+[`test_semantics.py`](test_semantics.py) compiles a small Lean module in a fresh
+temporary directory for each edit. It runs the exporter and the [review
+register](../register/core.py) on the resulting declarations. The synthetic
+fixture intentionally omits external version pins from the fingerprint
+context. Published review packets include those pins.
+
+The theorem under review says that an approved selection has no more stake
+than the total. Its type stays identical in every test. The approval predicate
+is inductive, so finding its premises requires following the constructor.
+
+| Single edit | Expected review outcome |
+| --- | --- |
+| Accept exactly two thirds of stake by changing `>` to `≥` | Stale |
+| Change the inferred stake-weight instance | Stale |
+| Change the limit in a constructor premise | Stale |
+| Rewrite only the proof while keeping the same axioms | Same meaning, new proof and evidence fingerprints |
+| Introduce `Classical.choice` in a proof helper | Stale, even with the same root proof term |

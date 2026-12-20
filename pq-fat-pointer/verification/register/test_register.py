@@ -1,0 +1,198 @@
+"""Small deterministic tests of coverage, evidence and review invalidation."""
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+
+from .__main__ import check, delta, write
+from .build import catalog, modules, packets
+from .core import closure
+
+# Synthetic inputs only. These examples are never published by the driver.
+SRC = "3" * 40
+QUESTION = "EX-01"
+
+
+def item(name, kind, deps=None, proof_deps=None):
+    return {"name": name, "kind": kind, "module": "Example", "unsafe": False,
+            "partial": False, "private": False, "axioms": [], "line": 10,
+            "sha256": "f" * 64, "proofSha256": ("0" * 64 if kind == "theorem" else None),
+            "typeDeps": deps or [], "valueDeps": [], "proofDeps": proof_deps or [], "external": {}}
+
+
+class Register(unittest.TestCase):
+    def setUp(self):
+        self.index = {row["name"]: row for row in [
+            item("claim", "theorem", ["strict"], ["aux"]), item("strict", "def"),
+            item("aux", "theorem", ["strict"])]}
+        self.spec = {"version": 1, "trust": {"foundation": "standard", "caller": "expected vote",
+                                              "extraction": "pinned model"},
+                     "packet": {QUESTION: {"title": "Example", "area": "Example",
+                         "question": "Review the claim?", "meaning": "A strict inequality.",
+                         "limit": "Local", "implementation": "kernel", "formal": "proved",
+                         "roots": ["claim"], "trust": ["caller"]}}}
+        self.base = {"historical": {}, "adapt": {}, "reuse": {}}
+        self.added = {"application": {"Example": "A sample."}}
+        self.checked = {"pins": {"lean": "lean", "formalManifest": "a" * 64,
+                                 "pilotManifest": "b" * 64},
+                        "inputs": "0" * 64, "kernel": ["lean"], "fresh": "Replay",
+                        "agreement": [], "admission": [], "raw": [], "full": True}
+        self.reviews = {"reviewers": [], "decisions": []}
+        self.packet = self.spec["packet"][QUESTION]
+
+    def report(self):
+        roster = modules(self.index, self.base, self.added)
+        ps = packets(self.index, self.spec, roster, self.reviews, self.base, self.checked)
+        _, api = catalog(self.index, roster, ps)
+        return {"modules": roster, "packets": ps, "checked": deepcopy(self.checked)}, api
+
+    def status(self):
+        return self.report()[0]["packets"][QUESTION]
+
+    def record(self):
+        p = self.status()
+        self.reviews = {"reviewers": [
+            {"id": "human", "name": "Test only", "packets": [QUESTION],
+             "appointment": "https://example.org/appointment"}],
+            "decisions": [
+                {"id": QUESTION, "person": "human", "decision": "reviewed", "date": "2020-01-01",
+                 "source": SRC, "meaning": p["meaningHash"], "evidence": p["evidenceHash"],
+                 "record": "https://example.org/test", "note": "Regression test only."}]}
+
+    def test_review_never_granted_by_run(self):
+        self.assertEqual(self.status()["human"], "pending")
+        self.checked["fresh"] = "different"
+        self.assertEqual(self.status()["human"], "pending")
+        self.assertEqual(self.reviews["decisions"], [])
+
+    def test_transitive_change_invalidates(self):
+        self.record()
+        self.assertEqual(self.status()["human"], "reviewed")
+        self.index["strict"]["sha256"] = "1" * 64
+        self.assertEqual(self.status()["human"], "stale")
+
+    def test_proof_change_retains_meaning(self):
+        self.record()
+        self.index["aux"]["proofSha256"] = "2" * 64
+        p = self.status()
+        self.assertEqual((p["human"], p["reviewedBuild"]), ("reviewed", "changed"))
+        self.index["claim"]["axioms"] = ["Classical.choice"]
+        self.assertEqual(self.status()["human"], "stale")
+
+    def test_caller_and_lean_pin(self):
+        self.record()
+        self.spec["trust"]["caller"] = "another caller"
+        self.assertEqual(self.status()["human"], "stale")
+        self.spec["trust"]["caller"] = "expected vote"
+        self.checked["pins"]["formalManifest"] = "b" * 64
+        self.assertEqual(self.status()["human"], "stale")
+
+    def test_features_and_extraction(self):
+        self.added = {"extraction": {"Example": "Extracted code"}}
+        with self.assertRaisesRegex(ValueError, "Undeclared extraction"):
+            self.status()
+        self.packet["trust"].append("extraction")
+        self.checked["extraction"] = {
+            "profile": {"features": ["portable"]}, "release_cfg": ["x86_64"],
+            "files": {"src/lib.rs": "e" * 64, "Cargo.toml": "a" * 64, "Cargo.lock": "b" * 64}}
+        self.record()
+        self.checked["extraction"]["profile"]["features"] = ["accelerated"]
+        self.assertEqual(self.status()["human"], "stale")
+        self.checked["extraction"]["profile"]["features"] = ["portable"]
+        self.checked["extraction"]["release_cfg"] = ["aarch64"]
+        self.assertEqual(self.status()["human"], "stale")
+        self.checked["extraction"]["release_cfg"] = ["x86_64"]
+        self.checked["extraction"]["files"]["src/lib.rs"] = "a" * 64
+        self.assertEqual(self.status()["human"], "stale")
+
+    def test_removed_claim_and_repoint(self):
+        self.record()
+        self.packet["roots"] = ["aux"]
+        self.assertEqual(self.status()["human"], "stale")
+        self.packet["roots"] = ["claim"]
+        del self.index["claim"]
+        with self.assertRaisesRegex(ValueError, "Missing declarations"):
+            self.status()
+
+    def test_new_modules_and_exclusions(self):
+        self.index["aux"]["module"] = "Recursive"
+        with self.assertRaisesRegex(ValueError, "unregistered"):
+            self.status()
+        self.base["historical"]["Recursive"] = "Old proof"
+        with self.assertRaisesRegex(ValueError, "Excluded"):
+            self.status()
+
+    def test_opaque_partial_and_new_axiom(self):
+        old = self.index["aux"]
+        for field, val in [("kind", "opaque"), ("kind", "axiom"), ("partial", True),
+                           ("unsafe", True), ("axioms", ["sorryAx"]), ("proofSha256", None)]:
+            self.index["aux"] = {**old, field: val}
+            with self.subTest(field=field, value=val), self.assertRaises(ValueError):
+                self.status()
+
+    def test_closure_cycle_and_missing_edge(self):
+        self.index["strict"]["valueDeps"] = ["claim"]
+        self.assertEqual(closure(self.index, ["claim"]), {"claim", "strict"})
+        self.assertEqual(closure(self.index, ["claim"], proofs=True), {"claim", "strict", "aux"})
+        self.index["strict"]["valueDeps"] = ["lost"]
+        with self.assertRaisesRegex(ValueError, "Unresolved"):
+            self.status()
+
+    def test_external_proof_only_edge(self):
+        before = self.status()
+        self.index["claim"]["proofDeps"].append("extra")
+        self.index["claim"]["external"] = {"extra": "Mathlib.Example"}
+        after = self.status()
+        self.assertEqual(before["meaningHash"], after["meaningHash"])
+        self.assertNotEqual(before["evidenceHash"], after["evidenceHash"])
+
+    def test_source_display_does_not_authorize_anything(self):
+        old = self.status()
+        self.index["claim"].update({"line": 89, "type": "different pretty print"})
+        self.assertEqual(self.status(), old)
+        self.index["claim"]["private"] = True
+        with self.assertRaisesRegex(ValueError, "public Lean source"):
+            self.status()
+
+    def test_unappointed_and_invalid_reviews(self):
+        self.record()
+        old = deepcopy(self.reviews)
+        for field, val in [("person", "unknown"), ("id", "EX-02"), ("date", "2099-01-01"),
+                           ("source", "HEAD"), ("decision", "approved"), ("note", ""),
+                           ("record", "file:///evidence"), ("meaning", "...")]:
+            self.reviews = deepcopy(old)
+            self.reviews["decisions"][0][field] = val
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.status()
+        self.reviews = old
+        withdrawn = dict(old["decisions"][0], decision="withdrawn")
+        self.reviews["decisions"].append(withdrawn)
+        self.assertEqual(self.status()["human"], "pending")
+
+    def test_lock_and_new_public_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, api = self.report()
+            write(old, api, root)
+            check(old, api, root)
+            self.index["new"] = item("new", "theorem")
+            updated, next_api = self.report()
+            self.assertIn("Example changed declarations", delta(old, updated))
+            with self.assertRaisesRegex(ValueError, "surface changed"):
+                check(updated, next_api, root)
+            self.assertIn("new", next_api)
+            self.checked["full"] = False
+            with self.assertRaisesRegex(ValueError, "Full signed fixtures"):
+                write(*self.report(), root)
+
+    def test_hiding_an_open_goal(self):
+        self.packet["roots"] = ["strict"]
+        with self.assertRaisesRegex(ValueError, "Status disagrees"):
+            self.status()
+        self.packet["formal"] = "open"
+        with self.assertRaisesRegex(ValueError, "Open end-to-end"):
+            self.status()
+
+
+if __name__ == "__main__":
+    unittest.main()

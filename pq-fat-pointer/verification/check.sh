@@ -8,6 +8,9 @@ full=()
 if [[ ${1:-} == --full ]]; then
     full=(--full)
     shift
+elif [[ ${1:-} == --full-fixtures && ${2:-} == /* ]]; then
+    full=(--full-fixtures "$2")
+    shift 2
 fi
 if [[ $# == 0 ]]; then
     work=$(mktemp -d)
@@ -16,7 +19,7 @@ elif [[ $# == 2 && $1 == --work-dir && $2 == /* ]]; then
     work=$2
     mkdir -- "$work"
 else
-    echo 'usage: ./check.sh [--full] [--work-dir NEW_ABSOLUTE_PATH]' >&2
+    echo 'usage: ./check.sh [--full | --full-fixtures ABSOLUTE_PATH] [--work-dir NEW_ABSOLUTE_PATH]' >&2
     exit 2
 fi
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
@@ -28,6 +31,11 @@ export PATH="$bin:$PATH" LAKE_ARTIFACT_CACHE=false
 export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-5}
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
 export PYTHONDONTWRITEBYTECODE=1
+python3 -m register.capture > "$work/inputs.json"
+python3 -m unittest register.test_register
+python3 -B inventory/test_inventory.py
+python3 -B inventory/test_semantics.py
+python3 -B rust/test_extraction.py
 
 ../formal/check-agreement.sh --work-dir "$work/formal" | tee "$work/formal.log"
 ./rust/check.sh --work-dir "$work/rust" | tee "$work/rust.log"
@@ -54,5 +62,8 @@ read -ra formal <<< "$(sed -n 's/^Audited modules //p' "$work/formal/audit.log")
 read -ra rust <<< "$(sed -n 's/^Audited modules //p' "$work/rust/audit.log")"
 mapfile -t modules < <(printf '%s\n' "${formal[@]}" "${rust[@]}" Admission | LC_ALL=C sort -u)
 LEAN_ABORT_ON_PANIC=1 "$bin/lean" -t0 --run "$work/formal/DeclarationExport.lean" "${modules[@]}" |
-    python3 "$v/inventory/index.py" --modules "${modules[@]}" > "$work/inventory.json"
+    python3 "$v/inventory/index.py" --include-terms --modules "${modules[@]}" > "$work/inventory.json"
+cd "$v"
+python3 -m register.capture > "$work/complete.json"
+cmp "$work/inputs.json" "$work/complete.json"
 echo 'Combined fresh replay, admission, raw witnesses and declaration export passed.'

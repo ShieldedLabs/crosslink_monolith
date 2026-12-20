@@ -1,0 +1,44 @@
+# Every local module belongs to exactly one group. The 39 original modules
+# inherit their dispositions from ../baseline.toml.
+[application]
+FlatStatement = "Public fields, little-endian codecs, admissible rosters and the strict stake rule."
+RosterEncoding = "Relate abstract positions and typed rosters to complete statement bytes and proof prefixes."
+FlatApplication = "Vote messages, roster digest, signatures and the application witness relation."
+FlatWitness = "Executable decision on raw witnesses, with a theorem for both outcomes."
+FlatExistence = "An honest mathematical witness at every roster size and well-formed vote."
+ApplicationHash = "Single-chunk, domain-separated BLAKE3 input and output conventions."
+SignatureLayout = "Fixed-width signature fields, typed tree addresses, offsets and counters."
+SignatureSpec = "Raw BLINCS-128 signature verification on 32-byte application messages."
+
+[signing]
+SignatureEncoding = "Encode all signature fields and recover them byte for byte."
+SignatureChains = "Signing domains, WOTS-MT disclosures and endpoint equations."
+SignatureTree = "Bottom-up binary authentication paths for honest signatures."
+SignatureSigning = "Uncached key generation and signing equations for testable inputs."
+SignatureCorrectness = "Verify honest signatures. No unforgeability claim."
+
+[contract]
+FlatContract = "Proposed proof format, mathematical honesty and public verification interface."
+FlatRefinement = "Proposed total acceptance, rejection and resource requirements."
+FlatGames = "Proposed classical and quantum security experiments and conditional implications."
+FlatGoals = "Named top-level goals for reviewers. The concrete protocol remains open."
+
+[admission]
+RosterSpec = "Byte predicate for decoded statement and disclosed roster."
+RosterReference = "Independent Lean admission algorithm."
+RosterConformance = "Lean admission correctness, including rejection and suffix handling."
+PilotDecoded = "Auxiliary byte predicate shared with the extraction project."
+PilotBridge = "Equivalence of auxiliary and common byte predicates."
+Admission = "Joint correctness and agreement of the two admission paths."
+
+[extraction]
+RustRoster = "Generated Lean model of the portable Rust prefix checker."
+"Pilot.Read" = "Byte conversions, indexing, key equality and bit numbering."
+"Pilot.Header" = "Control flow of header validation."
+"Pilot.Rows" = "Positive stake and duplicate-key loops."
+"Pilot.Tally" = "Exact sums, bounds and selected count."
+Pilot = "Portable prefix postcondition, totality and consumed length bounds."
+
+[examples]
+RosterExamples = "Synthetic acceptance and rejection examples for admission."
+ApplicationHashVectors = "BLAKE3 sample inputs and independently published expected values."
