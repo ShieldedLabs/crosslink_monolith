@@ -1,0 +1,49 @@
+{
+  "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "checkers": {
+    "con-leche": "accepted",
+    "con-ron": "accepted",
+    "lean4lean": "accepted",
+    "leanchecker": "accepted",
+    "leanchecker-paranoid": "accepted",
+    "nanoda_bin": "accepted"
+  },
+  "format": {
+    "exporter": {
+      "name": "lean4export",
+      "version": "3.1.0"
+    },
+    "format": {
+      "version": "3.1.0"
+    },
+    "lean": {
+      "githash": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+      "version": "4.35.0"
+    }
+  },
+  "records": {
+    "axiom": 3,
+    "ctors": 281,
+    "def": 1508,
+    "opaque": 7,
+    "quot": 4,
+    "recs": 231,
+    "thm": 1968,
+    "types": 229
+  },
+  "roots": {
+    "theorem": 5
+  },
+  "selected": [
+    "LookupView.admission_eq",
+    "LookupView.cached_eq",
+    "LookupView.offset_eq",
+    "LookupView.prefix_eq",
+    "LookupView.regions_eq"
+  ],
+  "sha256": "51c5b896f7ab190d89673e85c89b3056fe607326983443e47259ee2e96902753"
+}

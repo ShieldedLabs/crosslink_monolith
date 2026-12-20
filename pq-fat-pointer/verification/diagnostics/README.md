@@ -6,6 +6,8 @@ The Rust model represents a slice using a length-indexed list. Each translated i
 
 [The diagnostic reader](LookupView.lean.in) builds an array once per input. A generated function reads from it. The lengths, cuts and returned regions still use the original slices. [The generator](derive.py) takes the exact extracted source, changes the input readers and gives these definitions separate names. The original extraction stays intact. Lean must prove that the entire result is equal to the original, including failure. The test driver requires a normal result and checks the three returned regions reconstruct the input bytes. The array is eager. Its allocation behaviour is outside the pilot's resource claim.
 
+The independent [proof checker comparison](KERNELS.md) covers the original 505 named declarations and a separate proof experiment. It has no dependency on the cached reader.
+
 ## What to inspect
 
 The [official Lean output](declarations.txt) gives the five statements and their axiom sets. All are diagnostic lemmas. The application and verifier goals depend only on the original libraries and have no dependency on this reader. The [main register](../register/README.md) tracks the design questions. This supplement is checked separately and supplies no human verdict.
@@ -32,6 +34,21 @@ python3 -B -m diagnostics.check "$run/full/replay" "$run/reader" --jobs 2
 ```
 
 The diagnostic command checks the original replay receipt, reruns Charon and Aeneas, compares extraction records and builds a fresh Rust example. It compiles the additional Lean module with the official compiler outside the Leap cache. `leanchecker --fresh -v ViewAudit` replays the joint library and the new module. It runs alongside the interpreter comparisons. The command checks the new [file digests](checksums.txt) after both finish. The number of workers can range from one through four. More workers consume more memory. The large boundary inputs need extra stack in the Lean interpreter.
+
+## Export the five additional equalities
+
+Both diagnostic builds produced the same [export digest](reader.json). The six additional checker invocations described in the [comparison](KERNELS.md) accepted this smaller export. Run these commands after the diagnostic above to reproduce it with the official tools and check it using the default kernel.
+
+```bash
+ref="$run/full/replay"
+export ELAN_TOOLCHAIN=$(cat ../formal/lean-toolchain)
+bin=$(dirname "$(elan which lean)")
+LEAN_PATH="$run/reader:$ref/joint:$(cat "$ref/formal/lean.path"):$(cat "$ref/rust/lean.path")" \
+    "$bin/leanexport" ViewAudit -- LookupView.admission_eq LookupView.cached_eq \
+    LookupView.offset_eq LookupView.prefix_eq LookupView.regions_eq > "$run/reader.ndjson"
+sha256sum "$run/reader.ndjson"
+"$bin/leanchecker" --from-export "$run/reader.ndjson"
+```
 
 ## Reading the comparisons
 

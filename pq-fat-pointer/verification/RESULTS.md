@@ -35,6 +35,10 @@ The two votes have different heights and identical roster bytes. In addition to 
 
 The [optional diagnostic](diagnostics/README.md) is separate from the release record below. It adds nine direct executions of the original translation and uses a Lean-proved equivalent reader to run all 328 admission cases. The [five equalities](diagnostics/declarations.txt) concern the test evaluator. The release's original direct test count stays at 312. Neither test makes an end-to-end compact verifier claim.
 
+## Additional proof checkers
+
+Four of six tools accepted the release export of all 505 named declarations. Two exhausted their reduction budget in `ApplicationTrace.identity_eval`. The [comparison](diagnostics/KERNELS.md) records the affected groups, an isolated proof rewrite and instructions for repeating both checks. The released proof terms and review status are unchanged.
+
 ## Review sensitivity
 
 The [isolated comparison](register/README.md#check-a-change-to-the-quorum-rule) checked two copies of the real FlatStatement module with the official kernel. The immediate type and axioms of `FlatSpec.Admissible.signers_nonempty` stayed identical. A proof-only edit preserved its transitive meaning fingerprint. With the same revised proof script, changing strict quorum to inclusive quorum changed that fingerprint. Both edits changed the evidence fingerprint. Only temporary copies of the predicate were edited. No human approval was recorded.
