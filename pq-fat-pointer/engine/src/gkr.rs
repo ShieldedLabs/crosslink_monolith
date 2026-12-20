@@ -4,7 +4,10 @@
 use fiat_shamir_prover::ProverState;
 use lean_vm_core::cpu::{from_scalar, to_scalar};
 use native_blake3::engine::{Reduction, TRIPLES, Triple, transpose, wires};
-use primitives::{field::F192 as F, multilinear::eq_table_serial};
+use primitives::{
+    field::{F192 as F, F192Unreduced, mul2},
+    multilinear::eq_table_serial,
+};
 use verifier::{BlakeOpening, Transcript, VerifierError};
 
 const GATE_LOG: usize = 14;
@@ -13,27 +16,38 @@ const WORD_LOG: usize = 8;
 
 // Sum over all lanes of x*y + z. In characteristic two, q(0)+q(1)
 // fixes the linear coefficient once the quadratic coefficient is known.
-pub(super) fn prove_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, lanes: usize) -> Vec<F> {
+pub(super) fn prove_layer<const WIDTH: usize>(
+    ps: &mut ProverState,
+    rows: &mut Vec<Triple>,
+) -> Vec<F> {
+    // The gate layer folds adjacent pairs and the word layer folds
+    // adjacent 64-lane blocks. A constant width removes division in both.
+    debug_assert!(WIDTH.is_power_of_two() && rows.len().is_power_of_two() && WIDTH <= rows.len());
     let mut point = Vec::new();
-    while rows.len() > lanes {
-        let mut a = F::ZERO;
-        let mut c = F::ZERO;
-        for pair in rows.chunks_exact(2 * lanes) {
-            let (left, right) = pair.split_at(lanes);
+    while rows.len() > WIDTH {
+        // Field reduction is linear. Reduce once per round and add
+        // the already-reduced z sum after the two product sums.
+        let mut a = F192Unreduced::ZERO;
+        let mut c = a;
+        let mut z = F::ZERO;
+        for pair in rows.chunks_exact(2 * WIDTH) {
+            let (left, right) = pair.split_at(WIDTH);
             for (l, r) in left.iter().zip(right) {
-                a += l.x * l.y + l.z;
-                c += (l.x + r.x) * (l.y + r.y);
+                a ^= l.x.mul_unreduced(l.y);
+                c ^= (l.x + r.x).mul_unreduced(l.y + r.y);
+                z += l.z;
             }
         }
-        ps.add_scalars(&[a, c]);
+        ps.add_scalars(&[a.reduce() + z, c.reduce()]);
         let t = ps.sample();
         point.push(t);
         for i in 0..rows.len() / 2 {
-            let j = i + (i / lanes) * lanes;
-            let (l, r) = (rows[j], rows[j + lanes]);
+            let j = i + (i / WIDTH) * WIDTH;
+            let (l, r) = (rows[j], rows[j + WIDTH]);
+            let [x, y] = mul2([t; 2], [l.x + r.x, l.y + r.y]);
             rows[i] = Triple {
-                x: l.x + t * (l.x + r.x),
-                y: l.y + t * (l.y + r.y),
+                x: l.x + x,
+                y: l.y + y,
                 z: l.z + t * (l.z + r.z),
             };
         }
@@ -64,10 +78,9 @@ fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F) -> (Vec<F>, F) {
     let weights: Vec<_> = eq_table_serial(gates)
         .into_iter()
         .zip(r.weights())
-        .map(|(eq, &rho)| Triple {
-            x: eq * rho,
-            y: eq * beta,
-            z: eq * rho * b2,
+        .map(|(eq, &rho)| {
+            let [x, y] = mul2([eq; 2], [rho, beta]);
+            Triple { x, y, z: x * b2 }
         })
         .collect();
     let (mut linear, constant) = transpose(&weights);
@@ -116,11 +129,10 @@ pub fn prove_scaled(ps: &mut ProverState, r: &Reduction, folded: &[F], active: F
     let mut triples = vec![Triple::default(); TRIPLES];
     wires(folded, active, &mut triples);
     for (g, &a) in triples.iter_mut().zip(r.weights()) {
-        g.x *= a;
-        g.z *= a;
+        [g.x, g.z] = mul2([g.x, g.z], [a; 2]);
     }
     triples.resize(1 << GATE_LOG, Triple::default());
-    let gates = prove_layer(ps, &mut triples, 1);
+    let gates = prove_layer::<1>(ps, &mut triples);
     let Triple { x, y, z } = triples[0];
     ps.add_scalars(&[x, y, z]);
     let mem = ps.sample_vec(4);
@@ -136,7 +148,7 @@ pub fn prove_scaled(ps: &mut ProverState, r: &Reduction, folded: &[F], active: F
             z: F::ZERO,
         })
         .collect();
-    let point = prove_layer(ps, &mut words, LANES);
+    let point = prove_layer::<LANES>(ps, &mut words);
     let slices: Vec<_> = words.iter().map(|s| s.y).collect();
     ps.add_scalars(&slices);
     opening(r, point, slices, mem, [low, high])
@@ -174,7 +186,13 @@ pub fn verify_scaled(
         .iter()
         .zip(eq_table_serial(&point))
     {
-        let dot: F = block.iter().zip(&slices).map(|(&a, &b)| a * b).sum();
+        let dot = block
+            .iter()
+            .zip(&slices)
+            .fold(F192Unreduced::ZERO, |acc, (&a, &b)| {
+                acc ^ a.mul_unreduced(b)
+            })
+            .reduce();
         check += w * dot;
     }
     if check != target {
@@ -197,20 +215,24 @@ mod tests {
             .product()
     }
 
-    fn layer(mut rows: Vec<Triple>, lanes: usize, log: usize, claim: F) -> (Vec<F>, Vec<Triple>) {
+    fn layer<const WIDTH: usize>(
+        mut rows: Vec<Triple>,
+        log: usize,
+        claim: F,
+    ) -> (Vec<F>, Vec<Triple>) {
         let seed = Digest([71; 32]);
         let mut ps = ProverState::new(seed.words(), seed.words());
         let input = rows.clone();
-        let t = prove_layer(&mut ps, &mut rows, lanes);
+        let t = prove_layer::<WIDTH>(&mut ps, &mut rows);
         let proof = ps.into_proof();
         let mut reader = Transcript::new(&proof, seed, seed, true);
         let (point, target) = read_layer(&mut reader, log, claim).unwrap();
         reader.finish().unwrap();
         assert_eq!(point, t);
-        assert_eq!(rows.len(), lanes);
+        assert_eq!(rows.len(), WIDTH);
         assert_eq!(target, rows.iter().map(|v| v.x * v.y + v.z).sum());
-        let mut direct = vec![Triple::default(); lanes];
-        for (i, group) in input.chunks_exact(lanes).enumerate() {
+        let mut direct = vec![Triple::default(); WIDTH];
+        for (i, group) in input.as_chunks::<WIDTH>().0.iter().enumerate() {
             let weight = basis(&t, i);
             for (out, u) in direct.iter_mut().zip(group) {
                 out.x += weight * u.x;
@@ -245,7 +267,7 @@ mod tests {
                 g.x *= w;
                 g.z *= w;
             }
-            let (t, last) = layer(gates, 1, GATE_LOG, claim);
+            let (t, last) = layer::<1>(gates, GATE_LOG, claim);
             let Triple { x, y, z } = last[0];
             for b in [F::ZERO, F::ONE, F::new(23, 29, 31)] {
                 let (c, iv) = wiring(&reduction, &t, &memory, b);
@@ -261,7 +283,7 @@ mod tests {
                         z: F::ZERO,
                     })
                     .collect();
-                let (p, last) = layer(words, LANES, WORD_LOG, value);
+                let (p, last) = layer::<LANES>(words, WORD_LOG, value);
                 let check = c
                     .as_chunks::<LANES>()
                     .0

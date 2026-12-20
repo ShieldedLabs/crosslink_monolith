@@ -49,7 +49,7 @@ pub(super) fn prove(
             }
         }
     }
-    low.extend(prove_layer(ps, &mut gates, 64));
+    low.extend(prove_layer::<64>(ps, &mut gates));
     let slices: Vec<_> = gates.iter().map(|g| g.y).collect();
     ps.add_scalars(&slices);
     let ring = pcs::RingSwitchOpen {
