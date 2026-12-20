@@ -13,7 +13,9 @@ from manual.book import source_url
 from register.__main__ import serialized
 from register.capture import ROOT, sha
 from register.core import Index
-from . import checksums, separation, worksheets
+from register import examples
+
+from . import brief, checksums, separation, worksheets
 
 
 class StaticLinks(HTMLParser):
@@ -69,7 +71,7 @@ def check_links(out: Path, index: Index, report: dict) -> None:
             if not key or key in pages[path].ids:
                 continue
             if path == "/verification/index.html":
-                if key in {"questions", "declarations", "evidence", "overview"}:
+                if key in {"questions", "declarations", "evidence", "examples", "decision", "overview"}:
                     continue
                 if key.startswith("question/") and key[9:] in report["packets"]:
                     if origin.endswith("manual/index.html"):
@@ -153,12 +155,16 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
             (out / "surface.tsv").read_text() != api):
         raise ValueError("Local and public registers differ")
     checksums.verify(out)
+    examples.confirm((out / examples.FILE).read_bytes(), report["checked"]["examplesDigest"])
     check_page(out)
     revision = worksheets.review_pin()
     if (out / "index.html").read_text().count(f'<meta name="review-revision" content="{revision}">') != 1:
         raise ValueError("Review material changed during the build")
     worksheets.check(out, report, index, revision)
-    if json.loads((out / "names.json").read_text())["separation"] != separation.review(index):
+    topics = json.loads((out / "names.json").read_text())
+    if topics["decisions"] != brief.decisions(report):
+        raise ValueError("Public design decisions differ from the review brief")
+    if topics["separation"] != separation.review(index):
         raise ValueError("Dependency boundary report differs from the checked definitions")
     for name, row in index.items():
         source = ROOT / report["modules"][row["module"]]["path"]

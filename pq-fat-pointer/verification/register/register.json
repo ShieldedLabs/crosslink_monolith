@@ -63,6 +63,7 @@
     },
     "compressions": 1122,
     "corrupted": 16,
+    "examplesDigest": "88c2d8cff0c796f6241ca7651d02fa83196b8029a3c86943b7a3f1455f9f4781",
     "extraction": {
       "files": {
         "Cargo.lock": "71998ae39351afe28a002efeb5c2fc743c0f8dd95b0b99e9f8332eb4da4151ae",
@@ -182,7 +183,7 @@
       ]
     },
     "formal": {
-      "audited": 4601,
+      "audited": 4843,
       "modules": [
         "ApplicationHash",
         "ApplicationHashVectors",
@@ -190,6 +191,9 @@
         "Assurance",
         "Binding",
         "Blake3",
+        "Blake3Agreement",
+        "Blake3Application",
+        "Blake3Chunk",
         "Buckets",
         "Compression",
         "DisclosedVote",
@@ -261,14 +265,16 @@
         "WireGuard",
         "Wiring",
         "WitnessEncoding",
-        "Wots"
+        "Wots",
+        "WotsAgreement",
+        "WotsPlacement"
       ]
     },
     "format": 1,
     "fresh": "Replay",
     "full": true,
-    "inputs": "a835a2b6eadbff7af66e9bcd7cccb7f24dc2dd2a351c01b8d70de86951896a1c",
-    "inventory": "b4ed675bf8ccb6fa512be38fb26bfff63b50e69b73413e2acb4255e370165b92",
+    "inputs": "cce3aff53e4c3cbd2976509884078a70575a9dc48b97ce10d4543ca3e4777c47",
+    "inventory": "9ae7ceeba70a4e2a8d1ac03fab4b82866d40f8c95a3023e19d9defa0717ce947",
     "joint": 9,
     "kernel": [
       "4.35.0",
@@ -324,12 +330,16 @@
       "pilotManifest": "c62fff798cb0e43dcf9af9866cfaba203867358b80aa34fbd2e262a02162bd36",
       "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
     },
+    "placements": [
+      43,
+      301
+    ],
     "raw": [
       61,
       14,
       47
     ],
-    "revision": "f3ca851db979ef5ecfc0df4ebc0c29adbe124be2",
+    "revision": "c384cc65a13af6b8cdae73b1e217a8b976600363",
     "rosterTests": 6,
     "signing": {
       "bytes": 6656,
@@ -361,7 +371,7 @@
       "role": "application"
     },
     "ApplicationHashVectors": {
-      "contents": "3709cecd0ee73bb9fe8b517b404880042897b77e508eef2afca267f93b19d6e0",
+      "contents": "7e995ca5eb751af143b612ef11e18cec9d6a5e1fa07e431d87afedb91efd2c39",
       "detail": "BLAKE3 sample inputs and independently published expected values.",
       "names": "10c01f71dc77a1bd6d0cb0de64227429ce75ba56c6d45c54839ad33720e17ecd",
       "occurrences": 6,
@@ -399,6 +409,30 @@
       "occurrences": 72,
       "path": "formal/Blake3.lean",
       "role": "reuse"
+    },
+    "Blake3Agreement": {
+      "contents": "a7c2ebaa8d1503323f85c8c8652a1b175e50444efc3cd40a70a1d30df0f5baab",
+      "detail": "All-input agreement between direct G rounds and compression gates, indexed blocks and streaming bytes.",
+      "names": "f6cfe23a23b8b1d294ce5cd890812a0f0979ae302336f3309c233b34cd62d7d1",
+      "occurrences": 62,
+      "path": "formal/Blake3Agreement.lean",
+      "role": "application"
+    },
+    "Blake3Application": {
+      "contents": "eac986cfd11374a962471219399b8dc4d37d43183e8b2814ef89518334c19ab8",
+      "detail": "Every application hash call stays in the supported domain. Direct compression reproduces all disclosed responses.",
+      "names": "a6f9a6835dcfc7961af2bc5f9968d4252f2ded082df41b1817b12f634e994e78",
+      "occurrences": 37,
+      "path": "formal/Blake3Application.lean",
+      "role": "trace"
+    },
+    "Blake3Chunk": {
+      "contents": "875c4a5168dc46683318fad4983485840d0efa4d3da3781bd1355717a7fec14d",
+      "detail": "Independent prelude-only definition of BLAKE3 for keyed windows and key derivation.",
+      "names": "d79ee86c6711728e506b41b43c30c28adb02dc0fd66fcf057da06e97b18aaf3f",
+      "occurrences": 87,
+      "path": "formal/Blake3Chunk.lean",
+      "role": "application"
     },
     "Buckets": {
       "contents": "6d756f7f020d6cb060be576e5252f19f0b7fb9d30a9f9aed88d92f378a83223f",
@@ -1023,6 +1057,22 @@
       "occurrences": 58,
       "path": "formal/Wots.lean",
       "role": "reuse"
+    },
+    "WotsAgreement": {
+      "contents": "6526c4712658462cd45fe96ce13c84629dcf0060dc789104c0c85d7bb15f9b28",
+      "detail": "The greedy decoder gives the unique chain assignment for each sixteen-byte node.",
+      "names": "0a709adb9a870362157e9c30c848bed9120a33af4455979f89a485d8f3fbbb68",
+      "occurrences": 43,
+      "path": "formal/WotsAgreement.lean",
+      "role": "application"
+    },
+    "WotsPlacement": {
+      "contents": "7fff64d8ef724558515933ac17f1b2417db2d41520f41fe89eb79f915cbfa34f",
+      "detail": "Standalone equations for WOTS-MT chain assignments, using increasing positions.",
+      "names": "50db68d36ec522602a90521a09a54e2d7a1b1b188ab346c3e54d4898734f4e1f",
+      "occurrences": 13,
+      "path": "formal/WotsPlacement.lean",
+      "role": "application"
     }
   },
   "original": {
@@ -1046,7 +1096,7 @@
         "propext"
       ],
       "evidenceCount": 301,
-      "evidenceHash": "f9da3d89ef0642386f430c0447e6d3251ad8edd4397dd9b49837965656ebcca6",
+      "evidenceHash": "8923841a8e0bce267ef1e93afca131cf7d10bd3030d6ec05ed9e1ca7bb0327c8",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1081,7 +1131,7 @@
         "propext"
       ],
       "evidenceCount": 131,
-      "evidenceHash": "8ee6fa493f442ef80555be3c36052993ed27f7fdced44ff68d8e2d79eeddbadf",
+      "evidenceHash": "d19ec4ba8a8fdeaf43013327ce07a9ce581164c545cac6cb066c05697e17a3a6",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1116,7 +1166,7 @@
         "propext"
       ],
       "evidenceCount": 168,
-      "evidenceHash": "9d7ffdd206a442e62760da83f4676599f610dcc71d4cfeb85aa543231056ac1d",
+      "evidenceHash": "6ed219c2629aa4febc55823ecffde636212375010a5baf9e6e62a4833d6af55e",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1154,7 +1204,7 @@
         "propext"
       ],
       "evidenceCount": 350,
-      "evidenceHash": "9003eaca04acaa4bb67e22f49cd71e56e0f75aa37cafec3da71defeee4e355dd",
+      "evidenceHash": "9792d1e9b440a2eb392a4513fac79018283e370e846f3c19899e68b89cb984d5",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1191,7 +1241,7 @@
         "propext"
       ],
       "evidenceCount": 605,
-      "evidenceHash": "4a2c44d53c1b43393524602e79171b13642edd140d54ef6241833c3368a0d5b6",
+      "evidenceHash": "de97da8c01902e6bba5daa5ae6d9f7c9acd0810f8c72a9f01da982f82bf09cdf",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1224,7 +1274,7 @@
         "propext"
       ],
       "evidenceCount": 613,
-      "evidenceHash": "50e8bebb99f0268722a1454ecdbf4eb920aef407a2932a64da436069e62c6f25",
+      "evidenceHash": "4c3fec1694b175c9eb91166a3e61f8b133e72a681c3bb26ee7512cf43b00986c",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1257,7 +1307,7 @@
         "propext"
       ],
       "evidenceCount": 372,
-      "evidenceHash": "4aa4b61880da048b101ee63048b458bb648aa89550e054790a169d171896d076",
+      "evidenceHash": "3940e46b8f405e65968bf8c3276c278eab6a17c0fb03fc4b7329a39d97984072",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1292,7 +1342,7 @@
         "propext"
       ],
       "evidenceCount": 381,
-      "evidenceHash": "e3f32843c1ecaca43182342474c1d7dd205d76d22ce8f527e71a6a2d12f37391",
+      "evidenceHash": "c1518e47e1e2c8f4c436bb55794c6c37290286d8e706a81e460cf5c64db8cb2b",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1326,7 +1376,7 @@
         "propext"
       ],
       "evidenceCount": 192,
-      "evidenceHash": "58b5c3c8e8716a9c2541e9e20828ddbc1e5f63f15724364f78bb4a4a4c882d41",
+      "evidenceHash": "66386390e683d99f8d8dbd1029281e97c5a8ba62b70bdc02ba2eef0ed0cd6d04",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1363,7 +1413,7 @@
         "propext"
       ],
       "evidenceCount": 578,
-      "evidenceHash": "dd4e4cced0c5072670cac23f3d733b3a8c416f8216105fd10beade627f0ab48d",
+      "evidenceHash": "f19315ff06a3424e0b8f22fedb4fb27e33cbd0de9d50f2206f331b2be58988a1",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1404,7 +1454,7 @@
         "propext"
       ],
       "evidenceCount": 106,
-      "evidenceHash": "2e3f9b8ca2f9fa6ae5568257725f1fb1ce594ee659fd557e36d5ffb729f89fac",
+      "evidenceHash": "4acd462a920407fec1214cf978a77ef75742a38ae1f13e542d4b380e2db86e8f",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1439,7 +1489,7 @@
         "propext"
       ],
       "evidenceCount": 751,
-      "evidenceHash": "e1a5f07e026f01cac76c115f010a5cbd03004754377a093188e90057ec5da126",
+      "evidenceHash": "a0e9d8e1ac9f4a226accd7685a77770e2b7ed05b469ec66aa12d7a598aaeaa6e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1477,7 +1527,7 @@
         "propext"
       ],
       "evidenceCount": 969,
-      "evidenceHash": "47d0b3bc6d1ccd770ea2eaae05432457bcb14c781f4ce5f260e730936fea1b5d",
+      "evidenceHash": "4aa624ef94ad54a880cf4d4f737e59bd5570a2c15798b14c36576289bdbb55d3",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1524,7 +1574,7 @@
         "propext"
       ],
       "evidenceCount": 101,
-      "evidenceHash": "3b821d0c88ecb4b1d8c082c6bb0f911d2831bca11402d8c3c94acd27dc0a7eef",
+      "evidenceHash": "480899e2c9269e903e608f16354a6b67f791d0aad9da7ae30121b7549a29df39",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1559,7 +1609,7 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "512f69240241dad74a5d389e8e16828ab2548e4974da2c01b02c4afe80d1bd4f",
+      "evidenceHash": "17142dfaa8ebffe54e175e51bc1496cf79d7e15761d9e24f0589454dfe66fefa",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1594,7 +1644,7 @@
         "propext"
       ],
       "evidenceCount": 562,
-      "evidenceHash": "92691b0133e3e2e43839d5d5c094494afaf2a99def3a28c2dce7eab3ae165837",
+      "evidenceHash": "84d61f58b469800246acff9accc733e04261094a35e6f525902640585b90ed3d",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1631,7 +1681,7 @@
         "propext"
       ],
       "evidenceCount": 924,
-      "evidenceHash": "f0adb21f5c41f7e24ab103de7109b9f2f83cdcd8cfa8611d40ee995d82a07d98",
+      "evidenceHash": "3f5bb50b58039b49764c932f12c26b888c8db414af37b5013d64d22aa66f6b2b",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1659,6 +1709,153 @@
         "caller"
       ]
     },
+    "HASH-05": {
+      "area": "Primitives",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 81,
+      "evidenceHash": "b5896ba576c81a119ade41b825d21e1e179772bcd22d889543aa889bcbfe0750",
+      "formal": "definition",
+      "history": [],
+      "human": "pending",
+      "implementation": "fixtures",
+      "limit": "Review this transcription against the linked standard. Only the bounded operations needed here are covered. There is no general output stream, multi-chunk input or claim about cryptographic strength.",
+      "meaning": "The direct definition uses Lean’s prelude and streams the remaining bytes. It uses seven rounds, four column and four diagonal operations per round, and 32-bit wrapping additions. It returns the first 32 bytes of an output block. Keyed input requires exactly 32 key bytes. Inputs, contexts and material are each limited to 1,024 bytes.",
+      "meaningHash": "f69b9f2822a256cd9765d7321b6285a669e90cb637bef658f6216ad1c5d12d93",
+      "question": "Do the direct rounds, byte order, flags, final block and counter match the intended part of the BLAKE3 standard?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "Blake3Chunk.keyed",
+        "Blake3Chunk.derive",
+        "Blake3Chunk.stream",
+        "Blake3Chunk.block",
+        "Blake3Chunk.load",
+        "Blake3Chunk.write",
+        "Blake3Chunk.compress",
+        "Blake3Chunk.initial",
+        "Blake3Chunk.iv",
+        "Blake3Chunk.rounds",
+        "Blake3Chunk.permute",
+        "Blake3Chunk.round",
+        "Blake3Chunk.g"
+      ],
+      "semanticCount": 53,
+      "title": "A separate BLAKE3 specification",
+      "trust": [
+        "hash",
+        "testing"
+      ]
+    },
+    "HASH-06": {
+      "area": "Hashing",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 264,
+      "evidenceHash": "2659153f7c0f7d0e90453372691567a5236a9837afd7d6e77cc32099a5db4fd6",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "kernel",
+      "limit": "This theorem begins with a padded block. It does not prove that a production trace or compact proof enforces the modeled gates.",
+      "meaning": "Pair two scheduled half-steps into one G, match each round, permute message words and repeat seven times. The gate condition including exactly 336 carry words holds precisely for the prescribed carries and the eight direct output words. This applies to arbitrary input words.",
+      "meaningHash": "926299eb4d442b5c76d0014d5e576cfa071cfb811f698d261186cdcbee4bdc9d",
+      "question": "Do the modeled wire equations force exactly the direct compressor output for every padded input?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "Blake3Agreement.gates",
+        "Blake3Agreement.compression",
+        "Blake3Agreement.pair",
+        "Blake3Agreement.round",
+        "Blake3Agreement.permute",
+        "Blake3Agreement.rounds",
+        "Blake3Agreement.init"
+      ],
+      "semanticCount": 136,
+      "title": "From carry gates to the direct rounds",
+      "trust": [
+        "hash"
+      ]
+    },
+    "HASH-07": {
+      "area": "Primitives",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 217,
+      "evidenceHash": "b85889d5e01a3cbb5fb7b4732d96ce32e9705d8f6aac9e43db9b4710883ca0b5",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "fixtures",
+      "limit": "The application’s total internal functions have no length guard of their own. Check the caller lemmas for the actual domain. The direct specification covers only the first half of a requested output block.",
+      "meaning": "The byte loaders, serializers and two block traversals agree. The direct algorithm returns the application result exactly in its stated domain and returns no result outside it. The largest allowed offset still fits a BLAKE3 output of length below 2^64. An empty input has one final block. A positive multiple of 64 ends with a full block.",
+      "meaningHash": "0bf731415fe7bc1d633c07e61db168e14ed536e81ef35e3a4fd0c2957ed88cbc",
+      "question": "Do preloading and indexing the message and streaming it block by block produce the same bytes?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "Blake3Agreement.keyed",
+        "Blake3Agreement.keyed_zero",
+        "Blake3Agreement.derive",
+        "Blake3Agreement.window",
+        "Blake3Agreement.chunk",
+        "Blake3Agreement.block",
+        "Blake3Agreement.load",
+        "Blake3Agreement.write"
+      ],
+      "semanticCount": 126,
+      "title": "From byte strings to BLAKE3 windows",
+      "trust": [
+        "hash",
+        "testing"
+      ]
+    },
+    "HASH-08": {
+      "area": "Hashing",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 838,
+      "evidenceHash": "a0f9fdb94c1643e86baf2bcbf218a5d39b2232317f587d55169b9f5186dd0293",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "kernel",
+      "limit": "This evaluator shares the Lean request plan and the non-hash logic. The result leaves the compact certificate, the production verifier and cryptographic security open.",
+      "meaning": "Each vote, roster, signature and mathematical signing primitive has a checked equation for its input lengths and counter. Replacing the compressor of an adaptive plan with the direct rounds gives the same ordered answers and decision. Every accepted disclosed vote has exactly those rows, including their determined carries.",
+      "meaningHash": "a86f011834c4b129f31a25e4f3b4a20ba640e5deb2cc36a24ab47e2689f41f33",
+      "question": "Does the application stay in the specified domain and get the same answers from the direct BLAKE3 compressor?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "Blake3Application.flat",
+        "Blake3Application.valid",
+        "Blake3Application.run",
+        "Blake3Application.answer",
+        "Blake3Application.checks",
+        "Blake3Application.identity",
+        "Blake3Application.message",
+        "Blake3Application.leaf",
+        "Blake3Application.branch",
+        "Blake3Application.tweak",
+        "Blake3Application.messageHash",
+        "Blake3Application.prf",
+        "Blake3Application.salt"
+      ],
+      "semanticCount": 469,
+      "title": "All hash calls of a disclosed vote",
+      "trust": [
+        "hash",
+        "signature"
+      ]
+    },
     "IMP-01": {
       "area": "Implementation",
       "axioms": [
@@ -1667,7 +1864,7 @@
         "propext"
       ],
       "evidenceCount": 746,
-      "evidenceHash": "b52a7715100b649b4eb9843f0cf055faf27b2a08c06d1c4d08fdd4bab7173fcf",
+      "evidenceHash": "48ecb83cb94f84ca41ef32260aede4f5b959a6a844b8025d05e96eff98c40ec2",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1702,7 +1899,7 @@
         "propext"
       ],
       "evidenceCount": 96,
-      "evidenceHash": "39a98e65c3406ade5c1fa9042066e70770e34fb363eb8f29bc5038f37223c0ca",
+      "evidenceHash": "93bc8b38af0e34868298ebd3f3245e3b7d401643f1378af8cc93e81b3f5d0a38",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1733,7 +1930,7 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "39693e9d746abd521775e86dd05231807194e0e803a69158fa9ee7f2b0b3f267",
+      "evidenceHash": "06975d302635d4a213b705da3f76ea2e94e1c75a0be590e77d373eb5bf1d683a",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1766,7 +1963,7 @@
         "propext"
       ],
       "evidenceCount": 121,
-      "evidenceHash": "fd44b8d0dcf148ccb1722a56a098ae5d8f5083a7fb1ecf9f8b03b97e636da2f0",
+      "evidenceHash": "94f0c515de8c3c6afaba3d36fec0897066cd6a2803a20d00ce3cdd6a124cfe4e",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1805,7 +2002,7 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "c61dccddbcbb0ec45c4cf0473d798a58886ad7707e360cc50d13cd0802aacad5",
+      "evidenceHash": "ce5d8413b66edd935682fa7fc38e42374232a19f2304aefc56dab4ae8ece0fba",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1843,7 +2040,7 @@
         "propext"
       ],
       "evidenceCount": 369,
-      "evidenceHash": "dc6b258abfeb2f6c941bcfc4af9160663c70d63c69add39616df579f6534d65d",
+      "evidenceHash": "a7677cce709dc8ee3a65946f248f5b4f0e8e9f7c5d1c104c8a3ae5fb1d4e798c",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1877,7 +2074,7 @@
         "propext"
       ],
       "evidenceCount": 449,
-      "evidenceHash": "c8c27239e0c5ad35546f91326c337fca5bc281d2c380641516956d65ac695a84",
+      "evidenceHash": "59f312c16f07bb96d0b2b6b882725094f347933e565112c6eba9dcf364a86c4f",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1916,7 +2113,7 @@
         "propext"
       ],
       "evidenceCount": 442,
-      "evidenceHash": "98aaf0504ff69e706095dd70d2e006591852b91961ea734e7bb2945fa0192d10",
+      "evidenceHash": "69bb6775455c4a01dedf04d0efb6ac44ba28ada9585546cd8342494a777c9bff",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1950,7 +2147,7 @@
         "propext"
       ],
       "evidenceCount": 448,
-      "evidenceHash": "29a4d07a86f60bfce4e2b544d7fea9a7bab8323874ca1020601ce8c1158fa069",
+      "evidenceHash": "e2f8ac2f3d286893cd14aaf08041ee046f92ae5c2510fab03664b388b5256984",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1986,7 +2183,7 @@
         "propext"
       ],
       "evidenceCount": 406,
-      "evidenceHash": "e7920ce3fa37d31254d3c50b5eaa3b35b95641160c6c9c13abf37e18c1c7aba5",
+      "evidenceHash": "53975fed107ef5d463434d93efbb69b3b74b11a67f199c23c39973947670272b",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2019,7 +2216,7 @@
         "propext"
       ],
       "evidenceCount": 447,
-      "evidenceHash": "a74a1b429f9800f70931e3db100cbcd7fcebd9e6b364d552ae16195313f5ea4f",
+      "evidenceHash": "8844db8cdc8b8d9e2658481934b6a49d0622588a8671be0f09d3eb380ba06520",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2057,7 +2254,7 @@
         "propext"
       ],
       "evidenceCount": 486,
-      "evidenceHash": "d39b77617a9ff90c264a418ea73d023172cddfcfe80697789556b1beed25cab7",
+      "evidenceHash": "0a6c709d7a53cbe3d7faf04ab4e4cce3b680daf232592b481e1498e58c3209fd",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2093,7 +2290,7 @@
         "propext"
       ],
       "evidenceCount": 507,
-      "evidenceHash": "64def83474384c1f71f1006cad6c65a653395f89f0e576f82f6f9d2973b9496f",
+      "evidenceHash": "f4e96cc791133d83e4bbaa2470f7811533013c5fe0cdc5f51a9c20c9a3d0768f",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2139,7 +2336,7 @@
         "propext"
       ],
       "evidenceCount": 156,
-      "evidenceHash": "365d3673c7b19260bf39b3610c54ceaa14ec888edc65df62dd7ef4ea60507844",
+      "evidenceHash": "5f91f4d68a0b17089953de9462ed0bd5720f998413b4c69d4b582be5c377e9ae",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2174,7 +2371,7 @@
         "propext"
       ],
       "evidenceCount": 328,
-      "evidenceHash": "67fae7268f8ef5cc1c6c4a778ffb83667d1da335d7add3af52b45d072e63a7a0",
+      "evidenceHash": "ddceb6d6f18d780a1dacc84f1015d149aaf06a405eeb64a259992ce9e278fc29",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2223,7 +2420,7 @@
         "propext"
       ],
       "evidenceCount": 498,
-      "evidenceHash": "e75a249f8001150c73f7ab83e6bd2fc605d1907139b245bda27b17b546f6daca",
+      "evidenceHash": "ab5406103c2e959031814b7ad7d4ef329e398d62fb40be1cd25da2de6b93050d",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2256,6 +2453,47 @@
         "signature"
       ]
     },
+    "SIG-04": {
+      "area": "Primitives",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 110,
+      "evidenceHash": "4c42d55abb879bb23cc5603e418f4469d1b797569aa5579dd0149a53af015011",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "fixtures",
+      "limit": "This statement concerns the mathematical encoding of the chain counts. It does not establish signature security or production correspondence. The 43 positive comparisons and 301 rejected variants are execution tests.",
+      "meaning": "Read two little-endian words and check the four ranks using increasing positions among still-available chains. The sets have 23, 14, 12 and 9 members. Six positions remain. The unique matching sequence gives exactly the verifier’s counts. It determines the input node. Two comparable sequences must encode the same node.",
+      "meaningHash": "c3766197165f6866aed99097d9f5281b99ca8a03789f558d29e6687f746bb1ec",
+      "question": "Do the four bit fields select exactly the chain positions required by the signature profile?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "WotsAgreement.matches_iff",
+        "WotsPlacement.Matches",
+        "WotsPlacement.stage",
+        "WotsPlacement.value",
+        "WotsPlacement.positions",
+        "WotsPlacement.fields",
+        "WotsPlacement.readWord",
+        "WotsPlacement.check_iff",
+        "WotsAgreement.fields_eq",
+        "WotsAgreement.increasing",
+        "WotsAgreement.unique",
+        "WotsAgreement.counts_iff",
+        "WotsAgreement.node_unique",
+        "WotsAgreement.antichain"
+      ],
+      "semanticCount": 30,
+      "title": "The 64 WOTS-MT chain lengths",
+      "trust": [
+        "signature",
+        "testing"
+      ]
+    },
     "THR-01": {
       "area": "Security",
       "axioms": [
@@ -2264,7 +2502,7 @@
         "propext"
       ],
       "evidenceCount": 435,
-      "evidenceHash": "95e8fce2fa869ef436b64dd81df9fbb58d5e625a5c4b579646db7e2ebac0fa59",
+      "evidenceHash": "475ade74b215e1c5f4e5d8527711f48f6c830d7c9aeec04da766ceb872eb460f",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2297,7 +2535,7 @@
         "propext"
       ],
       "evidenceCount": 441,
-      "evidenceHash": "7b9969273e93f9f2954e68ea16584b37ffe6f3d53cc85b28df87a13d7975fbf3",
+      "evidenceHash": "aff6c8f057fe43b075e6500b77982dd0e2780af22a1a8c1cc83038ce39a3bce6",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2330,7 +2568,7 @@
         "propext"
       ],
       "evidenceCount": 480,
-      "evidenceHash": "9ec1efa8f2134835992da6676ebd1ccd4a1c939dc3890a453e7c8b9ef56dca54",
+      "evidenceHash": "508f51008abe5ddcc536ee073373bd80c5aeb8c53676fb61c4feec80768fc162",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2367,7 +2605,7 @@
         "propext"
       ],
       "evidenceCount": 511,
-      "evidenceHash": "d7be4e2fbaa55f1c01b1f25d4b6af9876e3c6920dfcd3826232b680d3ad13270",
+      "evidenceHash": "8e1aaa8ea3d3c496ae71d6ff5458f0cfd534be454515c00f091cdec1a1331a7f",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2404,7 +2642,7 @@
         "propext"
       ],
       "evidenceCount": 614,
-      "evidenceHash": "751a7942ae3743f081306aeed5ed5b1a04ca4eac7b0ec2c3de6e20fb6cd5c94f",
+      "evidenceHash": "3bb0a3689711e00c830720fb4ca5587d68d31857587158469968174db4bd378c",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2448,7 +2686,7 @@
         "propext"
       ],
       "evidenceCount": 557,
-      "evidenceHash": "372dd67105f0e354671fb230548b6ddbae806466d5f12693c75e02f392e4f8c2",
+      "evidenceHash": "9561af36911ba8de5c017731638542384eb7c99ff2c413d15494f34c25bbd486",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2488,7 +2726,7 @@
         "propext"
       ],
       "evidenceCount": 594,
-      "evidenceHash": "198defa8d34ef5f20cc2848054c1d7be933e38cf1520c3a40a6347997828a9b5",
+      "evidenceHash": "24c60a2eb8dd72fe2de92fc6d5f22b799aa3b830689518d6eba2ea6dcae024f1",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2536,7 +2774,7 @@
         "propext"
       ],
       "evidenceCount": 861,
-      "evidenceHash": "e6e09cd8d7e5f270c29ad6391df762d8b459f6599ffdfcf771192746e9cddc89",
+      "evidenceHash": "42127cec21e25b8ad22676a589f42a34b3c1cacf34f41db65d5b246f2f0a6b45",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2574,7 +2812,7 @@
         "propext"
       ],
       "evidenceCount": 304,
-      "evidenceHash": "09bae22fec0da887b7873d36d078c6986e7912c62d436cdeee8837fbbeda3daa",
+      "evidenceHash": "ac7ebd91d1d5a66575c27af8264ba4863bb4507a1dac90791dbce98977e67c38",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2606,7 +2844,7 @@
         "propext"
       ],
       "evidenceCount": 405,
-      "evidenceHash": "529ad0743b1c7a6296ba70d3cb9a2a56d9f4cd4900eb7eb2e830a3a2c59301b3",
+      "evidenceHash": "6d9d413edc5fd4ae395517176fca7d91b307cca67f992dcaa7176486be73a8d4",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2637,36 +2875,36 @@
   },
   "people": [],
   "scope": "Flat only. Recursion excluded.",
-  "source": "f3ca851db979ef5ecfc0df4ebc0c29adbe124be2",
+  "source": "c384cc65a13af6b8cdae73b1e217a8b976600363",
   "summary": {
     "coverage": {
       "adapt": 1046,
-      "compiler": 20,
-      "evidence": 932,
+      "compiler": 23,
+      "evidence": 1033,
       "historical": 412,
-      "meaning": 740,
-      "reuse": 878,
-      "review": 340,
-      "support": 839
+      "meaning": 795,
+      "reuse": 876,
+      "review": 395,
+      "support": 866
     },
-    "distinct": 5207,
+    "distinct": 5446,
     "formal": {
       "conditional": 11,
-      "definition": 8,
+      "definition": 9,
       "open": 10,
-      "proved": 14
+      "proved": 18
     },
     "human": {
-      "pending": 43
+      "pending": 48
     },
     "kinds": {
       "ctor": 119,
-      "def": 1943,
+      "def": 1987,
       "inductive": 90,
       "recursor": 90,
-      "theorem": 2965
+      "theorem": 3160
     },
-    "modules": 85
+    "modules": 90
   },
   "trust": {
     "caller": "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice.",

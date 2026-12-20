@@ -94,6 +94,16 @@ The independent Lean function returns `none` or `some offset`. The extracted Rus
 
 The application uses standard BLAKE3 with 32-byte results, using its key derivation, keyed hashing and extendable output modes. The Lean model covers the bounded inputs needed here. See the [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/ac784c9f22a48327782f042ec2f4d8126b3b1744/blake3.tex#L200-L468) and the [pinned signature specification](https://github.com/ShieldedLabs/blincs-paper/blob/9823330ce6b0c512a507ab623e3b73f7960134cb/BLINCS_SPEC.tex).
 
+## What the BLAKE3 proof covers
+
+Start with `Blake3Chunk`. Its only library is Lean’s prelude. Its keyed operation takes a 32-byte key, up to 1,024 input bytes and a counter `t`. It returns the 32 bytes at offset `64t`. The bound `t < 2^58` puts the end of that window below `2^64`. Key derivation uses the standard initial words, mode 32 for the context and mode 64 for the material. Both inputs must fit a single chunk. Both operations reject inputs outside these bounds.
+
+The direct definition consumes 64 bytes at a time while more than 64 remain. It always has a final block, even for empty input. A positive multiple of 64 uses a full final block. The first and last flags can apply to the same block. Every non-final block uses chunk number zero. Only the final compression uses the requested output counter and the root flag.
+
+Compare the calculation in `ApplicationHash`, which indexes a block list and executes two half-steps per mixing operation. `Blake3Agreement.gates` relates the 336 carry words and the wire equations to the direct seven-round calculation for every padded input. `Blake3Agreement.keyed` and `Blake3Agreement.derive` connect both byte algorithms, including little-endian loads, serialization and final-block handling. Both implementations also run against the [published BLAKE3 test vectors](https://github.com/BLAKE3-team/BLAKE3/blob/3d2992d47ca48a023da9f20dd458d1dadc3ab895/test_vectors/test_vectors.json).
+
+`Blake3Application` proves the bounds for each kind of call in the vote, roster, verification and mathematical signing definitions. Its `flat` theorem replaces answers to every requested compression with the direct calculation. The requests and non-hash operations are still shared. Review the transcription against the standard. Agreement alone supplies no cryptographic assumption or proof of the production implementation.
+
 ## The vote and the key
 
 The first 76 bytes of the statement are the encoded vote. Derive the vote identity with the identity context below. Then use that 32-byte result as the BLAKE3 key and the complete 48-byte verification key as input. The result is the 32-byte message verified by BLINCS. The roster length, commitment and signer bitmap are public certificate data. They are outside this signed message.
@@ -128,6 +138,25 @@ Bytes             Meaning
 The first message-digest call uses the public seed and the salt to derive a message key. Hash the 32-byte application message under this key. The third call finalises that result with the public seed in a distinct domain. Read the digest as a little-endian integer. Bits `[0, 176)` select 16 FORS indices of 11 bits apiece. Bits `[176, 206)` select the 30-bit hypertree position. The high 50 bits do not enter either selection. Verify the disclosures, fold the 16 roots, complete each layer's chains, fold their endpoints, and follow the binary authentication path. The last node must equal the root in the public key. A tweaked call uses keyed BLAKE3 at byte offset `64t`, where `t` is the encoded counter. It takes the specified 16 or 32 bytes within the first half of that output block.
 
 Honest signing correctness is a separate theorem. For any modeled key material, signing randomness and 32-byte application message, verifying the constructed signature recovers the generated public root. This functional statement neither assumes nor proves unforgeability. Test fixtures use public deterministic material and are unsuitable for validator credentials.
+
+## Which chains do the 89 steps belong to?
+
+Every WOTS-MT layer has 64 chains. Each chain has four steps in total. Its digit is the number the verifier still has to perform, from zero to four. A total of 89 leaves many possible assignments. `WotsPlacement.Matches` checks the assignment from a 16-byte input without running the greedy decoder.
+
+Read the bytes as two little-endian 64-bit words. Number the bits of the combined value from zero, least significant first. At each stage, take the positions of the indicated digit in the remaining list, numbered from zero. The positions must have the stated count. For increasing positions `p₀, p₁, …`, sum `choose(pⱼ, j+1)`. It must equal the unsigned value of that stage’s bit field. Delete those positions, preserving order.
+
+```
+Digit   Bit interval   Chains available   Positions selected
+0       [0, 57)                  64                    23
+1       [57, 92)                 41                    14
+2       [92, 116)                27                    12
+3       [116, 128)               15                     9
+4       remaining                 6                     6
+```
+
+An all-zero input gives 23 zeros, 14 ones, 12 twos, 9 threes and 6 fours in that order. Rotating those digits keeps the 89-step total but fails the position check. The second field uses seven bits of the first word and 28 of the second. `WotsAgreement.fields_eq` covers this boundary.
+
+The unique matching list is exactly the verifier’s schedule. All sixteen input bytes can be recovered from the list. Two schedules with one at least as large on every chain must therefore encode the same input, since their sums agree. These are facts about positions and counts. Signature authenticity needs its own argument.
 
 ## Why the application counts 561 calls
 

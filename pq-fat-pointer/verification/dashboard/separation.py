@@ -17,6 +17,17 @@ RUST_PROOF = SHARED | PILOT | {"Admission", "Pilot", "Pilot.Header", "Pilot.Read
 APPLICATION = {"ApplicationHash", "Compression", "FlatApplication", "FlatStatement",
                "RosterSpec", "SignatureLayout", "SignatureSpec", "Unrank", "Wots"}
 MATH = {"Init", "Mathlib", "Clean"}
+DIRECT = {"Blake3Chunk"}
+INDEXED = {"ApplicationHash", "Compression"}
+# The proof of the second half of G uses Batteries.Data.Vector.Lemmas.
+# Both executable algorithms below remain limited to Init.
+HASH_PROOF = DIRECT | INDEXED | {"Blake3Agreement", "Blake3"}
+HASH_LIBRARY = {"Init", "Mathlib", "Batteries"}
+HASH_LINKS = {
+    "Blake3Agreement.keyed": ("Blake3Chunk.keyed", "ApplicationHash.xof"),
+    "Blake3Agreement.derive": ("Blake3Chunk.derive", "ApplicationHash.derive"),
+    "Blake3Agreement.gates": ("Blake3Chunk.compress", "FatPointer.Blake3.wires"),
+}
 
 # Allowed local modules and namespaces of directly referenced imported Lean
 # declarations. Imported library internals remain pinned external dependencies.
@@ -27,6 +38,18 @@ SCOPE = {
     "RosterReference.check_iff": ("Lean correctness proof", REFERENCE_PROOF, MATH),
     "Admission.rust_bytes": ("Rust correctness proof", RUST_PROOF, MATH | {"Aeneas"}),
     "Admission.agree": ("Agreement theorem", REFERENCE_PROOF | RUST_PROOF, MATH | {"Aeneas"}),
+    "Blake3Chunk.keyed": ("Direct keyed BLAKE3", DIRECT, {"Init"}),
+    "Blake3Chunk.derive": ("Direct key derivation", DIRECT, {"Init"}),
+    "ApplicationHash.xof": ("Indexed keyed BLAKE3", INDEXED, {"Init"}),
+    "ApplicationHash.derive": ("Indexed key derivation", INDEXED, {"Init"}),
+    "Blake3Agreement.keyed": ("Keyed window agreement", HASH_PROOF, HASH_LIBRARY),
+    "Blake3Agreement.derive": ("Derivation agreement", HASH_PROOF, HASH_LIBRARY),
+    "Blake3Agreement.gates": ("Wire equations and direct compression", HASH_PROOF, HASH_LIBRARY | {"Clean"}),
+    "WotsPlacement.Matches": ("Independent placement equations", {"WotsPlacement"}, {"Init", "Mathlib"}),
+    "FatPointer.Wots.digits": ("Greedy placement decoder", {"Unrank"}, {"Init", "Mathlib"}),
+    "WotsAgreement.matches_iff": ("Uniqueness and decoder agreement",
+                                  {"WotsPlacement", "WotsAgreement", "Unrank", "Wots", "SignatureSpec"},
+                                  {"Init", "Mathlib"}),
     "FlatSpec.ValidFatPointer": ("Application relation", APPLICATION, MATH),
     "FlatSpec.Disclosed.checkArrays": ("Disclosed witness checker", APPLICATION |
         {"DisclosedVote", "FlatWitness", "WitnessEncoding"}, MATH),
@@ -71,4 +94,12 @@ def review(index: Index) -> dict:
     overlap = all_names["RosterReference.check_iff"] & all_names["Admission.rust_bytes"]
     if {index[n]["module"] for n in overlap} - SHARED:
         raise ValueError("A shared proof term is outside the admission specification")
+    for proof, endpoints in HASH_LINKS.items():
+        if not set(endpoints) <= meanings[proof]:
+            raise ValueError(f"{proof} no longer joins the direct and modeled hash definitions")
+    if "Blake3Agreement.compression" not in all_names["Blake3Agreement.gates"] or \
+            "FatPointer.Blake3.wires_iff" not in all_names["Blake3Agreement.gates"]:
+        raise ValueError("The gate proof must use both the wire and compression proofs")
+    if not {"WotsPlacement.Matches", "FatPointer.Wots.digits"} <= meanings["WotsAgreement.matches_iff"]:
+        raise ValueError("Placement agreement needs both the equations and the decoder")
     return {"entries": items, "shared": sorted(overlap)}

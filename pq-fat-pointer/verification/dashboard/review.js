@@ -50,7 +50,7 @@ const read = async path => {
   if (!res.ok) throw Error("Unable to load " + path);
   return res;
 };
-let report, items, names, byName, chunks, indexReady, position, edges, separation;
+let report, items, names, byName, chunks, indexReady, position, edges, separation, decisions;
 const paths = new Map();
 const scopeClasses = {review:"Named for review",meaning:"Type or definition",evidence:"Proof only"};
 const edgeLabels = ["Type","Definition","Proof"];
@@ -104,6 +104,7 @@ function scopeRows(id) {
 let sequence = 0;
 const listState = {
   questions:{q:"",formal:"",area:"",human:"",page:0},
+  examples:{q:"",scope:"",result:"",trace:"",page:0},
   declarations:{q:"",type:"",use:"",module:"",page:0},
   scope:{q:"",type:"",use:"",module:"",page:0,id:""}
 };
@@ -116,6 +117,10 @@ function getIndex() {
     position = new Map(names.map((item,i) => [item[0],i]));
     edges = data.edges;
     separation = data.separation;
+    decisions = data.decisions;
+    const covered = new Set(decisions.flatMap(row=>row.codes));
+    if (items.some(([id,p]) => p.formal==="open" && !covered.has(id)) ||
+        [...covered].some(id=>!report.packets[id])) throw Error("Incomplete design brief.");
     if (position.size!==names.length || edges.length!==names.length ||
         edges.some(groups => groups.length!==3 || groups.some(group=>!group.every(usableIndex)))) {
       throw Error("Invalid declaration graph.");
@@ -194,8 +199,8 @@ function overview() {
       <p class="overline">BLINCS-128 · Design review</p>
       <h1>Flat proof<br>verification</h1>
       <p class="lede">Lean can check the roster, stake and raw signatures behind a vote. Security of the compact proof and correctness of the production verifier remain open.</p>
-      <div class="actions"><a href="#questions" class="button">Review ${items.length} questions</a>
-        <a href="manual/" class="alt-button">Read the manual</a></div>
+      <div class="actions"><a href="#decision" class="button">Start the design review</a>
+        <a href="#questions" class="alt-button">All ${items.length} questions</a></div>
     </div>
     <div class="map">
       <div class="map-title">Which claims hold?</div>
@@ -225,6 +230,28 @@ function overview() {
     <a href="manual/"><b>Technical manual</b><span>Follow the byte layout, signing equations, trust boundaries and review questions.</span></a></div>`;
 }
 
+function decisionPage() {
+  const text = advice=>advice.split("\u0060").map((s,i)=>i%2 ? mono(s) : s);
+  return h`<section class="detail brief">
+    ${heading("M2 · Application and security contract","Design decisions",
+      "Decide what one valid certificate must establish and what the caller must supply. Approval starts work on the proof protocol. It grants no security claim or audit sign-off.")}
+    <p>These ${decisions.length} decisions cover every open goal. Follow the links for the exact Lean statements, assumptions and evidence. The protocol and the full verifier are still open.</p>
+    <p><a href="${reviewFolder}/REVIEW.md">Read the versioned brief</a> ·
+      ${link("questions",null,"All review questions")} · ${link("examples",null,"Test cases")}</p>
+    <ol class="decisions">
+      ${decisions.map(d=>h`<li>
+        <h2>${d.question}</h2>
+        <p>${text(d.recommendation)}</p>
+        <div>${d.codes.map(id=>h`<a href="${route("question",id)}">
+          <b>${id}</b><span>${report.packets[id].title}</span>${state(report.packets[id])}</a>`)}</div>
+      </li>`)}
+    </ol>
+    <div class="note"><h3>Where the decision stops</h3>
+      <p>Recursion is excluded. A protocol proposal requires a separate review of its prover, verifier, encodings, assumptions and costs. Only designated people can record human review of a declaration.</p></div>
+    <div class="next">${link("questions",null,"Review questions","button")}<a href="manual/">Technical manual</a></div>
+  </section>`;
+}
+
 function dropdown(id,title,opts,value) {
   return h`<label class="select"><span>${title}</span><select name="${id}">
     <option value="">All</option>${Object.entries(opts).map(([k,v]) =>
@@ -234,8 +261,55 @@ function dropdown(id,title,opts,value) {
 const sameOptions = keys => Object.fromEntries([...new Set(keys)].sort().map(k => [k,k]));
 const filterMatch = (filter, value) => !filter || filter === value;
 const hasWords = (words,text) => words.every(word => text.toLowerCase().includes(word));
+const caseGroups = {vote:"Raw vote", admission:"Roster admission"};
+const outcomes = {accept:"Valid vote", offset:"Prefix admitted", reject:"Rejected"};
+async function getExamples() {
+  const model = listState.examples;
+  if (model.rows) return;
+  const text = await (await read("examples.tsv")).text();
+  const digest = await hash(text);
+  const c = report.checked;
+  if (!/^[a-f0-9]{64}$/.test(c.examplesDigest) || (digest && digest!==c.examplesDigest)) {
+    throw Error("The individual examples do not match this release. Reload to fetch the current files.");
+  }
+  const lines = text.trimEnd().split("\n");
+  const header = "scope case statement_bytes input_bytes statement_sha256 input_sha256 expected lean rust disclosed_trace";
+  if (lines.shift()!==header.replaceAll(" ","\t") || lines.length!==c.admission[0]+c.raw[0]) {
+    throw Error("Incomplete examples record.");
+  }
+  const rows = lines.map(line=>{
+    const [scope,name,len,size,statement,input,want,lean,rust,trace] = line.split("\t");
+    if (!Object.hasOwn(caseGroups,scope) || want!==lean || want!==rust ||
+        !["yes","no"].includes(trace)) throw Error("Invalid example result.");
+    return {scope,name,len,size,statement,input,want,lean,rust,trace,
+            result:/^[1-9][0-9]*$/.test(want) ? "offset" : want};
+  });
+  model.rows = rows.filter(r=>r.scope==="vote").concat(rows.filter(r=>r.scope==="admission"));
+}
+function examplesTable(rows) {
+  return h`<div class="example-list">${rows.map(r=>{
+    const prefix = r.scope==="admission";
+    const caption = r.result==="offset" ? "Offset "+format(r.want) : outcomes[r.result];
+    const length = prefix ? "Proof bytes" : "Raw witness bytes";
+    const data = prefix ? "Proof SHA-256" : "Witness SHA-256";
+    return h`<details class="example">
+      <summary><span class="example-grid"><b>${r.name}</b><span>${caseGroups[r.scope]}</span>
+        <span>${format(r.size)} B</span><strong>${caption}</strong></span></summary>
+      ${tagValues([["Expected",r.want],["Lean",r.lean],["Rust",r.rust],
+        ["Disclosed hash plan",r.trace==="yes" ? "Compared" : "Outside this case"],
+        ["Statement bytes",format(r.len)],[length,format(r.size)],
+        ["Statement SHA-256",mono(r.statement)],[data,mono(r.input)]])}
+      <p>${prefix ? link("question","ENC-02","Read the admission rule") :
+        link("lean","FlatSpec.Disclosed.checkArrays","See the raw vote checker")} ·
+        <a href="${host}/blob/${report.source}/pq-fat-pointer/verification/${prefix ? "check_admission" : "check_application"}.py">Test generator</a></p>
+    </details>`;
+  })}</div>`;
+}
 function pickRows(list, state) {
   const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (list==="examples") return state.rows.filter(r=>filterMatch(state.scope,r.scope)
+    && filterMatch(state.result,r.result) && filterMatch(state.trace,r.trace)
+    && hasWords(words,[r.name,caseGroups[r.scope],r.want,r.statement,r.input,r.size].join(" ")));
   return list === "questions" ? items.filter(([id,p]) =>
     filterMatch(state.formal,p.formal) && filterMatch(state.area,p.area) && filterMatch(state.human,p.human)
       && hasWords(words, [id,p.title,p.question,p.area,p.meaning,p.limit,...p.roots,...p.trust].join(" ")))
@@ -248,14 +322,22 @@ function listPage(kind) {
   const question = kind === "questions";
   const model = listState[kind];
   const current = pickRows(kind,model).length;
-  const head = kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
+  const cases = kind==="examples";
+  const head = cases ? h`<div class="trail">${link("evidence",null,"Back to replay evidence")}</div>
+    ${heading("Replay evidence","Test cases",
+      "Open a row to compare the expected result, the Lean and Rust answers and both input fingerprints. Roster admission returns a byte offset. Only the raw vote checker reads the signatures.",
+      h`<a class="alt-button" href="examples.tsv" download>Download TSV</a>`)}
+    <p class="subtle">The size shown is the second input, either a raw witness or a proof. The disclosed hash plan ran on ${report.checked.traced} small votes. These comparisons give no verdict on compact proof security.</p>` :
+    kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
     ${heading("Review dependencies · "+model.id,report.packets[model.id].title,
       "Start with the named declarations. Type and definition dependencies contribute to the meaning. Proof-only dependencies also contribute to the checked evidence. Select an entry to see the path from this question.")}</div>` : question ?
     heading("Review register","Review questions",
       "Open goals appear first. Formal status, implementation evidence and human review are tracked separately.") :
     heading("Declaration browser","Lean declarations",
       "Inspect the exact statement, dependencies and source of any declaration. Historical entries are excluded from flat verification.");
-  const extra = question ? [
+  const extra = cases ? [dropdown("scope","Check",caseGroups,model.scope),
+      dropdown("result","Result",outcomes,model.result),dropdown("trace","Disclosed plan",{yes:"Compared",no:"Outside case"},model.trace)]
+    : question ? [
       dropdown("formal","Formal status",statuses,model.formal),
       dropdown("area","Area",sameOptions(items.map(([,p])=>p.area)),model.area),
       dropdown("human","Human review",states,model.human)]
@@ -263,8 +345,8 @@ function listPage(kind) {
        dropdown("use",kind === "scope" ? "Role in "+model.id : "Review role",kind === "scope" ? scopeClasses : classes,model.use),
        dropdown("module","Module",sameOptions(kind==="scope" ? model.rows.map(row=>row[1]) : Object.keys(report.modules)),model.module)];
   return h`${head}<form id="filters" class="filters" role="search">
-    <label class="query"><span>Search ${question ? "questions" : "declarations"}</span>
-      <input type="search" name="q" autocomplete="off" placeholder="${question ? "Question, ID or Lean name" : "Name or module"}" value="${model.q}"></label>
+    <label class="query"><span>Search ${cases ? "cases" : question ? "questions" : "declarations"}</span>
+      <input type="search" name="q" autocomplete="off" placeholder="${cases ? "Case, size or SHA-256" : question ? "Question, ID or Lean name" : "Name or module"}" value="${model.q}"></label>
     ${extra}<button type="button" id="clear" class="small">Reset</button>
   </form>
   <div id="matches" class="summary" role="status">${format(current)} results</div>
@@ -288,7 +370,7 @@ function enableList(kind) {
     const first = model.page * perPage;
     const batch = rows.slice(first,first+perPage);
     matches.textContent = rows.length ? (pages > 1 ? format(first+1) + "–" + format(first+batch.length) + " of " : "") + format(rows.length)
-      + (question ? " questions" : " declarations") : "No results";
+      + (kind==="examples" ? " cases" : question ? " questions" : " declarations") : "No results";
     if (!batch.length) {
       put(results,h`<div class="empty">No items match these filters. <button type="button" data-reset>Clear filters</button></div>`);
       return;
@@ -299,7 +381,7 @@ function enableList(kind) {
       <button type="button" data-dir="1" ${model.page === pages-1 && "disabled"}>Next</button></div>` : "";
     const info = !question && model.module ? report.modules[model.module] : null;
     put(results,h`${info && h`<p class="module-detail"><b>${sourceLink(model.module)}</b> · ${info.detail}</p>`}
-      ${bar}${question ? openList(batch) : declarationTable(batch,model.id)}${bar}`);
+      ${bar}${kind==="examples" ? examplesTable(batch) : question ? openList(batch) : declarationTable(batch,model.id)}${bar}`);
   }
   function update() {
     Object.assign(model,Object.fromEntries(new FormData(form)),{page:0});
@@ -546,18 +628,31 @@ async function declaration(name,context) {
 function independence() {
   const scope = (part) => h`<p>${format(part.count)} local declarations in ${joinWords(part.modules.map(m=>sourceLink(m)))}.</p>
     <p>${format(part.external)} imported names from ${joinWords(part.libraries.map(mono))}.</p>`;
+  const group = (name) => name.startsWith("FlatSpec.") ? "application"
+    : /^(Blake3Chunk|ApplicationHash|Blake3Agreement)\./.test(name) ? "hash"
+    : /^(WotsPlacement|WotsAgreement|FatPointer\.Wots)\./.test(name) ? "wots" : "roster";
+  const list = (id) => separation.entries.filter(row=>group(row.name)===id).map(row=>h`<details data-origin="${row.name}"><summary>${row.title} · ${format(row.all.count)} local declarations</summary>
+      <p>${declLink(row.name)}</p>
+      <h4>Types and definitions</h4>${scope(row.meaning)}
+      <h4>Including proof dependencies</h4>${scope(row.all)}
+    </details>`);
   return h`<section class="independence">
     <h2>Are the two roster readers independent?</h2>
     <p>The independent Lean algorithm uses its own declarations and Lean’s prelude. The extracted algorithm uses its generated declarations, Aeneas and the prelude. Neither algorithm depends on the other or calls the roster specification.</p>
     <p>Their correctness proofs meet at the same specification. They share ${separation.shared.length} local declarations from <code>FlatRoster</code> and <code>RosterSpec</code>. The agreement proof uses both results.</p>
     <details><summary>Shared declarations in the two proofs</summary>
       ${constants(separation.shared,"Shared proof dependencies")}</details>
-    ${separation.entries.map(row=>h`<details data-origin="${row.name}"><summary>${row.title} · ${format(row.all.count)} local declarations</summary>
-      <p>${declLink(row.name)}</p>
-      <h4>Types and definitions</h4>${scope(row.meaning)}
-      <h4>Including proof dependencies</h4>${scope(row.all)}
-    </details>`)}
-    <p class="subtle">The counts include each named root. The check traces local Lean expressions and records directly referenced imports. It cannot establish independent authorship, validate native code or inspect library internals. The disclosed witness checker shares application definitions. It is outside the two-reader comparison.</p>
+    ${list("roster")}
+    <h2>How do the BLAKE3 definitions compare?</h2>
+    <p>One definition uses the circuit’s word operations and indexes the blocks. A separate definition uses only Lean’s prelude and consumes the remaining bytes in order. The calculations share no local definitions. Their agreement covers the ${link("question","HASH-07","bounded byte operations")} and ${link("question","HASH-06","compression gates")}.</p>
+    ${list("hash")}
+    <h2>How are the chain lengths checked?</h2>
+    <p>One algorithm places digits in 64 chains. The other calculation checks the positions using binomial sums. The two share no local definitions. The ${link("question","SIG-04","placement theorem")} proves that exactly one list works for each 16-byte node.</p>
+    ${list("wots")}
+    <h2>What does the raw checker share?</h2>
+    <p>The disclosed witness checker uses the application’s signature and hash definitions. The result for ${link("question","HASH-08","direct BLAKE3 answers")} shares the same requests. An independent verifier of compact proofs is still an open goal.</p>
+    ${list("application")}
+    <p class="subtle">The counts include each named root. The check traces local Lean expressions and records directly referenced imports. It cannot establish independent authorship, validate native code or inspect library internals.</p>
   </section>`;
 }
 
@@ -585,7 +680,8 @@ function evidence() {
     ["Roster admission",format(c.admission[0])+" cases · "+c.admission[1]+" exact offsets · "+c.admission[2]+" rejections"],
     ["Raw witnesses",c.raw[0]+" cases · "+c.raw[1]+" accepted · "+c.raw[2]+" rejected"],
     ["Full signed votes","Two 1,024-signature batches at heights 10 and 11"],
-    ["Batch layout",c.layouts+" additional rejection cases included in the raw witness tests"],
+    ["Batch layout",c.layouts+" malformed layouts in the raw witness tests · all rejected"],
+    ["WOTS-MT placements",format(c.placements[0])+" comparison rows · "+format(c.placements[1])+" variants rejected"],
     ["Sparse selections",c.sparse[0]+" cases in the raw vote tests · "+c.sparse[1]+" accepted · "+c.sparse[2]+" rejected"],
     ["Complete signing vector",format(c.signing.bytes)+" bytes regenerated by Lean, matched and verified"],
     ["Small witness expansion",c.traced+" decoded cases matched the direct Lean check"],
@@ -604,7 +700,8 @@ function evidence() {
     <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
     <p>Past modules remain visible for context. Historical and recursive results are excluded from flat coverage. A declaration count cannot measure security.</p>
     ${independence()}
-    <h2>Agreement with Rust</h2>${tagValues(data)}
+    <h2>Fixtures and agreement with Rust</h2>${tagValues(data)}
+    <p>${link("examples",null,"Inspect all "+format(c.admission[0]+c.raw[0])+" cases","alt-button")} · <a href="examples.tsv" download>Download TSV</a></p>
     <p>The two full fixtures exercise raw witness checking. The compact proof verifier still needs an independent implementation and a correspondence proof.</p>
     <details><summary>Named Rust agreement tests · ${c.agreement.length}</summary>
       <p>Some inherited tests exercise historical or recursive components. They are regression checks only.</p>
@@ -646,7 +743,7 @@ async function render() {
   const event = ++sequence;
   const [type, part, context] = location.hash.slice(1).split("/");
   const kind = type || "overview";
-  const active = {question:"questions",scope:"questions",lean:"declarations"}[kind] || kind;
+  const active = {question:"questions",scope:"questions",lean:"declarations",examples:"evidence",decision:"questions"}[kind] || kind;
   for (const a of document.querySelectorAll("#sections a")) {
     if (a.hash === "#" + active) a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
@@ -659,6 +756,14 @@ async function render() {
       if (kind==="declarations") await getIndex();
       result=listPage(kind);
       pageTitle=kind==="questions" ? "Review questions" : "Lean declarations";
+    } else if (kind==="decision") {
+      await getIndex();
+      result=decisionPage();
+      pageTitle="Design decisions";
+    } else if (kind==="examples") {
+      await getExamples();
+      result=listPage(kind);
+      pageTitle="Test cases";
     } else if (kind==="scope") {
       await getIndex();
       const rows = scopeRows(key);
@@ -682,7 +787,7 @@ async function render() {
     if (event!==sequence) return;
     title(pageTitle);
     put(root,result);
-    if (["questions","declarations","scope"].includes(kind)) enableList(kind);
+    if (["questions","declarations","scope","examples"].includes(kind)) enableList(kind);
     if (kind==="lean") enableImpact(key);
   } catch(error) {
     if (event!==sequence) return;

@@ -10,8 +10,12 @@ DisclosedVote = "The two input arrays, exact raw batch encoding, decision and re
 FlatExistence = "An honest mathematical witness at every roster size and well-formed vote."
 FlatMasks = "Model actual signatures for arbitrary nonempty selections and prove the exact weighted boundary."
 ApplicationHash = "Single-chunk, domain-separated BLAKE3 input and output conventions."
+Blake3Chunk = "Independent prelude-only definition of BLAKE3 for keyed windows and key derivation."
+Blake3Agreement = "All-input agreement between direct G rounds and compression gates, indexed blocks and streaming bytes."
 SignatureLayout = "Fixed-width signature fields, typed tree addresses, offsets and counters."
 SignatureSpec = "Raw BLINCS-128 signature verification on 32-byte application messages."
+WotsPlacement = "Standalone equations for WOTS-MT chain assignments, using increasing positions."
+WotsAgreement = "The greedy decoder gives the unique chain assignment for each sixteen-byte node."
 
 RosterCommitment = "When two ordered rosters give the same root under an explicit local hash premise."
 SignedQuorum = "Strict threshold, stake bounds, unique keys and intersection for two signed quorums."
@@ -21,6 +25,7 @@ HashTranscript = "Ordered compression requests and uniquely determined disclosed
 ApplicationTrace = "Vote and roster reconstruction from BLAKE3 requests."
 SignatureTrace = "Exactly 561 dependent BLAKE3 calls per complete signature."
 FlatTrace = "Full witness and disclosed constraints agree. No compact protocol is used."
+Blake3Application = "Every application hash call stays in the supported domain. Direct compression reproduces all disclosed responses."
 
 [signing]
 SignatureEncoding = "Encode all signature fields and recover them byte for byte."

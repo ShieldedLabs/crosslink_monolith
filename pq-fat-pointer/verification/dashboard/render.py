@@ -8,12 +8,13 @@ from pathlib import Path
 import shutil
 
 from manual import book
+from register import examples
 from register.__main__ import check, compare_committed_history, serialized
 from register.build import load_inventory, make
 from register.capture import REGISTER, receipt
 from register.core import Index
 from .validate import validate
-from . import checksums, separation, worksheets
+from . import brief, checksums, separation, worksheets
 
 HERE = Path(__file__).resolve().parent
 MAX_CHUNK = 230_000
@@ -33,7 +34,7 @@ def term(row: dict, used: list[str]) -> str:
 
 
 def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_CHUNK,
-                *, boundaries: dict | None = None) -> None:
+                *, boundaries: dict | None = None, decisions: list | None = None) -> None:
     if classification.keys() != index.keys():
         raise ValueError("Every declaration needs a review classification")
     used = defaultdict(list)
@@ -74,7 +75,7 @@ def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_C
                if key in positions and key != entry[0]]
               for field in ("typeDeps", "valueDeps", "proofDeps")] for entry in names]
     (out / "names.json").write_text(pack({"names": names, "chunks": chunks, "edges": edges,
-                                          "separation": boundaries}))
+                                          "separation": boundaries, "decisions": decisions}))
 
 
 def seal_page(out: Path, revision: str = "") -> None:
@@ -95,10 +96,14 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
         shutil.copyfile(HERE / file, out / file)
     (out / "register.json").write_text(serialized(report))
     (out / "surface.tsv").write_text(api)
+    records = (REGISTER / examples.FILE).read_bytes()
+    examples.confirm(records, report["checked"]["examplesDigest"])
+    (out / examples.FILE).write_bytes(records)
     revision = worksheets.review_pin()
     digest = worksheets.produce(out, report, index, revision)
     book.produce(report, index, out / "manual", revision, digest)
-    write_terms(out, index, classification, boundaries=separation.review(index))
+    write_terms(out, index, classification, boundaries=separation.review(index),
+                decisions=brief.decisions(report))
     seal_page(out, revision)
     (out / checksums.FILE).write_bytes(checksums.catalogue(out))
 

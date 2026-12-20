@@ -16,6 +16,12 @@ const folder = fs.realpathSync(process.argv[2]);
 const snaps = process.argv[3];
 const reg = JSON.parse(fs.readFileSync(path.join(folder,"register.json")));
 const questions = Object.keys(reg.packets);
+const boundariesExpected = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).separation.entries
+  .map(row=>row.name).sort();
+for (const must of ["Admission.agree","Blake3Agreement.keyed","Blake3Agreement.derive",
+                    "Blake3Agreement.gates","FlatSpec.ValidFatPointer"]) {
+  assert.ok(boundariesExpected.includes(must), "omitted dependency evidence for "+must);
+}
 const registerHash=createHash("sha256").update(fs.readFileSync(path.join(folder,"register.json"))).digest("hex");
 const sizes = [1380,810,650,390,320];
 const mime = {".html":"text/html; charset=utf-8",".css":"text/css",".js":"application/javascript",
@@ -87,6 +93,11 @@ const server = http.createServer((req,res) => {
     await show("#overview",".map");
     assert.equal(await page.locator(".question").count(),reg.summary.formal.open);
     await page.locator(".actions .button").click();
+    await page.waitForSelector(".decisions");
+    const links=await page.locator(".decisions li a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
+    assert.deepEqual(links,JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).decisions.flatMap(d=>d.codes));
+    for (const key of questions.filter(id=>reg.packets[id].formal==="open")) assert.ok(links.includes(key));
+    await page.locator('.brief .next a[href="#questions"]').click();
     await page.waitForSelector("#filters");
     await allQuestions(questions);
     await page.selectOption("[name=formal]","open");
@@ -220,25 +231,77 @@ const server = http.createServer((req,res) => {
     await page.waitForSelector("#impact-choice");
     assert.equal(await page.inputValue("#impact-choice"),targets.at(-1));
 
+    const caseBytes=fs.readFileSync(path.join(folder,"examples.tsv"));
+    assert.equal(createHash("sha256").update(caseBytes).digest("hex"),reg.checked.examplesDigest);
+    const cases=caseBytes.toString().trimEnd().split("\n").slice(1).map(line=>line.split("\t"));
+    assert.equal(cases.length,reg.checked.admission[0]+reg.checked.raw[0]);
+    await show("#evidence",".independence");
+    await page.click('a[href="#examples"]');
+    await page.waitForSelector(".example");
+    assert.equal(await page.getAttribute("#sections [aria-current]","href"),"#evidence");
+    const visited=[];
+    while (true) {
+      visited.push(...await page.locator(".example").evaluateAll(nodes=>nodes.map(row=>
+        [row.querySelector("span span").textContent,row.querySelector("b").textContent].join(" "))));
+      const next=page.locator("#results [data-dir='1']").first();
+      if (!await next.isEnabled()) break;
+      assert.ok(visited.length<cases.length,"repeated example page");
+      await next.click();
+    }
+    assert.deepEqual(visited.sort(),cases.map(([kind,label])=>
+      (kind==="vote" ? "Raw vote " : "Roster admission ")+label).sort());
+    await page.selectOption("[name=scope]","vote");
+    await page.selectOption("[name=trace]","yes");
+    assert.equal(await page.locator(".example").count(),reg.checked.traced);
+    await page.selectOption("[name=result]","offset");
+    assert.equal(await page.textContent("#matches"),"No results");
+    await page.click("[data-reset]");
+    await page.selectOption("[name=result]","offset");
+    assert.ok((await page.textContent("#matches")).endsWith("of "+reg.checked.admission[1]+" cases"));
+    await page.click("#clear");
+    for (const label of ["h10 full","h11 full","signed fixture","bitmap 101","unused bit 1023"]) {
+      const row=cases.find(c=>c[1]===label);
+      await page.fill("[name=q]",row[5]);
+      const found=page.locator(".example").filter({has:page.getByText(label,{exact:true})});
+      await found.locator("summary").click();
+      const results=await found.locator("dd").allTextContents();
+      assert.deepEqual(results.slice(0,3),row.slice(6,9));
+      assert.deepEqual(results.slice(-2),row.slice(4,6));
+    }
+    await page.click("#clear");
+    const saved=page.waitForEvent("download");
+    await page.locator('a[download][href="examples.tsv"]').click();
+    assert.deepEqual(fs.readFileSync(await (await saved).path()),caseBytes);
     for (const n of sizes) {
       await size(n);
       for (const [route,sel,label] of [
         ["#overview",".map","overview"],
+        ["#decision",".decisions","decision"],
         ["#questions",".questions","questions"],
         ["#question/SEC-02",".evidence-card","knowledge"],
         ["#scope/APP-04",".scope-heading","scope"],
         ["#lean/FlatContract.AuthorisationGoal.endorsements","h1.declaration-name","theorem"],
         ["#declarations",".declaration-rows","declarations"],
+        ["#examples",".example-list","examples"],
         ["#evidence",".detail .note","evidence"]
       ]) {
         await show(route,sel);
+        if (label==="examples") {
+          await page.fill("[name=q]","sparse 1024");
+          const item = page.locator(".example").last();
+          await item.locator("summary").click();
+          await width("expanded example "+n);
+          await page.click("#clear");
+          await page.evaluate(()=>window.scrollTo(0,0));
+        }
         if (label==="theorem") {
           await page.locator("details").last().locator("summary").click();
           await page.waitForSelector(".canonical pre");
         }
         if (label==="evidence") {
           const boundaries=page.locator(".independence [data-origin]");
-          assert.equal(await boundaries.count(),8);
+          assert.deepEqual(await boundaries.evaluateAll(nodes=>nodes.map(b=>b.dataset.origin).sort()),
+                           boundariesExpected);
           for (const box of await boundaries.all()) {
             await box.locator("summary").click();
             const name=await box.getAttribute("data-origin");
@@ -272,7 +335,13 @@ const server = http.createServer((req,res) => {
     await stale.waitForSelector("[role=alert]");
     assert.ok((await stale.textContent("[role=alert]")).includes("match this release"));
     await stale.close();
-    console.log(engine+" "+browser.version()+" verified "+questions.length+" questions, "+checked+" terms, worksheets, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
+    const mixed=await ctx.newPage();
+    await mixed.route("**/examples.tsv",r=>r.fulfill({status:200,body:"unfinished"}));
+    await mixed.goto(address+"#examples");
+    await mixed.waitForSelector("[role=alert]");
+    assert.ok((await mixed.textContent("[role=alert]")).includes("match this release"));
+    await mixed.close();
+    console.log(engine+" "+browser.version()+" verified "+questions.length+" questions, "+checked+" terms, "+cases.length+" cases, worksheets, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
   } finally {
     await browser.close();
   }

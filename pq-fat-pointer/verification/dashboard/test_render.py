@@ -10,7 +10,7 @@ import unittest
 
 from inventory.index import digest
 from .render import pack, render, seal_page, write_terms
-from . import checksums, inspect_lean, separation, worksheets
+from . import brief, checksums, inspect_lean, separation, worksheets
 from .validate import check_page, check_terms, StaticLinks
 
 
@@ -183,6 +183,29 @@ class Explorer(unittest.TestCase):
             page.feed('<section id="title"></section><p id="title">Again</p>')
 
 
+class DecisionBrief(unittest.TestCase):
+    def test_missing_open_goals_and_redirected_links(self):
+        report = {"packets": {"APP-01": {"formal": "open"}}}
+        source = """## Read these questions first
+
+| Decision | Recommendation | Primary review |
+| --- | --- | --- |
+| Meaning? | Decide this. | [APP-01](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/APP-01) |
+
+## How the original Lean results fit
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Review.md"
+            path.write_text(source)
+            self.assertEqual(brief.decisions(report, path)[0]["codes"], ["APP-01"])
+            report["packets"]["APP-02"] = {"formal": "open"}
+            with self.assertRaisesRegex(ValueError, "Open goals missing"):
+                brief.decisions(report, path)
+            path.write_text(source.replace("question/APP-01", "question/APP-02"))
+            with self.assertRaisesRegex(ValueError, "Invalid review decision"):
+                brief.decisions(report, path)
+
+
 class IndependentReaders(unittest.TestCase):
     def setUp(self):
         def row(name, module, *, types=(), proof=(), external=None):
@@ -200,6 +223,19 @@ class IndependentReaders(unittest.TestCase):
                 types=["RosterSpec.Admits", "RosterReference.check"])
         replace("Admission.rust_bytes", "Admission", types=["RosterSpec.Admits", "RustRoster.prefix_len"])
         replace("Admission.agree", "Admission", proof=["Admission.rust_bytes", "RosterReference.check_iff"])
+        replace("Blake3Chunk.compress", "Blake3Chunk")
+        replace("Blake3Chunk.keyed", "Blake3Chunk", types=["Blake3Chunk.compress"])
+        replace("Blake3Chunk.derive", "Blake3Chunk", types=["Blake3Chunk.compress"])
+        replace("FatPointer.Blake3.wires", "Compression")
+        replace("FatPointer.Blake3.wires_iff", "Compression")
+        replace("Blake3Agreement.compression", "Blake3Agreement")
+        for proof, endpoints in separation.HASH_LINKS.items():
+            replace(proof, "Blake3Agreement", types=endpoints)
+        self.index["Blake3Agreement.gates"]["proofDeps"] = [
+            "FatPointer.Blake3.wires_iff", "Blake3Agreement.compression"]
+        replace("FatPointer.Wots.digits", "Unrank")
+        replace("WotsAgreement.matches_iff", "WotsAgreement",
+                types=["WotsPlacement.Matches", "FatPointer.Wots.digits"])
         replace("FlatSpec.ValidFatPointer", "FlatApplication")
         replace("FlatSpec.Disclosed.checkArrays", "DisclosedVote", types=["FlatSpec.ValidFatPointer"])
 
@@ -211,6 +247,32 @@ class IndependentReaders(unittest.TestCase):
     def test_importing_the_rust_model_fails_even_via_a_proof(self):
         self.index["RosterReference.check"]["proofDeps"] = ["RustRoster.prefix_len"]
         with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_placement_equations_cannot_call_the_decoder(self):
+        self.index["WotsPlacement.Matches"]["valueDeps"].append("FatPointer.Wots.digits")
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_direct_hash_must_be_independent_of_the_circuit(self):
+        self.index["Blake3Chunk.compress"]["valueDeps"].append("FatPointer.Blake3.wires")
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_indexed_hash_cannot_reuse_the_new_spec(self):
+        self.index["ApplicationHash.xof"]["valueDeps"].append("Blake3Chunk.compress")
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_gate_agreement_needs_the_wire_proof(self):
+        self.index["Blake3Agreement.gates"]["proofDeps"].remove("FatPointer.Blake3.wires_iff")
+        with self.assertRaisesRegex(ValueError, "wire and compression proofs"):
+            separation.review(self.index)
+
+    def test_hash_agreement_needs_both_definitions_in_the_statement(self):
+        self.index["Blake3Agreement.keyed"]["typeDeps"].remove("ApplicationHash.xof")
+        self.index["Blake3Agreement.keyed"]["proofDeps"].append("ApplicationHash.xof")
+        with self.assertRaisesRegex(ValueError, "direct and modeled hash"):
             separation.review(self.index)
 
     def test_external_aeneas_reference_in_lean_reader(self):

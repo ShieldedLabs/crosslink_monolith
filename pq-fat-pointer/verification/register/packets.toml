@@ -225,6 +225,17 @@ limit = "Routine tests sample paths. A separate full test reconstructs one 6,656
 roots = ["SignatureSpec.Signing.signInternal_success", "SignatureSpec.Signing.keyGen", "SignatureSpec.Signing.signature_correct", "SignatureSpec.Signing.valid_signature", "SignatureSpec.Signing.honest_key", "SignatureSpec.Signing.chain_partition", "SignatureSpec.Signing.chain_correct", "SignatureSpec.Signing.Components.encode", "SignatureSpec.Signing.Components.read_encode", "SignatureSpec.Signing.SignAddress.disjoint", "SignatureSpec.Signing.SignAddress.counter_injective", "SignatureSpec.Signing.SignAddress.counter_bounds", "SignatureSpec.Signing.key_for_seed", "SignatureSpec.Signing.Tree.path_root"]
 trust = ["hash", "signature"]
 
+[packet.SIG-04]
+title = "The 64 WOTS-MT chain lengths"
+area = "Primitives"
+formal = "proved"
+implementation = "fixtures"
+question = "Do the four bit fields select exactly the chain positions required by the signature profile?"
+meaning = "Read two little-endian words and check the four ranks using increasing positions among still-available chains. The sets have 23, 14, 12 and 9 members. Six positions remain. The unique matching sequence gives exactly the verifier’s counts. It determines the input node. Two comparable sequences must encode the same node."
+limit = "This statement concerns the mathematical encoding of the chain counts. It does not establish signature security or production correspondence. The 43 positive comparisons and 301 rejected variants are execution tests."
+roots = ["WotsAgreement.matches_iff", "WotsPlacement.Matches", "WotsPlacement.stage", "WotsPlacement.value", "WotsPlacement.positions", "WotsPlacement.fields", "WotsPlacement.readWord", "WotsPlacement.check_iff", "WotsAgreement.fields_eq", "WotsAgreement.increasing", "WotsAgreement.unique", "WotsAgreement.counts_iff", "WotsAgreement.node_unique", "WotsAgreement.antichain"]
+trust = ["signature", "testing"]
+
 [packet.IMP-01]
 title = "One decision from two independent paths"
 area = "Implementation"
@@ -411,6 +422,50 @@ meaning = "For a fixed witness, an accepting sequence exists exactly when the ap
 limit = "Non-hash operations still evaluate their Lean definitions. The count describes the reference expansion. This result leaves the packed Rust trace, compact proof, transcript and soundness open."
 roots = ["FlatTrace.constraints_iff", "FlatTrace.unique_iff", "FlatTrace.program", "FlatTrace.calls", "FlatTrace.full", "FlatTrace.full_nonempty", "ApplicationTrace.identity_eval", "ApplicationTrace.roster_eval"]
 trust = ["signature", "hash", "caller"]
+
+[packet.HASH-05]
+title = "A separate BLAKE3 specification"
+area = "Primitives"
+formal = "definition"
+implementation = "fixtures"
+question = "Do the direct rounds, byte order, flags, final block and counter match the intended part of the BLAKE3 standard?"
+meaning = "The direct definition uses Lean’s prelude and streams the remaining bytes. It uses seven rounds, four column and four diagonal operations per round, and 32-bit wrapping additions. It returns the first 32 bytes of an output block. Keyed input requires exactly 32 key bytes. Inputs, contexts and material are each limited to 1,024 bytes."
+limit = "Review this transcription against the linked standard. Only the bounded operations needed here are covered. There is no general output stream, multi-chunk input or claim about cryptographic strength."
+roots = ["Blake3Chunk.keyed", "Blake3Chunk.derive", "Blake3Chunk.stream", "Blake3Chunk.block", "Blake3Chunk.load", "Blake3Chunk.write", "Blake3Chunk.compress", "Blake3Chunk.initial", "Blake3Chunk.iv", "Blake3Chunk.rounds", "Blake3Chunk.permute", "Blake3Chunk.round", "Blake3Chunk.g"]
+trust = ["hash", "testing"]
+
+[packet.HASH-06]
+title = "From carry gates to the direct rounds"
+area = "Hashing"
+formal = "proved"
+implementation = "kernel"
+question = "Do the modeled wire equations force exactly the direct compressor output for every padded input?"
+meaning = "Pair two scheduled half-steps into one G, match each round, permute message words and repeat seven times. The gate condition including exactly 336 carry words holds precisely for the prescribed carries and the eight direct output words. This applies to arbitrary input words."
+limit = "This theorem begins with a padded block. It does not prove that a production trace or compact proof enforces the modeled gates."
+roots = ["Blake3Agreement.gates", "Blake3Agreement.compression", "Blake3Agreement.pair", "Blake3Agreement.round", "Blake3Agreement.permute", "Blake3Agreement.rounds", "Blake3Agreement.init"]
+trust = ["hash"]
+
+[packet.HASH-07]
+title = "From byte strings to BLAKE3 windows"
+area = "Primitives"
+formal = "proved"
+implementation = "fixtures"
+question = "Do preloading and indexing the message and streaming it block by block produce the same bytes?"
+meaning = "The byte loaders, serializers and two block traversals agree. The direct algorithm returns the application result exactly in its stated domain and returns no result outside it. The largest allowed offset still fits a BLAKE3 output of length below 2^64. An empty input has one final block. A positive multiple of 64 ends with a full block."
+limit = "The application’s total internal functions have no length guard of their own. Check the caller lemmas for the actual domain. The direct specification covers only the first half of a requested output block."
+roots = ["Blake3Agreement.keyed", "Blake3Agreement.keyed_zero", "Blake3Agreement.derive", "Blake3Agreement.window", "Blake3Agreement.chunk", "Blake3Agreement.block", "Blake3Agreement.load", "Blake3Agreement.write"]
+trust = ["hash", "testing"]
+
+[packet.HASH-08]
+title = "All hash calls of a disclosed vote"
+area = "Hashing"
+formal = "proved"
+implementation = "kernel"
+question = "Does the application stay in the specified domain and get the same answers from the direct BLAKE3 compressor?"
+meaning = "Each vote, roster, signature and mathematical signing primitive has a checked equation for its input lengths and counter. Replacing the compressor of an adaptive plan with the direct rounds gives the same ordered answers and decision. Every accepted disclosed vote has exactly those rows, including their determined carries."
+limit = "This evaluator shares the Lean request plan and the non-hash logic. The result leaves the compact certificate, the production verifier and cryptographic security open."
+roots = ["Blake3Application.flat", "Blake3Application.valid", "Blake3Application.run", "Blake3Application.answer", "Blake3Application.checks", "Blake3Application.identity", "Blake3Application.message", "Blake3Application.leaf", "Blake3Application.branch", "Blake3Application.tweak", "Blake3Application.messageHash", "Blake3Application.prf", "Blake3Application.salt"]
+trust = ["hash", "signature"]
 
 [packet.THR-03]
 title = "Conditional accounting for unauthorised delivery"

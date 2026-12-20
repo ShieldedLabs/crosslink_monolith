@@ -33,13 +33,26 @@ Open a declaration and choose a question in **Review dependencies**. The browser
 
 The [separation check](../dashboard/separation.py) follows names in the local elaborated declarations. It checks type and definition edges, then the additional proof dependencies. The Lean algorithm can refer to the Lean prelude and its own module. The extracted algorithm can refer to its generated module, Aeneas and the prelude. Neither algorithm may depend on the other algorithm or the common roster predicate. Both correctness theorems must mention the same predicate in their statements, and the joint agreement proof must depend on both correctness results.
 
+For BLAKE3, the direct keyed and derivation roots must use only `Blake3Chunk` and the prelude. Their counterparts may use `ApplicationHash`, `Compression` and the prelude. Agreement statements must mention both computations. The gate proof must also use the original wire theorem and the new compression theorem.
+
+Lean may generate a definition’s equation theorem in more than one module. The [exporter](../../formal/DeclarationExport.lean) checks that the generated type and proof match before keeping a shared name. All origins contribute to module locks. To reconstruct the original baseline, keep the first alphabetically sorted owner among the original modules, even when a new one sorts earlier. A new owner cannot hide an excluded module.
+
 The evidence page lists the 33 local declarations shared by the two proofs in the current release. It also shows the local modules and directly referenced external libraries of the application relation and disclosed witness checker. The latter uses specification definitions. This check uses the compiler export, with the same trust assumptions as the register. It cannot establish independent authorship, check a compiler's native output or inspect paths inside third-party libraries.
+
+For WOTS-MT, the sorted position equations in `WotsPlacement` cannot call the greedy implementation in `Unrank` or vice versa. The agreement statement must refer to both.
+
+### Inspect individual executions
+
+Open [Test cases](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#examples) to filter by outcome, stage, size, label, file digest or disclosed plan comparison. The [TSV](examples.tsv) includes the expected result and both observed answers. A positive integer is the admission offset. It carries no implication about proof validity. A raw vote decision instead checks the supplied witness against the statement. The file contains only deterministic case labels, sizes, hashes and outcomes.
+
+The replay writes `admission.tsv` and `vote.tsv` in the work directory only after the subprocess outputs have matched their expected results. The register checks the scopes, sizes, offsets, digests, counts, uniqueness of labels within each scope and agreement with both implementations. Its build fingerprint includes the combined file digest. Re-running or changing a test leaves the semantic hash intact unless it also changes meaning or assumptions.
 
 ## What is locked
 
 | Record | Contents |
 | --- | --- |
 | [baseline.toml](../baseline.toml) | Original 39 modules, declarations digest, proof and public input digests, upstream patches and recorded performance profile. |
+| [examples.tsv](examples.tsv) | Raw bytes are identified by SHA-256. Every recorded row must match a fresh replay. |
 | [modules.toml](modules.toml) | Role and scope of each additional proof module. The baseline classifications are inherited separately. Unclassified and duplicate modules fail the build. |
 | [packets.toml](packets.toml) | Stable question IDs, named roots, explanations, explicit obligations and trust boundaries. Historical or unadapted dependencies cannot enter a current question. |
 | [reviews.toml](reviews.toml) | Owner appointments and chronological human decisions. Only a decision by a designated person can mark a question reviewed. |
