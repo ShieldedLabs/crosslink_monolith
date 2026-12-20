@@ -188,7 +188,7 @@
       ]
     },
     "formal": {
-      "audited": 5128,
+      "audited": 5154,
       "modules": [
         "ApplicationHash",
         "ApplicationHashVectors",
@@ -224,6 +224,7 @@
         "FlatPublic",
         "FlatRefinement",
         "FlatRoster",
+        "FlatRosterComparison",
         "FlatSimulation",
         "FlatStatement",
         "FlatTrace",
@@ -284,9 +285,9 @@
     "format": 1,
     "fresh": "Replay",
     "full": true,
-    "inputs": "5a18ef966f1e0096b64918ac71efd03e14a27d8f978a21baf417d7ff3cfef032",
-    "inventory": "26a08bbc2afe632c7b03a27d236acca2519b9cf88858736babc36c928f2d0ff2",
-    "joint": 20,
+    "inputs": "94a8d46298c3b0dc1acd7bdbea6c877e985e2c40e2c85ad9b18a0672abcbd8a6",
+    "inventory": "6a553472a4139755c0bcd48a6dee5242a1defa43acf8c0c3703dbee9c0b51d47",
+    "joint": 21,
     "kernel": [
       "4.35.0",
       "x86_64-unknown-linux-gnu",
@@ -354,8 +355,153 @@
       145,
       134
     ],
-    "revision": "9e788566aa65141e3f3259f2c2b517eaf4a1d87d",
+    "revision": "6ee83424e04b1c1b21c49df4dc69bba0253d8bb9",
     "rosterTests": 8,
+    "rosters": [
+      {
+        "admitted": true,
+        "matched": true,
+        "mode": "fixed",
+        "name": "empty suffix",
+        "pins": "all 3",
+        "proof": "e738960a026c4297a75ffaf8bf81e71705705478c158af77258fbf5c1a1cd7b0",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 396,
+        "vote": "all 3"
+      },
+      {
+        "admitted": true,
+        "matched": true,
+        "mode": "fixed",
+        "name": "preserved suffix",
+        "pins": "all 3",
+        "proof": "471d4af408dd0b6e76766c0d1ba49f68b642a400705e7472b8a84d1f3f6a3917",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 402,
+        "vote": "all 3"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "fixed",
+        "name": "fixed bitmap",
+        "pins": "all 3",
+        "proof": "92d1ecaf8313d3a09aa7beab2f3c1c6506980f3c64e2518ab49b2185246bf370",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 316,
+        "vote": "bitmap 011"
+      },
+      {
+        "admitted": true,
+        "matched": true,
+        "mode": "submitted",
+        "name": "submitted bitmap",
+        "pins": "all 3",
+        "proof": "92d1ecaf8313d3a09aa7beab2f3c1c6506980f3c64e2518ab49b2185246bf370",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 316,
+        "vote": "bitmap 011"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "fixed",
+        "name": "different order",
+        "pins": "all 3",
+        "proof": "367a6c5459665529f4a489a06c5c7974b94dbcab4882d82c47bcd58789e1108f",
+        "roster": "5b50bd93339d6efad847eb730f3d443f0ebd74c1626d8e28f45a16d84a58ab65",
+        "size": 396,
+        "vote": "all 3"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "fixed",
+        "name": "different stake",
+        "pins": "all 3",
+        "proof": "a9e61d36693475ef530e04656fb320932872030b25df37dee663e57cf477064e",
+        "roster": "1c6daf3078a6f0d7f776038c36f8f3bc7bb47cfff7280b15f98e5cca0f41003e",
+        "size": 396,
+        "vote": "all 3"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "fixed",
+        "name": "exchanged signatures",
+        "pins": "all 3",
+        "proof": "e738960a026c4297a75ffaf8bf81e71705705478c158af77258fbf5c1a1cd7b0",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 396,
+        "vote": "signatures exchanged"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "fixed",
+        "name": "other root",
+        "pins": "wrong commitment",
+        "proof": "e738960a026c4297a75ffaf8bf81e71705705478c158af77258fbf5c1a1cd7b0",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 396,
+        "vote": "wrong commitment"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "submitted",
+        "name": "other vote",
+        "pins": "wrong public vote",
+        "proof": "e738960a026c4297a75ffaf8bf81e71705705478c158af77258fbf5c1a1cd7b0",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 396,
+        "vote": "all 3"
+      },
+      {
+        "admitted": false,
+        "matched": false,
+        "mode": "fixed",
+        "name": "missing hint byte",
+        "pins": "all 3",
+        "proof": "6ce7ff5723211e6ceaf56aa3fb2df6dc3cbebb4b4ebe4b5a3de49d2d344a00fe",
+        "roster": null,
+        "size": 395,
+        "vote": "all 3"
+      },
+      {
+        "admitted": false,
+        "matched": false,
+        "mode": "submitted",
+        "name": "two thirds",
+        "pins": "all 3",
+        "proof": "92d1ecaf8313d3a09aa7beab2f3c1c6506980f3c64e2518ab49b2185246bf370",
+        "roster": null,
+        "size": 316,
+        "vote": "bitmap 101"
+      },
+      {
+        "admitted": true,
+        "matched": false,
+        "mode": "fixed",
+        "name": "partial batch",
+        "pins": "all 3",
+        "proof": "e738960a026c4297a75ffaf8bf81e71705705478c158af77258fbf5c1a1cd7b0",
+        "roster": "c59342891b64881bc461ceab6b7d74a870cb233ac955d6f50ed84f31bcd6341a",
+        "size": 396,
+        "vote": "layout partial count"
+      },
+      {
+        "admitted": true,
+        "matched": true,
+        "mode": "fixed",
+        "name": "signed fixture",
+        "pins": "h10 full",
+        "proof": "86bc414bf592e25933c419ab40a2a4bb2e8533755e798cd3919caec0e9aec47d",
+        "roster": "06f90e188da8944e227fc6d6994e338488bec9283f2276d1d63ba581caf0e5ff",
+        "size": 445680,
+        "vote": "h10 full"
+      }
+    ],
     "screen": [
       389,
       338,
@@ -375,10 +521,10 @@
   },
   "modules": {
     "Admission": {
-      "contents": "f5989bd53bf1c6a65465d6e658b3a00d92c148b6c735ef9ff3922d8fe54200f5",
+      "contents": "fed71cfa30404ca59c5e3ede333806e122176865ebded089afa226777608d4aa",
       "detail": "Joint correctness and agreement of the two admission paths.",
-      "names": "b76df75d2d19d2d83d64266e066e9da1874fb52308f02ce80b158f4ab8f4ea5d",
-      "occurrences": 20,
+      "names": "5cd51d49ac999329d65a0b813bd0245c52868b0f4bb7fd1d0f36657fb7a12751",
+      "occurrences": 21,
       "path": "verification/Admission.lean",
       "role": "admission"
     },
@@ -653,6 +799,14 @@
       "occurrences": 110,
       "path": "formal/FlatRoster.lean",
       "role": "reuse"
+    },
+    "FlatRosterComparison": {
+      "contents": "f066aec9054a67ec4bf556d28a40fb9eca851ff6d7af039760e481cf3faa47f8",
+      "detail": "Literal equality of the proof roster and the membership of a caller-checked, disclosed batch.",
+      "names": "252518da15b7d1f5b23c6800576e42343abbf804c7af7028618f325eb5ba8864",
+      "occurrences": 26,
+      "path": "formal/FlatRosterComparison.lean",
+      "role": "application"
     },
     "FlatSimulation": {
       "contents": "be001cd9e9b180d6760e858b1cfac53b9dc0610184ed89bf578e2d894fd91747",
@@ -1164,7 +1318,7 @@
         "propext"
       ],
       "evidenceCount": 301,
-      "evidenceHash": "1931fd3d76c4cff0d5cccccdb33c08e475f4c19e4750c6ca8fd8b5515c70da95",
+      "evidenceHash": "6a8534d66b25b380822090f77b01b23f9b11d6ce9eafc3812c1e152796b8b360",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1199,7 +1353,7 @@
         "propext"
       ],
       "evidenceCount": 131,
-      "evidenceHash": "8a93e9ff83618e0abe64410557d3224b33fb3ad4e7e9c08c1f0b30497d01c881",
+      "evidenceHash": "9e21a645c375a57220819a8277ef3839b7aca530f0afd6fa5f8909aaee7e263a",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1234,7 +1388,7 @@
         "propext"
       ],
       "evidenceCount": 168,
-      "evidenceHash": "d2283d86b8bf20d3014417d222c71a22df8f010c1cba7b2bca06ad344a0a546a",
+      "evidenceHash": "770d6e740b57cca1f5bc7da99c237d628158a9c071f9c1d1122bbd10595062ad",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1272,7 +1426,7 @@
         "propext"
       ],
       "evidenceCount": 350,
-      "evidenceHash": "e126f10bb44e98bb3365f40ae90746294ee6a49d6144f7a83fa0e756e5a07889",
+      "evidenceHash": "c97aeb006b5d050cac04f32fd9ffdb3798769181845a672698032371b79b6229",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1309,7 +1463,7 @@
         "propext"
       ],
       "evidenceCount": 605,
-      "evidenceHash": "bb54dbdc88e16940aadba1cb85c946db9841d0a143d7b486d669e751b1ad89b7",
+      "evidenceHash": "81ad2721cf7fee35c6e66fcff04bade5798eec9a2d4c0dcaaa73ddb16f60276a",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1342,7 +1496,7 @@
         "propext"
       ],
       "evidenceCount": 613,
-      "evidenceHash": "5d8a7464df0fcbd350cdf61e154e45917fe211a50f3eb65a4e1cd798c3a33443",
+      "evidenceHash": "3456ebc35a7a064c9b9c04c1087b2a9c337cbffcce41e4651fabfe7d31b3fd99",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1375,7 +1529,7 @@
         "propext"
       ],
       "evidenceCount": 372,
-      "evidenceHash": "35047defc2325afb50bac729c85b89227e5f798d7b0fc313bac5f00f97354725",
+      "evidenceHash": "690b48a0086242b9a57a544ba17c9c1ec008ccba08a729f9def1efdef731d10a",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1410,7 +1564,7 @@
         "propext"
       ],
       "evidenceCount": 381,
-      "evidenceHash": "57bf1dbd79ed7d91ef6340af639ae07b8b70f1917965be6bbb4bd9c387278d7c",
+      "evidenceHash": "e7fe02a75c5a006ccc747afedf59dadc14a9b7d5e96b1b4a474042f0d923f1fd",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1444,7 +1598,7 @@
         "propext"
       ],
       "evidenceCount": 192,
-      "evidenceHash": "c2f091cdf15c8bacaef7c84436a8252f56f4be0bfd386383db82a2d13317fc17",
+      "evidenceHash": "98c7a408a65df16c18311fe92f5ed1b38522fb93bb6a90c79dc6455a50be95f3",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1481,7 +1635,7 @@
         "propext"
       ],
       "evidenceCount": 578,
-      "evidenceHash": "ce91a6d28404bcfc563610624c93847643087afad604196e0ffa8aca94cbea3e",
+      "evidenceHash": "8c52fc9ea2d0ec7ddf8f2713422fbb589057607da19c7b42bc6593c461b8012f",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1522,7 +1676,7 @@
         "propext"
       ],
       "evidenceCount": 675,
-      "evidenceHash": "3d86cd65e89e6bc71ba015a3187df0ab207a997d1053ad4da4d529c19fe2fc89",
+      "evidenceHash": "300e450a3dbe4d287f6b49ad7c943a29224ddce163e0c600e61035d1722f5067",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1559,6 +1713,50 @@
         "testing"
       ]
     },
+    "APP-12": {
+      "area": "Application",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 639,
+      "evidenceHash": "dbfb70c96132a6486907eeef7fb3b766cbb8075069f2ac87bf321629071e2c77",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "fixtures",
+      "limit": "This diagnostic needs the batch of raw signatures. It authenticates no hints or remaining proof. Its literal comparison cannot establish how a compact verifier behaves, identify a human or establish that a caller got its root from an authoritative source.",
+      "meaning": "Check the caller’s vote, root, length and bitmap policy. Verify the disclosed signatures, recover their roster and compare its literal bytes with the roster returned by admission. For a fixed statement, success is equivalent to a valid signed batch on precisely these members and the specified decomposition of the rest of the buffer. The proof needs no hypothesis that equal hashes imply equal rosters. A fixed bitmap preserves the complete result when it equals the submitted bitmap and rejects otherwise.",
+      "meaningHash": "5d44b874fd1052fff0878c2ae4ac8de8117852a2fe324fb0ff986744b0847bfd",
+      "question": "If the caller also has a raw batch, can a reviewer establish that every roster member in its proof prefix has exactly the same key and stake?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.RosterComparison.fixed_iff",
+        "FlatContract.RosterComparison.bitmap_policy",
+        "FlatContract.RosterComparison.Aligned",
+        "FlatContract.RosterComparison.readRoster",
+        "FlatContract.RosterComparison.readRoster_iff",
+        "FlatContract.RosterComparison.readRoster_some",
+        "FlatContract.RosterComparison.compareParts",
+        "FlatContract.RosterComparison.compareParts_iff",
+        "FlatContract.RosterComparison.check",
+        "FlatContract.RosterComparison.check_iff",
+        "FlatContract.RosterComparison.reject_iff",
+        "FlatContract.RosterComparison.checkArrays",
+        "FlatContract.RosterComparison.checkArrays_iff",
+        "FlatSpec.roster_unique"
+      ],
+      "semanticCount": 353,
+      "title": "One ordered roster in two encodings",
+      "trust": [
+        "caller",
+        "identity",
+        "hash",
+        "signature",
+        "testing"
+      ]
+    },
     "ENC-01": {
       "area": "Encoding",
       "axioms": [
@@ -1567,7 +1765,7 @@
         "propext"
       ],
       "evidenceCount": 106,
-      "evidenceHash": "7bd5953f5cf8a998874edbe859cd134bb63f5a204996650df04161d5013d3756",
+      "evidenceHash": "58aa0f5ff9e9c5b2dcfe80489b9e698b1722656a71802a5acda349c9052d7ef4",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1602,7 +1800,7 @@
         "propext"
       ],
       "evidenceCount": 751,
-      "evidenceHash": "e34b00ce340638e7c8ffe2e726ea5e7688f53a38de0336b3a67ab0854cc33143",
+      "evidenceHash": "cd50c63982d8a27fc8f663daf0f3a74890c308f1f22f92db021046f06e70fb1e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1640,7 +1838,7 @@
         "propext"
       ],
       "evidenceCount": 969,
-      "evidenceHash": "473e058e4b55c96230e467118515693d7e4fb4681b7348c3763b428342035ab4",
+      "evidenceHash": "772d64e894437248fd364900499413180408321d92cdb838a3de6cedb615cab6",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1687,7 +1885,7 @@
         "propext"
       ],
       "evidenceCount": 101,
-      "evidenceHash": "9adc28ba0a9dc4b8add62ca16d4709af2d31cee4a2a615066dc65405f317f959",
+      "evidenceHash": "73f5415b342c8d1a5f1194170c42552dc6dcba5c68d5be4cb3c49e73fd9eff4a",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1722,7 +1920,7 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "2d2a53a8cc00d65ee81e1a48b819b41659021cddcf5923ef4d9cbc3981523c30",
+      "evidenceHash": "4a608949ea86d6ebd932c9e315500cb9f3eb0679f7147cea0a1c123b5f4c04d1",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1757,7 +1955,7 @@
         "propext"
       ],
       "evidenceCount": 562,
-      "evidenceHash": "5cfc9b763bf9f6b4dfe0f617a88bbebb1589f7e1cdaede097c7167451d7ffc11",
+      "evidenceHash": "ded52570a174163eb6a36c4b7994c1959f41002652369b474f2d3c95c13f6234",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1794,7 +1992,7 @@
         "propext"
       ],
       "evidenceCount": 924,
-      "evidenceHash": "27d6adacb4d81aed650ad109738925d345af4116f59374c5b02140a82f0dc673",
+      "evidenceHash": "c9a40e7cde56810618ae22eff11c5d487e3efaa81bfad757209a1ce4de9ba39a",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1829,7 +2027,7 @@
         "propext"
       ],
       "evidenceCount": 81,
-      "evidenceHash": "7d9ecb20d84258ed98542392ca9fce89a0a4689a4931b3a8e2a96cbf7f18c3db",
+      "evidenceHash": "d47ffd1717a3dfa93a8dc6236cffd37d730c0fe6abec66316dee481660f3e64b",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1869,7 +2067,7 @@
         "propext"
       ],
       "evidenceCount": 264,
-      "evidenceHash": "be7383af7045d6d6656d0e378bb7622bc915335609eec77a415c7f8493335eb2",
+      "evidenceHash": "adae64a30024edb03dd146061fbf5c0396b6bf9e0d9f9f3035040939694dbd1e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1902,7 +2100,7 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "d1b9b669ee7b28e68f3fb16b740c01d87072a9c01a40967e1dd52c25a08fe62b",
+      "evidenceHash": "45bd43718f094157d898c2bfcb00c0c2a7a900eae549b3fbbc702c99cce76469",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1937,7 +2135,7 @@
         "propext"
       ],
       "evidenceCount": 838,
-      "evidenceHash": "49d64dde2a282e4ebed35157a32a03ff6fc147ea674ab1212d32fcfcb8ac654c",
+      "evidenceHash": "d292d67a4a1e124cd37dc5e26b88fee686ac9687a07cc24410a4cecf3b53e9eb",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1977,7 +2175,7 @@
         "propext"
       ],
       "evidenceCount": 760,
-      "evidenceHash": "d6bc7d29118dc9b06486e69d73cad9bdac41af869827e44083ca6442742886a9",
+      "evidenceHash": "ed8fa8159bebeef874e825474c348e221ccd292b55cd8b6175facc26071fcde6",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2013,7 +2211,7 @@
         "propext"
       ],
       "evidenceCount": 96,
-      "evidenceHash": "2d04bbc55165c6235b51a59a669593b3d553564b73b53e7aa5c39462bb7ed503",
+      "evidenceHash": "60408cee2bed23a858cf0b0f5aa4defbad634dca96b814f8cfa3ebb820b678f2",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2044,7 +2242,7 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "8427598a6775f66a38ae352423267d89374e80ee12b22ddfa0d8ea9c51730809",
+      "evidenceHash": "ac3bd84abf969638b0546bcd5d785435f1459fd1d8b643f2b024cc7ff4cd9e2e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2077,7 +2275,7 @@
         "propext"
       ],
       "evidenceCount": 123,
-      "evidenceHash": "f11599bd4379dc37cf1bbdd62e2f5d382d00778905bf5734f463f7af894c7307",
+      "evidenceHash": "e356ce02f525b09b12cb44e85ac7f150e49e48af15947d609bfbaf7dd9df7306",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2116,7 +2314,7 @@
         "propext"
       ],
       "evidenceCount": 505,
-      "evidenceHash": "002cbe2a26c244b09e0af0810bcf3f7b6ca3aae207f26dc0741eae55a97a1efd",
+      "evidenceHash": "6547163e0c926b683db6f47a5211196b886087adc6649d0cfbe22a83bcf0e93c",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2150,6 +2348,44 @@
         "testing"
       ]
     },
+    "IMP-06": {
+      "area": "Implementation",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 886,
+      "evidenceHash": "bffbb6abc91bea48863361476bc9ab97171703b72ec51b48e15f28df96f04caa",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "pilot",
+      "limit": "Only admission runs in the Rust model. The caller and raw signature checks still run in Lean. This theorem covers logical byte sequences under the model assumptions. It specifies neither cross-language memory transfer nor compact proof verification.",
+      "meaning": "On representable statements and proof buffers, the generated Rust model terminates normally. Pass its returned byte sequences to the same Lean comparison with the caller’s context and raw batch. The precise result agrees for success and rejection, including every byte of the returned hints and proof body.",
+      "meaningHash": "ba6d1d61ba8ecf5c12bf369a2f29b76995b4cceb3331e594b2f7243b37a841e8",
+      "question": "Can the proof regions returned by the Rust pilot replace those from the Lean reader in the two-file comparison?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "Admission.compare_rosters",
+        "Admission.admit_agrees",
+        "RustPilot.readParts",
+        "FlatContract.RosterComparison.compareParts",
+        "FlatContract.RosterComparison.check_iff",
+        "FlatContract.RosterComparison.reject_iff"
+      ],
+      "semanticCount": 393,
+      "title": "Using the extracted roster in a disclosed comparison",
+      "trust": [
+        "caller",
+        "identity",
+        "hash",
+        "signature",
+        "machine",
+        "extraction",
+        "testing"
+      ]
+    },
     "PRO-01": {
       "area": "Protocol",
       "axioms": [
@@ -2158,7 +2394,7 @@
         "propext"
       ],
       "evidenceCount": 387,
-      "evidenceHash": "ff9b5062d400cbc70bc05de4845153c5072bec8798f938ba5002a5447bdf57e2",
+      "evidenceHash": "c1e2a79fdcce3b0045881b06c7e34aadae2e2f24b2a93b289bc3ee348693e20b",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2200,7 +2436,7 @@
         "propext"
       ],
       "evidenceCount": 370,
-      "evidenceHash": "85db079aacf6784998025836bf471ecfaca70463936b7e619aed609ebdbd1cb5",
+      "evidenceHash": "8fff4aa671a5c6b977f97443baef95c8810a9c6304c59053611fe3c9fa0209c5",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2234,7 +2470,7 @@
         "propext"
       ],
       "evidenceCount": 450,
-      "evidenceHash": "be16c7b99fd60eded9751bc4114ae7a02f811d195237bbc8ce8724cb48209679",
+      "evidenceHash": "9c02ecb2a16dac17aac25b7c0963cacf1abd3d4eea7a09427bb36a908122ea69",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2273,7 +2509,7 @@
         "propext"
       ],
       "evidenceCount": 443,
-      "evidenceHash": "fe18250deafc7cd73cfb5ea83674083d8eaf16720a8385d047e7ddecfac12cbf",
+      "evidenceHash": "841e4aa9bf947acc9b77ce071c8ab8193a9409aa40a157635884178da7b35804",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2307,7 +2543,7 @@
         "propext"
       ],
       "evidenceCount": 449,
-      "evidenceHash": "2a50670434178edd79d9d5bbb4ad2c9839b4a3ceb798b6e2aa67ee54812c4358",
+      "evidenceHash": "5ed4933b7140f663381cfb77706cf8bfa368f6a1331487f79096956e8bd665db",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2343,7 +2579,7 @@
         "propext"
       ],
       "evidenceCount": 407,
-      "evidenceHash": "17a8f5438bbdc12f4afbfc2921a46267469275623cd7630370aff1dab8a92713",
+      "evidenceHash": "96555aec4f1f1dd8e12bf4d3613fb3ab14553b1165a048abd9630621cca0b911",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2376,7 +2612,7 @@
         "propext"
       ],
       "evidenceCount": 448,
-      "evidenceHash": "7927da4df17e1fc8cfb810e8dcb72f6d1a032708cd7a9094427568e9ae7dc276",
+      "evidenceHash": "07e8b6bcbaa31cc686bc588948be9ae617796a57c395aa39b5aa212509bd49be",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2414,7 +2650,7 @@
         "propext"
       ],
       "evidenceCount": 487,
-      "evidenceHash": "bdd82ccad5a2bac531a2e02eb85e70afd919c70573538df71b5245b2eff5e78c",
+      "evidenceHash": "299aa152cbe2d8de2d7921d30704085e0733a6089458077fcd59ec82446bf7ff",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2450,7 +2686,7 @@
         "propext"
       ],
       "evidenceCount": 508,
-      "evidenceHash": "b88f5edd1e47fc37e4b6d0ed7096886825cb602172ac40473ef9345c9cf61fd5",
+      "evidenceHash": "ff6454f8ad893ab8bf9e479e82f1c6c2e77b353a869415b36c6792ca40d65132",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2496,7 +2732,7 @@
         "propext"
       ],
       "evidenceCount": 518,
-      "evidenceHash": "ded5dcbfd2f2134d7b48fc8075165430b457d0e6b98da586c945d3ac962ad40e",
+      "evidenceHash": "9e7730c254a681d0ba65630a18618574f52da4ef3a8e4f04d51e2a8ce5f305cf",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2547,7 +2783,7 @@
         "propext"
       ],
       "evidenceCount": 156,
-      "evidenceHash": "39998b4a5448deca8d2a82705461c6a5908b05546a4d9e468618c612817f832c",
+      "evidenceHash": "6ea983d0d9695dd26917589c43c9a86355f415b0fa25b8461ac9c50d912ee708",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2582,7 +2818,7 @@
         "propext"
       ],
       "evidenceCount": 328,
-      "evidenceHash": "30ff4d46210032842ea4c96b3a786095a44fde3946f846d323d1e67871899ea8",
+      "evidenceHash": "959afafd2081bc65da802ce5f0a3645a35bb594020153f4a7401af8f84b4230d",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2631,7 +2867,7 @@
         "propext"
       ],
       "evidenceCount": 498,
-      "evidenceHash": "262dde394116377c4fb972930b3a917e63855f9457ccd01df8220457a7f4207e",
+      "evidenceHash": "d7176239e2e5e90731b80cf65a0bb9af2ba622fa5d908a60fca224dc18a0b67d",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2672,7 +2908,7 @@
         "propext"
       ],
       "evidenceCount": 110,
-      "evidenceHash": "45e990597705250803028a96e902f3e7aadb66f848e751bac8cb55bf1a3bbd91",
+      "evidenceHash": "24ab4fb2f7598932f7072a52a9df20b2abdf0cdaec77bade2f346bc8ca4e118e",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2713,7 +2949,7 @@
         "propext"
       ],
       "evidenceCount": 436,
-      "evidenceHash": "8a13d2fded508d02227e3420a2678fc0649cd9262cc9bae63fba9b0b0eef7d8a",
+      "evidenceHash": "a19fc306b0d392535ea8e2199eaff2cf36e2ace5867c11f2e5c580fa915732af",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2746,7 +2982,7 @@
         "propext"
       ],
       "evidenceCount": 442,
-      "evidenceHash": "9cff92cdcdd5b7a150f04578ed466c459a2f41559dea031425c70e82dd2c06e8",
+      "evidenceHash": "471adce90d2f1653575aab3c5bfe90499b5cc18dfca6f5ad4d7c5ba4e4605736",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2779,7 +3015,7 @@
         "propext"
       ],
       "evidenceCount": 481,
-      "evidenceHash": "8fe6ee4f8d47b3310647b4178278c257be5c45643a95fe4e7243299cbfe2dabf",
+      "evidenceHash": "38939a8d2855c36e0e940efdf59e419d54eb019ccbe3ad48eaf1b77388535baf",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2816,7 +3052,7 @@
         "propext"
       ],
       "evidenceCount": 512,
-      "evidenceHash": "6bf86b3549f204d112d3adb275b29e103c8338c115c72752a37453d6f8cf735b",
+      "evidenceHash": "714cd59e87daddd081930f2552504db456f4c9ffa4426c09236485ac001a8284",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2853,7 +3089,7 @@
         "propext"
       ],
       "evidenceCount": 615,
-      "evidenceHash": "b9e11c4fd2f391fc81c395eae2ed90eaae84e40f9a2e7482035c4f3746248d20",
+      "evidenceHash": "7a0914697098985642c4a7b6559879b35ed240fd2ecec9b98e304e6252bb12b0",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2897,7 +3133,7 @@
         "propext"
       ],
       "evidenceCount": 558,
-      "evidenceHash": "b6a8bbbec7f0726a00699a8aa9ab2ad9d3166db551abce172c7ec56c29c6cfd0",
+      "evidenceHash": "e7f8bb2855827b8901540f8ece394db442a95c538938fb2935efd42cff8dac73",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2937,7 +3173,7 @@
         "propext"
       ],
       "evidenceCount": 595,
-      "evidenceHash": "1077f93cf5826ea90f713b1f73c6deb4ba6b55b00272b8b4e4648da75bcc9104",
+      "evidenceHash": "563e4b2534a5fc518776c22c992240cb45b2a23b95dee63385a0eab573ab43a1",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2985,7 +3221,7 @@
         "propext"
       ],
       "evidenceCount": 862,
-      "evidenceHash": "cd64732b37f0bd02cf91a77502c969e935e2735a0e9edc056ac1b7801422a745",
+      "evidenceHash": "b7079cf1c59afd59834727670eea036b166ef996f39038da864e0f87246ff294",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3023,7 +3259,7 @@
         "propext"
       ],
       "evidenceCount": 649,
-      "evidenceHash": "55942cef782a88c7b76a0d108424ca850ce6518e7078159efa7397a8a60cf6b8",
+      "evidenceHash": "d39a008200de35d9a09fe7b0b7d309407a6ec1521cc888ff34aee50ab97fb9fd",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3069,7 +3305,7 @@
         "propext"
       ],
       "evidenceCount": 428,
-      "evidenceHash": "9a8fa3701fdca9ff37e8b789e9b4b28e6f925047875de07bd2210d6c927e99c6",
+      "evidenceHash": "e8c40afcaefdc36b3476561977042eea4812eef6646f22f78fa4271dcf7b1567",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3105,7 +3341,7 @@
         "propext"
       ],
       "evidenceCount": 768,
-      "evidenceHash": "51440fb762f094f2ffd97d931447d3fda7417d0178dec65f3210073e39fc9a73",
+      "evidenceHash": "e1b1e6779442985cd506f28ed512c9f52aed566a195e3e082e1af0b768c76ab3",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3149,7 +3385,7 @@
         "propext"
       ],
       "evidenceCount": 286,
-      "evidenceHash": "802255a5421d37403cd247cfece9d4a5ccfcb8fe5bc0e74fe8cc62788fbc61f3",
+      "evidenceHash": "45f6574d6048a5a33056eaf7f9d264024f1c7e8f9cb2b746f920443a708d68dd",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3190,7 +3426,7 @@
         "propext"
       ],
       "evidenceCount": 467,
-      "evidenceHash": "939bf1d890e258e903e2ef268f4668745846e916bda8ae09b91d100a329b4003",
+      "evidenceHash": "bc81aed5722b9f32615afafb2fc70cbbae5292fc0301bbe8d7406ba055eab2be",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3226,7 +3462,7 @@
         "propext"
       ],
       "evidenceCount": 316,
-      "evidenceHash": "6d499851c59ea64d25473c3ddb156c8bcc1e2e0eae3b74b67d23f444e2bc1dc1",
+      "evidenceHash": "04f0142ac888fefe3b3d992d6b9eba12f7d7cb27d97d4f9b95c5dac3b7900161",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -3263,7 +3499,7 @@
         "propext"
       ],
       "evidenceCount": 406,
-      "evidenceHash": "f6f44f3cdcdda7ad784c0d18c345d76715757f212d72dbcca9ace0c1aa72e63f",
+      "evidenceHash": "bdae54c3e4b66bb371596e9342aae968028c1b92f1ad076fb4322caf9167d43f",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -3294,36 +3530,36 @@
   },
   "people": [],
   "scope": "Flat only. Recursion excluded.",
-  "source": "9e788566aa65141e3f3259f2c2b517eaf4a1d87d",
+  "source": "6ee83424e04b1c1b21c49df4dc69bba0253d8bb9",
   "summary": {
     "coverage": {
       "adapt": 1046,
       "compiler": 23,
-      "evidence": 1105,
+      "evidence": 1117,
       "historical": 412,
-      "meaning": 844,
+      "meaning": 845,
       "reuse": 876,
-      "review": 491,
+      "review": 505,
       "support": 1020
     },
-    "distinct": 5817,
+    "distinct": 5844,
     "formal": {
       "conditional": 16,
       "definition": 9,
       "open": 11,
-      "proved": 20
+      "proved": 22
     },
     "human": {
-      "pending": 56
+      "pending": 58
     },
     "kinds": {
       "ctor": 132,
-      "def": 2153,
+      "def": 2159,
       "inductive": 102,
       "recursor": 102,
-      "theorem": 3328
+      "theorem": 3349
     },
-    "modules": 96
+    "modules": 97
   },
   "trust": {
     "caller": "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice.",

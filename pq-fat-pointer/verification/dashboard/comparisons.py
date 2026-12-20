@@ -6,7 +6,31 @@ Boolean result or a digest.
 """
 from __future__ import annotations
 
-from register import examples
+from register import examples, rosters
+
+TRIALS = "rosters.tsv"
+TRIAL_HEADER = (
+    "trial", "bitmap_policy", "caller_case", "vote_case", "proof_bytes",
+    "rust_admission", "lean_comparison", "caller_statement_sha256", "submitted_statement_sha256",
+    "batch_sha256", "proof_sha256", "admitted_roster_sha256",
+)
+
+
+def trial_line(row: dict, cases: dict[tuple[str, str], list[str]]) -> tuple[str, ...]:
+    """The caller's statement and the submitted vote can have different sources."""
+    caller = cases["vote", row["pins"]]
+    vote = cases["vote", row["vote"]]
+    return (row["name"], row["mode"], row["pins"], row["vote"], str(row["size"]),
+            "admit" if row["admitted"] else "reject", "match" if row["matched"] else "reject",
+            caller[4], vote[4], vote[5], row["proof"], row["roster"] or "-")
+
+
+def trial_table(report: dict, data: bytes) -> bytes:
+    cases = {(row[0], row[1]): row for row in examples.parse(data)}
+    trials = rosters.check(report["checked"]["rosters"], cases, full=True)
+    lines = [TRIAL_HEADER, *(trial_line(row, cases) for row in trials)]
+    return "".join("\t".join(fields) + "\n" for fields in lines).encode("utf-8")
+
 
 # Each example records its domain, label, expected result and input size.
 # The size excludes the statement. Two flags compare the statement and
@@ -17,7 +41,7 @@ PAIRS = [
      "The admission pilot returns the point where the remaining proof begins. "
      "The raw checker verifies all 1,024 disclosed signatures. Both checks leave the compact proof "
      "verifier’s correctness open.",
-     ["IMP-05", "APP-04", "IMP-04"],
+     ["IMP-05", "APP-04", "APP-12", "IMP-06", "IMP-04"],
      ("admission", "signed fixture", "135168", 445680, "Roster and reserved hints",
       "The 53,248 roster bytes and 81,920 hint bytes leave 310,512 bytes for later verification."),
      ("vote", "h10 full", "accept", 6886614, "Full disclosed vote",

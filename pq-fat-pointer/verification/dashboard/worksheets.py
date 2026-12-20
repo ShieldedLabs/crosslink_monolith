@@ -10,7 +10,7 @@ from register.capture import ROOT, git, sha
 # A report can be generated before it is committed. Only identify a Git
 # release once its inputs and presentation have a clean, immutable revision.
 REVIEW_FILES = (
-    "verification/dashboard", "verification/manual", "verification/register",
+    "verification/dashboard", "verification/manual", "verification/register", "verification/observations",
     "verification/CROSSWALK.md", "verification/ENGINE.md", "verification/README.md", "verification/REVIEW.md",
 )
 

@@ -477,6 +477,33 @@ footer { background: var(--ink); color: white; }
 .pair-menu a:hover { background:var(--light); }
 .pair-menu a[aria-current] { background:var(--ink); color:white; text-decoration:none; }
 .example-guide + .pair-menu { margin-bottom:1.25rem; }
+.roster-trials { max-width:54rem; margin:0 0 2.8rem; }
+.roster-trials h2 { margin:0 0 1rem; font-size:clamp(1.45rem,3.3vw,2rem); }
+.roster-trials p { margin:.5rem 0 1rem; }
+.trial-set { border-block:1px solid var(--line); }
+.trial-set>summary { color:var(--green); }
+.trial-head, .roster-trial summary {
+  display:grid; grid-template-columns:minmax(0,1fr) 6rem 6rem; gap:.75rem; align-items:center;
+}
+.trial-head { padding:.5rem .75rem; background:var(--light); font-size:.9rem; font-weight:600; }
+.roster-trial { margin:0; padding:0; }
+.roster-trial summary { padding:.7rem .75rem; }
+.roster-trial summary::-webkit-details-marker { display:none; }
+.roster-trial summary:hover, .roster-trial[open] summary { background:var(--light); }
+.roster-trial summary span { display:flex; gap:.3rem; }
+.roster-trial summary span::before { content:"+"; width:.7rem; text-align:center; flex:none; color:var(--green); }
+.roster-trial[open] summary span::before { content:"−"; }
+.roster-trial summary b { font-weight:550; color:var(--red); }
+.roster-trial summary b.pass { color:var(--green); }
+.roster-trial .fields { margin:.7rem 0 1.4rem; }
+.trial-set>p:last-child { margin-top:1.25rem; }
+@media (max-width:540px) {
+  .trial-head, .roster-trial summary {
+    grid-template-columns:minmax(0,1fr) 4.8rem 4.75rem; font-size:.88rem;
+    gap:.25rem; padding-inline:0;
+  }
+  .roster-trial summary span { gap:.15rem; overflow-wrap:anywhere; }
+}
 .pair-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.5rem; }
 .pair-grid article {
   display:flex; flex-direction:column;

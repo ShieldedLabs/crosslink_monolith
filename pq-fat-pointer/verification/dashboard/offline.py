@@ -8,7 +8,7 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from manual.book import ROOT as MANUAL, STATUS
 from register.capture import sha
-from . import engine
+from . import comparisons, engine
 
 
 def path(out: Path, revision: str) -> Path:
@@ -55,6 +55,15 @@ def introduction(report: dict, decisions: list[dict], revision: str, digest: str
             lines.append(f"* `{sample['scope']}` · `{sample['name']}` · {sample['caption']}. {sample['detail']}")
         lines += ["", pair["meaning"], "", " · ".join(
             f"[{code}](questions/{code}.txt)" for code in pair["questions"]), ""]
+    lines += ["## Compare the caller, batch and proof roster", "",
+              "Open [rosters.tsv](rosters.tsv) alongside [examples.tsv](examples.tsv). Both case columns "
+              "refer to vote rows. The caller case supplies the expected statement. The vote case supplies "
+              "the submitted statement and raw signatures. The proof is a third file. The table identifies "
+              "each file by SHA-256.", "",
+              "Rust admission checks the prefix. Lean also checks the exact members, caller policy and "
+              "disclosed signatures. A dash means that admission returned no member region. Compare the "
+              "fixed and submitted bitmap rows to see how one policy choice changes the result. "
+              "The hint contents and proof body remain unchecked.", ""]
     return "\n".join(lines)
 
 
@@ -65,7 +74,7 @@ def contents(out: Path, report: dict, decisions: list[dict], revision: str, pair
              "chapters.md": (MANUAL / "chapters.md").read_bytes(),
              "ENGINE.md": engine.DOC.read_bytes(),
              "dashboard/" + engine.FILE: engine.TABLE.read_bytes()}
-    for file in ["register.json", "surface.tsv", "examples.tsv"]:
+    for file in ["register.json", "surface.tsv", "examples.tsv", comparisons.TRIALS]:
         files[file] = (out / file).read_bytes()
     for code in report["packets"]:
         name = code + ".txt"

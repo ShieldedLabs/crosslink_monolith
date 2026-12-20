@@ -10,6 +10,8 @@ The [roster pilot](Admission.lean) demonstrates this approach today. [RosterSpec
 
 The same pattern applies when callers need the bytes themselves. [RosterSpec.Parts](../formal/RosterSpec.lean) defines the three regions. The Lean reader takes the roster first. The Rust reader isolates the remaining proof first. [Admission.admit_typed](Admission.lean) connects both to the exact typed decomposition. The extracted model has a normal rejection precisely when no decomposition is possible. See [IMP-05](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/IMP-05).
 
+These results compose with the [two-file comparison](../formal/FlatRosterComparison.lean). Given a raw batch, a caller’s expectations and a proof buffer, [Admission.compare_rosters](Admission.lean) lets the comparison use the Rust admission output. The remaining computations use Lean. This gives a concrete example of replacing one verified component while keeping the rest of the decision fixed. The proof makes no Rust correspondence claim for the caller, signatures, hints or body. See [IMP-06](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/IMP-06).
+
 For a future compact certificate, [FlatContract.Accepts](../formal/FlatContract.lean) is the shared decision for a given system, configuration and exact request. The proposed obligations are deliberately separate.
 
 | Who | Obligation |

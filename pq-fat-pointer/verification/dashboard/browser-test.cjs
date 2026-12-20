@@ -22,7 +22,9 @@ for (const must of ["Admission.agree","Blake3Agreement.keyed","Blake3Agreement.d
                     "Blake3Agreement.gates","FlatSpec.ValidFatPointer","FlatContract.Caller.read",
                     "RustPilot.execute","Admission.execute_agrees","WotsAgreement.matches_iff",
                     "RustRoster.admit","RosterReference.admit","Admission.admit_typed",
-                    "RustPilot.executeParts","Admission.executeParts_agrees","Admission.bad_lengths"]) {
+                    "RustPilot.executeParts","Admission.executeParts_agrees","Admission.bad_lengths",
+                    "FlatContract.RosterComparison.checkArrays","FlatContract.RosterComparison.fixed_iff",
+                    "Admission.compare_rosters"]) {
   assert.ok(boundariesExpected.includes(must), "omitted dependency evidence for "+must);
 }
 const registerHash=createHash("sha256").update(fs.readFileSync(path.join(folder,"register.json"))).digest("hex");
@@ -174,14 +176,38 @@ const server = http.createServer((req,res) => {
 
     // Test actual browser parsing and statement SHA-256 for every local
     // declaration, including numerals beyond JavaScript's safe integer range.
-    const checked=await page.evaluate(async()=>{
+    const [checked,presented]=await page.evaluate(async()=>{
+      const roots=new Set(items.flatMap(([,p])=>p.roots));
+      const preview=document.createElement("div");
+      let shown=0;
       for (const [name] of names) {
         const row=await lookup(name);
         if (!row.checked) throw Error("No browser check for "+name);
+        if (!roots.has(name)) continue;
+        // Inspect the same DOM fragment used on the question and declaration
+        // pages, including secondary statements a reviewer may expand.
+        put(preview,await statement(row));
+        const link=preview.querySelector("h3 a");
+        if (!link || link.textContent!==name || decodeURIComponent(link.hash)!=="#lean/"+name)
+          throw Error("Changed declaration link for "+name);
+        const src=preview.querySelector(".kind-line a");
+        const base="/blob/"+report.source+"/pq-fat-pointer/"+report.modules[row.module].path;
+        if (!src || !src.getAttribute("href").endsWith(base+
+            (row.line?"#L"+row.line+(row.endLine>row.line?"-L"+row.endLine:""):"")))
+          throw Error("Incorrect source link for "+name);
+        const args=row.kind==="inductive" ? row.valueDeps.filter(n=>byName.get(n)?.[2]==="ctor"):[];
+        const expected=[row.type,...(row.value?[row.value]:[])];
+        for (const n of args) expected.push((await lookup(n)).type);
+        const code=Array.from(preview.querySelectorAll("pre code"),el=>el.textContent);
+        const fields=Array.from(preview.querySelectorAll(".constructor>a"),a=>a.textContent);
+        if (JSON.stringify(code)!==JSON.stringify(expected) || JSON.stringify(fields)!==JSON.stringify(args))
+          throw Error("Changed declaration text for "+name);
+        shown++;
       }
-      return names.length;
+      return [names.length,shown];
     });
     assert.equal(checked,reg.summary.distinct);
+    assert.equal(presented,reg.summary.coverage.review);
 
     // Every question must show its own primary declaration, assumptions and source.
     for (const [key,claim] of Object.entries(reg.packets)) {
@@ -257,6 +283,40 @@ const server = http.createServer((req,res) => {
       assert.equal(await page.locator(".pair-menu [aria-current]").getAttribute("href"),hash);
       const linked = await page.locator(".comparison a.question").evaluateAll(links=>links.map(a=>a.hash));
       assert.deepEqual(linked,pair.questions.map(k=>"#question/"+k));
+      const trials=page.locator(".roster-trial");
+      const comparisons=pair.key==="full" ? reg.checked.rosters : [];
+      assert.equal(await trials.count(),comparisons.length);
+      if (comparisons.length) {
+        assert.equal(comparisons.length,13);
+        const savedTrials=page.waitForEvent("download");
+        await page.locator('a[download][href="rosters.tsv"]').click();
+        const trialBytes=fs.readFileSync(await (await savedTrials).path());
+        assert.deepEqual(trialBytes,fs.readFileSync(path.join(folder,"rosters.tsv")));
+        const trialLines=trialBytes.toString().trimEnd().split("\n").slice(1);
+        assert.deepEqual(trialLines,comparisons.map(check=>{
+          const caller=testsByID.get("vote-"+check.pins);
+          const vote=testsByID.get("vote-"+check.vote);
+          return [check.name,check.mode,check.pins,check.vote,check.size,check.admitted?"admit":"reject",
+            check.matched?"match":"reject",caller[4],vote[4],vote[5],check.proof,check.roster||"-"].join("\t");
+        }));
+        await page.click(".trial-set>summary");
+        for (const check of comparisons) {
+          const trial=page.locator('[data-trial="'+check.name+'"]');
+          const head=trial.locator("summary");
+          assert.deepEqual(await head.locator("b").allTextContents(),
+            [check.admitted?"Admitted":"Rejected",check.matched?"Match":"No match"]);
+          await head.click();
+          const digests=await trial.locator("dd code").allTextContents();
+          assert.deepEqual(digests,check.admitted?[check.proof,check.roster]:[check.proof]);
+          const links=await trial.locator("dd a").evaluateAll(rows=>rows.map(a=>decodeURIComponent(a.hash)));
+          assert.deepEqual(links,[check.pins,check.vote].map(label=>"#case/vote-"+label));
+          await width("trial "+check.name);
+          await head.click();
+        }
+        await page.locator(".trial-head").scrollIntoViewIfNeeded();
+        await image("comparison");
+        await page.click(".trial-set>summary");
+      }
       assert.equal(await page.locator(".pair-grid article").count(),2);
       for (let i=0;i<pair.samples.length;i++) {
         const sample=pair.samples[i], key=sample.scope+"-"+sample.name;
@@ -290,6 +350,16 @@ const server = http.createServer((req,res) => {
     await page.locator(".evidence-card").waitFor();
     assert.ok(page.url().endsWith("#question/IMP-05"));
     await show("#evidence",".independence");
+    const changes=page.locator(".review-changes");
+    await changes.locator("summary").click();
+    assert.equal(await changes.locator("pre code").textContent(),
+      'python3 -B -m dashboard.review_changes "$run/full/replay"');
+    const affected=await changes.locator("a[href^='#lean/']").evaluateAll(rows=>rows.map(a=>a.hash));
+    assert.deepEqual(affected,["#lean/FlatSpec.Admissible.signers_nonempty","#lean/FlatSpec.Admissible.mk"]);
+    const stakeRoot=affected[0].slice("#lean/".length);
+    assert.ok(reg.packets["APP-03"].roots.includes(stakeRoot));
+    assert.ok(await page.evaluate(keys=>keys.every(k=>byName.has(k.slice("#lean/".length))),affected));
+    await changes.locator("summary").click();
     const cargo=page.waitForEvent("download");
     await page.locator('a[download][href="engine-dependencies.tsv"]').click();
     assert.deepEqual(fs.readFileSync(await (await cargo).path()),
@@ -436,6 +506,35 @@ const server = http.createServer((req,res) => {
         .filter(el=>el.scrollWidth>el.clientWidth+3).map(el=>el.className || el.tagName));
       assert.deepEqual(over,[],"overflow in manual at "+n);
       if (n===1380||n===390) await image("manual-"+n);
+      // The desktop chapter control and the mobile panel must also
+      // work from the keyboard. Collapsed links must leave the tab order.
+      const toggle=page.getByRole("button",{name:"Table of contents",exact:true});
+      const list=page.locator("#toc .split-toc table");
+      const chapters=page.locator('#toc input[aria-label="Show chapters"]');
+      const isInert=sel=>page.locator(sel).evaluate(el=>el.inert);
+      if (n<=700) {
+        assert.equal(await isInert("#toc"),true);
+        await toggle.focus();
+        await page.keyboard.press("Enter");
+        assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+        assert.equal(await isInert("main"),true);
+        await page.keyboard.press("Escape");
+        assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+        assert.equal(await toggle.evaluate(el=>document.activeElement===el),true);
+        await page.keyboard.press("Space");
+      }
+      assert.equal(await isInert("#toc"),false);
+      assert.ok(await chapters.isChecked());
+      await chapters.focus();
+      await page.keyboard.press("Space");
+      assert.equal(await list.isVisible(),false);
+      await page.keyboard.press("Space");
+      await list.waitFor();
+      await list.locator("a").nth(1).click();
+      assert.equal(await isInert("main"),false);
+      assert.equal(await isInert("#toc"),n<=700);
+      assert.equal(await page.evaluate(()=>!!document.querySelector("h2:target")),true);
+      if (n<=700) assert.equal(await toggle.getAttribute("aria-expanded"),"false");
       await page.locator("main .section-toc a").first().click();
       assert.ok(await page.evaluate(()=>!!document.getElementById(decodeURIComponent(location.hash.slice(1)))));
       await page.locator('main a[href*="#question/APP-04"]').click();
@@ -455,7 +554,7 @@ const server = http.createServer((req,res) => {
     await mixed.waitForSelector("[role=alert]");
     assert.ok((await mixed.textContent("[role=alert]")).includes("match this release"));
     await mixed.close();
-    console.log(engine+" "+browser.version()+" verified "+questions.length+" questions, "+checked+" terms, "+cases.length+" cases, worksheets, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
+    console.log(engine+" "+browser.version()+" verified "+questions.length+" questions, "+checked+" terms, "+presented+" displayed declarations, "+cases.length+" cases, worksheets, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
   } finally {
     await browser.close();
   }

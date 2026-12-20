@@ -73,7 +73,10 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            "They do not measure verification in Lean. Read the "
            f"[engine guide]({REPO}/blob/{revision or 'formal/blincs-flat'}/pq-fat-pointer/verification/ENGINE.md) "
            "and the [resolved build dependencies](../engine-dependencies.tsv) "
-           "to distinguish the production entry points from the roster pilot.",
+           "to distinguish the production entry points from the roster pilot. "
+           f"The [separate compatibility checks]({REPO}/tree/{revision or 'formal/blincs-flat'}/pq-fat-pointer/verification/observations) "
+           "record how the preserved engine reproduced two complete flat proofs. "
+           "The timings from those checks are excluded from the benchmark series.",
            f"The pinned official Lean kernel ({checked['kernel'][0]}) checked the combined import "
            f"closure using `leanchecker --fresh`. The full inventory includes "
            f"{summary['distinct']:,} distinct declarations in {summary['modules']} local modules, "
@@ -105,6 +108,12 @@ def document(report: dict, index: dict, revision: str, digest: str) -> str:
            f"A separate pair of signatures matched all {checked['orderedCalls']:,} ordered BLAKE3 requests "
            f"and responses. The separate wire checks included {checked['corrupted']} corrupted rows "
            f"and {checked['wires']:,} matrix columns.",
+           f"The [two-file comparison](../index.html#compare/full) used {len(checked['rosters'])} sets of inputs. "
+           f"The Rust pilot admitted {sum(r['admitted'] for r in checked['rosters'])} buffers. "
+           f"Lean found {sum(r['matched'] for r in checked['rosters'])} that also matched the caller’s "
+           "requirements and a valid opened vote on exactly the same members. "
+           "This comparison leaves the hint contents and proof body unchecked. "
+           "The [combined trials](../rosters.tsv) list both outcomes and the file digests.",
            "The [evidence page](../index.html#evidence) lists the pinned inputs, sample results "
            "and boundaries of the combined check. [Browse individual cases](../index.html#examples) "
            "or download the [case records](../examples.tsv) for the expected and observed results, "
@@ -169,7 +178,15 @@ def normalize(page: str, source: str) -> str:
                         '<ul id="meta-links"><li><a href="../index.html">Review register</a></li>')
     page = page.replace("tree/formal/blincs-flat/pq-fat-pointer/verification",
                         f"tree/{source}/pq-fat-pointer/verification")
-    page = page.replace("</head>", '<link rel="stylesheet" href="reader.css"></head>', 1)
+    # Pinned Verso renders both the side panel and the chapter list with
+    # unlabeled checkboxes. Keep both usable with scripts disabled.
+    for field, label in [('id="toggle-toc"', "Navigation"), ('class="toggle-split-toc"', "Show chapters")]:
+        prefix = '<input type="checkbox" ' + field
+        if page.count(prefix) != 1:
+            raise ValueError("Check the manual navigation controls")
+        page = page.replace(prefix, prefix + f' aria-label="{label}"', 1)
+    page = page.replace("</head>", '<link rel="stylesheet" href="reader.css">'
+                        '<script defer="defer" src="reader.js"></script></head>', 1)
     if any(mark in page for mark in ('href=""', '-verso-search/', 'cdn.jsdelivr.net/',
                                      'src="http', 'href="find/')):
         raise ValueError("Unexpected external script or unresolved manual link")
@@ -196,6 +213,7 @@ def produce(report: dict, index: dict, out: Path, revision: str, digest: str) ->
         out.mkdir()
         for filename in ["book.css", "verso-vars.css", "toc-resize.js"]:
             shutil.copyfile(folder / filename, out / filename)
-        shutil.copyfile(ROOT / "reader.css", out / "reader.css")
+        for filename in ["reader.css", "reader.js"]:
+            shutil.copyfile(ROOT / filename, out / filename)
         (out / "index.html").write_text(page)
         shutil.copyfile(ROOT / ".lake/packages/verso/LICENSE", out / "verso-license.txt")

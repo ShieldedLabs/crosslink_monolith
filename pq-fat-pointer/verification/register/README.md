@@ -35,6 +35,27 @@ Use **Trace dependencies** on a question to see just that question's named decla
 
 Open a declaration and choose a question in **Review dependencies**. The browser shows a shortest path through local Lean names and labels each step by the type, definition or proof term which mentions the next name. Meaning paths use only types and definitions. A proof-only path crosses at least one proof edge. Different paths can lead to the same declaration. The URL remembers the question when you share it. Assumptions, recorded axioms, tool versions and build inputs can also affect a fingerprint. Check these separately.
 
+### Check a change to the quorum rule
+
+After a complete replay, run this optional comparison from `pq-fat-pointer/verification`. The example assumes `$run/full` is the output of [the reproduction command](../README.md#reproduce-the-published-release-in-one-command). If you ran `check.sh` directly, use its work directory.
+
+```bash
+python3 -B -m dashboard.review_changes "$run/full/replay"
+```
+
+[The comparison](../dashboard/review_changes.py) selects `FlatSpec.Admissible.signers_nonempty` from [APP-03](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/APP-03). Its conclusion says every admissible roster has at least one selected position. The word “admissible” carries the quorum rule through a [structure constructor](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#lean/FlatSpec.Admissible.mk).
+
+The command checks the original release and lists every question whose meaning depends on the admission constructor. Trace any of them in the [declaration browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#lean/FlatSpec.Admissible.mk/APP-03). It then makes two temporary copies of `FlatStatement.lean`, compiles both and replays each with the pinned official kernel. It requires an identical immediate theorem type and unchanged axiom set. It then checks how the two transitive fingerprints respond.
+
+| Isolated edit | Meaning | Evidence |
+| --- | --- | --- |
+| Prove nonempty selection using positivity of total stake | Unchanged | Changed |
+| With that same proof script, replace `2T < 3S` with `2T ≤ 3S` | Changed | Changed |
+
+For total stake `T = 6` and selected stake `S = 4`, the proposed rule rejects equality (`12 < 12` is false). Only the second temporary copy uses an inclusive threshold. It would accept equality. The two copies have identical proof scripts and differ by just the comparison operator. The [recorded boundary example](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/quorum) exercises the actual strict rule.
+
+The output digests cover a single named theorem with the surrounding review inputs held constant. The full APP-03 fingerprints include other declarations, wording, assumptions and build information. The experiment does not rebuild downstream consumers against a changed contract. It records no review and changes no project files.
+
 ### Check which implementations share code
 
 The [separation check](../dashboard/separation.py) follows names in the local elaborated declarations. The public statement reader can use the byte layout and roster byte helpers. It cannot call a signature verifier or use a witness. The executable test adapter must invoke the translated Rust entry point and its agreement proof must use the certified input conversion. It checks type and definition edges, then the additional proof dependencies. The Lean algorithm can refer to the Lean prelude and its own module. The extracted algorithm can refer to its generated module, Aeneas and the prelude. Neither algorithm may depend on the other algorithm or the common roster predicate. Both correctness theorems must mention the same predicate in their statements, and the joint agreement proof must depend on both correctness results.
@@ -52,6 +73,8 @@ For WOTS-MT, the sorted position equations in `WotsPlacement` cannot call the gr
 Open [Test cases](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#examples) to filter by outcome, stage, size, label, file digest or disclosed plan comparison. The [TSV](examples.tsv) includes the public screen verdict, expected result, Lean and native Rust answers and the outcome of direct Aeneas execution where applicable. The model column uses `skipped` for long roster scans and `outside` for raw votes. All 328 admission cases fall under the universal agreement theorem. A positive integer is the admission offset. It carries no implication about proof validity. A raw vote decision instead checks the supplied witness against the statement. The file contains only deterministic case labels, sizes, hashes and outcomes.
 
 The replay writes `admission.tsv` and `vote.tsv` in the work directory only after the subprocess outputs have matched their expected results. The register checks the scopes, sizes, offsets, digests, counts, uniqueness of labels within each scope and agreement with both implementations. Its build fingerprint includes the combined file digest. Re-running or changing a test leaves the semantic hash intact unless it also changes meaning or assumptions.
+
+The [combined roster trials](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full) reuse named vote cases from that TSV. In `checked.rosters`, `pins` identifies the source of the caller’s statement and `vote` identifies the submitted vote. The policy `mode` specifies whether the signer set must also match. `proof` identifies the input buffer by SHA-256. A second digest identifies the member region when admission succeeds. The two results are the native Rust admission and the combined Lean comparison. The download `rosters.tsv` in the offline bundle and on the comparison page combines both outputs with the SHA-256 values for the input files and the admitted roster. Find the caller and vote case names in the `vote` rows of `examples.tsv`. The latter checks actual bytes in the files. Neither result covers proof verification.
 
 ## What is locked
 

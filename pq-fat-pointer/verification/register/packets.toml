@@ -632,3 +632,25 @@ meaning = "Translate every in-scope program and its advice into the proved exper
 limit = "This sufficient condition uses statistical bounds on measured outputs. The simulation, the choice of programs, the cost semantics and the starting security results are open. It offers no transition between classical and quantum models, no change of verifier or hash function, and no signing-history transfer."
 roots = ["FlatContract.Simulation.transfer", "FlatContract.OutputSimulation", "FlatContract.Simulation", "FlatContract.Simulation.Allocation", "FlatContract.Simulation.sound", "FlatContract.Simulation.binding", "FlatContract.Simulation.knowledge"]
 trust = ["model", "quantum", "format", "hash"]
+
+[packet.APP-12]
+title = "One ordered roster in two encodings"
+area = "Application"
+formal = "proved"
+implementation = "fixtures"
+question = "If the caller also has a raw batch, can a reviewer establish that every roster member in its proof prefix has exactly the same key and stake?"
+meaning = "Check the caller’s vote, root, length and bitmap policy. Verify the disclosed signatures, recover their roster and compare its literal bytes with the roster returned by admission. For a fixed statement, success is equivalent to a valid signed batch on precisely these members and the specified decomposition of the rest of the buffer. The proof needs no hypothesis that equal hashes imply equal rosters. A fixed bitmap preserves the complete result when it equals the submitted bitmap and rejects otherwise."
+limit = "This diagnostic needs the batch of raw signatures. It authenticates no hints or remaining proof. Its literal comparison cannot establish how a compact verifier behaves, identify a human or establish that a caller got its root from an authoritative source."
+roots = ["FlatContract.RosterComparison.fixed_iff", "FlatContract.RosterComparison.bitmap_policy", "FlatContract.RosterComparison.Aligned", "FlatContract.RosterComparison.readRoster", "FlatContract.RosterComparison.readRoster_iff", "FlatContract.RosterComparison.readRoster_some", "FlatContract.RosterComparison.compareParts", "FlatContract.RosterComparison.compareParts_iff", "FlatContract.RosterComparison.check", "FlatContract.RosterComparison.check_iff", "FlatContract.RosterComparison.reject_iff", "FlatContract.RosterComparison.checkArrays", "FlatContract.RosterComparison.checkArrays_iff", "FlatSpec.roster_unique"]
+trust = ["caller", "identity", "hash", "signature", "testing"]
+
+[packet.IMP-06]
+title = "Using the extracted roster in a disclosed comparison"
+area = "Implementation"
+formal = "proved"
+implementation = "pilot"
+question = "Can the proof regions returned by the Rust pilot replace those from the Lean reader in the two-file comparison?"
+meaning = "On representable statements and proof buffers, the generated Rust model terminates normally. Pass its returned byte sequences to the same Lean comparison with the caller’s context and raw batch. The precise result agrees for success and rejection, including every byte of the returned hints and proof body."
+limit = "Only admission runs in the Rust model. The caller and raw signature checks still run in Lean. This theorem covers logical byte sequences under the model assumptions. It specifies neither cross-language memory transfer nor compact proof verification."
+roots = ["Admission.compare_rosters", "Admission.admit_agrees", "RustPilot.readParts", "FlatContract.RosterComparison.compareParts", "FlatContract.RosterComparison.check_iff", "FlatContract.RosterComparison.reject_iff"]
+trust = ["caller", "identity", "hash", "signature", "machine", "extraction", "testing"]

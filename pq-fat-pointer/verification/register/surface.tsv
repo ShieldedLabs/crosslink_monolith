@@ -3,6 +3,7 @@ Admission	theorem	review	Admission.admit_agrees
 Admission	theorem	review	Admission.admit_typed
 Admission	theorem	review	Admission.agree
 Admission	theorem	review	Admission.bad_lengths
+Admission	theorem	review	Admission.compare_rosters
 Admission	theorem	review	Admission.executeParts_agrees
 Admission	theorem	review	Admission.execute_agrees
 Admission	theorem	review	Admission.on_witness
@@ -680,7 +681,7 @@ FlatPublic	def	meaning	FlatContract.Caller.rosterRoot
 FlatPublic	def	meaning	FlatContract.Caller.seats
 FlatPublic	def	review	FlatContract.Caller.submitted
 FlatPublic	theorem	evidence	FlatContract.Caller.submitted_iff
-FlatPublic	theorem	support	FlatContract.Caller.valid
+FlatPublic	theorem	evidence	FlatContract.Caller.valid
 FlatPublic	def	meaning	FlatContract.Caller.vote
 FlatPublic	def	review	FlatContract.screen
 FlatPublic	theorem	review	FlatContract.screen_iff
@@ -722,6 +723,19 @@ FlatRefinement	def	support	FlatContract.instDecidableEqOutcome.decEq
 FlatRefinement	def	review	FlatContract.slice64
 FlatRoster	theorem	review	FlatRoster.no_overflow
 FlatRoster	theorem	review	FlatRoster.strict_boundary
+FlatRosterComparison	def	review	FlatContract.RosterComparison.Aligned
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.bitmap_policy
+FlatRosterComparison	def	review	FlatContract.RosterComparison.check
+FlatRosterComparison	def	review	FlatContract.RosterComparison.checkArrays
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.checkArrays_iff
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.check_iff
+FlatRosterComparison	def	review	FlatContract.RosterComparison.compareParts
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.compareParts_iff
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.fixed_iff
+FlatRosterComparison	def	review	FlatContract.RosterComparison.readRoster
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.readRoster_iff
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.readRoster_some
+FlatRosterComparison	theorem	review	FlatContract.RosterComparison.reject_iff
 FlatSimulation	inductive	review	FlatContract.OutputSimulation
 FlatSimulation	def	support	FlatContract.OutputSimulation.casesOn
 FlatSimulation	theorem	evidence	FlatContract.OutputSimulation.covers

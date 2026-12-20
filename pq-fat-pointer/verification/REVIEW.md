@@ -32,11 +32,11 @@ Start with the primary questions in the decision table above. Each row here foll
 | APP-11 | APP-02 APP-07 HASH-01 HASH-05 HASH-06 HASH-07 |
 | SEC-07 | THR-06 |
 | APP-03 | APP-05 APP-06 APP-10 APP-08 THR-12 |
-| APP-04 | ENC-03 IMP-03 SIG-01 SIG-02 SIG-04 SIG-03 HASH-02 HASH-03 HASH-04 HASH-08 |
+| APP-04 | ENC-03 IMP-03 SIG-01 SIG-02 SIG-04 SIG-03 HASH-02 HASH-03 HASH-04 HASH-08 APP-12 |
 | THR-10 | THR-01 |
 | SEC-09 | APP-09 THR-07 THR-09 THR-11 |
 | SEC-03 | THR-03 THR-04 THR-13 |
-| IMP-04 | ENC-02 IMP-02 THR-02 THR-05 THR-08 IMP-05 |
+| IMP-04 | ENC-02 IMP-02 THR-02 THR-05 THR-08 IMP-05 IMP-06 |
 
 A design decision records the intended meaning and scope. An audit decision records a person’s independent examination of specific Lean statements, assumptions and evidence. All audit decisions remain pending.
 
@@ -62,6 +62,6 @@ A design decision records the intended meaning and scope. An audit decision reco
 
 ## Performance constraint for future protocol work
 
-The [recorded Intel baseline](baseline.toml) for one flat proof with 1,024 actual signatures is 1.50025 seconds proving, 1.53398 seconds wall time, 7.0955 ms independent verification and 4.349 GiB peak RSS. These are previous measurements of the existing engine. The verification branch has no new performance claim.
+The [recorded Intel baseline](baseline.toml) for one flat proof with 1,024 actual signatures is 1.50025 seconds proving, 1.53398 seconds wall time, 7.0955 ms independent verification and 4.349 GiB peak RSS. These are previous measurements of the existing engine. The separate [compatibility checks](observations/README.md) reproduced both full proofs under load. The verification branch has no new performance claim.
 
 Compare each future production candidate with this laptop profile, alternating builds under an 8 GiB limit and verifying separately. Prefer 1.5 seconds, accept up to 2 seconds, investigate above 2 seconds, require explicit review at 4 seconds and flag every proving run over 5 seconds as a failure. Report wall-time overruns separately. Lean reference implementations have no speed requirement.

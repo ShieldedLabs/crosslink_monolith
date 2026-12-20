@@ -57,8 +57,8 @@ def check_axioms(output: str, index: Index, names: set[str]) -> None:
             raise ValueError("Unexpected axioms printed by Lean for " + name)
 
 
-def display(work: Path, report: dict, index: Index, codes: list[str]) -> None:
-    source = commands(report, index, codes)
+def official(report: dict) -> tuple[Path, str, dict[str, str]]:
+    """Resolve the pinned compiler without inheriting a developer build path."""
     env = os.environ.copy()
     for key in ("LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "LEAN", "LEAP_HOME", "LEAN_CC", "LAKE"):
         env.pop(key, None)
@@ -68,10 +68,16 @@ def display(work: Path, report: dict, index: Index, codes: list[str]) -> None:
     parsed = KERNEL.fullmatch(version)
     if not parsed or list(parsed.groups()) != report["checked"]["kernel"]:
         raise ValueError("Lean does not match the official replay")
+    env["LEAN_ABORT_ON_PANIC"] = "1"
+    return Path(lean), version, env
+
+
+def display(work: Path, report: dict, index: Index, codes: list[str]) -> None:
+    source = commands(report, index, codes)
+    lean, version, env = official(report)
     paths = [str(work / "joint")] + [(work / name / "lean.path").read_text().strip()
                                    for name in ("formal", "rust")]
     env["LEAN_PATH"] = os.pathsep.join(paths)
-    env["LEAN_ABORT_ON_PANIC"] = "1"
     print("Checked input revision", report["source"], flush=True)
     print(version, flush=True)
     result = subprocess.run([lean, "-t0", "--stdin"], input=source, text=True, stdout=subprocess.PIPE,

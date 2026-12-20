@@ -1,6 +1,7 @@
 # Every local module belongs to exactly one group. The 39 original modules
 # inherit their dispositions from ../baseline.toml.
 [application]
+FlatRosterComparison = "Literal equality of the proof roster and the membership of a caller-checked, disclosed batch."
 FlatStatement = "Public fields, little-endian codecs, admissible rosters and the strict stake rule."
 RosterEncoding = "Relate abstract positions and typed rosters to complete statement bytes and proof prefixes."
 FlatApplication = "Vote messages, roster digest, signatures and the application witness relation."

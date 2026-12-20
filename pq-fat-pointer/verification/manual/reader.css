@@ -52,6 +52,20 @@ main .permalink-widget.inline {
 main .permalink-widget.inline > a { position: static; font: 600 1.14rem/1.15 monospace; text-decoration: none; }
 nav #meta-links { padding-bottom: 1rem; }
 nav #meta-links a, nav #meta-links a:visited { color: #00685e; }
+#toc .split-toc td a, #toc #meta-links a { display: block; line-height: 1.4; padding-block: .25rem; }
+#toc label.toggle-split-toc { min-height: 1.6rem; cursor: pointer; }
+#toc .split-toc:has(input.toggle-split-toc:not(:checked)) table { display: none; }
+button#toggle-toc-click { border: 0; background: transparent; }
+#toggle-toc-click:focus-visible, #toc label:has(:focus-visible), #toc a:focus-visible {
+  outline: 3px solid #007795; outline-offset: -2px;
+}
+@media screen and (max-width: 700px) {
+  #toc:not(:has(#toggle-toc:checked)) { visibility: hidden; }
+  #toc .split-toc td a, #toc #meta-links a { padding-block: .55rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #toc, #toggle-toc-click, #toggle-toc-click .line { transition: none; }
+}
 @media (max-width: 660px) {
   main .content-wrapper { padding: 1.3rem 1rem 3rem; }
   main section h2 { font-size: 1.5rem; }

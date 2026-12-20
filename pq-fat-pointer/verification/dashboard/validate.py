@@ -157,7 +157,10 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
             (out / "surface.tsv").read_text() != api):
         raise ValueError("Local and public registers differ")
     checksums.verify(out)
-    examples.confirm((out / examples.FILE).read_bytes(), report["checked"]["examplesDigest"])
+    records = (out / examples.FILE).read_bytes()
+    examples.confirm(records, report["checked"]["examplesDigest"])
+    if (out / comparisons.TRIALS).read_bytes() != comparisons.trial_table(report, records):
+        raise ValueError("The caller and roster comparison table differs from the checked cases")
     engine.check()
     if (out / engine.FILE).read_bytes() != engine.TABLE.read_bytes():
         raise ValueError("Published dependency table differs from the engine graph")
@@ -169,7 +172,7 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
     topics = json.loads((out / "names.json").read_text())
     if topics["decisions"] != brief.decisions(report):
         raise ValueError("Public design decisions differ from the review brief")
-    if topics["pairs"] != comparisons.describe(report, (out / examples.FILE).read_bytes()):
+    if topics["pairs"] != comparisons.describe(report, records):
         raise ValueError("Paired examples differ from the checked cases")
     offline.check(out, report, topics["decisions"], revision, topics["pairs"])
     if topics["separation"] != separation.review(index):

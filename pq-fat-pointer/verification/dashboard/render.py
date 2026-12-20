@@ -100,6 +100,7 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
     records = (REGISTER / examples.FILE).read_bytes()
     examples.confirm(records, report["checked"]["examplesDigest"])
     (out / examples.FILE).write_bytes(records)
+    (out / comparisons.TRIALS).write_bytes(comparisons.trial_table(report, records))
     shutil.copyfile(engine.TABLE, out / engine.FILE)
     revision = worksheets.review_pin()
     digest = worksheets.produce(out, report, index, revision)

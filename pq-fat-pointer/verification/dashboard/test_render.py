@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 from inventory.index import digest
 from .render import pack, render, seal_page, write_terms
-from . import brief, checksums, comparisons, engine, inspect_lean, offline, reproduce, separation, worksheets
+from . import brief, checksums, comparisons, engine, inspect_lean, offline, reproduce, review_changes, separation, worksheets
 from .validate import check_page, check_terms, StaticLinks
 
 
@@ -178,7 +178,7 @@ class Explorer(unittest.TestCase):
         report, sheet = self.prepare_worksheet(ref)
         decisions = [{"question": "Which vote?", "recommendation": "Check it.",
                       "codes": ["TEST-01"], "support": []}]
-        for name in ("surface.tsv", "examples.tsv"):
+        for name in ("surface.tsv", "examples.tsv", comparisons.TRIALS):
             (self.out / name).write_text(name)
         pairs = [{"title": "What changed?", "intro": "Compare two examples.", "meaning": "A check.",
                   "questions": ["TEST-01"], "samples": [{"scope": "vote", "name": "all 3",
@@ -190,6 +190,8 @@ class Explorer(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.read("questions/TEST-01.txt"), sheet.read_bytes())
             self.assertIn(b"Which vote?", archive.read("README.md"))
+            self.assertIn(b"[rosters.tsv](rosters.tsv)", archive.read("README.md"))
+            self.assertEqual(archive.read("rosters.tsv"), b"rosters.tsv")
             self.assertIn(b"What changed?", archive.read("README.md"))
             self.assertIn(b"All positions signed.", archive.read("README.md"))
             self.assertEqual(archive.read("ENGINE.md"), engine.DOC.read_bytes())
@@ -250,6 +252,20 @@ class CasePairs(unittest.TestCase):
         self.report["packets"].popitem()
         with self.assertRaisesRegex(ValueError, "Missing review questions"):
             self.describe()
+
+    def test_trial_table_records_two_statement_sources(self):
+        cases = {("vote", name): ["vote", name, "238", "3", s*64, b*64]
+                 for name, s, b in [("origin", "1", "2"), ("signed", "3", "4")]}
+        row = dict(name="trial", mode="fixed", pins="origin", vote="signed", size=316,
+                   admitted=True, matched=False, proof="5"*64, roster="6"*64)
+        result = comparisons.trial_line(row, cases)
+        self.assertEqual(len(result), len(comparisons.TRIAL_HEADER))
+        self.assertEqual(result, ("trial", "fixed", "origin", "signed", "316", "admit", "reject",
+                                  "1"*64, "3"*64, "4"*64, "5"*64, "6"*64))
+        row.update(admitted=False, roster=None)
+        rejected = comparisons.trial_line(row, cases)
+        self.assertEqual(rejected[5:7], ("reject", "reject"))
+        self.assertEqual(rejected[-1], "-")
 
     def test_every_case_name_can_be_linked(self):
         keys = [pair[0] for pair in comparisons.PAIRS]
@@ -464,6 +480,54 @@ class IndependentReaders(unittest.TestCase):
         replace("FlatSpec.ValidFatPointer", "FlatApplication")
         replace("FlatSpec.Disclosed.checkArrays", "DisclosedVote", types=["FlatSpec.ValidFatPointer"])
 
+        replace("FlatSpec.roster_unique", "FlatWitness")
+        replace("FlatSpec.Disclosed.parse", "DisclosedVote")
+        replace("FlatSpec.checkWitness", "FlatWitness")
+        replace("FlatContract.Caller.Matches", "FlatPublic")
+        replace("FlatContract.RosterComparison.compareParts", "FlatRosterComparison",
+                types=["FlatContract.Caller.read", "FlatSpec.Disclosed.parse", "FlatSpec.checkWitness",
+                       "FlatSpec.rosterBytes"])
+        common = ["FlatContract.RosterComparison.compareParts", "RosterReference.admit"]
+        replace("FlatContract.RosterComparison.checkArrays", "FlatRosterComparison", types=common)
+        replace("FlatContract.RosterComparison.check_iff", "FlatRosterComparison")
+        replace("FlatContract.RosterComparison.reject_iff", "FlatRosterComparison")
+        replace("FlatContract.RosterComparison.fixed_iff", "FlatRosterComparison",
+                types=common + ["FlatSpec.ValidFatPointer"],
+                proof=["FlatContract.RosterComparison.check_iff", "FlatSpec.roster_unique"])
+        replace("Admission.compare_rosters", "Admission",
+                types=common + ["RustRoster.admit", "RustPilot.readParts",
+                                "FlatSpec.ValidFatPointer", "FlatContract.Caller.Matches"],
+                proof=["Admission.admit_agrees", "FlatContract.RosterComparison.check_iff",
+                       "FlatContract.RosterComparison.reject_iff"])
+
+    def test_comparison_needs_actual_roster_and_signature_checks(self):
+        name = "FlatContract.RosterComparison.compareParts"
+        deps = self.index[name]["typeDeps"]
+        for omitted in deps:
+            with self.subTest(omitted=omitted):
+                self.index[name]["typeDeps"] = [d for d in deps if d != omitted]
+                with self.assertRaisesRegex(ValueError, "Incomplete roster comparison"):
+                    separation.review(self.index)
+
+    def test_comparison_stays_separate_from_the_rust_algorithm(self):
+        self.index["FlatContract.RosterComparison.checkArrays"]["proofDeps"] = ["RustRoster.admit"]
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_fixed_roster_proof_needs_uniqueness(self):
+        self.index["FlatContract.RosterComparison.fixed_iff"]["proofDeps"].remove("FlatSpec.roster_unique")
+        with self.assertRaisesRegex(ValueError, "must use uniqueness"):
+            separation.review(self.index)
+
+    def test_substitution_needs_both_sides_of_the_comparison(self):
+        name = "Admission.compare_rosters"
+        deps = self.index[name]["proofDeps"]
+        for omitted in deps:
+            with self.subTest(omitted=omitted):
+                self.index[name]["proofDeps"] = [d for d in deps if d != omitted]
+                with self.assertRaisesRegex(ValueError, "Substitution needs"):
+                    separation.review(self.index)
+
     def test_common_spec_and_two_separate_readers(self):
         data = separation.review(self.index)
         self.assertEqual(data["shared"], ["RosterSpec.Admits"])
@@ -584,6 +648,50 @@ class IndependentReaders(unittest.TestCase):
         self.index["Admission.agree"]["proofDeps"] = ["RosterReference.check_iff"]
         with self.assertRaisesRegex(ValueError, "both correctness proofs"):
             separation.review(self.index)
+
+
+class ReviewChanges(unittest.TestCase):
+    def setUp(self):
+        root = sample(review_changes.ROOT, types=[review_changes.CONSTRUCTOR])
+        root.update(kind="theorem", type="test", proofSha256="1"*64)
+        ctor = sample(review_changes.CONSTRUCTOR)
+        ctor.update(kind="ctor", proofSha256=None)
+        for row in (root, ctor):
+            row.update(axioms=[], partial=False, unsafe=False, external={})
+        self.index = {r["name"]: r for r in (root, ctor)}
+
+    def test_proof_and_rule_have_separate_effects(self):
+        root, ctor = review_changes.ROOT, review_changes.CONSTRUCTOR
+        proof = {**self.index, root: {**self.index[root], "proofSha256": "2"*64}}
+        policy = {**proof, ctor: {**proof[ctor], "sha256": "3"*64}}
+        old = review_changes.fingerprints(self.index)
+        p = review_changes.compare(self.index, proof, proof_only=True)
+        q = review_changes.compare(self.index, policy, proof_only=False)
+        self.assertEqual(p[0], old[0])
+        self.assertNotEqual(q[0], old[0])
+        self.assertEqual(len({p[1], q[1], old[1]}), 3)
+        with self.assertRaisesRegex(ValueError, "constructor"):
+            review_changes.compare(self.index, policy, proof_only=True)
+        with self.assertRaisesRegex(ValueError, "different proof"):
+            review_changes.compare(self.index, self.index, proof_only=True)
+
+    def test_changing_the_top_level_claim_invalidates_the_example(self):
+        root = review_changes.ROOT
+        changed = {**self.index, root: {**self.index[root], "type": "different"}}
+        with self.assertRaisesRegex(ValueError, "immediate theorem"):
+            review_changes.compare(self.index, changed, proof_only=False)
+
+    def test_cannot_rewrite_a_missing_or_ambiguous_declaration(self):
+        text = (Path(__file__).resolve().parents[2] / "formal/FlatStatement.lean").read_text()
+        changed = review_changes.variants(text)
+        self.assertNotEqual(changed["quorum"], changed["proof"])
+        self.assertIn("2 * totalStake r < 3 * signedStake r", changed["proof"])
+        self.assertIn("2 * totalStake r ≤ 3 * signedStake r", changed["quorum"])
+        self.assertEqual(changed["proof"].replace("r < 3 * signedStake r", "r ≤ 3 * signedStake r"),
+                         changed["quorum"])
+        for invalid in ("", text * 2, *changed.values()):
+            with self.assertRaisesRegex(ValueError, "Review the example"):
+                review_changes.variants(invalid)
 
 
 class LeanReader(unittest.TestCase):

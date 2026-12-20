@@ -362,6 +362,59 @@ function compareMenu(selected) {
       ${pair.key===selected && h`aria-current="page"`}>${pair.label}</a>`)}
   </nav>`;
 }
+function rosterExamples(admission, raw) {
+  const rows=report.checked.rosters;
+  const full=rows.find(r=>r.name==="signed fixture");
+  if (!full?.matched || !full.admitted || full.proof!==admission.input || full.size!==Number(admission.size) ||
+      full.vote!==raw.name || full.pins!==raw.name || raw.statement!==admission.statement) {
+    throw Error("The roster example needs the same statement, proof and raw batch.");
+  }
+  const admitted=rows.filter(r=>r.admitted).length;
+  const matched=rows.filter(r=>r.matched).length;
+  const one = r=>{
+    const pins=caseRow("vote-"+r.pins), vote=caseRow("vote-"+r.vote);
+    if (r.matched && (!r.admitted || vote.result!=="accept" ||
+        (r.mode==="fixed" && pins.statement!==vote.statement))) {
+      throw Error("Inconsistent result for the caller and the raw vote.");
+    }
+    return h`<details class="roster-trial" data-trial="${r.name}">
+      <summary><span>${r.name}</span>
+        <b class="${r.admitted?"pass":""}">${r.admitted?"Admitted":"Rejected"}</b>
+        <b class="${r.matched?"pass":""}">${r.matched?"Match":"No match"}</b></summary>
+      ${tagValues([
+        ["Caller’s statement",link("case",caseKey(pins),pins.name)],
+        ["Bitmap policy",r.mode==="fixed" ? "Fixed by caller" : "Taken from submission"],
+        ["Raw vote",link("case",caseKey(vote),vote.name)],
+        ["Proof buffer",format(r.size)+" bytes"],
+        ["Buffer SHA-256",mono(r.proof)],
+        ...(r.admitted?[["Roster SHA-256",mono(r.roster)]]:[])
+      ])}
+    </details>`;
+  };
+  const sample=rows.filter(r=>r!==full);
+  return h`<section class="roster-trials">
+    <h2>Do both files name the same members?</h2>
+    <p><strong>All ${format(admission.roster)} roster bytes match.</strong> The Lean check takes the keys and stakes
+      from the signed batch in order, encodes each member in 52 bytes and compares the result with the proof prefix.
+      It also checks the caller’s statement and every selected signature.</p>
+    <p>The hash values below identify test files. The check compares the actual bytes.
+      The remaining hints and proof body still need verification.</p>
+    <p><a href="rosters.tsv" download>Download the ${rows.length} trials (TSV)</a></p>
+    <details class="trial-set">
+      <summary>Explore ${rows.length} trials · ${admitted} admitted · ${matched} matched</summary>
+      <p><strong>Admission</strong> is the Rust pilot’s decision on the statement and proof buffer.
+        <strong>Match</strong> is Lean’s combined decision with the raw vote and caller’s requirements.
+        Only the signed fixture uses a full proof. The other cases use short test buffers.</p>
+      <p>Compare “fixed bitmap” with “submitted bitmap”. The same files give different results
+        because the caller chooses whether to require the original signer set.
+        ${link("lean","FlatContract.RosterComparison.bitmap_policy","Check the general rule in Lean")}.</p>
+      <div class="trial-head" aria-hidden="true"><span>Test</span><span>Admission</span><span>Combined</span></div>
+      ${one(full)}${sample.map(one)}
+      <p><a href="${host}/blob/${report.source}/pq-fat-pointer/verification/check_application.py">Read the generators and expectations</a>
+        · ${link("lean","FlatContract.RosterComparison.fixed_iff","Review the exact roster theorem")}</p>
+    </details>
+  </section>`;
+}
 function comparisonPage(pair) {
   const rows=pair.samples.map(sample=>caseRow(caseKey(sample)));
   const [left,right]=rows;
@@ -388,6 +441,7 @@ function comparisonPage(pair) {
     <p class="pair-facts">${shared} · ${other} · Both passed the public screen · Lean and Rust agreed</p>
     <div class="pair-summary"><h2>How to read the results</h2><p>${pair.meaning}</p>
       <p>Open either case for its input digests, decisions and test generator.</p></div>
+    ${pair.key==="full" && rosterExamples(left,right)}
     <h2>Questions to review</h2>
     ${openList(pair.questions.map(id=>[id,report.packets[id]]))}
   </section>`;
@@ -767,7 +821,8 @@ async function declaration(name,context) {
 function independence() {
   const scope = (part) => h`<p>${format(part.count)} local declarations in ${joinWords(part.modules.map(m=>sourceLink(m)))}.</p>
     <p>${format(part.external)} imported names from ${joinWords(part.libraries.map(mono))}.</p>`;
-  const group = (name) => name.startsWith("FlatContract.") ? "public" : name.startsWith("FlatSpec.") ? "application"
+  const group = (name) => name.startsWith("FlatContract.RosterComparison.") || name==="Admission.compare_rosters" ? "comparison"
+    : name.startsWith("FlatContract.") ? "public" : name.startsWith("FlatSpec.") ? "application"
     : /^(Blake3Chunk|ApplicationHash|Blake3Agreement)\./.test(name) ? "hash"
     : /^(WotsPlacement|WotsAgreement|FatPointer\.Wots)\./.test(name) ? "wots" : "roster";
   const list = (id) => separation.entries.filter(row=>group(row.name)===id).map(row=>h`<details data-origin="${row.name}"><summary>${row.title} · ${format(row.all.count)} local declarations</summary>
@@ -795,6 +850,10 @@ function independence() {
     <h2>What does the raw checker share?</h2>
     <p>The disclosed witness checker uses the application’s signature and hash definitions. The result for ${link("question","HASH-08","direct BLAKE3 answers")} shares the same requests. An independent verifier of compact proofs is still an open goal.</p>
     ${list("application")}
+    <h2>Where does the Rust proof stop?</h2>
+    <p>In the ${link("compare","full","two-file comparison")}, the extracted Rust model can replace
+      the Lean admission reader. The caller, signature and literal member checks remain in Lean.</p>
+    ${list("comparison")}
     <p class="subtle">The counts include each named root. The check traces local Lean expressions and records directly referenced imports. It cannot establish independent authorship, validate native code or inspect library internals.</p>
   </section>`;
 }
@@ -848,6 +907,8 @@ function evidence() {
     ${independence()}
     <h2>Fixtures and agreement with Rust</h2>${tagValues(data)}
     <p>${link("examples",null,"Inspect all "+format(c.admission[0]+c.raw[0])+" cases","alt-button")} · <a href="examples.tsv" download>Download TSV</a></p>
+    <p>The <a href="rosters.tsv" download>combined trial records (TSV)</a> compare the caller’s requirements,
+      the disclosed signatures and the admitted roster. ${link("compare","full","Read the outcomes")}.</p>
     <p>The two full fixtures exercise raw witness checking. The compact proof verifier still needs an independent implementation and a correspondence proof.</p>
     <details><summary>Named Rust agreement tests · ${c.agreement.length}</summary>
       <p>Some inherited tests exercise historical or recursive components. They are regression checks only.</p>
@@ -871,6 +932,20 @@ function evidence() {
     ${codeBlock("From the verification directory","run=$(mktemp -d)\npython3 -B -m dashboard.reproduce \"$run/full\"")}
     <p>The command generates both full signed batches, runs the official checks, inspects all named declarations and
       compares every public file with the recorded release. The result is in <code>matched.json</code>.</p>`}
+    <details class="review-changes">
+      <summary>Try changing the quorum rule on a temporary copy</summary>
+      <p>The ${link("lean","FlatSpec.Admissible.signers_nonempty","nonempty signer theorem")}
+        depends on the ${link("lean","FlatSpec.Admissible.mk","admission conditions")}.
+        In the <a href="#compare/quorum">quorum example</a>, four stake units out of six fail the test
+        <code>12 &lt; 12</code>. Allowing equality changes that outcome, even though the printed type of the
+        theorem stays the same.</p>
+      <p>After the full reproduction command above, run this optional comparison. It compiles and
+        replays both edits with the official Lean kernel in temporary directories.</p>
+      ${codeBlock("From the verification directory",'python3 -B -m dashboard.review_changes "$run/full/replay"')}
+      <p>Changing just the proof changes its evidence fingerprint. Changing the quorum rule changes
+        both meaning and evidence. The command compares one theorem and records no human decision.
+        <a href="${reviewFolder}/register#check-a-change-to-the-quorum-rule">Read the experiment</a>.</p>
+    </details>
     <details><summary>Source and evidence digests</summary>
       ${tagValues([["Build inputs",mono(c.inputs)],["Preserved declarations",mono(base.digest)],
         ["Current inventory",mono(c.inventory)],["Patched leanVM tree",mono(c.pins.patchedTree)],
@@ -880,8 +955,12 @@ function evidence() {
     </details>
     <h2>Production baseline</h2>
     <p>The earlier Intel benchmark covers the existing v3 flat engine. Register generation checks
-    the original files, executable labels, proof digests and medians. The Lean review adds no
-    new production measurements.</p>
+    the original files, executable labels, proof digests and medians. The figures below come
+    from that benchmark series.</p>
+    <p>In a separate <a href="${reviewFolder}/observations">compatibility check</a>,
+      the preserved engine reproduced two complete flat proofs byte for byte. Both passed
+      verification in separate Rust processes. The check used public test keys and ran
+      alongside Lean. It adds no samples to the benchmark series.</p>
     <p><a href="${reviewFolder}/ENGINE.md">Follow the Rust entry points</a> from the CLI to the final
     opening or <a href="engine-dependencies.tsv" download>download the Cargo graph</a>. It lists normal
     and build dependencies. The guide distinguishes those packages from the flat verification path.</p>

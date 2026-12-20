@@ -17,6 +17,9 @@ RUST_PROOF = SHARED | PILOT | {"Admission", "Pilot", "Pilot.Header", "Pilot.Read
 APPLICATION = {"ApplicationHash", "Compression", "FlatApplication", "FlatStatement",
                "RosterSpec", "SignatureLayout", "SignatureSpec", "Unrank", "Wots"}
 MATH = {"Init", "Mathlib", "Clean"}
+DISCLOSED = APPLICATION | {"DisclosedVote", "FlatWitness", "WitnessEncoding"}
+COMPARISON = DISCLOSED | REFERENCE | {"FlatPublic", "FlatRosterComparison"}
+COMPARISON_PROOF = COMPARISON | REFERENCE_PROOF | {"FlatContract", "RosterEncoding", "PilotBridge"}
 DIRECT = {"Blake3Chunk"}
 INDEXED = {"ApplicationHash", "Compression"}
 # The proof of the second half of G uses Batteries.Data.Vector.Lemmas.
@@ -71,8 +74,11 @@ SCOPE = {
                                   {"WotsPlacement", "WotsAgreement", "Unrank", "Wots", "SignatureSpec"},
                                   {"Init", "Mathlib"}),
     "FlatSpec.ValidFatPointer": ("Application relation", APPLICATION, MATH),
-    "FlatSpec.Disclosed.checkArrays": ("Disclosed witness checker", APPLICATION |
-        {"DisclosedVote", "FlatWitness", "WitnessEncoding"}, MATH),
+    "FlatSpec.Disclosed.checkArrays": ("Disclosed witness checker", DISCLOSED, MATH),
+    "FlatContract.RosterComparison.checkArrays": ("Caller and raw roster comparison", COMPARISON, MATH),
+    "FlatContract.RosterComparison.fixed_iff": ("Exact roster for a fixed statement", COMPARISON_PROOF, MATH),
+    "Admission.compare_rosters": ("Substitution of Rust admission",
+                                    COMPARISON_PROOF | RUST_PROOF, MATH | {"Aeneas"}),
 }
 
 
@@ -159,6 +165,24 @@ def review(index: Index) -> dict:
     }.items():
         if not dependencies <= all_names[theorem]:
             raise ValueError(f"{theorem} needs each split correctness proof")
+    # The comparison must use the actual reader, caller, raw decision and
+    # member bytes. The Rust theorem substitutes only its admission step.
+    common = {"FlatContract.Caller.read", "RosterReference.admit", "FlatSpec.Disclosed.parse",
+              "FlatSpec.checkWitness", "FlatSpec.rosterBytes", "FlatContract.RosterComparison.compareParts"}
+    for endpoint, required in {
+        "FlatContract.RosterComparison.checkArrays": common,
+        "FlatContract.RosterComparison.fixed_iff": common | {"FlatSpec.ValidFatPointer"},
+        "Admission.compare_rosters": common | {"FlatSpec.ValidFatPointer", "FlatContract.Caller.Matches",
+                                                 "RustPilot.readParts", "RustRoster.admit"},
+    }.items():
+        if not required <= meanings[endpoint]:
+            raise ValueError(f"Incomplete roster comparison in {endpoint}")
+    if not {"FlatContract.RosterComparison.check_iff", "FlatSpec.roster_unique"} <= \
+            all_names["FlatContract.RosterComparison.fixed_iff"]:
+        raise ValueError("The fixed roster theorem must use uniqueness and the comparison rule")
+    if not {"Admission.admit_agrees", "FlatContract.RosterComparison.check_iff",
+            "FlatContract.RosterComparison.reject_iff"} <= all_names["Admission.compare_rosters"]:
+        raise ValueError("Substitution needs admission agreement and both comparison outcomes")
     if all_names["RosterReference.admit_iff"] & all_names["RustPilot.admit_spec"]:
         raise ValueError("The region proofs must use separate byte definitions")
     overlap = all_names["RosterReference.check_iff"] & all_names["Admission.rust_bytes"]

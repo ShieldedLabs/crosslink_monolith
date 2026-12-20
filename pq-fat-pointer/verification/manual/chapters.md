@@ -110,6 +110,31 @@ The Lean reader takes the roster first, then separates the hints from the rest. 
 
 Compare [two checks on the same statement](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full). The signed fixture has 53,248 roster bytes and 81,920 reserved hint bytes. The opaque suffix case adds six bytes to the smallest successful prefix. The length and contents of this suffix are preserved unchanged. A recipient must still verify the full certificate.
 
+## Which roster did the signatures cover?
+
+The raw batch and the compact proof have different layouts. The batch interleaves member records with signature fields. The compact proof puts all keys and stakes first. A reviewer with both files can ask a narrower question than whether the full proof verifies. Do both files refer to the same members in the same order?
+
+[APP-12](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/APP-12) describes this diagnostic. Check the caller’s expected vote, roster size, root and bitmap policy. Decode the signed batch, check all signatures and rebuild the ordered member list. Admit the proof prefix. Compare the 52 bytes per member directly.
+
+For a fixed statement, `FlatContract.RosterComparison.fixed_iff` shows that a match is equivalent to all of the following.
+
+* The raw bytes encode a valid witness for that statement.
+* The roster in that witness equals the specified members, including each public key, stake and position.
+* The proof fits the size limit. After those members come exactly 80 hint bytes per selected position and the remaining body, both returned unchanged.
+
+The proof uses exact encoding and decoding. It requires no assumption that a digest has a unique preimage. The [Rust substitution theorem](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/IMP-06) replaces just the admission step with the generated Rust model. Caller and signature checks here still use Lean. Neither a matching roster nor a matching digest authenticates the hints or the rest of a compact proof.
+
+### A caller decision that changes the outcome
+
+Take the three members with stakes 3, 2 and 1. The caller knows a statement with all three bits set. The submitted vote has only the first two signatures. Five of six stake units clear strict quorum. The roster and the files stay identical between the next two trials.
+
+* With a fixed bitmap the caller requires three signers. The combined comparison rejects.
+* When the caller accepts a submitted bitmap the two signers suffice. The comparison succeeds and returns the 160 hint bytes. This says nothing about the contents of those hints.
+
+`FlatContract.RosterComparison.bitmap_policy` proves the general rule. Equal bitmaps give exactly the same result, including any returned bytes. Different bitmaps always give rejection under the fixed policy.
+
+The [two-file examples](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/full) include both trials and one actual 1,024-signature vote. On the full vote, all 53,248 member bytes agree and the body contains 310,512 bytes. This exercise requires access to the disclosed batch. The future compact verifier can use only its public inputs, configuration and proof.
+
 # BLAKE3 and signature equations
 
 The application uses standard BLAKE3 with 32-byte results, using its key derivation, keyed hashing and extendable output modes. The Lean model covers the bounded inputs needed here. See the [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/ac784c9f22a48327782f042ec2f4d8126b3b1744/blake3.tex#L200-L468) and the [pinned signature specification](https://github.com/ShieldedLabs/blincs-paper/blob/9823330ce6b0c512a507ab623e3b73f7960134cb/BLINCS_SPEC.tex).
@@ -365,5 +390,9 @@ A definition records a proposed meaning. A theorem establishes its conclusion un
 The declaration browser shows each elaborated type, the defining expression when present, a link to pinned source, direct dependencies and the canonical kernel expression. For structures, inspect the constructor type as well. Pretty printing helps reading. The fingerprint uses the exported expressions and their dependencies.
 
 Use the Trace dependencies link on any review question to inspect its named roots, the other types and definitions which give them meaning and the additional terms used in proofs. Open a declaration to see one path back to the question. Some declarations affect the meaning of one question and only the proof of another. Assumptions and build inputs can also affect a review independently of those links.
+
+Consider the [nonempty signer theorem](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#lean/FlatSpec.Admissible.signers_nonempty). Its type mentions admissibility. The strict quorum inequality appears in the [constructor of that predicate](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#lean/FlatSpec.Admissible.mk). In the [quorum example](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#compare/quorum), selecting four stake units out of six fails the strict test `12 < 12`. Allowing equality would reverse that decision. The printed type of the nonempty signer theorem would stay the same.
+
+The [replay evidence](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#evidence) explains how to test two temporary copies. The first uses a different proof of the same result. The second keeps that proof script and makes quorum inclusive. Both edits affect evidence. Only the change to the predicate affects the meaning of the claim.
 
 A change to a reviewed meaning or its assumptions makes that review stale. A change only to proof tactics can preserve semantic approval while requiring new build evidence. The Rust pilot also binds the exact reviewed source bytes. Even a Rust comment change requires re-review of those source-level claims. Review assignments and dated decisions have a separate history. The history ties each reviewed statement to a release commit, a checked source commit, the register digest and the statement and evidence fingerprints. Reviewers can reproduce these values from the committed snapshot. Verifying who made the decision and whether it was authorised still requires the external record. Successful tests, automatic checks and design approval never grant human audit status.
