@@ -65,7 +65,23 @@ def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_C
         length += size_of_row
     if rows:
         flush()
-    (out / "names.json").write_text(pack({"names": names, "chunks": chunks}))
+    # Encode local edges by row number. Requesting a review path never
+    # requires the full multi-megabyte declaration export in the browser.
+    positions = {entry[0]: i for i, entry in enumerate(names)}
+    edges = [[[positions[key] for key in sorted(set(index[entry[0]][field]))
+               if key in positions and key != entry[0]]
+              for field in ("typeDeps", "valueDeps", "proofDeps")] for entry in names]
+    (out / "names.json").write_text(pack({"names": names, "chunks": chunks, "edges": edges}))
+
+
+def seal_page(out: Path) -> None:
+    """Tie both payloads to this rendered page, including across releases."""
+    path = out / "index.html"
+    meta = []
+    for name in ("register", "names"):
+        digest = hashlib.sha256((out / (name + ".json")).read_bytes()).hexdigest()
+        meta.append(f'<meta name="{name}-sha256" content="{digest}">')
+    path.write_text(path.read_text().replace("</head>", "  " + "\n  ".join(meta) + "\n</head>"))
 
 
 def render(report: dict, index: Index, classification: dict, api: str, out: Path) -> None:
@@ -78,6 +94,7 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
     (out / "surface.tsv").write_text(api)
     book.produce(report, index, out / "manual")
     write_terms(out, index, classification)
+    seal_page(out)
 
 
 def build(work: Path, out: Path) -> dict:

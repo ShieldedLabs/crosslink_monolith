@@ -18,6 +18,10 @@ Approve the meaning of a valid vote, the caller’s responsibilities and the goa
 | Which security claims need evidence? | Require completeness covering generation failure, computational and knowledge soundness, statement binding, and a separate authorisation argument. Keep separate classical and quantum semantics, query budgets and errors. Avoid a numerical claim until each term is justified. | [SEC-03](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/SEC-03) · [SEC-04](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/SEC-04) · [SEC-06](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/SEC-06) |
 | How should implementation equivalence work? | Prove total acceptance and rejection independently for Lean and extracted Rust against the same contract. Require early rejection on lengths and separate resource evidence. Qualify each enabled configuration, portable target and accelerated path individually. | [IMP-04](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#question/IMP-04) · [refinement](../formal/FlatRefinement.lean) |
 
+## How the original Lean results fit
+
+The [comparison with the baseline](CROSSWALK.md) identifies the original statements still in use, the new byte-level claims, and the shared goal for the two verifier implementations. The agreement theorem for the pilot is proved. The corresponding goal for complete compact certificates is open.
+
 ## Assumptions to challenge
 
 * A mathematical witness need not be the one originally submitted to a prover. Relating an extracted roster to the authoritative one requires the same external length and an argument that the commitment binds those ordered members. [The local separation premise](../formal/RosterCommitment.lean) is sufficient for that implication.

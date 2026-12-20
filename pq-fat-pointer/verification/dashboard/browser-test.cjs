@@ -103,6 +103,17 @@ const server = http.createServer((req,res) => {
     assert.ok((await page.textContent("#matches")).includes(String(reg.summary.coverage.historical)));
     await page.click("#clear");
 
+    // Test actual browser parsing and statement SHA-256 for every local
+    // declaration, including numerals beyond JavaScript's safe integer range.
+    const checked=await page.evaluate(async()=>{
+      for (const [name] of names) {
+        const row=await lookup(name);
+        if (!row.checked) throw Error("No browser check for "+name);
+      }
+      return names.length;
+    });
+    assert.equal(checked,reg.summary.distinct);
+
     // Every question must show its own primary declaration, assumptions and source.
     for (const [key,claim] of Object.entries(reg.packets)) {
       await page.evaluate(key=>location.hash="question/"+key,key);
@@ -111,13 +122,57 @@ const server = http.createServer((req,res) => {
       assert.equal(await page.locator(".definitions dt").count(),claim.trust.length+1);
       assert.ok((await page.locator(".kind-line .source").getAttribute("href")).includes(reg.source));
       await width(key);
+      await page.locator(".scope-link .button").click();
+      await page.waitForFunction(title=>document.querySelector(".scope-heading h1")?.textContent===title,claim.title);
+      assert.ok((await page.textContent("#matches")).replaceAll(",","").includes(String(claim.evidenceCount)));
+      for (const [group,total] of [["review",claim.roots.length],["meaning",claim.semanticCount-claim.roots.length],
+                                  ["evidence",claim.evidenceCount-claim.semanticCount]]) {
+        await page.selectOption("[name=use]",group);
+        const count=await page.textContent("#matches");
+        if (!total) assert.equal(count,"No results");
+        else assert.equal(Number(count.replaceAll(",","").split(" ").at(-2)),total,key+" "+group);
+      }
+      await page.click("#clear");
     }
+    // Reach the exact declaration from both a proof edge and a meaning edge.
+    const sample = "IMP-01";
+    for (const role of ["evidence","meaning","review"]) {
+      await show("#scope/"+sample,".scope-heading");
+      await page.selectOption("[name=use]",role);
+      const first=page.locator(".declaration").first();
+      const name=await first.locator("code").textContent();
+      await first.click();
+      await page.waitForSelector("#review-path .chain");
+      assert.equal(await page.inputValue("#impact-choice"),sample);
+      const chain=await page.locator(".chain li code").allTextContents();
+      assert.equal(chain.at(-1),name);
+      assert.ok(reg.packets[sample].roots.includes(chain[0]));
+      assert.equal(chain.length===1,role==="review");
+      assert.equal((await page.locator(".chain li span").allTextContents()).includes("Proof"),role==="evidence");
+      await page.locator("#review-path").scrollIntoViewIfNeeded();
+      await width(sample+" "+role);
+      if (role==="evidence") await image("path");
+      await page.click('#review-path a[href="#scope/'+sample+'"]');
+      await page.waitForSelector(".scope-heading");
+      assert.equal(await page.inputValue("[name=use]"),role);
+    }
+    await page.click("#clear");
+    await show("#lean/FlatSpec.Statement","#impact-choice");
+    const targets=await page.locator("#impact-choice option").evaluateAll(xs=>xs.map(x=>x.value));
+    assert.ok(targets.length>1);
+    await page.selectOption("#impact-choice",targets.at(-1));
+    assert.ok(page.url().endsWith("/"+targets.at(-1)));
+    await page.reload();
+    await page.waitForSelector("#impact-choice");
+    assert.equal(await page.inputValue("#impact-choice"),targets.at(-1));
+
     for (const n of sizes) {
       await size(n);
       for (const [route,sel,label] of [
         ["#overview",".map","overview"],
         ["#questions",".questions","questions"],
         ["#question/SEC-02",".evidence-card","knowledge"],
+        ["#scope/APP-04",".scope-heading","scope"],
         ["#lean/FlatContract.AuthorisationGoal.endorsements","h1.declaration-name","theorem"],
         ["#declarations",".declaration-rows","declarations"],
         ["#evidence",".detail .note","evidence"]
@@ -144,7 +199,14 @@ const server = http.createServer((req,res) => {
       await page.waitForFunction(()=>document.querySelector(".principal h1")?.textContent==="What a valid fat pointer means");
     }
     assert.deepEqual(problems,[]);
-    console.log("Verified "+questions.length+" question pages, declaration navigation, filters, hashes, clipboard and manual at "+sizes.join(", ")+" px.");
+    // A deliberately mismatched local copy must show a useful diagnostic.
+    const stale = await ctx.newPage();
+    await stale.route("**/names.json",route=>route.fulfill({status:200,contentType:"application/json",body:"{}"}));
+    await stale.goto(address+"#declarations");
+    await stale.waitForSelector("[role=alert]");
+    assert.ok((await stale.textContent("[role=alert]")).includes("match this release"));
+    await stale.close();
+    console.log("Verified "+questions.length+" questions, "+checked+" terms, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
   } finally {
     await browser.close();
   }

@@ -45,18 +45,82 @@ const read = async path => {
   if (!res.ok) throw Error("Unable to load " + path);
   return res;
 };
-let report, items, names, byName, chunks, indexReady;
+let report, items, names, byName, chunks, indexReady, position, edges;
+const paths = new Map();
+const scopeClasses = {review:"Named for review",meaning:"Type or definition",evidence:"Proof only"};
+const edgeLabels = ["Type","Definition","Proof"];
+const usableIndex = n => Number.isInteger(n) && n >= 0 && n < names.length;
+async function payload(name) {
+  const expected = document.querySelector('meta[name="'+name+'-sha256"]')?.content || "";
+  if (!/^[a-f0-9]{64}$/.test(expected)) throw Error("Missing release digest.");
+  const text = await (await read(name+".json")).text();
+  const actual = await hash(text);
+  if (actual && actual !== expected) throw Error("The "+name+" file does not match this release. Reload the page to fetch the current files.");
+  return JSON.parse(text);
+}
+// A breadth-first search gives one shortest explanation for each local edge.
+// For meaning only consider types and definition bodies. For build evidence
+// include proof terms as well. Already seen nodes terminate mutual recursion.
+function walk(roots, withProofs) {
+  const queue = roots.map(key=>position.get(key));
+  const visits = new Map(queue.map(i=>[i,null]));
+  for (const here of queue) {
+    if (!usableIndex(here)) throw Error("Unknown local dependency.");
+    const groups=edges[here];
+    for (let kind=0; kind < (withProofs ? 3 : 2); ++kind) {
+      for (const dest of groups[kind]) {
+        if (!visits.has(dest)) {
+          visits.set(dest,[here,kind]);
+          queue.push(dest);
+        }
+      }
+    }
+  }
+  return visits;
+}
+function reviewPaths(id) {
+  if (!paths.has(id)) throw Error("Unknown review question.");
+  return paths.get(id);
+}
+function scopeRole(graph,i) {
+  return graph.meaning.has(i) ? graph.meaning.get(i)===null ? "review" : "meaning"
+    : graph.all.has(i) ? "evidence" : null;
+}
+function scopeRows(id) {
+  const graph=reviewPaths(id);
+  // Order by distance from a named declaration within each group.
+  return [...graph.meaning.keys(), ...[...graph.all.keys()].filter(i=>!graph.meaning.has(i))]
+    .map(i => {
+      const result=names[i].slice();
+      result[3]=scopeRole(graph,i);
+      return result;
+    });
+}
 let sequence = 0;
 const listState = {
   questions:{q:"",formal:"",area:"",human:"",page:0},
-  declarations:{q:"",type:"",use:"",module:"",page:0}
+  declarations:{q:"",type:"",use:"",module:"",page:0},
+  scope:{q:"",type:"",use:"",module:"",page:0,id:""}
 };
 function getIndex() {
-  if (!indexReady) indexReady = read("names.json").then(r => r.json()).then(data => {
+  if (!indexReady) indexReady = payload("names").then(data => {
     if (data.names.length !== report.summary.distinct) throw Error("The declaration count differs from the register.");
     names = data.names;
     byName = new Map(names.map(item => [item[0],item]));
     chunks = data.chunks;
+    position = new Map(names.map((item,i) => [item[0],i]));
+    edges = data.edges;
+    if (position.size!==names.length || edges.length!==names.length ||
+        edges.some(groups => groups.length!==3 || groups.some(group=>!group.every(usableIndex)))) {
+      throw Error("Invalid declaration graph.");
+    }
+    for (const [id,p] of items) {
+      const meaning=walk(p.roots,false), all=walk(p.roots,true);
+      if (meaning.size!==p.semanticCount || all.size!==p.evidenceCount) {
+        throw Error("The dependencies of "+id+" differ from the checked register.");
+      }
+      paths.set(id,{meaning,all});
+    }
   });
   return indexReady;
 }
@@ -158,7 +222,7 @@ function pickRows(list, state) {
   return list === "questions" ? items.filter(([id,p]) =>
     filterMatch(state.formal,p.formal) && filterMatch(state.area,p.area) && filterMatch(state.human,p.human)
       && hasWords(words, [id,p.title,p.question,p.area,p.meaning,p.limit,...p.roots,...p.trust].join(" ")))
-    : names.filter(([name,module,kind,usage]) =>
+    : (list==="scope" ? state.rows : names).filter(([name,module,kind,usage]) =>
       filterMatch(state.type,kind) && filterMatch(state.use,usage) && filterMatch(state.module,module)
         && hasWords(words, name + " " + module));
 }
@@ -167,7 +231,9 @@ function listPage(kind) {
   const question = kind === "questions";
   const model = listState[kind];
   const current = pickRows(kind,model).length;
-  const head = question ?
+  const head = kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
+    ${heading("Review dependencies · "+model.id,report.packets[model.id].title,
+      "Start with the named declarations. Type and definition dependencies contribute to the meaning. Proof-only dependencies also contribute to the checked evidence. Select an entry to see the path from this question.")}</div>` : question ?
     heading("Review register","Review questions",
       "Open goals appear first. Formal status, implementation evidence and human review are tracked separately.") :
     heading("Declaration browser","Lean declarations",
@@ -177,8 +243,8 @@ function listPage(kind) {
       dropdown("area","Area",sameOptions(items.map(([,p])=>p.area)),model.area),
       dropdown("human","Human review",states,model.human)]
     : [dropdown("type","Kind",kinds,model.type),
-       dropdown("use","Review role",classes,model.use),
-       dropdown("module","Module",sameOptions(Object.keys(report.modules)),model.module)];
+       dropdown("use",kind === "scope" ? "Role in "+model.id : "Review role",kind === "scope" ? scopeClasses : classes,model.use),
+       dropdown("module","Module",sameOptions(kind==="scope" ? model.rows.map(row=>row[1]) : Object.keys(report.modules)),model.module)];
   return h`${head}<form id="filters" class="filters" role="search">
     <label class="query"><span>Search ${question ? "questions" : "declarations"}</span>
       <input type="search" name="q" autocomplete="off" placeholder="${question ? "Question, ID or Lean name" : "Name or module"}" value="${model.q}"></label>
@@ -187,10 +253,10 @@ function listPage(kind) {
   <div id="matches" class="summary" role="status">${format(current)} results</div>
   <div id="results"></div>`;
 }
-function declarationTable(rows) {
+function declarationTable(rows,id) {
   return h`<div class="declaration-rows">${rows.map(([key,module,kind,usage,,,,local]) =>
-    h`<a class="declaration" href="${route("lean",key)}"><code>${key}</code>
-    <span>${module}</span><span>${kinds[kind]}${local ? " · Private" : ""}</span><span>${classes[usage]}</span></a>`)}</div>`;
+    h`<a class="declaration" href="${route("lean",key)+(id ? "/"+id : "")}"><code>${key}</code>
+    <span>${module}</span><span>${kinds[kind]}${local ? " · Private" : ""}</span><span>${(id ? scopeClasses : classes)[usage]}</span></a>`)}</div>`;
 }
 function enableList(kind) {
   const form = document.querySelector("#filters");
@@ -216,7 +282,7 @@ function enableList(kind) {
       <button type="button" data-dir="1" ${model.page === pages-1 && "disabled"}>Next</button></div>` : "";
     const info = !question && model.module ? report.modules[model.module] : null;
     put(results,h`${info && h`<p class="module-detail"><b>${sourceLink(model.module)}</b> · ${info.detail}</p>`}
-      ${bar}${question ? openList(batch) : declarationTable(batch)}${bar}`);
+      ${bar}${question ? openList(batch) : declarationTable(batch,model.id)}${bar}`);
   }
   function update() {
     Object.assign(model,Object.fromEntries(new FormData(form)),{page:0});
@@ -261,14 +327,18 @@ function tagValues(values) {
 }
 const codeBlock = (title,code,css="") => h`<div class="codeblock ${css}"><div class="code-title"><span>${title}</span>
   <button type="button" class="copy" data-copy="code">Copy</button></div><pre tabindex="0"><code>${code}</code></pre></div>`;
-function statement(view) {
+async function statement(view) {
   const body = view.value ? codeBlock("Definition",view.value) : null;
   const constructors = view.kind === "inductive" ? view.valueDeps.filter(name => byName.get(name)?.[2] === "ctor") : [];
+  const fields=await Promise.all(constructors.map(lookup));
   return h`<section class="expression">
     <div class="kind-line"><span>${kinds[view.kind]}</span> ${sourceLink(view.module,view)}</div>
     <h3>${declLink(view.name)}</h3>
     ${codeBlock("Elaborated type",view.type)}${body}
-    ${constructors.length>0 && h`<h4>Constructors</h4>${constants(constructors,"Constructors")}`}
+    ${fields.length>0 && h`<h4>Constructors</h4>
+      <p class="subtle">Read the constructor types for the required fields and hypotheses.</p>
+      ${fields.map(field=>h`<div class="constructor">${declLink(field.name)}
+        ${codeBlock("Constructor type",field.type)}</div>`)}`}
   </section>`;
 }
 function evidenceFor(p) {
@@ -307,7 +377,11 @@ async function question(id) {
       </div>
       ${evidenceFor(p)}
     </div>
-    <h2>Primary Lean declaration</h2>${statement(row)}
+    <div class="scope-link">
+      <div><h2>What does this question depend on?</h2>
+        <p>${format(p.roots.length)} named declarations · ${format(p.semanticCount-p.roots.length)} type and definition dependencies · ${format(p.evidenceCount-p.semanticCount)} proof-only dependencies</p>
+      </div>${link("scope",id,"Trace dependencies","button")}</div>
+    <h2>Primary Lean declaration</h2>${await statement(row)}
     ${p.roots.length>1 && h`<h2>Related declarations</h2>${constants(p.roots.slice(1))}`}
     <h2>Assumptions to review</h2>${boundaries(["foundation",...p.trust])}
     <h2>Review record</h2>
@@ -347,7 +421,67 @@ function roleLabel(row) {
   if (row.usage==="reuse") return "A potential reuse candidate from the baseline. No coverage is inferred from its presence.";
   return report.modules[row.module].detail;
 }
-async function declaration(name) {
+function pathFrom(id, name) {
+  const graph=reviewPaths(id);
+  let current=position.get(name);
+  const visits=graph.meaning.has(current) ? graph.meaning : graph.all;
+  if (!visits.has(current)) throw Error("This declaration is outside the selected review question.");
+  const path=[];
+  while (current!==null) {
+    const edge=visits.get(current);
+    path.push([names[current][0],edge ? edgeLabels[edge[1]] : "Named"]);
+    current=edge ? edge[0] : null;
+  }
+  return path.reverse();
+}
+function impact(name, preferred) {
+  const index=position.get(name);
+  const relevant=items.filter(([id]) => reviewPaths(id).all.has(index));
+  const meaning=relevant.filter(([id]) => reviewPaths(id).meaning.has(index));
+  const proof=relevant.filter(([id]) => !reviewPaths(id).meaning.has(index));
+  if (!relevant.length) return h`<p>No current review question depends on this declaration.</p>`;
+  const count = n => n===1 ? "One question" : String(n)+" questions";
+  const meaningLabel = meaning.length===0 ? "" :
+    count(meaning.length)+(meaning.length===1 ? " includes this declaration in its meaning." : " include this declaration in their meaning.");
+  const evidenceLabel = proof.length===0 ? "" :
+    count(proof.length)+(proof.length===1 ? " uses it only as proof evidence." : " use it only as proof evidence.");
+  const selected=preferred || (meaning.length ? meaning[0][0] : proof[0][0]);
+  if (!relevant.some(([id])=>id===selected)) throw Error("Invalid review path.");
+  const opt = list => list.map(([id,p])=>h`<option value="${id}" ${selected===id&&"selected"}>${id} · ${p.title}</option>`);
+  return h`<section class="impact">
+    <h3>Review dependencies</h3>
+    <p>${meaningLabel} ${evidenceLabel}</p>
+    <label for="impact-choice">Trace from a review question</label>
+    <select id="impact-choice">
+      ${meaning.length>0 && h`<optgroup label="Meaning">${opt(meaning)}</optgroup>`}
+      ${proof.length>0 && h`<optgroup label="Proof only">${opt(proof)}</optgroup>`}
+    </select>
+    <div id="review-path" aria-live="polite"></div>
+    <p class="subtle">A path follows local Lean dependencies from a named declaration. Changes to assumptions, axioms or build inputs can affect other reviews.</p>
+  </section>`;
+}
+function enableImpact(name) {
+  const control=document.getElementById("impact-choice");
+  if (!control) return;
+  const draw=() => {
+    const id=control.value;
+    const steps=pathFrom(id,name);
+    const role=scopeRole(reviewPaths(id),position.get(name));
+    put(document.getElementById("review-path"),h`
+      <div class="path-actions"><b>${scopeClasses[role]}</b>
+        ${link("question",id,"Read "+id)} ${link("scope",id,"All dependencies")}</div>
+      <ol class="chain">${steps.map(([key,edge],i)=>h`<li>
+        <span>${edge}</span>${i+1===steps.length ? mono(key) :
+          h`<a href="${route("lean",key)+"/"+id}">${mono(key)}</a>`}
+      </li>`)}</ol>`);
+  };
+  control.addEventListener("change", () => {
+    history.replaceState(null,"",route("lean",name)+"/"+control.value);
+    draw();
+  });
+  draw();
+}
+async function declaration(name,context) {
   const d = await lookup(name);
   const reviews = items.filter(([,p]) => p.roots.includes(name));
   const parent = d.congruenceFor || d.equationFor;
@@ -370,8 +504,9 @@ async function declaration(name) {
       ${reviews.length>0 && h`<h3>Named in the register</h3><ul class="review-links">${matches.map(text=>h`<li>${text}</li>`)}</ul>`}
     </div>
     <div class="evidence-card">${tagValues(fields)}</div></div>
-    ${statement(d)}
+    ${await statement(d)}
     <h2>Dependency graph</h2>
+    ${impact(name,context)}
     <p class="subtle">Direct edges include local helpers and imported declarations. A theorem’s proof dependencies contribute to its build evidence.</p>
     ${dependencies(d)}
     <h2>Canonical expression</h2>
@@ -467,9 +602,9 @@ function title(text) {
 }
 async function render() {
   const event = ++sequence;
-  const [type, part] = location.hash.slice(1).split("/");
+  const [type, part, context] = location.hash.slice(1).split("/");
   const kind = type || "overview";
-  const active = {question:"questions",lean:"declarations"}[kind] || kind;
+  const active = {question:"questions",scope:"questions",lean:"declarations"}[kind] || kind;
   for (const a of document.querySelectorAll("#sections a")) {
     if (a.hash === "#" + active) a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
@@ -482,11 +617,17 @@ async function render() {
       if (kind==="declarations") await getIndex();
       result=listPage(kind);
       pageTitle=kind==="questions" ? "Review questions" : "Lean declarations";
+    } else if (kind==="scope") {
+      await getIndex();
+      const rows = scopeRows(key);
+      if (listState.scope.id!==key) listState.scope={q:"",type:"",use:"",module:"",page:0,id:key,rows};
+      result=listPage(kind);
+      pageTitle=key+" · Review dependencies";
     } else if (kind==="question") {
       result=await question(key);
       pageTitle=key + " · " + report.packets[key].title;
     } else if (kind==="lean") {
-      result=await declaration(key);
+      result=await declaration(key,context);
       pageTitle=key;
     } else if (kind==="evidence") {
       result=evidence();
@@ -498,7 +639,8 @@ async function render() {
     if (event!==sequence) return;
     title(pageTitle);
     put(root,result);
-    if (kind==="questions" || kind==="declarations") enableList(kind);
+    if (["questions","declarations","scope"].includes(kind)) enableList(kind);
+    if (kind==="lean") enableImpact(key);
   } catch(error) {
     if (event!==sequence) return;
     put(root,h`<div class="empty" role="alert"><h2>Couldn’t display that entry</h2>
@@ -524,7 +666,7 @@ async function copy(event) {
   setTimeout(()=>{ button.textContent="Copy"; },1800);
 }
 async function start() {
-  report = await (await read("register.json")).json();
+  report = await payload("register");
   if (report.version !== 1 || !report.checked.full) throw Error("Missing complete verification record.");
   items = Object.entries(report.packets).sort(([a,p],[b,q]) =>
     Number(q.formal==="open")-Number(p.formal==="open") || a.localeCompare(b));

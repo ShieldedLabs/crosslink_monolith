@@ -98,6 +98,19 @@ def check_terms(out: Path, index: Index, classification: dict) -> None:
     names = {entry[0]: entry for entry in coords}
     if len(coords) != len(index) or names.keys() != index.keys():
         raise ValueError("Missing declaration or duplicate name")
+    if len(data["edges"]) != len(coords):
+        raise ValueError("Missing dependency rows")
+    for position, groups in enumerate(data["edges"]):
+        name = coords[position][0]
+        if len(groups) != 3:
+            raise ValueError("Expected three dependency groups")
+        for field, refs in zip(("typeDeps", "valueDeps", "proofDeps"), groups, strict=True):
+            if any(type(i) is not int or not 0 <= i < len(coords) for i in refs):
+                raise ValueError("Invalid dependency position")
+            actual = [coords[i][0] for i in refs]
+            expected = sorted({n for n in index[name][field] if n in names and n != name})
+            if actual != expected:
+                raise ValueError(f"Incorrect {field} graph for {name}")
     seen = set()
     for chunk, key in enumerate(data["chunks"]):
         payload = (out / "terms" / (key + ".json")).read_bytes()
@@ -119,10 +132,20 @@ def check_terms(out: Path, index: Index, classification: dict) -> None:
         raise ValueError("Missing term payload")
 
 
+def check_page(out: Path) -> None:
+    """A cached payload from a different release must not be displayed."""
+    html = (out / "index.html").read_text()
+    for name in ("register", "names"):
+        value = hashlib.sha256((out / (name + ".json")).read_bytes()).hexdigest()
+        if html.count(f'<meta name="{name}-sha256" content="{value}">') != 1:
+            raise ValueError("Inconsistent release page for " + name)
+
+
 def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> None:
     if ((out / "register.json").read_text() != serialized(report) or
             (out / "surface.tsv").read_text() != api):
         raise ValueError("Local and public registers differ")
+    check_page(out)
     for name, row in index.items():
         source = ROOT / report["modules"][row["module"]]["path"]
         if not source.is_file():

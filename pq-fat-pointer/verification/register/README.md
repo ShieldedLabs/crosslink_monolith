@@ -11,6 +11,12 @@
 
 An **open** packet identifies a goal without claiming a construction. A **definition** describes a mathematical object. A **conditional** packet proves an implication with important remaining premises. A **proved** packet means that the specified theorem was checked with its stated hypotheses. These labels classify the primary declaration. They do not assert that all the goals mentioned in a packet have been discharged. A pilot theorem applies to the extracted roster function for its specified inputs. The remaining production code is outside that theorem.
 
+### Trace a dependency
+
+Use **Trace dependencies** on a question to see just that question's named declarations, their transitive meanings and the additional proof evidence. The catalogue role on the main index instead reflects all questions together. The [comparison with the baseline](../CROSSWALK.md) explains the original module labels.
+
+Open a declaration and choose a question in **Review dependencies**. The browser shows a shortest path through local Lean names and labels each step by the type, definition or proof term which mentions the next name. Meaning paths use only types and definitions. A proof-only path crosses at least one proof edge. Different paths can lead to the same declaration. The URL remembers the question when you share it. Assumptions, recorded axioms, tool versions and build inputs can also affect a fingerprint. Check these separately.
+
 ## What is locked
 
 | Record | Contents |
@@ -45,7 +51,7 @@ No active decision yields `pending`. A changed meaning yields `stale`. A matchin
 Run the [combined official check](../README.md#reproduce-the-combined-check) from a clean checkout. From `pq-fat-pointer/verification`, use the resulting absolute replay path in `$replay`. These commands check a published lock without rewriting it.
 
 ```bash
-python3 -B -m unittest register.test_register
+python3 -B -m unittest register.test_register dashboard.test_render
 python3 -B -m register "$replay"
 python3 -B -m dashboard "$replay" --out "$out"
 ```

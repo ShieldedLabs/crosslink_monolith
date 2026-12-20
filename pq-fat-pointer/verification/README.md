@@ -2,7 +2,7 @@
 
 **Design checkpoint M2 · Flat proofs only · Recursion excluded**
 
-This checkpoint proposes what a verified vote establishes. Approval comes before selecting a compact proof protocol. Start with the [review brief](REVIEW.md), [application and security specification](manual/chapters.md), [review questions](register/packets.toml) and [signed examples](../formal/FlatExistence.lean).
+This checkpoint proposes what a verified vote establishes. Approval comes before selecting a compact proof protocol. Start with the [review brief](REVIEW.md), [comparison with earlier Lean goals](CROSSWALK.md), [application and security specification](manual/chapters.md), [review questions](register/packets.toml) and [signed examples](../formal/FlatExistence.lean).
 
 The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/) and [technical manual](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/manual/) use one register. [Register generation](register/README.md) explains the fingerprints, deployment checks and human review process.
 
