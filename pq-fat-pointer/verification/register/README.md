@@ -11,11 +11,29 @@
 
 An **open** packet identifies a goal without claiming a construction. A **definition** describes a mathematical object. A **conditional** packet proves an implication with important remaining premises. A **proved** packet means that the specified theorem was checked with its stated hypotheses. These labels classify the primary declaration. They do not assert that all the goals mentioned in a packet have been discharged. A pilot theorem applies to the extracted roster function for its specified inputs. The remaining production code is outside that theorem.
 
+### Read the declarations with stock Lean
+
+Use `python3 -B -m dashboard.inspect_lean "$replay" APP-04 IMP-01` from `pq-fat-pointer/verification`. Pass one or more question IDs, or `--all` to list every named declaration. This [read-only tool](../dashboard/inspect_lean.py) first checks your completed replay against the register. It then imports `Replay` using the pinned official compiler and the recorded build paths. It asks Lean to show declaration types and definitions and to run `#print axioms` separately for every distinct root. It checks those axiom sets against the export.
+
+The command uses the compiled modules from your own trusted replay. It does not execute the worksheet or take Lean code from a website. The kernel replay itself still belongs to `check.sh`.
+
+### Take one question offline
+
+Choose **Download review worksheet** on a question, or use its worksheet link in the manual. The text file contains the review prompts, limits, assumptions, statuses, both fingerprints, register digest, source links and the readable expressions of all named declarations. Use the register, the pinned source and the full replay to check the transitive dependencies and proof terms. Worksheet notes are private working material unless you share them. They cannot be submitted as a decision through the website.
+
+The proof input revision and review material revision serve different purposes. The first identifies the sources replayed by Lean and the Rust checks. The second adds the generated register and the presentation used by reviewers. A local render from uncommitted review files identifies itself as a preview instead of linking to an older Git record. A change in the register, even a human decision with unchanged Lean expressions, gives every worksheet a new URL.
+
 ### Trace a dependency
 
 Use **Trace dependencies** on a question to see just that question's named declarations, their transitive meanings and the additional proof evidence. The catalogue role on the main index instead reflects all questions together. The [comparison with the baseline](../CROSSWALK.md) explains the original module labels.
 
 Open a declaration and choose a question in **Review dependencies**. The browser shows a shortest path through local Lean names and labels each step by the type, definition or proof term which mentions the next name. Meaning paths use only types and definitions. A proof-only path crosses at least one proof edge. Different paths can lead to the same declaration. The URL remembers the question when you share it. Assumptions, recorded axioms, tool versions and build inputs can also affect a fingerprint. Check these separately.
+
+### Check which implementations share code
+
+The [separation check](../dashboard/separation.py) follows names in the local elaborated declarations. It checks type and definition edges, then the additional proof dependencies. The Lean algorithm can refer to the Lean prelude and its own module. The extracted algorithm can refer to its generated module, Aeneas and the prelude. Neither algorithm may depend on the other algorithm or the common roster predicate. Both correctness theorems must mention the same predicate in their statements, and the joint agreement proof must depend on both correctness results.
+
+The evidence page lists the 33 local declarations shared by the two proofs in the current release. It also shows the local modules and directly referenced external libraries of the application relation and disclosed witness checker. The latter uses specification definitions. This check uses the compiler export, with the same trust assumptions as the register. It cannot establish independent authorship, check a compiler's native output or inspect paths inside third-party libraries.
 
 ## What is locked
 
@@ -56,7 +74,9 @@ python3 -B -m register "$replay"
 python3 -B -m dashboard "$replay" --out "$out"
 ```
 
-The destination `$out` must be new. Serve it over HTTP on loopback for local testing. With Playwright and Chromium available, run `node dashboard/browser-test.cjs "$out" "$screens"`. Deploy the contents at `/verification/` only after checking the register and the static links, reading the diff and checking desktop and mobile behaviour. The renderer validates term hashes, links and the manual before returning successfully.
+The destination `$out` must be new. The build writes `checksums.txt` over all static files except that list itself. Compare its SHA-256 against the independently obtained [release record](../RESULTS.md). To check the listed hashes, detect missing or extra files and verify the digest of the list, use `python3 -B -m dashboard.checksums "$out" --expect "$digest"` with that trusted digest. A checksum served by the same website as its content cannot authenticate the publisher.
+
+Serve the generated site over HTTP on loopback for local testing. With Playwright and Chromium available, run `node dashboard/browser-test.cjs "$out" "$screens"`. For Playwright Firefox run `REVIEW_BROWSER=firefox node dashboard/browser-test.cjs "$out" "$screens"`. The optional `CHROMIUM_BIN` and `FIREFOX_BIN` variables select compatible executables. Deploy the contents at `/verification/` only after checking the register and the static links, reading the diff and checking desktop and mobile behaviour. The renderer validates term hashes, links and the manual before returning successfully.
 
 A short build accepts `python3 -B -m register "$replay" --preview` for local inspection. To produce a new lock, commit the exact proof inputs first. Run a full official replay. Use the full revision of the tested source below, then review the changed questions, public surface and history before committing either generated file.
 

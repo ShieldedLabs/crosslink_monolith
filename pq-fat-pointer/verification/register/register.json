@@ -182,7 +182,7 @@
       ]
     },
     "formal": {
-      "audited": 4489,
+      "audited": 4601,
       "modules": [
         "ApplicationHash",
         "ApplicationHashVectors",
@@ -200,11 +200,14 @@
         "FlatAuthority",
         "FlatBitmap",
         "FlatContract",
+        "FlatCoverage",
         "FlatEndorsement",
         "FlatExecution",
         "FlatExistence",
         "FlatGames",
         "FlatGoals",
+        "FlatLog",
+        "FlatMasks",
         "FlatRefinement",
         "FlatRoster",
         "FlatStatement",
@@ -264,8 +267,8 @@
     "format": 1,
     "fresh": "Replay",
     "full": true,
-    "inputs": "0dabbd9407ef1ffeb81b84ec1cff8f4a8f565802c7d3fce78f309fd53211cdcb",
-    "inventory": "b09faca1ffd348c879b99d5947fd8b61fe60423b8ea4a5e7824f657c7d0d79be",
+    "inputs": "a835a2b6eadbff7af66e9bcd7cccb7f24dc2dd2a351c01b8d70de86951896a1c",
+    "inventory": "b4ed675bf8ccb6fa512be38fb26bfff63b50e69b73413e2acb4255e370165b92",
     "joint": 9,
     "kernel": [
       "4.35.0",
@@ -322,16 +325,21 @@
       "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
     },
     "raw": [
-      47,
-      7,
-      40
+      61,
+      14,
+      47
     ],
-    "revision": "29e0969f24a5a0004dae6370dcc731f01773fd20",
+    "revision": "f3ca851db979ef5ecfc0df4ebc0c29adbe124be2",
     "rosterTests": 6,
     "signing": {
       "bytes": 6656,
       "fixture": "d06a41932dfab115b22890f3457582552de356013a995abce4ed4a52827e697e"
     },
+    "sparse": [
+      14,
+      7,
+      7
+    ],
     "traced": 28,
     "wires": 11905
   },
@@ -472,6 +480,14 @@
       "path": "formal/FlatContract.lean",
       "role": "contract"
     },
+    "FlatCoverage": {
+      "contents": "fc2368a2f8cd6731e886f71a6c7f93b500ba7862b80c73c13662718a022bf1ec",
+      "detail": "Nonvacuity and joint completeness for one honest generation and two candidate verifiers.",
+      "names": "805c17c68a6433a723cb43d43e9954b1316d9a54018022a8f14ef2a35a54c9da",
+      "occurrences": 15,
+      "path": "formal/FlatCoverage.lean",
+      "role": "contract"
+    },
     "FlatEndorsement": {
       "contents": "785b70b8463ac10436a29c12b8aa64fff2c7db0dc8698a54ed14a855d043b3aa",
       "detail": "Lifetime use counts and the marked stake outside a caller-supplied compromise set.",
@@ -511,6 +527,22 @@
       "occurrences": 55,
       "path": "formal/FlatGoals.lean",
       "role": "contract"
+    },
+    "FlatLog": {
+      "contents": "3720532e2f8db7b8a00d06ae09dea46f182b91e7ce1f6202a6cf8ab1920d76b2",
+      "detail": "Additional contract when new signing events can occur before submission.",
+      "names": "3719d92d9f1fbca151af687b5ccecb83c1dff267b601cc548a9b13c6a5dd5fc7",
+      "occurrences": 92,
+      "path": "formal/FlatLog.lean",
+      "role": "contract"
+    },
+    "FlatMasks": {
+      "contents": "ac5eba5a925317e856dd518cadb145b746a12fde4dcb11f2e181edc246af8533",
+      "detail": "Model actual signatures for arbitrary nonempty selections and prove the exact weighted boundary.",
+      "names": "f46354e1aeee81fb56a2bd0126778c1c11309d05534f53e9b23fd87ea7c59b0f",
+      "occurrences": 17,
+      "path": "formal/FlatMasks.lean",
+      "role": "application"
     },
     "FlatRefinement": {
       "contents": "2c0f23025848e836cc1416f1fd95646acce1253d1dd80c35d794d121313e6fa5",
@@ -1014,7 +1046,7 @@
         "propext"
       ],
       "evidenceCount": 301,
-      "evidenceHash": "45b91f46f264f23937c832069f33a6d379245de1d76def116655f659f7c3f9ac",
+      "evidenceHash": "f9da3d89ef0642386f430c0447e6d3251ad8edd4397dd9b49837965656ebcca6",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1049,7 +1081,7 @@
         "propext"
       ],
       "evidenceCount": 131,
-      "evidenceHash": "5bdcf060581b3975812e4bfbe72b619e870815fa6ae9eaffc4b9a6ebd74f97f6",
+      "evidenceHash": "8ee6fa493f442ef80555be3c36052993ed27f7fdced44ff68d8e2d79eeddbadf",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1084,7 +1116,7 @@
         "propext"
       ],
       "evidenceCount": 168,
-      "evidenceHash": "497482bd5ce3fd1a8d6f6e4d9fefdfadb0fdf16c4fcd2a339e624b0680ca97ae",
+      "evidenceHash": "9d7ffdd206a442e62760da83f4676599f610dcc71d4cfeb85aa543231056ac1d",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1122,7 +1154,7 @@
         "propext"
       ],
       "evidenceCount": 350,
-      "evidenceHash": "dc248c7eea36151e83b3a75aec401abc04b1d67f0ed14964df8babb5c916a88c",
+      "evidenceHash": "9003eaca04acaa4bb67e22f49cd71e56e0f75aa37cafec3da71defeee4e355dd",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1159,7 +1191,7 @@
         "propext"
       ],
       "evidenceCount": 605,
-      "evidenceHash": "1d0b2172e5ede8ee7842d0b3e53b977c3150fb5a8b6c7f62ce6004a33bd28e8f",
+      "evidenceHash": "4a2c44d53c1b43393524602e79171b13642edd140d54ef6241833c3368a0d5b6",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1192,7 +1224,7 @@
         "propext"
       ],
       "evidenceCount": 613,
-      "evidenceHash": "dcb44a5709656eb00fab0252a9d7675b7c41f73f9ea41b09d963c90ff4e814fa",
+      "evidenceHash": "50e8bebb99f0268722a1454ecdbf4eb920aef407a2932a64da436069e62c6f25",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1225,7 +1257,7 @@
         "propext"
       ],
       "evidenceCount": 372,
-      "evidenceHash": "066092ac472c80b89bc01aa235bcaf55423566000fc56667eaf5648d10136ed7",
+      "evidenceHash": "4aa4b61880da048b101ee63048b458bb648aa89550e054790a169d171896d076",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1260,7 +1292,7 @@
         "propext"
       ],
       "evidenceCount": 381,
-      "evidenceHash": "ef0644b7edf4c6d70a8e72dfe1bce2d94c4758a54a6591616d9e1d4aa4a3e43d",
+      "evidenceHash": "e3f32843c1ecaca43182342474c1d7dd205d76d22ce8f527e71a6a2d12f37391",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -1294,7 +1326,7 @@
         "propext"
       ],
       "evidenceCount": 192,
-      "evidenceHash": "f0b16e4d7a9fd0a8ca7e74ae71ab60f94fd9a4df60897d5fb66433e683410373",
+      "evidenceHash": "58b5c3c8e8716a9c2541e9e20828ddbc1e5f63f15724364f78bb4a4a4c882d41",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1323,6 +1355,47 @@
         "signature"
       ]
     },
+    "APP-10": {
+      "area": "Application",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 578,
+      "evidenceHash": "dd4e4cced0c5072670cac23f3d733b3a8c416f8216105fd10beade627f0ab48d",
+      "formal": "proved",
+      "history": [],
+      "human": "pending",
+      "implementation": "fixtures",
+      "limit": "The caller cannot change the root of a real vote. At 1,024 members with a single selected key and unit stakes elsewhere, 2,046 fails and 2,047 passes on different test rosters. Additional Rust and Lean fixtures use the same stake rule with separate public test keys.",
+      "meaning": "A vote, length and bitmap have an example exactly when the header is valid and some in-range signer is marked. In the example family, selected members have weight w and the rest have one unit. For k marked positions among n, the exact threshold is k times w strictly above twice n minus twice k.",
+      "meaningHash": "6e23377e087771b08f61b8c9b4f8fd3231447800b08ca2c4e35345170cbd94e8",
+      "question": "With freedom to choose test keys, stake and a new root, does every eligible nonempty bitmap admit an honestly signed example?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatSpec.MaskExample.possible_iff",
+        "FlatSpec.MaskExample.one_of_1024",
+        "FlatSpec.MaskExample.valid_iff",
+        "FlatSpec.MaskExample.materials",
+        "FlatSpec.MaskExample.statement",
+        "FlatSpec.MaskExample.witness",
+        "FlatSpec.MaskExample.fixed_fields",
+        "FlatSpec.MaskExample.total",
+        "FlatSpec.MaskExample.selected_sum",
+        "FlatSpec.MaskExample.unselected_sum",
+        "FlatSpec.MaskExample.distinct"
+      ],
+      "semanticCount": 375,
+      "title": "Which signer selections can ever reach quorum?",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "hash",
+        "testing"
+      ]
+    },
     "ENC-01": {
       "area": "Encoding",
       "axioms": [
@@ -1331,7 +1404,7 @@
         "propext"
       ],
       "evidenceCount": 106,
-      "evidenceHash": "febdf03af0a744f84bdee2ce32a77e5e45607ff2aa54ce0533b88e65c29c4bd3",
+      "evidenceHash": "2e3f9b8ca2f9fa6ae5568257725f1fb1ce594ee659fd557e36d5ffb729f89fac",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1366,7 +1439,7 @@
         "propext"
       ],
       "evidenceCount": 751,
-      "evidenceHash": "7e8de549a8a9c8c134616edda578de2e8acfc59695574996e3a3a268da9edca7",
+      "evidenceHash": "e1a5f07e026f01cac76c115f010a5cbd03004754377a093188e90057ec5da126",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1404,7 +1477,7 @@
         "propext"
       ],
       "evidenceCount": 969,
-      "evidenceHash": "10d1da3625bf933731e27f8ccba03e7e422cb647863da068fae8fe7ad61d6ecc",
+      "evidenceHash": "47d0b3bc6d1ccd770ea2eaae05432457bcb14c781f4ce5f260e730936fea1b5d",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1451,7 +1524,7 @@
         "propext"
       ],
       "evidenceCount": 101,
-      "evidenceHash": "49e48c53ee8e3f3c2604dcf8a7752033a792fc298d1eea97f74637a2b61c3052",
+      "evidenceHash": "3b821d0c88ecb4b1d8c082c6bb0f911d2831bca11402d8c3c94acd27dc0a7eef",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -1486,7 +1559,7 @@
         "propext"
       ],
       "evidenceCount": 217,
-      "evidenceHash": "fcc1d67e646acd203c15d2ef7135e61ceafb4f7ecdcb60505ad0c6f4d7f65a6a",
+      "evidenceHash": "512f69240241dad74a5d389e8e16828ab2548e4974da2c01b02c4afe80d1bd4f",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1521,7 +1594,7 @@
         "propext"
       ],
       "evidenceCount": 562,
-      "evidenceHash": "73d9260223b998683536c0ebe07b2d2b2bc76ae3e520292c93c71f1f8e278697",
+      "evidenceHash": "92691b0133e3e2e43839d5d5c094494afaf2a99def3a28c2dce7eab3ae165837",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1558,7 +1631,7 @@
         "propext"
       ],
       "evidenceCount": 924,
-      "evidenceHash": "1b820e8ed6c715845f6e9294a933b8640da7b85a3cb3f44896c354d128030700",
+      "evidenceHash": "f0adb21f5c41f7e24ab103de7109b9f2f83cdcd8cfa8611d40ee995d82a07d98",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1594,7 +1667,7 @@
         "propext"
       ],
       "evidenceCount": 746,
-      "evidenceHash": "dd346fd06354e74e7f3d409733774e907b0edb9d2f191067219c000c9323f4c6",
+      "evidenceHash": "b52a7715100b649b4eb9843f0cf055faf27b2a08c06d1c4d08fdd4bab7173fcf",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1629,7 +1702,7 @@
         "propext"
       ],
       "evidenceCount": 96,
-      "evidenceHash": "cfcbe29c3907105061d0da7d9fea1a375a1f3c5dfc92bd390f75778d3446c6c8",
+      "evidenceHash": "39a98e65c3406ade5c1fa9042066e70770e34fb363eb8f29bc5038f37223c0ca",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1660,7 +1733,7 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "3c2f67138b2b552a48750c78cb614a048107ecc1649c2768e51a20bd1b406367",
+      "evidenceHash": "39693e9d746abd521775e86dd05231807194e0e803a69158fa9ee7f2b0b3f267",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -1693,7 +1766,7 @@
         "propext"
       ],
       "evidenceCount": 121,
-      "evidenceHash": "729be89695edabb06abee4b76e3b071880bdeac20e6b2e44c57110a234b6fa02",
+      "evidenceHash": "fd44b8d0dcf148ccb1722a56a098ae5d8f5083a7fb1ecf9f8b03b97e636da2f0",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1732,7 +1805,7 @@
         "propext"
       ],
       "evidenceCount": 380,
-      "evidenceHash": "4f8c6b84b8de8e160d4ff0511b57b3e24901678b8128a1bbfb515d497b1b2013",
+      "evidenceHash": "c61dccddbcbb0ec45c4cf0473d798a58886ad7707e360cc50d13cd0802aacad5",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1770,7 +1843,7 @@
         "propext"
       ],
       "evidenceCount": 369,
-      "evidenceHash": "9995f13be87ec325842daa63e251d7e4171b4f5410b6720649385fbc9ff35cde",
+      "evidenceHash": "dc6b258abfeb2f6c941bcfc4af9160663c70d63c69add39616df579f6534d65d",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1804,7 +1877,7 @@
         "propext"
       ],
       "evidenceCount": 449,
-      "evidenceHash": "5617f28033f84ff62f6c4aec8657c910bf72fd83aa1f02a0e48b028604ff10d7",
+      "evidenceHash": "c8c27239e0c5ad35546f91326c337fca5bc281d2c380641516956d65ac695a84",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1843,7 +1916,7 @@
         "propext"
       ],
       "evidenceCount": 442,
-      "evidenceHash": "1c461462d40fc0c213650199b3a6cb5d4d9516c99c0957a57ea6b6a3a368f3a1",
+      "evidenceHash": "98aaf0504ff69e706095dd70d2e006591852b91961ea734e7bb2945fa0192d10",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1877,7 +1950,7 @@
         "propext"
       ],
       "evidenceCount": 448,
-      "evidenceHash": "a5693ca6486a82cdeffc1d8ad6106bb1b900c7207a6e89a684e72286edbf2593",
+      "evidenceHash": "29a4d07a86f60bfce4e2b544d7fea9a7bab8323874ca1020601ce8c1158fa069",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1913,7 +1986,7 @@
         "propext"
       ],
       "evidenceCount": 406,
-      "evidenceHash": "b212f933f0d6f0dc90109c186e88fc87d0ed02819c42f56a221d7d84d70fea14",
+      "evidenceHash": "e7920ce3fa37d31254d3c50b5eaa3b35b95641160c6c9c13abf37e18c1c7aba5",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1946,7 +2019,7 @@
         "propext"
       ],
       "evidenceCount": 447,
-      "evidenceHash": "57a86f52ab40dd3ed9725d8337a33b0fc8c822c2bfe04ad2582dfe2abffe9580",
+      "evidenceHash": "a74a1b429f9800f70931e3db100cbcd7fcebd9e6b364d552ae16195313f5ea4f",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -1984,7 +2057,7 @@
         "propext"
       ],
       "evidenceCount": 486,
-      "evidenceHash": "c833ede17db0243ddaa2061d350e3efc98f332a5f5d410c8cccf59a88cebb679",
+      "evidenceHash": "d39b77617a9ff90c264a418ea73d023172cddfcfe80697789556b1beed25cab7",
       "formal": "open",
       "history": [],
       "human": "pending",
@@ -2012,6 +2085,52 @@
         "format"
       ]
     },
+    "SEC-08": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 507,
+      "evidenceHash": "64def83474384c1f71f1006cad6c65a653395f89f0e576f82f6f9d2973b9496f",
+      "formal": "open",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "This extra contract applies when the history is still growing. Separately matching submissions and log distributions cannot fix their correlation. Authentic logging, realistic oracle access and query accounting remain open. The committed roster and compromise set stay fixed throughout.",
+      "meaning": "Fix the vote, roster, compromised keys and prior uses. Each experiment records new uses through submission. Erasing the log must reproduce the original distribution and each new use must consume a signing query. Compare both the history and the submitted output together, with one extractor for all allowed auxiliary inputs.",
+      "meaningHash": "43fe3c956bbd67c68dd850efe49aef2e1f2f817ab10f14c7483a2d4abe900449",
+      "question": "If signing queries can add new uses before submission, does the same extractor preserve the joint distribution of new events and the public submission?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.LoggedAuthorisation",
+        "FlatContract.SigningLog",
+        "FlatContract.LoggedOutput",
+        "FlatContract.LoggedJoint",
+        "FlatContract.LoggedJoint.observe",
+        "FlatContract.LogClose",
+        "FlatContract.SigningRecord.appendUses",
+        "FlatContract.LoggedOutput.Bad",
+        "FlatContract.LoggedOutput.Guarded",
+        "FlatContract.LoggedOutput.Exhausted",
+        "FlatContract.LoggedOutput.MachineBad",
+        "FlatContract.LoggedJoint.RosterException",
+        "FlatContract.LoggedJoint.SignatureException"
+      ],
+      "semanticCount": 415,
+      "title": "When signing continues during the experiment",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "history",
+        "hash",
+        "format",
+        "model",
+        "quantum"
+      ]
+    },
     "SIG-01": {
       "area": "Primitives",
       "axioms": [
@@ -2020,7 +2139,7 @@
         "propext"
       ],
       "evidenceCount": 156,
-      "evidenceHash": "a52943741bfe8bf10b61370cb2e9b4c6bd3254bf8bbfb004458ad3b16d2e7a4b",
+      "evidenceHash": "365d3673c7b19260bf39b3610c54ceaa14ec888edc65df62dd7ef4ea60507844",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2055,7 +2174,7 @@
         "propext"
       ],
       "evidenceCount": 328,
-      "evidenceHash": "5a184bffcce69ee0c52b1f8eb4511cc484f892767890a3cf287416b0a277a9da",
+      "evidenceHash": "67fae7268f8ef5cc1c6c4a778ffb83667d1da335d7add3af52b45d072e63a7a0",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2104,7 +2223,7 @@
         "propext"
       ],
       "evidenceCount": 498,
-      "evidenceHash": "4ca449b3707a898dc929fd1b7d49287290da7a8f2348d32408affcbeb6f5912a",
+      "evidenceHash": "e75a249f8001150c73f7ab83e6bd2fc605d1907139b245bda27b17b546f6daca",
       "formal": "proved",
       "history": [],
       "human": "pending",
@@ -2145,7 +2264,7 @@
         "propext"
       ],
       "evidenceCount": 435,
-      "evidenceHash": "81de9970fb970f90577967263ec9c9ff701a5be89de09f135db6ba76e13bb5f4",
+      "evidenceHash": "95e8fce2fa869ef436b64dd81df9fbb58d5e625a5c4b579646db7e2ebac0fa59",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2178,7 +2297,7 @@
         "propext"
       ],
       "evidenceCount": 441,
-      "evidenceHash": "bd92f6a3d46d6749e581516ee860705cc6c3dfa5f0e9c0391082c3c691c35a2d",
+      "evidenceHash": "7b9969273e93f9f2954e68ea16584b37ffe6f3d53cc85b28df87a13d7975fbf3",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2211,7 +2330,7 @@
         "propext"
       ],
       "evidenceCount": 480,
-      "evidenceHash": "c9f7e8b66b413927e900d7a95bf283fc3ebacd17c669fa88514e2fd4b6bfce8f",
+      "evidenceHash": "9ec1efa8f2134835992da6676ebd1ccd4a1c939dc3890a453e7c8b9ef56dca54",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2248,7 +2367,7 @@
         "propext"
       ],
       "evidenceCount": 511,
-      "evidenceHash": "e45093e06ebd2d003616a366a08dc6b12ea7c865a8c594576ecb9e553c1aadac",
+      "evidenceHash": "d7be4e2fbaa55f1c01b1f25d4b6af9876e3c6920dfcd3826232b680d3ad13270",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2285,7 +2404,7 @@
         "propext"
       ],
       "evidenceCount": 614,
-      "evidenceHash": "ddb33993aab04c700a0dd8944308428031848aebcb2dd22ec888f12faffd79b0",
+      "evidenceHash": "751a7942ae3743f081306aeed5ed5b1a04ca4eac7b0ec2c3de6e20fb6cd5c94f",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2329,7 +2448,7 @@
         "propext"
       ],
       "evidenceCount": 557,
-      "evidenceHash": "d2467c3fffabe95e1436948fe3ae91d9c6b5047502540c5929765b1d87d1dda0",
+      "evidenceHash": "372dd67105f0e354671fb230548b6ddbae806466d5f12693c75e02f392e4f8c2",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2361,6 +2480,92 @@
         "machine"
       ]
     },
+    "THR-07": {
+      "area": "Security",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 594,
+      "evidenceHash": "198defa8d34ef5f20cc2848054c1d7be933e38cf1520c3a40a6347997828a9b5",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "The experiment must faithfully record each use. No probability bound, reserve or actual signing policy is provided. The combined bound must remain useful after any overrun term. This statement covers the same observable failure on a conforming implementation only under that implementation’s correspondence assumptions.",
+      "meaning": "Under SEC-08 and the compromise cap, the four error terms bound bad deliveries within the signing allowance. A bound on the probability of an overrun can be added. Alternatively prove that all actual histories stay within budget, for example by reserving capacity for every possible signing query.",
+      "meaningHash": "d73740e5ae0d59ab5b5eed8cc030d8e38c77bf6d31bf357b7c194f808e4a3eab",
+      "question": "How does the proposed log comparison account for signing uses that cross a key’s lifetime limit?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.LoggedAuthorisation.with_overrun",
+        "FlatContract.LoggedAuthorisation.guarded",
+        "FlatContract.LoggedAuthorisation.endorsements",
+        "FlatContract.LoggedAuthorisation.implementation",
+        "FlatContract.LoggedAuthorisation.reserved",
+        "FlatContract.LoggedAuthorisation.fixed",
+        "FlatContract.LoggedAuthorisation.knowledge",
+        "FlatContract.SigningRecord.Reserved",
+        "FlatContract.SigningRecord.within_of_reserved",
+        "FlatContract.SigningRecord.append_count",
+        "FlatContract.SigningLog.reserved",
+        "FlatContract.LogClose.project",
+        "FlatContract.LoggedOutput.machine_iff",
+        "FlatContract.LoggedJoint.account"
+      ],
+      "semanticCount": 437,
+      "title": "Lifetime use and the cost of an overrun",
+      "trust": [
+        "caller",
+        "identity",
+        "signature",
+        "history",
+        "hash",
+        "format",
+        "model",
+        "quantum",
+        "machine"
+      ]
+    },
+    "THR-08": {
+      "area": "Protocol",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "evidenceCount": 861,
+      "evidenceHash": "e6e09cd8d7e5f270c29ad6391df762d8b459f6599ffdfcf771192746e9cddc89",
+      "formal": "conditional",
+      "history": [],
+      "human": "pending",
+      "implementation": "none",
+      "limit": "This is conditional on a concrete protocol satisfying the goals and two actual refinement proofs. The equivalence for honest issuance requires a valid origin. It gives no guarantee about arbitrary accepted submissions. Signature authorisation remains a separate claim.",
+      "meaning": "On one sample from the honest prover the probability that either verifier fails equals the specified failure probability, including generation failure. A valid witness has a supported proof accepted by both. Classical and quantum bounds transfer separately to each verifier. At least one configuration must be enabled.",
+      "meaningHash": "1cdd062b96a492e2d391c722d29f73f650b15013c796a03286cfcd22848de826",
+      "question": "For every enabled configuration, would the proposed goals give both verifiers the same honest output, failure probability and security obligations?",
+      "reviewedBuild": "unreviewed",
+      "roots": [
+        "FlatContract.ProtocolGoals.implementations",
+        "FlatContract.Execution.joint_failure",
+        "FlatContract.Execution.common",
+        "FlatContract.Execution.issuable_iff",
+        "FlatContract.Execution.common_mask",
+        "FlatContract.Issuable"
+      ],
+      "semanticCount": 446,
+      "title": "One honest proof for both verifiers",
+      "trust": [
+        "caller",
+        "machine",
+        "format",
+        "signature",
+        "hash",
+        "model",
+        "quantum"
+      ]
+    },
     "TRUST-01": {
       "area": "Trust",
       "axioms": [
@@ -2369,7 +2574,7 @@
         "propext"
       ],
       "evidenceCount": 304,
-      "evidenceHash": "3ebb8d2301ec7156543f4cbee931adc680e1ed439045508b9df2b4a440726b73",
+      "evidenceHash": "09bae22fec0da887b7873d36d078c6986e7912c62d436cdeee8837fbbeda3daa",
       "formal": "conditional",
       "history": [],
       "human": "pending",
@@ -2401,7 +2606,7 @@
         "propext"
       ],
       "evidenceCount": 405,
-      "evidenceHash": "a86dec6e688fda3f85aa62ff798c838db8e836b61878b54222be4b55325b57c0",
+      "evidenceHash": "529ad0743b1c7a6296ba70d3cb9a2a56d9f4cd4900eb7eb2e830a3a2c59301b3",
       "formal": "definition",
       "history": [],
       "human": "pending",
@@ -2432,36 +2637,36 @@
   },
   "people": [],
   "scope": "Flat only. Recursion excluded.",
-  "source": "29e0969f24a5a0004dae6370dcc731f01773fd20",
+  "source": "f3ca851db979ef5ecfc0df4ebc0c29adbe124be2",
   "summary": {
     "coverage": {
       "adapt": 1046,
       "compiler": 20,
-      "evidence": 913,
+      "evidence": 932,
       "historical": 412,
-      "meaning": 729,
+      "meaning": 740,
       "reuse": 878,
-      "review": 297,
-      "support": 788
+      "review": 340,
+      "support": 839
     },
-    "distinct": 5083,
+    "distinct": 5207,
     "formal": {
-      "conditional": 9,
+      "conditional": 11,
       "definition": 8,
-      "open": 9,
-      "proved": 13
+      "open": 10,
+      "proved": 14
     },
     "human": {
-      "pending": 39
+      "pending": 43
     },
     "kinds": {
-      "ctor": 115,
-      "def": 1891,
-      "inductive": 86,
-      "recursor": 86,
-      "theorem": 2905
+      "ctor": 119,
+      "def": 1943,
+      "inductive": 90,
+      "recursor": 90,
+      "theorem": 2965
     },
-    "modules": 82
+    "modules": 85
   },
   "trust": {
     "caller": "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice.",
@@ -2469,6 +2674,7 @@
     "format": "Config encodes all protocol parameters, version and profile. The proposed proof envelope is at most 1 MiB. Concrete transcript, parser, checks, enabled profiles and prover still require protocol design approval.",
     "foundation": "The official Lean kernel checks declarations and their imports. The allowed logical axioms are propositional extensionality, classical choice and quotient soundness. Declaration export, display, Git, dependency resolution and the review software need separate scrutiny.",
     "hash": "The byte and compression equations are the proposed interpretation of standard BLAKE3 for the bounded inputs used here. Agreement tests support interoperability. No collision, preimage, random-oracle or post-quantum guarantee follows from these equations.",
+    "history": "Before the run, fix the initial signing log, authoritative roster, vote and compromised keys. A new log entry records a successful use before submission. Authenticate all uses, including replicas, once and in order. A model must justify the cutoff, faithful accounting and oracle semantics. The certificate does not supply the log.",
     "identity": "A roster key identifies an exact 48-byte string. Distinct strings do not establish distinct people, independent ownership, key quality, current validator eligibility or consent.",
     "machine": "The pilot assumes valid immutable borrowed slices with lengths representable by 64-bit usize and takes no configuration. The proposed full verifier takes readable caller-owned buffers and a resolved configuration with a separate slice limit of 2^63 minus one. OS failure and host resource exhaustion remain external.",
     "model": "The adversary, auxiliary inputs, allowed hash access, oracle implementations and extractor require independent semantics and resource accounting. A probability law describes measured outputs. It cannot certify a physical implementation or justify an ideal-to-concrete hash substitution.",

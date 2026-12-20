@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .render import build
+from .checksums import verify
 
 
 def main() -> None:
@@ -16,6 +17,7 @@ def main() -> None:
     out = args.out.resolve()
     report = build(args.build.resolve(), out)
     print(f"Built register and manual for {report['source']} at {out}")
+    print(f"Static release checksums.txt SHA-256 {verify(out)}")
 
 
 if __name__ == "__main__":

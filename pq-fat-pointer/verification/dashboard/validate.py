@@ -11,8 +11,9 @@ from urllib.parse import unquote, urljoin, urlsplit
 from inventory.index import digest
 from manual.book import source_url
 from register.__main__ import serialized
-from register.capture import ROOT
+from register.capture import ROOT, sha
 from register.core import Index
+from . import checksums, separation, worksheets
 
 
 class StaticLinks(HTMLParser):
@@ -41,6 +42,7 @@ def check_links(out: Path, index: Index, report: dict) -> None:
         page.close()
         pages["/verification/" + file] = page
     question_links, code_links, primary_sources = set(), set(), set()
+    worksheet_links = set()
     for origin, page in pages.items():
         for tag, url in page.urls:
             address = urlsplit(urljoin(origin, url))
@@ -61,6 +63,8 @@ def check_links(out: Path, index: Index, report: dict) -> None:
                 raise ValueError("Unexpected local URL " + url)
             if not (out / path.removeprefix("/verification/")).is_file():
                 raise ValueError("Missing local file " + url)
+            if origin.endswith("manual/index.html") and path.startswith("/verification/worksheets/"):
+                worksheet_links.add(path)
             key = unquote(address.fragment)
             if not key or key in pages[path].ids:
                 continue
@@ -76,6 +80,9 @@ def check_links(out: Path, index: Index, report: dict) -> None:
                         code_links.add(key[5:])
                     continue
             raise ValueError(f"Bad section target {url} on {origin}")
+    digest = sha(out / "register.json")
+    if worksheet_links != {f"/verification/worksheets/{digest}/{code}.txt" for code in report["packets"]}:
+        raise ValueError("The manual does not link every worksheet")
     if question_links != report["packets"].keys():
         raise ValueError("The manual does not link every review question")
     for key, packet in report["packets"].items():
@@ -145,7 +152,14 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
     if ((out / "register.json").read_text() != serialized(report) or
             (out / "surface.tsv").read_text() != api):
         raise ValueError("Local and public registers differ")
+    checksums.verify(out)
     check_page(out)
+    revision = worksheets.review_pin()
+    if (out / "index.html").read_text().count(f'<meta name="review-revision" content="{revision}">') != 1:
+        raise ValueError("Review material changed during the build")
+    worksheets.check(out, report, index, revision)
+    if json.loads((out / "names.json").read_text())["separation"] != separation.review(index):
+        raise ValueError("Dependency boundary report differs from the checked definitions")
     for name, row in index.items():
         source = ROOT / report["modules"][row["module"]]["path"]
         if not source.is_file():

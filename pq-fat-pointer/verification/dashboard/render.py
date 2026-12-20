@@ -13,6 +13,7 @@ from register.build import load_inventory, make
 from register.capture import REGISTER, receipt
 from register.core import Index
 from .validate import validate
+from . import checksums, separation, worksheets
 
 HERE = Path(__file__).resolve().parent
 MAX_CHUNK = 230_000
@@ -31,7 +32,8 @@ def term(row: dict, used: list[str]) -> str:
     return pack(display)
 
 
-def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_CHUNK) -> None:
+def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_CHUNK,
+                *, boundaries: dict | None = None) -> None:
     if classification.keys() != index.keys():
         raise ValueError("Every declaration needs a review classification")
     used = defaultdict(list)
@@ -71,13 +73,14 @@ def write_terms(out: Path, index: Index, classification: dict, size: int = MAX_C
     edges = [[[positions[key] for key in sorted(set(index[entry[0]][field]))
                if key in positions and key != entry[0]]
               for field in ("typeDeps", "valueDeps", "proofDeps")] for entry in names]
-    (out / "names.json").write_text(pack({"names": names, "chunks": chunks, "edges": edges}))
+    (out / "names.json").write_text(pack({"names": names, "chunks": chunks, "edges": edges,
+                                          "separation": boundaries}))
 
 
-def seal_page(out: Path) -> None:
+def seal_page(out: Path, revision: str = "") -> None:
     """Tie both payloads to this rendered page, including across releases."""
     path = out / "index.html"
-    meta = []
+    meta = [f'<meta name="review-revision" content="{revision}">']
     for name in ("register", "names"):
         digest = hashlib.sha256((out / (name + ".json")).read_bytes()).hexdigest()
         meta.append(f'<meta name="{name}-sha256" content="{digest}">')
@@ -92,20 +95,29 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
         shutil.copyfile(HERE / file, out / file)
     (out / "register.json").write_text(serialized(report))
     (out / "surface.tsv").write_text(api)
-    book.produce(report, index, out / "manual")
-    write_terms(out, index, classification)
-    seal_page(out)
+    revision = worksheets.review_pin()
+    digest = worksheets.produce(out, report, index, revision)
+    book.produce(report, index, out / "manual", revision, digest)
+    write_terms(out, index, classification, boundaries=separation.review(index))
+    seal_page(out, revision)
+    (out / checksums.FILE).write_bytes(checksums.catalogue(out))
 
 
-def build(work: Path, out: Path) -> dict:
-    if out.exists():
-        raise ValueError("Use a fresh output directory")
+def snapshot(work: Path) -> tuple[dict, Index, dict, str]:
+    """Check the published questions against the given full replay."""
     lock = json.loads((REGISTER / "register.json").read_text())
     index = load_inventory(work / "inventory.json")
     verified = receipt(work, index, lock["source"])
     report, mapping, api = make(index, verified)
     compare_committed_history(report)
     check(report, api, REGISTER)
+    return report, index, mapping, api
+
+
+def build(work: Path, out: Path) -> dict:
+    if out.exists():
+        raise ValueError("Use a fresh output directory")
+    report, index, mapping, api = snapshot(work)
     render(report, index, mapping, api, out)
     validate(out, report, index, mapping, api)
     return report

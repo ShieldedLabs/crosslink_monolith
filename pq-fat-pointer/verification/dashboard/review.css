@@ -175,6 +175,7 @@ main { min-height: calc(100vh - 18rem); padding-block: 0 5rem; }
 .detail .note p:not(.overline) { margin: .45rem 0 0; font-size: 1rem; }
 .evidence-card { background: var(--light); padding: 1.35rem; border: 1px solid var(--line); border-radius: 6px; }
 .evidence-card h3 { margin-bottom: .8rem; }
+.evidence-card .worksheet { display: inline-block; margin-top: .8rem; font-weight: 600; font-size: .96rem; }
 .detail .subtle { color: var(--muted); }
 .detail .evidence-card .subtle:not(.overline) { margin: 1rem 0 0; font-size: .92rem; }
 .warning { color: var(--red); font-weight: bold; }

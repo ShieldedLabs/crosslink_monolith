@@ -50,6 +50,18 @@ The Lean theorem `FlatSpec.Boundary.two_thirds` proves both results for that con
 
 With one ordered roster, two strict quorums overlap in more than a third of total stake. Setting aside any set of positions whose combined stake is at most a third still leaves a shared position. Applying this fact to two committed rosters requires the same external length, the same root and the finite hash separation premise described below. The conclusion supplies a valid signature in each witness under the same key. The votes and signatures may coincide. It leaves accountability and finality policy to the caller.
 
+## How few signatures can satisfy the stake rule?
+
+Suppose exactly `k` of the `n` positions are marked. Give each marked position positive weight `w` and the others one unit each. The selected stake is `k × w` and the total is `k × w + (n − k)`. The quorum test reduces to a single inequality.
+
+```
+k × w > 2 × (n − k)
+```
+
+For one signer and 1,023 other members this becomes `w > 2,046`. At 2,046 the selected stake is exactly two thirds of 3,069. At 2,047 it exceeds two thirds of 3,070. This works even if the only marked bit is the last bit of the bitmap. The two stake assignments require their own roster commitments.
+
+Lean proves this calculation for the signed example family. It also characterises all achievable selections across possible test rosters. The vote and length must be eligible, every marked position must be in range and at least one bit must be set. These conditions suffice when the example may choose its own roster and root. A verifier using a particular authoritative root must check the actual weights on that roster.
+
 ## The disclosed application example
 
 The test interchange has two byte arrays. The first is exactly the 238-byte public statement. The second holds the full raw witness. It starts with the same first 206 public bytes followed by the number of rows in eight little-endian bytes. Each of the `n` ordered rows then carries the following fields.
@@ -196,6 +208,16 @@ The distinction matters even though each accepted public byte string can have on
 
 Lean proves that this premise would imply the fixed-record goal. It also gives the conditional endorsement bound directly for submissions with any bitmap and for a conforming implementation. All component bounds remain open. A design that relies on a submitted bitmap needs evidence for this stronger premise.
 
+## What if more signatures are requested before submission?
+
+A fixed record describes a completed history. An experiment that permits further signing requests has to associate each submission with the uses that took place before it. The proposed `SigningLog` starts with the authoritative record and appends each successful use. It keeps the vote, ordered roster and compromised keys fixed. A refused request may consume budget without recording a use. For each recorded use, at least one signing query must be charged.
+
+The additional goal `LoggedAuthorisation` compares the joint distribution of submissions and new events. Consider two outcomes indexed by a public flag. If a signing event occurs only when the flag is set, reversing which flag triggers that event can preserve both individual distributions while changing their association. A comparison on the pair sees the difference. Erasing the added events must recover the original experiment exactly.
+
+The conditional calculation first bounds bad deliveries while lifetime usage remains within the allowance. To remove that condition, establish a hard bound on each key's usage or add the probability of exceeding the allowance. One sufficient policy reserves room for every remaining query on each uncompromised key before the experiment starts. This is conservative. A different policy can prove the same limit directly.
+
+The signing history is part of a proposed security model. No log is sent to the certificate verifier. Faithful logging, event order, the cutoff at submission, complete accounting across replicas and the specific attacker and extractor semantics all require independent justification. The model does not cover changing the roster or compromise set during the experiment.
+
 # Implementation and trust boundaries
 
 The independent Lean reference and a portable Rust implementation must each refine the same decision on their entire input domains. The outcome distinguishes a normal Boolean result, a fault and nontermination. Only a Boolean can satisfy the contract. Both acceptance and rejection matter. A successful comparison between two programs cannot by itself prove that the decision is secure.
@@ -207,6 +229,8 @@ For the complete verifier, the reference should handle mathematical finite buffe
 Yes, conditional on both correspondence proofs and the bounded format. `FlatContract.Execution.same_goals` gives a precise comparison. Restrict the machine to representable buffers and treat only a returned Boolean true as acceptance. The mathematical acceptance predicate already implies those size bounds. The honest error event, including complete failure to return a proof, therefore has exactly the same probability on each implementation.
 
 The adversarial events also agree. False acceptance means accepting a statement for which no disclosed batch could pass. Rebinding requires the same proof to pass against two different statements. Strict extraction additionally checks the actual returned opening. Encoding that opening as a disclosed batch and checking it must succeed, and its public bytes must exactly match. The existence of an unrelated valid batch cannot substitute for a correct extractor output.
+
+The proof in `FlatContract.ProtocolGoals.implementations` considers one draw from the honest prover. If either verifier fails on those same bytes, the specification has failed as well. The probability of failure by either verifier therefore equals the single specified failure probability. There is no need to add the two probabilities. For every valid witness, some single supported output must be accepted by both implementations. This argument assumes completeness with error strictly below one.
 
 The comparison preserves the original cost, error and distribution bounds. Satisfying either implementation contract still leaves a separate obligation to prove the security of the mathematical protocol under each model.
 
@@ -225,5 +249,7 @@ Start with the unresolved security and protocol questions. Then inspect the appl
 A definition records a proposed meaning. A theorem establishes its conclusion under its stated hypotheses. A conditional result highlights a premise such as a security guarantee that still needs an independent argument. An open goal names what is required. Tests, extracted-model proofs and end-to-end coverage are distinct kinds of evidence.
 
 The declaration browser shows each elaborated type, the defining expression when present, a link to pinned source, direct dependencies and the canonical kernel expression. For structures, inspect the constructor type as well. Pretty printing helps reading. The fingerprint uses the exported expressions and their dependencies.
+
+Use the Trace dependencies link on any review question to inspect its named roots, the other types and definitions which give them meaning and the additional terms used in proofs. Open a declaration to see one path back to the question. Some declarations affect the meaning of one question and only the proof of another. Assumptions and build inputs can also affect a review independently of those links.
 
 A change to a reviewed meaning or its assumptions makes that review stale. A change only to proof tactics can preserve semantic approval while requiring new build evidence. The Rust pilot also binds the exact reviewed source bytes. Even a Rust comment change requires re-review of those source-level claims. Review assignments and dated decisions have a separate history. Successful tests, automatic checks and design approval never grant human audit status.

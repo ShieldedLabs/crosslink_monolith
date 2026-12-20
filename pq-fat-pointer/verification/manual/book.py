@@ -47,7 +47,7 @@ def expression(row: dict, index: dict) -> str:
     return "```\n" + "\n".join(lines).strip() + "\n```"
 
 
-def document(report: dict, index: dict) -> str:
+def document(report: dict, index: dict, revision: str, digest: str) -> str:
     packets = report["packets"]
     checked = report["checked"]
     source = report["source"]
@@ -82,7 +82,9 @@ def document(report: dict, index: dict) -> str:
            f"The checks compared {checked['admission'][0]} admission decisions, "
            f"{checked['raw'][0]} raw witness decisions including two full 1,024-signature fixtures, "
            f"and {checked['traced']} decoded small cases against the ordered plan. "
-           f"The file checks include {checked['layouts']} additional layout rejections. "
+           f"The file checks include {checked['layouts']} additional layout rejections and "
+           f"{checked['sparse'][0]} sparse votes with {checked['sparse'][1]} acceptances and "
+           f"{checked['sparse'][2]} rejections. "
            f"The compiled Lean signer independently reproduced all {checked['signing']['bytes']:,} "
            "bytes of the public test signature and verified it. "
            f"A separate pair of signatures matched all {checked['orderedCalls']:,} ordered BLAKE3 requests "
@@ -91,6 +93,10 @@ def document(report: dict, index: dict) -> str:
            "The [evidence page](../index.html#evidence) lists the pinned inputs, sample results "
            "and boundaries of the combined check. Download the [register](../register.json) "
            "to inspect both fingerprints for each question.",
+           (f"Review material and reproduction instructions at [`{revision[:10]}`]"
+            f"({REPO}/tree/{revision}/pq-fat-pointer/verification). "
+            f"The register SHA-256 digest is `{digest}`." if revision else
+            "Local preview. The review material has no clean revision."),
            "## Assumptions and external responsibilities"]
     for key, assumption in sorted(report["trust"].items()):
         out.append(f"{literal(key)} — {assumption}")
@@ -107,7 +113,8 @@ def document(report: dict, index: dict) -> str:
                     p["question"], p["meaning"], p["limit"],
                     "The review depends on " + ", ".join(literal(k) for k in ["foundation", *p["trust"]]) + ".",
                     f"[View this question](../index.html#question/{code}) "
-                    f"or [read the primary Lean source]({source_url(report, row)}).",
+                    f"or [read the primary Lean source]({source_url(report, row)}). "
+                    f"[Download the worksheet](../worksheets/{digest}/{code}.txt).",
                     expression(row, index)]
             if len(p["roots"]) > 1:
                 links = [f"[{literal(n)}](../index.html#lean/{quote(n, safe='')})"
@@ -155,10 +162,10 @@ def normalize(page: str, source: str) -> str:
     return page
 
 
-def produce(report: dict, index: dict, out: Path) -> None:
+def produce(report: dict, index: dict, out: Path, revision: str, digest: str) -> None:
     if (ROOT / "lean-toolchain").read_text().strip() != report["checked"]["pins"]["lean"]:
         raise ValueError("The manual requires the same Lean toolchain")
-    (ROOT / "Manual.lean").write_text(document(report, index))
+    (ROOT / "Manual.lean").write_text(document(report, index, revision, digest))
     with tempfile.TemporaryDirectory(prefix="blincs-manual-") as scratch:
         subprocess.run(["lake", "exe", "flatManual", "--output", scratch, "--with-html-single",
                         "--without-html-multi", "--without-tex"], cwd=ROOT, check=True)

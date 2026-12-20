@@ -1,17 +1,22 @@
 // Local, read-only QA for a generated browser and its companion manual.
 // Usage: node dashboard/browser-test.cjs PATH_TO_VERIFICATION [SCREENSHOT_DIRECTORY]
+// For Firefox set REVIEW_BROWSER=firefox. Executable path overrides are optional.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const {createHash}=require("node:crypto");
 const path = require("node:path");
-const {chromium} = require("playwright-core");
+const {chromium,firefox} = require("playwright-core");
+const engine = process.env.REVIEW_BROWSER || "chromium";
+if (!["chromium","firefox"].includes(engine)) throw Error("Unknown review browser "+engine);
 
 if (!process.argv[2]) throw Error("Expected a generated verification directory.");
 const folder = fs.realpathSync(process.argv[2]);
 const snaps = process.argv[3];
 const reg = JSON.parse(fs.readFileSync(path.join(folder,"register.json")));
 const questions = Object.keys(reg.packets);
+const registerHash=createHash("sha256").update(fs.readFileSync(path.join(folder,"register.json"))).digest("hex");
 const sizes = [1380,810,650,390,320];
 const mime = {".html":"text/html; charset=utf-8",".css":"text/css",".js":"application/javascript",
               ".json":"application/json",".svg":"image/svg+xml",".tsv":"text/tab-separated-values"};
@@ -31,11 +36,13 @@ const server = http.createServer((req,res) => {
   if (snaps) fs.mkdirSync(snaps,{recursive:true});
   await new Promise(ok=>server.listen(0,"127.0.0.1",ok));
   const address = "http://127.0.0.1:"+server.address().port+"/verification/";
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined,
-                                         args:["--disable-dev-shm-usage"]});
+  const browser = engine==="firefox"
+    ? await firefox.launch({executablePath:process.env.FIREFOX_BIN||undefined})
+    : await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined,
+                             args:["--disable-dev-shm-usage"]});
   try {
     const ctx=await browser.newContext({viewport:{width:1380,height:1000}});
-    await ctx.grantPermissions(["clipboard-read","clipboard-write"]);
+    if (engine==="chromium") await ctx.grantPermissions(["clipboard-read","clipboard-write"]);
     const page=await ctx.newPage();
     const problems=[];
     page.setDefaultTimeout(8500);
@@ -58,25 +65,65 @@ const server = http.createServer((req,res) => {
       assert.equal(await page.locator("[role=alert]").count(),0,hash);
     }
 
+    async function allQuestions(expected) {
+      const seen = [];
+      while (true) {
+        const links = await page.locator("#results .question").evaluateAll(rows=>
+            rows.map(a=>a.hash.split("/").pop()));
+        assert.ok(links.length && !links.some(id=>seen.includes(id)), "repeated or empty page");
+        seen.push(...links);
+        const next = page.locator("#results [data-dir='1']").first();
+        if (!await next.count() || !await next.isEnabled()) break;
+        await next.click();
+      }
+      assert.deepEqual(seen.sort(), [...expected].sort());
+      const prev = page.locator("#results [data-dir='-1']").first();
+      for (let n=0; await prev.count() && await prev.isEnabled(); ++n) {
+        assert.ok(n < seen.length, "previous must reach the first page");
+        await prev.click();
+      }
+    }
+
     await show("#overview",".map");
     assert.equal(await page.locator(".question").count(),reg.summary.formal.open);
     await page.locator(".actions .button").click();
     await page.waitForSelector("#filters");
-    assert.equal(await page.locator(".question").count(),questions.length);
+    await allQuestions(questions);
     await page.selectOption("[name=formal]","open");
-    assert.equal(await page.locator(".question").count(),reg.summary.formal.open);
+    await allQuestions(questions.filter(id=>reg.packets[id].formal==="open"));
     await page.fill("[name=q]","QuantumGoal");
     assert.ok(await page.locator('.question[href="#question/SEC-04"]').isVisible());
     await page.click("#clear");
-    assert.equal(await page.locator(".question").count(),questions.length);
+    await allQuestions(questions);
     await page.fill("[name=q]","NoSuchDeclaration123");
     await page.click("[data-reset]");
-    assert.equal(await page.locator(".question").count(),questions.length);
+    await allQuestions(questions);
+    await page.fill("[name=q]","IMP-01");
     await page.click('a[href="#question/IMP-01"]');
     await page.waitForSelector(".expression pre");
     assert.ok((await page.textContent(".expression h3")).includes("Admission.agree"));
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator(".worksheet").click()]);
+    assert.equal(file.suggestedFilename(),"BLINCS-IMP-01-"+reg.source.slice(0,10)+".txt");
+    assert.deepEqual(fs.readFileSync(await file.path()),
+      fs.readFileSync(path.join(folder,"worksheets",registerHash,"IMP-01.txt")));
+    await file.delete();
     await page.locator("[data-copy]").first().click();
-    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),await page.locator(".expression pre code").first().textContent());
+    const expected=await page.locator(".expression pre code").first().textContent();
+    if (engine==="chromium") {
+      assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),expected);
+    } else {
+      // Firefox requires a real paste gesture. Exercise the actual clipboard
+      // through a temporary local text area without mocking the write operation.
+      await page.waitForFunction(()=>document.querySelector("[data-copy]").textContent==="Copied");
+      await page.evaluate(()=>{
+        const field=document.createElement("textarea");
+        field.id="paste-target"; document.body.append(field); field.focus();
+      });
+      await page.keyboard.press(process.platform==="darwin"?"Meta+V":"Control+V");
+      await page.waitForFunction(()=>document.getElementById("paste-target").value.length>0);
+      assert.equal(await page.inputValue("#paste-target"),expected);
+      await page.evaluate(()=>document.getElementById("paste-target").remove());
+    }
     await page.locator(".expression h3 a").click();
     await page.waitForSelector(".declaration-name");
     assert.equal(await page.textContent(".declaration-name"),"Admission.agree");
@@ -121,6 +168,13 @@ const server = http.createServer((req,res) => {
       assert.equal((await page.textContent(".expression h3")).trim(),claim.roots[0]);
       assert.equal(await page.locator(".definitions dt").count(),claim.trust.length+1);
       assert.ok((await page.locator(".kind-line .source").getAttribute("href")).includes(reg.source));
+      const resource = "worksheets/"+registerHash+"/"+key+".txt";
+      assert.equal(await page.locator(".worksheet").getAttribute("href"),resource);
+      const sheet=await page.evaluate(async relative=>(await fetch(relative)).text(),resource);
+      for (const text of [key,claim.question,claim.limit,claim.meaningHash,claim.evidenceHash,reg.source,registerHash,
+                          "Recursion excluded",...claim.roots,...claim.trust.map(k=>reg.trust[k])]) {
+        assert.ok(sheet.includes(text),"missing "+key+" worksheet detail");
+      }
       await width(key);
       await page.locator(".scope-link .button").click();
       await page.waitForFunction(title=>document.querySelector(".scope-heading h1")?.textContent===title,claim.title);
@@ -182,12 +236,24 @@ const server = http.createServer((req,res) => {
           await page.locator("details").last().locator("summary").click();
           await page.waitForSelector(".canonical pre");
         }
+        if (label==="evidence") {
+          const boundaries=page.locator(".independence [data-origin]");
+          assert.equal(await boundaries.count(),8);
+          for (const box of await boundaries.all()) {
+            await box.locator("summary").click();
+            const name=await box.getAttribute("data-origin");
+            assert.equal(await box.locator("p a").first().textContent(),name);
+            await width(name+" "+n);
+            await box.locator("summary").click();
+          }
+        }
         await width(n+" "+label);
         if (n===1380||n===390) await image(label+"-"+n);
       }
       await page.goto(address+"manual/");
       assert.ok((await page.textContent("main")).includes("Recursion excluded"));
       assert.equal(await page.locator('main a[href*="#question/"]').count(),questions.length);
+      assert.equal(await page.locator('main a[href*="worksheets/'+registerHash+'/"]').count(),questions.length);
       await width("manual "+n);
       const over=await page.evaluate(()=>[...document.querySelectorAll("main,.content-wrapper,main section")]
         .filter(el=>el.scrollWidth>el.clientWidth+3).map(el=>el.className || el.tagName));
@@ -206,7 +272,7 @@ const server = http.createServer((req,res) => {
     await stale.waitForSelector("[role=alert]");
     assert.ok((await stale.textContent("[role=alert]")).includes("match this release"));
     await stale.close();
-    console.log("Verified "+questions.length+" questions, "+checked+" terms, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
+    console.log(engine+" "+browser.version()+" verified "+questions.length+" questions, "+checked+" terms, worksheets, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
   } finally {
     await browser.close();
   }

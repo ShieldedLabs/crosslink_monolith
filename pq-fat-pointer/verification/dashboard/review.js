@@ -2,6 +2,11 @@
 
 const root = document.getElementById("screen");
 const host = "https://github.com/ShieldedLabs/crosslink_monolith";
+const meta = key => document.querySelector('meta[name="'+key+'"]')?.content || "";
+const registerDigest = meta("register-sha256");
+const reviewRevision = meta("review-revision");
+const reviewRef = /^[a-f0-9]{40}$/.test(reviewRevision) ? reviewRevision : "";
+const reviewFolder = host + "/tree/" + (reviewRef || "formal/blincs-flat") + "/pq-fat-pointer/verification";
 const statuses = {open:"Open goal", conditional:"Conditional", definition:"Definition", proved:"Proved in Lean"};
 const states = {pending:"Pending", reviewed:"Reviewed", stale:"Stale"};
 const implementations = {none:"No implementation evidence", kernel:"Mathematical model",
@@ -45,13 +50,13 @@ const read = async path => {
   if (!res.ok) throw Error("Unable to load " + path);
   return res;
 };
-let report, items, names, byName, chunks, indexReady, position, edges;
+let report, items, names, byName, chunks, indexReady, position, edges, separation;
 const paths = new Map();
 const scopeClasses = {review:"Named for review",meaning:"Type or definition",evidence:"Proof only"};
 const edgeLabels = ["Type","Definition","Proof"];
 const usableIndex = n => Number.isInteger(n) && n >= 0 && n < names.length;
 async function payload(name) {
-  const expected = document.querySelector('meta[name="'+name+'-sha256"]')?.content || "";
+  const expected = meta(name+"-sha256");
   if (!/^[a-f0-9]{64}$/.test(expected)) throw Error("Missing release digest.");
   const text = await (await read(name+".json")).text();
   const actual = await hash(text);
@@ -110,9 +115,21 @@ function getIndex() {
     chunks = data.chunks;
     position = new Map(names.map((item,i) => [item[0],i]));
     edges = data.edges;
+    separation = data.separation;
     if (position.size!==names.length || edges.length!==names.length ||
         edges.some(groups => groups.length!==3 || groups.some(group=>!group.every(usableIndex)))) {
       throw Error("Invalid declaration graph.");
+    }
+    for (const entry of separation.entries) {
+      for (const proofs of [false,true]) {
+        const mode = proofs ? entry.all : entry.meaning;
+        const graph = walk([entry.name],proofs);
+        const modules = new Set([...graph.keys()].map(i=>names[i][1]));
+        if (graph.size!==mode.count || modules.size!==mode.modules.length ||
+            !mode.modules.every(m=>modules.has(m))) {
+          throw Error("The reported uses of "+entry.name+" differ from the declaration graph.");
+        }
+      }
     }
     for (const [id,p] of items) {
       const meaning=walk(p.roots,false), all=walk(p.roots,true);
@@ -348,6 +365,8 @@ function evidenceFor(p) {
     ${p.reviewedBuild === "changed" && h`<p class="warning">The build evidence has changed since semantic review.</p>`}
     ${p.human === "stale" && h`<p class="warning">The meaning or assumptions have changed since review.</p>`}
     <p class="subtle">A human review covers the wording and assumptions of a claim. It cannot close an open goal.</p>
+    <a class="worksheet" href="worksheets/${registerDigest}/${p.id}.txt"
+       download="BLINCS-${p.id}-${report.source.slice(0,10)}.txt">Download review worksheet</a>
   </div>`;
 }
 function reviewHistory(p) {
@@ -524,6 +543,24 @@ async function declaration(name,context) {
   </section>`;
 }
 
+function independence() {
+  const scope = (part) => h`<p>${format(part.count)} local declarations in ${joinWords(part.modules.map(m=>sourceLink(m)))}.</p>
+    <p>${format(part.external)} imported names from ${joinWords(part.libraries.map(mono))}.</p>`;
+  return h`<section class="independence">
+    <h2>Are the two roster readers independent?</h2>
+    <p>The independent Lean algorithm uses its own declarations and Lean’s prelude. The extracted algorithm uses its generated declarations, Aeneas and the prelude. Neither algorithm depends on the other or calls the roster specification.</p>
+    <p>Their correctness proofs meet at the same specification. They share ${separation.shared.length} local declarations from <code>FlatRoster</code> and <code>RosterSpec</code>. The agreement proof uses both results.</p>
+    <details><summary>Shared declarations in the two proofs</summary>
+      ${constants(separation.shared,"Shared proof dependencies")}</details>
+    ${separation.entries.map(row=>h`<details data-origin="${row.name}"><summary>${row.title} · ${format(row.all.count)} local declarations</summary>
+      <p>${declLink(row.name)}</p>
+      <h4>Types and definitions</h4>${scope(row.meaning)}
+      <h4>Including proof dependencies</h4>${scope(row.all)}
+    </details>`)}
+    <p class="subtle">The counts include each named root. The check traces local Lean expressions and records directly referenced imports. It cannot establish independent authorship, validate native code or inspect library internals. The disclosed witness checker shares application definitions. It is outside the two-reader comparison.</p>
+  </section>`;
+}
+
 function evidence() {
   const c = report.checked;
   const base = report.original;
@@ -533,6 +570,8 @@ function evidence() {
   const table = [
     ["Official Lean",c.kernel[0]+" · "+c.kernel[1]],
     ["Checked source",h`<a href="${repo}">${mono(report.source)}</a>`],
+    ["Review material",reviewRef ? h`<a href="${reviewFolder}">${mono(reviewRef)}</a>` : "Local preview"],
+    ["Register SHA-256",mono(registerDigest)],
     ["Kernel revision",mono(c.kernel[2])],
     ["Allowed foundational axioms",c.axioms.join(", ")],
     ["Main Lean audit",format(c.formal.audited)+" definitions and theorems in "+c.formal.modules.length+" modules"],
@@ -547,6 +586,7 @@ function evidence() {
     ["Raw witnesses",c.raw[0]+" cases · "+c.raw[1]+" accepted · "+c.raw[2]+" rejected"],
     ["Full signed votes","Two 1,024-signature batches at heights 10 and 11"],
     ["Batch layout",c.layouts+" additional rejection cases included in the raw witness tests"],
+    ["Sparse selections",c.sparse[0]+" cases in the raw vote tests · "+c.sparse[1]+" accepted · "+c.sparse[2]+" rejected"],
     ["Complete signing vector",format(c.signing.bytes)+" bytes regenerated by Lean, matched and verified"],
     ["Small witness expansion",c.traced+" decoded cases matched the direct Lean check"],
     ["Signature calls",format(c.orderedCalls)+" ordered inputs and outputs from two signatures"],
@@ -563,25 +603,27 @@ function evidence() {
     <h2>Official kernel replay</h2>${tagValues(table)}
     <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
     <p>Past modules remain visible for context. Historical and recursive results are excluded from flat coverage. A declaration count cannot measure security.</p>
+    ${independence()}
     <h2>Agreement with Rust</h2>${tagValues(data)}
     <p>The two full fixtures exercise raw witness checking. The compact proof verifier still needs an independent implementation and a correspondence proof.</p>
     <details><summary>Named Rust agreement tests · ${c.agreement.length}</summary>
       <p>Some inherited tests exercise historical or recursive components. They are regression checks only.</p>
       <ul>${c.agreement.map(name => h`<li>${mono(name)}</li>`)}</ul></details>
     <h2>Portable Rust extraction</h2>
-    <p>Only ${declLink("RustRoster.prefix_len")} was extracted. The model uses immutable input slices and checks admission up to the reserved hint boundary.</p>
+    <p>The extracted entry point is ${declLink("RustRoster.prefix_len")}. The model uses immutable input slices and checks admission up to the reserved hint boundary.</p>
     ${tagValues([["Extraction target",mono(ex.target.triple)],["Pointer width",ex.target.pointer_width+" bits"],
       ["Rust toolchain",mono(ex.pins.nightly)],["Charon",mono(ex.pins.charon)],["Aeneas",mono(ex.pins.aeneas)],
       ["Code generation flags",mono(ex.flags.rustc.join(" "))],["Test compiler",mono(c.pins.rustc)],
       ["Source and tool record",h`<a href="${host}/blob/${report.source}/pq-fat-pointer/verification/rust/extraction.toml">Pinned profile</a>`]])}
     <h2>Reproduce the checks</h2>
-    <p>Start from the <a href="${host}/tree/formal/blincs-flat/pq-fat-pointer/verification">verification branch</a> and the <a href="${host}/tree/formal/blincs-flat/pq-fat-pointer/verification/rust#reproduce-on-x86-64-linux">extraction prerequisites</a>. Run these commands from <code>pq-fat-pointer</code> with a new directory for the build.</p>
+    <p>Use a checkout of the <a href="${reviewFolder}">review material</a> with Git history and the <a href="${reviewFolder}/rust#reproduce-on-x86-64-linux">extraction prerequisites</a>. The checked source identifies the proof inputs. The review revision adds the resulting register and documentation. Run these commands from <code>pq-fat-pointer</code>.</p>
     ${codeBlock("Official replay and register check","./engine/setup.sh\ncd verification\n./rust/extract.sh --install\nrun=$(mktemp -d)\n./check.sh --full --work-dir \"$run/replay\"\npython3 -B -m register \"$run/replay\"")}
     <p>Leap accelerates iteration. The final check uses a clean official Lean build, regenerates the Rust model and runs <code>leanchecker --fresh</code> on the combined imports.</p>
     <details><summary>Source and evidence digests</summary>
       ${tagValues([["Build inputs",mono(c.inputs)],["Preserved declarations",mono(base.digest)],
         ["Current inventory",mono(c.inventory)],["Patched leanVM tree",mono(c.pins.patchedTree)],
         ["Public signing vector",mono(c.signing.fixture)]])}
+      ${reviewRef && h`<p><a href="${host}/blob/${reviewRef}/pq-fat-pointer/verification/register/register.json">Compare with the Git record</a></p>`}
       <p><a href="register.json" download>Download the full register</a></p>
     </details>
     <h2>Production baseline</h2>
@@ -630,6 +672,7 @@ async function render() {
       result=await declaration(key,context);
       pageTitle=key;
     } else if (kind==="evidence") {
+      await getIndex();
       result=evidence();
       pageTitle="Replay evidence";
     } else if (kind==="overview" || kind==="main") {

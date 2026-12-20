@@ -10,6 +10,7 @@ import unittest
 
 from inventory.index import digest
 from .render import pack, render, seal_page, write_terms
+from . import checksums, inspect_lean, separation, worksheets
 from .validate import check_page, check_terms, StaticLinks
 
 
@@ -92,6 +93,30 @@ class Explorer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Exported declaration changed"):
             self.check()
 
+    def test_complete_static_release(self):
+        for name in ["index.html", "manual/index.html", "surface.tsv", "register.json"]:
+            target = self.out / name
+            target.parent.mkdir(exist_ok=True)
+            target.write_text("test " + name)
+        listing = self.out / checksums.FILE
+        listing.write_bytes(checksums.catalogue(self.out))
+        expected = sha256(listing.read_bytes()).hexdigest()
+        self.assertEqual(checksums.verify(self.out, expected), expected)
+        with self.assertRaisesRegex(ValueError, "requested checksum"):
+            checksums.verify(self.out, "0"*64)
+        self.chunk.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "file list or contents"):
+            checksums.verify(self.out, expected)
+        listing.write_bytes(checksums.catalogue(self.out))
+        with self.assertRaisesRegex(ValueError, "requested checksum"):
+            checksums.verify(self.out, expected)
+        (self.out / "extra.txt").write_text("unlisted")
+        with self.assertRaisesRegex(ValueError, "file list or contents"):
+            checksums.verify(self.out)
+        (self.out / "link.txt").symlink_to(self.chunk)
+        with self.assertRaisesRegex(ValueError, "Unexpected release path"):
+            checksums.verify(self.out)
+
     def test_mixed_releases(self):
         (self.out / "index.html").write_text("<html><head></head></html>")
         (self.out / "register.json").write_text("{}")
@@ -100,6 +125,51 @@ class Explorer(unittest.TestCase):
         self.names.write_text("{}")
         with self.assertRaisesRegex(ValueError, "names"):
             check_page(self.out)
+
+    def prepare_worksheet(self, revision="2"*40):
+        packet = {
+            "roots": ["α", "β"], "title": "Review question", "question": "Is it exact?",
+            "meaning": "The formal property.", "limit": "A scoped claim.", "formal": "open",
+            "implementation": "none", "human": "pending", "reviewedBuild": "unreviewed",
+            "semanticCount": 2, "evidenceCount": 3, "axioms": ["propext"],
+            "trust": ["caller"], "meaningHash": "3"*64, "evidenceHash": "4"*64,
+        }
+        report = {"source": "1"*40, "packets": {"TEST-01": packet},
+                  "modules": {"Fixture": {"path": "formal/Fixture.lean"}},
+                  "trust": {"foundation": "Foundation.", "caller": "External input."}}
+        for name in packet["roots"]:
+            self.index[name]["type"] = "Type " + name
+        data = json.dumps(report).encode()
+        (self.out / "register.json").write_bytes(data)
+        digest = worksheets.produce(self.out, report, self.index, revision)
+        self.assertEqual(digest, sha256(data).hexdigest())
+        worksheets.check(self.out, report, self.index, revision)
+        return report, self.out / "worksheets" / digest / "TEST-01.txt"
+
+    def test_worksheet_has_both_pins_and_all_named_types(self):
+        report, path = self.prepare_worksheet()
+        data = path.read_text()
+        for text in ["Recursion excluded", "Human review · pending", "1"*40, "2"*40, "3"*64,
+                     "4"*64, "Type α", "Type β", "Foundation.", "External input.", path.parent.name]:
+            self.assertIn(text, data)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            worksheets.check(self.out, report, self.index, "5"*40)
+
+    def test_worksheet_has_no_default_approval_or_false_revision(self):
+        _, path = self.prepare_worksheet("")
+        data = path.read_text()
+        self.assertIn("Local preview", data)
+        self.assertIn("cannot record an approval", data)
+        self.assertNotIn("Review material ·", data)
+
+    def test_worksheet_rejects_changed_content_or_missing_file(self):
+        report, path = self.prepare_worksheet()
+        path.write_text(path.read_text().replace("pending", "reviewed"))
+        with self.assertRaisesRegex(ValueError, "differs"):
+            worksheets.check(self.out, report, self.index, "2"*40)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            worksheets.check(self.out, report, self.index, "2"*40)
 
     def test_partial_receipt_refused(self):
         for record in [{"full": False}, {"full": True, "fresh": ""}]:
@@ -112,6 +182,87 @@ class Explorer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate section"):
             page.feed('<section id="title"></section><p id="title">Again</p>')
 
+
+class IndependentReaders(unittest.TestCase):
+    def setUp(self):
+        def row(name, module, *, types=(), proof=(), external=None):
+            external = external or {}
+            return {"name": name, "module": module, "typeDeps": list(types),
+                    "valueDeps": list(external), "proofDeps": list(proof), "external": external}
+        self.index = {
+            name: row(name, name.split(".", 1)[0]) for name in separation.SCOPE
+        }
+        def replace(name, module, **kwargs):
+            self.index[name] = row(name, module, **kwargs)
+        replace("RosterReference.check", "RosterReference", external={"Nat": "Init.Prelude"})
+        replace("RustRoster.prefix_len", "RustRoster", external={"bytes": "Aeneas.Std"})
+        replace("RosterReference.check_iff", "RosterConformance",
+                types=["RosterSpec.Admits", "RosterReference.check"])
+        replace("Admission.rust_bytes", "Admission", types=["RosterSpec.Admits", "RustRoster.prefix_len"])
+        replace("Admission.agree", "Admission", proof=["Admission.rust_bytes", "RosterReference.check_iff"])
+        replace("FlatSpec.ValidFatPointer", "FlatApplication")
+        replace("FlatSpec.Disclosed.checkArrays", "DisclosedVote", types=["FlatSpec.ValidFatPointer"])
+
+    def test_common_spec_and_two_separate_readers(self):
+        data = separation.review(self.index)
+        self.assertEqual(data["shared"], ["RosterSpec.Admits"])
+        self.assertEqual(len(data["entries"]), len(separation.SCOPE))
+
+    def test_importing_the_rust_model_fails_even_via_a_proof(self):
+        self.index["RosterReference.check"]["proofDeps"] = ["RustRoster.prefix_len"]
+        with self.assertRaisesRegex(ValueError, "Unexpected local dependency"):
+            separation.review(self.index)
+
+    def test_external_aeneas_reference_in_lean_reader(self):
+        self.index["RosterReference.check"]["external"]["Nat"] = "Aeneas.Std"
+        with self.assertRaisesRegex(ValueError, "Unexpected imported dependency"):
+            separation.review(self.index)
+
+    def test_both_correctness_theorems_must_mention_the_spec(self):
+        self.index["Admission.rust_bytes"]["typeDeps"] = ["RustRoster.prefix_len"]
+        self.index["Admission.rust_bytes"]["proofDeps"] = ["RosterSpec.Admits"]
+        with self.assertRaisesRegex(ValueError, "no longer joins"):
+            separation.review(self.index)
+
+    def test_agreement_uses_both_theorems(self):
+        self.index["Admission.agree"]["proofDeps"] = ["RosterReference.check_iff"]
+        with self.assertRaisesRegex(ValueError, "both correctness proofs"):
+            separation.review(self.index)
+
+
+class LeanReader(unittest.TestCase):
+    def setUp(self):
+        self.index = {"Test.Check": {"private": False, "kind": "theorem", "axioms": ["propext"]},
+                      "Test.Data": {"private": False, "kind": "def", "axioms": []}}
+        self.report = {"packets": {"TEST-01": {"roots": list(self.index)},
+                                   "TEST-02": {"roots": ["Test.Check"]}}}
+
+    def test_checks_each_root_once(self):
+        source = inspect_lean.commands(self.report, self.index, ["TEST-01", "TEST-02"])
+        self.assertTrue(source.startswith("import Replay"))
+        self.assertIn("#check @Test.Check", source)
+        self.assertIn("#print Test.Data", source)
+        self.assertEqual(source.count("#print axioms "), 2)
+
+    def test_question_and_identifier_selection(self):
+        for code in ["TEST-03", "TEST-01\n#check Nat", "../file"]:
+            with self.assertRaisesRegex(ValueError, "Unknown review"):
+                inspect_lean.commands(self.report, self.index, [code])
+        self.report["packets"]["TEST-02"]["roots"] = ["X\n#eval 0"]
+        with self.assertRaisesRegex(ValueError, "public Lean identifier"):
+            inspect_lean.commands(self.report, self.index, ["TEST-02"])
+        self.index["Test.Data"]["private"] = True
+        with self.assertRaisesRegex(ValueError, "public Lean identifier"):
+            inspect_lean.commands(self.report, self.index, ["TEST-01"])
+
+    def test_printed_axiom_sets(self):
+        sample = ("'Test.Check' depends on axioms: [propext]\n"
+                  "'Test.Data' does not depend on any axioms\n")
+        inspect_lean.check_axioms(sample, self.index, set(self.index))
+        for invalid in [sample * 2, "", sample.replace("propext", "Classical.choice"),
+                        sample.replace("Test.Data", "Test.Other")]:
+            with self.assertRaises(ValueError):
+                inspect_lean.check_axioms(invalid, self.index, set(self.index))
 
 if __name__ == "__main__":
     unittest.main()
