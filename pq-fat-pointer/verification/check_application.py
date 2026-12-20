@@ -6,6 +6,7 @@ existing test format. Neither adapter verifies a succinct proof.
 """
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -155,6 +156,89 @@ def cases(directory, examples, full, source):
                 yield from sparse_votes(examples, pub, raw)
 
 
+def full_rows(raw: bytes) -> bytes:
+    """Repack an all-signers test batch into the v3 roster representation."""
+    n = int.from_bytes(raw[CONTEXT:ROWS], "little")
+    if not (1 <= n <= 1024 and len(raw) == ROWS + RECORD * n):
+        raise ValueError("Expected a complete, fully selected batch")
+    buf = bytearray()
+    for off in range(ROWS, len(raw), RECORD):
+        if (int.from_bytes(raw[off:off+8], "little") != 48 or raw[off+60] != 1 or
+                int.from_bytes(raw[off+61:off+69], "little") != SIG):
+            raise ValueError("Invalid full roster test row")
+        buf.extend(raw[off+8:off+60])
+    return bytes(buf)
+
+
+def align_files(votes: dict, full: bool):
+    """Various matching and different inputs for the same roster prefix."""
+    raw = votes["all 3"][1].read_bytes()
+    roster = full_rows(raw)
+    slots = bytes(range(240))
+    tail = b"sample"
+    all_three = roster + slots
+    two = roster + slots[:160]
+    moved = roster[52:104] + roster[:52] + roster[104:]
+    heavier = roster[:48] + (4).to_bytes(4, "little") + roster[52:]
+    # The fixed and submitted policies see exactly the same two input files.
+    yield "empty suffix", "fixed", "all 3", "all 3", all_three, True, True
+    yield "preserved suffix", "fixed", "all 3", "all 3", all_three + tail, True, True
+    yield "fixed bitmap", "fixed", "all 3", "bitmap 011", two, True, False
+    yield "submitted bitmap", "submitted", "all 3", "bitmap 011", two, True, True
+    yield "different order", "fixed", "all 3", "all 3", moved + slots, True, False
+    yield "different stake", "fixed", "all 3", "all 3", heavier + slots, True, False
+    yield "exchanged signatures", "fixed", "all 3", "signatures exchanged", all_three, True, False
+    yield "other root", "fixed", "wrong commitment", "wrong commitment", all_three, True, False
+    yield "other vote", "submitted", "wrong public vote", "all 3", all_three, True, False
+    yield "missing hint byte", "fixed", "all 3", "all 3", all_three[:-1], False, False
+    yield "two thirds", "submitted", "all 3", "bitmap 101", two, False, False
+    yield "partial batch", "fixed", "all 3", "layout partial count", all_three, True, False
+    if full:
+        buf = (ROOT / "engine/tests/vectors/flat-1024.proof").read_bytes()
+        member_bytes = full_rows(votes["h10 full"][1].read_bytes())
+        if len(member_bytes) != 53248 or not buf.startswith(member_bytes):
+            raise ValueError("The raw vote and the signed fixture have different rosters")
+        yield "signed fixture", "fixed", "h10 full", "h10 full", buf, True, True
+
+
+def compare_rosters(formal, lean, votes, full, directory, report):
+    """Exercise the raw batch, caller pins and returned roster together."""
+    native = ROOT / "verification/rust/target/release/examples/roster"
+    if not native.is_file():
+        raise ValueError("Build the portable roster example before running the combined check")
+    rust_args, lean_args, cases = [], [], []
+    for name, mode, pins, vote, proof, admitted, matched in align_files(votes, full):
+        st, batch = votes[vote]
+        buf = directory / f"roster-{len(cases)}.proof"
+        buf.write_bytes(proof)
+        rust_args.extend((st, buf))
+        lean_args.extend((mode, votes[pins][0], st, batch, buf))
+        public = st.read_bytes()
+        front = 52 * int.from_bytes(public[76:78], "little")
+        hints = 80 * int.from_bytes(public[78:206], "little").bit_count()
+        suffix = len(proof) - front - hints
+        expected = f"{front+hints} {front} {hints} {suffix}" if admitted else "reject"
+        result = f"match {hints} {suffix}" if matched else "no match"
+        receipt = dict(name=name, mode=mode, pins=pins, vote=vote, size=len(proof),
+                       proof=hashlib.sha256(proof).hexdigest(), admitted=admitted, matched=matched,
+                       roster=hashlib.sha256(proof[:front]).hexdigest() if admitted else None)
+        cases.append((expected, result, receipt))
+    native_rows = subprocess.run([native, "--regions", *rust_args], check=True, text=True,
+                                 stdout=subprocess.PIPE).stdout.splitlines()
+    reference = subprocess.run([*lean, "-s", "131072", "--run", "RosterComparisonCli.lean", *lean_args],
+                               cwd=formal, check=True, text=True, stdout=subprocess.PIPE).stdout.splitlines()
+    for (expected, result, row), rust, joint in zip(cases, native_rows, reference, strict=True):
+        if (expected, result) != (rust, joint):
+            raise ValueError(f"Unexpected paired result for {row['name']}. Rust {rust}, Lean {joint}")
+    rows = [row for _, _, row in cases]
+    hits = sum(row["matched"] for row in rows)
+    if report is not None:
+        with report.with_name("rosters.json").open("x") as stream:
+            json.dump(rows, stream, sort_keys=True)
+    print(f"Compared the caller, signed batch and proof roster on {len(rows)} inputs "
+          f"({hits} matches, {len(rows)-hits} rejections).")
+
+
 def compare(formal, lean, full, source, report=None):
     target = STATEMENT / "target"
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target,
@@ -162,7 +246,7 @@ def compare(formal, lean, full, source, report=None):
                    cwd=STATEMENT, check=True)
     examples = target / "release/examples"
     with tempfile.TemporaryDirectory() as work:
-        labels, files, examples_run, outputs = {}, [], [], {}
+        labels, files, examples_run, outputs, votes = {}, [], [], {}, {}
         for label, pub, raw, good in cases(Path(work), examples, full, source):
             if label in labels:
                 raise ValueError("Repeated test case " + label)
@@ -172,6 +256,7 @@ def compare(formal, lean, full, source, report=None):
                 out = Path(work) / f"case-{len(labels)}.{ext}"
                 out.write_bytes(data)
                 files.append(str(out))
+            votes[label] = (Path(files[-2]), Path(files[-1]))
         for who, cmd in [("Rust", [examples / "witness_check"]),
                          ("Lean", [*lean, "--run", "WitnessCli.lean", "--trace"])]:
             run = subprocess.run(cmd + files, cwd=formal, text=True,
@@ -188,6 +273,8 @@ def compare(formal, lean, full, source, report=None):
                 if actual != want:
                     raise ValueError(f"{who} on {label} returned {actual}, expected {want}")
             outputs[who] = values
+        if report is not None:
+            compare_rosters(formal, lean, votes, full, Path(work), report)
         outputs["Header"] = evidence.check_headers(formal, lean, files[::2])
         evidence.record(report, examples_run, outputs)
         passed = sum(v == "accept" for v in labels.values())

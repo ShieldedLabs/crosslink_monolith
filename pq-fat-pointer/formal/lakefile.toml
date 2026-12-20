@@ -57,6 +57,7 @@ defaultTargets = [
   "FlatAccountability",
   "FlatComparison",
   "FlatSimulation",
+  "FlatRosterComparison",
 ]
 
 [leanOptions]
@@ -346,3 +347,6 @@ name = "FlatComparison"
 
 [[lean_lib]]
 name = "FlatSimulation"
+
+[[lean_lib]]
+name = "FlatRosterComparison"

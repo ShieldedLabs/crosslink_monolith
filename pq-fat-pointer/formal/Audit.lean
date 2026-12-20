@@ -82,6 +82,7 @@ import FlatPublic
 import FlatAccountability
 import FlatComparison
 import FlatSimulation
+import FlatRosterComparison
 
 open Lean
 
@@ -144,7 +145,8 @@ run_cmd do
     `FlatPublic,
     `FlatAccountability,
     `FlatComparison,
-    `FlatSimulation]
+    `FlatSimulation,
+    `FlatRosterComparison]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

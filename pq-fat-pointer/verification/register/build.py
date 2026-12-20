@@ -246,7 +246,7 @@ def packets(index: Index, specification: dict, roster: dict, reviews: dict, base
             "checks": {k: checked[k] for k in (
                 "fresh", "agreement", "admission", "raw", "full", "examplesDigest", "rosterTests",
                 "direct", "regions", "screen", "placements", "compressions", "orderedCalls", "wires",
-                "corrupted", "sparse", "layouts", "traced", "signing")}})
+                "corrupted", "sparse", "layouts", "traced", "signing", "rosters")}})
         hist = history_by_id[code]
         human, artifact = review_state(hist, semantic, build)
         output[code] = {**spec, "meaningHash": semantic, "evidenceHash": build,

@@ -1,5 +1,6 @@
 """Small deterministic tests of coverage, evidence and review invalidation."""
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import anchors, examples
+from . import anchors, examples, rosters
 from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
@@ -57,7 +58,7 @@ class Register(unittest.TestCase):
                         "examplesDigest": "f" * 64, "rosterTests": 1, "direct": [], "regions": [2, 1],
                         "screen": [], "placements": [], "compressions": 1, "orderedCalls": 1,
                         "wires": 1, "corrupted": 1, "sparse": [], "layouts": 1, "traced": 1,
-                        "signing": None}
+                        "signing": None, "rosters": []}
         self.reviews = {"reviewers": [], "decisions": []}
         self.packet = self.spec["packet"][QUESTION]
 
@@ -91,7 +92,7 @@ class Register(unittest.TestCase):
     def test_direct_and_slice_tests_are_evidence(self):
         self.record()
         old = deepcopy(self.checked)
-        for field in ("regions", "screen", "direct", "placements", "orderedCalls", "signing"):
+        for field in ("regions", "screen", "direct", "placements", "orderedCalls", "signing", "rosters"):
             self.checked = deepcopy(old)
             self.checked[field] = [9, 7]
             with self.subTest(field=field):
@@ -377,6 +378,88 @@ class Register(unittest.TestCase):
         self.packet["formal"] = "open"
         with self.assertRaisesRegex(ValueError, "Open end-to-end"):
             self.status()
+
+
+class JoinedCases(unittest.TestCase):
+    def setUp(self):
+        self.records, self.inputs = {}, {}
+        for label, values in rosters.COVERAGE.items():
+            row = dict(zip(rosters.KEYS, values, strict=True))
+            row.update(name=label, proof="a"*64, roster="b"*64 if row["admitted"] else None)
+            if label in ("different order", "different stake"):
+                row.update(proof="e"*64, roster="f"*64)
+            self.records[label] = row
+            for name in [row["vote"], row["pins"]]:
+                self.inputs["vote", name] = ["vote", name, "238", "0", "1"*64, "2"*64, "accept"]
+        self.records["preserved suffix"]["proof"] = "3"*64
+        self.inputs["vote", "bitmap 011"][4] = "4"*64
+        self.inputs["vote", "wrong public vote"][4] = "5"*64
+        self.inputs["admission", "signed fixture"] = [
+            "admission", "signed fixture", "238", "445680", "1"*64, "a"*64, "135168",
+            "135168", "135168", "eligible", "skipped", "no", "53248", "81920", "310512"]
+
+    def verify(self, full=True):
+        return rosters.check(list(self.records.values()), self.inputs, full)
+
+    def test_combined_scope_keeps_each_required_case(self):
+        self.assertEqual(len(self.verify()), 13)
+        del self.records["signed fixture"]
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            self.verify()
+        self.assertEqual(len(self.verify(False)), 12)
+        del self.records["different order"]
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            self.verify(False)
+
+    def test_bitmap_policy_changes_with_the_same_files(self):
+        self.records["fixed bitmap"]["proof"] = "5"*64
+        with self.assertRaisesRegex(ValueError, "only the caller"):
+            self.verify()
+
+    def test_renaming_a_case_does_not_establish_membership(self):
+        self.records["other vote"]["vote"] = "bitmap 011"
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            self.verify()
+
+    def test_unchanged_roster_does_not_show_a_difference(self):
+        self.records["different order"]["roster"] = "b"*64
+        with self.assertRaisesRegex(ValueError, "different bytes"):
+            self.verify()
+
+    def test_full_fixture_must_use_the_same_statement_and_prefix(self):
+        self.inputs["admission", "signed fixture"][4] = "a"*64
+        with self.assertRaisesRegex(ValueError, "1,024-member"):
+            self.verify()
+
+    def test_combined_comparison_requires_digest_strings(self):
+        self.records["different stake"]["roster"] = 10
+        with self.assertRaisesRegex(ValueError, "Malformed"):
+            self.verify()
+
+    def test_preserved_suffix_retains_member_bytes(self):
+        self.records["preserved suffix"]["roster"] = "6"*64
+        with self.assertRaisesRegex(ValueError, "shared member"):
+            self.verify()
+
+    def test_caller_policy_cases_have_different_requested_and_submitted_bitmaps(self):
+        self.inputs["vote", "bitmap 011"][4] = "1"*64
+        with self.assertRaisesRegex(ValueError, "distinct submitted statement"):
+            self.verify()
+
+    def test_fixture_prefix_digest_and_proof_digest_have_separate_checks(self):
+        proof = bytes(53248) + b"other bytes"
+        row = dict(size=len(proof), proof=hashlib.sha256(proof).hexdigest(),
+                   roster=hashlib.sha256(bytes(53248)).hexdigest())
+        rosters.verify_fixture(row, proof)
+        with self.assertRaisesRegex(ValueError, "archived"):
+            rosters.verify_fixture({**row, "roster": row["proof"]}, proof)
+        with self.assertRaisesRegex(ValueError, "archived"):
+            rosters.verify_fixture(row, proof[:-1] + b"x")
+
+    def test_matched_batch_must_be_accepted_by_the_raw_checker(self):
+        self.inputs["vote", "bitmap 011"][6] = "reject"
+        with self.assertRaisesRegex(ValueError, "contradicts"):
+            self.verify()
 
 
 class PatchedCheckout(unittest.TestCase):

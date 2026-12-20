@@ -4,6 +4,7 @@ public import Pilot
 public import PilotBridge
 public import RosterEncoding
 public import FlatApplication
+public import FlatRosterComparison
 
 /-!
 # Admission of a single flat roster prefix
@@ -195,5 +196,22 @@ theorem bad_lengths (s p : Slice U8) (bad : s.val.length ≠ 238 ∨ 1048576 < p
     scalar_tac
   refine ⟨stop, ?_⟩
   simp [RustRoster.admit, stop]
+
+/-- A reviewer with a raw batch can use the regions returned by Rust.
+    The caller comparison and every signature check are performed in
+    Lean. This statement gives no authentication of hints or proof body. -/
+theorem compare_rosters (ctx : FlatContract.Caller) (s p batch : Bytes)
+    (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    RustRoster.admit (asSlice s hs) (asSlice p hp) ⦃ out =>
+      let result := FlatContract.RosterComparison.compareParts ctx s batch (RustPilot.readParts out)
+      result = FlatContract.RosterComparison.check ctx s batch p ∧
+      (result = none ↔ ¬ ∃ h b, FlatContract.RosterComparison.Aligned ctx s batch p h b) ∧
+      ∀ hints body, result = some (hints, body) ↔
+        FlatContract.RosterComparison.Aligned ctx s batch p hints body ⦄ := by
+  apply spec_mono (admit_agrees s p hs hp)
+  intro out same
+  rw [same]
+  exact ⟨rfl, FlatContract.RosterComparison.reject_iff .., fun _ _ =>
+    FlatContract.RosterComparison.check_iff ..⟩
 
 end Admission

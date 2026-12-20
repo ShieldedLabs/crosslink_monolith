@@ -16,7 +16,7 @@ import tempfile
 import tomllib
 
 from .core import Index, STANDARD, digest
-from . import examples, performance
+from . import examples, performance, rosters
 
 ROOT = Path(__file__).resolve().parents[2]
 V = ROOT / "verification"
@@ -301,6 +301,12 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     if (base["statement_fixture"] != sha(ROOT / "lean/tests/vectors/packed-1024.public")
             or base["proof_fixture"] != sha(ROOT / "engine/tests/vectors/flat-1024.proof")):
         raise ValueError("Baseline proof or public input mismatch")
+    records = examples.collect(work, full)
+    aligned = rosters.read(work, records, full, ROOT / "engine/tests/vectors/flat-1024.proof")
+    matches = sum(row["matched"] for row in aligned)
+    exact(logs["application"], re.escape(
+        f"Compared the caller, signed batch and proof roster on {len(aligned)} inputs "
+        f"({matches} matches, {len(aligned)-matches} rejections)."))
     return {"format": 1, "revision": revision, "kernel": list(kernel),
             "pins": state["pins"], "inputs": digest("inputs", state["inputs"]),
             "baseline": performance.measurement(ROOT, base),
@@ -310,7 +316,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "agreement": list(AGREEMENT), "rosterTests": 8, "compressions": 1122, "orderedCalls": 1122,
             "corrupted": 16, "wires": 11905, "admission": [328, 145, 183], "placements": placements,
             "direct": direct, "regions": [145, 134], "screen": [389, 338, 51] if full else [373, 323, 50],
-            "examplesDigest": hashlib.sha256(examples.collect(work, full)).hexdigest(),
+            "examplesDigest": hashlib.sha256(records).hexdigest(), "rosters": aligned,
             "raw": raw, "sparse": [14, 7, 7] if full else None,
             "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [
                 [k, v["module"], v["sha256"], v["proofSha256"], sorted(v["axioms"])]

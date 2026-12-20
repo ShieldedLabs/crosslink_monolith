@@ -36,3 +36,4 @@ run_cmd do
 #print axioms Admission.admit_typed
 #print axioms Admission.executeParts_agrees
 #print axioms Admission.bad_lengths
+#print axioms Admission.compare_rosters

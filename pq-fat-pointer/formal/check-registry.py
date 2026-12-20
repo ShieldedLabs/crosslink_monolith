@@ -10,7 +10,7 @@ import tomllib
 scripts = {
     "Audit", "Blake3Vectors", "CheckCompression", "CheckWireMatrix", "EncodingVectors",
     "FlatVectors", "MergeVectors", "UnrankVectors", "Vectors", "WotsVectors",
-    "DeclarationExport", "PublicCli", "RosterCli", "SigningVectors", "SignatureVectors", "WitnessCli",
+    "DeclarationExport", "PublicCli", "RosterComparisonCli", "RosterCli", "SigningVectors", "SignatureVectors", "WitnessCli",
 }
 
 
