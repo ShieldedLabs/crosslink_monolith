@@ -342,7 +342,7 @@ implementation = "fixtures"
 question = "Do disclosed compression constraints force the exact inputs, outputs and carries in the required order?"
 meaning = "Each step specifies the next block before receiving a response. All wire equations and exactly 336 carry words must match. The only successful sequence and result are the honest ones, even when later requests depend on earlier answers."
 limit = "This reasoning reads every row. A proof about a commitment, sampling procedure or polynomial check needs additional theorems."
-roots = ["HashTranscript.Plan.checks_iff", "HashTranscript.Plan.Checks", "HashTranscript.Row.satisfies", "HashTranscript.Row.determined", "HashTranscript.Plan.rows", "FatPointer.Blake3.wires_iff"]
+roots = ["HashTranscript.Plan.checks_iff", "HashTranscript.Plan.Checks", "HashTranscript.Row.satisfies", "HashTranscript.Row.determined", "HashTranscript.Plan.rows", "HashTranscript.Plan.honest", "HashTranscript.Plan.exists_rows", "FatPointer.Blake3.wires_iff"]
 trust = ["hash", "testing"]
 
 [packet.HASH-03]
@@ -353,7 +353,7 @@ implementation = "fixtures"
 question = "Does the ordered sequence connect the vote and key to every application signature check?"
 meaning = "Four initial calls bind the message, 197 reconstruct the forest, three layers use 110 WOTS-MT calls each, and 30 reconstruct tree paths. The plan accepts the public root exactly for a valid raw signature and the one correct row sequence."
 limit = "The mathematical theorem concerns a disclosed signature. Ordered Rust requests and all output words are compared for two sample signatures only."
-roots = ["SignatureTrace.checks_iff", "SignatureTrace.program", "SignatureTrace.program_eval", "SignatureTrace.cost", "SignatureTrace.selectDigest", "SignatureTrace.forest", "SignatureTrace.wots", "SignatureTrace.layer"]
+roots = ["SignatureTrace.checks_iff", "SignatureTrace.program", "SignatureTrace.program_eval", "SignatureTrace.cost", "SignatureTrace.exact_length", "SignatureTrace.selectDigest", "SignatureTrace.forest", "SignatureTrace.wots", "SignatureTrace.layer"]
 trust = ["signature", "hash", "testing"]
 
 [packet.HASH-04]

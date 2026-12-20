@@ -189,13 +189,20 @@ def check_audit(source: Path, build: Path, rows: Counter, log: str) -> dict:
     return {"modules": sorted(modules), "audited": count}
 
 
+def completed_inputs(work: Path, state: dict) -> None:
+    """Require both snapshots, including the one taken after the export."""
+    before, after = work / "inputs.json", work / "complete.json"
+    if not before.is_file() or json.loads(before.read_text()) != state:
+        raise ValueError("The pinned inputs changed since the beginning of the replay")
+    if not after.is_file() or before.read_bytes() != after.read_bytes():
+        raise ValueError("The final input check is missing or differs from the initial snapshot")
+
+
 def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> dict:
     """Require all outputs from the checked source revision, including imports."""
     state = snapshot()
     pinned_checkout(revision, state["inputs"])
-    before = work / "inputs.json"
-    if not before.exists() or json.loads(before.read_text()) != state:
-        raise ValueError("The pinned inputs changed since the beginning of the replay")
+    completed_inputs(work, state)
     logs = {name: (work / (name + ".log")).read_text()
             for name in ("formal", "rust", "joint", "replay", "application", "cases")}
     counts = Counter()

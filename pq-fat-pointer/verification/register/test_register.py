@@ -5,10 +5,10 @@ import subprocess
 import tempfile
 import unittest
 
-from .__main__ import check, delta, write
+from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
-from .capture import patched_tree
+from .capture import completed_inputs, patched_tree
 
 # Synthetic inputs only. These examples are never published by the driver.
 SRC = "3" * 40
@@ -46,7 +46,8 @@ class Register(unittest.TestCase):
         roster = modules(self.index, self.base, self.added)
         ps = packets(self.index, self.spec, roster, self.reviews, self.base, self.checked)
         _, api = catalog(self.index, roster, ps)
-        return {"modules": roster, "packets": ps, "checked": deepcopy(self.checked)}, api
+        return {"modules": roster, "packets": ps, "checked": deepcopy(self.checked),
+                "people": deepcopy(self.reviews["reviewers"])}, api
 
     def status(self):
         return self.report()[0]["packets"][QUESTION]
@@ -187,6 +188,61 @@ class Register(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Full signed fixtures"):
                 write(*self.report(), root)
 
+    def test_review_history_is_append_only(self):
+        self.record()
+        events = self.reviews["decisions"]
+        withdrawal = dict(events[0], decision="withdrawn")
+        events.append(withdrawal)
+        prior, api = self.report()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(prior, api, root)
+            events.pop()
+            with self.assertRaisesRegex(ValueError, "append-only"):
+                write(*self.report(), root)
+            events.append(dict(withdrawal, note="Different note"))
+            with self.assertRaisesRegex(ValueError, "append-only"):
+                write(*self.report(), root)
+            check(prior, api, root)
+            events[-1] = withdrawal
+            events.append(dict(events[0], date="2020-02-01", record="https://example.org/again"))
+            updated, api2 = self.report()
+            preserve_history(prior, updated)
+            self.assertEqual(updated["packets"][QUESTION]["human"], "reviewed")
+            old = deepcopy(updated)
+            old["people"][0]["name"] = "Other"
+            with self.assertRaisesRegex(ValueError, "assignment"):
+                preserve_history(old, updated)
+            del updated["packets"][QUESTION]
+            with self.assertRaisesRegex(ValueError, "append-only"):
+                preserve_history(prior, updated)
+
+    def test_unmatched_withdrawal(self):
+        self.record()
+        events = self.reviews["decisions"]
+        withdrawal = dict(events[0], decision="withdrawn")
+        events.append(dict(withdrawal, source="a" * 40))
+        with self.assertRaisesRegex(ValueError, "Withdrawal requires"):
+            self.status()
+        events[:] = [withdrawal]
+        with self.assertRaisesRegex(ValueError, "Withdrawal requires"):
+            self.status()
+
+    def test_explicit_legacy_root_always_visible(self):
+        self.added = {}
+        self.base["reuse"]["Example"] = "Inherited"
+        _, api = self.report()
+        self.assertEqual(api.splitlines()[1:], ["Example\ttheorem\treview\tclaim"])
+
+    def test_pilot_needs_correspondence_and_explicit_boundaries(self):
+        self.packet["implementation"] = "pilot"
+        with self.assertRaisesRegex(ValueError, "Pilot coverage"):
+            self.status()
+        self.added = {"extraction": {"Example": "Extracted code"}}
+        self.packet["trust"].append("extraction")
+        with self.assertRaisesRegex(ValueError, "machine assumptions"):
+            self.status()
+
     def test_legacy_source_cannot_silently_change(self):
         rows = sorted([d["name"], d["kind"], d["module"], d["sha256"], d["proofSha256"], []]
                       for d in self.index.values())
@@ -215,6 +271,23 @@ class Register(unittest.TestCase):
 
 
 class PatchedCheckout(unittest.TestCase):
+    def test_initial_and_final_inputs_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work, state = Path(tmp), {"ok": 1}
+            before, after = work / "inputs.json", work / "complete.json"
+            with self.assertRaisesRegex(ValueError, "beginning"):
+                completed_inputs(work, state)
+            before.write_text('{"ok":1}')
+            with self.assertRaisesRegex(ValueError, "final input"):
+                completed_inputs(work, state)
+            after.write_text('{"ok":2}')
+            with self.assertRaisesRegex(ValueError, "final input"):
+                completed_inputs(work, state)
+            after.write_bytes(before.read_bytes())
+            completed_inputs(work, state)
+            with self.assertRaisesRegex(ValueError, "beginning"):
+                completed_inputs(work, {"ok": 2})
+
     def test_exact_patch_stack_and_working_source(self):
         with tempfile.TemporaryDirectory() as name:
             upstream = Path(name) / "upstream"

@@ -46,6 +46,32 @@ def delta(previous: dict, new: dict) -> list[str]:
     return changes
 
 
+def preserve_history(previous: dict, report: dict) -> None:
+    """Refreshing a checked snapshot must never erase an audit decision."""
+    people = {person["id"]: person for person in report.get("people", [])}
+    for person in previous.get("people", []):
+        current = people.get(person["id"])
+        if (not current or any(current[k] != person[k] for k in ("name", "appointment"))
+                or set(person["packets"]) - set(current["packets"])):
+            raise ValueError("An existing reviewer assignment was changed or removed")
+    for code, old in previous["packets"].items():
+        history = old["history"]
+        if not history:
+            continue
+        if (code not in report["packets"] or
+                report["packets"][code]["history"][:len(history)] != history):
+            raise ValueError("Review history is append-only for " + code)
+
+
+def compare_committed_history(report: dict) -> None:
+    """Also protect the committed records if local generated files are deleted."""
+    path = (REGISTER / "register.json").relative_to(ROOT)
+    tree_path = git(ROOT, "ls-tree", "--name-only", "--full-name", "HEAD", "--", str(path))
+    if tree_path:
+        previous = json.loads(git(ROOT, "show", "HEAD:" + tree_path))
+        preserve_history(previous, report)
+
+
 def check(report: dict, api: str, directory: Path) -> None:
     lock, surface = directory / "register.json", directory / "surface.tsv"
     if not (lock.exists() and surface.exists()):
@@ -65,6 +91,7 @@ def write(report: dict, api: str, directory: Path) -> None:
     lock = directory / "register.json"
     if lock.exists():
         previous = json.loads(lock.read_text())
+        preserve_history(previous, report)
         for change in delta(previous, report):
             print(change)
     lock.write_text(serialized(report))
@@ -90,6 +117,7 @@ def main() -> None:
     index = load_inventory(build / "inventory.json")
     checked = receipt(build, index, revision, full=not args.preview)
     report, _, api = make(index, checked)
+    compare_committed_history(report)
     if args.write:
         write(report, api, REGISTER)
     elif not args.preview:

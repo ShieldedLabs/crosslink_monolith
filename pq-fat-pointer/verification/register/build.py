@@ -97,6 +97,7 @@ def history(records: dict, packets: dict) -> dict[str, list]:
     for person in records["reviewers"]:
         if (set(person) != {"id", "name", "packets", "appointment"} or not person["name"].strip()
                 or not person["id"].strip() or person["id"] in people or not person["packets"]
+                or len(set(person["packets"])) != len(person["packets"])
                 or set(person["packets"]) - packets.keys()):
             raise ValueError("Ambiguous human reviewer or invalid coverage")
         link(person["appointment"])
@@ -123,6 +124,11 @@ def history(records: dict, packets: dict) -> dict[str, list]:
             raise ValueError("History must be chronological for " + code)
         if item in by_id[code]:
             raise ValueError("Repeated review decision")
+        if item["decision"] == "withdrawn":
+            prior = by_id[code][-1] if by_id[code] else None
+            if (prior is None or prior["decision"] != "reviewed" or
+                    any(item[k] != prior[k] for k in ("source", "meaning", "evidence"))):
+                raise ValueError("Withdrawal requires a matching active review for " + code)
         by_id[code].append(item.copy())
     return by_id
 
@@ -213,6 +219,9 @@ def packets(index: Index, specification: dict, roster: dict, reviews: dict, base
         if roles & {"historical", "adapt"}:
             raise ValueError("Excluded or unadapted module in " + code)
         rust = "extraction" in roles
+        if spec["implementation"] == "pilot" and (
+                not rust or not {"machine", "extraction"} <= set(spec["trust"])):
+            raise ValueError("Pilot coverage requires an extraction path and machine assumptions for " + code)
         assumptions = meaning_inputs(code, spec, boundaries, base, checked, rust)
         semantic = semantic_fingerprint(index, roots, assumptions)
         build = evidence_fingerprint(index, roots, {
@@ -260,11 +269,13 @@ def catalog(index: Index, roster: dict, review: dict) -> tuple[dict, str]:
                                                   for r in owned])
         desc["contents"] = digest("module", [[r["name"], r["sha256"], r["proofSha256"]]
                                                for r in owned])
-        if desc["role"] in LEGACY:
-            continue
         for row in owned:
-            if row["line"] and not row["private"] and row["kind"] in {"def", "theorem", "inductive"}:
+            root = row["name"] in roots
+            if (root or (desc["role"] not in LEGACY and row["line"] and not row["private"]
+                        and row["kind"] in {"def", "theorem", "inductive"})):
                 api.append("\t".join([module, row["kind"], mapping[row["name"]], row["name"]]))
+    if set(roots) - {line.split("\t")[-1] for line in api[1:]}:
+        raise ValueError("A review root is absent from the public surface")
     return mapping, "\n".join(api) + "\n"
 
 
