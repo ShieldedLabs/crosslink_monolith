@@ -76,6 +76,30 @@ def check_swapped(root, manifests):
     return extra
 
 
+def check_confirmation(file, digest):
+    """Check the separate 80-pair merge screen without pooling it into the suite."""
+    with file.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    require(len(rows) == 160, f"{file}: expected 80 complete pairs")
+    times = {name: [] for name in ("reference4", "refs5")}
+    for idx, row in enumerate(rows):
+        trial, order = divmod(idx, 2)
+        first = trial % 4 in (0, 3)
+        name = "reference4" if first == (order == 0) else "refs5"
+        where = f"{file}:{idx+2}"
+        require((row["trial"], row["order"], row["build"]) == (str(trial), str(order), name),
+                f"{where}: wrong pair")
+        require(row["sha"] == digest, f"{where}: different parent")
+        require(0 < int(row["rss"]) <= 8 * 1024**2, f"{where}: unexpected RSS")
+        for key in ("prove", "wall", "external", "verify"):
+            require(Decimal(row[key]) > 0, f"{where}: missing {key}")
+        times[name].append(Decimal(row["prove"]))
+    old, new = times.values()
+    wins = sum(y < x for x, y in zip(old, new, strict=True))
+    print("x64 separate merge confirmation in ms", median(old), median(new),
+          f"saved {100 * (1 - median(new) / median(old)):.2f}%, faster in {wins}/80 pairs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", type=Path, metavar="DIR",
@@ -99,6 +123,9 @@ def main():
             extra = control
     elif args.pool_swapped:
         parser.error("--pool-swapped needs --paired DIR with a second Intel series")
+    confirmation = root / "x64-merge-confirm.csv"
+    if args.paired and confirmation.is_file():
+        check_confirmation(confirmation, manifests["blake3"]["parent.proof"])
     passed = True
     sizes = {}
     for machine in ("x64", "m4"):
