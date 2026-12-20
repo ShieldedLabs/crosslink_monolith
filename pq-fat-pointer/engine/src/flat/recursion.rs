@@ -37,7 +37,8 @@ struct Child {
     prefix: usize,
     batches: Vec<E>,
     trees: Vec<Tree>,
-    calls: Vec<Call>,
+    // Retain each tree's allocation until the witness has been packed.
+    traces: Vec<Vec<Call>>,
 }
 
 // With no supplied batches, verify the entire child and collect its witness.
@@ -73,7 +74,7 @@ fn child(rate: usize, s: &Statement, proof: &[u8], supplied: Option<&[E]>) -> Re
         "unexpected opening count"
     );
     let mut trees = Vec::new();
-    let mut calls = Vec::new();
+    let mut traces = Vec::new();
     let mut batches = Vec::new();
     for (level, request) in requests.into_iter().enumerate() {
         if let RowChecks::Batched { value, .. } = request.checks {
@@ -81,13 +82,15 @@ fn child(rate: usize, s: &Statement, proof: &[u8], supplied: Option<&[E]>) -> Re
         }
         let (tree, trace) = Tree::build(request, paths.get(level).map(Vec::as_slice))?;
         trees.push(tree);
-        calls.extend(trace);
+        if !trace.is_empty() {
+            traces.push(trace);
+        }
     }
     Ok(Child {
         prefix,
         batches,
         trees,
-        calls,
+        traces,
     })
 }
 
@@ -208,7 +211,7 @@ impl MergePlan {
             .collect::<Result<Vec<_>>>()?;
         let mut cert = TAG.to_vec();
         let mut trees = Vec::new();
-        let mut calls = Vec::new();
+        let mut traces = Vec::new();
         let first = &proofs[0].as_ref()[..usize::from(statements[0].context.seats) * super::ROSTER];
         for (i, child) in children.into_iter().enumerate() {
             let prefix = &proofs[i].as_ref()[..child.prefix];
@@ -227,14 +230,22 @@ impl MergePlan {
                 cert.extend(batch.to_bytes());
             }
             trees.extend(child.trees);
-            calls.extend(child.calls);
+            traces.extend(child.traces);
         }
         let seed = seed(self.rate, statements, &cert)?;
         let ctx = forest(trees)?;
+        // Index the original calls in forest order. Moving the calls into
+        // one vector per child and then into a second vector for the forest
+        // would copy every authentication block twice.
+        let mut calls = Vec::with_capacity(ctx.active());
+        for trace in &traces {
+            calls.extend(trace.iter());
+        }
         ensure!(calls.len() == ctx.active(), "missing authentication calls");
         let stride = ctx.groups() << ctx.block_log();
-        let stack = witness_with(ctx.active(), stride, |i| &calls[i])?;
+        let stack = witness_with(ctx.active(), stride, |i| calls[i])?;
         drop(calls);
+        drop(traces);
         let prep = start.elapsed();
         let (c, h, w, end) = prove_stack(
             &ctx,

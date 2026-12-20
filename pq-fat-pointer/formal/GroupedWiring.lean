@@ -34,6 +34,14 @@ theorem seen_iff (xs : List (Wire F n)) (i : Fin n) (j : Col) :
 
 variable [CommSemiring F]
 
+/-- Aggregate the coefficients of repeated key words before multiplying.
+Only rows with the matching key belong to this set. A different initial
+key and a copied salt remain ordinary single-row constraints. -/
+theorem shared_key (rows : Finset (Fin n)) (r e : Fin n → F) (key column : F) :
+    ((∑ i ∈ rows, r i) * key) * column = ∑ i ∈ rows, r i * column * key ∧
+    (∑ i ∈ rows, r i * e i) * column = ∑ i ∈ rows, r i * column * e i := by
+  simp only [Finset.sum_mul, mul_right_comm _ key column, mul_right_comm _ (e _) column, and_self]
+
 /-- Source contributions can only reach output columns. An input
 destination contributes exactly once if its guard bit is set. -/
 theorem input_weight (r : Fin n → F) (c : Col → F) (xs : List (Wire F n))
