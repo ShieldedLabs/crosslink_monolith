@@ -75,7 +75,6 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes, VerificationKey};
 use rand::{seq::{IndexedRandom, SliceRandom}, Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rand_pcg::Lcg128CmDxsm64 as SimRng;
-use snow::resolvers::CryptoResolver;
 use tokio::time::Instant;
 use zcash_primitives::bft::{ BftHeight64, HashKey, HashKeys, FatPointerToTFC, TMSig, PubKeyID, FatPointerSignature, TFCAndFatPointerToIt, TFC, VoteNamespace };
 
