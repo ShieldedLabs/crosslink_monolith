@@ -38,6 +38,7 @@ FlatExecution = "Exact equivalence of honest and adversarial events assuming bou
 FlatAuthority = "Conditional composition of extraction, roster binding and signature provenance."
 
 FlatEndorsement = "Lifetime use counts and the marked stake outside a caller-supplied compromise set."
+FlatBitmap = "Conditional authorisation when the submitted bitmap is not known in advance."
 
 [admission]
 RosterSpec = "Byte predicate for decoded statement and disclosed roster."

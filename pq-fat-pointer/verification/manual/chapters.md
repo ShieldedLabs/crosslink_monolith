@@ -188,6 +188,14 @@ One example external record associates each signing event with the enrolled key 
 
 Those four bounds are pending. A successful proof would still leave the caller responsible for the provenance of its authority record, the lifetime signing budget and the chain rules.
 
+## Who supplies the bitmap?
+
+The basic authorisation goal fixes an expected signer bitmap before the submission. A more general deployment may know the vote, roster length and root, and receive the bitmap from the submitter. The full verification input still includes the exact bitmap. Only the time at which the caller learns it changes.
+
+The distinction matters even though each accepted public byte string can have only one matching bitmap. A probability bound proved for each separately fixed bitmap need not hold for a bitmap chosen together with the certificate. The proposed extra premise `FlatContract.BitmapAuthorisation` bounds the joint events for the choice actually submitted. The signing record, identities and compromise set stay fixed. The same extractor has to satisfy all the bounds.
+
+Lean proves that this premise would imply the fixed-record goal. It also gives the conditional endorsement bound directly for submissions with any bitmap and for a conforming implementation. All component bounds remain open. A design that relies on a submitted bitmap needs evidence for this stronger premise.
+
 # Implementation and trust boundaries
 
 The independent Lean reference and a portable Rust implementation must each refine the same decision on their entire input domains. The outcome distinguishes a normal Boolean result, a fault and nontermination. Only a Boolean can satisfy the contract. Both acceptance and rejection matter. A successful comparison between two programs cannot by itself prove that the decision is secure.

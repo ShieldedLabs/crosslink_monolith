@@ -4,7 +4,7 @@ version = 1
 
 [trust]
 foundation = "The official Lean kernel checks declarations and their imports. The allowed logical axioms are propositional extensionality, classical choice and quotient soundness. Declaration export, display, Git, dependency resolution and the review software need separate scrutiny."
-caller = "Consensus supplies the expected namespace, vote hash, height, round, ordered roster commitment, roster length and signer bitmap. The caller selects the enabled protocol and compares public inputs with that context."
+caller = "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice."
 identity = "A roster key identifies an exact 48-byte string. Distinct strings do not establish distinct people, independent ownership, key quality, current validator eligibility or consent."
 hash = "The byte and compression equations are the proposed interpretation of standard BLAKE3 for the bounded inputs used here. Agreement tests support interoperability. No collision, preimage, random-oracle or post-quantum guarantee follows from these equations."
 signature = "The application uses the BLAKE3 variant in BLINCS specification revision 2026-12-10-r2, also called SLINCS-128 there. The one-billion-signature budget applies across replicas of each signing key. Authenticity requires a separate security argument, proper key generation, production randomness and key management."
@@ -256,6 +256,28 @@ meaning = "For a typed public statement and a witness holding all signatures, th
 limit = "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. ENC-03 covers the Lean batch decoder. The Rust batch reader has test coverage only."
 roots = ["FlatSpec.checkWitness_iff", "FlatSpec.checkAdmission_iff", "FlatSpec.checkSlot_iff", "FlatSpec.checkWitness"]
 trust = ["caller", "hash", "signature", "testing"]
+
+[packet.SEC-07]
+title = "If the submitter chooses the bitmap"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "When only the vote, count and root are known in advance, can one extractor meet the required bounds for the bitmap actually submitted?"
+meaning = "The issuer record, external roster and vote stay fixed. The experiment bounds the probability that any matching public bitmap has a roster or signature exception. One extractor per program must meet the bounds for the submitted choice."
+limit = "This is an additional goal if the caller learns the bitmap from the submitter. Foreknowledge of the exact bitmap was part of the fixed-record formulation. A separate bound for each fixed bitmap is insufficient to justify this stronger premise."
+roots = ["FlatContract.BitmapAuthorisation", "FlatContract.SigningRecord.withBitmap", "FlatContract.SigningRecord.BadDelivery", "FlatContract.SigningRecord.BadExecution"]
+trust = ["caller", "identity", "signature", "model", "quantum", "hash", "format"]
+
+[packet.THR-06]
+title = "Endorsements with a submitted bitmap"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "What would the stronger authorisation premise imply for a caller receiving the bitmap with a certificate?"
+meaning = "Matching the fixed vote, count and root leaves exactly one bitmap for those public bytes. Under the stronger joint bounds, the signing limit and the compromise assumption, an accepted delivery lacking the required endorsements has probability at most the sum of four error terms. This carries over to a conforming verifier on representable inputs."
+limit = "The external record and all four error terms still need justification. There is no probability bound for adaptive changes to the vote, roster or compromise set. This statement does not relax the requirement to verify the full public input."
+roots = ["FlatContract.BitmapAuthorisation.implementation", "FlatContract.BitmapAuthorisation.endorsements", "FlatContract.BitmapAuthorisation.original", "FlatContract.BitmapAuthorisation.fixed", "FlatContract.SigningRecord.matching_iff", "FlatContract.SigningRecord.bad_iff", "FlatContract.SigningRecord.same_history"]
+trust = ["caller", "identity", "signature", "model", "quantum", "hash", "format", "machine"]
 
 [packet.THR-05]
 title = "The same goals for Lean and Rust"
