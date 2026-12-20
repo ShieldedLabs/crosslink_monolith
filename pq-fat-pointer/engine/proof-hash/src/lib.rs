@@ -98,6 +98,16 @@ impl Prefix {
         Self::new(&LEAF, &[[0; 64]; 16][..blocks])
     }
 
+    /// The chaining value entering the next block.
+    pub fn chaining_value(&self) -> [u32; 8] {
+        self.cv
+    }
+
+    /// Whether the next block is the first of the chunk.
+    pub fn starts_chunk(&self) -> bool {
+        self.start != 0
+    }
+
     #[inline]
     fn batch<const N: usize>(&self, platform: Platform, inputs: &[&[u8; N]], out: &mut [u8]) {
         platform.hash_many(

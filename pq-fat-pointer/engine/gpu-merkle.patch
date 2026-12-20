@@ -1,0 +1,423 @@
+diff --git a/crates/prover/pcs/Cargo.toml b/crates/prover/pcs/Cargo.toml
+index bc338d0..88fb997 100644
+--- a/crates/prover/pcs/Cargo.toml
++++ b/crates/prover/pcs/Cargo.toml
+@@ -9,6 +9,7 @@ workspace = true
+ 
+ [dependencies]
+ proof-hash = { package = "crosslink-proof-hash", path = "../../../../proof-hash" }
++metal-hash = { package = "crosslink-metal-hash", path = "../../../../metal-hash" }
+ parallel.workspace = true
+ primitives.workspace = true
+ fiat_shamir_prover.workspace = true
+diff --git a/crates/prover/pcs/src/merkle.rs b/crates/prover/pcs/src/merkle.rs
+index 9f22a8a..72282a5 100644
+--- a/crates/prover/pcs/src/merkle.rs
++++ b/crates/prover/pcs/src/merkle.rs
+@@ -21,7 +21,7 @@
+ //! Above the blocks, the last block to finish a unit of nodes climbs it, so no pass waits on a barrier.
+ 
+ use std::mem::MaybeUninit;
+-use std::sync::OnceLock;
++use std::sync::{Mutex, OnceLock};
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ 
+ use fiat_shamir_prover::merkle::Hash;
+@@ -304,6 +304,135 @@ const CUT: usize = 4;
+ /// Trees of this many leaves or more are cut, so every block they are built from holds a leaf group.
+ const CUT_FROM: usize = 1 << 12;
+ 
++/// Whether the GPU hashes a tree of this shape: whole-block leaf images past any zero prefix,
++/// and enough leaves to pay for the round trip. The decision must come before the encode,
++/// so that no block of rows is hashed twice or not at all.
++pub(crate) fn gpu_hashes(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize) -> bool {
++    num_leaves >= metal_hash::MIN_LEAVES
++        && matches!(
++            LeafHasher::new(8 * row_words, 8 * data_words, 8 * leaf_words),
++            LeafHasher::Direct { .. }
++        )
++        && metal_hash::available()
++}
++
++/// A tree whose leaves the GPU hashes, block by block as the encode finishes them, and whose
++/// levels up to a few hundred nodes it climbs; the top levels are hashed here.
++///
++/// Only for a shape [`gpu_hashes`] accepted. The digests are the same standard BLAKE3
++/// values [`MerkleBuilder`] computes.
++pub(crate) struct GpuBuilder {
++    tree: Mutex<metal_hash::Tree>,
++    num_leaves: usize,
++    row_words: usize,
++    cut: usize,
++    /// Set once a block arrived from memory the GPU does not share, such as a
++    /// pass's scratch: every leaf is then hashed from the kept codeword at the end.
++    deferred: AtomicBool,
++}
++
++impl GpuBuilder {
++    pub(crate) fn new(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize) -> Self {
++        let LeafHasher::Direct { row_bytes, state } = LeafHasher::new(8 * row_words, 8 * data_words, 8 * leaf_words)
++        else {
++            unreachable!("gpu_hashes accepted a direct leaf image")
++        };
++        let leaf = metal_hash::Leaf {
++            bytes: row_bytes,
++            cv: state.chaining_value(),
++            start: state.starts_chunk(),
++        };
++        let tree = metal_hash::tree(leaf, num_leaves).expect("the GPU was available when the shape was accepted");
++        Self {
++            tree: Mutex::new(tree),
++            num_leaves,
++            row_words,
++            cut: if num_leaves >= CUT_FROM { CUT } else { 0 },
++            deferred: AtomicBool::new(false),
++        }
++    }
++
++    /// Hash the leaves `first_leaf ..` of the rows in `rows` on the GPU, asynchronously, when
++    /// the rows are in the shared codeword. Rows handed over from elsewhere wait for `finish`.
++    pub fn absorb(&self, first_leaf: usize, rows: &[F64]) {
++        assert!(rows.len().is_multiple_of(self.row_words), "whole rows");
++        if self.deferred.load(Ordering::Relaxed) {
++            return;
++        }
++        if !self.tree.lock().unwrap().leaves(first_leaf, cast_slice(rows)) {
++            self.deferred.store(true, Ordering::Relaxed);
++        }
++    }
++
++    /// The tree, given the whole kept codeword for any leaves `absorb` could not hash in place.
++    pub fn finish(self, codeword: &[F64]) -> CutTree {
++        let (num_leaves, cut) = (self.num_leaves, self.cut);
++        let mut tree = self.tree.into_inner().unwrap();
++        if self.deferred.load(Ordering::Relaxed) {
++            assert_eq!(codeword.len(), num_leaves * self.row_words, "the whole codeword");
++            let rows = cast_slice(codeword);
++            if !tree.leaves(0, rows) {
++                tree.leaves_copied(0, rows);
++            }
++        }
++        let lower = tree.levels(proof_hash::words(&proof_hash::NODE), cut);
++        // Levels `cut` and up, in the flat layout, the GPU's levels first.
++        let total = ((2 * num_leaves) >> cut) - 1;
++        let mut nodes: Vec<Hash> = Vec::with_capacity(total);
++        nodes.extend_from_slice(&lower);
++        let mut width = num_leaves >> cut;
++        let mut start = 0;
++        while start + width <= lower.len() {
++            start += width;
++            width /= 2;
++        }
++        assert_eq!(start, lower.len(), "whole levels from the GPU");
++        // The GPU stopped at `2 * width` nodes; climb the rest here.
++        let mut level_start = start - 2 * width;
++        while width >= 1 {
++            let mut parents = vec![MaybeUninit::<Hash>::uninit(); width];
++            hash_parents(nodes[level_start..level_start + 2 * width].as_flattened(), &mut parents);
++            // SAFETY: `hash_parents` writes every slot.
++            nodes.extend(parents.iter().map(|p| unsafe { p.assume_init() }));
++            level_start += 2 * width;
++            width /= 2;
++        }
++        assert_eq!(nodes.len(), total, "the flat tree from the cut to the root");
++        CutTree { nodes, cut, num_leaves }
++    }
++}
++
++/// Either builder behind one interface, chosen before the encode.
++pub(crate) enum Builder {
++    Cpu(MerkleBuilder),
++    Gpu(GpuBuilder),
++}
++
++impl Builder {
++    pub(crate) fn new(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize, whole: bool) -> Self {
++        if whole && gpu_hashes(num_leaves, row_words, data_words, leaf_words) {
++            Self::Gpu(GpuBuilder::new(num_leaves, row_words, data_words, leaf_words))
++        } else {
++            Self::Cpu(MerkleBuilder::new(num_leaves, row_words, data_words, leaf_words))
++        }
++    }
++
++    pub fn absorb(&self, first_leaf: usize, rows: &[F64]) {
++        match self {
++            Self::Cpu(b) => b.absorb(first_leaf, rows),
++            Self::Gpu(b) => b.absorb(first_leaf, rows),
++        }
++    }
++
++    /// The tree. A GPU builder may need the whole kept `codeword`.
++    pub fn finish(self, codeword: Option<&[F64]>) -> CutTree {
++        match self {
++            Self::Cpu(b) => b.finish(),
++            Self::Gpu(b) => b.finish(codeword.expect("the GPU path keeps the whole codeword")),
++        }
++    }
++}
++
+ /// A finished tree that keeps only the levels from `cut` up, in the flat layout of the full tree.
+ ///
+ /// Opening a leaf group takes its rows again: the levels below `cut` are recomputed from them.
+diff --git a/crates/prover/pcs/src/ntt/encode.rs b/crates/prover/pcs/src/ntt/encode.rs
+index efcee39..b353315 100644
+--- a/crates/prover/pcs/src/ntt/encode.rs
++++ b/crates/prover/pcs/src/ntt/encode.rs
+@@ -9,6 +9,7 @@ use super::plan::Plan;
+ use super::source::{Lanes, Source};
+ use super::twiddles::AdditiveNttF64;
+ use super::window::Window;
++use super::words::Words;
+ 
+ // The gathered pass writes disjoint stripes of the same huge pages from
+ // many workers. Touch one word per 2 MiB region in parallel first, so
+@@ -48,10 +49,10 @@ pub(crate) enum Keep {
+ /// Each carries the encode's [`Plan`].
+ pub(crate) enum Codeword {
+     /// All of it.
+-    Whole(Vec<F64>, Plan),
++    Whole(Words, Plan),
+     /// The buffer as the gathered passes left it: the deep layers run again on each row read.
+     /// After a deep-only encode of a separate message, just the message: every sub-block is a replica of it.
+-    BeforeDeep(Vec<F64>, Plan),
++    BeforeDeep(Words, Plan),
+     /// No buffer: each row is recomputed from the message of this many lane-major lanes.
+     Nothing(Plan, usize),
+ }
+@@ -118,7 +119,7 @@ impl AdditiveNttF64 {
+         let mut done = None;
+         // SAFETY: the fill writes every element before it reads any.
+         let data = unsafe {
+-            primitives::filled_vec((held * msg_rows) * num_ntts, |data| {
++            Words::filled((held * msg_rows) * num_ntts, |data| {
+                 touch_codeword(data);
+                 for first in (0..1usize << log_inv_rate).step_by(held).rev() {
+                     let src = Source::Lanes(Lanes { words: msg, n_lanes });
+@@ -153,12 +154,12 @@ impl AdditiveNttF64 {
+         let plan = Plan::new(log_d, num_ntts, log_inv_rate);
+         if defer_deep && plan.deep_start == plan.start && plan.fuses_rows() {
+             DeepPass::new(&plan, Some(on_rows), true).with_message(self, None, msg);
+-            return Codeword::BeforeDeep(msg.to_vec(), plan);
++            return Codeword::BeforeDeep(Words::copy_of(msg), plan);
+         }
+         let mut done = None;
+         // SAFETY: the fill writes every element before it reads any.
+         let data = unsafe {
+-            primitives::filled_vec(msg.len() << log_inv_rate, |data| {
++            Words::filled(msg.len() << log_inv_rate, |data| {
+                 touch_codeword(data);
+                 let mut win = Window::uninit(data, num_ntts, 0);
+                 done = Some(self.transform(&mut win, log_inv_rate, Source::Rows(msg), Some(on_rows), defer_deep));
+diff --git b/crates/prover/pcs/src/ntt/words.rs b/crates/prover/pcs/src/ntt/words.rs
+new file mode 100644
+index 0000000..2f4b704
+--- /dev/null
++++ b/crates/prover/pcs/src/ntt/words.rs
+@@ -0,0 +1,110 @@
++//! A page-aligned owned buffer of words for a kept codeword.
++//!
++//! A codeword of gigabytes is read back by a GPU hasher where one exists. The GPU shares the
++//! memory without a copy only from a page-aligned base with a page-multiple length, which a
++//! `Vec` does not promise, so a codeword owns its allocation with that layout and registers
++//! it with the hasher. Without a GPU this is an ordinary allocation.
++
++use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
++use std::mem::MaybeUninit;
++use std::ops::{Deref, DerefMut};
++
++use primitives::field::F64;
++
++/// Apple silicon's page; a multiple of every other target's page.
++const PAGE: usize = 16384;
++
++/// `len` words, page aligned, freed with the buffer.
++pub struct Words {
++    ptr: *mut F64,
++    len: usize,
++}
++
++// SAFETY: the buffer is uniquely owned plain memory, like a `Vec<F64>`.
++unsafe impl Send for Words {}
++unsafe impl Sync for Words {}
++
++impl Words {
++    fn layout(len: usize) -> Layout {
++        let bytes = (len * size_of::<F64>()).next_multiple_of(PAGE).max(PAGE);
++        Layout::from_size_align(bytes, PAGE).expect("a page-aligned layout")
++    }
++
++    /// `len` words written by `fill`.
++    ///
++    /// # Safety
++    ///
++    /// `fill` writes every element.
++    pub unsafe fn filled(len: usize, fill: impl FnOnce(&mut [MaybeUninit<F64>])) -> Self {
++        let layout = Self::layout(len);
++        // SAFETY: the layout has a nonzero size.
++        let ptr = unsafe { alloc(layout) }.cast::<F64>();
++        if ptr.is_null() {
++            handle_alloc_error(layout);
++        }
++        metal_hash::register(ptr.cast(), layout.size());
++        // SAFETY: the allocation holds `len` words, which `fill` initializes by its contract.
++        unsafe {
++            fill(std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<F64>>(), len));
++        }
++        Self { ptr, len }
++    }
++
++    /// A copy of `words`.
++    pub fn copy_of(words: &[F64]) -> Self {
++        // SAFETY: the copy writes every element.
++        unsafe {
++            Self::filled(words.len(), |out| {
++                out.write_copy_of_slice(words);
++            })
++        }
++    }
++}
++
++impl Drop for Words {
++    fn drop(&mut self) {
++        let layout = Self::layout(self.len);
++        metal_hash::release(self.ptr.cast());
++        // SAFETY: allocated in `filled` with this layout.
++        unsafe { dealloc(self.ptr.cast(), layout) };
++    }
++}
++
++impl Deref for Words {
++    type Target = [F64];
++    fn deref(&self) -> &[F64] {
++        // SAFETY: `len` initialized words from `filled`.
++        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
++    }
++}
++
++impl DerefMut for Words {
++    fn deref_mut(&mut self) -> &mut [F64] {
++        // SAFETY: as in `deref`, and uniquely owned.
++        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
++    }
++}
++
++impl std::fmt::Debug for Words {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_list().entries(self.iter()).finish()
++    }
++}
++
++impl PartialEq<[F64]> for Words {
++    fn eq(&self, other: &[F64]) -> bool {
++        **self == *other
++    }
++}
++
++impl PartialEq<&[F64]> for Words {
++    fn eq(&self, other: &&[F64]) -> bool {
++        **self == **other
++    }
++}
++
++impl PartialEq<Vec<F64>> for Words {
++    fn eq(&self, other: &Vec<F64>) -> bool {
++        **self == other[..]
++    }
++}
+diff --git a/crates/prover/pcs/src/ntt.rs b/crates/prover/pcs/src/ntt.rs
+index 23b9c83..1e28913 100644
+--- a/crates/prover/pcs/src/ntt.rs
++++ b/crates/prover/pcs/src/ntt.rs
+@@ -67,6 +67,7 @@ mod stage;
+ mod tests;
+ mod twiddles;
+ mod window;
++mod words;
+ 
+ pub(crate) use encode::{Codeword, Keep};
+ pub(crate) use kernels::transpose_butterfly_lanes;
+diff --git a/crates/prover/pcs/src/whir.rs b/crates/prover/pcs/src/whir.rs
+index 1042bec..3bc2a0c 100644
+--- a/crates/prover/pcs/src/whir.rs
++++ b/crates/prover/pcs/src/whir.rs
+@@ -138,28 +138,34 @@ fn commit_keeping(message: &[F64], log_n: usize, log_inv_rate: usize, max_keep:
+     let n_positions = 1usize << k_code;
+     let row_words = n_lanes.next_multiple_of(8).min(1usize << INITIAL_FOLDING_FACTOR);
+ 
+-    // Leaves are hashed as the encode finishes each block of rows.
+-    let tree = merkle::MerkleBuilder::new(n_positions, row_words, n_lanes, 1usize << INITIAL_FOLDING_FACTOR);
++    let bytes = n_positions * row_words * size_of::<F64>();
++    let keep = if !primitives::REBUILD_OVER_STORE {
++        Keep::Whole
++    } else if bytes > max_keep {
++        Keep::Nothing
++    } else if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && bytes <= 256 << 20 {
++        // On small domains the queries touch much of the codeword.
++        // Finish the last layers in the same buffer once, avoiding
++        // a second transform of those sub-blocks during opening.
++        Keep::Whole
++    } else {
++        Keep::BeforeDeep
++    };
++    // Leaves are hashed as the encode finishes each block of rows, on the GPU where one
++    // can read the whole kept codeword.
++    let leaf_words = 1usize << INITIAL_FOLDING_FACTOR;
++    let tree = merkle::Builder::new(n_positions, row_words, n_lanes, leaf_words, keep == Keep::Whole);
+     let ntt = AdditiveNttF64::standard(k_code);
+     let codeword =
+         tracing::info_span!("NTT", kind = "base encode", log_domain = k_code, lanes = row_words).in_scope(|| {
+             let on_rows = |row, rows: &[F64]| tree.absorb(row, rows);
+-            let bytes = n_positions * row_words * size_of::<F64>();
+-            let keep = if !primitives::REBUILD_OVER_STORE {
+-                Keep::Whole
+-            } else if bytes > max_keep {
+-                Keep::Nothing
+-            } else if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && bytes <= 256 << 20 {
+-                // On small domains the queries touch much of the codeword.
+-                // Finish the last layers in the same buffer once, avoiding
+-                // a second transform of those sub-blocks during opening.
+-                Keep::Whole
+-            } else {
+-                Keep::BeforeDeep
+-            };
+             ntt.encode_lane_major(message, n_lanes, row_words, log_inv_rate, keep, &on_rows)
+         });
+-    let merkle_tree = tracing::info_span!("Merkle").in_scope(|| tree.finish());
++    let kept = match &codeword {
++        Codeword::Whole(data, _) => Some(&data[..]),
++        _ => None,
++    };
++    let merkle_tree = tracing::info_span!("Merkle").in_scope(|| tree.finish(kept));
+     let root = merkle_tree.root();
+ 
+     (
+@@ -232,9 +238,11 @@ pub(crate) fn ligero_commit_ext(
+     let log_block_len = log_msg_cols + log_inv_rate;
+     assert_eq!(poly.len(), num_interleaved * msg_cols);
+ 
+-    // One leaf per row, its F192s as K words: hashed as the encode finishes each block.
++    // One leaf per row, its F192s as K words: hashed as the encode finishes each block,
++    // on the GPU where one can read the whole kept codeword.
+     let row_words = 3 * num_interleaved;
+-    let builder = merkle::MerkleBuilder::new(block_len, row_words, row_words, row_words);
++    let defer_deep = primitives::REBUILD_OVER_STORE;
++    let builder = merkle::Builder::new(block_len, row_words, row_words, row_words, !defer_deep);
+     let codeword = tracing::info_span!(
+         "NTT",
+         kind = "extension encode",
+@@ -243,10 +251,13 @@ pub(crate) fn ligero_commit_ext(
+     )
+     .in_scope(|| {
+         let on_rows = |row, rows: &[F64]| builder.absorb(row, rows);
+-        let defer_deep = primitives::REBUILD_OVER_STORE;
+         ntt.encode_interleaved_with(words(poly), row_words, log_inv_rate, defer_deep, &on_rows)
+     });
+-    let tree = tracing::info_span!("Merkle").in_scope(|| builder.finish());
++    let kept = match &codeword {
++        Codeword::Whole(data, _) => Some(&data[..]),
++        _ => None,
++    };
++    let tree = tracing::info_span!("Merkle").in_scope(|| builder.finish(kept));
+ 
+     LigeroWitness {
+         ntt,

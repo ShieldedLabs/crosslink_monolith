@@ -81,7 +81,18 @@ struct PlaneSums {
 
 // A field element has three u64 coefficients. On AVX2 and ARM64,
 // align each bucket for one 256-bit or two 128-bit operations. The last
-// lane mirrors the third coefficient and stays out of the field arithmetic.
+// word mirrors the third coefficient and stays out of the field arithmetic.
+// Writing the update as one loop over the words lets the compiler emit the
+// two vector loads, two XORs and two stores on ARM64.
+const BUCKET_WORDS: usize = if cfg!(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "avx2")
+)) {
+    4
+} else {
+    3
+};
+
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 #[cfg_attr(
@@ -92,24 +103,20 @@ struct PlaneSums {
     repr(align(32))
 )]
 struct Bucket {
-    value: F,
-    #[cfg(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ))]
-    duplicate: u64,
+    words: [u64; BUCKET_WORDS],
 }
 
 impl Bucket {
     #[inline(always)]
+    fn value(&self) -> F {
+        F::new(self.words[0], self.words[1], self.words[2])
+    }
+
+    #[inline(always)]
     fn add(&mut self, weight: F) {
-        self.value += weight;
-        #[cfg(any(
-            target_arch = "aarch64",
-            all(target_arch = "x86_64", target_feature = "avx2")
-        ))]
-        {
-            self.duplicate ^= weight.c2;
+        let w = [weight.c0, weight.c1, weight.c2, weight.c2];
+        for (dst, src) in self.words.iter_mut().zip(w) {
+            *dst ^= src;
         }
     }
 }
@@ -228,8 +235,8 @@ fn bit_sums(buckets: &mut [Bucket], out: &mut [F]) {
         let (lo, hi) = buckets[..(2 << i)].split_at_mut(1 << i);
         *x = F::ZERO;
         for (a, &w) in lo.iter_mut().zip(hi.iter()) {
-            *x += w.value;
-            a.add(w.value);
+            *x += w.value();
+            a.add(w.value());
         }
     }
 }
@@ -400,7 +407,7 @@ fn nibble_products(prefix: &[F]) -> [F; PRODUCT_BUCKETS] {
 fn bucket_sum<const N: usize>(buckets: &[Bucket; N], products: &[F; N]) -> F {
     let mut sum = F192Unreduced::ZERO;
     for (&v, &p) in buckets.iter().zip(products) {
-        sum ^= v.value.mul_unreduced(p);
+        sum ^= v.value().mul_unreduced(p);
     }
     sum.reduce()
 }
@@ -952,7 +959,14 @@ pub(super) fn prove_inner(
     // transcript and folded residuals span both representations.
     let mut values = Vec::new();
     let mut messages = Vec::with_capacity(3 * call_log);
+    let trace = std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some();
+    let mut last = std::time::Instant::now();
     let mut advance = |r: &mut Reduction, mut d: Vec<F>| -> Result<F> {
+        if trace {
+            let now = std::time::Instant::now();
+            eprintln!("round={} ms={:.2}", r.point.len(), (now - last).as_secs_f64() * 1e3);
+            last = now;
+        }
         let coeff = coefficients(&r.selector[r.point.len() + 1..], &values, &d);
         let t = challenge(&coeff);
         r.round(coeff, t)?;

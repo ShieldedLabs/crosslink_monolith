@@ -355,10 +355,21 @@ fn prove_calls(
     }
     let shape = ctx.shape();
     let stride = ctx.groups() << ctx.block_log();
+    let before = (cpu_split(), start.elapsed());
     let stack = witness_stack(&calls, ctx.active(), stride)?;
     assert_eq!(stack.len(), shape.committed_len());
     drop(calls);
     let prepared = start.elapsed();
+    if std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some() {
+        let (c, w) = (cpu_split(), prepared);
+        eprintln!(
+            "stage=witness wall_s={:.4} user_s={:.4} sys_s={:.4} setup_wall_s={:.4}",
+            (w - before.1).as_secs_f64(),
+            c.0 - before.0.0,
+            c.1 - before.0.1,
+            before.1.as_secs_f64()
+        );
+    }
     let (committed, hashed, wired, time) = prove_stack(
         &ctx,
         domain(rate),
@@ -389,6 +400,36 @@ fn prove_calls(
     Ok(proof)
 }
 
+// Diagnostic: CPU seconds (user + system) consumed by the whole process so far.
+#[cfg(unix)]
+pub(crate) fn cpu_split() -> (f64, f64) {
+    #[repr(C)]
+    struct Timeval {
+        sec: i64,
+        usec: i32,
+    }
+    #[repr(C)]
+    struct Rusage {
+        utime: Timeval,
+        stime: Timeval,
+        rest: [i64; 14],
+    }
+    unsafe extern "C" {
+        fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    }
+    let mut r = Rusage {
+        utime: Timeval { sec: 0, usec: 0 },
+        stime: Timeval { sec: 0, usec: 0 },
+        rest: [0; 14],
+    };
+    // SAFETY: getrusage(RUSAGE_SELF) fills the struct we point it at.
+    unsafe { getrusage(0, &mut r) };
+    (
+        r.utime.sec as f64 + r.utime.usec as f64 * 1e-6,
+        r.stime.sec as f64 + r.stime.usec as f64 * 1e-6,
+    )
+}
+
 type Timings = (
     std::time::Duration,
     std::time::Duration,
@@ -410,12 +451,30 @@ fn prove_stack(
     let shape = ctx.shape();
     let stride = ctx.groups() << ctx.block_log();
     let mut ps = ProverState::new(iv.words(), seed.words());
+    let trace = std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some();
+    let mark = |name: &str, cpu: &mut (f64, f64), wall: &mut std::time::Duration| {
+        if trace {
+            let (c, w) = (cpu_split(), start.elapsed());
+            eprintln!(
+                "stage={name} wall_s={:.4} user_s={:.4} sys_s={:.4} threads_avg={:.2}",
+                (w - *wall).as_secs_f64(),
+                c.0 - cpu.0,
+                c.1 - cpu.1,
+                (c.0 - cpu.0 + c.1 - cpu.1) / (w - *wall).as_secs_f64().max(1e-9)
+            );
+            *cpu = c;
+            *wall = w;
+        }
+    };
+    let (mut cpu, mut wall) = (cpu_split(), start.elapsed());
+    mark("prep", &mut cpu, &mut wall);
     let (commitment, ood) = if ctx.lane_log().is_some() {
         pcs::commit_with_lanes(&mut ps, &stack, shape, rate)
     } else {
         (pcs::commit(&mut ps, &stack, shape, rate), Vec::new())
     };
     let committed = start.elapsed();
+    mark("commit", &mut cpu, &mut wall);
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack);
     let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
     let mut local = Workspace::default();
@@ -434,6 +493,7 @@ fn prove_stack(
     let (ring, lanes) = packing::prove(&mut ps, ctx, &opening, &reductions);
     drop(reductions);
     let hashed = start.elapsed();
+    mark("hash", &mut cpu, &mut wall);
     let rows = &strips[..stride];
     let point = ctx.prove_links(&mut ps, rows, workspace.scratch_words());
     drop(local);
@@ -444,9 +504,11 @@ fn prove_stack(
         pcs::LaneEvaluations { points, ring }
     });
     let wired = start.elapsed();
+    mark("links", &mut cpu, &mut wall);
     pcs::open_with_lanes(&mut ps, commitment, stack, &claims, &ring, evaluations);
     proof.extend(ps.into_proof());
     let time = start.elapsed();
+    mark("open", &mut cpu, &mut wall);
     Ok((committed, hashed, wired, time))
 }
 

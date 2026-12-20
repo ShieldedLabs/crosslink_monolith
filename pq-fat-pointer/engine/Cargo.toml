@@ -17,6 +17,7 @@ native-blake3 = { path = "../native-blake3" }
 pq-statement = { path = "../statement" }
 anyhow = "1"
 rayon = "1"
+tracing = "0.1"
 allocator = { path = "upstream/crates/allocator" }
 bincode = "1.3"
 lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
@@ -25,6 +26,9 @@ fiat_shamir_prover = { path = "upstream/crates/prover/fiat_shamir_prover" }
 verifier = { path = "upstream/crates/verifier" }
 isa = { path = "upstream/crates/isa" }
 zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal-hash = { package = "crosslink-metal-hash", path = "metal-hash" }
 
 [patch."https://github.com/leanEthereum/leanVM.git"]
 lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }

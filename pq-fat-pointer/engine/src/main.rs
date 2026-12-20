@@ -163,6 +163,16 @@ fn main() -> Result<()> {
     if method == "merge" {
         return flat::recursion::run(rate, mode, file, rest);
     }
+    crosslink_engine::spans::Spans::install();
+    // Metal setup overlaps reading the batch and building the witness.
+    #[cfg(target_os = "macos")]
+    metal_hash::warm();
+    if let Some(n) = env::var("CROSSLINK_POOL_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        lean_vm_core::BaseProver::set_num_threads(n);
+    }
     if method == "flat" {
         let start = Instant::now();
         match (mode.as_str(), rest) {
@@ -198,6 +208,7 @@ fn main() -> Result<()> {
             ),
         }
         eprintln!("cold_s={:.4}", start.elapsed().as_secs_f64());
+        crosslink_engine::spans::Spans::report("flat");
         return Ok(());
     }
     #[cfg(feature = "vm-prototype")]
