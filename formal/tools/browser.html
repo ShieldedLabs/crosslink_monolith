@@ -381,6 +381,10 @@ function compareProperties(a, b) {
   if (!!a.rule !== !!b.rule) return a.rule ? -1 : 1;
   return byName.compare(a.rule?.id ?? a.title, b.rule?.id ?? b.title);
 }
+function selectedByHash(p) {
+  const id = location.hash.slice(1);
+  return p.id === id || p.aliases?.includes(id);
+}
 function refresh() {
   graphResize?.disconnect();
   const groups = new Map();
@@ -395,7 +399,7 @@ function refresh() {
   for (const items of groups.values()) items.sort(compareProperties);
   const previousScroll = nav.scrollTop;
   const overview = location.hash === '#rules' || (!location.hash && !term && !origin.value);
-  const selected = overview ? null : visible.find(p=>p.id===location.hash.slice(1)) || exact || groups.values().next().value?.[0];
+  const selected = overview ? null : visible.find(selectedByHash) || exact || groups.values().next().value?.[0];
   $('#count').textContent = visible.length+' of '+entries.length+' properties';
   nav.replaceChildren();
   for (const [name, items] of groups) {
@@ -423,7 +427,7 @@ $('.home').onclick = () => {
   if (location.hash === '#rules') refresh();
 };
 window.onhashchange = () => {
-  const target = entries.find(p=>p.id===location.hash.slice(1));
+  const target = entries.find(selectedByHash);
   if (target && (!matches(target) || (origin.value && target.origin!==origin.value))) {
     query.value = origin.value = '';
   }

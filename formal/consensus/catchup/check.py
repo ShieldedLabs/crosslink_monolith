@@ -7,7 +7,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from checks import engine_capture, expect, tlc
-from voting.check import check, rows
+from voting.check import replay, rows
 
 CASES = (
     "guided_round_catchup_across_request_and_reply_loss",
@@ -42,7 +42,7 @@ def endpoints():
     if not any(r["me"] == 1 and r["old"] == 0 and r["new"] == 6
                and r["counts"]["C"]["quorum"] for r in data):
         raise ValueError("missing predecessor quorum")
-    expect(check(data), "Guided exchange", states=len(data))
+    replay(data, "Guided exchange")
 
 
 def main():

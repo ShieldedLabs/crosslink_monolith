@@ -146,7 +146,8 @@ FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the 
 tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
 FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
 The TL-S suite IDs end in the corresponding rule number.
-TL-S011 checks Rule 11 and the resulting vote table. TL-L001 checks
+TL-S011 checks round synchronisation. TL-V001 checks vote counting and equivocation
+on the same frame observations. TL-L001 checks
 [catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
@@ -182,6 +183,7 @@ python3 -B formal/tools/verify.py --property TL-S008 --strict
 python3 -B formal/tools/verify.py --property TL-S009 --strict
 python3 -B formal/tools/verify.py --property TL-S010 --strict
 python3 -B formal/tools/verify.py --property TL-S011 --strict
+python3 -B formal/tools/verify.py --property TL-V001 --strict
 python3 -B formal/tools/verify.py --property TL-S012 --strict
 python3 -B formal/tools/verify.py --property TL-A001 --strict
 python3 -B formal/tools/verify.py --property TL-L001 --strict
@@ -232,7 +234,8 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | TL-S000 | Height initialization | Roster and clock traces | Imported decisions and corruptions |
 | TL-S001, TL-S005–006, TL-S009–010 | Rounds and timers | Zebra timer traces | Engine clocks and corruptions |
 | TL-S002–004, TL-S007–008, TL-S012 | Independent choices | Zebra scenarios | Engine replay and corruptions |
-| TL-S011 | Weighted jump and equivocation models | Four Zebra tally replays | Engine frames and six corruptions |
+| TL-S011 | Weighted jumps and witnesses | Four Zebra jump replays | Engine jumps and corruptions |
+| TL-V001 | Vote tables and quorum boundaries | Four Zebra tally replays | Engine tallies and corruptions |
 | TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 

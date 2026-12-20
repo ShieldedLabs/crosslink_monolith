@@ -15,6 +15,13 @@ class BrowserTests(unittest.TestCase):
         data = export.catalogue()
         ids = [p["id"] for p in data["entries"]]
         self.assertEqual(len(ids), len(set(ids)))
+        aliases = [a for p in data["entries"] for a in p.get("aliases", [])]
+        self.assertEqual(len(ids + aliases), len(set(ids + aliases)))
+        tl1 = next(p for p in data["entries"] if p["id"] == "TL-S001")
+        self.assertIn("P-035", tl1["aliases"])
+        votes = next(p for p in data["entries"] if p["id"] == "TL-V001")
+        self.assertTrue({"P-048", "P-049", "P-050"}.issubset(votes["aliases"]))
+        self.assertEqual(votes["rule"]["source"]["title"], "Equivocation")
         seed = next(p for p in data["entries"] if p["id"] == "NET-S001")
         self.assertEqual({link["title"]: link["path"] for link in seed["links"]},
                          seed["artifacts"])
@@ -32,7 +39,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(set(rules["B4"]["used_by"]), {"L1", "B3", "B2"})
         self.assertEqual(set(rules["B4"]["rerun"]), {
             "B4", "L1", "B3", "B2", "F1", "L2", "FC-S006", "R1", "L4", "C2", "C3", "S1", "S2",
-            *(f"TL{i}" for i in range(13)), "TL-L001", "TL-A001",
+            "Votes", *(f"TL{i}" for i in range(13)), "TL-L001", "TL-A001",
         })
         self.assertEqual(rules["B2"]["rerun"], ["B2", "R1"])
         for name, rule in rules.items():
@@ -42,7 +49,8 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(rules["FC-S006"]["depends_on"], ["F2", "L1"])
         self.assertIn("TL-A001", rules["TL4"]["rerun"])
         for rule in (p["rule"] for p in data["entries"] if "rule" in p):
-            self.assertEqual(rule["source"]["title"], "Rule " + rule["id"].removeprefix("TL"))
+            if rule["id"] != "Votes":
+                self.assertEqual(rule["source"]["title"], "Rule " + rule["id"].removeprefix("TL"))
             if rule["source"]["url"]:
                 self.assertRegex(rule["source"]["url"], r"\.md#L\d+$")
 

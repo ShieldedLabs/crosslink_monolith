@@ -32,6 +32,8 @@ Kept ==
     ELSE previous
 
 CorrectTable ==
-    \A v \in 0..2 :
-        VoteTable(weights, Before, Own, Frame, 1, <<Vote(1,v), Frame[2], Frame[3]>>) = (v = Kept)
+    /\ \A v \in {values[1], Last} :
+           Quorum(weights, Signers({u \in Ballots(Frame) : u.value = v})) = Wins(v)
+    /\ \A v \in 0..2 :
+           VoteTable(weights, Before, Own, Frame, 1, <<Vote(1,v), Frame[2], Frame[3]>>) = (v = Kept)
 =============================================================================

@@ -1871,7 +1871,7 @@ in isolation. They do not claim those histories can arise with honest quorum ove
 [property.rule]
 id = "TL4"
 kind = "transition"
-depends_on = ["TL2", "TL7", "TL11", "TL6"]
+depends_on = ["TL2", "TL7", "Votes", "TL6"]
 assumes = []
 
 [property.human_review]
@@ -1947,7 +1947,7 @@ Lean model, which allow different values across phases. The wording needs review
 [property.rule]
 id = "TL7"
 kind = "transition"
-depends_on = ["TL11"]
+depends_on = ["Votes"]
 assumes = []
 
 [property.human_review]
@@ -2022,7 +2022,7 @@ need separate checks."""
 [property.rule]
 id = "TL8"
 kind = "transition"
-depends_on = ["TL7", "TL11", "TL5"]
+depends_on = ["TL7", "Votes", "TL5"]
 assumes = []
 
 [property.human_review]
@@ -2097,7 +2097,7 @@ durability, progress after handoff and eventual resolution of a pending value ar
 [property.rule]
 id = "TL12"
 kind = "transition"
-depends_on = ["TL2", "TL11"]
+depends_on = ["TL2", "Votes"]
 assumes = []
 
 [property.human_review]
@@ -2152,24 +2152,23 @@ inspect = ["Replay#project", "Checks#faults",
 
 [[property]]
 id = "TL-S011"
-title = "Round synchronisation and vote counting"
+title = "Round synchronisation"
 category = "Rounds"
 origin = "Bounded Tendermint draft ZIP"
 directory = "formal/consensus/voting"
 requirement = """
 Rule 11. For each ordinary frame, jump to the greatest later round supported by more
 than one third of the voting power at or above that round. Count each signer once and
-exclude the receiver. Then count votes in the resulting round under the equivocation
-rule. A quorum requires strictly more than two thirds of total power."""
+exclude the receiver. Use only valid round entry votes, prevotes and precommits from
+this frame at the active height. Stay in the current round if no later round qualifies."""
 assumptions = [
     "The roster is fixed for the height. Power is positive and voter identities are distinct.",
     "Input votes have passed frame admission. Entry votes count only for jumping.",
 ]
 proof = """
 Compare the jump and its certificate with an independent scan over small weighted
-rosters. Enumerate conflicting votes and compare the resulting vote table with a
-direct count. Replay ordered frames and actual vote tables from Tenderlink and Zebra.
-Six deliberately corrupted observations must fail."""
+rosters. Replay admitted frames from Tenderlink and Zebra. Reject a skipped jump,
+an excessive jump and a repeated signer in the certificate."""
 limitation = """
 The probe starts after authentication and ends before further votes or timers run.
 TLC checks the recorded votes and power. Signature verification and roster construction
@@ -2183,8 +2182,8 @@ assumes = []
 
 [property.human_review]
 spec = "formal/consensus/spec/Voting.tla"
-statements = ["WeightedPacketJump", "JumpCertificate", "VoteTable", "Quorum"]
-definitions = ["Witness", "Power", "Signers", "Ballots", "Support", "Column", "Supported", "ExpectedColumn"]
+statements = ["WeightedPacketJump", "JumpCertificate"]
+definitions = ["Witness", "Power", "Signers", "Ballots", "Support"]
 
 [property.correspondence.model]
 title = "One frame and a weighted roster"
@@ -2210,14 +2209,75 @@ kind = "behaviour"
 invariant = "CorrectWitness"
 claim = "Check a witness for each supported jump. Reject a repeated signer or the receiving signer."
 
-[property.correspondence.table]
+[property.correspondence.writer]
+title = "Tenderlink and Zebra frame replay"
+origin = "Existing code"
+model = "TallyReplay.tla"
+configs = ["JumpReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S011-C05"
+kind = "behaviour"
+invariant = "ObservedJump"
+claim = "Compare the round and retained certificate with the votes admitted from this frame."
+inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Configuration" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
+"Replay" = "formal/consensus/voting/check.py"
+"Power" = "formal/consensus/power.py"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-V001"
+aliases = ["P-048", "P-049", "P-050"]
+title = "Vote counting and equivocation"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/voting"
+requirement = """
+For each ordinary frame, count only prevotes and precommits for the resulting round.
+Keep the first vote per signer and phase. Never replace the receiver’s own signed vote.
+Replace another signer’s conflicting vote only if the same frame contains the replacement
+and a quorum for its value (including nil), phase and round. A quorum requires strictly
+more than two thirds of total voting power, counting each signer once."""
+assumptions = [
+    "The roster is fixed for the height. Power is positive and voter identities are distinct.",
+    "The frame has passed admission. The prior table has at most one vote per signer and phase.",
+]
+proof = """
+Compare conflicting votes against an independent tally on small weighted rosters.
+Replay Tenderlink and Zebra tables and recompute both phase totals. Reject stale rows,
+overwritten local votes, unsupported replacements and incorrect quorum results."""
+limitation = """
+Replay observes the table after processing one ordinary frame, before timers and further
+local votes. It takes the resulting round as input. TL11 checks the choice of that round.
+Signature verification and roster construction are outside this check."""
+
+[property.rule]
+id = "Votes"
+kind = "transition"
+depends_on = ["TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Voting.tla"
+statements = ["VoteTable", "Quorum"]
+definitions = ["Power", "Signers", "Ballots", "Column", "Supported", "ExpectedColumn"]
+
+[property.correspondence.model]
 title = "Conflicting votes"
 origin = "Bounded Tendermint draft ZIP · Equivocation"
 model = "TableCases.tla"
 configs = ["TableCases.cfg"]
 
-[[property.correspondence.table.claims]]
-id = "TL-S011-C04"
+[[property.correspondence.model.claims]]
+id = "TL-V001-C01"
 kind = "behaviour"
 invariant = "CorrectTable"
 claim = "Only a quorum in this frame can replace a held vote. Preserve a signed local vote."
@@ -2229,21 +2289,14 @@ model = "TallyReplay.tla"
 configs = ["TallyReplay.cfg"]
 
 [[property.correspondence.writer.claims]]
-id = "TL-S011-C05"
-kind = "behaviour"
-invariant = "ObservedJump"
-claim = "Compare the round and retained certificate with the votes admitted from this frame."
-inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
-
-[[property.correspondence.writer.claims]]
-id = "TL-S011-C06"
+id = "TL-V001-C02"
 kind = "behaviour"
 invariant = "ObservedRows"
 claim = "Clear old rows on a jump, merge at the resulting round and preserve local votes."
 inspect = ["Core#receive_inner", "Core#accepted_vote", "Core#rx_weight"]
 
 [[property.correspondence.writer.claims]]
-id = "TL-S011-C07"
+id = "TL-V001-C03"
 kind = "consistency"
 invariant = "ObservedPower"
 claim = """Recompute both raw vote totals in four 16-bit columns. For the threshold tests,
@@ -2547,14 +2600,15 @@ inspect = ["Probe#observe_height",
 
 [[property]]
 id = "TL-S001"
+aliases = ["P-035"]
 title = "Entering a round"
 category = "Rounds"
 origin = "Bounded Tendermint draft ZIP"
 directory = "formal/consensus/rounds"
 requirement = """
-Rule 1. Start round zero or move to a later round in the propose step. Preserve the lock
-and valid value. Clear the proposal and vote table, start the propose timer and sign
-the entry vote if on the roster."""
+Rule 1. Start round zero or move to a later round in the propose step. When advancing rounds,
+preserve the lock, the valid value and its certificate, and any pending decision. Clear the
+proposal and vote table, start the propose timer and sign the entry vote if on the roster."""
 assumptions = [
     "The node starts immediately at a new height. Configuration parameters are in online time units.",
 ]
@@ -2643,7 +2697,7 @@ has already ended no longer needs its timer. Check elapsed time separately under
 [property.rule]
 id = "TL5"
 kind = "transition"
-depends_on = ["TL1", "TL11"]
+depends_on = ["TL1", "Votes"]
 assumes = []
 
 [property.human_review]
@@ -2792,7 +2846,7 @@ Previously started clocks can outlive the volatile vote table after recovery."""
 [property.rule]
 id = "TL9"
 kind = "transition"
-depends_on = ["TL1", "TL11"]
+depends_on = ["TL1", "Votes"]
 assumes = []
 
 [property.human_review]
@@ -3115,14 +3169,6 @@ requirement = "Lock round ≤ valid round ≤ current round when both roles exis
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-035"
-category = "Voting"
-title = "Round change"
-origin = "Tenderlink"
-requirement = "Advancing rounds preserves locks, valid evidence and pending decisions."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-040"
 category = "Decisions"
 title = "Late certificate"
@@ -3184,30 +3230,6 @@ category = "Evidence"
 title = "Frame admission"
 origin = "Tenderlink"
 requirement = "Check signatures, height, vote type and signer uniqueness."
-source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
-id = "P-048"
-category = "Evidence"
-title = "Current-round rows"
-origin = "Tenderlink"
-requirement = "Only votes for the active round enter its vote table."
-source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
-id = "P-049"
-category = "Evidence"
-title = "Own votes"
-origin = "Tenderlink"
-requirement = "Incoming evidence cannot overwrite the node’s own vote."
-source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
-id = "P-050"
-category = "Evidence"
-title = "Conflicting rows"
-origin = "Tenderlink"
-requirement = "Replacing a conflicting vote needs a quorum in the same frame."
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
 
 [[candidate]]

@@ -34,7 +34,7 @@ FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
 CHOICE_RULES = {f"TL-S{n:03}": n for n in (2, 3, 4, 7, 8, 12)}
 TIMING_RULES = {f"TL-S{n:03}": n for n in (0, 1, 5, 6, 9, 10)}
 NUMBERED_RUNNERS = CHOICE_RULES | TIMING_RULES
-ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11",
+ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11", "TL-V001": "Votes",
              **{key: f"TL{n}" for key, n in NUMBERED_RUNNERS.items()}}
 TENDERLINK = {
     **{key: (
@@ -49,7 +49,12 @@ TENDERLINK = {
         ("extensive", "Engine choices, missing outputs and trace mutations", "--engine-only"),
     )),
     "TL-S011": (
-        ("fast", "Weighted jumps, witnesses and vote replacement", "--model-only"),
+        ("fast", "Weighted jumps and witnesses", "--model-only"),
+        ("medium", "Four Zebra round-jump replays", "--node-only"),
+        ("extensive", "Tenderlink round jumps and corruptions", "--engine-only"),
+    ),
+    "TL-V001": (
+        ("fast", "Vote replacement and quorum boundaries", "--model-only"),
         ("medium", "Four Zebra tally replays", "--node-only"),
         ("extensive", "Tenderlink engine replays and corruptions", "--engine-only"),
     ),
@@ -240,6 +245,8 @@ def operator_body(source, name):
 def draft_line(name, draft):
     """Tenderlink numbers its algorithm steps separately from the Trailing Finality rules."""
     prefix = "**" + name[2:] + "." if name.startswith("TL") else "Rule " + name + "."
+    if name == "Votes":
+        prefix = "## Equivocation"
     lines = [i for i, line in enumerate(draft.splitlines(), 1) if line.startswith(prefix)]
     if len(lines) != 1:
         raise ValueError(f"expected one Rule {name} in the draft ZIP")
@@ -286,19 +293,13 @@ def review_rule(entry, assumptions):
         raise ValueError(f"{name} expected review definitions {sorted(used)}")
 
     for group, observation in (("model", name), ("writer", "Observed" + name)):
-        # A statement may have its own invariant or bounded model, e.g. vote
-        # replacement and jumping. Only count calls in listed, enabled checks.
-        groups = [group, "table"] if name == "TL11" and group == "model" else [group]
-        bodies = []
-        for label in groups:
-            evidence = entry["correspondence"][label]
-            path = property_file(entry, evidence["model"])
-            model = uncomment(path.read_text(encoding="utf-8"))
-            if not re.search(r"^EXTENDS[ \t]+[^\n]*\b" + re.escape(spec.stem) + r"\b", model, re.M):
-                raise ValueError(f"{name} {path.name} must extend {spec.stem}")
-            bodies.extend(operator_body(model, c["invariant"]) for c in evidence["claims"]
-                          if "invariant" in c)
-        body = "\n".join(bodies)
+        evidence = entry["correspondence"][group]
+        path = property_file(entry, evidence["model"])
+        model = uncomment(path.read_text(encoding="utf-8"))
+        if not re.search(r"^EXTENDS[ \t]+[^\n]*\b" + re.escape(spec.stem) + r"\b", model, re.M):
+            raise ValueError(f"{name} {path.name} must extend {spec.stem}")
+        body = "\n".join(operator_body(model, c["invariant"]) for c in evidence["claims"]
+                         if "invariant" in c)
         for statement in review["statements"]:
             if not re.search(r"\b" + re.escape(statement) + r"\s*\(", body):
                 raise ValueError(f"{name} {observation} must call {statement}")
@@ -532,6 +533,8 @@ def execute(tier, property_id="NET-S001"):
     start = time.monotonic()
     if property_id in TENDERLINK:
         select = ["--rule", str(NUMBERED_RUNNERS[property_id])] if property_id in NUMBERED_RUNNERS else []
+        if property_id in ("TL-S011", "TL-V001"):
+            select = ["--rule", ZIP_RULES[property_id]]
         for level, label, flag in TENDERLINK[property_id]:
             if tier in (level, "all"):
                 run(level.capitalize(), label,

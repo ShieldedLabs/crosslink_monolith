@@ -80,25 +80,58 @@ def rows(text):
     return [parse(line) for line in text.splitlines()[1:]]
 
 
-def check(data):
-    return tlc(HERE / "TallyReplay.tla", HERE / "TallyReplay.cfg", HERE.parent / "spec/Voting.tla",
+CONFIGS = {"TL11": "JumpReplay.cfg", "Votes": "TallyReplay.cfg"}
+
+
+def check(data, rule):
+    return tlc(HERE / "TallyReplay.tla", HERE / CONFIGS[rule], HERE.parent / "spec/Voting.tla",
                records=list(map(tla, data)))
 
 
-def faults(data):
+def replay(data, label, rules=CONFIGS):
+    for rule in rules:
+        expect(check(data, rule), f"{label} {rule}", states=len(data))
+
+
+def faults(data, rule):
     def reject(label, invariant, **row):
-        expect(check([row]), label, violation=invariant)
+        expect(check([row], rule), label, violation=invariant)
 
     jump = next(r for r in data if r["new"] == 3 and r["old"] == 0)
-    reject("Skip supported jump", "ObservedJump", **dict(jump, new=0, target=0, proof=[]))
-    reject("Jump too far", "ObservedJump", **dict(jump, new=5, target=5))
-    reject("Repeated witness", "ObservedJump", **dict(jump, proof=jump["proof"]*2))
+    if rule == "TL11":
+        reject("Skip supported jump", "ObservedJump", **dict(jump, new=0, target=0, proof=[]))
+        reject("Jump too far", "ObservedJump", **dict(jump, new=5, target=5))
+        reject("Repeated witness", "ObservedJump", **dict(jump, proof=jump["proof"]*2))
+        return
     reject("Merge before jump", "ObservedRows", **dict(jump, after=[]))
     own = next(r for r in data if r["own"] and any(
         v["signer"] == r["me"] and v not in r["own"] for v in r["frame"]))
     reject("Replace own vote", "ObservedRows", **dict(own, after=own["frame"]))
     reject("Wrong quorum", "ObservedPower", **dict(jump, counts=dict(
         jump["counts"], V=dict(jump["counts"]["V"], quorum=not jump["counts"]["V"]["quorum"]))))
+
+
+def table_boundaries():
+    """Change one row without changing either phase total."""
+    def vote(i, value):
+        return dict(signer=i, round=0, phase="V", value=value)
+
+    prior = vote(1, 1)
+    frame = [vote(i, 2) for i in (1, 2, 3)]
+    for local, n in ((False, 2), (True, 3)):
+        table = [prior, *frame[1:n]]
+        row = dict(started=True, me=1 if local else 0, old=0, new=0, target=0, proof=[],
+                   frame=frame[:n], own=[prior] if local else [], before=[prior], after=table,
+                   weights=[1]*3, raw=[limbs(1)]*3,
+                   counts=dict(V=dict(power=limbs(n), quorum=n == 3),
+                               C=dict(power=limbs(0), quorum=False)))
+        label = "Own vote against a quorum" if local else "Replacement at exactly two thirds"
+        expect(check([row], "Votes"), label, states=1)
+        expect(check([dict(row, after=frame[:n])], "Votes"), label + " changed",
+               violation="ObservedRows")
+        if not local:
+            wrong = [dict(prior, round=1), *table[1:]]
+            expect(check([dict(row, after=wrong)], "Votes"), "Wrong round", violation="ObservedRows")
 
 
 def power_boundaries():
@@ -111,9 +144,9 @@ def power_boundaries():
              for phase, seats in (("V", (1,3)), ("C", (2,3))) for n in seats]
     row = dict(started=True, me=0, old=0, new=0, target=0, proof=[], frame=[], own=[],
                before=table, after=table, counts=counts, raw=list(map(limbs,raw)), weights=reduced(raw))
-    expect(check([row]), "Exact 64-bit sums at the two-thirds boundary", states=1)
+    expect(check([row], "Votes"), "Exact 64-bit sums at the two-thirds boundary", states=1)
     wrong = dict(counts, V=dict(power=limbs(2*unit-1), quorum=False))
-    expect(check([dict(row, counts=wrong)]), "One missing unit", violation="ObservedPower")
+    expect(check([dict(row, counts=wrong)], "Votes"), "One missing unit", violation="ObservedPower")
 
 
 def main():
@@ -124,26 +157,32 @@ def main():
     mode.add_argument("--engine-only", action="store_true")
     mode.add_argument("--node-only", action="store_true")
     mode.add_argument("--replay", type=Path, nargs="+", metavar="TALLY_TRACE")
+    parser.add_argument("--rule", choices=CONFIGS, help="check only this part of the frame")
     args = parser.parse_args()
+    rules = [args.rule] if args.rule else list(CONFIGS)
     if args.replay:
         for path in args.replay:
             data = rows(path.read_text())
-            expect(check(data), path.name, states=len(data))
+            replay(data, path.name, rules)
         return
     if not args.node_only and not args.engine_only:
-        expect(tlc(HERE / "JumpCases.tla", HERE / "JumpCases.cfg", HERE.parent / "spec/Voting.tla"),
-               "Strict thresholds and weighted jumps", states=2048)
-        expect(tlc(HERE / "TableCases.tla", HERE / "TableCases.cfg", HERE.parent / "spec/Voting.tla"),
-               "Equivocation and local votes", states=1728)
-        power_boundaries()
+        if "TL11" in rules:
+            expect(tlc(HERE / "JumpCases.tla", HERE / "JumpCases.cfg", HERE.parent / "spec/Voting.tla"),
+                       "Strict thresholds and weighted jumps", states=2048)
+        if "Votes" in rules:
+            expect(tlc(HERE / "TableCases.tla", HERE / "TableCases.cfg", HERE.parent / "spec/Voting.tla"),
+                       "Equivocation and local votes", states=1728)
+            table_boundaries()
+            power_boundaries()
     if not args.node_only and not args.model_only:
         data = rows(engine_capture(ENGINE, "TALLY_TRACE")["TALLY_TRACE"])
-        expect(check(data), "Tenderlink", states=len(data))
-        faults(data)
+        replay(data, "Tenderlink", rules)
+        for rule in rules:
+            faults(data, rule)
     if args.node or args.node_only:
         for case in NODE:
             data = rows(scene(case, "TALLY_TRACE")["TALLY_TRACE"])
-            expect(check(data), case, states=len(data))
+            replay(data, case, rules)
 
 
 if __name__ == "__main__":

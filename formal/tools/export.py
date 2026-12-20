@@ -55,7 +55,8 @@ class Sources:
         artifacts = entry["artifacts"]
         if rule := entry.get("rule"):
             path = artifacts["Draft ZIP"]
-            link = self.link(path, "Rule " + rule["id"].removeprefix("TL"))
+            label = "Equivocation" if rule["id"] == "Votes" else "Rule " + rule["id"].removeprefix("TL")
+            link = self.link(path, label)
             if link["url"]:
                 line = verify.draft_line(rule["id"], self.read(path)[0])
                 link["url"] += f"#L{line}"
