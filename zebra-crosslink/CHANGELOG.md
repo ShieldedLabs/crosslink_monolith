@@ -143,6 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Crosslink now excludes zero-stake finalizers when a snapshot also contains positive stakes.
+  If nobody has stake, the previous voting stakes still carry forward.
 - After the reorganization limit stops BFT, a restart preserves the snapshot named by the
   newest held TFC. Local finality stays fixed as proof of work continues.
 - Crosslink finalizes the roster block when the best chain reaches activation, even before a

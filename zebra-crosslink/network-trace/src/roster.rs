@@ -1,4 +1,6 @@
 //! Opt-in observations of the stake source used after a BFT decision.
+//! Block rows capture active bonds and lockboxes before aggregation. Decision rows
+//! capture the lookup result and the roster before and after the decision.
 //! Member identities are one-way digests of public keys, never the keys themselves.
 
 use std::fs::{File, OpenOptions};
@@ -8,7 +10,7 @@ use std::sync::{LazyLock, Mutex};
 static TRACE: LazyLock<Option<Mutex<File>>> = LazyLock::new(|| {
     let path = std::env::var_os("BFT_ROSTER_TRACE")?;
     match OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| {
-        writeln!(file, "BftRoster 1")?;
+        writeln!(file, "BftRoster 2")?;
         Ok(file)
     }) {
         Ok(file) => Some(Mutex::new(file)),

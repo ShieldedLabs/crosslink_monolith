@@ -473,6 +473,7 @@ impl DiskWriteBatch {
             }
         }
 
+        crate::new_network::bft::trace_stake_inputs(hash, active_bonds.iter().copied(), banks.iter().copied());
         let aggregated = aggregate_stakes(active_bonds, banks);
         let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
         self.zs_insert(&cf, hash, AggregatedStakes(aggregated));

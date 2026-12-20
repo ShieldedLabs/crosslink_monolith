@@ -22,31 +22,32 @@
 
 ## Roster source (S2 clause 1 candidate)
 
-At BFT height H, the decided TFC at H-1 names the PoW snapshot whose stake aggregate supplies
-the next roster. [RosterSource](../consensus/spec/Roster.tla) checks the exact snapshot hash,
-the carry-forward when no member has positive power, and refusal when the aggregate is missing.
-It has no local fin or best-chain input. The bounded model tries differing local views, an
-empty aggregate, a zero-power entry and a missing aggregate. Five faulty policies must fail.
+At BFT height H, [RosterSource](../consensus/spec/Roster.tla) takes positive stakes from the
+exact PoW snapshot named by the TFC at H-1. If nobody has stake, carry the previous stakes
+forward. Genesis can exist without a roster for height 1. Missing data cannot authorize voting.
+
+The bounded model checks six faulty policies. Add `--node` to replay two Zebra runs with the
+same TFC history and best chain, different local `fin` values and a snapshot on another branch.
+The check also substitutes the balances at `fin` and requires TLC to detect the error.
 
 ```sh
-python3 -B formal/consensus/s2_roster/check.py
+python3 -B formal/consensus/s2_roster/check.py --node
+python3 -B -m unittest discover -s formal/consensus/s2_roster/traces
 ```
 
-Set `BFT_ROSTER_TRACE` and `BFT_SNAPSHOT_TRACE` to fresh absolute paths for one node database;
-reuse the paths across its restarts. The roster trace records each admitted decision's TFC hash,
-snapshot hash, input aggregate, prior roster and chosen roster. Member IDs are digests of public
-keys. Replay pairs every row with the independently recorded TFC publication before checking the
-roster predicate with TLC.
+For manual replay, set `BFT_ROSTER_TRACE` and `BFT_SNAPSHOT_TRACE` to fresh absolute paths
+before processing the snapshot blocks. Keep both files across restarts of the same database.
+`BftRoster 2` records active bonds and lockbox balances per block, using digests for member IDs.
+Replay sums them by finalizer, joins the TFC publication by snapshot hash and checks the lookup
+and roster against those sums. Version 1 lacks the block inputs and requires a fresh capture.
 
 ```sh
 python3 -B formal/consensus/s2_roster/traces/roster.py "$BFT_ROSTER_TRACE" "$BFT_SNAPSHOT_TRACE"
 ```
 
-The trace checks which available aggregate the decision used and whether it carried the
-previous roster. It does not independently reconstruct stake balances from PoW transactions.
-Historical replay after BFT was dropped may lack an aggregate; those rows are checked for
-carry-forward but cannot authorize a live roster. Slash-fork exclusions, ordering, the active
-cap, rewards, staking validation and withdrawals remain outside this first S2 check.
+The check trusts Zebra's post-block bond and lockbox state. On dropped history with unavailable
+balances, it checks only carry-forward. Slash-fork exclusions, ordering, the active cap, rewards,
+staking validation and withdrawals remain outside this check.
 
 ## Block status and local finality
 

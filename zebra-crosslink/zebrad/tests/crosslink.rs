@@ -4444,18 +4444,89 @@ fn crosslink_bft_genesis_with_zero_power_bond_is_refused() {
         network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr, &[bond],
     );
     let mut pow = vec![gen.tip.clone()];
-    for _ in 2..4 {
+    for _ in 2..=4 {
         pow.push(gen.next_block(&miner_addr));
     }
     for block in &pow {
         tf.push_instr_load_pow(block, 0);
     }
 
-    let bft = next_pos(&mut 0, &mut FatPointerToTFC::null(), &pow, &[]);
+    let bft = next_pos(&mut 0, &mut FatPointerToTFC::null(), &pow[1..], &[]);
     tf.push_instr_load_pos(&bft, SHOULD_FAIL);
     tf.push_instr_expect_rejection_reason("nothing is bonded", 0);
     tf.push_instr_expect_pos_chain_length(0, 0);
     test_bytes(tf.write_to_bytes());
+}
+
+// S2 and VR1. Only the transient branch's citation differs between these runs.
+// Both nodes end up on the same best chain, with the same off-chain TFC snapshot.
+fn roster_source_scene(later: bool) {
+    use zcash_primitives::bft::FinalizerAddress;
+    use zebrad::crosslink::test_format::test_finalizer_key;
+
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 0..8 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    let mut decisions = Vec::new();
+    for i in 0..3 {
+        let decision = next_signed_pos(&mut height, &mut ptr, &pow[i..i + 3]);
+        push_decided_pos(&mut tf, &decision, 0);
+        decisions.push(decision);
+    }
+
+    let i = usize::from(later);
+    let mut transient = gen.clone();
+    transient.next_block(&diagram_fork_miner());
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut transient, &decisions[i + 1].0.fat_ptr), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[i].hash()), 0);
+
+    let mut best = gen.clone();
+    for _ in 0..6 {
+        tf.push_instr_load_pow(&best.next_block(&miner), 0);
+    }
+
+    // Only the sibling snapshot has the newcomer. A second bond contributes zero.
+    let (new, newcomer) = test_finalizer_key(b"snapshot newcomer");
+    let (empty, zero) = test_finalizer_key(b"snapshot zero");
+    let bond = staking_tx_create_bond_funded(
+        gen.next_upgrade(), b"new stake", FinalizerAddress::create(&new), 100_000_000,
+        &key, gen.mature_coinbase_for(&key).expect("mature coinbase"),
+    );
+    let unfunded = staking_tx_create_bond(
+        gen.next_upgrade(), b"zero stake", FinalizerAddress::create(&empty), 0,
+    );
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond, unfunded]), 0);
+    let mut tail = Vec::new();
+    for _ in 0..3 {
+        tail.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let decision = next_signed_pos(&mut height, &mut ptr, &tail);
+    push_decided_pos(&mut tf, &decision, 0);
+    tf.push_instr_expect_pow_tip(&best.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[i].hash()), 0);
+    tf.push_instr_expect_roster_includes(newcomer.0, TEST_STAKE_IGNORED, 0);
+    tf.push_instr_expect_roster_includes(zero.0, TEST_STAKE_IGNORED, SHOULD_FAIL);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_roster_source_early_fin() {
+    set_test_name(function_name!());
+    roster_source_scene(false);
+}
+
+#[test]
+fn crosslink_roster_source_late_fin() {
+    set_test_name(function_name!());
+    roster_source_scene(true);
 }
 
 #[test]

@@ -7,9 +7,12 @@ Init == row = 1
 Next == IF row = Len(Rows) THEN UNCHANGED row ELSE row' = row + 1
 Spec == Init /\ [][Next]_row
 
-\* Every row came from an admitted decision with a held stake aggregate.
+\* The adapter sums block inputs independently of the recorded lookup.
+\* A nonempty selection means VR1 supplied stakes. Later eligibility checks
+\* may still prevent voting. Genesis can be recorded with an empty selection.
 ObservedS2Roster ==
     LET r == Rows[row]
-        aggregates == [s \in {r.snapshot} |-> r.source]
-    IN RosterSource(r.snapshot, aggregates, r.previous, TRUE, r.selected)
+        aggregates == [s \in {r.snapshot} |-> r.expected]
+    IN /\ r.source = r.expected
+       /\ RosterSource(r.snapshot, aggregates, r.previous, r.selected # <<>>, r.selected)
 ===========================================================================

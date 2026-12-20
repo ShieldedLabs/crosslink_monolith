@@ -2095,27 +2095,40 @@ const ASSUME_SYNC_THREAD_SOLE_WRITER: () = ();
 /// height to decide are the tip's, set once per decision; nothing derives them again.
 const ASSUME_NEXT_ROSTER_IS_THE_TIPS: () = ();
 
-/// Adds an admitted decision to `chain` in one step: the block and `voted`, the roster that voted
-/// on it; the stakes at its snapshot, or the previous roster carried forward when none have power
-/// (the ghost roster); and a new tip holding the next height's roster, derived here and nowhere
-/// else. `None` stakes are allowed only when replaying an already dropped historical chain.
-/// Checks nothing cryptographic: the caller admitted the decision.
-fn traced_roster(stakes: &[RosterMember]) -> String {
-    if stakes.is_empty() {
+fn traced_stakes(stakes: impl Iterator<Item = (PubKeyID, u64)>) -> String {
+    let mut rows: Vec<_> = stakes.map(|(key, power)| {
+        let id = blake3::hash(&key.0).to_hex();
+        format!("{id}:{power}")
+    }).collect();
+    if rows.is_empty() {
         return "-".to_owned();
     }
-    let mut rows: Vec<_> = stakes.iter().map(|member| {
-        let id = blake3::hash(&member.pub_key.0).to_hex();
-        format!("{id}:{}", member.voting_power)
-    }).collect();
     rows.sort();
     rows.join(",")
+}
+
+/// Capture the inputs under the block being processed, before any later lookup by TFC snapshot.
+pub(crate) fn trace_stake_inputs(
+    hash: Hash,
+    bonds: impl Iterator<Item = (PubKeyID, u64)>,
+    banks: impl Iterator<Item = (PubKeyID, u64)>,
+) {
+    network_trace::roster::record(|| format!("Block {hash} {} {}", traced_stakes(bonds), traced_stakes(banks)));
+}
+
+fn traced_roster(stakes: &[RosterMember]) -> String {
+    traced_stakes(stakes.iter().map(|member| (member.pub_key, member.voting_power)))
 }
 
 fn has_stake(stakes: &[RosterMember]) -> bool {
     stakes.iter().any(|member| member.voting_power > 0)
 }
 
+/// Adds an admitted decision to `chain` in one step: the block and `voted`, the roster that voted
+/// on it; the stakes at its snapshot, or the previous roster carried forward when none have power
+/// (the ghost roster); and a new tip holding the next height's roster, derived here and nowhere
+/// else. `None` stakes are allowed only when replaying an already dropped historical chain.
+/// Checks nothing cryptographic: the caller admitted the decision.
 #[allow(clippy::too_many_arguments)]
 fn apply_decision(
     chain: &mut BftChain,
@@ -2157,8 +2170,11 @@ fn apply_decision(
         format!("Decide {block_hash} {parent} {}", final_snapshot.hash)
     });
 
-    if stakes.as_ref().is_some_and(|rows| has_stake(rows)) {
-        chain.roster = stakes.expect("positive stake aggregate is present");
+    // VR1 counts only finalizers with positive stake, even in a mixed aggregate.
+    let mut positive = stakes.unwrap_or_default();
+    positive.retain(|member| member.voting_power > 0);
+    if !positive.is_empty() {
+        chain.roster = positive;
     } else {
         // No positive aggregated stake, having previously had real stake.
         //
@@ -4513,7 +4529,7 @@ mod tests {
         let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
         let final_at = |height: u32| Some(Height(height));
         let steps = vec![
-            (vec![member(1, 10), member(2, 20)], final_at(40)),
+            (vec![member(1, 10), member(2, 20), member(6, 0)], final_at(40)),
             (Vec::new(), final_at(45)),
             (vec![member(2, 20), member(3, 30), member(4, 5)], final_at(50)),
             (vec![member(3, 30)], None),
@@ -4539,6 +4555,7 @@ mod tests {
         let tip = chain.tip.clone().expect("five decisions");
         let keys = |voting: &VotingRoster| voting.roster.iter().map(|m| m.pub_key.0[0]).collect::<Vec<_>>();
         assert!(keys(&chain.voting_rosters[0]).is_empty(), "genesis is decided by the nil roster");
+        assert_eq!(keys(&chain.voting_rosters[1]), vec![2, 1], "zero stake confers no voting membership");
         let mut ghost = keys(&chain.voting_rosters[2]);
         ghost.sort();
         assert_eq!(ghost, vec![1, 2], "empty stakes at height 1's snapshot carry height 0's forward");

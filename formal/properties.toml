@@ -2434,8 +2434,9 @@ category = "Membership"
 title = "S2 · BFT roster source"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-For BFT height H, use stake at the exact snapshot of the TFC at H-1.
-Carry forward the last roster with positive stake when that aggregate has no
-positive stake. Missing aggregates cannot authorize a new height.
-This candidate covers the roster source in clause 1, not all of Rule S2."""
+For BFT height H, use only finalizers with positive stake at the exact PoW
+snapshot named by the TFC at H−1. If nobody has stake, carry forward the previous
+stakes unchanged. Without previous stakes, height 1 has no voting roster.
+A missing aggregate cannot authorize a new height.
+This candidate covers the stake source in S2 clause 1 and staking rule VR1."""
 source = "formal/consensus/spec/Roster.tla"

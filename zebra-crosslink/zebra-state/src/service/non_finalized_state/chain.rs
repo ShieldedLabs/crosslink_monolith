@@ -2280,13 +2280,15 @@ impl Chain {
 
         // The validator set as of this block, taken once its bond state is final. `Chain` is the
         // only place that knows it for a block the finalized state does not hold yet.
-        let stakes = crate::service::finalized_state::zebra_db::delegation::aggregate_stakes(
-            self.delegation_bonds
-                .values()
-                .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
-                .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
-            self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
-        );
+        let active_bonds = self.delegation_bonds
+            .values()
+            .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
+            .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount)));
+        let banks = self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank));
+        if network_trace::roster::enabled() {
+            crate::new_network::bft::trace_stake_inputs(hash, active_bonds.clone(), banks.clone());
+        }
+        let stakes = crate::service::finalized_state::zebra_db::delegation::aggregate_stakes(active_bonds, banks);
         self.aggregated_stakes.push(stakes);
         Ok(())
     }

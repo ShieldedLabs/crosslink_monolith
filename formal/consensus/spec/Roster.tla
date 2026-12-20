@@ -13,16 +13,16 @@ EXTENDS Naturals, Sequences
 \* transformations are separate obligations. Neither local fin nor best is
 \* an input: two nodes with the same decided TFC and stake data must choose
 \* the same source even when their local views differ.
-HasStake(roster) ==
-    \E i \in 1..Len(roster) : roster[i].power > 0
+PositiveStake(roster) ==
+    SelectSeq(roster, LAMBDA member : member.power > 0)
 
 RosterSource(parentSnapshot, stakesByBlock, previous, ready, selected) ==
     IF parentSnapshot \in DOMAIN stakesByBlock
-    THEN LET stakes == stakesByBlock[parentSnapshot]
-         IN IF HasStake(stakes)
+    THEN LET stakes == PositiveStake(stakesByBlock[parentSnapshot])
+         IN IF stakes # <<>>
             THEN /\ ready
                  /\ selected = stakes
-            ELSE IF HasStake(previous)
+            ELSE IF PositiveStake(previous) # <<>>
                  THEN /\ ready
                       /\ selected = previous
                  ELSE /\ ~ready
