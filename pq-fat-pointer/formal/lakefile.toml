@@ -21,6 +21,16 @@ defaultTargets = [
   "SignatureSpec",
   "FlatApplication",
   "FlatWitness",
+  "FlatContract",
+  "FlatRefinement",
+  "FlatGames",
+  "FlatGoals",
+  "SignatureEncoding",
+  "SignatureTree",
+  "SignatureChains",
+  "SignatureSigning",
+  "SignatureCorrectness",
+  "FlatExistence",
 ]
 
 [leanOptions]
@@ -198,3 +208,37 @@ root = "SignatureVectors"
 [[lean_exe]]
 name = "checkWitnessFixtures"
 root = "WitnessCli"
+
+[[lean_lib]]
+name = "FlatContract"
+
+[[lean_lib]]
+name = "FlatRefinement"
+
+[[lean_lib]]
+name = "FlatGames"
+
+[[lean_lib]]
+name = "FlatGoals"
+
+[[lean_lib]]
+name = "SignatureEncoding"
+
+[[lean_lib]]
+name = "SignatureTree"
+
+[[lean_lib]]
+name = "SignatureChains"
+
+[[lean_lib]]
+name = "SignatureSigning"
+
+[[lean_lib]]
+name = "SignatureCorrectness"
+
+[[lean_lib]]
+name = "FlatExistence"
+
+[[lean_exe]]
+name = "checkSigningVectors"
+root = "SigningVectors"

@@ -46,6 +46,16 @@ import SignatureLayout
 import SignatureSpec
 import FlatApplication
 import FlatWitness
+import FlatContract
+import FlatRefinement
+import FlatGames
+import FlatGoals
+import SignatureEncoding
+import SignatureTree
+import SignatureChains
+import SignatureSigning
+import SignatureCorrectness
+import FlatExistence
 
 open Lean
 
@@ -72,7 +82,17 @@ run_cmd do
     `SignatureLayout,
     `SignatureSpec,
     `FlatApplication,
-    `FlatWitness]
+    `FlatWitness,
+    `FlatContract,
+    `FlatRefinement,
+    `FlatGames,
+    `FlatGoals,
+    `SignatureEncoding,
+    `SignatureTree,
+    `SignatureChains,
+    `SignatureSigning,
+    `SignatureCorrectness,
+    `FlatExistence]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

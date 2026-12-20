@@ -50,12 +50,12 @@ def padding : Digest := ⟨List.replicate 32 0, by simp⟩
 /-- Leaves outside the actual roster are zero digests. No member can sign
     or contribute stake from such a position, because positions have type
     `Fin s.seats.val`. The left subtree always precedes the right subtree. -/
-def subtree {s : Statement} (r : Roster s) : Nat → Nat → Digest
-  | 0, start => if hi : start < s.seats.val then (r ⟨start, hi⟩).leaf else padding
+def subtree {n : Nat} (r : Fin n → Member) : Nat → Nat → Digest
+  | 0, start => if hi : start < n then (r ⟨start, hi⟩).leaf else padding
   | d+1, start => branch (subtree r d start) (subtree r d (start + 2^d))
 
-def rosterDigest {s : Statement} (r : Roster s) : Digest :=
-  subtree r (Nat.clog 2 s.seats.val) 0
+def rosterDigest {n : Nat} (r : Fin n → Member) : Digest :=
+  subtree r (Nat.clog 2 n) 0
 
 structure Witness (s : Statement) where
   roster : Roster s
