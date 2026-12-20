@@ -1,0 +1,29 @@
+FlatSuite checked 72 declarations
+BlincsReference checked 51 declarations
+FlatSuite.Valid.selected_iff {p : FlatSuite.Suite} {s : FlatSpec.Statement} {w : FlatSuite.Evidence p s}
+  (h : FlatSuite.Valid w) (i : Fin ↑s.seats) : i ∈ s.signers ↔ (w.signatureAt i).isSome = true
+FlatSuite.Valid.signed {p : FlatSuite.Suite} {s : FlatSpec.Statement} {w : FlatSuite.Evidence p s}
+  (h : FlatSuite.Valid w) (i : Fin ↑s.seats) (hi : i ∈ s.signers) :
+  ∃ σ, w.signatureAt i = some σ ∧ p.verify (w.roster i).key (FlatSuite.message s.vote (w.roster i).key) σ
+FlatSuite.Valid.eligible {p : FlatSuite.Suite} {s : FlatSpec.Statement} {w : FlatSuite.Evidence p s}
+  (h : FlatSuite.Valid w) : FlatContract.Eligible s
+FlatSuite.row128_wire (r : FlatSpec.Member) :
+  ↑((FlatSuite.rowWire FlatSuite.blincs128) (FlatSuite.row128 r)) = ↑(FlatSpec.memberWire r)
+FlatSuite.subtree128 {n : ℕ} (r : Fin n → FlatSpec.Member) (depth start : ℕ) :
+  FlatSuite.subtree (fun i => FlatSuite.row128 (r i)) depth start = FlatSpec.subtree r depth start
+FlatSuite.witness128 (s : FlatSpec.Statement) : FlatSpec.Witness s ≃ FlatSuite.Evidence FlatSuite.blincs128 s
+FlatSuite.valid128 (s : FlatSpec.Statement) (w : FlatSpec.Witness s) :
+  FlatSuite.Valid ((FlatSuite.witness128 s) w) ↔ FlatSpec.ValidFatPointer s w
+FlatSuite.truth128 (st : FlatSpec.Bytes) : FlatSuite.TrueBytes FlatSuite.blincs128 st ↔ FlatContract.TrueBytes st
+FlatSuite.full128 : ∃ s w, ↑s.seats = 1024 ∧ s.signers.card = 1024 ∧ FlatSuite.Valid w
+FlatSuite.check_iff (expected submitted : FlatSuite.Name) (st data : ByteArray) :
+  FlatSuite.check expected submitted st data = true ↔
+    expected = FlatSuite.Name.blincs128 ∧
+      submitted = expected ∧
+        ∃ s w,
+          st.data.toList = s.encode ∧
+            data.data.toList = (FlatSpec.Disclosed.batch s).encode w ∧ FlatSuite.Valid ((FlatSuite.witness128 s) w)
+FlatSuite.rejects_mismatch {expected submitted : FlatSuite.Name} (ne : submitted ≠ expected) (st data : ByteArray) :
+  FlatSuite.check expected submitted st data = false
+FlatSuite.disabled160 (submitted : FlatSuite.Name) (st data : ByteArray) :
+  FlatSuite.check FlatSuite.Name.slincs160 submitted st data = false

@@ -2,7 +2,7 @@
 
 **Flat proofs only. Recursion excluded.** Investigation on 2026-12-20, using [f2001568](https://github.com/ShieldedLabs/crosslink_monolith/tree/f2001568508aee1a6b435253e26f32f5609264a1/pq-fat-pointer). The M2 review remains open. No suite, proof parameters, error budget or human verdict was approved here.
 
-**Recommendation.** Keep BLINCS-128 as the executable reference. Before fixing the proof protocol, decide whether Crosslink requires an eventual system-wide 160-bit target. If yes, request a versioned SLINCS-160 specification and test vectors now. Keep the application goals common across suites and isolate the byte layouts. Defer a switch until a complete implementation passes the same tests. The larger workload is worth prototyping, though even its shared components took more than the preferred two seconds here.
+**Accepted direction.** Plan for a system-wide 160-bit target. Keep BLINCS-128 as the executable reference and require a complete SLINCS-160 specification before committing to migration. The [suite-parameterised Lean application and review guide](SUITES.md) records the scope of the decision and the equivalence proofs. The larger workload is worth prototyping, though even its shared components took more than the preferred two seconds here.
 
 ## Three different decisions
 
