@@ -1,12 +1,27 @@
 # Native BLAKE3 proving
 
-For one non-recursive proof over up to 1,024 signatures, use
-[`flat`](FLAT.md). Its verifier checks roster and signer metadata
-and a specialized circuit directly with leanVM's proof machinery.
+Use [flat](FLAT.md) for up to 1,024 signatures on a single vote. Use
+[merge](MERGE.md) to combine two to eight complete flat proofs. These
+are the two default commands. Both use standard BLAKE3 for the proof
+transcript, statement binding, grinding and Merkle authentication.
+The new format requires re-proving old certificates. The BLINCS-128
+signature scheme and signed vote remain unchanged.
 
-Use [merge](MERGE.md) to combine complete flat proofs for separate votes.
+See the [v3 implementation and measured results](BLAKE3.md) for the paired
+benchmarks, the [formal scope](../formal/SECURITY.md) for assumptions and
+the [replay instructions](../formal/README.md) for the Lean/Rust checks.
 
-## BLAKE3 in leanVM's execution proof
+```sh
+./setup.sh
+cargo build --locked --profile release-lto --bin crosslink-engine
+target/release-lto/crosslink-engine flat verify ../lean/tests/vectors/packed-1024.public tests/vectors/flat-1024.proof
+```
+
+## Optional VM experiment
+
+The rest of this document describes the eight-seat `vm-prototype`
+feature and the shared build setup. The optional VM has its own Keccak
+opcode. Neither default command runs that guest.
 
 This experimental backend puts the VM trace, Keccak and BLAKE3 under
 one commitment and one WHIR opening. It produces a single execution
@@ -14,7 +29,7 @@ proof for a complete roster of one through eight seats. The verifier
 needs the expected vote, roster commitment, seat count and bitmap.
 Consensus supplies the expected statement and enforces roster admission.
 
-The [GKR reduction](src/gkr.rs) is the recommended experiment. It gave
+In the historical measurements the [GKR reduction](src/gkr.rs) gave
 a 47.2% smaller eight-vote proof than the direct reduction at similar
 proving time. Both use the original BLINCS-128 signatures and BLAKE3
 roster. See [measurements](../BENCHMARKS.md).
@@ -26,13 +41,23 @@ Run in this directory. The setup script fetches the exact
 into the ignored `upstream/` directory. It applies the [execution patch](leanvm.patch),
 [verifier exports](flat.patch), [recursive transcript access](recursion.patch),
 [WHIR scheduling changes](whir.patch), [parallel codeword initialization](whir-prefault.patch),
-[reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch)
-and the [ARM64 NEON transpose](arm-bitfold.patch). See [Apple Silicon benchmarks](ARM64.md).
+[reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch),
+the [ARM64 NEON transpose](arm-bitfold.patch), [ARM64 encoding changes](arm-whir.patch)
+and [NEON rotations on CPUs without SHA3](arm-keccak.patch).
+The [BLAKE3 patch](blake3-whir.patch) runs last. It switches WHIR and the
+transcript to the [shared hash library](proof-hash/src/lib.rs) and
+exposes the verifier's deferred row checks for the recursive circuit.
+See [ARM64 benchmarks](ARM64.md).
 Rerun `./setup.sh` after updating
 the branch to bring an existing checkout up to date.
 Set `LEANVM_SOURCE` to a local Git checkout containing that commit for
-offline use. Cargo path overrides are scoped to this package. The existing
-recursive prover continues to use its pinned upstream revision.
+offline use. Cargo path overrides are scoped to this package. The separate
+legacy `../lean` experiments retain their own upstream revision.
+
+For a longer build that enables whole-program optimization, use
+`cargo build --locked --profile release-lto --bin crosslink-engine`.
+The binary is `target/release-lto/crosslink-engine`. The standard
+`release` profile keeps its original settings.
 
 The lane patch only changes proving. It reuses low-coordinate evaluations
 of the commitment, hash and wiring claims. [The benchmark](RATES.md#reusing-lane-evaluations)
@@ -40,7 +65,7 @@ compares both paths with the same transcript and the same verifier.
 
 ```sh
 ./setup.sh
-cargo build --locked --release
+cargo build --locked --release --features vm-prototype
 cargo test --locked --release
 cargo run --release --manifest-path ../statement/Cargo.toml --example fixture -- 8 /tmp/e.batch /tmp/e.public
 target/release/crosslink-engine gkr prove /tmp/e.batch /tmp/e.proof
@@ -71,8 +96,8 @@ stake weights. It has a local roster commitment, bitmap and quorum.
 The process proves and verifies each group sequentially, then discards
 the proof. Warm time covers this loop. Cold time also includes setup,
 file loading and checking the full input statement. The byte count sums
-all 128 proofs. Only the recursive batch prover produces a single proof
-bound to the original 1,024-seat commitment.
+all 128 proofs. Use the default flat engine for a single proof bound to the original
+1,024-seat commitment.
 
 ## What the guest does
 

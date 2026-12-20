@@ -1,19 +1,28 @@
 #[global_allocator]
 static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
-use crosslink_engine::{flat, reduction};
+use crosslink_engine::flat;
+#[cfg(any(feature = "vm-prototype", test))]
+use crosslink_engine::reduction;
+#[cfg(any(feature = "vm-prototype", test))]
 mod guest;
 use anyhow::{Result, bail, ensure};
+#[cfg(any(feature = "vm-prototype", test))]
 use crosslink_lean::{engine_advice, engine_public, use_batch};
+#[cfg(any(feature = "vm-prototype", test))]
 use lean_vm_core::{
     BaseProver,
     cpu::{prove_with, public_input_bytes},
 };
+#[cfg(any(feature = "vm-prototype", test))]
 use native_blake3::engine::Trace;
 use pq_statement::{Batch, Statement};
+#[cfg(any(feature = "vm-prototype", test))]
 use primitives::field::F192 as F;
+#[cfg(any(feature = "vm-prototype", test))]
 use reduction::Engine;
 use std::{env, fs, io::Write, time::Instant};
 
+#[cfg(any(feature = "vm-prototype", test))]
 fn memory(rows: &[native_blake3::Call], log: usize) -> Vec<Vec<F>> {
     let mut result = vec![F::ZERO; 1 << (log + 4)];
     for i in 0..1 << log {
@@ -34,6 +43,7 @@ fn memory(rows: &[native_blake3::Call], log: usize) -> Vec<Vec<F>> {
         .collect()
 }
 
+#[cfg(any(feature = "vm-prototype", test))]
 fn log_calls(s: &Statement) -> Result<usize> {
     s.context.check().map_err(anyhow::Error::msg)?;
     ensure!(
@@ -43,6 +53,7 @@ fn log_calls(s: &Statement) -> Result<usize> {
     Ok(10 + s.context.seats.next_power_of_two().ilog2() as usize)
 }
 
+#[cfg(any(feature = "vm-prototype", test))]
 fn verify(program: &isa::Program, statement: &Statement, proof: &[u8], gkr: bool) -> Result<()> {
     let log = log_calls(statement)?;
     let input = public_input_bytes(&engine_public(statement)?);
@@ -52,6 +63,7 @@ fn verify(program: &isa::Program, statement: &Statement, proof: &[u8], gkr: bool
     Ok(())
 }
 
+#[cfg(any(feature = "vm-prototype", test))]
 fn prove(program: &isa::Program, batch: &Batch, gkr: bool) -> Result<Vec<u8>> {
     let start = Instant::now();
     let statement = batch.statement().map_err(anyhow::Error::msg)?;
@@ -91,6 +103,7 @@ fn prove(program: &isa::Program, batch: &Batch, gkr: bool) -> Result<Vec<u8>> {
 
 // This measures throughput only. Each proof binds a distinct eight-seat
 // subroster, with its own bitmap and quorum. No native merge is implied.
+#[cfg(feature = "vm-prototype")]
 fn throughput(file: &str, method: &str, gkr: bool) -> Result<()> {
     let cold = Instant::now();
     BaseProver::set_low_memory(false);
@@ -126,6 +139,10 @@ fn throughput(file: &str, method: &str, gkr: bool) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    use bincode::Options;
+    let encoding = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes();
     let args: Vec<_> = env::args().skip(1).collect();
     let (rate, args) = match args.as_slice() {
         [flag, value, rest @ ..] if flag == "--log-inv-rate" => {
@@ -140,18 +157,17 @@ fn main() -> Result<()> {
     };
     let [method, mode, file, rest @ ..] = args else {
         bail!(
-            "use [--log-inv-rate N] flat prove|prove-many|verify, merge prove|prove-many|verify or direct|gkr prove|verify|throughput ..."
+            "use [--log-inv-rate N] flat prove|prove-many|verify or merge prove|prove-many|verify ..."
         )
     };
     if method == "merge" {
         return flat::recursion::run(rate, mode, file, rest);
     }
     if method == "flat" {
-        use_batch()?;
         let start = Instant::now();
         match (mode.as_str(), rest) {
             ("prove", [path]) => {
-                let batch: Batch = bincode::deserialize(&fs::read(file)?)?;
+                let batch: Batch = encoding.deserialize(&fs::read(file)?)?;
                 fs::write(path, flat::prove_at(&batch, rate)?)?;
             }
             ("prove-many", _) => {
@@ -161,13 +177,13 @@ fn main() -> Result<()> {
                 // verifies its proof before writing it.
                 let mut workspace = flat::Workspace::default();
                 for [input, output] in jobs {
-                    let batch: Batch = bincode::deserialize(&fs::read(input)?)?;
+                    let batch: Batch = encoding.deserialize(&fs::read(input)?)?;
                     let proof = flat::prove_with(&batch, rate, Some(&mut workspace))?;
                     fs::File::create_new(output)?.write_all(&proof)?;
                 }
             }
             ("verify", [path]) => {
-                let st: Statement = bincode::deserialize(&fs::read(file)?)?;
+                let st: Statement = encoding.deserialize(&fs::read(file)?)?;
                 let proof = fs::read(path)?;
                 let now = Instant::now();
                 flat::verify_at(&st, &proof, rate)?;
@@ -184,8 +200,16 @@ fn main() -> Result<()> {
         eprintln!("cold_s={:.4}", start.elapsed().as_secs_f64());
         return Ok(());
     }
+    #[cfg(feature = "vm-prototype")]
+    return vm_prototype(rate, method, mode, file, rest);
+    #[cfg(not(feature = "vm-prototype"))]
+    bail!("choose flat or merge")
+}
+
+#[cfg(feature = "vm-prototype")]
+fn vm_prototype(rate: usize, method: &str, mode: &str, file: &str, rest: &[String]) -> Result<()> {
     ensure!(rate == 1, "rate selection applies to flat and merge");
-    let gkr = match method.as_str() {
+    let gkr = match method {
         "gkr" => true,
         "direct" => false,
         _ => bail!("choose flat, direct or gkr"),
@@ -198,7 +222,7 @@ fn main() -> Result<()> {
         bail!("expected one proof path")
     };
     let start = Instant::now();
-    match mode.as_str() {
+    match mode {
         "prove" => {
             BaseProver::set_low_memory(false);
             BaseProver::init();

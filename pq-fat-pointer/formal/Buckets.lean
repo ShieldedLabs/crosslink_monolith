@@ -198,6 +198,41 @@ theorem nibble_lookup (v : Fin 16 → K) (zero : v 0 = 0) (w : I → K)
   · rw [sorted_product v zero _ _ h]
   · rw [key_symm, sorted_product v zero _ _ h, mul_comm (v (y i))]
 
+/-- The ARM64 histogram uses the byte itself as its index. -/
+def directKey (x y : Fin 16) : Fin 256 := ⟨x.val + 16 * y.val, by omega⟩
+
+/-- Fill both orders of a sorted product, leaving all zero factors at zero. -/
+def directTable (v : Fin 16 → K) (k : Fin 256) : K :=
+  let x : Fin 16 := ⟨k.val % 16, by omega⟩
+  let y : Fin 16 := ⟨k.val / 16, by omega⟩
+  if x = 0 ∨ y = 0 then 0 else v (min x y) * v (max x y)
+
+theorem direct_product (v : Fin 16 → K) (zero : v 0 = 0) (x y : Fin 16) :
+    directTable v (directKey x y) = v x * v y := by
+  have lo : (⟨(directKey x y).val % 16, by omega⟩ : Fin 16) = x := by
+    apply Fin.ext
+    simp only [directKey]
+    omega
+  have hi : (⟨(directKey x y).val / 16, by omega⟩ : Fin 16) = y := by
+    apply Fin.ext
+    simp only [directKey]
+    omega
+  simp only [directTable, lo, hi]
+  split
+  · rename_i e
+    rcases e with rfl | rfl <;> simp [zero]
+  · rcases le_total x y with le | le
+    · rw [min_eq_left le, max_eq_right le]
+    · rw [min_eq_right le, max_eq_left le, mul_comm]
+
+/-- Both layouts give the same sum for arbitrary weights and repeated keys. -/
+theorem direct_eq_compact (v : Fin 16 → K) (zero : v 0 = 0) (w : I → K)
+    (x y : I → Fin 16) :
+    lookup w (fun i => directKey (x i) (y i)) (directTable v) =
+      lookup w (fun i => productKey (x i) (y i)) (productTable v) := by
+  rw [nibble_lookup v zero, lookup_eq]
+  simp only [direct_product v zero]
+
 /-- Multiply each weight by the first input, then group the resulting
 values by each byte of the second input. The sum of the table dot
 products equals the direct weighted product, including repeated keys. -/
@@ -288,6 +323,12 @@ theorem packed_capacity (active : ℕ) (h : 513 ≤ active) :
     ((active + 255) / 256) * (11905 * 24) ≤ ((active + 63) / 64) * (10752 * 16) := by
   omega
 
+/-- Switching one round earlier fits the same buffer, even when the
+last field row has only one packed plane of active calls. -/
+theorem packed_capacity_arm64 (active : ℕ) (h : 513 ≤ active) :
+    ((active + 127) / 128) * (11905 * 24) ≤ ((active + 63) / 64) * (10752 * 16) := by
+  omega
+
 /-- Both scans can compute the three sums without knowing the next
 challenge. Interpolating after the challenge gives the same product
 as folding each gate's two inputs first. -/
@@ -325,8 +366,8 @@ theorem binary_round (two : (1 : K)+1 = 0) (a b x y w : I → K)
 /-- The three lookup keys denote the low nibble, high nibble and
 their bitwise XOR in both operands. In the binary field the third
 evaluation is the sum of the other two for each operand. -/
-theorem byte_round (two : (1 : K)+1 = 0)
-    (a b x y w : I → K) (lo hi mix : I → Fin 128) (table : Fin 128 → K)
+theorem byte_round {n : ℕ} (two : (1 : K)+1 = 0)
+    (a b x y w : I → K) (lo hi mix : I → Fin n) (table : Fin n → K)
     (low : ∀ i, table (lo i) = a i * x i)
     (high : ∀ i, table (hi i) = b i * y i)
     (mixed : ∀ i, table (mix i) = (a i+b i) * (x i+y i)) (t : K) :

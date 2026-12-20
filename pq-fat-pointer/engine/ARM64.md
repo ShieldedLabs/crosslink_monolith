@@ -1,4 +1,12 @@
-# Apple Silicon prover measurements
+# ARM64 prover measurements
+
+**Historical results.** See the [BLAKE3-only engine](BLAKE3.md) for current
+full-size results, methodology and commands. The timing and proof-format
+details below refer to earlier builds.
+
+See the [paired ARM64 runs](ARM64-PAIRED.md) for the comparison of
+`ed24bb3f` and `26086f97` on a physical Raspberry Pi 5 and on one virtual
+M1. The measurements below cover the initial Apple CPU and NEON changes.
 
 ## 1,024 BLINCS-128 signatures and 2-to-1 recursion
 

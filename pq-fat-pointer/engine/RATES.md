@@ -1,5 +1,10 @@
 # Flat and merge WHIR profiles
 
+**Historical results.** See the [BLAKE3-only engine](BLAKE3.md) for current
+full-size results, methodology and commands. The timing and proof-format
+details below refer to earlier builds. The v3 parent now uses the
+same selected profile as its children.
+
 The optional `--log-inv-rate N` flag precedes `flat` or `merge`. The
 caller must choose the same N from 1 through 4 when proving and verifying
 the children and parent. The child profile determines the leanVM WHIR

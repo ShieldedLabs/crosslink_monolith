@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after building in release mode. The binary accepts at most eight seats.
+# Run after cargo build --release --features vm-prototype. The binary accepts at most eight seats.
 set -euo pipefail
 cd "$(dirname "$0")"
 batch=${1:?path to a small fixture}

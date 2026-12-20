@@ -9,7 +9,7 @@ import tomllib
 # These are executables, not proof libraries. Keep the exclusion list explicit.
 scripts = {
     "Audit", "Blake3Vectors", "CheckCompression", "CheckWireMatrix", "EncodingVectors",
-    "FlatVectors", "UnrankVectors", "Vectors", "WotsVectors",
+    "FlatVectors", "MergeVectors", "UnrankVectors", "Vectors", "WotsVectors",
 }
 
 

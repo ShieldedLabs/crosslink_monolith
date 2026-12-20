@@ -1,7 +1,6 @@
 //! WOTS-MT advice. The guest reconstructs all four ranks and checks each
 //! thermometer digit before using it to control the 89 chain steps.
-use crate::Hints;
-use crate::calls::query as b3;
+use crate::calls::SignatureTrace;
 
 const BINOMIAL: [[u64; 24]; 64] = {
     let mut c = [[0; 24]; 64];
@@ -49,7 +48,7 @@ pub fn digits(mut digest: u128) -> [u8; 64] {
 }
 
 pub fn wots(
-    h: &mut Hints,
+    h: &mut impl SignatureTrace,
     key: [u32; 8],
     node: [u32; 4],
     base: u64,
@@ -60,44 +59,48 @@ pub fn wots(
         .into_iter()
         .rev()
         .fold(0u128, |n, w| (n << 32) | u128::from(w));
-    if h.keccak || crate::batch::active() {
-        let mut digits = Vec::with_capacity(18);
-        for (start, width) in [(0, 57usize), (57, 7), (64, 28), (92, 24), (116, 12)] {
-            let rank = (digest >> start) & ((1u128 << width) - 1);
-            for j in 0..width.div_ceil(8) {
-                digits.push(crate::cells::count(((rank >> (8 * j)) & 255u128) as usize));
-            }
-        }
-        h.cells("ranks", digits);
-    } else {
-        h.push("wbits", (0..128).map(|i| ((digest >> i) & 1) as u64));
-    }
     let ds = digits(digest);
-    if h.keccak || crate::batch::active() {
-        h.cells(
-            "kdigits",
-            ds.map(|d| crate::cells::count(d as usize)).to_vec(),
-        );
-    } else {
-        h.push(
-            "wdigits",
-            ds.into_iter()
-                .flat_map(|d| (0..4).map(move |i| u64::from(i < d))),
-        );
+    if let Some(h) = h.advice() {
+        if h.keccak || crate::batch::active() {
+            let mut digits = Vec::with_capacity(18);
+            for (start, width) in [(0, 57usize), (57, 7), (64, 28), (92, 24), (116, 12)] {
+                let rank = (digest >> start) & ((1u128 << width) - 1);
+                for j in 0..width.div_ceil(8) {
+                    digits.push(crate::cells::count(((rank >> (8 * j)) & 255u128) as usize));
+                }
+            }
+            h.cells("ranks", digits);
+        } else {
+            h.push("wbits", (0..128).map(|i| ((digest >> i) & 1) as u64));
+        }
+        if h.keccak || crate::batch::active() {
+            h.cells(
+                "kdigits",
+                ds.map(|d| crate::cells::count(d as usize)).to_vec(),
+            );
+        } else {
+            h.push(
+                "wdigits",
+                ds.into_iter()
+                    .flat_map(|d| (0..4).map(move |i| u64::from(i < d))),
+            );
+        }
     }
     let mut nodes = [[0u32; 4]; 64];
     for (c, d) in ds.into_iter().enumerate() {
         let mut x: [u32; 4] = core::array::from_fn(|j| {
             u32::from_le_bytes(sig[16 * c + 4 * j..][..4].try_into().unwrap())
         });
-        if !crate::batch::active() {
+        if let Some(h) = h.advice()
+            && !crate::batch::active()
+        {
             h.push("wsig", x.map(u64::from));
         }
         for step in 4 - u64::from(d)..4 {
             let mut block = [0; 16];
             block[..4].copy_from_slice(&x);
             let counter = base | ((c as u64) << 2) | step;
-            x.copy_from_slice(&b3(h, key, block, counter, 16, 27)[..4]);
+            x.copy_from_slice(&h.hash_block(key, block, counter, 16)[..4]);
         }
         nodes[c] = x;
     }
@@ -106,7 +109,7 @@ pub fn wots(
         for group in 0..groups {
             let block = core::array::from_fn(|i| nodes[4 * group + i / 4][i % 4]);
             let counter = pk_base | ((level as u64) << 4) | group as u64;
-            nodes[group].copy_from_slice(&b3(h, key, block, counter, 64, 27)[..4]);
+            nodes[group].copy_from_slice(&h.hash_block(key, block, counter, 64)[..4]);
         }
     }
     nodes[0]
@@ -115,6 +118,7 @@ pub fn wots(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Hints;
 
     #[test]
     fn verify_first_layer_in_vm() {

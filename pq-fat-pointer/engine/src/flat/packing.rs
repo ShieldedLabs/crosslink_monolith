@@ -5,7 +5,7 @@ use super::super::gkr::{prove_layer, read_layer};
 use super::*;
 use native_blake3::engine::Triple;
 
-fn coefficients(ctx: &Instance, opening: &verifier::BlakeOpening) -> (Vec<F>, Vec<F>) {
+fn coefficients(ctx: &impl Circuit, opening: &verifier::BlakeOpening) -> (Vec<F>, Vec<F>) {
     let point: Vec<F> = opening.point.iter().copied().map(from_scalar).collect();
     let mut low = point[..6].to_vec();
     low.extend(&point[8..8 + ctx.block_log()]);
@@ -22,7 +22,7 @@ type Lane = [F; 64];
 
 pub(super) fn prove(
     ps: &mut ProverState,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     opening: &verifier::BlakeOpening,
     rows: &engine::BlockRows,
 ) -> (pcs::RingSwitchOpen, Option<Vec<Lane>>) {
@@ -64,7 +64,7 @@ pub(super) fn prove(
 
 pub(super) fn verify(
     t: &mut Transcript<'_>,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     opening: &verifier::BlakeOpening,
 ) -> Result<(Vec<verifier::E>, Vec<verifier::E>)> {
     let (mut low, coeff) = coefficients(ctx, opening);
@@ -98,8 +98,6 @@ pub(super) fn verify(
 type WireRow = [[F; 8]; 4];
 
 fn wire_rows(rows: &[[u64; 64]], calls: &[F], lane_log: Option<usize>) -> Vec<WireRow> {
-    use primitives::field::{Prod8, mul_base_splat8};
-
     assert!(rows.len().is_multiple_of(3 << calls.len()));
     let boundary = lane_log.unwrap_or(calls.len());
     let weights = eq_table_serial(&calls[..boundary]);
@@ -108,28 +106,54 @@ fn wire_rows(rows: &[[u64; 64]], calls: &[F], lane_log: Option<usize>) -> Vec<Wi
     } else {
         &rows[..rows.len() / 3]
     };
-    data.par_chunks_exact(weights.len())
-        .map(|part| {
-            part.par_iter()
-                .zip_eq(&weights)
-                .with_min_len(128)
-                .fold(
-                    || [Prod8::ZERO; 4],
-                    |mut acc, (row, &w)| {
-                        let words: &[[F64; 8]] = primitives::cast_slice(&row[..32]);
-                        for (sum, x) in acc.iter_mut().zip(words) {
-                            *sum ^= mul_base_splat8(w, x);
-                        }
-                        acc
-                    },
-                )
-                .reduce(
-                    || [Prod8::ZERO; 4],
-                    |a, b| std::array::from_fn(|i| a[i] ^ b[i]),
-                )
-                .map(|v| v.reduce_lanes().to_array())
+    // Use a single parallel split. A nested parallel reduction would
+    // carry four unreduced SIMD accumulators per work-stealing frame.
+    // The tile divides a lane, so all partial rows use its own weights.
+    let tile = weights.len().min(
+        (data.len() / (4 * rayon::current_num_threads()))
+            .max(128)
+            .next_power_of_two(),
+    );
+    let mut partial: Vec<WireRow> = data
+        .par_chunks_exact(tile)
+        .enumerate()
+        .map(|(i, part)| {
+            let first = i * tile % weights.len();
+            wire_tile(part, &weights[first..first + tile])
         })
-        .collect()
+        .collect();
+    let pieces = weights.len() / tile;
+    if pieces > 1 {
+        let n = partial.len() / pieces;
+        for j in 0..n {
+            let mut combined = partial[j * pieces];
+            for row in &partial[j * pieces + 1..(j + 1) * pieces] {
+                for (sum, &value) in combined
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(row.as_flattened())
+                {
+                    *sum += value;
+                }
+            }
+            partial[j] = combined;
+        }
+        partial.truncate(n);
+    }
+    partial
+}
+
+#[inline(never)]
+fn wire_tile(rows: &[[u64; 64]], weights: &[F]) -> WireRow {
+    use primitives::field::{Prod8, mul_base_splat8};
+    let mut acc = [Prod8::ZERO; 4];
+    for (row, &w) in rows.iter().zip(weights) {
+        let words: &[[F64; 8]] = primitives::cast_slice(&row[..32]);
+        for (sum, x) in acc.iter_mut().zip(words) {
+            *sum ^= mul_base_splat8(w, x);
+        }
+    }
+    acc.map(|v| v.reduce_lanes().to_array())
 }
 
 // Only first-strip blocks are transmitted. WHIR also uses the other
@@ -166,7 +190,7 @@ pub fn wire_values(rows: &[[u64; 64]], low: &[F], lane_log: Option<usize>) -> (V
 
 pub(super) fn points(
     ps: &mut ProverState,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     rows: &[[u64; 64]],
     point: &[F],
 ) -> (Vec<pcs::StackClaim>, Vec<F>) {
@@ -202,7 +226,7 @@ pub(super) fn points(
 
 pub(super) fn verify_points(
     t: &mut Transcript<'_>,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     point: &[F],
     value: F,
 ) -> Result<Vec<(Vec<verifier::E>, verifier::E)>> {

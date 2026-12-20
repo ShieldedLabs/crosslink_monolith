@@ -1,31 +1,33 @@
 //! BLINCS-128 witness generation. Keep the order of compression queries and
 //! signature nodes synchronized with guest/blincs.py, including the initial
 //! hash of the vote identity and the complete 48-byte public key.
-use crate::{Hints, calls::query, wots::wots};
+use crate::{calls::SignatureTrace, wots::wots};
 
 type Node = [u32; 4];
 type Key = [u32; 8];
 
-fn read_node(h: &mut Hints, bytes: &[u8]) -> Node {
+fn read_node(h: &mut impl SignatureTrace, bytes: &[u8]) -> Node {
     let x = core::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap()));
-    if !crate::batch::active() {
+    if let Some(h) = h.advice()
+        && !crate::batch::active()
+    {
         h.push("bsig", x.map(u64::from));
     }
     x
 }
 
-fn hash(h: &mut Hints, key: Key, input: &[u32], counter: u64) -> Key {
+fn hash(h: &mut impl SignatureTrace, key: Key, input: &[u32], counter: u64) -> Key {
     let mut block = [0; 16];
     block[..input.len()].copy_from_slice(input);
-    query(h, key, block, counter, input.len() as u32 * 4, 27)
+    h.hash_block(key, block, counter, input.len() as u32 * 4)
 }
 
-fn compress_node(h: &mut Hints, key: Key, input: &[u32], counter: u64) -> Node {
+fn compress_node(h: &mut impl SignatureTrace, key: Key, input: &[u32], counter: u64) -> Node {
     hash(h, key, input, counter)[..4].try_into().unwrap()
 }
 
 fn climb(
-    h: &mut Hints,
+    h: &mut impl SignatureTrace,
     key: Key,
     mut node: Node,
     mut index: u64,
@@ -49,9 +51,16 @@ fn climb(
 
 /// Emit 561 compression queries and return the computed root. The guest
 /// compares the root with the last four words of the roster public key.
-pub fn verify_blincs(h: &mut Hints, pk: [u32; 12], identity: Key, sig: &[u8]) -> Node {
+pub fn verify_blincs(
+    h: &mut impl SignatureTrace,
+    pk: [u32; 12],
+    identity: Key,
+    sig: &[u8],
+) -> Node {
     assert_eq!(sig.len(), 6656);
-    if crate::batch::active() {
+    if let Some(h) = h.advice()
+        && crate::batch::active()
+    {
         h.cells("sig", crate::cells::pack_bytes(sig));
     }
     let key: Key = pk[..8].try_into().unwrap();
@@ -60,16 +69,18 @@ pub fn verify_blincs(h: &mut Hints, pk: [u32; 12], identity: Key, sig: &[u8]) ->
     let msg_key = hash(h, key, salt.as_flattened(), 1 << 54);
     let inner = hash(h, msg_key, &msg, 0);
     let digest = hash(h, key, &inner, 2 << 54);
-    h.push(
-        "bbits",
-        digest[..if h.keccak || crate::batch::active() {
-            8
-        } else {
-            7
-        }]
-            .iter()
-            .flat_map(|&word| (0..32).map(move |i| u64::from((word >> i) & 1))),
-    );
+    if let Some(h) = h.advice() {
+        h.push(
+            "bbits",
+            digest[..if h.keccak || crate::batch::active() {
+                8
+            } else {
+                7
+            }]
+                .iter()
+                .flat_map(|&word| (0..32).map(move |i| u64::from((word >> i) & 1))),
+        );
+    }
 
     // The first 176 bits select sixteen FORS leaves. The next 30 bits
     // select one hypertree path across layers of height 8, 8 and 14.

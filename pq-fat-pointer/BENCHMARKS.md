@@ -1,5 +1,9 @@
 # Measurements
 
+**Historical results.** See the [BLAKE3-only engine](engine/BLAKE3.md) for current
+full-size results, methodology and commands. The timing and proof-format
+details below refer to earlier builds.
+
 ## Single non-recursive proof for 1,024 BLINCS-128 signatures
 
 **All 10 flat proofs finished within 5 seconds**, including process startup,
@@ -32,7 +36,7 @@ for the [public statement](lean/tests/vectors/packed-1024.public).
 
 ## Recursive merge of two complete fat pointers
 
-Each [merge](engine/MERGE.md) checks the two input proofs and proves their
+Each [merge](https://github.com/ShieldedLabs/crosslink_monolith/blob/26086f97acc719ff3c36dc79ef7d9caba96d808e/pq-fat-pointer/engine/MERGE.md) checks the two input proofs and proves their
 WHIR openings in one leanVM execution. It covers 2,048 signatures across
 two votes. Parent proving ranged from 356.617 to 381.507 ms. Process wall
 time ranged from 0.43 to 0.47 s, including guest setup and self-verification.
@@ -62,7 +66,7 @@ verifier rejected both flat proofs against the other height. It rejected
 the parent with reversed or repeated public statements. The raw logs
 retain input and output SHA-256 hashes with normalized filenames.
 
-The [reproduction commands](engine/MERGE.md#reproduce-the-two-vote-benchmark)
+The [reproduction commands](https://github.com/ShieldedLabs/crosslink_monolith/blob/26086f97acc719ff3c36dc79ef7d9caba96d808e/pq-fat-pointer/engine/MERGE.md#reproduce-the-two-vote-benchmark)
 generate both signed inputs and run the same benchmarks. The
 [check log](measurements/checks-e6ab2dd0.txt) records the official Lean
 kernel replay and Rust agreement tests for this build. The

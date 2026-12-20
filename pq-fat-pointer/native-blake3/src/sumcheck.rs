@@ -204,6 +204,21 @@ fn row_slices<'a, T: Clone + Default + Send + Sync>(
     }
 }
 
+// Keep large local tables in the leaf worker, never in every level of
+// the parallel iterator's recursive splitter, including in LTO builds.
+#[inline(never)]
+fn plane_sums(bits: &[u64], mask: u64, pairs: &mut [Pair], weights: &[F]) -> PlaneSums {
+    let mut hist = Histograms::new();
+    for_each_wire(bits, mask, |i, g| {
+        debug_assert_eq!(g.x & g.y, g.z);
+        if i < CARRY_BITS {
+            pairs[i] = [g.x, g.y];
+            hist.add(g.x, g.y, weights[i]);
+        }
+    });
+    hist.finish()
+}
+
 fn planes(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
@@ -227,15 +242,7 @@ fn planes(
                 } else {
                     u64::MAX
                 };
-                let mut hist = Histograms::new();
-                for_each_wire(bits, mask, |i, g| {
-                    debug_assert_eq!(g.x & g.y, g.z);
-                    if i < CARRY_BITS {
-                        pairs[i] = [g.x, g.y];
-                        hist.add(g.x, g.y, weights[i]);
-                    }
-                });
-                hist.finish()
+                plane_sums(bits, mask, pairs, weights)
             },
         )
         .collect()
@@ -257,6 +264,24 @@ pub fn byte_tables(eq: &[F]) -> Vec<[F; 256]> {
         .collect()
 }
 
+// A direct index avoids a dependent byte load on AArch64. The five
+// 256-entry histograms take 30 KiB there. Other targets retain the
+// smaller table to fit their L1 data cache.
+const PRODUCT_BUCKETS: usize = if cfg!(target_arch = "aarch64") {
+    256
+} else {
+    128
+};
+
+#[inline(always)]
+fn product_index(key: u8) -> usize {
+    if PRODUCT_BUCKETS == 256 {
+        usize::from(key)
+    } else {
+        usize::from(PRODUCT_KEY[usize::from(key)] & 127)
+    }
+}
+
 // A pair containing zero contributes nothing. Multiplication commutes,
 // leaving 15*16/2 = 120 unordered nonzero pairs. Store row h at
 // h*(h-1)/2 + 1 through h*(h+1)/2. Reserve index 0 for all zero products.
@@ -276,12 +301,16 @@ const PRODUCT_KEY: [u8; 256] = {
     index
 };
 
-fn nibble_products(prefix: &[F]) -> [F; 128] {
+fn nibble_products(prefix: &[F]) -> [F; PRODUCT_BUCKETS] {
     let eval = &byte_tables(&eq_table_serial(&prefix[..2]))[0];
-    let mut table = [F::ZERO; 128];
+    let mut table = [F::ZERO; PRODUCT_BUCKETS];
     for h in 1..16 {
         for l in 1..=h {
-            table[usize::from(PRODUCT_KEY[16 * h + l])] = eval[l] * eval[h];
+            let product = eval[l] * eval[h];
+            table[product_index((16 * h + l) as u8)] = product;
+            if PRODUCT_BUCKETS == 256 {
+                table[16 * l + h] = product;
+            }
         }
     }
     table
@@ -299,13 +328,14 @@ fn bucket_sum<const N: usize>(buckets: &[Bucket; N], products: &[F; N]) -> F {
 // The first two keys multiply four-bit deltas for round two. In the
 // same 16 calls, the last three keys split the eight-bit deltas for
 // round three into two halves and their XOR. All use the same table.
+#[inline(never)]
 fn nibble_and_byte_sums(
     chunk: &[Pair],
     weights: &[F],
-    products: &[F; 128],
+    products: &[F; PRODUCT_BUCKETS],
     shift: usize,
 ) -> [F; 5] {
-    let mut buckets = [[Bucket::default(); 128]; 5];
+    let mut buckets = [[Bucket::default(); PRODUCT_BUCKETS]; 5];
     for (&[x, y], &w) in chunk.iter().zip(weights) {
         let x = x >> shift;
         let y = y >> shift;
@@ -316,7 +346,7 @@ fn nibble_and_byte_sums(
         let lo = (a & 15) | (b << 4);
         let hi = (a >> 4) | (b & 240);
         for (bucket, key) in buckets.iter_mut().zip([p, q, lo, hi, lo ^ hi]) {
-            bucket[usize::from(PRODUCT_KEY[usize::from(key)] & 127)].add(w);
+            bucket[product_index(key)].add(w);
         }
     }
     buckets.each_ref().map(|b| bucket_sum(b, products))
@@ -366,6 +396,7 @@ fn early_curvature(
 // left factor by the gate weight, then group the result by each byte
 // of the right factor. This replaces a second multiplication per gate
 // with one dot product per byte position for the entire stripe.
+#[inline(never)]
 fn packed_products<const N: usize>(
     gates: &[Pair],
     weights: &[F],
@@ -572,14 +603,19 @@ pub fn prove(
     .0)
 }
 
-pub(super) const DENSE_LOG: usize = 8;
+// On ARM64, build the field rows before the 128-call lookup. Save
+// openings at exactly the same transcript boundaries on every target.
+const DENSE_LOG: usize = if cfg!(target_arch = "aarch64") { 7 } else { 8 };
+const _: () = assert!(DENSE_LOG <= crate::engine::MIN_FOLD_LOG);
 
-// Every packed plane casts to a whole number of extension-field elements.
-// Two planes suffice for one dense row including its active-row selector.
+// Shared storage is only used for large traces (at least nine planes).
+// One dense row spans at least two planes except at the tail.
+// The worst ratio is five rows in nine planes, including the selectors.
 const PLANE_BYTES: usize = CARRY_BITS * size_of::<Pair>();
+const ROW_BYTES: usize = (USED_BITS + 1) * size_of::<F>();
 const _: () = assert!(align_of::<Pair>() >= align_of::<F>());
 const _: () = assert!(PLANE_BYTES.is_multiple_of(size_of::<F>()));
-const _: () = assert!(2 * PLANE_BYTES >= (USED_BITS + 1) * size_of::<F>());
+const _: () = assert!(DENSE_LOG >= 7 && 9 * PLANE_BYTES >= 5 * ROW_BYTES);
 
 // Each column byte holds one witness bit from eight consecutive calls.
 // leanVM folds all 64 bits of a word against the same equality weights.
@@ -591,24 +627,35 @@ fn dense_row_builder(
     const CHUNKS: usize = (1 << DENSE_LOG) / 8;
     assert_eq!(eq.len(), 1 << DENSE_LOG);
     let fold = primitives::bit_fold::BitFold::new(&eq);
+    // Thousands of rows are already distributed by dense_step. For
+    // short traces, also divide a single row between idle workers.
+    let split_row = active.div_ceil(2 << DENSE_LOG) < rayon::current_num_threads() * 4;
     move |idx, out| {
         let base = idx * eq.len();
         let n = (active - base).min(eq.len());
-        out[..USED_BITS]
-            .par_chunks_exact_mut(64)
-            .enumerate()
-            .with_min_len(8)
-            .for_each(|(word, dst)| {
-                let mut cols = [[0u8; 64]; CHUNKS];
-                for (k, col) in cols[..n.div_ceil(8)].iter_mut().enumerate() {
-                    let mut input = [0u8; 64];
-                    for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                        *a = read(base + 8 * k + lane, word).to_le_bytes();
-                    }
-                    primitives::bits::bit_transpose_64bytes(&input, col);
+        let column = |(word, dst): (usize, &mut [F])| {
+            let mut cols = [[0u8; 64]; CHUNKS];
+            for (k, col) in cols[..n.div_ceil(8)].iter_mut().enumerate() {
+                let mut input = [0u8; 64];
+                for (lane, a) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                    *a = read(base + 8 * k + lane, word).to_le_bytes();
                 }
-                fold.fold_columns(&cols, dst.try_into().unwrap());
-            });
+                primitives::bits::bit_transpose_64bytes(&input, col);
+            }
+            fold.fold_columns(&cols, dst.try_into().unwrap());
+        };
+        if split_row {
+            out[..USED_BITS]
+                .par_chunks_exact_mut(64)
+                .enumerate()
+                .with_min_len(8)
+                .for_each(column);
+        } else {
+            out[..USED_BITS]
+                .chunks_exact_mut(64)
+                .enumerate()
+                .for_each(column);
+        }
         out[USED_BITS] = eq[..n].iter().copied().sum();
     }
 }
@@ -866,11 +913,16 @@ mod tests {
 
     #[test]
     fn packed_planes_fit_dense_rows_for_all_block_traces() {
-        // The public block API accepts ceil(log2(active)) in 10..=20.
+        // Shorter traces allocate the two sets of rows independently.
         for active in 513usize..=1 << 20 {
             let planes = active.div_ceil(64);
-            let rows = active.div_ceil(1 << DENSE_LOG);
-            assert!(planes >= 2 * rows, "active={active}");
+            for log in [7, 8] {
+                let rows = active.div_ceil(1 << log);
+                assert!(
+                    planes * PLANE_BYTES >= rows * ROW_BYTES,
+                    "active={active} log={log}"
+                );
+            }
         }
     }
 
@@ -1100,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_nibble_table_covers_both_orders_and_zero() {
+    fn nibble_table_covers_both_orders_and_zero() {
         let mut seen = [false; 128];
         let point = [F::new(1, 31, 47), F::new(3, 91, 11)];
         let weights = eq_table_serial(&point);
@@ -1116,7 +1168,7 @@ mod tests {
                 let key = usize::from(PRODUCT_KEY[a + 16 * b]);
                 assert_eq!(key, usize::from(PRODUCT_KEY[b + 16 * a]));
                 assert_eq!(key == 0, a == 0 || b == 0);
-                assert_eq!(table[key], eval(a) * eval(b));
+                assert_eq!(table[product_index((a + 16 * b) as u8)], eval(a) * eval(b));
                 seen[key] = true;
             }
         }

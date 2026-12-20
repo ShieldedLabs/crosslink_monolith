@@ -7,7 +7,7 @@ defaultTargets = [
   "Unrank", "Buckets", "GroupedWiring", "Compression", "LinearWires", "HashRounds",
   "HashSelector", "HashLayers", "FieldWires", "HashBinding", "HashProtocol",
   "HashSoundness", "HashPacking", "HashLayout", "HashContinuation", "HashStack", "RingMap",
-  "RingBatch", "HashOpening", "RingStack",
+  "RingBatch", "HashOpening", "RingStack", "MergeAuth",
 ]
 
 [leanOptions]
@@ -132,3 +132,6 @@ name = "Buckets"
 
 [[lean_lib]]
 name = "GroupedWiring"
+
+[[lean_lib]]
+name = "MergeAuth"

@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+# Historical eight-seat guest experiment. The default CLI only has flat and merge.
+vm-prototype = []
+
 [dependencies]
+proof-hash = { package = "crosslink-proof-hash", path = "proof-hash" }
 crosslink-lean = { path = "../lean" }
 native-blake3 = { path = "../native-blake3" }
 pq-statement = { path = "../statement" }
@@ -18,7 +23,6 @@ fiat_shamir_prover = { path = "upstream/crates/prover/fiat_shamir_prover" }
 verifier = { path = "upstream/crates/verifier" }
 isa = { path = "upstream/crates/isa" }
 zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
-keccak256 = { path = "upstream/crates/keccak256" }
 
 [patch."https://github.com/leanEthereum/leanVM.git"]
 lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
@@ -33,3 +37,9 @@ dispatch = { path = "upstream/crates/dispatch" }
 
 [dev-dependencies]
 pq-blincs = { path = "../blincs", features = ["fixtures"] }
+
+# Opt in for benchmark and deployment builds. Keep normal release builds fast to compile.
+[profile.release-lto]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

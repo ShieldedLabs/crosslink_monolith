@@ -2,9 +2,12 @@
 //! packed I/O words. Only the final random point touches WHIR.
 use super::*;
 use primitives::field::{F192Unreduced as Acc, mul4};
-use wiring::{CALLS, GROUPS, GroupedRow, IO, Row};
+use wiring::{CALLS, GroupedRow, IO, Row};
 
-const ZERO: GroupedRow = [[F::ZERO; GROUPS]; 2];
+type Pair<const N: usize> = [[F; N]; 2];
+
+#[cfg(test)]
+const ZERO: GroupedRow = [[F::ZERO; wiring::GROUPS]; 2];
 
 #[derive(Clone, Copy)]
 enum Fold {
@@ -26,9 +29,9 @@ fn normalize(t: F, scale: &mut F) -> Fold {
 }
 
 #[inline]
-fn combine(a: &mut GroupedRow, b: Option<&GroupedRow>, fold: Fold) {
+fn combine<const N: usize>(a: &mut Pair<N>, b: Option<&Pair<N>>, fold: Fold) {
     let Fold::Add(q) = fold else {
-        *a = b.copied().unwrap_or(ZERO);
+        *a = b.copied().unwrap_or([[F::ZERO; N]; 2]);
         return;
     };
     // Nothing to write for a zero-padded upper row.
@@ -47,9 +50,9 @@ fn combine(a: &mut GroupedRow, b: Option<&GroupedRow>, fold: Fold) {
 }
 
 #[inline]
-fn coeff([w, x]: &GroupedRow, high: Option<&GroupedRow>) -> (F, F) {
+fn coeff<const N: usize>([w, x]: &Pair<N>, high: Option<&Pair<N>>) -> (F, F) {
     let mut s = Acc::ZERO;
-    for j in 0..GROUPS {
+    for j in 0..N {
         s ^= w[j].mul_unreduced(x[j]);
     }
     let s = s.reduce();
@@ -58,7 +61,7 @@ fn coeff([w, x]: &GroupedRow, high: Option<&GroupedRow>) -> (F, F) {
         return (s, s);
     };
     let mut d = Acc::ZERO;
-    for j in 0..GROUPS {
+    for j in 0..N {
         d ^= (w[j] + v[j]).mul_unreduced(x[j] + y[j]);
     }
     (s, d.reduce())
@@ -103,6 +106,16 @@ pub(super) fn prove(
             wiring::group(part, &rand[start..], &columns, ctx.key, p, &rows[start..]);
         });
     drop(rand);
+    prove_dot(ps, log, table)
+}
+
+/// Sumcheck over call rows. Both circuits commit the same I/O layout,
+/// though signature wiring groups columns with identical coefficients.
+pub(super) fn prove_dot<const N: usize>(
+    ps: &mut ProverState,
+    log: usize,
+    table: &mut [Pair<N>],
+) -> Vec<F> {
     let mut point = Vec::with_capacity(log);
     let mut width = 1 << (log - 1);
     let (lo, hi) = table.split_at(width);
@@ -148,6 +161,16 @@ pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
     let log = ctx.log();
     let rand = samples(t, log);
     let columns: Row = samples(t, IO).try_into().unwrap();
+    verify_dot(t, log, |point| {
+        wiring::evaluate(&ctx.paths, &rand, point, &columns, ctx.key)
+    })
+}
+
+pub(super) fn verify_dot(
+    t: &mut Transcript<'_>,
+    log: usize,
+    evaluate: impl FnOnce(&[F]) -> Result<(F, Row)>,
+) -> Result<(Vec<F>, F)> {
     let mut rounds = Vec::new();
     for _ in 0..log {
         rounds.push((
@@ -157,12 +180,12 @@ pub fn verify(t: &mut Transcript<'_>, ctx: &Instance) -> Result<(Vec<F>, F)> {
         ));
     }
     let point: Vec<_> = rounds.iter().rev().map(|r| r.2).collect();
-    let (constant, w) = wiring::evaluate(&ctx.paths, &rand, &point, &columns, ctx.key)?;
+    let (constant, w) = evaluate(&point)?;
     let claim = rounds
         .into_iter()
         .fold(constant, |s, (a, c, t)| a + t * (s + c + t * c));
     let last: Vec<_> = t.next_scalars(32)?.into_iter().map(from_scalar).collect();
-    ensure!(claim == dot(&w, &last[..IO]), "signature wiring failed");
+    ensure!(claim == dot(&w, &last[..IO]), "packed wiring failed");
     let mut low = samples(t, 5);
     let value = dot(&eq_table_serial(&low), &last);
     low.resize(8, F::ZERO);
@@ -176,7 +199,7 @@ mod tests {
 
     #[test]
     fn scaled_folds_include_zero_one_and_missing_rows() {
-        let row = |x| {
+        let row = |x| -> GroupedRow {
             std::array::from_fn(|i| {
                 std::array::from_fn(|j| F::new(x + i as u64, j as u64 + 1, x + j as u64))
             })

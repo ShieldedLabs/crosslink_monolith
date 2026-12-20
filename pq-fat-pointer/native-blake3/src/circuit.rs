@@ -212,6 +212,9 @@ pub(crate) fn for_each_wire<T: Bit>(values: &[T], one: T, emit: impl FnMut(usize
 
 // Read one coordinate at a time so the dense sumcheck can supply the
 // difference of two witnesses without materializing another field row.
+// The field-valued state and message arrays are tens of KiB. Keep one
+// copy per active leaf computation, outside the recursive Rayon frames.
+#[inline(never)]
 pub(crate) fn for_each_wire_at<T: Bit>(
     read: impl Fn(usize) -> T,
     one: T,

@@ -64,7 +64,7 @@ def main():
             if flat:
                 records = [metrics(line) for line in log.splitlines() if "hash_s=" in line]
             else:
-                records = [metrics(part) for part in log.split("program=")[1:]]
+                records = [metrics(part) for part in re.split(r"(?=^setup_ms=)", log, flags=re.M)[1:]]
             require(len(records) == len(orders), log)
             for j, (proof, order, record) in enumerate(zip(proofs, orders, records), 1):
                 if flat:
@@ -101,7 +101,7 @@ def main():
             if kind == "flat":
                 fields = "signatures calls words bytes prep_s commit_s hash_s links_s open_s prove_s verify_ms"
             else:
-                fields = "children mu bytes setup_ms prep_ms vm_ms prove_ms merge_with_check_ms verify_ms"
+                fields = "children mu bytes setup_ms prep_ms auth_ms prove_ms merge_with_check_ms verify_ms"
             fields = fields.split()
             with (out / f"{kind}.csv").open("w", newline="") as csvfile:
                 writer = csv.DictWriter(csvfile, (common.split() + fields), lineterminator="\n")

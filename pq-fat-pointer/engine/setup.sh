@@ -16,18 +16,32 @@ if [[ $(git -C upstream rev-parse HEAD) != "$rev" ]]; then
     echo "Unexpected leanVM revision in engine/upstream" >&2
     exit 1
 fi
-# flat.patch touches context lines in leanvm.patch. Check it first.
-if ! git -C upstream apply --reverse --check ../flat.patch 2>/dev/null; then
-    if ! git -C upstream apply --reverse --check ../leanvm.patch 2>/dev/null; then
-        git -C upstream apply --check ../leanvm.patch
-        git -C upstream apply ../leanvm.patch
+patch_applied() {
+    git -C upstream apply --reverse --check "../$1" 2>/dev/null
+}
+
+apply_once() {
+    if ! patch_applied "$1"; then
+        git -C upstream apply --check "../$1"
+        git -C upstream apply "../$1"
     fi
-    git -C upstream apply --check ../flat.patch
-    git -C upstream apply ../flat.patch
+}
+
+# In each pair the second patch changes context in the first. Check
+# the second first so both fresh and previously patched trees work.
+if ! patch_applied blake3-whir.patch; then
+    if ! patch_applied flat.patch; then
+        apply_once leanvm.patch
+        apply_once flat.patch
+    fi
+    apply_once recursion.patch
 fi
-for patch in recursion.patch whir.patch whir-prefault.patch whir-lanes.patch vm-pages.patch arm-bitfold.patch; do
-    if ! git -C upstream apply --reverse --check "../$patch" 2>/dev/null; then
-        git -C upstream apply --check "../$patch"
-        git -C upstream apply "../$patch"
-    fi
+if ! patch_applied arm-whir.patch; then
+    apply_once whir.patch
+    apply_once arm-whir.patch
+fi
+for patch in whir-prefault.patch whir-lanes.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
+    apply_once "$patch"
 done
+# Also accepts an existing checkout with the mixed-hash patches.
+apply_once blake3-whir.patch

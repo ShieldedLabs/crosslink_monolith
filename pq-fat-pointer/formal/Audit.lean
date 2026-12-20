@@ -26,6 +26,7 @@ import RingMap
 import RingBatch
 import HashOpening
 import RingStack
+import MergeAuth
 import Security
 import Encoding
 import WhirRows
@@ -44,7 +45,7 @@ run_cmd do
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
     `Unrank, `Buckets, `GroupedWiring, `Compression, `LinearWires, `HashRounds, `HashSelector,
     `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness, `HashPacking, `HashLayout,
-    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack]
+    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack, `MergeAuth]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

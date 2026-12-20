@@ -41,7 +41,7 @@ enum Ring {
 type Lane = [F192; 64];
 
 fn domain() -> Digest {
-    Digest(keccak256::hash(b"Crosslink synthetic WHIR geometry v1"))
+    Digest(proof_hash::label(b"Crosslink synthetic WHIR geometry v3"))
 }
 
 fn message(with_trace: bool) -> Vec<F64> {

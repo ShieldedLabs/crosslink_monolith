@@ -4,10 +4,11 @@ import argparse
 import csv
 import pathlib
 import re
-import resource
 import subprocess
 import sys
 import tempfile
+
+from bench_resources import limit_address_space
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("first", help="path prefix for .batch and .public files")
@@ -16,10 +17,7 @@ parser.add_argument("--passes", type=int, default=7)
 parser.add_argument("--reference", help="optional original engine executable")
 parser.add_argument("--engine", default="target/release/crosslink-engine")
 args = parser.parse_args()
-limit = 8 * 1024**3
-soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-if soft == resource.RLIM_INFINITY or soft > limit:
-    resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+limit_address_space()
 
 
 def execute(command, *params):
@@ -58,7 +56,7 @@ def trial(directory, name, command, index):
         *[c["signatures"] for c in children],
         *[round(1000 * float(c["prove_s"]), 3) for c in children],
         *[c["links_s"] for c in children],
-        parent["cycles"], parent["committed"], parent["prep_ms"],
+        parent["calls"], parent["auth_ms"], parent["prep_ms"],
         parent["prove_ms"], parent["merge_with_check_ms"],
         parent["cold_ms"], verified["bytes"], verified["verify_ms"],
     ]
@@ -69,7 +67,7 @@ if args.reference:
     commands.insert(0, ("reference", [args.reference]))
 writer = csv.writer(sys.stdout, lineterminator="\n")
 writer.writerow(["pass", "log_inv_rate", "n1", "n2", "flat1_ms", "flat2_ms",
-                 "links1_s", "links2_s", "cycles", "committed_words", "prep_ms",
+                 "links1_s", "links2_s", "calls", "auth_ms", "prep_ms",
                  "prove_ms", "checked_ms", "cold_ms", "bytes", "verify_ms"])
 with tempfile.TemporaryDirectory() as tmp:
     for iteration in range(1, args.passes + 1):

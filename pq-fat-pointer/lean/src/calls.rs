@@ -54,6 +54,57 @@ impl Call {
     }
 }
 
+/// The signature schedule is shared by the native prover and historical
+/// VM experiments. Only VM witnesses record lookup indices and bit hints.
+pub(crate) trait SignatureTrace {
+    fn advice(&mut self) -> Option<&mut Hints>;
+    fn hash_block(&mut self, key: [u32; 8], block: [u32; 16], counter: u64, n: u32) -> [u32; 8];
+}
+
+impl SignatureTrace for Hints {
+    fn advice(&mut self) -> Option<&mut Hints> {
+        Some(self)
+    }
+
+    fn hash_block(&mut self, key: [u32; 8], block: [u32; 16], counter: u64, n: u32) -> [u32; 8] {
+        query(self, key, block, counter, n, 27)
+    }
+}
+
+impl SignatureTrace for Vec<native_blake3::Call> {
+    fn advice(&mut self) -> Option<&mut Hints> {
+        None
+    }
+
+    fn hash_block(&mut self, key: [u32; 8], block: [u32; 16], counter: u64, n: u32) -> [u32; 8] {
+        // BLINCS reads the first 32 bytes of XOF block 'counter' of a
+        // keyed, single-block input. START | END | ROOT | KEYED_HASH.
+        const FLAGS: u8 = 27;
+        debug_assert!(n <= 64 && block[(n as usize).div_ceil(4)..].iter().all(|&w| w == 0));
+        let mut answer = key;
+        let bytes = block.map(u32::to_le_bytes);
+        blake3::platform::Platform::detect().compress_in_place(
+            &mut answer,
+            bytes.as_flattened().first_chunk().unwrap(),
+            n as u8,
+            counter,
+            FLAGS,
+        );
+        self.push(
+            Call {
+                key,
+                block,
+                counter,
+                n,
+                flags: FLAGS.into(),
+                answer,
+            }
+            .words(),
+        );
+        answer
+    }
+}
+
 pub(crate) fn query(
     h: &mut Hints,
     key: [u32; 8],
@@ -92,15 +143,11 @@ pub(crate) fn query(
         flags,
         answer,
     };
-    if let Some(trace) = &mut h.flat_calls {
-        trace.push(call.words());
-    } else {
-        if !crate::packed::active() {
-            h.push("answer", answer.map(u64::from));
-        }
-        h.cells("idx", vec![cells::count(h.calls.len())]);
-        h.calls.push(call);
+    if !crate::packed::active() {
+        h.push("answer", answer.map(u64::from));
     }
+    h.cells("idx", vec![cells::count(h.calls.len())]);
+    h.calls.push(call);
     answer
 }
 pub(crate) fn groups(h: &mut Hints, identity: Hash, end: usize) -> Vec<(Claim, Vec<Call>)> {
