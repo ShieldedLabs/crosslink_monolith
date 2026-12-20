@@ -4,7 +4,7 @@ The [default Rust engine](engine/README.md) proves a BLINCS-128 quorum
 on one vote, or merges several proven votes into one certificate. It uses
 standard BLAKE3 for signatures, the roster, commitments and the proof
 transcript. It reuses leanVM's binary-field and WHIR machinery with a
-specialized circuit. See [paired full-size benchmarks](engine/BLAKE3.md)
+specialized circuit. See [paired full-size benchmarks](engine/PROVING.md)
 for timing, memory, proof sizes and reproducible inputs on Linux and macOS.
 
 * [Flat](engine/FLAT.md) takes up to 1,024 signatures and emits one

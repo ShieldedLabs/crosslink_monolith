@@ -5,7 +5,9 @@ BLAKE3 throughout the proof protocol. Both machines passed the release
 criteria. Median 1,024-signature proving time had to fall by at least 5%
 on **each** host and the median merge time could not increase on either.
 
-## Paired results
+See [current proving measurements](PROVING.md) for subsequent optimizations.
+
+## Paired results for the v3 rollout
 
 Each cell is the median of 12 independent processes on the same machine.
 One flat proof covers 1,024 signatures on a precommit. A 2-to-1 merge
