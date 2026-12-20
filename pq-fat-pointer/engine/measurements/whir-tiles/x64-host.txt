@@ -1,0 +1,17 @@
+RUST_MIN_STACK=8388608
+Linux x86_64
+Architecture:                            x86_64
+CPU(s):                                  16
+Model name:                              13th Gen Intel(R) Core(TM) i7-13700HX
+Hypervisor vendor:                       KVM
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: x86_64-unknown-linux-gnu
+release: 1.99.1
+LLVM version: 23.1.1
+03fed600e0913118841b38130c470fbd8581a7ca
+0c65eb3afa68e4a5d988b298d304e2aee5dbb1cd
+e0da53196558877096d5aa7c2ad49497f34ba43142c6b1a8e525e04eca42db91  reference
+8ea62dfe36062304f1962cab9a55ebc4f428da4d48f84d273fef3f4242b81fe3  blake3

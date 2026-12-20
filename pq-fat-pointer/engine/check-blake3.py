@@ -76,16 +76,27 @@ def check_swapped(root, manifests):
     return extra
 
 
+def paired_change(before, after):
+    """Median of the changes within individual trials, in percent."""
+    ratios = [y / x for x, y in zip(before, after, strict=True)]
+    return 100 * (1 - median(ratios))
+
+
 def check_confirmation(file, digest):
     """Check the separate 80-pair merge screen without pooling it into the suite."""
     with file.open(newline="") as f:
         rows = list(csv.DictReader(f))
     require(len(rows) == 160, f"{file}: expected 80 complete pairs")
-    times = {name: [] for name in ("reference4", "refs5")}
+    # The original confirmation kept the two local executable names.
+    # Later captures label the binaries as in the primary series.
+    names = ("reference4", "refs5") if rows[0]["build"] == "reference4" else (
+        "reference", "blake3"
+    )
+    times = {name: [] for name in names}
     for idx, row in enumerate(rows):
         trial, order = divmod(idx, 2)
         first = trial % 4 in (0, 3)
-        name = "reference4" if first == (order == 0) else "refs5"
+        name = names[0 if first == (order == 0) else 1]
         where = f"{file}:{idx+2}"
         require((row["trial"], row["order"], row["build"]) == (str(trial), str(order), name),
                 f"{where}: wrong pair")
@@ -97,7 +108,8 @@ def check_confirmation(file, digest):
     old, new = times.values()
     wins = sum(y < x for x, y in zip(old, new, strict=True))
     print("x64 separate merge confirmation in ms", median(old), median(new),
-          f"saved {100 * (1 - median(new) / median(old)):.2f}%, faster in {wins}/80 pairs")
+          f"saved {100 * (1 - median(new) / median(old)):.2f}%, faster in {wins}/80 pairs",
+          f"median paired reduction {paired_change(old, new):.2f}%")
 
 
 def main():
@@ -158,6 +170,8 @@ def main():
                 status = "PASS  " if ok else "FAIL  "
             print(f"{status}time saved {100 * (1 - after / before):.2f}%"
                   f"  strictly faster in {wins}/{len(times[baseline])} pairs")
+            if args.paired:
+                print(f"median paired reduction {paired_change(times[baseline], times['blake3']):.2f}%")
     if not passed:
         raise SystemExit("Qualification failed")
 
