@@ -8,7 +8,7 @@ import unittest
 from .__main__ import check, delta, preserve_history, write
 from .build import catalog, modules, original_declarations, packets
 from .core import closure, digest
-from .capture import completed_inputs, patched_tree
+from .capture import completed_inputs, patched_tree, reference, sha
 
 # Synthetic inputs only. These examples are never published by the driver.
 SRC = "3" * 40
@@ -271,6 +271,29 @@ class Register(unittest.TestCase):
 
 
 class PatchedCheckout(unittest.TestCase):
+    def test_rust_comparison_includes_external_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "pq-fat-pointer"
+            config = project / "blincs/reference/Cargo.toml"
+            config.parent.mkdir(parents=True)
+            path = "crosslink_zkp_epoch/src/blincs.rs"
+            file = Path(tmp) / path
+            config.write_text('[lib]\npath = "../../../' + path + '"\n')
+            base = {"blincs_reference": path, "blincs_reference_sha256": ""}
+            with self.assertRaisesRegex(ValueError, "Check out"):
+                reference(project, base)
+            file.parent.mkdir(parents=True)
+            file.write_text("original comparison code")
+            base["blincs_reference_sha256"] = sha(file)
+            self.assertEqual(("../" + path, sha(file)), reference(project, base))
+            file.write_text("different comparison code")
+            with self.assertRaisesRegex(ValueError, "baseline"):
+                reference(project, base)
+            config.write_text('[lib]\npath = "other.rs"\n')
+            (config.parent / "other.rs").write_text("original comparison code")
+            with self.assertRaisesRegex(ValueError, "different BLINCS"):
+                reference(project, base)
+
     def test_initial_and_final_inputs_required(self):
         with tempfile.TemporaryDirectory() as tmp:
             work, state = Path(tmp), {"ok": 1}

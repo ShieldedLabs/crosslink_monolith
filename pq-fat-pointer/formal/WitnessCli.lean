@@ -1,59 +1,23 @@
-import FlatTrace
+import DisclosedVote
 
 /-!
-Test adapter for the pinned Rust fixture files, never the certificate verifier.
-Given a public statement and the actual signatures, check the witness directly.
-The bincode batch reader and file I/O are outside the correspondence theorem.
+Adapter for public files containing the signatures themselves. The Lean
+theorem Disclosed.checkArrays_iff covers decoding and the decision after
+the host reads two byte arrays. The optional trace comparison and file I/O
+are test instrumentation. This entry point never checks a compact proof.
 -/
 
 open FlatSpec
 
-private structure FixtureRow where
-  member : Member
-  signature : Option Signature
-
-private def octetsAt (data : ByteArray) (pos len : Nat) : Option (Octets len) := do
-  let chunk := (data.extract pos (pos+len)).toList
-  if h : chunk.length = len then some ⟨chunk, h⟩ else none
-
-private def sizeAt (data : ByteArray) (pos : Nat) : Option Nat := do
-  return RosterSpec.le (← octetsAt data pos 8).val
-
-private def parse (s : Statement) (data : ByteArray) : Option (Witness s) := do
-  guard (s.seats.val ≤ 1024)
-  guard ((data.extract 0 206).toList = s.encode.take 206)
-  guard ((← sizeAt data 206) = s.seats.val)
-  let mut cursor := 214
-  let mut rows : Array FixtureRow := #[]
-  for _ in [0 : s.seats.val] do
-    guard ((← sizeAt data cursor) = 48)
-    let member := memberWire.symm (← octetsAt data (cursor+8) 52)
-    let present ← data[cursor+60]?
-    cursor := cursor + 61
-    if present == 1 then
-      guard ((← sizeAt data cursor) = 6656)
-      let sig ← octetsAt data (cursor+8) 6656
-      cursor := cursor + 6664
-      rows := rows.push ⟨member, some sig⟩
-    else
-      guard (present == 0)
-      rows := rows.push ⟨member, none⟩
-  guard (cursor = data.size)
-  if h : rows.size = s.seats.val then
-    let row := fun i : Fin s.seats.val => rows[i.val]'(h.symm ▸ i.isLt)
-    return ⟨fun i => (row i).member, fun i => (row i).signature⟩
-  else none
-
 private def testPair (statement batch : ByteArray) (trace : Bool) : IO (Bool × Bool) := do
-  let some s := decodeStatement statement.toList | return (false, false)
-  let some w := parse s batch | return (false, false)
-  let valid := checkWitness s w
-  -- Exercise the independent compression plan on small decoded cases.
-  -- Both full fixtures still run every raw signature verification.
-  if trace && s.seats.val ≤ 8 then
-    if (FlatTrace.program s w).eval != valid then
-      throw (IO.userError "disclosed computation disagrees with direct verification")
-    return (valid, true)
+  let valid := Disclosed.checkArrays statement batch
+  -- The largest eight-position batch contains 214 + 8 * 6725 bytes.
+  if trace && statement.size == 238 && batch.size ≤ 54014 then
+    if let some ⟨s, w⟩ := Disclosed.decode statement.data.toList batch.data.toList then
+      if s.seats.val ≤ 8 then
+        if (FlatTrace.program s w).eval != valid then
+          throw (IO.userError "disclosed computation disagrees with direct verification")
+        return (valid, true)
   return (valid, false)
 
 private def runPairs (trace : Bool) : List String → IO Unit

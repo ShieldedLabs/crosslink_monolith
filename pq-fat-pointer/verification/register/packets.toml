@@ -13,7 +13,7 @@ model = "The adversary, auxiliary inputs, allowed hash access, oracle implementa
 quantum = "The quantum model permits coherent hash queries and quantum auxiliary state within independently justified bounds. Signing and proving requests exchange classical bytes. Any extraction theorem must justify its operations on quantum state."
 extraction = "Trust rustc to lower the source to MIR, Charon to produce LLBC and Aeneas to translate LLBC to Lean with loop conversion. The model depends on the specified slice and integer semantics. Native code generation, hardware, file adapters and the deployed verifier are outside this proof."
 machine = "The pilot assumes valid immutable borrowed slices with lengths representable by 64-bit usize and takes no configuration. The proposed full verifier takes readable caller-owned buffers and a resolved configuration with a separate slice limit of 2^63 minus one. OS failure and host resource exhaustion remain external."
-testing = "Test keys and signed fixtures are deterministic public data. The batch reader, bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
+testing = "Test keys and signed fixtures are deterministic public data. The Lean batch decision begins at two byte arrays. The Rust bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
 
 [packet.SEC-01]
 title = "Honest generation and completeness"
@@ -169,6 +169,17 @@ limit = "Of the vote fields, only height eligibility and the precommit bit affec
 roots = ["FlatSpec.decode_admission", "RosterSpec.Admits", "FlatSpec.admission_unchanged", "FlatSpec.admits_iff", "FlatSpec.roster_unique", "FlatSpec.ValidFatPointer.admits", "Admission.typed", "FlatSpec.count_eq", "FlatSpec.signed_eq", "FlatSpec.total_eq", "RustPilot.prefix_len_bounds"]
 trust = ["machine", "extraction"]
 
+[packet.ENC-03]
+title = "From signed files to a valid vote"
+area = "Encoding"
+formal = "proved"
+implementation = "fixtures"
+question = "Does the Lean checker accept exactly the byte pairs encoding a public statement and its valid disclosed witness?"
+meaning = "Every accepting pair decodes to one statement and one witness, with no trailing bytes. Exactly one disclosed BLAKE3 row sequence then works for that witness. The existence of an accepted batch is equivalent to application truth. A fully signed 1,024-member batch uses 6,886,614 bytes plus the separate 238-byte statement."
+limit = "These are public test files containing the raw signatures. The theorem starts at the two Lean byte arrays. File I/O, Rust bincode and compact proof checking remain outside it. The public statement alone need not determine a unique witness."
+roots = ["FlatSpec.Disclosed.checkArrays_iff", "FlatSpec.Disclosed.checkArrays", "FlatSpec.Disclosed.check", "FlatSpec.Disclosed.check_iff", "FlatSpec.Disclosed.decode_exact", "FlatSpec.Disclosed.batch_bytes", "FlatSpec.Disclosed.header", "FlatSpec.Disclosed.row_bytes", "FlatSpec.Disclosed.batch_length", "FlatSpec.Disclosed.no_suffix", "FlatSpec.Disclosed.unique_iff", "FlatSpec.Disclosed.exists_iff", "FlatSpec.Disclosed.trace_iff", "FlatSpec.Disclosed.full_nonempty", "FlatSpec.Disclosed.size_of_acceptance", "FlatSpec.Disclosed.Codec", "FlatSpec.Disclosed.Codec.complete_iff"]
+trust = ["caller", "hash", "signature", "testing"]
+
 [packet.HASH-01]
 title = "BLAKE3 application calls"
 area = "Primitives"
@@ -242,7 +253,7 @@ formal = "proved"
 implementation = "fixtures"
 question = "Does the executable application checker agree with the declarative relation in both directions?"
 meaning = "For a typed public statement and a witness holding all signatures, the Lean Boolean is true precisely when application validity holds. The differential tests also run the Rust application logic."
-limit = "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. The batch file adapters have test coverage only."
+limit = "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. ENC-03 covers the Lean batch decoder. The Rust batch reader has test coverage only."
 roots = ["FlatSpec.checkWitness_iff", "FlatSpec.checkAdmission_iff", "FlatSpec.checkSlot_iff", "FlatSpec.checkWitness"]
 trust = ["caller", "hash", "signature", "testing"]
 

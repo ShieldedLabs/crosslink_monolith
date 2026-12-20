@@ -15,6 +15,10 @@ clean = "f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f"
 mathlib = "56a005855ea17e0b0958f73ec801ae140b0a1679"
 blincs_spec = "https://github.com/ShieldedLabs/blincs-paper/blob/9823330ce6b0c512a507ab623e3b73f7960134cb/BLINCS_SPEC.tex"
 blincs_revision = "2026-12-10-r2"
+# The Cargo target in blincs/reference/Cargo.toml uses this single file
+# directly, without compiling the Epoch proof backend.
+blincs_reference = "crosslink_zkp_epoch/src/blincs.rs"
+blincs_reference_sha256 = "5b6f0118a0e75dcd0dd3f61d15a9d6e14c47b5ed79304cccd71d83a7ccd8ddda"
 statement_fixture = "24ca04a129f5a28413ed5443bb3a0b5e679410923c195c582d5b3081755a5303"
 proof_fixture = "86bc414bf592e25933c419ab40a2a4bb2e8533755e798cd3919caec0e9aec47d"
 theorems = 1422

@@ -50,6 +50,26 @@ The Lean theorem `FlatSpec.Boundary.two_thirds` proves both results for that con
 
 With one ordered roster, two strict quorums overlap in more than a third of total stake. Setting aside any set of positions whose combined stake is at most a third still leaves a shared position. Applying this fact to two committed rosters requires the same external length, the same root and the finite hash separation premise described below. The conclusion supplies a valid signature in each witness under the same key. The votes and signatures may coincide. It leaves accountability and finality policy to the caller.
 
+## The disclosed application example
+
+The test interchange has two byte arrays. The first is exactly the 238-byte public statement. The second holds the full raw witness. It starts with the same first 206 public bytes followed by the number of rows in eight little-endian bytes. Each of the `n` ordered rows then carries the following fields.
+
+```
+8 bytes      key length, always 48
+48 bytes     verification key
+4 bytes      unsigned stake
+1 byte       signature tag, either 0 or 1
+if tag = 1
+    8 bytes      signature length, always 6,656
+    6,656 bytes  raw signature
+```
+
+All lengths and stakes are little-endian. The row tag must match the public bitmap. The witness omits the public root. Recompute it from the ordered keys and stakes and compare it to the statement. The two arrays together fix one decoded statement and witness if the check succeeds. A public statement on its own may have multiple possible witnesses.
+
+`FlatSpec.Disclosed.checkArrays_iff` applies to all input arrays, including malformed files. The decoder consumes the full batch. For a valid vote with `k` signatures its length is `214 + 61n + 6664k` bytes. With two of three positions signing this is 13,725 bytes. The largest valid batch is 6,886,614 bytes when all 1,024 positions sign. A Lean theorem establishes that this bound is attainable.
+
+`FlatSpec.Disclosed.exists_iff` links the application truth predicate in the security experiments to the existence of an accepted pair of buffers. The signatures are present in the batch. A compact verifier needs a separate proof of how it reaches a decision without those bytes. The Rust test adapter and file I/O are outside the Lean theorem.
+
 ## The v3 roster admission pilot
 
 The pilot reads a separate proof buffer of at most 1,048,576 bytes. It begins with `n` rows of 52 bytes. A row contains a 48-byte key followed by four bytes of stake. After these rows the format reserves 80 bytes per marked position. For `k` signers, success returns the exact offset `52n + 80k`.

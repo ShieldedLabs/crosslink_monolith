@@ -39,6 +39,8 @@ defaultTargets = [
   "SignatureTrace",
   "FlatTrace",
   "FlatEndorsement",
+  "WitnessEncoding",
+  "DisclosedVote",
 ]
 
 [leanOptions]
@@ -274,3 +276,9 @@ name = "FlatTrace"
 
 [[lean_lib]]
 name = "FlatEndorsement"
+
+[[lean_lib]]
+name = "WitnessEncoding"
+
+[[lean_lib]]
+name = "DisclosedVote"

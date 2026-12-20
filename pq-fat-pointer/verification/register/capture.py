@@ -28,7 +28,8 @@ PILOT = RUST / "proofs"
 INPUTS = ("formal", "verification/rust", "verification/Admission.lean",
           "verification/Replay.lean", "verification/baseline.toml",
           "verification/check.sh", "verification/check_admission.py",
-          "verification/check_application.py", "verification/inventory/index.py",
+          "verification/check_application.py", "verification/inventory",
+          "verification/register/*.py",
           "blincs", "native-blake3", "statement", "lean", "engine")
 KERNEL = re.compile(r"Lean \(version (\S+), ([^,]+), commit ([a-f0-9]{40}), Release\)")
 REVISION = re.compile("[0-9a-f]{40}")
@@ -61,6 +62,24 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def reference(root: Path, base: dict) -> tuple[str, str]:
+    """Account for the host comparison library outside pq-fat-pointer."""
+    path = base["blincs_reference"]
+    if path != "crosslink_zkp_epoch/src/blincs.rs":
+        raise ValueError("Unexpected external BLINCS reference path")
+    manifest = root / "blincs/reference/Cargo.toml"
+    library = manifest.parent / read(manifest)["lib"]["path"]
+    target = root.parent / path
+    if not target.is_file() or not library.is_file():
+        raise ValueError(f"Check out {path} alongside pq-fat-pointer for the Rust comparisons")
+    if target.is_symlink() or library.resolve() != target.resolve():
+        raise ValueError("Cargo uses a different BLINCS reference source")
+    checksum = sha(target)
+    if checksum != base["blincs_reference_sha256"]:
+        raise ValueError("BLINCS reference source differs from the baseline")
+    return "../" + path, checksum
+
+
 def sources() -> dict[str, str]:
     """Fingerprint tracked and new sources, omitting prose and generated data."""
     paths = git(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",
@@ -70,7 +89,10 @@ def sources() -> dict[str, str]:
                                ".sig", ".proof", ".public", ".batch", ".patch", "lake-manifest.json",
                                "lean-toolchain", "rust-toolchain", "full.sha256"))
                 or "/.cargo/" in file)
-    return {f: sha(ROOT / f) for f in sorted(set(paths)) if f and relevant(f)}
+    inputs = {f: sha(ROOT / f) for f in sorted(set(paths)) if f and relevant(f)}
+    name, fingerprint = reference(ROOT, read(V / "baseline.toml"))
+    inputs[name] = fingerprint
+    return inputs
 
 
 def pinned_checkout(revision: str, files: dict[str, str]) -> None:
@@ -78,6 +100,13 @@ def pinned_checkout(revision: str, files: dict[str, str]) -> None:
         raise ValueError("A full, immutable source commit is required")
     if git(ROOT, "rev-parse", "--verify", revision + "^{commit}") != revision:
         raise ValueError("Unresolved source revision")
+    base = read(V / "baseline.toml")
+    name, fingerprint = reference(ROOT, base)
+    # Git's --relative omits siblings of this project. Check this input
+    # explicitly in both the snapshot and the historical commit.
+    content = subprocess.check_output(["git", "show", revision + ":" + base["blincs_reference"]], cwd=ROOT)
+    if files.get(name) != fingerprint or hashlib.sha256(content).hexdigest() != fingerprint:
+        raise ValueError("External reference file differs from the checked revision")
     changed = git(ROOT, "diff", "--name-only", "--relative", revision, "--", *INPUTS)
     new = git(ROOT, "ls-files", "--others", "--exclude-standard", "--", *INPUTS)
     # A deleted source might be missing from the working set of inputs.
@@ -235,10 +264,11 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
                                     "(145 exact offsets, 183 rejections)."))
     raw = list(map(int, exact(logs["application"], r"Raw witnesses\. Lean and Rust agree on (\d+) decisions "
                                                    r"\((\d+) accepted, (\d+) rejected\)\.")))
+    exact(logs["application"], re.escape("Rejected all 12 additional file layout cases in Lean and Rust."))
     exact(logs["application"], re.escape("The disclosed Lean plan matched direct verification on 28 decoded small witnesses."))
     if full:
         exact(logs["application"], re.escape("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests."))
-    if raw != ([35, 7, 28] if full else [33, 5, 28]):
+    if raw != ([47, 7, 40] if full else [45, 5, 40]):
         raise ValueError("Missing or changed raw application cases")
     extraction = json.loads((work / "rust/extraction.json").read_text())
     if extraction["profile"] != read(RUST / "extraction.toml"):
@@ -256,7 +286,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "pilot": pilot, "joint": joint, "extraction": extraction,
             "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,
             "corrupted": 16, "wires": 11905, "admission": [328, 145, 183],
-            "raw": raw, "traced": 28, "full": full, "inventory": digest("inventory", [
+            "raw": raw, "layouts": 12, "traced": 28, "full": full, "inventory": digest("inventory", [
                 [k, v["module"], v["sha256"], v["proofSha256"], sorted(v["axioms"])]
                 for k, v in sorted(index.items())])}
 

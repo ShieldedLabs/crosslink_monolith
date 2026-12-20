@@ -64,6 +64,8 @@ import ApplicationTrace
 import SignatureTrace
 import FlatTrace
 import FlatEndorsement
+import WitnessEncoding
+import DisclosedVote
 
 open Lean
 
@@ -108,7 +110,9 @@ run_cmd do
     `ApplicationTrace,
     `SignatureTrace,
     `FlatTrace,
-    `FlatEndorsement]
+    `FlatEndorsement,
+    `WitnessEncoding,
+    `DisclosedVote]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

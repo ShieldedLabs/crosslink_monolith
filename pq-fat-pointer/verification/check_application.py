@@ -64,6 +64,24 @@ def cases(directory, examples, full, source):
     for mask in range(8):
         yield f"bitmap {mask:03b}", *selected(mask), mask in (3, 7)
     sparse, body = selected(3)
+    # Structural errors have no typed raw witness. Keep each bincode vector
+    # length consistent with its payload where possible, so field width is
+    # tested independently from mere truncation or trailing bytes.
+    yield "layout empty public", b"", raw, False
+    yield "layout empty batch", pub, b"", False
+    yield "layout partial context", pub, raw[:CONTEXT - 1], False
+    yield "layout partial count", pub, raw[:ROWS - 1], False
+    yield "layout count disagrees", pub, pub[:CONTEXT] + (2).to_bytes(8, "little") + b"".join(rows[:2]), False
+    yield "layout invalid option tag", pub, raw[:ROWS + 60] + b"\x02" + raw[ROWS + 61:], False
+    yield "layout absent last tag", sparse, body[:-1], False
+    yield "layout truncated first length", pub, raw[:ROWS + 7], False
+    for label, offset, width in (("key", ROWS, 48), ("signature", ROWS + 61, SIG)):
+        payload = raw[offset + 8:offset + 8 + width]
+        suffix = raw[offset + 8 + width:]
+        for desc, changed in (("short", payload[:-1]), ("long", payload + b"!")):
+            value = len(changed).to_bytes(8, "little") + changed
+            yield f"layout {desc} {label}", pub, raw[:offset] + value + suffix, False
+
     yield "extra signature", sparse, body[:ROWS] + raw[ROWS:], False
     yield "missing signature", pub, raw[:ROWS] + body[ROWS:], False
     yield "extra statement byte", pub + b"!", raw, False
@@ -111,7 +129,7 @@ def compare(formal, lean, full, source):
             if len(values) != len(labels):
                 raise ValueError(f"{who} returned {len(values)} results for {len(labels)} cases")
             for (label, want), actual in zip(labels.items(), values, strict=True):
-                if who == "Lean" and not (label.endswith(" full") or label in {
+                if who == "Lean" and not (label.startswith("layout ") or label.endswith(" full") or label in {
                     "extra statement byte", "truncated statement", "truncated last signature",
                     "extra batch byte", "wrong public vote",
                 }):
@@ -121,7 +139,10 @@ def compare(formal, lean, full, source):
         passed = sum(v == "accept" for v in labels.values())
         print(f"Raw witnesses. Lean and Rust agree on {len(labels)} decisions "
               f"({passed} accepted, {len(labels)-passed} rejected).")
-        print("The disclosed Lean plan matched direct verification on 28 decoded small witnesses.")
+        structural = sum(label.startswith("layout ") for label in labels)
+        print(f"Rejected all {structural} additional file layout cases in Lean and Rust.")
+        traced = sum(value.endswith(" traced") for value in values)
+        print(f"The disclosed Lean plan matched direct verification on {traced} decoded small witnesses.")
         if full:
             print("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.")
 
