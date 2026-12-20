@@ -36,11 +36,11 @@ if ! patch_applied host-clmul.patch && ! patch_applied blake3-whir.patch; then
     fi
     apply_once recursion.patch
 fi
-if ! patch_applied arm-whir.patch; then
+if ! patch_applied x86-whir.patch && ! patch_applied arm-whir.patch; then
     apply_once whir.patch
     apply_once arm-whir.patch
 fi
-for patch in whir-prefault.patch whir-lanes.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
+for patch in x86-whir.patch whir-prefault.patch whir-lanes.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
     apply_once "$patch"
 done
 # Also accepts an existing checkout with the mixed-hash patches.
