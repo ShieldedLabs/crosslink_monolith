@@ -28,6 +28,10 @@ Recording signing times, authenticating signing histories, enforcing lifetime ke
 
 State any required BLAKE3 security properties and BLINCS unforgeability explicitly as assumptions wherever used. Proving those primitive guarantees, establishing signer intent and preventing other applications from using the same key are outside the proof system. The [message history model](../../formal/FlatMessages.lean#L5-L16) belongs to external endorsement analysis.
 
+**PRO-01 · Canonical parsing and acceptance.** The complete flat proof has a hard upper limit of 1 MiB (1,048,576 bytes). The 238-byte public statement is separate. Reject oversized proofs before parsing. A proof exactly at the limit still has to satisfy the enabled configuration's size limit and all other checks.
+
+Require one canonical encoding per proof object. Consume the entire proof, reject trailing bytes and require the accepted bytes to match the canonical encoding. Reject unsupported versions, disabled configurations and any mismatch with the caller's pinned version, signature suite or security parameters. For identical inputs and configuration, verification must always terminate with the same Boolean decision. Malformed inputs must return false without panicking, crashing or hanging. The [abstract acceptance rule](../../formal/FlatContract.lean#L74-L89) and [implementation obligations](../../formal/FlatRefinement.lean#L15-L62) still require a concrete compact proof format and verified implementations.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
