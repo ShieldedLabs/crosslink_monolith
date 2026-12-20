@@ -45,6 +45,22 @@ pub fn words(key: &Hash) -> [u32; 8] {
     std::array::from_fn(|i| u32::from_le_bytes(key.as_chunks::<4>().0[i]))
 }
 
+/// One full block of a single-chunk keyed hash. The returned words are
+/// the next chaining value, or the digest when the block carries ROOT.
+///
+/// Pass the value from [`flags`]. Values outside a byte panic.
+pub fn full_block(mut cv: [u32; 8], message: [u64; 8], flags: u32) -> [u32; 8] {
+    let bytes = message.map(u64::to_le_bytes);
+    Platform::detect().compress_in_place(
+        &mut cv,
+        bytes.as_flattened().first_chunk().unwrap(),
+        64,
+        0,
+        u8::try_from(flags).expect("single-byte BLAKE3 flags"),
+    );
+    cv
+}
+
 pub fn lanes() -> usize {
     Platform::detect().simd_degree()
 }

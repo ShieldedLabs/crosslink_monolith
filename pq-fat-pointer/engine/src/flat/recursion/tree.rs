@@ -22,7 +22,9 @@ fn compression(cv: Cv, msg: [u64; 8], flags: u32) -> Call {
     // The full image fits in one chunk, with chunk counter zero.
     call[26] = 64;
     call[27] = flags;
-    let out = native_blake3::compress(call.first_chunk().unwrap());
+    // Use the same accelerated implementation as the commitment.
+    // The witness builder checks these eight output words again.
+    let out = proof_hash::full_block(cv, msg, flags);
     call[28..].copy_from_slice(&out);
     call
 }
@@ -290,24 +292,64 @@ impl Forest {
         self.log() + IO + self.0.iter().map(Tree::equations).sum::<usize>()
     }
 
-    fn constraints(&self, random: &[F], mut add: impl FnMut(usize, usize, F)) -> F {
+    // Both sides use transcript order for the tree offsets and their
+    // random coefficients. Repeated queries keep their multiplicity.
+    fn segments<'a>(
+        &'a self,
+        random: &'a [F],
+    ) -> (
+        Vec<F>,
+        &'a Row,
+        impl Iterator<Item = (usize, &'a Tree, &'a [F])>,
+    ) {
         let (point, tail) = random.split_at(self.log());
         let (cols, mut checks) = tail.split_first_chunk().unwrap();
-        let rows = eq_table_serial(point);
         let mut offset = 0;
-        let mut rhs = F::ZERO;
-        for tree in &self.0 {
+        let segments = self.0.iter().map(move |tree| {
             let (terms, rest) = checks.split_at(tree.equations());
             checks = rest;
+            let start = offset;
+            offset += tree.len();
+            (start, tree, terms)
+        });
+        (eq_table_serial(point), cols, segments)
+    }
+
+    fn constraints(&self, random: &[F], mut add: impl FnMut(usize, usize, F)) -> F {
+        let (rows, cols, segments) = self.segments(random);
+        let mut rhs = F::ZERO;
+        for (offset, tree, terms) in segments {
             rhs += tree.constraints(
                 &rows[offset..offset + tree.len()],
                 cols,
                 terms,
                 |i, j, w| add(offset + i, j, w),
             );
-            offset += tree.len();
         }
         rhs
+    }
+
+    // Each authentication tree writes only its own rows. Its output
+    // equations may reach earlier nodes in that tree, so parallelize
+    // between trees and preserve the sequential updates within each.
+    fn fill_links(&self, random: &[F], rows: &[[u64; 64]], table: &mut [[Row; 2]]) {
+        let (weights, cols, segments) = self.segments(random);
+        let mut rest = table;
+        let mut parts = Vec::with_capacity(self.0.len());
+        for (start, tree, terms) in segments {
+            let (dst, next) = rest.split_at_mut(tree.len());
+            rest = next;
+            let span = start..start + tree.len();
+            parts.push((tree, terms, &weights[span.clone()], &rows[span], dst));
+        }
+        parts
+            .into_par_iter()
+            .for_each(|(tree, terms, weights, values, dst)| {
+                tree.constraints(weights, cols, terms, |i, j, w| dst[i][0][j] += w);
+                for (pair, row) in dst.iter_mut().zip(values) {
+                    pair[1] = std::array::from_fn(|i| F::from(F64(row[i])));
+                }
+            });
     }
 }
 
@@ -316,17 +358,26 @@ impl Circuit for Forest {
         self.0.iter().map(Tree::len).sum()
     }
 
-    fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], _: &mut [u64]) -> Vec<F> {
+    fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F> {
         let random = ps.sample_vec(self.randoms());
         // prove_dot splits at half the padded domain. Unallocated entries
         // above the split are implicit zeros.
         let len = self.active().max(1 << (self.log() - 1));
-        let mut table = vec![[[F::ZERO; IO]; 2]; len];
-        self.constraints(&random, |i, j, w| table[i][0][j] += w);
-        table.par_iter_mut().zip(rows).for_each(|(t, row)| {
-            t[1] = std::array::from_fn(|i| F::from(F64(row[i])));
-        });
-        links::prove_dot(ps, self.log(), &mut table)
+        // The dense pass has finished. Reuse its storage, clearing
+        // every field before accumulating coefficients, including padding.
+        let words = len * (size_of::<[Row; 2]>() / size_of::<u64>());
+        let mut local;
+        let table: &mut [[Row; 2]] = if let Some(buf) = scratch.get_mut(..words) {
+            let rows: &mut [[Row; 2]] = primitives::cast_slice_mut(buf);
+            rows.par_iter_mut()
+                .for_each(|row| *row = [[F::ZERO; IO]; 2]);
+            rows
+        } else {
+            local = super::super::zeroed_words(words);
+            primitives::cast_slice_mut(&mut local)
+        };
+        self.fill_links(&random, rows, table);
+        links::prove_dot(ps, self.log(), table)
     }
 
     fn verify_links(&self, t: &mut Transcript<'_>) -> Result<(Vec<F>, F)> {
@@ -357,6 +408,23 @@ mod tests {
             .as_flattened()
             .try_into()
             .unwrap()
+    }
+
+    #[test]
+    fn full_blocks_match_the_circuit() {
+        for first in [true, false] {
+            for last in [true, false] {
+                for i in 0..32 {
+                    let cv = core::array::from_fn(|j| word(i * 8 + j));
+                    let msg = core::array::from_fn(|j| limb(i * 8 + j));
+                    let call = compression(cv, msg, flags(first, last));
+                    assert_eq!(
+                        output(&call),
+                        native_blake3::compress(call.first_chunk().unwrap())
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -433,6 +501,39 @@ mod tests {
         Ok(())
     }
 
+    fn check_link_table(req: &WhirRequest) -> Result<()> {
+        // Three trees exercise disjoint writes and zero padding.
+        let many = Forest(
+            (0..3)
+                .map(|_| Tree::build(req.clone(), None).map(|v| v.0))
+                .collect::<Result<_>>()?,
+        );
+        let random: Vec<_> = (0..many.randoms())
+            .map(|i| F::new(limb(i), limb(i + 1), limb(i + 2)))
+            .collect();
+        let mut expected = vec![[[F::ZERO; IO]; 2]; 1 << many.log()];
+        many.constraints(&random, |i, j, w| expected[i][0][j] += w);
+        let data: Vec<[u64; 64]> = (0..many.active())
+            .map(|i| std::array::from_fn(|j| limb(64 * i + j)))
+            .collect();
+        for (dst, row) in expected.iter_mut().zip(&data) {
+            dst[1] = std::array::from_fn(|i| F::from(F64(row[i])));
+        }
+        let mut actual = vec![[[F::ZERO; IO]; 2]; expected.len()];
+        many.fill_links(&random, &data, &mut actual);
+        assert_eq!(actual, expected);
+        // The reused region can still contain arbitrary dense witness data.
+        // Check both the challenges and the messages, including the padded rows.
+        let prove = |scratch: &mut [u64]| {
+            let mut ps = ProverState::from_label(b"forest link scratch");
+            let point = many.prove_links(&mut ps, &data, scratch);
+            (point, ps.into_proof())
+        };
+        let words = expected.len() * size_of::<[Row; 2]>() / size_of::<u64>();
+        assert_eq!(prove(&mut []), prove(&mut vec![u64::MAX; words]));
+        Ok(())
+    }
+
     // Exercise the linear equations independently of both the child
     // verifier and sumcheck. Repeated, unsorted queries share a subtree.
     #[test]
@@ -495,6 +596,7 @@ mod tests {
                 checks,
             };
             let (tree, calls) = Tree::build(req.clone(), Some(&paths))?;
+            check_link_table(&req)?;
             let (public, empty) = Tree::build(req, None)?;
             assert!(empty.is_empty());
             assert_eq!(tree.len(), 3 * 7 + 3);
