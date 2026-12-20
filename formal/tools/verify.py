@@ -32,9 +32,17 @@ FINALITY_RULES = {
 }
 FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
 CHOICE_RULES = {f"TL-S{n:03}": n for n in (2, 3, 4, 7, 8, 12)}
+TIMING_RULES = {f"TL-S{n:03}": n for n in (0, 1, 5, 6, 9, 10)}
+NUMBERED_RUNNERS = CHOICE_RULES | TIMING_RULES
 ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11",
-             **{key: f"TL{n}" for key, n in CHOICE_RULES.items()}}
+             **{key: f"TL{n}" for key, n in NUMBERED_RUNNERS.items()}}
 TENDERLINK = {
+    **{key: (
+        ("fast", "Bounded height, round and timer cases", "--model-only"),
+        ("medium", "Zebra round and clock observations", "--node-only"),
+        (("extensive", "Imported decisions and roster changes", "--imports-only") if n == 0 else
+         ("extensive", "Engine clocks, signatures and counterexamples", "--engine-only")),
+    ) for key, n in TIMING_RULES.items()},
     **dict.fromkeys(CHOICE_RULES, (
         ("fast", "Bounded choices and counterfactual outcomes", "--model-only"),
         ("medium", "Zebra voting and decision traces", "--node-only"),
@@ -78,7 +86,7 @@ def node_binary():
 
 def needs_cargo(tier, property_id):
     if property_id in TENDERLINK:
-        return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only")
+        return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only", "--imports-only")
                    for t, _, flag in TENDERLINK[property_id])
     if FORK_RULES.get(property_id) in ("S1", "S2", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
@@ -498,7 +506,7 @@ def execute(tier, property_id="NET-S001"):
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
                 "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
-                "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX",
+                "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX",
                 "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
@@ -523,7 +531,7 @@ def execute(tier, property_id="NET-S001"):
 
     start = time.monotonic()
     if property_id in TENDERLINK:
-        select = ["--rule", str(CHOICE_RULES[property_id])] if property_id in CHOICE_RULES else []
+        select = ["--rule", str(NUMBERED_RUNNERS[property_id])] if property_id in NUMBERED_RUNNERS else []
         for level, label, flag in TENDERLINK[property_id]:
             if tier in (level, "all"):
                 run(level.capitalize(), label,

@@ -97,8 +97,8 @@ class FinalityTests(unittest.TestCase):
         ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
         self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4",
                                        "R1", "L4", "C1", "C2", "C3", "C4", "S1", "S2",
-                                       "TL2", "TL3", "TL4", "TL7", "TL8", "TL11", "TL12"})
-        self.assertEqual(properties["TL-L001"]["depends_on"], ["TL11"])
+                                       *(f"TL{i}" for i in range(13))})
+        self.assertEqual(properties["TL-L001"]["depends_on"], ["TL11", "TL10"])
         for rule, entry in self.entries.items():
             for dep in entry["rule"]["depends_on"]:
                 self.assertLess(ordered.index(dep), ordered.index(rule))

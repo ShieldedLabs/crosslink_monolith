@@ -7,6 +7,8 @@ L1–L4, B1–B4, R1, C1–C4 and S1–S2. [Voting](consensus/spec/Voting.tla)
 covers Rule 11 of the Bounded Tendermint draft and its vote-counting rules.
 [Choices](consensus/spec/Choices.tla) covers the safety conditions for proposals,
 prevotes, precommits, locks and decisions under Rules 2–4, 7–8 and 12.
+[Timing](consensus/spec/Timing.tla) covers height and round entry, timer starts,
+expiry and round skips under Rules 0–1, 5–6 and 9–10.
 [Agreement](consensus/spec/Agreement.tla) compares decisions across rounds at one height.
 The hierarchy prefixes that draft's rule numbers with `TL`.
 List the migrated rules, assumptions and review operators in dependency order without
@@ -168,11 +170,17 @@ python3 -B formal/tools/verify.py --property FC-S016 --strict
 python3 -B formal/tools/verify.py --property FC-S017 --strict
 python3 -B formal/tools/verify.py --property FC-S018 --strict
 python3 -B formal/tools/verify.py --property FC-S019 --strict
+python3 -B formal/tools/verify.py --property TL-S000 --strict
+python3 -B formal/tools/verify.py --property TL-S001 --strict
 python3 -B formal/tools/verify.py --property TL-S002 --strict
 python3 -B formal/tools/verify.py --property TL-S003 --strict
 python3 -B formal/tools/verify.py --property TL-S004 --strict
+python3 -B formal/tools/verify.py --property TL-S005 --strict
+python3 -B formal/tools/verify.py --property TL-S006 --strict
 python3 -B formal/tools/verify.py --property TL-S007 --strict
 python3 -B formal/tools/verify.py --property TL-S008 --strict
+python3 -B formal/tools/verify.py --property TL-S009 --strict
+python3 -B formal/tools/verify.py --property TL-S010 --strict
 python3 -B formal/tools/verify.py --property TL-S011 --strict
 python3 -B formal/tools/verify.py --property TL-S012 --strict
 python3 -B formal/tools/verify.py --property TL-A001 --strict
@@ -221,10 +229,25 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 
 | Tenderlink | Fast | Medium | Extensive |
 | --- | --- | --- | --- |
+| TL-S000 | Height initialization | Roster and clock traces | Imported decisions and corruptions |
+| TL-S001, TL-S005–006, TL-S009–010 | Rounds and timers | Zebra timer traces | Engine clocks and corruptions |
 | TL-S002–004, TL-S007–008, TL-S012 | Independent choices | Zebra scenarios | Engine replay and corruptions |
 | TL-S011 | Weighted jump and equivocation models | Four Zebra tally replays | Engine frames and six corruptions |
 | TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
+
+**Rule 6 has a counterexample.** The extensive tier of TL-S006 fails on a complete
+proposal whose first validation is still running at expiry. The literal draft requires
+a nil prevote. The engine can wait for an answer and prevote the value. See
+[the two default-clock schedules](../tenderlink/src/d28/tests/rounds.rs) and
+[the existing timing argument](../tenderlink/D28-PROOF.md). Keep this failure visible
+until the draft and implementation agree.
+
+To replay one uninterrupted engine, set `ROUND_TRACE` to an unused file and run
+`python3 -B formal/consensus/rounds/check.py --replay /path/to/trace`.
+For Rule 0, record `BFT_ROSTER_TRACE` in that same Zebra run and supply it with
+`--roster /path/to/roster`. The checker joins each height to the previous decision
+and the live voting roster. It collapses identical timer observations from idle polls.
 
 TLC stores signed 32-bit integers. For large rosters, [power.py](consensus/power.py)
 first divides by the common factor. If that still overflows, it tries smaller weights

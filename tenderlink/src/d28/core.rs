@@ -577,6 +577,7 @@ impl<S: Storage> Engine<S> {
         if self.d().timers[index].active {
             return Ok(false);
         }
+        let prior = self.before_timers();
         let mut d = self.d().clone();
         d.timers[index] = Timer {
             active: true,
@@ -585,6 +586,7 @@ impl<S: Storage> Engine<S> {
             round: d.round,
         };
         self.commit(d)?;
+        self.observe_timers("Arm", prior, index as u64);
         Ok(true)
     }
     fn expired(&self, index: usize) -> bool {
@@ -816,6 +818,7 @@ impl<S: Storage> Engine<S> {
                 )?;
                 continue;
             }
+            self.observe_stable();
             return Ok(());
         }
     }
@@ -939,7 +942,7 @@ impl<S: Storage> Engine<S> {
                     }
                 }
             }
-            self.commit_progress(d)?;
+            self.commit_progress(d, delta)?;
             online -= delta;
             // A strictly earlier grid tick belongs to the pre-deadline state.
             // Keep it even when another tick coincides with the deadline: a round
@@ -983,7 +986,7 @@ impl<S: Storage> Engine<S> {
                     }
                 }
             }
-            self.commit_progress(d)?;
+            self.commit_progress(d, delta)?;
             online -= delta;
             if self.d().step == Step::PreRound && self.d().height_remaining == 0 {
                 self.start(0, None, true, sink)?;
@@ -992,7 +995,7 @@ impl<S: Storage> Engine<S> {
             if self.d().grid_remaining == 0 {
                 let mut d = self.d().clone();
                 d.grid_remaining = self.c().rho;
-                self.commit_progress(d)?;
+                self.commit_progress(d, 0)?;
                 self.periodic(sink)?;
             }
         }

@@ -1046,8 +1046,11 @@ impl<S: Storage> Engine<S> {
         }
         Ok(())
     }
-    fn commit_progress(&mut self, d: Descriptor) -> Result<()> {
-        self.store.write_progress_descriptor(&d)
+    fn commit_progress(&mut self, d: Descriptor, elapsed: u64) -> Result<()> {
+        let prior = self.before_timers();
+        self.store.write_progress_descriptor(&d)?;
+        self.observe_timers("Tick", prior, elapsed);
+        Ok(())
     }
     fn finish<T>(&mut self, r: Result<T>) -> Result<T> {
         if matches!(r, Err(Error::Storage | Error::Corrupt | Error::Exhausted)) {
@@ -1134,6 +1137,7 @@ impl<S: Storage> Engine<S> {
         self.rx_weights.shrink_to(n + 1);
         self.rx_positions.reserve(n + 1);
         self.rx_weights.reserve(n + 1);
+        self.observe_height(height, config, tau);
         if tau == 0 {
             self.start(0, None, true, sink)?;
         }
@@ -1462,6 +1466,7 @@ impl<S: Storage> Engine<S> {
         sink: &mut impl Sink,
     ) -> Result<()> {
         self.c().check_round(round)?;
+        let prior = self.before_entry();
         let mut d = self.d().clone();
         d.round = round;
         d.step = Step::Propose;
@@ -1499,6 +1504,7 @@ impl<S: Storage> Engine<S> {
         }
         self.materialize(VoteKind::Enter, sink)?;
         self.emit_vote(VoteKind::Enter, Target::All, sink)?;
+        self.observe_entry(prior);
         self.request_proposal(sink)?;
         Ok(())
     }

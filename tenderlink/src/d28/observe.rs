@@ -3,6 +3,7 @@
 use super::*;
 use network_trace::{
     choice::{self, number, value},
+    rounds,
     tally::{self, Ballot},
 };
 
@@ -230,6 +231,9 @@ impl<S: Storage> Engine<S> {
     }
 
     pub(super) fn observe_signed(&self, vote: &Vote) {
+        if vote.content.kind == VoteKind::Prevote {
+            rounds::record(|| format!("Prevote {}", self.round_state()));
+        }
         choice::record(|| {
             format!(
                 "Signed {} {}",
@@ -248,5 +252,118 @@ impl<S: Storage> Engine<S> {
                 self.certified(p, self.d())
             )
         });
+    }
+
+    fn timer_state(&self) -> String {
+        self.d()
+            .timers
+            .map(|t| {
+                if t.active {
+                    format!("{}:{}:{}", t.height, t.round, t.remaining)
+                } else {
+                    "-".into()
+                }
+            })
+            .join(",")
+    }
+
+    // Keep certificate references to compare roles across a change of round.
+    // The raw vote table and own signatures are read separately.
+    fn round_state(&self) -> String {
+        let d = self.d();
+        let t = self.c().timeouts;
+        let held = |p: Option<Certified>| {
+            p.map_or_else(
+                || "-".into(),
+                |p| {
+                    format!(
+                        "{}:{}",
+                        value(Some(p.proposal.header)),
+                        value(Some(p.certificate.digest))
+                    )
+                },
+            )
+        };
+        let own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit]
+            .into_iter()
+            .filter_map(|k| self.own_current(k))
+            .map(ballot);
+        format!(
+            "{} {} {},{},{},{},{},{} {} {} {} {} {}:{} {}:{} {} {}",
+            self.context(d),
+            self.roster(),
+            t.propose,
+            t.prevote,
+            t.precommit,
+            t.inc_propose,
+            t.inc_prevote,
+            t.inc_precommit,
+            self.timer_state(),
+            choice::votes(self.table()),
+            d.slot.map_or(0, |s| self.asking[s.index]),
+            d.slot.is_some(),
+            number(d.locked_round),
+            value(d.locked_id),
+            number(d.valid_round),
+            held(d.vc),
+            held(d.pending),
+            choice::votes(own)
+        )
+    }
+
+    pub(super) fn observe_height(&self, height: u64, config: &Config, tau: u64) {
+        rounds::record(|| {
+            let d = self.d();
+            format!(
+                "Height {} {height} {} {} {tau} {} {} {} {}",
+                self.round_state(),
+                value(Some(config.hash)),
+                value(Some(d.config)),
+                d.height_remaining,
+                d.entry.is_some(),
+                d.intents.iter().any(Option::is_some),
+                d.proposal_intent.is_some()
+            )
+        });
+    }
+
+    pub(super) fn before_entry(&self) -> Option<String> {
+        rounds::enabled().then(|| self.round_state())
+    }
+
+    pub(super) fn observe_entry(&self, prior: Option<String>) {
+        let Some(old) = prior else { return };
+        rounds::record(|| {
+            let reason = self.d().entry.map_or_else(
+                || "-".into(),
+                |r| {
+                    let group = self.group(r);
+                    let (kind, round) = match group.kind {
+                        CertKind::Timeout { round } => ("Timeout", round),
+                        CertKind::Jump { round } => ("Jump", round),
+                        _ => ("Other", 0),
+                    };
+                    format!(
+                        "{kind}:{round}/{}",
+                        choice::votes(group.votes.iter().map(ballot))
+                    )
+                },
+            );
+            format!("Enter {} {old} {reason}", self.round_state())
+        });
+    }
+
+    pub(super) fn before_timers(&self) -> Option<String> {
+        rounds::enabled().then(|| self.timer_state())
+    }
+
+    pub(super) fn observe_timers(&self, event: &str, prior: Option<String>, arg: u64) {
+        if let Some(old) = prior {
+            rounds::record(|| format!("{event} {} {old} {arg}", self.round_state()));
+        }
+    }
+
+    pub(super) fn observe_stable(&self) {
+        rounds::record(|| format!("Stable {}", self.round_state()));
     }
 }

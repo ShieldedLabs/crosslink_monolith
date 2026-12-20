@@ -1721,7 +1721,7 @@ The check covers selection. It assumes the host built a valid TFC and leaves del
 [property.rule]
 id = "TL2"
 kind = "transition"
-depends_on = ["TL7"]
+depends_on = ["TL1", "TL7"]
 assumes = []
 
 [property.human_review]
@@ -1795,7 +1795,7 @@ every opportunity to prevote produces a vote."""
 [property.rule]
 id = "TL3"
 kind = "transition"
-depends_on = ["TL2", "TL7"]
+depends_on = ["TL2", "TL7", "TL6"]
 assumes = []
 
 [property.human_review]
@@ -1871,7 +1871,7 @@ in isolation. They do not claim those histories can arise with honest quorum ove
 [property.rule]
 id = "TL4"
 kind = "transition"
-depends_on = ["TL2", "TL7", "TL11"]
+depends_on = ["TL2", "TL7", "TL11", "TL6"]
 assumes = []
 
 [property.human_review]
@@ -2022,7 +2022,7 @@ need separate checks."""
 [property.rule]
 id = "TL8"
 kind = "transition"
-depends_on = ["TL7", "TL11"]
+depends_on = ["TL7", "TL11", "TL5"]
 assumes = []
 
 [property.human_review]
@@ -2178,7 +2178,7 @@ are outside this check. A valid jump need not imply eventual catch-up."""
 [property.rule]
 id = "TL11"
 kind = "transition"
-depends_on = ["S2"]
+depends_on = ["S2", "TL1"]
 assumes = []
 
 [property.human_review]
@@ -2264,7 +2264,7 @@ inspect = ["Configuration#quorum", "Replay#parse", "Power#reduced", "Replay#powe
 
 [[property]]
 id = "TL-L001"
-depends_on = ["TL11"]
+depends_on = ["TL11", "TL10"]
 title = "Catch-up to a fixed round"
 category = "Liveness"
 origin = "Tenderlink"
@@ -2470,6 +2470,460 @@ inspect = ["Probe#observe_signed", "Probe#observe_decision", "Choices#project",
 "Kernel" = "tenderlink/formal/unbounded_protocol.lean"
 "Weighted quorums" = "tenderlink/formal/unbounded.lean"
 "Lean runner" = "tenderlink/formal/check_lean.py"
+
+[[property]]
+id = "TL-S000"
+title = "Starting a BFT height"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 0. After learning the previous height’s decision and its resulting roster, a node starts
+the next height with no lock or valid value. It has no pending decision or signing
+intent for the new height."""
+assumptions = [
+    "The host supplies the decision chain. S2 checks how the roster is derived from stake.",
+]
+proof = """
+Compare the empty signing state at height initialization with the previous TFC’s
+ordered roster and the host’s first observation of this height."""
+limitation = """
+The engine accepts a trusted initialization and can skip heights after an import.
+The two recordings establish the decision before the first live roster observation.
+They do not establish a total ordering between threads or recheck the imported TFC."""
+
+[property.rule]
+id = "TL0"
+kind = "transition"
+depends_on = ["S2"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["HeightStart"]
+definitions = []
+
+[property.correspondence.model]
+title = "Bounded heights"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL0.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S000-C01"
+kind = "behaviour"
+invariant = "TL0"
+claim = """Vary the predecessor, first height, stale roles and roster order."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Height and roster replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL0Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S000-C02"
+kind = "behaviour"
+invariant = "ObservedTL0"
+claim = """Match decision H to the active roster at H+1, including the first height after import."""
+inspect = ["Probe#observe_height",
+           "Engine#init_inner",
+           "Host#height_after",
+           "Observations#rosters",
+           "Checks#imports",
+           "Zebra#crosslink_bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided",
+           "Observations#project"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Host" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S001"
+title = "Entering a round"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 1. Start round zero or move to a later round in the propose step. Preserve the lock
+and valid value. Clear the proposal and vote table, start the propose timer and sign
+the entry vote if on the roster."""
+assumptions = [
+    "The node starts immediately at a new height. Configuration parameters are in online time units.",
+]
+proof = """
+Compare state before and after entry. Check the round-dependent duration and each
+recorded online decrement against the four stored timer slots."""
+limitation = """
+The node sets the initial wait to zero. A delayed test initialization can already
+have round-zero inputs at entry. Replay checks signing. Network delivery and the
+mapping from real time to online time are separate questions."""
+
+[property.rule]
+id = "TL1"
+kind = "transition"
+depends_on = ["TL0"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["RoundStart", "Elapsed"]
+definitions = ["Duration"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL1.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S001-C01"
+kind = "behaviour"
+invariant = "TL1"
+claim = """Compare the first four durations to an independent table. Test zero and excess elapsed time."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL1Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S001-C02"
+kind = "behaviour"
+invariant = "ObservedTL1"
+claim = """Inspect carried roles and actual entry votes before requesting a proposal. Compare both
+online clock implementations at stored countdown updates."""
+inspect = ["Probe#observe_entry",
+           "Engine#start",
+           "Engine#commit_progress",
+           "Core#elapse_inner",
+           "Core#elapse_coalesced_inner",
+           "Zebra#crosslink_bft_late_quorum_changes_the_next_proposal_without_a_second_precommit",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S005"
+title = "Starting the prevote timer"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 5. A quorum of any prevotes starts the prevote timer once in the propose step and
+once again in the prevote step if the node reaches it with a quorum."""
+assumptions = [
+    "Votes are from the active round. The two timer slots are independent.",
+]
+proof = """
+Check that the relevant slot starts on a quorum, stays active at a stable point,
+and cannot be restarted. Recompute the duration for the current round."""
+limitation = """
+A stable point is a return from the engine after immediate choices. A step that
+has already ended no longer needs its timer. Check elapsed time separately under Rule 1."""
+
+[property.rule]
+id = "TL5"
+kind = "transition"
+depends_on = ["TL1", "TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["TimerStart", "TimerPresent"]
+definitions = ["AnyQuorum", "Duration", "TimerRequired"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL5.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S005-C01"
+kind = "behaviour"
+invariant = "TL5"
+claim = """Use all three steps and mixed votes. Test exactly two thirds and a strict quorum."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL5Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S005-C02"
+kind = "behaviour"
+invariant = "ObservedTL5"
+claim = """A missing proposal lets a prevote quorum start timers in both eligible steps.
+Check that a used slot cannot be rearmed, even at zero."""
+inspect = ["Probe#observe_timers",
+           "Probe#observe_stable",
+           "Core#arm",
+           "Core#drive",
+           "Zebra#crosslink_bft_prevote_timeout_in_both_steps",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Power" = "formal/consensus/power.py"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S006"
+title = "Nil prevote at expiry"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 6. While proposing, prevote nil if either the propose timer or the prevote timer expires."""
+assumptions = [
+    "Check the state after processing a timeout and each prevote issued while proposing.",
+]
+proof = """
+Check both timers independently, including expiry while the first host validation
+of a complete proposal is still pending."""
+limitation = """
+Known counterexample. The engine deliberately waits for the first host answer for up
+to two retransmission ticks. A valid answer can produce a value prevote after expiry.
+The literal draft has no such exception. The extensive check reports this as a failure."""
+
+[property.rule]
+id = "TL6"
+kind = "transition"
+depends_on = ["TL5"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["ExpiryPrevote"]
+definitions = ["Expired"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL6.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S006-C01"
+kind = "behaviour"
+invariant = "TL6"
+claim = """Require nil on either expiry. A stopped timer and an expired timer have different effects."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL6Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S006-C02"
+kind = "behaviour"
+invariant = "ObservedTL6"
+claim = """The node cases have no proposal. The engine cases add a validation still in flight
+at each deadline. Review the signed value and the state while waiting."""
+inspect = ["Probe#observe_signed",
+           "Probe#observe_stable",
+           "Core#drive",
+           "Core#periodic",
+           "Clock tests#default_timer_with_unanswered_install",
+           "Checks#unanswered",
+           "Zebra#crosslink_bft_propose_timeout_without_a_proposal",
+           "Host timing",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Clock tests" = "tenderlink/src/d28/tests/rounds.rs"
+"Host timing" = "tenderlink/D28-PROOF.md"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S009"
+title = "Starting the precommit timer"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 9. A quorum of any precommits starts the precommit timer once, in any active step."""
+assumptions = [
+    "A quorum can contain nil and value votes. It need not include a local vote.",
+]
+proof = """
+Recompute the strict threshold and check both the initial duration and the presence
+of the timer on return to an active step."""
+limitation = """
+A node which decides or leaves the round immediately need not keep running its timer.
+Previously started clocks can outlive the volatile vote table after recovery."""
+
+[property.rule]
+id = "TL9"
+kind = "transition"
+depends_on = ["TL1", "TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["TimerStart", "TimerPresent"]
+definitions = ["AnyQuorum", "Duration", "TimerRequired"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL9.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S009-C01"
+kind = "behaviour"
+invariant = "TL9"
+claim = """Consider each step, both vote phases, duplicate starts and two weighted rosters."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL9Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S009-C02"
+kind = "behaviour"
+invariant = "ObservedTL9"
+claim = """A precommit quorum can arrive before any proposal. Check timer presence and duration
+while proposing and while precommitting."""
+inspect = ["Probe#observe_timers",
+           "Probe#observe_stable",
+           "Core#arm",
+           "Core#drive",
+           "Clock tests#precommit_quorum_in_propose_advances_once",
+           "Zebra#crosslink_bft_precommits_advance_without_a_local_prevote",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Power" = "formal/consensus/power.py"
+"Clock tests" = "tenderlink/src/d28/tests/rounds.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S010"
+title = "Advancing on timeout"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 10. When the precommit timer expires and a quorum of precommits is counted, advance
+exactly one round. Retain that quorum as the round-skip certificate."""
+assumptions = [
+    "The exit is by timeout. Rule 11 handles a later round supported by an incoming frame.",
+]
+proof = """
+Check the exit certificate against the counted precommits at the old round.
+An active node cannot stay in the round after processing both conditions."""
+limitation = """
+An expired timer can survive a restart while the vote table disappears. The
+signatures must be reacquired. The bounded checks sample normal exits and recovery.
+The separate receive-time argument studies the additional post-drive branch."""
+
+[property.rule]
+id = "TL10"
+kind = "transition"
+depends_on = ["TL9"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["NextRound", "NoMissedAdvance"]
+definitions = ["AnyQuorum", "Expired", "MayAdvance"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL10.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S010-C01"
+kind = "behaviour"
+invariant = "TL10"
+claim = """Separate an expired timer from a quorum. Try proofs from a wrong phase and skipped rounds."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL10Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S010-C02"
+kind = "behaviour"
+invariant = "ObservedTL10"
+claim = """Inspect the retained certificate and the last countdown before leaving. Test a recovered
+expired timer before and after reacquiring votes."""
+inspect = ["Probe#observe_entry",
+           "Probe#observe_stable",
+           "Engine#start",
+           "Core#drive",
+           "Engine tests#sticky_expired_pc_requires_actual_evidence_after_recovery",
+           "Receive-time argument",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Power" = "formal/consensus/power.py"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Receive-time argument" = "tenderlink/formal/RX_TIMEOUT.md"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
@@ -2764,14 +3218,6 @@ title = "Pruning"
 origin = "Tenderlink"
 requirement = "Pruning votes preserves the provenance of retained certificates."
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
-id = "P-052"
-category = "Rounds"
-title = "Monotonicity"
-origin = "Tenderlink"
-requirement = "Within a height the node never returns to an earlier round."
-source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
 id = "P-053"

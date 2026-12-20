@@ -136,6 +136,11 @@ impl Engine {
         self.drive(sink)
     }
     fn merge(&mut self, f: Frame<'_>) { @ROW_MERGE@ }
+    fn before_entry(&self) -> Option<String> { None }
+    fn observe_entry(&self, _: Option<String>) {}
+    fn before_timers(&self) -> Option<String> { None }
+    fn observe_timers(&self, _: &str, _: Option<String>, _: u64) {}
+    fn observe_stable(&self) {}
     fn post_timeout(&mut self, f: Frame<'_>, sink: &mut impl Sink) -> Result<()> {
         @POST_TIMEOUT@
         Ok(())

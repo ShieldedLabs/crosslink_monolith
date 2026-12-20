@@ -19,6 +19,7 @@ pub mod finality;
 pub mod fork;
 mod lines;
 pub mod roster;
+pub mod rounds;
 pub mod snapshot;
 pub mod staking;
 pub mod status;

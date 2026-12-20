@@ -32,7 +32,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(set(rules["B4"]["used_by"]), {"L1", "B3", "B2"})
         self.assertEqual(set(rules["B4"]["rerun"]), {
             "B4", "L1", "B3", "B2", "F1", "L2", "FC-S006", "R1", "L4", "C2", "C3", "S1", "S2",
-            "TL2", "TL3", "TL4", "TL7", "TL8", "TL11", "TL12", "TL-L001", "TL-A001",
+            *(f"TL{i}" for i in range(13)), "TL-L001", "TL-A001",
         })
         self.assertEqual(rules["B2"]["rerun"], ["B2", "R1"])
         for name, rule in rules.items():

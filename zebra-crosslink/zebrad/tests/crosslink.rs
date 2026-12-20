@@ -7253,6 +7253,65 @@ fn crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// With no proposal, the first expired timer casts a nil prevote. A quorum
+/// of prevotes for an unavailable body starts a fresh timer in each step.
+fn bft_absent_proposal(early: bool) {
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let timeout = if early {
+        let id = bft_value_id(&bft_proposal_value(&scene.height_1_proposal(20)));
+        for k in scene.finalizers {
+            tf.push_instr_bft_recv_vote(k, 0, 1, 0, &id, 0);
+        }
+        D28_PREVOTE_TIMEOUT_MILLIS
+    } else {
+        D28_PROPOSE_TIMEOUT_MILLIS
+    };
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, SHOULD_FAIL);
+    for _ in 0..=d28_timeout_millis(timeout, 0).div_ceil(BFT_TICK_MILLIS) {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, 0);
+    tf.push_instr_expect_bft_sent(1, 1, 0, None, SHOULD_FAIL);
+    if early {
+        for _ in 0..=d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+            tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+        tf.push_instr_expect_bft_sent(1, 1, 0, None, 0);
+    }
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_propose_timeout_without_a_proposal() {
+    set_test_name(function_name!());
+    bft_absent_proposal(false);
+}
+
+#[test]
+fn crosslink_bft_prevote_timeout_in_both_steps() {
+    set_test_name(function_name!());
+    bft_absent_proposal(true);
+}
+
+#[test]
+fn crosslink_bft_precommits_advance_without_a_local_prevote() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false, false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 0, &[0; 32], 0);
+    }
+    for _ in 0..=d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_step(1, 1, None, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, SHOULD_FAIL);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// The proposer sends B to the node and A to the other voters. A prevote
 /// quorum for A authorizes replacing B. The node cannot repeat its prevote.
 #[test]

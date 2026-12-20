@@ -1,5 +1,6 @@
 use super::*;
 mod agreement;
+mod rounds;
 
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))
