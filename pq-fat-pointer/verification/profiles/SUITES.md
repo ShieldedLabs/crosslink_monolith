@@ -16,6 +16,10 @@ The caller must also pin the proof version, signature suite and exact security p
 
 The proof system must establish the same signature, bitmap and quorum properties regardless of who controls the keys. Key compromise, signer intent and consensus finality are outside its scope. The verifier takes no compromise information or signing history as input.
 
+**SEC-07 · Aggregator-selected bitmap.** The [caller](../../formal/FlatPublic.lean#L55-L86) fixes the vote, roster length and commitment. The aggregator may choose any qualifying subset after seeing available signatures and may omit other valid signatures. The verifier must check the exact submitted bitmap as part of the public statement. Every marked position must be in range and have a valid signature for that vote. Roster keys must be distinct. Count each marked position once and only once toward the signed stake. All roster members contribute to the denominator. Signed stake must strictly exceed two thirds of total stake.
+
+Require soundness, knowledge of the selected signatures and statement binding for the aggregator's actual choice in both adversary models. A separate bound for each bitmap fixed in advance is insufficient. The [existing Lean model](../../formal/FlatBitmap.lean#L5-L15) also considers external authorisation. Signing history, key compromise and fairness of inclusion remain outside proof verification.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
