@@ -57,7 +57,8 @@ into the ignored `upstream/` directory. It applies the [execution patch](leanvm.
 [verifier exports](flat.patch), [recursive transcript access](recursion.patch),
 [WHIR scheduling changes](whir.patch), [parallel codeword initialization](whir-prefault.patch),
 [reuse of lane evaluations](whir-lanes.patch), [parallel first writes to the VM buffers](vm-pages.patch),
-the [ARM64 NEON transpose](arm-bitfold.patch), [ARM64 encoding changes](arm-whir.patch)
+the [ARM64 NEON transpose](arm-bitfold.patch), [ARM64 encoding changes](arm-whir.patch),
+[AVX2 encoding tiles](x86-whir.patch)
 and [NEON rotations on CPUs without SHA3](arm-keccak.patch).
 The [BLAKE3 patch](blake3-whir.patch) switches WHIR and the
 transcript to the [shared hash library](proof-hash/src/lib.rs) and

@@ -6,80 +6,90 @@ with 2,048 signatures in total. The verifier checks each vote, its roster
 commitment, its signer bitmap and its stake quorum. The prover uses the
 [v3 BLAKE3 protocol](BLAKE3.md), profile 1, on both hosts.
 
-## Native verifier arithmetic and grouped wiring
+## Cache blocks for WHIR encoding on Intel
 
-The reference is `739a7ff7`. The measured build is `d14e53b1`.
+The reference is `03fed600`. The measured build is `0c65eb3a`.
 Each workload used 24 fresh processes per build on Intel and 12 on Apple. The
 percentage is the reduction in median proving time on the same runner.
 The wall, verification and peak memory figures describe the measured build.
 
 | Workload | Reference | Proving | Saved | Faster pairs | Wall | Separate verify | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Intel flat](measurements/native-field/x64-flat.csv) | 1.50630 s | **1.50320 s** | 0.21% | 14/24 | 1.5356 s | 7.343 ms | 4.354 GiB |
-| [Intel merge](measurements/native-field/x64-merge.csv) | 73.5750 ms | **69.2115 ms** | 5.93% | 21/24 | 84.798 ms | 11.491 ms | 216.9 MiB |
-| [Apple flat](measurements/native-field/m4-flat.csv) | 1.48320 s | **1.47865 s** | 0.31% | 7/12 | 1.5218 s | 4.011 ms | 4.228 GiB |
-| [Apple merge](measurements/native-field/m4-merge.csv) | 55.6520 ms | **55.1080 ms** | 0.98% | 8/12 | 67.718 ms | 7.672 ms | 153.3 MiB |
+| [Intel flat](measurements/whir-tiles/x64-flat.csv) | 1.51650 s | **1.50025 s** | 1.07% | 18/24 | 1.5340 s | 7.096 ms | 4.349 GiB |
+| [Intel merge](measurements/whir-tiles/x64-merge.csv) | 70.5575 ms | **69.4690 ms** | 1.54% | 16/24 | 84.602 ms | 12.035 ms | 217.3 MiB |
+| [Apple flat](measurements/whir-tiles/m4-flat.csv) | 1.46755 s | **1.47200 s** | -0.30% | 6/12 | 1.5141 s | 3.986 ms | 4.228 GiB |
+| [Apple merge](measurements/whir-tiles/m4-merge.csv) | 54.2235 ms | **54.2695 ms** | -0.08% | 7/12 | 66.564 ms | 7.608 ms | 153.8 MiB |
 
 ### What changed
 
-The [host verifier](host-clmul.patch) uses PCLMULQDQ or PMULL for
-carry-less multiplication on targets that enable those instructions.
-The extension field, reduction polynomial, proof encoding and checks
-are unchanged. This also speeds up the two child checks inside a
-recursive proof. The [agreement tests](tests/host_products.rs) cover
-all 4,096 monomial pairs, edge values and 4,096 deterministic extension
-products. They ran on both machines and also ran with the portable
-implementation on Intel.
+The [WHIR encoder](x86-whir.patch) works on smaller blocks on Linux
+x86-64 builds with AVX2 and without AVX-512F. It uses a 256 KiB budget
+when one gathered pass suffices, leaving cache space for the transform
+coefficients and temporary arrays. A larger transform keeps its existing
+budget if shrinking the block would force another pass over memory.
+The field operations, challenge order, code rate, authentication paths
+and proof format are unchanged. All 31 tests in the patched leanVM
+commitment crate passed, including comparisons to scalar transforms and
+reconstruction of rows for openings.
 
-The [wiring prover](src/flat/links.rs) now computes the contribution
-of a low row without a high partner while the row is still in cache.
-[GroupedWiring.split_first_round](../formal/GroupedWiring.lean) proves
-the same sum belongs in both coefficients. Rust compares the resulting
-transcript to the dense 18-column calculation, including partial batches.
-The wiring stage fell from 89.35 to 82.25 ms on Intel and from 17.50
-to 16.95 ms on Apple. The changes in overall flat proving time are
-too small to distinguish from run-to-run variation.
+On Intel, the median final opening stage fell from 253.85 to 243.15 ms
+in the flat test. That stage improved in 19 of 24 pairs. The two
+medians for the full proof differ by 1.07%. The median reduction within
+individual pairs was 0.43%. This is a small overall change.
 
-### Replication and verification
+### Merge replication
 
-On Intel, the first 12 pairs gave 72.223 and 69.188 ms for merging.
-[Swapping executable names](measurements/native-field/x64-swapped-merge.csv)
-gave 74.559 and 69.375 ms in the same build order. The checker matches
-the [executable digests](measurements/native-field/x64-swapped-host.txt)
-before pooling. In the swapped files, `reference` denotes the candidate.
-The median pairwise merge improvement was 5.13%. The preparation stage,
-which includes both child checks, fell from 14.4505 to 12.2600 ms.
+Half the Intel trials [exchange the two executable names](measurements/whir-tiles/x64-swapped-merge.csv).
+The checker verifies the [two digests](measurements/whir-tiles/x64-swapped-host.txt)
+before combining the 12 pairs in each order. In the swapped files,
+`reference` denotes the candidate. The two series gave 70.220 versus
+69.905 ms and 71.5415 versus 69.3555 ms. Across all 24 pairs, the
+reduction in median time was 1.54%. The median of the individual
+paired reductions was 3.27%.
 
-CircleCI compared `d1fcffe7` and `70ff9e88` on the same virtual M4 Pro.
-Candidate times had sample coefficients of variation of 1.73% for flat
-proofs and 1.38% for merges. The change in Apple merge time was under
-1%. Both workloads verified faster in all 12 Apple pairs.
+An [additional 80 Intel pairs](measurements/whir-tiles/x64-merge-confirm.csv)
+gave medians of **72.309 and 70.0805 ms**, a **3.08%** reduction with
+56 wins. The median paired reduction was 2.66%. The opening stage took
+16.453 and 14.758 ms. The larger series confirmed the direction of
+the change. It stays separate from the primary table and supplies
+the evidence for a gain above 2% on this workload.
 
-| Separate verification | Reference | Measured | Time saved |
-| --- | ---: | ---: | ---: |
-| Intel flat | 8.744 ms | 7.343 ms | 16.02% |
-| Intel merge | 13.776 ms | 11.491 ms | 16.59% |
-| Apple flat | 4.6615 ms | 4.011 ms | 13.95% |
-| Apple merge | 8.5745 ms | 7.672 ms | 10.53% |
+The confirmation used the same executables, inputs and memory limit.
+The starting executable cycles through reference, candidate, candidate,
+reference. Trials and positions start at zero. The two build labels
+match the primary [host record](measurements/whir-tiles/x64-host.txt).
+Times are milliseconds, RSS is KiB and `sha` is the parent proof
+digest. Every certificate matched the expected bytes and passed the
+separate [v3 verifier](measurements/arm-bytes/x64-host.txt) identified
+there as `blake3`. Its time appears under `external`.
 
-Earlier series include [borrowed words](measurements/borrowed-words/),
-[grouped keys](measurements/grouped-keys/), [parallel trees](measurements/parallel-trees/),
-[Intel columns](measurements/columns/) and [Apple byte tables](measurements/arm-bytes/).
-Use the paired builds within each series to account for host speed variation.
+### Apple control
+
+The macOS schedule is unchanged. CircleCI compared `70ff9e88` and
+`a437af8c` on the same virtual M4 Pro. Candidate times had sample
+coefficients of variation of 1.42% for flat proofs and 0.83% for
+merges. The two flat medians differed by 0.30% and the two merge
+medians by under 0.1%. Neither shows a clear change in Apple performance.
+
+Earlier series cover [native verifier arithmetic](measurements/native-field/),
+[borrowed words](measurements/borrowed-words/), [grouped keys](measurements/grouped-keys/),
+[parallel trees](measurements/parallel-trees/), [Intel columns](measurements/columns/)
+and [Apple byte tables](measurements/arm-bytes/). Use the paired builds
+within each series to account for changing host speed.
 
 ### Proof size and deadline
 
 All 36 measured flat processes finished within five seconds. The slowest
-wall times were 1.566 s on Intel and 1.566 s on Apple.
+wall times were 1.607 s on Intel and 1.534 s on Apple.
 The proofs were **445,680 bytes** for height 10 and **445,264 bytes** for
 height 11. The ordered parent was **462,498 bytes**. Every output matched
 the [v3 reference](measurements/blake3/full.sha256) byte for byte.
 
 ## Measurement scope
 
-The [Intel Core i7-13700HX](measurements/native-field/x64-host.txt) ran in a Linux
+The [Intel Core i7-13700HX](measurements/whir-tiles/x64-host.txt) ran in a Linux
 guest with 16 virtual CPUs and an 8 GiB process address-space limit.
-[CircleCI](measurements/native-field/m4-host.txt) reported an Apple M4 Pro (Virtual)
+[CircleCI](measurements/whir-tiles/m4-host.txt) reported an Apple M4 Pro (Virtual)
 with six virtual CPUs and 28 GiB of memory. The harness checked peak RSS
 on macOS. Each host used one runner for both builds. The Apple benchmark
 commit adds the temporary job definition to the tested prover sources.
@@ -96,7 +106,7 @@ measure two specific votes. They cannot establish worst-case latency.
 ## Check or reproduce
 
 From `pq-fat-pointer/engine`, run
-`python3 check-blake3.py --paired measurements/native-field --pool-swapped` to validate the logs
+`python3 check-blake3.py --paired measurements/whir-tiles --pool-swapped` to validate the logs
 and recalculate the medians. The original v3 rollout data remain available
 with `python3 check-blake3.py`. To rebuild the two versions from a full
 checkout with Bash, Rust, Python 3.10+ and GNU or BSD time, run the following.
@@ -106,8 +116,8 @@ set -euo pipefail
 tmp=$(mktemp -d)
 export RUST_MIN_STACK=8388608
 for name in reference blake3; do
-    rev=739a7ff7
-    if [ "$name" = blake3 ]; then rev=d14e53b1; fi
+    rev=03fed600
+    if [ "$name" = blake3 ]; then rev=0c65eb3a; fi
     git worktree add --detach "$tmp/src-$name" "$rev"
     (cd "$tmp/src-$name/pq-fat-pointer/engine"
      ./setup.sh
