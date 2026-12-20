@@ -27,11 +27,62 @@ import RingBatch
 import HashOpening
 import RingStack
 import MergeAuth
+import RosterSpec
 import Security
 import Encoding
 import WhirRows
 import Terminal
 import WireGuard
+import PilotDecoded
+import RosterReference
+import PilotBridge
+import RosterConformance
+import RosterExamples
+import ApplicationHash
+import ApplicationHashVectors
+import FlatStatement
+import RosterEncoding
+import SignatureLayout
+import SignatureSpec
+import FlatApplication
+import FlatWitness
+import FlatContract
+import FlatRefinement
+import FlatGames
+import FlatGoals
+import SignatureEncoding
+import SignatureTree
+import SignatureChains
+import SignatureSigning
+import SignatureCorrectness
+import FlatExistence
+import RosterCommitment
+import SignedQuorum
+import FlatAuthority
+import HashTranscript
+import ApplicationTrace
+import SignatureTrace
+import FlatTrace
+import FlatEndorsement
+import WitnessEncoding
+import DisclosedVote
+import FlatExecution
+import FlatBitmap
+import FlatMasks
+import FlatCoverage
+import FlatLog
+import Blake3Chunk
+import Blake3Agreement
+import Blake3Application
+import WotsPlacement
+import WotsAgreement
+import FlatCopies
+import FlatMessages
+import FlatPublic
+import FlatAccountability
+import FlatComparison
+import FlatSimulation
+import FlatRosterComparison
 
 open Lean
 
@@ -45,7 +96,57 @@ run_cmd do
     `Terminal, `WireGuard, `Binding, `Folds, `PackedIO, `Assurance,
     `Unrank, `Buckets, `GroupedWiring, `Compression, `LinearWires, `HashRounds, `HashSelector,
     `HashLayers, `FieldWires, `HashBinding, `HashProtocol, `HashSoundness, `HashPacking, `HashLayout,
-    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack, `MergeAuth]
+    `HashContinuation, `HashStack, `RingMap, `RingBatch, `HashOpening, `RingStack, `MergeAuth, `RosterSpec,
+    `PilotDecoded,
+    `RosterReference,
+    `PilotBridge,
+    `RosterConformance,
+    `RosterExamples,
+    `ApplicationHash,
+    `ApplicationHashVectors,
+    `FlatStatement,
+    `RosterEncoding,
+    `SignatureLayout,
+    `SignatureSpec,
+    `FlatApplication,
+    `FlatWitness,
+    `FlatContract,
+    `FlatRefinement,
+    `FlatGames,
+    `FlatGoals,
+    `SignatureEncoding,
+    `SignatureTree,
+    `SignatureChains,
+    `SignatureSigning,
+    `SignatureCorrectness,
+    `FlatExistence,
+    `RosterCommitment,
+    `SignedQuorum,
+    `FlatAuthority,
+    `HashTranscript,
+    `ApplicationTrace,
+    `SignatureTrace,
+    `FlatTrace,
+    `FlatEndorsement,
+    `WitnessEncoding,
+    `DisclosedVote,
+    `FlatExecution,
+    `FlatBitmap,
+    `FlatMasks,
+    `FlatCoverage,
+    `FlatLog,
+    `Blake3Chunk,
+    `Blake3Agreement,
+    `Blake3Application,
+    `WotsPlacement,
+    `WotsAgreement,
+    `FlatCopies,
+    `FlatMessages,
+    `FlatPublic,
+    `FlatAccountability,
+    `FlatComparison,
+    `FlatSimulation,
+    `FlatRosterComparison]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

@@ -1,0 +1,569 @@
+// Local, read-only QA for a generated browser and its companion manual.
+// Usage: node dashboard/browser-test.cjs PATH_TO_VERIFICATION [SCREENSHOT_DIRECTORY]
+// For Firefox set REVIEW_BROWSER=firefox. Executable path overrides are optional.
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const {createHash}=require("node:crypto");
+const path = require("node:path");
+const {chromium,firefox} = require("playwright-core");
+const engine = process.env.REVIEW_BROWSER || "chromium";
+if (!["chromium","firefox"].includes(engine)) throw Error("Unknown review browser "+engine);
+
+if (!process.argv[2]) throw Error("Expected a generated verification directory.");
+const folder = fs.realpathSync(process.argv[2]);
+const snaps = process.argv[3];
+const reg = JSON.parse(fs.readFileSync(path.join(folder,"register.json")));
+const questions = Object.keys(reg.packets);
+const boundariesExpected = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).separation.entries
+  .map(row=>row.name).sort();
+for (const must of ["Admission.agree","Blake3Agreement.keyed","Blake3Agreement.derive",
+                    "Blake3Agreement.gates","FlatSpec.ValidFatPointer","FlatContract.Caller.read",
+                    "RustPilot.execute","Admission.execute_agrees","WotsAgreement.matches_iff",
+                    "RustRoster.admit","RosterReference.admit","Admission.admit_typed",
+                    "RustPilot.executeParts","Admission.executeParts_agrees","Admission.bad_lengths",
+                    "FlatContract.RosterComparison.checkArrays","FlatContract.RosterComparison.fixed_iff",
+                    "Admission.compare_rosters"]) {
+  assert.ok(boundariesExpected.includes(must), "omitted dependency evidence for "+must);
+}
+const registerHash=createHash("sha256").update(fs.readFileSync(path.join(folder,"register.json"))).digest("hex");
+const sizes = [1380,810,650,390,320];
+const mime = {".html":"text/html; charset=utf-8",".css":"text/css",".js":"application/javascript",
+              ".json":"application/json",".svg":"image/svg+xml",".tsv":"text/tab-separated-values"};
+const server = http.createServer((req,res) => {
+  const name = new URL(req.url,"http://localhost").pathname;
+  const relative = name.endsWith("/") ? name+"index.html" : name;
+  const file = path.resolve(folder,relative.substring("/verification/".length));
+  if (!relative.startsWith("/verification/") || !file.startsWith(folder+path.sep)
+      || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    res.writeHead(404); res.end(); return;
+  }
+  res.setHeader("Content-Type",mime[path.extname(file)] || "text/plain");
+  fs.createReadStream(file).pipe(res);
+});
+
+(async () => {
+  if (snaps) fs.mkdirSync(snaps,{recursive:true});
+  await new Promise(ok=>server.listen(0,"127.0.0.1",ok));
+  const address = "http://127.0.0.1:"+server.address().port+"/verification/";
+  const browser = engine==="firefox"
+    ? await firefox.launch({executablePath:process.env.FIREFOX_BIN||undefined})
+    : await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined,
+                             args:["--disable-dev-shm-usage"]});
+  try {
+    const ctx=await browser.newContext({viewport:{width:1380,height:1000}});
+    if (engine==="chromium") await ctx.grantPermissions(["clipboard-read","clipboard-write"]);
+    const page=await ctx.newPage();
+    const problems=[];
+    page.setDefaultTimeout(8500);
+    page.on("pageerror",err=>problems.push(String(err)));
+    page.on("response",res=>{if (res.status()>=400) problems.push(res.url());});
+    page.on("request",req=>{
+      if (req.url().startsWith("http") && !req.url().startsWith(address)) problems.push(req.url());
+    });
+    const size = w => page.setViewportSize({width:w,height:w>=800 ? 1000 : 880});
+    async function image(label) {
+      if (snaps) await page.screenshot({path:path.join(snaps,label+".png")});
+    }
+    async function width(label) {
+      const result = await page.evaluate(()=>[document.documentElement.scrollWidth,innerWidth]);
+      assert.ok(result[0]<=result[1]+1,label+" has horizontal overflow ("+result+")");
+    }
+    async function show(hash, selector) {
+      await page.goto(address+"index.html"+hash);
+      await page.locator(selector).first().waitFor({state:"visible"});
+      assert.equal(await page.locator("[role=alert]").count(),0,hash);
+    }
+
+    async function allQuestions(expected) {
+      const seen = [];
+      while (true) {
+        const links = await page.locator("#results .question").evaluateAll(rows=>
+            rows.map(a=>a.hash.split("/").pop()));
+        assert.ok(links.length && !links.some(id=>seen.includes(id)), "repeated or empty page");
+        seen.push(...links);
+        const next = page.locator("#results [data-dir='1']").first();
+        if (!await next.count() || !await next.isEnabled()) break;
+        await next.click();
+      }
+      assert.deepEqual(seen.sort(), [...expected].sort());
+      const prev = page.locator("#results [data-dir='-1']").first();
+      for (let n=0; await prev.count() && await prev.isEnabled(); ++n) {
+        assert.ok(n < seen.length, "previous must reach the first page");
+        await prev.click();
+      }
+    }
+
+    await show("#overview",".map");
+    assert.equal(await page.locator(".question").count(),reg.summary.formal.open);
+    await page.locator(".actions .button").click();
+    await page.waitForSelector(".decisions");
+    const links=await page.locator(".decisions li a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
+    const agenda = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).decisions;
+    assert.deepEqual(links,agenda.flatMap(d=>d.codes.concat(d.support)));
+    assert.deepEqual([...links].sort(),[...questions].sort());
+    const primary=await page.locator(".decisions li>div>a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
+    const files=fs.readdirSync(folder).filter(name=>name.endsWith(".zip"));
+    assert.equal(files.length,1);
+    const offlineRequest=page.waitForEvent("download");
+    await page.click(".brief a.offline");
+    assert.deepEqual(fs.readFileSync(await (await offlineRequest).path()),fs.readFileSync(path.join(folder,files[0])));
+    for (const key of questions.filter(id=>reg.packets[id].formal==="open")) assert.ok(primary.includes(key));
+    await page.locator('.brief .next a[href="#questions"]').click();
+    await page.waitForSelector("#filters");
+    await allQuestions(questions);
+    await page.selectOption("[name=formal]","open");
+    await allQuestions(questions.filter(id=>reg.packets[id].formal==="open"));
+    await page.fill("[name=q]","QuantumGoal");
+    assert.ok(await page.locator('.question[href="#question/SEC-04"]').isVisible());
+    await page.click("#clear");
+    await allQuestions(questions);
+    await page.fill("[name=q]","NoSuchDeclaration123");
+    await page.click("[data-reset]");
+    await allQuestions(questions);
+    await page.fill("[name=q]","IMP-01");
+    await page.click('a[href="#question/IMP-01"]');
+    await page.waitForSelector(".expression pre");
+    assert.ok((await page.textContent(".expression h3")).includes("Admission.agree"));
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator(".worksheet").click()]);
+    assert.equal(file.suggestedFilename(),"BLINCS-IMP-01-"+reg.source.slice(0,10)+".txt");
+    assert.deepEqual(fs.readFileSync(await file.path()),
+      fs.readFileSync(path.join(folder,"worksheets",registerHash,"IMP-01.txt")));
+    await file.delete();
+    await page.locator("[data-copy]").first().click();
+    const expected=await page.locator(".expression pre code").first().textContent();
+    if (engine==="chromium") {
+      assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),expected);
+    } else {
+      // Firefox requires a real paste gesture. Exercise the actual clipboard
+      // through a temporary local text area without mocking the write operation.
+      await page.waitForFunction(()=>document.querySelector("[data-copy]").textContent==="Copied");
+      await page.evaluate(()=>{
+        const field=document.createElement("textarea");
+        field.id="paste-target"; document.body.append(field); field.focus();
+      });
+      await page.keyboard.press(process.platform==="darwin"?"Meta+V":"Control+V");
+      await page.waitForFunction(()=>document.getElementById("paste-target").value.length>0);
+      assert.equal(await page.inputValue("#paste-target"),expected);
+      await page.evaluate(()=>document.getElementById("paste-target").remove());
+    }
+    await page.locator(".expression h3 a").click();
+    await page.waitForSelector(".declaration-name");
+    assert.equal(await page.textContent(".declaration-name"),"Admission.agree");
+    await page.locator("details").last().locator("summary").click();
+    const term=await page.locator(".canonical pre").textContent();
+    assert.equal(JSON.parse(term)[1],"theorem");
+    assert.ok((await page.textContent("main")).includes("matched the exported record"));
+    await page.click('#sections a[href="#declarations"]');
+    await page.waitForSelector(".declaration-rows");
+    const first=await page.locator(".declaration code").first().textContent();
+    await page.locator("button[data-dir='1']").first().click();
+    assert.notEqual(first,await page.locator(".declaration code").first().textContent());
+    await page.fill("[name=q]","FlatSpec.ValidFatPointer");
+    await page.selectOption("[name=type]","inductive");
+    assert.equal(await page.textContent(".declaration code"),"FlatSpec.ValidFatPointer");
+    await page.locator(".declaration").first().click();
+    await page.waitForSelector("h1.declaration-name");
+    assert.equal(await page.textContent("h1.declaration-name"),"FlatSpec.ValidFatPointer");
+    await page.locator(".expression a", {hasText:"FlatSpec.ValidFatPointer.mk"}).click();
+    await page.waitForFunction(()=>document.querySelector(".declaration-name")?.textContent==="FlatSpec.ValidFatPointer.mk");
+    await show("#declarations","#clear");
+    await page.click("#clear");
+    await page.selectOption("[name=use]","historical");
+    assert.ok((await page.textContent("#matches")).includes(String(reg.summary.coverage.historical)));
+    await page.click("#clear");
+
+    // Test actual browser parsing and statement SHA-256 for every local
+    // declaration, including numerals beyond JavaScript's safe integer range.
+    const [checked,presented]=await page.evaluate(async()=>{
+      const roots=new Set(items.flatMap(([,p])=>p.roots));
+      const preview=document.createElement("div");
+      let shown=0;
+      for (const [name] of names) {
+        const row=await lookup(name);
+        if (!row.checked) throw Error("No browser check for "+name);
+        if (!roots.has(name)) continue;
+        // Inspect the same DOM fragment used on the question and declaration
+        // pages, including secondary statements a reviewer may expand.
+        put(preview,await statement(row));
+        const link=preview.querySelector("h3 a");
+        if (!link || link.textContent!==name || decodeURIComponent(link.hash)!=="#lean/"+name)
+          throw Error("Changed declaration link for "+name);
+        const src=preview.querySelector(".kind-line a");
+        const base="/blob/"+report.source+"/pq-fat-pointer/"+report.modules[row.module].path;
+        if (!src || !src.getAttribute("href").endsWith(base+
+            (row.line?"#L"+row.line+(row.endLine>row.line?"-L"+row.endLine:""):"")))
+          throw Error("Incorrect source link for "+name);
+        const args=row.kind==="inductive" ? row.valueDeps.filter(n=>byName.get(n)?.[2]==="ctor"):[];
+        const expected=[row.type,...(row.value?[row.value]:[])];
+        for (const n of args) expected.push((await lookup(n)).type);
+        const code=Array.from(preview.querySelectorAll("pre code"),el=>el.textContent);
+        const fields=Array.from(preview.querySelectorAll(".constructor>a"),a=>a.textContent);
+        if (JSON.stringify(code)!==JSON.stringify(expected) || JSON.stringify(fields)!==JSON.stringify(args))
+          throw Error("Changed declaration text for "+name);
+        shown++;
+      }
+      return [names.length,shown];
+    });
+    assert.equal(checked,reg.summary.distinct);
+    assert.equal(presented,reg.summary.coverage.review);
+
+    // Every question must show its own primary declaration, assumptions and source.
+    for (const [key,claim] of Object.entries(reg.packets)) {
+      await page.evaluate(key=>location.hash="question/"+key,key);
+      await page.waitForFunction(title=>document.querySelector(".principal h1")?.textContent===title,claim.title);
+      assert.equal((await page.textContent(".expression h3")).trim(),claim.roots[0]);
+      assert.equal(await page.locator(".definitions dt").count(),claim.trust.length+1);
+      assert.ok((await page.locator(".kind-line .source").getAttribute("href")).includes(reg.source));
+      const resource = "worksheets/"+registerHash+"/"+key+".txt";
+      assert.equal(await page.locator(".worksheet").getAttribute("href"),resource);
+      const sheet=await page.evaluate(async relative=>(await fetch(relative)).text(),resource);
+      for (const text of [key,claim.question,claim.limit,claim.meaningHash,claim.evidenceHash,reg.source,registerHash,
+                          "Recursion excluded",...claim.roots,...claim.trust.map(k=>reg.trust[k])]) {
+        assert.ok(sheet.includes(text),"missing "+key+" worksheet detail");
+      }
+      await width(key);
+      await page.locator(".scope-link .button").click();
+      await page.waitForFunction(title=>document.querySelector(".scope-heading h1")?.textContent===title,claim.title);
+      assert.ok((await page.textContent("#matches")).replaceAll(",","").includes(String(claim.evidenceCount)));
+      for (const [group,total] of [["review",claim.roots.length],["meaning",claim.semanticCount-claim.roots.length],
+                                  ["evidence",claim.evidenceCount-claim.semanticCount]]) {
+        await page.selectOption("[name=use]",group);
+        const count=await page.textContent("#matches");
+        if (!total) assert.equal(count,"No results");
+        else assert.equal(Number(count.replaceAll(",","").split(" ").at(-2)),total,key+" "+group);
+      }
+      await page.click("#clear");
+    }
+    // Reach the exact declaration from both a proof edge and a meaning edge.
+    const sample = "IMP-01";
+    for (const role of ["evidence","meaning","review"]) {
+      await show("#scope/"+sample,".scope-heading");
+      await page.selectOption("[name=use]",role);
+      const first=page.locator(".declaration").first();
+      const name=await first.locator("code").textContent();
+      await first.click();
+      await page.waitForSelector("#review-path .chain");
+      assert.equal(await page.inputValue("#impact-choice"),sample);
+      const chain=await page.locator(".chain li code").allTextContents();
+      assert.equal(chain.at(-1),name);
+      assert.ok(reg.packets[sample].roots.includes(chain[0]));
+      assert.equal(chain.length===1,role==="review");
+      assert.equal((await page.locator(".chain li span").allTextContents()).includes("Proof"),role==="evidence");
+      await page.locator("#review-path").scrollIntoViewIfNeeded();
+      await width(sample+" "+role);
+      if (role==="evidence") await image("path");
+      await page.click('#review-path a[href="#scope/'+sample+'"]');
+      await page.waitForSelector(".scope-heading");
+      assert.equal(await page.inputValue("[name=use]"),role);
+    }
+    await page.click("#clear");
+    await show("#lean/FlatSpec.Statement","#impact-choice");
+    const targets=await page.locator("#impact-choice option").evaluateAll(xs=>xs.map(x=>x.value));
+    assert.ok(targets.length>1);
+    await page.selectOption("#impact-choice",targets.at(-1));
+    assert.ok(page.url().endsWith("/"+targets.at(-1)));
+    await page.reload();
+    await page.waitForSelector("#impact-choice");
+    assert.equal(await page.inputValue("#impact-choice"),targets.at(-1));
+
+    const caseBytes=fs.readFileSync(path.join(folder,"examples.tsv"));
+    assert.equal(createHash("sha256").update(caseBytes).digest("hex"),reg.checked.examplesDigest);
+    const cases=caseBytes.toString().trimEnd().split("\n").slice(1).map(line=>line.split("\t"));
+    assert.equal(cases.length,reg.checked.admission[0]+reg.checked.raw[0]);
+    const testsByID = new Map(cases.map(row=>[row[0]+"-"+row[1],row]));
+    const examplesFromPairs = new Set();
+    const pairs=JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).pairs;
+    assert.deepEqual(pairs.map(p=>p.key),["full","quorum","last","root","keys","limit"]);
+    for (const pair of pairs) {
+      const hash="#compare/"+pair.key;
+      await show(hash,".pair-grid");
+      assert.equal(await page.textContent(".comparison h1"),pair.title);
+      assert.equal(await page.locator(".pair-menu [aria-current]").getAttribute("href"),hash);
+      const linked = await page.locator(".comparison a.question").evaluateAll(links=>links.map(a=>a.hash));
+      assert.deepEqual(linked,pair.questions.map(k=>"#question/"+k));
+      const trials=page.locator(".roster-trial");
+      const comparisons=pair.key==="full" ? reg.checked.rosters : [];
+      assert.equal(await trials.count(),comparisons.length);
+      if (comparisons.length) {
+        assert.equal(comparisons.length,13);
+        const savedTrials=page.waitForEvent("download");
+        await page.locator('a[download][href="rosters.tsv"]').click();
+        const trialBytes=fs.readFileSync(await (await savedTrials).path());
+        assert.deepEqual(trialBytes,fs.readFileSync(path.join(folder,"rosters.tsv")));
+        const trialLines=trialBytes.toString().trimEnd().split("\n").slice(1);
+        assert.deepEqual(trialLines,comparisons.map(check=>{
+          const caller=testsByID.get("vote-"+check.pins);
+          const vote=testsByID.get("vote-"+check.vote);
+          return [check.name,check.mode,check.pins,check.vote,check.size,check.admitted?"admit":"reject",
+            check.matched?"match":"reject",caller[4],vote[4],vote[5],check.proof,check.roster||"-"].join("\t");
+        }));
+        await page.click(".trial-set>summary");
+        for (const check of comparisons) {
+          const trial=page.locator('[data-trial="'+check.name+'"]');
+          const head=trial.locator("summary");
+          assert.deepEqual(await head.locator("b").allTextContents(),
+            [check.admitted?"Admitted":"Rejected",check.matched?"Match":"No match"]);
+          await head.click();
+          const digests=await trial.locator("dd code").allTextContents();
+          assert.deepEqual(digests,check.admitted?[check.proof,check.roster]:[check.proof]);
+          const links=await trial.locator("dd a").evaluateAll(rows=>rows.map(a=>decodeURIComponent(a.hash)));
+          assert.deepEqual(links,[check.pins,check.vote].map(label=>"#case/vote-"+label));
+          await width("trial "+check.name);
+          await head.click();
+        }
+        await page.locator(".trial-head").scrollIntoViewIfNeeded();
+        await image("comparison");
+        await page.click(".trial-set>summary");
+      }
+      assert.equal(await page.locator(".pair-grid article").count(),2);
+      for (let i=0;i<pair.samples.length;i++) {
+        const sample=pair.samples[i], key=sample.scope+"-"+sample.name;
+        const box=page.locator(".pair-grid article").nth(i);
+        const row=testsByID.get(key);
+        assert.equal(await box.getAttribute("data-case"),key);
+        assert.equal(await box.locator("h2").textContent(),sample.caption);
+        const result = row[6]==="reject" ? "Rejected" : row[6]==="accept" ? "Valid vote"
+          : "Offset "+Number(row[6]).toLocaleString("en-US");
+        assert.equal(await box.locator("strong").textContent(),result);
+        assert.equal(await box.locator(".pair-link").getAttribute("href"),"#case/"+encodeURIComponent(key));
+        examplesFromPairs.add(key);
+      }
+    }
+    for (const key of [...examplesFromPairs, "admission-quorum (1, 1, 1)/3", "vote-h11 full"]) {
+      await show("#case/"+encodeURIComponent(key),".case-view .example[open]");
+      const row=testsByID.get(key);
+      assert.equal(await page.textContent(".case-view h1"),row[1]);
+      const results=await page.locator(".case-view dd").allTextContents();
+      assert.deepEqual(results.slice(0,3),row.slice(6,9));
+      assert.deepEqual(results.slice(-2),row.slice(4,6));
+      assert.equal(await page.locator(".case-view .byte-map").count(),row[12]==="-" ? 0 : 1);
+      const should=pairs.filter(pair=>pair.samples.some(sample=>sample.scope+"-"+sample.name===key));
+      const actual=await page.locator(".case-view .paired-links a").evaluateAll(links=>links.map(a=>a.hash));
+      assert.deepEqual(actual,should.map(pair=>"#compare/"+pair.key));
+    }
+    await show("#question/IMP-05",".paired-links");
+    await page.locator('.paired-links a[href="#compare/full"]').click();
+    await page.locator(".pair-link").first().click();
+    await page.locator(".case-view .byte-map a").click();
+    await page.locator(".evidence-card").waitFor();
+    assert.ok(page.url().endsWith("#question/IMP-05"));
+    await show("#evidence",".independence");
+    const changes=page.locator(".review-changes");
+    await changes.locator("summary").click();
+    assert.equal(await changes.locator("pre code").textContent(),
+      'python3 -B -m dashboard.review_changes "$run/full/replay"');
+    const affected=await changes.locator("a[href^='#lean/']").evaluateAll(rows=>rows.map(a=>a.hash));
+    assert.deepEqual(affected,["#lean/FlatSpec.Admissible.signers_nonempty","#lean/FlatSpec.Admissible.mk"]);
+    const stakeRoot=affected[0].slice("#lean/".length);
+    assert.ok(reg.packets["APP-03"].roots.includes(stakeRoot));
+    assert.ok(await page.evaluate(keys=>keys.every(k=>byName.has(k.slice("#lean/".length))),affected));
+    await changes.locator("summary").click();
+    const cargo=page.waitForEvent("download");
+    await page.locator('a[download][href="engine-dependencies.tsv"]').click();
+    assert.deepEqual(fs.readFileSync(await (await cargo).path()),
+                     fs.readFileSync(path.join(folder,"engine-dependencies.tsv")));
+    await page.click('a[href="#examples"]');
+    await page.waitForSelector(".example");
+    assert.equal(await page.getAttribute("#sections [aria-current]","href"),"#evidence");
+    const visited=[];
+    while (true) {
+      visited.push(...await page.locator(".example").evaluateAll(nodes=>nodes.map(row=>
+        [row.querySelector("span span").textContent,row.querySelector("b").textContent].join(" "))));
+      const next=page.locator("#results [data-dir='1']").first();
+      if (!await next.isEnabled()) break;
+      assert.ok(visited.length<cases.length,"repeated example page");
+      await next.click();
+    }
+    assert.deepEqual(visited.sort(),cases.map(([kind,label])=>
+      (kind==="vote" ? "Raw vote " : "Roster admission ")+label).sort());
+    await page.selectOption("[name=scope]","vote");
+    const rejectedLater = cases.filter(c=>c[0]==="vote" && c[9]==="eligible" && c[6]==="reject").length;
+    assert.ok(rejectedLater>0);
+    await page.selectOption("[name=trace]","later");
+    assert.ok((await page.textContent("#matches")).endsWith(rejectedLater+" cases"));
+    await page.selectOption("[name=trace]","screen");
+    assert.equal(await page.locator(".example").count(),cases.filter(c=>c[0]==="vote" && c[9]==="reject").length);
+    await page.selectOption("[name=scope]","admission");
+    await page.selectOption("[name=trace]","direct");
+    assert.ok((await page.textContent("#matches")).endsWith("of "+reg.checked.direct[0]+" cases"));
+    await page.selectOption("[name=trace]","skipped");
+    assert.equal(await page.locator(".example").count(),reg.checked.admission[0]-reg.checked.direct[0]);
+    await page.selectOption("[name=scope]","vote");
+    await page.selectOption("[name=trace]","yes");
+    assert.equal(await page.locator(".example").count(),reg.checked.traced);
+    await page.selectOption("[name=result]","offset");
+    assert.equal(await page.textContent("#matches"),"No results");
+    await page.click("[data-reset]");
+    await page.selectOption("[name=result]","offset");
+    assert.ok((await page.textContent("#matches")).endsWith("of "+reg.checked.admission[1]+" cases"));
+    await page.click("#clear");
+    for (const label of ["h10 full","h11 full","signed fixture","bitmap 101","unused bit 1023",
+                         "opaque suffix","payload at byte limit"]) {
+      const row=cases.find(c=>c[1]===label);
+      await page.fill("[name=q]",row[5]);
+      const found=page.locator(".example").filter({has:page.getByText(label,{exact:true})});
+      await found.locator("summary").click();
+      const results=await found.locator("dd").allTextContents();
+      assert.deepEqual(results.slice(0,3),row.slice(6,9));
+      assert.equal(results[3],row[9]==="eligible" ? "Eligible" : "Rejected");
+      assert.equal(results[4],row[0]==="admission" ? (row[10]==="skipped" ? "No direct run" : row[10])
+        : (row[11]==="yes" ? "Compared" : "Outside this case"));
+      assert.deepEqual(results.slice(-2),row.slice(4,6));
+      const widths = await found.locator(".byte-map rect").evaluateAll(nodes=>
+        nodes.map(node=>[node.getAttribute("x"),node.getAttribute("width")]));
+      const expected = row.slice(12);
+      const [roster,hints,body] = expected;
+      assert.deepEqual(widths,roster==="-" ? [] : [["0",roster],[roster,hints],[row[6],body]],label);
+      if (widths.length) {
+        assert.equal(Number(roster)+Number(hints),Number(row[6]));
+        assert.equal(Number(row[6])+Number(body),Number(row[3]));
+        assert.equal(await found.locator(".byte-map li").count(),3);
+        assert.equal(await found.locator(".byte-map a").getAttribute("href"),"#question/IMP-05");
+      }
+    }
+    await page.click("#clear");
+    const saved=page.waitForEvent("download");
+    await page.locator('a[download][href="examples.tsv"]').click();
+    assert.deepEqual(fs.readFileSync(await (await saved).path()),caseBytes);
+    for (const n of sizes) {
+      await size(n);
+      for (const [route,sel,label] of [
+        ["#overview",".map","overview"],
+        ["#decision",".decisions","decision"],
+        ["#questions",".questions","questions"],
+        ["#question/SEC-02",".evidence-card","knowledge"],
+        ["#scope/APP-04",".scope-heading","scope"],
+        ["#lean/FlatContract.AuthorisationGoal.endorsements","h1.declaration-name","theorem"],
+        ["#declarations",".declaration-rows","declarations"],
+        ["#examples",".example-list","examples"],
+        ["#compare/full",".pair-grid","full"],
+        ["#compare/quorum",".pair-grid","quorum"],
+        ["#compare/last",".pair-grid","last"],
+        ["#case/admission-signed%20fixture",".case-view .byte-map","signed"],
+        ["#case/vote-sparse%201024%202047%20(1023%2C)",".case-view .example[open]","lastSigner"],
+        ["#evidence",".detail .note","evidence"]
+      ]) {
+        await show(route,sel);
+        if (label==="decision") {
+          const supports = page.locator(".decisions details");
+          for (const item of await supports.all()) {
+            await item.locator("summary").click();
+            await item.locator("a").first().waitFor();
+            await width("supporting questions "+n);
+            await item.locator("summary").click();
+          }
+          await page.evaluate(()=>window.scrollTo(0,0));
+        }
+        if (label==="examples") {
+          const download = page.locator('.page-heading a[download]');
+          assert.equal(await download.evaluate(a=>{
+            const span=document.createRange();
+            span.selectNodeContents(a);
+            return span.getClientRects().length;
+          }),1,"Download label must stay on one line at "+n);
+          await page.fill("[name=q]","signed fixture");
+          const map = page.locator(".example").first();
+          await map.locator("summary").click();
+          const split = map.locator(".byte-map");
+          await split.waitFor();
+          await width("example regions "+n);
+          await split.evaluate(s=>s.scrollIntoView({block:"center"}));
+          if (n===1380 || n===390) await image("regions-"+n);
+          await page.fill("[name=q]","sparse 1024");
+          const item = page.locator(".example").last();
+          await item.locator("summary").click();
+          await width("expanded example "+n);
+          await page.click("#clear");
+          await page.evaluate(()=>window.scrollTo(0,0));
+        }
+        if (label==="theorem") {
+          await page.locator("details").last().locator("summary").click();
+          await page.waitForSelector(".canonical pre");
+        }
+        if (label==="evidence") {
+          const boundaries=page.locator(".independence [data-origin]");
+          assert.deepEqual(await boundaries.evaluateAll(nodes=>nodes.map(b=>b.dataset.origin).sort()),
+                           boundariesExpected);
+          for (const box of await boundaries.all()) {
+            await box.locator("summary").click();
+            const name=await box.getAttribute("data-origin");
+            assert.equal(await box.locator("p a").first().textContent(),name);
+            await width(name+" "+n);
+            await box.locator("summary").click();
+          }
+        }
+        await width(n+" "+label);
+        if (n===1380||n===390) await image(label+"-"+n);
+      }
+      await page.goto(address+"manual/");
+      assert.ok((await page.textContent("main")).includes("Recursion excluded"));
+      // Chapters also link directly to individual questions. Require the
+      // catalogue and worksheets to cover each ID once, plus valid prose links.
+      const refs=await page.locator('main a[href*="#question/"]').evaluateAll(as=>
+        as.map(a=>[a.hash.slice("#question/".length),a.textContent.trim()]));
+      assert.ok(refs.every(([code])=>questions.includes(code)));
+      const entries=refs.filter(([,text])=>text==="View this question").map(([code])=>code);
+      assert.deepEqual(entries.sort(),[...questions].sort());
+      const worksheets=await page.locator('main a[href*="worksheets/'+registerHash+'/"]').evaluateAll(as=>
+        as.map(a=>a.pathname.split("/").pop()));
+      assert.deepEqual(worksheets.sort(),questions.map(code=>code+".txt").sort());
+      await width("manual "+n);
+      const over=await page.evaluate(()=>[...document.querySelectorAll("main,.content-wrapper,main section")]
+        .filter(el=>el.scrollWidth>el.clientWidth+3).map(el=>el.className || el.tagName));
+      assert.deepEqual(over,[],"overflow in manual at "+n);
+      if (n===1380||n===390) await image("manual-"+n);
+      // The desktop chapter control and the mobile panel must also
+      // work from the keyboard. Collapsed links must leave the tab order.
+      const toggle=page.getByRole("button",{name:"Table of contents",exact:true});
+      const list=page.locator("#toc .split-toc table");
+      const chapters=page.locator('#toc input[aria-label="Show chapters"]');
+      const isInert=sel=>page.locator(sel).evaluate(el=>el.inert);
+      if (n<=700) {
+        assert.equal(await isInert("#toc"),true);
+        await toggle.focus();
+        await page.keyboard.press("Enter");
+        assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+        assert.equal(await isInert("main"),true);
+        await page.keyboard.press("Escape");
+        assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+        assert.equal(await toggle.evaluate(el=>document.activeElement===el),true);
+        await page.keyboard.press("Space");
+      }
+      assert.equal(await isInert("#toc"),false);
+      assert.ok(await chapters.isChecked());
+      await chapters.focus();
+      await page.keyboard.press("Space");
+      assert.equal(await list.isVisible(),false);
+      await page.keyboard.press("Space");
+      await list.waitFor();
+      await list.locator("a").nth(1).click();
+      assert.equal(await isInert("main"),false);
+      assert.equal(await isInert("#toc"),n<=700);
+      assert.equal(await page.evaluate(()=>!!document.querySelector("h2:target")),true);
+      if (n<=700) assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+      await page.locator("main .section-toc a").first().click();
+      assert.ok(await page.evaluate(()=>!!document.getElementById(decodeURIComponent(location.hash.slice(1)))));
+      await page.locator('main a[href*="#question/APP-04"]').click();
+      await page.waitForFunction(()=>document.querySelector(".principal h1")?.textContent==="What a valid fat pointer means");
+    }
+    assert.deepEqual(problems,[]);
+    // A deliberately mismatched local copy must show a useful diagnostic.
+    const stale = await ctx.newPage();
+    await stale.route("**/names.json",route=>route.fulfill({status:200,contentType:"application/json",body:"{}"}));
+    await stale.goto(address+"#declarations");
+    await stale.waitForSelector("[role=alert]");
+    assert.ok((await stale.textContent("[role=alert]")).includes("match this release"));
+    await stale.close();
+    const mixed=await ctx.newPage();
+    await mixed.route("**/examples.tsv",r=>r.fulfill({status:200,body:"unfinished"}));
+    await mixed.goto(address+"#examples");
+    await mixed.waitForSelector("[role=alert]");
+    assert.ok((await mixed.textContent("[role=alert]")).includes("match this release"));
+    await mixed.close();
+    console.log(engine+" "+browser.version()+" verified "+questions.length+" questions, "+checked+" terms, "+presented+" displayed declarations, "+cases.length+" cases, worksheets, dependency paths, filters, clipboard, stale payload handling and manual at "+sizes.join(", ")+" px.");
+  } finally {
+    await browser.close();
+  }
+})().catch(err=>{console.error(err); process.exitCode=1;}).finally(()=>server.close());

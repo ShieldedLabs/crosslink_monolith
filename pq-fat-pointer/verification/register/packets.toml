@@ -1,0 +1,656 @@
+# Each named question has one primary status. An open question may have
+# proved consequences. That evidence never changes an open goal to a theorem.
+version = 1
+
+[trust]
+foundation = "The official Lean kernel checks declarations and their imports. The allowed logical axioms are propositional extensionality, classical choice and quotient soundness. Declaration export, display, Git, dependency resolution and the review software need separate scrutiny."
+caller = "The caller pins the expected namespace, vote hash, height, round, ordered roster commitment, roster length and enabled configuration. It checks the exact public bytes including the signer bitmap. The basic authorisation claim fixes an expected bitmap before submission. SEC-07 considers a separately stated stronger premise for a submitted choice."
+identity = "A roster key identifies an exact 48-byte string. Distinct strings do not establish distinct people, independent ownership, key quality, current validator eligibility or consent."
+hash = "The byte and compression equations are the proposed interpretation of standard BLAKE3 for the bounded inputs used here. Agreement tests support interoperability. No collision, preimage, random-oracle or post-quantum guarantee follows from these equations."
+signature = "The application uses the BLAKE3 variant in BLINCS specification revision 2026-12-10-r2, also called SLINCS-128 there. The one-billion-signature budget applies across replicas of each signing key. Authenticity requires a separate security argument, proper key generation, production randomness and key management."
+format = "Config encodes all protocol parameters, version and profile. The proposed proof envelope is at most 1 MiB. Concrete transcript, parser, checks, enabled profiles and prover still require protocol design approval."
+model = "The adversary, auxiliary inputs, allowed hash access, oracle implementations and extractor require independent semantics and resource accounting. A probability law describes measured outputs. It cannot certify a physical implementation or justify an ideal-to-concrete hash substitution."
+quantum = "The quantum model permits coherent hash queries and quantum auxiliary state within independently justified bounds. Signing and proving requests exchange classical bytes. Any extraction theorem must justify its operations on quantum state."
+extraction = "Trust rustc to lower the source to MIR, Charon to produce LLBC and Aeneas to translate LLBC to Lean with loop conversion. The model depends on the specified slice and integer semantics. Native code generation, hardware, file adapters and the deployed verifier are outside this proof."
+machine = "The pilot assumes valid immutable borrowed slices with lengths representable by 64-bit usize and takes no configuration. The proposed full verifier takes readable caller-owned buffers and a resolved configuration with a separate slice limit of 2^63 minus one. OS failure and host resource exhaustion remain external."
+history = "Before the run, fix the initial signing log, authoritative roster, vote and compromised keys. A new log entry records a successful use before submission. Authenticate all uses, including replicas, once and in order. A model must justify the cutoff, faithful accounting and oracle semantics. The certificate does not supply the log."
+testing = "Test keys and signed fixtures are deterministic public data. The Lean batch decision begins at two byte arrays. The Rust bincode adapter, file I/O, test generators and executing compilers lie outside the correspondence proof."
+
+[packet.SEC-01]
+title = "Honest generation and completeness"
+area = "Protocol"
+formal = "open"
+implementation = "none"
+question = "Must every valid witness lead to a proof the verifier accepts?"
+meaning = "The generation law keeps failures. The proposed error bound covers failing to produce bytes and producing rejected bytes together. The bound must be less than one. Zero means every output in the support succeeds."
+limit = "The honest proof algorithm, its randomness, concrete parameters and a justified bound are open. The mathematical BLINCS signer only constructs the witness."
+roots = ["FlatContract.Complete", "FlatContract.proveBytes", "FlatContract.Successful", "FlatContract.Complete.generates", "FlatContract.perfect_iff"]
+trust = ["format", "caller", "signature", "hash"]
+
+[packet.SEC-02]
+title = "Knowledge of all selected signatures"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Does an efficient extractor return a roster and all selected signatures that give a valid opening of those exact public bytes?"
+meaning = "Select one eligible extractor per program before the auxiliary input. Bound its work, the probability of an accepted output missing a valid opening, and the distance between original and extracted public output distributions."
+limit = "The strict goal includes copied certificates. An alternative permits exact prior honest issuances only. No exception is approved. Knowledge of secret signing keys is outside both claims."
+roots = ["FlatContract.KnowledgeSoundness", "FlatContract.Secure", "FlatContract.ExtractionFailure", "FlatContract.Opens", "FlatContract.Prior", "FlatContract.Issuable", "FlatContract.Close", "FlatContract.Opens.accountable"]
+trust = ["model", "quantum", "signature", "caller", "format", "hash"]
+
+[packet.SEC-03]
+title = "Classical computational soundness"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Which classical programs, advice, resources and error terms does the claim cover?"
+meaning = "For each in-scope program and auxiliary input, bound the probability of accepting a byte string with no valid application witness. The proposed classical goal also requires knowledge soundness and binding."
+limit = "The program family, budgets and numerical guarantees are uninstantiated. The name BLINCS-128 does not set an error probability."
+roots = ["FlatContract.ClassicalGoal", "FlatContract.ComputationalSoundness", "FlatContract.FalseAcceptance", "FlatContract.Cost.supports", "FlatContract.classical_cost"]
+trust = ["model", "format", "hash", "signature"]
+
+[packet.SEC-04]
+title = "Quantum computational soundness"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Do the adversary and extractor semantics capture the required quantum capabilities?"
+meaning = "Use the same concrete application and verifier. Account separately for quantum gates, qubits and coherent hash queries. Probabilities describe classical measurements of outputs."
+limit = "There is no quantum execution model, reduction or error bound yet. Classical results cannot fill this entry."
+roots = ["FlatContract.QuantumGoal", "FlatContract.Experiment", "FlatContract.Budget", "FlatContract.Claim", "FlatContract.Secure", "FlatContract.ProtocolGoals"]
+trust = ["model", "quantum", "format", "hash", "signature"]
+
+[packet.SEC-05]
+title = "Binding to one public statement"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Can one proof be accepted with two different public statements?"
+meaning = "The proposed experiment fixes one configuration and asks whether the same proof verifies for two different statement byte strings. Both statements may be true. Configuration substitution is separately excluded by the proposed decoder contract."
+limit = "A bound for the actual transcript and commitments is open. The caller still needs to pin the intended vote and roster."
+roots = ["FlatContract.StatementBinding", "FlatContract.Rebinding", "FlatContract.same_config"]
+trust = ["caller", "model", "quantum", "format", "hash"]
+
+[packet.PRO-01]
+title = "Complete proof parsing and acceptance"
+area = "Protocol"
+formal = "open"
+implementation = "none"
+question = "What must an enabled verifier check, in which order, on every input byte?"
+meaning = "The proposed contract requires a canonical statement with at least one signer and no out-of-range bits. It parses one certificate and requires an empty remainder, identical re-encoding, an enabled configuration, matching parameters and all public checks."
+limit = "The proof body, full transcript, commitment openings, arithmetic checks and acceptance algorithm have no concrete instantiation. The current v3 engine serves as a baseline."
+roots = ["FlatContract.System", "FlatContract.Format", "FlatContract.Accepts", "FlatContract.ValidHeader", "FlatContract.Eligible", "FlatContract.accepts_header", "FlatContract.eligible_of_valid", "FlatContract.rejects_ineligible", "FlatContract.rejects_empty", "FlatContract.rejects_disabled", "FlatContract.rejects_size", "FlatContract.rejects_remainder", "FlatContract.Format.encode_injective", "FlatContract.header_of_valid"]
+trust = ["caller", "format", "hash"]
+
+[packet.IMP-04]
+title = "Complete Lean and production Rust verifiers"
+area = "Implementation"
+formal = "open"
+implementation = "none"
+question = "Do the independent Lean verifier and the shipping Rust entry point terminate with the specified Boolean on all supported buffers?"
+meaning = "The proposed goals cover normal acceptance and rejection. Faults and divergence are separate outcomes. Oversized input must be refused from lengths before reading buffer data, within fixed time and scratch-space bounds."
+limit = "Full proof verification, accelerated primitives, resource traces and compiled-code correspondence remain open. The current extraction covers an isolated prefix checker."
+roots = ["FlatContract.VerifierGoals", "FlatContract.Refines", "FlatContract.RejectsEarly", "FlatContract.slice64", "FlatContract.VerifierGoals.agreement", "FlatContract.Refines.total", "FlatContract.Refines.rejects", "FlatContract.Refines.transport", "FlatContract.Refines.rejects_size", "FlatContract.Refines.restrict"]
+trust = ["machine", "extraction", "caller", "format"]
+
+[packet.APP-01]
+title = "Vote and public-key binding"
+area = "Application"
+formal = "definition"
+implementation = "fixtures"
+question = "Are all intended vote fields signed under the intended key?"
+meaning = "Encode the 32-byte namespace, 32-byte vote hash, 64-bit height and 32-bit round. The height must be nonzero and the top round bit must be set. Derive the vote identity, then hash each complete 48-byte verification key under that identity."
+limit = "The current signature message covers the vote and key. It omits the bitmap, roster, proof version and profile. Their binding belongs to the application checks and proof protocol."
+roots = ["FlatSpec.Vote.wellFormed", "FlatSpec.voteWire", "FlatSpec.Vote.identity", "FlatSpec.Vote.message", "FlatSpec.voteDomain", "FlatSpec.Signed"]
+trust = ["caller", "identity", "hash", "signature"]
+
+[packet.APP-02]
+title = "Ordered roster commitment"
+area = "Application"
+formal = "definition"
+implementation = "fixtures"
+question = "Is the ordered roster reconstructed exactly as consensus intends?"
+meaning = "Widen each positive 32-bit stake to eight little-endian bytes after its key. Derive a leaf digest. Pad the right end with zero digests to the next power of two and hash left then right. A singleton uses its leaf directly."
+limit = "The statement carries the length separately. The tree digest alone has no explicit count field. Equality to the supplied root cannot establish its authority or unconditional uniqueness."
+roots = ["FlatSpec.Member.leafInput", "FlatSpec.Member.leaf", "FlatSpec.branch", "FlatSpec.padding", "FlatSpec.subtree", "FlatSpec.rosterDigest", "FlatSpec.tree_height"]
+trust = ["caller", "hash", "identity"]
+
+[packet.APP-03]
+title = "Unique keys and strict stake quorum"
+area = "Application"
+formal = "definition"
+implementation = "kernel"
+question = "Is every selected position counted once and every member counted in the denominator?"
+meaning = "The roster has 1 to 1,024 positions. Every key is unique, including non-signers, every stake is positive, and no high bit can name an absent member. Three times selected stake must strictly exceed twice total stake."
+limit = "Two thirds exactly is rejected. IMP-01 connects the typed rule to the extracted pilot. Independent validator ownership and the authority of the roster are outside this predicate."
+roots = ["FlatSpec.Admissible", "FlatSpec.Statement.signers", "FlatSpec.totalStake", "FlatSpec.signedStake", "FlatSpec.Admissible.signers_nonempty", "FlatSpec.Admissible.key_count", "FlatSpec.Admissible.bounds", "FlatSpec.Admissible.threshold", "FlatSpec.Admissible.same_bitmap", "FlatRoster.no_overflow", "FlatRoster.strict_boundary"]
+trust = ["caller", "identity"]
+
+[packet.APP-04]
+title = "What a valid fat pointer means"
+area = "Application"
+formal = "definition"
+implementation = "fixtures"
+question = "Does the relation require every selected signature on that one vote, under the exact reconstructed roster?"
+meaning = "A witness contains the entire ordered roster and a signature exactly at each marked position. Reconstruct the public root, enforce admission and verify each required raw signature. A statement is true if such a witness exists."
+limit = "Existence alone cannot establish that a prover knows the witness. Consensus finality, privacy and recursive composition lie outside this relation."
+roots = ["FlatSpec.ValidFatPointer", "FlatSpec.Witness", "FlatSpec.SignatureAt", "FlatSpec.TrueStatement", "FlatSpec.ValidFatPointer.selected_iff", "FlatSpec.ValidFatPointer.signed", "FlatSpec.ValidFatPointer.distinct", "FlatSpec.ValidFatPointer.has_signature"]
+trust = ["caller", "identity", "hash", "signature"]
+
+[packet.APP-05]
+title = "Valid examples at every supported size"
+area = "Application"
+formal = "proved"
+implementation = "kernel"
+question = "Can a valid vote actually satisfy the full relation, including every required signature?"
+meaning = "For any well-formed vote and any size from 1 through 1,024, the model constructs a roster with unit stakes, distinct seed halves and an equation-based test signature at every position. For 1,024, the raw witness checker accepts such a witness."
+limit = "This is an existence result about the application. It makes no assertion about real key entropy, whether a validator will sign, or whether a succinct proof can be generated."
+roots = ["FlatSpec.valid_for_size", "FlatSpec.valid_nonempty", "FlatSpec.Materials.valid_iff", "FlatSpec.Materials.distinct", "FlatSpec.samplePart_injective", "FlatSpec.selected_firstBits"]
+trust = ["signature", "hash"]
+
+[packet.ENC-01]
+title = "Public binary encoding"
+area = "Encoding"
+formal = "proved"
+implementation = "fixtures"
+question = "Are the lengths, offsets, endianness, bit order and re-encoding rules exact?"
+meaning = "The public statement is exactly 238 bytes. A roster member occupies 52 disclosed bytes. The decoder is inverse to the encoder. The selected bit equals the corresponding bit in the little-endian bitmap word."
+limit = "A decoded statement can still contain an invalid vote, roster length or signer set. Authentication and quorum have separate checks."
+roots = ["FlatSpec.decode_iff", "FlatSpec.statementWire", "FlatSpec.memberWire", "FlatSpec.decode_none_iff", "FlatSpec.Statement.encode_injective", "FlatSpec.statement_bytes", "FlatSpec.bit_eq", "FlatSpec.key_iff", "FlatSpec.stake_eq"]
+trust = ["caller"]
+
+[packet.ENC-02]
+title = "Admission and the offset after the hints"
+area = "Encoding"
+formal = "proved"
+implementation = "pilot"
+question = "Where does the disclosed roster end and what data does this decision leave unchecked?"
+meaning = "The v3 roster ends at 52 bytes per member. The offset returned includes 80 more bytes per selected signer and can equal the buffer length. The complete buffer is at most 1 MiB."
+limit = "Of the vote fields, only height eligibility and the precommit bit affect admission. The root, hint contents and suffix contents remain unconstrained. The result gives no read trace."
+roots = ["FlatSpec.decode_admission", "RosterSpec.Admits", "FlatSpec.admission_unchanged", "FlatSpec.admits_iff", "FlatSpec.roster_unique", "FlatSpec.ValidFatPointer.admits", "Admission.typed", "FlatSpec.count_eq", "FlatSpec.signed_eq", "FlatSpec.total_eq", "RustPilot.prefix_len_bounds"]
+trust = ["machine", "extraction"]
+
+[packet.ENC-03]
+title = "From signed files to a valid vote"
+area = "Encoding"
+formal = "proved"
+implementation = "fixtures"
+question = "Does the Lean checker accept exactly the byte pairs encoding a public statement and its valid disclosed witness?"
+meaning = "Every accepting pair decodes to one statement and one witness, with no trailing bytes. Exactly one disclosed BLAKE3 row sequence then works for that witness. The existence of an accepted batch is equivalent to application truth. A fully signed 1,024-member batch uses 6,886,614 bytes plus the separate 238-byte statement."
+limit = "These are public test files containing the raw signatures. The theorem starts at the two Lean byte arrays. File I/O, Rust bincode and compact proof checking remain outside it. The public statement alone need not determine a unique witness."
+roots = ["FlatSpec.Disclosed.checkArrays_iff", "FlatSpec.Disclosed.checkArrays", "FlatSpec.Disclosed.check", "FlatSpec.Disclosed.check_iff", "FlatSpec.Disclosed.decode_exact", "FlatSpec.Disclosed.batch_bytes", "FlatSpec.Disclosed.header", "FlatSpec.Disclosed.row_bytes", "FlatSpec.Disclosed.batch_length", "FlatSpec.Disclosed.no_suffix", "FlatSpec.Disclosed.unique_iff", "FlatSpec.Disclosed.exists_iff", "FlatSpec.Disclosed.trace_iff", "FlatSpec.Disclosed.full_nonempty", "FlatSpec.Disclosed.size_of_acceptance", "FlatSpec.Disclosed.Codec", "FlatSpec.Disclosed.Codec.complete_iff", "FlatSpec.Disclosed.Codec.splitRow_eq"]
+trust = ["caller", "hash", "signature", "testing"]
+
+[packet.HASH-01]
+title = "BLAKE3 application calls"
+area = "Primitives"
+formal = "definition"
+implementation = "fixtures"
+question = "Are derive-key, keyed-hash and XOF windows encoded as intended?"
+meaning = "The model uses the existing word compressor with explicit little-endian words, modes, counters, block lengths and last-block flags. The application uses inputs of at most one chunk and 32-byte output windows."
+limit = "This layer covers the calls used in the application. It omits general multi-chunk hashing, the proof transcript and any claim of cryptographic strength."
+roots = ["ApplicationHash.chunk", "ApplicationHash.derive", "ApplicationHash.keyed", "ApplicationHash.xof", "ApplicationHash.words_digestBytes", "ApplicationHash.block_bounds", "ApplicationHash.xof_eq_compress", "ApplicationHash.xof_zero"]
+trust = ["hash", "testing"]
+
+[packet.SIG-01]
+title = "Signature fields and domains"
+area = "Primitives"
+formal = "proved"
+implementation = "fixtures"
+question = "Are the 6,656 bytes completely accounted for and are the verification addresses unambiguous?"
+meaning = "A 32-byte salt precedes 414 fields of 16 bytes each. Every subsequent byte belongs to exactly one field. The verification counter is injective on the modeled addresses and fits the prescribed BLAKE3 output window."
+limit = "The scope is the listed parameter set and the address types in the model. These structural properties imply no hash security level."
+roots = ["SignatureSpec.Piece.wire_exact", "SignatureSpec.Address.counter_bits", "SignatureSpec.Address.counter_injective", "SignatureSpec.Address.counter_bounds", "SignatureSpec.parent_split", "SignatureSpec.address_split", "SignatureSpec.parse_leaf_bit", "SignatureSpec.parse_slot_bit"]
+trust = ["hash", "signature"]
+
+[packet.SIG-02]
+title = "Raw signature verification"
+area = "Primitives"
+formal = "definition"
+implementation = "fixtures"
+question = "Does verification follow the intended FORS trees, WOTS-MT chains and hypertree path order?"
+meaning = "Parse 16 indices of 11 bits and a 30-bit slot. Recover the forest root and the successive 8, 8 and 14 level subtrees. Compare the reconstructed 16-byte top root with the public root in the supplied key."
+limit = "The application uses 32-byte messages. Separate upstream samples exercise internal stages on 0 and 28 bytes. The 1,025-byte sample starts at its published digest because the model covers one BLAKE3 chunk."
+roots = ["SignatureSpec.signedRoot", "SignatureSpec.reconstruct", "SignatureSpec.messageDigest", "SignatureSpec.messageHash", "SignatureSpec.parse", "SignatureSpec.parse_leaf_bit", "SignatureSpec.parse_slot_bit", "SignatureSpec.path", "SignatureSpec.forsRoot", "SignatureSpec.stepCounts", "FatPointer.Wots.digits", "FatPointer.Wots.unrank_correct", "SignatureSpec.wotsKey", "SignatureSpec.layerRoot", "SignatureSpec.valid_iff", "SignatureSpec.compareRoot_iff", "SignatureSpec.stepCounts_recover", "SignatureSpec.steps_total", "SignatureSpec.steps_exact", "SignatureSpec.valid_lengths", "FlatSpec.Signed.iff_check"]
+trust = ["hash", "signature", "testing"]
+
+[packet.SIG-03]
+title = "Honest signature correctness"
+area = "Primitives"
+formal = "proved"
+implementation = "fixtures"
+question = "Does the modeled signer succeed with its generated key, and does its signature verify for the supplied message?"
+meaning = "For every fixed-width seed, 32-byte message and signing randomizer, the internal signer succeeds on the generated key and its signature passes the modeled verifier."
+limit = "Routine tests sample paths. A separate full test reconstructs one 6,656-byte fixture. Unforgeability, production signing, randomness, storage and side-channel defences remain outside the theorem."
+roots = ["SignatureSpec.Signing.signInternal_success", "SignatureSpec.Signing.keyGen", "SignatureSpec.Signing.signature_correct", "SignatureSpec.Signing.valid_signature", "SignatureSpec.Signing.honest_key", "SignatureSpec.Signing.chain_partition", "SignatureSpec.Signing.chain_correct", "SignatureSpec.Signing.Components.encode", "SignatureSpec.Signing.Components.read_encode", "SignatureSpec.Signing.SignAddress.disjoint", "SignatureSpec.Signing.SignAddress.counter_injective", "SignatureSpec.Signing.SignAddress.counter_bounds", "SignatureSpec.Signing.key_for_seed", "SignatureSpec.Signing.Tree.path_root"]
+trust = ["hash", "signature"]
+
+[packet.SIG-04]
+title = "The 64 WOTS-MT chain lengths"
+area = "Primitives"
+formal = "proved"
+implementation = "fixtures"
+question = "Do the four bit fields select exactly the chain positions required by the signature profile?"
+meaning = "Read two little-endian words and check the four ranks using increasing positions among still-available chains. The sets have 23, 14, 12 and 9 members. Six positions remain. The unique matching sequence gives exactly the verifier’s counts. It determines the input node. Two comparable sequences must encode the same node."
+limit = "This statement concerns the mathematical encoding of the chain counts. It does not establish signature security or production correspondence. The 43 positive comparisons and 301 rejected variants are execution tests."
+roots = ["WotsAgreement.matches_iff", "WotsPlacement.Matches", "WotsPlacement.stage", "WotsPlacement.value", "WotsPlacement.positions", "WotsPlacement.fields", "WotsPlacement.readWord", "WotsPlacement.check_iff", "WotsAgreement.fields_eq", "WotsAgreement.increasing", "WotsAgreement.unique", "WotsAgreement.counts_iff", "WotsAgreement.node_unique", "WotsAgreement.antichain"]
+trust = ["signature", "testing"]
+
+[packet.IMP-01]
+title = "One decision from two independent paths"
+area = "Implementation"
+formal = "proved"
+implementation = "pilot"
+question = "Do the reference Lean code and extracted Rust model return the same offset or reject the same input?"
+meaning = "For every pair of byte lists whose lengths fit the modeled Rust slice width, the independent Lean function and extracted Rust function agree. Zero corresponds to rejection. Any positive result is exactly the offset after the reserved hint slots."
+limit = "This theorem covers the isolated v3 admission function. The deployed engine and the complete proof remain outside it."
+roots = ["Admission.agree", "Admission.execute_agrees", "Admission.rust_bytes", "Admission.rust_rejects", "Admission.typed", "Admission.on_witness", "RosterReference.check_iff", "RosterReference.check_none_iff", "PilotBridge.admits_iff"]
+trust = ["machine", "extraction"]
+
+[packet.IMP-02]
+title = "Independent Lean roster checker"
+area = "Implementation"
+formal = "proved"
+implementation = "fixtures"
+question = "Does the separate Lean implementation meet the admission predicate for every pair of lists?"
+meaning = "Its own decoding, row checks and tally return a positive prefix length exactly when the public byte predicate holds. Absence of every admissible length is equivalent to rejection."
+limit = "The qualifying theorem covers the executable Lean function. The test-only file reader, VM, compiler and compact proof verifier have separate boundaries."
+roots = ["RosterReference.check_iff", "RosterReference.check", "RosterReference.check_none_iff", "RosterReference.marked_eq", "RosterExamples.admits_singleton"]
+trust = ["testing"]
+
+[packet.IMP-03]
+title = "Direct witness checking"
+area = "Implementation"
+formal = "proved"
+implementation = "fixtures"
+question = "Does the executable application checker agree with the declarative relation in both directions?"
+meaning = "For a typed public statement and a witness holding all signatures, the Lean Boolean is true precisely when application validity holds. The differential tests also run the Rust application logic."
+limit = "This computation receives the signatures. A succinct proof verifier must decide from public inputs and proof bytes alone. ENC-03 covers the Lean batch decoder. The Rust batch reader has test coverage only."
+roots = ["FlatSpec.checkWitness_iff", "FlatSpec.checkAdmission_iff", "FlatSpec.checkSlot_iff", "FlatSpec.checkWitness"]
+trust = ["caller", "hash", "signature", "testing"]
+
+[packet.SEC-07]
+title = "If the submitter chooses the bitmap"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "When only the vote, count and root are known in advance, can one extractor meet the required bounds for the bitmap actually submitted?"
+meaning = "The issuer record, external roster and vote stay fixed. The experiment bounds the probability that any matching public bitmap has a roster or signature exception. One extractor per program must meet the bounds for the submitted choice."
+limit = "This is an additional goal if the caller learns the bitmap from the submitter. Foreknowledge of the exact bitmap was part of the fixed-record formulation. A separate bound for each fixed bitmap is insufficient to justify this stronger premise."
+roots = ["FlatContract.BitmapAuthorisation", "FlatContract.SigningRecord.withBitmap", "FlatContract.SigningRecord.BadDelivery", "FlatContract.SigningRecord.BadExecution"]
+trust = ["caller", "identity", "signature", "model", "quantum", "hash", "format"]
+
+[packet.THR-06]
+title = "Endorsements with a submitted bitmap"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "What would the stronger authorisation premise imply for a caller receiving the bitmap with a certificate?"
+meaning = "Matching the fixed vote, count and root leaves exactly one bitmap for those public bytes. Under the stronger joint bounds, the signing limit and the compromise assumption, an accepted delivery lacking the required endorsements has probability at most the sum of four error terms. This carries over to a conforming verifier on representable inputs."
+limit = "The external record and all four error terms still need justification. There is no probability bound for adaptive changes to the vote, roster or compromise set. This statement does not relax the requirement to verify the full public input."
+roots = ["FlatContract.BitmapAuthorisation.implementation", "FlatContract.BitmapAuthorisation.endorsements", "FlatContract.BitmapAuthorisation.original", "FlatContract.BitmapAuthorisation.fixed", "FlatContract.SigningRecord.matching_iff", "FlatContract.SigningRecord.bad_iff", "FlatContract.SigningRecord.same_history"]
+trust = ["caller", "identity", "signature", "model", "quantum", "hash", "format", "machine"]
+
+[packet.THR-05]
+title = "The same goals for Lean and Rust"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "Do both verifier implementations inherit the same completeness, computational, binding and strict knowledge goals?"
+meaning = "Given the bounded format and correspondence on all representable buffers, the events agree exactly. Honest failure retains its full probability. A false statement has no accepted signed batch. The extractor must return an opening for exactly the claimed bytes, and the raw checker must accept that opening. Both directions hold in either model."
+limit = "These equivalences require their premises. No deployed implementation, experiment semantics or security parameter is certified here. The verifier receives the public statement and compact certificate. Only the security experiment encodes and checks the extractor’s returned witness."
+roots = ["FlatContract.Execution.same_goals", "FlatContract.Execution.Goals", "FlatContract.Execution.accepted_iff", "FlatContract.Execution.complete_iff", "FlatContract.Execution.failure_mass", "FlatContract.Execution.goals_iff", "FlatContract.Execution.returned_iff", "FlatContract.Execution.false_iff", "FlatContract.Execution.unbound_iff", "FlatContract.Execution.missing_iff", "FlatContract.Opening.valid_iff", "FlatContract.Opening.batch"]
+trust = ["caller", "format", "model", "quantum", "machine", "signature", "hash"]
+
+[packet.THR-01]
+title = "What follows from extraction"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "Does the proposed extraction bound imply an acceptance bound for false statements?"
+meaning = "Given the stated extractor, the probability of accepting a false statement is at most extraction failure plus the permitted change in public distribution. Any authorised historical exception must already have a valid witness."
+limit = "This proves the implication. Neither an extractor nor numerical error bounds have been supplied for the real protocol."
+roots = ["FlatContract.KnowledgeSoundness.sound", "FlatContract.KnowledgeSoundness.allows_issued", "FlatContract.prior_true", "FlatContract.trueBytes_iff", "FlatContract.true_encode"]
+trust = ["model", "quantum", "format"]
+
+[packet.THR-02]
+title = "Transfer to implementations"
+area = "Implementation"
+formal = "conditional"
+implementation = "kernel"
+question = "If both implementations refine the same contract, which security and completeness results transfer?"
+meaning = "Correct implementations agree. A supplied soundness bound transfers on representable inputs, and a valid application witness has a successful machine-accepted output under the supplied format and completeness assumptions."
+limit = "These implications require full correspondence proofs, honest generation and security premises that have yet to be supplied."
+roots = ["FlatContract.Refines.agree", "FlatContract.Refines.accepts", "FlatContract.ComputationalSoundness.transfer", "FlatContract.Complete.implemented", "FlatContract.Fits.of_acceptance"]
+trust = ["format", "machine", "model"]
+
+[packet.TRUST-01]
+title = "Extraction and machine assumptions"
+area = "Trust"
+formal = "conditional"
+implementation = "pilot"
+question = "Which translations, platform assumptions and external operations remain trusted?"
+meaning = "The extracted function terminates with a specified result on modeled slices. The receipt records hashes of the portable Rust source and generated model, pinned extraction tools, features, target and flags. A clean extraction must match byte for byte."
+limit = "The trusted translation includes rustc, Charon and Aeneas. The receipt does not certify an intermediate representation. Native compilation, hardware, accelerated paths, read traces, resource limits and deployed code are outside this proof."
+roots = ["Admission.rust_correct", "RustPilot.prefix_len_spec", "RustPilot.prefix_len_bytes", "RustPilot.execute", "RustPilot.execute_correct", "RustPilot.packedSlice", "RustPilot.packed_eq", "RustPilot.pack", "RustRoster.prefix_len", "Pilot.Admits"]
+trust = ["machine", "extraction"]
+
+[packet.TRUST-02]
+title = "What a security experiment must model"
+area = "Trust"
+formal = "definition"
+implementation = "none"
+question = "What would justify the quantified adversaries, oracle access and allowed extraction operations?"
+meaning = "The model names program and auxiliary input types, original and joint probability laws, histories and worst-case resource counts. Nonempty coverage is mandatory for every claimed budget."
+limit = "Liveness alone could admit an inadequate adversary class. Reviewers must justify which algorithms, advice, oracle semantics and costs are represented. A label alone establishes no quantum result."
+roots = ["FlatContract.Experiment", "FlatContract.Cost", "FlatContract.Live", "FlatContract.InScope", "FlatContract.Budget", "FlatContract.Claim", "FlatContract.ReplayRule"]
+trust = ["model", "quantum", "signature", "hash"]
+
+[packet.SEC-06]
+title = "From a certificate to an authorised vote"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Which externally authorised keys account for the selected stake on the exact vote?"
+meaning = "One extractor must meet the knowledge, roster and signature bounds simultaneously. The caller fixes an expected statement and roster. The model also records which positions endorsed this vote or are considered compromised."
+limit = "These bounds, the origin of the authorisation record and the concrete signature security argument are open. This fixed-record proposal does not model adaptive changes to the roster or compromise set."
+roots = ["FlatContract.AuthorisationGoal", "FlatContract.Authority", "FlatContract.Authority.Authorised", "FlatContract.Authority.Delivered", "FlatContract.Authority.WrongVote", "FlatContract.Authority.RosterException", "FlatContract.Authority.SignatureException"]
+trust = ["caller", "identity", "model", "quantum", "signature", "hash"]
+
+[packet.APP-06]
+title = "Signed examples at the quorum boundary"
+area = "Application"
+formal = "proved"
+implementation = "kernel"
+question = "Do two valid signatures out of three clear the threshold?"
+meaning = "With the first two positions signing, weights of 1, 1 and 1 give exactly two thirds and fail. Weights of 2, 1 and 1 give three quarters and pass. The two modeled witnesses use deterministic test inputs and their respective ordered roster roots."
+limit = "This concerns the supplied witnesses. A rejected witness alone cannot establish that no other witness exists for a public statement."
+roots = ["FlatSpec.Boundary.two_thirds", "FlatSpec.Boundary.valid_iff", "FlatSpec.Boundary.stakes", "FlatSpec.Boundary.submitted", "FlatSpec.Boundary.request"]
+trust = ["caller", "signature", "hash"]
+
+[packet.APP-07]
+title = "When equal roots fix the same ordered members"
+area = "Application"
+formal = "conditional"
+implementation = "kernel"
+question = "With the length fixed externally, which local property of BLAKE3 suffices to identify the ordered roster?"
+meaning = "For the two rosters in question, equal digests of compared leaf inputs or compared parent inputs must imply equal inputs within that domain. Equal roots at the same length then force equality of all keys and stakes at each index."
+limit = "The finite separation premise still needs a security argument. This result gives no probability bound and assumes no global injectivity of a fixed-width digest. Length remains a separate public field."
+roots = ["FlatSpec.ValidFatPointer.sameRoster", "FlatSpec.Commitment.BindingOn", "FlatSpec.Commitment.Separates", "FlatSpec.Commitment.BindingOn.ordered", "FlatSpec.Commitment.call_bounds", "FlatSpec.Member.leafInput_injective", "FlatSpec.branchInput_injective"]
+trust = ["caller", "hash", "identity"]
+
+[packet.APP-08]
+title = "Intersection of two strict quorums"
+area = "Application"
+formal = "conditional"
+implementation = "kernel"
+question = "Do two valid witnesses on one roster share a signing key outside a set carrying at most one third of the stake?"
+meaning = "On the same ordered roster, two strict quorums overlap by more than a third of total stake. With equal lengths, equal roots and the stated hash premise, two valid witnesses include signatures under the same key outside any such exclusion set."
+limit = "This theorem concerns signature validity under a common public key. Identifying an honest person, proving equivocation and deciding finality require external evidence and policy."
+roots = ["FlatSpec.ValidFatPointer.common_signer", "FlatSpec.Overlap.strict", "FlatSpec.Overlap.outside", "FlatSpec.Overlap.positions", "FlatSpec.Overlap.stake"]
+trust = ["caller", "identity", "hash", "signature"]
+
+[packet.HASH-02]
+title = "Every requested block and carry is fixed"
+area = "Hashing"
+formal = "proved"
+implementation = "fixtures"
+question = "Do disclosed compression constraints force the exact inputs, outputs and carries in the required order?"
+meaning = "Each step specifies the next block before receiving a response. All wire equations and exactly 336 carry words must match. The only successful sequence and result are the honest ones, even when later requests depend on earlier answers."
+limit = "This reasoning reads every row. A proof about a commitment, sampling procedure or polynomial check needs additional theorems."
+roots = ["HashTranscript.Plan.checks_iff", "HashTranscript.Plan.Checks", "HashTranscript.Row.satisfies", "HashTranscript.Row.determined", "HashTranscript.Plan.rows", "HashTranscript.Plan.honest", "HashTranscript.Plan.exists_rows", "FatPointer.Blake3.wires_iff"]
+trust = ["hash", "testing"]
+
+[packet.HASH-03]
+title = "All 561 calls for one signature"
+area = "Hashing"
+formal = "proved"
+implementation = "fixtures"
+question = "Does the ordered sequence connect the vote and key to every application signature check?"
+meaning = "Four initial calls bind the message, 197 reconstruct the forest, three layers use 110 WOTS-MT calls each, and 30 reconstruct tree paths. The plan accepts the public root exactly for a valid raw signature and the one correct row sequence."
+limit = "The mathematical theorem concerns a disclosed signature. Ordered Rust requests and all output words are compared for two sample signatures only."
+roots = ["SignatureTrace.checks_iff", "SignatureTrace.program", "SignatureTrace.program_eval", "SignatureTrace.cost", "SignatureTrace.exact_length", "SignatureTrace.selectDigest", "SignatureTrace.forest", "SignatureTrace.wots", "SignatureTrace.layer"]
+trust = ["signature", "hash", "testing"]
+
+[packet.HASH-04]
+title = "From all disclosed rows to a valid fat pointer"
+area = "Hashing"
+formal = "proved"
+implementation = "kernel"
+question = "What does checking the entire disclosed BLAKE3 computation establish about a supplied witness?"
+meaning = "For a fixed witness, an accepting sequence exists exactly when the application relation holds, and it is unique. With all 1,024 positions signing, a valid sequence exists with 574,464 signature calls plus 2,052 vote and roster calls."
+limit = "Non-hash operations still evaluate their Lean definitions. The count describes the reference expansion. This result leaves the packed Rust trace, compact proof, transcript and soundness open."
+roots = ["FlatTrace.constraints_iff", "FlatTrace.unique_iff", "FlatTrace.program", "FlatTrace.calls", "FlatTrace.full", "FlatTrace.full_nonempty", "ApplicationTrace.identity_eval", "ApplicationTrace.roster_eval"]
+trust = ["signature", "hash", "caller"]
+
+[packet.HASH-05]
+title = "A separate BLAKE3 specification"
+area = "Primitives"
+formal = "definition"
+implementation = "fixtures"
+question = "Do the direct rounds, byte order, flags, final block and counter match the intended part of the BLAKE3 standard?"
+meaning = "The direct definition uses Lean’s prelude and streams the remaining bytes. It uses seven rounds, four column and four diagonal operations per round, and 32-bit wrapping additions. It returns the first 32 bytes of an output block. Keyed input requires exactly 32 key bytes. Inputs, contexts and material are each limited to 1,024 bytes."
+limit = "Review this transcription against the linked standard. Only the bounded operations needed here are covered. There is no general output stream, multi-chunk input or claim about cryptographic strength."
+roots = ["Blake3Chunk.keyed", "Blake3Chunk.derive", "Blake3Chunk.stream", "Blake3Chunk.block", "Blake3Chunk.load", "Blake3Chunk.write", "Blake3Chunk.compress", "Blake3Chunk.initial", "Blake3Chunk.iv", "Blake3Chunk.rounds", "Blake3Chunk.permute", "Blake3Chunk.round", "Blake3Chunk.g"]
+trust = ["hash", "testing"]
+
+[packet.HASH-06]
+title = "From carry gates to the direct rounds"
+area = "Hashing"
+formal = "proved"
+implementation = "kernel"
+question = "Do the modeled wire equations force exactly the direct compressor output for every padded input?"
+meaning = "Pair two scheduled half-steps into one G, match each round, permute message words and repeat seven times. The gate condition including exactly 336 carry words holds precisely for the prescribed carries and the eight direct output words. This applies to arbitrary input words."
+limit = "This theorem begins with a padded block. It does not prove that a production trace or compact proof enforces the modeled gates."
+roots = ["Blake3Agreement.gates", "Blake3Agreement.compression", "Blake3Agreement.pair", "Blake3Agreement.round", "Blake3Agreement.permute", "Blake3Agreement.rounds", "Blake3Agreement.init"]
+trust = ["hash"]
+
+[packet.HASH-07]
+title = "From byte strings to BLAKE3 windows"
+area = "Primitives"
+formal = "proved"
+implementation = "fixtures"
+question = "Do preloading and indexing the message and streaming it block by block produce the same bytes?"
+meaning = "The byte loaders, serializers and two block traversals agree. The direct algorithm returns the application result exactly in its stated domain and returns no result outside it. The largest allowed offset still fits a BLAKE3 output of length below 2^64. An empty input has one final block. A positive multiple of 64 ends with a full block."
+limit = "The application’s total internal functions have no length guard of their own. Check the caller lemmas for the actual domain. The direct specification covers only the first half of a requested output block."
+roots = ["Blake3Agreement.keyed", "Blake3Agreement.keyed_zero", "Blake3Agreement.derive", "Blake3Agreement.window", "Blake3Agreement.chunk", "Blake3Agreement.block", "Blake3Agreement.load", "Blake3Agreement.write"]
+trust = ["hash", "testing"]
+
+[packet.HASH-08]
+title = "All hash calls of a disclosed vote"
+area = "Hashing"
+formal = "proved"
+implementation = "kernel"
+question = "Does the application stay in the specified domain and get the same answers from the direct BLAKE3 compressor?"
+meaning = "Each vote, roster, signature and mathematical signing primitive has a checked equation for its input lengths and counter. Replacing the compressor of an adaptive plan with the direct rounds gives the same ordered answers and decision. Every accepted disclosed vote has exactly those rows, including their determined carries."
+limit = "This evaluator shares the Lean request plan and the non-hash logic. The result leaves the compact certificate, the production verifier and cryptographic security open."
+roots = ["Blake3Application.flat", "Blake3Application.valid", "Blake3Application.run", "Blake3Application.answer", "Blake3Application.checks", "Blake3Application.identity", "Blake3Application.message", "Blake3Application.leaf", "Blake3Application.branch", "Blake3Application.tweak", "Blake3Application.messageHash", "Blake3Application.prf", "Blake3Application.salt"]
+trust = ["hash", "signature"]
+
+[packet.THR-03]
+title = "Conditional accounting for unauthorised delivery"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "How do the assumptions on extraction, roster binding and actual returned signatures combine?"
+meaning = "A delivery outside the authorisation rule is bounded by adding extraction failure, the roster exception, the signature exception and the change in public output distribution. One extractor must satisfy all component bounds. Authorised positions cover strict quorum."
+limit = "The implication has no concrete instantiation. It requires strict extraction even for copied certificates, plus a trusted external record fixed for each auxiliary input."
+roots = ["FlatContract.AuthorisationGoal.delivery", "FlatContract.AuthorisationGoal.knowledge", "FlatContract.Authority.account", "FlatContract.Authority.bound", "FlatContract.Authority.Authorised.quorum", "FlatContract.Authority.Returned"]
+trust = ["caller", "identity", "model", "quantum", "signature", "hash"]
+
+[packet.APP-09]
+title = "Which signing events count"
+area = "Application"
+formal = "definition"
+implementation = "kernel"
+question = "How could a caller record actual endorsements and account for all copies of a signing key?"
+meaning = "One proposed external record counts every signing event, including uses outside voting and repeated signatures. The limit of one billion applies per key, across replicas. An endorsement refers to the exact 76 vote bytes under that enrolled key."
+limit = "This is a proposed accounting model. The proof does not attest to the truth, completeness or availability of a log. Neither the verifier nor the application statement needs this record."
+roots = ["FlatContract.SigningRecord", "FlatContract.SigningUse", "FlatContract.SigningUse.limit", "FlatContract.SigningUse.exact_vote", "FlatContract.SigningUse.aggregate", "FlatContract.SigningUse.another", "FlatContract.SigningUse.repeated", "FlatContract.SigningRecord.authority", "FlatContract.SigningRecord.WithinBudget"]
+trust = ["caller", "identity", "signature"]
+
+[packet.THR-04]
+title = "Stake with recorded endorsements"
+area = "Security"
+formal = "conditional"
+implementation = "kernel"
+question = "How much selected stake lies outside a set of compromised keys with at most one third of all stake?"
+meaning = "Given the authorised record and lifetime limits, the selected positions outside the compromised set have recorded endorsements for this vote and hold strictly more than one third of total stake. The joint authorisation goal transfers its error bound to this statement."
+limit = "This implication assumes the external signing and compromise records, the stake cap and the joint security premises. None is inferred from a bitmap or from a valid certificate alone."
+roots = ["FlatContract.AuthorisationGoal.endorsements", "FlatContract.SigningRecord.endorsed", "FlatContract.SigningRecord.Endorsed", "FlatContract.SigningRecord.BoundedCompromise", "FlatContract.SigningRecord.accountable", "FlatContract.SigningRecord.exposed"]
+trust = ["caller", "identity", "signature", "model", "quantum", "hash"]
+
+[packet.APP-10]
+title = "Which signer selections can ever reach quorum?"
+area = "Application"
+formal = "proved"
+implementation = "fixtures"
+question = "With freedom to choose test keys, stake and a new root, does every eligible nonempty bitmap admit an honestly signed example?"
+meaning = "A vote, length and bitmap have an example exactly when the header is valid and some in-range signer is marked. In the example family, selected members have weight w and the rest have one unit. For k marked positions among n, the exact threshold is k times w strictly above twice n minus twice k."
+limit = "The caller cannot change the root of a real vote. At 1,024 members with a single selected key and unit stakes elsewhere, 2,046 fails and 2,047 passes on different test rosters. Additional Rust and Lean fixtures use the same stake rule with separate public test keys."
+roots = ["FlatSpec.MaskExample.possible_iff", "FlatSpec.MaskExample.one_of_1024", "FlatSpec.MaskExample.valid_iff", "FlatSpec.MaskExample.materials", "FlatSpec.MaskExample.statement", "FlatSpec.MaskExample.witness", "FlatSpec.MaskExample.fixed_fields", "FlatSpec.MaskExample.total", "FlatSpec.MaskExample.selected_sum", "FlatSpec.MaskExample.unselected_sum", "FlatSpec.MaskExample.distinct"]
+trust = ["caller", "identity", "signature", "hash", "testing"]
+
+[packet.SEC-08]
+title = "When signing continues during the experiment"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "If signing queries can add new uses before submission, does the same extractor preserve the joint distribution of new events and the public submission?"
+meaning = "Fix the vote, roster, compromised keys and prior uses. Each experiment records new uses through submission. Erasing the log must reproduce the original distribution and each new use must consume a signing query. Compare both the history and the submitted output together, with one extractor for all allowed auxiliary inputs."
+limit = "This extra contract applies when the history is still growing. Separately matching submissions and log distributions cannot fix their correlation. Authentic logging, realistic oracle access and query accounting remain open. The committed roster and compromise set stay fixed throughout."
+roots = ["FlatContract.LoggedAuthorisation", "FlatContract.SigningLog", "FlatContract.LoggedOutput", "FlatContract.LoggedJoint", "FlatContract.LoggedJoint.observe", "FlatContract.LogClose", "FlatContract.SigningRecord.appendUses", "FlatContract.LoggedOutput.Bad", "FlatContract.LoggedOutput.Guarded", "FlatContract.LoggedOutput.Exhausted", "FlatContract.LoggedOutput.MachineBad", "FlatContract.LoggedJoint.RosterException", "FlatContract.LoggedJoint.SignatureException"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum"]
+
+[packet.THR-07]
+title = "Lifetime use and the cost of an overrun"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "How does the proposed log comparison account for signing uses that cross a key’s lifetime limit?"
+meaning = "Under SEC-08 and the compromise cap, the four error terms bound bad deliveries within the signing allowance. A bound on the probability of an overrun can be added. Alternatively prove that all actual histories stay within budget, for example by reserving capacity for every possible signing query."
+limit = "The experiment must faithfully record each use. No probability bound, reserve or actual signing policy is provided. The combined bound must remain useful after any overrun term. This statement covers the same observable failure on a conforming implementation only under that implementation’s correspondence assumptions."
+roots = ["FlatContract.LoggedAuthorisation.with_overrun", "FlatContract.LoggedAuthorisation.guarded", "FlatContract.LoggedAuthorisation.endorsements", "FlatContract.LoggedAuthorisation.implementation", "FlatContract.LoggedAuthorisation.reserved", "FlatContract.LoggedAuthorisation.fixed", "FlatContract.LoggedAuthorisation.knowledge", "FlatContract.SigningRecord.Reserved", "FlatContract.SigningRecord.within_of_reserved", "FlatContract.SigningRecord.append_count", "FlatContract.SigningLog.reserved", "FlatContract.LogClose.project", "FlatContract.LoggedOutput.machine_iff", "FlatContract.LoggedJoint.account"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-08]
+title = "One honest proof for both verifiers"
+area = "Protocol"
+formal = "conditional"
+implementation = "none"
+question = "For every enabled configuration, would the proposed goals give both verifiers the same honest output, failure probability and security obligations?"
+meaning = "On one sample from the honest prover the probability that either verifier fails equals the specified failure probability, including generation failure. A valid witness has a supported proof accepted by both. Classical and quantum bounds transfer separately to each verifier. At least one configuration must be enabled."
+limit = "This is conditional on a concrete protocol satisfying the goals and two actual refinement proofs. The equivalence for honest issuance requires a valid origin. It gives no guarantee about arbitrary accepted submissions. Signature authorisation remains a separate claim."
+roots = ["FlatContract.ProtocolGoals.implementations", "FlatContract.Execution.joint_failure", "FlatContract.Execution.common", "FlatContract.Execution.issuable_iff", "FlatContract.Execution.common_mask", "FlatContract.Issuable"]
+trust = ["caller", "machine", "format", "signature", "hash", "model", "quantum"]
+
+[packet.APP-11]
+title = "Public fields and caller checks"
+area = "Application"
+formal = "proved"
+implementation = "fixtures"
+question = "Which decisions can a caller make from the statement bytes and an independently supplied context?"
+meaning = "Test the positive precommit height, round bit, roster size, high bits and presence of a signer. A statement of this shape admits an honest example on some roster exactly when that test passes. Compare the entire vote, length and ordered root with the caller’s values. A fixed bitmap must match too. A submitted bitmap has a unique value in the checked bytes."
+limit = "This is a structural test and a pin comparison. Passing does not establish validity for the caller’s actual root, sufficiency of stake or the correctness of any signature. Only a certificate verifier can check the proof, using the same statement and externally approved configuration."
+roots = ["FlatContract.Caller.read_iff", "FlatContract.screen", "FlatContract.screen_iff", "FlatContract.screen_valid", "FlatContract.screen_possible", "FlatContract.Caller", "FlatContract.Caller.fixed", "FlatContract.Caller.submitted", "FlatContract.Caller.Matches", "FlatContract.Caller.compare", "FlatContract.Caller.read", "FlatContract.Caller.accepted_iff", "FlatContract.Caller.fixed_delivery", "FlatContract.Caller.bitmap_iff"]
+trust = ["caller", "identity", "format", "signature", "hash", "testing"]
+
+[packet.SEC-09]
+title = "A BLINCS message and a vote are different objects"
+area = "Security"
+formal = "open"
+implementation = "none"
+question = "Can the same extractor justify the bounds needed to turn valid signatures on 32-byte messages into recorded endorsements of the exact vote?"
+meaning = "Use the actual messages from signing, including non-vote uses of a key. Account separately for a fresh message, a previous non-vote signature on the same bytes, a different vote with the same identity, and a different identity with the same key-bound message. Apply the bounds in the same execution as all extraction, roster and history claims."
+limit = "BLINCS unforgeability, the two hash binding properties, log authenticity and key-use policy all need separate justification. Signing uses include every replica and every other application. The log is experimental evidence, never a verifier input."
+roots = ["FlatContract.MessageAuthorisation", "FlatContract.MessageRecord", "FlatContract.SigningAction", "FlatContract.SigningAction.payload", "FlatContract.SigningAction.erase", "FlatContract.MessageOutput", "FlatContract.MessageJoint", "FlatContract.MessageLog", "FlatContract.MessageClose", "FlatContract.MessageJoint.history", "FlatContract.MessageJoint.Missing", "FlatContract.MessageJoint.Fresh", "FlatContract.MessageJoint.OtherUse", "FlatContract.MessageJoint.SameIdentity", "FlatContract.MessageJoint.SameMessage", "FlatContract.MessageJoint.Bounded", "FlatContract.MessageErrors", "FlatContract.MessageErrors.total"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum"]
+
+[packet.THR-09]
+title = "Accounting for prior signing inputs"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "Would the separate bounds on the four message events suffice for the signing-history argument?"
+meaning = "The signature exception is exactly the union of four events involving the same extracted opening. Add their bounds and project the detailed log to the ordered record of key uses. If uncompromised roster keys only sign other inputs of lengths different from 32, the non-vote event has probability zero. A dedicated key also satisfies that policy."
+limit = "The non-vote restriction must hold on all relevant histories including the joint run. The remaining error terms, the compromise cap, the lifetime reservation and verifier correspondence are premises for the machine result. The events can overlap, so the sum need not be tight."
+roots = ["FlatContract.MessageJoint.cases_iff", "FlatContract.MessageJoint.preserve", "FlatContract.MessageJoint.missing_iff", "FlatContract.MessageJoint.no_vote", "FlatContract.MessageJoint.Separated", "FlatContract.MessageJoint.no_other", "FlatContract.MessageJoint.separated", "FlatContract.MessageJoint.combine", "FlatContract.MessageLog.erase", "FlatContract.MessageClose.project", "FlatContract.MessageAuthorisation.logged", "FlatContract.MessageAuthorisation.reserved"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-10]
+title = "What strict extraction requires on copies"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "If a program in scope simply forwards an issued certificate, what must the extractor produce?"
+meaning = "For any set of accepted submissions, the real probability is bounded by the joint probability of reproducing an output in that set with a valid opening, plus extraction and distribution losses. If an accepted pair is more frequent than both losses combined, the extractor must sometimes reproduce that same pair with a valid opening. This includes an in-scope program that always forwards an issued pair."
+limit = "The result follows from strict knowledge soundness. It gives no construction or access to secret history. A concrete model must state which copy programs and auxiliary inputs fit its budget and which operations the extractor is allowed to perform."
+roots = ["FlatContract.KnowledgeSoundness.copied", "FlatContract.KnowledgeSoundness.frequent", "FlatContract.KnowledgeSoundness.events", "FlatContract.OpenedIn", "FlatContract.Experiment", "FlatContract.Prior"]
+trust = ["model", "quantum", "format", "signature", "hash"]
+
+
+[packet.IMP-05]
+title = "Returning the three borrowed regions"
+area = "Implementation"
+formal = "proved"
+implementation = "pilot"
+question = "Do both readers return every byte of the roster, hints and remaining proof in the right region, or both reject?"
+meaning = "The Rust pilot splits off the body first. The independent Lean code removes the roster first. For arbitrary representable buffers both give the same ordered regions. A positive result has the exact typed roster, 80 hint bytes per marked signer and every remaining byte. Normal rejection excludes any admissible offset."
+limit = "This covers the sequence of byte values in the Aeneas model, including both checked slice operations. The Rust borrow checker, provenance of physical memory, extraction, runtime costs and deployment require separate justification. Neither reader checks the hint or proof contents."
+roots = ["Admission.admit_typed", "RosterSpec.Parts", "RosterReference.admit", "RosterReference.admit_iff", "RosterReference.admit_none_iff", "FlatSpec.parts_iff", "RustRoster.admit", "RustPilot.readParts", "RustPilot.admit_spec", "RustPilot.executeParts", "RustPilot.executeParts_correct", "Admission.admit_agrees", "Admission.executeParts_agrees", "Admission.bad_lengths"]
+trust = ["machine", "extraction", "testing"]
+
+[packet.THR-11]
+title = "The opening for a caller’s actual decision"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "Under the proposed premises, what would a set of accepted observations require of a single extractor?"
+meaning = "The caller reads the exact vote, size and root with the submitted bitmap. If either verifier accepts, compare that observation and its detailed history with a joint outcome in the same event. Both verifiers accept the joint request. The returned opening has the authoritative roster, passes the disclosed check and has recorded endorsements outside the compromise set. One bound covers either verifier and all masks together."
+limit = "The implication assumes correspondence for both verifiers and the detailed authorisation bounds on one experiment. It requires a compromise cap and lifetime coverage. It gives no way for a verifier to recover the log or for an extractor to use hidden signing state. A frequent event has a matching joint outcome, with no promise about every single run."
+roots = ["FlatContract.MessageAuthorisation.events", "FlatContract.MessageOutput.AtCaller", "FlatContract.MessageOutput.Safe", "FlatContract.MessageJoint.Accounted", "FlatContract.MessageJoint.recorded", "FlatContract.MessageJoint.account", "FlatContract.MessageAuthorisation.frequent", "FlatContract.MessageOutput.Attested", "FlatContract.MessageOutput.Unattested", "FlatContract.MessageAuthorisation.unattested"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-12]
+title = "One recorded key across two observations"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "What external conditions justify naming a key marked and recorded on two votes?"
+meaning = "Compare two separate flat invocations with the same ordered members. Exclude the union of the keys compromised in either observation. When the excluded stake is at most one third, any two attested strict quorums have some remaining key marked on both and recorded for both votes. The probability of two caller acceptances without such a key is bounded by the sum of the two marginal error bounds."
+limit = "The caller must justify the common roster, the union cap, the two histories and the joint law. It need not assume independence. The result does not identify a human, decide whether two votes conflict, imply finality or verify a merged certificate."
+roots = ["FlatContract.MessageOutput.pair_bound", "FlatContract.MessageOutput.common", "FlatContract.MessageOutput.Recorded", "FlatContract.MessageOutput.Common", "FlatContract.MessageRecord.Comparable", "FlatContract.MessageRecord.excluded", "FlatContract.MessageRecord.comparable_of_binding"]
+trust = ["caller", "identity", "signature", "history", "hash", "format", "model", "quantum", "machine"]
+
+[packet.THR-13]
+title = "Transferring claims between experiments"
+area = "Security"
+formal = "conditional"
+implementation = "none"
+question = "If security is proved in one experiment, what would justify applying it to the programs of interest?"
+meaning = "Translate every in-scope program and its advice into the proved experiment for the same configuration and adversary model. A bound on the difference between public output laws transfers soundness and binding. Strict knowledge also requires a uniform extractor translation, a cost bound and control of the full joint law. Charge each discrepancy to the appropriate error term."
+limit = "This sufficient condition uses statistical bounds on measured outputs. The simulation, the choice of programs, the cost semantics and the starting security results are open. It offers no transition between classical and quantum models, no change of verifier or hash function, and no signing-history transfer."
+roots = ["FlatContract.Simulation.transfer", "FlatContract.OutputSimulation", "FlatContract.Simulation", "FlatContract.Simulation.Allocation", "FlatContract.Simulation.sound", "FlatContract.Simulation.binding", "FlatContract.Simulation.knowledge"]
+trust = ["model", "quantum", "format", "hash"]
+
+[packet.APP-12]
+title = "One ordered roster in two encodings"
+area = "Application"
+formal = "proved"
+implementation = "fixtures"
+question = "If the caller also has a raw batch, can a reviewer establish that every roster member in its proof prefix has exactly the same key and stake?"
+meaning = "Check the caller’s vote, root, length and bitmap policy. Verify the disclosed signatures, recover their roster and compare its literal bytes with the roster returned by admission. For a fixed statement, success is equivalent to a valid signed batch on precisely these members and the specified decomposition of the rest of the buffer. The proof needs no hypothesis that equal hashes imply equal rosters. A fixed bitmap preserves the complete result when it equals the submitted bitmap and rejects otherwise."
+limit = "This diagnostic needs the batch of raw signatures. It authenticates no hints or remaining proof. Its literal comparison cannot establish how a compact verifier behaves, identify a human or establish that a caller got its root from an authoritative source."
+roots = ["FlatContract.RosterComparison.fixed_iff", "FlatContract.RosterComparison.bitmap_policy", "FlatContract.RosterComparison.Aligned", "FlatContract.RosterComparison.readRoster", "FlatContract.RosterComparison.readRoster_iff", "FlatContract.RosterComparison.readRoster_some", "FlatContract.RosterComparison.compareParts", "FlatContract.RosterComparison.compareParts_iff", "FlatContract.RosterComparison.check", "FlatContract.RosterComparison.check_iff", "FlatContract.RosterComparison.reject_iff", "FlatContract.RosterComparison.checkArrays", "FlatContract.RosterComparison.checkArrays_iff", "FlatSpec.roster_unique"]
+trust = ["caller", "identity", "hash", "signature", "testing"]
+
+[packet.IMP-06]
+title = "Using the extracted roster in a disclosed comparison"
+area = "Implementation"
+formal = "proved"
+implementation = "pilot"
+question = "Can the proof regions returned by the Rust pilot replace those from the Lean reader in the two-file comparison?"
+meaning = "On representable statements and proof buffers, the generated Rust model terminates normally. Pass its returned byte sequences to the same Lean comparison with the caller’s context and raw batch. The precise result agrees for success and rejection, including every byte of the returned hints and proof body."
+limit = "Only admission runs in the Rust model. The caller and raw signature checks still run in Lean. This theorem covers logical byte sequences under the model assumptions. It specifies neither cross-language memory transfer nor compact proof verification."
+roots = ["Admission.compare_rosters", "Admission.admit_agrees", "RustPilot.readParts", "FlatContract.RosterComparison.compareParts", "FlatContract.RosterComparison.check_iff", "FlatContract.RosterComparison.reject_iff"]
+trust = ["caller", "identity", "hash", "signature", "machine", "extraction", "testing"]

@@ -7,7 +7,57 @@ defaultTargets = [
   "Unrank", "Buckets", "GroupedWiring", "Compression", "LinearWires", "HashRounds",
   "HashSelector", "HashLayers", "FieldWires", "HashBinding", "HashProtocol",
   "HashSoundness", "HashPacking", "HashLayout", "HashContinuation", "HashStack", "RingMap",
-  "RingBatch", "HashOpening", "RingStack", "MergeAuth",
+  "RingBatch", "HashOpening", "RingStack", "MergeAuth", "RosterSpec",
+  "PilotDecoded",
+  "RosterReference",
+  "PilotBridge",
+  "RosterConformance",
+  "RosterExamples",
+  "ApplicationHash",
+  "ApplicationHashVectors",
+  "FlatStatement",
+  "RosterEncoding",
+  "SignatureLayout",
+  "SignatureSpec",
+  "FlatApplication",
+  "FlatWitness",
+  "FlatContract",
+  "FlatRefinement",
+  "FlatGames",
+  "FlatGoals",
+  "SignatureEncoding",
+  "SignatureTree",
+  "SignatureChains",
+  "SignatureSigning",
+  "SignatureCorrectness",
+  "FlatExistence",
+  "RosterCommitment",
+  "SignedQuorum",
+  "FlatAuthority",
+  "HashTranscript",
+  "ApplicationTrace",
+  "SignatureTrace",
+  "FlatTrace",
+  "FlatEndorsement",
+  "WitnessEncoding",
+  "DisclosedVote",
+  "FlatExecution",
+  "FlatBitmap",
+  "FlatMasks",
+  "FlatCoverage",
+  "FlatLog",
+  "Blake3Chunk",
+  "Blake3Agreement",
+  "Blake3Application",
+  "WotsPlacement",
+  "WotsAgreement",
+  "FlatCopies",
+  "FlatMessages",
+  "FlatPublic",
+  "FlatAccountability",
+  "FlatComparison",
+  "FlatSimulation",
+  "FlatRosterComparison",
 ]
 
 [leanOptions]
@@ -135,3 +185,168 @@ name = "GroupedWiring"
 
 [[lean_lib]]
 name = "MergeAuth"
+
+[[lean_lib]]
+name = "RosterSpec"
+
+[[lean_lib]]
+name = "PilotDecoded"
+
+[[lean_lib]]
+name = "RosterReference"
+
+[[lean_lib]]
+name = "PilotBridge"
+
+[[lean_lib]]
+name = "RosterConformance"
+
+[[lean_lib]]
+name = "RosterExamples"
+
+[[lean_lib]]
+name = "ApplicationHash"
+
+[[lean_lib]]
+name = "ApplicationHashVectors"
+
+[[lean_lib]]
+name = "FlatStatement"
+
+[[lean_lib]]
+name = "RosterEncoding"
+
+[[lean_lib]]
+name = "SignatureLayout"
+
+[[lean_lib]]
+name = "SignatureSpec"
+
+[[lean_lib]]
+name = "FlatApplication"
+
+[[lean_lib]]
+name = "FlatWitness"
+
+[[lean_exe]]
+name = "checkSignatureVectors"
+root = "SignatureVectors"
+
+[[lean_exe]]
+name = "checkWitnessFixtures"
+root = "WitnessCli"
+
+[[lean_lib]]
+name = "FlatContract"
+
+[[lean_lib]]
+name = "FlatRefinement"
+
+[[lean_lib]]
+name = "FlatGames"
+
+[[lean_lib]]
+name = "FlatGoals"
+
+[[lean_lib]]
+name = "SignatureEncoding"
+
+[[lean_lib]]
+name = "SignatureTree"
+
+[[lean_lib]]
+name = "SignatureChains"
+
+[[lean_lib]]
+name = "SignatureSigning"
+
+[[lean_lib]]
+name = "SignatureCorrectness"
+
+[[lean_lib]]
+name = "FlatExistence"
+
+[[lean_exe]]
+name = "checkSigningVectors"
+root = "SigningVectors"
+
+[[lean_lib]]
+name = "RosterCommitment"
+
+[[lean_lib]]
+name = "SignedQuorum"
+
+[[lean_lib]]
+name = "FlatAuthority"
+
+[[lean_lib]]
+name = "HashTranscript"
+
+[[lean_lib]]
+name = "ApplicationTrace"
+
+[[lean_lib]]
+name = "SignatureTrace"
+
+[[lean_lib]]
+name = "FlatTrace"
+
+[[lean_lib]]
+name = "FlatEndorsement"
+
+[[lean_lib]]
+name = "WitnessEncoding"
+
+[[lean_lib]]
+name = "DisclosedVote"
+
+[[lean_lib]]
+name = "FlatExecution"
+
+[[lean_lib]]
+name = "FlatBitmap"
+
+[[lean_lib]]
+name = "FlatMasks"
+
+[[lean_lib]]
+name = "FlatCoverage"
+
+[[lean_lib]]
+name = "FlatLog"
+
+[[lean_lib]]
+name = "Blake3Chunk"
+
+[[lean_lib]]
+name = "Blake3Agreement"
+
+[[lean_lib]]
+name = "Blake3Application"
+
+[[lean_lib]]
+name = "WotsPlacement"
+
+[[lean_lib]]
+name = "WotsAgreement"
+
+[[lean_lib]]
+name = "FlatCopies"
+
+[[lean_lib]]
+name = "FlatMessages"
+
+[[lean_lib]]
+name = "FlatPublic"
+
+[[lean_lib]]
+name = "FlatAccountability"
+
+[[lean_lib]]
+name = "FlatComparison"
+
+[[lean_lib]]
+name = "FlatSimulation"
+
+[[lean_lib]]
+name = "FlatRosterComparison"

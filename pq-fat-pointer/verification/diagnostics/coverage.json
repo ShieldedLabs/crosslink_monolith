@@ -1,0 +1,45 @@
+{
+  "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "checkers": {
+    "con-leche": "fuel exhausted in whnfCore at theorem ApplicationTrace.identity_eval",
+    "con-ron": "fuel exhausted in whnfCore at theorem ApplicationTrace.identity_eval",
+    "lean4lean": "accepted",
+    "leanchecker": "accepted",
+    "leanchecker-paranoid": "accepted",
+    "nanoda_bin": "accepted"
+  },
+  "format": {
+    "exporter": {
+      "name": "lean4export",
+      "version": "3.1.0"
+    },
+    "format": {
+      "version": "3.1.0"
+    },
+    "lean": {
+      "githash": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+      "version": "4.35.0"
+    }
+  },
+  "questions": "0c5a1fb5fd4ea838b5881d7531cadfa9d5a25cb3e2a6c4e77da45dd08e666b21",
+  "records": {
+    "axiom": 3,
+    "ctors": 815,
+    "def": 6036,
+    "opaque": 25,
+    "quot": 4,
+    "recs": 661,
+    "thm": 13671,
+    "types": 656
+  },
+  "roots": {
+    "def": 175,
+    "inductive": 36,
+    "theorem": 294
+  },
+  "sha256": "ad830f725adace195ab9f34db7a5004f9cc5ad8179a5ff98a7eb7aba74e978b8"
+}

@@ -1,0 +1,14 @@
+theorem identity_eval (v : FlatSpec.Vote) : (identity v).eval = v.identity := by
+  have twoBlocks (key : Digest) (bs : List UInt8) (h : bs.length = 76) :
+      chunk key 64 bs 0 =
+        compressBlock (compressBlock key (bs.take 64) 0 65) (bs.drop 64) 0 74 := by
+    have last : (bs.length - 1) / 64 = 1 := by rw [h]
+    have start : ((64 : Word) ||| 1) = 65 := by decide
+    have finish : ((64 : Word) ||| 2 ||| 8) = 74 := by decide
+    simp only [chunk, last, List.range_succ, List.range_zero, List.foldl_append,
+      List.foldl_nil, List.foldl_cons, Nat.mul_zero, List.drop_zero, Nat.mul_one,
+      ite_true, Nat.one_ne_zero, ite_false, start, finish]
+  apply Subtype.ext
+  simp only [identity, Plan.eval_bind, Plan.eval_map, voteKey, eval_context, eval_request,
+    bytes, FlatSpec.Vote.identity, derive]
+  rw [twoBlocks _ _ (FlatSpec.voteWire v).property]

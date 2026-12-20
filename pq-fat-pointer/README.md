@@ -1,5 +1,13 @@
 # Experimental Crosslink fat pointers
 
+> **Flat verification design review · M2 · Recursion excluded.**
+> Start with the [eight design decisions](verification/REVIEW.md) or
+> [browse the Lean statements](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/).
+> The [replay results](verification/RESULTS.md) cover disclosed votes
+> and an extracted Rust roster checker. Compact proof security and
+> production verifier correspondence remain open.
+> [Reproduce the checks](verification/README.md#reproduce-the-published-release-in-one-command).
+
 The [default Rust engine](engine/README.md) proves a BLINCS-128 quorum
 on one vote, or merges several proven votes into one certificate. It uses
 standard BLAKE3 for signatures, the roster, commitments and the proof

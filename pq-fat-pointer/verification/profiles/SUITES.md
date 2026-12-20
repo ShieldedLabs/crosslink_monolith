@@ -1,0 +1,46 @@
+# Signature suites for one flat Crosslink vote
+
+**Design direction accepted on 2026-12-20.** Plan for a long-term, system-wide 160-bit security target. Keep BLINCS-128 as the executable reference. Require a complete, versioned SLINCS-160 specification before committing to migration. Recursion remains excluded.
+
+The number describes a goal. No classical or quantum security level has been certified. The two models still need separate resource budgets, error bounds and supporting arguments. This decision neither assigns an error to a Lean goal nor authorises a particular proof protocol. The [M2 register](../register/README.md) retains all 58 pending human reviews.
+
+## What a reviewer should check
+
+The [new relation](FlatSuite.lean) accepts a mathematical signature suite as a parameter. A suite supplies key and signature lengths and a relation on a key, a 32-byte message and a signature. The caller must select an approved suite separately. For example, an arbitrary predicate that always holds would give no signature assurance. The only [executable reference](BlincsReference.lean) here is BLINCS-128.
+
+The two key theorems are [valid128](BlincsReference.lean#L44-L60) and [truth128](BlincsReference.lean#L62-L69). For every typed statement and witness, changing representations preserves validity in both directions. For every public byte string, the existence of a valid witness is unchanged. This lets us use the existing BLINCS-128 application results without assuming a new interpretation of the public inputs.
+
+Each row below identifies the nearest [existing questions](../register/packets.toml). These supplementary statements await review. The [printed Lean types](declarations.txt) and source links cover the new work separately from the published fingerprints. All names are in the `FlatSuite` namespace.
+
+| Related questions | Declarations to inspect | Human judgment needed |
+|---|---|---|
+| APP-01, APP-04 | [Suite, Row, Evidence](FlatSuite.lean#L18-L29), [message, Slot](FlatSuite.lean#L52-L61) | Does each selected key sign the same vote identity with the full key bound into the message? Should any future suite require a different message convention? |
+| APP-02, APP-12, ENC-01 | [rowWire, leaf, subtree, root](FlatSuite.lean#L34-L50), [row128, row128_wire, subtree128](BlincsReference.lean#L22-L34) | Are four stake bytes in the row, eight in the leaf, the roster order, height and padding all intentional? |
+| APP-03, APP-04, APP-11 | [Valid, Valid.selected_iff, Valid.signed, Valid.eligible](FlatSuite.lean#L64-L99) | Does the bitmap require exactly the selected signatures? Are all keys distinct, all weights positive and more than two thirds of total stake signed? |
+| APP-04, APP-05, SEC-03, SEC-04 | [TrueBytes](FlatSuite.lean#L72-L73), [blincs128](BlincsReference.lean#L17-L20), [witness128, valid128, truth128, full128](BlincsReference.lean#L38-L75) | Is the existing application the right reference? Does the 1,024-signer existence result prevent an empty reference language? The security experiments remain open. |
+| ENC-03, IMP-03, SEC-05 | [Name, check, check_iff, rejects_mismatch, disabled160](BlincsReference.lean#L78-L103) | Does the caller supply the expected suite independently? The disclosed checker must reject every unknown, mismatched or disabled selection. |
+
+The labels are separate arguments to a Lean checker for **disclosed signatures**. They have no assigned wire values. The checker accepts only a pair of BLINCS-128 labels and a valid reference batch. It does not parse a suite identifier from a compact proof, alter the production Rust verifier or establish cryptographic separation between suites.
+
+## Before enabling another suite
+
+1. Pin the normative suite identifier, byte and counter layouts, signing policy, message convention, domain separation and independent positive and rejection vectors. The [profile study](README.md) records which details the informative appendix leaves open.
+2. Specify and implement the new relation and decoder. Prove its byte correspondence, signer correctness, nonempty examples, boundary cases and hash trace. Recheck the caller's suite choice throughout the statement, proof protocol, extractor output and signing history.
+3. Prove correspondence for the independent Lean verifier and the Rust code via Charon and Aeneas. Revisit the [affected review questions](scope.csv) and record new review fingerprints before activation.
+4. Justify the complete security claims for both adversary models and qualify actual 1,024-signature proofs under 8 GiB and five seconds. The synthetic workload measurements do not qualify the wider suite.
+
+## Checks
+
+Leap 4.35-0.10 accepted the development modules. Official Lean 4.35.0 built the application dependencies and both new modules from local source in a separate directory. [SuiteAudit](SuiteAudit.lean) checked 72 and 51 declarations respectively, allowing only `propext`, `Classical.choice` and `Quot.sound` in their transitive axiom sets. Official `leanchecker --fresh -v SuiteAudit` passed on the supplement and its imports in a new kernel environment. The published M2 release has its own [full replay](../RESULTS.md).
+
+The [selector tests](SuiteCases.lean) cover all nine label pairs for each of six inputs using two signed, two-member votes at different heights. They check both matching pairs, both crossed pairs and an extra byte on either file. All 54 decisions passed. The existing small application comparison passed 45 Lean/Rust decisions, 28 disclosed traces and 12 roster comparisons. All eight Rust roster tests passed. The 1,024-signer result in this cycle is a Lean existence theorem. The earlier [full proof runs](README.md#full-proof-measurements) are separate.
+
+From `pq-fat-pointer/verification`, use the [M2 prerequisites](../README.md#reproduce-the-combined-check) and the local pinned dependency packages. Both invocations take a new absolute output directory. Only the development command requires Leap on PATH. A fresh Leap workspace can consume several GiB.
+
+```bash
+run=$(mktemp -d)
+bash profiles/check.sh --leap "$run/dev"
+bash profiles/check.sh "$run/official"
+```
+
+The official command disables Lake artifact reuse for the local build, clears inherited Lean and Leap paths, compares the audited statements and invokes `leanchecker --fresh -v SuiteAudit` before running the Rust and selector checks. The test adapters and review tools are outside the proved relation.

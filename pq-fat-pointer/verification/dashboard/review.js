@@ -1,0 +1,1081 @@
+"use strict";
+
+const root = document.getElementById("screen");
+const host = "https://github.com/ShieldedLabs/crosslink_monolith";
+const meta = key => document.querySelector('meta[name="'+key+'"]')?.content || "";
+const registerDigest = meta("register-sha256");
+const reviewRevision = meta("review-revision");
+const reviewRef = /^[a-f0-9]{40}$/.test(reviewRevision) ? reviewRevision : "";
+const reviewFolder = host + "/tree/" + (reviewRef || "formal/blincs-flat") + "/pq-fat-pointer/verification";
+const statuses = {open:"Open goal", conditional:"Conditional", definition:"Definition", proved:"Proved in Lean"};
+const states = {pending:"Pending", reviewed:"Reviewed", stale:"Stale"};
+const implementations = {none:"No implementation evidence", kernel:"Mathematical model",
+                         fixtures:"Fixture comparisons", pilot:"Extracted Rust pilot"};
+const classes = {review:"Review root", meaning:"Definition dependency", evidence:"Proof dependency",
+                 support:"Supporting declaration", compiler:"Compiler helper",
+                 reuse:"Baseline candidate", adapt:"Needs adaptation", historical:"Historical · excluded"};
+const kinds = {theorem:"Theorem", def:"Definition", inductive:"Inductive type", ctor:"Constructor", recursor:"Recursor"};
+const axes = ["typeDeps","valueDeps","proofDeps"];
+const labels = ["Type dependencies","Definition dependencies","Proof dependencies"];
+const escapeText = text => String(text).replace(/[&<>"']/g, x =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
+const mark = Symbol("html");
+const htmlOf = o => Array.isArray(o) ? o.map(htmlOf).join("") :
+    o == null || o === false ? "" : o[mark] ?? escapeText(o);
+function h(parts, ...values) {
+  return {[mark]: parts.reduce((out, part, i) => out + part + htmlOf(values[i]), "")};
+}
+function put(where, markup) { where.innerHTML = htmlOf(markup); }
+const format = n => Number(n).toLocaleString("en-US");
+const route = (type, key) => "#" + type + (key ? "/" + encodeURIComponent(key) : "");
+const link = (type, key, text=key, css="") => h`<a class="${css}" href="${route(type,key)}">${text}</a>`;
+const chip = (kind, label) => h`<span class="badge ${kind}">${label}</span>`;
+const state = p => chip(p.formal, statuses[p.formal]);
+const mono = t => h`<code>${t}</code>`;
+const source = (module, row) => {
+  let ref = report.modules[module].path;
+  if (row?.line) {
+    ref += "#L" + row.line;
+    if (row.endLine > row.line) ref += "-L" + row.endLine;
+  }
+  return host + "/blob/" + report.source + "/pq-fat-pointer/" + ref;
+};
+const sourceLink = (module, row) => h`<a class="source" href="${source(module,row)}">${module}.lean${row?.line ? " · line " + row.line : ""}</a>`;
+const idLink = () => h`<a class="sha" href="${host}/tree/${report.source}/pq-fat-pointer">${report.source.slice(0,10)}</a>`;
+const declLink = name => link("lean",name,mono(name));
+const joinWords = list => list.map((item,i) => [i ? ", " : "", item]);
+const groups = new Map();
+const read = async path => {
+  const res = await fetch(path);
+  if (!res.ok) throw Error("Unable to load " + path);
+  return res;
+};
+let report, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
+const paths = new Map();
+const scopeClasses = {review:"Named for review",meaning:"Type or definition",evidence:"Proof only"};
+const edgeLabels = ["Type","Definition","Proof"];
+const usableIndex = n => Number.isInteger(n) && n >= 0 && n < names.length;
+async function payload(name) {
+  const expected = meta(name+"-sha256");
+  if (!/^[a-f0-9]{64}$/.test(expected)) throw Error("Missing release digest.");
+  const text = await (await read(name+".json")).text();
+  const actual = await hash(text);
+  if (actual && actual !== expected) throw Error("The "+name+" file does not match this release. Reload the page to fetch the current files.");
+  return JSON.parse(text);
+}
+// A breadth-first search gives one shortest explanation for each local edge.
+// For meaning only consider types and definition bodies. For build evidence
+// include proof terms as well. Already seen nodes terminate mutual recursion.
+function walk(roots, withProofs) {
+  const queue = roots.map(key=>position.get(key));
+  const visits = new Map(queue.map(i=>[i,null]));
+  for (const here of queue) {
+    if (!usableIndex(here)) throw Error("Unknown local dependency.");
+    const groups=edges[here];
+    for (let kind=0; kind < (withProofs ? 3 : 2); ++kind) {
+      for (const dest of groups[kind]) {
+        if (!visits.has(dest)) {
+          visits.set(dest,[here,kind]);
+          queue.push(dest);
+        }
+      }
+    }
+  }
+  return visits;
+}
+function reviewPaths(id) {
+  if (!paths.has(id)) throw Error("Unknown review question.");
+  return paths.get(id);
+}
+function scopeRole(graph,i) {
+  return graph.meaning.has(i) ? graph.meaning.get(i)===null ? "review" : "meaning"
+    : graph.all.has(i) ? "evidence" : null;
+}
+function scopeRows(id) {
+  const graph=reviewPaths(id);
+  // Order by distance from a named declaration within each group.
+  return [...graph.meaning.keys(), ...[...graph.all.keys()].filter(i=>!graph.meaning.has(i))]
+    .map(i => {
+      const result=names[i].slice();
+      result[3]=scopeRole(graph,i);
+      return result;
+    });
+}
+let sequence = 0;
+const listState = {
+  questions:{q:"",formal:"",area:"",human:"",page:0},
+  examples:{q:"",scope:"",result:"",trace:"",page:0},
+  declarations:{q:"",type:"",use:"",module:"",page:0},
+  scope:{q:"",type:"",use:"",module:"",page:0,id:""}
+};
+function getIndex() {
+  if (!indexReady) indexReady = payload("names").then(data => {
+    if (data.names.length !== report.summary.distinct) throw Error("The declaration count differs from the register.");
+    names = data.names;
+    byName = new Map(names.map(item => [item[0],item]));
+    chunks = data.chunks;
+    position = new Map(names.map((item,i) => [item[0],i]));
+    edges = data.edges;
+    separation = data.separation;
+    decisions = data.decisions;
+    pairs = data.pairs;
+    if (!Array.isArray(pairs) || !pairs.length || new Set(pairs.map(p=>p.key)).size!==pairs.length ||
+        pairs.some(p=>p.samples.length!==2 || p.questions.some(id=>!Object.hasOwn(report.packets,id)))) {
+      throw Error("Incomplete test case comparisons.");
+    }
+    const primary = new Set(decisions.flatMap(row=>row.codes));
+    const order = decisions.flatMap(row=>row.codes.concat(row.support));
+    if (items.some(([id,p]) => p.formal==="open" && !primary.has(id)) ||
+        order.length!==items.length || new Set(order).size!==items.length ||
+        order.some(id=>!Object.hasOwn(report.packets,id))) throw Error("Incomplete design brief.");
+    if (position.size!==names.length || edges.length!==names.length ||
+        edges.some(groups => groups.length!==3 || groups.some(group=>!group.every(usableIndex)))) {
+      throw Error("Invalid declaration graph.");
+    }
+    for (const entry of separation.entries) {
+      for (const proofs of [false,true]) {
+        const mode = proofs ? entry.all : entry.meaning;
+        const graph = walk([entry.name],proofs);
+        const modules = new Set([...graph.keys()].map(i=>names[i][1]));
+        if (graph.size!==mode.count || modules.size!==mode.modules.length ||
+            !mode.modules.every(m=>modules.has(m))) {
+          throw Error("The reported uses of "+entry.name+" differ from the declaration graph.");
+        }
+      }
+    }
+    for (const [id,p] of items) {
+      const meaning=walk(p.roots,false), all=walk(p.roots,true);
+      if (meaning.size!==p.semanticCount || all.size!==p.evidenceCount) {
+        throw Error("The dependencies of "+id+" differ from the checked register.");
+      }
+      paths.set(id,{meaning,all});
+    }
+  });
+  return indexReady;
+}
+async function hash(text) {
+  if (!globalThis.crypto?.subtle) return null;
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(raw), byte => byte.toString(16).padStart(2,"0")).join("");
+}
+async function lookup(name) {
+  await getIndex();
+  const pos = byName.get(name);
+  if (!pos) throw Error("Unknown Lean declaration.");
+  const digest = chunks[pos[4]];
+  if (!/^[\da-f]{64}$/.test(digest)) throw Error("Invalid term reference.");
+  if (!groups.has(digest)) {
+    if (groups.size >= 16) groups.delete(groups.keys().next().value);
+    groups.set(digest, read("terms/" + digest + ".json").then(r => r.text()).then(async text => {
+      const value = await hash(text);
+      if (value && value !== digest) throw Error("The displayed terms differ from the indexed file.");
+      return JSON.parse(text);
+    }));
+  }
+  const row = (await groups.get(digest))[pos[5]];
+  if (row.name !== name || row.module !== pos[1] || row.kind !== pos[2]) throw Error("Incorrect declaration index.");
+  const result = await hash('["blincs-lean-v1","statement",' + row.kernelJson + ']');
+  if (result && result !== row.sha256) throw Error("The canonical expression differs from its recorded hash.");
+  return {...row, checked:Boolean(result), usage:pos[3]};
+}
+
+function heading(label, title, summary, right=null) {
+  return h`<div class="page-heading"><div><p class="overline">${label}</p>
+    <h1>${title}</h1><p class="lede">${summary}</p></div>${right}</div>`;
+}
+function openList(rows) {
+  return h`<div class="questions">${rows.map(([id,p]) => h`
+    <a class="question" href="${route("question", id)}">
+      <span class="qid">${id}</span><span class="question-desc"><b>${p.title}</b><span>${p.question}</span></span>
+      <span class="q-status">${state(p)}<span>Human review · ${states[p.human]}</span></span>
+    </a>`)}</div>`;
+}
+function overview() {
+  const open = items.filter(([,p]) => p.formal === "open");
+  const pending = items.filter(([,p]) => p.human !== "reviewed").length;
+  const stage = ([id,label,text]) => {
+    const p = report.packets[id];
+    return h`<a class="stage" href="${route("question",id)}">
+      <span class="stage-symbol ${p.formal}" aria-hidden="true"></span>
+      <span><b>${label}</b><span>${text}</span></span>
+      ${state(p)}
+    </a>`;
+  };
+  return h`<section class="lead">
+    <div class="introduction">
+      <p class="overline">BLINCS-128 · Design review</p>
+      <h1>Flat proof<br>verification</h1>
+      <p class="lede">Lean can check the roster, stake and raw signatures behind a vote. Security of the compact proof and correctness of the production verifier remain open.</p>
+      <div class="actions"><a href="#decision" class="button">Start the design review</a>
+        <a href="#questions" class="alt-button">All ${items.length} questions</a></div>
+    </div>
+    <div class="map">
+      <div class="map-title">Which claims hold?</div>
+      ${[
+        ["SEC-02","Compact proof","Knowledge of all required signatures"],
+        ["IMP-04","Production verifier","Agreement on acceptance and rejection"],
+        ["HASH-04","Disclosed witness","Ordered BLAKE3 calls and vote validity"],
+        ["IMP-01","Roster admission","Independent Lean and extracted Rust"]
+      ].map(stage)}
+      <div class="map-note">Checked code ${idLink()} · Recursion excluded</div>
+    </div>
+  </section>
+  <div class="section-heading"><div><p class="overline">Unresolved obligations</p>
+    <h2>${open.length} open goals</h2></div><p>${pending} of ${items.length} questions still need human review.</p></div>
+  ${openList(open)}
+  <section class="reading">
+    <article><p class="overline">Application</p><h2>What does a vote prove?</h2>
+      <p>Every marked position must have a signature for the same precommit. Every roster member counts towards total stake. Exactly two thirds falls short.</p>
+      ${link("question","APP-04","Read the validity rule")} · ${link("compare","quorum","Compare signed examples")}</article>
+    <article><p class="overline">Implementation</p><h2>What does Rust check?</h2>
+      <p>The extracted pilot decides whether a roster prefix is admissible. A positive offset leaves the roster commitment, hint contents and proof suffix unauthenticated.</p>
+      ${link("compare","full","Compare the two checks")} · ${link("question","IMP-05","Read the split theorem")}</article>
+  </section>
+  <div class="section-heading"><div><p class="overline">Check the record</p><h2>Explore the evidence</h2></div></div>
+  <div class="resources"><a href="#declarations"><b>Lean declarations</b><span>Search ${format(report.summary.distinct)} names, including internal helpers and historical modules.</span></a>
+    <a href="#evidence"><b>Kernel replay and tests</b><span>Inspect the exact scope, dependencies, fixtures and remaining assumptions.</span></a>
+    <a href="manual/"><b>Technical manual</b><span>Follow the byte layout, signing equations, trust boundaries and review questions.</span></a></div>`;
+}
+
+const questionsByDecision = codes=>codes.map(id=>h`<a href="${route("question",id)}">
+  <b>${id}</b><span>${report.packets[id].title}</span>${state(report.packets[id])}</a>`);
+const offlineDownload = ()=>h`<a class="offline" download="blincs-review-${report.source.slice(0,10)}.zip"
+  href="review-${reviewRef||registerDigest}.zip">Download all worksheets (ZIP)</a>`;
+
+function decisionPage() {
+  const text = advice=>advice.split("\u0060").map((s,i)=>i%2 ? mono(s) : s);
+  return h`<section class="detail brief">
+    ${heading("M2 · Application and security contract","Design decisions",
+      "Decide what one valid certificate must establish and what the caller must supply. Approval starts work on the proof protocol. It grants no security claim or audit sign-off.")}
+    <p>The ${decisions.length} decisions below cover every open goal. Begin with the primary questions.
+      Expand the supporting questions for related definitions and proofs. The list covers all ${items.length} questions once.</p>
+    <p>${offlineDownload()} · <a href="${reviewFolder}/REVIEW.md">Read the versioned brief</a> ·
+      ${link("questions",null,"All review questions")} · ${link("examples",null,"Test cases")}</p>
+    <ol class="decisions">
+      ${decisions.map(d=>h`<li>
+        <h2>${d.question}</h2>
+        <p>${text(d.recommendation)}</p>
+        <div>${questionsByDecision(d.codes)}
+        ${d.support.length>0 && h`<details><summary>Supporting questions (${d.support.length})</summary>
+          ${questionsByDecision(d.support)}</details>`}</div>
+      </li>`)}
+    </ol>
+    <div class="note"><h3>Where the decision stops</h3>
+      <p>Recursion is excluded. A protocol proposal requires a separate review of its prover, verifier, encodings, assumptions and costs. Only designated people can record human review of a declaration.</p></div>
+    <div class="next">${link("questions",null,"Review questions","button")}<a href="manual/">Technical manual</a></div>
+  </section>`;
+}
+
+function dropdown(id,title,opts,value) {
+  return h`<label class="select"><span>${title}</span><select name="${id}">
+    <option value="">All</option>${Object.entries(opts).map(([k,v]) =>
+      h`<option value="${k}" ${k === value ? "selected" : ""}>${v}</option>`)}
+    </select></label>`;
+}
+const sameOptions = keys => Object.fromEntries([...new Set(keys)].sort().map(k => [k,k]));
+const filterMatch = (filter, value) => !filter || filter === value;
+const hasWords = (words,text) => words.every(word => text.toLowerCase().includes(word));
+const caseGroups = {vote:"Raw vote", admission:"Roster admission"};
+const outcomes = {accept:"Valid vote", offset:"Prefix admitted", reject:"Rejected"};
+async function getExamples() {
+  const model = listState.examples;
+  if (model.rows) return;
+  const text = await (await read("examples.tsv")).text();
+  const digest = await hash(text);
+  const c = report.checked;
+  if (!/^[a-f0-9]{64}$/.test(c.examplesDigest) || (digest && digest!==c.examplesDigest)) {
+    throw Error("The individual examples do not match this release. Reload to fetch the current files.");
+  }
+  const lines = text.trimEnd().split("\n");
+  const header = "scope case statement_bytes input_bytes statement_sha256 input_sha256 expected lean rust public_screen aeneas disclosed_trace roster_bytes hint_bytes body_bytes";
+  if (lines.shift()!==header.replaceAll(" ","\t") || lines.length!==c.admission[0]+c.raw[0]) {
+    throw Error("Incomplete examples record.");
+  }
+  const rows = lines.map(line=>{
+    const fields=line.split("\t");
+    const [scope,name,len,size,statement,input,want,lean,rust,screen,model,trace,...parts]=fields;
+    const [roster,hints,body]=parts.map(Number);
+    const admitted=scope==="admission" && want!=="reject";
+    if (admitted ? (!parts.every(x=>/^(0|[1-9][0-9]*)$/.test(x)) || roster%52 || hints%80 ||
+        hints<80 || roster/52>1024 || hints/80>roster/52 ||
+        roster+hints!==Number(want) || roster+hints+body!==Number(size)) :
+        parts.some(x=>x!=="-")) throw Error("Invalid proof region boundaries.");
+    if (fields.length!==15 || !Object.hasOwn(caseGroups,scope) || want!==lean || want!==rust ||
+        !["eligible","reject"].includes(screen) || (screen==="reject" && want!=="reject") ||
+        (scope==="vote" ? model!=="outside" : ![want,"skipped"].includes(model)) ||
+        !["yes","no"].includes(trace)) throw Error("Invalid example result.");
+    return {scope,name,len,size,statement,input,want,lean,rust,screen,model,trace,roster,hints,body,
+            result:/^[1-9][0-9]*$/.test(want) ? "offset" : want};
+  });
+  const direct=rows.filter(r=>r.model===r.want);
+  if (direct.length!==c.direct[0] || direct.filter(r=>r.want==="reject").length!==c.direct[2] ||
+      rows.length!==c.screen[0] || rows.filter(r=>r.screen==="eligible").length!==c.screen[1] ||
+      rows.filter(r=>r.result==="offset").length!==c.regions[0] ||
+      direct.filter(r=>r.result==="offset").length!==c.regions[1] ||
+      rows.filter(r=>r.trace==="yes").length!==c.traced) throw Error("Example counts disagree with this release.");
+  model.rows = rows.filter(r=>r.scope==="vote").concat(rows.filter(r=>r.scope==="admission"));
+}
+function exampleGuide(rows) {
+  const votes=rows.filter(r=>r.scope==="vote");
+  const eligible=votes.filter(r=>r.screen==="eligible").length;
+  const valid=votes.filter(r=>r.want==="accept").length;
+  const c=report.checked;
+  return h`<div class="example-guide">
+    <p>Of ${votes.length} raw votes, <strong>${eligible} passed the public screen</strong>
+      and <strong>${valid} had a valid witness</strong>. Use “Rejected later” to see why the header alone is insufficient.</p>
+    <p>Lean and native Rust ran on all cases. Aeneas ran directly on ${c.direct[0]} of ${c.admission[0]} roster cases.
+      The ${link("lean","Admission.executeParts_agrees","split proof")} covers all representable inputs.
+      ${link("compare","full","Compare the two checks on the 1,024-signer fixture")}.</p>
+  </div>`;
+}
+function regions(r) {
+  if (r.result!=="offset") return "";
+  const used=Number(r.want), count=r.roster/52, signed=r.hints/80;
+  const sections=[
+    ["Roster",0,r.roster,format(count)+(count===1 ? " member" : " members")+" × 52 B"],
+    ["Hints",r.roster,r.hints,format(signed)+(signed===1 ? " signer" : " signers")+" × 80 B"],
+    ["Proof body",used,r.body,r.body ? "Returned intact" : "Empty body"]
+  ];
+  return h`<figure class="byte-map">
+    <figcaption><b>Where admission stops</b><span>Offset ${format(used)} of ${format(r.size)} bytes</span></figcaption>
+    <svg viewBox="0 0 ${r.size} 16" preserveAspectRatio="none" aria-hidden="true">
+      ${sections.map(([,start,length])=>h`<rect x="${start}" y="0" width="${length}" height="16"/>`)}
+    </svg>
+    <ol>${sections.map(([title,start,length,detail])=>h`<li>
+      <b>${title}</b> <span>${format(length)} B</span><small>${detail}</small>
+      <code>${length ? "["+format(start)+", "+format(start+length)+")" : "At "+format(start)}</code></li>`)}</ol>
+    <p>Only roster admission was checked here. The commitment, hint contents and proof body still
+      require authentication. ${link("question","IMP-05","Read the exact split theorem")}.</p>
+  </figure>`;
+}
+function caseKey(row) {
+  return row.scope+"-"+row.name;
+}
+function caseRow(key) {
+  const found = listState.examples.rows.find(row=>caseKey(row)===key);
+  if (!found) throw Error("This test case is absent from the current register.");
+  return found;
+}
+function compareMenu(selected) {
+  return h`<nav class="pair-menu" aria-label="Compare checked examples">
+    ${pairs.map(pair=>h`<a href="${route("compare",pair.key)}"
+      ${pair.key===selected && h`aria-current="page"`}>${pair.label}</a>`)}
+  </nav>`;
+}
+function rosterExamples(admission, raw) {
+  const rows=report.checked.rosters;
+  const full=rows.find(r=>r.name==="signed fixture");
+  if (!full?.matched || !full.admitted || full.proof!==admission.input || full.size!==Number(admission.size) ||
+      full.vote!==raw.name || full.pins!==raw.name || raw.statement!==admission.statement) {
+    throw Error("The roster example needs the same statement, proof and raw batch.");
+  }
+  const admitted=rows.filter(r=>r.admitted).length;
+  const matched=rows.filter(r=>r.matched).length;
+  const one = r=>{
+    const pins=caseRow("vote-"+r.pins), vote=caseRow("vote-"+r.vote);
+    if (r.matched && (!r.admitted || vote.result!=="accept" ||
+        (r.mode==="fixed" && pins.statement!==vote.statement))) {
+      throw Error("Inconsistent result for the caller and the raw vote.");
+    }
+    return h`<details class="roster-trial" data-trial="${r.name}">
+      <summary><span>${r.name}</span>
+        <b class="${r.admitted?"pass":""}">${r.admitted?"Admitted":"Rejected"}</b>
+        <b class="${r.matched?"pass":""}">${r.matched?"Match":"No match"}</b></summary>
+      ${tagValues([
+        ["Caller’s statement",link("case",caseKey(pins),pins.name)],
+        ["Bitmap policy",r.mode==="fixed" ? "Fixed by caller" : "Taken from submission"],
+        ["Raw vote",link("case",caseKey(vote),vote.name)],
+        ["Proof buffer",format(r.size)+" bytes"],
+        ["Buffer SHA-256",mono(r.proof)],
+        ...(r.admitted?[["Roster SHA-256",mono(r.roster)]]:[])
+      ])}
+    </details>`;
+  };
+  const sample=rows.filter(r=>r!==full);
+  return h`<section class="roster-trials">
+    <h2>Do both files name the same members?</h2>
+    <p><strong>All ${format(admission.roster)} roster bytes match.</strong> The Lean check takes the keys and stakes
+      from the signed batch in order, encodes each member in 52 bytes and compares the result with the proof prefix.
+      It also checks the caller’s statement and every selected signature.</p>
+    <p>The hash values below identify test files. The check compares the actual bytes.
+      The remaining hints and proof body still need verification.</p>
+    <p><a href="rosters.tsv" download>Download the ${rows.length} trials (TSV)</a></p>
+    <details class="trial-set">
+      <summary>Explore ${rows.length} trials · ${admitted} admitted · ${matched} matched</summary>
+      <p><strong>Admission</strong> is the Rust pilot’s decision on the statement and proof buffer.
+        <strong>Match</strong> is Lean’s combined decision with the raw vote and caller’s requirements.
+        Only the signed fixture uses a full proof. The other cases use short test buffers.</p>
+      <p>Compare “fixed bitmap” with “submitted bitmap”. The same files give different results
+        because the caller chooses whether to require the original signer set.
+        ${link("lean","FlatContract.RosterComparison.bitmap_policy","Check the general rule in Lean")}.</p>
+      <div class="trial-head" aria-hidden="true"><span>Test</span><span>Admission</span><span>Combined</span></div>
+      ${one(full)}${sample.map(one)}
+      <p><a href="${host}/blob/${report.source}/pq-fat-pointer/verification/check_application.py">Read the generators and expectations</a>
+        · ${link("lean","FlatContract.RosterComparison.fixed_iff","Review the exact roster theorem")}</p>
+    </details>
+  </section>`;
+}
+function comparisonPage(pair) {
+  const rows=pair.samples.map(sample=>caseRow(caseKey(sample)));
+  const [left,right]=rows;
+  const shared=left.statement===right.statement ? "Same statement digest" : "Different statement digests";
+  const other=left.scope!==right.scope ? "Different input formats" :
+    left.input===right.input ? "Same input digest" : "Different input digests";
+  const match=rows.every(row=>row.lean===row.rust && row.screen==="eligible");
+  if (!match) throw Error("The checked examples disagree with this comparison.");
+  return h`<section class="comparison">
+    <div class="trail">${link("examples",null,"All test cases")}<span>·</span>${link("evidence",null,"Replay evidence")}</div>
+    ${heading("Compare checked examples",pair.title,pair.intro)}
+    ${compareMenu(pair.key)}
+    <div class="pair-grid">${rows.map((row,i)=>{
+      const sample=pair.samples[i];
+      const caption=row.result==="offset" ? "Offset "+format(row.want) : outcomes[row.result];
+      return h`<article data-case="${caseKey(row)}">
+        <div class="pair-result"><span>${caseGroups[row.scope]}</span>
+          <strong class="${row.result}">${caption}</strong></div>
+        <h2>${sample.caption}</h2><p>${sample.detail}</p>
+        <a class="pair-link" href="${route("case",caseKey(row))}"><code>${row.name}</code>
+          <span>${format(row.size)} B · View case <span aria-hidden="true">→</span></span></a>
+      </article>`;
+    })}</div>
+    <p class="pair-facts">${shared} · ${other} · Both passed the public screen · Lean and Rust agreed</p>
+    <div class="pair-summary"><h2>How to read the results</h2><p>${pair.meaning}</p>
+      <p>Open either case for its input digests, decisions and test generator.</p></div>
+    ${pair.key==="full" && rosterExamples(left,right)}
+    <h2>Questions to review</h2>
+    ${openList(pair.questions.map(id=>[id,report.packets[id]]))}
+  </section>`;
+}
+function pairedLinks(relevant) {
+  return relevant.length ? h`<p class="paired-links">Compare checked examples
+    ${relevant.map(pair=>h`<span> · ${link("compare",pair.key,pair.label)}</span>`)}</p>` : "";
+}
+function casePage(row) {
+  const related = pairs.filter(pair=>pair.samples.some(sample=>caseKey(sample)===caseKey(row)));
+  const help = row.scope==="vote" ?
+    "This run checked a disclosed batch and the public statement. Compact verification remains open." :
+    "This run checked roster admission. A successful offset alone cannot authorise a vote.";
+  return h`<section class="case-view">
+    <div class="trail">${link("examples",null,"All test cases")}<span>·</span>${link("evidence",null,"Replay evidence")}</div>
+    ${heading(caseGroups[row.scope]+" · Checked example",row.name,help)}
+    ${pairedLinks(related)}
+    ${examplesTable([row],true)}
+  </section>`;
+}
+function examplesTable(rows, expanded=false) {
+  return h`<div class="example-list">${rows.map(r=>{
+    const prefix = r.scope==="admission";
+    const caption = r.result==="offset" ? "Offset "+format(r.want) : outcomes[r.result];
+    const length = prefix ? "Proof bytes" : "Raw witness bytes";
+    const data = prefix ? "Proof SHA-256" : "Witness SHA-256";
+    return h`<details class="example" ${expanded && "open"}>
+      <summary><span class="example-grid"><b>${r.name}</b><span>${caseGroups[r.scope]}</span>
+        <span>${format(r.size)} B</span><strong>${caption}</strong></span></summary>
+      ${regions(r)}
+      ${tagValues([["Expected",r.want],["Lean",r.lean],["Native Rust",r.rust],
+        ["Public screen",r.screen==="eligible" ? "Eligible" : "Rejected"],
+        prefix ? ["Aeneas model",r.model==="skipped" ? "No direct run" : r.model] :
+          ["Disclosed hash plan",r.trace==="yes" ? "Compared" : "Outside this case"],
+        ["Statement bytes",format(r.len)],[length,format(r.size)],
+        ["Statement SHA-256",mono(r.statement)],[data,mono(r.input)]])}
+      <p>${!expanded && h`${link("case",caseKey(r),"Link to this case")} · `}
+        ${prefix ? link("question","ENC-02","Read the admission rule") :
+        link("lean","FlatSpec.Disclosed.checkArrays","See the raw vote checker")} ·
+        ${link("question","APP-11","Public screening")} ·
+        <a href="${host}/blob/${report.source}/pq-fat-pointer/verification/${prefix ? "check_admission" : "check_application"}.py">Test generator</a></p>
+    </details>`;
+  })}</div>`;
+}
+function exampleMatch(key,r) {
+  if (key==="screen") return r.screen==="reject";
+  if (key==="later") return r.screen==="eligible" && r.want==="reject";
+  if (key==="direct") return r.model===r.want;
+  if (key==="skipped") return r.model==="skipped";
+  return filterMatch(key,r.trace);
+}
+function pickRows(list, state) {
+  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (list==="examples") return state.rows.filter(r=>filterMatch(state.scope,r.scope)
+    && filterMatch(state.result,r.result) && exampleMatch(state.trace,r)
+    && hasWords(words,[r.name,caseGroups[r.scope],r.want,r.statement,r.input,r.size].join(" ")));
+  return list === "questions" ? items.filter(([id,p]) =>
+    filterMatch(state.formal,p.formal) && filterMatch(state.area,p.area) && filterMatch(state.human,p.human)
+      && hasWords(words, [id,p.title,p.question,p.area,p.meaning,p.limit,...p.roots,...p.trust].join(" ")))
+    : (list==="scope" ? state.rows : names).filter(([name,module,kind,usage]) =>
+      filterMatch(state.type,kind) && filterMatch(state.use,usage) && filterMatch(state.module,module)
+        && hasWords(words, name + " " + module));
+}
+const perPage = 35;
+function listPage(kind) {
+  const question = kind === "questions";
+  const model = listState[kind];
+  const current = pickRows(kind,model).length;
+  const cases = kind==="examples";
+  const head = cases ? h`<div class="trail">${link("evidence",null,"Back to replay evidence")}</div>
+    ${heading("Replay evidence","Test cases",
+      "Open a successful roster case for the exact proof regions. Raw vote cases check a disclosed witness, including every selected signature.",
+      h`<a class="alt-button" href="examples.tsv" download>Download TSV</a>`)}
+    ${exampleGuide(model.rows)}${compareMenu("")}` :
+    kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
+    ${heading("Review dependencies · "+model.id,report.packets[model.id].title,
+      "Start with the named declarations. Type and definition dependencies contribute to the meaning. Proof-only dependencies also contribute to the checked evidence. Select an entry to see the path from this question.")}</div>` : question ?
+    heading("Review register","Review questions",
+      "Open goals appear first. Formal status, implementation evidence and human review are tracked separately.") :
+    heading("Declaration browser","Lean declarations",
+      "Inspect the exact statement, dependencies and source of any declaration. Historical entries are excluded from flat verification.");
+  const extra = cases ? [dropdown("scope","Check",caseGroups,model.scope),
+      dropdown("result","Result",outcomes,model.result),dropdown("trace","Evidence",{
+        screen:"Screen rejected", later:"Rejected later", direct:"Aeneas ran", skipped:"Aeneas omitted",
+        yes:"Disclosed plan", no:"No plan run"},model.trace)]
+    : question ? [
+      dropdown("formal","Formal status",statuses,model.formal),
+      dropdown("area","Area",sameOptions(items.map(([,p])=>p.area)),model.area),
+      dropdown("human","Human review",states,model.human)]
+    : [dropdown("type","Kind",kinds,model.type),
+       dropdown("use",kind === "scope" ? "Role in "+model.id : "Review role",kind === "scope" ? scopeClasses : classes,model.use),
+       dropdown("module","Module",sameOptions(kind==="scope" ? model.rows.map(row=>row[1]) : Object.keys(report.modules)),model.module)];
+  return h`${head}<form id="filters" class="filters" role="search">
+    <label class="query"><span>Search ${cases ? "cases" : question ? "questions" : "declarations"}</span>
+      <input type="search" name="q" autocomplete="off" placeholder="${cases ? "Case, size or SHA-256" : question ? "Question, ID or Lean name" : "Name or module"}" value="${model.q}"></label>
+    ${extra}<button type="button" id="clear" class="small">Reset</button>
+  </form>
+  <div id="matches" class="summary" role="status">${format(current)} results</div>
+  <div id="results"></div>`;
+}
+function declarationTable(rows,id) {
+  return h`<div class="declaration-rows">${rows.map(([key,module,kind,usage,,,,local]) =>
+    h`<a class="declaration" href="${route("lean",key)+(id ? "/"+id : "")}"><code>${key}</code>
+    <span>${module}</span><span>${kinds[kind]}${local ? " · Private" : ""}</span><span>${(id ? scopeClasses : classes)[usage]}</span></a>`)}</div>`;
+}
+function enableList(kind) {
+  const form = document.querySelector("#filters");
+  const results = document.getElementById("results");
+  const matches = document.getElementById("matches");
+  const model = listState[kind];
+  const question = kind === "questions";
+  function renderList() {
+    const rows = pickRows(kind,model);
+    const pages = Math.max(Math.ceil(rows.length/perPage),1);
+    model.page = Math.min(model.page,pages-1);
+    const first = model.page * perPage;
+    const batch = rows.slice(first,first+perPage);
+    matches.textContent = rows.length ? (pages > 1 ? format(first+1) + "–" + format(first+batch.length) + " of " : "") + format(rows.length)
+      + (kind==="examples" ? " cases" : question ? " questions" : " declarations") : "No results";
+    if (!batch.length) {
+      put(results,h`<div class="empty">No items match these filters. <button type="button" data-reset>Clear filters</button></div>`);
+      return;
+    }
+    const bar = pages > 1 ? h`<div class="pager">
+      <button type="button" data-dir="-1" ${model.page === 0 && "disabled"}>Previous</button>
+      <span>Page ${model.page+1} of ${pages}</span>
+      <button type="button" data-dir="1" ${model.page === pages-1 && "disabled"}>Next</button></div>` : "";
+    const info = !question && model.module ? report.modules[model.module] : null;
+    put(results,h`${info && h`<p class="module-detail"><b>${sourceLink(model.module)}</b> · ${info.detail}</p>`}
+      ${bar}${kind==="examples" ? examplesTable(batch) : question ? openList(batch) : declarationTable(batch,model.id)}${bar}`);
+  }
+  function update() {
+    Object.assign(model,Object.fromEntries(new FormData(form)),{page:0});
+    renderList();
+  }
+  function reset() {
+    form.querySelectorAll("input,select").forEach(el => el.value = "");
+    update();
+    form.elements.q.focus();
+  }
+  form.addEventListener("input",update);
+  form.addEventListener("submit",event => { event.preventDefault(); update(); });
+  document.getElementById("clear").addEventListener("click",reset);
+  results.addEventListener("click",event=>{
+    const button=event.target.closest("button");
+    if (!button) return;
+    if (button.hasAttribute("data-reset")) reset();
+    if (button.hasAttribute("data-dir")) {
+      const direction = button.dataset.dir;
+      model.page += Number(direction);
+      renderList();
+      matches.scrollIntoView({block:"start"});
+      const active = results.querySelector('button[data-dir="'+direction+'"]:not(:disabled)') ||
+        results.querySelector("button:not(:disabled)");
+      active?.focus({preventScroll:true});
+    }
+  });
+  renderList();
+}
+function constants(keys, summary="Declarations") {
+  if (!keys.length) return h`<p>None</p>`;
+  return h`<ul class="constant-list" aria-label="${summary}">${keys.map(key => {
+    const item = byName.get(key);
+    return h`<li>${item ? h`<a href="${route("lean",key)}"><code>${key}</code><small>${kinds[item[2]]} · ${item[1]}</small></a>` : mono(key)}</li>`;
+  })}</ul>`;
+}
+function boundaries(keys) {
+  return h`<dl class="definitions">${keys.map(k => h`<div><dt>${k}</dt><dd>${report.trust[k]}</dd></div>`)}</dl>`;
+}
+function tagValues(values) {
+  return h`<dl class="fields">${values.map(([k,v]) => h`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`;
+}
+const codeBlock = (title,code,css="") => h`<div class="codeblock ${css}"><div class="code-title"><span>${title}</span>
+  <button type="button" class="copy" data-copy="code">Copy</button></div><pre tabindex="0"><code>${code}</code></pre></div>`;
+async function statement(view) {
+  const body = view.value ? codeBlock("Definition",view.value) : null;
+  const constructors = view.kind === "inductive" ? view.valueDeps.filter(name => byName.get(name)?.[2] === "ctor") : [];
+  const fields=await Promise.all(constructors.map(lookup));
+  return h`<section class="expression">
+    <div class="kind-line"><span>${kinds[view.kind]}</span> ${sourceLink(view.module,view)}</div>
+    <h3>${declLink(view.name)}</h3>
+    ${codeBlock("Elaborated type",view.type)}${body}
+    ${fields.length>0 && h`<h4>Constructors</h4>
+      <p class="subtle">Read the constructor types for the required fields and hypotheses.</p>
+      ${fields.map(field=>h`<div class="constructor">${declLink(field.name)}
+        ${codeBlock("Constructor type",field.type)}</div>`)}`}
+  </section>`;
+}
+function evidenceFor(p) {
+  return h`<div class="evidence-card"><h3>Review status</h3>
+    ${tagValues([["Formal statement",state(p)],["Implementation",implementations[p.implementation]],
+      ["Human review",chip(p.human, states[p.human])],["Checked source",idLink()]])}
+    ${p.reviewedBuild === "changed" && h`<p class="warning">The build evidence has changed since semantic review.</p>`}
+    ${p.human === "stale" && h`<p class="warning">The meaning or assumptions have changed since review.</p>`}
+    <p class="subtle">A human review covers the wording and assumptions of a claim. It cannot close an open goal.</p>
+    <a class="worksheet" href="worksheets/${registerDigest}/${p.id}.txt"
+       download="BLINCS-${p.id}-${report.source.slice(0,10)}.txt">Download review worksheet</a>
+  </div>`;
+}
+function reviewHistory(p) {
+  const assigned = report.people.filter(person=>person.packets.includes(p.id));
+  return h`<details><summary>Human review history · ${p.history.length} records</summary>
+    ${assigned.length ? h`<p>Designated reviewers include ${joinWords(assigned.map(person=>
+      h`<a href="${person.appointment}">${person.name}</a>`))}.</p>` : h`<p>No reviewer has been designated for this question.</p>`}
+    ${p.history.map(item=>h`<article><h4>${item.date} · ${item.person} · ${item.decision}</h4>
+      <p>${item.note}</p><a href="${item.record}">Review record</a> ·
+      <a href="${host}/blob/${item.release}/pq-fat-pointer/verification/register/register.json">Reviewed register</a>
+      ${tagValues([["Review revision",mono(item.release)],["Register SHA-256",mono(item.register)],
+        ["Source",mono(item.source)],["Meaning",mono(item.meaning)],["Evidence",mono(item.evidence)]])}</article>`)}
+  </details>`;
+}
+async function question(id) {
+  const stored = Object.hasOwn(report.packets,id) && report.packets[id];
+  if (!stored) throw Error("This review question is absent from the current register.");
+  const p = {...stored,id};
+  const row = await lookup(p.roots[0]);
+  const next = items[(items.findIndex(([key]) => key === id)+1)%items.length];
+  return h`<section class="detail">
+    <div class="trail">${link("questions",null,"Review questions")}<span>/</span>${id}<span>·</span>${p.area}</div>
+    <div class="split">
+      <div class="principal">
+        <h1>${p.title}</h1>
+        <p class="big-question">${p.question}</p>
+        <p>${p.meaning}</p>
+        <div class="note"><h3>Scope and limits</h3><p>${p.limit}</p></div>
+        ${pairedLinks(pairs.filter(pair=>pair.questions.includes(id)))}
+      </div>
+      ${evidenceFor(p)}
+    </div>
+    <div class="scope-link">
+      <div><h2>What does this question depend on?</h2>
+        <p>${format(p.roots.length)} named declarations · ${format(p.semanticCount-p.roots.length)} type and definition dependencies · ${format(p.evidenceCount-p.semanticCount)} proof-only dependencies</p>
+      </div>${link("scope",id,"Trace dependencies","button")}</div>
+    <h2>Primary Lean declaration</h2>${await statement(row)}
+    ${p.roots.length>1 && h`<h2>Related declarations</h2>${constants(p.roots.slice(1))}`}
+    <h2>Assumptions to review</h2>${boundaries(["foundation",...p.trust])}
+    <h2>Review record</h2>
+    ${reviewHistory(p)}
+    <details><summary>Fingerprints and dependencies</summary>
+      <p>The meaning includes the named roots, reachable definitions and assumptions. The evidence also covers proof terms, pinned inputs and recorded checks.</p>
+      ${tagValues([["Meaning",mono(p.meaningHash)],["Build evidence",mono(p.evidenceHash)],
+        ["Meaning dependencies",format(p.semanticCount) + " declarations including roots"],
+        ["With proof dependencies",format(p.evidenceCount) + " declarations including roots"],
+        ["Lean axioms",p.axioms.join(", ")||"None"]])}
+    </details>
+    <div class="next">${link("questions",null,"All questions")}${link("question",next[0],"Next · " + next[0] + " " + next[1].title)}</div>
+  </section>`;
+}
+
+function dependencies(row) {
+  const records = axes.map((field,i) => {
+    const deps = [...new Set(row[field])].filter(dep=>dep!==row.name);
+    if (!deps.length) return "";
+    const local = deps.filter(dep=>byName.has(dep)).sort();
+    const external = deps.filter(dep=>!byName.has(dep)).sort();
+    return h`<details><summary>${labels[i]} · ${format(deps.length)}</summary>
+      ${local.length>0 && constants(local)}
+      ${external.length>0 && h`<h4>Imported library declarations</h4>
+        <ul class="constant-list">${external.map(key => h`<li><div><code>${key}</code><small>${row.external[key]}</small></div></li>`)}</ul>`}
+      </details>`;
+  });
+  return h`${records}
+    <details><summary>Local declarations using this name · ${format(row.usedBy.length)}</summary>
+      ${constants(row.usedBy)}
+    </details>`;
+}
+function roleLabel(row) {
+  if (row.partial) return "Compiler-generated helper. Excluded from the logical claims.";
+  if (row.usage==="historical") return "Historical declaration. Excluded from the flat verification claims.";
+  if (row.usage==="adapt") return "Baseline work requiring adaptation. Excluded from the current review claims.";
+  if (row.usage==="reuse") return "A potential reuse candidate from the baseline. No coverage is inferred from its presence.";
+  return report.modules[row.module].detail;
+}
+function pathFrom(id, name) {
+  const graph=reviewPaths(id);
+  let current=position.get(name);
+  const visits=graph.meaning.has(current) ? graph.meaning : graph.all;
+  if (!visits.has(current)) throw Error("This declaration is outside the selected review question.");
+  const path=[];
+  while (current!==null) {
+    const edge=visits.get(current);
+    path.push([names[current][0],edge ? edgeLabels[edge[1]] : "Named"]);
+    current=edge ? edge[0] : null;
+  }
+  return path.reverse();
+}
+function impact(name, preferred) {
+  const index=position.get(name);
+  const relevant=items.filter(([id]) => reviewPaths(id).all.has(index));
+  const meaning=relevant.filter(([id]) => reviewPaths(id).meaning.has(index));
+  const proof=relevant.filter(([id]) => !reviewPaths(id).meaning.has(index));
+  if (!relevant.length) return h`<p>No current review question depends on this declaration.</p>`;
+  const count = n => n===1 ? "One question" : String(n)+" questions";
+  const meaningLabel = meaning.length===0 ? "" :
+    count(meaning.length)+(meaning.length===1 ? " includes this declaration in its meaning." : " include this declaration in their meaning.");
+  const evidenceLabel = proof.length===0 ? "" :
+    count(proof.length)+(proof.length===1 ? " uses it only as proof evidence." : " use it only as proof evidence.");
+  const selected=preferred || (meaning.length ? meaning[0][0] : proof[0][0]);
+  if (!relevant.some(([id])=>id===selected)) throw Error("Invalid review path.");
+  const opt = list => list.map(([id,p])=>h`<option value="${id}" ${selected===id&&"selected"}>${id} · ${p.title}</option>`);
+  return h`<section class="impact">
+    <h3>Review dependencies</h3>
+    <p>${meaningLabel} ${evidenceLabel}</p>
+    <label for="impact-choice">Trace from a review question</label>
+    <select id="impact-choice">
+      ${meaning.length>0 && h`<optgroup label="Meaning">${opt(meaning)}</optgroup>`}
+      ${proof.length>0 && h`<optgroup label="Proof only">${opt(proof)}</optgroup>`}
+    </select>
+    <div id="review-path" aria-live="polite"></div>
+    <p class="subtle">A path follows local Lean dependencies from a named declaration. Changes to assumptions, axioms or build inputs can affect other reviews.</p>
+  </section>`;
+}
+function enableImpact(name) {
+  const control=document.getElementById("impact-choice");
+  if (!control) return;
+  const draw=() => {
+    const id=control.value;
+    const steps=pathFrom(id,name);
+    const role=scopeRole(reviewPaths(id),position.get(name));
+    put(document.getElementById("review-path"),h`
+      <div class="path-actions"><b>${scopeClasses[role]}</b>
+        ${link("question",id,"Read "+id)} ${link("scope",id,"All dependencies")}</div>
+      <ol class="chain">${steps.map(([key,edge],i)=>h`<li>
+        <span>${edge}</span>${i+1===steps.length ? mono(key) :
+          h`<a href="${route("lean",key)+"/"+id}">${mono(key)}</a>`}
+      </li>`)}</ol>`);
+  };
+  control.addEventListener("change", () => {
+    history.replaceState(null,"",route("lean",name)+"/"+control.value);
+    draw();
+  });
+  draw();
+}
+async function declaration(name,context) {
+  const d = await lookup(name);
+  const reviews = items.filter(([,p]) => p.roots.includes(name));
+  const parent = d.congruenceFor || d.equationFor;
+  const other = d.alsoIn||[];
+  const fields = [
+    ["Module",sourceLink(d.module,d)],["Review role",classes[d.usage]],
+    ["Visibility", d.private ? "Private" : d.line ? "Public" : "Generated"],
+    ["Axioms",d.axioms.join(", ")||"None"],
+    ["Checked source",idLink()]
+  ];
+  const origin = parent ? h`<p>Generated for ${byName.has(parent) ? declLink(parent) : mono(parent)}.
+    Also emitted in ${joinWords(other.map(mod=>sourceLink(mod)))}.</p>` : null;
+  const matches = reviews.map(([id,p]) => link("question",id,id+" · "+p.title));
+  return h`<section class="detail">
+    <div class="trail">${link("declarations",null,"Lean declarations")}<span>/</span>${d.module}</div>
+    <div class="detail-heading"><p class="overline">${kinds[d.kind]}</p>
+    <h1 class="declaration-name">${d.name}</h1></div>
+    <div class="split"><div class="principal">
+      <p>${roleLabel(d)}</p>${origin}
+      ${reviews.length>0 && h`<h3>Named in the register</h3><ul class="review-links">${matches.map(text=>h`<li>${text}</li>`)}</ul>`}
+    </div>
+    <div class="evidence-card">${tagValues(fields)}</div></div>
+    ${await statement(d)}
+    <h2>Dependency graph</h2>
+    ${impact(name,context)}
+    <p class="subtle">Direct edges include local helpers and imported declarations. A theorem’s proof dependencies contribute to its build evidence.</p>
+    ${dependencies(d)}
+    <h2>Canonical expression</h2>
+    <p>This compact representation preserves binder structure and all integer literals. The readable Lean text uses a pretty printer.</p>
+    ${tagValues([["Statement SHA-256",mono(d.sha256)],
+      ...(d.proofSha256 ? [["Proof SHA-256",mono(d.proofSha256)]] : [])])}
+    <p class="subtle">${d.checked ? "The browser recomputed the statement fingerprint and matched the exported record. This checks the displayed data. Only Lean checks the proof." :
+      "The browser cannot compute a local digest in this context. Use the pinned source and official kernel replay."}</p>
+    <details><summary>Inspect the exported kernel expression</summary>
+      <p>The array records the name, kind, universes, safety flags, type and definition. For a theorem the proof has a separate fingerprint.</p>
+      ${codeBlock("Canonical JSON",d.kernelJson,"canonical")}
+      <p><a href="${host}/blob/${report.source}/pq-fat-pointer/verification/inventory/README.md">Expression encoding</a></p>
+    </details>
+    <div class="next">${link("declarations",null,"All declarations")}${sourceLink(d.module,d)}</div>
+  </section>`;
+}
+
+function independence() {
+  const scope = (part) => h`<p>${format(part.count)} local declarations in ${joinWords(part.modules.map(m=>sourceLink(m)))}.</p>
+    <p>${format(part.external)} imported names from ${joinWords(part.libraries.map(mono))}.</p>`;
+  const group = (name) => name.startsWith("FlatContract.RosterComparison.") || name==="Admission.compare_rosters" ? "comparison"
+    : name.startsWith("FlatContract.") ? "public" : name.startsWith("FlatSpec.") ? "application"
+    : /^(Blake3Chunk|ApplicationHash|Blake3Agreement)\./.test(name) ? "hash"
+    : /^(WotsPlacement|WotsAgreement|FatPointer\.Wots)\./.test(name) ? "wots" : "roster";
+  const list = (id) => separation.entries.filter(row=>group(row.name)===id).map(row=>h`<details data-origin="${row.name}"><summary>${row.title} · ${format(row.all.count)} local declarations</summary>
+      <p>${declLink(row.name)}</p>
+      <h4>Types and definitions</h4>${scope(row.meaning)}
+      <h4>Including proof dependencies</h4>${scope(row.all)}
+    </details>`);
+  return h`<section class="independence">
+    <h2>What can the caller check first?</h2>
+    <p>The ${link("question","APP-11","structural screen and caller comparison")} depend only on public fields and the caller’s pins. They can run without a roster, raw signature, signing history or proof.</p>
+    ${list("public")}
+    <h2>Are the two roster readers independent?</h2>
+    <p>The independent Lean algorithm uses its own declarations and Lean’s prelude. The extracted algorithm uses its generated declarations, Aeneas and the prelude. Neither algorithm depends on the other or calls the roster specification.</p>
+    <p>Their correctness proofs meet at the same specification. They share ${separation.shared.length} local declarations from <code>FlatRoster</code> and <code>RosterSpec</code>. The agreement proof uses both results.</p>
+    <details><summary>Shared declarations in the two proofs</summary>
+      ${constants(separation.shared,"Shared proof dependencies")}</details>
+    <p>The direct test adapter builds equivalent input slices for the Aeneas interpreter and invokes both extracted functions. The executable agreement theorem relies on the proof of that conversion. The ${link("examples",null,"test cases")} show which inputs ran directly.</p>
+    ${list("roster")}
+    <h2>How do the BLAKE3 definitions compare?</h2>
+    <p>One definition uses the circuit’s word operations and indexes the blocks. A separate definition uses only Lean’s prelude and consumes the remaining bytes in order. The calculations share no local definitions. Their agreement covers the ${link("question","HASH-07","bounded byte operations")} and ${link("question","HASH-06","compression gates")}.</p>
+    ${list("hash")}
+    <h2>How are the chain lengths checked?</h2>
+    <p>One algorithm places digits in 64 chains. The other calculation checks the positions using binomial sums. The two share no local definitions. The ${link("question","SIG-04","placement theorem")} proves that exactly one list works for each 16-byte node.</p>
+    ${list("wots")}
+    <h2>What does the raw checker share?</h2>
+    <p>The disclosed witness checker uses the application’s signature and hash definitions. The result for ${link("question","HASH-08","direct BLAKE3 answers")} shares the same requests. An independent verifier of compact proofs is still an open goal.</p>
+    ${list("application")}
+    <h2>Where does the Rust proof stop?</h2>
+    <p>In the ${link("compare","full","two-file comparison")}, the extracted Rust model can replace
+      the Lean admission reader. The caller, signature and literal member checks remain in Lean.</p>
+    ${list("comparison")}
+    <p class="subtle">The counts include each named root. The check traces local Lean expressions and records directly referenced imports. It cannot establish independent authorship, validate native code or inspect library internals.</p>
+  </section>`;
+}
+
+function evidence() {
+  const c = report.checked;
+  const base = report.original;
+  const s = report.summary;
+  const ex = c.extraction.profile;
+  const repo = host + "/tree/" + report.source + "/pq-fat-pointer";
+  const table = [
+    ["Official Lean",c.kernel[0]+" · "+c.kernel[1]],
+    ["Checked source",h`<a href="${repo}">${mono(report.source)}</a>`],
+    ["Review material",reviewRef ? h`<a href="${reviewFolder}">${mono(reviewRef)}</a>` : "Local preview"],
+    ["Register SHA-256",mono(registerDigest)],
+    ["Kernel revision",mono(c.kernel[2])],
+    ["Allowed foundational axioms",c.axioms.join(", ")],
+    ["Main Lean audit",format(c.formal.audited)+" definitions and theorems in "+c.formal.modules.length+" modules"],
+    ["Rust pilot audit",format(c.pilot.audited)+" definitions and theorems in "+c.pilot.modules.length+" modules"],
+    ["Joint admission audit",format(c.joint)+" definitions and theorems"],
+    ["Inventory",format(s.distinct)+" distinct declarations across "+s.modules+" modules"],
+    ["Preserved baseline",format(base.total)+" declarations across "+base.modules+" modules"],
+    ["Review roots",format(s.coverage.review)],
+  ];
+  const data = [
+    ["Public screen",c.screen[0]+" statements · "+c.screen[1]+" eligible · "+c.screen[2]+" rejected"],
+    ["Roster admission",format(c.admission[0])+" cases · "+c.admission[1]+" exact offsets · "+c.admission[2]+" rejections"],
+    ["Aeneas executions",c.direct[0]+" cases · "+c.direct[1]+" exact offsets · "+c.direct[2]+" rejections"],
+    ["Raw witnesses",c.raw[0]+" cases · "+c.raw[1]+" accepted · "+c.raw[2]+" rejected"],
+    ["Full signed votes","Two 1,024-signature batches at heights 10 and 11"],
+    ["Batch layout",c.layouts+" malformed layouts in the raw witness tests · all rejected"],
+    ["WOTS-MT placements",format(c.placements[0])+" comparison rows · "+format(c.placements[1])+" variants rejected"],
+    ["Sparse selections",c.sparse[0]+" cases in the raw vote tests · "+c.sparse[1]+" accepted · "+c.sparse[2]+" rejected"],
+    ["Complete signing vector",format(c.signing.bytes)+" bytes regenerated by Lean, matched and verified"],
+    ["Small witness expansion",c.traced+" decoded cases matched the direct Lean check"],
+    ["Signature calls",format(c.orderedCalls)+" ordered inputs and outputs from two signatures"],
+    ["Wire checks",format(c.wires)+" columns and "+c.corrupted+" corrupted compression rows"],
+    ["Returned regions",format(c.regions[0])+" matched · "+format(c.regions[1])+" direct model comparisons"],
+    ["Rust pilot tests",String(c.rosterTests)]
+  ];
+  return h`<section class="detail">
+    ${heading("Checked source and scope","Replay evidence",
+      "The official kernel checked the imported proof closure in a fresh environment. Production verification, proof security and human review remain separate obligations.")}
+    <div class="note"><h3>What is still open?</h3>
+      <p>Review ${link("question","SEC-01","completeness")}, ${link("question","SEC-03","classical soundness")},
+      ${link("question","SEC-04","quantum soundness")}, ${link("question","SEC-02","knowledge extraction")} and
+      ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
+    <h2>Official kernel replay</h2>${tagValues(table)}
+    <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
+    <p>Past modules remain visible for context. Historical and recursive results are excluded from flat coverage. A declaration count cannot measure security.</p>
+    ${independence()}
+    <h2>Fixtures and agreement with Rust</h2>${tagValues(data)}
+    <p>${link("examples",null,"Inspect all "+format(c.admission[0]+c.raw[0])+" cases","alt-button")} · <a href="examples.tsv" download>Download TSV</a></p>
+    <p>The <a href="rosters.tsv" download>combined trial records (TSV)</a> compare the caller’s requirements,
+      the disclosed signatures and the admitted roster. ${link("compare","full","Read the outcomes")}.</p>
+    <p>The two full fixtures exercise raw witness checking. The compact proof verifier still needs an independent implementation and a correspondence proof.</p>
+    <details><summary>Named Rust agreement tests · ${c.agreement.length}</summary>
+      <p>Some inherited tests exercise historical or recursive components. They are regression checks only.</p>
+      <ul>${c.agreement.map(name => h`<li>${mono(name)}</li>`)}</ul></details>
+    <h2>Portable Rust extraction</h2>
+    <p>${declLink("RustRoster.prefix_len")} returns the admission offset.
+      ${declLink("RustRoster.admit")} returns the roster, hints and remaining proof.
+      Both use immutable input slices. The claims cover the returned bytes and rejection.</p>
+    ${tagValues([["Extraction target",mono(ex.target.triple)],["Pointer width",ex.target.pointer_width+" bits"],
+      ["Rust toolchain",mono(ex.pins.nightly)],["Charon",mono(ex.pins.charon)],["Aeneas",mono(ex.pins.aeneas)],
+      ["Code generation flags",mono(ex.flags.rustc.join(" "))],["Test compiler",mono(c.pins.rustc)],
+      ["Source and tool record",h`<a href="${host}/blob/${report.source}/pq-fat-pointer/verification/rust/extraction.toml">Pinned profile</a>`]])}
+    <h2>Reproduce the checks</h2>
+    <p>Use a checkout of the <a href="${reviewFolder}">review material</a> with Git history and the <a href="${reviewFolder}/rust#reproduce-on-x86-64-linux">extraction prerequisites</a>. The checked source identifies the proof inputs. The review revision adds the resulting register and documentation. Run these commands from <code>pq-fat-pointer</code>.</p>
+    ${codeBlock("Official replay and register check","./engine/setup.sh\ncd verification\n./rust/extract.sh --install\nrun=$(mktemp -d)\n./check.sh --full --work-dir \"$run/replay\"\npython3 -B -m register \"$run/replay\"")}
+    <p>Leap accelerates iteration. The final check uses a clean official Lean build, regenerates the Rust model and runs <code>leanchecker --fresh</code> on the combined imports.</p>
+    ${reviewRef && h`<h3>Rebuild the entire review release</h3>
+    <p>Use the commit containing the <a href="${host}/blob/formal/blincs-flat/pq-fat-pointer/verification/RESULTS.md">release record</a>
+      whose review revision matches <code>${reviewRef}</code>. That record is added after the manual and dashboard are built.
+      Read it from a trusted checkout. The same extraction prerequisites apply.</p>
+    ${codeBlock("From the verification directory","run=$(mktemp -d)\npython3 -B -m dashboard.reproduce \"$run/full\"")}
+    <p>The command generates both full signed batches, runs the official checks, inspects all named declarations and
+      compares every public file with the recorded release. The result is in <code>matched.json</code>.</p>`}
+    <details class="review-changes">
+      <summary>Try changing the quorum rule on a temporary copy</summary>
+      <p>The ${link("lean","FlatSpec.Admissible.signers_nonempty","nonempty signer theorem")}
+        depends on the ${link("lean","FlatSpec.Admissible.mk","admission conditions")}.
+        In the <a href="#compare/quorum">quorum example</a>, four stake units out of six fail the test
+        <code>12 &lt; 12</code>. Allowing equality changes that outcome, even though the printed type of the
+        theorem stays the same.</p>
+      <p>After the full reproduction command above, run this optional comparison. It compiles and
+        replays both edits with the official Lean kernel in temporary directories.</p>
+      ${codeBlock("From the verification directory",'python3 -B -m dashboard.review_changes "$run/full/replay"')}
+      <p>Changing just the proof changes its evidence fingerprint. Changing the quorum rule changes
+        both meaning and evidence. The command compares one theorem and records no human decision.
+        <a href="${reviewFolder}/register#check-a-change-to-the-quorum-rule">Read the experiment</a>.</p>
+    </details>
+    <details><summary>Source and evidence digests</summary>
+      ${tagValues([["Build inputs",mono(c.inputs)],["Preserved declarations",mono(base.digest)],
+        ["Current inventory",mono(c.inventory)],["Patched leanVM tree",mono(c.pins.patchedTree)],
+        ["Public signing vector",mono(c.signing.fixture)]])}
+      ${reviewRef && h`<p><a href="${host}/blob/${reviewRef}/pq-fat-pointer/verification/register/register.json">Compare with the Git record</a></p>`}
+      <p><a href="register.json" download>Download the full register</a></p>
+    </details>
+    <h2>Production baseline</h2>
+    <p>The earlier Intel benchmark covers the existing v3 flat engine. Register generation checks
+    the original files, executable labels, proof digests and medians. The figures below come
+    from that benchmark series.</p>
+    <p>In a separate <a href="${reviewFolder}/observations">compatibility check</a>,
+      the preserved engine reproduced two complete flat proofs byte for byte. Both passed
+      verification in separate Rust processes. The check used public test keys and ran
+      alongside Lean. It adds no samples to the benchmark series.</p>
+    <p><a href="${reviewFolder}/ENGINE.md">Follow the Rust entry points</a> from the CLI to the final
+    opening or <a href="engine-dependencies.tsv" download>download the Cargo graph</a>. It lists normal
+    and build dependencies. The guide distinguishes those packages from the flat verification path.</p>
+    ${tagValues([["Source",h`<a href="${host}/tree/${c.baseline.source}/pq-fat-pointer/${c.baseline.profile.source}">Original Intel measurements</a>`],
+      ["Measured revision",mono(c.baseline.measured)],
+      ["Verified flat runs",String(c.baseline.profile.rows_per_build)],
+      ["Median proving",c.baseline.profile.prove_seconds+" s"],
+      ["Slowest proving",c.baseline.profile.max_prove_seconds+" s"],
+      ["Over five seconds",c.baseline.profile.misses_proving+" proving · "+c.baseline.profile.misses_wall+" wall time"]])}
+    <h2>Assumptions and responsibilities</h2>${boundaries(Object.keys(report.trust))}
+  </section>`;
+}
+function title(text) {
+  document.title = text + " · Crosslink verification";
+}
+async function render() {
+  const event = ++sequence;
+  const [type, part, context] = location.hash.slice(1).split("/");
+  const kind = type || "overview";
+  const active = {question:"questions",scope:"questions",lean:"declarations",examples:"evidence",case:"evidence",compare:"evidence",decision:"questions"}[kind] || kind;
+  for (const a of document.querySelectorAll("#sections a")) {
+    if (a.hash === "#" + active) a.setAttribute("aria-current","page");
+    else a.removeAttribute("aria-current");
+  }
+  root.setAttribute("aria-busy","true");
+  let result, pageTitle;
+  try {
+    const key = decodeURIComponent(part || "");
+    if (kind==="questions" || kind==="declarations") {
+      if (kind==="declarations") await getIndex();
+      result=listPage(kind);
+      pageTitle=kind==="questions" ? "Review questions" : "Lean declarations";
+    } else if (kind==="decision") {
+      await getIndex();
+      result=decisionPage();
+      pageTitle="Design decisions";
+    } else if (kind==="examples") {
+      await Promise.all([getIndex(),getExamples()]);
+      result=listPage(kind);
+      pageTitle="Test cases";
+    } else if (kind==="compare") {
+      await Promise.all([getIndex(),getExamples()]);
+      const pair = pairs.find(p=>p.key===key);
+      if (!pair) throw Error("This comparison is absent from the current register.");
+      result=comparisonPage(pair);
+      pageTitle=pair.title;
+    } else if (kind==="case") {
+      await Promise.all([getIndex(),getExamples()]);
+      const row = caseRow(key);
+      result=casePage(row);
+      pageTitle=caseGroups[row.scope]+" · "+row.name;
+    } else if (kind==="scope") {
+      await getIndex();
+      const rows = scopeRows(key);
+      if (listState.scope.id!==key) listState.scope={q:"",type:"",use:"",module:"",page:0,id:key,rows};
+      result=listPage(kind);
+      pageTitle=key+" · Review dependencies";
+    } else if (kind==="question") {
+      result=await question(key);
+      pageTitle=key + " · " + report.packets[key].title;
+    } else if (kind==="lean") {
+      result=await declaration(key,context);
+      pageTitle=key;
+    } else if (kind==="evidence") {
+      await getIndex();
+      result=evidence();
+      pageTitle="Replay evidence";
+    } else if (kind==="overview" || kind==="main") {
+      result=overview();
+      pageTitle="Flat proof verification";
+    } else throw Error("This section is absent from the register.");
+    if (event!==sequence) return;
+    title(pageTitle);
+    put(root,result);
+    if (["questions","declarations","scope","examples"].includes(kind)) enableList(kind);
+    if (kind==="lean") enableImpact(key);
+  } catch(error) {
+    if (event!==sequence) return;
+    put(root,h`<div class="empty" role="alert"><h2>Couldn’t display that entry</h2>
+      <p>${error.message}</p>${link("overview",null,"Open the register")} · <a href="manual/">Read the manual</a></div>`);
+  }
+  root.setAttribute("aria-busy","false");
+  document.getElementById("main").focus({preventScroll:true});
+  window.scrollTo(0,0);
+}
+async function copy(event) {
+  const button = event.target.closest("[data-copy]");
+  if (!button) return;
+  const node = button.closest(".codeblock").querySelector("code");
+  try {
+    await navigator.clipboard.writeText(node.textContent);
+    button.textContent="Copied";
+  } catch {
+    const sel=window.getSelection();
+    sel.removeAllRanges();
+    sel.selectAllChildren(node);
+    button.textContent="Selected";
+  }
+  setTimeout(()=>{ button.textContent="Copy"; },1800);
+}
+async function start() {
+  report = await payload("register");
+  if (report.version !== 1 || !report.checked.full) throw Error("Missing complete verification record.");
+  items = Object.entries(report.packets).sort(([a,p],[b,q]) =>
+    Number(q.formal==="open")-Number(p.formal==="open") || a.localeCompare(b));
+  root.addEventListener("click",copy);
+  document.querySelector(".skip").addEventListener("click",e=>{
+    e.preventDefault();
+    document.getElementById("main").focus();
+  });
+  addEventListener("hashchange",render);
+  await render();
+}
+start().catch(err=>{
+  root.setAttribute("aria-busy","false");
+  put(root,h`<div class="empty" role="alert"><p>${err.message}</p>
+    <a href="manual/">Read the standalone manual</a></div>`);
+});
