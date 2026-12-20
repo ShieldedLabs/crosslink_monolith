@@ -1,0 +1,193 @@
+# What an accepted vote should mean
+
+The subject of this review is one flat Crosslink certificate for one precommit. Recursion is excluded. The compact proof protocol, end-to-end security arguments and deployed verifier remain open. No privacy claim is required.
+
+The proposed application rule is independent of a proof format. A public statement identifies one vote, the number of positions in an ordered roster, its commitment and a signer bitmap. A witness supplies that roster and a raw BLINCS-128 signature at each selected position. A position without a mark must have no signature. Every selected key must verify the very same vote. All members contribute to total stake.
+
+`FlatSpec.ValidFatPointer` joins three requirements. The decoded fields obey the eligibility and stake rules. Rebuilding the ordered roster gives the published commitment. Finally, each position agrees with the bitmap and every required signature verifies. `FlatSpec.TrueStatement` says that at least one such witness exists.
+
+A true statement, a party that can supply its witness and a party that owns a signing key are three different claims. The proposed extractor has to return the ordered roster and the signatures. It need never recover a secret key. Interpreting valid signatures as actual endorsements requires separate evidence about authorisation and key management.
+
+## Caller checklist
+
+1. Select the protocol version, permitted profile and complete parameter encoding from trusted local configuration before processing the proof.
+2. Obtain the expected namespace, TFC hash, height and encoded round from the chain context. Match the whole vote byte for byte. Height zero is ineligible. Bit 31 of the round must be one for a precommit.
+3. Obtain the expected roster length and commitment independently. A commitment carried by an untrusted sender cannot establish roster authority. Supply the exact statement, including the bitmap, to verification.
+4. Check that each enrolled public key is eligible for its position. An equality check on the 48 public bytes cannot establish who controls a key or how it was generated.
+5. Keep a lifetime signing record across copies of each signing key. The pinned BLINCS profile sets a limit of one billion signatures per key. Counting signatures on one vote does not enforce this requirement.
+6. Require complete certificate verification before using the result. A roster offset, an accepting raw witness or an individual hash check is insufficient. Apply chain policy separately.
+
+# Public bytes and counted stake
+
+The statement occupies exactly 238 bytes. Offsets below start at zero and use half-open ranges. All unsigned integers use little-endian byte order. A valid length alone imposes no eligibility rule.
+
+```
+Bytes       Width    Meaning
+[0, 32)       32     namespace identifier
+[32, 64)      32     TFC hash
+[64, 72)       8     height
+[72, 76)       4     round with precommit flag
+[76, 78)       2     roster length n
+[78, 206)    128     signer bitmap
+[206, 238)    32     roster commitment
+```
+
+There are 1 through 1,024 positions. Position `i` uses bit `i mod 8` in bitmap byte `i / 8`, counting the least significant bit first and using integer division. All bits at indices at or above `n` must be zero. Position `i` contributes at most once. Each stake is a positive unsigned 32-bit integer. The roster must have distinct public keys even among positions that did not sign.
+
+If `T` is total stake and `S` is marked stake, strict quorum requires `3S > 2T`. Equivalently, the least allowed marked stake is `floor(2T / 3) + 1`. The maximum total is `1,024 × (2³² − 1)`. The proof bounds the scaled sums below `2⁶⁴`. The mathematical definition uses natural numbers.
+
+## Signed examples at the boundary
+
+Use the three distinct test keys in the Lean construction. Mark the first two, giving bitmap byte `0x03`. Generate both signatures from the signing equations for the same eligible vote. Rebuild the commitment for each roster.
+
+```
+Stakes       Marked / total      Test          Decision
+1, 1, 1           2 / 3         6 > 6         reject
+2, 1, 1           3 / 4         9 > 8         accept
+```
+
+The Lean theorem `FlatSpec.Boundary.two_thirds` proves both results for that constructed roster and any well-formed vote. A separate construction gives a fully signed example at every supported size, including 1,024. These symbolic witnesses use different, predictable values for each seed half and signing randomizer within a roster. Production key generation and signing require separate randomness and key-handling guarantees. A rejected witness by itself cannot prove that the public statement has no possible opening.
+
+With one ordered roster, two strict quorums overlap in more than a third of total stake. Setting aside any set of positions whose combined stake is at most a third still leaves a shared position. Applying this fact to two committed rosters requires the same external length, the same root and the finite hash separation premise described below. The conclusion supplies a valid signature in each witness under the same key. The votes and signatures may coincide. It leaves accountability and finality policy to the caller.
+
+## The v3 roster admission pilot
+
+The pilot reads a separate proof buffer of at most 1,048,576 bytes. It begins with `n` rows of 52 bytes. A row contains a 48-byte key followed by four bytes of stake. After these rows the format reserves 80 bytes per marked position. For `k` signers, success returns the exact offset `52n + 80k`.
+
+In the three-member example with two marked positions, success needs at least 316 proof bytes. For all 1,024 positions signing, the roster ends at byte offset 53,248. The offset after the reserved hints is 135,168. This may equal the proof length. Additional bytes up to the envelope limit can follow. The decision checks lengths, distinct keys, positive stakes, bitmap bounds and quorum. Of the vote fields, only the nonzero height condition and the precommit bit affect admission. The namespace, TFC hash, lower 31 round bits and claimed commitment remain opaque. The contents of hints and subsequent proof bytes are unauthenticated. The result says nothing about which bytes the machine reads.
+
+The independent Lean function returns `none` or `some offset`. The extracted Rust function returns zero or a positive offset. `Admission.typed` connects each result to the same typed rules on arbitrary representable input buffers. `Admission.agree` derives their agreement. Neither function is a complete verifier. The pilot preserves a v3 layout without requiring the next protocol to adopt it.
+
+# BLAKE3 and signature equations
+
+The application uses standard BLAKE3 with 32-byte results, using its key derivation, keyed hashing and extendable output modes. The Lean model covers the bounded inputs needed here. See the [BLAKE3 specification](https://github.com/BLAKE3-team/BLAKE3-specs/blob/ac784c9f22a48327782f042ec2f4d8126b3b1744/blake3.tex#L200-L468) and the [pinned signature specification](https://github.com/ShieldedLabs/blincs-paper/blob/9823330ce6b0c512a507ab623e3b73f7960134cb/BLINCS_SPEC.tex).
+
+## The vote and the key
+
+The first 76 bytes of the statement are the encoded vote. Derive the vote identity with the identity context below. Then use that 32-byte result as the BLAKE3 key and the complete 48-byte verification key as input. The result is the 32-byte message verified by BLINCS. The roster length, commitment and signer bitmap are public certificate data. They are outside this signed message.
+
+The exact context strings are UTF-8 bytes with no extra terminator. The historical word `epoch` inside these strings is part of the domain separation.
+
+```
+crosslink_zkp_epoch 2026-12-18 identity v1
+crosslink_zkp_epoch 2026-12-18 roster leaf v1
+crosslink_zkp_epoch 2026-12-18 roster node v1
+```
+
+## Ordered roster commitment
+
+A leaf contains the public key followed by the same stake widened to eight little-endian bytes. Apply key derivation under the leaf domain to those 56 bytes. Pad the list of leaf digests to the next power of two with all-zero 32-byte digests. A singleton already has its root. Each parent uses the node domain on its left digest followed by its right digest. The maximum depth is ten.
+
+The length is a separate public input. The conditional binding theorem considers only pairs of actual leaf inputs and actual parent inputs in the two trees being compared. Within each domain it assumes that equal digests on those inputs imply equal input bytes. It then proves equality of each ordered key and stake at fixed length and equal root. Bounding the chance that the premise fails remains an explicit security obligation.
+
+## The raw signature
+
+The signature profile is BLINCS, the BLAKE3 instantiation of SLINCS-128 in revision `2026-12-10-r2`. A public key consists of a 32-byte public seed and a 16-byte root. A signature occupies exactly 6,656 bytes. A layer contains 64 chain disclosures followed by the indicated binary authentication path. Each tree node occupies 16 bytes.
+
+```
+Bytes             Meaning
+[0, 32)           salt
+[32, 3104)        16 FORS disclosures with 11 siblings apiece
+[3104, 4256)      WOTS-MT and 8 siblings
+[4256, 5408)      WOTS-MT and 8 siblings
+[5408, 6656)      WOTS-MT and 14 siblings
+```
+
+The first message-digest call uses the public seed and the salt to derive a message key. Hash the 32-byte application message under this key. The third call finalises that result with the public seed in a distinct domain. Read the digest as a little-endian integer. Bits `[0, 176)` select 16 FORS indices of 11 bits apiece. Bits `[176, 206)` select the 30-bit hypertree position. The high 50 bits do not enter either selection. Verify the disclosures, fold the 16 roots, complete each layer's chains, fold their endpoints, and follow the binary authentication path. The last node must equal the root in the public key. A tweaked call uses keyed BLAKE3 at byte offset `64t`, where `t` is the encoded counter. It takes the specified 16 or 32 bytes within the first half of that output block.
+
+Honest signing correctness is a separate theorem. For any modeled key material, signing randomness and 32-byte application message, verifying the constructed signature recovers the generated public root. This functional statement neither assumes nor proves unforgeability. Test fixtures use public deterministic material and are unsuitable for validator credentials.
+
+## Why the application counts 561 calls
+
+Verifying the 32-byte message itself takes 560 BLAKE3 compressions. Crosslink first binds the vote identity to the public key, adding one. The counts below cover one supplied signature after the shared vote identity is available.
+
+```
+Vote and key binding                          1
+Message digest                                3
+FORS trees and root folding                  197
+Three WOTS-MT layers, 89 + 21 each           330
+Binary paths, 8 + 8 + 14                      30
+Total per selected position                  561
+```
+
+Each disclosed row contains a prescribed block, 336 carry words and the compression answer. A step requests its input block before seeing the answer. Later steps can depend on earlier answers. The wire equations determine both the carries and the response. The plan consumes the entire list. Thus a fixed witness admits exactly one accepting row sequence if and only if it satisfies the application relation.
+
+For a valid witness with `n` members and `k` selected positions, the reference evaluation uses `3 + 2 + n + (2^ceil(log₂ n) − 1) + 561k` requests. The first three cover the vote. The next two prepare the roster contexts. The tree uses one leaf call per real member and one call per internal node. The singleton case with one signer uses 567 calls. A fully selected roster of 1,024 gives 574,464 signature calls and 2,052 additional calls, totalling 576,516.
+
+The production benchmark counts the signature calls in its compression argument. The Lean reference additionally expands the vote and roster computation. It evaluates non-hash operations directly and reads every row. Proving the compact argument enforces these same requirements is a separate, open task.
+
+# The proposed proof contract
+
+This is the M2 design checkpoint. The interface states obligations on a future proof system without selecting one. It does not yet give the transcript or an executable verifier for a compact certificate.
+
+## Generation and completeness
+
+A configuration contains a version, a profile and the complete parameter bytes. The format contract requires at least one enabled configuration. A system supplies size limits and algorithms. For each configuration, statement and witness, `System.generate` is a probability law on optional proof bodies. Encoding a successful body yields bytes. A generation failure retains its probability mass.
+
+For an enabled configuration, fix the completeness error before choosing a witness. On every valid witness the probability of producing no proof or a rejected proof must be at most that error. The error must be less than one. With a zero bound, every supported outcome succeeds. The proof of `Complete.generates` rules out satisfying this contract by always failing.
+
+The internal BLINCS signer constructs one signature. `Materials.witness` assembles the roster and selected signatures. The honest prover interface takes this witness as an input. The compact proof prover still needs a mathematical definition of randomness, witness construction, commitment, transcript, openings, binding to public inputs, proof encoding and every failure path.
+
+## Verification and byte limits
+
+`Accepts` takes the configuration, public statement bytes and proof bytes. Its arguments exclude the private witness. The proposed parser returns a proof body and remaining bytes. A complete accepted proof has no remainder, re-encodes exactly and identifies the same configuration. It needs a valid public header and must pass every check defined by the chosen system.
+
+An unsupported configuration must reject. Every enabled proof limit is positive and at most 1 MiB. A complete format must round-trip every encoded body and account for all bytes on any successful parse. Malformed public data and overlong proofs are in scope. The proposed production contract bounds work and scratch space and requires length rejection before reading either input buffer on enabled configurations.
+
+The next design decision must fix the protocol, parameters, parsing order, transcript events, challenge generation, proof layout, exact verification equations and permitted profiles. The v3 benchmark and its individual lemmas cannot fill those obligations automatically.
+
+# Security claims under review
+
+The classical and quantum goals use the same application, configuration and public verifier. They require separate models of computation, cost bounds and error terms. Each family needs an in-scope program and auxiliary input. Nonemptiness alone cannot establish realistic coverage of an adversary class.
+
+## What a claim has to bound
+
+Computational soundness bounds the probability of accepting a public byte string for which no valid witness exists. The experiment lets the program choose the statement and proof. Statement binding asks a separate question. Can a single proof be accepted against two different statement byte strings in the same configuration, even when both statements happen to be true?
+
+Knowledge soundness asks for a stronger result. Choose one admissible extractor for each in-scope program before choosing its auxiliary input. A joint execution produces a public submission and an optional opening. Bound the work of that execution, the probability of acceptance without a valid returned opening, and the change in the distribution of public outputs. The statistical comparison covers every event in both directions.
+
+The proposed strict goal includes copied certificates. A separate, weaker formulation permits exact previously issued statement and proof pairs in a pre-existing history. Each recorded pair must have an honest valid origin. This exception has no approval. The choice matters to a proof of knowledge for a transferable certificate.
+
+The Lean implication from knowledge to computational soundness adds extraction error and public distribution loss. Its hypotheses must still be met. The implication gives no numerical estimate for the production proof system.
+
+## Classical and quantum scope
+
+The cost record separates steps, storage, advice, hash queries, signing queries, proving queries, quantum gates, qubits and coherent hash queries. Classical budgets have zero quantum resources. The quantum proposal permits coherent access to the hash interface. Signing and proving requests exchange classical bytes.
+
+The probability distributions here describe observed classical outputs. They leave concrete semantics for programs, quantum state and auxiliary advice open. Any proof must justify how the extractor uses state, how the budgets bound preprocessing and all invocations, and how an idealised oracle argument relates to standard BLAKE3. A quantum label alone supplies none of these guarantees.
+
+The name BLINCS-128 and the 16-byte node width do not determine a concrete end-to-end soundness level. Signature authenticity, proof-system knowledge and the ensuing authorisation claim each require their own documented assumptions, cost model and error accounting.
+
+## From returned signatures to authorisation
+
+The external record fixes the expected statement, authoritative members and positions allowed for the vote. The roster must have the expected commitment and meet all admission rules. Every marked position must belong to the allowed set, which accounts for endorsements and the positions treated as compromised. This initial formulation fixes that record for the auxiliary input. Dynamic roster changes and adaptive compromise are outside it.
+
+A bad delivery is a verified submission of the exact expected public bytes for which the external authorisation rule fails. The conditional theorem adds four terms. They cover failure to return an opening, a roster exception, a returned signature outside the allowed set and the change in public distribution. The same extractor must satisfy all bounds simultaneously. An abstract existence proof for some signature would be insufficient.
+
+One example external record associates each signing event with the enrolled key and either the exact 76 vote bytes or an indication of other use. All replicas and repeated uses count towards the signing budget. If compromised keys hold at most a third of all stake and the authorisation rule and lifetime assumptions hold, selected positions outside that set with recorded endorsements hold strictly more than a third of all stake. This statement concerns a trusted record. No verifier can establish its completeness from the certificate alone.
+
+Those four bounds are pending. A successful proof would still leave the caller responsible for the provenance of its authority record, the lifetime signing budget and the chain rules.
+
+# Implementation and trust boundaries
+
+The independent Lean reference and a portable Rust implementation must each refine the same decision on their entire input domains. The outcome distinguishes a normal Boolean result, a fault and nontermination. Only a Boolean can satisfy the contract. Both acceptance and rejection matter. A successful comparison between two programs cannot by itself prove that the decision is secure.
+
+For the complete verifier, the reference should handle mathematical finite buffers. The initial Rust contract quantifies over lengths up to `2⁶³ − 1`. It assumes readable owned slices, a prevalidated configuration and the platform semantics being modeled. File handling, the operating system and host resource failure require separate treatment. The resource observations must come from real execution semantics. Inventing a cost function would leave that obligation open.
+
+## What extraction covers
+
+The pilot takes two valid immutable borrowed slices and has no configuration argument. Each modeled length is bounded by `Usize.max`, which is `2⁶⁴ − 1` on the checked 64-bit target. That model bound does not imply a slice of that size can physically exist. The proposed complete verifier uses a smaller limit.
+
+The portable Rust 2024 pilot has no enabled crate features or external crate dependencies. The checked profile is little-endian `x86_64-unknown-linux-gnu` with optimisation level 3, overflow checking enabled and debug assertions disabled. [Charon](https://github.com/AeneasVerif/charon) extracts the pinned program and [Aeneas](https://github.com/AeneasVerif/aeneas) translates it to Lean. Regeneration checks the tool versions, input files, features and target, and compares the generated Lean text. Direct proofs establish termination with the specified result, including index and integer bounds. The joint proof connects this result to the independent Lean decision.
+
+Trust rustc to lower the source to MIR, Charon to produce LLBC, and Aeneas to generate Lean, including the conversion of loops to recursion. The receipt records input and generated model hashes. The correspondence trusts these translations and the specified arithmetic and slice semantics. It makes no claim about a deployed binary, compiler correctness, operating system behaviour, accelerated intrinsics or CPU dispatch. The existing optimized Rust verifier has no end-to-end correspondence theorem. The reference verifier of compact proofs is also still to be implemented.
+
+## How to review a result
+
+Start with the unresolved security and protocol questions. Then inspect the application rule, its signed examples and the exact byte contract. Each review question below has a primary declaration, related Lean declarations, assumptions, limits and an independent human status.
+
+A definition records a proposed meaning. A theorem establishes its conclusion under its stated hypotheses. A conditional result highlights a premise such as a security guarantee that still needs an independent argument. An open goal names what is required. Tests, extracted-model proofs and end-to-end coverage are distinct kinds of evidence.
+
+The declaration browser shows each elaborated type, the defining expression when present, a link to pinned source, direct dependencies and the canonical kernel expression. For structures, inspect the constructor type as well. Pretty printing helps reading. The fingerprint uses the exported expressions and their dependencies.
+
+A change to a reviewed meaning or its assumptions makes that review stale. A change only to proof tactics can preserve semantic approval while requiring new build evidence. The Rust pilot also binds the exact reviewed source bytes. Even a Rust comment change requires re-review of those source-level claims. Review assignments and dated decisions have a separate history. Successful tests, automatic checks and design approval never grant human audit status.

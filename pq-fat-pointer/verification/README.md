@@ -1,0 +1,73 @@
+# BLINCS-128 flat certificate verification
+
+**Design checkpoint M2 · Flat proofs only · Recursion excluded**
+
+This checkpoint proposes what a verified vote establishes. Approval comes before selecting a compact proof protocol. Start with the [review brief](REVIEW.md), [application and security specification](manual/chapters.md), [review questions](register/packets.toml) and [signed examples](../formal/FlatExistence.lean).
+
+The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/) and [technical manual](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/manual/) use one register. [Register generation](register/README.md) explains the fingerprints, deployment checks and human review process.
+
+## What the code establishes
+
+| Scope | Statement to inspect | Evidence and limits |
+| --- | --- | --- |
+| Public input | [FlatSpec.Statement](../formal/FlatStatement.lean) and [FlatSpec.decode_admission](../formal/RosterEncoding.lean) | Canonical fixed-width fields, exactly one interpretation of roster rows and an explicit boundary after the hint slots. |
+| Roster admission | [Admission.agree](Admission.lean), [Admission.typed](Admission.lean) | An independent [Lean implementation](../formal/RosterReference.lean) and [Rust pilot](rust/src/lib.rs) extracted with Charon and Aeneas each implement the [same predicate](../formal/RosterSpec.lean). They agree on rejection and positive offsets for arbitrary representable inputs. |
+| Raw vote | [FlatSpec.ValidFatPointer](../formal/FlatApplication.lean), [FlatSpec.checkWitness_iff](../formal/FlatWitness.lean) | Validating a disclosed witness checks the vote, all selected signatures, distinct keys, strict stake quorum and the reconstructed ordered commitment. The test-only batch reader has no correspondence proof. |
+| BLINCS-128 | [SignatureSpec](../formal/SignatureSpec.lean) and [SignatureCorrectness](../formal/SignatureCorrectness.lean) | The modeled signer with a generated key verifies on any 32-byte application message. No unforgeability, entropy or side-channel claim follows. |
+| BLAKE3 rows | [HashTranscript.Plan.checks_iff](../formal/HashTranscript.lean), [SignatureTrace.checks_iff](../formal/SignatureTrace.lean), [FlatTrace.unique_iff](../formal/FlatTrace.lean) | With a fixed witness and direct non-hash operations, accepting every disclosed compression row is equivalent to validity. Exactly one row sequence works for a valid witness. |
+| Ordered commitment and overlap | [RosterCommitment](../formal/RosterCommitment.lean), [SignedQuorum](../formal/SignedQuorum.lean) | Equal roots identify the same roster given equal lengths and finite hash separation. Two strict quorums on that roster share more than a third of the stake. |
+| Authorisation | [FlatAuthority](../formal/FlatAuthority.lean), [FlatEndorsement](../formal/FlatEndorsement.lean) | Conditional composition for a fixed external record, with distinct obligations for actual signature provenance, roster binding, extraction and public distribution loss. |
+| Compact certificate | [FlatContract](../formal/FlatContract.lean), [FlatRefinement](../formal/FlatRefinement.lean), [FlatGames](../formal/FlatGames.lean), [FlatGoals](../formal/FlatGoals.lean) | Proposed interfaces, experiments and implication theorems. The proof protocol, full independent Lean verifier, production Rust correspondence, completeness and classical and quantum security remain open. |
+
+The [pinned baseline](baseline.toml) preserves the source, measurement profile, proof fixture and the declaration digest of all 39 original Lean modules. This work adds new claims on the separate `formal/blincs-flat` branch. The old benchmarks concern the existing production engine. The pilot does not change that engine or extend its security claims.
+
+## Reproduce the combined check
+
+Use x86-64 Linux. The original comparison environment used Rust 1.99.1, Lean 4.35.0 and Python 3.11 or later. Follow the [Rust prerequisites](rust/README.md#reproduce-on-x86-64-linux) for the portable extraction. The installer uses a separate pinned compiler and prebuilt translators. The release check inspects the selected target, compiler configuration, locked Lean dependencies, exact leanVM patch stack and generated Rust model. Use a trusted checkout and trusted dependency sources.
+
+Start in `pq-fat-pointer` on the verification branch. The first run downloads dependencies and needs substantial build space. Lean tooling is unnecessary for a validator running the production verifier.
+
+```bash
+set -euo pipefail
+./engine/setup.sh
+cd verification
+./rust/extract.sh --install
+run=$(mktemp -d)
+./check.sh --full --work-dir "$run/replay"
+python3 -B -m register "$run/replay"
+python3 -B -m dashboard "$run/replay" --out "$run/verification"
+```
+
+Use `--work-dir` with an absolute directory that does not exist yet. The script keeps the run there, including separate fresh workspaces, extraction evidence, exact input lists, kernel and test logs, and the complete declaration inventory. Without this option it uses a temporary directory that is removed on exit. Only a full run can refresh the published register. The dashboard command verifies the checked-in lock again and builds the [Verso](https://github.com/leanprover/verso) manual on the same Lean toolchain.
+
+A short run omits the two large signed votes. It still replays the kernel, regenerates Rust and runs the small cases. It can only produce a local preview of the register.
+
+```bash
+./check.sh --work-dir "$run/small"
+python3 -B -m register "$run/small" --preview
+```
+
+To reuse existing full fixtures, replace `--full` with `--full-fixtures /absolute/path`. The path must contain `h10.public`, `h10.batch`, `h11.public` and `h11.batch` from the public test fixture generator. Both paths check the [pinned SHA-256 digests](../engine/measurements/blake3/full.sha256) and actually verify all signatures in both votes.
+
+## Development loop and final kernel
+
+Use [Leap](https://github.com/zksecurity/leap) for short iterations. The tested development build is `4.35-0.10`. From `pq-fat-pointer/formal` after the pinned packages and development cache are available, run the following.
+
+```bash
+leap build --offline FlatTrace
+leap build --offline FlatEndorsement
+leap --offline exe checkSignatureVectors ../blincs/tests/vote.sig
+```
+
+Finish each cycle with the combined official check above. It removes inherited Lean and Leap search paths, builds all local libraries in new directories with the official compiler and Lake cache disabled, checks that every proof module is registered and restricts transitive axiom dependencies to `propext`, `Classical.choice` and `Quot.sound`. The two projects import the same pinned upstream libraries where their closures overlap. `leanchecker --fresh` rechecks the joint import closure in a new kernel environment. The inventory reads those same checked artifacts. Test adapters, metadata exporters and pretty printers are outside the trusted proof terms.
+
+Leap and stock Lean differed on reducing literal UTF-8 domain strings and the simplification cost of a signature-layer proof. The source now makes those reductions explicit. The Leap executable targets work for fixture iteration where direct `--run` could not resolve imports. The official scripts always execute the adapters with the pinned official Lean. In the combined exporter the Aeneas custom `do` printer is disabled to handle partially applied generated recursors. Only display text is affected.
+
+## Reading the test evidence
+
+* [Admission cases](check_admission.py) compare accepted offsets and rejection for 328 cases. They include the actual 1,024-member statement and proof prefix, partial buffers, maximum stakes, duplicate keys, unused bits and quorum boundaries.
+* [Application cases](check_application.py) exercise all eight subsets of a three-member roster and vary the vote, commitment, order, signer presence, public keys and signature fields. Decoded small cases also compare the direct checker with the ordered reference expansion.
+* [Compression checks](../formal/CheckCompression.lean) independently reconstruct both signed message plans from the public fixture. They compare every request and answer against the Rust engine and check wires and carry words. The [Rust agreement script](../formal/check-agreement.sh) additionally checks the full wire matrix and requires named tests to actually run. Its historical regression tests confer no recursive coverage.
+* [Signature vectors](../formal/SignatureVectors.lean) exercise the pinned signature profile. Routine [signing vectors](../formal/SigningVectors.lean) check domains, leaves and sampled paths. For the much slower independent reconstruction of the complete public test signature, run `lake env lean --run SigningVectors.lean --full ../blincs/tests/vote.sig` in `formal`. This extra run is separate from the routine receipt.
+
+No successful test grants a human approval. Each independent reviewer should compare the intended property with the statement and its dependencies, including any external assumptions.

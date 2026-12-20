@@ -1,6 +1,9 @@
 # Checking the fat-pointer constraints
 
-Start with the [security results and open obligations](SECURITY.md).
+For the new **flat-only** application contract, human review questions and
+official combined replay, start with the [verification project](../verification/README.md).
+Its scope excludes recursion. The earlier models below remain available as
+a baseline, together with the [original results and open obligations](SECURITY.md).
 The flat and recursive engines have partial Lean proofs with explicit
 assumptions. The original gate and stake models below use Clean.
 
