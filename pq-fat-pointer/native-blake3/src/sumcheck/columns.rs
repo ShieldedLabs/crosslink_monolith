@@ -247,7 +247,7 @@ mod tests {
                 .0
                 .iter()
                 .zip(&folds)
-                .zip(weights.chunks_exact(GATES))
+                .zip(weights.as_chunks::<GATES>().0)
             {
                 tile(part, ws, fold, &mut sums, &mut tail);
             }

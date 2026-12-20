@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the original rollout or a 12-pair comparison between two v3 builds."""
+"""Check the original rollout or paired trials of two v3 builds."""
 import argparse
 import csv
 from decimal import Decimal
@@ -66,17 +66,22 @@ def check_swapped(root, manifests):
     require(len(normal) == 2 and len(set(normal.values())) == 2, "Expected two distinct builds")
     require(swapped == {"reference": normal["blake3"], "blake3": normal["reference"]},
             "Control must swap the same two executables")
+    extra = {}
     for kind, key in [("flat", "prove_s"), ("merge", "prove_ms")]:
         rows = read(root, "x64-swapped", kind, manifests)
         # In this series the earlier executable has the second label.
         old, new = (median(Decimal(r[key]) for r in rows[b]) for b in ("blake3", "reference"))
         print("x64 swapped control", kind, key, "earlier", old, "candidate", new)
+        extra[kind] = {"reference": rows["blake3"], "blake3": rows["reference"]}
+    return extra
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", type=Path, metavar="DIR",
                         help="check two v3 builds against the same proof digests and report medians")
+    parser.add_argument("--pool-swapped", action="store_true",
+                        help="combine both Intel series after matching swapped executable hashes")
     args = parser.parse_args()
     root = args.paired or ROOT
     baseline = "reference" if args.paired else "mixed"
@@ -87,12 +92,24 @@ def main():
         for ext in ["public", "batch"]:
             name = f"h{h}.{ext}"
             require(manifests[baseline][name] == manifests["blake3"][name], f"different {name}")
+    extra = {}
+    if args.paired and any(root.glob("x64-swapped-*")):
+        control = check_swapped(root, manifests)
+        if args.pool_swapped:
+            extra = control
+    elif args.pool_swapped:
+        parser.error("--pool-swapped needs --paired DIR with a second Intel series")
     passed = True
     sizes = {}
     for machine in ("x64", "m4"):
         for kind, cutoff in [("flat", Decimal(".95")), ("merge", Decimal(1))]:
             key = "prove_s" if kind == "flat" else "prove_ms"
             groups = read(root, machine, kind, manifests)
+            if machine == "x64" and extra:
+                # Pool only after verifying that the executable digests
+                # are identical with the two filenames exchanged.
+                for build in builds:
+                    groups[build].extend(extra[kind][build])
             times = {}
             for build, rows in groups.items():
                 for r in rows:
@@ -113,9 +130,7 @@ def main():
                 passed &= ok
                 status = "PASS  " if ok else "FAIL  "
             print(f"{status}time saved {100 * (1 - after / before):.2f}%"
-                  f"  strictly faster in {wins}/12 pairs")
-    if args.paired and any(root.glob("x64-swapped-*")):
-        check_swapped(root, manifests)
+                  f"  strictly faster in {wins}/{len(times[baseline])} pairs")
     if not passed:
         raise SystemExit("Qualification failed")
 
