@@ -35,7 +35,7 @@ def trial(command, root, jobs):
             args.extend([cert, *inputs])
     log, elapsed, peak, faults = measure([*command, *args], root)
     cold = metrics(log)["cold_ms"]
-    records = log.split("program=")[1:]
+    records = re.split(r"(?=^setup_ms=)", log, flags=re.M)[1:]
     if len(records) != len(jobs):
         sys.exit(f"Expected {len(jobs)} merge timings")
     for i, (record, cert, inputs) in enumerate(zip(records, certs, jobs)):
@@ -59,7 +59,7 @@ def compare(args):
     else:
         builds = [("reference", args.reference), ("current", args.engine)]
     times = {name: [] for name, _ in builds}
-    fields = ["children", "mu", "cycles", "committed", "setup_ms", "prep_ms", "vm_ms",
+    fields = ["children", "mu", "calls", "setup_ms", "prep_ms", "auth_ms",
               "prove_ms", "merge_with_check_ms", "cold_ms", "bytes"]
     extra = ["job", "process_jobs", "job_ms"] if args.resident else []
     writer = csv.writer(sys.stdout, lineterminator="\n")

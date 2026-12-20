@@ -29,11 +29,13 @@ apply_once() {
 
 # In each pair the second patch changes context in the first. Check
 # the second first so both fresh and previously patched trees work.
-if ! patch_applied flat.patch; then
-    apply_once leanvm.patch
-    apply_once flat.patch
+if ! patch_applied blake3-whir.patch; then
+    if ! patch_applied flat.patch; then
+        apply_once leanvm.patch
+        apply_once flat.patch
+    fi
+    apply_once recursion.patch
 fi
-apply_once recursion.patch
 if ! patch_applied arm-whir.patch; then
     apply_once whir.patch
     apply_once arm-whir.patch
@@ -41,3 +43,5 @@ fi
 for patch in whir-prefault.patch whir-lanes.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
     apply_once "$patch"
 done
+# Also accepts an existing checkout with the mixed-hash patches.
+apply_once blake3-whir.patch

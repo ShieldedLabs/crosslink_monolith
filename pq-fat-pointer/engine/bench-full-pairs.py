@@ -86,7 +86,7 @@ def sha(path):
 
 
 def trial(args, i, order, engine, output):
-    ref = args.reference
+    ref, digests = args.refs[engine.name]
     # Alternate which executable runs first. Both prove the same vote within a pair.
     height = (10, 11, 11, 10)[(i - 1) % 4]
     if args.kind == "flat":
@@ -99,7 +99,7 @@ def trial(args, i, order, engine, output):
         left, right = ref / "h10.public", ref / "h11.public"
         prove = ["prove", output, left, ref / "h10.proof", right, ref / "h11.proof"]
         verify = ["verify", output, left, right]
-        fields = "children mu setup_ms prep_ms vm_ms prove_ms merge_with_check_ms"
+        fields = "children mu setup_ms prep_ms opening_ms prove_ms merge_with_check_ms"
     if args.pi_cpus:
         cool(57000 if args.kind == "flat" else 64500)
     if args.pi_cpus and args.kind == "flat":
@@ -110,8 +110,11 @@ def trial(args, i, order, engine, output):
         require(record["signatures"] == "1024" and record["calls"] == "574464", "Incomplete vote")
     else:
         require(record["children"] == "2", "Expected two children")
+        # Different wire formats use different opening proof engines.
+        record["opening_ms"] = record.get("auth_ms") or record["vm_ms"]
+    require(stats["peak_kib"] <= 8 * 1024**2, "RSS exceeds 8 GiB")
     digest = sha(output)
-    require(digest == args.digests[f"{name}.proof"], "Proof differs from x64 reference")
+    require(digest == digests[f"{name}.proof"], "Proof differs from x64 reference")
     checked, vstats = run(args.pi_cpus, [engine, args.kind, *verify])
     require(int(checked["bytes"]) == int(record["bytes"]) == output.stat().st_size, "Length mismatch")
     row = dict(trial=i, order=order, build=engine.name, cpus=args.pi_cpus,
@@ -130,19 +133,36 @@ def main():
     parser.add_argument("--trials", type=int, default=10, help="fresh runs of each executable")
     parser.add_argument("--first", type=int, default=1, help="first trial number after an interruption")
     parser.add_argument("--pi-cpus", help="Pi only. Pin to this CPU list and monitor firmware and heat")
+    parser.add_argument("--build-reference", action="append", nargs=2, default=[],
+                        metavar=("BUILD", "DIR"),
+                        help="own proof vectors for a different format on the same votes")
     args = parser.parse_args()
     require(args.first > 0 and args.trials > 0, "Invalid trial count")
     args.engines = [e.resolve(strict=True) for e in args.engines]
     require(len({e.name for e in args.engines}) == len(args.engines), "Use distinct binary names")
     limit_address_space()
-    ref = args.reference
-    digests = dict(line.split()[::-1] for line in (ref / "full.sha256").read_text().splitlines())
-    for name in ["h10", "h11"]:
-        for ext in ["public", "batch" if args.kind == "flat" else "proof"]:
-            file = ref / f"{name}.{ext}"
-            require(sha(file) == digests[file.name], f"Bad reference {file}")
-    args.digests = digests
+    custom = {name: Path(path) for name, path in args.build_reference}
+    require(custom.keys() <= {e.name for e in args.engines}, "Unknown build name")
+    require(len(custom) == len(args.build_reference), "Duplicate reference")
+    args.refs = {}
+    expected = None
     for engine in args.engines:
+        ref = custom.get(engine.name, args.reference)
+        digests = dict(line.split()[::-1] for line in (ref / "full.sha256").read_text().splitlines())
+        inputs = [f"h{h}.{ext}" for h in [10, 11] for ext in ["batch", "public"]]
+        identity = [digests[key] for key in inputs]
+        require(expected is None or expected == identity, "Different input batches or statements")
+        expected = identity
+        for name in ["h10", "h11"]:
+            for ext in ["public", "batch" if args.kind == "flat" else "proof"]:
+                file = ref / f"{name}.{ext}"
+                require(sha(file) == digests[file.name], f"Bad reference {file}")
+            if args.kind == "merge":
+                checked, _ = run(args.pi_cpus, [engine, "flat", "verify",
+                                                ref / f"{name}.public", ref / f"{name}.proof"])
+                require(int(checked["bytes"]) == (ref / f"{name}.proof").stat().st_size,
+                        f"Wrong child length for {engine}")
+        args.refs[engine.name] = (ref, digests)
         print(engine.name, sha(engine), flush=True)
     with args.csv.open("x", newline="") as logfile, tempfile.TemporaryDirectory() as tmp:
         writer = None

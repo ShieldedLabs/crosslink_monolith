@@ -5,7 +5,7 @@ use super::super::gkr::{prove_layer, read_layer};
 use super::*;
 use native_blake3::engine::Triple;
 
-fn coefficients(ctx: &Instance, opening: &verifier::BlakeOpening) -> (Vec<F>, Vec<F>) {
+fn coefficients(ctx: &impl Circuit, opening: &verifier::BlakeOpening) -> (Vec<F>, Vec<F>) {
     let point: Vec<F> = opening.point.iter().copied().map(from_scalar).collect();
     let mut low = point[..6].to_vec();
     low.extend(&point[8..8 + ctx.block_log()]);
@@ -22,7 +22,7 @@ type Lane = [F; 64];
 
 pub(super) fn prove(
     ps: &mut ProverState,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     opening: &verifier::BlakeOpening,
     rows: &engine::BlockRows,
 ) -> (pcs::RingSwitchOpen, Option<Vec<Lane>>) {
@@ -64,7 +64,7 @@ pub(super) fn prove(
 
 pub(super) fn verify(
     t: &mut Transcript<'_>,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     opening: &verifier::BlakeOpening,
 ) -> Result<(Vec<verifier::E>, Vec<verifier::E>)> {
     let (mut low, coeff) = coefficients(ctx, opening);
@@ -166,7 +166,7 @@ pub fn wire_values(rows: &[[u64; 64]], low: &[F], lane_log: Option<usize>) -> (V
 
 pub(super) fn points(
     ps: &mut ProverState,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     rows: &[[u64; 64]],
     point: &[F],
 ) -> (Vec<pcs::StackClaim>, Vec<F>) {
@@ -202,7 +202,7 @@ pub(super) fn points(
 
 pub(super) fn verify_points(
     t: &mut Transcript<'_>,
-    ctx: &Instance,
+    ctx: &impl Circuit,
     point: &[F],
     value: F,
 ) -> Result<Vec<(Vec<verifier::E>, verifier::E)>> {

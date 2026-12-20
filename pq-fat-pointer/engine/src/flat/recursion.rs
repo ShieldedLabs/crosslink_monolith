@@ -1,112 +1,49 @@
-//! One leanVM proof for an ordered set of flat WHIR openings.
-//! The public reductions and terminal basis evaluations stay native.
-use super::{MAX_BYTES, Opening, reduce};
+//! A single proof over the WHIR openings of an ordered set of flat votes.
+//! The public reductions, transcript and terminal checks run natively.
+//! The parent proves the child Merkle paths and their row equations using
+//! the same standard BLAKE3 circuit and WHIR backend as a flat vote.
+mod tree;
+
+use super::{Call, Circuit, MAX_BYTES, Opening, prove_stack, reduce, reduce_stack, witness_with};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use fiat_shamir_prover::merkle::hash_to_scalars;
-use isa::Program;
-use lean_vm_core::cpu::{from_scalar, prove, public_input_bytes};
 use pq_statement::Statement;
-use primitives::field::{F192 as F, g_pow};
 use rayon::prelude::*;
-use std::{cell::RefCell, fs, io::Write, time::Instant};
-use verifier::E;
+use std::{borrow::Cow, fs, io::Write, time::Instant};
+use tree::{Forest, Tree};
+use verifier::{Digest, E, RowChecks};
 
-const STREAM: usize = 512;
 const MAX_CHILDREN: usize = 8;
-const OLD_TAG: &[u8] = b"CLWHIR01";
-const TAG: &[u8] = b"CLWHIR02";
-type Hints = Vec<(&'static str, Vec<F>)>;
+const TAG: &[u8] = b"CLB3MR03";
 
-fn program(rate: usize, mu: usize, n: usize, lanes: Option<usize>, legacy: bool) -> Program {
-    let mut map = crosslink_lean::opening_constants_for(rate);
-    for (name, value) in [("FLAT_MU", mu), ("FLAT_COUNT", n), ("FLAT_STREAM", STREAM)] {
-        map.insert(format!("{name}_PLACEHOLDER"), value.to_string());
+fn domain(rate: usize) -> Digest {
+    Digest(proof_hash::label(&[TAG, &[rate as u8]].concat()))
+}
+
+// Bind the entire ordered public statement and every byte of each child
+// reduction, including the projected row values, before the parent commits.
+fn seed(rate: usize, statements: &[Statement], records: &[u8]) -> Result<Digest> {
+    let mut bytes = vec![rate as u8, statements.len() as u8];
+    for s in statements {
+        let encoded = bincode::serialize(s)?;
+        bytes.extend((encoded.len() as u64).to_le_bytes());
+        bytes.extend(encoded);
     }
-    let (_, whir) = include_str!("../../../lean/guest/recursion.py")
-        .split_once("PACKED_PERM = PACKED_PERM_PLACEHOLDER")
-        .unwrap();
-    let (constants, main) = include_str!("../../guest/merge.py")
-        .split_once("def check_flat")
-        .unwrap();
-    // When the public statements imply a single row width, compile only
-    // that case. Pin the omitted lanes before removing the two dispatches.
-    let (whir, rest) = whir
-        .split_once("# ============================== inner-proof verification")
-        .unwrap();
-    let (_, pack) = rest.split_once("def pack_pair(").unwrap();
-    let (pack, _) = pack.split_once("def aggregate_claims(").unwrap();
-    // Ring switching is already part of the native reduction.
-    let (head, rest) = whir.split_once("def eq_prefix_chain(").unwrap();
-    let (_, tail) = rest.split_once("def fold_final_msg(").unwrap();
-    let mut whir = format!("{head}\ndef fold_final_msg({tail}\n@inline\ndef pack_pair({pack}");
-    if let Some(lanes) = lanes {
-        let zeros = (1usize << verifier::INITIAL_FOLDING_FACTOR) - lanes;
-        let pin = "assert log(zeros) < ZERO_LANES_CAP";
-        assert_eq!(whir.matches(pin).count(), 1);
-        whir = whir.replace(pin, &format!("{pin}\n    assert zeros == GEN ** {zeros}"));
-        if legacy {
-            // Rebuild the original paired-row bytecode for CLWHIR01 verification.
-            for call in [
-                "level0_row(eqw, query, folds,",
-                "level0_rows(eqw, query_a, query_b, folds,",
-            ] {
-                let dispatch =
-                    format!("match(log(zeros), range(0, ZERO_LANES_CAP), lambda z: {call} z))");
-                assert_eq!(whir.matches(&dispatch).count(), 1);
-                let pinned = format!(
-                    "match(log(zeros / GEN ** {zeros}), range(0, 1), lambda z: {call} z + {zeros}))"
-                );
-                whir = whir.replace(&dispatch, &pinned);
-            }
-        } else {
-            let original = "    opening_queries(cap * GEN ** (2 ** (cap_depth + 1)), flags * GEN ** (2 ** cap_depth), eqw, queries, tabs, n_iters_g, odd_g, GEN ** (n_queries - 1), zeros, base, folds, leaf_cells, depth - cap_depth)";
-            let flat = format!(
-                "    if const(base == 1):\n        flat_open(cap * GEN ** (2 ** (cap_depth + 1)), flags * GEN ** (2 ** cap_depth), eqw, queries, tabs, n_queries, folds, depth - cap_depth, {zeros})\n    else:\n    {original}"
-            );
-            assert_eq!(whir.matches(original).count(), 1);
-            whir = whir.replace(original, &flat);
-            whir.push_str(include_str!("../../guest/open_groups.py"));
-        }
-    }
-    let source = format!("from snark_lib import *\n{constants}\n{whir}\ndef check_flat{main}");
-    let compiled = zkdsl_compiler::compile(
-        &zkdsl_compiler::parse_with_replacements(&source, &map).expect("merge guest must parse"),
-    );
-    compiled.into()
+    bytes.extend((records.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(records);
+    Ok(Digest(proof_hash::hash(&proof_hash::MERGE, &bytes)))
 }
 
 struct Child {
-    mu: usize,
-    digest: [u8; 32],
-    hints: Hints,
-    record: Vec<u8>,
-    roster_bytes: usize,
+    prefix: usize,
+    batches: Vec<E>,
+    trees: Vec<Tree>,
+    calls: Vec<Call>,
 }
 
-fn encode(point: &[E]) -> Vec<u8> {
-    point
-        .iter()
-        .flat_map(|x| [x.c0, x.c1, x.c2])
-        .flat_map(u64::to_le_bytes)
-        .collect()
-}
-
-fn boundary_bytes(header: &[F], target: E, weight: E, point: &[E]) -> Vec<u8> {
-    let mut bytes: Vec<u8> = header
-        .iter()
-        .flat_map(|x| [x.c0, x.c1])
-        .flat_map(u64::to_le_bytes)
-        .collect();
-    bytes.extend(encode(&[target, weight]));
-    bytes.extend(encode(point));
-    bytes.resize(bytes.len().next_multiple_of(16), 0);
-    bytes
-}
-
-// With no supplied point, verify the entire child and collect the witness.
-// With a point, only rebuild the public input. The caller MUST then verify
-// the parent under the expected program, number and order of statements.
-fn child(rate: usize, s: &Statement, proof: &[u8], supplied: Option<&[u8]>) -> Result<Child> {
+// With no supplied batches, verify the entire child and collect its witness.
+// With supplied batches, only the public reduction runs. The caller MUST
+// then verify a proof of all the returned trees against the parent seed.
+fn child(rate: usize, s: &Statement, proof: &[u8], supplied: Option<&[E]>) -> Result<Child> {
     let Opening {
         mut transcript,
         shape,
@@ -114,136 +51,44 @@ fn child(rate: usize, s: &Statement, proof: &[u8], supplied: Option<&[u8]>) -> R
         target,
         basis,
     } = reduce(s, proof, rate)?;
-    let mu = shape.mu;
-    let (capacity, remaining) = transcript.opening_boundary();
-    let mut header = hash_to_scalars(&root.0).to_vec();
-    header.push(F::new(capacity[0], 0, 0));
-    for &[a, b] in capacity[1..].as_chunks::<2>().0 {
-        header.push(F::new(a, b, 0));
-    }
-    header.push(F::from(g_pow(shape.committed_len())));
-    let mut hints = Vec::new();
-    let mut record = Vec::new();
-    let (point, weight) = if let Some(bytes) = supplied {
-        ensure!(
-            remaining == 0 && bytes.len() == mu * 24,
-            "invalid reduction or point length"
-        );
-        let point = bytes
-            .as_chunks::<24>()
-            .0
-            .iter()
-            .map(|chunk| {
-                let [a, b, c] = super::words(chunk);
-                E::new(a, b, c)
-            })
-            .collect::<Vec<_>>();
-        let weight = basis(&point);
-        (point, weight)
-    } else {
-        let cut = proof.len() - remaining;
-        let offset = transcript.scalars_read();
-        let terminal = RefCell::new(None);
-        verifier::verify_whir(
-            &mut transcript,
-            mu,
-            shape.n_lanes,
-            rate,
-            target,
-            root,
-            &|x| {
-                let weight = basis(x);
-                terminal.replace(Some((x.to_vec(), weight)));
-                weight
+    let requests = verifier::reduce_whir_for_merge(
+        &mut transcript,
+        shape.mu,
+        shape.n_lanes,
+        rate,
+        target,
+        root,
+        &basis,
+        supplied,
+    )?;
+    let prefix = proof.len() - transcript.path_bytes();
+    let paths = transcript.finish()?.openings;
+    ensure!(
+        paths.len()
+            == if supplied.is_none() {
+                requests.len()
+            } else {
+                0
             },
-        )?;
-        let read = transcript.finish()?;
-        let mut stream: Vec<_> = read.scalars[offset..]
-            .iter()
-            .copied()
-            .map(from_scalar)
-            .collect();
-        ensure!(stream.len() <= STREAM, "opening stream too large");
-        stream.resize(STREAM, F::ZERO);
-        hints.push(("opening", stream));
-        hints.extend(crosslink_lean::opening_witness(
-            rate,
-            mu,
-            shape.n_lanes,
-            &read,
-        ));
-        let (point, weight) = terminal
-            .into_inner()
-            .ok_or_else(|| anyhow!("missing terminal check"))?;
-        ensure!(point.len() == mu, "missing terminal point");
-        record.extend(&proof[..cut]);
-        record.extend(encode(&point));
-        (point, weight)
-    };
-    let bytes = boundary_bytes(&header, target, weight, &point);
-    let digest = keccak256::hash(&bytes);
-    if supplied.is_none() {
-        hints.push(("header", header));
-        hints.push(("target", vec![from_scalar(target)]));
-        hints.push(("basis", vec![from_scalar(weight)]));
+        "unexpected opening count"
+    );
+    let mut trees = Vec::new();
+    let mut calls = Vec::new();
+    let mut batches = Vec::new();
+    for (level, request) in requests.into_iter().enumerate() {
+        if let RowChecks::Batched { value, .. } = request.checks {
+            batches.push(value);
+        }
+        let (tree, trace) = Tree::build(request, paths.get(level).map(Vec::as_slice))?;
+        trees.push(tree);
+        calls.extend(trace);
     }
     Ok(Child {
-        mu,
-        digest,
-        hints,
-        record,
-        roster_bytes: usize::from(s.context.seats) * super::ROSTER,
+        prefix,
+        batches,
+        trees,
+        calls,
     })
-}
-
-fn binding(children: &[Child]) -> Result<[F; 2]> {
-    ensure!(
-        (2..=MAX_CHILDREN).contains(&children.len()),
-        "expected 2 to 8 children"
-    );
-    ensure!(
-        children.iter().all(|c| c.mu == children[0].mu),
-        "different stack sizes"
-    );
-    let bytes: Vec<u8> = children.iter().flat_map(|c| c.digest).collect();
-    Ok(hash_to_scalars(&keccak256::hash(&bytes)))
-}
-
-fn merge(program: &Program, children: Vec<Child>) -> Result<Vec<u8>> {
-    let pi = binding(&children)?;
-    let mut out = TAG.to_vec();
-    let mut hints: Vec<(String, Vec<Vec<F>>)> = Vec::new();
-    let first = &children[0];
-    let roster = first.record[..first.roster_bytes].to_vec();
-    for (i, child) in children.into_iter().enumerate() {
-        // The common case is several votes from the same roster. Transmit
-        // that roster once, retaining all signer-specific public digests.
-        let reuse =
-            i > 0 && child.roster_bytes == roster.len() && child.record.starts_with(&roster);
-        let skip = if reuse { roster.len() } else { 0 };
-        let record = &child.record[skip..];
-        out.push(u8::from(reuse));
-        out.extend(((record.len() - child.mu * 24) as u32).to_le_bytes());
-        out.extend(record);
-        for (name, values) in child.hints {
-            if let Some((_, entries)) = hints.iter_mut().find(|(n, _)| n == name) {
-                entries.push(values);
-            } else {
-                hints.push((name.into(), vec![values]));
-            }
-        }
-    }
-    let start = Instant::now();
-    let (bytes, stats) = prove(program, &hints, pi, 1)?;
-    eprintln!(
-        "cycles={} committed={} vm_bytes={} vm_ms={:.3}",
-        stats.cycles,
-        stats.total_committed,
-        bytes.len(),
-        start.elapsed().as_secs_f64() * 1000.
-    );
-    out.extend(bytes);
-    Ok(out)
 }
 
 fn take<'a>(data: &mut &'a [u8], size: usize) -> Result<&'a [u8]> {
@@ -254,52 +99,26 @@ fn take<'a>(data: &mut &'a [u8], size: usize) -> Result<&'a [u8]> {
     Ok(x)
 }
 
-fn verify(
-    rate: usize,
-    program: &Program,
-    mu: usize,
-    statements: &[Statement],
-    bytes: &[u8],
-    tag: &[u8],
-) -> Result<()> {
-    let mut data = bytes
-        .strip_prefix(tag)
-        .ok_or_else(|| anyhow!("bad merge format"))?;
-    let mut parts = Vec::new();
-    let mut first = None;
-    for s in statements {
-        let reuse = take(&mut data, 1)?[0];
-        let len = u32::from_le_bytes(take(&mut data, 4)?.try_into()?) as usize;
-        ensure!(len <= MAX_BYTES, "oversize child reduction");
-        let record = take(&mut data, len)?;
-        let size = usize::from(s.context.seats) * super::ROSTER;
-        let prefix = match reuse {
-            0 => {
-                if first.is_none() {
-                    first = Some(record.get(..size).ok_or_else(|| anyhow!("short roster"))?);
-                }
-                std::borrow::Cow::Borrowed(record)
-            }
-            1 => {
-                let shared = first
-                    .filter(|r| r.len() == size)
-                    .ok_or_else(|| anyhow!("invalid roster reference"))?;
-                std::borrow::Cow::Owned([shared, record].concat())
-            }
-            _ => bail!("invalid roster encoding"),
-        };
-        parts.push((s, prefix, take(&mut data, 24 * mu)?));
-    }
-    ensure!(data.len() <= MAX_BYTES, "oversize parent");
-    let children = parts
-        .into_par_iter()
-        .map(|(s, p, x)| child(rate, s, &p, Some(x)))
-        .collect::<Result<Vec<_>>>()?;
-    let pi = binding(&children)?;
-    verifier::verify_execution(program.bytecode(), &public_input_bytes(&pi), data)?;
-    Ok(())
+fn read_batches(data: &mut &[u8], count: usize) -> Result<Vec<E>> {
+    Ok(take(data, count * 24)?
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .map(|cell| {
+            let [a, b, c] = super::words(cell);
+            E::new(a, b, c)
+        })
+        .collect())
 }
 
+fn forest(trees: Vec<Tree>) -> Result<Forest> {
+    let forest = Forest(trees);
+    ensure!(
+        (513..=1 << 18).contains(&forest.active()),
+        "unsupported authentication trace size"
+    );
+    Ok(forest)
+}
 fn shape(statements: &[Statement]) -> Result<(usize, Option<usize>)> {
     ensure!(
         (2..=MAX_CHILDREN).contains(&statements.len()),
@@ -331,99 +150,163 @@ fn shape(statements: &[Statement]) -> Result<(usize, Option<usize>)> {
     Ok((log.unwrap(), lanes))
 }
 
-/// Reuse the guest across votes with the same dimensions. Every use
-/// checks the new statements against the compiled shape.
+/// Reuse the public dimensions across votes. Every use checks the
+/// ordered statements and derives the actual authentication layout.
 pub struct MergePlan {
-    guest: Program,
     rate: usize,
     mu: usize,
     lanes: Option<usize>,
     count: usize,
-    legacy: bool,
+    batch_count: usize,
 }
 
 impl MergePlan {
-    /// Compile once, before the child proofs arrive.
     pub fn new(statements: &[Statement], rate: usize) -> Result<Self> {
-        Self::compile(statements, rate, false)
+        super::check_rate(rate)?;
+        let (mu, lanes) = shape(statements)?;
+        let batch_count = verifier::derive_config(mu, rate)?.folds.len() - 1;
+        Ok(Self {
+            rate,
+            mu,
+            lanes,
+            count: statements.len(),
+            batch_count,
+        })
     }
 
-    /// Also supports the original CLWHIR01 guest, at rate one only.
     pub fn for_verification(
         statements: &[Statement],
         rate: usize,
         certificate: &[u8],
     ) -> Result<Self> {
-        let legacy = certificate.starts_with(OLD_TAG);
-        ensure!(legacy || certificate.starts_with(TAG), "bad merge format");
-        Self::compile(statements, rate, legacy)
-    }
-
-    fn compile(statements: &[Statement], rate: usize, legacy: bool) -> Result<Self> {
-        super::check_rate(rate)?;
-        ensure!(!legacy || rate == 1, "unexpected legacy rate");
-        let (mu, lanes) = shape(statements)?;
-        let count = statements.len();
-        crosslink_lean::use_batch()?;
-        let guest = program(rate, mu, count, lanes, legacy);
-        Ok(Self {
-            guest,
-            rate,
-            mu,
-            lanes,
-            count,
-            legacy,
-        })
+        ensure!(certificate.starts_with(TAG), "bad merge format");
+        Self::new(statements, rate)
     }
 
     fn check(&self, statements: &[Statement]) -> Result<()> {
         ensure!(
             self.count == statements.len() && shape(statements)? == (self.mu, self.lanes),
-            "statements do not match compiled merge dimensions"
+            "statements do not match merge dimensions"
         );
         Ok(())
     }
 
-    /// Build a certificate from already-proved flat votes. Checks the child
-    /// proofs before proving. Call verify to self-check.
+    /// Verify the full child proofs before constructing the recursive
+    /// witness. Call verify separately to check the resulting parent.
     pub fn prove(
         &self,
         statements: &[Statement],
         proofs: &[impl AsRef<[u8]> + Sync],
     ) -> Result<Vec<u8>> {
         self.check(statements)?;
-        ensure!(
-            !self.legacy && proofs.len() == self.count,
-            "invalid proofs for merge plan"
-        );
+        ensure!(proofs.len() == self.count, "invalid proofs for merge plan");
         let start = Instant::now();
         let children = statements
             .par_iter()
-            .zip(proofs)
+            .zip_eq(proofs)
             .map(|(s, p)| child(self.rate, s, p.as_ref(), None))
             .collect::<Result<Vec<_>>>()?;
+        let mut cert = TAG.to_vec();
+        let mut trees = Vec::new();
+        let mut calls = Vec::new();
+        let first = &proofs[0].as_ref()[..usize::from(statements[0].context.seats) * super::ROSTER];
+        for (i, child) in children.into_iter().enumerate() {
+            let prefix = &proofs[i].as_ref()[..child.prefix];
+            let reuse = i != 0
+                && usize::from(statements[i].context.seats) * super::ROSTER == first.len()
+                && prefix.starts_with(first);
+            let record = if reuse {
+                &prefix[first.len()..]
+            } else {
+                prefix
+            };
+            cert.push(u8::from(reuse));
+            cert.extend((record.len() as u32).to_le_bytes());
+            cert.extend(record);
+            for batch in child.batches {
+                cert.extend(batch.to_bytes());
+            }
+            trees.extend(child.trees);
+            calls.extend(child.calls);
+        }
+        let seed = seed(self.rate, statements, &cert)?;
+        let ctx = forest(trees)?;
+        ensure!(calls.len() == ctx.active(), "missing authentication calls");
+        let stride = ctx.groups() << ctx.block_log();
+        let stack = witness_with(ctx.active(), stride, |i| &calls[i])?;
+        drop(calls);
         let prep = start.elapsed();
-        let proof = merge(&self.guest, children)?;
+        let (c, h, w, end) = prove_stack(
+            &ctx,
+            domain(self.rate),
+            seed,
+            self.rate,
+            stack,
+            &mut cert,
+            None,
+            start,
+        )?;
         eprintln!(
-            "children={} mu={} prep_ms={:.3} prove_ms={:.3}",
+            "children={} mu={} calls={} prep_ms={:.3} commit_ms={:.3} hash_ms={:.3} links_ms={:.3} open_ms={:.3} auth_ms={:.3} prove_ms={:.3}",
             self.count,
             self.mu,
+            ctx.active(),
             prep.as_secs_f64() * 1000.,
-            start.elapsed().as_secs_f64() * 1000.
+            (c - prep).as_secs_f64() * 1000.,
+            (h - c).as_secs_f64() * 1000.,
+            (w - h).as_secs_f64() * 1000.,
+            (end - w).as_secs_f64() * 1000.,
+            (end - prep).as_secs_f64() * 1000.,
+            end.as_secs_f64() * 1000.
         );
-        Ok(proof)
+        Ok(cert)
     }
 
-    /// Check the certificate against the ordered public statements alone.
+    /// Check one parent certificate using only the ordered public statements.
     pub fn verify(&self, statements: &[Statement], certificate: &[u8]) -> Result<()> {
         self.check(statements)?;
-        verify(
+        let mut data = certificate
+            .strip_prefix(TAG)
+            .ok_or_else(|| anyhow!("bad merge format"))?;
+        let mut parts = Vec::new();
+        let mut first = None;
+        for s in statements {
+            let reuse = take(&mut data, 1)?[0];
+            let len = u32::from_le_bytes(take(&mut data, 4)?.try_into()?) as usize;
+            ensure!(len <= MAX_BYTES, "oversize child reduction");
+            let record = take(&mut data, len)?;
+            let size = usize::from(s.context.seats) * super::ROSTER;
+            let prefix = match reuse {
+                0 => {
+                    if first.is_none() {
+                        first = Some(record.get(..size).ok_or_else(|| anyhow!("short roster"))?);
+                    }
+                    Cow::Borrowed(record)
+                }
+                1 => {
+                    let shared = first
+                        .filter(|r| r.len() == size)
+                        .ok_or_else(|| anyhow!("invalid roster reference"))?;
+                    Cow::Owned([shared, record].concat())
+                }
+                _ => bail!("invalid roster encoding"),
+            };
+            parts.push((s, prefix, read_batches(&mut data, self.batch_count)?));
+        }
+        ensure!(data.len() <= MAX_BYTES, "oversize parent");
+        let seed = seed(
             self.rate,
-            &self.guest,
-            self.mu,
             statements,
-            certificate,
-            if self.legacy { OLD_TAG } else { TAG },
+            &certificate[..certificate.len() - data.len()],
+        )?;
+        let children = parts
+            .into_par_iter()
+            .map(|(s, p, x)| child(self.rate, s, &p, Some(&x)))
+            .collect::<Result<Vec<_>>>()?;
+        let ctx = forest(children.into_iter().flat_map(|c| c.trees).collect())?;
+        super::verify_opening(
+            reduce_stack(&ctx, data, domain(self.rate), seed)?,
+            self.rate,
         )
     }
 }
@@ -442,7 +325,7 @@ pub fn run(rate: usize, mode: &str, file: &str, paths: &[String]) -> Result<()> 
             !paths.is_empty() && paths.len().is_multiple_of(width),
             "each job needs one output followed by {arity} public/proof pairs"
         );
-        // Only the fixed guest and runtime stay resident. Each parent has
+        // Reuse only the dimensions and runtime. Each parent has
         // its own ordered statements, checked children and fresh transcript.
         for (i, job) in paths.chunks_exact(width).enumerate() {
             let start = Instant::now();
@@ -502,11 +385,7 @@ fn run_job(
             None => MergePlan::new(&statements, rate)?,
         }),
     };
-    eprintln!(
-        "program={} setup_ms={:.3}",
-        plan.guest.prog.len(),
-        cold.elapsed().as_secs_f64() * 1000.
-    );
+    eprintln!("setup_ms={:.3}", cold.elapsed().as_secs_f64() * 1000.);
     let mut start_job = None;
     let proof = if let Some(proof) = certificate {
         proof
@@ -547,31 +426,6 @@ mod tests {
     fn pair() -> Batch {
         crate::select_test_guest();
         bincode::deserialize(include_bytes!("../../../lean/tests/vectors/pair.batch")).unwrap()
-    }
-
-    #[test]
-    fn boundary_agrees_with_lean() {
-        let limb = |i: u64| (i + 1).wrapping_mul(0x9e3779b97f4a7c15);
-        let cell = |i| F::new(limb(i), limb(i + 1), 0);
-        let word = |i| E::new(limb(i), limb(i + 1), limb(i + 2));
-        let header = [
-            cell(0),
-            cell(2),
-            F::new(limb(4), 0, 0),
-            cell(5),
-            cell(7),
-            cell(9),
-            cell(11),
-            F::new(limb(13), 0, 0),
-        ];
-        for line in include_str!("../../../formal/encoding.tsv").lines() {
-            let (n, bytes) = line.split_once('\t').unwrap();
-            let point: Vec<_> = (0..n.parse::<u64>().unwrap())
-                .map(|i| word(20 + 3 * i))
-                .collect();
-            let guest: Vec<u8> = bytes.split(',').map(|v| v.parse().unwrap()).collect();
-            assert_eq!(boundary_bytes(&header, word(14), word(17), &point), guest);
-        }
     }
 
     #[test]
@@ -644,33 +498,9 @@ mod tests {
             assert!(MergePlan::new(&statements, rate).is_err());
             assert!(MergePlan::for_verification(&statements, rate, TAG).is_err());
         }
-        assert!(MergePlan::for_verification(&statements, 2, OLD_TAG).is_err());
-        assert!(MergePlan::for_verification(&statements, 1, b"CLWHIR03").is_err());
+        assert!(MergePlan::for_verification(&statements, 2, b"CLWHIR01").is_err());
+        assert!(MergePlan::for_verification(&statements, 1, b"CLWHIR02").is_err());
         assert!(MergePlan::for_verification(&statements, 1, &TAG[..7]).is_err());
-    }
-
-    #[test]
-    fn merge_plan_legacy_verification_only() -> Result<()> {
-        let a = pair();
-        let s = a.statement().unwrap();
-        let statements = [s.clone(), s];
-        let p = super::super::prove_at(&a, 1)?;
-        let legacy = MergePlan::for_verification(&statements, 1, OLD_TAG)?;
-        assert!(legacy.prove(&statements, &[&p, &p]).is_err());
-        // Exercise the paired-row program without storing a large legacy fixture.
-        let children = statements
-            .iter()
-            .map(|s| child(1, s, &p, None))
-            .collect::<Result<Vec<_>>>()?;
-        let mut cert = merge(&legacy.guest, children)?;
-        cert[..TAG.len()].copy_from_slice(OLD_TAG);
-        legacy.verify(&statements, &cert)?;
-        let current = MergePlan::new(&statements, 1)?;
-        assert!(current.verify(&statements, &cert).is_err());
-        cert[..TAG.len()].copy_from_slice(TAG);
-        assert!(legacy.verify(&statements, &cert).is_err());
-        assert!(current.verify(&statements, &cert).is_err());
-        Ok(())
     }
 
     #[test]
@@ -686,13 +516,10 @@ mod tests {
         let pb = super::super::prove(&batch)?;
         let statements = [a.clone(), a, b];
         let plan = MergePlan::new(&statements, rate)?;
-        let mu = plan.mu;
         let first = child(rate, &statements[0], &pa, None)?;
-        let second = child(rate, &statements[1], &pa, None)?;
-        let third = child(rate, &statements[2], &pb, None)?;
-        let point = TAG.len() + 5 + first.record.len() - mu * 24;
-        let flag = point + mu * 24;
-        let bytes = merge(&plan.guest, vec![first, second, third])?;
+        let point = TAG.len() + 5 + first.prefix;
+        let flag = point + first.batches.len() * 24;
+        let bytes = plan.prove(&statements, &[&pa, &pa, &pb])?;
         assert_eq!(bytes[flag], 1);
         plan.verify(&statements, &bytes)?;
         let mut swapped = statements.clone();

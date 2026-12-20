@@ -7,8 +7,6 @@ pub(crate) struct Hints {
     pub streams: Vec<(String, Vec<Vec<F192>>)>,
     pub keccak: bool,
     pub calls: Vec<crate::calls::Call>,
-    /// Flat proofs consume the encoded calls directly and have no guest lookup stream.
-    pub flat_calls: Option<Vec<native_blake3::Call>>,
     #[cfg(test)]
     pub direct: bool,
 }

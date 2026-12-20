@@ -28,9 +28,8 @@ use std::time::Instant;
 use verifier::{Digest, Transcript};
 use wiring::{CALLS, Path};
 
-const LABEL: &[u8] = b"Crosslink BLINCS128 flat WHIR v2";
-// Keep the default transcript byte-identical. For other profiles the
-// verifier selects the rate and binds it before the first commitment.
+const LABEL: &[u8] = b"Crosslink BLINCS128 flat WHIR BLAKE3 v3";
+// The verifier selects the rate and binds it before the first commitment.
 fn check_rate(rate: usize) -> Result<()> {
     ensure!(
         (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate),
@@ -40,10 +39,7 @@ fn check_rate(rate: usize) -> Result<()> {
 }
 
 fn domain(rate: usize) -> Digest {
-    if rate == 1 {
-        return Digest(keccak256::hash(LABEL));
-    }
-    Digest(keccak256::hash(&[LABEL, &[rate as u8]].concat()))
+    Digest(proof_hash::label(&[LABEL, &[rate as u8]].concat()))
 }
 const MAX_BYTES: usize = 1 << 20;
 const ROSTER: usize = 52;
@@ -71,10 +67,12 @@ struct Instance {
     paths: Vec<Path>,
     seed: Digest,
 }
-impl Instance {
-    fn active(&self) -> usize {
-        self.paths.len() * CALLS
-    }
+// The same packed compression circuit serves signature and recursive
+// authentication witnesses. Only their public wiring equations differ.
+trait Circuit: Sync {
+    fn active(&self) -> usize;
+    fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F>;
+    fn verify_links(&self, t: &mut Transcript<'_>) -> Result<(Vec<F>, F)>;
     fn log(&self) -> usize {
         self.active().next_power_of_two().ilog2() as usize
     }
@@ -96,6 +94,21 @@ impl Instance {
         let log = self.shape().mu - verifier::INITIAL_FOLDING_FACTOR - 6;
         (log >= engine::MIN_FOLD_LOG && log + 1 >= self.block_log()).then_some(log)
     }
+}
+
+impl Circuit for Instance {
+    fn active(&self) -> usize {
+        self.paths.len() * CALLS
+    }
+    fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F> {
+        links::prove(ps, self, rows, scratch)
+    }
+    fn verify_links(&self, t: &mut Transcript<'_>) -> Result<(Vec<F>, F)> {
+        links::verify(t, self)
+    }
+}
+
+impl Instance {
     fn parse<'a>(s: &Statement, proof: &'a [u8]) -> Result<(Self, &'a [u8])> {
         ensure!(proof.len() <= MAX_BYTES, "oversized flat certificate");
         s.context.check().map_err(anyhow::Error::msg)?;
@@ -145,7 +158,7 @@ impl Instance {
         ensure!(pq_statement::quorum(signed, total), "insufficient stake");
         let mut bytes = bincode::serialize(s)?;
         bytes.extend_from_slice(prefix);
-        let seed = Digest(keccak256::hash(&bytes));
+        let seed = Digest(proof_hash::hash(&proof_hash::STATEMENT, &bytes));
         Ok((
             Self {
                 key: words(&s.context.vote.identity()),
@@ -226,7 +239,6 @@ pub fn prove_with(
     workspace: Option<&mut Workspace>,
 ) -> Result<Vec<u8>> {
     check_rate(rate)?;
-    crosslink_lean::use_batch()?;
     let start = Instant::now();
     let (s, proof, calls) = prepare(batch)?;
     prove_calls(s, proof, calls, start, rate, workspace)
@@ -255,6 +267,14 @@ fn zeroed_words(words: usize) -> Vec<F64> {
 // Each element is a complete group of eight rows of a single strip.
 // The stride is a multiple of 1024, including for the smallest instance.
 fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result<Vec<F64>> {
+    witness_with(active, stride, |k| &calls[k / CALLS][k % CALLS])
+}
+
+fn witness_with<'a>(
+    active: usize,
+    stride: usize,
+    call: impl Fn(usize) -> &'a Call + Sync,
+) -> Result<Vec<F64>> {
     type Tile = [[F64; 64]; 8];
     assert!(stride.is_multiple_of(8) && active <= stride);
     let tiles = stride / 8;
@@ -283,7 +303,7 @@ fn witness_stack(calls: &SignatureCalls, active: usize, stride: usize) -> Result
                 // Its unused lanes are cleared before committing.
                 let inputs = core::array::from_fn(|j| {
                     let k = first + j.min(n - 1);
-                    &calls[k / CALLS][k % CALLS]
+                    call(k)
                 });
                 engine::try_strips(inputs).ok_or_else(|| anyhow::anyhow!("invalid compression"))?
             };
@@ -328,7 +348,56 @@ fn prove_calls(
     assert_eq!(stack.len(), shape.committed_len());
     drop(calls);
     let prepared = start.elapsed();
-    let mut ps = ProverState::new(domain(rate).words(), ctx.seed.words());
+    let (committed, hashed, wired, time) = prove_stack(
+        &ctx,
+        domain(rate),
+        ctx.seed,
+        rate,
+        stack,
+        &mut proof,
+        workspace,
+        start,
+    )?;
+    let now = Instant::now();
+    verify_at(&s, &proof, rate)?;
+    eprintln!(
+        "signatures={} calls={} words={} bytes={} prep_s={:.4} commit_s={:.4} hash_s={:.4} links_s={:.4} open_s={:.4} prove_s={:.4} verify_ms={:.3}",
+        ctx.paths.len(),
+        ctx.active(),
+        shape.committed_len(),
+        proof.len(),
+        prepared.as_secs_f64(),
+        (committed - prepared).as_secs_f64(),
+        (hashed - committed).as_secs_f64(),
+        (wired - hashed).as_secs_f64(),
+        (time - wired).as_secs_f64(),
+        time.as_secs_f64(),
+        now.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(proof)
+}
+
+type Timings = (
+    std::time::Duration,
+    std::time::Duration,
+    std::time::Duration,
+    std::time::Duration,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn prove_stack(
+    ctx: &impl Circuit,
+    iv: Digest,
+    seed: Digest,
+    rate: usize,
+    stack: Vec<F64>,
+    proof: &mut Vec<u8>,
+    workspace: Option<&mut Workspace>,
+    start: Instant,
+) -> Result<Timings> {
+    let shape = ctx.shape();
+    let stride = ctx.groups() << ctx.block_log();
+    let mut ps = ProverState::new(iv.words(), seed.words());
     let (commitment, ood) = if ctx.lane_log().is_some() {
         pcs::commit_with_lanes(&mut ps, &stack, shape, rate)
     } else {
@@ -350,13 +419,13 @@ fn prove_calls(
         &reductions.folded,
         active_weight(&r.point, ctx.active()),
     );
-    let (ring, lanes) = packing::prove(&mut ps, &ctx, &opening, &reductions);
+    let (ring, lanes) = packing::prove(&mut ps, ctx, &opening, &reductions);
     drop(reductions);
     let hashed = start.elapsed();
     let rows = &strips[..stride];
-    let point = links::prove(&mut ps, &ctx, rows, workspace.scratch_words());
+    let point = ctx.prove_links(&mut ps, rows, workspace.scratch_words());
     drop(local);
-    let (claims, wires) = packing::points(&mut ps, &ctx, strips, &point);
+    let (claims, wires) = packing::points(&mut ps, ctx, strips, &point);
     let evaluations = lanes.map(|ring| {
         let mut points = vec![wires; claims.len()];
         points.push(ood);
@@ -366,23 +435,7 @@ fn prove_calls(
     pcs::open_with_lanes(&mut ps, commitment, stack, &claims, &ring, evaluations);
     proof.extend(ps.into_proof());
     let time = start.elapsed();
-    let now = Instant::now();
-    verify_at(&s, &proof, rate)?;
-    eprintln!(
-        "signatures={} calls={} words={} bytes={} prep_s={:.4} commit_s={:.4} hash_s={:.4} links_s={:.4} open_s={:.4} prove_s={:.4} verify_ms={:.3}",
-        ctx.paths.len(),
-        ctx.active(),
-        shape.committed_len(),
-        proof.len(),
-        prepared.as_secs_f64(),
-        (committed - prepared).as_secs_f64(),
-        (hashed - committed).as_secs_f64(),
-        (wired - hashed).as_secs_f64(),
-        (time - wired).as_secs_f64(),
-        time.as_secs_f64(),
-        now.elapsed().as_secs_f64() * 1e3
-    );
-    Ok(proof)
+    Ok((committed, hashed, wired, time))
 }
 
 // The same reduction drives standalone verification and the public part
@@ -411,8 +464,17 @@ fn reduce<'a>(
     rate: usize,
 ) -> Result<Opening<'a, impl Fn(&[verifier::E]) -> verifier::E + use<>>> {
     let (ctx, tail) = Instance::parse(s, proof)?;
+    reduce_stack(&ctx, tail, domain(rate), ctx.seed)
+}
+
+fn reduce_stack<'a, C: Circuit>(
+    ctx: &C,
+    tail: &'a [u8],
+    iv: Digest,
+    seed: Digest,
+) -> Result<Opening<'a, impl Fn(&[verifier::E]) -> verifier::E + use<C>>> {
     let shape = ctx.shape();
-    let mut t = Transcript::new(tail, domain(rate), ctx.seed, true);
+    let mut t = Transcript::new(tail, iv, seed, true);
     let root = t.next_digest()?;
     let z = t.samples(shape.mu);
     let ood = t.next_scalar()?;
@@ -422,9 +484,9 @@ fn reduce<'a>(
         r.round(c, from_scalar(t.sample()))?;
     }
     let opening = super::gkr::verify_scaled(&mut t, &r, active_weight(&r.point, ctx.active()))?;
-    let (point, slices) = packing::verify(&mut t, &ctx, &opening)?;
-    let (link_point, value) = links::verify(&mut t, &ctx)?;
-    let mut claims = packing::verify_points(&mut t, &ctx, &link_point, value)?;
+    let (point, slices) = packing::verify(&mut t, ctx, &opening)?;
+    let (link_point, value) = ctx.verify_links(&mut t)?;
+    let mut claims = packing::verify_points(&mut t, ctx, &link_point, value)?;
     claims.push((z, ood));
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let a = t.sample();
@@ -452,13 +514,20 @@ fn verify(s: &Statement, proof: &[u8]) -> Result<()> {
 
 pub fn verify_at(s: &Statement, proof: &[u8], rate: usize) -> Result<()> {
     check_rate(rate)?;
+    verify_opening(reduce(s, proof, rate)?, rate)
+}
+
+fn verify_opening(
+    opening: Opening<'_, impl Fn(&[verifier::E]) -> verifier::E>,
+    rate: usize,
+) -> Result<()> {
     let Opening {
         mut transcript,
         shape,
         root,
         target,
         basis,
-    } = reduce(s, proof, rate)?;
+    } = opening;
     verifier::verify_whir(
         &mut transcript,
         shape.mu,
@@ -631,7 +700,7 @@ mod tests {
             altered[j / CALLS][j % CALLS] = tmp;
             let err = prove_calls(s.clone(), prefix.clone(), altered, Instant::now(), 1, None)
                 .unwrap_err();
-            assert!(err.to_string().contains("signature wiring failed"), "{err}");
+            assert!(err.to_string().contains("packed wiring failed"), "{err}");
         }
         Ok(())
     }

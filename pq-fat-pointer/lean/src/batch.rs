@@ -166,16 +166,12 @@ pub fn signature_calls(
     signature: &[u8],
 ) -> Result<Vec<native_blake3::Call>> {
     ensure!(
-        active() && key.len() == 48 && signature.len() == 6656,
+        key.len() == 48 && signature.len() == 6656,
         "bad signature trace input"
     );
-    let mut hints = Hints {
-        flat_calls: Some(Vec::with_capacity(CALLS)),
-        ..Default::default()
-    };
+    let mut trace = Vec::with_capacity(CALLS);
     let pk = tree::words::<12>(key);
-    let root = blincs::verify_blincs(&mut hints, pk, tree::words::<8>(&identity), signature);
-    let trace = hints.flat_calls.expect("initialized flat trace");
+    let root = blincs::verify_blincs(&mut trace, pk, tree::words::<8>(&identity), signature);
     ensure!(root == pk[8..] && trace.len() == CALLS, "invalid signature");
     Ok(trace)
 }

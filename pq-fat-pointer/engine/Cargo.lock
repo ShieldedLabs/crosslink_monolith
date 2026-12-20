@@ -111,9 +111,9 @@ dependencies = [
  "anyhow",
  "bincode",
  "crosslink-lean",
+ "crosslink-proof-hash",
  "fiat_shamir_prover",
  "isa",
- "keccak256",
  "lean_vm_core",
  "native-blake3",
  "pq-blincs",
@@ -147,6 +147,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosslink-proof-hash"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.1.0"
 dependencies = [
@@ -165,7 +172,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "fiat_shamir_prover"
 version = "0.1.0"
 dependencies = [
- "keccak256",
+ "crosslink-proof-hash",
  "parallel",
  "primitives",
  "verifier",
@@ -250,6 +257,7 @@ dependencies = [
 name = "pcs"
 version = "0.1.0"
 dependencies = [
+ "crosslink-proof-hash",
  "fiat_shamir_prover",
  "parallel",
  "primitives",
@@ -446,6 +454,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "verifier"
 version = "0.1.0"
+dependencies = [
+ "crosslink-proof-hash",
+]
 
 [[package]]
 name = "zkdsl_compiler"
