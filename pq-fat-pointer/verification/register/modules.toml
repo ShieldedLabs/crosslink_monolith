@@ -10,6 +10,15 @@ ApplicationHash = "Single-chunk, domain-separated BLAKE3 input and output conven
 SignatureLayout = "Fixed-width signature fields, typed tree addresses, offsets and counters."
 SignatureSpec = "Raw BLINCS-128 signature verification on 32-byte application messages."
 
+RosterCommitment = "When two ordered rosters give the same root under an explicit local hash premise."
+SignedQuorum = "Strict threshold, stake bounds, unique keys and intersection for two signed quorums."
+
+[trace]
+HashTranscript = "Ordered compression requests and uniquely determined disclosed wire constraints."
+ApplicationTrace = "Vote and roster reconstruction from BLAKE3 requests."
+SignatureTrace = "Exactly 561 dependent BLAKE3 calls per complete signature."
+FlatTrace = "Full witness and disclosed constraints agree. No compact protocol is used."
+
 [signing]
 SignatureEncoding = "Encode all signature fields and recover them byte for byte."
 SignatureChains = "Signing domains, WOTS-MT disclosures and endpoint equations."
@@ -22,6 +31,8 @@ FlatContract = "Proposed proof format, mathematical honesty and public verificat
 FlatRefinement = "Proposed total acceptance, rejection and resource requirements."
 FlatGames = "Proposed classical and quantum security experiments and conditional implications."
 FlatGoals = "Named top-level goals for reviewers. The concrete protocol remains open."
+
+FlatAuthority = "Conditional composition of extraction, roster binding and signature provenance."
 
 [admission]
 RosterSpec = "Byte predicate for decoded statement and disclosed roster."

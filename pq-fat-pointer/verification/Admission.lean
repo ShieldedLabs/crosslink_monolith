@@ -2,7 +2,8 @@ module
 
 public import Pilot
 public import PilotBridge
-public import RosterConformance
+public import RosterEncoding
+public import FlatApplication
 
 /-!
 # Admission of a single flat roster prefix
@@ -63,5 +64,40 @@ theorem agree (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length �
     omega
   · exact (RosterReference.check_iff s p r.val).mpr
       ((h _).mpr ⟨rfl, by omega⟩)
+
+open FlatSpec
+
+/-- On arbitrary representable buffers, both the extracted result and
+    the independent checker correspond to the full typed admission rule.
+    This specifies even a rejected buffer without a parser precondition. -/
+theorem typed (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    RustRoster.prefix_len (asSlice s hs) (asSlice p hp) ⦃ r => ∀ used : Nat,
+      let valid := ∃ (st : Statement) (rows : Roster st) (rest : Bytes),
+        s = st.encode ∧ p = rosterBytes rows ++ rest ∧
+        Admissible st rows ∧ used = 52 * st.seats.val + 80 * st.signers.card ∧
+        80 * st.signers.card ≤ rest.length ∧ p.length ≤ 1048576
+      (r.val = used ∧ 0 < used ↔ valid) ∧
+        (RosterReference.check s p = some used ↔ valid) ⦄ := by
+  apply spec_mono (rust_bytes s p hs hp)
+  intro r h used
+  exact ⟨(h used).symm.trans (decode_admission ..),
+    (RosterReference.check_iff ..).trans (decode_admission ..)⟩
+
+/-- Every proper prefix for a valid raw witness passes admission.
+    Hints need space, but their contents and the remaining certificate
+    are completely unconstrained. This does not entail proof acceptance. -/
+theorem on_witness {s : Statement} {w : Witness s} (valid : ValidFatPointer s w)
+    (tail : Bytes) (slots : 80 * s.signers.card ≤ tail.length)
+    (cap : 52 * s.seats.val + tail.length ≤ 1048576)
+    (hs : s.encode.length ≤ Usize.max)
+    (hp : (rosterBytes w.roster ++ tail).length ≤ Usize.max) :
+    RustRoster.prefix_len (asSlice s.encode hs) (asSlice (rosterBytes w.roster ++ tail) hp)
+      ⦃ r => r.val = 52 * s.seats.val + 80 * s.signers.card ∧
+        RosterReference.check s.encode (rosterBytes w.roster ++ tail) = some r.val ⦄ := by
+  have h := (admits_iff s w.roster tail _).mpr ⟨valid.admission, rfl, slots, cap⟩
+  apply spec_mono (rust_bytes _ _ hs hp)
+  intro r ok
+  have offset := ((ok _).mp h).1
+  exact ⟨offset, (RosterReference.check_iff ..).mpr (offset.symm ▸ h)⟩
 
 end Admission

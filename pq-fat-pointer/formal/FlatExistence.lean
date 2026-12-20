@@ -76,7 +76,7 @@ theorem selected_firstBits {s : Statement} {n : Nat}
 
 /-- A finite mathematical family with one unit of stake per member.
     The public seed embeds the index injectively. No entropy claim is made. -/
-private def sample (n : Unsigned 2) : Materials n where
+def sample (n : Unsigned 2) : Materials n where
   seed i := SignatureSpec.join padding ((unsigned 32) ⟨i.val, by have := n.isLt; omega⟩)
   random _ := padding
   weight _ := 1
@@ -127,4 +127,67 @@ theorem valid_nonempty :
     valid_for_size v (by unfold Vote.wellFormed; subst v; decide) 1024 (by decide) le_rfl
   exact ⟨s, w, size, selected, (checkWitness_iff ..).mpr ok⟩
 
+namespace Boundary
+
+/-- Three voters. The first two sign, with weights t and one. The third
+    withholds a unit of stake. The root is recomputed after every change. -/
+def exampleRoster (t : Unsigned 4) : Materials 3 :=
+  { sample 3 with weight := fun i => if i.val = 0 then t else 1 }
+
+def request (v : Vote) (t : Unsigned 4) : Statement :=
+  (exampleRoster t).statement v (firstBits 2)
+
+def submitted (v : Vote) (t : Unsigned 4) : Witness (request v t) :=
+  (exampleRoster t).witness v (firstBits 2)
+
+theorem stakes (v : Vote) (t : Unsigned 4) :
+    signedStake (submitted v t).roster = t.val + 1 ∧
+      totalStake (submitted v t).roster = t.val + 2 := by
+  have bits (i : Fin 3) : (request v t).selected i.val = true ↔ i.val < 2 :=
+    selected_firstBits (n := 2) rfl i.val (by omega)
+  constructor
+  · unfold signedStake Statement.signers
+    rw [Finset.sum_filter]
+    change (∑ i : Fin 3, if (request v t).selected i.val then
+      (if i.val = 0 then t else (1 : Unsigned 4)).val else 0) = _
+    rw [Fin.sum_univ_three]
+    simp only [bits]
+    rfl
+  · change (∑ i : Fin 3, (if i.val = 0 then t else (1 : Unsigned 4)).val) = _
+    rw [Fin.sum_univ_three]
+    rfl
+
+theorem valid_iff (v : Vote) (ok : v.wellFormed) (t : Unsigned 4) :
+    ValidFatPointer (request v t) (submitted v t) ↔ 1 < t.val := by
+  obtain ⟨signed, total⟩ := stakes v t
+  constructor
+  · intro h
+    have q := h.admission.quorum
+    rw [signed, total] at q
+    omega
+  · intro high
+    refine ((exampleRoster t).valid_iff v (firstBits 2)).mpr
+      ⟨ok, by change 1 ≤ 3 ∧ 3 ≤ 1024; decide, ?_, ?_, sample_distinct 3, ?_⟩
+    · intro i lim mark
+      have selected := (selected_firstBits (s := request v t) (n := 2) rfl i lim).mp mark
+      change i < 3
+      omega
+    · intro i
+      change 0 < (if i.val = 0 then t else (1 : Unsigned 4)).val
+      split
+      · omega
+      · decide
+    · change 2 * totalStake (submitted v t).roster < 3 * signedStake (submitted v t).roster
+      rw [signed, total]
+      omega
+
+/-- Both outcomes use genuine modeled signatures on the same well-formed
+    vote and the correct commitment for the respective roster. -/
+theorem two_thirds (v : Vote) (ok : v.wellFormed) :
+    checkWitness (request v 1) (submitted v 1) = false ∧
+    checkWitness (request v 2) (submitted v 2) = true := by
+  rw [← Bool.not_eq_true, checkWitness_iff, checkWitness_iff, valid_iff v ok, valid_iff v ok]
+  decide
+
+end Boundary
 end FlatSpec

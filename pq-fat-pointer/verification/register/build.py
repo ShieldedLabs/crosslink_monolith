@@ -202,6 +202,7 @@ def packets(index: Index, specification: dict, roster: dict, reviews: dict, base
         semantic = semantic_fingerprint(index, roots, assumptions)
         build = evidence_fingerprint(index, roots, {
             "meaning": semantic, "inputs": checked["inputs"], "kernel": checked["kernel"],
+            "pins": checked["pins"],
             "extraction": checked["extraction"] if rust else None,
             "checks": {k: checked[k] for k in ("fresh", "agreement", "admission", "raw", "full")}})
         hist = history_by_id[code]

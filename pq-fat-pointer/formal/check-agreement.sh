@@ -76,7 +76,7 @@ official_lean --run WotsVectors.lean | diff -u "$root/wots.tsv" -
 official_lean --run Blake3Vectors.lean | diff -u "$root/blake3.tsv" -
 # Compare the live witness and linear forms without storing the full stream.
 (cd "$root/../engine" && cargo run --release --locked --example compression_vectors) |
-  official_lean --run CheckCompression.lean
+  official_lean --run CheckCompression.lean "$root/../lean/tests/vectors/pair.public" "$root/../lean/tests/vectors/pair.batch"
 (cd "$root/../engine" && cargo run --release --locked --example wire_matrix) |
   official_lean --run CheckWireMatrix.lean
 cd "$root"

@@ -29,3 +29,5 @@ run_cmd do
 #print axioms Admission.rust_bytes
 #print axioms Admission.rust_rejects
 #print axioms Admission.agree
+#print axioms Admission.typed
+#print axioms Admission.on_witness

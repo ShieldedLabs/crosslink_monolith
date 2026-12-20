@@ -8,9 +8,11 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import tomllib
 
 from .core import Index, STANDARD, digest
@@ -65,7 +67,7 @@ def sources() -> dict[str, str]:
                 "-z", "--", *INPUTS).split("\0")
     def relevant(file: str) -> bool:
         return (file.endswith((".lean", ".toml", ".lock", ".rs", ".py", ".sh", ".tsv",
-                               ".sig", ".proof", ".public", "lake-manifest.json",
+                               ".sig", ".proof", ".public", ".batch", ".patch", "lake-manifest.json",
                                "lean-toolchain", "rust-toolchain", "full.sha256"))
                 or "/.cargo/" in file)
     return {f: sha(ROOT / f) for f in sorted(set(paths)) if f and relevant(f)}
@@ -98,6 +100,41 @@ def packages(project: Path, *, verify: bool = True) -> dict[str, str]:
     return pins
 
 
+def patched_tree(upstream: Path, base: dict) -> str:
+    """Recreate the leanVM patch stack in an isolated index and object store.
+
+    The comparison uses the working tree seen by Cargo. The developer's
+    own index, objects and unstaged changes are left untouched.
+    """
+    rev = base["leanvm"]
+    patches = base["leanvm_patches"]
+    if not (upstream / ".git").is_dir() or git(upstream, "rev-parse", "HEAD") != rev:
+        raise ValueError("Expected pinned leanVM checkout. Run engine/setup.sh first")
+    if not patches or not all(re.fullmatch("[a-z0-9-]+", name) for name in patches):
+        raise ValueError("Invalid leanVM patch sequence")
+    objects = git(upstream, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    with tempfile.TemporaryDirectory(prefix="blincs-check-patches-") as temp:
+        d = Path(temp)
+        (d / "objects").mkdir()
+        env = dict(os.environ, GIT_INDEX_FILE=str(d / "index"),
+                   GIT_OBJECT_DIRECTORY=str(d / "objects"),
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+
+        def run(*args: str) -> str:
+            return subprocess.check_output(["git", *args], cwd=upstream,
+                                           env=env, text=True).rstrip()
+
+        run("read-tree", rev)
+        for name in patches:
+            run("apply", "--cached", "../" + name + ".patch")
+        tree = run("write-tree")
+        if tree != base["leanvm_patched_tree"]:
+            raise ValueError("Regenerated leanVM patches differ from the baseline")
+        if run("diff", "--name-only") or run("ls-files", "--others", "--exclude-standard"):
+            raise ValueError("Local leanVM checkout differs from the exact patched sources")
+        return tree
+
+
 def locks(*, verify: bool = True) -> dict:
     f, r = packages(FORMAL, verify=verify), packages(PILOT, verify=verify)
     for name in f.keys() & r.keys():
@@ -110,7 +147,11 @@ def locks(*, verify: bool = True) -> dict:
             or f["Clean"] != base["clean"] or f["mathlib"] != base["mathlib"]
             or r["aeneas"] != profile["pins"]["aeneas"]):
         raise ValueError("Inconsistent target or upstream pin")
+    engine = ROOT / "engine"
     return {"lean": lean, "formal": f, "pilot": r,
+            "leanvm": base["leanvm"], "patchedTree": patched_tree(engine / "upstream", base),
+            "rustc": subprocess.check_output(["rustc", "--version"], cwd=engine, text=True).strip(),
+            "cargo": subprocess.check_output(["cargo", "--version"], cwd=engine, text=True).strip(),
             "formalManifest": sha(FORMAL / "lake-manifest.json"),
             "pilotManifest": sha(PILOT / "lake-manifest.json")}
 
@@ -177,6 +218,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
     for test in AGREEMENT:
         exact(logs["formal"], "test " + re.escape(test) + r" \.\.\. ok")
     exact(logs["formal"], r"Checked 1,122 signature compressions and 16 corrupted rows against Lean")
+    exact(logs["formal"], r"Matched 1,122 ordered requests and responses from two signed Lean plans")
     exact(logs["formal"], r"Checked all 11,905 columns of the Rust BLAKE3 wire matrix against Lean")
     exact(logs["formal"], r"BLINCS-128 verification domains, WOTS-MT, transcripts .+ passed")
     exact(logs["formal"], r"BLINCS-128 signing domains, leaves, vote disclosures and sampled paths matched")
@@ -186,6 +228,7 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
                                     "(145 exact offsets, 183 rejections)."))
     raw = list(map(int, exact(logs["application"], r"Raw witnesses\. Lean and Rust agree on (\d+) decisions "
                                                    r"\((\d+) accepted, (\d+) rejected\)\.")))
+    exact(logs["application"], re.escape("The disclosed Lean plan matched direct verification on 28 decoded small witnesses."))
     if full:
         exact(logs["application"], re.escape("Verified both 1,024-signature witnesses h10 and h11 against the pinned digests."))
     if raw != ([35, 7, 28] if full else [33, 5, 28]):
@@ -204,9 +247,9 @@ def receipt(work: Path, index: Index, revision: str, *, full: bool = True) -> di
             "pins": state["pins"], "inputs": digest("inputs", state["inputs"]),
             "axioms": sorted(STANDARD), "fresh": "Replay", "formal": formal,
             "pilot": pilot, "joint": joint, "extraction": extraction,
-            "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122,
+            "agreement": list(AGREEMENT), "rosterTests": 6, "compressions": 1122, "orderedCalls": 1122,
             "corrupted": 16, "wires": 11905, "admission": [328, 145, 183],
-            "raw": raw, "full": full, "inventory": digest("inventory", [
+            "raw": raw, "traced": 28, "full": full, "inventory": digest("inventory", [
                 [k, v["module"], v["sha256"], v["proofSha256"], sorted(v["axioms"])]
                 for k, v in sorted(index.items())])}
 

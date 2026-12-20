@@ -56,6 +56,13 @@ import SignatureChains
 import SignatureSigning
 import SignatureCorrectness
 import FlatExistence
+import RosterCommitment
+import SignedQuorum
+import FlatAuthority
+import HashTranscript
+import ApplicationTrace
+import SignatureTrace
+import FlatTrace
 
 open Lean
 
@@ -92,7 +99,14 @@ run_cmd do
     `SignatureChains,
     `SignatureSigning,
     `SignatureCorrectness,
-    `FlatExistence]
+    `FlatExistence,
+    `RosterCommitment,
+    `SignedQuorum,
+    `FlatAuthority,
+    `HashTranscript,
+    `ApplicationTrace,
+    `SignatureTrace,
+    `FlatTrace]
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let mut count : Nat := 0
   for mod in modules do

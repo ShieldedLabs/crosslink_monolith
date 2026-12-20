@@ -31,6 +31,13 @@ defaultTargets = [
   "SignatureSigning",
   "SignatureCorrectness",
   "FlatExistence",
+  "RosterCommitment",
+  "SignedQuorum",
+  "FlatAuthority",
+  "HashTranscript",
+  "ApplicationTrace",
+  "SignatureTrace",
+  "FlatTrace",
 ]
 
 [leanOptions]
@@ -242,3 +249,24 @@ name = "FlatExistence"
 [[lean_exe]]
 name = "checkSigningVectors"
 root = "SigningVectors"
+
+[[lean_lib]]
+name = "RosterCommitment"
+
+[[lean_lib]]
+name = "SignedQuorum"
+
+[[lean_lib]]
+name = "FlatAuthority"
+
+[[lean_lib]]
+name = "HashTranscript"
+
+[[lean_lib]]
+name = "ApplicationTrace"
+
+[[lean_lib]]
+name = "SignatureTrace"
+
+[[lean_lib]]
+name = "FlatTrace"

@@ -1,12 +1,14 @@
 """Small deterministic tests of coverage, evidence and review invalidation."""
 from copy import deepcopy
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 from .__main__ import check, delta, write
 from .build import catalog, modules, packets
 from .core import closure
+from .capture import patched_tree
 
 # Synthetic inputs only. These examples are never published by the driver.
 SRC = "3" * 40
@@ -185,6 +187,13 @@ class Register(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Full signed fixtures"):
                 write(*self.report(), root)
 
+    def test_build_tool_change(self):
+        before = self.status()
+        self.checked["pins"]["rustc"] = "different test compiler"
+        after = self.status()
+        self.assertEqual(before["meaningHash"], after["meaningHash"])
+        self.assertNotEqual(before["evidenceHash"], after["evidenceHash"])
+
     def test_hiding_an_open_goal(self):
         self.packet["roots"] = ["strict"]
         with self.assertRaisesRegex(ValueError, "Status disagrees"):
@@ -192,6 +201,40 @@ class Register(unittest.TestCase):
         self.packet["formal"] = "open"
         with self.assertRaisesRegex(ValueError, "Open end-to-end"):
             self.status()
+
+
+class PatchedCheckout(unittest.TestCase):
+    def test_exact_patch_stack_and_working_source(self):
+        with tempfile.TemporaryDirectory() as name:
+            upstream = Path(name) / "upstream"
+            upstream.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=upstream, text=True).strip()
+
+            git("init", "--quiet")
+            code = upstream / "file.rs"
+            code.write_text("old\n")
+            git("add", "file.rs")
+            git("-c", "user.name=Test", "-c", "user.email=review@example.org",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test")
+            code.write_text("patched\n")
+            (upstream.parent / "model.patch").write_text(git("diff") + "\n")
+            git("add", "file.rs")
+            tree = git("write-tree")
+            base = {"leanvm": git("rev-parse", "HEAD"), "leanvm_patches": ["model"],
+                    "leanvm_patched_tree": tree}
+            self.assertEqual(tree, patched_tree(upstream, base))
+            self.assertEqual(tree, git("write-tree"))
+            with self.assertRaisesRegex(ValueError, "Regenerated"):
+                patched_tree(upstream, dict(base, leanvm_patched_tree="0" * 40))
+            code.write_text("other\n")
+            with self.assertRaisesRegex(ValueError, "Local leanVM"):
+                patched_tree(upstream, base)
+            code.write_text("patched\n")
+            (upstream / "extra.rs").write_text("unapproved\n")
+            with self.assertRaisesRegex(ValueError, "Local leanVM"):
+                patched_tree(upstream, base)
 
 
 if __name__ == "__main__":

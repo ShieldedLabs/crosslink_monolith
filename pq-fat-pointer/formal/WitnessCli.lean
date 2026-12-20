@@ -1,4 +1,4 @@
-import FlatWitness
+import FlatTrace
 
 /-!
 Test adapter for the pinned Rust fixture files, never the certificate verifier.
@@ -44,24 +44,30 @@ private def parse (s : Statement) (data : ByteArray) : Option (Witness s) := do
     return ⟨fun i => (row i).member, fun i => (row i).signature⟩
   else none
 
-private def testPair (statement batch : ByteArray) : Bool :=
-  match decodeStatement statement.toList with
-  | none => false
-  | some s =>
-    match parse s batch with
-    | none => false
-    | some w => checkWitness s w
+private def testPair (statement batch : ByteArray) (trace : Bool) : IO (Bool × Bool) := do
+  let some s := decodeStatement statement.toList | return (false, false)
+  let some w := parse s batch | return (false, false)
+  let valid := checkWitness s w
+  -- Exercise the independent compression plan on small decoded cases.
+  -- Both full fixtures still run every raw signature verification.
+  if trace && s.seats.val ≤ 8 then
+    if (FlatTrace.program s w).eval != valid then
+      throw (IO.userError "disclosed computation disagrees with direct verification")
+    return (valid, true)
+  return (valid, false)
 
-private def runPairs : List String → IO Unit
+private def runPairs (trace : Bool) : List String → IO Unit
   | statement :: batch :: rest => do
-    let valid := testPair (← IO.FS.readBinFile statement) (← IO.FS.readBinFile batch)
-    IO.println (if valid then "accept" else "reject")
-    runPairs rest
+    let (valid, traced) ← testPair (← IO.FS.readBinFile statement) (← IO.FS.readBinFile batch) trace
+    IO.println ((if valid then "accept" else "reject") ++ (if traced then " traced" else ""))
+    runPairs trace rest
   | _ => pure ()
 
 def main (args : List String) : IO UInt32 := do
+  let trace := args.head? == some "--trace"
+  let args := if trace then args.drop 1 else args
   if args.isEmpty || args.length % 2 != 0 then
-    IO.eprintln "usage: lean --run WitnessCli.lean STATEMENT BATCH [STATEMENT BATCH ...]"
+    IO.eprintln "usage: lean --run WitnessCli.lean [--trace] STATEMENT BATCH [STATEMENT BATCH ...]"
     return 2
-  runPairs args
+  runPairs trace args
   return 0
