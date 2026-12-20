@@ -7,8 +7,7 @@ transcript, statement binding, grinding and Merkle authentication.
 The new format requires re-proving old certificates. The BLINCS-128
 signature scheme and signed vote remain unchanged.
 
-See the [v3 implementation and measured results](BLAKE3.md) for the paired
-benchmarks, the [formal scope](../formal/SECURITY.md) for assumptions and
+See the [paired full-size measurements](PROVING.md), the [v3 protocol](BLAKE3.md), the [formal scope](../formal/SECURITY.md) for assumptions and
 the [replay instructions](../formal/README.md) for the Lean/Rust checks.
 
 ```sh

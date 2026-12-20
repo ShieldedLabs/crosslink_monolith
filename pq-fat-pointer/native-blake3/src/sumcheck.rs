@@ -67,7 +67,12 @@ impl Reduction {
 // on 64 calls at a time and its largest intermediate stays packed.
 type Pair = [u64; 2];
 
+#[cfg(any(test, target_feature = "gfni"))]
+mod columns;
+
 struct PlaneSums {
+    #[cfg(any(test, target_feature = "gfni"))]
+    extra: Option<columns::Nibbles>,
     first: [F; 32],
     // Low, high and mixed products for the next interpolation. Round
     // two reuses the first four slots after round one has consumed them.
@@ -103,6 +108,19 @@ impl Bucket {
 // aligned buckets on AVX2.
 struct Histograms([[Bucket; 32]; 16]);
 
+#[inline(always)]
+fn quartet_products(x: u64, y: u64) -> (u64, u64) {
+    let adjacent = (x ^ (x >> 1)) & (y ^ (y >> 1));
+    let x = x ^ (x >> 2);
+    let y = y ^ (y >> 2);
+    let diagonal = x & y;
+    let mix = (x ^ (x >> 1)) & (y ^ (y >> 1));
+    let packed = (adjacent & 0x5555_5555_5555_5555)
+        | ((diagonal & 0x1111_1111_1111_1111) << 1)
+        | ((diagonal & 0x2222_2222_2222_2222) << 2);
+    (packed, mix)
+}
+
 impl Histograms {
     fn new() -> Self {
         Self([[Bucket::default(); 32]; 16])
@@ -110,14 +128,7 @@ impl Histograms {
 
     #[inline(always)]
     fn add(&mut self, x: u64, y: u64, w: F) {
-        let adjacent = (x ^ (x >> 1)) & (y ^ (y >> 1));
-        let x = x ^ (x >> 2);
-        let y = y ^ (y >> 2);
-        let diagonal = x & y;
-        let mix = (x ^ (x >> 1)) & (y ^ (y >> 1));
-        let packed = (adjacent & 0x5555_5555_5555_5555)
-            | ((diagonal & 0x1111_1111_1111_1111) << 1)
-            | ((diagonal & 0x2222_2222_2222_2222) << 2);
+        let (packed, mix) = quartet_products(x, y);
         // Unpack alternate nibbles into bytes to make room for bit 4.
         let low = (packed & 0x0f0f_0f0f_0f0f_0f0f) | ((mix & 0x0101_0101_0101_0101) << 4);
         let high = ((packed >> 4) & 0x0f0f_0f0f_0f0f_0f0f) | (mix & 0x1010_1010_1010_1010);
@@ -144,7 +155,12 @@ impl Histograms {
             first[2 * i + 1] = bits[2];
             products[i] = [bits[1], bits[3], bits[4]];
         }
-        PlaneSums { first, products }
+        PlaneSums {
+            first,
+            products,
+            #[cfg(any(test, target_feature = "gfni"))]
+            extra: None,
+        }
     }
 }
 
@@ -226,6 +242,8 @@ fn planes(
     weights: &[F],
     storage: &mut [&mut [Pair]],
 ) -> Vec<PlaneSums> {
+    #[cfg(any(test, target_feature = "gfni"))]
+    let folds = columns::prepare(weights, storage.len());
     storage
         .into_par_iter()
         .enumerate()
@@ -242,6 +260,10 @@ fn planes(
                 } else {
                     u64::MAX
                 };
+                #[cfg(any(test, target_feature = "gfni"))]
+                if let Some(f) = &folds {
+                    return columns::plane(bits, mask, pairs, f);
+                }
                 plane_sums(bits, mask, pairs, weights)
             },
         )
@@ -371,6 +393,11 @@ fn early_curvature(
             match prefix {
                 [] => dst.copy_from_slice(&column.first),
                 [_, _] => {
+                    #[cfg(any(test, target_feature = "gfni"))]
+                    if let Some(extra) = &column.extra {
+                        extra.evaluate(prefix[0], prefix[1], dst, &mut column.products);
+                        return;
+                    }
                     let products = products.as_ref().unwrap();
                     for (i, v) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                         let [p, q, a, b, c] =
@@ -652,9 +679,11 @@ fn dense_row_builder(
                 .for_each(column);
         } else {
             out[..USED_BITS]
-                .chunks_exact_mut(64)
+                .as_chunks_mut::<64>()
+                .0
+                .iter_mut()
                 .enumerate()
-                .for_each(column);
+                .for_each(|(i, dst)| column((i, dst)));
         }
         out[USED_BITS] = eq[..n].iter().copied().sum();
     }

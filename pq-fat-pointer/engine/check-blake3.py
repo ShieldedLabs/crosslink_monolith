@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Recheck the recorded 12-pair rollout decision. No prover or CI access needed."""
+"""Check the original rollout or a 12-pair comparison between two v3 builds."""
+import argparse
 import csv
 from decimal import Decimal
 from pathlib import Path
@@ -7,7 +8,6 @@ from statistics import median
 
 MEASUREMENTS = Path(__file__).resolve().parent / "measurements"
 ROOT = MEASUREMENTS / "blake3"
-BUILDS = ("mixed", "blake3")
 
 
 def require(condition, message):
@@ -20,17 +20,18 @@ def vectors(folder):
     return {file: digest for digest, file in map(str.split, lines)}
 
 
-def read(machine, workload, manifests):
-    file = ROOT / f"{machine}-{workload}.csv"
+def read(root, machine, workload, manifests):
+    builds = tuple(manifests)
+    file = root / f"{machine}-{workload}.csv"
     with file.open(newline="") as f:
         rows = list(csv.DictReader(f))
     require(len(rows) == 24, f"{file}: expected 12 complete pairs")
-    groups = {build: [] for build in BUILDS}
+    groups = {build: [] for build in builds}
     flat = workload == "flat"
     for idx, row in enumerate(rows):
         trial = idx // 2 + 1
         first = idx % 2 == 0
-        build = BUILDS[0 if first == (trial % 2 == 1) else 1]
+        build = builds[0 if first == (trial % 2 == 1) else 1]
         vote = ("10", "11", "11", "10")[(trial - 1) % 4] if flat else "10-11"
         proof = f"h{vote}.proof" if flat else "parent.proof"
         where = f"{file}:{idx+2}"
@@ -46,22 +47,33 @@ def read(machine, workload, manifests):
         for key in ["prove_s" if flat else "prove_ms", "process_us", "verify_ms",
                     "separate_verify_ms", "verify_process_us", "bytes"]:
             require(Decimal(row[key]) > 0, f"{where}: missing {key}")
+        if "reference" in builds:
+            expected = {"10": 445680, "11": 445264, "10-11": 462498}
+            require(int(row["bytes"]) == expected[vote], f"{where}: wrong proof size")
         groups[build].append(row)
     return groups
 
 
 def main():
-    manifests = {"mixed": vectors(MEASUREMENTS / "arm64"), "blake3": vectors(ROOT)}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paired", type=Path, metavar="DIR",
+                        help="check two v3 builds against the same proof digests and report medians")
+    args = parser.parse_args()
+    root = args.paired or ROOT
+    baseline = "reference" if args.paired else "mixed"
+    manifests = {baseline: vectors(ROOT if args.paired else MEASUREMENTS / "arm64"),
+                 "blake3": vectors(ROOT)}
+    builds = tuple(manifests)
     for h in [10, 11]:
         for ext in ["public", "batch"]:
             name = f"h{h}.{ext}"
-            require(manifests["mixed"][name] == manifests["blake3"][name], f"different {name}")
+            require(manifests[baseline][name] == manifests["blake3"][name], f"different {name}")
     passed = True
     sizes = {}
-    for machine in ["x64", "m4"]:
+    for machine in ("x64", "m4"):
         for kind, cutoff in [("flat", Decimal(".95")), ("merge", Decimal(1))]:
             key = "prove_s" if kind == "flat" else "prove_ms"
-            groups = read(machine, kind, manifests)
+            groups = read(root, machine, kind, manifests)
             times = {}
             for build, rows in groups.items():
                 for r in rows:
@@ -73,11 +85,15 @@ def main():
                       "verify_ms", median(Decimal(r["separate_verify_ms"]) for r in rows),
                       "bytes", int(median(int(r["bytes"]) for r in rows)),
                       "peak_KiB", max(int(r["peak_kib"]) for r in rows))
-            before, after = (median(times[b]) for b in BUILDS)
-            wins = sum(t < u for t, u in zip(times["blake3"], times["mixed"], strict=True))
-            ok = after <= cutoff * before
-            passed &= ok
-            print(f"{'PASS' if ok else 'FAIL'}  time saved {100 * (1 - after / before):.2f}%"
+            before, after = (median(times[b]) for b in builds)
+            wins = sum(t < u for t, u in zip(times["blake3"], times[baseline], strict=True))
+            # The original release criteria are specific to the format transition.
+            status = ""
+            if not args.paired:
+                ok = after <= cutoff * before
+                passed &= ok
+                status = "PASS  " if ok else "FAIL  "
+            print(f"{status}time saved {100 * (1 - after / before):.2f}%"
                   f"  strictly faster in {wins}/12 pairs")
     if not passed:
         raise SystemExit("Qualification failed")
