@@ -45,6 +45,11 @@ TENDERLINK = {
         ("medium", "Four Zebra tally replays", "--node-only"),
         ("extensive", "Tenderlink engine replays and corruptions", "--engine-only"),
     ),
+    "TL-A001": (
+        ("fast", "Three-round agreement and fault boundaries", "--model-only"),
+        ("medium", "Three-engine signing histories and five counterexamples", "--engine-only"),
+        ("extensive", "Lean replay of signed choices and seven invalid histories", "--lean-only"),
+    ),
     "TL-L001": (
         ("fast", "Catch-up under fair service", "--model-only"),
         ("medium", "Two guided endpoints under loss and delay", "--engine-only"),
@@ -73,11 +78,16 @@ def node_binary():
 
 def needs_cargo(tier, property_id):
     if property_id in TENDERLINK:
-        return any(tier in ("all", t) and flag in ("--engine-only", "--node-only")
+        return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only")
                    for t, _, flag in TENDERLINK[property_id])
     if FORK_RULES.get(property_id) in ("S1", "S2", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
+
+
+def needs_lean(tier, property_id):
+    return any(tier in ("all", t) and flag == "--lean-only"
+               for t, _, flag in TENDERLINK.get(property_id, ()))
 
 
 def prerequisites(tier, property_id="NET-S001"):
@@ -92,6 +102,8 @@ def prerequisites(tier, property_id="NET-S001"):
     needs_rust = needs_cargo(tier, property_id)
     if needs_rust:
         required.update(cargo="Rust toolchain", rustc="Rust compiler")
+    if needs_lean(tier, property_id):
+        required["lean"] = "Lean 4, tested with 4.35.0"
     # Windows has no network namespace: there the two nodes run on the host network.
     if regtest and sys.platform != "win32":
         if sys.platform != "linux":
@@ -125,6 +137,8 @@ def prerequisites(tier, property_id="NET-S001"):
 
     probe(["git", "rev-parse", "--verify", "HEAD"])
     probe(["tlc", "-help"])
+    if "lean" in required:
+        probe(["lean", "--version"], ROOT / "tenderlink/formal")
     if not needs_rust:
         return errors
     probe(["cargo", "--version"])
@@ -134,7 +148,7 @@ def prerequisites(tier, property_id="NET-S001"):
     if property_id in TENDERLINK:
         probe(["cargo", "--version"], ROOT / "tenderlink")
         probe(["rustc", "--version"], ROOT / "tenderlink")
-    if not seed and tier == "extensive" and property_id not in TENDERLINK:
+    if property_id == "TL-A001" or (not seed and tier == "extensive" and property_id not in TENDERLINK):
         return errors
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
@@ -317,6 +331,10 @@ def configured_checks(config):
     return names
 
 
+def references(text, symbol):
+    return list(re.finditer(r"\b(?:fn|def|theorem)\s+" + re.escape(symbol) + r"\b", text))
+
+
 def review_evidence(entry, claim):
     cid = claim["id"]
     for ref in claim.get("inspect", []):
@@ -325,8 +343,7 @@ def review_evidence(entry, claim):
             raise ValueError(f"{cid} unknown artifact: {artifact}")
         path = ROOT / entry["artifacts"][artifact]
         if symbol:
-            matches = re.findall(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
-                                 path.read_text(encoding="utf-8"))
+            matches = references(path.read_text(encoding="utf-8"), symbol)
             if len(matches) != 1:
                 raise ValueError(f"{cid} missing function or ambiguous definition: {ref}")
 
@@ -447,7 +464,9 @@ def version(*cmd):
 
 def fingerprint():
     # HEAD alone does not identify an uncommitted worktree.
-    targets = ["formal", "tenderlink/src", "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
+    targets = ["formal", "tenderlink/src", "tenderlink/tests", "tenderlink/formal/*.lean",
+               "tenderlink/formal/check_lean.py",
+               "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
                "librustzcash/zcash_primitives/src/bft.rs",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
                "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
@@ -473,6 +492,8 @@ def execute(tier, property_id="NET-S001"):
                   cargo=version("cargo", "--version") if needs_cargo(tier, property_id) else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
+    if needs_lean(tier, property_id):
+        report["lean"] = version("lean", "--version")
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",

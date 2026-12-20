@@ -2337,15 +2337,138 @@ inspect = ["Checks#endpoints", "Runtime tests#guided_round_catchup_across_reques
 "Runtime tests" = "tenderlink/src/d28/runtime/catchup.rs"
 "Core" = "tenderlink/src/d28/core.rs"
 
-# Candidates await integration here. Origin describes the idea, not its proof status.
-
-[[candidate]]
-id = "P-001"
+[[property]]
+id = "TL-A001"
+title = "Agreement at one height"
 category = "Safety"
-title = "Agreement"
 origin = "Tenderlink"
-requirement = "Honest nodes deciding at one height agree on the block across rounds."
-source = "tenderlink/formal/UNBOUNDED.md"
+directory = "formal/consensus/agreement"
+depends_on = ["TL3", "TL4", "TL7", "TL8", "TL12"]
+requirement = """
+At one BFT height, any two decision certificates name the same block, even across
+rounds. Every correct node decides only that block. After a decision certificate,
+a quorum of prevotes in the same or any higher round must support that block."""
+assumptions = [
+    "All nodes use the same weighted roster at this height. Faulty signers control at most one third of the weight. Quorums require strictly more than two thirds.",
+    "Authentication binds each signature to its seat, height, round, phase and value. A correct signer keeps its voting history.",
+    "The capture contains all correct signers in execution order. Faulty seats may vote for every value.",
+]
+proof = """
+The Lean kernel derives agreement for arbitrary rounds. A checked translation takes
+each accepted log event to a kernel step. Every output requires a precommit quorum
+at that point. Separately, TLC checks bounded rounds and the possible certificates
+in complete engine histories. A polka is a quorum of prevotes for a non-nil value."""
+limitation = """
+Lean proves a theorem about the decoded input. Humans still need to review the
+probes and decoder. The two engine schedules omit crashes and use a scripted proposer.
+No claim about availability, host validity or consistency across roster changes."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Agreement.tla"
+statements = ["SameDecision", "OutputsAgree", "UniquePolka", "DecisionHasPolka", "LockBarrier"]
+definitions = ["PossibleCertificates"]
+
+[property.correspondence.model]
+title = "Three rounds with a faulty seat"
+origin = "Tenderlink"
+model = "Rounds.tla"
+configs = ["Baseline.cfg", "Overlap.cfg", "Equality.cfg", "Excess.cfg", "Forget.cfg", "Unbacked.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C01"
+kind = "behaviour"
+invariant = "Unique"
+claim = "Two prevote quorums in the same round must support the same block."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C02"
+kind = "behaviour"
+invariant = "Backed"
+claim = "A precommit quorum needs a prevote quorum in the same round."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C03"
+kind = "behaviour"
+invariant = "Consistent"
+claim = "All decision certificates at this height must agree."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C04"
+kind = "behaviour"
+invariant = "Barrier"
+claim = "A certificate rules out a later conflicting polka, even before a node sees the certificate."
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Three correct engines and one faulty proposer"
+origin = "Existing code"
+model = "AgreementReplay.tla"
+configs = ["Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C05"
+kind = "behaviour"
+invariant = "ObservedUnique"
+claim = "Reconstruct possible polkas from actual signatures and all possible faulty votes."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C06"
+kind = "behaviour"
+invariant = "ObservedBacked"
+claim = "Check the backing polka even for a possible certificate that no one assembled."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C07"
+kind = "behaviour"
+invariant = "ObservedConsistent"
+claim = "Compare the round-0 and round-1 certificates from different groups of signers."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C08"
+kind = "behaviour"
+invariant = "ObservedBarrier"
+claim = "Try a late quorum for a conflicting value when only one signer was locked."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C09"
+kind = "behaviour"
+invariant = "ObservedOutputs"
+claim = "Every handoff names a possible decision and agrees with the others."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C10"
+kind = "manual"
+claim = """
+Compare the TLA+ predicates to the Lean statements. Review how the probe and decoder
+preserve order, signer identity, rounds, lock justifications and decision certificates.
+The extensive tier checks both the general theorem and the two concrete logs."""
+inspect = ["Probe#observe_signed", "Probe#observe_decision", "Choices#project",
+           "Decoder#execution", "Decoder#example", "Proof#enabled_step", "Proof#run_ok",
+           "Proof#signed_agreement", "Kernel#weighted_agreement", "Kernel#lockBarrier",
+           "Engine tests#replacement_and_two_decision_rounds",
+           "Engine tests#later_certificate_unlocks_a_conflicting_prevote"]
+
+[property.artifacts]
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/agreement/check.py"
+"Decoder" = "formal/consensus/agreement/history.py"
+"Choices" = "formal/consensus/choices/replay.py"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine tests" = "tenderlink/src/d28/tests/agreement.rs"
+"Proof" = "tenderlink/formal/signed_replay.lean"
+"Kernel" = "tenderlink/formal/unbounded_protocol.lean"
+"Weighted quorums" = "tenderlink/formal/unbounded.lean"
+"Lean runner" = "tenderlink/formal/check_lean.py"
+
+# Candidates await integration here. Origin describes the idea, not its proof status.
 
 [[candidate]]
 id = "P-002"
@@ -2520,14 +2643,6 @@ requirement = "An honest key chooses once per height, round and vote type, inclu
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-029"
-category = "Voting"
-title = "Polka uniqueness"
-origin = "Tenderlink"
-requirement = "At most one block has a prevote quorum per height and round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-032"
 category = "Voting"
 title = "Lock provenance"
@@ -2549,22 +2664,6 @@ category = "Voting"
 title = "Round change"
 origin = "Tenderlink"
 requirement = "Advancing rounds preserves locks, valid evidence and pending decisions."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-037"
-category = "Decisions"
-title = "Certificate agreement"
-origin = "Tenderlink"
-requirement = "Certificates at the same height agree even across rounds."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-038"
-category = "Decisions"
-title = "Lock barrier"
-origin = "Tenderlink"
-requirement = "Once a block is certified, later polkas cannot conflict with it."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]

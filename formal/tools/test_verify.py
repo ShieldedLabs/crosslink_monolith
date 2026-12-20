@@ -106,6 +106,13 @@ class FinalityTests(unittest.TestCase):
         self.assertIn(self.assumptions["IncumbentOnTie"], f2["assumptions"])
         self.assertEqual(set(f2["human_review"]["lines"]), {"Contains", "BestChain"})
 
+    def test_proof_tools_by_tier(self):
+        for tier in ("fast", "medium", "extensive", "all"):
+            self.assertEqual(verify.needs_lean(tier, "TL-A001"), tier in ("extensive", "all"))
+            self.assertEqual(verify.needs_cargo(tier, "TL-A001"), tier != "fast")
+            self.assertFalse(verify.needs_lean(tier, "TL-S004"))
+        self.assertEqual(len(verify.references("theorem x : P := by\n  decide\n", "x")), 1)
+
     def test_bft_dependencies(self):
         derived = self.entries["B2"]["rule"]
         self.assertEqual(derived["kind"], "derived_invariant")

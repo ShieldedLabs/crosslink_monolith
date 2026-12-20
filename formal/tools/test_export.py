@@ -32,7 +32,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(set(rules["B4"]["used_by"]), {"L1", "B3", "B2"})
         self.assertEqual(set(rules["B4"]["rerun"]), {
             "B4", "L1", "B3", "B2", "F1", "L2", "FC-S006", "R1", "L4", "C2", "C3", "S1", "S2",
-            "TL2", "TL3", "TL4", "TL7", "TL8", "TL11", "TL12", "TL-L001",
+            "TL2", "TL3", "TL4", "TL7", "TL8", "TL11", "TL12", "TL-L001", "TL-A001",
         })
         self.assertEqual(rules["B2"]["rerun"], ["B2", "R1"])
         for name, rule in rules.items():
@@ -40,6 +40,7 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(rerun[0], name)
             self.assertEqual(rerun, [key for key in data["order"] if key in rerun])
         self.assertEqual(rules["FC-S006"]["depends_on"], ["F2", "L1"])
+        self.assertIn("TL-A001", rules["TL4"]["rerun"])
         for rule in (p["rule"] for p in data["entries"] if "rule" in p):
             self.assertEqual(rule["source"]["title"], "Rule " + rule["id"].removeprefix("TL"))
             if rule["source"]["url"]:

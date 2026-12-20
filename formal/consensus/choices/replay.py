@@ -30,7 +30,8 @@ def weights(text):
     return [v // unit for v in values]
 
 
-def project(text):
+def project(text, *, history=None):
+    """Optionally retain the ordered changes and their matched outputs across engines."""
     if not text.startswith("Choice 1\n") or not text.endswith("\n"):
         raise ValueError("missing Choice 1 header or truncated record")
     ids, proofs = {}, {}
@@ -89,6 +90,10 @@ def project(text):
         w = weights(powers)
         require(me <= len(w), "signer outside roster")
         require(step != "Decided" and r >= current, "change after decision or regression")
+        if history is not None:
+            history.append(dict(height=height, weights=w, me=me, table=votes(counted),
+                                start=(current, step, before, old[4], old[6]),
+                                end=(r, next_step, after, new[4], new[6])))
         if r > current or (step == "PreRound" and next_step == "Propose"):
             proofs.pop((height, me), None)
             require(next_step == "Propose" and old[:4] == new[:4]
@@ -140,6 +145,8 @@ def project(text):
                     else:
                         pv["proof"] = proofs.get((height, me), {}).get(
                             key, dict(phase="V", round=0, value=0, votes=[]))
+                    if history is not None and p["justified"]:
+                        history[-1].update(prior=p["prior"], proof=pv["proof"]["votes"])
                 result[3 if p["fresh"] else 4].append(pv)
         elif issued == [5] and chosen["value"] == 0:
             result[8].append(dict(row, after=after, counted=votes(counted), expired=times[2] == 0))
@@ -148,6 +155,8 @@ def project(text):
             require(p == proposal(slot) and p["round"] == r and next_step == "Precommit",
                     "valid certificate does not belong to the active proposal")
             prior_vote = vote(old[4])["value"] if me else 0
+            if history is not None:
+                history[-1]["proof"] = cert["votes"]
             result[7].append(dict(row, p=p, cert=cert, counted=votes(counted), after=after,
                                   yes=yes, prevote=prior_vote))
         elif approval is not None:
@@ -183,9 +192,14 @@ def project(text):
             elif action == "Change":
                 change(fields)
                 approval = None
+            elif action == "Signed" and history is not None:
+                history[-1]["signed"] = vote(fields[0])
             elif action == "Decide":
                 powers, pending = fields
                 p, cert = package(pending)
+                if history is not None:
+                    history[-1].update(output=dict(round=p["round"], value=p["value"]),
+                                       proof=cert["votes"])
                 result[12].append(dict(height=height, weights=weights(powers), p=p, cert=cert))
         except (IndexError, ValueError) as e:
             raise ValueError(f"Choice line {line}: {e}") from e

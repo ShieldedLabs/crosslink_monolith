@@ -7,6 +7,7 @@ L1–L4, B1–B4, R1, C1–C4 and S1–S2. [Voting](consensus/spec/Voting.tla)
 covers Rule 11 of the Bounded Tendermint draft and its vote-counting rules.
 [Choices](consensus/spec/Choices.tla) covers the safety conditions for proposals,
 prevotes, precommits, locks and decisions under Rules 2–4, 7–8 and 12.
+[Agreement](consensus/spec/Agreement.tla) compares decisions across rounds at one height.
 The hierarchy prefixes that draft's rule numbers with `TL`.
 List the migrated rules, assumptions and review operators in dependency order without
 starting TLC or building a node.
@@ -142,7 +143,7 @@ FC-S014 and FC-S015 check C1 and C4 in opposite directions.
 FC-S016 checks C3 across two node histories. FC-S017 checks C2 by comparing the same
 tip change on two nodes holding different TFCs. FC-S018 checks S1 block status against fin.
 FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
-The Tenderlink safety suite IDs end in the corresponding rule number.
+The TL-S suite IDs end in the corresponding rule number.
 TL-S011 checks Rule 11 and the resulting vote table. TL-L001 checks
 [catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
 Run them independently so a failure of one rule leaves the other results visible.
@@ -174,6 +175,7 @@ python3 -B formal/tools/verify.py --property TL-S007 --strict
 python3 -B formal/tools/verify.py --property TL-S008 --strict
 python3 -B formal/tools/verify.py --property TL-S011 --strict
 python3 -B formal/tools/verify.py --property TL-S012 --strict
+python3 -B formal/tools/verify.py --property TL-A001 --strict
 python3 -B formal/tools/verify.py --property TL-L001 --strict
 python3 -B formal/tools/export.py --open --all-reports
 ```
@@ -192,6 +194,8 @@ and L1 also requires Rust. Medium and full fork choice runs and all NET-S001 run
 Cargo, rustc and IPv6 UDP loopback. Cargo resolves build dependencies during the run.
 Tenderlink uses the same prerequisites for its Rust checks. Set `TENDERLINK_TARGET_DIR`
 to give its standalone engine tests a separate Cargo target directory.
+TL-A001 uses in-memory engines. Its extensive tier also requires Lean 4 on the PATH.
+With elan, select the tested version with `ELAN_TOOLCHAIN=leanprover/lean4:v4.35.0`.
 
 On Linux, the NET-S001 medium and full runs also require rootless user and network namespaces,
 `ip` and `unshare`, and the two-node test runs only in an isolated network namespace. On
@@ -219,7 +223,17 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | --- | --- | --- | --- |
 | TL-S002–004, TL-S007–008, TL-S012 | Independent choices | Zebra scenarios | Engine replay and corruptions |
 | TL-S011 | Weighted jump and equivocation models | Four Zebra tally replays | Engine frames and six corruptions |
+| TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
+
+TL-A001 uses three correct engines in one process, with a fourth seat free to
+equivocate. It matches counted votes to earlier signatures, then checks the local
+choices and the possible quorums across engines. The [Lean replay theorem](../tenderlink/formal/signed_replay.lean)
+shows that accepted histories satisfy [weighted agreement](../tenderlink/formal/unbounded_protocol.lean).
+The decoder and capture completeness remain review obligations. For a single height with
+all correct engines recorded in order and only seat 0 scripted, run
+`python3 -B formal/consensus/agreement/check.py --replay /path/to/trace --faulty 0`.
+An isolated node capture cannot supply the other signers' histories.
 
 TL-L001 checks both a direct jump and entry through the previous round's precommit
 timer. Inspect the fairness clauses in [Pull.tla](consensus/catchup/Pull.tla).

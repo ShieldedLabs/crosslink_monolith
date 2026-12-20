@@ -4,7 +4,6 @@ import argparse
 from functools import cache
 import json
 from pathlib import Path
-import re
 import subprocess
 import tomllib
 from urllib.parse import quote
@@ -35,8 +34,7 @@ class Sources:
         text, pinned = self.read(path)
         url = self.base + quote(path)
         if symbol:
-            hits = list(re.finditer(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
-                                    text))
+            hits = verify.references(text, symbol)
             if len(hits) != 1:
                 raise ValueError(f"Expected one definition of {path}#{symbol}")
             url += f"#L{text.count(chr(10), 0, hits[0].start()) + 1}"
