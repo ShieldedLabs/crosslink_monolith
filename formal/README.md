@@ -236,12 +236,9 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 
-**Rule 6 has a counterexample.** The extensive tier of TL-S006 fails on a complete
-proposal whose first validation is still running at expiry. The literal draft requires
-a nil prevote. The engine can wait for an answer and prevote the value. See
-[the two default-clock schedules](../tenderlink/src/d28/tests/rounds.rs) and
-[the existing timing argument](../tenderlink/D28-PROOF.md). Keep this failure visible
-until the draft and implementation agree.
+TL-S006 exercises [both deadlines](../tenderlink/src/d28/tests/rounds.rs) with a
+complete proposal awaiting its first validation. Expiry requires a nil prevote even
+if the host approves one millisecond later. See [the timing argument](../tenderlink/D28-PROOF.md).
 
 To replay one uninterrupted engine, set `ROUND_TRACE` to an unused file and run
 `python3 -B formal/consensus/rounds/check.py --replay /path/to/trace`.

@@ -3695,22 +3695,12 @@ mod tests {
         assert!(phases.host_poll.wall_ns >= phases.core_host_completion.wall_ns);
     }
 
-    #[test]
-    fn one_validity_request_is_out_and_a_stale_answer_only_frees_the_channel() {
+    fn blocked_validator() -> (
+        HostCallbacks,
+        std::sync::mpsc::Sender<()>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}, mpsc};
-        let (config, key) = fixture();
-        let c = config
-            .chain_config(&config.initial_roster, config.vote_namespace)
-            .unwrap()
-            .unwrap();
-        let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
-        let mut events = Events::default();
-        engine.set_emission(Emission::Guided);
-        engine.init(&c, 1, 0, &mut events).unwrap();
-        let packet = decision_packet(&c, &body(1), config.limits());
-        wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
-            engine.receive(frame, None, &mut events).unwrap()
-        });
         // Each check blocks the validator thread until the test releases it.
         let (release, gate) = mpsc::channel::<()>();
         let gate = Mutex::new(gate);
@@ -3729,6 +3719,58 @@ mod tests {
             votes_for: VotesFor::default(),
             access: AccessD28::default(),
         };
+        (host, release, calls)
+    }
+
+    #[test]
+    fn blocked_validator_cannot_extend_the_prevote_deadline() {
+        let (config, key) = fixture();
+        let c = config.chain_config(&config.initial_roster, config.vote_namespace).unwrap().unwrap();
+        let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
+        let mut events = Events::default();
+        engine.set_emission(Emission::Guided);
+        engine.init(&c, 1, 0, &mut events).unwrap();
+        let deadline = config.timeouts.propose;
+        engine.elapse_coalesced(deadline - 1, &mut events).unwrap();
+        let packet = decision_packet(&c, &body(1), config.limits());
+        wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
+            // Deliver just the proposal, without the decision certificate.
+            let proposal = Frame { message: Message::Ordinary, groups: &[], ..frame };
+            engine.receive(proposal, None, &mut events).unwrap()
+        });
+        let (host, release, _) = blocked_validator();
+        let mut work = HostWork::default();
+        work.schedule(&mut engine, &host, &mut events, deadline - 1, &config).unwrap();
+        assert!(work.asker.asked.is_some());
+        assert!(engine.own_current(VoteKind::Prevote).is_none());
+        engine.elapse_coalesced(1, &mut events).unwrap();
+        assert_eq!(engine.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        assert!(!work.asker.port.as_ref().unwrap().is_free());
+        release.send(()).unwrap();
+        await_validator(&work);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(work.poll(&mut engine, &mut events, deadline, &config, &host)).unwrap();
+        assert!(work.asker.asked.is_none());
+        assert_eq!(engine.own_current(VoteKind::Prevote).unwrap().content.id, None);
+    }
+
+    #[test]
+    fn one_validity_request_is_out_and_a_stale_answer_only_frees_the_channel() {
+        use std::sync::atomic::Ordering;
+        let (config, key) = fixture();
+        let c = config
+            .chain_config(&config.initial_roster, config.vote_namespace)
+            .unwrap()
+            .unwrap();
+        let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
+        let mut events = Events::default();
+        engine.set_emission(Emission::Guided);
+        engine.init(&c, 1, 0, &mut events).unwrap();
+        let packet = decision_packet(&c, &body(1), config.limits());
+        wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
+            engine.receive(frame, None, &mut events).unwrap()
+        });
+        let (host, release, calls) = blocked_validator();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let mut work = HostWork::default();
         work.schedule(&mut engine, &host, &mut events, 0, &config).unwrap();

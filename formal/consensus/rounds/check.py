@@ -147,25 +147,13 @@ def imports():
 
 
 def unanswered():
-    """A real signed output is never an expected-failure mutation."""
+    """Check both deadlines with a complete body awaiting its first answer."""
     capture = engine_capture(["default_timer_with_unanswered_install"], "ROUND_TRACE")
     rows = project(capture["ROUND_TRACE"])[6]
-    violations = []
     for i, timer in enumerate(("propose", "prevote")):
-        due = [a for a in rows if expired(a,i)]
-        require(due, f"missing {timer} expiry")
-        # Stable polls can repeat. Preserve the wait and the subsequent vote.
-        for item in {(a["cast"],a["vote"]):a for a in due}.values():
-            result = run(6, [item])
-            if result.returncode:
-                if result.returncode != 12 or "Invariant ObservedTL6 is violated" not in result.stdout:
-                    raise SystemExit(result.stdout)
-                outcome = "signed a value" if item["cast"] else "still waiting"
-                violations.append(f"{timer} timer at height {item['h']}, round {item['r']}: {outcome}")
-            else:
-                expect(result, f"Live engine at {timer} expiry", states=1)
-    if violations:
-        raise SystemExit("Rule 6 counterexample with pending host validation\n" + "\n".join(violations))
+        require(any(a["cast"] and a["hold"] and expired(a, i) and not expired(a, 1-i)
+                    for a in rows), f"missing isolated {timer} expiry with pending validation")
+    replay(6, rows, "First validation pending")
 
 
 def engines(rules):

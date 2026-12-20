@@ -40,10 +40,11 @@ Certificate(weights, phase, p, cert) ==
 Conflict(lock, p) == lock.value # 0 /\ lock.value # p.value
 
 VoteChoice(p, excluded, yes, expired, vote) ==
-    /\ p.value # 0 /\ ~p.checking
-    /\ IF ~p.valid \/ excluded THEN vote = 0
-       ELSE IF yes THEN vote = p.value
-       ELSE expired /\ vote = 0
+    /\ p.value # 0
+    /\ IF expired THEN vote = 0
+       ELSE IF p.checking THEN FALSE
+       ELSE IF ~p.valid \/ excluded THEN vote = 0
+       ELSE yes /\ vote = p.value
 
 FreshPrevote(p, lock, yes, expired, vote) ==
     /\ p.fresh
@@ -57,7 +58,7 @@ ReproposalPrevote(weights, p, proof, lock, yes, expired, vote) ==
     \* re-proposal waits for the certificate.
     /\ IF p.justified \/ ~p.valid
        THEN VoteChoice(p, Conflict(lock, p) /\ lock.round > p.prior, yes, expired, vote)
-       ELSE ~p.checking /\ expired /\ vote = 0
+       ELSE expired /\ vote = 0
 
 \* ## Rule 7. A quorum of prevotes can change both the valid value and the lock.
 \* During the prevote step, take the lock and precommit even if our own

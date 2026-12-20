@@ -48,11 +48,10 @@ fn default_timer_with_unanswered_install() {
         assert!(e.own_current(VoteKind::Prevote).is_none());
         e.elapse_coalesced(1, &mut out).unwrap();
         assert_eq!(e.d().timers[usize::from(early)].remaining, 0);
-        // The formal check adjudicates the value and deadline. Keep the driver
-        // useful for either outcome while requiring a real signed vote.
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
         e.elapse_coalesced(1, &mut out).unwrap();
         e.validity(tag, Status::Valid, &mut out).unwrap();
-        assert!(e.own_current(VoteKind::Prevote).is_some());
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
     }
 }
 

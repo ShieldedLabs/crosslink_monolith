@@ -16,7 +16,7 @@ ENGINE = (
     "same_id_different_header_pending_never_aliases",
     "form_b_waits_then_late_polka_updates_valid_without_second_precommit",
     "valid_answer_prevotes_the_value_at_once",
-    "propose_timeout_does_not_end_the_in_flight_check",
+    "propose_timeout_prevotes_nil_before_the_first_answer",
     "a_lost_check_lapses_to_no_within_two_ticks",
     "no_is_reasked_then_valid_locks_and_decides",
     "earlier_no_does_not_block_a_pending_decision",

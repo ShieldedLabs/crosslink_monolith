@@ -1,8 +1,5 @@
 use super::*;
-/// Periodic ticks an unanswered install-time host check may hold the propose
-/// step's vote: the install falls between two ticks, so the hold lasts more
-/// than one and at most two rho periods (500-1000 ms by default; the default
-/// propose timeout is 2000 ms). A host answers in far less (#521).
+/// Bound the wait for a lost first answer even before the voting deadline.
 const ASKING_TICKS: u8 = 2;
 
 impl<S: Storage> Engine<S> {
@@ -465,7 +462,7 @@ impl<S: Storage> Engine<S> {
     }
     /// `status: None` means no answer came with the body: it is stored as
     /// Invalid ("no") and marked `asking` until the host check started for it
-    /// answers (or the next periodic tick).
+    /// answers (or the second periodic tick).
     fn install(&mut self, p: Proposal<'_>, status: Option<Status>) -> Result<SlotRef> {
         let identity = p.header.identity(self.c());
         for i in 0..3 {
@@ -695,6 +692,12 @@ impl<S: Storage> Engine<S> {
                 if self.c().quorum(self.row_weight(VoteKind::Prevote, None)) {
                     self.arm(1)?;
                 }
+                // Rule 6 takes precedence even when the first host check is
+                // outstanding. A late answer may still enable a precommit.
+                if self.expired(0) || self.expired(1) {
+                    self.vote(VoteKind::Prevote, None, sink)?;
+                    continue;
+                }
                 let choice = self.d().slot.and_then(|s| {
                     let p = self.proposal(s).header.content;
                     if self.asking[s.index] != 0 {
@@ -723,20 +726,12 @@ impl<S: Storage> Engine<S> {
                 });
                 if let Some(id) = choice {
                     // A proposal the node does not vote for yet stays unanswered
-                    // (`Sink::votes_for`): the timeout below prevotes nil unless a
+                    // (`Sink::votes_for`): the deadline forces nil unless a
                     // later pass finds the node voting for it.
                     if id.is_none() || !self.withholds(sink) {
                         self.vote(VoteKind::Prevote, id, sink)?;
                         continue;
                     }
-                }
-                // The node holding the whole proposal votes on the host's
-                // answer, never on the timeout, while that one check is in
-                // flight (the next periodic tick ends it at the latest).
-                let asking = self.d().slot.is_some_and(|s| self.asking[s.index] != 0);
-                if !asking && (self.expired(0) || self.expired(1)) {
-                    self.vote(VoteKind::Prevote, None, sink)?;
-                    continue;
                 }
             }
             // Line 36 as a whole waits on the node voting for the proposal, the

@@ -64,7 +64,8 @@ D28's validity is now yes/no (`Status::{Valid, Invalid}`). Only Valid is
 final. An Invalid ("no") is asked again on later ticks, and a node holding the
 whole proposal votes on the answer at once. The only wait is the install-time
 host check, a volatile mark (`Engine::asking`) that the answer ends, at most 2
-rho. Old Indeterminate durable records read as Invalid. See
+rho. Either voting deadline forces nil even while that mark is set.
+Old Indeterminate durable records read as Invalid. See
 `../D28-PROOF.md` for the changed validity premises (re-asked STRONG M9c, new
 M9e) and the weakened termination statement without M9e.
 

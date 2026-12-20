@@ -933,7 +933,7 @@ pub struct Engine<S: Storage> {
     /// without an answer and the host check that install started has not
     /// answered yet. Only the propose step looks at it, to vote on that one
     /// answer instead of on the stored `Invalid`. The answer, a restart and a new
-    /// body in the slot clear it; it is never ended by the propose timeout. As a
+    /// body in the slot clear it; either deadline still forces a nil prevote. As a
     /// backstop for a lost call it counts periodic ticks down from
     /// `ASKING_TICKS`, so it cannot outlast two rho periods.
     asking: [u8; 3],

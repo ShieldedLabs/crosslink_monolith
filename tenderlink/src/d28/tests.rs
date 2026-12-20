@@ -2412,25 +2412,23 @@ mod folded_validity {
     }
 
     #[test]
-    fn propose_timeout_does_not_end_the_in_flight_check() {
+    fn propose_timeout_prevotes_nil_before_the_first_answer() {
         let c = short_propose_config();
         let (mut e, mut o) = engine(&c, 1, 4, 0);
         let h = header(&c, 0, None, b"slow");
-        // Install just after a tick, so two ticks lie 10 and 20 ahead.
         e.elapse(1, &mut o).unwrap();
         e.receive(proposal_frame(&h, b"slow"), None, &mut o).unwrap();
-        e.elapse(5, &mut o).unwrap();
-        assert!(
-            e.own_current(VoteKind::Prevote).is_none(),
-            "the propose timeout passed, but the node holding the whole proposal votes on the answer"
-        );
+        e.elapse(1, &mut o).unwrap();
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.elapse(1, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
         e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
-        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, Some(h.content.id));
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
     }
 
     #[test]
     fn a_lost_check_lapses_to_no_within_two_ticks() {
-        let c = short_propose_config();
+        let c = config([1; 4]);
         let (mut e, mut o) = engine(&c, 1, 4, 0);
         let h = header(&c, 0, None, b"lost");
         e.elapse(1, &mut o).unwrap();

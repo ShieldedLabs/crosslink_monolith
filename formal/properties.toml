@@ -2710,9 +2710,8 @@ proof = """
 Check both timers independently, including expiry while the first host validation
 of a complete proposal is still pending."""
 limitation = """
-Known counterexample. The engine deliberately waits for the first host answer for up
-to two retransmission ticks. A valid answer can produce a value prevote after expiry.
-The literal draft has no such exception. The extensive check reports this as a failure."""
+Expiry is measured in engine online time. This check does not bound the wall-clock
+delay of a runtime pass or guarantee that the validator eventually responds."""
 
 [property.rule]
 id = "TL6"

@@ -25,10 +25,10 @@ Init3 == x \in [lock : 0..2, valid : BOOLEAN, checking : BOOLEAN,
 Init4 == x \in [lock : 0..2, age : 0..2, prior : 0..2, justified : BOOLEAN,
                 valid : BOOLEAN, checking : BOOLEAN, yes : BOOLEAN, expired : BOOLEAN]
 Allowed(authorized, refused) ==
-    IF x.checking THEN {}
+    IF x.expired THEN {0}
+    ELSE IF x.checking THEN {}
     ELSE IF refused THEN {0}
     ELSE IF authorized /\ x.yes THEN {1}
-    ELSE IF x.expired THEN {0}
     ELSE {}
 TL3 ==
     LET p == [fresh |-> TRUE, value |-> 1, valid |-> x.valid, checking |-> x.checking]
