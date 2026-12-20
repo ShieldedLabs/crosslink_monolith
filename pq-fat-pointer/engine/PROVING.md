@@ -6,6 +6,29 @@ with 2,048 signatures in total. The verifier checks each vote, its roster
 commitment, its signer bitmap and its stake quorum. The prover uses the
 [v3 BLAKE3 protocol](BLAKE3.md), profile 1, on both hosts.
 
+## Whole-cycle comparison on Intel
+
+We ran the BLAKE3-only prover from the start of the cycle (`671d6c4a`)
+and the final prover (`0c65eb3a`) side by side, alternating which went
+first. The [executable digests](measurements/whir-tiles/x64-cycle-host.txt)
+match the [original BLAKE3 build](measurements/blake3/x64-host.txt)
+and the [new build](measurements/whir-tiles/x64-host.txt) exactly.
+The checkout at measurement time was `c8541abb`, which added results
+and the log checker after the prover was built.
+
+| Workload | Start | End | Reduction in median | Faster pairs | Wall, start to end | Separate verify, start to end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [1,024 signatures](measurements/whir-tiles/x64-cycle-flat.csv) | 1.64225 s | **1.47335 s** | **10.28%** | 12/12 | 1.6777 to 1.5062 s | 10.478 to 7.259 ms |
+| [Two full proofs](measurements/whir-tiles/x64-cycle-merge.csv) | 85.1315 ms | **68.9805 ms** | **18.97%** | 12/12 | 104.710 to 84.486 ms | 15.884 to 11.484 ms |
+
+The largest change in the flat test was the BLAKE3 proving stage,
+which took 792.00 ms at the start and 657.15 ms at the end. Merge
+preparation fell from 19.3985 to 11.8175 ms. Every output had the
+expected bytes and verified in a separate process. These 12 pairs
+per workload are a separate comparison. The main results below use
+the same protocol on Intel and Apple and measure the last change alone.
+We did not repeat the whole-cycle comparison on Apple.
+
 ## Cache blocks for WHIR encoding on Intel
 
 The reference is `03fed600`. The measured build is `0c65eb3a`.

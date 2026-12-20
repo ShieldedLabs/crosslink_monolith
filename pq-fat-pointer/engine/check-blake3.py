@@ -54,15 +54,31 @@ def read(root, machine, workload, manifests):
     return groups
 
 
+def hashes(root, prefix):
+    lines = (root / f"{prefix}-host.txt").read_text().splitlines()
+    pairs = (line.split() for line in lines if line.endswith(("  reference", "  blake3")))
+    return {name: digest for digest, name in pairs}
+
+
+def check_cycle(root, manifests):
+    """Compare the original BLAKE3-only binary to the final one in the same session."""
+    builds = hashes(root, "x64-cycle")
+    require(builds == {"reference": hashes(ROOT, "x64")["blake3"],
+                       "blake3": hashes(root, "x64")["blake3"]},
+            "Cycle control must use the original BLAKE3 build and the measured build")
+    for kind, field in [("flat", "prove_s"), ("merge", "prove_ms")]:
+        rows = read(root, "x64-cycle", kind, manifests)
+        old, new = ([Decimal(r[field]) for r in rows[b]] for b in ("reference", "blake3"))
+        wins = sum(y < x for x, y in zip(old, new, strict=True))
+        print("x64 cycle", kind, field, median(old), median(new),
+              f"saved {100 * (1 - median(new) / median(old)):.2f}%, faster in {wins}/12 pairs",
+              f"median paired reduction {paired_change(old, new):.2f}%")
+
+
 def check_swapped(root, manifests):
     """A second Intel control series reverses the two executable names."""
-    def hashes(prefix):
-        lines = (root / f"{prefix}-host.txt").read_text().splitlines()
-        pairs = (line.split() for line in lines if line.endswith(("  reference", "  blake3")))
-        return {name: digest for digest, name in pairs}
-
-    normal = hashes("x64")
-    swapped = hashes("x64-swapped")
+    normal = hashes(root, "x64")
+    swapped = hashes(root, "x64-swapped")
     require(len(normal) == 2 and len(set(normal.values())) == 2, "Expected two distinct builds")
     require(swapped == {"reference": normal["blake3"], "blake3": normal["reference"]},
             "Control must swap the same two executables")
@@ -135,6 +151,8 @@ def main():
             extra = control
     elif args.pool_swapped:
         parser.error("--pool-swapped needs --paired DIR with a second Intel series")
+    if args.paired and any(root.glob("x64-cycle-*")):
+        check_cycle(root, manifests)
     confirmation = root / "x64-merge-confirm.csv"
     if args.paired and confirmation.is_file():
         check_confirmation(confirmation, manifests["blake3"]["parent.proof"])
