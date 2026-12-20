@@ -320,7 +320,7 @@ fn planes(
                 };
                 #[cfg(any(test, target_feature = "gfni"))]
                 if let Some(f) = &folds {
-                    return columns::plane(bits, mask, pairs, f);
+                    return columns::plane(bits, mask, pairs, f, weights);
                 }
                 plane_sums(bits, mask, pairs, weights)
             },
@@ -477,6 +477,29 @@ fn early_curvature(
     out
 }
 
+// With 16 calls per operand, each 64-call plane supplies two pairs.
+// The low and high halves use byte offsets 0 and 4 respectively.
+// Share each weight load and scale both left factors with mul2.
+// Each right factor has its own histogram.
+#[inline(never)]
+fn paired_products(gates: &[Pair], weights: &[F], tables: &[[F; 256]; 2]) -> [F; 2] {
+    let mut buckets = [[[Bucket::default(); 256]; 2]; 2];
+    let difference = |v: u64| (v ^ (v >> 16)).to_le_bytes();
+    for (&[x, y], &weight) in gates.iter().zip(weights) {
+        let x = difference(x);
+        let y = difference(y);
+        let left = [0, 4].map(|i: usize| tables[0][x[i] as usize] + tables[1][x[i + 1] as usize]);
+        let weighted = primitives::field::mul2(left, [weight; 2]);
+        for (j, v) in weighted.into_iter().enumerate() {
+            buckets[j][0][y[4 * j] as usize].add(v);
+            buckets[j][1][y[4 * j + 1] as usize].add(v);
+        }
+    }
+    buckets
+        .each_ref()
+        .map(|pair| bucket_sum(&pair[0], &tables[0]) + bucket_sum(&pair[1], &tables[1]))
+}
+
 // A 16- or 32-call difference fits in a single word. Multiply the
 // left factor by the gate weight, then group the result by each byte
 // of the right factor. This replaces a second multiplication per gate
@@ -613,6 +636,32 @@ fn curvature(p: &[&[Pair]], weights: &[F], prefix: &[F], pairs: usize, active: u
     } else {
         byte_tables(&eq)
     };
+
+    // A full plane can occupy one worker when at least 64 planes remain.
+    if width == 16
+        && pairs >= 128
+        && cfg!(all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "vpclmulqdq"
+        ))
+    {
+        let tables = tables.as_slice().try_into().unwrap();
+        let mut d = vec![F::ZERO; pairs];
+        d.par_chunks_exact_mut(2)
+            .zip(p)
+            .enumerate()
+            .for_each(|(i, (dst, chunk))| {
+                if i * 64 < active - 1 {
+                    let mut r = paired_products(chunk, weights, tables);
+                    if i * 64 + 32 >= active - 1 {
+                        r[1] = F::ZERO;
+                    }
+                    dst.copy_from_slice(&r);
+                }
+            });
+        return d;
+    }
 
     // Near the end of the sumcheck only one or two call pairs
     // remain. Parallelize across gates as well on these rounds.
@@ -1191,7 +1240,7 @@ mod tests {
 
     #[test]
     fn histogram_bits_include_each_weight_exactly_once() {
-        for bits in [5, 6, 8] {
+        for bits in [4, 5, 6, 8] {
             for key in 0..1 << bits {
                 let mut buckets = vec![Bucket::default(); 1 << bits];
                 let weight = F::new(0x1234, key as u64, u64::MAX);
@@ -1309,6 +1358,42 @@ mod tests {
         check::<2>(0);
         check::<2>(32);
         check::<4>(0);
+    }
+
+    #[test]
+    fn paired_groups_match_both_stripes_and_zero_padding() {
+        let mut seed = 0x72cd_a0d7_18d3_766au64;
+        let mut rand = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let weights: Vec<_> = (0..257).map(|_| F::new(rand(), rand(), rand())).collect();
+        let data: Vec<Vec<Pair>> = (0..64)
+            .map(|_| weights.iter().map(|_| [rand(), rand()]).collect())
+            .collect();
+        let p: Vec<_> = data.iter().map(Vec::as_slice).collect();
+        for prefix in [
+            [F::ZERO; 4],
+            [F::ONE; 4],
+            core::array::from_fn(|_| F::new(rand(), rand(), rand())),
+        ] {
+            let tables = byte_tables(&eq_table_serial(&prefix));
+            let tables = tables.as_slice().try_into().unwrap();
+            let mut expected = Vec::new();
+            for gates in &data {
+                let stripe =
+                    [0, 32].map(|shift| packed_products::<2>(gates, &weights, tables, shift));
+                assert_eq!(paired_products(gates, &weights, tables), stripe);
+                expected.extend(stripe);
+            }
+            for active in [1, 2, 33, 34, 65, 66, 127, 128, 2048, 4096, 4097] {
+                let mut reference = expected.clone();
+                reference[(active - 1usize).div_ceil(32)..].fill(F::ZERO);
+                assert_eq!(curvature(&p, &weights, &prefix, 128, active), reference);
+            }
+        }
     }
 
     // Independent direct dot products on the original Boolean planes.

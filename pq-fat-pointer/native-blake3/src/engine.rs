@@ -144,12 +144,12 @@ impl Workspace {
         let stride = active.next_multiple_of(1 << block_log);
         ensure!(strips.len() == 3 * stride, "invalid strip length");
         self.release_unless_fits(active);
-        // At 256 planes the scratch allocation is 42 MiB. Smaller traces
+        // At 128 planes the scratch allocation is 21 MiB. Smaller traces
         // benefit from distributing short allocations across workers.
         // Both passes overwrite all their live words, even in the partial
         // plane. Padding comes from a separate all-zero plane.
         let chunks = active.div_ceil(64);
-        if chunks >= 256 && self.planes.is_empty() {
+        if chunks >= 128 && self.planes.is_empty() {
             self.planes = vec![[0; 2]; chunks * CARRY_BITS];
         }
         let ((r, _), blocks) = sumcheck::prove_inner(

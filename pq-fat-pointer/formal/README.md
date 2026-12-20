@@ -14,17 +14,23 @@ effect of repeated queries and the individual terminal constraints. These
 are identities about the modeled equations. The transcript construction,
 Rust tree indices and the full computational argument remain outside the proof.
 
-For the GFNI path in the first four BLAKE3 rounds, [Buckets.lean](Buckets.lean)
-checks the difference and mask layout in `column_inputs`, `woven` and
-`insert_column`. The `nine_columns` theorem shows that interpolating the
-weighted products of four-bit columns gives the same result as folding
-the inputs first. Rust tests compare the column implementation against
-the two histogram rounds, including partial planes and challenges 0 and 1.
-The SIMD instructions themselves are outside the Lean model.
+For the GFNI path in the first four sumcheck rounds over BLAKE3 calls,
+[Buckets.lean](Buckets.lean) checks the mask layout in `column_inputs`,
+`woven` and `combine_column`. The four words hold 256 sums. The
+`tail_key` lemma proves the multiply and shift select the remaining
+four bits for a 16-entry histogram. The `nine_columns` theorem shows
+that interpolating the weighted products of four-bit columns gives
+the same result as folding the inputs first. For the next round,
+`paired_offsets` and `packed_products` relate the two adjacent byte
+lookups to independent weighted products. Rust tests include partial
+planes and challenges 0 and 1. The SIMD instructions themselves are
+outside the Lean model.
 
 The ARM64 prover uses an ordered nibble table and converts the packed
 trace to field rows one round earlier. In [Buckets.lean](Buckets.lean),
-`direct_eq_compact` proves the two weighted lookups agree and
+`mixed_octets` checks the two byte indices for the mixed products in
+the first two rounds. `direct_eq_compact` proves the two weighted
+lookups agree and
 `packed_capacity_arm64` proves the existing buffer fits every supported
 trace, including a partially filled final row. In [Encoding.lean](Encoding.lean),
 `shift_insert_rotate` checks the 64-bit identity used by the NEON

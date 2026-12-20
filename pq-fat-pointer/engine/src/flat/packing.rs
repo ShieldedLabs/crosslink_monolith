@@ -146,6 +146,28 @@ fn wire_rows(rows: &[[u64; 64]], calls: &[F], lane_log: Option<usize>) -> Vec<Wi
 #[inline(never)]
 fn wire_tile(rows: &[[u64; 64]], weights: &[F]) -> WireRow {
     use primitives::field::{Prod8, mul_base_splat8};
+    // Four sets of unreduced products exceed the AVX2 register file.
+    // Keep one group of eight words live while a tile is still in L1.
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "vpclmulqdq",
+        not(target_feature = "avx512f")
+    )) && rows.len() >= 512
+    {
+        let mut acc = [Prod8::ZERO; 4];
+        for (part, ws) in rows.chunks(32).zip(weights.chunks(32)) {
+            for (j, sum) in acc.iter_mut().enumerate() {
+                let mut v = *sum;
+                for (row, &w) in part.iter().zip(ws) {
+                    let words: &[[F64; 8]] = primitives::cast_slice(&row[..32]);
+                    v ^= mul_base_splat8(w, &words[j]);
+                }
+                *sum = v;
+            }
+        }
+        return acc.map(|v| v.reduce_lanes().to_array());
+    }
     let mut acc = [Prod8::ZERO; 4];
     for (row, &w) in rows.iter().zip(weights) {
         let words: &[[F64; 8]] = primitives::cast_slice(&row[..32]);

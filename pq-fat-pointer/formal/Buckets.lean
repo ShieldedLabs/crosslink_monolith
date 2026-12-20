@@ -265,6 +265,19 @@ with byte zero at the least significant end. -/
 def deltaByte {n : ℕ} (shift : ℕ) (x : BitVec 64) (j : Fin n) : Fin 256 :=
   (((x ^^^ (x >>> (8 * n))) >>> shift).extractLsb' (8 * j.val) 8).toFin
 
+/-- Reading bytes 0,1 and 4,5 from one difference gives the two
+independent 16-call lookups used by paired_products. -/
+theorem paired_offsets (x : BitVec 64) (side j : Fin 2) :
+    ((x ^^^ (x >>> 16)).extractLsb' (8 * (4 * side.val + j.val)) 8).toFin =
+      deltaByte (32 * side.val) x j := by
+  unfold deltaByte
+  congr 1
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight,
+    hi, decide_true, Bool.true_and]
+  rw [show 8 * (4 * side.val + j.val) + i = 32 * side.val + (8 * j.val + i) from by omega]
+
 def byteTable {n : ℕ} (u : Fin n → Fin 8 → K) (j : Fin n) (k : Fin 256) : K :=
   ∑ i, if (BitVec.ofFin (w := 8) k).getLsbD i.val then u j i else 0
 
@@ -378,21 +391,53 @@ theorem column_inputs (x : BitVec 64) :
   simp +decide [Fin.forall_fin_succ, columnInputs, delta, BitVec.getLsbD_shiftLeft,
     BitVec.getLsbD_ushiftRight, Bool.xor_left_comm, Bool.xor_comm]
 
-/-- Four single-bit sums per group occupy the low bit of each nibble.
-A fifth factored product fits in unused positions of two such words. -/
-def insertColumn (singles four one : BitVec 64) : BitVec 64 :=
-  (singles &&& 0x1111111111111111#64) |||
-  ((four &&& 0x0007000700070007#64) <<< 1) |||
-  ((four &&& 0x0008000800080008#64) <<< 2) |||
-  ((one &&& 0x0001000100010001#64) <<< 6)
+/-- In each 16-bit group of the fourth word, the low two bits of
+each nibble hold the separate mixed products. The upper two bits
+give eight products for the fifth input. -/
+def combineColumn (m n s p : BitVec 64) : BitVec 64 :=
+  (m &&& 0x1111111111111111#64) |||
+  ((n &&& 0x1111111111111111#64) <<< 1) |||
+  ((s &&& 0x0003000300030003#64) <<< 2) |||
+  ((s &&& 0x000c000c000c000c#64) <<< 4) |||
+  ((p &&& 0x0003000300030003#64) <<< 10) |||
+  ((p &&& 0x000c000c000c000c#64) <<< 12)
 
-theorem insert_column (s f o : BitVec 64) :
-    ∀ i : Fin 4, let j := 16*i.val
-    (∀ k : Fin 4, (insertColumn s f o).getLsbD (j+4*k.val) = s.getLsbD (j+4*k.val)) ∧
-    (∀ k : Fin 3, (insertColumn s f o).getLsbD (j+1+k.val) = f.getLsbD (j+k.val)) ∧
-    (insertColumn s f o).getLsbD (j+5) = f.getLsbD (j+3) ∧
-    (insertColumn s f o).getLsbD (j+6) = o.getLsbD j := by
-  simp +decide [Fin.forall_fin_succ, insertColumn, BitVec.getLsbD_shiftLeft]
+theorem combine_column (m n s p : BitVec 64) :
+    ∀ i : Fin 4, ∀ k : Fin 4, let j := 16*i.val
+      let col := combineColumn m n s p
+      let slot := 4*(k.val / 2) + 2 + k.val % 2
+      col.getLsbD (j+4*k.val) = m.getLsbD (j+4*k.val) ∧
+      col.getLsbD (j+4*k.val+1) = n.getLsbD (j+4*k.val) ∧
+      col.getLsbD (j+slot) = s.getLsbD (j+k.val) ∧
+      col.getLsbD (j+8+slot) = p.getLsbD (j+k.val) := by
+  simp +decide [Fin.forall_fin_succ, combineColumn, BitVec.getLsbD_shiftLeft]
+
+/-- One bit per group remains. These are the four outputs of bitSums
+on the histogram indexed by this key. -/
+def tailKey (m : BitVec 64) : BitVec 64 :=
+  let bits := m &&& 0x0001000100010001#64
+  ((bits * 0x0001000200040008#64) >>> 48) &&& 15#64
+
+private def sparse (a b c d : Bool) : BitVec 64 :=
+  (BitVec.ofBool a).setWidth 64 |||
+  ((BitVec.ofBool b).setWidth 64 <<< 16) |||
+  ((BitVec.ofBool c).setWidth 64 <<< 32) |||
+  ((BitVec.ofBool d).setWidth 64 <<< 48)
+
+private theorem sparse_mask (m : BitVec 64) :
+    m &&& 0x0001000100010001#64 =
+      sparse (m.getLsbD 0) (m.getLsbD 16) (m.getLsbD 32) (m.getLsbD 48) := by
+  have h : ∀ i : Fin 64, (m &&& 0x0001000100010001#64).getLsbD i.val =
+      (sparse (m.getLsbD 0) (m.getLsbD 16) (m.getLsbD 32) (m.getLsbD 48)).getLsbD i.val := by
+    simp +decide [Fin.forall_fin_succ, sparse, BitVec.getLsbD_ofBool]
+  exact BitVec.eq_of_getLsbD_eq (fun i hi => h ⟨i,hi⟩)
+
+theorem tail_key (m : BitVec 64) :
+    ∀ i : Fin 4, (tailKey m).getLsbD i.val = m.getLsbD (16*i.val) := by
+  simp only [Fin.forall_fin_succ, tailKey, sparse_mask, Fin.val_zero, Fin.val_succ,
+    Fin.forall_fin_zero, and_true, Nat.reduceAdd, Nat.reduceMul]
+  cases m.getLsbD 0 <;> cases m.getLsbD 16 <;> cases m.getLsbD 32 <;> cases m.getLsbD 48 <;>
+    decide
 
 def interpolate (lo hi mix t : K) : K := lo + t * (lo + hi + (1+t) * mix)
 
