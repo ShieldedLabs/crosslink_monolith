@@ -1,0 +1,86 @@
+# Frozen source for the flat verification project. The existing tests and
+# historic proofs remain reproducible, regardless of the future proof format.
+repository = "ShieldedLabs/crosslink_monolith"
+revision = "7cde509bb38f1cc50071a13c9f2fc0ce81f82259"
+binary_revision = "0c65eb3afa68e4a5d988b298d304e2aee5dbb1cd"
+leanvm = "029b584a0d74aa62dd1868b7aabda2a5ed406f16"
+lean = "leanprover/lean4:v4.35.0"
+clean = "f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f"
+mathlib = "56a005855ea17e0b0958f73ec801ae140b0a1679"
+blincs_spec = "https://github.com/ShieldedLabs/blincs-paper/blob/9823330ce6b0c512a507ab623e3b73f7960134cb/BLINCS_SPEC.tex"
+blincs_revision = "2026-12-10-r2"
+statement_fixture = "24ca04a129f5a28413ed5443bb3a0b5e679410923c195c582d5b3081755a5303"
+proof_fixture = "86bc414bf592e25933c419ab40a2a4bb2e8533755e798cd3919caec0e9aec47d"
+theorems = 1422
+definitions = 1022
+additional_type_declarations = 145
+
+[measurement]
+label = "Flat v3, profile 1"
+processor = "Intel Core i7-13700HX (Linux KVM, 16 vCPUs)"
+rustc = "1.99.1"
+features = "default, host-products"
+build = "cargo build --locked --profile release-lto with target-cpu=native"
+rows_per_build = 24
+signatures = 1024
+prove_seconds = 1.50025
+wall_seconds = 1.5339815
+verify_ms = 7.0955
+peak_rss_kib = 4559952
+address_space_gib = 8
+source = "engine/measurements/whir-tiles"
+
+# Classification of all original modules. Each declaration inherits its
+# module's disposition. Reuse means a candidate lemma, never a security claim.
+[reuse]
+FlatRoster = "Distinct keys, in-range selection, strict quorum, exact stake totals and overlap."
+Blake3 = "Clean and Boolean adder equations for BLAKE3."
+Compression = "BLAKE3 compressor, carry witness and gate semantics."
+Wots = "Fixed counts, chain endpoints and cost for WOTS-MT."
+Unrank = "Decode and recover WOTS ranks with the specified multiplicities."
+FatPointer = "Strict quorum, one-seat weight and integer bounds. Ignore historical merge lemmas."
+Buckets = "Packed lookup identities for the prover. No machine-instruction semantics."
+Folds = "Interpolation, scaling and folding identities."
+GroupedWiring = "Shared-key weights and grouped equations."
+LinearWires = "Linearity before applying the Boolean gate products."
+WireGuard = "Write masks and row boundaries."
+RingMap = "Algebraic switching between word and extension representations."
+RingBatch = "Batching fixed claims after ring switching."
+
+[adapt]
+Tree = "Extract the single-vote weighted sum only. Leaf signature validity is assumed."
+FieldWires = "Connect the field matrix to the exact bit semantics and final verifier checks."
+HashBinding = "Attach the fixed-row batching lemmas to the committed data."
+HashContinuation = "Link the later interactive layers to concrete transcript reads."
+HashLayers = "Connect the layer reductions to the actual gate schedule."
+HashLayout = "Validate physical offsets against the chosen trace layout."
+HashOpening = "The final opening is a premise. Supply a concrete commitment argument."
+HashPacking = "Connect the packing argument to the selected representation and commitments."
+HashProtocol = "Track which interactive challenge distributions are assumed."
+HashRounds = "Match the order of checks to the concrete BLAKE3 reduction."
+HashSelector = "Connect the active selector to the true number of signature calls."
+HashSoundness = "Interactive fixed-table result with exact slice access."
+HashStack = "Replace ideal packed openings with justified obligations."
+LinkSecurity = "Compose the interactive link argument with actual transcript and commitment checks."
+LinkSumcheck = "Instantiate the modeled rounds at the chosen parameter dimensions."
+PackedIO = "Match logical inputs and outputs to authenticated trace words."
+RingStack = "Connect the modeled target to the physical WHIR stack."
+Terminal = "Exact final evaluation and random challenge assumptions remain open."
+WhirRows = "Scheduling equivalence assumes the row predicate and generator properties."
+Wiring = "Show the concrete signature schedule generates the specified wire equations."
+
+[historical]
+Assurance = "Historical VM composition with Keccak and child records."
+Binding = "Earlier guest serialization and hash boundary."
+Encoding = "Earlier VM and child journal encoding."
+MergeAuth = "Recursive BLAKE3 authentication. Excluded."
+Recursion = "Recursive verifier interface. Excluded."
+Security = "Conditional multi-child result relying on guest authentication assumptions."
+
+[missing]
+application = "One concrete flat relation joining the vote, roster digest, selected signatures and quorum."
+verification = "Total acceptance and rejection from bytes, including the entire proof suffix."
+production = "Correspondence for the shipping verifier on every supported target."
+proving = "Honest mathematical prover and completeness. Implementation correspondence is deferred."
+security = "End-to-end classical and quantum soundness and witness extraction."
+audit = "Human-readable claims and independent review evidence."
