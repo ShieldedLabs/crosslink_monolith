@@ -36,6 +36,12 @@ Require one canonical encoding per proof object. Consume the entire proof, rejec
 
 Use portable Rust as the production reference. Each accelerated path, including SIMD and GPU variants, needs its own [equivalence proof](../../formal/FlatRefinement.lean#L87-L99) for the relevant build and target before it can be described as formally verified. Equal Boolean results alone do not establish the resource bounds. Paths awaiting verification may remain available experimentally and must be labelled accordingly. The current extraction covers only roster admission. Full verifier correspondence remains open.
 
+**TRUST-01 · Initial trust boundary.** Use the pinned official Lean kernel to replay proofs independently of Leap caches. [Audit transitive axiom dependencies](SuiteAudit.lean#L6-L20) and permit only `propext`, `Classical.choice` and `Quot.sound`. Reject `sorry`, extra axioms and unchecked evaluation shortcuts. Reviewers must still assess whether the statements express the intended requirements.
+
+Trust the [translation from Rust to Lean](../rust/README.md#scope-and-trust-assumptions) through rustc, Charon and Aeneas. Pin tool versions, source, target, features and flags. Require a clean extraction to reproduce the Lean model byte for byte and prove that model implements the specification. Reproducibility alone cannot establish translation correctness.
+
+Initially trust native compilation, including LLVM, and compare production results against the independent reference using differential tests. Treat hardware and the operating system as external assumptions. Keep the IMP-04 proof requirement for each accelerated path. State the exact source, model and target covered by any verification claim. The correspondence proof for an extracted model leaves the deployed binary outside its scope.
+
 These decisions set design requirements. Human review of the Lean statements and evidence remains pending.
 
 ## External Crosslink assumptions for SEC-06
