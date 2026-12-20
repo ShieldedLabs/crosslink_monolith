@@ -42,3 +42,17 @@ The [isolated comparison](register/README.md#check-a-change-to-the-quorum-rule) 
 | Alternative proof and inclusive quorum | `4a99d571cd9a1c1b` | `33add4ec1f481b09` |
 
 The [admission constructor](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#lean/FlatSpec.Admissible.mk/APP-03) contributes to the meaning of 42 of the 58 questions in this release. The table gives shortened diagnostics for just one declaration. The comparison checks full digests. The public review of APP-03 also covers other roots, assumptions and build inputs.
+
+## Reproduction record
+
+Use the [one-command replay](README.md#reproduce-the-published-release-in-one-command) from this commit. The source revision identifies the checked inputs. The review revision identifies the material used to generate the release. The last five fields use SHA-256. The inventory digest covers the canonical declaration list, including proof hashes and axiom sets. The final two digests identify the [worksheet archive](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/review-e3a38a3749757abe9be99b25a2d71f2ea47c4592.zip) and [checksums.txt](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/checksums.txt). Use a trusted copy of this record.
+
+```toml
+source = "6ee83424e04b1c1b21c49df4dc69bba0253d8bb9"
+review = "e3a38a3749757abe9be99b25a2d71f2ea47c4592"
+register = "e74b6ed06ff8f18f46273df35bd80bc0bc0390cb3d136442698b524a905a6249"
+examples = "07cf61060df934305d8388d347bfaa353a974fc63234a5ade1fa9687e8581c12"
+inventory = "6a553472a4139755c0bcd48a6dee5242a1defa43acf8c0c3703dbee9c0b51d47"
+offline = "7b43e194684d260381dd75db425e303291728c4105d7d8c8d0cb20624c8b2e9c"
+checksums = "c80d6aba6fa522a11b982bc52aa2315448837f245e3ec3ac3d5cc96db713765c"
+```
