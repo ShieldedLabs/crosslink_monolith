@@ -8,8 +8,8 @@ public import Mathlib.Logic.Equiv.Fin.Basic
 /-!
 The destination guard in `engine/src/flat/wiring.rs` has one 32-bit word per
 row and a sticky overlap mask. `Fin n` and `Fin 32` encode the bounds required
-for safe indexing and shifting. Multiword copies are expanded into individual
-destination slots before the guard runs. Reads of a source are unrestricted.
+for safe indexing and shifting. The batched guard for contiguous
+writes agrees with expanding them into individual slots. Reads of a source are unrestricted.
 -/
 namespace FatPointer.WireGuard
 
@@ -57,6 +57,58 @@ theorem mask_zero (word : BitVec 32) (j : Fin 32) :
     by_cases he : i = j.val
     · rw [he, h]; simp
     · simp [he]
+
+/-- Each repeated key, zero suffix, or copy uses at most eight consecutive
+input columns. The batched guard uses the same bit convention as mark. -/
+def spanMask (first count : ℕ) : BitVec 32 :=
+  ((1#32 <<< count) - 1#32) <<< first
+
+def markSpan (s : Destinations n) (row : Fin n) (first count : ℕ) : Destinations n :=
+  let bits := spanMask first count
+  ⟨fun i => if i = row then s.seen i ||| bits else s.seen i,
+   s.overlap ||| (s.seen row &&& bits)⟩
+
+private theorem spanMask_bit (first count j : ℕ) (hc : count ≤ 8) (hj : j < 32) :
+    (spanMask first count).getLsbD j = decide (first ≤ j ∧ j < first + count) := by
+  have low : ∀ k : Fin 9, ∀ i : Fin 32,
+      ((1#32 <<< k.val) - 1#32).getLsbD i.val = decide (i.val < k.val) := by decide
+  have h := low ⟨count, by omega⟩ ⟨j - first, by omega⟩
+  simp only [spanMask, BitVec.getLsbD_shiftLeft, h, hj, decide_true, Bool.true_and]
+  rw [Bool.eq_iff_iff]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  simp; omega
+
+/-- Batching preserves both the row masks and the sticky collision flag
+of a run of scalar writes, even when the guard already contains entries. -/
+theorem markSpan_fold (s : Destinations n) (row : Fin n) (first count : ℕ)
+    (hc : count ≤ 8) (bound : first + count ≤ 32) :
+    markSpan s row first count =
+      ((List.finRange count).map fun j => (row, (⟨first + j.val, by omega⟩ : Fin 32))).foldl mark s := by
+  induction count with
+  | zero => simp [markSpan, spanMask]
+  | succ k ih =>
+    rw [List.finRange_succ_last, List.map_append, List.foldl_append]
+    simp only [List.map_map, Function.comp_def, Fin.val_castSucc, List.map_cons, List.map_nil,
+      List.foldl_cons, List.foldl_nil, Fin.val_last, ← ih (by omega) (by omega)]
+    simp only [markSpan, mark, Destinations.mk.injEq, ite_true]
+    constructor
+    · funext i
+      by_cases hr : i = row
+      · simp only [hr, ite_true]
+        apply BitVec.eq_of_getLsbD_eq
+        intro j hj
+        rw [Bool.eq_iff_iff]
+        simp only [BitVec.getLsbD_or, spanMask_bit _ _ _ hc hj, spanMask_bit first k _ (by omega) hj,
+          mask_bit, Bool.or_eq_true, decide_eq_true_eq]
+        cases (s.seen row).getLsbD j <;> simp; omega
+      · simp [hr]
+    · apply BitVec.eq_of_getLsbD_eq
+      intro j hj
+      rw [Bool.eq_iff_iff]
+      simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, spanMask_bit _ _ _ hc hj,
+        spanMask_bit first k _ (by omega) hj, mask_bit, Bool.or_eq_true,
+        Bool.and_eq_true, decide_eq_true_eq]
+      cases s.overlap.getLsbD j <;> cases (s.seen row).getLsbD j <;> simp <;> omega
 
 /-- Once set, the overlap flag can never clear. -/
 theorem mark_zero (s : Destinations n) (p : Slot n) :

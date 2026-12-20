@@ -3,7 +3,7 @@
 //! Signature nodes are existential inputs. Every other input word is a
 //! constant or a copy of an earlier output. The final root is public.
 use super::*;
-use primitives::field::{F64, mul4};
+use primitives::field::{F64, F192Unreduced, mul4};
 
 pub const CALLS: usize = 561;
 pub const IO: usize = 18;
@@ -19,6 +19,19 @@ pub struct Path {
 // The prover, the verifier and the dense test oracle traverse the
 // same schedule. Only the prover groups columns before folding.
 trait Wiring {
+    #[inline]
+    fn zero_suffix(&mut self, i: usize, first: usize) {
+        for j in first..12 {
+            self.fix(i, j, 0);
+        }
+    }
+
+    #[inline]
+    fn fix_key(&mut self, i: usize, key: [u64; 4]) {
+        for (j, v) in key.into_iter().enumerate() {
+            self.fix(i, j, v);
+        }
+    }
     fn fix(&mut self, i: usize, j: usize, value: u64);
     fn copy(&mut self, i: usize, j: usize, source: usize, n: usize);
 }
@@ -67,9 +80,17 @@ impl Destinations {
 
     #[inline]
     fn mark(&mut self, row: usize, col: usize) {
-        let bit = 1u32 << col;
-        self.overlap |= self.seen[row] & bit;
-        self.seen[row] |= bit;
+        self.mark_span(row, col, 1);
+    }
+
+    // WireGuard.markSpan_fold covers the old overlap bits as well as
+    // collisions within the current row, including a zero-length suffix.
+    #[inline]
+    fn mark_span(&mut self, row: usize, first: usize, count: usize) {
+        debug_assert!(count <= 8 && first + count <= IO);
+        let mask = ((1u32 << count) - 1) << first;
+        self.overlap |= self.seen[row] & mask;
+        self.seen[row] |= mask;
     }
 }
 
@@ -89,6 +110,14 @@ struct Grouped<'a> {
 }
 
 impl Wiring for Grouped<'_> {
+    fn fix_key(&mut self, i: usize, _: [u64; 4]) {
+        self.destinations.mark_span(i, 0, 4);
+    }
+
+    fn zero_suffix(&mut self, i: usize, first: usize) {
+        self.destinations.mark_span(i, first, 12 - first);
+    }
+
     fn fix(&mut self, i: usize, j: usize, _: u64) {
         self.destinations.mark(i, j);
         if j >= 14 {
@@ -98,8 +127,8 @@ impl Wiring for Grouped<'_> {
 
     fn copy(&mut self, i: usize, j: usize, source: usize, n: usize) {
         assert!(j + n <= 14);
+        self.destinations.mark_span(i, j, n);
         for k in 0..n {
-            self.destinations.mark(i, j + k);
             self.outputs[source][k] += self.random[i] * self.columns[j + k];
         }
     }
@@ -110,32 +139,58 @@ impl Wiring for Grouped<'_> {
 // and random[i] * eq[i] to own[j]. A copy contributes that same
 // diagonal and random[i] * eq[source] to the source output column.
 struct Evaluation<'a> {
+    key_weight: F,
+    key_diagonal: F,
+    repeated_key: [u64; 4],
     random: &'a [F; CALLS],
     eq: &'a [F; CALLS],
     diagonal: &'a [F; CALLS],
-    fixed: Row,
+    fixed: [F192Unreduced; IO],
     own: Row,
-    copies: [Row; 4],
+    copies: [[F192Unreduced; IO]; 4],
     destinations: Destinations,
 }
 
 impl Wiring for Evaluation<'_> {
     #[inline]
+    fn zero_suffix(&mut self, i: usize, first: usize) {
+        self.destinations.mark_span(i, first, 12 - first);
+        for j in first..12 {
+            self.own[j] += self.diagonal[i];
+        }
+    }
+
+    #[inline]
+    fn fix_key(&mut self, i: usize, key: [u64; 4]) {
+        // The vote key on the first call may differ. A copied key
+        // (call 2) never enters this method. See GroupedWiring.shared_key.
+        if key != self.repeated_key {
+            for (j, v) in key.into_iter().enumerate() {
+                self.fix(i, j, v);
+            }
+            return;
+        }
+        self.key_weight += self.random[i];
+        self.key_diagonal += self.diagonal[i];
+        self.destinations.mark_span(i, 0, 4);
+    }
+
+    #[inline]
     fn fix(&mut self, i: usize, j: usize, value: u64) {
         self.destinations.mark(i, j);
         self.own[j] += self.diagonal[i];
         if value != 0 {
-            self.fixed[j] += self.random[i].mul_base(F64(value));
+            self.fixed[j] ^= self.random[i].mul_base_unreduced(F64(value));
         }
     }
 
     #[inline]
     fn copy(&mut self, i: usize, j: usize, source: usize, n: usize) {
-        let cross = self.random[i] * self.eq[source];
+        let cross = self.random[i].mul_unreduced(self.eq[source]);
+        self.destinations.mark_span(i, j, n);
         for k in 0..n {
-            self.destinations.mark(i, j + k);
             self.own[j + k] += self.diagonal[i];
-            self.copies[k][j + k] += cross;
+            self.copies[k][j + k] ^= cross;
         }
     }
 }
@@ -151,13 +206,9 @@ impl<W: Wiring> Builder<W> {
         let i = self.next;
         self.next += 1;
         if i != 2 {
-            for j in 0..4 {
-                self.sink.fix(i, j, self.key[j]);
-            }
+            self.sink.fix_key(i, self.key);
         }
-        for j in 4 + len / 8..12 {
-            self.sink.fix(i, j, 0);
-        }
+        self.sink.zero_suffix(i, 4 + len / 8);
         self.sink.fix(i, 12, counter);
         self.sink.fix(i, 13, len as u64 | (27 << 32));
         i
@@ -393,12 +444,15 @@ fn evaluate_signature(
     }
     let mut b = Builder {
         sink: Evaluation {
+            key_weight: F::ZERO,
+            key_diagonal: F::ZERO,
+            repeated_key: p.pk[..4].try_into().unwrap(),
             random: &r,
             eq: &e,
             diagonal: &diagonal,
-            fixed: [F::ZERO; IO],
+            fixed: [F192Unreduced::ZERO; IO],
             own: [F::ZERO; IO],
-            copies: [[F::ZERO; IO]; 4],
+            copies: [[F192Unreduced::ZERO; IO]; 4],
             destinations: Destinations::new(),
         },
         key,
@@ -409,12 +463,19 @@ fn evaluate_signature(
         b.sink.destinations.overlap == 0,
         "duplicate wiring destination"
     );
+    for j in 0..4 {
+        b.sink.own[j] += b.sink.key_diagonal;
+        b.sink.fixed[j] ^= b
+            .sink
+            .key_weight
+            .mul_base_unreduced(F64(b.sink.repeated_key[j]));
+    }
     let dot = |a: &Row| a.iter().zip(columns).map(|(&x, &y)| x * y).sum::<F>();
     let mut w: Row = std::array::from_fn(|j| b.sink.own[j] * columns[j]);
     for (dst, copy) in w[14..].iter_mut().zip(&b.sink.copies) {
-        *dst += dot(copy);
+        *dst += dot(&copy.map(|v| v.reduce()));
     }
-    Ok((dot(&b.sink.fixed), w))
+    Ok((dot(&b.sink.fixed.map(|v| v.reduce())), w))
 }
 
 pub fn evaluate(
@@ -465,6 +526,26 @@ mod tests {
     }
 
     #[test]
+    fn spans_preserve_duplicate_detection() {
+        for first in 0..=IO {
+            for count in 0..=8.min(IO - first) {
+                let mut dst = Destinations::new();
+                dst.seen[1] = 0x15a96;
+                dst.overlap = 1 << 17;
+                let (mut seen, mut overlap) = (dst.seen[1], dst.overlap);
+                for _ in 0..2 {
+                    for j in first..first + count {
+                        overlap |= seen & (1 << j);
+                        seen |= 1 << j;
+                    }
+                    dst.mark_span(1, first, count);
+                    assert_eq!((dst.seen[0], dst.seen[1], dst.overlap), (0, seen, overlap));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn marks_do_not_cancel() {
         let mut dst = Destinations::new();
         for row in 0..CALLS {
@@ -495,7 +576,10 @@ mod tests {
                 messages: std::array::from_fn(|_| [word(), word()]),
             })
             .collect();
-        // Extreme path indices and WOTS ranks.
+        // The vote key may equal a signature key. Cover this as well
+        // as distinct keys, zero words, extreme path indices and WOTS ranks.
+        paths[1].pk[..4].copy_from_slice(&key);
+        paths[2].pk[..4].fill(0);
         paths[0].digest.fill(0);
         paths[0].messages.fill([0; 2]);
         paths[1].digest.fill(u64::MAX);
