@@ -96,6 +96,12 @@ edit you can think of is an addition, make none.
   relay) is cited where Crosslink depends on it, never specified. Read the
   code to learn the design, not to copy this version of Zebra: constants and
   quirks that hang on it get a `TODO`, not a value.
+- A ZIP states as a rule only what the code does or what a protocol designer
+  decided. A fix proposed in an issue, a review or an audit stays a proposal
+  until a designer adopts it, however settled it reads, and a designer who
+  points you at an issue adopts only the part they named. Write the rest as a
+  `TODO` naming the issue. The report of a ZIP edit lists each rule it states
+  that the code does not yet do, and who decided it.
 - Leave `TODO` lines alone: each waits for a full write-up by the part's
   designer. For a protocol part that no section covers, add only a heading and
   a `TODO` line naming the code, in the right ZIP.
