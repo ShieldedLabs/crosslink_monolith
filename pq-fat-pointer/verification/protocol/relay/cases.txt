@@ -1,0 +1,8 @@
+s1 signers=1 frame=170272 slots=6657 batch=6939 routes=-FFVVB-FFFFFFFFFFFV
+s2 signers=2 frame=183892 slots=13314 batch=13664 routes=-FFVVB-FFFFFFFFFFFV
+s8 signers=8 frame=227892 slots=53256 batch=54014 routes=-FFVVB-FFFFFFFFFFFV
+s32 signers=32 frame=244916 slots=213024 batch=215414 routes=-FFVVB-FFFFFFFFFFFV
+s256 signers=256 frame=320860 slots=1704192 batch=1721814 routes=-FFVVB-FFFFFFFFFFFV
+sparse signers=3 frame=235452 slots=20992 batch=82670 routes=-FFVVB-FFFFFFFFFFFV
+h10 signers=1024 frame=446684 slots=6816768 batch=6886614 routes=-FFVVB-FFFFFFFFFFFV
+h11 signers=1024 frame=447100 slots=6816768 batch=6886614 routes=-FFVVB-FFFFFFFFFFFV

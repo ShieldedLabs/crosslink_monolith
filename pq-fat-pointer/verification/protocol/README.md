@@ -8,7 +8,7 @@ Start with [the nine review questions](REVIEW.md), the [elaborated theorems](dec
 
 **M3-07 decision, 2026-12-21.** Retain 17-bit grinding. The project owner deferred the direct sampling prototype proposed in the [feasibility study](feasibility/README.md) to extremely low priority. Perfect completeness remains required. The [sampling theorem](feasibility/FlatFeasibility.lean#L173-L180) identifies exactly when the step fails. We still need to prove that a passing nonce exists at every reachable honest search.
 
-**Next review · M3-08.** Specify the extractor’s access and resource budget in the [relay example](#review-example--a-relay-without-signatures).
+**M3-08 study, 2026-12-21.** Keep strict extraction. [The relay study](relay/README.md) distinguishes a visible proving request from a proof that was already public. Lean proves how to reuse an opening from a validated, visible request. For the public-only relay, one permitted program must be able to produce a valid opening using the public bytes alone. An efficient program for that case remains open.
 
 ## Two issues to settle before adoption
 
@@ -26,7 +26,7 @@ Alice aggregates 1,024 signatures. Bob receives the public statement and the res
 | During the experiment | Specify what the extractor may observe at issuance. Justify any extraction at that time and charge for the work and any retained state used for a later copy. |
 | Before the experiment | Bob may start with a public certificate. Explain how the guarantee holds with the information actually available. A record of the public bytes supplies no private witness. |
 
-[`forwarded` and `combine`](feasibility/README.md#m3-08--what-if-a-relay-only-has-the-certificate) show what strict extraction implies and how separate bounds could be combined. They leave the extractor itself open. In each of the classical and quantum models, the same extractor for Bob’s program must cover both cases within its specified budget. Any change to these requirements needs review before M4.
+[The new study](relay/README.md) extends [the earlier implications](feasibility/README.md#m3-08--what-if-a-relay-only-has-the-certificate). It includes an exact-copy rule, a bound across correlated submissions and a separate test for prior public inputs. The record of a public proof alone supplies no signatures. In each of the classical and quantum models, the same extractor for Bob’s program must cover both cases within its specified budget. Any change to these requirements needs review before M4.
 
 ## Decision on the components
 
