@@ -99,6 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - lightwalletd's `GetLightdInfo` names a Regtest chain `regtest`, as lightwalletd names zcashd's,
   not `test`. The wallet takes the network from it and writes and reads finalizer addresses in
   the node's text form (`zfinregtest1` on Regtest).
+- A state cache whose finalizer address index holds addresses of another length (zfinv1's) is
+  refused at open with an error naming it a cache from an older format, instead of a panic. It is
+  not converted: start a new chain directory.
 - Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
   logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
   show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,
