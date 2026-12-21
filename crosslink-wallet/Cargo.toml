@@ -88,7 +88,6 @@ reqwest = { version = "0.12", default-features = false }
 tokio = { version = "1.44", features = ["test-util"] }
 
 [build-dependencies]
-png = "0.17"
 # Only fetched, compiled or run when -F ape is on.
 cosmo-build = { version = "9", optional = true }
 
