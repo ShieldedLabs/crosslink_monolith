@@ -73,7 +73,7 @@ fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) 
             run_lives(&bytes);
         }
         let crosslink = crosslink_parameters_for_test(&bytes);
-        zebra_crosslink::test_format::resume_life_clock();
+        zebrad::crosslink::test_format::resume_life_clock();
         // A life after a RESTART that carried a node config runs with it instead of the file's.
         let node_config = zebrad::crosslink::test_format::test_life_dir()
             .and_then(|dir| zebrad::crosslink::test_format::read_life_carry(&dir).node_config)
