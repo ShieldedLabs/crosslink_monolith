@@ -7,7 +7,6 @@
 //! to peers.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use tenderlink::d28::evidence::Bundle;
@@ -15,12 +14,9 @@ use zcash_primitives::bft::PubKeyID;
 
 use super::NodeHandle;
 
-/// Where a running node writes the files the `export_bft_evidence` RPC asks for. Set by zebrad at
-/// startup; the RPC refuses while it is unset. Callers name no path, so the RPC cannot be used to
-/// write anywhere else.
-pub static EVIDENCE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-/// The evidence directory of a node whose state cache directory is `cache_dir`.
+/// The evidence directory of a node whose state cache directory is `cache_dir`: where the
+/// `export_bft_evidence` RPC writes. Callers name no path, so the RPC cannot be used to write
+/// anywhere else.
 pub fn evidence_dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("bft_evidence")
 }
@@ -35,12 +31,12 @@ pub fn detected_log(cache_dir: &Path) -> PathBuf {
     evidence_dir(cache_dir).join(DETECTED_LOG)
 }
 
-/// Writes every bundle the node's D28 engine has kept to a new file in [`EVIDENCE_DIR`], and
-/// returns where it is and how many bundles it holds.
+/// Writes every bundle the node's D28 engine has kept to a new file in the node's evidence
+/// directory, and returns where it is and how many bundles it holds.
 pub(crate) async fn export_from_node(handle: &NodeHandle) -> Result<Value, String> {
-    let dir = EVIDENCE_DIR.lock().unwrap().clone().ok_or_else(|| "this node has no evidence directory".to_string())?;
-    let (bundles, not_kept) = zebra_state::new_network::bft::bft_evidence()
-        .ok_or_else(|| "this node runs no BFT engine, so it has seen no votes".to_string())?;
+    let dir = handle.evidence_dir.clone();
+    let keys = handle.finalizer_hot_keys.get().ok_or_else(|| "this node has no finalizer keys, so it runs no BFT engine and has seen no votes".to_string())?;
+    let (bundles, not_kept) = (keys.watch().evidence(), keys.watch().evidence_dropped());
     let read_state = handle.call.read_state_service.clone();
     // Certificates are looked up in the state, and the file written, off the async workers.
     tokio::task::spawn_blocking(move || {

@@ -670,9 +670,6 @@ impl StartCmd {
         // Where the `export_chain_prefix` RPC writes, beside the state it exports.
         *crate::crosslink::chain_prefix::CHAIN_PREFIX_DIR.lock().unwrap() =
             Some(config.state.cache_dir.join("chain_prefixes"));
-        // Where the `export_bft_evidence` RPC writes.
-        *crate::crosslink::evidence::EVIDENCE_DIR.lock().unwrap() = Some(crate::crosslink::evidence::evidence_dir(&config.state.cache_dir));
-
         let crosslink_node = crate::crosslink::NodeHandle {
             call: crate::crosslink::NodeCalls {
                 state_service: state.clone(),
@@ -701,8 +698,11 @@ impl StartCmd {
             bft_key_secret: config.state.bft_key_secret(),
             params: config.network.network.crosslink_parameters(),
             network: config.network.network.clone(),
+            evidence_dir: crate::crosslink::evidence::evidence_dir(&config.state.cache_dir),
+            finalizer_hot_keys: Default::default(),
         };
         crate::crosslink::start(crosslink_node.clone());
+        let node_hot_keys = crosslink_node.finalizer_hot_keys.clone();
         let stp_node_handle = crosslink_node.clone();
 
         // The finalizer key, for finalizer signatures made through the STP control channel.
@@ -742,6 +742,7 @@ impl StartCmd {
                 zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME,
                 config.state.explicit_bft_intent_counter,
             );
+            let _ = node_hot_keys.set(finalizer_keys.hot_keys.clone());
             let finalizer_address = zcash_primitives::bft::FinalizerAddress::of(&finalizer_keys.cold_identity);
             info!(name: "finalizer.address", address = %finalizer_address.encode(zcash_protocol::consensus::Parameters::network_type(&config.network.network)));
             stp_finalizer_key = Some(crosslink::FinalizerKey {

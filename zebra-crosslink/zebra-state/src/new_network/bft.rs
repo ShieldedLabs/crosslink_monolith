@@ -633,18 +633,11 @@ static D28_HOST_REQUESTS: LazyLock<Arc<tokio::sync::Semaphore>> =
 /// What the running D28 engine has sent and signed, for the `bft.pq_stats` line each decision
 /// logs (PoC: the post-quantum run measures bandwidth and signing through it).
 static D28_METRICS: LazyLock<Arc<tenderlink::d28::runtime::RuntimeMetrics>> = LazyLock::new(Default::default);
-static D28_HOT_KEYS: Mutex<Option<tenderlink::d28::HotKeys>> = Mutex::new(None);
-
-/// The equivocation evidence this node's D28 engine has kept, and how many more it saw and did
-/// not keep: for the `export_bft_evidence` RPC. `None` before the engine runs.
-pub fn bft_evidence() -> Option<(Vec<tenderlink::d28::evidence::Bundle>, u64)> {
-    let keys = D28_HOT_KEYS.lock().unwrap().clone()?;
-    Some((keys.watch().evidence(), keys.watch().evidence_dropped()))
-}
 
 /// Logs the certificate this node's engine just decided, by signer count, scheme tags and section
-/// size, what the engine has sent and signed so far, and whose votes it verified at that height.
-fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoster) {
+/// size, what the engine has sent and signed so far with `keys`, and whose votes it verified at
+/// that height.
+fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoster, keys: Option<&tenderlink::d28::HotKeys>) {
     let signatures = fat_pointer.certificate.signatures();
     let tags: Vec<String> = signatures.iter().map(|s| s.as_bytes()[0].to_string()).collect();
     let sig_bytes: Vec<String> = signatures.iter().map(|s| s.as_bytes().len().to_string()).collect();
@@ -653,7 +646,6 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoste
     let o = m.offered;
     let sent_bytes = o.hello.bytes + o.status.bytes + o.bare_votes.bytes + o.evidence.bytes;
     let sent_messages = o.hello.messages + o.status.messages + o.bare_votes.messages + o.evidence.messages;
-    let keys = D28_HOT_KEYS.lock().unwrap().clone();
     let (identity, signatures, signing_us, signed_as_version, newest, cosignatures) = keys.as_ref().map_or((String::new(), 0, 0, 0, 0, 0), |k| {
         (hex::encode(&k.identity()[..4]), k.signatures(), k.signing_time().as_micros() as u64, k.signed_as_version(), k.newest(), k.cosignatures())
     });
@@ -1746,6 +1738,9 @@ pub(super) struct BftRunner {
     /// The launch's hot keys, kept for as long as the node runs, so that their newest version
     /// follows the decided chain before D28 starts and after (`publish_decided_hot_keys`).
     hot_keys: Option<tenderlink::d28::HotKeys>,
+    /// How many verified co-signatures `bft.cosignatures_verified` last reported, so it reports
+    /// each time the count doubles.
+    cosignatures_logged: u64,
     /// A bootstrap genesis that has been decided but whose commit has not finished yet, so
     /// tenderlink cannot be started from it. Waiting on the reply here would freeze the sync
     /// thread, which is the only thread that can retry the commit.
@@ -2445,8 +2440,7 @@ const ASSUME_DECIDED_TOP_HELD: () = ();
 /// Called as each decision is applied, before its tip is published to tenderlink, so the engine
 /// takes the next height with that height's keys on every node; and on every tick, which repeats
 /// it. Signing a certificate, or mining it, moves nothing.
-fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&tenderlink::d28::HotKeys>) {
-    static COSIGNATURES_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&tenderlink::d28::HotKeys>, cosignatures_logged: &mut u64) {
     // Without keys of its own the node runs no D28 runtime, so nothing co-signs or checks.
     let Some(own) = own else { return };
     let () = ASSUME_DECIDED_TOP_HELD;
@@ -2475,9 +2469,8 @@ fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&te
         hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
     );
     let verified = watch.cosignatures_verified();
-    let logged = COSIGNATURES_LOGGED.load(std::sync::atomic::Ordering::Relaxed);
-    if verified > 0 && verified >= 2 * logged {
-        COSIGNATURES_LOGGED.store(verified, std::sync::atomic::Ordering::Relaxed);
+    if verified > 0 && verified >= 2 * *cosignatures_logged {
+        *cosignatures_logged = verified;
         let stripped = watch.cosignatures_stripped();
         tracing::info!(name: "bft.cosignatures_verified", count = verified, stripped, "co-signatures verified under published hot keys, and received ones dropped for not verifying");
     }
@@ -2671,6 +2664,7 @@ impl BftRunner {
                 slashforks: config.slashfork_schedule.clone(),
             },
             hot_keys: launch.as_ref().map(|launch| launch.hot_keys.clone()),
+            cosignatures_logged: 0,
             launch,
             pending_bootstrap: None,
             parked_decision: None,
@@ -2698,7 +2692,7 @@ impl BftRunner {
         // Before `restore` can start D28, and again once it has loaded the decided chain
         // (`start_from_tip`): a node restarted mid-rotation co-signs with the key its decided chain
         // carries from its first signature, not with the version its keys began with.
-        publish_decided_hot_keys(block_writer, runner.hot_keys.as_ref());
+        publish_decided_hot_keys(block_writer, runner.hot_keys.as_ref(), &mut runner.cosignatures_logged);
         if runner.launch.is_some() {
             // A chain-bootstrapped node restarting with a stored chain and no signing image holds
             // D28 back until the sync loop has heard from peers whether it is behind
@@ -2835,7 +2829,7 @@ impl BftRunner {
 
     /// Work that runs at the start of every tick.
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
-        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref());
+        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
         // Tenderlink is not running but decisions are stored: held back while catching up or below
         // a height its key signed at before D28 or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never
@@ -3431,7 +3425,7 @@ impl BftRunner {
         // (`launch` is still held), and `start_from_tip` sets them once the chain is loaded; a
         // stored row taken in later (`feed_stored`, with tenderlink running) sets them here.
         if source != Source::Stored || self.launch.is_none() {
-            publish_decided_hot_keys(block_writer, self.hot_keys.as_ref());
+            publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
         }
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
@@ -3442,7 +3436,7 @@ impl BftRunner {
         let finalized_hash = tip.final_snapshot.map(|(_, hash)| tracing::field::display(hash));
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
-            log_pq_stats(block.height.0, &fat_pointer, &voted);
+            log_pq_stats(block.height.0, &fat_pointer, &voted, self.hot_keys.as_ref());
         } else {
             tracing::debug!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
         }
@@ -3577,7 +3571,7 @@ impl BftRunner {
             (tip.clone(), startup_rounds(db, &chain.voting_rosters, tip.height.next(), self.rules.params.active_roster_max_n))
         };
         let (tip, ingest) = started;
-        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref());
+        publish_decided_hot_keys(block_writer, self.hot_keys.as_ref(), &mut self.cosignatures_logged);
         // Tenderlink starts at the height after its newest round, so the tip's own must be read.
         if ingest.last().map(|round| round.height) != Some(tip.height) {
             tracing::warn!(
@@ -3714,7 +3708,6 @@ impl BftRunner {
         config.payload_mode = launch.payload_mode;
         config.metrics = Some(Arc::clone(&D28_METRICS));
         launch.hot_keys.watch().log_evidence_to(launch.evidence_log.clone());
-        *D28_HOT_KEYS.lock().unwrap() = Some(launch.hot_keys.clone());
         warn_if_published_hot_key_is_not_derived(&self.read_state, &launch.hot_keys);
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(

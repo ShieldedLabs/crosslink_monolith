@@ -99,6 +99,12 @@ pub struct NodeHandle {
     pub params: ZcashCrosslinkParameters,
     /// The network, for the staking share of the block subsidy (`pos_subsidy`) in replays.
     pub network: zebra_chain::parameters::Network,
+    /// Where the `export_bft_evidence` RPC writes, beside the node's state
+    /// (`crosslink::evidence::evidence_dir`); its evidence log is there too.
+    pub evidence_dir: std::path::PathBuf,
+    /// The node's finalizer hot keys, set once it derives them; their watch holds the
+    /// equivocation evidence its D28 engine keeps.
+    pub finalizer_hot_keys: std::sync::Arc<std::sync::OnceLock<tenderlink::d28::HotKeys>>,
 }
 
 /// Starts what the node runs for Crosslink besides consensus: the test driver and a chain

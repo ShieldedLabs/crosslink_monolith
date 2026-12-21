@@ -2634,14 +2634,13 @@ pub(crate) async fn handle_instr(
         }
 
         TestInstr::ExpectBftEvidence { count, logged: false } => {
-            let kept = zebra_state::new_network::bft::bft_evidence().map_or(0, |(bundles, _)| bundles.len() as u64);
+            let kept = internal_handle.finalizer_hot_keys.get().map_or(0, |keys| keys.watch().evidence_len() as u64);
             test_check(flags, kept == count, &format!("BFT evidence bundles: expected {count}, actually {kept}"));
         }
 
         TestInstr::ExpectBftEvidence { count, logged: true } => {
-            let dir = crate::crosslink::evidence::EVIDENCE_DIR.lock().unwrap().clone();
-            let log = dir.map(|dir| dir.join(crate::crosslink::evidence::DETECTED_LOG));
-            let lines = log.as_ref().and_then(|log| std::fs::read_to_string(log).ok()).map_or(0, |text| text.lines().count() as u64);
+            let log = internal_handle.evidence_dir.join(crate::crosslink::evidence::DETECTED_LOG);
+            let lines = std::fs::read_to_string(&log).ok().map_or(0, |text| text.lines().count() as u64);
             test_check(flags, lines == count, &format!("BFT evidence log {log:?}: expected {count} bundles, actually {lines}"));
         }
 
