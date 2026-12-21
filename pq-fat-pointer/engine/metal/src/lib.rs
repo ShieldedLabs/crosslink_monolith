@@ -47,6 +47,9 @@ pub const MIN_REGISTER_BYTES: usize = 64 << 20;
 pub mod sumcheck;
 
 #[cfg(target_os = "macos")]
+pub mod ntt;
+
+#[cfg(target_os = "macos")]
 mod gpu {
     use super::{Hash, Leaf, TOP_NODES};
     use metal::*;
@@ -56,20 +59,30 @@ mod gpu {
     pub(crate) struct Context {
         pub(crate) device: Device,
         pub(crate) queue: CommandQueue,
-        library: Library,
+        pub(crate) library: Library,
         chain: ComputePipelineState,
         /// The sumcheck kernels, built on first use: the GPU compiles their
         /// unrolled code for close to a second, and they run only with few CPU
         /// threads or when asked for.
         sumcheck: OnceLock<Option<SumcheckPipelines>>,
+        /// The NTT kernels, built on first use.
+        pub(crate) ntt: OnceLock<Option<NttPipelines>>,
         /// Shared buffers over caller memory, by base address.
         registered: Mutex<BTreeMap<usize, Registered>>,
+    }
+
+    pub(crate) struct NttPipelines {
+        /// Passes of one, two and three layers.
+        pub(crate) pass: [ComputePipelineState; 3],
+        /// The lane-major message into block 0.
+        pub(crate) transpose: ComputePipelineState,
     }
 
     pub(crate) struct SumcheckPipelines {
         pub(crate) transpose: ComputePipelineState,
         pub(crate) histograms: ComputePipelineState,
         pub(crate) reduce: ComputePipelineState,
+        pub(crate) dense: ComputePipelineState,
     }
 
     struct Registered {
@@ -97,7 +110,7 @@ mod gpu {
         {
             library
         } else {
-            let source = [include_str!("blake3.metal"), include_str!("sumcheck.metal")].concat();
+            let source = [include_str!("blake3.metal"), include_str!("sumcheck.metal"), include_str!("ntt.metal")].concat();
             match device.new_library_with_source(&source, &CompileOptions::new()) {
                 Ok(library) => library,
                 Err(e) => {
@@ -116,11 +129,12 @@ mod gpu {
             library,
             chain,
             sumcheck: OnceLock::new(),
+            ntt: OnceLock::new(),
             registered: Mutex::new(BTreeMap::new()),
         })
     }
 
-    fn pipeline(device: &Device, library: &Library, name: &str) -> Option<ComputePipelineState> {
+    pub(crate) fn pipeline(device: &Device, library: &Library, name: &str) -> Option<ComputePipelineState> {
         let function = library.get_function(name, None).ok()?;
         device.new_compute_pipeline_state_with_function(&function).ok()
     }
@@ -155,6 +169,7 @@ mod gpu {
                         transpose: pipeline(&self.device, &self.library, "transpose")?,
                         histograms: pipeline(&self.device, &self.library, "histograms")?,
                         reduce: pipeline(&self.device, &self.library, "reduce_sums")?,
+                        dense: pipeline(&self.device, &self.library, "dense_rows")?,
                     })
                 })
                 .as_ref()

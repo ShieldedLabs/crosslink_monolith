@@ -271,14 +271,49 @@ up to two threads, 0.5 at four and none above; `CROSSLINK_GPU_PLANES`
 overrides it. Every proof of that sweep was compared with the reference,
 which is how the kernel's missing tail sums were found (GPU.md).
 
-Where a single-threaded proof would go next, by size: the NTT (1.27 s in
-the commit and about half the opening) on the GPU through byte-table
-twiddle multiplies, which at sixteen threads did not beat the CPU's 80 ms
-but would beat one thread's 1.3 s several times over; the dense row build
-of round 7 (0.53 s) as GPU table lookups; and rounds 4 to 6 (1.08 s) only
-if their field products went to the GPU too. Page faults are 0.7 s of a
-fresh single-threaded proof, 14%, so the long-lived process matters most
-here.
+**The NTT on the GPU** ([GPU.md](GPU.md)) takes the next 1.2 s off one
+thread: the base encode falls from 1,755 ms to 160 ms and the extension
+encodes from 0.6 s to 0.13 s, the proof from 4.70 s to 3.47 s, with every
+proof byte for byte the reference. At two threads 2.51 s becomes 1.98 s,
+at four 1.42 s becomes 1.29 s; at eight it is a tie and at sixteen a loss
+of a tenth, since the CPU's encode streams into the hasher as it goes, so
+the GPU encode is on by default up to four threads (`CROSSLINK_GPU_NTT`
+overrides).
+
+**Round 7's dense rows and the message's transpose on the GPU**
+(GPU.md) take another 0.55 s off: round 7 falls from 642 ms to 203 ms
+and the commit from 0.36 s to 0.23 s, byte for byte the reference. Both
+run only where their buffers are shared with the GPU, which the sumcheck
+share decides (up to four threads), and `CROSSLINK_GPU_DENSE` overrides
+the rows. With all of it, on an idle machine:
+
+| Threads | CPU paths only | GPU share, encode, rows and transpose |
+| ---: | ---: | ---: |
+| 1 | 5.06 s | 2.72 s |
+| 2 | 2.61 s | 1.66 s |
+| 4 | 1.42 s | 1.11 s |
+| 8 | 0.80 s | 0.78 s |
+| 16 | 0.66 s | 0.59 s |
+
+(At eight threads only the sumcheck share's gate is off; at sixteen all
+of them are, and the row is the same build.) A single-threaded proof is
+now 2.7 s: witness 0.25 s, commit 0.23 s, the BLAKE3 call sumcheck 1.8 s
+(round 0 0.28 s, rounds 4 to 6 1.2 s of field products per gate, round 7
+0.20 s, the rest 0.15 s), links 0.1 s, opening 0.39 s. Rounds 4 to 6 are now 43% of it, and they resist the GPU: each
+gate's two 192-bit products need a carry-less multiply the GPU lacks, at
+some 2,000 lane operations a product, which would only match one thread.
+A reformulation that pays is the matrix unit's: the round's sum over
+gates of w · X · Y, with X and Y subset sums of eq over the gate's bits,
+is a sum over pairs of calls (c, d) of eq_c eq_d times the weight sums
+keyed by the AND of bit c of x and bit d of y, which are bit-matrix
+products like rounds 0 to 3's with 256 to 4,096 keys a gate instead of
+260; the BMOPA work is about 2 G operations for the three rounds, a
+quarter of a second of the unit. But one thread drives the unit at a
+third of its rate (round 0 above), so from one thread that is some 2.5 s,
+worse than the 1.2 s now, and with sixteen threads it is more than the
+85 ms the three rounds take on the CPU; so it is not built. Page faults
+are 0.7 s of a fresh single-threaded proof, so the long-lived process
+matters most here.
 
 ### Reproduce
 

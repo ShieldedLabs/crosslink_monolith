@@ -86,6 +86,73 @@ time of the parent levels for each commitment. `CROSSLINK_STAGE_RUSAGE=1`
 prints wall, user and system time per proving stage, and
 `CROSSLINK_SPANS=1` the time inside each leanVM tracing span.
 
+## The NTT on the GPU: pays with four threads or fewer
+
+The additive NTT's layers run on the GPU when the codeword is kept whole
+and the pool has at most four threads, or when `CROSSLINK_GPU_NTT=1` asks
+(`=0` forbids). `ntt.metal` runs one to three layers per pass in place on
+the GPU-registered codeword buffer: each thread owns a row group of two,
+four or eight rows and runs its butterflies breadth-first, as the CPU's
+radix-8 kernel does. The GPU has no carry-less multiply, but a twiddle is
+the same for every butterfly of its block, so each threadgroup builds
+sixteen 16-entry tables of `t * (nibble << 4k)` per twiddle in threadgroup
+memory (14 KiB for the seven twiddles of three layers) and a product is
+sixteen lookups and XORs. The twiddles come from the eval table's rows,
+subset sums over the block index's bits. The first `log_inv_rate` layers
+are replicas of block 0, a blit copy. The CPU writes block 0 (the
+transposed lane-major message, or a copy of the row-major one), and if the
+GPU declines after all, the in-place CPU transform finishes from it.
+
+Measured on the M4 Max at 1,024 signatures, proofs byte for byte the
+reference at every setting:
+
+| Encode | One CPU thread | GPU |
+| --- | ---: | ---: |
+| Base, 2^22 rows of 56 words, 21 layers | 1,755 ms | 160 ms |
+| Extension, 2^21 rows of 48 words, 17 layers | 393 ms | 75 ms |
+| Extension, 2^20 rows of 48 words | 143 ms | 30 ms |
+
+| Threads | Proof, CPU encode | Proof, GPU encode |
+| ---: | ---: | ---: |
+| 1 | 4.70 s | 3.47 s |
+| 2 | 2.51 s | 1.98 s |
+| 4 | 1.42 s | 1.29 s |
+| 8 | 0.95 s | 0.98 s |
+| 16 | 0.80 s | 0.88 s |
+
+From eight threads the CPU's encode, which streams every finished block
+into the hasher as it goes, is as fast or faster, so the default gate is
+four threads. The test `gpu_encode_matches_the_scalar_transform` in the
+Metal crate compares the GPU's codeword with a scalar statement of the
+transform (`ntt::reference`, the field, the eval table and the layer
+sweeps written out) at six shapes, including odd lane counts, partial
+threadgroups and a rate of a quarter; `cargo run --release --example
+ntt_bench -- 22 56` times the base encode alone (120 ms with the buffer
+already resident).
+
+The message's transpose into block 0 also runs on the GPU when the
+message is registered (the shared witness stack, so at the same thread
+counts as the sumcheck share): `ntt_transpose` turns 32 rows per
+threadgroup through a tile, 58 ms for the 54 lanes of 2^21 words against
+about 150 ms on one CPU thread. The commit of a single-threaded proof is
+0.23 s with both.
+
+## Round 7's dense rows on the GPU: pays with four threads or fewer
+
+Round 7 of the BLAKE3 call sumcheck builds one dense row of 11,905
+192-bit words per 128 calls: coordinate c is the sum of the eq weights of
+the row's calls with bit c set, sixteen byte-table lookups per coordinate
+on the CPU (BitFold). `dense_rows` in `sumcheck.metal` does the same from
+the `transpose` kernel's bit-sliced planes, one thread per coordinate,
+and writes the rows into the shared gate storage, where the CPU's later
+rounds fold them. It runs when that storage is shared with the GPU and
+the pool has at most four threads (`CROSSLINK_GPU_DENSE=1` or `=0`
+overrides): 84 ms for the 4,488 rows of 1,024 signatures, where one CPU
+thread took 440 ms of round 7's 642 ms; the round is 203 ms with it, the
+rest being the fold of the rows that follows. The test
+`gpu_planes_match_the_cpu_planes` compares every word of every row with
+the CPU builder's, including the partial last row.
+
 ## The first sumcheck rounds on the GPU: pays only with few threads
 
 The BLAKE3 call sumcheck's first four rounds take about 160 ms of the

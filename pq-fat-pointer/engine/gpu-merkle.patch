@@ -203,8 +203,21 @@ index 9f22a8a..daade91 100644
  /// A finished tree that keeps only the levels from `cut` up, in the flat layout of the full tree.
  ///
  /// Opening a leaf group takes its rows again: the levels below `cut` are recomputed from them.
+diff --git a/crates/prover/pcs/src/ntt.rs b/crates/prover/pcs/src/ntt.rs
+index 23b9c83..071a6f1 100644
+--- a/crates/prover/pcs/src/ntt.rs
++++ b/crates/prover/pcs/src/ntt.rs
+@@ -67,6 +67,8 @@ mod stage;
+ mod tests;
+ mod twiddles;
+ mod window;
++mod words;
++pub use words::Words;
+ 
+ pub(crate) use encode::{Codeword, Keep};
+ pub(crate) use kernels::transpose_butterfly_lanes;
 diff --git a/crates/prover/pcs/src/ntt/encode.rs b/crates/prover/pcs/src/ntt/encode.rs
-index efcee39..4fd7a74 100644
+index efcee39..1123ccd 100644
 --- a/crates/prover/pcs/src/ntt/encode.rs
 +++ b/crates/prover/pcs/src/ntt/encode.rs
 @@ -9,6 +9,7 @@ use super::plan::Plan;
@@ -237,8 +250,30 @@ index efcee39..4fd7a74 100644
      /// No buffer: each row is recomputed from the message of this many lane-major lanes.
      Nothing(Plan, usize),
  }
-@@ -113,12 +114,18 @@ impl AdditiveNttF64 {
+@@ -111,14 +112,40 @@ impl AdditiveNttF64 {
+         let msg_rows = msg.len() / n_lanes;
+         assert_eq!(msg.len(), n_lanes * msg_rows, "the message is n_lanes lane blocks");
          let log_d = log2_strict_usize(msg_rows) + log_inv_rate;
++        #[cfg(target_os = "macos")]
++        if keep == Keep::Whole
++            && let Some(codeword) = self.encode_whole_on_gpu(
++                num_ntts,
++                log_d,
++                log_inv_rate,
++                |block| {
++                    // The GPU transposes a registered message (the shared witness stack); else the CPU.
++                    // SAFETY: the words as plain integers for the GPU, which writes them all.
++                    let raw = unsafe { std::slice::from_raw_parts_mut(block.as_mut_ptr().cast::<u64>(), block.len()) };
++                    let msg_raw: &[u64] = primitives::cast_slice(msg);
++                    if crosslink_metal::ntt::transpose_lane_major(msg_raw, raw, n_lanes, num_ntts, log_d - log_inv_rate).is_none() {
++                        super::stage::transpose_lane_major(block, msg, n_lanes, num_ntts, log_d - log_inv_rate);
++                    }
++                },
++                on_rows,
++            )
++        {
++            return codeword;
++        }
          let by_halves = keep == Keep::Nothing && Plan::new(log_d, num_ntts, log_inv_rate).rebuilds_from_lanes();
          let defer_deep = keep != Keep::Whole;
 -        // The cosets one pass holds: half of them when the opening rebuilds the rows.
@@ -259,7 +294,28 @@ index efcee39..4fd7a74 100644
                  touch_codeword(data);
                  for first in (0..1usize << log_inv_rate).step_by(held).rev() {
                      let src = Source::Lanes(Lanes { words: msg, n_lanes });
-@@ -153,12 +160,12 @@ impl AdditiveNttF64 {
+@@ -150,15 +177,33 @@ impl AdditiveNttF64 {
+         on_rows: &RowSink<'_>,
+     ) -> Codeword {
+         let log_d = log2_strict_usize(msg.len() / num_ntts) + log_inv_rate;
++        #[cfg(target_os = "macos")]
++        if !defer_deep
++            && let Some(codeword) = self.encode_whole_on_gpu(
++                num_ntts,
++                log_d,
++                log_inv_rate,
++                |block| {
++                    parallel::chunks_mut(block, 1 << 16, |i, part| {
++                        for (slot, &word) in part.iter_mut().zip(&msg[i << 16..]) {
++                            slot.write(word);
++                        }
++                    })
++                },
++                on_rows,
++            )
++        {
++            return codeword;
++        }
          let plan = Plan::new(log_d, num_ntts, log_inv_rate);
          if defer_deep && plan.deep_start == plan.start && plan.fuses_rows() {
              DeepPass::new(&plan, Some(on_rows), true).with_message(self, None, msg);
@@ -274,6 +330,61 @@ index efcee39..4fd7a74 100644
                  touch_codeword(data);
                  let mut win = Window::uninit(data, num_ntts, 0);
                  done = Some(self.transform(&mut win, log_inv_rate, Source::Rows(msg), Some(on_rows), defer_deep));
+@@ -170,6 +215,54 @@ impl AdditiveNttF64 {
+         }
+     }
+ 
++    /// The whole codeword on the GPU (`crosslink_metal::ntt`), when the pool is small enough
++    /// for that to pay and the buffer is large enough to register: None, with nothing done,
++    /// otherwise.
++    ///
++    /// - `fill` writes block 0, the message's first replica, of a row-major buffer.
++    /// - The GPU replicates it and runs layers `start..log_d` in place; if it declines after
++    ///   all (no device), the CPU transform finishes from block 0 in the same buffer.
++    /// - Every row then goes to `on_rows`, as [`Self::hand_over`] does.
++    #[cfg(target_os = "macos")]
++    fn encode_whole_on_gpu(
++        &self,
++        num_ntts: usize,
++        log_d: usize,
++        start: usize,
++        fill: impl FnOnce(&mut [std::mem::MaybeUninit<F64>]),
++        on_rows: &RowSink<'_>,
++    ) -> Option<Codeword> {
++        let words = num_ntts << log_d;
++        if words * size_of::<F64>() < crosslink_metal::MIN_REGISTER_BYTES
++            || !crosslink_metal::ntt::wanted(parallel::num_threads())
++            || !crosslink_metal::ready()
++        {
++            return None;
++        }
++        let plan = Plan::new(log_d, num_ntts, start);
++        let evals: &[u64] = primitives::cast_slice(&self.evals);
++        let mut handed = false;
++        // SAFETY: `fill` writes block 0; the GPU, or the transform on its refusal, writes
++        // every other word before the closure returns.
++        let mut data = unsafe {
++            Words::filled(words, |data| {
++                fill(&mut data[..num_ntts << (log_d - start)]);
++                // SAFETY: the same words as plain integers for the GPU; the registered
++                // buffer covers them, and nothing reads the unwritten ones.
++                let raw = unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<u64>(), data.len()) };
++                if crosslink_metal::ntt::encode_in_place(raw, num_ntts, log_d, start, evals).is_none() {
++                    let mut win = Window::uninit(data, num_ntts, 0);
++                    self.transform(&mut win, start, Source::InPlace, Some(on_rows), false);
++                    handed = true;
++                }
++            })
++        };
++        if !handed {
++            Self::hand_over(&mut Window::new(&mut data, num_ntts, 0), &plan, on_rows);
++        }
++        Some(Codeword::Whole(data, plan))
++    }
++
+     /// Run layers `start..log_d` of a `2^log_d`-row transform in as few sweeps of the buffer as possible.
+     ///
+     /// A large transform is bound by memory bandwidth, so its cost is its number of sweeps.
 diff --git a/crates/prover/pcs/src/ntt/openings.rs b/crates/prover/pcs/src/ntt/openings.rs
 index 3788a94..93423a0 100644
 --- a/crates/prover/pcs/src/ntt/openings.rs
@@ -320,7 +431,20 @@ index 3788a94..93423a0 100644
              }
          }
      }
-diff --git b/crates/prover/pcs/src/ntt/words.rs b/crates/prover/pcs/src/ntt/words.rs
+diff --git a/crates/prover/pcs/src/ntt/twiddles.rs b/crates/prover/pcs/src/ntt/twiddles.rs
+index 85743ac..ed5d14a 100644
+--- a/crates/prover/pcs/src/ntt/twiddles.rs
++++ b/crates/prover/pcs/src/ntt/twiddles.rs
+@@ -51,7 +51,7 @@ fn span_get(basis: &[F64], idx: usize) -> F64 {
+ #[derive(Clone, Debug)]
+ pub struct AdditiveNttF64 {
+     /// The rows of [`generate_evals_from_subspace`], end to end.
+-    evals: Vec<F64>,
++    pub(super) evals: Vec<F64>,
+     /// Per eval row, the subset sums of `row[1..]` over each byte of a block index:
+     /// a twiddle of a block below `2^24` is three loads and two XORs.
+     tables: Vec<[[F64; 256]; 3]>,
+diff --git a/crates/prover/pcs/src/ntt/words.rs b/crates/prover/pcs/src/ntt/words.rs
 new file mode 100644
 index 0000000..550675a
 --- /dev/null
@@ -493,19 +617,6 @@ index 0000000..550675a
 +        **self == other[..]
 +    }
 +}
-diff --git a/crates/prover/pcs/src/ntt.rs b/crates/prover/pcs/src/ntt.rs
-index 23b9c83..071a6f1 100644
---- a/crates/prover/pcs/src/ntt.rs
-+++ b/crates/prover/pcs/src/ntt.rs
-@@ -67,6 +67,8 @@ mod stage;
- mod tests;
- mod twiddles;
- mod window;
-+mod words;
-+pub use words::Words;
- 
- pub(crate) use encode::{Codeword, Keep};
- pub(crate) use kernels::transpose_butterfly_lanes;
 diff --git a/crates/prover/pcs/src/stack_open.rs b/crates/prover/pcs/src/stack_open.rs
 index 4b3ec25..1537551 100644
 --- a/crates/prover/pcs/src/stack_open.rs
