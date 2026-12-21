@@ -325,11 +325,16 @@ function explain(guide) {
     add(panel,'a','Next · '+next.id+' · '+next.title,'next').href = '#'+next.id;
   }
 }
+function exactMatch(item, term) {
+  return item.id===term || item.rule?.id.toUpperCase()===term ||
+    item.aliases?.includes(term) || item.title.toUpperCase()===term;
+}
 function selectedObligation(p) {
-  const id = location.hash.slice(1) || query.value.trim().toUpperCase();
   const obligations = p.obligations || [];
-  return obligations.find(o=>o.id===id) ||
-    (!location.hash && id && obligations.find(o=>o.explainer && matches(o)));
+  if (location.hash) return obligations.find(o=>o.id===location.hash.slice(1));
+  const term = query.value.trim().toUpperCase();
+  if (!term || exactMatch(p,term)) return;
+  return obligations.find(o=>exactMatch(o,term)) || obligations.find(o=>o.explainer && matches(o));
 }
 function show(p) {
   article.replaceChildren();
@@ -339,7 +344,8 @@ function show(p) {
   if (obligation?.explainer) {
     add(article,'a',p.id+' · '+p.title,'meta').href = '#'+p.id;
     add(article,'h1',obligation.title);
-    add(article,'small',obligation.id+' · Supporting obligation · '+p.origin);
+    const coverage = obligation.predicate ? 'Checked' : 'Open';
+    add(article,'small',[obligation.id,'Supporting obligation',coverage,p.origin].join(' · '));
     prose(add(article,'p','','intro'),obligation.requirement);
     explain(obligation.explainer);
     return;
@@ -392,9 +398,10 @@ function show(p) {
   const operators = p.operators.filter(op=>op.title!==p.explainer?.operator?.title);
   if (operators.length) add(article,'h2',p.explainer?.operator ? 'Supporting predicates' : 'What counts as success?');
   for (const op of operators) {
-    const owner = p.obligations?.find(o=>o.predicate===op.title) || p;
+    const owners = (p.obligations || []).filter(o=>o.predicate===op.title).map(o=>o.id);
     const statement = p.human_review.statements.includes(op.title);
-    operator(article, op, statement && !p.explainer, statement ? owner.id+' · '+op.title : op.title);
+    const label = (owners.join(' / ') || p.id)+' · '+op.title;
+    operator(article, op, statement && !p.explainer, statement ? label : op.title);
   }
   add(article, 'h2', 'What the checks establish');
   prose(add(article,'p'),p.proof);
@@ -460,8 +467,7 @@ function refresh() {
   const groups = new Map();
   const term = query.value.trim().toUpperCase();
   const visible = entries.filter(p=>(!origin.value || p.origin===origin.value) && matches(p));
-  const exact = visible.find(p=>p.rule?.id===term || p.id===term ||
-    p.obligations?.some(o=>o.id===term));
+  const exact = visible.find(p=>exactMatch(p,term) || p.obligations?.some(o=>exactMatch(o,term)));
   for (const p of visible) {
     const group = p.category;
     if (!groups.has(group)) groups.set(group, []);

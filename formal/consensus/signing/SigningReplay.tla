@@ -17,6 +17,8 @@ Latest(i) ==
 
 TerminalErrors == StopOnWriteError(Events)
 
+RetiredVotes == NoRetiredSigning(Events)
+
 AuthorizedCalls ==
     \A i \in At("Call") :
         WriteBeforeSigning(Events[Latest(i)].image, Events[i].image, Events[i].vote)

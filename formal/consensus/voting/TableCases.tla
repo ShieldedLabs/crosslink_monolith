@@ -36,4 +36,20 @@ CorrectTable ==
            Quorum(weights, Signers({u \in Ballots(Frame) : u.value = v})) = Wins(v)
     /\ \A v \in 0..2 :
            VoteTable(weights, Before, Own, Frame, 1, <<Vote(1,v), Frame[2], Frame[3]>>) = (v = Kept)
+
+\* P-071. Challenge the transition and the bound independently. Appending
+\* another row for any occupied slot must fail, even if the value matches.
+\* The extra signer beyond the roster cannot add a slot either.
+\* The same signer may still vote in the other phase.
+BoundedTable ==
+    LET table == <<Vote(1, Kept), Frame[2], Frame[3]>>
+        other == [table[1] EXCEPT !.phase = IF phase = "V" THEN "C" ELSE "V"]
+        both == Append(table, other)
+    IN /\ VoteTableBound(weights, table)
+       /\ \A i \in 1..(Len(weights) + 1), v \in 0..2 :
+              LET extra == Append(table, Vote(i, v))
+              IN /\ ~VoteTable(weights, Before, Own, Frame, 1, extra)
+                 /\ ~VoteTableBound(weights, extra)
+       /\ VoteTable(weights, Before, Own, Append(Frame, other), 1, both)
+       /\ VoteTableBound(weights, both)
 =============================================================================

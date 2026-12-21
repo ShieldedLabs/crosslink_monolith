@@ -63,7 +63,15 @@ ExpectedColumn(weights, before, own, frame, i, phase, r) ==
        ELSE <<>>
 
 VoteTable(weights, before, own, frame, r, after) ==
-    /\ \A v \in Ballots(after) : v.round = r /\ v.phase \in {"V", "C"}
+    /\ \A v \in Ballots(after) :
+           v.signer \in DOMAIN weights /\ v.round = r /\ v.phase \in {"V", "C"}
     /\ \A i \in DOMAIN weights, phase \in {"V", "C"} :
            Column(after, i, phase, r) = ExpectedColumn(weights, before, own, frame, i, phase, r)
+
+\* P-071. Each active table has at most one prevote and one precommit per
+\* roster member. Compare the number of distinct slots with the original
+\* row count so even two byte-identical votes in one slot fail the check.
+VoteTableBound(weights, table) ==
+    /\ \A v \in Ballots(table) : v.signer \in DOMAIN weights /\ v.phase \in {"V", "C"}
+    /\ Cardinality({<<v.signer, v.phase>> : v \in Ballots(table)}) = Len(table)
 =============================================================================

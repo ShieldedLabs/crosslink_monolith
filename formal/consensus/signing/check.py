@@ -17,6 +17,8 @@ CUTS = ("BeforeWrite", "IntentApplied", "BeforeSign", "AfterSign",
         "BeforePublish", "VoteApplied", "AfterPublish")
 OUTCOMES = {"BeforeWrite": "Retained", "BeforePublish": "Retained",
             "IntentApplied": "Applied", "VoteApplied": "Applied"}
+ADVANCES = ((4, 2), (5, 0))
+RESULTS = ("Retained", "Applied", "Success")
 MODES = ("Reference", "CompactLive", "Guided")
 HEX = re.compile("[a-f0-9]{64}")
 
@@ -26,11 +28,16 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def position(h, r):
+    require((h, r) in {("4", "0"), ("4", "1"), ("4", "2"), ("5", "0")}, "unexpected position")
+    return dict(height=int(h), round=int(r))
+
+
 def vote(token):
     h, r, phase, seat, value = token.split(":")
-    require((h, r, seat) == ("4", "0", "0") and phase in PHASES.values(), "wrong vote scope")
+    require(seat == "0" and phase in PHASES.values(), "wrong vote scope")
     require(value == "-" or HEX.fullmatch(value), "bad vote")
-    return dict(height=h, round=r, phase=phase, signer=seat, value=value)
+    return dict(**position(h, r), phase=phase, signer=seat, value=value)
 
 
 def signed(token):
@@ -48,9 +55,9 @@ def event(line):
         return dict(kind=kind, **signed(token))
     require(kind in ("Persist", "Applied", "Restore", "Call"), "unknown signing observation")
     config, h, r, lock, items, *rest = fields
-    require(HEX.fullmatch(config) and (h, r) == ("4", "0"), "unexpected scope")
+    require(HEX.fullmatch(config), "unexpected scope")
     require(lock == "-:-" or re.fullmatch("0:[a-f0-9]{64}", lock), "bad lock")
-    image = dict(config=config, height=h, round=r, lock=lock)
+    image = dict(config=config, **position(h, r), lock=lock)
     if kind == "Call":
         require(not rest, "unexpected signer arguments")
         return dict(kind=kind, image=image, vote=vote(items))
@@ -80,6 +87,59 @@ def observations(body):
     return rows
 
 
+def validate(rows, prefix, recovery, failure):
+    require(prefix and prefix[0]["kind"] == "Persist" and
+            len({r["image"]["config"] for r in rows if "image" in r}) == 1,
+            "missing checkpoint or changed roster")
+    require(recovery and recovery[0]["kind"] == "Restore" and
+            sum(r["kind"] == "Restore" for r in rows) == 1, "expected recovery after crash")
+    # Match the independent backend result to the production error probe.
+    # Stopped follows the attempts to use the failed engine before restart.
+    markers = [(i, r["kind"]) for i, r in enumerate(rows)
+               if r["kind"] in ("Applied", "Retained", "WriteError", "Stopped")]
+    if failure:
+        require([kind for _, kind in markers] == [failure, "WriteError", "Stopped"]
+                and markers[0][0] + 1 == markers[1][0] and markers[2][0] == len(prefix)-1,
+                "missing or misplaced write failure")
+    else:
+        require(not markers, "unexpected write failure")
+    for i, row in enumerate(rows):
+        if row["kind"] == "Call":
+            require(i+1 < len(rows) and rows[i+1]["kind"] == "Signed" and
+                    rows[i+1]["vote"] == row["vote"], "missing result")
+        if row["kind"] == "Signed":
+            require(i and rows[i-1]["kind"] == "Call", "missing signer call")
+
+
+def retirement(body, height, round_number, outcome):
+    crash = body.index("Crash")
+    prefix = observations(body[:crash])
+    recovery = observations(body[crash+1:])
+    rows = prefix + recovery
+    validate(rows, prefix, recovery, None if outcome == "Success" else outcome)
+
+    def pos(record):
+        return record["height"], record["round"]
+
+    def signatures(part):
+        return [(pos(r["vote"]), r["vote"]["phase"]) for r in part if r["kind"] == "Signed"]
+
+    old = (4, 1)
+    expected = old if outcome == "Retained" else (height, round_number)
+    installed = [pos(r["image"]) for r in prefix if r["kind"] in ("Persist", "Applied")]
+    require(installed[-1] == expected and pos(recovery[0]["image"]) == expected,
+            "missing advance or wrong recovery position")
+    require(signatures(prefix) == [(old, "V")], "missing old prevote")
+    expected_votes = [] if expected == old else [(expected, "V")]
+    require(signatures(recovery) == expected_votes + [(expected, "C")],
+            "wrong signatures after delayed prevotes")
+    require(all(r["vote"]["value"] == "-" for r in rows if "vote" in r), "expected nil votes")
+    for part, target in [(prefix, [(old, "V")]), (recovery, [(expected, "V"), (expected, "C")])]:
+        published = {(pos(r["vote"]), r["vote"]["phase"]) for r in part if r["kind"] == "Publish"}
+        require(published == set(target), "wrong votes sent across retirement")
+    return rows
+
+
 def scenario(body, phase, value, cut):
     published = cut == "AfterPublish"
     markers = ["Crash"] + (["Periodic", "Service"] if published else [])
@@ -91,27 +151,9 @@ def scenario(body, phase, value, cut):
     parts.append(observations(body))
     prefix, recovery, *replays = parts
     rows = [row for part in parts for row in part]
-    require(prefix and prefix[0]["kind"] == "Persist" and
-            len({r["image"]["config"] for r in rows if "image" in r}) == 1,
-            "missing checkpoint or changed roster")
-    require(recovery and recovery[0]["kind"] == "Restore" and
-            sum(r["kind"] == "Restore" for r in rows) == 1, "expected recovery after crash")
-    # Match the independent backend result to the production error probe.
-    # Stopped follows the attempts to use the failed engine before restart.
-    markers = [(i, r["kind"]) for i, r in enumerate(rows)
-               if r["kind"] in ("Applied", "Retained", "WriteError", "Stopped")]
-    if cut in OUTCOMES:
-        require([kind for _, kind in markers] == [OUTCOMES[cut], "WriteError", "Stopped"]
-                and markers[0][0] + 1 == markers[1][0] and markers[2][0] == len(prefix)-1,
-                "missing or misplaced write failure")
-    else:
-        require(not markers, "unexpected write failure")
-    for i, row in enumerate(rows):
-        if row["kind"] == "Call":
-            require(i+1 < len(rows) and rows[i+1]["kind"] == "Signed" and
-                    rows[i+1]["vote"] == row["vote"], "missing result")
-        if row["kind"] == "Signed":
-            require(i and rows[i-1]["kind"] == "Call", "missing signer call")
+    validate(rows, prefix, recovery, OUTCOMES.get(cut))
+    require(all((r[k]["height"], r[k]["round"]) == (4, 0)
+                for r in rows for k in ("image", "vote") if k in r), "changed position")
 
     # Require the expected target vote on each path. A timeout may also
     # trigger periodic replay, so multiple sends on one tick are legal.
@@ -136,15 +178,47 @@ def scenario(body, phase, value, cut):
     return rows
 
 
+def recovery_pair(body):
+    # One recovery call signs the pending prevote and then a fresh precommit.
+    # Arming the timer also sends that same prevote a second time.
+    crash = body.index("Crash")
+    prefix = observations(body[:crash])
+    recovery = observations(body[crash+1:])
+    rows = prefix + recovery
+    validate(rows, prefix, recovery, None)
+    pv, pc = vote("4:0:V:0:-"), vote("4:0:C:0:-")
+    require(not any("vote" in r for r in prefix), "unexpected pre-crash vote")
+    require([r["vote"] for r in recovery if r["kind"] == "Signed"] == [pv, pc],
+            "expected two fresh votes in one recovery")
+    require([r["vote"] for r in recovery if r["kind"] == "Publish"] == [pv, pv, pc],
+            "expected prevote, its replay and precommit")
+    return rows
+
+
+def advance_keys():
+    for (h, r), outcome, mode in product(ADVANCES, RESULTS, MODES):
+        yield h, r, outcome, mode
+
+
 def parse(text):
     lines = text.splitlines()
     require(lines and lines.pop(0) == "Signing 3" and text.endswith("\n"), "incomplete trace")
     cases = {}
-    for key in product(PHASES, ("Block", "Nil"), CUTS, MODES):
-        require(lines and lines.pop(0).split() == ["Case", *key], "missing or reordered case")
+
+    def take(label, *fields):
+        require(lines and lines.pop(0).split() == [label, *map(str, fields)],
+                f"missing or reordered {label}")
         end = lines.index("End")
-        cases[key] = scenario(lines[:end], *key[:3])
-        lines = lines[end+1:]
+        body = lines[:end]
+        del lines[:end+1]
+        return body
+
+    for key in product(PHASES, ("Block", "Nil"), CUTS, MODES):
+        cases[key] = scenario(take("Case", *key), *key[:3])
+    for key in advance_keys():
+        cases[key] = retirement(take("Advance", *key), *key[:3])
+    for mode in MODES:
+        cases["Pair", mode] = recovery_pair(take("Pair", mode))
     require(not lines, "unexpected extra events")
     return cases
 
@@ -182,6 +256,17 @@ def controls(cases):
     first = next(i for i, r in enumerate(rows) if r["kind"] == "Call")
     rows[first-1]["image"]["intents"] = []
     check([rows], "Signing without a saved choice", "AuthorizedCalls")
+
+    # Match skipping the precommit checkpoint in Engine::materialize.
+    # Both signatures and the first vote's durable authorization survive.
+    rows = list(cases["Pair", "Guided"])
+    first, second = (i for i, r in enumerate(rows) if r["kind"] == "Call")
+    saved = rows[second-1]
+    require(saved["kind"] == "Persist" and
+            saved["image"]["intents"] == [rows[first]["vote"], rows[second]["vote"]],
+            "expected both intentions in the checkpoint")
+    del rows[second-1]
+    check([rows], "Second vote lacks authorization during recovery", "AuthorizedCalls")
 
     rows = deepcopy(cases[key])
     restored = next(r for r in rows if r["kind"] == "Restore")
@@ -226,6 +311,16 @@ def controls(cases):
     next(r for r in rows if r["kind"] == "Restore")["image"] = before["image"]
     check([rows], "Ignore applied write on recovery", "RecoveredImage")
 
+    # Reinstall an old, internally consistent intention and repeat the same
+    # vote. SignOnce and authorization against the latest image still pass.
+    # The earlier successful or applied checkpoint must forbid the call.
+    for h, r, outcome in [(4, 2, "Applied"), (5, 0, "Success")]:
+        rows = deepcopy(cases[h, r, outcome, "Reference"])
+        call = next(i for i, e in enumerate(rows) if e["kind"] == "Call")
+        restore = next(i for i, e in enumerate(rows) if e["kind"] == "Restore")
+        rows[restore+1:restore+1] = rows[call-1:call+2]
+        check([rows], f"Re-sign round 1 after advancing to ({h}, {r})", "RetiredVotes")
+
 
 def terminal_controls(cases):
     # These records match the bytes that landed. Only P-068 prevents
@@ -248,6 +343,10 @@ def replay(cases, suite):
     for phase, value in product(PHASES, ("Block", "Nil")):
         batch = [cases[phase, value, cut, mode] for cut, mode in product(cuts, MODES)]
         check(batch, f"{suite} {phase} {value} crash boundaries", suite=suite)
+    batch = [cases[k] for k in advance_keys() if suite != "P-068" or k[2] != "Success"]
+    check(batch, f"{suite} round and height advances", suite=suite)
+    if suite == "P-026":
+        check([cases["Pair", mode] for mode in MODES], "P-061 two votes in one recovery")
 
 
 if __name__ == "__main__":

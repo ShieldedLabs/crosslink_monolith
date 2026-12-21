@@ -18,6 +18,7 @@ pub mod fin;
 pub mod finality;
 pub mod fork;
 mod lines;
+pub mod retention;
 pub mod roster;
 pub mod rounds;
 pub mod signing;

@@ -1041,6 +1041,7 @@ impl<S: Storage> Engine<S> {
     fn commit(&mut self, d: Descriptor) -> Result<()> {
         let prior = self.observe_before(&d);
         self.store.write_descriptor(&d)?;
+        self.observe_retention("Commit");
         if let Some(prior) = prior {
             self.observe_change(&prior);
         }
@@ -1177,6 +1178,7 @@ impl<S: Storage> Engine<S> {
             .filter(|_| !d.proposal_published)
             .map(|p| p.slot);
         let slot = (0..3).find(|&i| Some(i) != reserved && !self.slot_referenced(i));
+        self.observe_body_slot(slot);
         slot.ok_or(Error::Exhausted)
     }
     // Only a live proposal reference owns both a header and its body. A
@@ -1189,13 +1191,13 @@ impl<S: Storage> Engine<S> {
     }
     fn region_free(&self) -> Result<usize> {
         let d = self.d();
-        (0..4)
-            .find(|i| {
-                !d.entry.is_some_and(|r| r.index == *i)
-                    && !d.vc.is_some_and(|s| s.certificate.index == *i)
-                    && !d.pending.is_some_and(|s| s.certificate.index == *i)
-            })
-            .ok_or(Error::Exhausted)
+        let region = (0..4).find(|i| {
+            !d.entry.is_some_and(|r| r.index == *i)
+                && !d.vc.is_some_and(|s| s.certificate.index == *i)
+                && !d.pending.is_some_and(|s| s.certificate.index == *i)
+        });
+        self.observe_certificate_slot(region);
+        region.ok_or(Error::Exhausted)
     }
     fn current(&self, v: &Vote) -> bool {
         let d = self.d();

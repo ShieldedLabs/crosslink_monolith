@@ -70,7 +70,7 @@ def engine_capture(cases, *channels):
         return {key: path.read_text(encoding="utf-8") for key, path in paths.items()}
 
 
-def tlc(module, config, *dependencies, records=None):
+def tlc(module, config, *dependencies, records=None, dfid=None):
     """Check a module or its specialization to one sequence of observed records."""
     with tempfile.TemporaryDirectory() as tmp:
         for path in (module, config, *dependencies):
@@ -84,7 +84,8 @@ def tlc(module, config, *dependencies, records=None):
             target.write_text(f"---- MODULE Replay ----\nEXTENDS {module.stem}\n"
                               f"Observations == <<\n{data}\n>>\n====\n", encoding="utf-8")
         return subprocess.run(
-            ["tlc", "-workers", "1", "-config", config.name, target.name],
+            ["tlc", "-workers", "1", *([] if dfid is None else ["-dfid", str(dfid)]),
+             "-config", config.name, target.name],
             cwd=tmp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
         )
 

@@ -5,8 +5,9 @@ EXTENDS Naturals, Sequences
 \* from the sequence. A vote for nil is present with value "-".
 \* An image records the configuration, height, round, lock, intents and signed votes.
 
-\* P-060. Before the signer is called, the latest durable checkpoint
-\* must already authorize this exact vote and contain the current lock.
+\* P-060 and P-061. Before each signer call, even when one operation
+\* signs multiple votes, the latest durable checkpoint must already
+\* authorize this exact vote and contain the current lock.
 WriteBeforeSigning(saved, current, vote) ==
     /\ saved.config = current.config
     /\ saved.height = current.height
@@ -30,6 +31,20 @@ PersistBeforePublication(saved, v, fingerprint) ==
 RestoreChoices(saved, recovered) ==
     recovered = saved
 
+\* P-064. Once a checkpoint lands, no later signer call or signature
+\* may use a lower height, or an earlier round at that height.
+\* Applied means the bytes landed despite a write error. Check every
+\* earlier checkpoint across restarts. Replaying a vote is not signing.
+NoRetiredSigning(events) ==
+    \A i \in DOMAIN events :
+        events[i].kind \in {"Persist", "Applied"} =>
+            \A j \in DOMAIN events :
+                (i < j /\ events[j].kind \in {"Call", "Signed"}) =>
+                    LET saved == events[i].image
+                        vote == events[j].vote
+                    IN  \/ vote.height > saved.height
+                        \/ (vote.height = saved.height /\ vote.round >= saved.round)
+
 \* P-068. A write error ends this engine's authority, regardless of
 \* whether the write took effect. Only recovery can permit another
 \* signer call, signed vote or handoff to the runtime.
@@ -41,7 +56,7 @@ StopOnWriteError(events) ==
                     \E k \in DOMAIN events : i < k /\ k < j /\ events[k].kind = "Restore"
 
 \* P-026. Across the crash, two signatures for the same height, round
-\* and phase must agree on the value. Signing that value again is legal.
+\* and phase must agree on the value. P-064 also limits when a retry is legal.
 SignOnce(signed) ==
     \A a, b \in signed :
         (a.height = b.height /\ a.round = b.round /\ a.phase = b.phase)

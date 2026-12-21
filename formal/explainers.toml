@@ -2,7 +2,7 @@
 # A predicate refers to an artifact on the parent property and a TLA+ operator.
 [P-026]
 predicate = "Signing predicates#SignOnce"
-next = "P-060"
+next = "P-059"
 explanation = """
 Alice prevotes for block A at height 100, round 3. She can send the vote again, even after
 a restart. If she also signs a prevote for B or nil in that same slot, she has equivocated.
@@ -32,9 +32,23 @@ def sign_once(signed):
                 assert a.value == b.value
 '''
 
+[P-059]
+next = "P-060"
+explanation = """
+Alice runs a finalizer. If two processes can sign with her key, each can faithfully
+save its own choice and still disagree with the other. P-026 assumes a single signing
+authority for each key.
+
+Zebra locks a separate file beside the signing image. A second process using that
+directory cannot acquire the lock while the first holds it. A copy on another machine
+has its own lock. Keeping one active copy of the key is an operator responsibility."""
+example = """
+One signing directory     Only the lock holder can proceed
+Two independent copies    Each has its own lock"""
+
 [P-060]
 predicate = "Signing predicates#WriteBeforeSigning"
-next = "P-062"
+next = "P-061"
 explanation = """
 Imagine Alice signs a prevote for A and crashes before saving her choice. On restart she
 could see B first and sign a conflicting prevote. Saving her intention before calling the
@@ -61,6 +75,37 @@ def write_before_signing(saved, current, vote):
     assert vote.height == saved.height
     assert vote.round == saved.round
     assert vote in saved.intents
+'''
+
+[P-061]
+predicate = "Signing predicates#WriteBeforeSigning"
+next = "P-062"
+explanation = """
+Can one call to the engine sign two votes? Yes. Suppose Alice has 7 of 10 voting units.
+She saves her intention to prevote nil and crashes before signing. When she restarts,
+she signs the prevote. It carries enough weight for a quorum, so the same recovery call
+also leads to a nil precommit.
+
+P-060 applies twice. Even though both votes are for nil, the prevote intent gives Alice
+no permission to sign the precommit. A repeated send of the prevote uses its existing
+signature. It needs no new signer call.
+
+Checking what reached disk is only part of the job. A precommit saved without a
+preceding prevote could pass this storage check but fail the voting rules (P-109)."""
+example = """
+Restore the saved prevote intent
+  ↓
+Sign the prevote                Check P-060
+  ↓
+Send the same prevote twice     One signature
+  ↓
+Save the precommit intent       Omitting this step must fail
+  ↓
+Sign the precommit              Check P-060 again"""
+python = '''
+def authorize_calls(calls):
+    for call in calls:
+        write_before_signing(call.latest_checkpoint, call.current, call.vote)
 '''
 
 [P-062]
@@ -93,7 +138,7 @@ def persist_before_publication(saved, vote, fingerprint):
 
 [P-063]
 predicate = "Signing predicates#RestoreChoices"
-next = "P-068"
+next = "P-064"
 explanation = """
 On restart, Alice must recover exactly the signing state that survived on disk. Compare
 the validator configuration, height, round, lock, voting intentions and signed votes.
@@ -111,6 +156,102 @@ Both preserve the choice of A."""
 python = '''
 def restore_choices(saved, recovered):
     assert recovered == saved
+'''
+
+[P-064]
+predicate = "Signing predicates#NoRetiredSigning"
+next = "P-065"
+explanation = """
+Alice saves her round 1 prevote. She moves to round 2, crashes and restarts.
+Two delayed round 1 prevotes arrive. Can Alice now sign a round 1 precommit?
+
+It depends on what reached disk. Once round 2 is durable, round 1 is closed forever.
+Even signing the same round 1 vote again is forbidden. Sending an existing signature
+does not call the signer. P-062 separately checks whether a send is allowed.
+
+A new height starts at round 0. It retires every round at the previous height.
+This assumes recovery reads the latest surviving bytes. P-065 covers rollback."""
+example = """
+Last durable position     May Alice sign at height 4, round 1?
+
+Height 4, round 1         Yes, if the voting rules allow it
+Height 4, round 2         No, even if the write returned an error
+Height 5, round 0         No, all of height 4 is retired"""
+python = '''
+def no_retired_signing(events):
+    latest = None
+    for event in events:
+        if event.kind in {"Persist", "Applied"}:
+            position = (event.image.height, event.image.round)
+            latest = position if latest is None else max(latest, position)
+        elif event.kind in {"Call", "Signed"} and latest is not None:
+            assert (event.vote.height, event.vote.round) >= latest
+'''
+
+[P-065]
+next = "P-066"
+explanation = """
+Alice saves round 1, then round 2. After a normal restart, the latest durable record
+tells her that round 1 has ended. P-064 checks that she never signs there again.
+
+An older backup can have a valid checksum and belong to the right key. The backup
+alone cannot tell Alice that a newer record once existed. P-026 assumes storage never
+rolls back an acknowledged write. Recovering an interrupted write is a separate case."""
+example = """
+Round 2 write interrupted    Either complete record may survive
+Round 2 write confirmed      Round 1 must stay retired
+Old backup restored          The latest-record assumption no longer holds"""
+
+[P-066]
+predicate = "Checkpoint predicate#AtomicCheckpoint"
+next = "P-067"
+explanation = """
+Alice saves her round and her vote together. Power fails halfway through the update.
+On restart, she must get a whole record. Combining the new round with the old vote
+could make her act on a decision she never made.
+
+Zebra writes the changes to a journal first. If the main file is only partly updated,
+recovery can finish the update from the journal. The rule checks the record Alice
+gets back after recovery. Once the save reports success, only the new record is safe.
+For the very first save, the old state is an empty store."""
+example = """
+Old record     Round 1, vote A
+New record     Round 2, vote B
+
+Interrupted    Round 1 with A or round 2 with B
+Confirmed      Round 2 with B
+Never          Round 1 with B or round 2 with A"""
+python = '''
+def atomic_checkpoint(old, proposed, confirmed, recovered):
+    if confirmed:
+        return recovered == proposed
+    return recovered in (old, proposed)
+'''
+
+[P-067]
+predicate = "Image predicate#ImageAdmission"
+next = "P-068"
+explanation = """
+Alice restarts. Her saved file must belong to her key. If Bob's file appears in its
+place, Alice must stop, even if the contents are intact. Starting with an empty record
+could let her sign a second, conflicting vote.
+
+Zebra keeps a journal of changes. A complete journal for Alice can repair a partial
+write. If the journal itself is torn, Zebra ignores it and checks the remaining image.
+Tenderlink checks the recovered contents before returning the store."""
+example = """
+Both files absent                  Empty store
+Bob's checkpoint                   Reject
+Alice's intact file, torn journal  Load
+Damaged file, matching repair      Load after repair
+Damaged file, torn journal         Reject"""
+python = '''
+def image_admission(header, journal, intact, result):
+    if header == "Absent" and journal == "Absent":
+        return result == "Empty"
+    if header == "Ours" and journal in {"Absent", "Torn", "Ours"} and intact:
+        return result == "Load"
+    return result == "Reject"
 '''
 
 [P-068]
@@ -143,4 +284,114 @@ def stop_on_write_error(events):
             stopped = False
         elif event.kind in {"Call", "Signed", "Publish"}:
             assert not stopped
+'''
+
+[P-071]
+predicate = "Voting predicates#VoteTableBound"
+next = "P-072"
+explanation = """
+Alice has two slots in the active tally at one height and round. One holds her
+prevote and the other holds her precommit. A vote for nil fills a slot too.
+
+If Alice sends her prevote again, the node still keeps one row. Even when a quorum
+allows a different vote to replace it, the new vote goes in the same slot. For N
+validators there are at most 2N active rows. A frame or certificate can carry other
+copies of those votes outside the tally."""
+example = """
+Alice prevotes for A          1 row
+Alice repeats that prevote    1 row
+Alice precommits nil          2 rows
+Bob prevotes for A            3 rows"""
+python = '''
+def vote_table_bound(weights_by_signer, table):
+    slots = set()
+    for vote in table:
+        if vote.signer not in weights_by_signer or vote.phase not in {"V", "C"}:
+            return False
+        slots.add((vote.signer, vote.phase))
+    return len(slots) == len(table)
+'''
+
+[P-072]
+predicate = "Retention predicates#PoolBound"
+next = "P-073"
+explanation = """
+Tenderlink has three places to keep block bodies. It may need the current proposal,
+an earlier proposal backed by prevotes, and a block awaiting a final decision.
+Two roles can point to the same stored proposal.
+
+When the node prepares its own proposal, it writes the body before signing the header.
+That space is reserved even if signing pauses. If no body slot is free, the engine must
+stop the allocation. Certificates have four positions and only three roles, so one is
+always available.
+
+The model numbers positions from one. Zero means an absent role or a failed allocation."""
+example = """
+Body slots
+  1   Current proposal and retained valid proposal
+  2   Proposal awaiting a signature
+  3   Free
+
+A fresh body can go in slot 3 only.
+If a pending decision takes slot 3, a fresh allocation must fail."""
+python = '''
+def pool_bound(pool, roles, intent, published, result):
+    slots = {1, 2, 3} if pool == "Body" else {1, 2, 3, 4}
+    held = set(roles) - {0}
+    if intent and not published:
+        held.add(intent)
+    if not held <= slots:
+        return False
+    free = slots - held
+    if not free:
+        return pool == "Body" and result == 0
+    return result in free
+'''
+
+[P-073]
+predicate = "Retention predicates#ReferenceIntegrity"
+explanation = """
+The node remembers a slot number and the identity of the signed header it expects
+to find there. The header in turn names a particular block body. Both links must match.
+A certificate also has to match its stored votes and the block it certifies.
+
+Suppose the node releases A, writes B into the same slot and pauses before signing B.
+The slot can still contain A’s header. A delayed decision for A must use a complete
+copy of A elsewhere. Reusing the old header would pair A’s votes with B’s bytes.
+
+Even if the bytes match, signing the new proposal could replace the old header with
+one from a later round. If a saved checkpoint already has this overlap, recovery must
+stop before signing."""
+example = """
+                       Header   Body
+Before reuse              A       A
+While signing pauses      A       B    Reserved for B
+Delayed decision for A    A       A    A separate slot
+
+Sharing an exact, live copy of A is also safe."""
+python = '''
+def reference_integrity(image):
+    bodies = dict(enumerate(image.bodies, start=1))
+    regions = dict(enumerate(image.regions, start=1))
+    for ref in image.proposals:
+        block = bodies.get(ref.slot)
+        if not block or ref.header != block.header or block.value != block.body:
+            return False
+    p = image.intent
+    if p.slot and not p.published:
+        if p.slot not in bodies or bodies[p.slot].body != p.value:
+            return False
+        if any(ref.slot == p.slot for ref in image.proposals):
+            return False
+    for ref in image.certificates:
+        cert = regions.get(ref.slot)
+        if not cert or not (ref.digest == cert.digest == cert.recomputed):
+            return False
+        if cert.count != cert.rows or ref.kind != cert.kind:
+            return False
+        if ref.kind != "Entry":
+            block = bodies.get(ref.proposal)
+            if not block or cert.value != block.body:
+                return False
+    return True
 '''

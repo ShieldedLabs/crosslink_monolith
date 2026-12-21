@@ -1109,6 +1109,7 @@ impl<S: Storage> Engine<S> {
                 return Err(Error::Corrupt);
             }
         }
+        self.observe_retention("Restore");
         self.clear_volatile();
         self.clear_rx();
         if self.d().step == Step::Decided {

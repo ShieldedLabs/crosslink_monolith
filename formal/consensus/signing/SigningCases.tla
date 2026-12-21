@@ -34,10 +34,31 @@ CheckpointCases ==
     /\ \A v \in Votes :
         /\ WriteBeforeSigning(Intent, Context, v) = (v = sample)
         /\ PersistBeforePublication(Written, v, "sig") = (v = sample)
+    \* P-061. When both phases share a checkpoint, each call needs its own
+    \* matching intent. The two choices can differ, including a nil vote.
+    /\ \A v \in Votes :
+        (v.height = sample.height /\ v.round = sample.round /\ v.phase # sample.phase) =>
+            \A request \in Votes :
+                WriteBeforeSigning(Image(<<sample, v>>, <<>>), Context, request)
+                    = (request \in {sample, v})
     /\ \A saved, restored \in {Empty, Intent, Written} :
         RestoreChoices(saved, restored) =
             (Len(saved.intents) = Len(restored.intents) /\ Len(saved.own) = Len(restored.own))
     /\ ~RestoreChoices(Written, [Written EXCEPT !.lock = "L"])
+
+\* Compare P-064 with a numbering of the four positions in Votes.
+\* A failed write that retained the old bytes never retires that position.
+Rank(v) == 2 * v.height + v.round
+RetirementCases ==
+    \A v \in Votes, action \in {"Call", "Signed"} :
+        LET request == [kind |-> action, vote |-> v]
+            saved == [kind |-> "Persist", image |-> sample]
+        IN  /\ \A k \in {"Persist", "Applied"} :
+                NoRetiredSigning(<<[saved EXCEPT !.kind = k], [kind |-> "Restore"], request>>)
+                    = (Rank(v) >= Rank(sample))
+            /\ NoRetiredSigning(<<request, saved>>)
+            /\ NoRetiredSigning(<<[kind |-> "Retained"], request>>)
+            /\ NoRetiredSigning(<<saved, [kind |-> "Publish", vote |-> v]>>)
 
 \* Compare P-068 with a two-state monitor for every four-event history,
 \* including repeated errors, recovery and a second failure.

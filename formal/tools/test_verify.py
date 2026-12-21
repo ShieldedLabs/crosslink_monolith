@@ -111,10 +111,16 @@ class FinalityTests(unittest.TestCase):
         ignored = verify.version("git", "check-ignore", "--", *sorted(reports))
         self.assertEqual(reports, set(ignored.splitlines()))
 
-    def test_signing_suites(self):
+    def test_storage_suites(self):
         props = verify.registry()
-        for key, names in [("P-026", {"AuthorizedCalls", "ConsistentSignatures", "RecoveredImage",
-                                     "DurablePublications"}), ("P-068", {"TerminalErrors"})]:
+        for key, names in [
+            ("P-026", {"AuthorizedCalls", "ConsistentSignatures", "RecoveredImage",
+                       "DurablePublications", "RetiredVotes"}),
+            ("P-066", {"RestoredCheckpoint"}),
+            ("P-067", {"ValidatedImages"}),
+            ("P-068", {"TerminalErrors"}),
+            ("P-072", {"AllocationResults", "RetainedReferences"}),
+        ]:
             writer = props[key]["correspondence"]["writer"]
             self.assertEqual({c["invariant"] for c in writer["claims"]}, names)
             self.assertEqual([t for t, _, _ in verify.TENDERLINK[key]], ["fast", "medium", "extensive"])

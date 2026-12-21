@@ -9,10 +9,18 @@ const LIMITS: Limits = Limits {
     max_body: 1024,
 };
 
+#[derive(Clone, Copy)]
+enum FailAt {
+    Intent(VoteKind),
+    Signed(VoteKind),
+    Position(u64, u64),
+}
+
 #[derive(Default)]
 struct Disk {
     bytes: Option<Vec<u8>>,
-    fail_write: Option<(VoteKind, Cut)>,
+    fail_write: Option<FailAt>,
+    apply_on_error: bool,
     failed: Rc<Cell<bool>>,
 }
 
@@ -36,16 +44,16 @@ impl AtomicBlockStore for Disk {
             ..Disk::default()
         };
         let image = DurableStore::open_buffered(candidate, LIMITS)?;
-        if let (Some((kind, cut)), Some(d)) = (self.fail_write, image.descriptor()) {
-            let fail = match cut {
-                Cut::BeforeWrite | Cut::IntentApplied => d.intents[kind.index()].is_some(),
-                Cut::BeforePublish | Cut::VoteApplied => image.own(kind).is_some(),
-                _ => unreachable!(),
+        if let (Some(at), Some(d)) = (self.fail_write, image.descriptor()) {
+            let fail = match at {
+                FailAt::Intent(kind) => d.intents[kind.index()].is_some(),
+                FailAt::Signed(kind) => image.own(kind).is_some(),
+                FailAt::Position(h, r) => (d.height, d.round) == (h, r),
             };
             if fail {
                 // Only the backend knows whether the replacement landed.
                 // The engine gets the same error in either case.
-                if matches!(cut, Cut::IntentApplied | Cut::VoteApplied) {
+                if self.apply_on_error {
                     self.bytes = Some(next.to_vec());
                     observe::signing_image("Applied", &image);
                 } else {
@@ -121,25 +129,31 @@ impl Sink for Interrupt {
     }
 }
 
-fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission) {
+fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) {
+    let c = config(weights);
+    let pair = c.quorum(weights[0]);
     record(|| {
+        if pair {
+            return format!("Pair {mode:?}");
+        }
         format!(
             "Case {phase:?} {} {cut:?} {mode:?}",
             if nil { "Nil" } else { "Block" }
         )
     });
-    let c = config([1; 4]);
     let id = (!nil).then(|| body_id(b"first"));
-    let write_error = matches!(
-        cut,
-        Cut::BeforeWrite | Cut::IntentApplied | Cut::BeforePublish | Cut::VoteApplied
-    );
     let failed = Rc::new(Cell::new(false));
     let disk = Disk {
         bytes: None,
-        fail_write: write_error.then_some((phase, cut)),
+        fail_write: match cut {
+            Cut::BeforeWrite | Cut::IntentApplied => Some(FailAt::Intent(phase)),
+            Cut::BeforePublish | Cut::VoteApplied => Some(FailAt::Signed(phase)),
+            _ => None,
+        },
+        apply_on_error: matches!(cut, Cut::IntentApplied | Cut::VoteApplied),
         failed: failed.clone(),
     };
+    let write_error = disk.fail_write.is_some();
     let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
     let mut engine = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
     engine.set_emission(mode);
@@ -235,6 +249,10 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission) {
             None
         }
     );
+    if pair {
+        assert!(saved.intents[VoteKind::Precommit.index()].is_none());
+        assert!(store.own(VoteKind::Precommit).is_none());
+    }
     let stored_vote = store.own(phase).copied();
     assert_eq!(stored_vote.is_some(), published || cut == Cut::VoteApplied);
     // Allow the recovered signer to finish any pending choice.
@@ -247,11 +265,23 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission) {
     };
     let mut recovered =
         Engine::recover_with_emission(store, keys()[0].clone(), mode, &mut out).unwrap();
+    if pair {
+        // Recovery signs the pending nil prevote. Its weight alone triggers a
+        // fresh nil precommit in the same call, without another peer event.
+        let pc = recovered.own_current(VoteKind::Precommit).unwrap();
+        assert_eq!(pc.content.id, None);
+        assert!(pc.verify(&c));
+    }
     if authorized {
         let v = recovered.own_current(phase).unwrap();
         assert_eq!(v.content.id, id);
         assert!(v.verify(&c));
-        assert_eq!(out.sent, [*v]);
+        // A nil quorum also replays this prevote when arming the prevote timer.
+        if pair {
+            assert_eq!(out.sent, [*v, *v]);
+        } else {
+            assert_eq!(out.sent, [*v]);
+        }
         assert_eq!(out.calls.get(), usize::from(stored_vote.is_none()));
         if let Some(stored) = stored_vote {
             assert_eq!(*v, stored);
@@ -282,8 +312,125 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission) {
     record(|| "End".into());
 }
 
+// Use public inputs to enter rounds, including the actual jump evidence needed on recovery.
+fn jump(engine: &mut Engine<DurableStore<Disk>>, round: u64, sink: &mut Interrupt) -> Result<()> {
+    let enter = vote(engine.c(), 1, round, VoteKind::Enter, None);
+    let votes = [vote(engine.c(), 2, round, VoteKind::Prevote, None)];
+    let groups = [Group {
+        kind: CertKind::Row {
+            round,
+            kind: VoteKind::Prevote,
+        },
+        votes: Votes::Dense(&votes),
+    }];
+    engine.receive(ordinary(Some(&enter), None, &groups), None, sink)
+}
+
+fn deliver_prevotes(
+    height: u64,
+    round: u64,
+    engine: &mut Engine<DurableStore<Disk>>,
+    sink: &mut Interrupt,
+) {
+    for signer in [1, 2] {
+        let peer = Vote::sign(
+            engine.c(),
+            &keys()[signer],
+            VoteContent {
+                height,
+                round,
+                kind: VoteKind::Prevote,
+                id: None,
+                signer: signer as u32,
+            },
+        );
+        engine
+            .receive(ordinary(Some(&peer), None, &[]), None, sink)
+            .unwrap();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Advance {
+    Retained,
+    Applied,
+    Success,
+}
+
+fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
+    record(|| format!("Advance {height} {round} {outcome:?} {mode:?}"));
+    let c = config([1; 4]);
+    let disk = Disk {
+        fail_write: (outcome != Advance::Success).then_some(FailAt::Position(height, round)),
+        apply_on_error: outcome == Advance::Applied,
+        ..Disk::default()
+    };
+    let mut sink = Interrupt {
+        phase: VoteKind::Prevote,
+        cut: Cut::AfterPublish,
+        failed: disk.failed.clone(),
+        calls: Cell::new(0),
+        sent: Vec::new(),
+    };
+    let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+    let mut engine = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
+    engine.set_emission(mode);
+    engine.init(&c, 4, 0, &mut sink).unwrap();
+    jump(&mut engine, 1, &mut sink).unwrap();
+    engine
+        .elapse(c.timeouts.at(0, 1).unwrap(), &mut sink)
+        .unwrap();
+    assert_eq!(sink.calls.get(), 1);
+    let result = if height == 4 {
+        jump(&mut engine, round, &mut sink)
+    } else {
+        engine
+            .init(&c, height, 0, &mut sink)
+            .map(|started| assert!(started))
+    };
+    if outcome == Advance::Success {
+        result.unwrap();
+    } else {
+        assert_eq!(result, Err(Error::Storage));
+        assert!(!engine.is_active());
+        assert_eq!(engine.checkpoint(), Err(Error::Inactive));
+        record(|| "Stopped".into());
+    }
+    record(|| "Crash".into());
+    let disk = Disk {
+        bytes: engine.into_storage().into_backend().bytes,
+        ..Disk::default()
+    };
+    sink.failed = disk.failed.clone();
+    let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
+    let mut recovered =
+        Engine::recover_with_emission(store, keys()[0].clone(), mode, &mut sink).unwrap();
+    let expected = if outcome == Advance::Retained {
+        (4, 1)
+    } else {
+        (height, round)
+    };
+    assert_eq!((recovered.d().height, recovered.d().round), expected);
+    // Retry the old INIT and deliver the missing round 1 prevotes. Only a
+    // retained checkpoint may complete the old nil quorum with a new signature.
+    assert!(!recovered.init(&c, 4, 0, &mut sink).unwrap());
+    deliver_prevotes(4, 1, &mut recovered, &mut sink);
+    if expected != (4, 1) {
+        assert!(recovered.own_current(VoteKind::Precommit).is_none());
+        recovered
+            .elapse(c.timeouts.at(0, round).unwrap(), &mut sink)
+            .unwrap();
+        deliver_prevotes(height, round, &mut recovered, &mut sink);
+    }
+    let v = recovered.own_current(VoteKind::Precommit).unwrap();
+    assert_eq!((v.content.height, v.content.round), expected);
+    assert!(v.verify(&c));
+    record(|| "End".into());
+}
+
 #[test]
 fn signing_recovery_boundaries() {
+    let modes = [Emission::Reference, Emission::CompactLive, Emission::Guided];
     for phase in [VoteKind::Prevote, VoteKind::Precommit] {
         for nil in [false, true] {
             for cut in [
@@ -295,10 +442,20 @@ fn signing_recovery_boundaries() {
                 Cut::VoteApplied,
                 Cut::AfterPublish,
             ] {
-                for mode in [Emission::Reference, Emission::CompactLive, Emission::Guided] {
-                    run(phase, nil, cut, mode);
+                for mode in modes {
+                    run(phase, nil, cut, mode, [1; 4]);
                 }
             }
         }
+    }
+    for (height, round) in [(4, 2), (5, 0)] {
+        for outcome in [Advance::Retained, Advance::Applied, Advance::Success] {
+            for mode in modes {
+                retirement(height, round, outcome, mode);
+            }
+        }
+    }
+    for mode in modes {
+        run(VoteKind::Prevote, true, Cut::BeforeSign, mode, [7, 1, 1, 1]);
     }
 }

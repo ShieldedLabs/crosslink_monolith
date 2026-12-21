@@ -21,6 +21,14 @@ class BrowserTests(unittest.TestCase):
         self.assertIn("P-035", tl1["aliases"])
         votes = next(p for p in data["entries"] if p["id"] == "TL-V001")
         self.assertTrue({"P-048", "P-049", "P-050"}.issubset(votes["aliases"]))
+        self.assertNotIn("P-071", ids + aliases)
+        bound = next(o for o in votes["obligations"] if o["id"] == "P-071")
+        self.assertEqual(bound["predicate"], "VoteTableBound")
+        self.assertEqual(bound["category"], "Resources")
+        retention = next(p for p in data["entries"] if p["id"] == "P-072")
+        self.assertNotIn("P-073", ids + aliases)
+        self.assertEqual([(o["id"], o["predicate"]) for o in retention["obligations"]],
+                         [("P-073", "ReferenceIntegrity")])
         self.assertEqual(votes["rule"]["source"]["title"], "Equivocation")
         seed = next(p for p in data["entries"] if p["id"] == "NET-S001")
         self.assertTrue({"P-100", "P-101", "P-102"}.issubset(seed["aliases"]))
@@ -42,20 +50,29 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(ids, [f"P-{i:03}" for i in range(59, 66)])
         self.assertTrue(entries.keys().isdisjoint(ids))
         checked = {o["id"] for o in signer["obligations"] if o.get("predicate")}
-        self.assertEqual(checked, {"P-060", "P-062", "P-063"})
+        self.assertEqual(checked, {"P-060", "P-061", "P-062", "P-063", "P-064"})
         self.assertEqual([s["title"] for s in signer["links"]], list(signer["artifacts"]))
 
     def test_explainers(self):
         entries = export.catalogue()["entries"]
         rows = {row["id"]: row for item in entries for row in [item, *item.get("obligations", [])]}
         expected = {"P-026": "SignOnce", "P-060": "WriteBeforeSigning",
-                    "P-062": "PersistBeforePublication", "P-063": "RestoreChoices",
-                    "P-068": "StopOnWriteError"}
+                    "P-061": "WriteBeforeSigning", "P-062": "PersistBeforePublication",
+                    "P-063": "RestoreChoices",
+                    "P-064": "NoRetiredSigning", "P-066": "AtomicCheckpoint",
+                    "P-067": "ImageAdmission", "P-068": "StopOnWriteError",
+                    "P-071": "VoteTableBound", "P-072": "PoolBound", "P-073": "ReferenceIntegrity"}
         for key, name in expected.items():
             info = rows[key]["explainer"]
             self.assertTrue(info["operator"]["code"].startswith(name + "("))
             compile(info["python"], key, "exec")
-        self.assertEqual(rows["P-063"]["explainer"]["next"]["id"], "P-068")
+        for key in ("P-059", "P-065"):
+            self.assertNotIn("operator", rows[key]["explainer"])
+        guides = ["P-026", *(f"P-{i:03}" for i in range(59, 69))]
+        for key, successor in zip(guides, guides[1:]):
+            self.assertEqual(rows[key]["explainer"]["next"]["id"], successor)
+        for key, successor in [("P-071", "P-072"), ("P-072", "P-073")]:
+            self.assertEqual(rows[key]["explainer"]["next"]["id"], successor)
 
     def test_explainer_validation(self):
         entries = {"P": {"id": "P"}}

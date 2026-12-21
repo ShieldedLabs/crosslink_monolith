@@ -13,6 +13,14 @@ ObservedJump ==
           ELSE /\ a.new = a.target
                /\ JumpCertificate(a.weights, a.me, a.frame, a.new, a.proof)
 
+\* P-071 covers the active tables on both sides of the transition.
+\* Incoming frames may carry several votes for the same slot.
+ObservedBound ==
+    LET a == Rows[row]
+    IN /\ VoteTableBound(a.weights, a.before)
+       /\ VoteTableBound(a.weights, a.own)
+       /\ VoteTableBound(a.weights, a.after)
+
 ObservedRows ==
     LET a == Rows[row]
     IN VoteTable(a.weights, a.before, a.own, a.frame, a.new, a.after)

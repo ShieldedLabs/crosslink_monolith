@@ -20,7 +20,7 @@ python3 -B formal/tools/verify.py --list-rules
 
 ### Signing and recovery (P-026 and P-068)
 
-Read [Signing.tla](consensus/spec/Signing.tla) for the five predicates. Run each suite with
+Read [Signing.tla](consensus/spec/Signing.tla) for the six predicates. Run each suite with
 Cargo, Python and TLC from the repository root.
 
 ```sh
@@ -28,11 +28,25 @@ python3 -B formal/tools/verify.py --property P-026 --strict
 python3 -B formal/tools/verify.py --property P-068 --strict
 ```
 
-The [Rust test](../tenderlink/src/d28/tests/signing.rs) covers 84 scenarios. It combines
+The [Rust test](../tenderlink/src/d28/tests/signing.rs) covers 84 single-round cases. It combines
 prevotes and precommits, block and nil votes, three emission modes and seven restart cases.
 It interrupts before or after signing, restarts after publication, or fails a write of
 the intent or signed vote. Each failed write either keeps the old bytes or installs the
 new bytes. Only the test backend knows which happened. The engine gets the same error.
+
+P-061 checks P-060 in all three emission modes. Give one validator 7 of 10 voting
+units and restart it with a pending nil prevote. In one recovery call, it signs that prevote,
+which forms a quorum, then signs a nil precommit. Each signature needs its own durable
+intent. Skipping the second checkpoint must fail `AuthorizedCalls`. The stronger
+[Lean premise](../tenderlink/formal/unbounded_local_refinement.lean) that each checkpoint
+corresponds to a legal sequence of voting steps remains open for Rust (P-109).
+
+P-064 adds 18 cases. After a nil prevote at height 4, round 1, the engine advances to
+round 2 or height 5. The write succeeds, fails with the old bytes intact, or fails after
+installing the new bytes. After restart, delayed prevotes may lead to a new round 1
+precommit only if the old bytes survived. TLC checks each fresh vote against every earlier
+durable position. The [Lean theorem](../tenderlink/formal/durability_unbounded.lean)
+`retired_never_current` establishes the underlying ordering in the abstract model.
 
 P-068 requires the failed engine to stop signing and publishing. The test tries to use
 it again, then discards it and reopens storage. If the signed vote survived, the new
@@ -44,11 +58,70 @@ P-063 checks the restored choices, signed records and lock. P-026 checks for con
 signatures across the restart. The test also tries to override each recovered intent.
 
 The production probes use `SIGNING_TRACE` with a fresh path. The test adds case markers,
-decodes the installed bytes and records the votes received by the sink. Only marked
-`Signing 3` captures work with `check.py --replay PATH`. Traces use signature digests.
-The Rust test covers one key, height, round and roster with simulated atomic storage. It
-excludes physical disk failures, torn writes, rollback, key replacement and network delivery.
-P-059, P-061, P-064 and P-065 remain open obligations under P-026.
+decodes the installed bytes and records the votes received by the sink. Use a full
+`Signing 3` capture with all 105 cases for `check.py --replay PATH`. Traces use signature digests.
+Each history uses one signing key, a fixed roster and simulated atomic storage. The tests
+exclude physical disk failures, torn writes, rollback, key replacement and network delivery.
+P-059 and P-065 remain open obligations under P-026.
+
+### Atomic checkpoints (P-066)
+
+[AtomicCheckpoint](consensus/spec/Checkpoint.tla) checks the storage guarantee that
+P-026 and P-068 assume. After an interrupted write, recovery may return either complete
+image. After success, it must return the new one. Run from the repository root with
+
+```sh
+python3 -B formal/tools/verify.py --property P-066 --strict
+```
+
+The model explores partial writes to two regions and recovery from a previous journal.
+The [Zebra test](../zebra-crosslink/zebra-state/src/new_network/d28_image.rs) runs the
+real replacement and load functions on simulated files. For each crash, TLC compares
+the old, attempted and recovered bytes using IDs assigned by exact byte equality.
+The raw image file may be incomplete when the journal can repair it.
+
+To keep a test capture, set `CHECKPOINT_TRACE` to a fresh absolute path and run the
+`zebra-state` library test `a_crash_anywhere_leaves_the_old_image_or_the_new_one`
+with `CROSSLINK_FUZZ_SEED=342061` and `CROSSLINK_FUZZ_CASES=128`. Replay it with
+`python3 -B formal/consensus/checkpoint/check.py --replay PATH`. Only the simulator
+emits this trace. These checks assume reliable sync and atomic file creation.
+
+### Image validation (P-067)
+
+[ImageAdmission](consensus/spec/ImageValidation.tla) checks which files the store may
+open. A matching journal can repair an interrupted update. If a journal is torn, the
+remaining image must pass validation on its own. Only two absent files mean empty.
+
+```sh
+python3 -B formal/tools/verify.py --property P-067 --strict
+```
+
+The test opens real temporary files and records fixture names and outcomes only.
+Set `IMAGE_VALIDATION_TRACE` to a fresh absolute path when running the Zebra library
+test `durable_store_reopens_from_the_files` to retain its trace. Replay with
+`python3 -B formal/consensus/image_validation/check.py --replay PATH`.
+
+### Storage slots and live references (P-072 and P-073)
+
+Read [Retention.tla](consensus/spec/Retention.tla). `PoolBound` checks fresh allocations.
+`ReferenceIntegrity` checks each live header, body and certificate against the stored
+contents. They share the same trace and command.
+
+```sh
+python3 -B formal/tools/verify.py --property P-072 --strict
+```
+
+The [Rust tests](../tenderlink/src/d28/tests/retention.rs) cover every assignment of
+roles to slots, including synthetic full pools. A separate engine test pauses local
+proposal signing after the new body replaces an old one. A delayed decision for the
+old proposal must use a separate slot. Recovery must preserve the decided block.
+The tests also reopen an older, inconsistent checkpoint in which both roles claim
+the same slot. Recovery must reject it, even when the block bytes are identical.
+
+Set `RETENTION_TRACE` to a fresh absolute path for one serial engine or Zebra scenario.
+Replay with `python3 -B formal/consensus/retention/check.py --replay PATH`. The trace
+contains positions, counts and digests. The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
+checks the abstract pool separately. The Rust tests check when a slot can be reused.
 
 ## Browse properties
 
@@ -192,7 +265,9 @@ tip change on two nodes holding different TFCs. FC-S018 checks S1 block status a
 FC-S019 checks S2 by varying fin while keeping the consensus input fixed.
 The TL-S suite IDs end in the corresponding rule number.
 TL-S011 checks round synchronisation. TL-V001 checks vote counting and equivocation
-on the same frame observations. TL-L001 checks
+on the same frame observations. Its derived bound [P-071](consensus/spec/Voting.tla)
+allows one prevote and one precommit per signer in the active tally. Replay checks the
+tables before and after each frame. Repeated votes in the frame are allowed. TL-L001 checks
 [catch-up to one fixed round](consensus/spec/RoundProgress.tla) under fair service.
 Run them independently so a failure of one rule leaves the other results visible.
 Use the report to inspect the results in the property browser.
@@ -280,10 +355,13 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | TL-S001, TL-S005–006, TL-S009–010 | Rounds and timers | Zebra timer traces | Engine clocks and corruptions |
 | TL-S002–004, TL-S007–008, TL-S012 | Independent choices | Zebra scenarios | Engine replay and corruptions |
 | TL-S011 | Weighted jumps and witnesses | Four Zebra jump replays | Engine jumps and corruptions |
-| TL-V001 | Vote tables and quorum boundaries | Four Zebra tally replays | Engine tallies and corruptions |
+| TL-V001 | P-071, vote replacement and quorum boundaries | Four Zebra tally replays | Engine tallies and corruptions |
 | TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
-| P-026 | Vote pairs and checkpoints | 84 restart histories | Seven corruptions and missing probes |
-| P-068 | Four-event histories | 48 failed writes | Two forbidden actions and missing probes |
+| P-026 | Vote pairs and checkpoints | 105 restart histories | Ten corruptions and missing probes |
+| P-066 | Two-region journal | Zebra crash simulation | Three bad recoveries and incomplete traces |
+| P-067 | 32 admission cases | 14 file fixtures | Four incorrect outcomes and missing observations |
+| P-068 | Four-event histories | 60 failed writes | Two forbidden actions and missing probes |
+| P-072, P-073 | 781 allocation and reference cases | Four Zebra scenarios | Engine replay and twelve corruptions |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 
 TL-S006 exercises [both deadlines](../tenderlink/src/d28/tests/rounds.rs) with a

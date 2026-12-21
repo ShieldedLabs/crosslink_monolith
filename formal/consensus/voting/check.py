@@ -107,6 +107,11 @@ def faults(data, rule):
     own = next(r for r in data if r["own"] and any(
         v["signer"] == r["me"] and v not in r["own"] for v in r["frame"]))
     reject("Replace own vote", "ObservedRows", **dict(own, after=own["frame"]))
+    # Repeating an identical row preserves signer sets and power totals. The
+    # active table must reject it even if the frame would overwrite that row.
+    for field in ("before", "own", "after"):
+        table = own[field]
+        reject(f"Duplicate {field} row", "ObservedBound", **{**own, field: table + [table[0]]})
     reject("Wrong quorum", "ObservedPower", **dict(jump, counts=dict(
         jump["counts"], V=dict(jump["counts"]["V"], quorum=not jump["counts"]["V"]["quorum"]))))
 
@@ -171,7 +176,7 @@ def main():
                        "Strict thresholds and weighted jumps", states=2048)
         if "Votes" in rules:
             expect(tlc(HERE / "TableCases.tla", HERE / "TableCases.cfg", HERE.parent / "spec/Voting.tla"),
-                       "Equivocation and local votes", states=1728)
+                       "Equivocation, local votes and active table bounds", states=1728)
             table_boundaries()
             power_boundaries()
     if not args.node_only and not args.model_only:

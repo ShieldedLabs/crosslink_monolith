@@ -2250,16 +2250,17 @@ and a quorum for its value (including nil), phase and round. A quorum requires s
 more than two thirds of total voting power, counting each signer once."""
 assumptions = [
     "The roster is fixed for the height. Power is positive and voter identities are distinct.",
-    "The frame has passed admission. The prior table has at most one vote per signer and phase.",
+    "The frame has passed admission. The model starts with at most one vote per signer and phase.",
 ]
 proof = """
 Compare conflicting votes against an independent tally on small weighted rosters.
-Replay Tenderlink and Zebra tables and recompute both phase totals. Reject stale rows,
-overwritten local votes, unsupported replacements and incorrect quorum results."""
+Replay Tenderlink and Zebra tables and recompute both phase totals. Check the derived
+bound P-071 before and after each frame. Even an identical duplicate occupies a second
+row and must fail the bound, regardless of whether it changes the totals."""
 limitation = """
-Replay observes the table after processing one ordinary frame, before timers and further
-local votes. It takes the resulting round as input. TL11 checks the choice of that round.
-Signature verification and roster construction are outside this check."""
+Replay observes the active tally around each ordinary frame, before timers and further
+local votes. TL11 checks the choice of round. P-071 excludes copies in frames and
+certificates. Signature verification and roster construction are outside this check."""
 
 [property.rule]
 id = "Votes"
@@ -2269,7 +2270,7 @@ assumes = []
 
 [property.human_review]
 spec = "formal/consensus/spec/Voting.tla"
-statements = ["VoteTable", "Quorum"]
+statements = ["VoteTable", "Quorum", "VoteTableBound"]
 definitions = ["Power", "Signers", "Ballots", "Column", "Supported", "ExpectedColumn"]
 
 [property.correspondence.model]
@@ -2283,6 +2284,14 @@ id = "TL-V001-C01"
 kind = "behaviour"
 invariant = "CorrectTable"
 claim = "Only a quorum in this frame can replace a held vote. Preserve a signed local vote."
+
+[[property.correspondence.model.claims]]
+id = "TL-V001-C04"
+kind = "consistency"
+invariant = "BoundedTable"
+claim = """
+P-071. Reject duplicate rows, conflicting rows and signers outside the roster.
+Both the transition and the bound must allow a signer to vote in the other phase."""
 
 [property.correspondence.writer]
 title = "Tenderlink and Zebra frame replay"
@@ -2304,11 +2313,22 @@ invariant = "ObservedPower"
 claim = """Recompute both raw vote totals in four 16-bit columns. For the threshold tests,
 divide by a common factor or verify equal answers for every possible subset of signers.
 Reject any roster without a checked representation."""
-inspect = ["Configuration#quorum", "Replay#parse", "Power#reduced", "Replay#power_boundaries"]
+inspect = ["Engine#quorum", "Replay#parse", "Power#reduced", "Replay#power_boundaries"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-V001-C05"
+kind = "behaviour"
+invariant = "ObservedBound"
+claim = """
+P-071. Check the prior table, the receiver’s own signed votes and the resulting table
+separately. Repeating a row in any one of them must fail even when power is unchanged."""
+inspect = ["Engine#attach", "Core#receive_inner", "Probe#table", "Probe#observe_tally",
+           "Probe#finish_tally", "Replay#faults"]
 
 [property.artifacts]
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
-"Configuration" = "tenderlink/src/d28.rs"
+"Voting predicates" = "formal/consensus/spec/Voting.tla"
+"Engine" = "tenderlink/src/d28.rs"
 "Core" = "tenderlink/src/d28/core.rs"
 "Probe" = "tenderlink/src/d28/observe.rs"
 "Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
@@ -2316,6 +2336,16 @@ inspect = ["Configuration#quorum", "Replay#parse", "Power#reduced", "Replay#powe
 "Power" = "formal/consensus/power.py"
 "Engine tests" = "tenderlink/src/d28/tests.rs"
 "Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property.obligations]]
+id = "P-071"
+predicate = "VoteTableBound"
+category = "Resources"
+title = "Vote table bound"
+requirement = """
+At the current height and round, the active table may hold at most one prevote
+and one precommit per roster member, including votes for nil."""
+source = "tenderlink/src/d28.rs"
 
 [[property]]
 id = "TL-L001"
@@ -2990,25 +3020,28 @@ origin = "Tenderlink"
 directory = "formal/consensus/signing"
 requirement = """
 For each height, round and vote type, an honest key may sign at most one choice, including
-nil. After a restart it may sign the same vote again, but it must never sign a conflicting vote."""
+nil. A retry after restart must preserve the choice and stay at a height and round that
+have not been durably retired."""
 assumptions = [
     "One signing authority controls the key. The roster stays fixed across the restart.",
     "Atomic replacement leaves the old or new image intact. Recovery reads the latest bytes without rollback.",
     "The trace starts with empty storage and records every local prevote and precommit in order.",
 ]
 proof = """
-TLC compares pairs of votes and checks when the stored intention, lock and signed record
-allow signing, publication and recovery. It then replays 84 Rust histories across seven
-restart cases, both voting phases, block and nil choices and three emission modes.
-Seven corruptions must fail the intended invariant."""
+TLC checks vote pairs and checkpoint ordering. It replays 105 Rust histories across
+three emission modes. These include 84 voting interruptions, 18 round or height
+changes and three restarts that sign both a prevote and a precommit. Ten corruptions
+must fail the intended invariant."""
 limitation = """
-Rust covers one height, round and signer. The storage backend is simulated. Checks end
-at the runtime handoff and exclude ENTER votes, proposals and certificates. P-059, P-061,
-P-064 and P-065 remain open. No guarantee covers total loss of signing records."""
+Rust covers one signer, heights 4 and 5 and rounds 0 to 2 with simulated storage. Checks
+end at the runtime handoff and exclude ENTER votes, proposals and certificates. P-059
+and P-065 remain open. Checking durable intents does not establish that every checkpoint
+follows the voting rules (P-109)."""
 
 [property.human_review]
 spec = "formal/consensus/spec/Signing.tla"
-statements = ["SignOnce", "WriteBeforeSigning", "PersistBeforePublication", "RestoreChoices"]
+statements = ["SignOnce", "WriteBeforeSigning", "PersistBeforePublication",
+              "RestoreChoices", "NoRetiredSigning"]
 definitions = []
 
 [property.correspondence.model]
@@ -3031,6 +3064,13 @@ invariant = "CheckpointCases"
 claim = "Change the vote, configuration, lock or signature and distinguish missing, pending and signed choices."
 inspect = ["Checks#model"]
 
+[[property.correspondence.model.claims]]
+id = "P-026-C07"
+kind = "behaviour"
+invariant = "RetirementCases"
+claim = "Compare signing order at four positions, including a round reset at a higher height."
+inspect = ["Checks#model", "Lean durability#retired_never_current"]
+
 [property.correspondence.writer]
 title = "Buffered signer across restart"
 origin = "Tenderlink"
@@ -3048,8 +3088,11 @@ inspect = ["Engine#materialize", "Probes#signed_vote", "Checks#controls"]
 id = "P-026-C04"
 kind = "behaviour"
 invariant = "AuthorizedCalls"
-claim = "P-060. The last installed image must already authorize the signer call and preserve the lock."
-inspect = ["Engine#materialize", "Store#flush", "Probes#signing_call"]
+claim = """
+P-060 and P-061. At each signer call, check that the latest durable checkpoint contains
+the exact vote intent and current lock, including both calls during a single recovery."""
+inspect = ["Engine#materialize", "Store#flush", "Probes#signing_call", "Recovery#recover_inner",
+           "Rust crash tests#run", "Checks#recovery_pair", "Checks#controls"]
 
 [[property.correspondence.writer.claims]]
 id = "P-026-C05"
@@ -3065,6 +3108,15 @@ invariant = "RecoveredImage"
 claim = "P-063. Compare recovery with the backend bytes, including a write that landed despite an error."
 inspect = ["Recovery#recover_inner", "Rust crash tests#replace", "Probes#signing_image"]
 
+[[property.correspondence.writer.claims]]
+id = "P-026-C08"
+kind = "behaviour"
+invariant = "RetiredVotes"
+claim = """
+P-064. Every signer call and signature must respect all earlier durable advances,
+even after restart."""
+inspect = ["Engine#start", "Engine#init_inner", "Rust crash tests#retirement", "Checks#controls"]
+
 [property.artifacts]
 "Signing predicates" = "formal/consensus/spec/Signing.tla"
 "Checks" = "formal/consensus/signing/check.py"
@@ -3074,6 +3126,9 @@ inspect = ["Recovery#recover_inner", "Rust crash tests#replace", "Probes#signing
 "Recovery" = "tenderlink/src/d28/core.rs"
 "Store" = "tenderlink/src/d28/durable.rs"
 "Signing argument" = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+"Lean durability" = "tenderlink/formal/durability_unbounded.lean"
+"Signing image" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+"Finalizer recovery" = "FINALIZER_RECOVERY.md"
 "Tenderlink model" = "tenderlink/formal/d28.qnt"
 
 [[property.obligations]]
@@ -3081,7 +3136,7 @@ id = "P-059"
 category = "Durability"
 title = "Exclusive authority"
 requirement = "Only one active signing authority controls a validator key."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+source = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
 
 [[property.obligations]]
 id = "P-060"
@@ -3093,10 +3148,12 @@ source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
 id = "P-061"
+predicate = "WriteBeforeSigning"
 category = "Durability"
 title = "Batch authorization"
-requirement = "Every vote in a signing batch has durable authorization."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+requirement = """
+When one engine operation signs several votes, P-060 applies separately to each vote."""
+source = "tenderlink/formal/unbounded_local_refinement.lean"
 
 [[property.obligations]]
 id = "P-062"
@@ -3116,9 +3173,12 @@ source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
 id = "P-064"
+predicate = "NoRetiredSigning"
 category = "Durability"
 title = "Retirement"
-requirement = "A signer cannot sign again for retired heights or rounds."
+requirement = """
+Once a later height or round is durable, the signer must never sign a fresh vote for an
+earlier one, even after restart."""
 source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[property.obligations]]
@@ -3126,7 +3186,134 @@ id = "P-065"
 category = "Durability"
 title = "Rollback protection"
 requirement = "Old snapshots cannot restore retired signing rights."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+source = "tenderlink/formal/durability2-audit.md"
+
+[[property]]
+id = "P-066"
+category = "Durability"
+title = "Atomic checkpoint"
+origin = "Tenderlink"
+directory = "formal/consensus/checkpoint"
+requirement = """
+A crash during checkpoint replacement may leave the complete old or new image. Once
+replacement reports success, recovery must return the complete new image."""
+assumptions = [
+    "One writer owns a fixed-size image. The supplied regions cover every changed byte.",
+    "Creation is atomic, sync preserves completed writes and the store detects torn journals.",
+]
+proof = """
+TLC checks every crash point in a two-region model, including a previous unfinished
+update. Zebra's crash simulator then records the old, attempted and recovered bytes
+and the result of each replacement. TLC compares whole images for each recovery."""
+limitation = """
+The simulator drops, keeps or partially applies unsynced writes. The checks cover a
+bounded model and sampled crashes. They assume the filesystem honours the storage
+contract. Restoring a stale backup (P-065) and detecting corruption (P-067) are separate."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Checkpoint.tla"
+statements = ["AtomicCheckpoint"]
+definitions = []
+
+[property.correspondence.model]
+title = "Crashes during journal and image writes"
+origin = "Tenderlink"
+model = "CheckpointCases.tla"
+configs = ["CheckpointCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-066-C01"
+kind = "behaviour"
+invariant = "CrashRecovery"
+claim = """
+Recovery applies the last complete journal. A replacement must finish any earlier
+update before overwriting that journal, even if the next write changes different bytes."""
+inspect = ["Zebra store#load", "Zebra store#commit", "Zebra store#write_image_ranges"]
+
+[property.correspondence.writer]
+title = "Zebra checkpoint recovery"
+origin = "Tenderlink"
+model = "CheckpointReplay.tla"
+configs = ["CheckpointReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-066-C02"
+kind = "behaviour"
+invariant = "RestoredCheckpoint"
+claim = """
+Compare what Zebra loads after restart with both inputs to the interrupted operation.
+Losing an acknowledged first write or update, or returning a mixture, must fail."""
+inspect = ["Zebra store#replace_regions", "Zebra store#crashed",
+           "Zebra store#a_crash_anywhere_leaves_the_old_image_or_the_new_one",
+           "Checks#parse", "Checks#replay", "Checks#controls"]
+
+[property.artifacts]
+"Checkpoint predicate" = "formal/consensus/spec/Checkpoint.tla"
+"Checks" = "formal/consensus/checkpoint/check.py"
+"Store contract" = "tenderlink/src/d28/atomic.rs"
+"Storage layout" = "tenderlink/formal/STORAGE_LAYOUT.md"
+"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+
+[[property]]
+id = "P-067"
+category = "Durability"
+title = "Image validation"
+origin = "Tenderlink"
+directory = "formal/consensus/image_validation"
+requirement = """
+Reject a checkpoint for another key or one that remains corrupt after journal recovery.
+Only the absence of both files may be treated as an empty store."""
+assumptions = [
+    "The caller supplies the expected finalizer key and image size.",
+    "A torn journal belongs to an unfinished replacement. The old image remains available.",
+]
+proof = """
+TLC checks 32 combinations of image header, journal and payload validity. It then checks
+14 observations from opening temporary files through Zebra and Tenderlink, including
+damage to each of the three body regions and recovery from a complete journal."""
+limitation = """
+The check ends at opening the store. It samples byte damage and excludes malicious
+rewrites, valid older backups (P-065) and the engine's later consensus checks.
+Missing files cannot distinguish first use from total loss of state."""
+
+[property.human_review]
+spec = "formal/consensus/spec/ImageValidation.tla"
+statements = ["ImageAdmission"]
+definitions = []
+
+[property.correspondence.model]
+title = "Checkpoint admission outcomes"
+origin = "Tenderlink"
+model = "ImageCases.tla"
+configs = ["ImageCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-067-C01"
+kind = "behaviour"
+invariant = "AdmissionCases"
+claim = "Each input permits exactly one outcome among loading, reporting an empty store and rejecting."
+inspect = ["Zebra store#load", "Zebra store#parse_journal", "Tenderlink store#decode_cached"]
+
+[property.correspondence.writer]
+title = "Opening checkpoint files"
+origin = "Tenderlink"
+model = "ImageReplay.tla"
+configs = ["ImageReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-067-C02"
+kind = "behaviour"
+invariant = "ValidatedImages"
+claim = "Compare the result of opening each file fixture with the permitted outcome after journal replay."
+inspect = ["Zebra store#check_image_validation", "Tenderlink store#open_mode",
+           "Checks#parse", "Checks#controls"]
+
+[property.artifacts]
+"Image predicate" = "formal/consensus/spec/ImageValidation.tla"
+"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+"Tenderlink store" = "tenderlink/src/d28/durable.rs"
+"Checks" = "formal/consensus/image_validation/check.py"
+"Storage layout" = "tenderlink/formal/STORAGE_LAYOUT.md"
 
 [[property]]
 id = "P-068"
@@ -3143,11 +3330,11 @@ assumptions = [
 ]
 proof = """
 TLC compares the predicate with a two-state monitor on 1,296 short histories. It then
-replays the 48 failed writes from the Rust signing test. Half installed new bytes.
+replays the 60 failed writes from the Rust signing test. Half installed new bytes.
 The test tries to reuse the failed engine before recovery. Deliberately signing or
 publishing after failure must violate the predicate."""
 limitation = """
-Covers local prevotes and precommits at one height and round with simulated storage.
+Covers local prevotes and precommits at heights 4 and 5 and rounds 0 to 2 with simulated storage.
 P-063 separately checks the recovered contents. This does not model torn writes or disk loss."""
 
 [property.human_review]
@@ -3180,7 +3367,7 @@ kind = "behaviour"
 invariant = "TerminalErrors"
 claim = "Check for a signer call, signature or handoff between a write error and reopening the store."
 inspect = ["Store#flush", "Engine#finish", "Rust crash tests#replace", "Rust crash tests#run",
-           "Checks#terminal_controls"]
+           "Rust crash tests#retirement", "Checks#terminal_controls"]
 
 [property.artifacts]
 "Signing predicates" = "formal/consensus/spec/Signing.tla"
@@ -3190,6 +3377,112 @@ inspect = ["Store#flush", "Engine#finish", "Rust crash tests#replace", "Rust cra
 "Engine" = "tenderlink/src/d28.rs"
 "Probes" = "tenderlink/src/d28/observe.rs"
 "Storage argument" = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[property]]
+id = "P-072"
+category = "Resources"
+title = "Pool bound"
+origin = "Tenderlink"
+directory = "formal/consensus/retention"
+requirement = """
+A fresh allocation must use a free slot. An unpublished proposal reserves its body slot.
+If all three body slots are occupied, allocation must fail without overwriting any of them.
+The three certificate references must always leave at least one of four regions free."""
+assumptions = [
+    "The engine processes one operation at a time. Each trace comes from one serial run.",
+    "Block IDs, header identities and certificate digests distinguish the contents they identify.",
+]
+proof = """
+Check all 512 combinations of body roles, intent and publication, and all 125 certificate
+assignments. Also check 144 cases in which a decision arrives after a slot was reused.
+Replay allocation results and stored references from Tenderlink and four Zebra scenarios.
+The Rust test forces a full pool and checks that the engine stops before writing or sending."""
+limitation = """
+The allocation cases include synthetic states. This check does not establish whether a
+running node can exhaust the pool. P-073 observes the working store at descriptor commits
+and accepted recovery. It assumes the engine's hash functions and excludes vote admission,
+checkpoint atomicity, callback lifetimes and overall memory use."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Retention.tla"
+statements = ["PoolBound", "ReferenceIntegrity"]
+definitions = []
+
+[property.correspondence.model]
+title = "Slot assignments and delayed decisions"
+origin = "Tenderlink"
+model = "RetentionCases.tla"
+configs = ["RetentionCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-072-C01"
+kind = "behaviour"
+invariant = "AllocationCases"
+claim = "Compare every possible allocation result with an independent scan of the occupied slots."
+inspect = ["Engine#slot_free", "Engine#region_free", "Lean#certificate_spare"]
+
+[[property.correspondence.model.claims]]
+id = "P-072-C02"
+kind = "behaviour"
+invariant = "ReferenceCases"
+claim = """
+P-073. An old decision may not reuse a slot held by an unpublished proposal, even if
+the previous header remains there. After release the position is available again."""
+inspect = ["Engine#complete_proposal", "Core#install", "Core#pin", "Lean#reachable_safe"]
+
+[property.correspondence.writer]
+title = "Tenderlink and Zebra storage observations"
+origin = "Existing code"
+model = "RetentionReplay.tla"
+configs = ["RetentionReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-072-C03"
+kind = "behaviour"
+invariant = "AllocationResults"
+claim = """
+Read the three roles and the proposal reservation directly from the descriptor.
+Check the allocator's returned index or exhaustion against these inputs."""
+inspect = ["Probes#observe_body_slot", "Probes#observe_certificate_slot",
+           "Tests#pool_role_assignments", "Tests#full_body_pool_stops_before_writing",
+           "Checks#allocations"]
+
+[[property.correspondence.writer.claims]]
+id = "P-072-C04"
+kind = "consistency"
+invariant = "RetainedReferences"
+claim = """
+P-073. Compare references with physical headers, body hashes and recomputed certificate
+digests. A delayed decision must still point to its original block after recovery.
+The Rust test separately checks rejection of an overlapping reservation on restart."""
+inspect = ["Engine#commit", "Engine#slot_referenced", "Core#recover_inner",
+           "Recovery#validate_descriptor", "Probes#observe_retention", "Tests#delayed_decision",
+           "Tests#paused_proposal_cannot_lend_its_slot_to_an_old_decision",
+           "Tests#recovery_rejects_an_unpublished_slot_shared_with_a_decision",
+           "Checks#image", "Checks#controls"]
+
+[property.artifacts]
+"Retention predicates" = "formal/consensus/spec/Retention.tla"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Recovery" = "tenderlink/src/d28/recovery.rs"
+"Probes" = "tenderlink/src/d28/observe.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/retention.rs"
+"Tests" = "tenderlink/src/d28/tests/retention.rs"
+"Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Checks" = "formal/consensus/retention/check.py"
+"Lean" = "tenderlink/formal/retention_unbounded_pool.lean"
+"Retention argument" = "tenderlink/formal/RETENTION.md"
+
+[[property.obligations]]
+id = "P-073"
+predicate = "ReferenceIntegrity"
+category = "Resources"
+title = "Reference integrity"
+requirement = """
+Each live reference must name the exact proposal or certificate it was given.
+The stored block must match its signed header and any certificate for that block."""
+source = "tenderlink/formal/RETENTION.md"
 
 [[candidate]]
 id = "P-002"
@@ -3468,22 +3761,6 @@ requirement = "Recheck progress after processing received votes before advancing
 source = "tenderlink/formal/RX_TIMEOUT.md"
 
 [[candidate]]
-id = "P-066"
-category = "Durability"
-title = "Atomic checkpoint"
-origin = "Tenderlink"
-requirement = "A crash leaves a complete old or new image without mixed state."
-source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
-id = "P-067"
-category = "Durability"
-title = "Image validation"
-origin = "Tenderlink"
-requirement = "Reject corrupt checkpoints and checkpoints for another key."
-source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
 id = "P-069"
 category = "Storage"
 title = "Layout safety"
@@ -3498,30 +3775,6 @@ title = "Cache consistency"
 origin = "Tenderlink"
 requirement = "A failed write cannot mark a checkpoint as persisted."
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
-id = "P-071"
-category = "Resources"
-title = "Vote table bound"
-origin = "Tenderlink"
-requirement = "Retain at most one current vote per signer and vote type."
-source = "tenderlink/formal/RETENTION.md"
-
-[[candidate]]
-id = "P-072"
-category = "Resources"
-title = "Pool bound"
-origin = "Tenderlink"
-requirement = "Live block references fit in the configured number of storage slots."
-source = "tenderlink/formal/RETENTION.md"
-
-[[candidate]]
-id = "P-073"
-category = "Resources"
-title = "Reference integrity"
-origin = "Tenderlink"
-requirement = "Each live reference still names the intended block."
-source = "tenderlink/formal/RETENTION.md"
 
 [[candidate]]
 id = "P-074"
@@ -3771,6 +4024,13 @@ title = "Rust refinement"
 origin = "Tenderlink"
 requirement = "Each observable engine step matches a legal model step."
 source = "tenderlink/formal/CORRESPONDENCE.md"
+limitation = """
+For a checkpoint, Lean assumes a legal sequence of voting and round changes by one key.
+P-060 and P-061 check that each vote was saved before signing. They do not establish
+that the voting rules allowed each choice in that sequence."""
+
+[candidate.artifacts]
+"Checkpoint transitions" = "tenderlink/formal/unbounded_local_refinement.lean"
 
 [[candidate]]
 id = "P-110"

@@ -39,17 +39,32 @@ ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11", "TL-V001": "Votes",
 SIGNING = {
     "P-026": (
         ("fast", "Vote pairs and checkpoint boundaries", "--model-only"),
-        ("medium", "84 signing and recovery histories", "--engine-only"),
-        ("extensive", "Seven signing faults and missing probes", "--controls-only"),
+        ("medium", "105 signing and recovery histories", "--engine-only"),
+        ("extensive", "Ten signing faults and missing probes", "--controls-only"),
     ),
     "P-068": (
         ("fast", "Four-event histories against a stop and restore monitor", "--model-only"),
-        ("medium", "48 failed writes with both storage outcomes", "--engine-only"),
+        ("medium", "60 failed writes with both storage outcomes", "--engine-only"),
         ("extensive", "Signing or sending after failure and missing probes", "--controls-only"),
     ),
 }
 TENDERLINK = {
     **SIGNING,
+    "P-072": (
+        ("fast", "Slot assignments and delayed decisions", "--model-only"),
+        ("medium", "Four Zebra allocation and reference replays", "--node-only"),
+        ("extensive", "Tenderlink allocations, recovery and corruptions", "--engine-only"),
+    ),
+    "P-067": (
+        ("fast", "Image, journal and payload combinations", "--model-only"),
+        ("medium", "14 checkpoint file fixtures", "--storage-only"),
+        ("extensive", "Four incorrect outcomes and missing observations", "--controls-only"),
+    ),
+    "P-066": (
+        ("fast", "Crashes during two-region journal replacement", "--model-only"),
+        ("medium", "Zebra checkpoint recoveries after simulated crashes", "--storage-only"),
+        ("extensive", "Lost or mixed checkpoints and missing observations", "--controls-only"),
+    ),
     **{key: (
         ("fast", "Bounded height, round and timer cases", "--model-only"),
         ("medium", "Zebra round and clock observations", "--node-only"),
@@ -67,7 +82,7 @@ TENDERLINK = {
         ("extensive", "Tenderlink round jumps and corruptions", "--engine-only"),
     ),
     "TL-V001": (
-        ("fast", "Vote replacement and quorum boundaries", "--model-only"),
+        ("fast", "P-071 table bound, vote replacement and quorum boundaries", "--model-only"),
         ("medium", "Four Zebra tally replays", "--node-only"),
         ("extensive", "Tenderlink engine replays and corruptions", "--engine-only"),
     ),
@@ -103,7 +118,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if property_id in SIGNING:
+    if property_id in SIGNING or property_id in ("P-066", "P-067"):
         return tier != "fast"
     if property_id in TENDERLINK:
         return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only", "--imports-only")
@@ -170,13 +185,15 @@ def prerequisites(tier, property_id="NET-S001"):
     if not needs_rust:
         return errors
     probe(["cargo", "--version"])
-    if property_id in SIGNING:
+    if property_id in SIGNING or (property_id == "P-072" and tier == "extensive"):
         probe(["cargo", "--version"], ROOT / "tenderlink")
         probe(["rustc", "--version"], ROOT / "tenderlink")
         return errors
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
+    if property_id in ("P-066", "P-067"):
+        return errors
     if property_id in TENDERLINK:
         probe(["cargo", "--version"], ROOT / "tenderlink")
         probe(["rustc", "--version"], ROOT / "tenderlink")
@@ -530,7 +547,7 @@ def execute(tier, property_id="NET-S001"):
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
                 "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
                 "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SIGNING_TRACE",
-                "SEED_CASES", "SEED_CASE"):
+                "CHECKPOINT_TRACE", "IMAGE_VALIDATION_TRACE", "RETENTION_TRACE", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):

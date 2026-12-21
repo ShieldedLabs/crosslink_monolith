@@ -3,7 +3,7 @@
 use super::*;
 use network_trace::{
     choice::{self, number, value},
-    rounds,
+    retention, rounds,
     tally::{self, Ballot},
 };
 
@@ -21,6 +21,94 @@ fn content(c: VoteContent) -> Ballot {
 }
 
 impl<S: Storage> Engine<S> {
+    // Read the roles independently of the allocator's search.
+    pub(super) fn observe_body_slot(&self, chosen: Option<usize>) {
+        retention::record(|| {
+            let d = self.d();
+            format!(
+                "Body {} {} {} {} {} {}",
+                number(d.slot.map(|r| r.index)),
+                number(d.vc.map(|r| r.proposal.index)),
+                number(d.pending.map(|r| r.proposal.index)),
+                number(d.proposal_intent.map(|r| r.slot)),
+                d.proposal_published,
+                number(chosen),
+            )
+        });
+    }
+
+    pub(super) fn observe_certificate_slot(&self, chosen: Option<usize>) {
+        retention::record(|| {
+            let d = self.d();
+            format!(
+                "Certificate {} {} {} {}",
+                number(d.entry.map(|r| r.index)),
+                number(d.vc.map(|r| r.certificate.index)),
+                number(d.pending.map(|r| r.certificate.index)),
+                number(chosen),
+            )
+        });
+    }
+
+    // Record the descriptor and the physical positions separately. A reserved
+    // body can still have a stale header. Only the live references give it meaning.
+    pub(super) fn observe_retention(&self, event: &str) {
+        retention::record(|| {
+            let d = self.d();
+            let reference = |r: Option<(usize, Id)>| {
+                r.map_or_else(|| "-".into(), |(i, id)| format!("{i}:{}", value(Some(id))))
+            };
+            let bodies = [0, 1, 2].map(|i| {
+                let h = self.store.header(i);
+                format!(
+                    "{}:{}:{}",
+                    value(h.map(|h| h.identity(self.c()))),
+                    value(h.map(|h| h.content.id)),
+                    value(Some(self.c().body_id(self.store.body(i)))),
+                )
+            });
+            let regions = [0, 1, 2, 3].map(|i| {
+                let Some(h) = self.store.region_header(i) else {
+                    return "-".into();
+                };
+                let (kind, id) = match h.kind {
+                    CertKind::Polka { id, .. } => ("Polka", Some(id)),
+                    CertKind::Decision { id, .. } => ("Decision", Some(id)),
+                    CertKind::Timeout { .. } | CertKind::Jump { .. } => ("Entry", None),
+                    CertKind::Row { .. } => ("Row", None),
+                };
+                let mut hash = region_hasher(h.kind);
+                let mut count = 0;
+                for vote in self.store.region_rows(i).iter().flatten() {
+                    hash_vote(&mut hash, vote);
+                    count += 1;
+                }
+                format!(
+                    "{}:{}:{}:{count}:{kind}:{}",
+                    value(Some(h.digest)),
+                    value(Some(*hash.finalize().as_bytes())),
+                    h.count,
+                    value(id),
+                )
+            });
+            let slot = |r: SlotRef| (r.index, r.header);
+            let region = |r: RegionRef| (r.index, r.digest);
+            format!(
+                "{event} {} {} {} {} {} {} {} {} {} {}",
+                reference(d.slot.map(slot)),
+                reference(d.vc.map(|v| slot(v.proposal))),
+                reference(d.pending.map(|p| slot(p.proposal))),
+                reference(d.entry.map(region)),
+                reference(d.vc.map(|v| region(v.certificate))),
+                reference(d.pending.map(|p| region(p.certificate))),
+                reference(d.proposal_intent.map(|i| (i.slot, i.content.id))),
+                d.proposal_published,
+                bodies.join(" "),
+                regions.join(" "),
+            )
+        });
+    }
+
     fn table(&self) -> impl Iterator<Item = Ballot> + '_ {
         self.pv.iter().chain(&self.pc).flatten().map(ballot)
     }
