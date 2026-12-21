@@ -15,7 +15,9 @@
 #
 #   dilated_regtest/pq4.sh check   one run in PAYLOAD's mode (default inline); exit 0 on PASS,
 #                                  1 on FAILED, 3 on STALL (every check passed, but only after
-#                                  node 3's v1 certificate stalled in relay and v2 was used)
+#                                  node 3's v1 certificate stalled in relay and v2 was used, or
+#                                  node 3 co-signed and no peer's engine decided a height it
+#                                  co-signed at, so none had to verify a co-signature)
 #   dilated_regtest/pq4.sh all     check once per mode in PAYLOADS (default "inline outlined
 #                                  merkle:32768"); exit 1 if any failed, else 3 if any stalled
 #   dilated_regtest/pq4.sh up|status|down   as net4.sh, in PAYLOAD's mode
@@ -245,7 +247,7 @@ check_pq() {
     say "node$n before the rotation: ${PRE_MS[$n]} ms a height over BFT heights $2..$3"
     [ "${PRE_MS[$n]}" -gt 0 ] || fail "node$n decided too few heights before the rotation to time them"
   done
-  ROT_FROM=$(( PRE[ROTATE] + 1 )); ROT_V=1; STALL=""
+  ROT_FROM=$(( PRE[ROTATE] + 1 )); ROT_V=1; STALL=""; UNVERIFIED=""
   while :; do
     r=$(publish_offline $ROTATE $ROT_V); ROT_TX=$(txid_of "$r")
     [ -n "$ROT_TX" ] || fail "node$ROTATE's v$ROT_V certificate: $r"
@@ -314,9 +316,10 @@ check_pq() {
     function num(key) { return match($0, " " key "=[0-9]+") ? substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2) + 0 : -1 }
     { c = num("cosignatures"); if (c > prev) printf "%d ", num("height"); if (c >= 0) prev = c }'); COSIGNED=${COSIGNED% }
   [ "$made" = 0 ] || say "node$ROTATE co-signed at BFT heights ${COSIGNED:-?}"
-  verified=0; stripped=0; EXEMPT=""
+  verified=0; stripped=0; EXEMPT=""; peers=0; exempt_n=0
   for n in $NODES; do
     [ "$n" = "$ROTATE" ] && continue
+    peers=$((peers + 1))
     last=$(pq_lines $n | tail -1)
     c=$(echo "$last" | field cosignatures_verified); s=$(echo "$last" | field cosignatures_stripped)
     rv=$(echo "$last" | field votes_refused); rp=$(echo "$last" | field proposals_refused)
@@ -325,7 +328,7 @@ check_pq() {
     for h in $COSIGNED; do pq_lines $n | grep -q " height=$h " && own+="${own:+ }$h"; done
     if [ "$made" != 0 ] && [ -z "$own" ]; then
       say "  node$n is exempt from verifying one: its engine decided none of BFT heights $COSIGNED (no bft.pq_stats line at them)"
-      EXEMPT+="${EXEMPT:+, }node$n"
+      EXEMPT+="${EXEMPT:+, }node$n"; exempt_n=$((exempt_n + 1))
     fi
     [ "$made" = 0 ] || [ -z "$own" ] || [ "${c:-0}" -gt 0 ] \
       || fail "node$n verified none of node$ROTATE's $made co-signatures with its v$ROT_V key, though its engine decided BFT heights $own, at which node$ROTATE co-signed"
@@ -333,6 +336,11 @@ check_pq() {
     [ "${rv:-0}" = 0 ] && [ "${rp:-0}" = 0 ] || fail "node$n refused ${rv:-0} votes and ${rp:-0} proposals for lacking a co-signature"
   done
   [ "$made" != 0 ] || say "  node$ROTATE made no co-signature (it voted at no height between its newest moving and its roster naming v$ROT_V), so none is required verified"
+  # Co-signatures made and every peer exempt: nothing shows one verifying, so the run cannot pass.
+  if [ "$made" != 0 ] && [ "$exempt_n" = "$peers" ]; then
+    UNVERIFIED="node$ROTATE made $made co-signatures, at BFT heights $COSIGNED, and every peer is exempt from verifying one: no peer's engine decided any of those heights"
+    say "UNVERIFIED: $UNVERIFIED"
+  fi
 
   #-- decisions go on at pace after the switch, and node ROTATE's v1 signatures are in them
   for n in $NODES; do
@@ -419,10 +427,16 @@ check_pq() {
   [ -n "$CERT_BLOCK" ] && { set -- $CERT_BLOCK; echo "  PoW block $1: $6 B, of which certificate section $5 B ($2 hybrid signatures)"; }
   echo "  rotation: certificate at PoW $ROT_H, node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by ${SWITCH:-?} (snapshot PoW ${SNAP_H:-?}), co-signatures made $(pq_lines $ROTATE | tail -1 | field cosignatures), verified elsewhere $verified, stripped elsewhere $stripped${EXEMPT:+, exempt from verifying: $EXEMPT}"
   [ -n "$STALL" ] && echo "  relay stall: $STALL"
+  [ -n "$UNVERIFIED" ] && echo "  co-signatures unverified: $UNVERIFIED"
 
-  # Exit 0 on PASS, 1 on FAILED, 3 on STALL: every check passed, but only after a relay stall.
+  # Exit 0 on PASS, 1 on FAILED, 3 on STALL: every check passed, but only after a relay stall, or
+  # with no peer bound to verify a co-signature node ROTATE made.
   if [ $FAIL != 0 ]; then echo "FAILED ($PAYLOAD) after $(( $(date +%s) - START )) s; logs in $OUT"; exit 1; fi
-  if [ -n "$STALL" ]; then echo "STALL ($PAYLOAD): every check passed with node$ROTATE at v$ROT_V, after a relay stall ($STALL); logs in $OUT"; exit 3; fi
+  if [ -n "$STALL" ] || [ -n "$UNVERIFIED" ]; then
+    why="${STALL:+after a relay stall ($STALL)}"
+    [ -n "$UNVERIFIED" ] && why+="${why:+, and }with no co-signature shown verified ($UNVERIFIED)"
+    echo "STALL ($PAYLOAD): every check passed with node$ROTATE at v$ROT_V, $why; logs in $OUT"; exit 3
+  fi
   echo "PASS ($PAYLOAD): hybrid-signed 4-node net to tip ${T[0]}, final ${F[0]}, rotation of node$ROTATE to v$ROT_V, in $(( $(date +%s) - START )) s"
   exit 0
 }
