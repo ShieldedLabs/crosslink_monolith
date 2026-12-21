@@ -840,9 +840,23 @@ impl NodeFinalizerKeys {
         hot_scheme: zcash_primitives::bft::scheme::Scheme,
         intent_counter: Option<u64>,
     ) -> NodeFinalizerKeys {
-        use zcash_primitives::bft::{hot_key, identity::ColdIdentity, scheme::ColdSecretKey};
+        let cold_key = zcash_primitives::bft::scheme::ColdSecretKey::from_cold_seed(&zcash_primitives::bft::hot_key::node_cold_seed(secret));
+        NodeFinalizerKeys::from_cold_key(secret, cold_key, chain_id, cold_salt, hot_scheme, intent_counter)
+    }
+
+    /// [`NodeFinalizerKeys::from_secret_as`] with the cold key `secret` derives (from
+    /// `zcash_primitives::bft::hot_key::node_cold_seed`) given, so a test can make it without its
+    /// signing cache (`ColdSecretKey::from_cold_seed_and_public_key`).
+    pub fn from_cold_key(
+        secret: &[u8; 32],
+        cold_key: zcash_primitives::bft::scheme::ColdSecretKey,
+        chain_id: [u8; 32],
+        cold_salt: std::path::PathBuf,
+        hot_scheme: zcash_primitives::bft::scheme::Scheme,
+        intent_counter: Option<u64>,
+    ) -> NodeFinalizerKeys {
+        use zcash_primitives::bft::{hot_key, identity::ColdIdentity};
         let cold_seed = hot_key::node_cold_seed(secret);
-        let cold_key = ColdSecretKey::from_cold_seed(&cold_seed);
         let cold_identity = intent_counter
             .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter))
             .unwrap_or_else(|| ColdIdentity::derive(&cold_seed, &chain_id, &cold_key.public_key()));

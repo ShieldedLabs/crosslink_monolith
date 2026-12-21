@@ -438,6 +438,28 @@ fn a_cold_signature_with_given_randomness_repeats_and_verifies() {
     assert!(matches!(cold.sign_with_randomness(&[1; 32], &[0; MAX_CONTEXT_BYTES + 1], b"m"), Err(Error::ContextTooLong)));
 }
 
+/// A key made from its seed and its public key, without a signing cache, signs as the key made
+/// from the seed alone; given another key's public key, it refuses to sign.
+#[test]
+fn a_cold_key_given_its_public_key_signs_as_the_seed_does() {
+    let cold = ColdSecretKey::from_cold_seed(&SEED);
+    let public = cold.public_key();
+    let deferred = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &public);
+    assert_eq!(deferred.public_key(), public);
+    assert_eq!(
+        deferred.sign_with_randomness(&[1; 32], b"cert", b"m").unwrap(),
+        cold.sign_with_randomness(&[1; 32], b"cert", b"m").unwrap()
+    );
+    let deferred = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &public);
+    assert!(public.verify(b"cert", b"m", &deferred.sign(test_salt(), b"cert", b"m").unwrap()));
+
+    let other = ColdSecretKey::from_cold_seed(&[8; 32]).public_key();
+    let wrong = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &other);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrong.sign(test_salt(), b"cert", b"m"))).is_err());
+    let wrong = ColdSecretKey::from_cold_seed_and_public_key(&SEED, &other);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrong.sign_with_randomness(&[1; 32], b"cert", b"m"))).is_err());
+}
+
 /// BLINCS has its own tag, 4, which the hot-key parsers refuse and the cold-key parsers take;
 /// hot-key tags are the other way about.
 #[test]

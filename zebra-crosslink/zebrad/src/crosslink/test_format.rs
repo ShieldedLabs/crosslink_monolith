@@ -200,15 +200,7 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
     let kept = std::fs::read(&path).ok().and_then(|bytes| zcash_primitives::bft::hot_key::HotKeyCertificate::from_bytes(&bytes)).filter(wanted);
     let certificate = kept.unwrap_or_else(|| {
         let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, &keys.cold_key, keys.cold_identity.intent_commitment);
-        // Written whole under another name, then renamed, so a process reading it never sees
-        // part of one.
-        let partial = path.with_extension(format!("{}.partial", std::process::id()));
-        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&partial, certificate.to_bytes()))
-            .and_then(|()| std::fs::rename(&partial, &path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&partial);
-        }
+        keep_test_file(&path, &certificate.to_bytes());
         certificate
     });
     CERTIFICATES.lock().unwrap().push((key, certificate.clone()));
@@ -216,8 +208,8 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
 }
 
 /// The keys `secret` derives on the chain `chain_id`, with hot keys of `hot_scheme`, kept for each
-/// once derived: deriving an identity grinds its intent secret (about a fifth of a second), and
-/// tests ask for a fixture's identity many times.
+/// once derived: deriving an identity grinds its intent secret (about a fifth of a second) and
+/// generates a cold key ([test_cold_key]), and tests ask for a fixture's identity many times.
 fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32], hot_scheme: zcash_primitives::bft::scheme::Scheme) -> zebra_state::new_network::bft::NodeFinalizerKeys {
     type Key = ([u8; 32], [u8; 32], zcash_primitives::bft::scheme::Scheme);
     static KEYS: Mutex<Vec<(Key, zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
@@ -228,13 +220,55 @@ fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32], hot_scheme: zcas
     // Derived outside the lock, so fixtures derive in parallel; a race derives one twice, alike.
     // Fixtures sign with `test_certify`; a node made from them would keep its salt here.
     let salt = std::env::temp_dir().join("crosslink-test-blincs.salt");
-    let derived =
-        zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(secret, chain_id, salt, hot_scheme, fixture_intent_counter(secret, chain_id));
+    let derived = zebra_state::new_network::bft::NodeFinalizerKeys::from_cold_key(
+        secret,
+        test_cold_key(&zcash_primitives::bft::hot_key::node_cold_seed(secret)),
+        chain_id,
+        salt,
+        hot_scheme,
+        fixture_intent_counter(secret, chain_id),
+    );
     let mut keys = KEYS.lock().unwrap();
     if !keys.iter().any(|(held, _)| *held == key) {
         keys.push((key, derived.clone()));
     }
     derived
+}
+
+/// The cold key of `cold_seed`, its public key kept in the temporary directory once generated, so
+/// the key is made without BLINCS's signing cache (`ColdSecretKey::from_cold_seed_and_public_key`):
+/// nextest runs each test in a process of its own, and a scene names some 65 fixtures, whose keys
+/// took most of a second of every core to generate in each test. The kept key's file is named by
+/// the cold seed and by the public key of the all-zero seed, generated once per process, so a
+/// change to key generation names other files; a kept key that is still wrong fails the first
+/// signature, which checks it.
+fn test_cold_key(cold_seed: &[u8; 32]) -> zcash_primitives::bft::scheme::ColdSecretKey {
+    use zcash_primitives::bft::scheme::{ColdPublicKey, ColdSecretKey};
+    static CANARY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let canary = CANARY.get_or_init(|| ColdSecretKey::from_cold_seed(&[0; 32]).public_key().to_bytes());
+    let path = {
+        let mut name = [0u8; 32];
+        zcash_primitives::bft::scheme::derive("Crosslink test cold key file", &[&cold_seed[..], canary].concat(), &mut name);
+        std::env::temp_dir().join("crosslink-test-cold-keys").join(format!("{}.key", hex::encode(name)))
+    };
+    if let Some(public_key) = std::fs::read(&path).ok().and_then(|bytes| ColdPublicKey::from_bytes(&bytes)) {
+        return ColdSecretKey::from_cold_seed_and_public_key(cold_seed, &public_key);
+    }
+    let cold_key = ColdSecretKey::from_cold_seed(cold_seed);
+    keep_test_file(&path, &cold_key.public_key().to_bytes());
+    cold_key
+}
+
+/// Writes `bytes` to `path` whole under another name, then renames it, so a test process reading
+/// it never sees part of it. A file that cannot be written is not kept.
+fn keep_test_file(path: &std::path::Path, bytes: &[u8]) {
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&partial, bytes))
+        .and_then(|()| std::fs::rename(&partial, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
 }
 
 /// The intent counter a fixture's grind found on [test_chain_id], if kept in

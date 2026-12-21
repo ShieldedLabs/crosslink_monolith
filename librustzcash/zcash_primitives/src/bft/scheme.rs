@@ -737,7 +737,11 @@ impl core::fmt::Debug for ColdSignature {
 /// sign where its owner keeps it, away from any node.
 #[cfg(any(test, feature = "cold-signing"))]
 pub struct ColdSecretKey {
-    signet: blincs::Signet,
+    keypair_seed: [u8; blincs::SEED_LEN],
+    public_key: [u8; BLINCS_PUBLIC_KEY_BYTES],
+    /// BLINCS's signer with its 512 KiB cache: made with the key by
+    /// [`ColdSecretKey::from_cold_seed`], or when [`ColdSecretKey::sign`] is first called.
+    signet: OnceLock<blincs::Signet>,
     /// BLINCS's signer that takes its per-signature randomness as given, with its 4 KiB cache:
     /// made when [`ColdSecretKey::sign_with_randomness`] is first called.
     compact: OnceLock<(blincs::CompactSignet, Box<[[u8; 16]; blincs::TOP_CACHE_SLOTS]>)>,
@@ -748,13 +752,30 @@ impl ColdSecretKey {
     /// The BLINCS key whose 64-byte keypair seed is the first 64 bytes of [`derive`] of
     /// `cold_seed` under [`BLINCS_SEED_CONTEXT`]. Builds BLINCS's 512 KiB signing cache.
     pub fn from_cold_seed(cold_seed: &[u8; 32]) -> ColdSecretKey {
-        let mut keypair_seed = [0u8; blincs::SEED_LEN];
-        derive(BLINCS_SEED_CONTEXT, cold_seed, &mut keypair_seed);
-        ColdSecretKey { signet: blincs::Signet::from_seed(&keypair_seed), compact: OnceLock::new() }
+        let keypair_seed = blincs_keypair_seed(cold_seed);
+        let signet = blincs::Signet::from_seed(&keypair_seed);
+        let public_key = *signet.id().as_bytes();
+        ColdSecretKey { keypair_seed, public_key, signet: OnceLock::from(signet), compact: OnceLock::new() }
+    }
+
+    /// The key of [`ColdSecretKey::from_cold_seed`], whose public key `public_key` an earlier
+    /// call gave, without building a signing cache until it signs: for tests, which make many
+    /// keys and sign with few. The first signature panics if `public_key` is not this seed's.
+    pub fn from_cold_seed_and_public_key(cold_seed: &[u8; 32], public_key: &ColdPublicKey) -> ColdSecretKey {
+        let ColdPublicKey::Blincs(public_key) = public_key;
+        ColdSecretKey { keypair_seed: blincs_keypair_seed(cold_seed), public_key: *public_key, signet: OnceLock::new(), compact: OnceLock::new() }
     }
 
     pub fn public_key(&self) -> ColdPublicKey {
-        ColdPublicKey::Blincs(*self.signet.id().as_bytes())
+        ColdPublicKey::Blincs(self.public_key)
+    }
+
+    fn signet(&self) -> &blincs::Signet {
+        self.signet.get_or_init(|| {
+            let signet = blincs::Signet::from_seed(&self.keypair_seed);
+            assert_eq!(signet.id().as_bytes(), &self.public_key, "the public key given is not this cold seed's");
+            signet
+        })
     }
 
     /// Signs `message` in `context` as [`ColdSecretKey::sign`] does, with `opt_rand` as BLINCS's
@@ -765,7 +786,8 @@ impl ColdSecretKey {
         let framed = context_message(context, message).ok_or(Error::ContextTooLong)?;
         let (compact, cache) = self.compact.get_or_init(|| {
             let mut cache = Box::new([[0u8; 16]; blincs::TOP_CACHE_SLOTS]);
-            let compact = blincs::CompactSignet::from_seed_with_cache_writer(self.signet.seed(), |slot, node| cache[slot] = *node);
+            let compact = blincs::CompactSignet::from_seed_with_cache_writer(&self.keypair_seed, |slot, node| cache[slot] = *node);
+            assert_eq!(compact.id().as_bytes(), &self.public_key, "the public key given is not this cold seed's");
             (compact, cache)
         });
         let mut signature = Box::new([0u8; BLINCS_SIGNATURE_BYTES]);
@@ -805,7 +827,7 @@ impl ColdSecretKey {
         }
         .map_err(Error::ColdSalt)?;
         let imprint = self
-            .signet
+            .signet()
             .imprint_with(&randomness, |sink| {
                 sink.update(&[0, len]);
                 sink.update(context);
@@ -815,6 +837,15 @@ impl ColdSecretKey {
             .expect("one feed gives the same bytes on both of BLINCS's passes, and never fails");
         Ok(ColdSignature::Blincs(Box::new(*imprint.as_bytes())))
     }
+}
+
+/// The 64-byte BLINCS keypair seed of `cold_seed`: the first 64 bytes of [`derive`] under
+/// [`BLINCS_SEED_CONTEXT`].
+#[cfg(any(test, feature = "cold-signing"))]
+fn blincs_keypair_seed(cold_seed: &[u8; 32]) -> [u8; blincs::SEED_LEN] {
+    let mut keypair_seed = [0u8; blincs::SEED_LEN];
+    derive(BLINCS_SEED_CONTEXT, cold_seed, &mut keypair_seed);
+    keypair_seed
 }
 
 /// The salt state file this crate's tests sign cold keys with: one for the user, in the temporary
