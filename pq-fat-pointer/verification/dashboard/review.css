@@ -711,6 +711,14 @@ footer { background: var(--ink); color: white; }
 }
 
 /* Kernel output supplement. The original M2 statement cards stay intact. */
+/* Check the hypotheses of the uniform extraction bound separately from one submission. */
+.copy-model fieldset { margin:1rem 0; padding:0; min-inline-size:0; border:0; }
+.copy-model legend { padding:0; font-weight:650; }
+.copy-model label { display:flex; align-items:flex-start; gap:.65rem; margin:.65rem 0; line-height:1.4; }
+.copy-model input { width:1.14rem; height:1.14rem; margin:.15rem 0 0; flex:none; accent-color:var(--ink); }
+.copy-model output { display:block; margin:.7rem 0; padding:.85rem 1rem; background:var(--light); line-height:1.45; }
+.copy-model output strong { display:block; color:var(--green); margin-bottom:.35rem; }
+.copy-model output[data-result="open"] strong { color:#805008; }
 .issued-layout { display:grid; grid-template-columns:13.5rem minmax(0,1fr); gap:2rem; margin:2rem 0; align-items:start; }
 .reading-groups { display:grid; gap:.2rem; }
 .reading-groups a { display:flex; align-items:center; gap:.35rem; justify-content:space-between; text-decoration:none; color:var(--ink); border-radius:5px; padding:.58rem .72rem; }

@@ -128,6 +128,49 @@ function dependencyMap(key, mode) {
     update();
   }
 
+  function copyModel() {
+    return h`<details class="copy-model">
+      <summary>Can the two rules require the same guarantee?</summary>
+      <p>Bob may forward Alice’s recorded proof without a new opening. Now consider the same
+        program receiving those bytes before it starts, with no evidence of their origin.
+        The security claim must cover every permitted input to that program.</p>
+      <fieldset><legend>Try assumptions about the experiment</legend>
+        <label><input type="checkbox" id="copy-covered" checked>
+          For every input, the same program can also receive a version with no credited history.</label>
+        <label><input type="checkbox" id="copy-affordable" checked>
+          That version fits the adversary’s budget.</label>
+        <label><input type="checkbox" id="copy-joint" checked>
+          Every extractor gives the same distribution of public outputs and openings together
+          on the two inputs.</label>
+      </fieldset>
+      <output for="copy-covered copy-affordable copy-joint" aria-live="polite" aria-atomic="true"></output>
+      <p>These are hypothetical conditions. The result constructs no extractor and assumes no ability to
+        copy quantum states. ${link("issued","SEC-04","Check the Lean conditions")} ·
+        ${link("issued","SEC-03","Inspect the costs")}</p>
+    </details>`;
+  }
+
+  function enableCopyModel(detail) {
+    const panel=detail.querySelector(".copy-model");
+    if (!panel) return;
+    const out=panel.querySelector("output");
+    function update() {
+      const [covered,affordable,joint]=[...panel.querySelectorAll("input")].map(x=>x.checked);
+      const missing=!covered ? "A program restricted to earlier issuances may have no uncredited input to check."
+        : !affordable ? "The guarantee only covers inputs within budget. The extra input may be out of scope."
+        : !joint ? "The same public bytes can have different openings if the extractor has different access."
+        : "";
+      out.dataset.result=missing ? "open" : "equivalent";
+      put(out,missing
+        ? h`<strong>The theorem gives no conclusion.</strong> ${missing}`
+        : h`<strong>Both rules require the same overall guarantee.</strong>
+            One extractor must work across inputs. Its failure bound on the uncredited input
+            also covers the original one. The exemption on the recorded submission still applies.`);
+    }
+    panel.addEventListener("change",update);
+    update();
+  }
+
   function coverageExample() {
     const {a,b,overlap,union} = progress.coverage;
     return h`<details class="issuance-test">
@@ -224,6 +267,7 @@ function dependencyMap(key, mode) {
         ${id==="M3-08" && h`<p>${link("issued","M3-08","Read the Lean statements")} · <a href="${issuedPath()}">Assumptions</a></p>
           <p>The experiment must account for roster and signing risks on the original issuance.
             A general extractor for new proofs and copies of unknown origin remains open.</p>
+          ${copyModel()}
           ${coverageExample()}
           <details class="view-test"><summary>Would a verifier log help?</summary>
             <p>A log can save computation. Lean proves that one read of the public bytes is enough to
@@ -314,6 +358,7 @@ function dependencyMap(key, mode) {
       layout = rows.map(row=>row.map(id=>nodes.get(id)));
       put(detail,inspector());
       enableReplay(detail);
+      enableCopyModel(detail);
       enableCoverage(detail);
       connect();
       const target = nodes.get(selected);

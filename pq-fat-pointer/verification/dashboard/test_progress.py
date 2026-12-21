@@ -105,11 +105,21 @@ class DesignRecord(unittest.TestCase):
             self.assertTrue(r["decision"] and r["evidence"] and r["remaining"])
             self.assertTrue(r["sources"]["evidence"])
 
+    def test_metal_pilot_is_pinned_separately_from_the_original_questions(self):
+        self.assertEqual(len(self.report["packets"]), 58)
+        for path in ("METAL.md", "metal/README.md", "metal/replay.txt", "metal/declarations.txt",
+                     "metal/source.sha256", "metal/inputs.sha256"):
+            self.assertIn(path, progress.PINS)
+            with patch.dict(progress.PINS, {path: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    progress.records(self.report, self.data)
+
     def test_issued_only_decision_and_origins(self):
         data = progress.records(self.report, self.data)
         group = data["issued"]
         self.assertEqual(group["total"], 224)
-        self.assertEqual(group["declarations"], 293)
+        self.assertEqual(group["declarations"], 413)
+        self.assertEqual(group["accounting"], 48)
         self.assertEqual(len(group["cases"]), 28)
         self.assertEqual({key for key, duty in group["cases"].items() if duty == "prior"},
                          {"exact", "duplicate", "earlier", "miss-then-hit"})
@@ -120,14 +130,15 @@ class DesignRecord(unittest.TestCase):
         rule = data["protocol"]["M3-08"]
         self.assertIn("issuedOnly", rule["decision"])
         self.assertIn("issuedOnly", " ".join(data["agreed"]))
-        self.assertEqual(set(group["updates"]), {"SEC-02", "THR-03", "THR-05", "THR-07",
+        self.assertEqual(set(group["updates"]), {"SEC-02", "SEC-03", "SEC-04", "TRUST-02",
+                                                  "THR-03", "THR-05", "THR-07",
                                                   "THR-10", "THR-11", "THR-12", "THR-13"})
         for key, (note, source) in group["updates"].items():
             self.assertIn(key, rule["related"])
             self.assertTrue(note)
             self.assertRegex(source, r"^verification/protocol/issued-only/Flat[A-Za-z]+[.]lean#L\d+-L\d+$")
             self.assertEqual(self.report["packets"][key]["human"], "pending")
-        for name in ("README.md", "source.sha256", "replay.txt", "cases.tsv", "declarations.txt"):
+        for name in ("README.md", "source.sha256", "replay.txt", "cases.tsv", "inbox.tsv", "declarations.txt"):
             path = "protocol/issued-only/" + name
             self.assertIn(path, progress.PINS)
             with patch.dict(progress.PINS, {path: "0" * 64}):
@@ -141,7 +152,7 @@ class DesignRecord(unittest.TestCase):
         self.assertEqual(set(groups), set(progress.UPDATES) | {"M3-08"})
         lines = (study / "declarations.txt").read_text().splitlines()
         all_items = [item for g in groups.values() for item in g["items"]]
-        self.assertEqual(len(all_items), 57)
+        self.assertEqual(len(all_items), 84)
         rows = sorted(all_items, key=lambda row: row["line"])
         self.assertEqual([row["name"] for row in rows],
                          [line.split("FlatIssued.", 1)[1] for line in
@@ -180,6 +191,23 @@ class DesignRecord(unittest.TestCase):
                 path.write_text("\n".join(wrong) + "\n")
                 with self.assertRaises(ValueError):
                     progress.issued_cases(path)
+
+    def test_inbox_accounting_covers_every_case_and_resource(self):
+        rows = (progress.V / "protocol/issued-only/inbox.tsv").read_text().splitlines()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "inbox.tsv"
+            for wrong in (rows[:-1], rows + [rows[1]], [rows[0] + "\tnew"] + rows[1:],
+                          [r.replace("absent\tcall\tbase", "unknown\tcall\tbase") for r in rows],
+                          [r.replace("1048816", "1048817") for r in rows]):
+                path.write_text("\n".join(wrong) + "\n")
+                with self.assertRaises(ValueError):
+                    progress.inbox_cases(path)
+            for index in range(3, 12):
+                fields = rows[4].split("\t")
+                fields[index] = str(int(fields[index]) + 1)
+                path.write_text("\n".join(rows[:4] + ["\t".join(fields)] + rows[5:]) + "\n")
+                with self.assertRaisesRegex(ValueError, "Inconsistent inbox cost"):
+                    progress.inbox_cases(path)
 
     def test_issued_checks_lean_and_rejects_untracked_modules(self):
         with tempfile.TemporaryDirectory() as temp:

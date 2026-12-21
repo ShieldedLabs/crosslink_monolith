@@ -165,6 +165,25 @@ const server = http.createServer((req,res) => {
               await width("M3-08 "+key);
             }
             await sample.selectOption("exact");
+            const model=page.locator(".copy-model");
+            await model.locator("summary").click();
+            const controls=model.locator('input[type="checkbox"]');
+            const conclusion=model.locator("output");
+            assert.equal(await controls.count(),3);
+            assert.equal(await conclusion.getAttribute("data-result"),"equivalent");
+            assert.equal(await conclusion.getAttribute("aria-live"),"polite");
+            for (let mask=0; mask<8; mask++) {
+              for (let j=0; j<3; j++) await controls.nth(j).setChecked(!!(mask&(1<<j)));
+              assert.equal(await conclusion.getAttribute("data-result"),mask===7?"equivalent":"open");
+              assert.match(await conclusion.innerText(),!(mask&1)?/no uncredited input/:
+                !(mask&2)?/out of scope/:!(mask&4)?/different access/:/One extractor/);
+              assert.equal(await sample.inputValue(),"exact");
+              assert.equal(await answer.getAttribute("data-duty"),"prior");
+              await width("M3-08 conditions "+mask);
+            }
+            assert.equal(await model.locator('a[href="#issued/SEC-04"]').count(),1);
+            assert.equal(await model.locator('a[href="#issued/SEC-03"]').count(),1);
+            await model.locator("summary").click();
             const exampleInputs=page.locator(".issuance-test");
             await exampleInputs.locator("summary").click();
             const sourceA=exampleInputs.locator("#receipt-a");
@@ -253,7 +272,7 @@ const server = http.createServer((req,res) => {
       await panel.locator(".printed summary").last().click();
       await width("M3-08 statements "+key);
     }
-    assert.equal(printedNames.size,57);
+    assert.equal(printedNames.size,84);
     await page.locator('.issued-guide a[href="#declarations"]').click();
     await page.locator('.page-heading a[href="#issued/M3-08"]').click();
     await page.locator('.issued-guide[data-group="M3-08"]').waitFor();
@@ -544,8 +563,18 @@ const server = http.createServer((req,res) => {
     assert.ok(page.url().endsWith("#question/IMP-05"));
     await show("#evidence",".independence");
     assert.match(await page.locator("main").innerText(),/513 in the\s+proving request study/);
-    assert.match(await page.locator("main").innerText(),/293 in the\s+issuedOnly study/);
+    assert.match(await page.locator("main").innerText(),/413 in the\s+issuedOnly study/);
     assert.match(await page.locator("main").innerText(),/224 extraction decisions/);
+    assert.match(await page.locator("main").innerText(),/48 resource calculations/);
+    assert.match(await page.locator("main").innerText(),/303 row comparisons and 505 command traces/);
+    assert.equal(await page.locator('main a[href$="metal/README.md#audit-queue"]').getAttribute("href"),
+      "https://github.com/ShieldedLabs/crosslink_monolith/blob/"+progress.revision+
+      "/pq-fat-pointer/verification/metal/README.md#audit-queue");
+    for (const name of ["METAL.md","metal/declarations.txt","metal/replay.txt","protocol/issued-only/inbox.tsv"]) {
+      assert.equal(await page.locator('main a[href$="/'+name+'"]').getAttribute("href"),
+        "https://github.com/ShieldedLabs/crosslink_monolith/blob/"+progress.revision+
+        "/pq-fat-pointer/verification/"+name);
+    }
     assert.equal(await page.locator('main a[href$="protocol/issued-only"]').getAttribute("href"),
       "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.revision+"/pq-fat-pointer/verification/protocol/issued-only");
     assert.equal(await page.locator('main a[href$="protocol/issuance"]').getAttribute("href"),

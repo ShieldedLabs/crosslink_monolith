@@ -999,6 +999,11 @@ function evidence() {
       across eight public pairs using simulated histories and acceptance flags. These tests check
       when extraction is required. The experiment needs independent evidence of an earlier honest issuance.
       The verifier always checks the certificate and needs no such record.</p>
+    <p>The ${link("issued","SEC-04","inbox theorem")} identifies when the overall extraction guarantees
+      coincide. Lean and Rust agreed on
+      <a href="${designPath("protocol/issued-only/inbox.tsv")}">${progress.issued.accounting} resource calculations</a>
+      for that example. The schedules are synthetic. Physical costs and access to side information
+      still need justification in each adversary model.</p>
     <p>Eight pairs of Rust runs produced identical public proofs whether the experiment kept a signed input
       or saw only the public result. With two earlier signed requests covering 896 signers each,
       Lean and Rust reconstructed one 1,024-signer batch. The requests shared 768 signers.
@@ -1009,6 +1014,17 @@ function evidence() {
     <p>${link("rules","M3-07","Honest generation")} still needs a proof that every honest nonce search succeeds.
       ${link("rules","M3-08","Extraction")} remains open for new accepted pairs and copies of unknown origin.
       The studies leave both security questions open.</p>
+    <h2>Apple Metal · One BLAKE3 dispatch</h2>
+    <p>The <a href="${designPath("METAL.md")}">M7 plan</a> covers nine kernels. The first study
+      checks a model of <code>chain</code>, which hashes leaves and pairs of child digests.
+      Given the right buffers, sizes and key state, the
+      <a href="${designPath("metal/declarations.txt")}">Lean statements</a> show how the numeric
+      arguments extracted from Rust give the reference digest and place it at the right offset.</p>
+    <p>The <a href="${designPath("metal/README.md")}#audit-queue">seven review groups</a>
+      identify assumptions about the shader and its caller.
+      The <a href="${designPath("metal/replay.txt")}">303 row comparisons and 505 command traces</a>
+      ran on the CPU. Device execution, command completion, fallback and the other eight kernels
+      still need separate proofs.</p>
     <h2>M2 · Official kernel replay</h2>${tagValues(table)}
     <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
     <p>Past modules remain visible for context. Historical and recursive results are excluded from flat coverage. A declaration count cannot measure security.</p>
@@ -1184,7 +1200,7 @@ async function copy(event) {
 async function start() {
   [report,progress] = await Promise.all([payload("register"),payload("progress")]);
   if (![progress.revision,progress.study,progress.relay,progress.access,progress.issuance].every(s=>/^[0-9a-f]{40}$/.test(s))
-      || !progress.issued?.guide || !progress.issued.printedHash || !progress.issued.cases || !progress.issued.updates || !progress.issued.declarations
+      || !progress.issued?.guide || !progress.issued.printedHash || !progress.issued.cases || !progress.issued.updates || !progress.issued.declarations || !progress.issued.accounting
       || Object.keys(progress.requirements).length!==Object.keys(report.packets).length
       || Object.keys(report.packets).some(k=>!Array.isArray(progress.requirements[k])))
     throw Error("Incomplete dependency record.");

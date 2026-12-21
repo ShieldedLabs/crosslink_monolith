@@ -14,17 +14,24 @@ from . import brief, checksums
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "facc18bc4cac522a6689dfea64f72f51eba23a05"
+DECISION_REV = "56074cb6a2dcc37d00aec31b52afbc2dbcf0738c"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
-    "protocol/issued-only/README.md": "4ffa3ea135d96d04ce68089177badb239586a0b5a2de6f107c28c3eb4474182d",
-    "protocol/issued-only/source.sha256": "849da7300f05de163afcd5957463ff368c33abb4105ef0bab812f98b6c52b84a",
-    "protocol/issued-only/replay.txt": "3210a1ce477212dad3cabc859dca242b52fdff2f1f16d7aa9c4fe534b1e30199",
+    "protocol/issued-only/README.md": "169434241d8cca1e94d112954630643fffb93cb654ed0cf3032068cd8bb06488",
+    "protocol/issued-only/source.sha256": "38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b",
+    "protocol/issued-only/replay.txt": "4d75496cb529016fed00c7dfda71835d7ec65b30289fc5269d5ff0329e03460c",
     "protocol/issued-only/cases.tsv": "9784c5941d68b105ef2cc6d233bd5a1c55f5c5e325ebf3a3bd6a89c630d2f207",
-    "protocol/issued-only/declarations.txt": "40c01246127f6db9f5378ab453fe9bfdd248f0b9245c33645f8a73c1f0dd14a8",
+    "protocol/issued-only/inbox.tsv": "00307cadb5fb719e3cd8e0a085828f695b0ef8c995675836848a142b8b0392b8",
+    "protocol/issued-only/declarations.txt": "d3c171a47c6dd9802990e1d25e0d92c7075bd3191811d2db8334f926997c8688",
+    "METAL.md": "47efd14c6a8a35628d828eb4b280f5bf12750051d61471a1af2937ddc6e5923b",
+    "metal/README.md": "33b670c0c6bbb3a759823824225cd4831a307b19d500ee40c5f09bf5eef324bc",
+    "metal/replay.txt": "a8159104978c0ffb4b87c2bd0e5f8077707a6c58d7cc18fdb63aa51e22c54f9d",
+    "metal/declarations.txt": "fc6f89a9a52b82c48d12a201dc93286d45e7874af02a817b39a6c2778b484503",
+    "metal/source.sha256": "dc7323dfa81905916850dac686fbb30dff14779d2f4fce63e060bb18c3d96117",
+    "metal/inputs.sha256": "ddb7a8754947635da4f9606d68a2ecff1519c5d030fb18fe2b57b3d2db7c7fc4",
     "protocol/issuance/README.md": "342e40e989c3c0e9d431e0f8637217eb1948962742c085a37f4083cdaa9d1fd0",
     "protocol/issuance/source.sha256": "e46e21d1c09188571c72d73c7242213a91450a3429c98f49c66d3be6b558cde2",
     "protocol/issuance/replay.txt": "0a4da738879679df4c1219190d09b22873a8d81ae8f5c8a4feb5fff7f4248618",
@@ -42,7 +49,7 @@ PINS = {
     "protocol/relay/replay.txt": "db527d9fc29bd4c99ce9aed40400658d5b294be105c78bde7ede6870f227d109",
     "protocol/relay/cases.txt": "e972409815d657fb16a89ebf97fa5a15f029b039875165ec8065d88abe7e3d5a",
     "protocol/FlatProtocol.lean": "28ac68fb3b0a7f4f3bc1de00050f0e2b61f933f44217c20bf30398289492e344",
-    "protocol/REVIEW.md": "b10d931d0b16781b140c77c611ae0f16eaec6ca306fe0120226146b4f01092a3",
+    "protocol/REVIEW.md": "a44d1dffe4f9ef06e4cdd6d85c9ce346cf12ff9590f2b8f33e07ee6be89ddf17",
     "profiles/SUITES.md": "f0ec838001a90e30fa4b88bdb17965bb6a6f9a91a67646d6c5372461189bab56",
     "protocol/feasibility/README.md": "ad4f9bc28f72886507b93713db80b7a40d81c67cacd46a82fdb5e1a15ebf9fc9",
     "protocol/feasibility/source.sha256": "0a2de735ad90ec280f44a2f61c32bc37e26002742d187828d00584aa01fd4880",
@@ -168,6 +175,15 @@ def coverage(path: Path) -> dict[str, int]:
 UPDATES = {
     "SEC-02": ("The experiment must establish the earlier honest call independently of submission.",
                "FlatPrior.lean#L83-L152"),
+    "SEC-03": ("In the inbox model every public pair consumes advice and storage. Even a "
+               "failed service call costs a proving query. Actual work bounds remain open.",
+               "FlatIssuedInbox.lean#L111-L136"),
+    "SEC-04": ("Equal public outputs do not establish equal joint laws. Justify access to "
+               "side information in each experiment without assuming quantum states can be copied.",
+               "FlatIssuedInbox.lean#L21-L48"),
+    "TRUST-02": ("The one-call model covers arbitrary initial bytes and all service outcomes. "
+                 "The model still needs an argument for real-world access and cost.",
+                 "FlatIssuedInbox.lean#L167-L265"),
     "THR-03": ("Prior copies carry separate risks for an incorrect roster or missing vote action.",
                "FlatIssuedRecord.lean#L43-L128"),
     "THR-05": ("Under total correspondence, both verifiers inherit the revised extraction duty. "
@@ -201,9 +217,31 @@ READING = {
                "listed_iff receipt_iff unchanged no_credit"),
     "THR-10": ("Copies", "Can identical bytes have different histories?",
                "An honest call, a private call and an inbox copy can all give Bob the same bytes. "
-               "Inspect which of these histories the experiment can independently establish.",
+               "An unknown copy remains in scope. In the restricted experiment with a reader "
+               "given only the public pair, covering every accepted input would require a single "
+               "reader capable of opening all of them within the allowed error. No such reader is supplied.",
                "Example.rule Example.public_same Example.draw Example.faithful "
-               "redaction rejected match_iff decision prefix_iff"),
+               "redaction rejected match_iff decision prefix_iff "
+               "Inbox.all_accepted Inbox.public_requirement Inbox.forward"),
+    "SEC-04": ("Equal joint laws", "When do both rules demand the same overall guarantee?",
+               "Each input must have an affordable counterpart for the same program without "
+               "credited history. For every extractor, the distribution of public outputs and "
+               "openings together must match. Then the uncredited case forces the strict bound "
+               "on both. The theorem works in either model. Applying it to quantum side information "
+               "requires justifying both experiments without copying a quantum state.",
+               "copies_iff CopiesInScope Inbox.equivalent Inbox.same_pair Inbox.copies "
+               "Inbox.Access Inbox.game Inbox.service_only"),
+    "SEC-03": ("Advice costs", "Which inputs and service calls does the budget cover?",
+               "The example counts the statement, proof and one tag byte as advice and storage. "
+               "It charges a query even on failure. The tag lives only in the experiment. "
+               "A real implementation must justify all additional work and side information.",
+               "Inbox.charged Inbox.failure Inbox.fits_all Inbox.payload Inbox.meter Inbox.charge"),
+    "TRUST-02": ("Service access", "What can the program and extractor actually observe?",
+                 "A pair can arrive as initial information or as the result of an actual service "
+                 "call. The experiment records the difference. In this model neither program sees "
+                 "the source marker or the private service argument.",
+                 "Inbox.faithful Inbox.invoke Inbox.preload Inbox.setup Inbox.Item Inbox.log "
+                 "Inbox.logged Inbox.uncredited Inbox.fromCall Inbox.received"),
     "THR-03": ("Prior risks", "Who accounts for the roster and signatures on an earlier issuance?",
                "Check the original input against the authoritative roster and the earlier signing "
                "record. Crediting the pair leaves both obligations in place.",
@@ -285,6 +323,43 @@ def issued_cases(path: Path) -> dict:
     return {"total": sum(len(r) for r in per_fixture.values()), "cases": per_fixture["h10"]}
 
 
+def inbox_cases(path: Path) -> int:
+    """Check the full counter table, including failed calls and the byte cap."""
+    fixtures = {"s1", "s2", "s8", "s32", "s256", "sparse", "h10", "h11"}
+    boundary = {"absent": 1, "empty": 1, "proof-1048576": 1048815, "proof-1048577": 1048816}
+    expected = {(name, route, schedule) for name in fixtures | set(boundary)
+                for route in ("preload", "call") for schedule in ("base", "work")}
+    fields = "fixture path schedule steps storage_bits advice_bits hash_queries signing_queries " \
+             "proving_queries gates qubits coherent_hash_queries"
+    with path.open() as f:
+        rows = csv.reader(f, delimiter="\t")
+        if next(rows, []) != fields.split():
+            raise ValueError("Unexpected inbox accounting columns")
+        results = {}
+        for row in rows:
+            key = tuple(row[:3])
+            if (len(row) != 12 or key not in expected or key in results
+                    or not all(n.isascii() and n.isdigit() for n in row[3:])):
+                raise ValueError("Invalid or duplicate inbox calculation")
+            results[key] = list(map(int, row[3:]))
+    if set(results) != expected:
+        raise ValueError("Missing inbox calculation")
+    for name, route, schedule in expected:
+        size = results[name, "preload", "base"][0] - 1
+        if ((name in boundary and size != boundary[name])
+                or (name in fixtures and not 239 < size <= 1048815)):
+            raise ValueError("Wrong inbox byte count")
+        called = int(route == "call")
+        base = [size + 1, 8 * size, 8 * size, 0, 0, called, 0, 0, 0]
+        work = [29, 31, 37, 41, 43, 47, 53, 59, 61]
+        service = [2, 3, 5, 7, 11, 13, 17, 19, 23]
+        if schedule == "work":
+            base = [a + b + called * c for a, b, c in zip(base, work, service, strict=True)]
+        if results[name, route, schedule] != base:
+            raise ValueError("Inconsistent inbox cost")
+    return len(results)
+
+
 def issued_review(root: Path) -> dict:
     """Verify all statement sources and the public routing table before rendering."""
     study = root / "protocol/issued-only"
@@ -310,6 +385,7 @@ def issued_review(root: Path) -> dict:
             or not {name + ".lean" for name in modules} <= seen):
         raise ValueError("Unaccounted issuedOnly module")
     result = issued_cases(study / "cases.tsv")
+    result["accounting"] = inbox_cases(study / "inbox.tsv")
     result["declarations"] = sum(counts.values())
     result["guide"] = issued_statements(study)
     result["printedHash"] = PINS["protocol/issued-only/declarations.txt"]
