@@ -972,8 +972,9 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 /// Python's hashlib; the hashes and signatures over the moved TFC bytes recorded from the code),
 /// when identities and finalizer keys came to derive with BLAKE3, and when the certificate came to
 /// carry a BLINCS cold key's signature (made with fixed randomness, so it repeats) and the
-/// identity to derive from the chain and the intent secret (each time the digest checked with
-/// hashlib, the rest recorded from the code). The node then loads the scene, so the pinned bytes are also bytes the node accepts.
+/// identity to derive from the chain and the intent secret, and when the bond came to name its
+/// finalizer by the 48-byte address `K ‖ r` (each time the digest checked with hashlib, the rest
+/// recorded from the code). The node then loads the scene, so the pinned bytes are also bytes the node accepts.
 #[test]
 fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     use zebra_chain::parameters::{testnet::ConfiguredActivationHeights, SlashForkConfig};
@@ -1043,23 +1044,23 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "205bc740424d7ccc4daf73ad1338a8d60392d3fe1e35963c520f1e72a1005869");
+    assert_eq!(bond_block_hash.to_string(), "428f606ac8ccc1b8f6b8b774e0f2f2a512b523128ed02753be0d99a3ea65e744");
     // Heights 4 to 10; the last is the block citing BFT height 1.
     let recorded_pow = [
-        "17cea678f9024936f35d8dd130bec3072ef6b6c36b02bc2fd11c5efff56e8e8c",
-        "f51465a0e392a18298a8d00d273579aadaa500d02a7cb3a6c40aef6548c6d1a5",
-        "1d39085325950eda15ceb807b2386c4931923150a063ecad551c4f928b420e4d",
-        "bf11b54ca9516f2015b9f787d7572af739c1e952564cfd058934409eb83d778f",
-        "a3485bb9603c9f8812230f92770cc1098bc1319c8270cb09f216d7be2030f004",
-        "b69ac051ee916ca307ad64471b7a3a9dc93f188909ff6f4b6c2c6e7fe0b94d08",
-        "332307f96e4e145dfe33527be99641e20bc19aa4b4c59a5f9e7f5d2ca70a8cca",
+        "534eea661e033ab1df7541b9e8c28114e62e5c541c01bb9e2d1d081bedadd073",
+        "9668c21ae719581a2becb02ec1705a618fd3ebe672493376911a2cb157486e87",
+        "799427be4b22a6ff63a7aa07373a702f9662ebca81706820b73aacea447e9a74",
+        "0b2cce578ee1be2193cb80f63fba3b4d885a5807ebb354592624c55d91b653fb",
+        "1753164e60ebe1be8dade7774810389cd49c385046c547943e982c87e162c34c",
+        "7dd5f2404944a8843e60035c749009937934db1f3779d2f3495ed2e09e941c7b",
+        "78f50a5ba29475e1deb16d03c3fb6005e9d818b11b8fa99dacd1b4fa7cee8d8c",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "f443aee61de63f28d4d9f5a68256083c116a8b56c7be60bd9142365b251be515",
-        "e0fa10b78ea364209c484ee0b6159f19e47aab87e225a4a1035d62db5976b576",
-        "ab06b5c75e938cffedc8649133c1b364e6d0fcedb470edae2d359e8e877c7619",
+        "c0bd32b46d993a431f5a61f261f9bab4bff76a6d67dabfde997f94ba41dc737b",
+        "a5cd128ca2f62279b8c1d2118aad2beb35b99eadef6fc9190f2aca95d7c2c803",
+        "c814eee003d2b18392841ad0c0a28477df0b4b9be791a53483e2cc1447e84d74",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
@@ -1070,9 +1071,9 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // the certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
     // signature.
     let recorded_fat_pointers = [
-        "f443aee61de63f28d4d9f5a68256083c116a8b56c7be60bd9142365b251be51500000000000000000000008000000000000000000000000000000000",
-        "e0fa10b78ea364209c484ee0b6159f19e47aab87e225a4a1035d62db5976b576010000000000000000000080010000000000000000000000000000000166508b3f97e3d6b917abfbbe58dc3518a17e23085f5e71df65db994df37556c540b64a771107294c82c80fc1955d0d4ab983c7c0b4f564d14270fb923905b306",
-        "ab06b5c75e938cffedc8649133c1b364e6d0fcedb470edae2d359e8e877c76190200000000000000000000800100000000000000000000000000000001b10a4dba99f891b7ce1332d59f9787e85790b7d002506d329f09f14f58b496cb8779729cd9653c196660fad968b85630af8fd0d0f0dd6c2d78e3c59e7739d502",
+        "c0bd32b46d993a431f5a61f261f9bab4bff76a6d67dabfde997f94ba41dc737b00000000000000000000008000000000000000000000000000000000",
+        "a5cd128ca2f62279b8c1d2118aad2beb35b99eadef6fc9190f2aca95d7c2c8030100000000000000000000800100000000000000000000000000000001d146c1096c482b25e21963b0334d14055ad3bc925a0578a35470899c8177b15cf1b8439beaedd8403088effca74d0c2ddada4fede7db45bdc3f763cae8b4e505",
+        "c814eee003d2b18392841ad0c0a28477df0b4b9be791a53483e2cc1447e84d7402000000000000000000008001000000000000000000000000000000015e2a80d031ca1cb52d26ef7cbb674d117f2b2e5ab16dd5d8fc03aab1d17a5124b04cfb05506660d315700246bc2944c7b7f3627b0fe8c936a509b0e3b9da6e0e",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest (BLAKE2b-256, personalized "ZcashCLFatPtrHsh", over
@@ -1080,8 +1081,8 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     // binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer());
-    assert_eq!(hex(&digest), "deba87d633de75631c82a3e3e5dd28cbe25d41bec0d8dc51e6f17bac18c896ae");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "95fade7ed3f9d86d404b0cee5bc5dfad84419cb034d9fe6626854e68ceafe92d");
+    assert_eq!(hex(&digest), "5577613d790645fbba50fa3200f2fe2425001e06b1e2c3f49329c0912e9188cf");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "b0872111fb298d94b86d678d36caca9de0975151b2b0ec6e597a6dd334a94c04");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -3720,9 +3721,8 @@ fn crosslink_invalid_header_kills_peer_and_orphans_answer_at_once() {
 // UTXOs or shielded proofs: `has_inputs_and_outputs` waives the inputs/outputs rule for
 // it. The amount must be 0 unless the bond is funded: the per-tx value balance must be
 // non-negative, and coinbase outputs can't fund it before they mature (100 blocks).
-// `target_finalizer` is a FinalizerAddress, not a bare key: consensus checks it
-// (`FinalizerAddress::verify_on`), and the scenes use an identity's unsigned form
-// (`fixture_finalizer`). The bond key is a real key because consensus verifies the action's signature against it (check::staking_action_signature),
+// `target_finalizer` is a FinalizerAddress, `K` and `r`: consensus checks its work stamp on the
+// chain, and the scenes use fixtures' addresses (`fixture_finalizer`). The bond key is a real key because consensus verifies the action's signature against it (check::staking_action_signature),
 // so `bond_seed` names a key rather than supplying the pubkey bytes directly.
 fn staking_tx_create_bond(
     upgrade: NetworkUpgrade,
@@ -4334,6 +4334,74 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     tf.push_instr_expect_roster_includes(pub_key.0, TEST_STAKE_IGNORED, 0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// A bond names its finalizer by a zfinv2 address, `K` and `r`, and consensus refuses one whose
+/// work stamp fails on the chain: the height-1 block bonding to a fixture's address with one bit
+/// of `r` flipped is refused, with nothing bonded and no hot key published. `_control` bonds to
+/// the address as it is: the block is taken, and the stake reaches the roster under the identity
+/// the chain derives from `K` and `BLAKE3(r)`, computed here from the identity's definition
+/// (`zcash_primitives::bft::identity`) with BLAKE3 alone, not by the node's code.
+fn bond_stamp_scene(name: &'static str, control: bool) {
+    set_test_name(name);
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let chain_id = network.genesis_hash().0;
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+
+    let address = fixture_finalizer(b"stamp-target");
+    let mut target = address;
+    if !control {
+        target.intent_secret[0] ^= 1;
+    }
+    assert_eq!(target.stamp_passes(&chain_id), control);
+
+    // The bond is in the height-1 block, so the TFC over headers 2..=4 (snapshot height 1) takes
+    // its stake into the roster (as `crosslink_add_newcomer_to_roster_via_pow`).
+    let height_1_upgrade = NetworkUpgrade::current(&network, zebra_chain::block::Height(1));
+    let staking_tx = staking_tx_create_bond(height_1_upgrade, b"stamp-bond", target, 0);
+    let mut gen = BlockGen::init_at_genesis_plus_1_with_txs(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr, &[staking_tx]);
+    if !control {
+        assert_eq!(gen.tip.transactions.len(), 2, "no hot key is published for an address no fixture has");
+        tf.push_instr_load_pow_rejected(&gen.tip, "work stamp fails on this chain");
+        tf.push_instr_expect_pow_chain_length(1, 0);
+        test_bytes(tf.write_to_bytes());
+        return;
+    }
+
+    let mut pow_common = vec![gen.tip.clone()];
+    for _ in 2..5 {
+        pow_common.push(gen.next_block(&miner_addr));
+    }
+    for block in &pow_common {
+        tf.push_instr_load_pow(block, 0);
+    }
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let bft = next_pos(pos_h, fat_ptr, &pow_common[1..4]);
+    tf.push_instr_load_pos(&bft, 0);
+
+    let derive = |context: &str, material: &[u8]| {
+        let mut out = [0u8; 32];
+        zcash_primitives::bft::scheme::derive(context, material, &mut out);
+        out
+    };
+    let intent_commitment = derive("Crosslink intent v1", &address.intent_secret);
+    let identity = derive("Crosslink identity v1", &[chain_id, address.cold_key_hash, intent_commitment].concat());
+    assert_eq!(PubKeyID(identity), zebrad::crosslink::test_format::test_finalizer_identity(b"stamp-target"));
+    // Membership only: a 0-zat bond's stake is the rewards it accrues by the snapshot.
+    tf.push_instr_expect_roster_includes(identity, TEST_STAKE_IGNORED, 0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bond_to_an_address_whose_stamp_fails_is_refused() {
+    bond_stamp_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_bond_to_an_address_whose_stamp_fails_is_refused_control() {
+    bond_stamp_scene(function_name!(), true);
 }
 
 

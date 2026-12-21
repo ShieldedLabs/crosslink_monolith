@@ -4009,7 +4009,7 @@ mod tests {
             None,
             None,
             None,
-            Some(create),
+            Some(create.clone()),
         )
         .freeze()
         .unwrap();

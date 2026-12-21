@@ -33,8 +33,9 @@ fn payload_of(address: &FinalizerAddress) -> std::vec::Vec<u8> {
 
 /// Known answers for the text form, computed independently: Python, with the BIP 350 reference
 /// bech32m (`segwit_addr.py`'s `bech32_encode` and `convertbits`, constant 0x2bc830a3, no
-/// 90-character limit) and `blake3` 1.0.12 for `K`, the stamp and the identity; script
-/// `~/.claude/jobs/d9d02eca/tmp/i4/zfin_kat.py`.
+/// 90-character limit) and `blake3` 1.0.12 for `K`, the stamp and the identity. Command, in
+/// `zcash_primitives/src/bft/testdata`:
+/// `python3 -m pip install blake3==1.0.12 && python3 zfin_address_kat.py`.
 #[test]
 fn text_form_matches_the_bip_350_reference() {
     let address = kat_address();
