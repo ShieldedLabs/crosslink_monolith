@@ -4566,7 +4566,7 @@ mod tests {
             let tall: Vec<f32> = (0..=kinds).map(|_| g.n(30) as f32 + 6.0).collect();
             for _ in 0..g.n(40) {
                 let k = g.n(kinds + 1);
-                let text = if k == kinds { format!("Unknown (raw pk: {}…", "a".repeat(3 + g.n(20) as usize)) } else { format!("text {} {}", g.n(1000), (b'a' + k as u8) as char) };
+                let text = if k == kinds { format!("Unknown (identity: {}…", "a".repeat(3 + g.n(20) as usize)) } else { format!("text {} {}", g.n(1000), (b'a' + k as u8) as char) };
                 first.drawn.push(Drawn { key: text_key(&text), name: text, b: at(g.f(0.0, 1500.0), g.f(0.0, 900.0), 50.0, tall[k as usize]), ..Default::default() });
             }
             let worlds = g.n(6);
@@ -4603,7 +4603,7 @@ mod tests {
                     let side = |v: f32| (re - 1.0).abs() * v >= 4.0;
                     if (d.key.starts_with('B') && ((side(d.b[2] - d.b[0]) && !d.grows[0]) || (side(d.b[3] - d.b[1]) && !d.grows[1]))) || (d.key.starts_with('W') && world && side(h)) { want_unscaled += 1; }
                 }
-                let name = if d.name.ends_with('…') { format!("Unknown (raw pk: {}…", "a".repeat(3 + g.n(20) as usize)) } else { d.name.clone() };
+                let name = if d.name.ends_with('…') { format!("Unknown (identity: {}…", "a".repeat(3 + g.n(20) as usize)) } else { d.name.clone() };
                 if d.key.starts_with('T') { assert_eq!(text_key(&name), d.key); }
                 cell.drawn.push(Drawn { key: d.key.clone(), name, b: at(x, y, w, h), grows: d.grows });
             }

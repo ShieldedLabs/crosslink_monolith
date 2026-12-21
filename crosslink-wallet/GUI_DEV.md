@@ -339,7 +339,7 @@ explore main: pressed 64 things at 1920x1000, 2 deep, of 48 on screen: 26 opened
 
   ```text
   click 269 192   "Edit Stake"
-  click 196 269   "Edit Stake" > "Unknown (ra…"
+  click 196 269   "Edit Stake" > "Unknown (id…"
   click 196 269     to undo it: again
   key esc           to undo it
   ```

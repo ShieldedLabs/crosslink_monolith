@@ -21,7 +21,7 @@ click "Edit Stake"
 shot modal_edit_stake
 # A bond expanded in "Edit Stake" is collapsed again the next time it opens, and a list
 # scrolled down is back at its top. At minspec the list scrolls.
-click "Unknown (raw…"
+click "Unknown (id"
 expect "Finalizer address unknown"
 move 190 400
 wheel -10

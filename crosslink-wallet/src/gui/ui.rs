@@ -1612,8 +1612,8 @@ fn finalizer_name(pub_key: PubKeyID, address: Option<wallet::bft::FinalizerAddre
         let pk = pub_key.to_string();
         FinalizerName {
             prefix:  String::new(),
-            body:    format!("Unknown (raw pk: {pk})"),
-            tooltip: format!("Finalizer address unknown (raw pk: {pk})"),
+            body:    format!("Unknown (identity: {pk})"),
+            tooltip: format!("Finalizer address unknown (identity: {pk})"),
             copy:    pk,
         }
     }
@@ -6268,7 +6268,7 @@ mod roster_identity_tests {
 
         let name = finalizer_name(pk, None);
         assert!(name.prefix.is_empty());
-        assert!(name.body.contains("Unknown (raw pk:"));
+        assert!(name.body.contains("Unknown (identity:"));
         assert_eq!(name.copy, pk.to_string());
         assert!(name.body.contains(&name.copy) && name.tooltip.contains(&name.copy));
         assert_eq!(finalizer_name_inline(&pk, None), name.body);
