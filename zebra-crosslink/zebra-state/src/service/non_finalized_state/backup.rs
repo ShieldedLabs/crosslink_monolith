@@ -491,6 +491,59 @@ fn process_backup_dir_entry(entry: DirEntry) -> Option<(block::Hash, PathBuf)> {
 #[cfg(test)]
 mod atomic_backup_tests {
     use super::write_backup_bytes;
+    use super::{Leaf, NonFinalizedBlockBackup};
+    use std::sync::Arc;
+    use zebra_chain::{
+        amount::Amount,
+        block::{Block, FatPointerSignature, PubKeyID},
+        serialization::ZcashDeserializeInto,
+    };
+    use zcash_primitives::bft::{BftHeight64, FatPointerToTFC, TFCHash};
+
+    #[test]
+    fn backup_witness_binds_the_exact_pointer_and_rejects_corruption() {
+        let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
+            .zcash_deserialize_into()
+            .unwrap();
+        block.header = Arc::new(zebra_chain::block::Header {
+            version: 5,
+            ..block.header.as_ref().clone()
+        });
+        let pointer = FatPointerToTFC::from_parts(
+            TFCHash([7; 32]),
+            BftHeight64(1),
+            0,
+            &[FatPointerSignature {
+                pub_key: PubKeyID([3; 32]),
+                vote_signature: [9; 64],
+            }],
+        );
+        block.fat_pointer_to_tfc = pointer.clone();
+        let mut bitmap = [0; 32];
+        bitmap[0] = 1;
+        let leaf = Leaf::from_cached_bitmap(&pointer, bitmap).unwrap();
+        let backup = NonFinalizedBlockBackup {
+            block: Arc::new(block),
+            deferred_pool_balance_change: Amount::zero(),
+            pos_payout: true,
+            leaf: Some(leaf.clone()),
+        };
+        let encoded = backup.as_bytes();
+        assert_eq!(encoded[8], 3);
+        assert_eq!(NonFinalizedBlockBackup::from_bytes(encoded.clone()).unwrap(), backup);
+        for offset in [9, 41] {
+            let mut damaged = encoded.clone();
+            damaged[offset] ^= 1;
+            assert!(NonFinalizedBlockBackup::from_bytes(damaged).is_err(), "offset {offset}");
+        }
+        let mut invalid_flags = encoded.clone();
+        invalid_flags[8] |= 4;
+        assert!(NonFinalizedBlockBackup::from_bytes(invalid_flags).is_err());
+        assert!(NonFinalizedBlockBackup::from_bytes(encoded[..encoded.len() - 1].to_vec()).is_err());
+        let mut trailing = encoded;
+        trailing.push(0);
+        assert!(NonFinalizedBlockBackup::from_bytes(trailing).is_err());
+    }
 
     #[test]
     fn backup_publishes_complete_bytes_and_removes_temporary_file() {
