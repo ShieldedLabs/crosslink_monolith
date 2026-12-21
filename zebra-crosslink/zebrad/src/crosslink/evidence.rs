@@ -73,8 +73,8 @@ pub(crate) async fn export_from_node(handle: &NodeHandle) -> Result<Value, Strin
 
 /// A bundle as the export file holds it: [`Bundle::to_json`], the form the evidence log holds,
 /// with the certificate of each key that signed beside it: hex of its bytes, or null when this
-/// node holds none for that version (a version-0 key a bootstrap named, or one whose block this
-/// node no longer has).
+/// node holds none for that version (a version-0 key a bootstrap named, one whose block this node
+/// no longer has, or one a finalized certificate of a higher version replaced).
 fn bundle_json(bundle: &Bundle, certificate: &dyn Fn([u8; 32], u64) -> Option<String>) -> Value {
     let mut json: Value = serde_json::from_str(&bundle.to_json()).expect("Bundle::to_json writes JSON");
     json["hot_key"]["certificate"] = json!(certificate(bundle.identity, bundle.key_version));

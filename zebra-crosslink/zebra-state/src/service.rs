@@ -791,8 +791,9 @@ impl ReadStateService {
     }
 
     /// The certificate that put `identity`'s hot key of `key_version` in force, if this node holds
-    /// it: in a block of the best chain above the finalized tip, or in the finalized state. For
-    /// exporting evidence; consensus never reads certificates back.
+    /// it: in a block of the best chain above the finalized tip, or in the finalized state, which
+    /// keeps only each identity's newest. For exporting evidence; consensus never reads
+    /// certificates back.
     pub fn hot_key_certificate(
         &self,
         identity: zcash_primitives::bft::PubKeyID,

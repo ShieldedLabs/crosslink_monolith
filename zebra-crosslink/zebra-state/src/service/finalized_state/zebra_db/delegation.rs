@@ -60,8 +60,10 @@ pub const FINALIZER_HOT_KEY_BY_ID: &str = "finalizer_hot_key_by_id";
 pub type FinalizerHotKeyByIdCf<'cf> = TypedColumnFamily<'cf, PubKeyID, PublishedHotKey>;
 
 /// The name of the hot-key certificate column family: (identity, version) -> the certificate that
-/// published that version, for each that came into force in a finalized block. Never rewritten or
-/// deleted. Nothing in consensus reads it: it is kept for evidence an operator exports.
+/// put the identity's newest finalized hot key in force, one row per identity. A finalized
+/// certificate of a higher version replaces the row; until then the certificates above it are in
+/// the non-finalized blocks that carry them. Nothing in consensus reads it: it is kept for evidence
+/// an operator exports.
 pub const FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION: &str = "finalizer_hot_key_certificate_by_id_version";
 
 /// The type for reading hot-key certificates from the database.
@@ -123,7 +125,8 @@ impl ZebraDb {
         self.finalizer_hot_key_by_id_cf().zs_get(identity)
     }
 
-    /// The finalized certificate that put `identity`'s hot key of `key_version` in force, if any.
+    /// The finalized certificate that put `identity`'s hot key of `key_version` in force, if that
+    /// is still the identity's newest finalized one.
     pub fn finalizer_hot_key_certificate(&self, identity: PubKeyID, key_version: u64) -> Option<HotKeyCertificate> {
         FinalizerHotKeyCertificateByIdVersionCf::new(&self.db, FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION)
             .expect("column family was created when database was created")
@@ -462,20 +465,8 @@ impl DiskWriteBatch {
                         self.prepare_new_delegation_bond(&db.db, bond_key, bond, &mut overlay);
                     }
                     StakingActionKind::PublishHotKey => {
-                        // Contextual validation refuses a version not above the one in force;
-                        // a checkpointed block is not checked, so one the rule rejects is skipped
-                        // here rather than written over a higher one.
                         let certificate = staking_action.hot_key_certificate().expect("the kind is PublishHotKey");
-                        let identity = PubKeyID(certificate.identity());
-                        let current = overlay.hot_keys.get(&identity).cloned().or_else(|| db.finalizer_hot_key(&identity));
-                        if zcash_primitives::bft::hot_key::supersedes(certificate.key_version, current.map(|current| current.key_version)) {
-                            let published = certificate.published();
-                            let cf = db.db.cf_handle(FINALIZER_HOT_KEY_BY_ID).unwrap();
-                            self.zs_insert(&cf, identity, published.clone());
-                            let cf = db.db.cf_handle(FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION).unwrap();
-                            self.zs_insert(&cf, HotKeyVersion(identity, certificate.key_version), certificate.clone());
-                            overlay.hot_keys.insert(identity, published);
-                        }
+                        self.prepare_hot_key_certificate_batch(db, certificate, &mut overlay);
                     }
                     StakingActionKind::Null => {}
                 }
@@ -530,6 +521,35 @@ impl DiskWriteBatch {
         }
 
         Ok(overlay)
+    }
+
+    /// Puts `certificate`'s hot key in force for its identity, in this batch with its earlier
+    /// writes (`overlay`): the identity's published key, and its certificate in place of the one
+    /// it replaces, so the column family keeps each identity's newest alone. Contextual
+    /// validation refuses a version not above the one in force; a checkpointed block is not
+    /// checked, so a certificate the rule rejects is skipped here rather than written over a
+    /// higher one.
+    pub(crate) fn prepare_hot_key_certificate_batch(
+        &mut self,
+        db: &ZebraDb,
+        certificate: &HotKeyCertificate,
+        overlay: &mut BondBatchOverlay,
+    ) {
+        let identity = PubKeyID(certificate.identity());
+        let current = overlay.hot_keys.get(&identity).cloned().or_else(|| db.finalizer_hot_key(&identity));
+        if !zcash_primitives::bft::hot_key::supersedes(certificate.key_version, current.as_ref().map(|current| current.key_version)) {
+            return;
+        }
+        let published = certificate.published();
+        let cf = db.db.cf_handle(FINALIZER_HOT_KEY_BY_ID).unwrap();
+        self.zs_insert(&cf, identity, published.clone());
+        let cf = db.db.cf_handle(FINALIZER_HOT_KEY_CERTIFICATE_BY_ID_VERSION).unwrap();
+        // A batch applies in order, so this deletes a row an earlier certificate in it inserted.
+        if let Some(current) = current {
+            self.zs_delete(&cf, HotKeyVersion(identity, current.key_version));
+        }
+        self.zs_insert(&cf, HotKeyVersion(identity, certificate.key_version), certificate.clone());
+        overlay.hot_keys.insert(identity, published);
     }
 
     /// Prepare the aggregated-stakes snapshot for `hash` into this batch: the total
@@ -854,6 +874,49 @@ mod finalizer_address_tests {
         let rows = snapshot_hot_keys(&stakes, hot_key_of, 4, &HashSet::from([PubKeyID([2; 32]), PubKeyID([7; 32])]));
         let seated: Vec<u8> = rows.iter().filter(|(_, hot_key)| hot_key.seated().is_some()).map(|(finalizer, _)| finalizer.0[0]).collect();
         assert_eq!(seated, [1, 2, 3, 4, 6], "one more seat for each keyed finalizer a slash fork may leave out");
+    }
+
+    /// The finalized state keeps each identity's newest certificate alone: one replacing it in a
+    /// later batch, or two in one batch, leave only the newest, and a stale one changes nothing.
+    #[test]
+    fn only_the_newest_hot_key_certificate_is_kept() {
+        use zcash_primitives::bft::{
+            hot_key::HotKeyCertificate,
+            scheme::{ColdPublicKey, ColdSignature, Scheme, SecretKey, BLINCS_PUBLIC_KEY_BYTES, BLINCS_SIGNATURE_BYTES},
+        };
+        use super::BondBatchOverlay;
+        // The store reads no signature, so the cold key and its signature are stand-ins.
+        let certificate = |key_version: u64| HotKeyCertificate {
+            chain_id: chain_id(),
+            key_version,
+            hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[9; 32], 0).unwrap().public_key(),
+            cold_key: ColdPublicKey::Blincs([1; BLINCS_PUBLIC_KEY_BYTES]),
+            intent_commitment: [2; 32],
+            cold_signature: ColdSignature::Blincs(Box::new([3; BLINCS_SIGNATURE_BYTES])),
+        };
+        let identity = PubKeyID(certificate(0).identity());
+        let state = finalized_state();
+        let db = &state.db;
+        let write = |versions: &[u64]| {
+            let mut batch = DiskWriteBatch::new();
+            let mut overlay = BondBatchOverlay::default();
+            for &version in versions {
+                batch.prepare_hot_key_certificate_batch(db, &certificate(version), &mut overlay);
+            }
+            db.write_batch(batch).unwrap();
+        };
+        let kept = || (0..6).filter(|&version| db.finalizer_hot_key_certificate(identity, version).is_some()).collect::<Vec<u64>>();
+
+        write(&[1]);
+        assert_eq!(kept(), [1]);
+        write(&[3]);
+        assert_eq!(kept(), [3], "a later batch replaces it");
+        write(&[4, 5]);
+        assert_eq!(kept(), [5], "two in one batch leave the newer");
+        assert_eq!(db.finalizer_hot_key(&identity).map(|published| published.key_version), Some(5));
+        write(&[2]);
+        assert_eq!(kept(), [5], "a stale one changes nothing");
+        assert_eq!(db.finalizer_hot_key_certificate(identity, 5), Some(certificate(5)));
     }
 
     #[test]
