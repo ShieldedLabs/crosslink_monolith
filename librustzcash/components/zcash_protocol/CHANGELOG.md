@@ -11,6 +11,7 @@ workspace.
 ## [Unreleased]
 
 ### Added
+- `constants::{mainnet, testnet, regtest}::HRP_FINALIZER_ADDRESS`
 - `TxId::as_hex`, an encoder producing the canonical byte-reversed display
   form previously only available via `TxId`'s `Display` impl.
 - `TxId::from_hex`, parsing the canonical (byte-reversed) hexadecimal display

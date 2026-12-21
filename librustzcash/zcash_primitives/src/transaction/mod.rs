@@ -1474,6 +1474,9 @@ pub struct RosterMember {
     pub pub_key: PubKeyID,
     pub voting_power: u64,
     pub txids: std::vec::Vec<StakeTxId>,
+    /// The finalizer address a staking action on chain named this member by, if any. The node
+    /// fills it only with an address whose identity on its chain is `pub_key`; a reader that
+    /// knows the chain checks that again ([FinalizerAddress::identity]).
     pub finalizer_address: Option<FinalizerAddress>,
     /// The hot key the snapshot names for this finalizer, if it has published one. Carried
     /// neither in JSON nor in the record below (PoC): only the node's roster reads it.
@@ -1488,11 +1491,10 @@ impl RosterMember {
         for txid in &self.txids {
             txid.write_to_vec(data);
         }
-        // One tagged signature per member; the public key is already in this record.
-        match self.finalizer_address.filter(|address| address.pub_key == self.pub_key && address.verify()) {
+        match self.finalizer_address {
             Some(address) => {
                 data.push(1);
-                data.extend_from_slice(&address.sig.0);
+                data.extend_from_slice(&address.to_bytes());
             }
             None => data.push(0),
         }
@@ -1512,12 +1514,7 @@ impl RosterMember {
         r.read_exact(&mut tag)?;
         let finalizer_address = match tag[0] {
             0 => None,
-            1 => {
-                let mut sig = [0u8; 64];
-                r.read_exact(&mut sig)?;
-                let address = FinalizerAddress { pub_key, sig: crate::bft::TMSig(sig) };
-                address.verify().then_some(address)
-            }
+            1 => Some(FinalizerAddress::read(&mut *r)?),
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid roster address tag")),
         };
         Ok(Self { pub_key, voting_power, txids, finalizer_address, hot_key: None })
@@ -1530,14 +1527,13 @@ mod roster_codec_tests {
     use std::vec::Vec;
 
     #[test]
-    fn tagged_addresses_round_trip_and_invalid_signatures_are_downgraded() {
-        let (key, pk) = crate::bft::finalizer_key_from_node_secret(&[1; 32]);
-        let address = FinalizerAddress::create(&key);
-        assert_eq!(address.pub_key, pk);
-        let member = RosterMember { pub_key: pk, voting_power: 7, txids: vec![StakeTxId { txid: TxId::from_bytes([3; 32]), zats: 7 }], finalizer_address: Some(address), hot_key: None };
+    fn tagged_addresses_round_trip() {
+        let address = FinalizerAddress { cold_key_hash: [5; 32], intent_secret: [6; 16] };
+        let member = RosterMember { pub_key: PubKeyID([1; 32]), voting_power: 7, txids: vec![StakeTxId { txid: TxId::from_bytes([3; 32]), zats: 7 }], finalizer_address: Some(address), hot_key: None };
         let mut bytes = Vec::new();
         member.write_to_vec(&mut bytes);
         assert_eq!(bytes[32 + 8 + 8 + 32 + 8], 1);
+        assert_eq!(&bytes[32 + 8 + 8 + 32 + 8 + 1..], &address.to_bytes()[..]);
         assert_eq!(RosterMember::read_from(&mut &bytes[..]).unwrap(), member);
 
         let mut unknown = member.clone();
@@ -1547,8 +1543,8 @@ mod roster_codec_tests {
         assert_eq!(absent.last(), Some(&0));
         assert_eq!(RosterMember::read_from(&mut &absent[..]).unwrap(), unknown);
 
-        bytes.last_mut().map(|b| *b ^= 1);
-        assert_eq!(RosterMember::read_from(&mut &bytes[..]).unwrap().finalizer_address, None);
+        bytes.pop();
+        assert!(RosterMember::read_from(&mut &bytes[..]).is_err(), "a cut address");
         absent.pop();
         assert!(RosterMember::read_from(&mut &absent[..]).is_err());
         absent.push(2);
@@ -1658,10 +1654,9 @@ mod staking_action_json {
 
 // TODO(code org): should this be under zcash_protocol?
 //
-// `target_finalizer` is a full [FinalizerAddress] capability, not a bare key:
-// the wire format carries its 96 bytes and consensus rejects the action unless
-// the embedded signature verifies, so nobody can stake to a key that no
-// finalizer ever minted an address for.
+// `target_finalizer` is a [FinalizerAddress], `K` and `r` (48 bytes): consensus refuses the
+// action unless its work stamp passes on the chain, and derives the identity the stake belongs to
+// from it, so stake names an identity only through the `r` its cold seed alone could give.
 //
 // In JSON each key, salt and txid is its type's hex string, and each signature a byte array.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -1800,15 +1795,17 @@ impl StakingAction {
         }
     }
 
-    /// The derivation terms of a bond-creating action — (target finalizer, amount, salt) —
-    /// which a wallet feeds back into its bond spending key to recover the bond signing
-    /// key. Create and Convert both mint a bond; the other kinds operate on one.
-    pub fn bond_terms(&self) -> Option<(PubKeyID, u64, BondSalt)> {
+    /// The derivation terms of a bond-creating action — (target, amount, salt) — which a
+    /// wallet feeds back into its bond spending key to recover the bond signing key. The target
+    /// is the 32 bytes the action names its finalizer by without a chain: a Create's `K`
+    /// ([FinalizerAddress::cold_key_hash]), a Convert's identity. Create and Convert both mint a
+    /// bond; the other kinds operate on one.
+    pub fn bond_terms(&self) -> Option<([u8; 32], u64, BondSalt)> {
         match self {
             StakingAction::CreateNewDelegationBond { target_finalizer, amount_zats, bond_salt, .. } =>
-                Some((target_finalizer.pub_key, *amount_zats, *bond_salt)),
+                Some((target_finalizer.cold_key_hash, *amount_zats, *bond_salt)),
             StakingAction::ConvertFinalizerRewardToDelegationBond { this_finalizer, amount_zats, bond_salt, .. } =>
-                Some((*this_finalizer, *amount_zats, *bond_salt)),
+                Some((this_finalizer.0, *amount_zats, *bond_salt)),
             _ => None,
         }
     }
@@ -1876,22 +1873,22 @@ impl StakingAction {
         }
     }
 
-    /// The finalizer public key this action points stake at: the capability's
-    /// key for Create/Retarget, `this_finalizer` for the finalizer-reward
-    /// actions, nil for actions that target none.
-    pub fn target_finalizer_pk(&self) -> PubKeyID {
+    /// The identity this action points stake at on the chain whose genesis block hash is
+    /// `chain_id`: the one its finalizer address names for Create/Retarget, `this_finalizer` for
+    /// the finalizer-reward actions, nil for actions that target none. The address's stamp is not
+    /// checked here; consensus refuses an action whose address fails it.
+    pub fn target_finalizer(&self, chain_id: &[u8; 32]) -> PubKeyID {
         match self {
-            StakingAction::CreateNewDelegationBond { target_finalizer, .. } => target_finalizer.pub_key,
-            StakingAction::RetargetDelegationBond { to_finalizer, .. } => to_finalizer.pub_key,
+            StakingAction::CreateNewDelegationBond { target_finalizer, .. } => target_finalizer.identity(chain_id),
+            StakingAction::RetargetDelegationBond { to_finalizer, .. } => to_finalizer.identity(chain_id),
             StakingAction::ConvertFinalizerRewardToDelegationBond { this_finalizer, .. } => *this_finalizer,
             _ => PubKeyID([0; 32]),
         }
     }
 
-    /// The [FinalizerAddress] capability stake ends up pointed at, for the
-    /// actions that carry one. Consensus rejects those actions unless `verify()`
-    /// passes (Retarget's `from_finalizer` must verify too — see
-    /// [StakingAction::from_finalizer_address]).
+    /// The [FinalizerAddress] stake ends up pointed at, for the actions that carry one.
+    /// Consensus refuses those actions unless its stamp passes (Retarget's `from_finalizer` too;
+    /// see [StakingAction::from_finalizer_address]).
     pub fn target_finalizer_address(&self) -> Option<FinalizerAddress> {
         match self {
             StakingAction::CreateNewDelegationBond { target_finalizer, .. } => Some(*target_finalizer),
@@ -1951,9 +1948,8 @@ impl StakingAction {
         }
     }
 
-    /// Retarget's claimed current target. Consensus validates it two ways: the
-    /// capability itself must verify, and its key must equal the bond's actual
-    /// current target in state.
+    /// Retarget's claimed current target. Consensus validates it two ways: its stamp must
+    /// pass, and the identity it names must equal the bond's actual current target in state.
     pub fn from_finalizer_address(&self) -> Option<FinalizerAddress> {
         match self {
             StakingAction::RetargetDelegationBond { from_finalizer, .. } => Some(*from_finalizer),
@@ -2132,7 +2128,7 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
                 fmter.field("signature", &Shown(signature));
                 fmter.field("bond_salt", &Shown(bond_salt));
-                fmter.field("target_finalizer", &target_finalizer.encode());
+                fmter.field("target_finalizer", target_finalizer);
                 fmter.field("amount_zats", amount_zats);
             }
             StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
@@ -2152,8 +2148,8 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("kind", &"RetargetDelegationBond");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
                 fmter.field("signature", &Shown(signature));
-                fmter.field("from_finalizer", &from_finalizer.encode());
-                fmter.field("to_finalizer", &to_finalizer.encode());
+                fmter.field("from_finalizer", from_finalizer);
+                fmter.field("to_finalizer", to_finalizer);
                 if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
             }
             StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
@@ -2177,12 +2173,12 @@ impl std::fmt::Display for StakingAction {
     }
 }
 
-// `target_finalizer` is the full capability, carried in JSON as the zfin string
-// a human copies around; a bare public key is no longer accepted anywhere.
+// `target_finalizer` is a finalizer address's text form, as a person copies it around; the wallet
+// decodes it for its own network and chain ([FinalizerAddress::decode]).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum StakingActionRequest {
-    CreateNewDelegationBond{ amount_zats: u64, target_finalizer: FinalizerAddress },
-    RetargetDelegationBond{ bond_key: BondKey, target_finalizer: FinalizerAddress },
+    CreateNewDelegationBond{ amount_zats: u64, target_finalizer: std::string::String },
+    RetargetDelegationBond{ bond_key: BondKey, target_finalizer: std::string::String },
     BeginDelegationUnbonding{ bond_key: BondKey },
     WithdrawDelegationBond{ bond_key: BondKey },
     /// Converts the reward bank of the node's own finalizer; the wallet signs the conversion

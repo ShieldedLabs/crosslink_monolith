@@ -108,9 +108,8 @@ pub struct SlashForkConfig {
     /// The BFT certificate height at which this slashfork activates, or
     /// [`SlashForkConfig::NEVER`] for a PoW-only slashfork.
     pub bft_certificate_height: BftHeight64,
-    /// Finalizers terminated by this slashfork; must list at least one. Config
-    /// accepts legacy 64-character hex keys or verified 134-character `zfinv1`
-    /// addresses. Only the public keys are retained and serialized, and the
+    /// Finalizers terminated by this slashfork, by identity; must list at least one. Config
+    /// takes each as 64 hex characters, byte-reversed as every RPC prints an identity. The
     /// schedule sorts them into canonical order.
     #[serde(deserialize_with = "deserialize_unique_finalizers")]
     pub terminated_finalizers: Vec<PubKeyID>,
@@ -144,18 +143,15 @@ fn deserialize_unique_finalizers<'de, D>(d: D) -> Result<Vec<PubKeyID>, D::Error
     let mut finalizers = Vec::with_capacity(entries.len());
     let mut seen = std::collections::HashSet::with_capacity(entries.len());
     for entry in entries {
+        // An identity, not a finalizer address: an address names an identity only on a chain
+        // (its stamp and the identity hash the chain id), which this config does not know.
         let finalizer = match entry.len() {
-            // Preserve the existing hex parsing and byte order exactly.
             64 => PubKeyID::deserialize(
                 serde::de::value::StrDeserializer::<D::Error>::new(&entry),
             )?,
-            134 => FinalizerAddress::decode_and_verify(&entry)
-                .ok_or_else(|| serde::de::Error::custom(
-                    "invalid finalizer address: expected a zfinv1 address with a valid signature",
-                ))?,
             len => return Err(serde::de::Error::invalid_length(
                 len,
-                &"64 hex characters (legacy public key) or a 134-character zfinv1 finalizer address",
+                &"a finalizer's identity as 64 hex characters",
             )),
         };
         if !seen.insert(finalizer) {
@@ -931,19 +927,17 @@ pub trait PubKeyIDExt {
 
 impl PubKeyIDExt for PubKeyID {
     fn is_small_order(&self) -> bool {
-        TMSig::NIL.verify(*self, FINALIZER_ADDRESS_MSG).is_ok()
+        // Any message serves: under a small-order key the all-zero signature verifies over all.
+        TMSig::NIL.verify(*self, b"small order").is_ok()
     }
 }
 
-/// Whether consensus at `height` refuses a finalizer key anyone can sign for
-/// ([PubKeyIDExt::is_small_order]) as a stake target: from FeaturenetUpgrade3 on. Before it such
-/// a key passed like any other.
-pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32) -> bool {
-    params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, zcash_protocol::consensus::BlockHeight::from_u32(height))
-}
 pub mod scheme;
 pub mod identity;
+pub mod address;
 pub mod hot_key;
+
+pub use address::{AddressError, FinalizerAddress};
 
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
@@ -1034,8 +1028,7 @@ impl std::fmt::Debug for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) 
 impl std::fmt::Display for TMSig { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
 
 /// A staking action's bond signature: the [BondKey]'s ed25519 signature over the transaction's
-/// shielded sighash. Not a finalizer's [TMSig], which signs votes, addresses and reward
-/// conversions under a [PubKeyID].
+/// shielded sighash. Not an Ed25519 [TMSig] under a [PubKeyID].
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BondSignature(pub [u8; 64]);
 impl BondSignature {
@@ -1044,147 +1037,6 @@ impl BondSignature {
 impl std::fmt::Debug for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "BondSignature(")?; fmt_byte_str(f, &self.0)?; write!(f, ")") } }
 /// Hex in stored order: a signature is never shown byte-reversed.
 impl std::fmt::Display for BondSignature { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { fmt_byte_str(f, &self.0) } }
-
-/// The fixed message every finalizer address signs.
-pub const FINALIZER_ADDRESS_MSG: &[u8] = b"Zcash Crosslink Finalizer Address v1";
-
-/// A self-certifying finalizer address: the finalizer's public key plus that key's
-/// signature over [FINALIZER_ADDRESS_MSG]. The address is a cryptographic capability —
-/// a valid signature proves the address was minted by the holder of the key, so a
-/// mistyped or fabricated key can't be staked to.
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct FinalizerAddress {
-    pub pub_key: PubKeyID,
-    pub sig: TMSig,
-}
-// The in-memory cap is exactly its 96 payload bytes; everything else (signed
-// message, prefix) is implicit. The string form inflates by a fixed amount only:
-// "zfinv1" + 128 base64url chars = 134.
-const _: () = assert!(std::mem::size_of::<FinalizerAddress>() == 96);
-
-// base64url alphabet (RFC 4648 §5): '-' and '_' instead of '+' and '/', so the
-// string survives URLs and double-click selection. No checksum on purpose — the
-// payload carries an ed25519 signature over the whole capability, so any
-// corruption already fails verify(); a checksum would only re-detect it.
-// The prefix carries the format version so future encodings can coexist:
-// a v2 address starts "zfinv2" and old software cleanly rejects it.
-const FINALIZER_ADDRESS_PREFIX: &str = "zfinv1";
-const PRE: usize = FINALIZER_ADDRESS_PREFIX.len();
-const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const B64_VALS: [u8; 256] = {
-    let mut v = [0xff; 256];
-    let mut i = 0;
-    while i < 64 { v[B64_CHARS[i] as usize] = i as u8; i += 1; }
-    v
-};
-
-impl FinalizerAddress {
-    pub fn create(private_key: &SigningKey) -> Self {
-        let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(private_key)));
-        let sig = TMSig(private_key.sign(FINALIZER_ADDRESS_MSG).to_bytes());
-        Self { pub_key, sig }
-    }
-
-    /// Whether the signature verifies. A small-order key passes with a signature anyone can
-    /// make; consensus uses [FinalizerAddress::verify_at], which refuses those keys from
-    /// FeaturenetUpgrade3.
-    pub fn verify(&self) -> bool {
-        self.sig.verify(self.pub_key, FINALIZER_ADDRESS_MSG).is_ok()
-    }
-
-    /// [FinalizerAddress::verify] as consensus applies it at `height`: from FeaturenetUpgrade3 an
-    /// address whose key is small order is refused too, since everyone can sign for that key, so
-    /// stake pointed at it could be voted with and its commission converted by anyone.
-    pub fn verify_at<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32) -> bool {
-        self.verify() && !(small_order_finalizer_keys_refused_at(params, height) && self.pub_key.is_small_order())
-    }
-
-    /// An identity's unsigned address (PoC shortcut S8). An identity is derived from a cold key
-    /// (`bft::identity`), which has no Ed25519 key to sign [FINALIZER_ADDRESS_MSG] with, so its
-    /// address carries an all-zero signature ([FinalizerAddress::verify_on]).
-    pub fn of_identity(identity: PubKeyID) -> Self {
-        Self { pub_key: identity, sig: TMSig::NIL }
-    }
-
-    pub fn is_identity_form(&self) -> bool {
-        self.sig == TMSig::NIL
-    }
-
-    /// [FinalizerAddress::verify_at], or an identity's unsigned form.
-    pub fn verify_on<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32) -> bool {
-        self.verify_at(params, height) || self.is_identity_form()
-    }
-
-    /// `zfinv1` + 128 base64url chars = 134 chars, always. The payload is 96 bytes:
-    /// 32-byte public key then 64-byte signature (so no '=' padding: 96 % 3 == 0).
-    /// The prefix marks it as a finalizer address to human eyes, versions the
-    /// encoding, and keeps it disjoint from every ZIP 316 encoding.
-    pub fn encode(&self) -> std::string::String {
-        let mut buf = [0u8; 96];
-        buf[..32].copy_from_slice(&self.pub_key.0);
-        buf[32..].copy_from_slice(&self.sig.0);
-
-        let mut out = [0u8; PRE + 128];
-        out[..PRE].copy_from_slice(FINALIZER_ADDRESS_PREFIX.as_bytes());
-        for i in 0..32 {
-            let g = &buf[3*i..3*i + 3];
-            let o = &mut out[PRE + 4*i..PRE + 4*i + 4];
-            o[0] = B64_CHARS[(g[0] >> 2) as usize];
-            o[1] = B64_CHARS[((g[0] << 4 | g[1] >> 4) & 63) as usize];
-            o[2] = B64_CHARS[((g[1] << 2 | g[2] >> 6) & 63) as usize];
-            o[3] = B64_CHARS[(g[2] & 63) as usize];
-        }
-        std::string::String::from_utf8(out.to_vec()).expect("base64url output is ASCII")
-    }
-
-    /// Parses [FinalizerAddress::encode]'s format. Structural only — call
-    /// [FinalizerAddress::verify] (or use [FinalizerAddress::decode_and_verify])
-    /// to check the capability.
-    pub fn decode(s: &str) -> Option<Self> {
-        let s = s.as_bytes();
-        if s.len() != PRE + 128 || &s[..PRE] != FINALIZER_ADDRESS_PREFIX.as_bytes() { return None; }
-
-        let mut buf = [0u8; 96];
-        for i in 0..32 {
-            let c = &s[PRE + 4*i..PRE + 4*i + 4];
-            let a = B64_VALS[c[0] as usize];
-            let b = B64_VALS[c[1] as usize];
-            let c2 = B64_VALS[c[2] as usize];
-            let d = B64_VALS[c[3] as usize];
-            if a | b | c2 | d == 0xff { return None; }
-            let g = &mut buf[3*i..3*i + 3];
-            g[0] = a << 2 | b >> 4;
-            g[1] = b << 4 | c2 >> 2;
-            g[2] = c2 << 6 | d;
-        }
-        let mut pk = [0u8; 32];
-        let mut sig = [0u8; 64];
-        pk.copy_from_slice(&buf[..32]);
-        sig.copy_from_slice(&buf[32..]);
-        Some(Self { pub_key: PubKeyID(pk), sig: TMSig(sig) })
-    }
-
-    /// The one-call path: decode + verify, handing back the proven key.
-    pub fn decode_and_verify(s: &str) -> Option<PubKeyID> {
-        let addr = Self::decode(s)?;
-        if addr.verify() { Some(addr.pub_key) } else { None }
-    }
-
-    /// Raw wire form: 96 bytes, public key then signature. Structural only —
-    /// consensus calls [FinalizerAddress::verify] separately.
-    pub fn write<W: std::io::Write>(&self, mut writer: W) -> std::io::Result<()> {
-        writer.write_all(&self.pub_key.0)?;
-        writer.write_all(&self.sig.0)
-    }
-
-    pub fn read<R: std::io::Read>(mut reader: R) -> std::io::Result<Self> {
-        let mut pk = [0u8; 32];
-        let mut sig = [0u8; 64];
-        reader.read_exact(&mut pk)?;
-        reader.read_exact(&mut sig)?;
-        Ok(Self { pub_key: PubKeyID(pk), sig: TMSig(sig) })
-    }
-}
 
 /// The seats a certificate's signer bitmap has under certificate format version 1, the only
 /// version: so the most signatures a certificate holds, and the largest active roster a network
@@ -1238,21 +1090,6 @@ fn finalizer_key_from_bytes(secret: [u8; 32]) -> (SigningKey, PubKeyID) {
     let private_key = SigningKey::from(secret);
     let pub_key = PubKeyID(<[u8; 32]>::from(VerificationKeyBytes::from(&private_key)));
     (private_key, pub_key)
-}
-
-// Serde uses the zfin string form, so JSON carrying a finalizer address (e.g. a
-// staking RPC request) looks like the address a human copies around. Parse is
-// structural; consumers still call verify().
-impl serde::Serialize for FinalizerAddress {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.encode().serialize(serializer)
-    }
-}
-impl<'de> serde::Deserialize<'de> for FinalizerAddress {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        Self::decode(s.as_ref()).ok_or_else(|| serde::de::Error::custom("invalid finalizer address (want zfinv1 + 128 base64url chars)"))
-    }
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]

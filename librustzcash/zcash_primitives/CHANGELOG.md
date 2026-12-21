@@ -26,12 +26,11 @@ workspace.
 - `bft::hot_key::{HOT_SEED_CONTEXT, COLD_SEED_CONTEXT, NODE_HOT_KEY_SCHEME, node_cold_seed, node_cold_key}`
   (`node_cold_key` behind `cold-signing`)
 - `block::Block::{certificate, fat_pointer_to_tfc}`
+- `bft::address::{AddressError, finalizer_address_prefix}`, with `AddressError` re-exported as
+  `bft::AddressError`.
 
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
-- `bft::SlashForkConfig` config parsing now also accepts verified 134-character
-  `zfinv1` finalizer addresses. Legacy 64-character hex keys remain supported;
-  serialized rules and BFT blocks still contain only public keys.
 - `bft::FatPointerToBftBlock::try_from_bytes` now decodes valid encodings without
   panicking and rejects truncated input, trailing bytes, and a signer bitmap whose set
   bits do not count its signatures.
@@ -59,7 +58,27 @@ workspace.
   as byte-reversed hex, as `bft::PubKeyID` and txids are shown elsewhere. Their binary
   encodings are unchanged. `bft::PubKeyID` implements `FromStr`, reading the same form.
 
+- `bft::FinalizerAddress` (now `bft::address::FinalizerAddress`, re-exported) is a zfinv2
+  address: `cold_key_hash` (`K`) and `intent_secret` (`r`), 48 bytes in binary
+  (`FinalizerAddress::{to_bytes, from_bytes, read, write}`) and a bech32m text form under the
+  network's `zcash_protocol::constants::*::HRP_FINALIZER_ADDRESS`
+  (`FinalizerAddress::encode` takes the network; `FinalizerAddress::decode` takes the network and
+  the chain's genesis block hash and returns `Result<_, AddressError>`). The identity it names
+  is `FinalizerAddress::identity` or, checking the work stamp, `FinalizerAddress::checked_identity`.
+  Its JSON is the 48 bytes as hex.
+- `transaction::StakingAction::target_finalizer_pk` is replaced by
+  `transaction::StakingAction::target_finalizer`, which takes the chain's genesis block hash.
+- `transaction::StakingAction::bond_terms` returns the 32 bytes a bond's key derives from (a
+  Create's `K`, a Convert's identity) in place of a `bft::PubKeyID`.
+- `transaction::StakingActionRequest::{CreateNewDelegationBond, RetargetDelegationBond}` carry
+  the target as a finalizer address's text form (`String`).
+- `transaction::RosterMember`'s binary encoding carries a member's finalizer address as its 48
+  bytes, read back without a check.
+
 ### Removed
+- `bft::FINALIZER_ADDRESS_MSG`, `bft::small_order_finalizer_keys_refused_at` and
+  `bft::FinalizerAddress::{pub_key, sig, create, verify, verify_at, verify_on, of_identity,
+  is_identity_form, decode_and_verify}`: zfinv1 addresses.
 - `bft::finalizer_key_from_seed`. Use `bft::finalizer_key_from_node_secret` with a 32-byte secret.
 - `bft::serde_as::pub_key_id_stored_hex` and `bft::serde_as::txid_stored_hex`, which nothing
   uses any more.

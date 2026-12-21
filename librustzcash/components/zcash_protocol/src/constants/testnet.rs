@@ -78,3 +78,9 @@ pub const HRP_UNIFIED_FVK: &str = "uviewtest";
 ///
 /// [zip-0316]: https://zips.z.cash/zip-0316
 pub const HRP_UNIFIED_IVK: &str = "uivktest";
+
+/// The HRP for a Bech32m-encoded testnet Crosslink finalizer address (zfinv2), the address a bond
+/// names its finalizer by. Bech32m as [ZIP 316][zip-0316] extends it, with no 90-character limit.
+///
+/// [zip-0316]: https://zips.z.cash/zip-0316
+pub const HRP_FINALIZER_ADDRESS: &str = "zfintest";

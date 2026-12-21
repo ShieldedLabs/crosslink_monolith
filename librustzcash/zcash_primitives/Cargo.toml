@@ -44,6 +44,9 @@ equihash.workspace = true
 zcash_encoding.workspace = true
 zcash_protocol = { workspace = true, features = ["serde"] }
 zcash_script.workspace = true
+# The zfinv2 finalizer address's text form (`bft::address`): bech32m with ZIP 316's checksum.
+bech32.workspace = true
+zcash_address.workspace = true
 
 # Dependencies exposed in a public API:
 # (Breaking upgrades to these require a breaking upgrade to this crate.)

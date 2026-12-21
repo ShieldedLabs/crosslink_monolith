@@ -1201,7 +1201,7 @@ fn zip_0233() {
 #[cfg(test)]
 mod staking_action {
     use super::TestUnauthorized;
-    use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress, PubKeyID, TMSig};
+    use crate::bft::{BondKey, BondSalt, BondSignature, FinalizerAddress};
     use crate::transaction::{
         sighash::{signature_hash, SignableInput},
         txid::{to_txid, BlockTxCommitmentDigester, TxIdDigester},
@@ -1218,10 +1218,7 @@ mod staking_action {
             amount_zats: 100_000,
             unique_pubkey: PUBKEY,
             bond_salt: BondSalt(bond_salt),
-            target_finalizer: FinalizerAddress {
-                pub_key: PubKeyID([0xf0; 32]),
-                sig: TMSig([0u8; 64]),
-            },
+            target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
             signature: BondSignature::NIL,
         }
     }
@@ -1277,7 +1274,7 @@ mod staking_action {
             amount_zats: 100_000,
             unique_pubkey: BondKey(key),
             bond_salt: BondSalt(salt),
-            target_finalizer: FinalizerAddress { pub_key: PubKeyID([0xf0; 32]), sig: TMSig([0u8; 64]) },
+            target_finalizer: FinalizerAddress { cold_key_hash: [0xf0; 32], intent_secret: [0xf1; 16] },
             signature: BondSignature(signature),
         };
         let shown = alloc::format!("{}", action);
