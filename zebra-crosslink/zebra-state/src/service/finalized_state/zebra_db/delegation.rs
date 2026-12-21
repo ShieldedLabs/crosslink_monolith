@@ -809,10 +809,14 @@ mod finalizer_address_tests {
     }
 
     /// A snapshot keeps the keys of the first twice the roster cap of finalizers with a usable
-    /// key, in roster order, and the version alone of every other keyed one.
+    /// key, in roster order, and the version alone of every other keyed one; a roster built from
+    /// it, with any terminated set that leaves out at most the cap of those, is the one the full
+    /// keys give.
     #[test]
     fn a_snapshot_keeps_the_keys_of_twice_the_roster() {
+        use std::collections::HashSet;
         use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{PublicKey, Scheme, SecretKey}};
+        use zcash_primitives::transaction::RosterMember;
         use super::snapshot_hot_keys;
         let hot = |k: u8| PublishedHotKey { key_version: u64::from(k), hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[k; 32], 0).unwrap().public_key() };
         // Stakes 50 down to 10 for identities 1 to 5; 6 ties 4's stake with a higher identity; 7
@@ -837,6 +841,30 @@ mod finalizer_address_tests {
             }
         }
         assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0), "in finalizer order");
+
+        // Built from the rows, the roster is the one the full keys give, cut to the cap, while
+        // the terminated leave out at most the cap of the four kept.
+        let members = |hot_key: &dyn Fn(&PubKeyID) -> Option<PublishedHotKey>| -> Vec<RosterMember> {
+            stakes.iter().map(|&(pub_key, voting_power)| RosterMember { pub_key, voting_power, hot_key: hot_key(&pub_key), ..Default::default() }).collect()
+        };
+        let seats = |hot_key: &dyn Fn(&PubKeyID) -> Option<PublishedHotKey>, terminated: &[u8]| -> Vec<_> {
+            let terminated: HashSet<PubKeyID> = terminated.iter().map(|&k| PubKeyID([k; 32])).collect();
+            crate::new_network::bft::tenderlink_roster_for(&members(hot_key), &terminated)
+                .into_iter()
+                .take(2)
+                .map(|m| (m.pub_key.0[0], m.stake, m.cumulative_stake, m.key_version, m.hot_key))
+                .collect()
+        };
+        let from_rows = |finalizer: &PubKeyID| rows.iter().find(|(held, _)| held == finalizer).and_then(|(_, hot_key)| hot_key.kept().cloned());
+        for (terminated, roster) in [(&[][..], [1u8, 2]), (&[2, 7][..], [1, 3]), (&[1, 2][..], [3, 6]), (&[2, 3][..], [1, 6])] {
+            let from_keys = seats(&hot_key_of, terminated);
+            assert_eq!(from_keys.iter().map(|seat| seat.0).collect::<Vec<u8>>(), roster, "terminated {terminated:?}");
+            assert_eq!(seats(&from_rows, terminated), from_keys, "terminated {terminated:?}");
+        }
+        // Three of the four kept terminated, more than the cap: 4's key is not kept, and the
+        // roster built from the rows is short of it.
+        assert_eq!(seats(&hot_key_of, &[1, 2, 3]).iter().map(|seat| seat.0).collect::<Vec<u8>>(), [6, 4]);
+        assert_eq!(seats(&from_rows, &[1, 2, 3]).iter().map(|seat| seat.0).collect::<Vec<u8>>(), [6]);
     }
 
     /// The finalized state keeps each identity's newest certificate alone: one replacing it in a
