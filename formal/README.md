@@ -18,13 +18,14 @@ starting TLC or building a node.
 python3 -B formal/tools/verify.py --list-rules
 ```
 
-### Signing pilot (P-026 and P-068)
+### Signing and recovery (P-026 and P-068)
 
-Read [Signing.tla](consensus/spec/Signing.tla) for the five predicates. Run the standalone
-pilot with Cargo, Python and TLC from the repository root.
+Read [Signing.tla](consensus/spec/Signing.tla) for the five predicates. Run each suite with
+Cargo, Python and TLC from the repository root.
 
 ```sh
-python3 -B formal/consensus/signing/check.py
+python3 -B formal/tools/verify.py --property P-026 --strict
+python3 -B formal/tools/verify.py --property P-068 --strict
 ```
 
 The [Rust test](../tenderlink/src/d28/tests/signing.rs) covers 84 scenarios. It combines
@@ -45,9 +46,9 @@ signatures across the restart. The test also tries to override each recovered in
 The production probes use `SIGNING_TRACE` with a fresh path. The test adds case markers,
 decodes the installed bytes and records the votes received by the sink. Only marked
 `Signing 3` captures work with `check.py --replay PATH`. Traces use signature digests.
-The pilot covers one key, height, round and roster with simulated atomic storage. It
+The Rust test covers one key, height, round and roster with simulated atomic storage. It
 excludes physical disk failures, torn writes, rollback, key replacement and network delivery.
-P-026 and P-068 remain candidates outside the standard verification tiers.
+P-059, P-061, P-064 and P-065 remain open obligations under P-026.
 
 ## Browse properties
 
@@ -94,9 +95,11 @@ this workflow even if another project has already checked them. Origin records t
 idea, not the author of the wording or the strength of the evidence. Each correspondence group
 also records its own origin.
 
-Use `[[candidate.obligations]]` for supporting requirements reviewed with their parent.
+Use `[[property.obligations]]` or `[[candidate.obligations]]` for supporting requirements reviewed with their parent.
 Each has a unique ID, category, title, requirement and optional source. It inherits the
-parent’s origin. Its ID links to the individual row and remains searchable.
+parent’s origin. Its ID links to its explainer or table row and remains searchable.
+For an integrated property, set `predicate` to a checked statement in the parent’s
+`human_review` section. Leave it out when the obligation is still open.
 
 Find the integrated `[[property]]` you care about.
 Its `[property.human_review]` section points to the formal statements that define success.
@@ -279,6 +282,8 @@ python3 -B formal/tools/verify.py --check-prerequisites --tier fast
 | TL-S011 | Weighted jumps and witnesses | Four Zebra jump replays | Engine jumps and corruptions |
 | TL-V001 | Vote tables and quorum boundaries | Four Zebra tally replays | Engine tallies and corruptions |
 | TL-A001 | Three rounds and quorum boundaries | Three engines and five corruptions | Lean replay and seven invalid histories |
+| P-026 | Vote pairs and checkpoints | 84 restart histories | Seven corruptions and missing probes |
+| P-068 | Four-event histories | 48 failed writes | Two forbidden actions and missing probes |
 | TL-L001 | Temporal model | Two guided endpoints under six schedules | Seven infinite counterexamples |
 
 TL-S006 exercises [both deadlines](../tenderlink/src/d28/tests/rounds.rs) with a

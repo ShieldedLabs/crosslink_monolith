@@ -36,7 +36,20 @@ TIMING_RULES = {f"TL-S{n:03}": n for n in (0, 1, 5, 6, 9, 10)}
 NUMBERED_RUNNERS = CHOICE_RULES | TIMING_RULES
 ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11", "TL-V001": "Votes",
              **{key: f"TL{n}" for key, n in NUMBERED_RUNNERS.items()}}
+SIGNING = {
+    "P-026": (
+        ("fast", "Vote pairs and checkpoint boundaries", "--model-only"),
+        ("medium", "84 signing and recovery histories", "--engine-only"),
+        ("extensive", "Seven signing faults and missing probes", "--controls-only"),
+    ),
+    "P-068": (
+        ("fast", "Four-event histories against a stop and restore monitor", "--model-only"),
+        ("medium", "48 failed writes with both storage outcomes", "--engine-only"),
+        ("extensive", "Signing or sending after failure and missing probes", "--controls-only"),
+    ),
+}
 TENDERLINK = {
+    **SIGNING,
     **{key: (
         ("fast", "Bounded height, round and timer cases", "--model-only"),
         ("medium", "Zebra round and clock observations", "--node-only"),
@@ -90,6 +103,8 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
+    if property_id in SIGNING:
+        return tier != "fast"
     if property_id in TENDERLINK:
         return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only", "--imports-only")
                    for t, _, flag in TENDERLINK[property_id])
@@ -155,6 +170,10 @@ def prerequisites(tier, property_id="NET-S001"):
     if not needs_rust:
         return errors
     probe(["cargo", "--version"])
+    if property_id in SIGNING:
+        probe(["cargo", "--version"], ROOT / "tenderlink")
+        probe(["rustc", "--version"], ROOT / "tenderlink")
+        return errors
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
@@ -434,6 +453,9 @@ def registry():
             if not (ROOT / path).exists():
                 raise FileNotFoundError(path)
         spec, lines = review_spec(entry)
+        for obligation in entry.get("obligations", []):
+            if "predicate" in obligation and obligation["predicate"] not in entry["human_review"]["statements"]:
+                raise ValueError(f"{key} unreviewed obligation predicate: {obligation['predicate']}")
         unlisted.setdefault(spec, set(lines)).difference_update(entry["human_review"]["lines"])
         review_correspondence(entry, configs.setdefault(entry["directory"], set()))
         if key in FORK_RULES:
@@ -507,7 +529,7 @@ def execute(tier, property_id="NET-S001"):
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
     for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
                 "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
-                "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX",
+                "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SIGNING_TRACE",
                 "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
@@ -533,6 +555,8 @@ def execute(tier, property_id="NET-S001"):
     start = time.monotonic()
     if property_id in TENDERLINK:
         select = ["--rule", str(NUMBERED_RUNNERS[property_id])] if property_id in NUMBERED_RUNNERS else []
+        if property_id in SIGNING:
+            select = ["--property", property_id]
         if property_id in ("TL-S011", "TL-V001"):
             select = ["--rule", ZIP_RULES[property_id]]
         for level, label, flag in TENDERLINK[property_id]:

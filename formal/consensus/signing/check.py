@@ -7,6 +7,8 @@ import re
 import sys
 
 HERE = Path(__file__).resolve().parent
+SPEC = HERE.parent / "spec/Signing.tla"
+SUITES = {"P-026": ("Signing", 24), "P-068": ("Terminal", 1296)}
 sys.path.insert(0, str(HERE.parent))
 from checks import engine_capture, expect, tla, tlc
 
@@ -147,9 +149,16 @@ def parse(text):
     return cases
 
 
-def check(cases, label, violation=None):
-    result = tlc(HERE / "SigningReplay.tla", HERE / "SigningReplay.cfg",
-                 HERE.parent / "spec/Signing.tla", records=list(map(tla, cases)))
+def model(suite):
+    name, states = SUITES[suite]
+    result = tlc(HERE / "SigningCases.tla", HERE / f"{name}Cases.cfg", SPEC)
+    expect(result, f"{suite} predicate examples", states=states)
+
+
+def check(cases, label, violation=None, suite="P-026"):
+    name, _ = SUITES[suite]
+    result = tlc(HERE / "SigningReplay.tla", HERE / f"{name}Replay.cfg",
+                 SPEC, records=list(map(tla, cases)))
     expect(result, label, violation=violation, states=len(cases))
 
 
@@ -212,37 +221,62 @@ def controls(cases):
     rows.insert(-1, saved)
     check([rows], "Replay after saved signature changed", "DurablePublications")
 
-    # These records match the bytes that landed. Only P-068 prevents
-    # the old engine from acting on those bytes before recovery.
-    rows = deepcopy(cases["Prevote", "Nil", "IntentApplied", "CompactLive"])
-    error = next(i for i, r in enumerate(rows) if r["kind"] == "WriteError")
-    call = next(i for i, r in enumerate(rows) if r["kind"] == "Call")
-    rows[error+1:error+1] = rows[call:call+2]
-    check([rows], "Sign after write error", "TerminalErrors")
-
-    rows = deepcopy(cases["Precommit", "Block", "VoteApplied", "Guided"])
-    error = next(i for i, r in enumerate(rows) if r["kind"] == "WriteError")
-    rows.insert(error+1, next(r for r in reversed(rows) if r["kind"] == "Publish"))
-    check([rows], "Publish after write error", "TerminalErrors")
-
     rows = deepcopy(cases["Prevote", "Block", "VoteApplied", "Reference"])
     before = next(r for r in reversed(rows) if r["kind"] == "Persist")
     next(r for r in rows if r["kind"] == "Restore")["image"] = before["image"]
     check([rows], "Ignore applied write on recovery", "RecoveredImage")
 
 
+def terminal_controls(cases):
+    # These records match the bytes that landed. Only P-068 prevents
+    # the old engine from acting on those bytes before recovery.
+    rows = deepcopy(cases["Prevote", "Nil", "IntentApplied", "CompactLive"])
+    error = next(i for i, r in enumerate(rows) if r["kind"] == "WriteError")
+    call = next(i for i, r in enumerate(rows) if r["kind"] == "Call")
+    rows[error+1:error+1] = rows[call:call+2]
+    check([rows], "Sign after write error", "TerminalErrors", "P-068")
+
+    rows = deepcopy(cases["Precommit", "Block", "VoteApplied", "Guided"])
+    error = next(i for i, r in enumerate(rows) if r["kind"] == "WriteError")
+    rows.insert(error+1, next(r for r in reversed(rows) if r["kind"] == "Publish"))
+    check([rows], "Publish after write error", "TerminalErrors", "P-068")
+
+
+def replay(cases, suite):
+    # Each history spans the restart. P-068 needs only the failed writes.
+    cuts = OUTCOMES if suite == "P-068" else CUTS
+    for phase, value in product(PHASES, ("Block", "Nil")):
+        batch = [cases[phase, value, cut, mode] for cut, mode in product(cuts, MODES)]
+        check(batch, f"{suite} {phase} {value} crash boundaries", suite=suite)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--replay", type=Path, help="use an existing signing_recovery_boundaries trace")
+    parser.add_argument("--property", choices=SUITES)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--model-only", action="store_true")
+    group.add_argument("--engine-only", action="store_true")
+    group.add_argument("--controls-only", action="store_true")
     args = parser.parse_args()
+    suites = [args.property] if args.property else SUITES
+    if not (args.engine_only or args.controls_only):
+        for suite in suites:
+            model(suite)
+    if args.model_only:
+        sys.exit()
     text = args.replay.read_text() if args.replay else engine_capture(
         ["signing_recovery_boundaries"], "SIGNING_TRACE")["SIGNING_TRACE"]
     cases = parse(text)
     for kind in ("Persist", "Signed", "Publish", "WriteError", "Applied", "Retained"):
         print(kind, sum(r["kind"] == kind for rows in cases.values() for r in rows), flush=True)
-    # Keep each TLC input small. A single history always spans the restart.
-    for phase, value in product(PHASES, ("Block", "Nil")):
-        batch = [cases[phase, value, cut, mode] for cut, mode in product(CUTS, MODES)]
-        check(batch, f"{phase} {value} crash boundaries")
-    controls(cases)
-    probe_controls(text)
+    for suite in suites:
+        if not args.controls_only:
+            replay(cases, suite)
+        if not args.engine_only:
+            if suite == "P-068":
+                terminal_controls(cases)
+            else:
+                controls(cases)
+    if not args.engine_only:
+        probe_controls(text)

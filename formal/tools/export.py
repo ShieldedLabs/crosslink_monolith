@@ -116,6 +116,10 @@ def attach_explainers(entries, sources, explainers):
             path = parent.get("artifacts", {}).get(label)
             if not path or not name:
                 raise ValueError(f"Invalid predicate for {key}: {ref}")
+            if review := parent.get("human_review"):
+                if path != review["spec"] or name not in review["statements"] or (
+                        row is not parent and row.get("predicate") != name):
+                    raise ValueError(f"Explainer {key} does not match its reviewed predicate")
             info["operator"] = sources.operator(path, name)
         if target := info.get("next"):
             if target not in explainers or target == key:

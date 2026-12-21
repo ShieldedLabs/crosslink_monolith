@@ -106,6 +106,17 @@ class FinalityTests(unittest.TestCase):
         self.assertIn(self.assumptions["IncumbentOnTie"], f2["assumptions"])
         self.assertEqual(set(f2["human_review"]["lines"]), {"Contains", "BestChain"})
 
+    def test_signing_suites(self):
+        props = verify.registry()
+        for key, names in [("P-026", {"AuthorizedCalls", "ConsistentSignatures", "RecoveredImage",
+                                     "DurablePublications"}), ("P-068", {"TerminalErrors"})]:
+            writer = props[key]["correspondence"]["writer"]
+            self.assertEqual({c["invariant"] for c in writer["claims"]}, names)
+            self.assertEqual([t for t, _, _ in verify.TENDERLINK[key]], ["fast", "medium", "extensive"])
+            for tier in ("fast", "medium", "extensive", "all"):
+                self.assertEqual(verify.needs_cargo(tier, key), tier != "fast")
+                self.assertFalse(verify.needs_lean(tier, key))
+
     def test_proof_tools_by_tier(self):
         for tier in ("fast", "medium", "extensive", "all"):
             self.assertEqual(verify.needs_lean(tier, "TL-A001"), tier in ("extensive", "all"))

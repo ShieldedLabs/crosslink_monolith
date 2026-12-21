@@ -356,28 +356,28 @@ function show(p) {
   if (p.human_review) evidence(article,p);
   prose(add(article,'p','','intro'),p.requirement);
   explain(p.explainer);
+  if (p.obligations?.length) {
+    add(article,'h2','Supporting obligations');
+    const headings = ['ID','Name','Requirement'];
+    if (p.human_review) headings.push('Coverage');
+    const body = tableBody(article,headings);
+    for (const o of p.obligations) {
+      const row = add(body,'tr');
+      if (!o.explainer) row.id = o.id;
+      add(add(row,'td'),'a',o.id).href = '#'+o.id;
+      const title = add(row,'td');
+      if (o.explainer) add(title,'a',o.title).href = '#'+o.id;
+      else title.textContent = o.title;
+      prose(add(row,'td'),o.requirement);
+      if (p.human_review) add(row,'td',o.predicate ? 'Checked' : 'Open');
+      if (obligation === o) row.className = 'focused';
+    }
+  }
+  article.querySelector('tr.focused')?.scrollIntoView({block:'nearest'});
   if (!p.human_review) {
     add(article, 'small', 'Awaiting integration. Origin identifies the source of the idea. Proof status is separate.');
-    if (p.obligations?.length) {
-      add(article,'h2','Supporting obligations');
-      const table = add(article,'table');
-      const header = add(add(table,'thead'),'tr');
-      for (const title of ['ID','Name','Requirement']) add(header,'th',title);
-      const body = add(table,'tbody');
-      for (const o of p.obligations) {
-        const row = add(body,'tr');
-        if (!o.explainer) row.id = o.id;
-        add(add(row,'td'),'a',o.id).href = '#'+o.id;
-        const title = add(row,'td');
-        if (o.explainer) add(title,'a',o.title).href = '#'+o.id;
-        else title.textContent = o.title;
-        prose(add(row,'td'),o.requirement);
-        if (obligation === o) row.className = 'focused';
-      }
-    }
     if (p.limitation) prose(add(article,'p'),p.limitation);
     links(article, p.links);
-    article.querySelector('tr.focused')?.scrollIntoView({block:'nearest'});
     return;
   }
   if (p.impact) relationships(p);
@@ -389,10 +389,12 @@ function show(p) {
     if (key) add(li,'strong',key+' · ');
     prose(li,text);
   });
-  add(article, 'h2', 'What counts as success?');
-  for (const op of p.operators) {
+  const operators = p.operators.filter(op=>op.title!==p.explainer?.operator?.title);
+  if (operators.length) add(article,'h2',p.explainer?.operator ? 'Supporting predicates' : 'What counts as success?');
+  for (const op of operators) {
+    const owner = p.obligations?.find(o=>o.predicate===op.title) || p;
     const statement = p.human_review.statements.includes(op.title);
-    operator(article, op, statement, statement ? p.id+' · '+op.title : op.title);
+    operator(article, op, statement && !p.explainer, statement ? owner.id+' · '+op.title : op.title);
   }
   add(article, 'h2', 'What the checks establish');
   prose(add(article,'p'),p.proof);
@@ -478,7 +480,7 @@ function refresh() {
       const shown = child?.explainer && matches(child) ? child : p;
       const link = add(nav,'a',shown.title);
       link.href = '#'+shown.id;
-      if (p.human_review) add(link,'span','Integrated','tag');
+      if (p.human_review && (shown===p || shown.predicate)) add(link,'span','Integrated','tag');
       add(link,'small',(p.rule ? p.rule.id+' · ' : '')+shown.id+' · '+p.origin);
       if (selected===p) link.setAttribute('aria-current','page');
     }

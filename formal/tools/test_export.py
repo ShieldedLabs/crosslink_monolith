@@ -36,12 +36,14 @@ class BrowserTests(unittest.TestCase):
     def test_signing_obligations(self):
         entries = {p["id"]: p for p in export.catalogue()["entries"]}
         signer = entries["P-026"]
-        self.assertNotIn("human_review", signer)
+        self.assertIn("human_review", signer)
+        self.assertEqual(entries["P-068"]["human_review"]["statements"], ["StopOnWriteError"])
         ids = [o["id"] for o in signer["obligations"]]
         self.assertEqual(ids, [f"P-{i:03}" for i in range(59, 66)])
         self.assertTrue(entries.keys().isdisjoint(ids))
-        self.assertEqual([s["title"] for s in signer["links"]],
-                         ["d28.qnt", "DURABILITY_UNBOUNDED.md", *signer["artifacts"]])
+        checked = {o["id"] for o in signer["obligations"] if o.get("predicate")}
+        self.assertEqual(checked, {"P-060", "P-062", "P-063"})
+        self.assertEqual([s["title"] for s in signer["links"]], list(signer["artifacts"]))
 
     def test_explainers(self):
         entries = export.catalogue()["entries"]

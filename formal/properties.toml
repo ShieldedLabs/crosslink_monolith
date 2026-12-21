@@ -2982,6 +2982,215 @@ inspect = ["Probe#observe_entry",
 
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
+[[property]]
+id = "P-026"
+category = "Voting"
+title = "Sign once"
+origin = "Tenderlink"
+directory = "formal/consensus/signing"
+requirement = """
+For each height, round and vote type, an honest key may sign at most one choice, including
+nil. After a restart it may sign the same vote again, but it must never sign a conflicting vote."""
+assumptions = [
+    "One signing authority controls the key. The roster stays fixed across the restart.",
+    "Atomic replacement leaves the old or new image intact. Recovery reads the latest bytes without rollback.",
+    "The trace starts with empty storage and records every local prevote and precommit in order.",
+]
+proof = """
+TLC compares pairs of votes and checks when the stored intention, lock and signed record
+allow signing, publication and recovery. It then replays 84 Rust histories across seven
+restart cases, both voting phases, block and nil choices and three emission modes.
+Seven corruptions must fail the intended invariant."""
+limitation = """
+Rust covers one height, round and signer. The storage backend is simulated. Checks end
+at the runtime handoff and exclude ENTER votes, proposals and certificates. P-059, P-061,
+P-064 and P-065 remain open. No guarantee covers total loss of signing records."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Signing.tla"
+statements = ["SignOnce", "WriteBeforeSigning", "PersistBeforePublication", "RestoreChoices"]
+definitions = []
+
+[property.correspondence.model]
+title = "Vote pairs and checkpoint examples"
+origin = "Tenderlink"
+model = "SigningCases.tla"
+configs = ["SigningCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-026-C01"
+kind = "behaviour"
+invariant = "ChoicePairs"
+claim = "For one key, compare all pairs across two heights, two rounds, two phases and three choices."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "P-026-C02"
+kind = "behaviour"
+invariant = "CheckpointCases"
+claim = "Change the vote, configuration, lock or signature and distinguish missing, pending and signed choices."
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Buffered signer across restart"
+origin = "Tenderlink"
+model = "SigningReplay.tla"
+configs = ["SigningReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C03"
+kind = "consistency"
+invariant = "ConsistentSignatures"
+claim = "All signatures for the same slot must agree, including those made just before a crash."
+inspect = ["Engine#materialize", "Probes#signed_vote", "Checks#controls"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C04"
+kind = "behaviour"
+invariant = "AuthorizedCalls"
+claim = "P-060. The last installed image must already authorize the signer call and preserve the lock."
+inspect = ["Engine#materialize", "Store#flush", "Probes#signing_call"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C05"
+kind = "behaviour"
+invariant = "DurablePublications"
+claim = "P-062. Match the vote and signature digest at every handoff, including periodic and targeted replays."
+inspect = ["Engine#emit_vote", "Engine#emit_vote_complete", "Checks#observations"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C06"
+kind = "consistency"
+invariant = "RecoveredImage"
+claim = "P-063. Compare recovery with the backend bytes, including a write that landed despite an error."
+inspect = ["Recovery#recover_inner", "Rust crash tests#replace", "Probes#signing_image"]
+
+[property.artifacts]
+"Signing predicates" = "formal/consensus/spec/Signing.tla"
+"Checks" = "formal/consensus/signing/check.py"
+"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Probes" = "tenderlink/src/d28/observe.rs"
+"Recovery" = "tenderlink/src/d28/core.rs"
+"Store" = "tenderlink/src/d28/durable.rs"
+"Signing argument" = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+"Tenderlink model" = "tenderlink/formal/d28.qnt"
+
+[[property.obligations]]
+id = "P-059"
+category = "Durability"
+title = "Exclusive authority"
+requirement = "Only one active signing authority controls a validator key."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-060"
+predicate = "WriteBeforeSigning"
+category = "Durability"
+title = "Write before signing"
+requirement = "Persist the exact vote choice before invoking the signer."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-061"
+category = "Durability"
+title = "Batch authorization"
+requirement = "Every vote in a signing batch has durable authorization."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-062"
+predicate = "PersistBeforePublication"
+category = "Durability"
+title = "Publication order"
+requirement = "Persist the matching intent and exact signed vote before sending or replaying it."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-063"
+predicate = "RestoreChoices"
+category = "Durability"
+title = "Crash recovery"
+requirement = "Restore vote choices and locks before signing again."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-064"
+category = "Durability"
+title = "Retirement"
+requirement = "A signer cannot sign again for retired heights or rounds."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-065"
+category = "Durability"
+title = "Rollback protection"
+requirement = "Old snapshots cannot restore retired signing rights."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property]]
+id = "P-068"
+category = "Durability"
+title = "Terminal errors"
+origin = "Tenderlink"
+directory = "formal/consensus/signing"
+requirement = """
+After a write error, the engine must stop signing and publishing, even if the write took
+effect. Only a new engine that reopens storage and recovers its contents may resume."""
+assumptions = [
+    "Each history belongs to one signing authority. Restore denotes a new engine reopening the backend.",
+    "A failed replacement either leaves the old image intact or installs the complete new image.",
+]
+proof = """
+TLC compares the predicate with a two-state monitor on 1,296 short histories. It then
+replays the 48 failed writes from the Rust signing test. Half installed new bytes.
+The test tries to reuse the failed engine before recovery. Deliberately signing or
+publishing after failure must violate the predicate."""
+limitation = """
+Covers local prevotes and precommits at one height and round with simulated storage.
+P-063 separately checks the recovered contents. This does not model torn writes or disk loss."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Signing.tla"
+statements = ["StopOnWriteError"]
+definitions = []
+
+[property.correspondence.model]
+title = "Four events in every order"
+origin = "Tenderlink"
+model = "SigningCases.tla"
+configs = ["TerminalCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-068-C01"
+kind = "behaviour"
+invariant = "ErrorSequences"
+claim = "A write error stops the signer. Another write cannot restart it. Only recovery can."
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Failed storage replacements"
+origin = "Tenderlink"
+model = "SigningReplay.tla"
+configs = ["TerminalReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-068-C02"
+kind = "behaviour"
+invariant = "TerminalErrors"
+claim = "Check for a signer call, signature or handoff between a write error and reopening the store."
+inspect = ["Store#flush", "Engine#finish", "Rust crash tests#replace", "Rust crash tests#run",
+           "Checks#terminal_controls"]
+
+[property.artifacts]
+"Signing predicates" = "formal/consensus/spec/Signing.tla"
+"Checks" = "formal/consensus/signing/check.py"
+"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
+"Store" = "tenderlink/src/d28/durable.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Probes" = "tenderlink/src/d28/observe.rs"
+"Storage argument" = "tenderlink/formal/STORAGE_LAYOUT.md"
+
 [[candidate]]
 id = "P-002"
 category = "Safety"
@@ -3147,76 +3356,6 @@ requirement = "A replacement header cannot inherit another header’s evidence."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-026"
-category = "Voting"
-title = "Sign once"
-origin = "Tenderlink"
-requirement = """
-For each height, round and vote type, an honest key may sign at most one choice, including
-nil. After a restart it may sign the same vote again, but it must never sign a conflicting vote."""
-source = "tenderlink/formal/d28.qnt"
-limitation = """
-The Lean proof covers an abstract signer with two vote types. It does not verify Rust,
-round entry votes or proposals. The P-060, P-062 and P-063 pilot checks one signer at a
-fixed height and round with simulated storage. It follows local votes up to the runtime
-handoff. The draft leaves recovery after total loss of records open."""
-
-[candidate.artifacts]
-"Signing predicates" = "formal/consensus/spec/Signing.tla"
-"Crash replay" = "formal/consensus/signing/SigningReplay.tla"
-"Pilot runner" = "formal/consensus/signing/check.py"
-"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
-
-[[candidate.obligations]]
-id = "P-059"
-category = "Durability"
-title = "Exclusive authority"
-requirement = "Only one active signing authority controls a validator key."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate.obligations]]
-id = "P-060"
-category = "Durability"
-title = "Write before signing"
-requirement = "Persist the exact vote choice before invoking the signer."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate.obligations]]
-id = "P-061"
-category = "Durability"
-title = "Batch authorization"
-requirement = "Every vote in a signing batch has durable authorization."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate.obligations]]
-id = "P-062"
-category = "Durability"
-title = "Publication order"
-requirement = "Persist the matching intent and exact signed vote before sending or replaying it."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate.obligations]]
-id = "P-063"
-category = "Durability"
-title = "Crash recovery"
-requirement = "Restore vote choices and locks before signing again."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate.obligations]]
-id = "P-064"
-category = "Durability"
-title = "Retirement"
-requirement = "A signer cannot sign again for retired heights or rounds."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate.obligations]]
-id = "P-065"
-category = "Durability"
-title = "Rollback protection"
-requirement = "Old snapshots cannot restore retired signing rights."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
 id = "P-032"
 category = "Voting"
 title = "Lock provenance"
@@ -3343,25 +3482,6 @@ title = "Image validation"
 origin = "Tenderlink"
 requirement = "Reject corrupt checkpoints and checkpoints for another key."
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
-id = "P-068"
-category = "Durability"
-title = "Terminal errors"
-origin = "Tenderlink"
-requirement = """
-After a write error, the engine must stop signing and publishing, even if the write took
-effect. Only a new engine that reopens storage and recovers its contents may resume."""
-source = "tenderlink/formal/STORAGE_LAYOUT.md"
-limitation = """
-The P-026 pilot tests failed writes of the vote intent and signed vote with simulated
-atomic storage at one height and round. It checks local prevotes and precommits."""
-
-[candidate.artifacts]
-"Signing predicates" = "formal/consensus/spec/Signing.tla"
-"Crash replay" = "formal/consensus/signing/SigningReplay.tla"
-"Pilot runner" = "formal/consensus/signing/check.py"
-"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
 
 [[candidate]]
 id = "P-069"
