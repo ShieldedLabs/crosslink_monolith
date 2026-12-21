@@ -1,5 +1,7 @@
 # Compact v5 candidate
 
+**[Full 2-to-1 recursion](FULL.md)** is the active goal. The merge sizes below measure the partial WHIR baseline with public reductions.
+
 The [Rust prover](../../../engine/src/flat/v5.rs) and [one-layer merge](../../../engine/src/flat/recursion/v5.rs) are opt-in. The current CLI and the original Epoch, Nova and BLINCS evidence retain their formats. No proof-version or deployment approval is implied.
 
 ## Public inputs

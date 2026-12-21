@@ -1,8 +1,10 @@
 # Recursive BLINCS proofs · Human review
 
-**Requirements REC-01 through REC-14 are agreed. All seven declaration audits remain pending.** No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
+**The active goal is full 2-to-1 recursion.** A parent must prove both complete flat verifier executions. The recipient supplies the expected configuration and two ordered public statements, plus the parent proof. No child proof, reduction, roster, hint, signature or replay of child checks may be needed at that boundary. See the [current scope and deferred bookmark](../compact/v5/FULL.md).
 
-A relay can combine two public flat proofs without ever receiving a signature. The parent verifier receives the ordered public statements and the parent bytes. It checks part of each child directly. The parent circuit must cover **every** opening and row check left out of that direct check.
+All fourteen baseline requirements were discussed. The scope and placement of data in REC-02, REC-06, REC-09 and REC-13 below distinguish that intermediate result from the current goal. All seven declaration audits remain pending. No declaration has been signed off. The [v3 BLAKE3 merge](../../engine/MERGE.md) is the original baseline. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
+
+A relay can combine public flat proofs without ever receiving a signature. The v3 and v5 partial merges still check child reductions directly at the recipient. Their opening checks and tests are useful evidence for that earlier design. They leave the full two-child requirement open.
 
 ## Decisions for the owner
 
@@ -11,11 +13,11 @@ The links below open the corresponding declarations from the official Lean build
 | ID | Decision or proposal |
 | --- | --- |
 | [REC-01](declarations.txt#L29) | **Agreed.** Each position certifies a separate valid vote and strict quorum. |
-| [REC-02](declarations.txt#L50) | **Agreed.** Verify one layer of two to eight flat children with compatible dimensions. |
+| [REC-02](declarations.txt#L50) | **Revised.** Fully verify exactly two flat children inside the parent. |
 | [REC-03](declarations.txt#L79) | **Agreed.** A relay can use public children. Preserve honest attribution at every position. Extraction is optional. |
 | [REC-04](declarations.txt#L179) | **Agreed.** Anyone may forward a parent. Always verify and require no provenance or child proofs. |
 | [REC-05](declarations.txt#L297) | **Agreed.** Retain perfect completeness, including grinding and capacity limits. |
-| [REC-06](declarations.txt#L321) | **Agreed.** Include every roster explicitly. Reject references. Version and migration remain open. |
+| [REC-06](declarations.txt#L321) | **Revised.** Each flat proof carries its complete roster. The final recipient needs neither roster. |
 | [REC-07](declarations.txt#L351) | **Agreed.** Carry forward the separate classical and quantum goals and the two-verifier requirement. |
 
 ### REC-01 · What does a parent certify? · Agreed
@@ -24,11 +26,11 @@ Should a successful merge mean that **every** vote in the supplied order has its
 
 **Agreed.** Check the vote, roster commitment, seat count and exact signer bitmap at each position. Keep distinct signers and strict stake quorum inside each vote. Repeating a child gives no extra stake. The chain chooses rosters. Any requirement for different heights, different votes or a particular chronological sequence belongs to the caller. The proof makes no finality claim.
 
-### REC-02 · Which recursion do we support? · Agreed
+### REC-02 · Which recursion do we support? · Revised
 
-Should we verify the current single layer of two to eight flat children, including different signer counts when both children fit the same proof layout?
+The parent circuit must verify exactly two complete flat proofs. Both public statements stay in order. Use the same independently pinned profile and each child’s own dimensions.
 
-**Agreed.** Start with the two-child example and quantify the result over all supported arities. Use one caller-selected profile throughout. All children must use the same stack dimension, which fixes the number of verification rounds. The number of active lanes may differ. The tests combine four and six signers in this way. The current engine does not take another parent as a child. Unbounded trees and the old zkDSL guest require separate specifications.
+The current engine’s two-to-eight merge with compatible dimensions is an intermediate baseline. Verifying an arbitrary number of fat pointers is bookmarked for later. No topology, public-input layout or parent-as-child design has been chosen.
 
 ### REC-03 · What must an aggregator know? · Agreed
 
@@ -52,11 +54,11 @@ Should we retain perfect completeness for every supported merge of honest childr
 
 **Agreed.** For every supported merge of compatible honestly generated children, generation must succeed and the resulting parent must verify. Include finite 17-bit grinding, circuit capacity, proof size, serialization and arithmetic failures. A failure on supported inputs is a failed obligation. This proof remains open. Distinguish correctness of merging already available proofs from the ability to generate those children. Require evidence that the byte and circuit limits fit every advertised profile. If that fails, bring the actual restriction back for decision.
 
-### REC-06 · What does each child carry? · Agreed
+### REC-06 · What does each child carry? · Revised
 
-Include every roster in full, even when identical. Require its own statement and commitment check. The proposed reader would reject references and avoid reconstruction. Versioning, wire details and deployment are undecided. The [three-child test](README.md#checking-both-roster-encodings) describes current v3 behavior, where the writer prefers reuse and the reader accepts both encodings.
+Each flat input contains its own full roster. The parent proves the two commitment checks and uses both rosters as witness data, even when identical. The final verifier receives neither. The public statement keeps its roster commitment. The [three-child test](README.md#checking-both-roster-encodings) describes current v3 behavior, where the writer prefers reuse and the reader accepts both encodings.
 
-The 52-byte v3 rows made the maximum elision 364 KiB. With [64-bit stakes](../compact/REVIEW.md), each of up to seven repeated rosters adds at most 1,024 × 56 bytes. The maximum is **401,408 bytes (392 KiB)** before changes to headers or the parent body. The [existing frame bound](RecFrame.lean#L202) allows a separate 1 MiB for each full child reduction and another 1 MiB for the parent body. A single 1 MiB cap on the entire wire would be a different requirement. Prove the new encoding fits and repeat the transcript and end-to-end checks before migration.
+**Baseline only.** The 52-byte v3 rows made the maximum elision 364 KiB. With [64-bit stakes](../compact/REVIEW.md), each of up to seven repeated rosters adds at most 1,024 × 56 bytes. The maximum is **401,408 bytes (392 KiB)** before changes to headers or the parent body. The [existing frame bound](RecFrame.lean#L202) allows a separate 1 MiB for each full child reduction and another 1 MiB for the parent body. A single 1 MiB cap on the entire wire would be a different requirement. Prove the new encoding fits and repeat the transcript and end-to-end checks before migration.
 
 ### REC-07 · Which security and implementation claims are required? · Agreed
 
@@ -81,11 +83,11 @@ Should the parent inherit the [flat classical and quantum targets](../profiles/S
 ### Agreed technical requirements
 
 * **REC-08.** Require unambiguous parsing and complete consumption. Bind the version, profile, arity, ordered statements, lengths, explicit child records and all arithmetic values cryptographically. Remove the reference flag in the new format and reject trailing bytes.
-* **REC-09.** Account for every standalone check with the same challenges, commitments, sampled positions and continuation. The circuit must enforce every deferred check. Any required failure invalidates the parent.
+* **REC-09.** Enforce every standalone check inside the parent circuit with the same challenges, commitments, sampled positions and continuation. No child check is delegated to the recipient. Any required failure invalidates the parent.
 * **REC-10.** A shared Merkle path must authenticate every occurrence to the correct root. Preserve repetitions, left and right order at every depth, BLAKE3 keys and flags, and zero padding in omitted and partial words.
 * **REC-11.** Use exactly the authenticated words for the corresponding child and round. Sharing must preserve each occurrence’s coefficients and every final equality.
 * **REC-12.** Keep random weighted batching. Cover every equation of every child on one committed trace with correct offsets and no unintended overlap. Justify coefficient derivation and count the loss in both security budgets. The conditional local bound leaves end-to-end soundness open.
-* **REC-13.** Every child must correspond to a valid standalone proof serializable within the flat cap. Recipients need never reconstruct it. All supported honest merges, including eight compatible full-size children with explicit rosters, must fit documented limits. Account for the entire envelope separately from the parent body.
+* **REC-13.** Every child must correspond to a valid standalone proof serializable within the flat cap. Recipients need never reconstruct it. Require two full-size children to fit. Record the entire parent certificate separately from its two ordered 238-byte public statements. The eight-child capacity figures apply only to the intermediate merge.
 * **REC-14.** Distinguish the specification, checked Lean model, implementation correspondence, tests and cryptographic assumptions in the public review. Identify exact revisions. Independently rebuild and replay affected claims with the official Lean kernel after changes. Document compiler, hardware and operating system assumptions.
 
 ### Declaration audits

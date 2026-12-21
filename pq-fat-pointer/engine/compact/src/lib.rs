@@ -246,3 +246,19 @@ pub fn verify_for<K: Kernel>(
         && matches_expected(expected, pin, statement)
         && verify::<K>(version, profile, parameters, statement, proof)
 }
+
+/// Complete two-child relation evaluated by a relay that has both proofs.
+/// This is the executable specification for the circuit witness. The parent
+/// recipient must never need to call this function or receive these proofs.
+pub fn check_children<K: Kernel>(
+    version: usize,
+    profile: usize,
+    parameters: &[u8],
+    first_statement: &[u8],
+    first_child: &[u8],
+    second_statement: &[u8],
+    second_child: &[u8],
+) -> bool {
+    verify::<K>(version, profile, parameters, first_statement, first_child)
+        && verify::<K>(version, profile, parameters, second_statement, second_child)
+}

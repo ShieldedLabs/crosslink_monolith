@@ -1,0 +1,34 @@
+# Full verification of two flat certificates
+
+The parent proves the complete v5 verifier twice. A relay receives two public flat proofs and their ordered statements. It never needs raw signatures or signing history. The final verifier takes **one parent proof**, **two ordered public statements** and the expected configuration. Each statement is 238 bytes. Report the full parent certificate length and the 476 bytes of public input separately. An externally supplied roster commitment is part of each statement.
+
+## What the circuit must enforce
+
+1. Check each flat frame and public statement independently, including the enabled profile, lengths, bounds and full consumption. Each private input includes the explicit roster and all hints. No private input reference flag is needed.
+2. For each child, check every key, weight, signer bit, strict quorum and roster digest. Repeating a vote remains permitted, with no pooling of stake. Each TFC and signer set must correspond to the same ordered public statement the caller checked.
+3. Recompute all transcript operations, including the input digest, all challenges and grinding checks. Enforce BLAKE3 compression, chaining, domain separation, byte and field conversions, all commitment queries, authentication paths, repetitions and zero padding.
+4. Enforce the standalone algebra, including gates, signature wiring, packing, row checks and terminal equalities. A host acceptance flag never satisfies a constraint by itself. All obligations must bind to the same two private inputs.
+5. Verify the parent with no child reductions, proofs, rosters, hints, raw signatures or child replay. Check its own frame, public binding, commitment, transcript, constraints and final opening. Record a failed generation attempt even if retrying succeeds.
+
+## Reusable verifier relation
+
+[FullPair.lean](FullPair.lean) separates the public ordered pair from two private flat proofs. [The translated Rust entry point](RustRoster.lean) is a relay-side reference for the relation. It checks both children on their original bytes. It is never used as evidence of a constraint being enforced by the parent.
+
+| Statement | What to review |
+| --- | --- |
+| [`Child`, `Relation` and `Claim`](declarations.txt#L289) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
+| `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
+| `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
+| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on three backend laws. The Lean backend meets those laws. Native Rust still needs its own proof. |
+
+Read the [complete statements](declarations.txt#L275) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+
+## Evidence boundaries
+
+The [v3](../../recursion/README.md) and [v5](README.md) partial WHIR merges are intermediate baselines. Both expose reductions and require child checks at the recipient. Their size figures do not measure full recursion. A circuit witness is private to the computation in the sense that the recipient need not supply it. The protocol has no zero-knowledge requirement.
+
+[REC-01 through REC-14](../../recursion/REVIEW.md) track requirements and pending audits. Full recursion inherits the flat completeness and security requirements. Statement validity, honest attribution, soundness of the commitment and proof system, security against classical and quantum adversaries, and correct compiler and hardware execution are separate questions. Extraction is optional as a proof technique.
+
+## Deferred design bookmark
+
+How should full recursion verify an arbitrary number of fat pointers? This question is deferred. No future tree shape, fan-in, public-input encoding or recursive child format has been chosen. Keep the single-child relation reusable. The current work covers exactly two flat proofs.

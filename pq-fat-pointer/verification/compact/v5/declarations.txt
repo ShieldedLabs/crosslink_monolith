@@ -38,6 +38,7 @@ FlatRosterComparison checked 26 declarations
 FlatStatement checked 116 declarations
 FlatTrace checked 17 declarations
 FlatWitness checked 20 declarations
+FullPair checked 71 declarations
 HashTranscript checked 141 declarations
 Pilot checked 95 declarations
 Pilot.Header checked 37 declarations
@@ -51,7 +52,7 @@ RosterConformance checked 61 declarations
 RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
-RustRoster checked 109 declarations
+RustRoster checked 110 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -271,3 +272,76 @@ FlatProtocol.candidate_perfect_iff :
             12 + ↑b.fst ≤ FlatProtocol.cap ∧ FlatProtocol.checks s b
 'Compact.Portable.CallerCheck.mixed' depends on axioms: [propext, Classical.choice, Quot.sound]
 'FlatTrace.unique_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+structure Compact.Pair.Public : Type
+number of parameters: 0
+fields:
+  Compact.Pair.Public.first : FlatSpec.Bytes
+  Compact.Pair.Public.second : FlatSpec.Bytes
+constructor:
+  Compact.Pair.Public.mk (first second : FlatSpec.Bytes) : Pair.Public
+structure Compact.Pair.Children : Type
+number of parameters: 0
+fields:
+  Compact.Pair.Children.first : FlatSpec.Bytes
+  Compact.Pair.Children.second : FlatSpec.Bytes
+constructor:
+  Compact.Pair.Children.mk (first second : FlatSpec.Bytes) : Pair.Children
+def Compact.Pair.Child : FlatContract.Config → FlatSpec.Bytes → FlatSpec.Bytes → Prop :=
+fun c s p => FlatContract.Accepts FlatProtocol.candidate c { statement := s, proof := p }
+def Compact.Pair.Relation : FlatContract.Config → Pair.Public → Pair.Children → Prop :=
+fun c s p => Pair.Child c s.first p.first ∧ Pair.Child c s.second p.second
+def Compact.Pair.Claim : FlatContract.Config → Pair.Public → Prop :=
+fun c s => ∃ p, Pair.Relation c s p
+def Compact.Pair.Opening.Valid : Pair.Opening → Prop :=
+fun w =>
+  FlatSpec.Admissible w.statement w.rows ∧
+    FlatSpec.rosterDigest w.rows = w.statement.rosterRoot ∧
+      List.length w.hints = 80 * w.statement.signers.card ∧
+        12 + List.length w.payload ≤ FlatProtocol.cap ∧
+          FlatProtocol.transcript w.statement.signers.card
+                (w.statement.encode ++ (FlatSpec.rosterBytes w.rows ++ w.hints)) w.tail =
+              some w.events ∧
+            StateT.run
+                (FlatProtocol.Algebra.equations FlatProtocol.Algebra.tables
+                  (FlatProtocol.shape w.statement.signers.card) w.statement w.rows w.hints)
+                w.events =
+              some ((), [])
+Compact.Pair.check_iff (c : FlatContract.Config) (s : Pair.Public) (p : Pair.Children) :
+  Pair.check c s p = true ↔ Pair.Relation c s p
+Compact.Pair.lengths {c : FlatContract.Config} {s : Pair.Public} {p : Pair.Children} (ok : Pair.Relation c s p) :
+  c = FlatProtocol.cfg ∧
+    List.length s.first = 238 ∧
+      List.length s.second = 238 ∧
+        List.length (s.first ++ s.second) = 476 ∧
+          List.length p.first ≤ FlatProtocol.cap ∧ List.length p.second ≤ FlatProtocol.cap
+Compact.Pair.ordered {c d : FlatContract.Config} {s t : Pair.Public} (a : Pair.Claim c s) (b : Pair.Claim d t)
+  (bytes : s.first ++ s.second = t.first ++ t.second) : c = d ∧ s = t
+Compact.Pair.same_statement_twice (c : FlatContract.Config) (s p : FlatSpec.Bytes) :
+  Pair.Relation c { first := s, second := s } { first := p, second := p } ↔ Pair.Child c s p
+Compact.Pair.child_admission {c : FlatContract.Config} {s p : FlatSpec.Bytes} {ctx : FlatContract.Caller}
+  (pin : ∃ t, ctx.read s = some t) (ok : Pair.Child c s p) : Pair.Admission ctx s p
+Compact.Pair.both_admitted {c : FlatContract.Config} {s : Pair.Public} {p : Pair.Children} {a b : FlatContract.Caller}
+  (first : ∃ x, a.read s.first = some x) (second : ∃ y, b.read s.second = some y) (ok : Pair.Relation c s p) :
+  Pair.Admission a s.first p.first ∧ Pair.Admission b s.second p.second
+Compact.Pair.child_opening (c : FlatContract.Config) (st p : FlatSpec.Bytes) :
+  Pair.Child c st p ↔ c = FlatProtocol.cfg ∧ ∃ w, w.Matches st p ∧ w.Valid
+Compact.Pair.Opening.serializable (w : Pair.Opening) (ok : w.Valid) :
+  ∃ p, Pair.Child FlatProtocol.cfg w.statement.encode p ∧ w.Matches w.statement.encode p
+Compact.Pair.normalized (c : FlatContract.Config) (st : FlatSpec.Bytes) :
+  (∃ p, Pair.Child c st p) ↔ c = FlatProtocol.cfg ∧ ∃ w, st = w.statement.encode ∧ w.Valid
+Compact.Pair.claim_iff (c : FlatContract.Config) (s : Pair.Public) :
+  Pair.Claim c s ↔
+    c = FlatProtocol.cfg ∧ ∃ a b, s.first = a.statement.encode ∧ s.second = b.statement.encode ∧ a.Valid ∧ b.Valid
+Compact.Pair.translated {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  (laws : Laws k rel) (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.check_children k v f args s p t q) fun yes =>
+    yes = true ↔
+      Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
+        { first := RustPilot.bytes p, second := RustPilot.bytes q }
+Compact.Pair.mixed (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.check_children leanKernel v f args s p t q) fun yes =>
+    yes = true ↔
+      Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
+        { first := RustPilot.bytes p, second := RustPilot.bytes q }
+'Compact.Pair.claim_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Pair.mixed' depends on axioms: [propext, Classical.choice, Quot.sound]

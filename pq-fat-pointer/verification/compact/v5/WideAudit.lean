@@ -79,3 +79,24 @@ open Compact Compact.Portable
 #check FlatProtocol.candidate_perfect_iff
 #print axioms CallerCheck.mixed
 #print axioms FlatTrace.unique_iff
+
+#print Compact.Pair.Public
+#print Compact.Pair.Children
+#print Compact.Pair.Child
+#print Compact.Pair.Relation
+#print Compact.Pair.Claim
+#print Compact.Pair.Opening.Valid
+#check Compact.Pair.check_iff
+#check Compact.Pair.lengths
+#check Compact.Pair.ordered
+#check Compact.Pair.same_statement_twice
+#check Compact.Pair.child_admission
+#check Compact.Pair.both_admitted
+#check Compact.Pair.child_opening
+#check Compact.Pair.Opening.serializable
+#check Compact.Pair.normalized
+#check Compact.Pair.claim_iff
+#check Compact.Pair.translated
+#check Compact.Pair.mixed
+#print axioms Compact.Pair.claim_iff
+#print axioms Compact.Pair.mixed

@@ -155,6 +155,24 @@ fn flat_and_parent_consume_the_exact_submitted_bytes() {
     let (b, q) = v5::prove(&second, None).unwrap();
     let (aw, bw) = (wire::encode(&a), wire::encode(&b));
     assert_ne!(a.roster, b.roster);
+    let check = |x: &[u8], y: &[u8], z: &[u8], w: &[u8]| {
+        compact::check_children::<v5::Native>(5, 1, &[1, 1, 0, 0], x, y, z, w)
+    };
+    assert!(check(&aw, &p, &bw, &q));
+    assert!(check(&bw, &q, &aw, &p));
+    assert!(check(&aw, &p, &aw, &p));
+    assert!(!check(&aw, &q, &bw, &p));
+    assert!(!check(&aw, &p, &bw, &q[1..]));
+    assert!(!check(&aw, &p[..p.len() - 1], &bw, &q));
+    assert!(!compact::check_children::<v5::Native>(
+        4,
+        1,
+        &[1, 1, 0, 0],
+        &aw,
+        &p,
+        &bw,
+        &q
+    ));
     assert!(v5::verify_for(&aw, true, &aw, &p));
     assert!(!v5::verify_for(&bw, false, &aw, &p));
     let mut expected = aw;

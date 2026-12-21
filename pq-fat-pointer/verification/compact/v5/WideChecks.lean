@@ -1,6 +1,6 @@
 module
 
-public import CompactCaller
+public import FullPair
 public import Blake3Application
 public import FlatPublicView
 

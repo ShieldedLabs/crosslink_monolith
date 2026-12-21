@@ -488,4 +488,21 @@ def verify_for
     else ok false
   else ok false
 
+/-- [rust_roster::check_children]:
+    Source: 'src/lib.rs', lines 253:0-264:1
+    Visibility: public -/
+def check_children
+  {K : Type _} {Clause0_Tape : Type _} (KernelInst : Kernel K Clause0_Tape)
+  (version : Std.Usize) (profile : Std.Usize) (parameters : Slice Std.U8)
+  (first_statement : Slice Std.U8) (first_child : Slice Std.U8)
+  (second_statement : Slice Std.U8) (second_child : Slice Std.U8) :
+  Result Bool
+  := do
+  let b ←
+    verify KernelInst version profile parameters first_statement first_child
+  if b
+  then
+    verify KernelInst version profile parameters second_statement second_child
+  else ok false
+
 end RustRoster
