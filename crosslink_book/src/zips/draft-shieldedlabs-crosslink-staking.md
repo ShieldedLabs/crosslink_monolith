@@ -1295,8 +1295,6 @@ TODO: The wallet adds a staking action to ZIP 317's logical actions outside the 
 
 TODO: A staking action accepts a bare 64-character finalizer key in place of a signed `zfinv1` address in some node inputs; the rule that only signed addresses are valid is not enforced everywhere (GitHub issue #440).
 
-TODO: A slash fork burns bonds only, not the lockbox of a terminated finalizer, and a conversion of that lockbox is valid (GitHub issue #297).
-
 # Open issues
 
 TODO: How does a wallet that is not running withdraw a bond, or send a staking action meant for a staking day, without a person present and without relying on the operating system to wake it?

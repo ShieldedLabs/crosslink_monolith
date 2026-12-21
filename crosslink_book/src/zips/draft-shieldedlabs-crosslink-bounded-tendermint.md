@@ -452,10 +452,12 @@ expiry of the prevote timer, precommit nil.
 **10. Next round.** When the precommit timer has expired and a quorum of any precommits is counted,
 start round $r + 1$; the quorum is its round-skip certificate.
 
-**11. Round synchronisation.** Let $t_i$ be the highest round among the validly signed round entry
-votes, prevotes and precommits of height $h$ held from $F_i$, $F_i$ not the finalizer itself. If
-some $r' > r$ has $\mathsf{witness}(\{i : t_i \ge r'\})$, start the greatest such $r'$ at once, in
-any step; those votes are its round-jump certificate.
+**11. Round synchronisation.** For each ordinary frame received at height $h$, let $t_i$ be the
+highest round among the validly signed round entry votes, prevotes and precommits in that frame
+from $F_i$, excluding the receiving finalizer itself. If some $r' > r$ has
+$\mathsf{witness}(\{i : t_i \ge r'\})$, start the greatest such $r'$ at once, in any step. The
+votes in that frame form its round-jump certificate. Votes received in separate frames need not be
+combined for this rule.
 
 **12. Decision.** See [Decisions](#decisions). It applies in any step and round.
 
@@ -710,8 +712,6 @@ TODO: Name the network upgrade and its ZIP.
 TODO: Link the reference implementation.
 
 TODO: The post-quantum hot keys, and the encoding of messages under them, are not implemented as specified.
-
-TODO: Rule 11 acts only on votes that arrive together in one message, such as a round-jump certificate, not on votes gathered across messages.
 
 TODO: A re-proposal that cannot be accepted yet is voted nil before its prevote certificate arrives.
 
