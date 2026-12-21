@@ -810,14 +810,14 @@ pub fn cold_salt_path_for_seed(seed: &std::path::Path) -> std::path::PathBuf {
 pub struct NodeFinalizerKeys {
     /// What D28 signs with: the identity's hot keys, by version.
     pub hot_keys: tenderlink::d28::HotKeys,
-    /// What certifies the hot keys: the BLINCS cold key.
-    pub cold_key: Arc<zcash_primitives::bft::scheme::ColdSecretKey>,
+    /// What certifies the hot keys: the custody of the BLINCS cold key, which signs requests
+    /// ([`NodeFinalizerKeys::prepare_hot_key_certificate`]) with its salt state file
+    /// re-initialised before each signature. Another custody can sign them instead.
+    pub cold_signer: Arc<zcash_primitives::bft::cold_sign::SeedColdSigner>,
     /// The identity on `chain_id`, with the cold key's hash and the intent secret it commits to.
     pub cold_identity: zcash_primitives::bft::identity::ColdIdentity,
     /// The genesis block hash of the chain the identity is on, which certificates name.
     pub chain_id: [u8; 32],
-    /// The cold key's salt state file, re-initialised before each signature.
-    pub cold_salt: std::path::PathBuf,
 }
 
 impl NodeFinalizerKeys {
@@ -855,7 +855,7 @@ impl NodeFinalizerKeys {
         hot_scheme: zcash_primitives::bft::scheme::Scheme,
         intent_counter: Option<u64>,
     ) -> NodeFinalizerKeys {
-        use zcash_primitives::bft::{hot_key, identity::ColdIdentity};
+        use zcash_primitives::bft::{cold_sign::SeedColdSigner, hot_key, identity::ColdIdentity};
         let cold_seed = hot_key::node_cold_seed(secret);
         let taken = intent_counter
             .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter));
@@ -867,12 +867,13 @@ impl NodeFinalizerKeys {
                 "the configured intent counter's candidate fails the stamp on this chain, so the node ground its own"),
             (None, _) => tracing::info!(name: "finalizer.intent_counter", taken = false, counter = cold_identity.intent_counter),
         }
+        let cold_signer = SeedColdSigner::with_key(cold_seed, cold_key, cold_salt);
+        assert!(cold_signer.knows_identity(chain_id, cold_identity), "the identity was derived from this cold seed");
         NodeFinalizerKeys {
             hot_keys: tenderlink::d28::HotKeys::derived(cold_identity.identity, hot_scheme, hot_key::node_hot_key_seed(secret), 0),
-            cold_key: Arc::new(cold_key),
+            cold_signer: Arc::new(cold_signer),
             cold_identity,
             chain_id,
-            cold_salt,
         }
     }
 
@@ -880,20 +881,47 @@ impl NodeFinalizerKeys {
         PubKeyID(self.hot_keys.identity())
     }
 
-    /// The certificate for this node's hot key of `key_version` on its chain. Signing it changes
-    /// nothing the node signs with: the key co-signs once a decided BFT block carries the
-    /// certificate's PoW block (`publish_decided_hot_keys`), and signs once a roster names it.
-    pub fn certify(&self, key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+    /// The request for the certificate of this node's hot key of `key_version` on its chain,
+    /// for the cold key's custody to sign, wherever it is kept.
+    pub fn prepare_hot_key_certificate(&self, key_version: u64) -> Result<zcash_primitives::bft::cold_sign::ColdSignRequest, String> {
+        use zcash_primitives::bft::{cold_sign::{ColdSignRequest, ColdSigner}, hot_key::UnsignedHotKeyCertificate};
         let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
-        zcash_primitives::bft::hot_key::HotKeyCertificate::sign(
-            self.chain_id,
+        Ok(ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
+            chain_id: self.chain_id,
             key_version,
             hot_key,
-            &self.cold_key,
-            self.cold_identity.intent_commitment,
-            &self.cold_salt,
-        )
-        .map_err(|error| format!("the cold key did not sign: {error:?}"))
+            cold_key: self.cold_signer.cold_key(),
+            intent_commitment: self.cold_identity.intent_commitment,
+        }))
+    }
+
+    /// The certificate `response` completes for `request`, if the response answers it and the
+    /// certificate passes the checks consensus makes on its own and speaks for this node's
+    /// identity. Taking it changes nothing the node signs with: the key co-signs once a decided BFT
+    /// block carries the certificate's PoW block (`publish_decided_hot_keys`), and signs once a
+    /// roster names it.
+    pub fn submit_cold_signed(
+        &self,
+        request: &zcash_primitives::bft::cold_sign::ColdSignRequest,
+        response: &zcash_primitives::bft::cold_sign::ColdSignResponse,
+    ) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        use zcash_primitives::bft::cold_sign::ColdSigned;
+        let ColdSigned::HotKeyCertificate(certificate) = request.complete(response).map_err(|error| error.to_string())?;
+        certificate.check(&self.chain_id).map_err(|error| format!("the certificate is refused: {error}"))?;
+        if certificate.identity() != self.identity().0 {
+            return Err(format!("the certificate speaks for {}, not this node's {}", PubKeyID(certificate.identity()), self.identity()));
+        }
+        Ok(certificate)
+    }
+
+    /// The certificate for this node's hot key of `key_version`, signed by the node's own cold key
+    /// (PoC shortcut S5): [`NodeFinalizerKeys::prepare_hot_key_certificate`], the cold signer, then
+    /// [`NodeFinalizerKeys::submit_cold_signed`].
+    pub fn certify(&self, key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
+        use zcash_primitives::bft::cold_sign::ColdSigner;
+        let request = self.prepare_hot_key_certificate(key_version)?;
+        let response = self.cold_signer.sign_request(&request).map_err(|error| error.to_string())?;
+        self.submit_cold_signed(&request, &response)
     }
 }
 
@@ -4078,7 +4106,7 @@ mod tests {
         assert_eq!(hot_key::NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519);
         for scheme in [Scheme::MlDsa44Ed25519, Scheme::Ed25519] {
             let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), scheme, None);
-            let derived = identity::ColdIdentity::derive(&hot_key::node_cold_seed(&SECRET), &CHAIN, &keys.cold_key.public_key());
+            let derived = identity::ColdIdentity::derive(&hot_key::node_cold_seed(&SECRET), &CHAIN, &keys.cold_signer.key().public_key());
             assert_eq!((keys.cold_identity, keys.identity()), (derived, PubKeyID(derived.identity)), "{scheme:?}");
             // A kept counter gives the same keys; a wrong one is ground again.
             for counter in [derived.intent_counter, derived.intent_counter + 1] {

@@ -140,6 +140,9 @@ fn client_messages_roundtrip() {
         ClientMsg::Control(ControlCmd::ExportChainPrefix),
         ClientMsg::Control(ControlCmd::FinalizerPubKey),
         ClientMsg::Control(ControlCmd::SignFinalizerRewardConversion { bond_key: h(5), amount_zats: 12345 }),
+        ClientMsg::Control(ControlCmd::PrepareHotKeyCertificate { key_version: 3 }),
+        ClientMsg::Control(ControlCmd::SignColdRequestWithNodeKey(vec![1; 2800])),
+        ClientMsg::Control(ControlCmd::SubmitColdSigned(vec![2; 6739])),
     ];
     for (i, msg) in msgs.into_iter().enumerate() {
         let m = ToNode { id: i as u64 + 1, msg };
@@ -162,6 +165,9 @@ fn node_messages_roundtrip() {
         ControlResult::ChainPrefix(vec![9; 1000]),
         ControlResult::FinalizerPubKey(PubKeyID(h(1))),
         ControlResult::FinalizerRewardConversionSignature { finalizer: PubKeyID(h(2)), signature: vec![3; 2485] },
+        ControlResult::HotKeyCertificate(vec![4; 8124]),
+        ControlResult::ColdSignRequest(vec![5; 2800]),
+        ControlResult::ColdSignResponse(vec![6; 6739]),
         ControlResult::Unauthorized,
         ControlResult::Failed("no".into()),
     ];

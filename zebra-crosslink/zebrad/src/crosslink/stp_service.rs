@@ -284,6 +284,7 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
         discovery: setup.discovery,
         finalizer_key: setup.finalizer_key,
         latest_chain_tip: setup.latest_chain_tip,
+        cold_requests: std::sync::Mutex::new(Vec::new()),
     });
     let service_thread = {
         let stop = stop.clone();
@@ -377,7 +378,14 @@ struct Shared {
     discovery: Discovery,
     finalizer_key: Option<FinalizerKey>,
     latest_chain_tip: zebra_state::LatestChainTip,
+    /// The cold sign requests this node prepared and has not had answered, newest last, at most
+    /// [MAX_PENDING_COLD_REQUESTS]: a response names its request only by digest. A restart forgets
+    /// them, and preparing again makes the same request, which the same response answers.
+    cold_requests: std::sync::Mutex<Vec<zcash_primitives::bft::cold_sign::ColdSignRequest>>,
 }
+
+/// How many prepared cold sign requests a node keeps unanswered; the oldest goes first.
+const MAX_PENDING_COLD_REQUESTS: usize = 16;
 
 /// The visualizer subscription messages of one peer not yet taken by its worker. Each says
 /// what the peer wants now, so only the newest of a kind matters.
@@ -778,27 +786,72 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             }
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
-        ControlCmd::SignHotKeyCertificate { key_version } => match &shared.finalizer_key {
-            // The cold key signs off the async worker, as every node signature is: it derives the
-            // hybrid hot key it certifies, then signs.
+        ControlCmd::PrepareHotKeyCertificate { key_version } => match &shared.finalizer_key {
+            // Off the async worker: preparing derives the hybrid hot key it certifies.
             Some(key) => match {
                 let keys = key.keys.clone();
-                tokio::task::spawn_blocking(move || keys.certify(key_version))
+                tokio::task::spawn_blocking(move || keys.prepare_hot_key_certificate(key_version))
                     .await
-                    .unwrap_or_else(|error| Err(format!("signing the certificate stopped: {error}")))
+                    .unwrap_or_else(|error| Err(format!("preparing the certificate stopped: {error}")))
             } {
-                Ok(certificate) => {
-                    tracing::info!(
-                        name: "finalizer.hot_key_certificate",
-                        identity = %key.keys.identity(),
-                        key_version,
-                        scheme = ?certificate.hot_key.scheme(),
-                        "signed a hot-key certificate; this node co-signs with that key once the certificate is in its best chain, until its roster names it",
-                    );
-                    ControlResult::HotKeyCertificate(certificate.to_bytes())
+                Ok(request) => {
+                    let bytes = request.to_bytes();
+                    let mut pending = shared.cold_requests.lock().unwrap();
+                    pending.retain(|held| *held != request);
+                    pending.push(request);
+                    if pending.len() > MAX_PENDING_COLD_REQUESTS {
+                        pending.remove(0);
+                    }
+                    ControlResult::ColdSignRequest(bytes)
                 }
                 Err(error) => ControlResult::Failed(error),
             },
+            None => ControlResult::Failed("this node has no finalizer key".to_owned()),
+        },
+        ControlCmd::SignColdRequestWithNodeKey(bytes) => match &shared.finalizer_key {
+            // The node's own cold key (PoC shortcut S5) signs off the async worker, as every node
+            // signature is, after the same checks any custody makes.
+            Some(key) => {
+                use zcash_primitives::bft::cold_sign::{ColdSignRequest, ColdSigner};
+                let Some(request) = ColdSignRequest::from_bytes(&bytes) else {
+                    return ControlResult::Failed("the cold sign request does not parse".to_owned());
+                };
+                let signer = key.keys.cold_signer.clone();
+                match tokio::task::spawn_blocking(move || signer.sign_request(&request).map_err(|error| error.to_string())).await {
+                    Ok(Ok(response)) => ControlResult::ColdSignResponse(response.to_bytes()),
+                    Ok(Err(error)) => ControlResult::Failed(error),
+                    Err(error) => ControlResult::Failed(format!("signing the request stopped: {error}")),
+                }
+            }
+            None => ControlResult::Failed("this node has no finalizer key".to_owned()),
+        },
+        ControlCmd::SubmitColdSigned(bytes) => match &shared.finalizer_key {
+            Some(key) => {
+                let Some(response) = zcash_primitives::bft::cold_sign::ColdSignResponse::from_bytes(&bytes) else {
+                    return ControlResult::Failed("the cold sign response does not parse".to_owned());
+                };
+                let request = shared.cold_requests.lock().unwrap().iter().find(|held| held.digest() == response.request_digest).cloned();
+                let Some(request) = request else {
+                    return ControlResult::Failed(format!(
+                        "this node prepared no request {} (or forgot it, on a restart): prepare it again",
+                        hex::encode(response.request_digest)
+                    ));
+                };
+                match key.keys.submit_cold_signed(&request, &response) {
+                    Ok(certificate) => {
+                        shared.cold_requests.lock().unwrap().retain(|held| *held != request);
+                        tracing::info!(
+                            name: "finalizer.hot_key_certificate",
+                            identity = %key.keys.identity(),
+                            key_version = certificate.key_version,
+                            scheme = ?certificate.hot_key.scheme(),
+                            "took a cold-signed hot-key certificate; this node co-signs with that key once the certificate is in its best chain, until its roster names it",
+                        );
+                        ControlResult::HotKeyCertificate(certificate.to_bytes())
+                    }
+                    Err(error) => ControlResult::Failed(error),
+                }
+            }
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
     }

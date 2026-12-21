@@ -174,7 +174,7 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
     if let Some((_, held)) = CERTIFICATES.lock().unwrap().iter().find(|(held, _)| *held == key) {
         return held.clone();
     }
-    let cold_key = keys.cold_key.public_key();
+    let cold_key = keys.cold_signer.key().public_key();
     let wanted = |held: &zcash_primitives::bft::hot_key::HotKeyCertificate| {
         held.chain_id == keys.chain_id
             && held.key_version == key_version
@@ -199,7 +199,7 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
     };
     let kept = std::fs::read(&path).ok().and_then(|bytes| zcash_primitives::bft::hot_key::HotKeyCertificate::from_bytes(&bytes)).filter(wanted);
     let certificate = kept.unwrap_or_else(|| {
-        let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, &keys.cold_key, keys.cold_identity.intent_commitment);
+        let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, keys.cold_signer.key(), keys.cold_identity.intent_commitment);
         keep_test_file(&path, &certificate.to_bytes());
         certificate
     });

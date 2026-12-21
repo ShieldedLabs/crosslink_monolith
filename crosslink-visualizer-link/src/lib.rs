@@ -192,11 +192,19 @@ pub enum ControlCmd {
         bond_key: [u8; 32],
         amount_zats: u64,
     },
-    /// Sign the certificate for the node's hot key of `key_version` with its cold key (PoC
-    /// shortcut S5: the cold key lives on the node); answered by
-    /// [ControlResult::HotKeyCertificate]. The node co-signs with that key once the certificate
-    /// is in its best chain, while the roster names an older one.
-    SignHotKeyCertificate { key_version: u64 },
+    /// Prepare the request for the certificate of the node's hot key of `key_version`, for the
+    /// cold key's custody to sign; answered by [ControlResult::ColdSignRequest]. The node keeps
+    /// the request for [ControlCmd::SubmitColdSigned].
+    PrepareHotKeyCertificate { key_version: u64 },
+    /// Sign a cold sign request's bytes with the node's own cold key (PoC shortcut S5: the cold
+    /// key lives on the node), after the checks any custody makes; answered by
+    /// [ControlResult::ColdSignResponse].
+    SignColdRequestWithNodeKey(Vec<u8>),
+    /// Complete a request the node prepared with a cold sign response's bytes, from whichever
+    /// custody signed it; answered by [ControlResult::HotKeyCertificate]. The node co-signs with
+    /// the certified key once the certificate is in its best chain, while the roster names an
+    /// older one.
+    SubmitColdSigned(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +221,10 @@ pub enum ControlResult {
     },
     /// A hot-key certificate's bytes (`zcash_primitives::bft::hot_key::HotKeyCertificate`).
     HotKeyCertificate(Vec<u8>),
+    /// A cold sign request's bytes (`zcash_primitives::bft::cold_sign::ColdSignRequest`).
+    ColdSignRequest(Vec<u8>),
+    /// A cold sign response's bytes (`zcash_primitives::bft::cold_sign::ColdSignResponse`).
+    ColdSignResponse(Vec<u8>),
     /// The client may not make control calls.
     Unauthorized,
     Failed(String),

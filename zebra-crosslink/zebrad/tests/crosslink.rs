@@ -7939,6 +7939,64 @@ fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
     hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongChain, true);
 }
 
+/// A finalizer's node prepares the request for its hot key of version 2
+/// (`NodeFinalizerKeys::prepare_hot_key_certificate`); a custody holding only the cold seed signs
+/// it, as the offline signer does; the node completes it (`submit_cold_signed`), and a PoW block
+/// publishes the certificate, which is accepted. In the scene that is not the control, the custody
+/// answers the request for version 3 instead: the node refuses that response for this request, and
+/// the certificate those parts and that signature make is refused by consensus.
+fn cold_sign_request_scene(name: &'static str, control: bool) {
+    use zcash_primitives::bft::cold_sign::{ColdSignKind, ColdSigner, SeedColdSigner};
+    set_test_name(name);
+    const SEED: &[u8] = b"cold-sign finalizer";
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let chain_id = network.genesis_hash().0;
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
+    tf.push_instr_load_pow(&gen.tip, 0);
+
+    let keys = test_finalizer_keys_on(SEED, chain_id);
+    let custody = SeedColdSigner::new(
+        zcash_primitives::bft::hot_key::node_cold_seed(&test_finalizer_secret(SEED)),
+        std::env::temp_dir().join("crosslink-test-blincs.salt"),
+    );
+    assert!(custody.knows_identity(chain_id, keys.cold_identity), "the custody holds the fixture's cold seed");
+    let request = keys.prepare_hot_key_certificate(2).unwrap();
+    let certificate = if control {
+        let response = custody.sign_request(&request).unwrap();
+        keys.submit_cold_signed(&request, &response).unwrap()
+    } else {
+        let other = custody.sign_request(&keys.prepare_hot_key_certificate(3).unwrap()).unwrap();
+        assert!(keys.submit_cold_signed(&request, &other).is_err(), "the node takes a response only for its request");
+        let ColdSignKind::HotKeyCertificate(unsigned) = request.kind.clone();
+        unsigned.assemble(other.sig)
+    };
+
+    let block = gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), certificate)]);
+    if control {
+        tf.push_instr_load_pow(&block, 0);
+        tf.push_instr_expect_pow_chain_length(3, 0);
+    } else {
+        tf.push_instr_load_pow(&block, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("its cold signature does not verify", 0);
+        tf.push_instr_expect_pow_chain_length(2, 0);
+    }
+    tf.push_instr_expect_node_alive(0);
+
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_hot_key_certificate_answering_another_cold_sign_request_is_refused() {
+    cold_sign_request_scene(function_name!(), false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_answering_another_cold_sign_request_is_refused_control() {
+    cold_sign_request_scene(function_name!(), true);
+}
+
 /// The fixture finalizer named `seed`'s hot key of `key_version`, which signs as its
 /// `test_finalizer_keys` hot keys do.
 fn fixture_hot_secret(seed: &[u8], key_version: u32) -> zcash_primitives::bft::scheme::SecretKey {
@@ -8085,7 +8143,7 @@ fn hot_key_rotation_scene(name: &'static str, control: bool) {
             chain_id,
             1,
             hot_public.clone(),
-            &keys.cold_key,
+            keys.cold_signer.key(),
             keys.cold_identity.intent_commitment,
         );
         vec![hot_key_tx(upgrade, certificate)]

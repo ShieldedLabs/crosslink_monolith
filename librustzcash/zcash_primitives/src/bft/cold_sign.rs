@@ -448,6 +448,11 @@ impl SeedColdSigner {
         SeedColdSigner { cold_seed, key, salt, identities: Mutex::new(Vec::new()) }
     }
 
+    /// The cold key, for a caller that signs with it in another way (tests' fixed randomness).
+    pub fn key(&self) -> &ColdSecretKey {
+        &self.key
+    }
+
     /// The signer's identity on the chain `chain_id`, derived the first time it is asked for
     /// (grinding its intent secret, about a fifth of a second) unless [`SeedColdSigner::knows_identity`]
     /// was given it.
