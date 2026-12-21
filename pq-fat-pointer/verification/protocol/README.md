@@ -6,7 +6,9 @@
 
 Start with [the nine review questions](REVIEW.md), the [elaborated theorems](declarations.txt) and the [Lean source](FlatProtocol.lean). The candidate instantiates [the same M2 contract](../../formal/FlatContract.lean#L63-L89) for both future implementations. The formal decision takes a statement and certificate. Only the mathematical prover receives signatures.
 
-Read the [feasibility study](feasibility/README.md) for the kernel-checked sampling and size results, the strict extraction obligation on forwarded proofs and the proposed next decision.
+**M3-07 decision, 2026-12-21.** Retain 17-bit grinding. The project owner deferred the direct sampling prototype proposed in the [feasibility study](feasibility/README.md) to extremely low priority. Perfect completeness remains required. The [sampling theorem](feasibility/FlatFeasibility.lean#L173-L180) identifies exactly when the step fails. We still need to prove that a passing nonce exists at every reachable honest search.
+
+**Next review · M3-08.** Specify the extractor’s access and resource budget in the [relay example](#review-example--a-relay-without-signatures).
 
 ## Two issues to settle before adoption
 
@@ -14,6 +16,17 @@ Read the [feasibility study](feasibility/README.md) for the kernel-checked sampl
 2. **Strict knowledge, including copies.** A forwarded certificate can arrive without the original signing data. The extractor's allowed access to earlier proving calls, their witnesses, prior certificates and auxiliary information needs precise semantics in each model. Require a justified extractor for the full approved experiment, including prior proofs supplied as advice. The current argument supplies none. Treat this as a feasibility gate for the entire succinct design. The issued-only exception remains unapproved.
 
 The statement comes from the caller. The chain supplies the authoritative roster commitment and size for the vote. Selection rules on chain, signer intent, key compromise and consensus outcomes remain outside the proof. The aggregator can choose the final bitmap. The [accepted requirements](../profiles/SUITES.md) cover both classical adversaries and quantum adversaries with coherent access to public hashes. The long-term 160-bit target is a planning goal. No numerical security claim or migration to SLINCS-160 is included here.
+
+## Review example · A relay without signatures
+
+Alice aggregates 1,024 signatures. Bob receives the public statement and the resulting certificate and forwards both unchanged. Bob and the recipient need no signatures. Under the approved strict requirement, the security argument must still account for a valid roster and a signature for every marked position.
+
+| When the proof was created | What the argument needs to establish |
+| --- | --- |
+| During the experiment | Specify what the extractor may observe at issuance. Justify any extraction at that time and charge for the work and any retained state used for a later copy. |
+| Before the experiment | Bob may start with a public certificate. Explain how the guarantee holds with the information actually available. A record of the public bytes supplies no private witness. |
+
+[`forwarded` and `combine`](feasibility/README.md#m3-08--what-if-a-relay-only-has-the-certificate) show what strict extraction implies and how separate bounds could be combined. They leave the extractor itself open. In each of the classical and quantum models, the same extractor for Bob’s program must cover both cases within its specified budget. Any change to these requirements needs review before M4.
 
 ## Decision on the components
 
