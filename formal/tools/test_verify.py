@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import verify
 
@@ -17,7 +18,7 @@ class CorrespondenceTests(unittest.TestCase):
         (root / "Replay.tla").write_text("EXTENDS Claims\n")
         (root / "input.rs").write_text("fn capture() {}\n")
         self.config = root / "Replay.cfg"
-        self.config.write_text("INVARIANTS\n First\n Second\nPROPERTY Progress\n")
+        self.config.write_text("INVARIANTS\n First\n Second\n")
         self.claims = [
             dict(id="P-C01", kind="coverage", invariant="First", claim="First claim"),
             dict(id="P-C02", kind="behaviour", invariant="Second", claim="Second claim"),
@@ -43,6 +44,17 @@ class CorrespondenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     verify.review_correspondence(self.entry)
 
+    def test_temporal_properties_are_distinct_from_invariants(self):
+        self.config.write_text("INVARIANT First\nPROPERTIES\n Second\n")
+        with self.assertRaisesRegex(ValueError, "disabled .*Second.*unlisted .*Second"):
+            verify.review_correspondence(self.entry)
+        second = self.claims[1]
+        second["temporal"] = second.pop("invariant")
+        verify.review_correspondence(self.entry)
+        self.config.write_text("INVARIANT First\n\\* PROPERTY Second\n")
+        with self.assertRaisesRegex(ValueError, "disabled .*Second"):
+            verify.review_correspondence(self.entry)
+
     def test_missing_statement(self):
         self.spec.write_text("First == TRUE\n(*\nSecond == FALSE\n*)\n")
         with self.assertRaisesRegex(ValueError, "missing statements.*Second"):
@@ -63,7 +75,121 @@ class CorrespondenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing function"):
             verify.review_correspondence(self.entry)
 
+    def test_ambiguous_function_link(self):
+        self.entry["artifacts"]["Input"].write_text("fn capture() {}\nfn capture() {}\n")
+        with self.assertRaisesRegex(ValueError, "ambiguous definition"):
+            verify.review_correspondence(self.entry)
+
     def test_manual_claim_needs_evidence(self):
         self.claims[-1]["inspect"] = []
         with self.assertRaisesRegex(ValueError, "manual review"):
             verify.review_correspondence(self.entry)
+
+
+class FinalityTests(unittest.TestCase):
+    def setUp(self):
+        db = verify.tomllib.loads((verify.ROOT / "formal/properties.toml").read_text())
+        self.assumptions = db["assumption"]
+        self.entries = {p["rule"]["id"]: p for p in db["property"] if "rule" in p}
+
+    def test_review_order(self):
+        properties = verify.registry()
+        ordered = [p["rule"]["id"] for p in verify.rule_order(properties)]
+        self.assertEqual(set(ordered), {"F1", "F2", "L1", "L2", "L3", "B1", "B2", "B3", "B4",
+                                       "R1", "L4", "C1", "C2", "C3", "C4", "S1", "S2",
+                                       "Votes", *(f"TL{i}" for i in range(13))})
+        self.assertEqual(properties["TL-L001"]["depends_on"], ["TL11", "TL10"])
+        for rule, entry in self.entries.items():
+            for dep in entry["rule"]["depends_on"]:
+                self.assertLess(ordered.index(dep), ordered.index(rule))
+        f2 = properties["FC-S002"]
+        self.assertIn(self.assumptions["IncumbentOnTie"], f2["assumptions"])
+        self.assertEqual(set(f2["human_review"]["lines"]), {"Contains", "BestChain"})
+
+    def test_generated_reports_are_ignored(self):
+        reports = {f"formal/reports/{key}.json" for key in verify.registry()}
+        ignored = verify.version("git", "check-ignore", "--", *sorted(reports))
+        self.assertEqual(reports, set(ignored.splitlines()))
+
+    def test_storage_suites(self):
+        props = verify.registry()
+        for key, names in [
+            ("P-026", {"AuthorizedCalls", "ConsistentSignatures", "RecoveredImage",
+                       "DurablePublications", "RetiredVotes"}),
+            ("P-066", {"RestoredCheckpoint"}),
+            ("P-067", {"ValidatedImages"}),
+            ("P-068", {"TerminalErrors"}),
+            ("P-072", {"AllocationResults", "RetainedReferences"}),
+        ]:
+            writer = props[key]["correspondence"]["writer"]
+            self.assertEqual({c["invariant"] for c in writer["claims"]}, names)
+            self.assertEqual([t for t, _, _ in verify.TENDERLINK[key]], ["fast", "medium", "extensive"])
+            for tier in ("fast", "medium", "extensive", "all"):
+                self.assertEqual(verify.needs_cargo(tier, key), tier != "fast")
+                self.assertFalse(verify.needs_lean(tier, key))
+
+    def test_proof_tools_by_tier(self):
+        for tier in ("fast", "medium", "extensive", "all"):
+            self.assertEqual(verify.needs_lean(tier, "TL-A001"), tier in ("extensive", "all"))
+            self.assertEqual(verify.needs_cargo(tier, "TL-A001"), tier != "fast")
+            self.assertFalse(verify.needs_lean(tier, "TL-S004"))
+        self.assertEqual(len(verify.references("theorem x : P := by\n  decide\n", "x")), 1)
+
+    def test_bft_dependencies(self):
+        derived = self.entries["B2"]["rule"]
+        self.assertEqual(derived["kind"], "derived_invariant")
+        self.assertEqual(set(derived["depends_on"]), {"B1", "L3", "L1", "B4", "C4"})
+        self.assertIn("LinearDecisions", derived["assumes"])
+        self.assertEqual(set(self.entries["L4"]["rule"]["depends_on"]), {"C1", "C4", "L1"})
+        self.assertEqual(self.entries["C2"]["rule"]["depends_on"], ["L1"])
+        self.assertEqual(set(self.entries["C3"]["rule"]["depends_on"]), {"L1", "L3"})
+        for name in ("C1", "C2", "C3", "C4"):
+            self.assertNotIn("LinearDecisions", self.entries[name]["rule"]["assumes"])
+        for name in ("B3", "L1"):
+            self.assertIn("B4", self.entries[name]["rule"]["depends_on"])
+        for name in ("B3", "B4", "L1"):
+            review = self.entries[name]["human_review"]
+            self.assertIn("CanFollowBFT", review["definitions"])
+            self.assertEqual(review["spec"], self.entries["B1"]["human_review"]["spec"])
+
+    def test_missing_and_circular_dependencies(self):
+        deps = self.entries["F2"]["rule"]["depends_on"]
+        deps.append("Missing")
+        with self.assertRaisesRegex(ValueError, "unknown rule dependencies"):
+            verify.rule_order(self.entries)
+        deps[0] = "F1"
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            verify.rule_order(self.entries)
+
+    def test_unknown_premise(self):
+        self.assumptions.pop("DurableSync")
+        with self.assertRaisesRegex(ValueError, "unknown assumption: DurableSync"):
+            verify.review_rule(self.entries["L2"], self.assumptions)
+
+    def test_hidden_shared_definition(self):
+        for name, operator in (("L1", "Contains"), ("TL4", "Certificate")):
+            with self.subTest(rule=name):
+                entry = self.entries[name]
+                entry["human_review"]["definitions"].remove(operator)
+                with self.assertRaisesRegex(ValueError, f"expected review definitions.*{operator}"):
+                    verify.review_rule(entry, self.assumptions)
+
+    def test_adapters_must_call_both_storage_predicates(self):
+        for group, name in [("model", "L2"), ("writer", "ObservedL2")]:
+            with self.subTest(group=group), TemporaryDirectory() as tmp:
+                adapter = Path(tmp) / "Adapter.tla"
+                adapter.write_text(
+                    f"EXTENDS Finality\n{name} == StoredBeforeReport(a,b)\n"
+                    "\\* KeptAcrossRestart(a,b)\nOther == KeptAcrossRestart(a,b)\n"
+                )
+                entry = self.entries["L2"]
+                real = verify.property_file
+
+                def resolve(prop, file):
+                    if file == prop["correspondence"][group]["model"]:
+                        return adapter
+                    return real(prop, file)
+
+                with patch.object(verify, "property_file", resolve):
+                    with self.assertRaisesRegex(ValueError, f"{name} must call KeptAcrossRestart"):
+                        verify.review_rule(entry, self.assumptions)

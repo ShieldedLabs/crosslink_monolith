@@ -1994,6 +1994,40 @@ pub fn wake_sync_loop_now() {
     wake_sync_thread_now();
 }
 
+/// The mining switch version at template acquisition. Never mark changes seen on
+/// this receiver. Even a quick off/on cycle must retire work from the old session.
+#[derive(Clone, Debug)]
+pub struct MiningSession(tokio::sync::watch::Receiver<bool>);
+
+impl MiningSession {
+    pub fn new(enabled: &tokio::sync::watch::Receiver<bool>) -> Self {
+        Self(enabled.clone())
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.if_current(|| ()).is_some()
+    }
+
+    /// The read guard excludes a switch change until the synchronous handoff finishes.
+    pub fn if_current<T>(&self, handoff: impl FnOnce() -> T) -> Option<T> {
+        let enabled = self.0.borrow();
+        (*enabled && !enabled.has_changed()).then(handoff)
+    }
+}
+
+#[test]
+fn mining_switch_fences_work_even_after_reenable() {
+    let (switch, mut enabled) = tokio::sync::watch::channel(true);
+    let old = MiningSession::new(&enabled);
+    assert_eq!(old.if_current(|| 1), Some(1));
+    switch.send_replace(false);
+    assert!(!old.is_current());
+    switch.send_replace(true);
+    enabled.borrow_and_update();
+    assert!(old.if_current(|| panic!("stale block submitted")).is_none());
+    assert!(MiningSession::new(&enabled).is_current());
+}
+
 /// Submit a block to new_network and wait for its verdict.
 ///
 /// Applies backpressure rather than dropping: nothing re-submits a miner's solved block, so a
@@ -2002,7 +2036,16 @@ pub async fn submit_block_to_new_network(
     block: std::sync::Arc<Block>,
     timeout: std::time::Duration,
 ) -> Result<IngestOutcome, String> {
-    submit_to_new_network(block, false, timeout).await
+    submit_to_new_network(block, false, timeout, None).await
+}
+
+/// Internal mining shares the RPC admission path, with one final check after backpressure.
+pub async fn submit_mined_block(
+    block: std::sync::Arc<Block>,
+    timeout: std::time::Duration,
+    session: &MiningSession,
+) -> Result<IngestOutcome, String> {
+    submit_to_new_network(block, false, timeout, Some(session)).await
 }
 
 /// Submit a block the caller vouches for, such as one from a chain prefix this node exported
@@ -2017,13 +2060,14 @@ pub async fn submit_trusted_block_to_new_network(
     block: std::sync::Arc<Block>,
     timeout: std::time::Duration,
 ) -> Result<IngestOutcome, String> {
-    submit_to_new_network(block, true, timeout).await
+    submit_to_new_network(block, true, timeout, None).await
 }
 
 async fn submit_to_new_network(
     block: std::sync::Arc<Block>,
     trusted: bool,
     timeout: std::time::Duration,
+    session: Option<&MiningSession>,
 ) -> Result<IngestOutcome, String> {
     let Some(tx) = BLOCK_SUBMISSION_SENDER.get() else {
         return Err("new_network is not running".to_string());
@@ -2036,7 +2080,12 @@ async fn submit_to_new_network(
     };
 
     let (reply, rx) = tokio::sync::oneshot::channel();
-    permit.send(BlockSubmission { block, reply, trusted });
+    let send = || permit.send(BlockSubmission { block, reply, trusted });
+    if let Some(session) = session {
+        session.if_current(send).ok_or("mining session ended")?;
+    } else {
+        send();
+    }
     wake_sync_thread_now();
 
     match tokio::time::timeout(timeout, rx).await {
@@ -3968,11 +4017,13 @@ pub fn sync(
                                 (height, hash),
                                 &block_writer.finalized_state.db,
                             );
+                            block_writer.trace_finality(network_trace::finality::Event::Conflict(hash));
                         }
                         drop_block!(hash, "Block at height {} is already finalized", height.0);
                         continue 'process_packets;
                     } else if read_state.known_block(parent_hash).is_none() {
                         bft::decided_missing_pow_block_needs_parent(hash, parent_hash);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(parent_hash));
                     }
                 } else if !height_is_alleged {
                     // Deferred height checks for a by-hash request (see `height_is_alleged`).
@@ -4316,15 +4367,8 @@ pub fn sync(
                 match cheap_result {
                     Err((phase, err)) => Err((phase, err, false)),
                     Ok(cheap) => {
-                        // Crosslink fat-pointer gate, mirroring the state service's version
-                        // (:CrosslinkGate in service.rs). Three-way:
-                        //   None        -> the parent's pointer or the referenced TFC is
-                        //                  not resolvable yet. Reversible, but per the agreed
-                        //                  policy we fail rather than defer: an internal retry
-                        //                  queue is unbounded in time, and the network layer
-                        //                  re-offers the block anyway.
-                        //   Some(false) -> permanently invalid.
-                        //   Some(true)  -> proceed.
+                        // Hold unresolved pointers for retry. Only a permanent rejection
+                        // drops the block and its descendants.
                         let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
                         let parent_fat_pointer = read_state
                             .any_chain_block_header(parent_hash.into())
@@ -4346,20 +4390,18 @@ pub fn sync(
                             (None, format!("parent header {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
                         };
 
-                        // @Todo: this rejects on the REVERSIBLE answer, which costs re-downloads.
-                        //
-                        // `None` means "not resolvable yet" and is explicitly documented as
-                        // reversible; `Some(false)` is permanent. We currently fail on both.
-                        // Measured on a fresh sync to height 62: 108 rejections across 20
-                        // distinct blocks -- ~5.4 network re-downloads per affected block --
-                        // while every other verification phase rejected nothing at all.
-                        //
-                        // The real fix is not to re-check the gate later, but for new_network to
-                        // sync the BFT chain itself. Then it knows when each fat pointer becomes
-                        // resolvable and can submit blocks in dependency order, so the gate never
-                        // sees an unresolvable pointer and this whole class of retry disappears
-                        // by construction. Accepting the redundant traffic until then: it costs
-                        // apparent sync speed but keeps this path simple.
+                        network_trace::ancestry::record(|| {
+                            let verdict = match &gate {
+                                None => "Defer",
+                                Some(crate::CrosslinkVerdict::Reject) => "Reject",
+                                Some(crate::CrosslinkVerdict::Accept { .. }) => "Accept",
+                            };
+                            let previous = parent_fat_pointer.as_ref()
+                                .map_or_else(|| "?".to_owned(), bft::trace_pointer);
+                            let cited = bft::trace_pointer(&child_fat_pointer);
+                            format!("Gate {hash} {parent_hash} {previous} {cited} {verdict}")
+                        });
+
                         match gate {
                             // Reversible: the TFC has not arrived. Hold the block and
                             // re-check next tick rather than dropping and re-downloading it.
@@ -4596,6 +4638,7 @@ pub fn sync(
             sync_wakes.wait(loop_start + woken_tick_min, idle_until, &mut bft_runner, &read_state, &mut block_writer);
         }
     }
+    rt.block_on(bft_runner.shutdown());
     rt.block_on(block_writer.finish_backup());
     tracing::info!("NewNet: writer stopped after completing in-flight commits");
 }

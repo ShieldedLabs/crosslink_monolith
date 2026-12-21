@@ -237,6 +237,8 @@ debug = true
 
 [profile.dev.package.zebrad]
 debug = true
+# Smaller units let incremental builds reuse more code after a local edit.
+codegen-units = 64
 
 [profile.dev.package.zebra-chain]
 debug = true

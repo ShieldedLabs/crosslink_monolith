@@ -1,15 +1,35 @@
-# Directory and artifact paths start at the repository root.
-# The reviewed specification is relative to the property directory.
+# Reviewed specs and artifacts are repository-relative. Correspondence files are
+# relative to the property directory. Rule dependencies point to other ZIP rules.
+[assumption]
+ValidBatch = """
+Consecutive best-tip extensions use fixed sigma while BFT remains active. Extension and
+Linearity keep citations nondecreasing. Null pointers may occur only at the start."""
+LinearDecisions = "Decided TFCs agree and their snapshots form a single ancestry path. The genesis snapshot is the roster block for chain activation."
+BondHistory = "The capture starts at genesis and covers bond creation without withdrawals or retargeting."
+KnownConflict = "Each confirmed conflict has an observed PoW path. The database preserves a successfully written stop record."
+ValidPaths = "Valid PoW paths start at a common root. Parents precede children."
+ValidCitation = "The selected tip’s cited snapshot, when present, lies on that chain."
+ValidIncumbent = "The incumbent contains the previous fin when defined."
+CompletedUpdate = "Each observation is one completed update of one node, without an intervening crash."
+Initialized = "Local finality is already initialized."
+EligibleArrival = "Each admission presents one eligible chain. Work comparisons preserve exact sums and ties."
+IncumbentOnTie = "The model and trace adapter retain the incumbent on equal work."
+ChainActivation = "BFT starts from the PoW chain. The gap from roster height h1 to activation h2 exceeds the reorganization limit."
+AtomicMarker = "A single writer replaces one whole marker atomically. A failed write leaves the old row."
+DurableSync = "A successful synchronous write survives machine failure."
+
 [[property]]
 id = "NET-S001"
+aliases = ["P-100", "P-101", "P-102"]
 title = "Seed retry deadline"
 category = "Safety"
 origin = "Engineering requirement"
 directory = "zebra-crosslink/peer-networking/formal/seed_networking"
 requirement = """
 After detecting a disconnection, the node must send the first packet of a fresh handshake
-within 90 seconds and repeat at intervals of no more than 90 seconds until an authenticated
-connection is established in either direction."""
+within 90 seconds. Each such packet starts a new 90-second deadline for the next attempt.
+Queueing a dial or retransmitting a packet does not reset the deadline. The obligation
+ends when an authenticated connection is established in either direction."""
 assumptions = [
     "The node keeps running with a stable configured seed identity and address.",
     "Unrelated work leaves enough capacity to dial. The seed may remain silent.",
@@ -23,7 +43,7 @@ The loopback check uses receive times as approximations of send times."""
 
 # The engineer reviews the pass condition and its definitions in this one file.
 [property.human_review]
-spec = "spec/SeedDeadline.tla"
+spec = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
 statements = ["MeetsSeedDeadline"]
 definitions = ["MaxGap", "Starts", "Stops", "OnTime"]
 
@@ -104,6 +124,14 @@ claim = """
 The reference policy counts queue time even for a silent seed. Check its 89 s retry
 and 1 s dispatch bound. HungDial and SlowQueue should each violate this invariant."""
 
+[[property.correspondence.policy.claims]]
+id = "NET-S001-C12"
+kind = "behaviour"
+temporal = "Recovery"
+claim = """
+The reference model also checks eventual reconnection under TransportProgress.
+NET-S001 itself only requires timely attempts, even when the peer remains silent."""
+
 [property.correspondence.packet]
 title = "Network packet traces"
 origin = "Seed specification"
@@ -171,11 +199,7 @@ requirement = """
 Rule F1. A node must hold best and fin with fin⪯best at all times. In other
 words, whenever a node has a locally finalized block, that block must be either
 the tip of its best PoW chain or an ancestor of that tip."""
-assumptions = [
-    "One node starts with a common anchor G as its best and locally finalized block.",
-    "PoW blocks and certificates are valid. Parents arrive before children.",
-    "Each observation is a completed update. The node does not crash.",
-]
+assumptions = ["The fork model starts at anchor G with best and fin set to G."]
 proof = """
 TLC explores all parent-first arrival orders of one fixed tree under two reorganization limits.
 Both faulty models must violate F1. The medium tier checks recorded states from the Rust
@@ -185,10 +209,16 @@ Replay checks completed writer observations with a defined fin. It omits activat
 intermediate writes and missing certificates. F1 alone cannot detect a frozen tip or a rollback
 of fin along best."""
 
+[property.rule]
+id = "F1"
+kind = "invariant"
+depends_on = ["F2", "L3", "L1"]
+assumes = ["ValidPaths", "CompletedUpdate", "Initialized"]
+
 [property.human_review]
-spec = "spec/FinalizedPrefix.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["FinalizedPrefix"]
-definitions = []
+definitions = ["Contains"]
 
 [property.correspondence.model]
 title = "Fork choice model"
@@ -259,21 +289,23 @@ directory = "formal/fork_choice"
 requirement = """
 Rule F2. Determine the best chain exclusively by applying Zcash fork choice to eligible
 chains that contain the locally finalized block, if defined."""
-assumptions = [
-    "Each admission presents one eligible chain. Its parent is already known.",
-    "Both paths start at a common root. Work comparisons preserve exact sums and ties.",
-    "The model represents the current node's policy of retaining the incumbent on equal work.",
-]
+assumptions = []
 proof = """
 TLC checks each modeled arrival under two reorganization limits. Three faulty policies must
 fail. Writer replay compares the actual selected tip with the required tip after each admission."""
 limitation = """
 The check assumes a tie policy and observes block admissions only. It cannot establish that a
-BFT decision alone leaves the best tip unchanged (P-111). Replay requires a complete capture
+BFT decision alone leaves the best tip unchanged (FC-S006). Replay requires a complete capture
 from genesis. It cannot detect a valid block rejected before admission or verify difficulty."""
 
+[property.rule]
+id = "F2"
+kind = "transition"
+depends_on = []
+assumes = ["ValidPaths", "CompletedUpdate", "ValidIncumbent", "EligibleArrival", "IncumbentOnTie"]
+
 [property.human_review]
-spec = "spec/BestChain.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["BestChain"]
 definitions = ["Contains"]
 
@@ -339,26 +371,29 @@ category = "Safety"
 origin = "Trailing Finality draft ZIP"
 directory = "formal/fork_choice"
 requirement = """
-Rule L1. When the best tip changes, take the common ancestor of its cited snapshot and the block
-sigma steps behind the new tip. Set fin to that candidate if it descends from or equals fin.
-Otherwise keep fin, including when the tip stays put or has no pointer."""
-assumptions = [
-    "Local finality is already initialized. Each observation covers one completed admission.",
-    "The cited snapshot is valid and lies on the selected chain. Sigma is the confirmation depth.",
-]
+Rule L1. Unless B4 applies, when the best tip changes, take the common ancestor of its cited
+snapshot and the block sigma steps behind the new tip. Set fin to that candidate if it descends
+from or equals fin. Otherwise keep fin, including when the tip stays put or has no pointer."""
+assumptions = ["The fork-choice model and ForkChoice traces assume active BFT. BftFinality traces carry the conflict evidence."]
 proof = """
 TLC checks exact updates on the bounded tree under two reorganization limits. A frozen
-marker and an update from a losing branch must fail. Replay uses the actual selected chain,
-even when the selection violates F2."""
+marker and an update from a losing branch must fail. Replay checks the actual selected chain.
+At an irreversible conflict, the marker freezes on that admission and stays fixed on restart."""
 limitation = """
 Replay needs a genesis capture and skips initialization. It shares TFC snapshot resolution
 with the node. It does not verify certificate validity, hazard reporting, persistence or
 intermediate writes."""
 
+[property.rule]
+id = "L1"
+kind = "transition"
+depends_on = ["F2", "L3", "B4"]
+assumes = ["ValidPaths", "CompletedUpdate", "Initialized", "ValidCitation", "KnownConflict"]
+
 [property.human_review]
-spec = "spec/LocalFinality.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["LocalFinality"]
-definitions = ["Candidate"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit", "Candidate", "Contains"]
 
 [property.correspondence.model]
 title = "Local finality model"
@@ -390,8 +425,10 @@ kind = "behaviour"
 invariant = "ObservedL1"
 claim = """
 Use the snapshot of the actual selected block and recorded sigma to check the exact marker
-after each admission with a defined previous marker."""
-inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions"]
+after each admission with a defined previous marker. Replay both B4 scenarios using the
+paths and the prior conflict record, independently of the current stop flag."""
+inspect = ["State writer#handle_commit", "Fork recorder#observe", "Writer replay#transitions",
+           "State writer#trace_finality", "BFT history#participation_rows"]
 
 [[property.correspondence.writer.claims]]
 id = "FC-S003-C03"
@@ -403,6 +440,8 @@ inspect = ["Local finality#cited_snapshot", "Local finality#chain_candidate",
            "State writer#crosslink_update_fin", "State writer#trace_fork"]
 
 [property.artifacts]
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"BFT replay tests" = "formal/fork_choice/traces/test_participation.py"
 "Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
 "Guide" = "formal/fork_choice/README.md"
 "Model checks" = "formal/fork_choice/check.py"
@@ -424,11 +463,7 @@ directory = "formal/fork_choice"
 requirement = """
 Rule L2. Durably store the exact finalized block before reporting it. Recover the last
 committed height and hash on restart, even if the node stopped before reporting them."""
-assumptions = [
-    "One writer advances fin under L1. Each write atomically replaces one marker.",
-    "A successful synchronous write survives machine failure. A failed write leaves the old row.",
-    "One complete trace follows the same database across processes. The first read is the baseline.",
-]
+assumptions = ["One complete trace follows the same database across processes. The first read is the baseline."]
 proof = """
 TLC checks two advances with crashes at every modeled boundary. Five faulty policies must
 fail. Replay checks the actual cache, watch channel and startup reads in a restart scenario."""
@@ -437,8 +472,14 @@ The process-only diagnostic assumes the operating system survives. The full chec
 evidence of a durable write. A failure identifies a missing guarantee, not observed data loss.
 Neither check simulates a physical power cut, device failure or database corruption."""
 
+[property.rule]
+id = "L2"
+kind = "implementation_requirement"
+depends_on = ["L3", "L1"]
+assumes = ["AtomicMarker", "DurableSync"]
+
 [property.human_review]
-spec = "spec/DurableFinality.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["StoredBeforeReport", "KeptAcrossRestart"]
 definitions = []
 
@@ -508,10 +549,7 @@ requirement = """
 Rule L3. Before activation, fin is unset and L1 does not run. When the best chain first
 reaches height h2, set fin to its exact ancestor at height h1. Keep that marker until
 the first L1 update, even if the block at h2 changes."""
-assumptions = [
-    "BFT starts from the PoW chain. The gap from roster height h1 to activation h2 exceeds the reorganization limit.",
-    "Replay starts at genesis and covers the selected tips through activation, before a tip cites a TFC.",
-]
+assumptions = ["Replay begins at genesis and stops before a selected tip cites a TFC."]
 proof = """
 TLC explores two possible roster blocks, a replacement at h2 and an extension. Four faulty
 policies must fail. Writer replay reconstructs the roster block from recorded parents and
@@ -521,8 +559,14 @@ The trace checks visible fin. It cannot distinguish a skipped L1 call from a cal
 effect. Review that control flow separately. The check stops at the first selected tip
 with a non-null pointer. L1 covers subsequent updates and L2 covers durable publication."""
 
+[property.rule]
+id = "L3"
+kind = "transition"
+depends_on = ["F2"]
+assumes = ["ValidPaths", "CompletedUpdate", "ChainActivation"]
+
 [property.human_review]
-spec = "spec/InitialFinality.tla"
+spec = "formal/consensus/spec/Finality.tla"
 statements = ["InitialFinality"]
 definitions = []
 
@@ -587,15 +631,2858 @@ inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
 "BFT bootstrap" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 "Parameters" = "librustzcash/zcash_primitives/src/bft.rs"
 
+[[property]]
+id = "FC-S006"
+depends_on = ["F2", "L1"]
+title = "A BFT decision cannot override fork choice"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Derived from F2 and L1. Learning a BFT decision alone must leave both the selected PoW tip
+and local fin unchanged. The BFT-final snapshot can be on a different branch."""
+assumptions = [
+    "The eligible PoW chains and other fork-choice inputs stay fixed during the decision.",
+    "A certificate that unlocks a waiting PoW block can lead to a separate admission under F2.",
+]
+proof = """
+TLC checks decisions on the best and competing branches with and without an existing marker.
+A subsequent winning PoW block can change both values. Three faulty policies must fail.
+Replay compares actual writer state before admission of a BFT decision and after publication."""
+limitation = """
+The two binary tests import decisions through the shared production path. They do not check
+voting, recovery, rejection or an intervening change that disappears before the second sample.
+Eligibility is a scenario assumption. The tests contain no waiting PoW blocks at decision time."""
+
+[property.human_review]
+spec = "formal/fork_choice/spec/DecisionIndependence.tla"
+statements = ["DecisionOnly"]
+definitions = []
+
+[property.correspondence.model]
+title = "A decision followed by a winning PoW block"
+origin = "Trailing Finality draft ZIP · F2, L1 and B1"
+model = "models/Decisions.tla"
+configs = [
+    "models/DecisionBaseline.cfg", "models/DecisionSwitch.cfg",
+    "models/DecisionFinalize.cfg", "models/DecisionClear.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S006-C01"
+kind = "behaviour"
+invariant = "Decision"
+claim = """
+Catch a forced switch to the other branch, copying a decided snapshot into local fin,
+or clearing an existing marker. Allow a later block admission to change both values."""
+inspect = ["Model checks#decision_coverage", "Model checks#check"]
+
+[property.correspondence.writer]
+title = "Decisions interleaved with PoW admissions"
+origin = "Existing code"
+model = "traces/DecisionReplay.tla"
+configs = ["traces/Decision.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S006-C02"
+kind = "behaviour"
+invariant = "ObservedDecision"
+claim = """
+Match the order and identity of decisions and PoW admissions against the binary harness.
+Compare exact hashes across each decision, including when the snapshot lies off the best chain."""
+inspect = ["Trace contract#decision_contract", "Replay#decision_capture",
+           "Fork recorder#decision", "State writer#decision_state", "State writer#trace_decision"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S006-C03"
+kind = "manual"
+claim = """
+Check that both samples bracket the application of a new decision on the sync thread.
+Verify that a newly eligible PoW block would be processed in a separate writer step."""
+inspect = ["BFT runner#store_decision", "BFT runner#apply_decision", "BFT runner#publish_tip",
+           "State writer#handle_commit", "Binary scenario#crosslink_finality_diagram_1_candidate",
+           "Binary scenario#crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/replay.py"
+"Trace contract" = "formal/fork_choice/traces/decision_contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_decision.py"
+"Fork recorder" = "zebra-crosslink/network-trace/src/fork.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S008"
+title = "BFT-final snapshot correctness"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B1. The BFT-final snapshot must be the exact PoW block named by the newest decided TFC
+the node holds, even if the block is off the best chain or the node has discarded its branch
+and reloaded the TFC for historical reference."""
+assumptions = [
+    "The newest TFC in the applied chain is decided and its carried headers are valid.",
+]
+proof = """
+TLC checks both branches, a repeated genesis snapshot, and normal and dropped-chain restarts.
+Replay compares the parent hash in the first carried header to both the chain reader and
+the published tip. The tip must also identify the newest TFC when two snapshots coincide."""
+limitation = """
+Observations follow publication. They do not check all intervening reads, pending database
+rows, the correctness of the roster or the decision itself. The check concerns block identity,
+not whether the node still has the PoW block or can recover its height."""
+
+[property.rule]
+id = "B1"
+kind = "definition"
+depends_on = []
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["SnapshotMatches"]
+definitions = []
+
+[property.correspondence.model]
+title = "Decided snapshots on two PoW branches"
+origin = "Trailing Finality draft ZIP · B1"
+model = "models/Snapshots.tla"
+configs = [
+    "models/B1Baseline.cfg", "models/B1OldSnapshot.cfg", "models/B1BestSibling.cfg",
+    "models/B1Header.cfg", "models/B1StaleTip.cfg", "models/B1StaleWatch.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S008-C01"
+kind = "behaviour"
+invariant = "B1"
+claim = """
+Detect reuse of an older snapshot after restart, substitution of a sibling block or the
+first carried header, and a stale TFC or snapshot in the notification channel."""
+inspect = ["Model checks#snapshot_coverage", "Model checks#check"]
+
+[property.correspondence.writer]
+title = "Chain reader and published BFT tip"
+origin = "Existing code"
+model = "traces/SnapshotReplay.tla"
+configs = ["traces/B1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S008-C02"
+kind = "behaviour"
+invariant = "ObservedB1"
+claim = """
+Check both readers after each publication. For imported decisions, reconstruct each first
+header's parent from the PoW admissions in the binary harness. At bootstrap, independently
+identify the roster block from the configured h1."""
+inspect = ["BFT runner#trace_snapshot", "Recorder#observe", "Replay#snapshot_rows",
+           "Trace contract#snapshot_contract", "BFT runner#bft_final_snapshot", "BFT runner#publish_tip"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S008-C03"
+kind = "manual"
+claim = """
+Check that historical replay takes the hash from each TFC, even when its block is missing.
+Only roster reconstruction may carry a previous height forward. The drop record supplies
+a snapshot height only for the exact hash it names."""
+inspect = ["BFT runner#apply_decision", "BFT runner#store_decision", "BFT runner#load_dropped_chain",
+           "TFC#snapshot_block_hash",
+           "Binary scenario#crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/replay.py"
+"Trace contract" = "formal/fork_choice/traces/snapshot_contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_snapshot.py"
+"Recorder" = "zebra-crosslink/network-trace/src/snapshot.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"TFC" = "librustzcash/zcash_primitives/src/bft.rs"
+"Binary scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S009"
+title = "Finalized prefix of the decided branch"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B2. Once the node holds a decided TFC, its local fin, if defined, must be the snapshot
+of the newest held TFC or an ancestor of that snapshot."""
+assumptions = []
+proof = """
+At activation the roster block is the genesis snapshot. Each later snapshot extends the
+earlier ones. L1 advances at most to the cited snapshot and B4 freezes fin. TLC checks
+one step from every admissible prior marker on a bounded tree with two branches."""
+limitation = """
+The bounded check assumes agreement and Linearity. It cannot prove either premise or cover
+unbounded paths. Replay starts comparing hashes when the first snapshot appears."""
+
+[property.rule]
+id = "B2"
+kind = "derived_invariant"
+depends_on = ["B1", "L3", "L1", "B4", "C4"]
+assumes = ["ValidPaths", "ValidCitation", "LinearDecisions"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["FinalizedAncestor"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Bounded induction step"
+origin = "Trailing Finality draft ZIP · B2"
+model = "models/PrefixStep.tla"
+configs = [
+    "models/B2Baseline.cfg", "models/B2Sibling.cfg", "models/B2Beyond.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S009-C01"
+kind = "behaviour"
+invariant = "B2"
+claim = """
+Check all bounded prefixes, both branches, different confirmation depths and frozen markers.
+A sibling at the same height and a descendant beyond the snapshot must each fail."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "PoW and BFT history"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/B2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S009-C02"
+kind = "behaviour"
+invariant = "ObservedB2"
+claim = """
+Reconstruct the path from admitted parent hashes. Keep the path across restarts, even when
+Zebra has discarded that branch. Compare the observed marker with the full path."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "Writer#crosslink_update_fin", "BFT runner#apply_decision"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S010"
+title = "Retain the decided branch and fetch missing blocks"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B3. Until B4 applies, sync the chain leading to the BFT-final snapshot and keep its
+bonds, even when another PoW branch is best."""
+assumptions = []
+proof = """
+Derive whether BFT can continue from the paths and prior stop record. While it can,
+check that the applied snapshot stays available with its stake aggregate and all observed
+bond creation locations on its path. Check that a missing block needed for a pending
+decision enters the decided-block fetch set."""
+limitation = """
+This checks retention and the start of sync. It cannot guarantee peer delivery or eventual
+sync. Bond locations establish presence only. Contents and balances require separate checks."""
+
+[property.rule]
+id = "B3"
+kind = "implementation_requirement"
+depends_on = ["B1", "B4"]
+assumes = ["ValidPaths", "BondHistory", "KnownConflict"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["RetainsDecision"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit", "Contains"]
+
+[property.correspondence.model]
+title = "Competing branches and restart"
+origin = "Trailing Finality draft ZIP · B3"
+model = "models/Participation.tla"
+configs = [
+    "models/B3Baseline.cfg", "models/B3Evict.cfg", "models/B3Bond.cfg",
+    "models/B3Aggregate.cfg", "models/B3SkipFetch.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S010-C01"
+kind = "behaviour"
+invariant = "B3"
+claim = """
+Exercise retention at the reorganization limit and a pending decision. Detect eviction,
+a missing aggregate, a lost bond and failure to queue a request."""
+inspect = ["Model checks#check", "Model checks#participation_coverage"]
+
+[property.correspondence.writer]
+title = "PoW and BFT history"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/B3.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S010-C02"
+kind = "behaviour"
+invariant = "ObservedB3"
+claim = """
+Compare deposits on the snapshot path with the writer’s branch or database inventory.
+Observe the exact block in the fetch set before the conflict is resolved."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "BFT runner#store_decision", "BFT runner#missing_pow_blocks", "Chain set#insert_with"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Chain set" = "zebra-crosslink/zebra-state/src/service/non_finalized_state.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S011"
+title = "Stop BFT at an irreversible fork"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule B4. When following the decision would exceed the reorganization limit, stop BFT,
+stop signing and handing off BFT messages, freeze local fin and continue PoW. The stop persists across restarts of this database."""
+assumptions = []
+proof = """
+Compare the paths at the last irreplaceable block. At the exact limit a switch is possible.
+Past it the node must clear its Tenderlink task, retain the conflict hash, accept no new
+decision and preserve fin. Check that local votes and proposal headers are signed only
+before the stop, and that no BFT batch is offered to transport after it. A missing block
+alone cannot justify stopping."""
+limitation = """
+STP may deliver messages accepted before the stop. A handoff records a transport offer,
+not delivery. The checks assume a successful stop record and complete instrumentation.
+They do not establish mining liveness, operator notification or recovery by resync."""
+
+[property.rule]
+id = "B4"
+kind = "transition"
+depends_on = ["B1", "F2"]
+assumes = ["ValidPaths", "CompletedUpdate", "KnownConflict"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["StopsAtLimit", "NoOutputAfterStop"]
+definitions = ["CanFollowBFT", "BlockingBlock", "BeyondLimit", "Contains"]
+
+[property.correspondence.model]
+title = "Competing branches and restart"
+origin = "Trailing Finality draft ZIP · B4"
+model = "models/Participation.tla"
+configs = [
+    "models/B4Baseline.cfg", "models/B4Premature.cfg", "models/B4Continue.cfg",
+    "models/B4Task.cfg", "models/B4LostRecord.cfg", "models/B4Resume.cfg",
+    "models/B4Thaw.cfg", "models/B4StopWaiting.cfg",
+    "models/B4LateSign.cfg", "models/B4LateSend.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S011-C01"
+kind = "behaviour"
+invariant = "B4"
+claim = """
+Exercise both conflict paths. Detect stopping early or late, a retained task, a lost
+record, a late signature or handoff, a new decision or an advancing marker while stopped."""
+inspect = ["Model checks#check", "Model checks#participation_coverage"]
+
+[property.correspondence.writer]
+title = "PoW and BFT history"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/B4.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S011-C02"
+kind = "behaviour"
+invariant = "ObservedB4"
+claim = """
+Check the depth commit and the conflicting block fetched for a parked decision. Follow
+the stop record and marker through two restarts and a later citation. A live signing round
+exercises both vote phases. Replay includes output between writer updates and at EOF."""
+inspect = ["Writer#trace_finality", "Recorder#observe", "Replay#history", "Replay#contract",
+           "Writer#crosslink_drop_bft_if_commit_conflicts", "Writer#crosslink_update_fin",
+           "BFT runner#stop_bft", "BFT runner#restore", "Sync loop#sync",
+           "Recorder#record_output", "Tenderlink engine#materialize",
+           "Tenderlink engine#complete_proposal", "Tenderlink runtime#exchange"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S011-C03"
+kind = "manual"
+claim = """
+Confirm the same participation gate protects local signing, recovery, replay and both
+transport paths. Check the host closes it before recording the conflict and on restore."""
+inspect = ["BFT runner#spawn_tenderlink", "BFT runner#drop_bft", "BFT runner#stop_bft",
+           "Tenderlink runtime#stop", "Tenderlink runtime#with_signing_permit",
+           "Tenderlink runtime#b4_stop_blocks_a_vote_already_queued_for_transport"]
+
+[property.artifacts]
+"Tenderlink engine" = "tenderlink/src/d28.rs"
+"Tenderlink runtime" = "tenderlink/src/d28/runtime.rs"
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Sync loop" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S012"
+title = "Reorganization below the decided snapshot"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule R1. If the node’s best PoW chain does not contain the snapshot of the latest
+decided TFC, the node must not propose a new TFC using a snapshot from that chain.
+The snapshot cited by the best tip, the local finality candidate and fin must each,
+if defined, be either the fork point or one of its ancestors."""
+assumptions = []
+proof = """
+F1 and B2 put fin on both paths. A valid citation on best can only name an earlier
+snapshot on the common prefix. L1 caps its candidate at that citation. A new proposal
+from the divergent branch cannot strictly extend the newest decided snapshot."""
+limitation = """
+Checks fresh host replies and selected tips. TFC validity, PoW admission and agreement
+are premises. Returning to a compatible chain permits progress if BFT is active.
+R1 guarantees neither eventual return nor immediate advancement and cannot undo B4."""
+
+[property.rule]
+id = "R1"
+kind = "derived_invariant"
+depends_on = ["F1", "B1", "B2", "L1"]
+assumes = ["ValidPaths", "ValidCitation", "LinearDecisions"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["ReorgBound"]
+definitions = ["Contains", "Candidate"]
+
+[property.correspondence.model]
+title = "Switch away and return"
+origin = "Trailing Finality draft ZIP · R1"
+model = "models/Reorg.tla"
+configs = [
+    "models/R1Baseline.cfg", "models/R1Offer.cfg", "models/R1Citation.cfg", "models/R1Marker.cfg",
+]
+
+[[property.correspondence.model.claims]]
+id = "FC-S012-C01"
+kind = "behaviour"
+invariant = "R1"
+claim = """
+Switch below the decision with absent or earlier citations. Check both a stationary
+marker and advancement on return. Reject a height-only proposal, an incompatible
+citation and a marker on the competing branch."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Live proposal responses"
+origin = "Existing code"
+model = "traces/ParticipationReplay.tla"
+configs = ["traces/R1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S012-C02"
+kind = "behaviour"
+invariant = "ObservedR1"
+claim = """
+Ask the host before, during and after a reorganization with the same decision. Compare
+each candidate with the block sigma steps behind the tip in this short fixture and
+each reply with the harness. Check the common prefix on every observed row."""
+inspect = ["Binary scenarios#crosslink_reorg_below_decided_snapshot", "BFT runner#propose",
+           "BFT runner#handle", "Writer#trace_finality", "Recorder#observe",
+           "Replay#history", "Replay#contract", "Writer#crosslink_update_fin"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/participation.py"
+"Replay tests" = "formal/fork_choice/traces/test_participation.py"
+"Recorder" = "zebra-crosslink/network-trace/src/finality.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT runner" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S013"
+title = "Batched local finality updates"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule L4. When consecutive blocks extend the same best chain, applying L1 only to the
+last block must produce the same fin as applying L1 to every block in order."""
+assumptions = []
+proof = """
+Extension and Linearity prevent the cited snapshot from moving backward. The block
+sigma steps behind the tip also moves forward. The earlier of these two blocks is
+therefore nondecreasing. L1 keeps the later of the initial fin and the last candidate.
+If every pointer is null, fin stays unchanged."""
+limitation = """
+Zebra updates fin on each best-tip change. Replay simulates the optional batched update.
+It compares final hashes only. It does not cover intermediate notifications, storage,
+crashes, or a batch spanning activation, a branch switch or a BFT stop."""
+
+[property.rule]
+id = "L4"
+kind = "derived_invariant"
+depends_on = ["L1", "C1", "C4"]
+assumes = ["ValidPaths", "ValidCitation", "Initialized", "CompletedUpdate", "ValidBatch"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["BatchEquivalent"]
+definitions = ["LocalFinality", "CanFollowBFT", "BlockingBlock", "BeyondLimit", "Candidate", "Contains"]
+
+[property.correspondence.model]
+title = "Sequential and batched updates"
+origin = "Trailing Finality draft ZIP · L4"
+model = "models/Batch.tla"
+configs = ["models/L4Baseline.cfg", "models/L4Null.cfg", "models/L4Regress.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S013-C01"
+kind = "behaviour"
+invariant = "L4"
+claim = """
+Generate up to four extensions with sequential L1 and compare every contiguous batch.
+Relax Extension to allow a null pointer after a citation or a backward citation.
+Both must yield counterexamples even though each individual update follows L1."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Sequential Zebra updates"
+origin = "Existing code"
+model = "traces/TransitionReplay.tla"
+configs = ["traces/L4.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S013-C02"
+kind = "behaviour"
+invariant = "ObservedL4"
+claim = """
+Match the fork and BFT histories by admission order, selected path, citation, sigma
+and marker. Compare each eligible batch with the recorded fin at its last tip.
+Require a run of at least two active extensions in each fixture."""
+inspect = ["State writer#handle_commit", "State writer#crosslink_update_fin",
+           "State writer#trace_fork", "State writer#trace_finality", "Writer replay#transitions",
+           "BFT history#history", "Writer replay#batches", "Trace contract#contract"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Writer replay" = "formal/fork_choice/traces/replay.py"
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"Trace contract" = "formal/fork_choice/traces/contract.py"
+"Replay tests" = "formal/fork_choice/traces/test_batch.py"
+"Binary scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"State writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+
+[[property]]
+id = "FC-S014"
+title = "TFC citations on one proof-of-work chain"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C1. All TFCs cited along one proof-of-work chain must lie on one BFT path.
+Each block may repeat its parent’s citation or name a descendant. A null pointer
+may occur only before the first citation."""
+assumptions = ["Capture starts at genesis in one node lifetime with all parent links available."]
+proof = """
+Extension orders each pair of adjacent citations by ancestry. Transitivity puts
+the full sequence on one path even if other TFCs exist at the same height."""
+limitation = """
+Zebra resolves both hashes on one locally held chain before comparing ranks. A
+sibling absent from the index is deferred. Only the model and synthetic replay
+exercise two locally known TFC branches. This checks safety, not eventual resolution."""
+
+[property.rule]
+id = "C1"
+kind = "derived_invariant"
+depends_on = []
+assumes = ["ValidPaths"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["CitationsOnOnePath"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Local checks and whole paths"
+origin = "Trailing Finality draft ZIP · C1"
+model = "models/Ancestry.tla"
+configs = ["models/C1Baseline.cfg", "models/C1Rank.cfg", "models/C1Taller.cfg", "models/C1ClearPointer.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S014-C01"
+kind = "behaviour"
+invariant = "C1"
+claim = """
+Generate ordered citations with null prefixes, skips and repeats. Detect equality
+by rank, a higher target on another fork and a return to null."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Node validation and publication"
+origin = "Existing code"
+model = "traces/AncestryReplay.tla"
+configs = ["traces/C1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S014-C02"
+kind = "behaviour"
+invariant = "ObservedC1"
+claim = """
+Follow committed PoW parents and reconstruct each cited TFC path from decision
+hashes. Check accepted gates and commits. Match the skip, repeat, two rejections
+and deferred sibling to the harness."""
+inspect = ["Sync#sync", "BFT#admit_fat_pointer", "BFT#apply_decision", "Writer#handle_commit",
+           "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
+           "Scenario#crosslink_bidirectional_ancestry"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/ancestry.py"
+"Replay tests" = "formal/fork_choice/traces/test_ancestry.py"
+"Recorder" = "zebra-crosslink/network-trace/src/ancestry.rs"
+"Sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"BFT" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S015"
+title = "Proof-of-work snapshots on one BFT chain"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C4. The snapshots of successive TFCs on one BFT chain must follow one
+proof-of-work path. Each snapshot must strictly descend from its predecessor,
+except that the first child of the genesis TFC may repeat the genesis snapshot."""
+assumptions = ["Capture starts at genesis in one node lifetime with all parent links available."]
+proof = """
+Linearity constrains each parent and child. Transitivity keeps all snapshots on
+one path. This argument applies to each BFT branch independently of Final Agreement."""
+limitation = """
+The comparison uses the parent of the first carried header. It does not constrain
+confirmation headers across certificates or prove certificate validity, agreement
+or the honest voting rule."""
+
+[property.rule]
+id = "C4"
+kind = "derived_invariant"
+depends_on = []
+assumes = ["ValidPaths"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["SnapshotsOnOnePath"]
+definitions = ["CitationsOnOnePath", "Contains"]
+
+[property.correspondence.model]
+title = "Local checks and whole paths"
+origin = "Trailing Finality draft ZIP · C4"
+model = "models/Ancestry.tla"
+configs = ["models/C4Baseline.cfg", "models/C4Taller.cfg", "models/C4Repeat.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S015-C01"
+kind = "behaviour"
+invariant = "C4"
+claim = """
+Generate successive snapshots on either PoW branch. Detect accepting a taller
+block on another fork or repeating a snapshot after the genesis exception."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Node validation and publication"
+origin = "Existing code"
+model = "traces/AncestryReplay.tla"
+configs = ["traces/C4.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S015-C02"
+kind = "behaviour"
+invariant = "ObservedC4"
+claim = """
+Reconstruct snapshot paths from committed PoW parent hashes. Test both valid
+siblings before one is decided. Match rejection of a repeat, an earlier snapshot
+and a higher snapshot on another branch to the harness."""
+inspect = ["BFT#validate_with_hash", "BFT#check_tfc", "BFT#apply_decision", "Writer#handle_commit",
+           "Recorder#record", "Replay#ancestry_rows", "Replay#contract",
+           "Scenario#crosslink_bidirectional_ancestry"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/ancestry.py"
+"Replay tests" = "formal/fork_choice/traces/test_ancestry.py"
+"Recorder" = "zebra-crosslink/network-trace/src/ancestry.rs"
+"Sync" = "zebra-crosslink/zebra-state/src/new_network.rs"
+"BFT" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S016"
+title = "Local finality under conflicting TFCs"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C3. If honest nodes agree on their sigma-confirmed proof-of-work prefixes,
+their local finality markers must be comparable at any two observation times,
+even if the nodes hold conflicting TFCs. One marker may be ahead of the other."""
+assumptions = ["Both histories record honest node updates on one network with fixed sigma."]
+proof = """
+Start with a marker on a confirmed prefix. L1 advances only to a block on the
+confirmed prefix of that tip. Retaining a marker keeps its earlier witness.
+Prefix Agreement makes any two such prefixes comparable across nodes and times."""
+limitation = """
+The two isolated nodes receive supplied decisions. The check assumes PoW Prefix
+Agreement and leaves resolution of missing certificates to the admission rules."""
+
+[property.rule]
+id = "C3"
+kind = "derived_invariant"
+depends_on = ["L1", "L3"]
+assumes = ["ValidPaths", "ValidCitation", "CompletedUpdate"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["PowProtectsFinality"]
+definitions = ["PrefixAgreement", "Confirmed", "Comparable"]
+
+[property.correspondence.model]
+title = "Two nodes and conflicting snapshots"
+origin = "Trailing Finality draft ZIP · C3"
+model = "models/Agreement.tla"
+configs = ["models/C3Baseline.cfg", "models/C3Shallow.cfg", "models/C3CopyDecision.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S016-C01"
+kind = "behaviour"
+invariant = "C3"
+claim = """
+Explore both arrival orders at every pair of node steps. Remember earlier views.
+Detect premature finality from copying a decision or requiring one too few confirmations."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Paired node histories"
+origin = "Existing code"
+model = "traces/AgreementReplay.tla"
+configs = ["traces/C3.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S016-C02"
+kind = "behaviour"
+invariant = "ObservedC3"
+claim = """
+Check the same genesis TFC, different children, competing snapshots and unequal
+markers. Reject a pair without PoW Prefix Agreement as unsuitable evidence.
+Compare the final paths from every pair of observations, including earlier updates."""
+inspect = ["Scenario#conflicting_decision_scene", "Writer#crosslink_update_fin",
+           "Writer#trace_finality", "BFT#apply_decision", "BFT history#history",
+           "Replay#witness", "Replay#contract", "Replay#agreement_rows"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/agreement.py"
+"Replay tests" = "formal/fork_choice/traces/test_agreement.py"
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"BFT" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S017"
+title = "Local finality with different TFC holdings"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule C2. Two nodes must compute the same fin given the same previous fin and tip,
+selected chain, cited snapshot or null pointer, sigma and BFT participation status,
+even if the nodes hold different TFCs on a fork."""
+assumptions = []
+proof = """
+Once B4 and citation resolution supply the inputs, L1 determines one result.
+The latest held TFC contributes no additional input to that calculation."""
+limitation = """
+This compares completed updates. Missing TFCs may affect admission, citation
+resolution or the B4 stop decision. The paired runs supply different children
+of one TFC, with the same PoW tip citing that parent."""
+
+[property.rule]
+id = "C2"
+kind = "derived_invariant"
+depends_on = ["L1"]
+assumes = ["ValidPaths", "ValidCitation", "Initialized", "CompletedUpdate"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["HoldingsIndependent"]
+definitions = ["SameFinalityInputs"]
+
+[property.correspondence.model]
+title = "Same L1 inputs with sibling TFCs"
+origin = "Trailing Finality draft ZIP · C2"
+model = "models/Holdings.tla"
+configs = ["models/C2Baseline.cfg", "models/C2Latest.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S017-C01"
+kind = "behaviour"
+invariant = "C2"
+claim = """
+Vary the previous marker, citation, depth and stop status across paired updates.
+Detect a calculation that uses the newest held snapshot in place of the cited one."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "One PoW tip and two different decisions"
+origin = "Existing code"
+model = "traces/HoldingsReplay.tla"
+configs = ["traces/C2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S017-C02"
+kind = "behaviour"
+invariant = "ObservedC2"
+claim = """
+Match the final tip change in each capture to the common parent of two different
+decisions. Require equal inputs and different held snapshots before comparing fin."""
+inspect = ["Scenario#same_citation_scene", "Writer#crosslink_update_fin", "Writer#trace_finality",
+           "Local finality#cited_snapshot", "Local finality#chain_candidate",
+           "BFT history#history", "Replay#witness", "Replay#contract", "Replay#holdings_rows"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Replay" = "formal/fork_choice/traces/agreement.py"
+"Replay tests" = "formal/fork_choice/traces/test_agreement.py"
+"BFT history" = "formal/fork_choice/traces/participation.py"
+"Local finality" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"Writer" = "zebra-crosslink/zebra-state/src/service/write.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S018"
+title = "Block status follows local finality"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule S1. A node reports a block as final exactly when the block is an ancestor
+of its local fin or is fin itself."""
+assumptions = []
+proof = """
+The finite model compares every query on two sibling branches, every marker position,
+and an absent marker. Replay compares 450 actual block-status responses with the
+ancestry of the marker recorded by the writer."""
+limitation = """
+The recorded run is one node history. Concurrent reads need a coherent marker and
+selected-chain snapshot. The model includes a faulty mixed-snapshot policy."""
+
+[property.rule]
+id = "S1"
+kind = "invariant"
+depends_on = ["F1", "L2"]
+assumes = ["ValidPaths", "CompletedUpdate"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["ReportsFinal"]
+definitions = ["Contains"]
+
+[property.correspondence.model]
+title = "Block status on competing branches"
+origin = "Trailing Finality draft ZIP · S1"
+model = "models/BlockStatus.tla"
+configs = ["models/S1Baseline.cfg", "models/S1Strict.cfg", "models/S1HeightOnly.cfg", "models/S1Mixed.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S018-C01"
+kind = "behaviour"
+invariant = "S1"
+claim = """
+Check absent fin, the marker itself, ancestors, descendants, unknown blocks and
+sibling blocks at the marker height. Reject strict height comparison, height-only
+membership, and a reader using a stale branch with a newer marker."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Actual block-status responses"
+origin = "Existing code"
+model = "traces/StatusReplay.tla"
+configs = ["traces/S1.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S018-C02"
+kind = "behaviour"
+invariant = "ObservedS1"
+claim = """
+Join each status read to its marker's ancestry in the writer trace. Match the
+trace to 450 ordered status queries and their answers in the Zebra test harness."""
+inspect = ["Status replay#status_rows", "Status replay#status_contract",
+           "Reader#block_finality_with_marker", "Reader#marker_on_best",
+           "Scenario#crosslink_test_basic_finality"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Status replay" = "formal/fork_choice/traces/status.py"
+"Replay tests" = "formal/fork_choice/traces/test_status.py"
+"Reader" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
+"Read service" = "zebra-crosslink/zebra-state/src/service.rs"
+"Status probe" = "zebra-crosslink/network-trace/src/status.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "FC-S019"
+title = "Consensus is independent of local finality"
+category = "Safety"
+origin = "Trailing Finality draft ZIP"
+directory = "formal/fork_choice"
+requirement = """
+Rule S2. Consensus must use objective chain data. The previous TFC determines the
+snapshot for the next roster. Each PoW block pays rewards and validates staking
+actions on its own branch. A withdrawal uses the parent chain’s finality candidate.
+Changing the node’s local fin must never change any of these results."""
+assumptions = [
+    "The paired nodes use the same network parameters. A hash identifies the entire TFC or block and its ancestry.",
+    "The captures start at genesis. The harness supplies authorized staking actions and valid transaction amounts.",
+]
+proof = """
+Compare two local markers for the same consensus input. Replay one paired roster
+and eleven paired block admissions, including two bond creations and a withdrawal.
+Check the four clauses separately against the roster and ledger specifications to
+detect cases where both nodes agree on a wrong result."""
+limitation = """
+Output equality cannot detect an unused read of fin. The pairs cover successful
+admissions. Separate scenarios cover rejections, slash burns and stalls. The v2
+node has no hot-key rotation. Legacy payouts have conservation checks only."""
+[property.rule]
+id = "S2"
+kind = "invariant"
+depends_on = ["B1", "L1"]
+assumes = ["ValidPaths"]
+
+[property.human_review]
+spec = "formal/consensus/spec/Finality.tla"
+statements = ["ConsensusIndependent"]
+definitions = ["SameConsensusInput"]
+
+[property.correspondence.model]
+title = "Two local markers and one consensus input"
+origin = "Trailing Finality draft ZIP"
+model = "models/Objective.tla"
+configs = ["models/S2Baseline.cfg", "models/S2Roster.cfg", "models/S2Rewards.cfg",
+           "models/S2Actions.cfg", "models/S2Withdrawal.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "FC-S019-C01"
+kind = "behaviour"
+invariant = "S2"
+claim = """
+Compare each pair of distinct markers, including an unset marker, across two
+snapshots and three parent citations. Substitute fin in each of the four clauses."""
+inspect = ["Model checks#check"]
+
+[property.correspondence.writer]
+title = "Paired Zebra runs"
+origin = "Existing code"
+model = "traces/ObjectiveReplay.tla"
+configs = ["traces/S2.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C02"
+kind = "behaviour"
+invariant = "ObservedS2"
+claim = """
+Match the same TFC and blocks across runs with different pre-update markers.
+Compare exact keys, weights, actions, withdrawal reads, rewards and resulting balances."""
+inspect = ["Pairing#compare", "Pairing#roster_view", "Pairing#block_view",
+           "Scenario#roster_source_scene", "Scenario#crosslink_withdrawal_uses_its_own_parent"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C03"
+kind = "manual"
+claim = """
+S2.1. Check the link from the previous TFC to its snapshot’s positive stakes,
+carry-forward, slash exclusions, cap, tie order and the frozen voter list."""
+inspect = ["Roster spec", "Roster replay", "Roster checks#check_frozen",
+           "BFT host#snapshot_roster", "BFT host#roster_for_bft_height"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C04"
+kind = "manual"
+claim = """
+S2.2. Check the subsidy split and both allocations on the same post-action
+balances, including blocks admitted while BFT is stalled."""
+inspect = ["Rewards spec", "Rewards replay", "Ledger checks#rewards", "Probe#after_rewards"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C05"
+kind = "manual"
+claim = """
+S2.3. Follow each block’s own parent and apply slash burns before the first
+action. Verify the ordering of earlier actions, rejections and later rewards."""
+inspect = ["Staking spec", "Action replay", "Slashing spec", "Ledger adapter#ledger_rows",
+           "Ledger checks#actions", "Validation#validate_delegation_bonds"]
+
+[[property.correspondence.writer.claims]]
+id = "FC-S019-C06"
+kind = "manual"
+claim = """
+S2.4. L1 supplies the candidate calculation only. Check the strict withdrawal
+boundary on the parent path, including the same transaction on two branches."""
+inspect = ["Staking spec", "Withdrawal replay", "Ledger checks#withdrawals",
+           "Validation#chain_finalized_height", "Validation#validate_withdrawal_finality"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+"Staking ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-staking.md"
+"Slash Forks ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-slash-forks.md"
+"Guide" = "formal/fork_choice/README.md"
+"Model checks" = "formal/fork_choice/check.py"
+"Pairing" = "formal/fork_choice/traces/objective.py"
+"Roster spec" = "formal/consensus/spec/Roster.tla"
+"Roster checks" = "formal/consensus/s2_roster/check.py"
+"Roster replay" = "formal/consensus/s2_roster/traces/RosterReplay.tla"
+"Staking spec" = "formal/consensus/spec/Staking.tla"
+"Slashing spec" = "formal/consensus/spec/Slashing.tla"
+"Rewards spec" = "formal/consensus/spec/Rewards.tla"
+"Rewards replay" = "formal/consensus/s2_ledger/traces/RewardsReplay.tla"
+"Action replay" = "formal/consensus/s2_ledger/traces/ActionsReplay.tla"
+"Withdrawal replay" = "formal/consensus/s2_ledger/traces/WithdrawalReplay.tla"
+"Ledger adapter" = "formal/consensus/s2_ledger/traces/actions.py"
+"Ledger checks" = "formal/consensus/s2_ledger/check.py"
+"BFT host" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Probe" = "zebra-crosslink/zebra-state/src/service/staking_trace.rs"
+"Validation" = "zebra-crosslink/zebra-state/src/service/check/delegation.rs"
+"Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S002"
+title = "Proposal choice"
+category = "Proposals"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 2. Only the designated proposer may propose. It must use its latest valid value and its
+certificate round when one exists. Otherwise it may propose a fresh block."""
+assumptions = [
+    "The host supplies a valid fresh block. The last valid value comes from Rule 7.",
+]
+proof = """
+Use the draft’s four-seat rotation example and compare all candidate choices.
+Replay fresh proposals and proposals made after a round change."""
+limitation = """
+The probe matches a proposal intent to a published header and the hash of its body.
+The check covers selection. It assumes the host built a valid TFC and leaves delivery open."""
+
+[property.rule]
+id = "TL2"
+kind = "transition"
+depends_on = ["TL1", "TL7"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["ProposalChoice"]
+definitions = ["Proposer"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL2.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S002-C01"
+kind = "behaviour"
+invariant = "TL2"
+claim = """Check the proposer, the value and the advertised round, including round zero."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL2Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S002-C02"
+kind = "behaviour"
+invariant = "ObservedTL2"
+claim = """Pair the proposal intent with the header and body published by the engine.
+After a late quorum, the next proposal can differ from the current lock."""
+inspect = ["Replay#project", "Checks#faults",
+           "Engine#supply_inner",
+           "Engine#complete_proposal",
+           "Probe#observe_proposed",
+           "Zebra#bft_after_nil_precommit"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S003"
+title = "Prevote on a fresh proposal"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 3. Prevote nil if the proposal is invalid, cannot yet be accepted or conflicts with a
+lock. Otherwise, prevote its value only when the host approves. If the host withholds
+approval, wait or prevote nil on timeout."""
+assumptions = [
+    "The engine has admitted a fresh proposal from the designated proposer. An outstanding host check has no answer yet.",
+]
+proof = """
+Enumerate lock, validity, pending check, approval and timeout combinations. Match the
+signed prevote to the actual proposal and decision inputs."""
+limitation = """
+This checks votes cast. It does not establish that the host answers in time or that
+every opportunity to prevote produces a vote."""
+
+[property.rule]
+id = "TL3"
+kind = "transition"
+depends_on = ["TL2", "TL7", "TL6"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["FreshPrevote"]
+definitions = ["Conflict", "VoteChoice"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL3.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S003-C01"
+kind = "behaviour"
+invariant = "TL3"
+claim = """Compare the permitted vote set, including an empty set while waiting."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL3Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S003-C02"
+kind = "behaviour"
+invariant = "ObservedTL3"
+claim = """A positive host answer must match the proposal immediately preceding the vote.
+A conflicting fresh value still gets a nil prevote."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#withholds",
+           "Core#drive",
+           "Probe#observe_approval",
+           "Zebra#crosslink_bft_node_locked_on_a_value_does_not_prevote_a_fresh_one"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S004"
+title = "Prevote on a re-proposal"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 4. A re-proposed value needs a prevote certificate for its advertised earlier round.
+A different lock blocks a value vote if the lock is newer than that certificate.
+An invalid proposal gets a nil vote immediately. A valid proposal missing its
+certificate must wait or receive a nil vote on timeout."""
+assumptions = [
+    "The header and votes passed signature checks for the current height. The host determines validity and voting eligibility separately.",
+]
+proof = """
+Exercise earlier, equal and later certificate rounds against a lock.
+Count the actual votes from the admitted group or the proposer’s stored certificate.
+Compare the result with the engine’s justification flag."""
+limitation = """
+The focused engine cases include conflicting certificates to test the comparison
+in isolation. They do not claim those histories can arise with honest quorum overlap."""
+
+[property.rule]
+id = "TL4"
+kind = "transition"
+depends_on = ["TL2", "TL7", "Votes", "TL6"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["ReproposalPrevote"]
+definitions = ["Certificate", "VoteChoice", "Conflict"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL4.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S004-C01"
+kind = "behaviour"
+invariant = "TL4"
+claim = """Check each lock comparison, the validity rule for a negative answer and expiry without evidence."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL4Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S004-C02"
+kind = "behaviour"
+invariant = "ObservedTL4"
+claim = """Bind evidence to the same proposal header. Reject the wrong value or round,
+a repeated signer, a missing quorum and a vote that bypasses a newer lock."""
+inspect = ["Replay#project", "Checks#faults",
+           "Probe#observe_evidence",
+           "Core#receive_inner",
+           "Engine tests#reproposal_checks_prior_round_against_the_lock",
+           "Zebra#bft_after_nil_precommit"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S007"
+title = "Precommit and lock on a prevote quorum"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 7. A valid proposal with a prevote quorum and the host’s approval becomes the valid value.
+During the prevote step, also lock and precommit that value. During the precommit
+step, leave the lock and precommit unchanged."""
+assumptions = [
+    "Counted votes passed authentication for this height. An observer with no voting seat cannot sign.",
+]
+proof = """
+Compare the stored certificate with actual prevotes and the lock and vote on
+both sides of the update. Exercise a late quorum after a nil precommit and a
+replacement proposal after a different prevote."""
+limitation = """
+The draft’s voting section also says one value per round. The replacement test
+prevotes B and precommits A in the same round. This check follows Rule 7 and the existing
+Lean model, which allow different values across phases. The wording needs review."""
+
+[property.rule]
+id = "TL7"
+kind = "transition"
+depends_on = ["Votes"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["AdoptValue"]
+definitions = ["Certificate"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL7.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S007-C01"
+kind = "behaviour"
+invariant = "TL7"
+claim = """Check both early and late quorums, vetoes, observer state and the strict two-thirds boundary."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL7Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S007-C02"
+kind = "behaviour"
+invariant = "ObservedTL7"
+claim = """Verify the exact certificate and counted votes. A late quorum may update the valid
+value without relocking or signing a second precommit."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#drive",
+           "Probe#observe_change",
+           "Zebra#bft_after_nil_precommit",
+           "Zebra#crosslink_bft_quorum_for_a_replacement_proposal",
+           "Lean transitions"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Lean transitions" = "tenderlink/formal/unbounded_protocol.lean"
+
+[[property]]
+id = "TL-S008"
+title = "Nil precommit"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 8. A node in the prevote step may precommit nil on a quorum of nil prevotes or
+on expiry of the prevote timer. Preserve the lock and the valid value."""
+assumptions = [
+    "The timer records online time. Counted votes have been admitted for the active height.",
+]
+proof = """
+Check each trigger and the exact threshold. Replay both paths on the node
+with a previous lock. Compare the lock and the valid value before and after the vote."""
+limitation = """
+The timer is sampled at the vote. Its original duration, start condition and progress
+need separate checks."""
+
+[property.rule]
+id = "TL8"
+kind = "transition"
+depends_on = ["TL7", "Votes", "TL5"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["NilPrecommit"]
+definitions = []
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL8.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S008-C01"
+kind = "behaviour"
+invariant = "TL8"
+claim = """Vary the vote value, weight, step and expiry independently."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL8Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S008-C02"
+kind = "behaviour"
+invariant = "ObservedTL8"
+claim = """Distinguish a nil quorum from a mixed quorum whose timer expires.
+Both leave the previous lock intact."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#drive",
+           "Core#arm",
+           "Core#expired",
+           "Zebra#bft_after_nil_precommit"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S012"
+title = "Decision on a precommit certificate"
+category = "Decisions"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/choices"
+requirement = """
+Rule 12. Decide a non-nil value only with a valid proposal and a quorum of distinct
+precommits for that exact value and proposal round. The current round and local
+voting preference do not constrain a decision."""
+assumptions = [
+    "The roster and signature domain are fixed for the height. Signature verification and the host’s TFC validity test are trusted.",
+]
+proof = """
+Check validity, body identity, proposal round, proposer, phase and exact voting power.
+Replay decisions from pre-round and later steps, including one with a host that
+refuses to vote and another with a different initial proposal."""
+limitation = """
+The pass condition concerns each handoff to the host. Agreement between nodes,
+durability, progress after handoff and eventual resolution of a pending value are separate."""
+
+[property.rule]
+id = "TL12"
+kind = "transition"
+depends_on = ["TL2", "Votes"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Choices.tla"
+statements = ["Decision"]
+definitions = ["Certificate", "Proposer"]
+
+[property.correspondence.model]
+title = "Bounded choices"
+origin = "Bounded Tendermint draft ZIP"
+model = "ChoiceCases.tla"
+configs = ["TL12.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S012-C01"
+kind = "behaviour"
+invariant = "TL12"
+claim = """Check the good case and alternatives including a nil ID, wrong body and a mere prevote quorum."""
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ChoiceReplay.tla"
+configs = ["TL12Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S012-C02"
+kind = "behaviour"
+invariant = "ObservedTL12"
+claim = """Match each decision to the pending proposal, rehash the body and tally the actual
+precommits. Reject mixed rounds, phases, IDs and duplicate signers."""
+inspect = ["Replay#project", "Checks#faults",
+           "Core#pin",
+           "Core#drive",
+           "Core#decide_output",
+           "Probe#observe_decision",
+           "Engine tests#host_veto_and_late_approval_have_distinct_effects",
+           "Zebra#crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/choices/check.py"
+"Replay" = "formal/consensus/choices/replay.py"
+"Recorder" = "zebra-crosslink/network-trace/src/choice.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S011"
+title = "Round synchronisation"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/voting"
+requirement = """
+Rule 11. For each ordinary frame, jump to the greatest later round supported by more
+than one third of the voting power at or above that round. Count each signer once and
+exclude the receiver. Use only valid round entry votes, prevotes and precommits from
+this frame at the active height. Stay in the current round if no later round qualifies."""
+assumptions = [
+    "The roster is fixed for the height. Power is positive and voter identities are distinct.",
+    "Input votes have passed frame admission. Entry votes count only for jumping.",
+]
+proof = """
+Compare the jump and its certificate with an independent scan over small weighted
+rosters. Replay admitted frames from Tenderlink and Zebra. Reject a skipped jump,
+an excessive jump and a repeated signer in the certificate."""
+limitation = """
+The probe starts after authentication and ends before further votes or timers run.
+TLC checks the recorded votes and power. Signature verification and roster construction
+are outside this check. A valid jump need not imply eventual catch-up."""
+
+[property.rule]
+id = "TL11"
+kind = "transition"
+depends_on = ["S2", "TL1"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Voting.tla"
+statements = ["WeightedPacketJump", "JumpCertificate"]
+definitions = ["Witness", "Power", "Signers", "Ballots", "Support"]
+
+[property.correspondence.model]
+title = "One frame and a weighted roster"
+origin = "Bounded Tendermint draft ZIP"
+model = "JumpCases.tla"
+configs = ["JumpCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S011-C01"
+kind = "behaviour"
+invariant = "CorrectJump"
+claim = "Scan every possible target, counting each other seat once at its highest round."
+
+[[property.correspondence.model.claims]]
+id = "TL-S011-C02"
+kind = "behaviour"
+invariant = "StrictThresholds"
+claim = "Test both strict inequalities against independently rounded integer thresholds."
+
+[[property.correspondence.model.claims]]
+id = "TL-S011-C03"
+kind = "behaviour"
+invariant = "CorrectWitness"
+claim = "Check a witness for each supported jump. Reject a repeated signer or the receiving signer."
+
+[property.correspondence.writer]
+title = "Tenderlink and Zebra frame replay"
+origin = "Existing code"
+model = "TallyReplay.tla"
+configs = ["JumpReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S011-C05"
+kind = "behaviour"
+invariant = "ObservedJump"
+claim = "Compare the round and retained certificate with the votes admitted from this frame."
+inspect = ["Core#jump", "Probe#observe_tally", "Probe#finish_tally"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Configuration" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
+"Replay" = "formal/consensus/voting/check.py"
+"Power" = "formal/consensus/power.py"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-V001"
+aliases = ["P-048", "P-049", "P-050"]
+title = "Vote counting and equivocation"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/voting"
+requirement = """
+For each ordinary frame, count only prevotes and precommits for the resulting round.
+Keep the first vote per signer and phase. Never replace the receiver’s own signed vote.
+Replace another signer’s conflicting vote only if the same frame contains the replacement
+and a quorum for its value (including nil), phase and round. A quorum requires strictly
+more than two thirds of total voting power, counting each signer once."""
+assumptions = [
+    "The roster is fixed for the height. Power is positive and voter identities are distinct.",
+    "The frame has passed admission. The model starts with at most one vote per signer and phase.",
+]
+proof = """
+Compare conflicting votes against an independent tally on small weighted rosters.
+Replay Tenderlink and Zebra tables and recompute both phase totals. Check the derived
+bound P-071 before and after each frame. Even an identical duplicate occupies a second
+row and must fail the bound, regardless of whether it changes the totals."""
+limitation = """
+Replay observes the active tally around each ordinary frame, before timers and further
+local votes. TL11 checks the choice of round. P-071 excludes copies in frames and
+certificates. Signature verification and roster construction are outside this check."""
+
+[property.rule]
+id = "Votes"
+kind = "transition"
+depends_on = ["TL11"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Voting.tla"
+statements = ["VoteTable", "Quorum", "VoteTableBound"]
+definitions = ["Power", "Signers", "Ballots", "Column", "Supported", "ExpectedColumn"]
+
+[property.correspondence.model]
+title = "Conflicting votes"
+origin = "Bounded Tendermint draft ZIP · Equivocation"
+model = "TableCases.tla"
+configs = ["TableCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-V001-C01"
+kind = "behaviour"
+invariant = "CorrectTable"
+claim = "Only a quorum in this frame can replace a held vote. Preserve a signed local vote."
+
+[[property.correspondence.model.claims]]
+id = "TL-V001-C04"
+kind = "consistency"
+invariant = "BoundedTable"
+claim = """
+P-071. Reject duplicate rows, conflicting rows and signers outside the roster.
+Both the transition and the bound must allow a signer to vote in the other phase."""
+
+[property.correspondence.writer]
+title = "Tenderlink and Zebra frame replay"
+origin = "Existing code"
+model = "TallyReplay.tla"
+configs = ["TallyReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-V001-C02"
+kind = "behaviour"
+invariant = "ObservedRows"
+claim = "Clear old rows on a jump, merge at the resulting round and preserve local votes."
+inspect = ["Core#receive_inner", "Core#accepted_vote", "Core#rx_weight"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-V001-C03"
+kind = "consistency"
+invariant = "ObservedPower"
+claim = """Recompute both raw vote totals in four 16-bit columns. For the threshold tests,
+divide by a common factor or verify equal answers for every possible subset of signers.
+Reject any roster without a checked representation."""
+inspect = ["Engine#quorum", "Replay#parse", "Power#reduced", "Replay#power_boundaries"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-V001-C05"
+kind = "behaviour"
+invariant = "ObservedBound"
+claim = """
+P-071. Check the prior table, the receiver’s own signed votes and the resulting table
+separately. Repeating a row in any one of them must fail even when power is unchanged."""
+inspect = ["Engine#attach", "Core#receive_inner", "Probe#table", "Probe#observe_tally",
+           "Probe#finish_tally", "Replay#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Voting predicates" = "formal/consensus/spec/Voting.tla"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/tally.rs"
+"Replay" = "formal/consensus/voting/check.py"
+"Power" = "formal/consensus/power.py"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property.obligations]]
+id = "P-071"
+predicate = "VoteTableBound"
+category = "Resources"
+title = "Vote table bound"
+requirement = """
+At the current height and round, the active table may hold at most one prevote
+and one precommit per roster member, including votes for nil."""
+source = "tenderlink/src/d28.rs"
+
+[[property]]
+id = "TL-L001"
+depends_on = ["TL11", "TL10"]
+title = "Catch-up to a fixed round"
+category = "Liveness"
+origin = "Tenderlink"
+directory = "formal/consensus/catchup"
+requirement = """
+If an active finalizer is behind a peer at a fixed round, it eventually reaches at least
+that round, assuming fair service of complete evidence and continued online time."""
+assumptions = [
+    "Two correct, compatible endpoints stay online at one height with four equal seats. The source stays at round 2. No decision, restart or competing source intervenes.",
+    "Time advances. An undelivered packet eventually frees the slot. Any recurring opportunity to learn status, deliver a request, offer evidence, deliver the reply or process it eventually succeeds.",
+    "The source can provide either a jump witness or a precommit quorum for the preceding round.",
+]
+proof = """
+TLC explores loss, late processing, limited leases and increasing retry delays. Check
+both a direct jump and a jump to the previous round followed by precommit timeout.
+Remove a service assumption or break the evidence or timer to obtain an infinite
+counterexample. Separately, exercise six finite schedules through the Rust exchange loop."""
+limitation = """
+This is a conditional liveness result for a fixed gap. It gives no service deadline,
+no evidence that STP provides fair delivery, and no guarantee of agreement or termination.
+The Rust tests replace the transport and bypass the host. Only admitted frames enter TLC
+replay. The tests check the actual timeout boundary directly."""
+
+[property.human_review]
+spec = "formal/consensus/spec/RoundProgress.tla"
+statements = ["CatchesUp"]
+definitions = []
+
+[property.correspondence.model]
+title = "Status, leases and complete evidence"
+origin = "Tenderlink · PULL(C) and P1"
+model = "Pull.tla"
+configs = ["Baseline.cfg", "Status.cfg", "Request.cfg", "Offer.cfg", "Deliver.cfg", "Process.cfg",
+           "Bare.cfg", "Timer.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C01"
+kind = "behaviour"
+temporal = "Progress"
+claim = """
+TLC checks eventual catch-up under the fairness clauses of Spec. Each of the seven
+controls must yield a loop where the receiver remains behind."""
+inspect = ["Checks#controls", "Service argument", "Vote spec", "Planner#round_plan"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C02"
+kind = "manual"
+claim = """
+Compare the model assumptions with status admission, request renewal, responder
+scheduling and actual frame processing. A heartbeat or a transport acknowledgement
+cannot replace a complete response. The proof argument requires a bounded service time."""
+inspect = ["Guided service#request_for", "Guided service#semantic_progress", "Planner#serve",
+           "Runtime#exchange", "Runtime#receive", "Core#drive"]
+
+[[property.correspondence.model.claims]]
+id = "TL-L001-C03"
+kind = "manual"
+claim = """
+Inspect the two-endpoint assertions and tally coverage. Check loss of the first request
+or reply, an expired token, sustained reply loss and the exact predecessor timer boundary."""
+inspect = ["Checks#endpoints", "Runtime tests#guided_round_catchup_across_request_and_reply_loss",
+           "Runtime tests#guided_round_catchup_via_predecessor_requires_precommit_timeout"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Service argument" = "tenderlink/D28-PROOF.md"
+"Vote spec" = "formal/consensus/spec/Voting.tla"
+"Frame replay" = "formal/consensus/voting/TallyReplay.tla"
+"Checks" = "formal/consensus/catchup/check.py"
+"Guided service" = "tenderlink/src/d28/gossip/receiver.rs"
+"Planner" = "tenderlink/src/d28/gossip.rs"
+"Runtime" = "tenderlink/src/d28/runtime.rs"
+"Runtime tests" = "tenderlink/src/d28/runtime/catchup.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+
+[[property]]
+id = "TL-A001"
+title = "Agreement at one height"
+category = "Safety"
+origin = "Tenderlink"
+directory = "formal/consensus/agreement"
+depends_on = ["TL3", "TL4", "TL7", "TL8", "TL12"]
+requirement = """
+At one BFT height, any two decision certificates name the same block, even across
+rounds. Every correct node decides only that block. After a decision certificate,
+a quorum of prevotes in the same or any higher round must support that block."""
+assumptions = [
+    "All nodes use the same weighted roster at this height. Faulty signers control at most one third of the weight. Quorums require strictly more than two thirds.",
+    "Authentication binds each signature to its seat, height, round, phase and value. A correct signer keeps its voting history.",
+    "The capture contains all correct signers in execution order. Faulty seats may vote for every value.",
+]
+proof = """
+The Lean kernel derives agreement for arbitrary rounds. A checked translation takes
+each accepted log event to a kernel step. Every output requires a precommit quorum
+at that point. Separately, TLC checks bounded rounds and the possible certificates
+in complete engine histories. A polka is a quorum of prevotes for a non-nil value."""
+limitation = """
+Lean proves a theorem about the decoded input. Humans still need to review the
+probes and decoder. The two engine schedules omit crashes and use a scripted proposer.
+No claim about availability, host validity or consistency across roster changes."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Agreement.tla"
+statements = ["SameDecision", "OutputsAgree", "UniquePolka", "DecisionHasPolka", "LockBarrier"]
+definitions = ["PossibleCertificates"]
+
+[property.correspondence.model]
+title = "Three rounds with a faulty seat"
+origin = "Tenderlink"
+model = "Rounds.tla"
+configs = ["Baseline.cfg", "Overlap.cfg", "Equality.cfg", "Excess.cfg", "Forget.cfg", "Unbacked.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C01"
+kind = "behaviour"
+invariant = "Unique"
+claim = "Two prevote quorums in the same round must support the same block."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C02"
+kind = "behaviour"
+invariant = "Backed"
+claim = "A precommit quorum needs a prevote quorum in the same round."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C03"
+kind = "behaviour"
+invariant = "Consistent"
+claim = "All decision certificates at this height must agree."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "TL-A001-C04"
+kind = "behaviour"
+invariant = "Barrier"
+claim = "A certificate rules out a later conflicting polka, even before a node sees the certificate."
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Three correct engines and one faulty proposer"
+origin = "Existing code"
+model = "AgreementReplay.tla"
+configs = ["Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C05"
+kind = "behaviour"
+invariant = "ObservedUnique"
+claim = "Reconstruct possible polkas from actual signatures and all possible faulty votes."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C06"
+kind = "behaviour"
+invariant = "ObservedBacked"
+claim = "Check the backing polka even for a possible certificate that no one assembled."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C07"
+kind = "behaviour"
+invariant = "ObservedConsistent"
+claim = "Compare the round-0 and round-1 certificates from different groups of signers."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C08"
+kind = "behaviour"
+invariant = "ObservedBarrier"
+claim = "Try a late quorum for a conflicting value when only one signer was locked."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C09"
+kind = "behaviour"
+invariant = "ObservedOutputs"
+claim = "Every handoff names a possible decision and agrees with the others."
+inspect = ["Decoder#execution", "Checks#replay_faults"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-A001-C10"
+kind = "manual"
+claim = """
+Compare the TLA+ predicates to the Lean statements. Review how the probe and decoder
+preserve order, signer identity, rounds, lock justifications and decision certificates.
+The extensive tier checks both the general theorem and the two concrete logs."""
+inspect = ["Probe#observe_signed", "Probe#observe_decision", "Choices#project",
+           "Decoder#execution", "Decoder#example", "Proof#enabled_step", "Proof#run_ok",
+           "Proof#signed_agreement", "Kernel#weighted_agreement", "Kernel#lockBarrier",
+           "Engine tests#replacement_and_two_decision_rounds",
+           "Engine tests#later_certificate_unlocks_a_conflicting_prevote"]
+
+[property.artifacts]
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Checks" = "formal/consensus/agreement/check.py"
+"Decoder" = "formal/consensus/agreement/history.py"
+"Choices" = "formal/consensus/choices/replay.py"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine tests" = "tenderlink/src/d28/tests/agreement.rs"
+"Proof" = "tenderlink/formal/signed_replay.lean"
+"Kernel" = "tenderlink/formal/unbounded_protocol.lean"
+"Weighted quorums" = "tenderlink/formal/unbounded.lean"
+"Lean runner" = "tenderlink/formal/check_lean.py"
+
+[[property]]
+id = "TL-S000"
+title = "Starting a BFT height"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 0. After learning the previous height’s decision and its resulting roster, a node starts
+the next height with no lock or valid value. It has no pending decision or signing
+intent for the new height."""
+assumptions = [
+    "The host supplies the decision chain. S2 checks how the roster is derived from stake.",
+]
+proof = """
+Compare the empty signing state at height initialization with the previous TFC’s
+ordered roster and the host’s first observation of this height."""
+limitation = """
+The engine accepts a trusted initialization and can skip heights after an import.
+The two recordings establish the decision before the first live roster observation.
+They do not establish a total ordering between threads or recheck the imported TFC."""
+
+[property.rule]
+id = "TL0"
+kind = "transition"
+depends_on = ["S2"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["HeightStart"]
+definitions = []
+
+[property.correspondence.model]
+title = "Bounded heights"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL0.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S000-C01"
+kind = "behaviour"
+invariant = "TL0"
+claim = """Vary the predecessor, first height, stale roles and roster order."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Height and roster replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL0Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S000-C02"
+kind = "behaviour"
+invariant = "ObservedTL0"
+claim = """Match decision H to the active roster at H+1, including the first height after import."""
+inspect = ["Probe#observe_height",
+           "Engine#init_inner",
+           "Host#height_after",
+           "Observations#rosters",
+           "Checks#imports",
+           "Zebra#crosslink_bft_engine_mid_round_takes_the_heights_the_node_stores_as_decided",
+           "Observations#project"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Host" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S001"
+aliases = ["P-035"]
+title = "Entering a round"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 1. Start round zero or move to a later round in the propose step. When advancing rounds,
+preserve the lock, the valid value and its certificate, and any pending decision. Clear the
+proposal and vote table, start the propose timer and sign the entry vote if on the roster."""
+assumptions = [
+    "The node starts immediately at a new height. Configuration parameters are in online time units.",
+]
+proof = """
+Compare state before and after entry. Check the round-dependent duration and each
+recorded online decrement against the four stored timer slots."""
+limitation = """
+The node sets the initial wait to zero. A delayed test initialization can already
+have round-zero inputs at entry. Replay checks signing. Network delivery and the
+mapping from real time to online time are separate questions."""
+
+[property.rule]
+id = "TL1"
+kind = "transition"
+depends_on = ["TL0"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["RoundStart", "Elapsed"]
+definitions = ["Duration"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL1.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S001-C01"
+kind = "behaviour"
+invariant = "TL1"
+claim = """Compare the first four durations to an independent table. Test zero and excess elapsed time."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL1Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S001-C02"
+kind = "behaviour"
+invariant = "ObservedTL1"
+claim = """Inspect carried roles and actual entry votes before requesting a proposal. Compare both
+online clock implementations at stored countdown updates."""
+inspect = ["Probe#observe_entry",
+           "Engine#start",
+           "Engine#commit_progress",
+           "Core#elapse_inner",
+           "Core#elapse_coalesced_inner",
+           "Zebra#crosslink_bft_late_quorum_changes_the_next_proposal_without_a_second_precommit",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S005"
+title = "Starting the prevote timer"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 5. A quorum of any prevotes starts the prevote timer once in the propose step and
+once again in the prevote step if the node reaches it with a quorum."""
+assumptions = [
+    "Votes are from the active round. The two timer slots are independent.",
+]
+proof = """
+Check that the relevant slot starts on a quorum, stays active at a stable point,
+and cannot be restarted. Recompute the duration for the current round."""
+limitation = """
+A stable point is a return from the engine after immediate choices. A step that
+has already ended no longer needs its timer. Check elapsed time separately under Rule 1."""
+
+[property.rule]
+id = "TL5"
+kind = "transition"
+depends_on = ["TL1", "Votes"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["TimerStart", "TimerPresent"]
+definitions = ["AnyQuorum", "Duration", "TimerRequired"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL5.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S005-C01"
+kind = "behaviour"
+invariant = "TL5"
+claim = """Use all three steps and mixed votes. Test exactly two thirds and a strict quorum."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL5Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S005-C02"
+kind = "behaviour"
+invariant = "ObservedTL5"
+claim = """A missing proposal lets a prevote quorum start timers in both eligible steps.
+Check that a used slot cannot be rearmed, even at zero."""
+inspect = ["Probe#observe_timers",
+           "Probe#observe_stable",
+           "Core#arm",
+           "Core#drive",
+           "Zebra#crosslink_bft_prevote_timeout_in_both_steps",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Power" = "formal/consensus/power.py"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S006"
+title = "Nil prevote at expiry"
+category = "Voting"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 6. While proposing, prevote nil if either the propose timer or the prevote timer expires."""
+assumptions = [
+    "Check the state after processing a timeout and each prevote issued while proposing.",
+]
+proof = """
+Check both timers independently, including expiry while the first host validation
+of a complete proposal is still pending."""
+limitation = """
+Expiry is measured in engine online time. This check does not bound the wall-clock
+delay of a runtime pass or guarantee that the validator eventually responds."""
+
+[property.rule]
+id = "TL6"
+kind = "transition"
+depends_on = ["TL5"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["ExpiryPrevote"]
+definitions = ["Expired"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL6.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S006-C01"
+kind = "behaviour"
+invariant = "TL6"
+claim = """Require nil on either expiry. A stopped timer and an expired timer have different effects."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL6Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S006-C02"
+kind = "behaviour"
+invariant = "ObservedTL6"
+claim = """The node cases have no proposal. The engine cases add a validation still in flight
+at each deadline. Review the signed value and the state while waiting."""
+inspect = ["Probe#observe_signed",
+           "Probe#observe_stable",
+           "Core#drive",
+           "Core#periodic",
+           "Clock tests#default_timer_with_unanswered_install",
+           "Checks#unanswered",
+           "Zebra#crosslink_bft_propose_timeout_without_a_proposal",
+           "Host timing",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Clock tests" = "tenderlink/src/d28/tests/rounds.rs"
+"Host timing" = "tenderlink/D28-PROOF.md"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S009"
+title = "Starting the precommit timer"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 9. A quorum of any precommits starts the precommit timer once, in any active step."""
+assumptions = [
+    "A quorum can contain nil and value votes. It need not include a local vote.",
+]
+proof = """
+Recompute the strict threshold and check both the initial duration and the presence
+of the timer on return to an active step."""
+limitation = """
+A node which decides or leaves the round immediately need not keep running its timer.
+Previously started clocks can outlive the volatile vote table after recovery."""
+
+[property.rule]
+id = "TL9"
+kind = "transition"
+depends_on = ["TL1", "Votes"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["TimerStart", "TimerPresent"]
+definitions = ["AnyQuorum", "Duration", "TimerRequired"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL9.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S009-C01"
+kind = "behaviour"
+invariant = "TL9"
+claim = """Consider each step, both vote phases, duplicate starts and two weighted rosters."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL9Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S009-C02"
+kind = "behaviour"
+invariant = "ObservedTL9"
+claim = """A precommit quorum can arrive before any proposal. Check timer presence and duration
+while proposing and while precommitting."""
+inspect = ["Probe#observe_timers",
+           "Probe#observe_stable",
+           "Core#arm",
+           "Core#drive",
+           "Clock tests#precommit_quorum_in_propose_advances_once",
+           "Zebra#crosslink_bft_precommits_advance_without_a_local_prevote",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Power" = "formal/consensus/power.py"
+"Clock tests" = "tenderlink/src/d28/tests/rounds.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Zebra" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+
+[[property]]
+id = "TL-S010"
+title = "Advancing on timeout"
+category = "Rounds"
+origin = "Bounded Tendermint draft ZIP"
+directory = "formal/consensus/rounds"
+requirement = """
+Rule 10. When the precommit timer expires and a quorum of precommits is counted, advance
+exactly one round. Retain that quorum as the round-skip certificate."""
+assumptions = [
+    "The exit is by timeout. Rule 11 handles a later round supported by an incoming frame.",
+]
+proof = """
+Check the exit certificate against the counted precommits at the old round.
+An active node cannot stay in the round after processing both conditions."""
+limitation = """
+An expired timer can survive a restart while the vote table disappears. The
+signatures must be reacquired. The bounded checks sample normal exits and recovery.
+The separate receive-time argument studies the additional post-drive branch."""
+
+[property.rule]
+id = "TL10"
+kind = "transition"
+depends_on = ["TL9"]
+assumes = []
+
+[property.human_review]
+spec = "formal/consensus/spec/Timing.tla"
+statements = ["NextRound", "NoMissedAdvance"]
+definitions = ["AnyQuorum", "Expired", "MayAdvance"]
+
+[property.correspondence.model]
+title = "Bounded rounds and timers"
+origin = "Bounded Tendermint draft ZIP"
+model = "ClockCases.tla"
+configs = ["TL10.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "TL-S010-C01"
+kind = "behaviour"
+invariant = "TL10"
+claim = """Separate an expired timer from a quorum. Try proofs from a wrong phase and skipped rounds."""
+inspect = ["Checks#main"]
+
+[property.correspondence.writer]
+title = "Engine and Zebra replay"
+origin = "Existing code"
+model = "ClockReplay.tla"
+configs = ["TL10Replay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "TL-S010-C02"
+kind = "behaviour"
+invariant = "ObservedTL10"
+claim = """Inspect the retained certificate and the last countdown before leaving. Test a recovered
+expired timer before and after reacquiring votes."""
+inspect = ["Probe#observe_entry",
+           "Probe#observe_stable",
+           "Engine#start",
+           "Core#drive",
+           "Engine tests#sticky_expired_pc_requires_actual_evidence_after_recovery",
+           "Receive-time argument",
+           "Observations#project",
+           "Checks#faults"]
+
+[property.artifacts]
+"Draft ZIP" = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-bounded-tendermint.md"
+"Checks" = "formal/consensus/rounds/check.py"
+"Observations" = "formal/consensus/rounds/observations.py"
+"Recorder" = "zebra-crosslink/network-trace/src/rounds.rs"
+"Probe" = "tenderlink/src/d28/observe.rs"
+"Vote counting" = "formal/consensus/spec/Voting.tla"
+"Power" = "formal/consensus/power.py"
+"Engine tests" = "tenderlink/src/d28/tests.rs"
+"Receive-time argument" = "tenderlink/formal/RX_TIMEOUT.md"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+
 # Candidates await integration here. Origin describes the idea, not its proof status.
 
-[[candidate]]
-id = "P-001"
-category = "Safety"
-title = "Agreement"
+[[property]]
+id = "P-026"
+category = "Voting"
+title = "Sign once"
 origin = "Tenderlink"
-requirement = "Honest nodes deciding at one height agree on the block across rounds."
-source = "tenderlink/formal/UNBOUNDED.md"
+directory = "formal/consensus/signing"
+requirement = """
+For each height, round and vote type, an honest key may sign at most one choice, including
+nil. A retry after restart must preserve the choice and stay at a height and round that
+have not been durably retired."""
+assumptions = [
+    "One signing authority controls the key. The roster stays fixed across the restart.",
+    "Atomic replacement leaves the old or new image intact. Recovery reads the latest bytes without rollback.",
+    "The trace starts with empty storage and records every local prevote and precommit in order.",
+]
+proof = """
+TLC checks vote pairs and checkpoint ordering. It replays 105 Rust histories across
+three emission modes. These include 84 voting interruptions, 18 round or height
+changes and three restarts that sign both a prevote and a precommit. Ten corruptions
+must fail the intended invariant."""
+limitation = """
+Rust covers one signer, heights 4 and 5 and rounds 0 to 2 with simulated storage. Checks
+end at the runtime handoff and exclude ENTER votes, proposals and certificates. P-059
+and P-065 remain open. Checking durable intents does not establish that every checkpoint
+follows the voting rules (P-109)."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Signing.tla"
+statements = ["SignOnce", "WriteBeforeSigning", "PersistBeforePublication",
+              "RestoreChoices", "NoRetiredSigning"]
+definitions = []
+
+[property.correspondence.model]
+title = "Vote pairs and checkpoint examples"
+origin = "Tenderlink"
+model = "SigningCases.tla"
+configs = ["SigningCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-026-C01"
+kind = "behaviour"
+invariant = "ChoicePairs"
+claim = "For one key, compare all pairs across two heights, two rounds, two phases and three choices."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "P-026-C02"
+kind = "behaviour"
+invariant = "CheckpointCases"
+claim = "Change the vote, configuration, lock or signature and distinguish missing, pending and signed choices."
+inspect = ["Checks#model"]
+
+[[property.correspondence.model.claims]]
+id = "P-026-C07"
+kind = "behaviour"
+invariant = "RetirementCases"
+claim = "Compare signing order at four positions, including a round reset at a higher height."
+inspect = ["Checks#model", "Lean durability#retired_never_current"]
+
+[property.correspondence.writer]
+title = "Buffered signer across restart"
+origin = "Tenderlink"
+model = "SigningReplay.tla"
+configs = ["SigningReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C03"
+kind = "consistency"
+invariant = "ConsistentSignatures"
+claim = "All signatures for the same slot must agree, including those made just before a crash."
+inspect = ["Engine#materialize", "Probes#signed_vote", "Checks#controls"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C04"
+kind = "behaviour"
+invariant = "AuthorizedCalls"
+claim = """
+P-060 and P-061. At each signer call, check that the latest durable checkpoint contains
+the exact vote intent and current lock, including both calls during a single recovery."""
+inspect = ["Engine#materialize", "Store#flush", "Probes#signing_call", "Recovery#recover_inner",
+           "Rust crash tests#run", "Checks#recovery_pair", "Checks#controls"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C05"
+kind = "behaviour"
+invariant = "DurablePublications"
+claim = "P-062. Match the vote and signature digest at every handoff, including periodic and targeted replays."
+inspect = ["Engine#emit_vote", "Engine#emit_vote_complete", "Checks#observations"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C06"
+kind = "consistency"
+invariant = "RecoveredImage"
+claim = "P-063. Compare recovery with the backend bytes, including a write that landed despite an error."
+inspect = ["Recovery#recover_inner", "Rust crash tests#replace", "Probes#signing_image"]
+
+[[property.correspondence.writer.claims]]
+id = "P-026-C08"
+kind = "behaviour"
+invariant = "RetiredVotes"
+claim = """
+P-064. Every signer call and signature must respect all earlier durable advances,
+even after restart."""
+inspect = ["Engine#start", "Engine#init_inner", "Rust crash tests#retirement", "Checks#controls"]
+
+[property.artifacts]
+"Signing predicates" = "formal/consensus/spec/Signing.tla"
+"Checks" = "formal/consensus/signing/check.py"
+"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Probes" = "tenderlink/src/d28/observe.rs"
+"Recovery" = "tenderlink/src/d28/core.rs"
+"Store" = "tenderlink/src/d28/durable.rs"
+"Signing argument" = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+"Lean durability" = "tenderlink/formal/durability_unbounded.lean"
+"Signing image" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+"Finalizer recovery" = "FINALIZER_RECOVERY.md"
+"Tenderlink model" = "tenderlink/formal/d28.qnt"
+
+[[property.obligations]]
+id = "P-059"
+category = "Durability"
+title = "Exclusive authority"
+requirement = "Only one active signing authority controls a validator key."
+source = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+
+[[property.obligations]]
+id = "P-060"
+predicate = "WriteBeforeSigning"
+category = "Durability"
+title = "Write before signing"
+requirement = "Persist the exact vote choice before invoking the signer."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-061"
+predicate = "WriteBeforeSigning"
+category = "Durability"
+title = "Batch authorization"
+requirement = """
+When one engine operation signs several votes, P-060 applies separately to each vote."""
+source = "tenderlink/formal/unbounded_local_refinement.lean"
+
+[[property.obligations]]
+id = "P-062"
+predicate = "PersistBeforePublication"
+category = "Durability"
+title = "Publication order"
+requirement = "Persist the matching intent and exact signed vote before sending or replaying it."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-063"
+predicate = "RestoreChoices"
+category = "Durability"
+title = "Crash recovery"
+requirement = "Restore vote choices and locks before signing again."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-064"
+predicate = "NoRetiredSigning"
+category = "Durability"
+title = "Retirement"
+requirement = """
+Once a later height or round is durable, the signer must never sign a fresh vote for an
+earlier one, even after restart."""
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[property.obligations]]
+id = "P-065"
+category = "Durability"
+title = "Rollback protection"
+requirement = "Old snapshots cannot restore retired signing rights."
+source = "tenderlink/formal/durability2-audit.md"
+
+[[property]]
+id = "P-066"
+category = "Durability"
+title = "Atomic checkpoint"
+origin = "Tenderlink"
+directory = "formal/consensus/checkpoint"
+requirement = """
+A crash during checkpoint replacement may leave the complete old or new image. Once
+replacement reports success, recovery must return the complete new image."""
+assumptions = [
+    "One writer owns a fixed-size image. The supplied regions cover every changed byte.",
+    "Creation is atomic, sync preserves completed writes and the store detects torn journals.",
+]
+proof = """
+TLC checks every crash point in a two-region model, including a previous unfinished
+update. Zebra's crash simulator then records the old, attempted and recovered bytes
+and the result of each replacement. TLC compares whole images for each recovery."""
+limitation = """
+The simulator drops, keeps or partially applies unsynced writes. The checks cover a
+bounded model and sampled crashes. They assume the filesystem honours the storage
+contract. Restoring a stale backup (P-065) and detecting corruption (P-067) are separate."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Checkpoint.tla"
+statements = ["AtomicCheckpoint"]
+definitions = []
+
+[property.correspondence.model]
+title = "Crashes during journal and image writes"
+origin = "Tenderlink"
+model = "CheckpointCases.tla"
+configs = ["CheckpointCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-066-C01"
+kind = "behaviour"
+invariant = "CrashRecovery"
+claim = """
+Recovery applies the last complete journal. A replacement must finish any earlier
+update before overwriting that journal, even if the next write changes different bytes."""
+inspect = ["Zebra store#load", "Zebra store#commit", "Zebra store#write_image_ranges"]
+
+[property.correspondence.writer]
+title = "Zebra checkpoint recovery"
+origin = "Tenderlink"
+model = "CheckpointReplay.tla"
+configs = ["CheckpointReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-066-C02"
+kind = "behaviour"
+invariant = "RestoredCheckpoint"
+claim = """
+Compare what Zebra loads after restart with both inputs to the interrupted operation.
+Losing an acknowledged first write or update, or returning a mixture, must fail."""
+inspect = ["Zebra store#replace_regions", "Zebra store#crashed",
+           "Zebra store#a_crash_anywhere_leaves_the_old_image_or_the_new_one",
+           "Checks#parse", "Checks#replay", "Checks#controls"]
+
+[property.artifacts]
+"Checkpoint predicate" = "formal/consensus/spec/Checkpoint.tla"
+"Checks" = "formal/consensus/checkpoint/check.py"
+"Store contract" = "tenderlink/src/d28/atomic.rs"
+"Storage layout" = "tenderlink/formal/STORAGE_LAYOUT.md"
+"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+
+[[property]]
+id = "P-067"
+category = "Durability"
+title = "Image validation"
+origin = "Tenderlink"
+directory = "formal/consensus/image_validation"
+requirement = """
+Reject a checkpoint for another key or one that remains corrupt after journal recovery.
+Only the absence of both files may be treated as an empty store."""
+assumptions = [
+    "The caller supplies the expected finalizer key and image size.",
+    "A torn journal belongs to an unfinished replacement. The old image remains available.",
+]
+proof = """
+TLC checks 32 combinations of image header, journal and payload validity. It then checks
+14 observations from opening temporary files through Zebra and Tenderlink, including
+damage to each of the three body regions and recovery from a complete journal."""
+limitation = """
+The check ends at opening the store. It samples byte damage and excludes malicious
+rewrites, valid older backups (P-065) and the engine's later consensus checks.
+Missing files cannot distinguish first use from total loss of state."""
+
+[property.human_review]
+spec = "formal/consensus/spec/ImageValidation.tla"
+statements = ["ImageAdmission"]
+definitions = []
+
+[property.correspondence.model]
+title = "Checkpoint admission outcomes"
+origin = "Tenderlink"
+model = "ImageCases.tla"
+configs = ["ImageCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-067-C01"
+kind = "behaviour"
+invariant = "AdmissionCases"
+claim = "Each input permits exactly one outcome among loading, reporting an empty store and rejecting."
+inspect = ["Zebra store#load", "Zebra store#parse_journal", "Tenderlink store#decode_cached"]
+
+[property.correspondence.writer]
+title = "Opening checkpoint files"
+origin = "Tenderlink"
+model = "ImageReplay.tla"
+configs = ["ImageReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-067-C02"
+kind = "behaviour"
+invariant = "ValidatedImages"
+claim = "Compare the result of opening each file fixture with the permitted outcome after journal replay."
+inspect = ["Zebra store#check_image_validation", "Tenderlink store#open_mode",
+           "Checks#parse", "Checks#controls"]
+
+[property.artifacts]
+"Image predicate" = "formal/consensus/spec/ImageValidation.tla"
+"Zebra store" = "zebra-crosslink/zebra-state/src/new_network/d28_image.rs"
+"Tenderlink store" = "tenderlink/src/d28/durable.rs"
+"Checks" = "formal/consensus/image_validation/check.py"
+"Storage layout" = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[property]]
+id = "P-068"
+category = "Durability"
+title = "Terminal errors"
+origin = "Tenderlink"
+directory = "formal/consensus/signing"
+requirement = """
+After a write error, the engine must stop signing and publishing, even if the write took
+effect. Only a new engine that reopens storage and recovers its contents may resume."""
+assumptions = [
+    "Each history belongs to one signing authority. Restore denotes a new engine reopening the backend.",
+    "A failed replacement either leaves the old image intact or installs the complete new image.",
+]
+proof = """
+TLC compares the predicate with a two-state monitor on 1,296 short histories. It then
+replays the 60 failed writes from the Rust signing test. Half installed new bytes.
+The test tries to reuse the failed engine before recovery. Deliberately signing or
+publishing after failure must violate the predicate."""
+limitation = """
+Covers local prevotes and precommits at heights 4 and 5 and rounds 0 to 2 with simulated storage.
+P-063 separately checks the recovered contents. This does not model torn writes or disk loss."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Signing.tla"
+statements = ["StopOnWriteError"]
+definitions = []
+
+[property.correspondence.model]
+title = "Four events in every order"
+origin = "Tenderlink"
+model = "SigningCases.tla"
+configs = ["TerminalCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-068-C01"
+kind = "behaviour"
+invariant = "ErrorSequences"
+claim = "A write error stops the signer. Another write cannot restart it. Only recovery can."
+inspect = ["Checks#model"]
+
+[property.correspondence.writer]
+title = "Failed storage replacements"
+origin = "Tenderlink"
+model = "SigningReplay.tla"
+configs = ["TerminalReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-068-C02"
+kind = "behaviour"
+invariant = "TerminalErrors"
+claim = "Check for a signer call, signature or handoff between a write error and reopening the store."
+inspect = ["Store#flush", "Engine#finish", "Rust crash tests#replace", "Rust crash tests#run",
+           "Rust crash tests#retirement", "Checks#terminal_controls"]
+
+[property.artifacts]
+"Signing predicates" = "formal/consensus/spec/Signing.tla"
+"Checks" = "formal/consensus/signing/check.py"
+"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
+"Store" = "tenderlink/src/d28/durable.rs"
+"Engine" = "tenderlink/src/d28.rs"
+"Probes" = "tenderlink/src/d28/observe.rs"
+"Storage argument" = "tenderlink/formal/STORAGE_LAYOUT.md"
+
+[[property]]
+id = "P-072"
+category = "Resources"
+title = "Pool bound"
+origin = "Tenderlink"
+directory = "formal/consensus/retention"
+requirement = """
+A fresh allocation must use a free slot. An unpublished proposal reserves its body slot.
+If all three body slots are occupied, allocation must fail without overwriting any of them.
+The three certificate references must always leave at least one of four regions free."""
+assumptions = [
+    "The engine processes one operation at a time. Each trace comes from one serial run.",
+    "Block IDs, header identities and certificate digests distinguish the contents they identify.",
+]
+proof = """
+Check all 512 combinations of body roles, intent and publication, and all 125 certificate
+assignments. Also check 144 cases in which a decision arrives after a slot was reused.
+Replay allocation results and stored references from Tenderlink and four Zebra scenarios.
+The Rust test forces a full pool and checks that the engine stops before writing or sending."""
+limitation = """
+The allocation cases include synthetic states. This check does not establish whether a
+running node can exhaust the pool. P-073 observes the working store at descriptor commits
+and accepted recovery. It assumes the engine's hash functions and excludes vote admission,
+checkpoint atomicity, callback lifetimes and overall memory use."""
+
+[property.human_review]
+spec = "formal/consensus/spec/Retention.tla"
+statements = ["PoolBound", "ReferenceIntegrity"]
+definitions = []
+
+[property.correspondence.model]
+title = "Slot assignments and delayed decisions"
+origin = "Tenderlink"
+model = "RetentionCases.tla"
+configs = ["RetentionCases.cfg"]
+
+[[property.correspondence.model.claims]]
+id = "P-072-C01"
+kind = "behaviour"
+invariant = "AllocationCases"
+claim = "Compare every possible allocation result with an independent scan of the occupied slots."
+inspect = ["Engine#slot_free", "Engine#region_free", "Lean#certificate_spare"]
+
+[[property.correspondence.model.claims]]
+id = "P-072-C02"
+kind = "behaviour"
+invariant = "ReferenceCases"
+claim = """
+P-073. An old decision may not reuse a slot held by an unpublished proposal, even if
+the previous header remains there. After release the position is available again."""
+inspect = ["Engine#complete_proposal", "Core#install", "Core#pin", "Lean#reachable_safe"]
+
+[property.correspondence.writer]
+title = "Tenderlink and Zebra storage observations"
+origin = "Existing code"
+model = "RetentionReplay.tla"
+configs = ["RetentionReplay.cfg"]
+
+[[property.correspondence.writer.claims]]
+id = "P-072-C03"
+kind = "behaviour"
+invariant = "AllocationResults"
+claim = """
+Read the three roles and the proposal reservation directly from the descriptor.
+Check the allocator's returned index or exhaustion against these inputs."""
+inspect = ["Probes#observe_body_slot", "Probes#observe_certificate_slot",
+           "Tests#pool_role_assignments", "Tests#full_body_pool_stops_before_writing",
+           "Checks#allocations"]
+
+[[property.correspondence.writer.claims]]
+id = "P-072-C04"
+kind = "consistency"
+invariant = "RetainedReferences"
+claim = """
+P-073. Compare references with physical headers, body hashes and recomputed certificate
+digests. A delayed decision must still point to its original block after recovery.
+The Rust test separately checks rejection of an overlapping reservation on restart."""
+inspect = ["Engine#commit", "Engine#slot_referenced", "Core#recover_inner",
+           "Recovery#validate_descriptor", "Probes#observe_retention", "Tests#delayed_decision",
+           "Tests#paused_proposal_cannot_lend_its_slot_to_an_old_decision",
+           "Tests#recovery_rejects_an_unpublished_slot_shared_with_a_decision",
+           "Checks#image", "Checks#controls"]
+
+[property.artifacts]
+"Retention predicates" = "formal/consensus/spec/Retention.tla"
+"Engine" = "tenderlink/src/d28.rs"
+"Core" = "tenderlink/src/d28/core.rs"
+"Recovery" = "tenderlink/src/d28/recovery.rs"
+"Probes" = "tenderlink/src/d28/observe.rs"
+"Recorder" = "zebra-crosslink/network-trace/src/retention.rs"
+"Tests" = "tenderlink/src/d28/tests/retention.rs"
+"Node scenarios" = "zebra-crosslink/zebrad/tests/crosslink.rs"
+"Checks" = "formal/consensus/retention/check.py"
+"Lean" = "tenderlink/formal/retention_unbounded_pool.lean"
+"Retention argument" = "tenderlink/formal/RETENTION.md"
+
+[[property.obligations]]
+id = "P-073"
+predicate = "ReferenceIntegrity"
+category = "Resources"
+title = "Reference integrity"
+requirement = """
+Each live reference must name the exact proposal or certificate it was given.
+The stored block must match its signed header and any certificate for that block."""
+source = "tenderlink/formal/RETENTION.md"
 
 [[candidate]]
 id = "P-002"
@@ -611,14 +3498,6 @@ title = "External validity"
 origin = "Tenderlink"
 requirement = "Every decided block satisfies the application’s validity rules."
 source = "tenderlink/formal/VALIDITY.md"
-
-[[candidate]]
-id = "P-004"
-category = "Safety"
-title = "Non-nil decision"
-origin = "Tenderlink"
-requirement = "Voting for nil can advance a round but cannot finalize a block."
-source = "tenderlink/formal/README.md"
 
 [[candidate]]
 id = "P-005"
@@ -649,14 +3528,6 @@ title = "Key compromise"
 origin = "Tenderlink"
 requirement = "Keys ever compromised for a height hold under ⅓ of its weight."
 source = "tenderlink/formal/ADVERSARY_MODEL.md"
-
-[[candidate]]
-id = "P-009"
-category = "Quorums"
-title = "Strict thresholds"
-origin = "Tenderlink"
-requirement = "A quorum needs over ⅔ of total weight and a witness needs over ⅓."
-source = "tenderlink/formal/WEIGHTED_ARITHMETIC.md"
 
 [[candidate]]
 id = "P-010"
@@ -778,62 +3649,6 @@ requirement = "A replacement header cannot inherit another header’s evidence."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
-id = "P-025"
-category = "Proposals"
-title = "Prior-round evidence"
-origin = "Tenderlink"
-requirement = "A claimed valid round needs a polka for that block there."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-026"
-category = "Voting"
-title = "Sign once"
-origin = "Tenderlink"
-requirement = "An honest key chooses once per height, round and vote type, including nil."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-027"
-category = "Voting"
-title = "Host approval"
-origin = "Tenderlink"
-requirement = "Get host approval before each block vote or valid-value adoption."
-source = "tenderlink/formal/README.md"
-
-[[candidate]]
-id = "P-028"
-category = "Voting"
-title = "Lock discipline"
-origin = "Tenderlink"
-requirement = "A conflicting prevote needs a prior polka at or above the lock round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-029"
-category = "Voting"
-title = "Polka uniqueness"
-origin = "Tenderlink"
-requirement = "At most one block has a prevote quorum per height and round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-030"
-category = "Voting"
-title = "Precommit justification"
-origin = "Tenderlink"
-requirement = "A block precommit needs a same-round prevote quorum for it."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-031"
-category = "Voting"
-title = "Lock acquisition"
-origin = "Tenderlink"
-requirement = "Precommitting a block locks the node on that block in that round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-032"
 category = "Voting"
 title = "Lock provenance"
@@ -847,54 +3662,6 @@ category = "Voting"
 title = "Round ordering"
 origin = "Tenderlink"
 requirement = "Lock round ≤ valid round ≤ current round when both roles exist."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-034"
-category = "Voting"
-title = "Late polka"
-origin = "Tenderlink"
-requirement = "After voting nil in precommit, update valid evidence without relocking."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-035"
-category = "Voting"
-title = "Round change"
-origin = "Tenderlink"
-requirement = "Advancing rounds preserves locks, valid evidence and pending decisions."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-036"
-category = "Decisions"
-title = "Certificate threshold"
-origin = "Tenderlink"
-requirement = "A quorum must precommit the same block in the same round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-037"
-category = "Decisions"
-title = "Certificate agreement"
-origin = "Tenderlink"
-requirement = "Certificates at the same height agree even across rounds."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-038"
-category = "Decisions"
-title = "Lock barrier"
-origin = "Tenderlink"
-requirement = "Once a block is certified, later polkas cannot conflict with it."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-039"
-category = "Decisions"
-title = "Body binding"
-origin = "Tenderlink"
-requirement = "Decide only after validating the body matching the certified ID."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
@@ -962,30 +3729,6 @@ requirement = "Check signatures, height, vote type and signer uniqueness."
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
 
 [[candidate]]
-id = "P-048"
-category = "Evidence"
-title = "Current-round rows"
-origin = "Tenderlink"
-requirement = "Only votes for the active round enter its vote table."
-source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
-id = "P-049"
-category = "Evidence"
-title = "Own votes"
-origin = "Tenderlink"
-requirement = "Incoming evidence cannot overwrite the node’s own vote."
-source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
-id = "P-050"
-category = "Evidence"
-title = "Conflicting rows"
-origin = "Tenderlink"
-requirement = "Replacing a conflicting vote needs a quorum in the same frame."
-source = "tenderlink/formal/EVIDENCE_AUDIT.md"
-
-[[candidate]]
 id = "P-051"
 category = "Evidence"
 title = "Pruning"
@@ -994,43 +3737,11 @@ requirement = "Pruning votes preserves the provenance of retained certificates."
 source = "tenderlink/formal/EVIDENCE_AUDIT.md"
 
 [[candidate]]
-id = "P-052"
-category = "Rounds"
-title = "Monotonicity"
-origin = "Tenderlink"
-requirement = "Within a height the node never returns to an earlier round."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
 id = "P-053"
 category = "Rounds"
 title = "Entry evidence"
 origin = "Tenderlink"
 requirement = "Later rounds require a precommit quorum or a jump witness."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-054"
-category = "Rounds"
-title = "WeightedPacketJump"
-origin = "Tenderlink"
-requirement = "Jump to the highest round with witness weight at or above it."
-source = "tenderlink/src/d28.rs"
-
-[[candidate]]
-id = "P-055"
-category = "Rounds"
-title = "Jump witness"
-origin = "Tenderlink"
-requirement = "Count distinct signers in one authenticated frame, excluding self."
-source = "tenderlink/formal/d28.qnt"
-
-[[candidate]]
-id = "P-056"
-category = "Rounds"
-title = "Jump ordering"
-origin = "Tenderlink"
-requirement = "Apply the jump before merging votes for the new round."
 source = "tenderlink/formal/d28.qnt"
 
 [[candidate]]
@@ -1050,86 +3761,6 @@ requirement = "Recheck progress after processing received votes before advancing
 source = "tenderlink/formal/RX_TIMEOUT.md"
 
 [[candidate]]
-id = "P-059"
-category = "Durability"
-title = "Exclusive authority"
-origin = "Tenderlink"
-requirement = "Only one active signing authority controls a validator key."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-060"
-category = "Durability"
-title = "Write before signing"
-origin = "Tenderlink"
-requirement = "Persist the exact vote choice before invoking the signer."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-061"
-category = "Durability"
-title = "Batch authorization"
-origin = "Tenderlink"
-requirement = "Every vote in a signing batch has durable authorization."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-062"
-category = "Durability"
-title = "Publication order"
-origin = "Tenderlink"
-requirement = "Publish only signatures matching durable authorization."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-063"
-category = "Durability"
-title = "Crash recovery"
-origin = "Tenderlink"
-requirement = "Restore vote choices and locks before signing again."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-064"
-category = "Durability"
-title = "Retirement"
-origin = "Tenderlink"
-requirement = "A signer cannot sign again for retired heights or rounds."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-065"
-category = "Durability"
-title = "Rollback protection"
-origin = "Tenderlink"
-requirement = "Old snapshots cannot restore retired signing rights."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-066"
-category = "Durability"
-title = "Atomic checkpoint"
-origin = "Tenderlink"
-requirement = "A crash leaves a complete old or new image without mixed state."
-source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
-id = "P-067"
-category = "Durability"
-title = "Image validation"
-origin = "Tenderlink"
-requirement = "Reject corrupt checkpoints and checkpoints for another key."
-source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
-id = "P-068"
-category = "Durability"
-title = "Terminal errors"
-origin = "Tenderlink"
-requirement = "Uncertain writes halt further signing and publication."
-source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
 id = "P-069"
 category = "Storage"
 title = "Layout safety"
@@ -1144,30 +3775,6 @@ title = "Cache consistency"
 origin = "Tenderlink"
 requirement = "A failed write cannot mark a checkpoint as persisted."
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
-
-[[candidate]]
-id = "P-071"
-category = "Resources"
-title = "Vote table bound"
-origin = "Tenderlink"
-requirement = "Retain at most one current vote per signer and vote type."
-source = "tenderlink/formal/RETENTION.md"
-
-[[candidate]]
-id = "P-072"
-category = "Resources"
-title = "Pool bound"
-origin = "Tenderlink"
-requirement = "Live block references fit in the configured number of storage slots."
-source = "tenderlink/formal/RETENTION.md"
-
-[[candidate]]
-id = "P-073"
-category = "Resources"
-title = "Reference integrity"
-origin = "Tenderlink"
-requirement = "Each live reference still names the intended block."
-source = "tenderlink/formal/RETENTION.md"
 
 [[candidate]]
 id = "P-074"
@@ -1365,30 +3972,6 @@ origin = "Codex proposal"
 requirement = "Bound catch-up time given outage length and bandwidth."
 
 [[candidate]]
-id = "P-100"
-category = "Networking"
-title = "Repeated retries"
-origin = "Seed specification"
-requirement = "Each fresh first packet resets the 90 s clock until connected."
-source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
-
-[[candidate]]
-id = "P-101"
-category = "Networking"
-title = "Retry clock"
-origin = "Seed specification"
-requirement = "Queueing a dial or retransmitting a packet cannot reset the deadline."
-source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
-
-[[candidate]]
-id = "P-102"
-category = "Networking"
-title = "Inbound recovery"
-origin = "Seed specification"
-requirement = "An authenticated inbound session ends the retry obligation."
-source = "zebra-crosslink/peer-networking/formal/seed_networking/spec/SeedDeadline.tla"
-
-[[candidate]]
 id = "P-103"
 category = "Networking"
 title = "Recovery"
@@ -1441,6 +4024,13 @@ title = "Rust refinement"
 origin = "Tenderlink"
 requirement = "Each observable engine step matches a legal model step."
 source = "tenderlink/formal/CORRESPONDENCE.md"
+limitation = """
+For a checkpoint, Lean assumes a legal sequence of voting and round changes by one key.
+P-060 and P-061 check that each vote was saved before signing. They do not establish
+that the voting rules allowed each choice in that sequence."""
+
+[candidate.artifacts]
+"Checkpoint transitions" = "tenderlink/formal/unbounded_local_refinement.lean"
 
 [[candidate]]
 id = "P-110"
@@ -1450,12 +4040,63 @@ origin = "Codex proposal"
 requirement = "Calls emit the expected events in order with correct fields."
 
 [[candidate]]
-id = "P-111"
+id = "P-115"
+category = "Accountability"
+title = "BB1–BB6 · Slash burns"
+origin = "Slash Forks draft ZIP"
+requirement = """
+Before the activation block's transactions, burn exposed bonds and empty the
+terminated finalizers' lockboxes without changing pool totals. A terminated
+finalizer cannot convert even a later credit (BB5 and LC5)."""
+source = "formal/consensus/spec/Slashing.tla"
+
+[[candidate]]
+id = "P-116"
 category = "Safety"
-title = "A BFT decision cannot override fork choice"
+title = "W1 · Earliest withdrawal after exposure"
+origin = "Slash Forks draft ZIP"
+requirement = """
+A bond active at the end of a block in the slash window cannot be withdrawn
+before activation. The burn at activation precedes withdrawals in that block."""
+source = "formal/consensus/spec/Slashing.tla"
+
+[[candidate]]
+id = "P-117"
+category = "Safety"
+title = "WL1 · Wallet views"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-Derived from F2. If the eligible chains, local finality and other Zcash fork-choice inputs stay
-unchanged, learning a BFT decision must leave the best tip unchanged. A newly available certificate
-can make a chain eligible, in which case the node applies F2 again."""
-source = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-finality.md"
+Report the best tip, confirmations, local finality and block status. A transaction
+inherits its containing block's status on the selected chain. A mempool transaction
+has no block status. Notify only after storing the new marker."""
+source = "formal/consensus/spec/Wallet.tla"
+
+[[candidate]]
+id = "P-118"
+category = "Safety"
+title = "WL2 · Coherent status reads"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+For a block or transaction status, read best and fin as they stood at one
+moment during the request, even when a reorganization overlaps the lookup."""
+source = "formal/consensus/spec/Wallet.tla"
+
+[[candidate]]
+id = "P-119"
+category = "Safety"
+title = "WL3 · Confirmation and finality"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Confirmation alone never implies finality. A wallet should show depth separately
+and mark a transaction final only when the node reports it final."""
+source = "formal/consensus/spec/Wallet.tla"
+
+[[candidate]]
+id = "P-120"
+category = "Safety"
+title = "WL4 · Sync before reporting finality"
+origin = "Trailing Finality draft ZIP"
+requirement = """
+Report only confirmations until the selected chain contains the release checkpoint,
+fin reaches it and the header time of fin is recent enough."""
+source = "formal/consensus/spec/Wallet.tla"

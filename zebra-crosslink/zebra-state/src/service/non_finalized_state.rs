@@ -308,7 +308,7 @@ impl NonFinalizedState {
             .read()
             .unwrap()
             .bft_final_snapshot()
-            .map(|(_, hash)| hash);
+            .map(|snapshot| snapshot.hash);
 
         while self.chain_set.len() > MAX_NON_FINALIZED_CHAIN_FORKS {
             // The chains are ordered by work, so the first one that may be dropped is the
@@ -547,6 +547,8 @@ impl NonFinalizedState {
             }
             _ => Default::default(),
         };
+
+        super::staking_trace::begin(&prepared, &new_chain, &self.slashfork_schedule);
 
         // Validate delegation bonds
         // Reads from disk

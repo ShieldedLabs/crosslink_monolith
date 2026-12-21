@@ -360,34 +360,82 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
 /// Size of `bft_info`: BFT block hash, height and round.
 pub const BFT_INFO_SIZE: usize = 76 - 32;
 
-/// The fat pointer's half of `hashBlockCommitments`: `H(bft_info ‖ S)`.
+/// The fat pointer's half of `hashBlockCommitments`: `H(bft_info ‖ K ‖ S)`, with `K`
+/// [`fat_pointer_signers_digest`] and `S` [`fat_pointer_signatures_digest`].
+///
+/// Who signed and what they signed are hashed apart, so a pointer stripped of its signatures,
+/// carrying `bft_info`, its signers and `S`, still opens this commitment through
+/// [`fat_pointer_commitment_from_parts`].
 pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
+    let signers: Vec<block::PubKeyID> = fat_pointer
+        .signatures
+        .iter()
+        .map(|signature| signature.pub_key)
+        .collect();
+    fat_pointer_commitment_from_parts(
+        &fat_pointer.vote_for_block_without_finalizer_public_key,
+        &signers,
+        &fat_pointer_signatures_digest(fat_pointer),
+    )
+}
+
+/// [`fat_pointer_commitment`] of a pointer stripped of its signatures: its `bft_info`, its
+/// signers in pointer order, and `S`.
+pub fn fat_pointer_commitment_from_parts(
+    bft_info: &[u8; BFT_INFO_SIZE],
+    signers: &[block::PubKeyID],
+    signatures_digest: &[u8; 32],
+) -> [u8; 32] {
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrCmt")
         .to_state()
-        .update(&fat_pointer.vote_for_block_without_finalizer_public_key)
-        .update(&fat_pointer_signatures_digest(fat_pointer))
+        .update(bft_info)
+        .update(&fat_pointer_signers_digest(signers))
+        .update(signatures_digest)
         .finalize()
         .as_bytes()
         .try_into()
         .expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the serialized signature count and signatures; for a hash-based
-/// certificate, of its count word, bitmap and seat root, which commit to its signatures.
+/// `K`: BLAKE2b-256 of the signer count (`u16`, little-endian) and each signer's 32-byte public
+/// key, in pointer order.
+pub fn fat_pointer_signers_digest(signers: &[block::PubKeyID]) -> [u8; 32] {
+    let count = u16::try_from(signers.len()).expect("a fat pointer has at most u16::MAX signers");
+    let mut state = blake2b_simd::Params::new()
+        .hash_length(32)
+        .personal(b"ZcashCLFatPtrKey")
+        .to_state();
+    state.update(&count.to_le_bytes());
+    for signer in signers {
+        state.update(&signer.0);
+    }
+    state.finalize().as_bytes().try_into().expect("32 byte array")
+}
+
+/// `S` hashes the 64-byte Ed25519 signatures in pointer order. `K` fixes their count.
+///
+/// A hash-based certificate has no explicit public keys, so `K` hashes an empty signer list.
+/// Its `S` binds the form tag, signer bitmap and both seat roots. The signatures and aggregate
+/// proof can be stripped without changing the commitment.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
-    let mut bytes = Vec::new();
-    fat_pointer
-        .write_committed(&mut bytes)
-        .expect("serialization into a vec can't fail");
-    blake2b_simd::Params::new()
+    let mut state = blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrSig")
-        .hash(&bytes[BFT_INFO_SIZE..])
-        .as_bytes()
-        .try_into()
-        .expect("32 byte array")
+        .to_state();
+    if fat_pointer.zk.is_some() {
+        let mut bytes = Vec::new();
+        fat_pointer
+            .write_committed(&mut bytes)
+            .expect("serialization into a vec can't fail");
+        state.update(&bytes[BFT_INFO_SIZE..]);
+    } else {
+        for signature in &fat_pointer.signatures {
+            state.update(&signature.vote_signature);
+        }
+    }
+    state.finalize().as_bytes().try_into().expect("32 byte array")
 }
 
 /// Whether a block commits to its fat pointer beside ZIP 244's commitment, not inside it: from
@@ -406,12 +454,12 @@ pub fn uses_bft_info_commitment(
 }
 
 /// Returns a block's `hashBlockCommitments`. From FeaturenetUpgrade5, with a non-null fat pointer,
-/// it is `H(H(history ‖ auth ‖ 0) ‖ H(bft_info ‖ S))`; else it is ZIP 244's, with
-/// [`fat_pointer_digest_at`] as the terminator.
+/// it is `H(H(history ‖ auth ‖ 0) ‖ H(bft_info ‖ K ‖ S))` (see [`fat_pointer_commitment`]); else
+/// it is ZIP 244's, with [`fat_pointer_digest_at`] as the terminator.
 ///
 /// The left half is ZIP 244's commitment whole, so a ZIP 221 or ZIP 244 verifier needs only the
-/// right half beside what it reads upstream, and `bft_info` opens with the left half and `S`,
-/// without the signatures.
+/// right half beside what it reads upstream, and `bft_info` opens with the left half, `K` and
+/// `S`, without the signers or the signatures.
 pub fn block_commitments_at(
     network: &Network,
     height: block::Height,

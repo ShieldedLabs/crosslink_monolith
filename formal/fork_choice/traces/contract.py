@@ -44,13 +44,25 @@ def activation_contract(trace, log):
     return h1, h2
 
 
-def contract(trace, log):
+def contract(trace, log, series=False):
     output, rows, commits = check_admissions(trace, log)
     if trace.startswith("ForkChoice 2\n"):
-        loaded = set(re.findall(r"^ +P +LOAD_POS \([0-9a-f]{64}, snapshot: ([0-9a-f]{64}),", output, re.M))
+        loaded = re.findall(r"^ +P +LOAD_POS \([0-9a-f]{64}, snapshot: ([0-9a-f]{64}),", output, re.M)
         cited = {row[-1] for row in rows[1:] if row[-1] != "-"}
-        if not cited or not cited <= loaded:
+        if not cited or not cited <= set(loaded):
             raise ValueError("expected snapshots from the harness's loaded certificates")
+        if series:
+            # Basic finality loads six decisions and extends best once per decision.
+            # Each extension both cites and finalizes the newly loaded snapshot.
+            finalized = re.findall(
+                r"^ +P +EXPECT_POW_BLOCK_FINALITY \(([0-9a-f]{64}) => Some\(Finalized\)\)$", output, re.M)
+            if (len(loaded) != 6 or not finalized or finalized[-1] != loaded[-1]
+                    or [r[-1] for r in rows[-6:]] != loaded
+                    or [r[8] for r in rows[-6:]] != loaded
+                    or any(r[3] != r[6] for r in rows[-6:])):
+                raise ValueError("expected six selected tips citing and finalizing successive decisions")
+            print(f"Matched {len(commits)} admissions and six successive finality updates.")
+            return
     for instruction, index in [("EXPECT_POW_TIP", 6), ("EXPECT_FINALIZED_TIP", 8)]:
         expected = re.findall(rf"^ +P +{instruction} \(([0-9a-f]{{64}})\)$", output, re.M)
         if expected != [rows[-1][index]]:
@@ -59,4 +71,4 @@ def contract(trace, log):
 
 
 if __name__ == "__main__":
-    contract(Path(sys.argv[1]).read_text(), Path(sys.argv[2]).read_text())
+    contract(Path(sys.argv[1]).read_text(), Path(sys.argv[2]).read_text(), series="--series" in sys.argv[3:])

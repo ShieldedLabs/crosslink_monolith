@@ -138,7 +138,12 @@ impl Store<'_> {
         Ok(())
     }
 }
-trait Sink {}
+// This extraction checks durable signing order with participation enabled.
+trait Sink {
+    fn with_signing_permit<T>(&self, _: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T> {
+        sign()
+    }
+}
 struct NoSink;
 impl Sink for NoSink {}
 enum Target { All }
@@ -146,6 +151,10 @@ struct Engine<'a> { store: Store<'a>, me: usize, key: (), active: bool }
 impl Engine<'_> {
     fn c(&self) -> &Config { self.store.config().expect("sealed CONFIG") }
     fn d(&self) -> &Descriptor { self.store.descriptor().expect("initialized DESC") }
+    // Read-only tracing is disabled in the signing-order harness.
+    fn observe_before(&self, _: &Descriptor) -> Option<Descriptor> { None }
+    fn observe_change(&self, _: &Descriptor) {}
+    fn observe_signed(&self, _: &Vote) {}
     /* EXTRACT:CHECK */
     /* EXTRACT:CHECKPOINT */
     /* EXTRACT:PUBLICATION */
@@ -167,7 +176,7 @@ impl Engine<'_> {
     // Extracted check and finish surround the private slice as public callers must.
     fn guarded_materialize(&mut self, k: VoteKind) -> Result<()> {
         self.check()?;
-        let r = self.materialize(k);
+        let r = self.materialize(k, &NoSink);
         self.finish(r)
     }
     fn guarded_vote(&mut self, k: VoteKind, id: Option<Id>) -> Result<()> {

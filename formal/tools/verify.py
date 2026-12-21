@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from graphlib import TopologicalSorter
 import hashlib
 import json
 import os
@@ -23,8 +24,78 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 ZEBRA = ROOT / "zebra-crosslink"
 REPORTS = ROOT / "formal/reports"
-FORK_RULES = {
+FINALITY_RULES = {
+    "FC-S019": "S2",
+    "FC-S008": "B1", "FC-S009": "B2", "FC-S010": "B3", "FC-S011": "B4", "FC-S012": "R1",
+    "FC-S013": "L4", "FC-S014": "C1", "FC-S015": "C4", "FC-S016": "C3", "FC-S017": "C2", "FC-S018": "S1",
     "FC-S001": "F1", "FC-S002": "F2", "FC-S003": "L1", "FC-S004": "L2", "FC-S005": "L3",
+}
+FORK_RULES = {**FINALITY_RULES, "FC-S006": "Decision"}
+CHOICE_RULES = {f"TL-S{n:03}": n for n in (2, 3, 4, 7, 8, 12)}
+TIMING_RULES = {f"TL-S{n:03}": n for n in (0, 1, 5, 6, 9, 10)}
+NUMBERED_RUNNERS = CHOICE_RULES | TIMING_RULES
+ZIP_RULES = {**FINALITY_RULES, "TL-S011": "TL11", "TL-V001": "Votes",
+             **{key: f"TL{n}" for key, n in NUMBERED_RUNNERS.items()}}
+SIGNING = {
+    "P-026": (
+        ("fast", "Vote pairs and checkpoint boundaries", "--model-only"),
+        ("medium", "105 signing and recovery histories", "--engine-only"),
+        ("extensive", "Ten signing faults and missing probes", "--controls-only"),
+    ),
+    "P-068": (
+        ("fast", "Four-event histories against a stop and restore monitor", "--model-only"),
+        ("medium", "60 failed writes with both storage outcomes", "--engine-only"),
+        ("extensive", "Signing or sending after failure and missing probes", "--controls-only"),
+    ),
+}
+TENDERLINK = {
+    **SIGNING,
+    "P-072": (
+        ("fast", "Slot assignments and delayed decisions", "--model-only"),
+        ("medium", "Four Zebra allocation and reference replays", "--node-only"),
+        ("extensive", "Tenderlink allocations, recovery and corruptions", "--engine-only"),
+    ),
+    "P-067": (
+        ("fast", "Image, journal and payload combinations", "--model-only"),
+        ("medium", "14 checkpoint file fixtures", "--storage-only"),
+        ("extensive", "Four incorrect outcomes and missing observations", "--controls-only"),
+    ),
+    "P-066": (
+        ("fast", "Crashes during two-region journal replacement", "--model-only"),
+        ("medium", "Zebra checkpoint recoveries after simulated crashes", "--storage-only"),
+        ("extensive", "Lost or mixed checkpoints and missing observations", "--controls-only"),
+    ),
+    **{key: (
+        ("fast", "Bounded height, round and timer cases", "--model-only"),
+        ("medium", "Zebra round and clock observations", "--node-only"),
+        (("extensive", "Imported decisions and roster changes", "--imports-only") if n == 0 else
+         ("extensive", "Engine clocks, signatures and counterexamples", "--engine-only")),
+    ) for key, n in TIMING_RULES.items()},
+    **dict.fromkeys(CHOICE_RULES, (
+        ("fast", "Bounded choices and counterfactual outcomes", "--model-only"),
+        ("medium", "Zebra voting and decision traces", "--node-only"),
+        ("extensive", "Engine choices, missing outputs and trace mutations", "--engine-only"),
+    )),
+    "TL-S011": (
+        ("fast", "Weighted jumps and witnesses", "--model-only"),
+        ("medium", "Four Zebra round-jump replays", "--node-only"),
+        ("extensive", "Tenderlink round jumps and corruptions", "--engine-only"),
+    ),
+    "TL-V001": (
+        ("fast", "P-071 table bound, vote replacement and quorum boundaries", "--model-only"),
+        ("medium", "Four Zebra tally replays", "--node-only"),
+        ("extensive", "Tenderlink engine replays and corruptions", "--engine-only"),
+    ),
+    "TL-A001": (
+        ("fast", "Three-round agreement and fault boundaries", "--model-only"),
+        ("medium", "Three-engine signing histories and five counterexamples", "--engine-only"),
+        ("extensive", "Lean replay of signed choices and seven invalid histories", "--lean-only"),
+    ),
+    "TL-L001": (
+        ("fast", "Catch-up under fair service", "--model-only"),
+        ("medium", "Two guided endpoints under loss and delay", "--engine-only"),
+        ("extensive", "Service, evidence and clock counterexamples", "--controls-only"),
+    ),
 }
 PYTHON = [sys.executable, "-B"]
 # Names a Cargo profile to build with instead of the default one, so that a run can share the
@@ -47,9 +118,19 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if FORK_RULES.get(property_id) in ("L2", "L3"):
+    if property_id in SIGNING or property_id in ("P-066", "P-067"):
+        return tier != "fast"
+    if property_id in TENDERLINK:
+        return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only", "--imports-only")
+                   for t, _, flag in TENDERLINK[property_id])
+    if FORK_RULES.get(property_id) in ("S1", "S2", "C1", "C2", "C3", "C4", "L2", "L3", "L4", "Decision", "B1", "B2", "B3", "B4", "R1"):
         return tier in ("medium", "all")
     return property_id == "NET-S001" or tier != "fast"
+
+
+def needs_lean(tier, property_id):
+    return any(tier in ("all", t) and flag == "--lean-only"
+               for t, _, flag in TENDERLINK.get(property_id, ()))
 
 
 def prerequisites(tier, property_id="NET-S001"):
@@ -64,6 +145,8 @@ def prerequisites(tier, property_id="NET-S001"):
     needs_rust = needs_cargo(tier, property_id)
     if needs_rust:
         required.update(cargo="Rust toolchain", rustc="Rust compiler")
+    if needs_lean(tier, property_id):
+        required["lean"] = "Lean 4, tested with 4.35.0"
     # Windows has no network namespace: there the two nodes run on the host network.
     if regtest and sys.platform != "win32":
         if sys.platform != "linux":
@@ -97,13 +180,24 @@ def prerequisites(tier, property_id="NET-S001"):
 
     probe(["git", "rev-parse", "--verify", "HEAD"])
     probe(["tlc", "-help"])
+    if "lean" in required:
+        probe(["lean", "--version"], ROOT / "tenderlink/formal")
     if not needs_rust:
         return errors
     probe(["cargo", "--version"])
+    if property_id in SIGNING or (property_id == "P-072" and tier == "extensive"):
+        probe(["cargo", "--version"], ROOT / "tenderlink")
+        probe(["rustc", "--version"], ROOT / "tenderlink")
+        return errors
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
-    if not seed and tier == "extensive":
+    if property_id in ("P-066", "P-067"):
+        return errors
+    if property_id in TENDERLINK:
+        probe(["cargo", "--version"], ROOT / "tenderlink")
+        probe(["rustc", "--version"], ROOT / "tenderlink")
+    if property_id == "TL-A001" or (not seed and tier == "extensive" and property_id not in TENDERLINK):
         return errors
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
@@ -146,7 +240,9 @@ def review_spec(entry):
     review = entry.get("human_review")
     if not isinstance(review, dict) or not isinstance(review.get("spec"), str):
         raise ValueError(f"{key} requires [property.human_review] with a spec path")
-    target = property_file(entry, review["spec"])
+    target = (ROOT / review["spec"]).resolve()
+    if Path(review["spec"]).is_absolute() or not target.is_relative_to(ROOT):
+        raise ValueError(f"{key} review spec must be repository-relative")
     if target.suffix != ".tla":
         raise ValueError(f"{key} unsupported specification language: {target.suffix}")
     source = target.read_text(encoding="utf-8")
@@ -160,31 +256,128 @@ def review_spec(entry):
             if not isinstance(name, str) or name not in lines or name in names:
                 raise ValueError(f"{key} missing or duplicate review reference: {name}")
             names.add(name)
-    if names != set(lines):
-        raise ValueError(f"{key} unlisted spec definitions: {sorted(set(lines) - names)}")
-    review["lines"] = lines
+    review["lines"] = {name: lines[name] for name in sorted(names)}
     review["sha256"] = hashlib.sha256(source.encode()).hexdigest()
+    return target, lines
 
 
-def invariants(config):
-    """Read single-line and multiline INVARIANT(S) lists in the project's TLC configs."""
+def definition(source, name):
+    """Extract one top-level operator from the registry's TLA+ modules."""
+    start = declarations(source)[name]
+    lines = source.splitlines()
+    end = start
+    for line in lines[start:]:
+        if line and not line[0].isspace():
+            break
+        end += 1
+    code = "\n".join(lines[start-1:end]).rstrip()
+    return start, start + code.count("\n"), code
+
+
+def operator_body(source, name):
+    return uncomment(definition(source, name)[2]).split("==", 1)[1]
+
+
+def draft_line(name, draft):
+    """Tenderlink numbers its algorithm steps separately from the Trailing Finality rules."""
+    prefix = "**" + name[2:] + "." if name.startswith("TL") else "Rule " + name + "."
+    if name == "Votes":
+        prefix = "## Equivocation"
+    lines = [i for i, line in enumerate(draft.splitlines(), 1) if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise ValueError(f"expected one Rule {name} in the draft ZIP")
+    return lines[0]
+
+
+def review_rule(entry, assumptions):
+    """Check the link from a ZIP rule to both independent TLC observations."""
+    rule = entry["rule"]
+    key = entry["id"]
+    name = rule["id"]
+    if name != ZIP_RULES.get(key):
+        raise ValueError(f"{key} wrong rule ID: {name}")
+    if rule["kind"] not in {"invariant", "transition", "implementation_requirement",
+                           "derived_invariant", "definition", "validity_condition", "liveness"}:
+        raise ValueError(f"{name} unknown rule kind")
+    for field in ("depends_on", "assumes"):
+        refs = rule[field]
+        if (not isinstance(refs, list) or not all(isinstance(x, str) for x in refs)
+                or len(set(refs)) != len(refs)):
+            raise ValueError(f"{name} invalid or duplicate {field}")
+    for ref in rule["assumes"]:
+        if not isinstance(assumptions.get(ref), str) or not assumptions[ref].strip():
+            raise ValueError(f"{name} unknown assumption: {ref}")
+    entry["assumptions"] = [assumptions[ref] for ref in rule["assumes"]] + entry["assumptions"]
+
+    draft = (ROOT / entry["artifacts"]["Draft ZIP"]).read_text(encoding="utf-8")
+    draft_line(name, draft)
+
+    review = entry["human_review"]
+    spec = ROOT / review["spec"]
+    source = spec.read_text(encoding="utf-8")
+    # Verify that the reviewer sees the full closure of supporting definitions.
+    operators = set(declarations(source))
+    used = set()
+    pending = set(review["statements"])
+    while pending:
+        op = pending.pop()
+        used.add(op)
+        referenced = operators.intersection(re.findall(r"\b\w+\b", operator_body(source, op)))
+        pending.update(referenced - used)
+    used.difference_update(review["statements"])
+    if used != set(review["definitions"]):
+        raise ValueError(f"{name} expected review definitions {sorted(used)}")
+
+    for group, observation in (("model", name), ("writer", "Observed" + name)):
+        evidence = entry["correspondence"][group]
+        path = property_file(entry, evidence["model"])
+        model = uncomment(path.read_text(encoding="utf-8"))
+        if not re.search(r"^EXTENDS[ \t]+[^\n]*\b" + re.escape(spec.stem) + r"\b", model, re.M):
+            raise ValueError(f"{name} {path.name} must extend {spec.stem}")
+        body = "\n".join(operator_body(model, c["invariant"]) for c in evidence["claims"]
+                         if "invariant" in c)
+        for statement in review["statements"]:
+            if not re.search(r"\b" + re.escape(statement) + r"\s*\(", body):
+                raise ValueError(f"{name} {observation} must call {statement}")
+
+
+def rule_order(properties):
+    """Review prerequisites first. Dependencies are not proof certificates."""
+    rules = {p["rule"]["id"]: p for p in properties.values() if "rule" in p}
+    graph = {name: p["rule"]["depends_on"] for name, p in rules.items()}
+    for name, refs in graph.items():
+        missing = set(refs) - rules.keys()
+        if missing:
+            raise ValueError(f"{name} unknown rule dependencies: {sorted(missing)}")
+    return [rules[name] for name in TopologicalSorter(graph).static_order()]
+
+
+def configured_checks(config):
+    """Read the project's single-line and multiline TLC safety and temporal checks."""
     text = uncomment(config.read_text(encoding="utf-8"))
     names = set()
-    active = False
+    active = None
     for line in text.splitlines():
         tokens = line.split()
         if not tokens:
             continue
         if tokens[0] in ("INVARIANT", "INVARIANTS"):
-            active = True
+            active = "invariant"
+            tokens = tokens[1:]
+        elif tokens[0] in ("PROPERTY", "PROPERTIES"):
+            active = "temporal"
             tokens = tokens[1:]
         elif tokens[0] in ("INIT", "NEXT", "SPECIFICATION", "CONSTANT", "CONSTANTS",
-                            "PROPERTY", "PROPERTIES", "CONSTRAINT", "CONSTRAINTS",
+                            "CONSTRAINT", "CONSTRAINTS",
                             "CHECK_DEADLOCK", "SYMMETRY", "VIEW", "ALIAS"):
-            active = False
+            active = None
         if active:
-            names.update(tokens)
+            names.update((active, name) for name in tokens)
     return names
+
+
+def references(text, symbol):
+    return list(re.finditer(r"\b(?:fn|def|theorem)\s+" + re.escape(symbol) + r"\b", text))
 
 
 def review_evidence(entry, claim):
@@ -194,9 +387,10 @@ def review_evidence(entry, claim):
         if artifact not in entry["artifacts"]:
             raise ValueError(f"{cid} unknown artifact: {artifact}")
         path = ROOT / entry["artifacts"][artifact]
-        if symbol and not re.search(r"\b(?:fn|def)\s+" + re.escape(symbol) + r"\b",
-                                    path.read_text(encoding="utf-8")):
-            raise ValueError(f"{cid} missing function: {ref}")
+        if symbol:
+            matches = references(path.read_text(encoding="utf-8"), symbol)
+            if len(matches) != 1:
+                raise ValueError(f"{cid} missing function or ambiguous definition: {ref}")
 
 
 def review_correspondence(entry, shared_configs=None):
@@ -221,28 +415,29 @@ def review_correspondence(entry, shared_configs=None):
             if not claim.get("claim", "").strip():
                 raise ValueError(f"{cid} needs a claim")
             review_evidence(entry, claim)
+            checks = [(field, claim[field]) for field in ("invariant", "temporal") if field in claim]
             if claim.get("kind") == "manual":
-                if "invariant" in claim or not claim.get("inspect"):
-                    raise ValueError(f"{cid} manual review needs evidence and no invariant")
+                if checks or not claim.get("inspect"):
+                    raise ValueError(f"{cid} manual review needs evidence and no TLC check")
                 continue
-            invariant = claim.get("invariant")
-            if not invariant or invariant in expected:
-                raise ValueError(f"{cid} missing or duplicate invariant: {invariant}")
-            expected.add(invariant)
+            if (len(checks) != 1 or not isinstance(checks[0][1], str) or not checks[0][1]
+                    or checks[0] in expected):
+                raise ValueError(f"{cid} missing or duplicate TLC check: {checks}")
+            expected.add(checks[0])
         if expected:
             model = property_file(entry, group["model"])
             spec = property_file(entry, group.get("spec", group["model"]))
             if spec != model and not re.search(r"^EXTENDS\s+.*\b" + re.escape(spec.stem) + r"\b",
                                                uncomment(model.read_text(encoding="utf-8")), re.M):
                 raise ValueError(f"{label} {model.name} must extend {spec.stem}")
-            missing = expected - declarations(spec.read_text(encoding="utf-8")).keys()
+            missing = {n for _, n in expected} - declarations(spec.read_text(encoding="utf-8")).keys()
             if missing:
                 raise ValueError(f"{label} missing statements in {spec.name}: {sorted(missing)}")
             if not group.get("configs"):
                 raise ValueError(f"{label} needs a TLC configuration")
         for config in group.get("configs", []):
             path = property_file(entry, config)
-            actual = invariants(path)
+            actual = configured_checks(path)
             if expected != actual:
                 raise ValueError(f"{label} {config} disabled {sorted(expected - actual)}, "
                                  f"unlisted {sorted(actual - expected)}")
@@ -256,15 +451,16 @@ def review_correspondence(entry, shared_configs=None):
 def check_config_coverage(entry, covered):
     key = entry["id"]
     for config in (ROOT / entry["directory"]).rglob("*.cfg"):
-        if config.resolve() not in covered and invariants(config):
-            raise ValueError(f"{key} unlisted invariant configuration: {config}")
+        if config.resolve() not in covered and configured_checks(config):
+            raise ValueError(f"{key} unlisted TLC configuration: {config}")
 
 
 def registry():
-    entries = tomllib.loads((ROOT / "formal/properties.toml").read_text(encoding="utf-8"))["property"]
+    db = tomllib.loads((ROOT / "formal/properties.toml").read_text(encoding="utf-8"))
     properties = {}
     configs = {}
-    for entry in entries:
+    unlisted = {}
+    for entry in db["property"]:
         key = entry["id"]
         if key in properties:
             raise ValueError(f"duplicate property {key}")
@@ -273,7 +469,11 @@ def registry():
                 raise ValueError(f"path must be repository-relative: {path}")
             if not (ROOT / path).exists():
                 raise FileNotFoundError(path)
-        review_spec(entry)
+        spec, lines = review_spec(entry)
+        for obligation in entry.get("obligations", []):
+            if "predicate" in obligation and obligation["predicate"] not in entry["human_review"]["statements"]:
+                raise ValueError(f"{key} unreviewed obligation predicate: {obligation['predicate']}")
+        unlisted.setdefault(spec, set(lines)).difference_update(entry["human_review"]["lines"])
         review_correspondence(entry, configs.setdefault(entry["directory"], set()))
         if key in FORK_RULES:
             rule = FORK_RULES[key]
@@ -281,8 +481,26 @@ def registry():
                 claims = entry["correspondence"][group]["claims"]
                 if {c["invariant"] for c in claims if "invariant" in c} != {expected}:
                     raise ValueError(f"{key} must check {expected}")
+        if "rule" in entry:
+            review_rule(entry, db["assumption"])
+        elif key in ZIP_RULES:
+            raise ValueError(f"{key} missing [property.rule]")
         properties[key] = entry
-    # Properties sharing a model directory own distinct invariant configurations.
+    for spec, missing in unlisted.items():
+        if missing:
+            raise ValueError(f"{spec} unlisted spec definitions: {sorted(missing)}")
+    missing = (ZIP_RULES.keys() | TENDERLINK.keys()) - properties.keys()
+    if missing:
+        raise ValueError(f"missing properties: {sorted(missing)}")
+    rule_order(properties)
+    for entry in properties.values():
+        if "depends_on" in entry:
+            refs = entry["depends_on"]
+            if ("rule" in entry or not isinstance(refs, list) or not refs
+                    or not all(ref in ZIP_RULES.values() for ref in refs)
+                    or len(refs) != len(set(refs))):
+                raise ValueError(f"{entry['id']} invalid dependencies on ZIP rules")
+    # Properties sharing a model directory own distinct TLC configurations.
     for entry in properties.values():
         check_config_coverage(entry, configs[entry["directory"]])
     return properties
@@ -294,14 +512,17 @@ def version(*cmd):
 
 def fingerprint():
     # HEAD alone does not identify an uncommitted worktree.
-    targets = ["formal", "tenderlink/src", "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
+    targets = ["formal", "tenderlink/src", "tenderlink/tests", "tenderlink/formal/*.lean",
+               "tenderlink/formal/check_lean.py",
+               "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
                "librustzcash/zcash_primitives/src/bft.rs",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
                "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
-    paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets)
+    drafts = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-"
+    paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, drafts + "*.md")
     digest = hashlib.sha256()
     for path in sorted(paths.splitlines()):
-        if (ROOT / path).is_file() and Path(path).suffix != ".md":
+        if (ROOT / path).is_file() and (path.startswith(drafts) or Path(path).suffix != ".md"):
             digest.update(path.encode() + b"\0")
             digest.update(hashlib.sha256((ROOT / path).read_bytes()).digest())
     return digest.hexdigest()
@@ -319,9 +540,14 @@ def execute(tier, property_id="NET-S001"):
                   cargo=version("cargo", "--version") if needs_cargo(tier, property_id) else None,
                   dirty=bool(version("git", "status", "--porcelain")), digest=fingerprint(),
                   python=sys.version.split()[0], rocksdb=bool(os.getenv("ROCKSDB_LIB_DIR")))
+    if needs_lean(tier, property_id):
+        report["lean"] = version("lean", "--version")
     # The checks read and write UTF-8, whatever the system's own text encoding is.
     env = dict(os.environ, RUST_BACKTRACE="0", PYTHONUTF8="1")
-    for key in ("FORK_TRACE", "FIN_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SEED_CASES", "SEED_CASE"):
+    for key in ("FORK_TRACE", "FORK_TRACE_DECISIONS", "FIN_TRACE", "BFT_SNAPSHOT_TRACE",
+                "BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BLOCK_STATUS_TRACE", "STAKING_TRACE",
+                "WALLET_TRACE", "TALLY_TRACE", "CHOICE_TRACE", "ROUND_TRACE", "SEED_TRACE", "SEED_TRACE_INDEX", "SIGNING_TRACE",
+                "CHECKPOINT_TRACE", "IMAGE_VALIDATION_TRACE", "RETENTION_TRACE", "SEED_CASES", "SEED_CASE"):
         env.pop(key, None)
 
     def run(group, label, cmd, cwd=ZEBRA, extra=None, require=None):
@@ -344,7 +570,17 @@ def execute(tier, property_id="NET-S001"):
         return ok
 
     start = time.monotonic()
-    if property_id in FORK_RULES:
+    if property_id in TENDERLINK:
+        select = ["--rule", str(NUMBERED_RUNNERS[property_id])] if property_id in NUMBERED_RUNNERS else []
+        if property_id in SIGNING:
+            select = ["--property", property_id]
+        if property_id in ("TL-S011", "TL-V001"):
+            select = ["--rule", ZIP_RULES[property_id]]
+        for level, label, flag in TENDERLINK[property_id]:
+            if tier in (level, "all"):
+                run(level.capitalize(), label,
+                    PYTHON + [ROOT / prop["directory"] / "check.py", *select, flag])
+    elif property_id in FORK_RULES:
         rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]
         if tier in ("fast", "all"):
@@ -353,18 +589,39 @@ def execute(tier, property_id="NET-S001"):
             run_storage_checks(directory, run, out, rows, tier)
         elif rule == "L3":
             run_activation_checks(directory, run, out, rows, tier)
+        elif rule == "S1":
+            run_status_checks(directory, run, out, rows, tier)
+        elif rule == "S2":
+            run_objective_checks(directory, run, out, tier)
+        elif rule in ("C2", "C3"):
+            run_agreement_checks(directory, run, out, rows, tier, rule)
+        elif rule in ("C1", "C4"):
+            run_ancestry_checks(directory, run, out, rows, tier, rule)
+        elif rule == "L4":
+            if tier in ("extensive", "all"):
+                run("Extensive", "Batch boundaries, inconsistent histories and marker mutations",
+                    PYTHON + ["-m", "unittest", "-v", "test_batch"], directory / "traces", require="OK")
+        elif rule == "Decision":
+            run_decision_checks(directory, run, out, rows, tier)
+        elif rule in ("B2", "B3", "B4", "R1"):
+            run_participation_checks(directory, run, out, rows, tier, rule)
+        elif rule == "B1":
+            run_snapshot_checks(directory, run, out, rows, tier)
         elif tier in ("extensive", "all"):
             run("Extensive", "Detect Rust recorder faults",
                 PYTHON + [directory / "mutations.py", ROOT / prop["artifacts"]["Fork recorder"],
                           out / "recorder-mutations"])
-        if rule in ("F1", "F2", "L1") and tier in ("medium", "all"):
-            captures = run_writer_checks(directory, run, out, rows)
+        if rule == "L1":
+            run_participation_checks(directory, run, out, rows, tier, rule)
+        if rule in ("F1", "F2", "L1", "L4") and tier in ("medium", "all"):
+            captures = run_writer_checks(directory, run, out, rows, paired=rule == "L4")
             traces = directory / "traces"
             run("Medium", "Writer replay regressions",
                 PYTHON + ["-m", "unittest", "-v", "test_replay"], traces, require="OK")
             for path in captures:
+                extra = ["--bft", path.with_suffix(".bft")] if rule == "L4" else []
                 run("Medium", f"TLC {rule} writer replay · " + path.stem,
-                    PYTHON + [traces / "replay.py", path, "--rule", rule],
+                    PYTHON + [traces / "replay.py", path, "--rule", rule, *extra],
                     require="Model checking completed. No error has been found.")
     else:
         run_seed(prop, run, out, report, tier)
@@ -385,18 +642,72 @@ def run_fork_choice(prop, run, out):
     directory = ROOT / prop["directory"]
     group = prop["correspondence"]["model"]
     rule = FORK_RULES[prop["id"]]
-    for spec in (directory / "spec").glob("*.tla"):
-        shutil.copyfile(spec, out / spec.name)
+    spec = ROOT / prop["human_review"]["spec"]
+    shutil.copyfile(spec, out / spec.name)
     for file in [group["model"], *group["configs"]]:
         shutil.copyfile(directory / file, out / Path(file).name)
     labels = {
         "Baseline": {"L2": "Check L2 across crash boundaries",
+                     "S2": "Compare consensus results with different local markers",
+                     "S1": "Check status on both PoW branches at every marker height",
+                     "C1": "Check TFC citations along one PoW chain",
+                     "C2": "Compare L1 updates with different held TFCs",
+                     "C3": "Check finality across all pairs of node steps",
+                     "C4": "Check PoW snapshots along one BFT chain",
+                     "L4": "Compare all contiguous batches with sequential L1",
+                     "R1": "Check proposal and prefix bounds across both branch switches",
+                     "B2": "Check preservation over all bounded prefix steps",
+                     "B3": "Check retention and missing-block requests on competing chains",
+                     "B4": "Check both stop paths, the exact boundary, restart and continued PoW",
+                     "B1": "Check the newest snapshot through decisions and restarts",
+                     "Decision": "Check decision independence on both branches",
                      "L3": "Check L3 through activation and reorganization"}.get(
                          rule, f"Check {rule} across all arrival orders"),
+        "Roster": "Detect a roster drawn from fin",
+        "Actions": "Detect action validation against fin",
+        "Withdrawal": "Detect a withdrawal using the local marker",
+        "Rewards": "Detect withholding rewards before local finality",
         "Early": "Detect finality before activation" if rule == "L3" else "Detect publication before storage",
         "WaitForTFC": "Detect waiting for a cited TFC at activation",
         "WrongBranch": "Detect a roster block from another chain",
         "Reset": "Detect resetting fin when the activation block changes",
+        "Switch": "Detect switching to the decided branch",
+        "Finalize": "Detect copying the BFT snapshot into fin",
+        "Clear": "Detect losing the local marker on a decision",
+        "Latest": "Detect using the newest TFC instead of the cited TFC",
+        "Strict": "Detect excluding the marker itself",
+        "Mixed": "Detect mixing an old branch with a newer marker",
+        "Shallow": "Detect a confirmation depth one block too short",
+        "CopyDecision": "Detect immediate finalization of conflicting snapshots",
+        "Rank": "Detect a switch to a sibling at equal height",
+        "Taller": "Detect a switch to a higher block on the other branch",
+        "ClearPointer": "Detect a null pointer after a citation",
+        "Repeat": "Detect a repeated snapshot after the genesis exception",
+        "Regress": "Expose divergence when a citation moves backward",
+        "Null": "Expose divergence when a non-null citation disappears",
+        "Offer": "Detect proposing by height alone",
+        "Citation": "Detect a citation beyond the fork",
+        "Marker": "Detect fin advancing beyond the fork",
+        "Sibling": "Detect a marker on a sibling branch",
+        "Beyond": "Detect a marker beyond the decided snapshot",
+        "Evict": "Detect early eviction at the reorganization limit",
+        "Bond": "Detect a missing bond on the decided branch",
+        "Aggregate": "Detect a missing stake aggregate",
+        "SkipFetch": "Detect a missing decided-block request",
+        "LateSign": "Detect a signature after the stop within one writer interval",
+        "LateSend": "Detect handing off a queued vote after restart",
+        "StopWaiting": "Detect treating a missing block as an irreversible conflict",
+        "Premature": "Detect stopping at exactly the reorganization limit",
+        "Continue": "Detect continuing after an irreversible conflict",
+        "Task": "Detect a surviving Tenderlink task",
+        "LostRecord": "Detect a forgotten stop at restart",
+        "Resume": "Detect accepting another decision after restart",
+        "Thaw": "Detect advancing fin after the stop",
+        "OldSnapshot": "Detect carrying forward an older snapshot after BFT stops",
+        "BestSibling": "Detect replacing the snapshot with a sibling on the best chain",
+        "Header": "Detect choosing the first carried header instead of its parent",
+        "StaleTip": "Detect a stale TFC even if its snapshot repeats",
+        "StaleWatch": "Detect a stale snapshot on the published tip",
         "Async": "Detect an acknowledged but unsynced write",
         "Forget": "Detect losing the stored marker on restart",
         "IgnoreError": "Detect publishing a failed write",
@@ -411,6 +722,99 @@ def run_fork_choice(prop, run, out):
     for file in group["configs"]:
         name = Path(file).stem
         run("Fast", labels[name.removeprefix(rule)], PYTHON + [directory / "check.py", name], cwd=out)
+
+
+def run_objective_checks(directory, run, out, tier):
+    if tier in ("extensive", "all"):
+        run("Extensive", "S2 comparison premises and individual output fields",
+            PYTHON + ["-m", "unittest", "-v", "test_objective"], directory / "traces", require="OK")
+    for suite, label in (("s2_roster", "Roster"), ("s2_ledger", "Ledger")):
+        folder = ROOT / "formal/consensus" / suite
+        if tier in ("fast", "all"):
+            run("Fast", f"{label} models", PYTHON + [folder / "check.py"])
+        if tier in ("extensive", "all"):
+            run("Extensive", f"{label} trace contracts and controls",
+                PYTHON + ["-m", "unittest", "discover", "-v", "-s", "traces"], folder, require="OK")
+        if tier in ("medium", "all"):
+            run("Medium", f"{label} node replay and mutations",
+                PYTHON + [folder / "check.py", "--node-only"])
+    if tier in ("medium", "all"):
+        run("Medium", "TLC S2 paired node replay and four output mutations",
+            PYTHON + [directory / "traces/objective.py", "--capture", out / "pairs"],
+            require="S2 paired TFC and PoW inputs:")
+
+
+def run_status_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Malformed captures and mutated answers",
+            PYTHON + ["-m", "unittest", "-v", "test_status"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    trace, status = out / "status.trace", out / "status.reads"
+    name = "crosslink_test_basic_finality"
+    if run("Medium", name,
+           cargo("test", "-p", "zebrad", "--test", "crosslink", name,
+                 "--", "--exact", "--nocapture"),
+           extra={"FORK_TRACE": str(trace), "BLOCK_STATUS_TRACE": str(status),
+                  "CROSSLINK_TEST_TIMINGS": "off"}, require="EXPECT_POW_BLOCK_FINALITY"):
+        log = out / rows[-1]["log"]
+        run("Medium", "Match ordered queries and status responses",
+            PYTHON + [traces / "status.py", trace, status, log])
+        run("Medium", "TLC S1 status replay",
+            PYTHON + [traces / "replay.py", trace, "--rule", "S1", "--status", status],
+            require="Model checking completed. No error has been found.")
+
+
+def run_agreement_checks(directory, run, out, rows, tier, rule):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        label, suite = (("Unmatched inputs, identical holdings and changed fin", "HoldingsTests")
+                        if rule == "C2" else
+                        ("Cross-time conflicts, failed PoW premise and capture pairing", "AgreementTests"))
+        run("Extensive", label, PYTHON + ["-m", "unittest", "-v", "test_agreement." + suite],
+            traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    captures = []
+    for side in ("left", "right"):
+        path, ancestry = out / f"{side}.trace", out / f"{side}.ancestry"
+        scenario = "same_citation" if rule == "C2" else "conflicting_decision"
+        name = f"crosslink_{scenario}_{side}"
+        command = cargo("test", "-p", "zebrad", "--test", "crosslink", name, "--", "--exact", "--nocapture")
+        if not run("Medium", name, command, require="EXPECT_FINALIZED_TIP",
+                   extra={"BFT_FINALITY_TRACE": str(path), "ANCESTRY_TRACE": str(ancestry),
+                          "CROSSLINK_TEST_TIMINGS": "off"}):
+            return
+        captures.extend([path, ancestry, out / rows[-1]["log"]])
+    run("Medium", "Match sibling decisions and a shared citation" if rule == "C2" else
+        "Match both nodes to sibling decisions and shallow citations",
+        PYTHON + [traces / "agreement.py", rule, *captures])
+    run("Medium", f"TLC {rule} paired replay",
+        PYTHON + [traces / "replay.py", out / "left.trace", "--rule", rule, "--peer", out / "right.trace"],
+        require="Model checking completed. No error has been found.")
+
+
+def run_ancestry_checks(directory, run, out, rows, tier, rule):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Forked histories and malformed captures",
+            PYTHON + ["-m", "unittest", "-v", "test_ancestry.AncestryTests.test_incomplete",
+                      "test_ancestry.AncestryTests.test_" + rule.lower()], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    path = out / "ancestry.trace"
+    name = "crosslink_bidirectional_ancestry"
+    if run("Medium", name, cargo("test", "-p", "zebrad", "--test", "crosslink",
+                               name, "--", "--exact", "--nocapture"),
+           extra={"ANCESTRY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+           require="EXPECT_POS_CHAIN_LENGTH"):
+        log = out / rows[-1]["log"]
+        run("Medium", "Match gate verdicts and publications to the harness",
+            PYTHON + [traces / "ancestry.py", path, log])
+        run("Medium", f"TLC {rule} ancestry replay",
+            PYTHON + [traces / "replay.py", path, "--rule", rule],
+            require="Model checking completed. No error has been found.")
 
 
 def run_storage_checks(directory, run, out, rows, tier):
@@ -457,7 +861,102 @@ def run_activation_checks(directory, run, out, rows, tier):
         require="Model checking completed. No error has been found.")
 
 
-def run_writer_checks(directory, run, out, rows):
+def run_decision_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Decision replay and trace contract regressions",
+            PYTHON + ["-m", "unittest", "-v", "test_decision"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    run("Medium", "Record distinct inputs and outputs in writer order",
+        cargo("test", "-p", "network-trace", "--lib", "decision_rows_keep_distinct"),
+        require="1 passed")
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    for scene, name in (
+        ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("extension", "crosslink_finality_diagram_1_candidate"),
+    ):
+        path = out / (scene + ".trace")
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"FORK_TRACE": str(path), "FORK_TRACE_DECISIONS": "1",
+                      "CROSSLINK_TEST_TIMINGS": "off"}, require="LOAD_POS"):
+            log = out / rows[-1]["log"]
+            run("Medium", f"Match decisions and admissions · {scene}",
+                PYTHON + [traces / "decision_contract.py", path, log, scene])
+            run("Medium", f"TLC decision replay · {scene}",
+                PYTHON + [traces / "replay.py", path, "--rule", "Decision"],
+                require="Model checking completed. No error has been found.")
+
+
+def run_participation_checks(directory, run, out, rows, tier, rule):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", f"{rule} replay mutations and trace validation",
+            PYTHON + ["-m", "unittest", "-v", "test_participation.Common",
+                      f"test_participation.{rule}"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    if rule == "B4":
+        run("Medium", "Tenderlink signing, recovery and queued handoff at B4",
+            cargo("test", "--lib", "d28::runtime::tests::b4_stop", cwd=ROOT / "tenderlink"),
+            ROOT / "tenderlink", require="3 passed")
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    for scene, name in (
+        ("reorg", "crosslink_reorg_below_decided_snapshot"),
+        ("signing", "crosslink_bft_round_decides_the_nodes_proposal"),
+        ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
+        ("parked", "crosslink_bft_decision_whose_snapshot_was_dropped_is_parked_not_aborted"),
+    ):
+        if (scene == "reorg") != (rule == "R1"):
+            continue
+        if scene == "signing" and rule != "B4":
+            continue
+        if rule == "L1" and scene == "fork":
+            # The first marker appears on the last admission. No L1 step follows.
+            continue
+        path = out / (scene + ".trace")
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"BFT_FINALITY_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               require="SET_PARAMS"):
+            log = out / rows[-1]["log"]
+            run("Medium", f"Match admissions, decisions and restarts · {scene}",
+                PYTHON + [traces / "participation.py", path, log, scene])
+            run("Medium", f"TLC {rule} replay · {scene}",
+                PYTHON + [traces / "replay.py", path, "--rule", rule],
+                require="Model checking completed. No error has been found.")
+
+
+def run_snapshot_checks(directory, run, out, rows, tier):
+    traces = directory / "traces"
+    if tier in ("extensive", "all"):
+        run("Extensive", "Snapshot replay and trace contract regressions",
+            PYTHON + ["-m", "unittest", "-v", "test_snapshot"], traces, require="OK")
+    if tier not in ("medium", "all"):
+        return
+    run("Medium", "Preserve separate reader values across restarts",
+        cargo("test", "-p", "network-trace", "--lib", "snapshot_trace_preserves"),
+        require="1 passed")
+    binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
+    for scene, name in (
+        ("bootstrap", "crosslink_bft_round_decides_the_nodes_proposal"),
+        ("fork", "crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branch"),
+        ("restart", "crosslink_fin_survives_restarts"),
+        ("drop", "crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running"),
+    ):
+        path = out / (scene + ".trace")
+        if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
+               extra={"BFT_SNAPSHOT_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
+               require="SET_PARAMS"):
+            log = out / rows[-1]["log"]
+            run("Medium", f"Match snapshot inputs to the harness · {scene}",
+                PYTHON + [traces / "snapshot_contract.py", path, log, scene])
+            run("Medium", f"TLC B1 snapshot replay · {scene}",
+                PYTHON + [traces / "replay.py", path, "--rule", "B1"],
+                require="Model checking completed. No error has been found.")
+
+
+def run_writer_checks(directory, run, out, rows, paired=False):
     traces = directory / "traces"
     run("Medium", "Recorder contract",
         cargo("test", "-p", "network-trace", "--lib", "fork_trace"), require="1 passed")
@@ -465,15 +964,21 @@ def run_writer_checks(directory, run, out, rows):
     if not run("Medium", "Build Crosslink tests", binary + ["--no-run"]):
         return []
     captures = []
-    for case in ("1_candidate", "2_benign_reorg", "3_conflicting_fork_is_refused"):
+    cases = ["1_candidate", "2_benign_reorg", "3_conflicting_fork_is_refused"]
+    if paired:
+        cases.append("basic_finality")
+    for case in cases:
         path = out / (case + ".trace")
-        name = "crosslink_finality_diagram_" + case
+        series = case == "basic_finality"
+        name = "crosslink_test_basic_finality" if series else "crosslink_finality_diagram_" + case
+        env = {"FORK_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"}
+        if paired:
+            env["BFT_FINALITY_TRACE"] = str(path.with_suffix(".bft"))
         if run("Medium", name, binary + [name, "--", "--exact", "--nocapture"],
-               extra={"FORK_TRACE": str(path), "CROSSLINK_TEST_TIMINGS": "off"},
-               require="EXPECT_FINALIZED_TIP"):
+               extra=env, require="EXPECT_POW_BLOCK_FINALITY" if series else "EXPECT_FINALIZED_TIP"):
             log = out / rows[-1]["log"]
             run("Medium", "Trace contract · " + case,
-                PYTHON + [traces / "contract.py", path, log])
+                PYTHON + [traces / "contract.py", path, log] + (["--series"] if series else []))
             captures.append(path)
     return captures
 
@@ -532,13 +1037,24 @@ def run_seed(prop, run, out, report, tier):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--property", choices=("NET-S001", *FORK_RULES), default="NET-S001",
+    parser.add_argument("--property", choices=("NET-S001", *FORK_RULES, *TENDERLINK), default="NET-S001",
                         help="select a property (default NET-S001)")
     parser.add_argument("--tier", choices=("all", "fast", "medium", "extensive"), default="all")
     parser.add_argument("--strict", action="store_true", help="exit nonzero for failed checks")
     parser.add_argument("--check-prerequisites", action="store_true",
                         help="check setup for the selected tier and exit without running tests")
+    parser.add_argument("--list-rules", action="store_true",
+                        help="validate the registry and list consensus rules in review order")
     args = parser.parse_args()
+    if args.list_rules:
+        for prop in rule_order(registry()):
+            rule = prop["rule"]
+            print(f"{rule['id']}  {prop['id']}  {rule['kind']}  {prop['title']}")
+            print("  Depends on:", ", ".join(rule["depends_on"]) or "none")
+            print("  Assumes:", ", ".join(rule["assumes"]) or "none")
+            review = prop["human_review"]
+            print("  Review:", review["spec"], ", ".join(review["statements"]))
+        raise SystemExit(0)
     problems = prerequisites(args.tier, args.property)
     if problems:
         parser.exit(2, f"Prerequisites failed for {args.tier} (no tests run)\n"

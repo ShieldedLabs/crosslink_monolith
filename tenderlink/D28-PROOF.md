@@ -83,8 +83,7 @@ and configuration, its start delay has expired, and no higher INIT will occur
 during the window. Keep the source assumptions for local execution, clocks,
 validity, signing/recovery, proposal acquisition and fault weight. Validity
 is the two-answer form with STRONG M9c (re-asked) and M9e, as stated under
-"Model and local-execution restrictions" below; the extra 2 rho in W(r) is the
-bound on the install-time hold of the propose-timeout nil. In particular,
+"Model and local-execution restrictions" below. In particular,
 this fallback retains the source's idealized NB/Z/ZG local-execution premises;
 it is not a new proof for arbitrary real execution delays.
 
@@ -147,22 +146,18 @@ Validity has two answers (issue #521), not the source's trimodal validity. T
 say yes, including an input it does not have yet, such as the PoW block a
 proposal points at. F does not latch: the body is asked again once per rho tick
 while it is retained, and a later T is used by 36, 49 and the decision path.
-There is no third, "indeterminate", answer. A node that holds a whole proposal
-never waits for the propose timeout on validity. The host check starts when
-the body is installed, and its answer casts the propose-step vote at once: T
-gives the value prevote, subject to the lock rules and the host's voting rule
-(M9f below), and F gives nil. The only wait on validity is for that one
-in-flight call. It is volatile (`Engine::asking`): the
-answer ends it, a restart drops it (the copy is stored as F), and if the call
-is lost it lapses at its second periodic tick, at most 2 rho after the install.
-The propose timeout never ends it. The host answers without waiting: a missing
-block is an immediate F(NeedsBlock), and a validator that has gone is an
-immediate F. Host checks run on one validator thread connected by a one-slot
+While the first check is outstanding, the volatile mark Engine::asking
+suppresses an immediate nil based on the stored F. A restart drops the mark.
+It lapses at the second periodic tick after installation. In the propose step,
+either the propose or prevote deadline forces nil even with the mark set.
+A T answer must be processed strictly before both applicable deadlines to
+enable a value prevote, subject to the lock and voting rules. An answer after
+expiry can still enable 36/49 or decision, never a second prevote.
+A missing block gives F(NeedsBlock). A validator that has gone gives F. Host checks run on one validator thread connected by a one-slot
 channel, so at most one check is outstanding; the round's body goes before the
 pending decision's. A body that finds the channel busy is not asked yet and
-stays F; it is asked once the channel frees, and its install-time hold still
-lapses as above. An answer for a body no longer retained only frees the
-channel. Keep the source's remaining validity premises in this form:
+stays F and is asked once the channel frees. A deadline does not cancel
+the host call or release the channel.
 
 * STRONG M9c (re-asked): after acquisition at t, if a correct holder already
   has T, the copy's latest answer is T by max(t,s)+d. Here s replaces the
@@ -170,7 +165,8 @@ channel. Keep the source's remaining validity premises in this form:
   re-ask pacing and host latency.
 * M9e (first answer; new, see below): after s, the check started at the
   install of a copy of a body that is T at a correct holder answers T within
-  d0 <= rho of the install, so within its hold. d0 includes any wait for the
+  d0 <= rho of the install, before the second tick. Use d >= d0 throughout.
+  Measure up to processing the answer in the engine. Include any wait for the
   one-slot validator channel (at most the one check ahead of it). In particular, every input the
   host reads to validate such a body reaches every correct node before that
   node installs the body.
@@ -203,11 +199,36 @@ Without M9f this theorem gives no termination bound: a height whose proposals
 the hosts of a third of the weight do not vote for decides nothing.
 
 Keep weight-blind proposer rotation, so each member is proposer once in each
-N-round cycle. Timer expiries do not depend on validity completion, with one
-exception: the propose timeout's nil prevote is withheld while the install-time
-check is in flight. The install precedes the deadline (otherwise the timeout
-had already voted nil), so every correct prevote that the propose timeout would
-force exists by the deadline plus 2 rho. The bounds below add 2 rho for this.
+N-round cycle. Timer expiries do not depend on validity completion. Each
+correct prevote forced by a timeout exists by that deadline in online time.
+
+### Hard deadlines and the first validation
+
+Use J = H for R4, H_g for G4 and H_rx for P3. In a fresh round with a
+correct proposer, let e_c be the receiver's entry, e_q the proposer's entry
+and y the arming of the prevote timer while still proposing. In the prefix
+before the first stopping event, the delivery estimates below give the
+authorized proposal or matching current polka with T by
+
+    b_c <= max(e_c,e_q) + J + d.
+
+R4 uses one wave H, G3 uses 2E <= H_g, and P2 uses 2C <= H_rx. The bound
+includes processing the first answer (d >= d0). The entry skew is at most
+J + TPC(r-1). A quorum arming the prevote timer includes a correct prevote.
+By the earliest-prevote argument below, y >= max(e_c,e_q). Therefore
+
+    b_c <= e_c + 2J + TPC(r-1) + d < e_c + TP(r)
+    b_c <= y + J + d               < y + TPV(r)    (if armed).
+
+Both inequalities are strict, so no tie needs to favor validation. Form A
+can trigger a value prevote under the lock and voting premises. With a
+current polka, nil prevoters can still precommit after validation under
+the separate stopping-event bounds.
+
+A delayed answer can lose the round before stabilization. If the one-slot
+validator never returns, no finite d0 covers later validation requests. The engine
+can still sign nil at expiry, but the termination theorem no longer applies.
+A quorum for nil can advance rounds indefinitely without deciding a value.
 
 The following theorem retains source NB/Z/ZG: ready local guards are executed
 without logical-time delay, each specified local multi-write/sign/send
@@ -422,7 +443,7 @@ interval and T determination before the deadline being tested. They do not
 apply BPS across an already-departed sender or assume the conclusion.
 
 Consequently any correct nil prevote in the prefix already had its designated
-q-origin delivery. By M9e that copy's first answer is T, within its hold, so
+q-origin delivery. By M9e that copy's first answer is T before expiry, so
 no eager F nil occurs. Form A would have enabled the value prevote under
 entry-lock domination, so its delivery must be q-origin form B. That gives a value polka
 and q's prior nonnil PC. Nil prevoters are outside that polka's signer set;
@@ -519,7 +540,7 @@ At time s all correct participants satisfy the model above. Let m be their
 maximum round, TPC(-1)=0, and define
 
     R = max(m, K-1) + 2N
-    W'(r) = TP(r) + 2 rho + TPV(r) + TPC(r) + 3H
+    W'(r) = TP(r) + TPV(r) + TPC(r) + 3H
     B' = H + TPC(m-1) + sum[r=m..R] W'(r).
 
 All following progress claims stop at an earlier first correct decision, when
@@ -530,16 +551,15 @@ frontier r>m is 67 from r-1. Its initial ENTER can now be bare or lost.
 R2 applied to a correct node initially at m gives every correct process round
 >=m by A_m=s+H+TPC(m-1). Inductively suppose all are in >=r at A_r. Set
 
-    F_r = A_r + TP(r) + 2 rho + TPV(r) + 2H.
+    F_r = A_r + TP(r) + TPV(r) + 2H.
 
 If some correct node first enters r+1 at e<=F_r, R2 on its Progress stream
 gives all nodes >=r+1 by e+H+TPC(r)<=A_r+W'(r). Otherwise everyone stays
-exactly in r through F_r. All correct PREVOTEs exist by A_r+TP(r)+2rho, since a
-restored or newly armed propose timer has at most TP(r) remaining and an
-install-time validity check holds the vote at most 2 rho past it. Their
-periodic Prevote lanes supply a correct-weight quorum everywhere by
-A_r+TP(r)+2rho+H. Value-independent guards then produce all correct PRECOMMITs
-by A_r+TP(r)+2rho+H+TPV(r); their periodic lanes supply all correct PCs by F_r.
+exactly in r through F_r. All correct PREVOTEs exist by A_r+TP(r), since a
+restored or newly armed propose timer has at most TP(r) remaining. Their
+periodic lanes supply a correct-weight quorum everywhere by A_r+TP(r)+H.
+Value-independent guards then produce all correct PRECOMMITs
+by A_r+TP(r)+H+TPV(r); their periodic lanes supply all correct PCs by F_r.
 Every precommit timer has at most TPC(r) remaining, or an expired recovered
 timer can now use an actual quorum, so all enter r+1 by A_r+W'(r). No timeout
 inequality is required below K. If an earlier exit interrupts a stay-case
@@ -773,8 +793,7 @@ acquisition adds at most d). An earlier F does not latch; the copy is asked
 again every rho tick. Retain M9e for the first answer of an install-time
 check. A previously held copy need not be fetched again merely to gain this
 bound. Correct fresh acquisition is still the source's zero-time locally-T
-operation. Timers do not await validity, except for the bounded install-time
-hold on the propose-timeout nil described in the model section.
+operation. Neither voting deadline waits for validation.
 
 There are finite unknown S,A,V>0, including rho-grid waits where applicable,
 with the following contracts for every distinct ordered pair (p,q) of designated
@@ -948,11 +967,11 @@ holder serves complete DEC against every truthful not-decided status, regardless
 of the receiver's round. One wave plus validity yields decision by x+H_g+d
 from a first decision x (or s+H_g+d if already decided at s). A status reporting
 decision is already the terminal fact. For the no-exit rendezvous case all
-correct nodes already in r sign PV by A_r+TP(r)+2rho, bare service yields a quorum
+correct nodes already in r sign PV by A_r+TP(r), bare service yields a quorum
 by another V, and after TPV(r) bare PCs yield a quorum by one further V.
 Hence R7's value-oblivious induction uses the same conservative
 
-    W_g(r) = TP(r) + 2 rho + TPV(r) + TPC(r) + 3H_g.
+    W_g(r) = TP(r) + TPV(r) + TPC(r) + 3H_g.
 
 Its early-exit case instead uses G1. This does not assume a successful
 proposal, T validity or an indefinitely resident sender to establish progress.
@@ -1262,7 +1281,7 @@ such that for all r>=K_round,
 K_round is a timeout threshold, unrelated to either interaction cap. Define
 
     R_rx = max(m, K_round-1) + 2N
-    W_rx(r) = TP(r) + 2 rho + TPV(r) + TPC(r) + 3H_rx
+    W_rx(r) = TP(r) + TPV(r) + TPC(r) + 3H_rx
     B_rx = H_rx + TPC(m-1) + sum[r=m..R_rx] W_rx(r),  TPC(-1)=0
     L_rx = B_rx + H_rx + d.
 

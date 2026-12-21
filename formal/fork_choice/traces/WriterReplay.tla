@@ -1,5 +1,5 @@
 --------------------------- MODULE WriterReplay ---------------------------
-EXTENDS FinalizedPrefix
+EXTENDS Finality
 
 \* One state per writer observation with a defined marker. Each row carries
 \* the original sequence number, the recorded fin and the best-chain suffix

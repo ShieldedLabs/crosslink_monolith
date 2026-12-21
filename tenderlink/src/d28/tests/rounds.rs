@@ -1,0 +1,109 @@
+//! Default runtime clocks with the network and validator scheduled by the test.
+
+use super::*;
+
+fn guided() -> (Config, Engine<MemoryStore>, Out) {
+    let c = Config::new(
+        [42; 32],
+        config([1; 4]).members,
+        1024,
+        500,
+        runtime::DEFAULT_TIMEOUTS,
+    )
+    .unwrap();
+    let mut e = Engine::boot(MemoryStore::default(), keys()[1].clone(), c.clone()).unwrap();
+    let mut out = Out::default();
+    e.set_emission(Emission::Guided);
+    e.init(&c, 4, 0, &mut out).unwrap();
+    (c, e, out)
+}
+
+fn bring_prevote_timer(c: &Config, e: &mut Engine<MemoryStore>, out: &mut Out, id: Id) {
+    for i in [0, 2, 3] {
+        let v = vote(c, i, 0, VoteKind::Prevote, Some(id));
+        e.receive(ordinary(Some(&v), None, &[]), None, out).unwrap();
+    }
+    assert!(e.d().timers[1].active);
+}
+
+#[test]
+fn default_timer_with_unanswered_install() {
+    for early in [false, true] {
+        let (c, mut e, mut out) = guided();
+        let h = header(&c, 0, None, b"late");
+        let limit = if early {
+            bring_prevote_timer(&c, &mut e, &mut out, h.content.id);
+            c.timeouts.prevote
+        } else {
+            c.timeouts.propose
+        };
+        e.elapse_coalesced(limit - 1, &mut out).unwrap();
+        let p = Proposal {
+            header: &h,
+            body: b"late",
+        };
+        e.receive(ordinary(None, Some(p), &[]), None, &mut out)
+            .unwrap();
+        let tag = e.body_tag(e.d().slot.unwrap());
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.elapse_coalesced(1, &mut out).unwrap();
+        assert_eq!(e.d().timers[usize::from(early)].remaining, 0);
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        e.elapse_coalesced(1, &mut out).unwrap();
+        e.validity(tag, Status::Valid, &mut out).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+    }
+}
+
+#[test]
+fn default_timer_without_a_proposal() {
+    for early in [false, true] {
+        let (c, mut e, mut out) = guided();
+        let limit = if early {
+            bring_prevote_timer(&c, &mut e, &mut out, body_id(b"late"));
+            c.timeouts.prevote
+        } else {
+            c.timeouts.propose
+        };
+        e.elapse_coalesced(limit - 1, &mut out).unwrap();
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.elapse_coalesced(1, &mut out).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+    }
+}
+
+#[test]
+fn equal_two_thirds_does_not_arm_either_timer() {
+    let c = config([1, 1, 2, 2]);
+    let (mut e, mut out) = engine(&c, 3, 4, 0);
+    for k in [VoteKind::Prevote, VoteKind::Precommit] {
+        for i in 0..3 {
+            let v = vote(&c, i, 0, k, None);
+            e.receive(ordinary(Some(&v), None, &[]), None, &mut out)
+                .unwrap();
+        }
+    }
+    e.elapse(20, &mut out).unwrap();
+    assert_eq!(e.d().step, Step::Propose);
+    assert!(!e.d().timers[1].active && !e.d().timers[3].active);
+}
+
+#[test]
+fn precommit_quorum_in_propose_advances_once() {
+    let (c, mut e, mut out) = guided();
+    for i in [0, 2, 3] {
+        let v = vote(&c, i, 0, VoteKind::Precommit, None);
+        e.receive(ordinary(Some(&v), None, &[]), None, &mut out)
+            .unwrap();
+    }
+    e.elapse_coalesced(c.timeouts.precommit - 1, &mut out)
+        .unwrap();
+    assert_eq!(e.d().timers[3].remaining, 1);
+    let v = vote(&c, 0, 0, VoteKind::Precommit, None);
+    e.receive(ordinary(Some(&v), None, &[]), None, &mut out)
+        .unwrap();
+    assert_eq!(e.d().timers[3].remaining, 1);
+    e.elapse_coalesced(1, &mut out).unwrap();
+    assert_eq!((e.d().round, e.d().step), (1, Step::Propose));
+    assert!(e.own_current(VoteKind::Prevote).is_none());
+}

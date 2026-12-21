@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- `BftChain::bft_final_snapshot` returns an optional `BftFinalSnapshot`. Each decided tip always
+  identifies its snapshot by hash. Only its height can be unknown during historical replay.
 - `new_network::POW_PEERS`, a watch channel of connected STP socket addresses, replaces
   `POW_PEER_COUNT`. Its snapshot length supplies the GUI, RPC and health peer counts
   ([#414](https://github.com/ShieldedLabs/crosslink_monolith/issues/414)).

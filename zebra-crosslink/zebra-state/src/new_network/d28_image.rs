@@ -533,9 +533,9 @@ mod tests {
         ranges
     }
 
-    /// A store loads the whole old image or the whole new one after a crash at any point in any
-    /// replacement, whatever part of the unsynced writes landed, and after any failed write it is
-    /// reloaded from. Replacements change random ranges, sometimes all of the image; crashes cut
+    /// After an interrupted replacement, the store loads the whole old image or the whole new
+    /// one. Once replacement reports success, only the new image is permitted after a crash.
+    /// Replacements change random ranges, sometimes all of the image. Crashes cut
     /// the journal, the image writes, and the writes that finish a journal a crash left behind.
     #[test]
     fn a_crash_anywhere_leaves_the_old_image_or_the_new_one() {
@@ -545,8 +545,14 @@ mod tests {
             .unwrap_or_else(|| rand::thread_rng().next_u64());
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let cases: u64 = std::env::var("CROSSLINK_FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(64);
+        // P-066 observes the simulated store's inputs and outputs. Only random test data is traced.
+        let mut trace = std::env::var_os("CHECKPOINT_TRACE").map(|path| {
+            let mut file = io::BufWriter::new(File::create_new(path).unwrap());
+            writeln!(file, "Checkpoint 1 {seed} {cases}").unwrap();
+            file
+        });
 
-        let (mut crashes, mut came_back_new, mut came_back_old, mut redone) = (0, 0, 0, 0);
+        let (mut confirmed, mut came_back_new, mut came_back_old, mut redone) = (0, 0, 0, 0);
         for case in 0..cases {
             let mut rng = ChaCha20Rng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let size = rng.gen_range(1..600);
@@ -565,7 +571,8 @@ mod tests {
                 if crash_now {
                     store.files.fail_at = Some(store.files.ops + rng.gen_range(1..12));
                 }
-                match store.replace_regions(&next, &changed) {
+                let result = store.replace_regions(&next, &changed);
+                match &result {
                     Ok(()) => committed = Some(next.clone()),
                     Err(err) => assert!(crash_now, "{context}: {err:?} without a crash"),
                 }
@@ -573,7 +580,22 @@ mod tests {
                     let files = store.files.crashed(&mut rng);
                     store = D28ImageStore::new(files, KEY, size);
                     let back = loaded(&mut store).unwrap_or_else(|err| panic!("{context}: {err:?} after a crash"));
-                    if back == Some(next.clone()) {
+                    if let Some(file) = &mut trace {
+                        let image = |bytes: Option<&[u8]>| bytes.map_or_else(|| "-".to_owned(), hex::encode);
+                        writeln!(
+                            file,
+                            "{case} {step} {} {} {} {}",
+                            result.is_ok(),
+                            image(old.as_deref()),
+                            hex::encode(&next),
+                            image(back.as_deref()),
+                        )
+                        .unwrap();
+                    }
+                    if result.is_ok() {
+                        assert_eq!(back.as_ref(), Some(&next), "{context}: acknowledged replacement lost after a crash");
+                        confirmed += 1;
+                    } else if back.as_ref() == Some(&next) {
                         came_back_new += 1;
                     } else {
                         assert_eq!(back, old, "{context}: neither the old image nor the new one");
@@ -583,7 +605,6 @@ mod tests {
                     if back.is_some() && image_file != back {
                         redone += 1;
                     }
-                    crashes += 1;
                     committed = back;
                 } else if rng.gen_range(0..10) == 0 {
                     let files = store.files.clone();
@@ -594,9 +615,14 @@ mod tests {
             store.files.fail_at = None;
             assert_eq!(loaded(&mut store).unwrap(), committed, "seed {seed} case {case}: at the end");
         }
-        eprintln!("{crashes} crashes: {came_back_new} new, {came_back_old} old, {redone} journals applied again");
+        let crashes = confirmed + came_back_new + came_back_old;
+        if let Some(mut file) = trace {
+            writeln!(file, "End {crashes} {confirmed} {came_back_new} {came_back_old} {redone}").unwrap();
+            file.flush().unwrap();
+        }
+        eprintln!("{crashes} crashes: {confirmed} confirmed, {came_back_new} new and {came_back_old} old after errors, {redone} journals applied again");
         if cases >= 16 {
-            assert!(came_back_new > 0 && came_back_old > 0 && redone > 0, "seed {seed}: the crashes missed a path");
+            assert!(confirmed > 0 && came_back_new > 0 && came_back_old > 0 && redone > 0, "seed {seed}: the crashes missed a path");
         }
     }
 
@@ -704,10 +730,68 @@ mod tests {
         assert_eq!([store.body(0), store.body(1), store.body(2)], [&b"alpha"[..], b"bravo", b"charlie"]);
         drop(store);
         assert_eq!(files(), written, "opening and dropping write nothing");
+        check_image_validation(&written[0], limits);
         let mut damaged = written[0].clone();
         damaged[HEADER_LEN + 9] ^= 1;
         std::fs::write(&path, &damaged).unwrap();
         assert!(matches!(DurableStore::open_buffered(D28ImageFile::open(&path, KEY, limits).unwrap(), limits), Err(Error::Corrupt)));
+    }
+
+    // P-067. Feed real files to both layers. The trace contains only the
+    // fixture name and the observed result, never the key or image bytes.
+    fn check_image_validation(image: &[u8], limits: tenderlink::d28::durable::Limits) {
+        use tenderlink::d28::{durable::{image_regions, DurableStore}, Storage};
+        use std::fmt::Write as _;
+        let mut trace = String::from("ImageValidation 1\n");
+        let mut check = |case, bytes: Option<&[u8]>, log: Option<&[u8]>, key, expected: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(IMAGE_FILE_NAME);
+            if let Some(bytes) = bytes {
+                fs::write(&path, bytes).unwrap();
+            }
+            if let Some(log) = log {
+                fs::write(dir.path().join(JOURNAL_FILE_NAME), log).unwrap();
+            }
+            let file = D28ImageFile::open(&path, key, limits).unwrap();
+            let result = match DurableStore::open_buffered(file, limits) {
+                Err(Error::Corrupt) => "Reject",
+                Err(err) => panic!("{case}: unexpected error {err:?}"),
+                Ok(store) if store.body(0).is_empty() => "Empty",
+                Ok(store) => {
+                    assert_eq!([store.body(0), store.body(1), store.body(2)], [&b"alpha"[..], b"bravo", b"charlie"]);
+                    "Load"
+                }
+            };
+            writeln!(trace, "{case} {result}").unwrap();
+            assert_eq!(result, expected, "{case}");
+        };
+        let other = [2; 32];
+        let payload = &image[HEADER_LEN..];
+        let redo = |key| journal(key, payload, &[0..payload.len()]);
+        let full = redo(&KEY);
+        let torn = &full[..full.len() - 1];
+        check("Absent", None, None, KEY, "Empty");
+        check("Intact", Some(image), None, KEY, "Load");
+        check("WrongKey", Some(image), None, other, "Reject");
+        check("Short", Some(&image[..image.len() - 1]), None, KEY, "Reject");
+        check("Orphan", None, Some(&full), KEY, "Reject");
+        check("ForeignJournal", Some(image), Some(&redo(&other)), KEY, "Reject");
+        check("Torn", Some(image), Some(torn), KEY, "Load");
+        let mut damaged = image.to_vec();
+        damaged[0] ^= 1;
+        check("BadHeader", Some(&damaged), Some(&full), KEY, "Reject");
+        for (case, region) in ["Metadata", "Body0", "Body1", "Body2"].into_iter().zip(image_regions(limits).unwrap()) {
+            let mut damaged = image.to_vec();
+            damaged[HEADER_LEN + region.start + if region.start == 0 { 16 } else { 0 }] ^= 1;
+            check(case, Some(&damaged), None, KEY, "Reject");
+        }
+        let mut damaged = image.to_vec();
+        damaged[HEADER_LEN + 16] ^= 1;
+        check("Unrepaired", Some(&damaged), Some(torn), KEY, "Reject");
+        check("Repaired", Some(&damaged), Some(&full), KEY, "Load");
+        if let Some(path) = std::env::var_os("IMAGE_VALIDATION_TRACE") {
+            fs::write(path, trace).unwrap();
+        }
     }
 
     #[test]

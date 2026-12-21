@@ -1,5 +1,5 @@
 ----------------------------- MODULE Activation -----------------------------
-EXTENDS InitialFinality, Sequences
+EXTENDS Finality
 
 \* Two possible histories with different roster blocks. The selected chain
 \* can change at h1, then again at h2, where h1 is beyond the reorg limit.

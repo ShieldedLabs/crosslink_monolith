@@ -12,8 +12,21 @@ use std::time::{Duration, Instant};
 
 use shielded_transport_pigeon::stp::{ConnectionKey, STPAddress};
 
+pub mod ancestry;
+pub mod choice;
 pub mod fin;
+pub mod finality;
 pub mod fork;
+mod lines;
+pub mod retention;
+pub mod roster;
+pub mod rounds;
+pub mod signing;
+pub mod snapshot;
+pub mod staking;
+pub mod status;
+pub mod tally;
+pub mod wallet;
 mod wire;
 pub use wire::WireTrace;
 

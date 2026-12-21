@@ -501,6 +501,16 @@ pub struct ProposalTag {
 /// `acquire` requests a fresh local candidate; `retry` retries retained validity
 /// dependencies only on the persistent rho grid. Neither is a core await.
 pub trait Sink {
+    /// Run the local signer only while the host permits participation. None denotes
+    /// a proposal header. A paused host may return Stale before invoking a proposal
+    /// signer. This also covers recovery, ENTER and timeout votes for nil.
+    fn with_signing_permit<T>(&self, _kind: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T>
+    where
+        Self: Sized,
+    {
+        sign()
+    }
+
     fn send(&mut self, target: Target, frame: Frame<'_>);
     fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>);
     fn acquire(&mut self, _tag: ProposalTag) {}
@@ -923,7 +933,7 @@ pub struct Engine<S: Storage> {
     /// without an answer and the host check that install started has not
     /// answered yet. Only the propose step looks at it, to vote on that one
     /// answer instead of on the stored `Invalid`. The answer, a restart and a new
-    /// body in the slot clear it; it is never ended by the propose timeout. As a
+    /// body in the slot clear it; either deadline still forces a nil prevote. As a
     /// backstop for a lost call it counts periodic ticks down from
     /// `ASKING_TICKS`, so it cannot outlast two rho periods.
     asking: [u8; 3],
@@ -1029,10 +1039,19 @@ impl<S: Storage> Engine<S> {
         self.finish(r)
     }
     fn commit(&mut self, d: Descriptor) -> Result<()> {
-        self.store.write_descriptor(&d)
+        let prior = self.observe_before(&d);
+        self.store.write_descriptor(&d)?;
+        self.observe_retention("Commit");
+        if let Some(prior) = prior {
+            self.observe_change(&prior);
+        }
+        Ok(())
     }
-    fn commit_progress(&mut self, d: Descriptor) -> Result<()> {
-        self.store.write_progress_descriptor(&d)
+    fn commit_progress(&mut self, d: Descriptor, elapsed: u64) -> Result<()> {
+        let prior = self.before_timers();
+        self.store.write_progress_descriptor(&d)?;
+        self.observe_timers("Tick", prior, elapsed);
+        Ok(())
     }
     fn finish<T>(&mut self, r: Result<T>) -> Result<T> {
         if matches!(r, Err(Error::Storage | Error::Corrupt | Error::Exhausted)) {
@@ -1119,6 +1138,7 @@ impl<S: Storage> Engine<S> {
         self.rx_weights.shrink_to(n + 1);
         self.rx_positions.reserve(n + 1);
         self.rx_weights.reserve(n + 1);
+        self.observe_height(height, config, tau);
         if tau == 0 {
             self.start(0, None, true, sink)?;
         }
@@ -1152,24 +1172,32 @@ impl<S: Storage> Engine<S> {
         }
     }
     fn slot_free(&self) -> Result<usize> {
-        (0..3).find(|i| !self.slot_used(*i)).ok_or(Error::Exhausted)
+        let d = self.d();
+        let reserved = d
+            .proposal_intent
+            .filter(|_| !d.proposal_published)
+            .map(|p| p.slot);
+        let slot = (0..3).find(|&i| Some(i) != reserved && !self.slot_referenced(i));
+        self.observe_body_slot(slot);
+        slot.ok_or(Error::Exhausted)
     }
-    fn slot_used(&self, i: usize) -> bool {
+    // Only a live proposal reference owns both a header and its body. A
+    // reservation protects new bytes but can still have a previous header.
+    fn slot_referenced(&self, i: usize) -> bool {
         let d = self.d();
         d.slot.is_some_and(|s| s.index == i)
             || d.vc.is_some_and(|s| s.proposal.index == i)
             || d.pending.is_some_and(|s| s.proposal.index == i)
-            || (!d.proposal_published && d.proposal_intent.is_some_and(|s| s.slot == i))
     }
     fn region_free(&self) -> Result<usize> {
         let d = self.d();
-        (0..4)
-            .find(|i| {
-                !d.entry.is_some_and(|r| r.index == *i)
-                    && !d.vc.is_some_and(|s| s.certificate.index == *i)
-                    && !d.pending.is_some_and(|s| s.certificate.index == *i)
-            })
-            .ok_or(Error::Exhausted)
+        let region = (0..4).find(|i| {
+            !d.entry.is_some_and(|r| r.index == *i)
+                && !d.vc.is_some_and(|s| s.certificate.index == *i)
+                && !d.pending.is_some_and(|s| s.certificate.index == *i)
+        });
+        self.observe_certificate_slot(region);
+        region.ok_or(Error::Exhausted)
     }
     fn current(&self, v: &Vote) -> bool {
         let d = self.d();
@@ -1200,7 +1228,7 @@ impl<S: Storage> Engine<S> {
             _ => {}
         }
     }
-    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+    fn materialize(&mut self, k: VoteKind, sink: &impl Sink) -> Result<()> {
         if self.me == usize::MAX {
             // Observers also retain entry/lock transitions without signer output.
             return self.publication_checkpoint();
@@ -1223,8 +1251,14 @@ impl<S: Storage> Engine<S> {
                 // The complete intent/lock/evidence image must precede signing,
                 // not merely precede emission of the resulting OWN record.
                 self.checkpoint()?;
-                let v = Vote::try_sign(self.c(), &self.key, intent)?;
+                let v = sink.with_signing_permit(Some(k), || {
+                    observe::signing_call(self.d(), intent);
+                    let vote = Vote::try_sign(self.c(), &self.key, intent)?;
+                    observe::signed_vote("Signed", &vote);
+                    Ok(vote)
+                })?;
                 self.store.write_own(k, v)?;
+                self.observe_signed(&v);
                 v
             }
         };
@@ -1260,7 +1294,7 @@ impl<S: Storage> Engine<S> {
             signer: self.me as u32,
         });
         self.commit(d)?;
-        self.materialize(k)?;
+        self.materialize(k, sink)?;
         let mut d = self.d().clone();
         match k {
             VoteKind::Prevote => d.step = Step::Prevote,
@@ -1278,6 +1312,7 @@ impl<S: Storage> Engine<S> {
             let Some(v) = self.own_current(k) else {
                 return Ok(());
             };
+            observe::signed_vote("Publish", v);
             sink.send(
                 target,
                 Frame {
@@ -1355,6 +1390,7 @@ impl<S: Storage> Engine<S> {
             }
         };
         let groups = group;
+        observe::signed_vote("Publish", v);
         sink.send(
             target,
             Frame {
@@ -1444,6 +1480,7 @@ impl<S: Storage> Engine<S> {
         sink: &mut impl Sink,
     ) -> Result<()> {
         self.c().check_round(round)?;
+        let prior = self.before_entry();
         let mut d = self.d().clone();
         d.round = round;
         d.step = Step::Propose;
@@ -1479,8 +1516,9 @@ impl<S: Storage> Engine<S> {
             self.replied.fill(false);
             self.acquiring = false;
         }
-        self.materialize(VoteKind::Enter)?;
+        self.materialize(VoteKind::Enter, sink)?;
         self.emit_vote(VoteKind::Enter, Target::All, sink)?;
+        self.observe_entry(prior);
         self.request_proposal(sink)?;
         Ok(())
     }
@@ -1563,11 +1601,11 @@ impl<S: Storage> Engine<S> {
         let mut d = self.d().clone();
         d.proposal_intent = Some(ProposalIntent { content, slot });
         self.commit(d)?;
-        self.complete_proposal()?;
+        self.complete_proposal(sink)?;
         self.emit_proposal(Target::All, sink)?;
         self.drive(sink)
     }
-    fn complete_proposal(&mut self) -> Result<()> {
+    fn complete_proposal(&mut self, sink: &impl Sink) -> Result<()> {
         let Some(intent) = self.d().proposal_intent else {
             return Ok(());
         };
@@ -1596,7 +1634,14 @@ impl<S: Storage> Engine<S> {
             _ => {
                 // The body and proposal intent must be durable before signing.
                 self.checkpoint()?;
-                let h = Header::try_sign(self.c(), &self.key, content)?;
+                let h = match sink.with_signing_permit(None, || {
+                    Header::try_sign(self.c(), &self.key, content)
+                }) {
+                    // A pause can overtake validation or recovery. Keep the durable
+                    // intent reserved and let this round time out normally.
+                    Err(Error::Stale) => return Ok(()),
+                    result => result?,
+                };
                 self.store.write_own_header(h)?;
                 h
             }
@@ -1629,6 +1674,7 @@ impl<S: Storage> Engine<S> {
         // Guided emission is a no-op, but retained headers can be attested by
         // the transport and body tags can escape through host validation.
         self.publication_checkpoint()?;
+        self.observe_proposed(header.content, intent.slot);
         self.acquiring = false;
         Ok(())
     }
@@ -1695,6 +1741,7 @@ pub use atomic::AtomicBlockStore;
 mod checked_body;
 mod core;
 mod metrics;
+mod observe;
 mod recovery;
 #[cfg(test)]
 mod tests;

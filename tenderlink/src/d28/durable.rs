@@ -311,7 +311,9 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
                 let _timer = self.metrics.as_ref().map(|m| m.backend_replace.start());
                 self.backend.replace_regions(&self.image, &changed[..count])
             })();
-            self.mutation_result(result)?;
+            self.mutation_result(result)
+                .inspect_err(|_| observe::write_error())?;
+            observe::signing_image("Persist", &self.memory);
             self.dirty = false;
             self.publication_dirty = false;
         }

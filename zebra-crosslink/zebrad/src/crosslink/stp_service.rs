@@ -386,6 +386,7 @@ struct VizInbox {
 /// Requests of one peer waiting for its worker.
 #[derive(Default)]
 struct Inbox {
+    closed: bool,
     /// Hello, Discover and Control, in arrival order, at most [MAX_QUEUED_CALLS].
     calls: VecDeque<ToNode>,
     viz: VizInbox,
@@ -393,6 +394,9 @@ struct Inbox {
 
 impl Inbox {
     fn push(&mut self, request: ToNode) {
+        if self.closed {
+            return;
+        }
         match request.msg {
             ClientMsg::VizSubscribe { request, stream, seq } => {
                 self.viz.subscription = Some(Some((request, stream, seq)));
@@ -431,6 +435,16 @@ struct PeerQueues {
 }
 
 impl PeerQueues {
+    /// A worker can stay in the same poll after abort. Serialize synchronous
+    /// control effects with disconnect, including calls it has already popped.
+    fn while_connected(&self, apply: impl FnOnce() -> ControlResult) -> ControlResult {
+        let inbox = self.inbox.lock().expect("unpoisoned");
+        if inbox.closed {
+            return ControlResult::Failed("peer disconnected".into());
+        }
+        apply()
+    }
+
     fn push(&self, request: ToNode) {
         self.inbox.lock().expect("unpoisoned").push(request);
         self.wake.notify_one();
@@ -469,6 +483,7 @@ struct Peer {
 impl Drop for Peer {
     /// A peer that is gone gets no more work done: whatever it had queued is dropped with it.
     fn drop(&mut self) {
+        *self.queues.inbox.lock().expect("unpoisoned") = Inbox { closed: true, ..Inbox::default() };
         self.worker.abort();
     }
 }
@@ -670,7 +685,7 @@ async fn answer_call(
                 queues.reply_bytes(bytes.clone());
                 return;
             }
-            let result = if authorized { control(shared, cmd).await } else { ControlResult::Unauthorized };
+            let result = if authorized { control(shared, queues, cmd).await } else { ControlResult::Unauthorized };
             if let Some(bytes) = encode(id, NodeMsg::ControlResult(result)) {
                 if answered.len() >= CONTROL_CACHE_LEN {
                     answered.pop_front();
@@ -696,25 +711,27 @@ fn encode(id: u64, msg: NodeMsg) -> Option<Vec<u8>> {
 
 /// Whether the internal miner mines. Set from `mining.internal_miner` at startup and by
 /// [ControlCmd::SetMining].
-pub static MINING_ENABLED: AtomicBool = AtomicBool::new(false);
+pub(crate) static MINING_ENABLED: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
-async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
+async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> ControlResult {
     use zcash_primitives::bft;
     match cmd {
-        ControlCmd::SetBftPause(pause) => {
-            zebra_state::new_network::bft::BFT_PAUSE.store(pause, Ordering::Relaxed);
+        ControlCmd::SetBftPause(pause) => queues.while_connected(|| {
+            zebra_state::new_network::bft::pause_proposals(pause);
             ControlResult::Done
-        }
-        ControlCmd::SetMining(on) => {
+        }),
+        ControlCmd::SetMining(on) => queues.while_connected(|| {
             set_mining(on);
             ControlResult::Done
-        }
-        ControlCmd::LoadTestFormat(bytes) => {
-            match load_test_format(shared.handle.clone(), bytes) {
-                Ok(()) => ControlResult::Done,
-                Err(err) => ControlResult::Failed(err),
-            }
-        }
+        }),
+        ControlCmd::LoadTestFormat(bytes) => match prepare_test_format(shared.handle.clone(), bytes) {
+            Ok(start) => queues.while_connected(|| {
+                start();
+                ControlResult::Done
+            }),
+            Err(err) => ControlResult::Failed(err),
+        },
         ControlCmd::ExportChainPrefix => {
             let call = shared.handle.call.clone();
             let params = shared.handle.params;
@@ -742,13 +759,13 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
         ControlCmd::SignFinalizerRewardConversion { bond_key, amount_zats } => match &shared.finalizer_key {
-            Some(key) => {
+            Some(key) => queues.while_connected(|| {
                 let signature = bft::sign_finalizer_reward_conversion(key, &bft::BondKey(bond_key), amount_zats);
                 ControlResult::FinalizerRewardConversionSignature {
                     finalizer: finalizer_pub_key(key),
                     signature: signature.0,
                 }
-            }
+            }),
             None => ControlResult::Failed("this node has no finalizer key".to_owned()),
         },
     }
@@ -763,7 +780,8 @@ pub fn finalizer_pub_key(key: &ed25519_zebra::SigningKey) -> zcash_primitives::b
 
 /// Turns the internal miner on or off.
 pub fn set_mining(on: bool) {
-    MINING_ENABLED.store(on, Ordering::Relaxed);
+    // An off/on cycle invalidates older work even if the final value is the same.
+    MINING_ENABLED.send_if_modified(|enabled| std::mem::replace(enabled, on) != on);
 }
 
 /// The default STP listen address: loopback, or every interface when lightwallet_server is
@@ -844,6 +862,23 @@ mod tests {
         inbox.push(request(0, ClientMsg::VizUnsubscribe));
         assert!(matches!(inbox.viz.subscription, Some(None)));
         assert_eq!(inbox.viz.ack, Some((6, 0)));
+    }
+
+    #[tokio::test]
+    async fn disconnect_discards_queued_and_already_popped_controls() {
+        let queues = Arc::new(PeerQueues::default());
+        let peer = Peer {
+            queues: queues.clone(),
+            worker: tokio::spawn(std::future::pending()),
+            last_heard: Instant::now(),
+        };
+        queues.push(request(1, ClientMsg::Control(ControlCmd::SetMining(true))));
+        queues.push(request(2, ClientMsg::Control(ControlCmd::SetBftPause(true))));
+        assert_eq!(queues.pop_call().unwrap().id, 1);
+        assert!(matches!(queues.while_connected(|| ControlResult::Done), ControlResult::Done));
+        drop(peer);
+        assert!(queues.pop_call().is_none());
+        let _ = queues.while_connected(|| panic!("disconnected worker applied a control"));
     }
 
     #[test]

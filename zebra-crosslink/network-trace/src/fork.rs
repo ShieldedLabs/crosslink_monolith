@@ -31,6 +31,7 @@ pub enum Snapshot<H> {
 pub struct ForkTrace<H> {
     file: File,
     sequence: u64,
+    decisions: bool,
     previous: Option<Block<H>>,
     floor: Option<u32>,
 }
@@ -38,11 +39,16 @@ pub struct ForkTrace<H> {
 impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
     /// Never append another node's observations to an existing capture.
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::create(path, false)
+    }
+
+    fn create(path: &Path, decisions: bool) -> io::Result<Self> {
         let mut file = File::create_new(path)?;
-        writeln!(file, "ForkChoice 2")?;
+        writeln!(file, "ForkChoice {}", if decisions { 3 } else { 2 })?;
         Ok(Self {
             file,
             sequence: 0,
+            decisions,
             previous: None,
             floor: None,
         })
@@ -51,8 +57,43 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
     /// Enable recording only when a path was explicitly requested.
     pub fn from_env() -> io::Result<Option<Self>> {
         std::env::var_os("FORK_TRACE")
-            .map(|p| Self::open(Path::new(&p)))
+            .map(|p| {
+                Self::create(
+                    Path::new(&p),
+                    std::env::var_os("FORK_TRACE_DECISIONS").as_deref() == Some("1".as_ref()),
+                )
+            })
             .transpose()
+    }
+
+    /// Version 3 interleaves newly applied BFT decisions with block admissions.
+    pub fn records_decisions(&self) -> bool {
+        self.decisions
+    }
+
+    /// Keep the previous admission for ancestry compression. Decision rows
+    /// record both sides of the call even if their hashes happen to agree.
+    pub fn decision(
+        &mut self,
+        certificate: impl std::fmt::Display,
+        snapshot: H,
+        before: (H, Option<H>),
+        after: (H, Option<H>),
+    ) -> io::Result<()> {
+        if !self.decisions {
+            return Err(io::Error::other("decision requires a version 3 trace"));
+        }
+        let marker = |m: Option<H>| m.map_or_else(|| "-".to_owned(), |hash| hash.to_string());
+        self.sequence += 1;
+        let line = format!(
+            "{} Decision {certificate} {snapshot} {} {} {} {}\n",
+            self.sequence,
+            before.0,
+            marker(before.1),
+            after.0,
+            marker(after.1)
+        );
+        self.file.write_all(line.as_bytes())
     }
 
     /// Include the admitted edge even if it lost. On a reorg, walk the selected
@@ -118,6 +159,23 @@ impl<H: Copy + Eq + std::fmt::Display> ForkTrace<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decision_rows_keep_distinct_observations_in_writer_order() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("decision-trace-{}.txt", std::process::id()));
+        let mut trace = ForkTrace::create(&path, true)?;
+        trace.observe(None, Block(0, 'G'), None, |_| unreachable!())?;
+        trace.decision("T0", 'G', ('G', None), ('B', Some('A')))?;
+        trace.decision("T1", 'C', ('B', Some('A')), ('D', None))?;
+        drop(trace);
+        let rows = std::fs::read_to_string(&path)?;
+        std::fs::remove_file(path)?;
+        assert_eq!(
+            rows,
+            "ForkChoice 3\n1 Initial 0 G -\n2 Decision T0 G G - B A\n3 Decision T1 C B A D -\n"
+        );
+        Ok(())
+    }
 
     #[test]
     fn fork_trace_keeps_raw_edges_and_distinguishes_losing_commits() -> io::Result<()> {

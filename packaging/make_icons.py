@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
-"""Regenerates packaging/icons/zebra-crosslink.ico from the master art.
+"""Cargo runs this automatically after a change to crosslink-wallet/assets/favicon.png.
 
-    python packaging/make_icons.py
-
-Master art is crosslink-wallet/assets/favicon.png, which is also what the running window uses.
-The .ico is committed so no build step needs an image library; zebrad and crosslink-wallet
-compile it into their .exe as the icon Explorer and the taskbar read.
-
-The master is 128x128, so no 256 entry is emitted and Windows scales that one down.
-A 256 layer would need larger source art.
-
-Standard library only: zlib does the PNG decompression, everything else is here.
+Use a square, non-interlaced, 8-bit RGB or RGBA PNG. Python 3's standard library
+is sufficient. Each crate writes to its own Cargo output directory.
 """
 
 import os
@@ -20,7 +12,7 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MASTER = os.path.join(ROOT, "crosslink-wallet", "assets", "favicon.png")
-OUT = os.path.join(ROOT, "packaging", "icons")
+OUT = os.environ["OUT_DIR"]
 NAME = "zebra-crosslink"
 
 ICO_SIZES = [16, 24, 32, 48, 64, 128]
@@ -145,20 +137,20 @@ def main():
     w, h, rgba = png_decode(MASTER)
     if w != h:
         raise ValueError(f"{MASTER}: expected square art, got {w}x{h}")
-    print(f"master {w}x{h}")
+    with open(os.path.join(OUT, "window_icon.rgba"), "wb") as pixels:
+        pixels.write(rgba)
+    with open(os.path.join(OUT, "window_icon.rs"), "w", encoding="utf-8", newline="\n") as rust:
+        rust.write('pub static WINDOW_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window_icon.rgba"));\n')
+        rust.write(f"pub const WINDOW_ICON_W: u32 = {w};\n")
+        rust.write(f"pub const WINDOW_ICON_H: u32 = {h};\n")
 
-    scaled = {}
-
-    def at(size):
-        if size not in scaled:
-            scaled[size] = rgba if size == w else resample(rgba, w, h, size, size)
-        return scaled[size]
-
-    os.makedirs(OUT, exist_ok=True)
-
-    ico = os.path.join(OUT, f"{NAME}.ico")
-    write_ico([(s, ico_image(at(s), s)) for s in ICO_SIZES if s <= w], ico)
-    print(f"wrote {ico}")
+    if os.environ["CARGO_CFG_TARGET_OS"] != "windows":
+        return
+    images = [(s, ico_image(rgba if s == w else resample(rgba, w, h, s, s), s))
+              for s in ICO_SIZES if s <= w]
+    if not images:
+        raise ValueError(f"{MASTER}: Windows icons must be at least 16x16")
+    write_ico(images, os.path.join(OUT, f"{NAME}.ico"))
 
 
 if __name__ == "__main__":

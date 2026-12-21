@@ -21,7 +21,7 @@ use crate::{
 /// - Validates that BeginDelegationUnbonding references existing active bonds created at least
 ///   the network's staking action delay earlier
 /// - Validates that WithdrawDelegationBond references existing unbonding bonds unbonded at least
-///   the network's staking action delay earlier, and from FeaturenetUpgrade3 (once a withdrawal
+///   the network's staking action delay earlier, and from FeaturenetUpgrade4 (once a withdrawal
 ///   finality rule is selected) on a chain that has finalized far enough past the unbonding
 /// - Validates that RetargetDelegationBond references existing active bonds
 pub fn validate_delegation_bonds(
@@ -30,9 +30,29 @@ pub fn validate_delegation_bonds(
     finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
     let mut in_block = InBlockBonds::default();
-    for (transaction, transaction_hash) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()) {
+    for (index, (transaction, transaction_hash)) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()).enumerate() {
         if let Some(staking_action) = transaction.staking_action() {
-            in_block.apply(staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state)?;
+            let result = in_block.apply(staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state);
+            network_trace::staking::record(|| {
+                let block = semantically_verified;
+                let header = &block.block.header;
+                let tx = TxId::from(*transaction_hash);
+                let a = staking_action;
+                let key = blake3::hash(&a.bond_key().0);
+                let from = a.from_finalizer_address().map_or_else(|| "-".into(), |x| blake3::hash(&x.pub_key.0).to_string());
+                let target = blake3::hash(&a.target_finalizer_pk().0);
+                let spends = a.spends().map_or_else(|| "-".into(), |id| id.to_string());
+                // Distinguish a null citation from a check that was never made. A
+                // second withdrawal in this block can reuse the first calculation.
+                let candidate = match in_block.chain_finalized_height.get() {
+                    None => "unread".to_owned(),
+                    Some(None) => "-".to_owned(),
+                    Some(Some(height)) => height.0.to_string(),
+                };
+                format!("Action {} {} {} {index} {tx} {:?} {key} {from} {target} {} {spends} {candidate} {}",
+                        block.hash, header.previous_block_hash, block.height.0, a.kind(), a.amount_zats(), result.is_ok())
+            });
+            result?;
         }
     }
 
@@ -345,6 +365,14 @@ impl InBlockBonds {
                     )));
                 }
                 let finalizer = staking_action.target_finalizer_pk();
+                if non_finalized_chain.terminated_finalizers.contains(&finalizer)
+                    || finalized_state.is_terminated_finalizer(&finalizer)
+                {
+                    return Err(ValidateContextError::InvalidDelegationBond(format!(
+                        "finalizer {} was terminated and cannot convert its reward bank",
+                        finalizer
+                    )));
+                }
                 let bank = self.banks.entry(finalizer).or_insert_with(|| {
                     // The chain's banks are seeded from the finalized state, so the
                     // chain alone is authoritative for a fork; only a chain that is
@@ -531,7 +559,7 @@ fn validate_withdrawal_finality(
 
 /// Validates WithdrawDelegationBond: ensures the bond exists, is unbonding, was unbonded at least
 /// the network's staking action delay before `height`, and the amount matches. With `finality`
-/// given (from FeaturenetUpgrade3, once a rule is selected), the chain must also have finalized
+/// given (from FeaturenetUpgrade4, once a rule is selected), the chain must also have finalized
 /// far enough past the unbonding; see [`validate_withdrawal_finality`].
 fn validate_bond_for_withdrawal(
     bond_key: BondKey,
@@ -1068,10 +1096,20 @@ mod tests {
 
         // The bank is zero, not missing, so the finalized balance can't show through it.
         assert_eq!(chain.finalizer_rewards.get(&SLASHED), Some(&0));
+        chain.finalizer_rewards.insert(SLASHED, 200);
+        assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
+        chain.finalizer_rewards.insert(SLASHED, 0);
         assert_eq!(chain.finalizer_rewards.get(&OTHER), Some(&500));
         assert_eq!(stakes(&chain), vec![(OTHER, 500)]);
         assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
         assert_eq!(invalid_in_order(&[convert(OTHER)], height, &chain, &finalized_state.db), Vec::<usize>::new());
+        // A finalizer with no bank still needs a termination marker. New commission
+        // after activation cannot make its conversion valid.
+        const EMPTY: PubKeyID = PubKeyID([9; 32]);
+        let empty_burn = chain.apply_slash_burns(&finalized_state.db, &[EMPTY], Height(1));
+        assert_eq!(empty_burn.banks, vec![(EMPTY, 0)]);
+        chain.finalizer_rewards.insert(EMPTY, 100);
+        assert_eq!(invalid_in_order(&[convert(EMPTY)], height, &chain, &finalized_state.db), vec![0]);
         assert_eq!(chain.chain_value_pools.finalizer_rewards_amount(), Amount::<zebra_chain::amount::NonNegative>::try_from(2000u64).unwrap());
     }
 }

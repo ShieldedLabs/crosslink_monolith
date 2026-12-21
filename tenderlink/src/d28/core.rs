@@ -1,8 +1,5 @@
 use super::*;
-/// Periodic ticks an unanswered install-time host check may hold the propose
-/// step's vote: the install falls between two ticks, so the hold lasts more
-/// than one and at most two rho periods (500-1000 ms by default; the default
-/// propose timeout is 2000 ms). A host answers in far less (#521).
+/// Bound the wait for a lost first answer even before the voting deadline.
 const ASKING_TICKS: u8 = 2;
 
 impl<S: Storage> Engine<S> {
@@ -282,6 +279,7 @@ impl<S: Storage> Engine<S> {
         if let Some(p) = f.proposal {
             self.resolve_id(p.header.content.id, status)?;
         }
+        let tally = self.observe_tally(f);
         if self.d().step != Step::PreRound {
             self.jump(f, sink)?;
         }
@@ -313,6 +311,9 @@ impl<S: Storage> Engine<S> {
                 }
             }
         }
+        if let Some(tally) = tally {
+            self.finish_tally(tally);
+        }
         if let Some(p) = f.proposal {
             if p.header.content.round == self.d().round {
                 let id = p.header.content.id;
@@ -333,6 +334,7 @@ impl<S: Storage> Engine<S> {
                                 )))
                 });
                 if replace {
+                    self.observe_evidence(p.header.content, f.groups);
                     let exact = self
                         .d()
                         .slot
@@ -460,11 +462,11 @@ impl<S: Storage> Engine<S> {
     }
     /// `status: None` means no answer came with the body: it is stored as
     /// Invalid ("no") and marked `asking` until the host check started for it
-    /// answers (or the next periodic tick).
+    /// answers (or the second periodic tick).
     fn install(&mut self, p: Proposal<'_>, status: Option<Status>) -> Result<SlotRef> {
         let identity = p.header.identity(self.c());
         for i in 0..3 {
-            if self.slot_used(i) && self.store.header(i) == Some(p.header) {
+            if self.slot_referenced(i) && self.store.header(i) == Some(p.header) {
                 self.resolve_id(p.header.content.id, status)?;
                 return Ok(SlotRef {
                     index: i,
@@ -572,6 +574,7 @@ impl<S: Storage> Engine<S> {
         if self.d().timers[index].active {
             return Ok(false);
         }
+        let prior = self.before_timers();
         let mut d = self.d().clone();
         d.timers[index] = Timer {
             active: true,
@@ -580,6 +583,7 @@ impl<S: Storage> Engine<S> {
             round: d.round,
         };
         self.commit(d)?;
+        self.observe_timers("Arm", prior, index as u64);
         Ok(true)
     }
     fn expired(&self, index: usize) -> bool {
@@ -592,7 +596,11 @@ impl<S: Storage> Engine<S> {
             && self
                 .d()
                 .slot
-                .is_some_and(|s| !sink.votes_for(self.proposal(s)))
+                .is_some_and(|s| {
+                    let approved = sink.votes_for(self.proposal(s));
+                    self.observe_approval(s, approved);
+                    !approved
+                })
     }
     /// Whether `drive` would act on Tendermint's line 36 now: the round's
     /// proposal is valid, holds a quorum of prevotes and is not this round's
@@ -612,6 +620,7 @@ impl<S: Storage> Engine<S> {
     fn decide_output(&mut self, sink: &mut impl Sink) -> Result<()> {
         self.publication_checkpoint()?;
         let p = self.d().pending.expect("decided package");
+        self.observe_decision(p);
         sink.decided(
             self.d().height,
             self.proposal(p.proposal),
@@ -683,6 +692,12 @@ impl<S: Storage> Engine<S> {
                 if self.c().quorum(self.row_weight(VoteKind::Prevote, None)) {
                     self.arm(1)?;
                 }
+                // Rule 6 takes precedence even when the first host check is
+                // outstanding. A late answer may still enable a precommit.
+                if self.expired(0) || self.expired(1) {
+                    self.vote(VoteKind::Prevote, None, sink)?;
+                    continue;
+                }
                 let choice = self.d().slot.and_then(|s| {
                     let p = self.proposal(s).header.content;
                     if self.asking[s.index] != 0 {
@@ -711,20 +726,12 @@ impl<S: Storage> Engine<S> {
                 });
                 if let Some(id) = choice {
                     // A proposal the node does not vote for yet stays unanswered
-                    // (`Sink::votes_for`): the timeout below prevotes nil unless a
+                    // (`Sink::votes_for`): the deadline forces nil unless a
                     // later pass finds the node voting for it.
                     if id.is_none() || !self.withholds(sink) {
                         self.vote(VoteKind::Prevote, id, sink)?;
                         continue;
                     }
-                }
-                // The node holding the whole proposal votes on the host's
-                // answer, never on the timeout, while that one check is in
-                // flight (the next periodic tick ends it at the latest).
-                let asking = self.d().slot.is_some_and(|s| self.asking[s.index] != 0);
-                if !asking && (self.expired(0) || self.expired(1)) {
-                    self.vote(VoteKind::Prevote, None, sink)?;
-                    continue;
                 }
             }
             // Line 36 as a whole waits on the node voting for the proposal, the
@@ -771,7 +778,7 @@ impl<S: Storage> Engine<S> {
                         }
                         self.commit(d)?;
                         if step == Step::Prevote {
-                            self.materialize(VoteKind::Precommit)?;
+                            self.materialize(VoteKind::Precommit, sink)?;
                             self.emit_vote(VoteKind::Precommit, Target::All, sink)?;
                         }
                         continue;
@@ -806,6 +813,7 @@ impl<S: Storage> Engine<S> {
                 )?;
                 continue;
             }
+            self.observe_stable();
             return Ok(());
         }
     }
@@ -929,7 +937,7 @@ impl<S: Storage> Engine<S> {
                     }
                 }
             }
-            self.commit_progress(d)?;
+            self.commit_progress(d, delta)?;
             online -= delta;
             // A strictly earlier grid tick belongs to the pre-deadline state.
             // Keep it even when another tick coincides with the deadline: a round
@@ -973,7 +981,7 @@ impl<S: Storage> Engine<S> {
                     }
                 }
             }
-            self.commit_progress(d)?;
+            self.commit_progress(d, delta)?;
             online -= delta;
             if self.d().step == Step::PreRound && self.d().height_remaining == 0 {
                 self.start(0, None, true, sink)?;
@@ -982,7 +990,7 @@ impl<S: Storage> Engine<S> {
             if self.d().grid_remaining == 0 {
                 let mut d = self.d().clone();
                 d.grid_remaining = self.c().rho;
-                self.commit_progress(d)?;
+                self.commit_progress(d, 0)?;
                 self.periodic(sink)?;
             }
         }
@@ -1025,6 +1033,7 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         self.validate_descriptor()?;
+        observe::signing_image("Restore", &self.store);
         for s in [
             self.d().slot,
             self.d().vc.map(|v| v.proposal),
@@ -1100,6 +1109,7 @@ impl<S: Storage> Engine<S> {
                 return Err(Error::Corrupt);
             }
         }
+        self.observe_retention("Restore");
         self.clear_volatile();
         self.clear_rx();
         if self.d().step == Step::Decided {
@@ -1110,9 +1120,9 @@ impl<S: Storage> Engine<S> {
             return Ok(());
         }
         if self.d().step != Step::PreRound {
-            self.complete_proposal()?;
+            self.complete_proposal(sink)?;
             for k in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
-                self.materialize(k)?;
+                self.materialize(k, sink)?;
             }
             for k in [VoteKind::Prevote, VoteKind::Precommit] {
                 if let Some(v) = self.own_current(k).copied() {
