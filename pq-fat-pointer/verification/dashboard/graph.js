@@ -83,6 +83,53 @@ function dependencyMap(key, mode) {
     return [...parts,text];
   }
 
+  function coverageExample() {
+    const {a,b,overlap,union} = progress.coverage;
+    return h`<details class="issuance-test">
+      <summary>Can two earlier requests cover all ${format(union)} signers?</summary>
+      <p>The vote and the ordered list of keys and stakes match exactly.
+        A and B share ${format(overlap)} signers. The target selects everyone.</p>
+      <fieldset>
+        <legend>Which signed inputs did the experiment see?</legend>
+        <div class="receipt-options">
+          <label><input type="checkbox" id="receipt-a" checked> A · ${format(a)} signers</label>
+          <label><input type="checkbox" id="receipt-b" checked> B · ${format(b)} signers</label>
+        </div>
+        <div class="signer-strip" aria-hidden="true"></div>
+        <output for="receipt-a receipt-b" aria-live="polite" aria-atomic="true"></output>
+      </fieldset>
+      <p>Each block represents ${format(union-a)} signers in roster order. A lacks the first block.
+        B lacks the last. Repeating a request adds no new signers.</p>
+      <p>With both inputs, Lean and Rust rebuilt the same signed batch and checked it against the target.
+        Changing one stake or using another vote kept those signatures out of the result.</p>
+      <p><a href="${issuancePath()}">Read the proving request study</a></p>
+    </details>`;
+  }
+
+  function enableCoverage(detail) {
+    const controls = detail.querySelector(".issuance-test fieldset");
+    if (!controls) return;
+    const {a,b,overlap,union} = progress.coverage;
+    const block = union-a;
+    const strip = controls.querySelector(".signer-strip"), result = controls.querySelector("output");
+    function update() {
+      const left = controls.querySelector("#receipt-a").checked;
+      const right = controls.querySelector("#receipt-b").checked;
+      const covered = (left ? a : 0) + (right ? b : 0) - (left && right ? overlap : 0);
+      // A omits the first eighth of the roster and B omits the last.
+      const blocks = Array.from({length:union/block},(_,i) =>
+        (left && i>0) || (right && i+1<union/block));
+      put(strip, h`${blocks.map(present=>h`<span class="${present?"present":"absent"}">${present?"✓":"–"}</span>`)}`);
+      const note = left && right ? "Every selected key has a signature."
+        : left ? "The first "+format(block)+" signers are missing."
+        : right ? "The last "+format(block)+" signers are missing."
+        : "This recorder has only the public proof and statement.";
+      put(result,h`<strong>${format(covered)} of ${format(union)} covered</strong> ${note}`);
+    }
+    controls.addEventListener("change",update);
+    update();
+  }
+
   function inspector() {
     if (!selected) {
       if (lean) {
@@ -103,7 +150,7 @@ function dependencyMap(key, mode) {
           <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>What must the extractor recover when a relay forwards a proof?</span></a>
         </div>
         <p><a href="${studyPath()}">Feasibility study</a> · <a href="${relayPath()}">Relay study</a> ·
-          <a href="${accessPath()}">Verifier replay</a></p>
+          <a href="${accessPath()}">Verifier replay</a> · <a href="${issuancePath()}">Proving requests</a></p>
         <p class="muted">The proposed protocol awaits adoption. Recursion is excluded.</p>`;
     }
     const id = selected, r = rules[id];
@@ -126,11 +173,13 @@ function dependencyMap(key, mode) {
         ${id==="M3-08" && h`<h3>When Bob forwards Alice’s proof</h3>
           <p>The security argument needs a program called an extractor. It must produce a valid roster and
             a valid signature for each selected signer.</p>
-          <p><strong>Visible proving request.</strong> If the extractor can see Alice’s signed batch, Lean shows it can
-            check and save it for exact copies. We must account for that work and storage.</p>
-          <p><strong>Only public bytes.</strong> If the extractor starts with just the statement and proof,
-            it can read the roster. Replaying the verifier adds no private information.
-            How to obtain valid signatures remains open.</p>
+          <p><strong>Visible proving request.</strong> If the experiment runs the service Alice uses, it can
+            check and save her signed input. It can reuse that batch for the same statement or combine
+            earlier batches that cover every selected key. Checking and storage count toward its budget.</p>
+          <p><strong>Only public bytes.</strong> Alice can make the identical proof privately. If the
+            experiment starts when Bob forwards it, this recorder has no signed input. A general way
+            to produce the signatures remains open. Bob and the verifier need no signatures.</p>
+          ${coverageExample()}
           <details class="view-test"><summary>Would a verifier log help?</summary>
             <p>A log can save computation. Lean proves that one read of the public bytes is enough to
               reproduce every answer a program gets from repeated reads of those bytes and an accurate
@@ -219,6 +268,7 @@ function dependencyMap(key, mode) {
       nodes = new Map([...canvas.querySelectorAll(".rule-node")].map(b=>[b.dataset.id,b]));
       layout = rows.map(row=>row.map(id=>nodes.get(id)));
       put(detail,inspector());
+      enableCoverage(detail);
       connect();
       const target = nodes.get(selected);
       viewport.scrollLeft = target ? target.offsetLeft+target.offsetWidth/2-viewport.clientWidth/2 : 0;

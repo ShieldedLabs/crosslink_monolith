@@ -143,6 +143,34 @@ const server = http.createServer((req,res) => {
               assert.ok(text.includes(phrase));
             assert.equal(await page.locator('.inspection a[href$="protocol/relay"]').getAttribute("href"),
               "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay");
+            const exampleInputs=page.locator(".issuance-test");
+            await exampleInputs.locator("summary").click();
+            const sourceA=exampleInputs.locator("#receipt-a");
+            const sourceB=exampleInputs.locator("#receipt-b");
+            const checkCoverage=async (count,pattern,n)=>{
+              assert.equal(await exampleInputs.locator(".signer-strip span").count(),8);
+              assert.equal(await exampleInputs.locator("output strong").textContent(),count+" of 1,024 covered");
+              assert.match(await exampleInputs.locator("output").textContent(),pattern);
+              assert.equal(await exampleInputs.locator(".present").count(),n);
+              await width("M3-08 "+count);
+            };
+            await checkCoverage("1,024",/Every selected key/,8);
+            await sourceB.uncheck();
+            await checkCoverage("896",/first 128/,7);
+            assert.ok(await exampleInputs.locator(".signer-strip span:first-child.absent").isVisible());
+            await sourceA.uncheck();
+            await checkCoverage("0",/only the public proof and statement/,0);
+            await sourceB.focus();
+            await page.keyboard.press("Space");
+            await checkCoverage("896",/last 128/,7);
+            assert.ok(await exampleInputs.locator(".signer-strip span:last-child.absent").isVisible());
+            await sourceA.check();
+            await checkCoverage("1,024",/Every selected key/,8);
+            assert.equal(await exampleInputs.locator("a").getAttribute("href"),
+              "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.issuance+"/pq-fat-pointer/verification/protocol/issuance");
+            assert.match(await exampleInputs.innerText(),/share 768 signers/);
+            assert.match(await exampleInputs.innerText(),/one stake or using another vote/);
+            await exampleInputs.locator("summary").click();
             const replay=page.locator(".view-test");
             await replay.locator("summary").click();
             const replayText=await replay.innerText();
@@ -445,6 +473,9 @@ const server = http.createServer((req,res) => {
     await page.locator(".evidence-card").waitFor();
     assert.ok(page.url().endsWith("#question/IMP-05"));
     await show("#evidence",".independence");
+    assert.match(await page.locator("main").innerText(),/513 in the\s+proving request study/);
+    assert.equal(await page.locator('main a[href$="protocol/issuance"]').getAttribute("href"),
+      "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.issuance+"/pq-fat-pointer/verification/protocol/issuance");
     const changes=page.locator(".review-changes");
     await changes.locator("summary").click();
     assert.equal(await changes.locator("pre code").textContent(),
@@ -546,6 +577,27 @@ const server = http.createServer((req,res) => {
         ["#evidence",".detail .note","evidence"]
       ]) {
         await show(route,sel);
+        if (label==="relay") {
+          await page.locator(".issuance-test summary").click();
+          await page.locator(".issuance-test output").waitFor();
+          await width("M3-08 controls "+n);
+          await page.locator("#receipt-a").uncheck();
+          await width("M3-08 missing "+n);
+          if (snaps && (n===1380 || n===390 || n===320)) {
+            await page.locator(".issuance-test").screenshot({path:path.join(snaps,"requests-"+n+".png")});
+          }
+          const panel=page.locator(".issuance-test");
+          for (const [toggle,expected,phrase] of [
+            ["b","0",/only the public proof/], ["a","896",/first 128/], ["b","1,024",/Every selected key/]
+          ]) {
+            await panel.locator("#receipt-"+toggle).click();
+            assert.equal(await panel.locator("output strong").textContent(),expected+" of 1,024 covered");
+            assert.match(await panel.locator("output").textContent(),phrase);
+            await width("M3-08 "+expected+" at "+n);
+          }
+          await panel.locator("summary").click();
+          await page.evaluate(()=>window.scrollTo(0,0));
+        }
         if (label==="decision") {
           const supports = page.locator(".decisions details");
           for (const item of await supports.all()) {

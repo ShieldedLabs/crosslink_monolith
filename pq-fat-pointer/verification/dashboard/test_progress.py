@@ -134,6 +134,41 @@ class DesignRecord(unittest.TestCase):
                              if line.startswith(("FlatAccess", "FlatPublicView ", "FlatSingleRead "))
                              and line.endswith(" declarations")), 263)
 
+    def test_issuance_evidence(self):
+        result = progress.records(self.report, self.data)
+        self.assertRegex(result["issuance"], r"^[0-9a-f]{40}$")
+        self.assertNotIn(result["issuance"], [result[x] for x in ("study", "revision", "relay", "access")])
+        self.assertEqual(result["coverage"], {"a": 896, "b": 896, "overlap": 768, "union": 1024})
+        for name in ("README.md", "source.sha256", "replay.txt", "pairs.tsv", "joins.tsv",
+                     "splits.sha256", "declarations.txt"):
+            path = "protocol/issuance/" + name
+            self.assertIn(path, progress.PINS)
+            with patch.dict(progress.PINS, {path: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    progress.records(self.report, self.data)
+        study = progress.V / "protocol/issuance"
+        with (study / "pairs.tsv").open() as data:
+            pairs = list(csv.DictReader(data, delimiter="\t"))
+        self.assertEqual(len(pairs), 8)
+        self.assertTrue(all(r["outside_input_bytes"] == "0" for r in pairs))
+        self.assertEqual([int(r["managed_input_bytes"]) for r in pairs if r["signers"] == "1024"],
+                         [6_886_852, 6_886_852])
+        declarations = (study / "declarations.txt").read_text().splitlines()
+        modules = {f.stem for f in study.glob("Flat*.lean")}
+        checked = {parts[0]: int(parts[2]) for line in declarations if
+                   line.endswith(" declarations") and (parts := line.split())[0] in modules}
+        self.assertEqual(checked.keys(), modules)
+        self.assertEqual(sum(checked.values()), 513)
+
+    def test_issuance_coverage_rejects_inconsistent_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp) / "join.tsv"
+            fixture = (progress.V / "protocol/issuance/joins.tsv").read_text()
+            for before, after in [("768", "769"), ("896", "895"), ("h10", "other")]:
+                bad.write_text(fixture.replace(before, after))
+                with self.assertRaisesRegex(ValueError, "coverage"):
+                    progress.coverage(bad)
+
     def test_changed_decision_fails_closed(self):
         with patch.dict(progress.PINS, {"protocol/REVIEW.md": "0" * 64}):
             with self.assertRaisesRegex(ValueError, "pinned"):

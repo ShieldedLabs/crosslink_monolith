@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +18,15 @@ DECISION_REV = "030984a6e4af58c0378c66618de7de673843c15e"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
+ISSUANCE_REV = "60cd99ddf6d8e4042dc7b33bb5fe5a025eb34c0f"
 PINS = {
+    "protocol/issuance/README.md": "4b2b4f3da99046cd8f79040ce8c2c0136e09b993c9e1fbb939c52815a37dc8c0",
+    "protocol/issuance/source.sha256": "154e6e098fe58cae83f177fe2f27f35aac00d8054ec6e18365b4b9be1c71caf6",
+    "protocol/issuance/replay.txt": "63abc8059269152b34453368730452b54f33f36c8962cfe73c0ffada6c518777",
+    "protocol/issuance/pairs.tsv": "e28d3ca56d2e6d8ba44aae940bd5524ba3f056788ecd45f359368c0677216b42",
+    "protocol/issuance/joins.tsv": "6c5f9c98572d30a4994a2ce2d92585296fde5d3684b5c8982b8efa0fed3b1436",
+    "protocol/issuance/splits.sha256": "a3bc6b250bb6b4a0409b8c033ff9cd71f1a171aceb65cf8d90d2d9d1ebbcdba8",
+    "protocol/issuance/declarations.txt": "ac9c315cfad9e87cf65b5aefdac24f2d91218d323bdf8c6c0b5fa9b4d5d76cab",
     "protocol/public-access/README.md": "a6bfddf4aa0c9a62aa5aca63e2802b643cd333c7f697b5e008ddf49536a3f152",
     "protocol/public-access/source.sha256": "a82b856babc338b9a1b717676c27f100c64d40811dd97594306b3054fb8a2491",
     "protocol/public-access/replay.txt": "2cc92802831a93bb37340f09b44c4435b280df4af5a48545c6875cbf45ea95d6",
@@ -132,6 +141,21 @@ def lean_links(text: str) -> list[list[str]]:
     return links
 
 
+def coverage(path: Path) -> dict[str, int]:
+    """The diagram groups the h10 fixture into eight blocks in roster order."""
+    with path.open() as f:
+        rows = [r for r in csv.DictReader(f, delimiter="\t") if r["fixture"] == "h10"]
+    if len(rows) != 1:
+        raise ValueError("Missing or duplicate h10 coverage example")
+    row = rows[0]
+    sizes = {key: int(row[key]) for key in ("a", "b", "overlap", "union")}
+    n = sizes["union"]
+    if (n != 1024 or n != int(row["seats"]) or sizes["a"] != sizes["b"]
+            or sizes["a"] * 8 != n * 7 or sizes["a"] + sizes["b"] - sizes["overlap"] != n):
+        raise ValueError("Inconsistent coverage example")
+    return sizes
+
+
 def records(report: dict, data: dict) -> dict:
     for path, digest in PINS.items():
         if hashlib.sha256((V / path).read_bytes()).hexdigest() != digest:
@@ -167,7 +191,8 @@ def records(report: dict, data: dict) -> dict:
             "sources": {"evidence": lean_links(evidence), "remaining": lean_links(remaining)},
         }
     return {"revision": DECISION_REV, "study": STUDY_REV, "relay": RELAY_REV,
-            "access": ACCESS_REV, "agreed": agreed,
+            "access": ACCESS_REV, "issuance": ISSUANCE_REV,
+            "coverage": coverage(V / "protocol/issuance/joins.tsv"), "agreed": agreed,
             "protocol": rules, "notes": NOTES,
             "requirements": graph(packets, data)}
 

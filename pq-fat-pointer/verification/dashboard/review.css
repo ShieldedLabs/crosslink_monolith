@@ -622,6 +622,17 @@ footer { background: var(--ink); color: white; }
 #graph-detail p.rule-decision { color: var(--ink); font-size: 1.06rem; }
 #graph-detail .muted { font-size: .91rem; }
 #graph-detail .alt-button, #graph-detail .button { margin-top: .25rem; }
+.issuance-test fieldset { min-inline-size:0; border:0; padding:0; margin:1rem 0 .85rem; }
+.issuance-test legend { font-weight:600; font-size:1rem; padding:0; }
+.receipt-options { display:flex; gap:.4rem 1rem; flex-wrap:wrap; margin:.45rem 0 .65rem; }
+.receipt-options label { display:flex; align-items:center; gap:.45rem; cursor:pointer; min-height:2.5rem; }
+.receipt-options input { margin:0; width:1.15rem; height:1.15rem; accent-color:var(--green); cursor:pointer; }
+.signer-strip { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:3px; }
+.signer-strip span { display:grid; place-items:center; min-height:2rem; font-weight:700; }
+.signer-strip .present { background:var(--green); color:white; }
+.signer-strip .absent { background:var(--light); color:var(--muted); border:1px dashed var(--muted); }
+.issuance-test output { display:block; margin:.68rem 0; color:var(--ink); }
+.issuance-test output strong { display:block; font-size:1.12rem; font-variant-numeric:tabular-nums; }
 .graph-pills { display: flex; gap: .4rem; flex-wrap: wrap; margin: .8rem 0; }
 .graph-links { margin: 1.1rem 0 0; }
 .link-row { display: flex; flex-wrap: wrap; gap: .4rem; padding: .58rem 0; align-items: baseline; border-top: 1px solid var(--line); }

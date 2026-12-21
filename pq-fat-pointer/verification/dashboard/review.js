@@ -54,6 +54,7 @@ const designPath = file => host+"/blob/"+progress.revision+"/pq-fat-pointer/veri
 const studyPath = () => host+"/tree/"+progress.study+"/pq-fat-pointer/verification/protocol/feasibility";
 const relayPath = () => host+"/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay";
 const accessPath = () => host+"/tree/"+progress.access+"/pq-fat-pointer/verification/protocol/public-access";
+const issuancePath = () => host+"/tree/"+progress.issuance+"/pq-fat-pointer/verification/protocol/issuance";
 let disconnectGraph;
 let report, progress, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
 const paths = new Map();
@@ -921,10 +922,15 @@ function evidence() {
       ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
     <h2>M3 · Compact protocol</h2>
     <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the
-      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and three supporting studies from fresh builds.
+      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and four supporting studies from fresh builds.
       The axiom checks covered 530 protocol declarations, 41 in the <a href="${studyPath()}">feasibility study</a>,
-      302 in the <a href="${relayPath()}">relay study</a> and 263 in the
-      <a href="${accessPath()}">verifier replay study</a>.</p>
+      302 in the <a href="${relayPath()}">relay study</a>, 263 in the
+      <a href="${accessPath()}">verifier replay study</a> and 513 in the
+      <a href="${issuancePath()}">proving request study</a>.</p>
+    <p>Eight pairs of Rust runs produced identical public proofs whether the experiment kept a signed input
+      or saw only the public result. With two earlier signed requests covering 896 signers each,
+      Lean and Rust reconstructed one 1,024-signer batch. The requests shared 768 signers.
+      ${link("rules","M3-08","Explore the overlap")}.</p>
     <p>Using only the public statement and certificate, Lean and Rust agreed on 5,526 verifier events
       across eight proofs. Both rejected 128 framing changes. This comparison covers the public transcript.
       Rust also checked the proof equations.</p>
@@ -1102,7 +1108,7 @@ async function copy(event) {
 }
 async function start() {
   [report,progress] = await Promise.all([payload("register"),payload("progress")]);
-  if (![progress.revision,progress.study,progress.relay,progress.access].every(s=>/^[0-9a-f]{40}$/.test(s))
+  if (![progress.revision,progress.study,progress.relay,progress.access,progress.issuance].every(s=>/^[0-9a-f]{40}$/.test(s))
       || Object.keys(progress.requirements).length!==Object.keys(report.packets).length
       || Object.keys(report.packets).some(k=>!Array.isArray(progress.requirements[k])))
     throw Error("Incomplete dependency record.");
