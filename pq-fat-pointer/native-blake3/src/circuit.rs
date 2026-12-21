@@ -147,6 +147,7 @@ pub fn try_strips(calls: [&[u32; 36]; 8]) -> Option<[[[u64; 64]; 8]; 3]> {
 }
 
 /// Several 32-bit words side by side, for the word-sliced passes.
+#[cfg(any(test, target_arch = "aarch64"))]
 pub(crate) trait Lanes: Copy {
     fn zero() -> Self;
     fn xor(self, other: Self) -> Self;
@@ -159,6 +160,7 @@ pub(crate) trait Lanes: Copy {
     fn select(mask: u64, value: u32) -> Self;
 }
 
+#[cfg(any(test, target_arch = "aarch64"))]
 impl<const N: usize> Lanes for [u32; N] {
     #[inline(always)]
     fn zero() -> Self {
@@ -191,6 +193,7 @@ impl<const N: usize> Lanes for [u32; N] {
 // carry into the bit, so the sum word is their XOR with the other operand,
 // as in the linear forms. The same schedule as `Linear`, so gate (a, i) is
 // bit i of word a. The calls run in lockstep for the vector units.
+#[cfg(any(test, target_arch = "aarch64"))]
 struct Operands<'a, W: Lanes> {
     carries: &'a [W; ADDS],
     x: &'a mut [W; ADDS],
@@ -198,6 +201,7 @@ struct Operands<'a, W: Lanes> {
     word: usize,
 }
 
+#[cfg(any(test, target_arch = "aarch64"))]
 impl<W: Lanes> Execution for Operands<'_, W> {
     type Word = W;
 
@@ -220,6 +224,7 @@ impl<W: Lanes> Execution for Operands<'_, W> {
 /// adder, from their 36 input and output words and 336 carry words. Bit i
 /// of `active` is clear for a padding call in lane i, whose IV constants are
 /// zero like the rest of its wires.
+#[cfg(any(test, target_arch = "aarch64"))]
 pub(crate) fn adder_operands<W: Lanes>(
     io: &[W; 36],
     carries: &[W; ADDS],

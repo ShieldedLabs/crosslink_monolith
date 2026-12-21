@@ -104,6 +104,42 @@ about four hundred SME commits, say what to expect of the unit:
   first draft was two to three times slower.
 * **Prove the assembly.** Their kernels are checked against the
   specification with symbolic proofs (Z3 over the assembled instructions,
-  the compression's definition from Lean). This kernel is tested against a
-  direct bit-matrix product on random data; a symbolic proof of the tile
-  arithmetic is the stronger check it does not yet have.
+  the compression's definition from Lean). This kernel now has one too,
+  below.
+
+## The proof
+
+[sme/verify/prove_kernel.py](sme/verify/prove_kernel.py) reads the
+kernel's instruction text out of `sme/src/lib.rs`, interprets it with a
+model of each instruction (`ld1w`, `bmopa`, `zero`, `str za`, the moves,
+adds, flag-setting subtractions and backward branches) over symbolic
+inputs, every key, tail and weight word a free 32-bit variable, and proves
+with Z3 that:
+
+1. the count the kernel stores at `count_index(groups, word, bit, t)` is
+   the sum over the groups of the popcount of the XNOR of key word
+   `(word, bit)` and weight bit `t`, for all 49,152 of them, and the 768
+   tail counts at `tail_count_index` likewise;
+2. every word of the layout the caller reads is written exactly once, no
+   other word is written, and every read lies inside the three inputs;
+3. the parity the caller takes, `((count + a_total + (b_total - 32 G)) >> 1) & 1`
+   in wrapping 32-bit arithmetic, is the parity of the AND-popcount sum:
+   directly for one to three groups of symbolic words, and for every
+   group count to the kernel's 336 through a per-bit lemma (the XNOR of
+   two bits is `1 - x - y + 2 x y`), the linearity of the sum and the
+   arithmetic over the totals.
+
+The interpreter treats the popcount `bmopa` applies as an uninterpreted
+function, so point 1 holds for the architectural popcount and for any
+function in its place. The run takes about twelve seconds at two groups
+(`python3 sme/verify/prove_kernel.py 2`); the loops are uniform in the
+group, and the crate's test runs 21 and 336 groups concretely.
+`--mutants` checks that four wrong kernels (a tile mixed up, a weight
+slice reused, a wrong group stride, a dropped store) are each rejected.
+
+What it rests on: this file's model of the eight instruction forms, Z3,
+and the two index functions transcribed from the Rust. What it leaves
+out: the streaming vector length and predicates the kernel requires
+(`available` checks the one, the kernel sets the other), the Rust that
+prepares the keys and takes the parities (the crate's tests), and the
+assembler. It also needs `pip install z3-solver`.
