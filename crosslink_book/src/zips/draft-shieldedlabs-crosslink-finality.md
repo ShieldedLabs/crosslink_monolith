@@ -217,7 +217,7 @@ client of this network is asking.
 
 Two chains refer to each other.
 
-- The proof-of-work chain is Zcash's, with a fat pointer added to each block header. All ledger
+- The proof-of-work chain is Zcash's, with a fat pointer added to each block. All ledger
   state, including bonds and rosters, lives on it.
 - The BFT chain is a sequence of TFCs, one per BFT height. Each TFC names its parent TFC, carries
   exactly $\sigma$ proof-of-work headers, and finalizes the parent of the first of them.
@@ -235,7 +235,7 @@ when a block on the node's best chain cites the decision and the snapshot is bur
 $\sigma$ deep on that chain.
 
 The sections below give, in order: the TFC and its validity; the keys finalizers vote with; honest
-voting; the fat pointer and the changes to the block header; the validity of proof-of-work blocks;
+voting; the fat pointer and how a block carries it; the validity of proof-of-work blocks;
 fork choice and local finality; what the ledger reads from finality; what wallets are told; and how
 the BFT chain begins.
 
@@ -350,7 +350,7 @@ A TFC has these fields.
 - A version.
 - A BFT height.
 - The fat pointer to its parent TFC. The genesis TFC has none.
-- Exactly $\sigma$ proof-of-work headers, deepest first, without their fat pointers.
+- Exactly $\sigma$ proof-of-work headers, deepest first.
 - The slash forks the TFC activates, in order of activation height (slash forks in trailing finality
   certificates [^crosslink-slash-forks-slash-forks-in-trailing-finality-certificates]).
 - The slash fork activation height: the activation height of the newest slash fork in force.
@@ -382,7 +382,7 @@ All integers are little-endian. The fields of a TFC are written in this order.
 | Parent fat pointer | variable | fat pointer | The fat pointer to the parent TFC, as under Fat pointer. In the genesis TFC, the null fat pointer. |
 | Reserved | 4 | unsigned integer | Zero. |
 | Header count | 4 | unsigned integer | The number of carried headers; equal to $\sigma$. |
-| Headers | variable | headers | The carried headers, deepest first. Each is a proof-of-work block header from its version through its Equihash solution, without the fat pointer. |
+| Headers | variable | headers | The carried headers, deepest first. Each is a proof-of-work block header, as under Block header encoding. |
 | Slash fork count | 1 | unsigned integer | The number of slash forks the TFC carries. |
 | Slash forks | variable | slash forks | Each slash fork in order of activation height. See below. |
 | Slash fork activation height | 8 | unsigned integer | The height below which no proof-of-work block names this TFC. |
@@ -706,34 +706,16 @@ TODO: Byte encoding of the signer positions and the signatures under the post-qu
 
 ### Block header encoding
 
-The header has the fields of a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
-[^protocol-blockheader]), followed by the fat pointer.
+The block header is a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
+[^protocol-blockheader]): its Equihash input followed by its Equihash solution. It holds no fat
+pointer, and a miner's hardware sees the same input as for Zcash. The block carries its fat pointer
+outside the header, and the block commitments field binds the two. The fat pointer counts against
+the block size limit as Zcash defines it, as any other serialized byte of the block.
 
-| Field | Size | Type | Meaning |
-|---|---|---|---|
-| Version | 4 | signed integer | As in a Zcash header (4), or 5 and above. |
-| Previous block hash | 32 | bytes | As in a Zcash header. |
-| Merkle root | 32 | bytes | As in a Zcash header. |
-| Block commitments | 32 | bytes | See Block commitments. |
-| Time | 4 | unsigned integer | As in a Zcash header. |
-| Difficulty bits | 4 | unsigned integer | As in a Zcash header. |
-| Nonce | 32 | bytes | As in a Zcash header. |
-| Equihash solution | variable | compact size, bytes | As in a Zcash header. |
-| Fat pointer | variable | fat pointer | As under Fat pointer. Present only if the version is at least 5. |
+A block that carries no fat pointer holds the null fat pointer, so by Extension it can follow only a
+parent whose pointer is null.
 
-A header whose version is below 5 has no fat pointer in its serialization, and is treated as holding
-the null fat pointer. The version field's high bit MUST be clear, as in Zcash.
-
-The fat pointer is part of the block and counts against the block size limit as Zcash defines it, as
-any other serialized byte of the block.
-
-A block that names a TFC has header version 5 or above. A header of version 4 holds the null fat
-pointer, so by Extension it can follow only a parent whose pointer is null.
-
-### Proof-of-work input
-
-The Equihash input is the header up to and including the Equihash solution. It does not include the
-fat pointer. A miner's hardware therefore sees the same input as for a Zcash header.
+TODO: Where in the block the fat pointer is carried, and how a block marks that it carries one (GitHub issue #550).
 
 ### Block commitments
 
@@ -757,7 +739,7 @@ the signatures.
 
 ### Block hashes
 
-The hash of a block is the double SHA-256 hash of the header without the fat pointer. One proof of
+The hash of a block is the double SHA-256 hash of its header, as in Zcash. One proof of
 work therefore has one block hash, whatever fat pointer accompanies it, and the block commitments
 bind the fat pointer. This hash is the one a block's child names as its previous block, the one a
 TFC's first header names as its snapshot, and the one a TFC's carried headers name between
@@ -1181,7 +1163,7 @@ TODO: Write the change to the block commitments of ZIP 244 as replacement text.
 
 ## Changes to the Zcash Protocol Specification
 
-TODO: Write the changes to § 7.6 ‘Block Header Encoding and Consensus’ [^protocol-blockheader] as replacement text: the fat pointer in the header, the block hash that excludes it, and the added block validity rules.
+TODO: Write the changes to § 7.6 ‘Block Header Encoding and Consensus’ [^protocol-blockheader] as replacement text: the block commitments field that binds the fat pointer, and the added block validity rules.
 
 ## Applicability
 
@@ -1255,9 +1237,9 @@ The headers a TFC carries are the proposer's best chain at proposal time, and pr
 orphan them afterwards. They show every validator that the snapshot had $\sigma$ confirmations when
 the proposal was made, and tell the validator which blocks to fetch. A validator can check the work and the
 difficulty of the tail before it fetches anything. Showing the headers lets a proposer propose its
-own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. They are written
-without their fat pointers so a TFC does not grow with the signatures of older TFCs, which would
-put a certificate inside each of its successors.
+own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. A header holds
+no fat pointer, so a TFC does not grow with the signatures of older TFCs, which would put a
+certificate inside each of its successors.
 
 The order of validation matters because a validator that fetched and validated blocks before it
 checked the work behind them could be made to spend unbounded effort. A TFC's rules that read only
@@ -1471,7 +1453,7 @@ it. Before activation, a node follows the consensus rules of Zcash unchanged. At
 activation, a node applies this ZIP from the heights given under [Activation
 stages](#activation-stages).
 
-A node that has not upgraded does not parse a header that carries a fat pointer, and so rejects
+A node that has not upgraded does not parse a block that carries a fat pointer, and so rejects
 every block above $h_2$ that has one. It stays on the chain that ends at $h_2$, and does not follow
 the upgraded network.
 
@@ -1492,7 +1474,7 @@ TODO: The check of a fat pointer accepts a fat pointer with no signatures and ro
 
 TODO: A TFC writes each terminated finalizer of a slash fork as a 32-byte key, not a 96-byte finalizer address (GitHub issue #440).
 
-TODO: A block is identified by a hash that includes its fat pointer, and a TFC carries its headers with their fat pointers (GitHub issues #417 and #540).
+TODO: The block header holds the fat pointer, a block is identified by a hash that includes it, and a TFC carries its headers with their fat pointers (GitHub issues #417, #540 and #550).
 
 TODO: The node reports finality over placeholder RPC methods, with three statuses and no confirmation count, and without the condition of WL4. The light-wallet server does not yet tell clients about finality.
 
