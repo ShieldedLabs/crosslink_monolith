@@ -569,6 +569,9 @@ fn prove_stack(
     }
     let rows = &strips[..stride];
     let point = ctx.prove_links(&mut ps, rows, workspace.scratch_words());
+    if low_memory() >= 1 {
+        workspace.release_unless_fits(0);
+    }
     drop(local);
     let (claims, wires) = packing::points(&mut ps, ctx, strips, &point);
     let evaluations = lanes.map(|ring| {
@@ -582,6 +585,11 @@ fn prove_stack(
     proof.extend(ps.into_proof());
     let time = start.elapsed();
     mark("open", &mut cpu, &mut wall);
+    // A process proving several times keeps what it freed, for speed; asked for
+    // less memory, it gives the freed pages back now (and the gate storage above).
+    if low_memory() >= 1 {
+        allocator::release();
+    }
     Ok((committed, hashed, wired, time))
 }
 

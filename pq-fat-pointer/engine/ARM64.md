@@ -170,14 +170,22 @@ and the opening reads its rows), the packed gate pairs of the sumcheck
 witness stack (0.9 GB). `--low-memory N` (or `CROSSLINK_LOW_MEMORY=N`)
 trades time for two of them; every tier writes the same proof bytes.
 
-| Tier | Peak RSS | Fresh prove | What changes |
-| --- | ---: | ---: | --- |
-| 0 | 4.36 GiB | 0.58 s | Everything stored and faulted in ahead. |
-| 1 | 2.65 GiB | 0.74 s | No whole level-0 codeword: the encode runs half the cosets at a time into a half-size buffer, the CPU hashes the leaves as blocks finish, and the opening rebuilds the rows its queries need from the stack, 512 MiB of sub-blocks at a time. Freed pages go back to the kernel between stages. |
-| 2 | 2.07 GiB | 1.23 s | The gate pairs are recomputed from the trace for each round that reads them (rounds 4 to 8), the dense rows start at 512 calls instead of 128 (0.3 GiB instead of 1.3), the extension levels keep no codeword either (their messages go lane-major through the same encode, a few cosets at a time, and their openings rebuild rows from the 50 MB message), and the rebuilds take 128 MiB at a time. |
+| Tier | Peak RSS | Fresh prove | Fresh process | Warm prove | Fresh merge | What changes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 0 ([flat](measurements/m4max/tier0-flat.csv), [merge](measurements/m4max/tier0-merge.csv)) | 4.36 GiB | 0.586 s | 0.630 s | 0.540 s | 44.6 ms | Everything stored and faulted in ahead. |
+| 1 ([flat](measurements/m4max/tier1-flat.csv), [merge](measurements/m4max/tier1-merge.csv)) | 2.65 GiB | 0.763 s | 0.795 s | 0.769 s | 42.6 ms | No whole level-0 codeword: the encode runs half the cosets at a time into a half-size buffer, the CPU hashes the leaves as blocks finish, and the opening rebuilds the rows its queries need from the stack, 512 MiB of sub-blocks at a time. The gate pairs are allocated when the sumcheck starts, and freed pages go back to the kernel between stages and proofs. |
+| 2 ([flat](measurements/m4max/tier2-flat.csv), [merge](measurements/m4max/tier2-merge.csv)) | 2.07 GiB | 1.294 s | 1.316 s | 1.288 s | 58.3 ms | The gate pairs are recomputed from the trace for each round that reads them (rounds 4 to 8), the dense rows start at 512 calls instead of 128 (0.3 GiB instead of 1.3), the extension levels keep no codeword either (their messages go lane-major through the same encode, an eighth of the cosets at a time, and their openings rebuild rows from the 50 MB message), and the rebuilds take 128 MiB at a time. |
 
-Measured on the height-10 batch with `CROSSLINK_STAGE_RUSAGE=1`, which
-now prints the resident size after each stage. Tier 1's peak is the
+Five harness passes per tier (ten fresh and ten warm flat proofs, twenty-five
+merges); every proof of every tier is byte for byte the one tier 0 writes,
+and the original build's verifier accepts them all. A warm process at tier
+1 or 2 is no faster than a fresh one, because it returns its pages; its
+peak is the fresh proof's too, 2.67 and 2.08 GiB for three proofs in a row, where
+tier 0 reaches 4.50 GiB (the harness runs here were made before that last
+release, so their warm peaks read 4.98 and 2.55 GiB).
+
+`CROSSLINK_STAGE_RUSAGE=1` now prints the resident size after each stage,
+which is how the peaks were placed. Tier 1's peak is the
 sumcheck (stack plus gate pairs); tier 2's is the level-0 commit, the
 stack plus one coset of the codeword (0.94 GB), which at rate 1/2 is the
 smallest part the encode runs. Tier 0 is unchanged by the tiers: 0.561 s
@@ -187,6 +195,16 @@ recomputing the gate pairs while keeping the dense rows at 128 calls
 (the rows then need their own 1.3 GiB at round 7, and the peak does not
 move), and the rebuild without a batch bound (every queried 16 MiB
 sub-block materialised at once, 1.6 GiB).
+
+The trade does not run far the other way. Tier 0 already stores every
+intermediate, and a proof's time is arithmetic at the hardware's rates
+(the NTT's carry-less products, the sumcheck's field products, the matrix
+unit), not memory. Two things buy time with memory: a process that proves
+repeatedly keeps its pages and GPU mappings, 0.540 s warm against 0.586 s
+fresh; and proving several votes at once uses the cores, the GPU and the
+matrix unit the single proof leaves idle, two concurrent proofs taking
+1.07 s against 1.21 s one after the other and three 1.57 s against 1.81 s,
+at 4.4 GiB each. Within one proof there is nothing left to store.
 
 ### Reproduce
 
