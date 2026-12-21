@@ -45,11 +45,34 @@ pub const TAIL_BLOCK_WORDS: usize = 8 * 16;
 /// Tail key bits.
 pub const TAIL_BITS: usize = 4;
 
-/// Whether this process can run the kernels. Decided once; `CROSSLINK_NO_SME`
-/// set in the environment answers no.
+/// The streaming vector length the kernel is written for: 16 lanes of 32 bits.
+pub const SVL_BYTES: usize = 64;
+
+/// Whether this process can run the kernels: SME2 with the binary outer
+/// products, and a streaming vector length of 64 bytes, which the tile
+/// layout the kernel walks assumes. Decided once; `CROSSLINK_NO_SME` set in
+/// the environment answers no.
 pub fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| std::env::var_os("CROSSLINK_NO_SME").is_none() && detect())
+    *AVAILABLE.get_or_init(|| std::env::var_os("CROSSLINK_NO_SME").is_none() && detect() && svl_bytes() == SVL_BYTES)
+}
+
+/// The streaming vector length in bytes, read outside streaming mode. Only
+/// valid once [`detect`] found SME.
+#[cfg(target_arch = "aarch64")]
+fn svl_bytes() -> usize {
+    let bytes: u64;
+    // SAFETY: `rdsvl` reads a register and is legal outside streaming mode on
+    // every SME implementation; `detect` found one.
+    unsafe {
+        core::arch::asm!(".arch_extension sme", "rdsvl {0}, #1", out(reg) bytes, options(nomem, nostack, pure));
+    }
+    bytes as usize
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn svl_bytes() -> usize {
+    0
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -390,6 +413,13 @@ unsafe fn kernel(_: usize, _: usize, _: *const u32, _: *const u32, _: *const u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_vector_length_is_the_kernels_when_available() {
+        if available() {
+            assert_eq!(svl_bytes(), SVL_BYTES);
+        }
+    }
 
     #[test]
     fn counts_match_a_direct_bit_matrix_product() {

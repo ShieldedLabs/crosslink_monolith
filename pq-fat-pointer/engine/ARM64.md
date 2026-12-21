@@ -119,6 +119,20 @@ unchanged, and every one is byte for byte the original build's.
 * **CPU hashing for the small extension codewords** (below 600 MB or 1 GB),
   to skip the GPU's per-buffer setup and the wait at the end of each level:
   within noise at 600 MB, 15 ms worse at 1 GB.
+* **Pre-mapping the extension codewords for the GPU.** The four buffers
+  made during the BLAKE3 sumcheck, faulted in on a thread and touched once
+  by the GPU, then taken by the encodes. Level 1's wait for its leaves fell
+  from 5.7 ms to under 1 ms and levels 3 and 4 lost a millisecond or two,
+  but level 2's 10 to 12 ms wait did not move, so it is not the mapping;
+  peak memory rose from 4.36 to 5.80 GiB, and the proof was 2.5% slower in
+  six interleaved pairs (one win).
+* **Fewer threads in the matrix-unit kernel.** A permit count on the
+  kernel, the other threads waiting: 3 permits made round 0 130 ms, 4 made
+  it 114 ms, 6 made it 99 ms and 8 matched the 90 ms of no limit. The
+  machine has three units, and BLAKE3-Servil drives them from one thread
+  while the rest hash on NEON; that pays only if the waiting threads
+  prepare the next planes rather than wait, a restructuring of the round
+  worth perhaps 12 to 15 ms.
 * **The dense row build (round 7) and the NTT on the matrix unit.** Both are
   bit-matrix products too, but with a 128-deep reduction (the rows) or a
   64-deep one (a twiddle multiply), each 32-bit count feeds one output bit,

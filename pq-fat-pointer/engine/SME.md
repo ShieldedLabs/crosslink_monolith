@@ -70,3 +70,35 @@ Where it does not pay: the dense row build of round 7 is a product with a
 128-deep reduction whose 32-bit counts would be four times the rows they
 produce, and rounds 4 to 6 need field products per gate that the unit does
 not do, so those stay on the CPU.
+
+## Lessons from BLAKE3-Servil
+
+The SME2 kernels of [BLAKE3-Servil](https://github.com/servil-software-factory/BLAKE3),
+written under Zooko's direction for the same chips, and its history of
+about four hundred SME commits, say what to expect of the unit:
+
+* **Check the streaming vector length.** Their kernels read `rdsvl` and do
+  work only at 64 bytes, falling back to NEON otherwise. This kernel's tile
+  layout assumes the same, so `available` now requires it too
+  (`hw.optional.arm.sme_max_svl_b` is 64 on the M4 Max, and the test
+  checks the live value).
+* **Three units, driven from few threads.** Their measurements on an M4 Max
+  found three SME units and that "with every core busy the chip's power
+  sets the pace": more threads on the units add heat, not throughput. One
+  thread holds the SME2 turn and the rest hash on NEON. Here the unit's
+  8.2 billion `BMOPA` a second is reached by eight threads alone and falls
+  to about 6.3 billion beside the other cores' preparation; a permit count
+  with idle waiters only loses (above), so the gain is in a turn design
+  where the waiting threads prepare planes for the holders.
+* **Mode switches and drains cost.** They measured about 1 us for a
+  NEON-to-SME2 or SME2-to-NEON transition on the M6 and about 0.2 us for
+  the unit's slow state after other work between kernels, and replaced
+  per-row `ZA` extractions and partial stores with full 64-byte row stores.
+  This kernel enters and leaves streaming mode once per plane and stores
+  raw tile rows for the same reason; its per-row `mova`, `orv` and `fmov`
+  first draft was two to three times slower.
+* **Prove the assembly.** Their kernels are checked against the
+  specification with symbolic proofs (Z3 over the assembled instructions,
+  the compression's definition from Lean). This kernel is tested against a
+  direct bit-matrix product on random data; a symbolic proof of the tile
+  arithmetic is the stronger check it does not yet have.
