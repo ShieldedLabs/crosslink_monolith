@@ -2187,6 +2187,9 @@ pub enum StakingActionRequest {
     /// Publishes the certificate the node's cold key signs for its hot key of `key_version`, and
     /// makes that the newest key the node co-signs with.
     PublishHotKey{ key_version: u64 },
+    /// Publishes a hot-key certificate already signed, by any custody of the cold key: its bytes
+    /// (`bft::hot_key::HotKeyCertificate::to_bytes`) as hex.
+    PublishHotKeyCertificate{ certificate: std::string::String },
 }
 
 #[cfg(any(test, feature = "test-dependencies"))]

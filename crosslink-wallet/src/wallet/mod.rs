@@ -1506,6 +1506,15 @@ pub fn decode_finalizer_address(text: &str, chain: &NodeChain) -> Result<bft::Fi
     bft::FinalizerAddress::decode(text.trim(), chain.network, &chain.id).map_err(|error| format!("Not a finalizer address: {error}."))
 }
 
+/// A hot-key certificate given as the hex of its bytes, refused unless it checks on the node's
+/// chain: publishing one that consensus refuses would only cost the fee.
+pub fn decode_hot_key_certificate(hex_text: &str, chain: &NodeChain) -> Result<bft::hot_key::HotKeyCertificate, String> {
+    let bytes = hex::decode(hex_text.trim()).map_err(|error| format!("Not a hot-key certificate: not hex ({error})."))?;
+    let certificate = bft::hot_key::HotKeyCertificate::from_bytes(&bytes).ok_or_else(|| "Not a hot-key certificate: its bytes do not parse.".to_string())?;
+    certificate.check(&chain.id).map_err(|error| format!("The hot-key certificate does not check on this chain: {error}."))?;
+    Ok(certificate)
+}
+
 /// A finalizer address's text form on the node's network, as the node writes it.
 pub fn finalizer_address_text(address: &bft::FinalizerAddress, network: NetworkType) -> String {
     address.encode(network)
@@ -2650,11 +2659,21 @@ impl ManualWallet {
         src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, key_version: u64, finalizer_key: &dyn FinalizerSigner,
     ) -> Result<(), String>
     {
-        let tz = Timer::scope("publish_hot_key_using_ironwood");
         let certificate = finalizer_key.sign_hot_key_certificate(key_version)?;
         if certificate.identity() != finalizer_key.finalizer()?.0 || certificate.key_version != key_version {
             return Err("The node signed a hot-key certificate for another identity or version.".to_string());
         }
+        self.publish_hot_key_certificate_using_ironwood(network, tx, client, src_usk, orchard_tree, certificate)
+    }
+
+    /// Publishes `certificate`, signed by any custody of its cold key, paying the fee from our
+    /// notes. The certificate authorizes itself, so no bond key signs, and any wallet may pay.
+    pub fn publish_hot_key_certificate_using_ironwood<P: Parameters>(
+        &mut self, network: P, tx: &mut ProposedTx, client: &mut CompactTxStreamerClient<Channel>,
+        src_usk: &UnifiedSpendingKey, orchard_tree: &OrchardShardTree, certificate: bft::hot_key::HotKeyCertificate,
+    ) -> Result<(), String>
+    {
+        let tz = Timer::scope("publish_hot_key_certificate_using_ironwood");
         let opts = &TxOptions{
             src_pools: &[TxPool::Ironwood(orchard_tree), TxPool::Transparent],
             staking_action: Some(StakingAction::PublishHotKey(std::sync::Arc::new(certificate))),
@@ -5709,6 +5728,9 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                             None => Err(NO_FINALIZER_SIGNER.to_string()),
                         }
                     }
+                    StakingActionRequest::PublishHotKeyCertificate{ certificate } =>
+                        decode_hot_key_certificate(&certificate, &node_chain).and_then(|certificate|
+                            user_wallet.publish_hot_key_certificate_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, certificate)),
                 };
 
                 match res {

@@ -667,6 +667,7 @@ dependencies = [
  "crosslink-visualizer-link",
  "dirs",
  "embed-resource",
+ "hex",
  "http-body",
  "http-body-util",
  "hyper",

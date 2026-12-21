@@ -4,7 +4,14 @@
 # proposal and certificate signature is a hybrid (Ed25519 + ML-DSA-44) hot-key signature. Each wallet publishes its node's version-0 hot key before the roster
 # height; once BFT decides, node 3 rotates to version 1 (2 if version 1's certificate reaches no
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.
-# Builds with release-iter by default.
+# Node 3's rotation goes through the offline cold signer: the node prepares the cold sign request
+# over its control channel (`crosslink-wallet control prepare-hot-key`, with an operator's STP key
+# of its own), `crosslink-cold-signer sign` signs it from the node's seed, which its cold key
+# derives from, the node completes the certificate from the response (`control
+# submit-cold-signed`), and wallet 3 publishes it (PublishHotKeyCertificate). The run checks that
+# the request the signer showed is the one the node logged. Every v0 certificate goes the wallet's
+# way (PublishHotKey: the node prepares, signs with its own cold key, completes).
+# Builds with release-iter by default (zebrad, crosslink-cold-signer and crosslink-wallet).
 #
 #   dilated_regtest/pq4.sh check   one run in PAYLOAD's mode (default inline); exit 0 on PASS,
 #                                  1 on FAILED, 3 on STALL (every check passed, but only after
@@ -37,6 +44,7 @@ OUT_DIR=${OUT_DIR:-$HERE/out}
 OUT=${OUT:-$OUT_DIR/pq4-${PAYLOAD//:/-}}
 ZEBRAD=${ZEBRAD:-$ROOT/target/release-iter/zebrad}
 WALLET=${WALLET:-$ROOT/../crosslink-wallet/target/release-iter/crosslink-wallet}
+COLD_SIGNER=${COLD_SIGNER:-$ROOT/target/release-iter/crosslink-cold-signer}
 source "$HERE/net4.sh"
 FUND=1000000                        # wallet 0 -> wallets 1 and 3, for their certificates' fees
 ROTATE=3                            # the node that rotates its hot key
@@ -44,22 +52,31 @@ HOT_TAG=3; HOT_SIG_BYTES=2485      # the hybrid's tag and tagged signature lengt
 WATCH=${WATCH:-60}                  # seconds of steady deciding measured before the rotation
 
 # Strict identities, the payload mode, and wallet n allowed the node's control calls, which
-# sign its hot-key certificates. The wallet's STP key follows from an identity file it makes
-# beside its seed; asking a node that is not there makes the file and prints the key.
+# sign its hot-key certificates; node ROTATE allows its operator's key too (in $OUT/op), which
+# prepares and completes its rotation's certificate. A wallet's STP key follows from an identity
+# file it makes beside its seed; asking a node that is not there makes the file and prints the key.
 node_config() {
-  local key m pids=""
-  # The wallet waits about 20 s for the absent node, so all four keys are made at once.
+  local key m d pids="" keys
+  # The wallet waits about 20 s for the absent node, so all five keys are made at once.
   if [ "$2" = 0 ]; then
-    for m in $NODES; do
-      mkdir -p "$OUT/w$m"
+    rm -rf "$OUT/op"
+    for m in $NODES op; do
+      d="$OUT/w$m"; [ "$m" = op ] && d="$OUT/op"
+      mkdir -p "$d"
       "$WALLET" --stp "[::ffff:127.0.0.1]:9:-fCmrBqp:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
-        --seed-file "$OUT/w$m/wallet.seed" control finalizer-pubkey > "$OUT/w$m/stp_key.txt" 2>/dev/null & pids="$pids $!"
+        --seed-file "$d/wallet.seed" control finalizer-pubkey > "$d/stp_key.txt" 2>/dev/null & pids="$pids $!"
     done
     wait $pids
   fi
   key=$(sed -n 's/^wallet STP client key: //p' "$OUT/w$2/stp_key.txt")
   [ -n "$key" ] || { echo "FAIL: no STP key for wallet$2"; exit 1; }
-  printf '\n[stp]\ncontrol_keys = ["%s"]\n' "$key" >> "$1"
+  keys="\"$key\""
+  if [ "$2" = "$ROTATE" ]; then
+    key=$(sed -n 's/^wallet STP client key: //p' "$OUT/op/stp_key.txt")
+    [ -n "$key" ] || { echo "FAIL: no STP key for the operator"; exit 1; }
+    keys="$keys, \"$key\""
+  fi
+  printf '\n[stp]\ncontrol_keys = [%s]\n' "$keys" >> "$1"
   awk -v mode="$PAYLOAD" '{ print }
     /^\[state\]$/ { print "bft_payload_mode = \"" mode "\"" }' "$1" > "$1.new" && mv "$1.new" "$1"
 }
@@ -96,6 +113,33 @@ after_bonds() {
     h=$(mined 0 "${HK_TX[$n]}"); say "  node$n's certificate mined at $h"
     [ "$h" -gt 0 ] && [ "$h" -le "$ROSTER_HEIGHT" ] || { fail "node$n's certificate mined at $h, not by the roster height $ROSTER_HEIGHT"; return 1; }
   done
+}
+
+# Node $1's hot key $2, certified offline, as a finalizer whose cold key is kept away from its
+# node does it: the node prepares the request, crosslink-cold-signer signs it from the node's seed
+# (its cold key's seed derives from it) with its own salt state, the node completes the
+# certificate, and wallet $1 publishes it. Each step's files and output are in $OUT/op/v$2; the
+# signer's summary must name the request and hot key the node logged as it prepared it. Echoes the
+# wallet's answer, or why a step failed.
+publish_offline() {
+  local n=$1 v=$2 d="$OUT/op/v$2" logged
+  local ctl=("$WALLET" --stp "${STP[$n]}" --seed-file "$OUT/op/wallet.seed" control)
+  mkdir -p "$d"
+  "${ctl[@]}" prepare-hot-key "$v" "$d/request" > "$d/prepare.out" 2>&1 \
+    || { echo "prepare-hot-key: $(tail -1 "$d/prepare.out")"; return 1; }
+  "$COLD_SIGNER" sign --node-secret "$OUT/seed$n/state.seed" --salt "$OUT/op/blincs.salt" \
+      --request "$d/request" --response "$d/response" --yes > "$d/sign.out" 2>&1 \
+    || { echo "crosslink-cold-signer: $(tail -1 "$d/sign.out")"; return 1; }
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    logged=$(logs $n | grep ' event=finalizer\.cold_sign_request ' | grep " key_version=$v " | tail -1)
+    [ -n "$logged" ] && break; sleep 1
+  done
+  [ -n "$logged" ] && grep -q "request *$(echo "$logged" | field request)\$" "$d/sign.out" \
+    && grep -q "fingerprint $(echo "$logged" | field hot_key_fingerprint)\$" "$d/sign.out" \
+    || { echo "the signer's summary is not the request node$n logged: $(tr '\n' ' ' < "$d/sign.out")"; return 1; }
+  "${ctl[@]}" submit-cold-signed "$d/response" "$d/certificate" > "$d/submit.out" 2>&1 \
+    || { echo "submit-cold-signed: $(tail -1 "$d/submit.out")"; return 1; }
+  wtx $n wallet_staking_action "[{\"PublishHotKeyCertificate\":{\"certificate\":\"$(cat "$d/certificate")\"}}]"
 }
 
 #-- reading the logs
@@ -177,6 +221,7 @@ bad_pq_lines() {
 }
 
 check_pq() {
+  [ -x "$COLD_SIGNER" ] || { echo "no crosslink-cold-signer at $COLD_SIGNER"; exit 2; }
   arm_watchdog
   say "payload mode $PAYLOAD, strict identities, hybrid hot keys; out $OUT"
   setup || { echo "FAILED during setup; logs in $OUT"; exit 1; }
@@ -200,9 +245,10 @@ check_pq() {
   done
   ROT_FROM=$(( PRE[ROTATE] + 1 )); ROT_V=1; STALL=""
   while :; do
-    r=$(wtx $ROTATE wallet_staking_action "[{\"PublishHotKey\":{\"key_version\":$ROT_V}}]"); ROT_TX=$(txid_of "$r")
+    r=$(publish_offline $ROTATE $ROT_V); ROT_TX=$(txid_of "$r")
     [ -n "$ROT_TX" ] || fail "node$ROTATE's v$ROT_V certificate: $r"
-    say "node$ROTATE publishes hot key v$ROT_V: $ROT_TX"
+    say "node$ROTATE publishes hot key v$ROT_V, signed by crosslink-cold-signer: $ROT_TX"
+    sed -n 's/^ */  signer: /p' "$OUT/op/v$ROT_V/sign.out" | head -6
     # Seconds, not the run's deadline: a certificate that reaches no miner expires in 40 blocks.
     saved=$DEADLINE; DEADLINE=$(( $(date +%s) + 120 )); ROT_H=$(mined 0 "$ROT_TX"); DEADLINE=$saved
     [ "$ROT_H" -gt 0 ] && { say "  mined at $ROT_H"; break; }
