@@ -1,9 +1,10 @@
 //! This node's local evidence of equivocation (pq-plan, "Optimistic refusal with co-signing").
-//! D28 keeps a bundle in memory for each pair of conflicting votes one identity signed at one
-//! height, round and step, and appends each, as it records it, to the evidence log
-//! ([`detected_log`]), which a restart keeps; the `export_bft_evidence` RPC writes the bundles
-//! seen since the node started, with the hot-key certificates of the keys that signed them, to a
-//! JSON file beside the node's state. Evidence never goes on chain or to peers.
+//! D28 records a bundle when one identity signs two different votes at one height, round and step,
+//! at most one per identity and height, and appends each, as it records it, to the evidence log
+//! ([`detected_log`]), which a restart keeps. It keeps the recent ones in memory (each identity's
+//! newest few), which the `export_bft_evidence` RPC writes, with the hot-key certificates of the
+//! keys that signed them, to a JSON file beside the node's state. Evidence never goes on chain or
+//! to peers.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

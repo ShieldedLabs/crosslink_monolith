@@ -30,7 +30,16 @@ const FIRST_VOTES_PER_IDENTITY: usize = 8;
 /// `FIRST_VOTES_PER_IDENTITY` stay below it). Above it the lowest are dropped first.
 const FIRST_VOTES_KEPT: usize = 2048;
 
-/// The most bundles kept. Later ones are counted, not kept: the first are as good evidence as any.
+/// The bundles kept in memory for one identity: its newest. One proves it equivocated; every
+/// bundle recorded is in the log, if the host names one.
+const BUNDLES_PER_IDENTITY: usize = 4;
+
+/// How far below the newest height seen a bundle is kept in memory: a day of BFT heights, one per
+/// 25 s. Older bundles are in the log only.
+const BUNDLE_HEIGHTS_KEPT: u64 = 3456;
+
+/// The most bundles kept in memory, whatever their identities; above it the lowest heights go
+/// first.
 const BUNDLES_KEPT: usize = 256;
 
 /// One vote of a bundle, with what its signatures cover, so it can be checked without D28.
@@ -116,10 +125,13 @@ pub(super) struct Store(Mutex<Inner>);
 struct Inner {
     /// The first vote seen from each identity at each height, round and step.
     first: BTreeMap<(u64, u64, VoteKind, Id), Vote>,
-    /// Each conflicting pair recorded, by the two values voted for (lower first), so that seeing a
-    /// pair again records nothing.
-    pairs: BTreeSet<(u64, u64, VoteKind, Id, Option<Id>, Option<Id>)>,
+    /// The heights at which each identity has a bundle recorded: one per identity and height,
+    /// whatever its rounds, steps and values, so a member signing many values at a height writes
+    /// one line to the log, not one per pair.
+    recorded: BTreeSet<(u64, Id)>,
+    /// The bundles kept in memory, oldest first.
     bundles: Vec<Bundle>,
+    /// How many recorded bundles are no longer kept in memory (they are in the log).
     dropped: u64,
     /// The file each recorded bundle is appended to, if the host named one.
     log: Option<std::path::PathBuf>,
@@ -157,17 +169,13 @@ impl Store {
             return;
         }
         let first = first.clone();
-        let (low, high) = if first.content.id <= v.id { (first.content.id, v.id) } else { (v.id, first.content.id) };
-        if !inner.pairs.insert((v.height, v.round, v.kind, member.identity, low, high)) {
-            return;
-        }
-        if inner.bundles.len() == BUNDLES_KEPT {
-            inner.dropped += 1;
+        if inner.recorded.contains(&(v.height, member.identity)) {
             return;
         }
         let (Some(first_signed), Some(second_signed)) = (signed(c, first), signed(c, vote.clone())) else {
             return;
         };
+        inner.recorded.insert((v.height, member.identity));
         tracing::warn!(
             name: "bft.equivocation",
             identity = %hex::encode(member.identity),
@@ -187,10 +195,12 @@ impl Store {
         };
         let logged = inner.log.clone().map(|log| (log, bundle.to_json() + "\n"));
         inner.bundles.push(bundle);
+        inner.prune_bundles();
         // Written before `observe` returns, so a restart right after loses nothing, but after the
-        // lock is released, so readers of the bundles do not wait on the disk. At most
-        // `BUNDLES_KEPT` a run, so the blocking write is rare. The pairs seen are not kept across a
-        // restart, so a pair seen again after one is logged again.
+        // lock is released, so readers of the bundles do not wait on the disk. Every bundle
+        // recorded is written, kept in memory or not; at most one per identity and height, so the
+        // blocking write is rare. What was recorded is not kept across a restart, so an
+        // equivocation seen again after one is logged again.
         drop(inner);
         if let Some((log, line)) = logged {
             if let Err(error) = super::keys::blocking_safe(|| append(&log, line.as_bytes())) {
@@ -217,7 +227,7 @@ impl Store {
 }
 
 impl Inner {
-    /// Drops first votes and pairs below the kept heights, then the lowest first votes while there
+    /// Drops first votes and recorded heights below the kept heights, then the lowest first votes while there
     /// are too many.
     fn prune(&mut self) {
         let Some(&(newest, ..)) = self.first.keys().next_back() else { return };
@@ -225,9 +235,30 @@ impl Inner {
         while self.first.first_key_value().is_some_and(|(key, _)| key.0 < floor) || self.first.len() > FIRST_VOTES_KEPT {
             self.first.pop_first();
         }
-        while self.pairs.first().is_some_and(|pair| pair.0 < floor) {
-            self.pairs.pop_first();
+        while self.recorded.first().is_some_and(|(height, _)| *height < floor) {
+            self.recorded.pop_first();
         }
+    }
+
+    /// Drops kept bundles more than `BUNDLE_HEIGHTS_KEPT` below the newest one, then each
+    /// identity's oldest past `BUNDLES_PER_IDENTITY`, then the lowest heights past `BUNDLES_KEPT`,
+    /// counting each as dropped.
+    fn prune_bundles(&mut self) {
+        let Some(newest) = self.bundles.iter().map(|bundle| bundle.height).max() else { return };
+        let floor = newest.saturating_sub(BUNDLE_HEIGHTS_KEPT);
+        let before = self.bundles.len();
+        self.bundles.retain(|bundle| bundle.height >= floor);
+        // Newest first, so each identity keeps its newest; then back to oldest first.
+        self.bundles.sort_by(|a, b| b.height.cmp(&a.height));
+        let mut held: BTreeMap<Id, usize> = BTreeMap::new();
+        self.bundles.retain(|bundle| {
+            let n = held.entry(bundle.identity).or_default();
+            *n += 1;
+            *n <= BUNDLES_PER_IDENTITY
+        });
+        self.bundles.truncate(BUNDLES_KEPT);
+        self.bundles.reverse();
+        self.dropped += (before - self.bundles.len()) as u64;
     }
 }
 

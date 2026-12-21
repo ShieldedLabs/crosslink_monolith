@@ -2507,3 +2507,35 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         assert_eq!(e.storage().writes, writes, "an unchanged answer costs no write");
     }
 }
+
+/// Evidence: an identity signing many values at a height is one bundle, logged once; across
+/// heights each bundle is logged, and memory keeps only the identity's newest few, counting the
+/// rest as dropped.
+#[test]
+fn evidence_is_one_bundle_per_identity_and_height_all_logged_newest_kept() {
+    let c = config([1; 4]);
+    let member = c.members()[1].clone();
+    let at = |height: u64, id: u8| {
+        Vote::sign(&c, &keys()[1], VoteContent { height, round: 0, kind: VoteKind::Prevote, id: Some([id; 32]), signer: 1 })
+    };
+    let log = std::env::temp_dir().join(format!("tenderlink-evidence-test-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let store = evidence::Store::default();
+    store.log_to(Some(log.clone()));
+    for id in 1..=5 {
+        store.observe(&c, &member, &at(10, id));
+    }
+    assert_eq!(store.len(), 1, "five values at one height are one bundle");
+    let heights = 20u64;
+    for height in 11..11 + heights {
+        store.observe(&c, &member, &at(height, 1));
+        store.observe(&c, &member, &at(height, 2));
+    }
+    let logged = std::fs::read_to_string(&log).unwrap().lines().count();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(logged as u64, 1 + heights, "every bundle recorded is logged");
+    let kept = store.bundles();
+    assert_eq!(kept.len(), 4, "an identity's newest four are kept");
+    assert_eq!(kept.iter().map(|bundle| bundle.height).collect::<Vec<_>>(), (27..31).collect::<Vec<_>>());
+    assert_eq!(store.dropped(), 1 + heights - 4);
+}

@@ -223,7 +223,8 @@ impl KeyWatch {
         self.evidence.log_to(path);
     }
 
-    /// The equivocations seen, oldest first; at most a few hundred are kept.
+    /// The equivocations kept in memory, oldest first: at most one per identity and height, each
+    /// identity's newest few, at most a few hundred in all.
     pub fn evidence(&self) -> Vec<super::evidence::Bundle> {
         self.evidence.bundles()
     }
@@ -233,7 +234,8 @@ impl KeyWatch {
         self.evidence.len()
     }
 
-    /// How many equivocations were seen after the kept ones and not kept.
+    /// How many recorded equivocations are no longer kept in memory: past each identity's newest
+    /// few, a day of heights or a few hundred in all. Each is in the evidence log, if one is named.
     pub fn evidence_dropped(&self) -> u64 {
         self.evidence.dropped()
     }
