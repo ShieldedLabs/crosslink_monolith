@@ -18,11 +18,11 @@ DECISION_REV = "030984a6e4af58c0378c66618de7de673843c15e"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
-ISSUANCE_REV = "60cd99ddf6d8e4042dc7b33bb5fe5a025eb34c0f"
+ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
-    "protocol/issuance/README.md": "4b2b4f3da99046cd8f79040ce8c2c0136e09b993c9e1fbb939c52815a37dc8c0",
-    "protocol/issuance/source.sha256": "154e6e098fe58cae83f177fe2f27f35aac00d8054ec6e18365b4b9be1c71caf6",
-    "protocol/issuance/replay.txt": "63abc8059269152b34453368730452b54f33f36c8962cfe73c0ffada6c518777",
+    "protocol/issuance/README.md": "1a468c47f1675250214ad7dcc94798f245cf0ef29e23783034f54be8963ba8bf",
+    "protocol/issuance/source.sha256": "e46e21d1c09188571c72d73c7242213a91450a3429c98f49c66d3be6b558cde2",
+    "protocol/issuance/replay.txt": "0a4da738879679df4c1219190d09b22873a8d81ae8f5c8a4feb5fff7f4248618",
     "protocol/issuance/pairs.tsv": "e28d3ca56d2e6d8ba44aae940bd5524ba3f056788ecd45f359368c0677216b42",
     "protocol/issuance/joins.tsv": "6c5f9c98572d30a4994a2ce2d92585296fde5d3684b5c8982b8efa0fed3b1436",
     "protocol/issuance/splits.sha256": "a3bc6b250bb6b4a0409b8c033ff9cd71f1a171aceb65cf8d90d2d9d1ebbcdba8",
