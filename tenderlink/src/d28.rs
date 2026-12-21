@@ -1171,14 +1171,21 @@ impl<S: Storage> Engine<S> {
         }
     }
     fn slot_free(&self) -> Result<usize> {
-        (0..3).find(|i| !self.slot_used(*i)).ok_or(Error::Exhausted)
+        let d = self.d();
+        let reserved = d
+            .proposal_intent
+            .filter(|_| !d.proposal_published)
+            .map(|p| p.slot);
+        let slot = (0..3).find(|&i| Some(i) != reserved && !self.slot_referenced(i));
+        slot.ok_or(Error::Exhausted)
     }
-    fn slot_used(&self, i: usize) -> bool {
+    // Only a live proposal reference owns both a header and its body. A
+    // reservation protects new bytes but can still have a previous header.
+    fn slot_referenced(&self, i: usize) -> bool {
         let d = self.d();
         d.slot.is_some_and(|s| s.index == i)
             || d.vc.is_some_and(|s| s.proposal.index == i)
             || d.pending.is_some_and(|s| s.proposal.index == i)
-            || (!d.proposal_published && d.proposal_intent.is_some_and(|s| s.slot == i))
     }
     fn region_free(&self) -> Result<usize> {
         let d = self.d();

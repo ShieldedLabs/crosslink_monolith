@@ -466,7 +466,7 @@ impl<S: Storage> Engine<S> {
     fn install(&mut self, p: Proposal<'_>, status: Option<Status>) -> Result<SlotRef> {
         let identity = p.header.identity(self.c());
         for i in 0..3 {
-            if self.slot_used(i) && self.store.header(i) == Some(p.header) {
+            if self.slot_referenced(i) && self.store.header(i) == Some(p.header) {
                 self.resolve_id(p.header.content.id, status)?;
                 return Ok(SlotRef {
                     index: i,

@@ -1,5 +1,6 @@
 use super::*;
 mod agreement;
+mod retention;
 mod rounds;
 mod signing;
 
@@ -2125,14 +2126,14 @@ mod coalesced {
 
     use super::super::durable::{DurableStore, Limits, image_size};
     use std::{cell::RefCell, rc::Rc};
-    const LIMITS: Limits = Limits {
+    pub(super) const LIMITS: Limits = Limits {
         max_members: 4,
         max_body: 1024,
     };
 
     // Atomic old-or-new fault model; not a claim of physical fsync durability.
     #[derive(Clone, Default)]
-    struct Disk(Rc<RefCell<DiskState>>);
+    pub(super) struct Disk(Rc<RefCell<DiskState>>);
     #[derive(Default)]
     struct DiskState {
         block: Option<Vec<u8>>,
