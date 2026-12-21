@@ -173,7 +173,7 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                         .iter()
                         .find(|m| m.pub_key == *finalizer)
                         .and_then(|m| m.finalizer_address)
-                        .map(|a| Value::String(a.encode()))
+                        .map(|a| Value::String(super::finalizer_address_text(&a)))
                         .unwrap_or(Value::Null);
                     (finalizer.to_string(), address)
                 })

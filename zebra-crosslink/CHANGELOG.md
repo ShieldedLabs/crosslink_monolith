@@ -197,17 +197,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   (`get_tfl_roster_zats`, `get_tfl_roster_with_addresses`, `get_tfl_roster_zec`) print
   finalizer keys and stake txids byte-reversed too, so every key an RPC prints can be passed back
   ([#309](https://github.com/ShieldedLabs/crosslink_monolith/issues/309)).
-- RPCs name finalizers by their verified `zfinv1` address, the form `target_finalizer` takes, so
-  a delegator can stake to or retarget at a finalizer the RPCs list. `get_tfl_roster_zats` fills
-  each member's `finalizer_address` (it was always null), as `get_tfl_roster_with_addresses`,
-  now the same RPC kept for existing callers, does; it is null only for a key no staking action
-  on chain has revealed an address for. `wallet_staking_positions` and `get_tfl_recency_status`
-  add a `finalizer_addresses` object mapping each finalizer key they list to its address or
-  null; their other fields are unchanged. `getfinalizerrewardbalance` takes a `zfinv1` address,
-  refused as an invalid parameter unless it verifies as a stake target does at the tip height.
-  Raw finalizer keys stay beside the addresses and are still accepted, but are deprecated, as is
-  `get_tfl_roster_zec` in favour of `get_tfl_roster_zats`. Signer keys in fat pointers and
-  conflicting-quorum evidence stay raw keys
+- RPCs name finalizers by their zfinv2 address (`zfin`, `zfintest` or `zfinregtest`, then
+  bech32m), the form `target_finalizer` takes, so a delegator can stake to or retarget at a
+  finalizer the RPCs list. `get_tfl_roster_zats` fills each member's `finalizer_address` (it was
+  always null), as `get_tfl_roster_with_addresses`, now the same RPC kept for existing callers,
+  does; it is null only for an identity no staking action on chain has revealed an address for.
+  `wallet_staking_positions` and `get_tfl_recency_status` add a `finalizer_addresses` object
+  mapping each identity they list to its address or null; their other fields are unchanged.
+  Staking actions in JSON carry an address as 96 hex characters, `K` then `r`.
+  `getfinalizerrewardbalance` takes a zfinv2 address, refused as an invalid parameter unless its
+  checksum, network, version, length and work stamp on the chain check, or a finalizer's identity.
+  `get_tfl_roster_zec` is deprecated in favour of `get_tfl_roster_zats`. Signer keys in fat
+  pointers and conflicting-quorum evidence stay raw keys
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
 - `import-chain` counts an instruction that does not parse among those that did not do what the
   file expects. It was skipped, and the summary could still say `all as the file expects`

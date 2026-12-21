@@ -157,7 +157,7 @@ setup() {
   START=$(date +%s)
   for n in $NODES; do start_node $n; done
   for n in $NODES; do
-    until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfinv1[A-Za-z0-9_-]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ] \
+    until FIN[$n]=$(logs $n | sed -n 's/.* event=finalizer\.address .* address=\(zfin[a-z]*1[02-9ac-hj-np-z]*\).*/\1/p' | head -1) && [ -n "${FIN[$n]}" ] \
           && STP[$n]=$(node_stp $n) && [ -n "${STP[$n]}" ]; do
       logs $n | grep -q 'shutting down Zebra due to an error' && { echo "FAIL: node$n did not start; see $OUT/node$n.err"; exit 1; }
       [ "$(date +%s)" -lt "$DEADLINE" ] || { echo "FAIL: node$n printed no STP address"; exit 1; }
