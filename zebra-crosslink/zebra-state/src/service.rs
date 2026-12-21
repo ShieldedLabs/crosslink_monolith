@@ -1977,6 +1977,7 @@ pub fn update_chain_tip_with_delegation_bond(
     delegation_bonds: &mut HashMap<finalized_state::disk_format::BondKey, (finalized_state::disk_format::DelegationBond, non_finalized_state::BondStatusInChain)>,
     bond_retargets: &mut Vec<HashMap<finalized_state::disk_format::BondKey, PubKeyID>>,
     finalizer_rewards: &mut HashMap<PubKeyID, u64>,
+    chain_id: &[u8; 32],
     staking_action: &zcash_primitives::transaction::StakingAction,
     transaction_hash: &zebra_chain::transaction::Hash,
     transaction_location: finalized_state::disk_format::TransactionLocation,
@@ -1991,7 +1992,7 @@ pub fn update_chain_tip_with_delegation_bond(
             // Note: amount validation should have been done during contextual validation
             let amount = zebra_chain::amount::Amount::try_from(staking_action.amount_zats())
                 .expect("bond amount should have been validated");
-            let target_finalizer = staking_action.target_finalizer_pk();
+            let target_finalizer = staking_action.target_finalizer(chain_id);
 
             let bond = finalized_state::disk_format::DelegationBond::new(
                 amount,
@@ -2053,7 +2054,7 @@ pub fn update_chain_tip_with_delegation_bond(
             // block is applied the two must agree — the retarget chain is fully
             // derivable by replaying transactions in either direction.
             assert_eq!(
-                staking_action.from_finalizer_address().expect("retarget carries from").pub_key,
+                staking_action.from_finalizer_address().expect("retarget carries from").identity(chain_id),
                 old_target,
                 "retarget from_finalizer should have been validated against the bond's current target"
             );
@@ -2065,7 +2066,7 @@ pub fn update_chain_tip_with_delegation_bond(
             retargets_this_block.entry(bond_key).or_insert(old_target);
 
             // Update only target_finalizer (not created_at or amount)
-            let new_target = staking_action.target_finalizer_pk();
+            let new_target = staking_action.target_finalizer(chain_id);
             let (bond, _status) = delegation_bonds.get_mut(&bond_key)
                 .expect("bond must exist in chain");
             bond.target_finalizer = new_target;
@@ -2074,7 +2075,7 @@ pub fn update_chain_tip_with_delegation_bond(
             // The bank pays for the bond. Pool balances move through the transaction's
             // own value balance (finalizer_rewards -> staking_bonded), so only the
             // per-finalizer ledger and the bond set change here.
-            let finalizer = staking_action.target_finalizer_pk();
+            let finalizer = staking_action.target_finalizer(chain_id);
             let amount_zats = staking_action.amount_zats();
             let bank = finalizer_rewards.get_mut(&finalizer)
                 .expect("finalizer reward balance should have been validated");

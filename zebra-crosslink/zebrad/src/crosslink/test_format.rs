@@ -317,10 +317,10 @@ pub fn test_finalizer_identity(seed: &[u8]) -> PubKeyID {
     test_finalizer_keys(seed).identity()
 }
 
-/// The finalizer address stake is bonded to the test fixture named `seed` through: its
-/// identity's unsigned form.
+/// The finalizer address stake is bonded to the test fixture named `seed` through, on
+/// [test_chain_id].
 pub fn test_finalizer_address(seed: &[u8]) -> FinalizerAddress {
-    FinalizerAddress::of_identity(test_finalizer_identity(seed))
+    FinalizerAddress::of(&test_finalizer_keys(seed).cold_identity)
 }
 
 /// The certificate of the test fixture named `seed`'s version-0 hot key on [test_chain_id]:
@@ -2968,7 +2968,7 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
     }
 
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
-    let mut replay = StakingReplay::new(&slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
+    let mut replay = StakingReplay::new(internal_handle.network.genesis_hash().0, &slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
     for (height, block) in blocks.iter().enumerate() {
         // Every block pays issuance: variable reward is disabled in Chain::push, and the stake
         // repair tool (stake_fixup.rs) replays with the same rule. If that changes, so must this.

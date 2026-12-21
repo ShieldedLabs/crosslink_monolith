@@ -170,11 +170,10 @@ fn kat_aggregated_stakes() {
     assert_disk_kat(hot_key, "0000000000000003013333333333333333333333333333333333333333333333333333333333333333");
 }
 
-/// A finalizer address is its 96-byte wire form: public key, then its signature over the
-/// address message. The existing round-trip test checks the layout, this pins the bytes.
+/// A finalizer address is its 48-byte wire form: `K`, then `r`. The existing round-trip test
+/// checks the layout, this pins the bytes (written by hand from the fields).
 #[test]
 fn kat_finalizer_address() {
-    let address = FinalizerAddress::create(&ed25519_zebra::SigningKey::from([7u8; 32]));
-    assert!(address.verify());
-    assert_disk_kat(address, "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c24c83b82f891b10281374eae19a79dfe272ebf05f8095f3e0aa597da885c9b427b44d4188c713109f191bf7a82c995a60e2bd313d7e87099b438873b25ed0a0b");
+    let address = FinalizerAddress { cold_key_hash: [7; 32], intent_secret: [8; 16] };
+    assert_disk_kat(address, "07070707070707070707070707070707070707070707070707070707070707070808080808080808080808080808080808");
 }

@@ -47,8 +47,9 @@ Finalizer
 : A participant that votes in bounded Tendermint. Its voting power is the stake delegated to it.
 
 Finalizer address
-: A finalizer's public identity together with that finalizer's own signature consenting to act as a
-  finalizer. A bond can be delegated only to a finalizer that has published one.
+: The hash of a finalizer's cold key together with an intent secret that only the finalizer's cold
+  seed gives, from which a chain derives the finalizer's identity. A bond is delegated to a
+  finalizer through one.
 
 Stake
 : A finalizer's stake is the sum of the values of the active bonds delegated to it, plus its lockbox
@@ -206,27 +207,30 @@ enough that a slash fork has time to reach the bonds it targets.
 
 ## Finalizers
 
-A finalizer is identified by a public key, as specified in the finalizer keys and signatures
-[^crosslink-finality-finalizer-keys-and-signatures]. A finalizer opts in by publishing a finalizer
-address, which carries the finalizer's own signature consenting to act as a finalizer. A bond can be
-delegated to a finalizer only through such an address. Consent is therefore a capability that a
-finalizer hands out: nobody can delegate to a key that no finalizer minted an address for, and a
-mistyped key cannot receive a bond.
+A finalizer is identified by its identity, which is derived from its cold key, as specified in the
+finalizer keys and signatures [^crosslink-finality-finalizer-keys-and-signatures]. A bond is
+delegated to a finalizer through its finalizer address. The identity commits to the address's
+intent secret, which only the finalizer's cold seed gives, so nobody else can make an address for
+an existing identity.
 
-A finalizer address is 96 bytes: the 32-byte finalizer key, then the 64-byte signature of that key
-over the 36-byte ASCII message `Zcash Crosslink Finalizer Address v1`. Signatures are Ed25519,
-verified by the rules of ZIP 215 [^zip-0215]. A key is small-order if the all-zero 64-byte signature
-verifies under it, which then holds for every message, so anyone could sign for it. The text form
-for humans is the prefix `zfinv1` followed by the 96 bytes in base64url (RFC 4648, section 5
-[^rfc4648]) without padding, 134 characters in all; the prefix keeps the text form disjoint from
-every address form of ZIP 316 [^zip-0316].
+A finalizer address is 48 bytes: the 32-byte hash $K$ of the finalizer's cold key, then its 16-byte
+intent secret $r$. On a chain whose genesis block hash is $g$, the address names the identity
+derived from $g$, $K$ and the commitment to $r$. Its work stamp is BLAKE3's key derivation
+[^BLAKE3], under the context string `Crosslink zfin v2`, of $g$, $K$ and $r$ in that order; the
+stamp passes if its first 20 bits are zero.
+
+The text form for humans is the version byte `0x02`, then $K$, then $r$, encoded in Bech32m as
+ZIP 316 [^zip-0316] extends it beyond 90 characters, with the human-readable part `zfin` on Mainnet,
+`zfintest` on the Crosslink test network and `zfinregtest` on Regtest. Software that reads the text
+form MUST refuse it unless the checksum is valid, the human-readable part is that of its network,
+the version byte is `0x02`, the payload is 49 bytes and the work stamp passes on its chain.
 
 TODO: Encoding of a finalizer address once finalizer identities are post-quantum cold keys.
 
-- **FA1.** The signature of a finalizer address MUST verify under its key over the address message.
-- **FA2.** The key of a finalizer address MUST NOT be small-order.
+- **FA1.** The work stamp of a finalizer address MUST pass on the chain.
 
-A staking action that carries a finalizer address is valid only if the address meets FA1 and FA2.
+A staking action that carries a finalizer address is valid only if the address meets FA1, and it
+names the identity that the address names on the chain.
 
 There is no registry of finalizers. A key is a finalizer at a block if it is the target of at least
 one active bond or has a non-zero lockbox balance in the chain state at that block; it stops being
@@ -425,7 +429,7 @@ $\mathsf{bond}(k).\mathsf{state} \in \{\mathsf{Active}, \mathsf{Unbonding}, \mat
 $.\mathsf{target}$, $.\mathsf{value}$, $.\mathsf{created}$, $.\mathsf{unbonded}$ and $.\mathsf{tx}$
 are its target finalizer, value, creation height, unbond height and current transaction; $\ell(f)$
 is the lockbox balance of finalizer $f$. $\mathsf{day}(n)$ holds iff $n \bmod P < D$.
-$\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1 and FA2. $\mathsf{SIG}(a)$ holds iff
+$\mathsf{FA}(x)$ holds iff the finalizer address $x$ meets FA1. $\mathsf{SIG}(a)$ holds iff
 the bond signature of $a$ verifies over the signature hash of $T$ (see [Transaction
 digests](#transaction-digests)) under the bond key $k$ of $a$. $\mathsf{MAX\_MONEY}$ is the maximum
 amount of money of Zcash.
@@ -594,7 +598,7 @@ Create (kind 1):
 | 32 | bond key | byte[32] | The new bond's Ed25519 public key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
 | 32 | bond salt | byte[32] | The random salt in the bond key derivation. |
-| 96 | target finalizer address | byte[96] | The finalizer's key, then its consent signature. |
+| 48 | target finalizer address | byte[48] | The finalizer's cold key hash $K$, then its intent secret $r$. |
 | 8 | amount | u64 | The amount in zatoshi. |
 
 Convert lockbox balance (kind 5):
@@ -637,8 +641,8 @@ Retarget (kind 8):
 |---|---|---|---|
 | 32 | bond key | byte[32] | The bond's key. |
 | 64 | bond signature | byte[64] | The bond key's signature over the signature hash. |
-| 96 | from finalizer address | byte[96] | The bond's current target. |
-| 96 | to finalizer address | byte[96] | The new target. |
+| 48 | from finalizer address | byte[48] | The bond's current target. |
+| 48 | to finalizer address | byte[48] | The new target. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
 
 A transaction of any other kind byte, including 2, 3 and 4, is invalid.
@@ -1104,10 +1108,12 @@ its bonds from the chain.
 
 ## Rationale for finalizer addresses
 
-Finalizer addresses carry the finalizer's own signature so that stake can be delegated only to a
-finalizer that agreed to be one, and cannot be sent to a mistyped key whose holder nobody knows. The
-key of an address is not small-order so that nobody can sign for a finalizer and vote with the stake
-delegated to it.
+A finalizer address carries the intent secret, which only the finalizer's cold seed gives, so that
+stake can be delegated to an existing identity only through an address its finalizer handed out.
+The work stamp catches all but about one in $2^{20}$ of the corruptions that no checksum covers, in
+blocks, RPC and storage, and every address made for another chain, since the chain is hashed in. It
+proves work, not a key: anyone can grind a stamp for a made-up $K$, and stake delegated to it earns
+and can be unbonded, but holds no seat, as no cold key hashes to that $K$.
 
 ## Rationale for naming the current transaction
 
@@ -1347,7 +1353,7 @@ TODO: Should a staking action have a minimum fee that consensus enforces, given 
 
 [^zip-1016]: [ZIP 1016: Community and Coinholder Funding Model](https://zips.z.cash/zip-1016)
 
-[^rfc4648]: [RFC 4648: The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648)
+[^BLAKE3]: [BLAKE3: one function, fast everywhere](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
 
 [^crosslink-finality]: [Draft ZIP: Crosslink: Trailing Finality](draft-shieldedlabs-crosslink-finality.md)
 

@@ -274,20 +274,17 @@ impl InBlockBonds {
             )));
         }
 
-        // The target finalizer is a capability: the address embeds the
-        // finalizer key's signature over the standard message, and an action
-        // whose signature doesn't verify is consensus-invalid. This is what
-        // stops stake being pointed at a key nobody controls, and from
-        // FeaturenetUpgrade3 at a small-order key everybody can sign for.
-        // Retarget's `from_finalizer` must verify too.
-        for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
-            if let Some(addr) = addr {
-                if !addr.verify_on(&non_finalized_chain.network(), height.0) {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
-                        "invalid finalizer address capability: {:?}",
-                        addr.pub_key
-                    )));
-                }
+        // A finalizer address names an identity only when its work stamp passes on this chain:
+        // the identity the stake belongs to is derived from `K` and `r`, and `r` comes only from
+        // the cold seed, so stake can name an existing identity only through the address its
+        // finalizer published. Retarget's `from_finalizer` must pass too.
+        let chain_id = non_finalized_chain.network().genesis_hash().0;
+        for address in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()].into_iter().flatten() {
+            if address.checked_identity(&chain_id).is_none() {
+                return Err(ValidateContextError::InvalidDelegationBond(format!(
+                    "finalizer address whose work stamp fails on this chain: {:?}",
+                    address
+                )));
             }
         }
 
@@ -320,7 +317,7 @@ impl InBlockBonds {
                                 e
                             ))
                         })?;
-                let target_finalizer = staking_action.target_finalizer_pk();
+                let target_finalizer = staking_action.target_finalizer(&chain_id);
                 let bond = DelegationBond::new(
                     amount,
                     target_finalizer,
@@ -389,7 +386,7 @@ impl InBlockBonds {
                 let from_pk = staking_action
                     .from_finalizer_address()
                     .expect("retarget carries from_finalizer")
-                    .pub_key;
+                    .identity(&chain_id);
                 let current_target = self.retargets
                     .get(&bond_key)
                     .copied()
@@ -412,7 +409,7 @@ impl InBlockBonds {
                         from_pk, current_target, bond_key
                     )));
                 }
-                self.retargets.insert(bond_key, staking_action.target_finalizer_pk());
+                self.retargets.insert(bond_key, staking_action.target_finalizer(&chain_id));
             }
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => {
                 // The finalizer's current hot key authorized it, the new bond key is fresh, and
@@ -445,7 +442,7 @@ impl InBlockBonds {
                         bond_key
                     )));
                 }
-                let finalizer = staking_action.target_finalizer_pk();
+                let finalizer = staking_action.target_finalizer(&chain_id);
                 let bank = self.banks.entry(finalizer).or_insert_with(|| {
                     // The chain's banks are seeded from the finalized state, so the
                     // chain alone is authoritative for a fork; only a chain that is
@@ -752,7 +749,7 @@ fn validate_bond_for_retarget(
 mod tests {
     use std::collections::HashMap;
 
-    use zcash_primitives::bft::PubKeyIDExt;
+    use zcash_primitives::bft::FinalizerAddress;
     use zcash_primitives::transaction::STAKING_ACTION_DELAY;
     use zebra_chain::{
         amount::Amount, block::Height, parallel::tree::NoteCommitmentTrees, parameters::Network,
@@ -767,7 +764,7 @@ mod tests {
         },
         Config,
     };
-    use zcash_primitives::bft::{BondSalt, BondSignature, TMSig};
+    use zcash_primitives::bft::{BondSalt, BondSignature};
 
     const KEY: BondKey = BondKey([1; 32]);
     const CREATED: u32 = 100;
@@ -823,13 +820,22 @@ mod tests {
         zebra_chain::transaction::Hash([i as u8 + 1; 32])
     }
 
+    /// A finalizer address of `network` whose stamp passes, ground for `K` = `seed` x 32, and the
+    /// identity it names there.
+    fn address_on(network: &Network, seed: u8) -> (FinalizerAddress, PubKeyID) {
+        let chain_id = network.genesis_hash().0;
+        let (_, intent_secret) = zcash_primitives::bft::identity::grind_intent_secret(&[seed; 32], &chain_id, &[seed; 32]);
+        let address = FinalizerAddress { cold_key_hash: [seed; 32], intent_secret };
+        (address, address.identity(&chain_id))
+    }
+
     /// From FeaturenetUpgrade3 a retarget must spend the bond's current txid: the txid of the
     /// transaction that created the bond, then of the last action that spent it, and never the
     /// bond key. So a retarget can't be mined twice, even after the bond is moved back to where it
     /// started. Before the upgrade the spending form is refused and the old one accepted.
     #[test]
     fn bond_actions_spend_the_bond_txid_from_featurenet_upgrade_3() {
-        use zcash_primitives::{bft::{finalizer_key_from_node_secret, FinalizerAddress}, transaction::StakingAction};
+        use zcash_primitives::transaction::StakingAction;
         use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
         const ACTIVATION: u32 = CREATED + 50;
@@ -838,14 +844,14 @@ mod tests {
             featurenet_upgrade_3: Some(ACTIVATION),
             ..Default::default()
         }));
-        let a = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
-        let b = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
+        let (a, a_id) = address_on(&network, 1);
+        let (b, b_id) = address_on(&network, 2);
         // Spent once already, so its txid is known without the transaction that created it,
         // which this test's chain doesn't hold.
         let spent = TxId::from(tx_hash(9));
         let bond = DelegationBond {
             bond_txid: Some(spent),
-            ..DelegationBond::new(Amount::try_from(1000u64).unwrap(), a.pub_key, loc(CREATED))
+            ..DelegationBond::new(Amount::try_from(1000u64).unwrap(), a_id, loc(CREATED))
         };
         let mut chain = Chain::new(
             &network,
@@ -889,13 +895,13 @@ mod tests {
 
         // Across blocks: once mined, the bond's txid is the retarget's txid, so the same
         // retarget is refused after the bond is moved back.
-        let mut mine = |target: FinalizerAddress, i| {
+        let mut mine = |target: PubKeyID, i| {
             let (bond, _status) = chain.delegation_bonds.get_mut(&KEY).unwrap();
-            bond.target_finalizer = target.pub_key;
+            bond.target_finalizer = target;
             bond.bond_txid = Some(TxId::from(tx_hash(i)));
         };
-        mine(b, 0);
-        mine(a, 1);
+        mine(b_id, 0);
+        mine(a_id, 1);
         assert_eq!(bond_txid(&chain.delegation_bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
         assert_eq!(invalid_in_order(&[there.clone()], Height(ACTIVATION + 2), &chain, db), vec![0]);
         assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from(tx_hash(1))))], Height(ACTIVATION + 2), &chain, db), Vec::<usize>::new());
@@ -979,11 +985,11 @@ mod tests {
     /// unbonds earlier in the block, because an unbonding bond keeps its target.
     #[test]
     fn retarget_after_unbonding_in_the_same_block_is_rejected() {
-        use zcash_primitives::{bft::{finalizer_key_from_node_secret, FinalizerAddress}, transaction::StakingAction};
+        use zcash_primitives::transaction::StakingAction;
 
-        let from = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
-        let to = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
-        let bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), from.pub_key, loc(CREATED));
+        let (from, from_id) = address_on(&Network::Mainnet, 1);
+        let (to, _) = address_on(&Network::Mainnet, 2);
+        let bond = DelegationBond::new(Amount::try_from(1000u64).unwrap(), from_id, loc(CREATED));
         let chain = Chain::new(
             &Network::Mainnet,
             Height(CREATED),
@@ -1007,10 +1013,7 @@ mod tests {
     /// From the rule's activation height on, a new bond must be a power of 10 zats.
     #[test]
     fn new_bond_amount_must_be_a_power_of_10_once_active() {
-        use zcash_primitives::{
-            bft::{finalizer_key_from_node_secret, FinalizerAddress},
-            transaction::{is_power_of_10, StakingAction},
-        };
+        use zcash_primitives::transaction::{is_power_of_10, StakingAction};
         use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
         for (n, expected) in [(0, false), (1, true), (10, true), (11, false), (20, false), (1000, true), (10u64.pow(19), true), (u64::MAX, false)] {
@@ -1030,7 +1033,7 @@ mod tests {
             std::iter::empty(),
             std::iter::empty(),
         );
-        let target_finalizer = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
+        let (target_finalizer, _) = address_on(&network, 1);
         let create = |amount_zats| StakingAction::CreateNewDelegationBond {
             amount_zats, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
@@ -1050,41 +1053,21 @@ mod tests {
         assert!(convert.amount_is_valid_at(&network, ACTIVATION));
     }
 
-    /// Under ZIP 215 verification a small-order key accepts the all-zero signature over every
-    /// message, so the identity key with that signature is a finalizer address that verifies and
-    /// that everyone can sign for. From FeaturenetUpgrade3 a bond may not point at it. Before the
-    /// upgrade it passes, as it always did.
+    /// A bond, or a retarget from or to an address, whose finalizer address fails its work stamp
+    /// on the chain is refused; the same address with its ground `r` passes, and the bond belongs
+    /// to the identity the address names.
     #[test]
-    fn a_small_order_finalizer_key_is_refused_from_featurenet_upgrade_3() {
-        use zcash_primitives::{
-            bft::{finalizer_key_from_node_secret, FinalizerAddress, PubKeyID},
-            transaction::StakingAction,
-        };
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
+    fn a_finalizer_address_whose_stamp_fails_is_refused() {
+        use zcash_primitives::transaction::StakingAction;
 
-        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            featurenet_upgrade_3: Some(CREATED + 50),
-            ..Default::default()
-        }));
-        let activation = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade3).unwrap());
-
-        // The identity point's encoding, and the signature R = identity, s = 0.
-        let mut identity = [0u8; 32];
-        identity[0] = 1;
-        let mut forged = [0u8; 64];
-        forged[0] = 1;
-        let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
-        assert!(small_order.verify());
-        assert!(small_order.pub_key.is_small_order());
-        let (finalizer_key, _) = finalizer_key_from_node_secret(&[1; 32]);
-        let honest = FinalizerAddress::create(&finalizer_key);
-        assert!(!honest.pub_key.is_small_order());
-
-        for (height, refused) in [(activation - 1, false), (activation, true)] {
-            assert_eq!(small_order.verify_at(&network, height), !refused, "height {height}");
-            assert!(honest.verify_at(&network, height), "height {height}");
-        }
+        let network = Network::new_regtest(Default::default());
+        let (honest, honest_id) = address_on(&network, 1);
+        let mut failing = honest;
+        failing.intent_secret[0] ^= 1;
+        assert!(!failing.stamp_passes(&network.genesis_hash().0));
+        // An address made for another chain fails here too.
+        let (elsewhere, _) = address_on(&Network::Mainnet, 1);
+        assert!(!elsewhere.stamp_passes(&network.genesis_hash().0));
 
         let finalized_state = finalized_state();
         let chain = Chain::new(
@@ -1100,10 +1083,22 @@ mod tests {
         let create = |target_finalizer| StakingAction::CreateNewDelegationBond {
             amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
-        let invalid_at = |height, target| invalid_in_order(&[create(target)], Height(height), &chain, &finalized_state.db);
-        assert_eq!(invalid_at(activation - 1, small_order), Vec::<usize>::new());
-        assert_eq!(invalid_at(activation, small_order), vec![0]);
-        assert_eq!(invalid_at(activation, honest), Vec::<usize>::new());
+        let height = Height(CREATED + STAKING_ACTION_DELAY);
+        let invalid = |action| invalid_in_order(&[action], height, &chain, &finalized_state.db);
+        assert_eq!(invalid(create(failing)), vec![0]);
+        assert_eq!(invalid(create(elsewhere)), vec![0]);
+        assert_eq!(invalid(create(honest)), Vec::<usize>::new());
+        assert_eq!(create(honest).target_finalizer(&network.genesis_hash().0), honest_id);
+
+        let mut retarget_chain = chain.clone();
+        retarget_chain.delegation_bonds.get_mut(&KEY).unwrap().0.target_finalizer = honest_id;
+        let retarget = |from_finalizer, to_finalizer| StakingAction::RetargetDelegationBond {
+            unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer, to_finalizer, spends: None,
+        };
+        let invalid_retarget = |action| invalid_in_order(&[action], height, &retarget_chain, &finalized_state.db);
+        assert_eq!(invalid_retarget(retarget(honest, failing)), vec![0]);
+        assert_eq!(invalid_retarget(retarget(failing, honest)), vec![0]);
+        assert_eq!(invalid_retarget(retarget(honest, honest)), Vec::<usize>::new());
     }
 
     /// A second withdrawal of one bond in a block must be rejected here: the commit expects each

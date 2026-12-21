@@ -1,5 +1,5 @@
 use super::*;
-use zcash_primitives::bft::{BftHeight, BftHeight64, ConflictingQuorum, FinalizerRecencyStatus, TFCHash, TMSig};
+use zcash_primitives::bft::{BftHeight, BftHeight64, ConflictingQuorum, FinalizerRecencyStatus, TFCHash};
 use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::TxId;
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ fn full_response() -> ResponseFromZebra {
         pub_key: PubKeyID(h(16)),
         voting_power: 42,
         txids: vec![StakeTxId { txid: TxId::from_bytes(h(17)), zats: 7 }],
-        finalizer_address: Some(FinalizerAddress { pub_key: PubKeyID(h(18)), sig: TMSig([0xab; 64]) }),
+        finalizer_address: Some(FinalizerAddress { cold_key_hash: h(18), intent_secret: [0xab; 16] }),
     });
     r.bft_recency.my_height = BftHeight64(77);
     r.bft_recency.finalizer_statuses.push((PubKeyID(h(19)), FinalizerRecencyStatus { highest_round_vote: 2, ..Default::default() }));

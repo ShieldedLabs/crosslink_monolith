@@ -3378,7 +3378,7 @@ fn crosslink_mempool_and_staking_state_instructions() {
     // the bonded pool non-empty. The amounts after it depend on the issuance rules, which pay a
     // new bond in its own block, so this checks only that the pool moved.
     let target = fixture_finalizer(b"staking-target");
-    let target_pub_key = target.pub_key.0;
+    let target_pub_key = target.identity(&test_chain_id()).0;
     let input = mature(&mut gen, &mut tf);
     tf.push_instr_expect_pool_totals(0, 0, TEST_STAKE_IGNORED, 0);
     tf.push_instr_expect_finalizer_bank(target_pub_key, 0, 0);
@@ -4001,9 +4001,9 @@ fn crosslink_pow_block_with_staking_tx() {
         BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    // A valid finalizer target: an identity's unsigned address. It publishes no hot key, so the
-    // block holds the bond alone.
-    let target = zcash_primitives::bft::FinalizerAddress::of_identity(zebrad::crosslink::test_format::test_finalizer_identity(b"staking-target"));
+    // A valid finalizer target: a fixture's address. It publishes no hot key, so the block holds
+    // the bond alone.
+    let target = zebrad::crosslink::test_format::test_finalizer_address(b"staking-target");
 
     // height 2 is the first height whose commitment is the ZIP-244 hashBlockCommitments
     // (height 1 carries the reserved all-zero commitment), so this exercises both the
@@ -4294,7 +4294,7 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     // The roster is keyed on the finalizer address's identity (target_finalizer_pk), so
     // EXPECT_ROSTER_INCLUDES(pub_key) below matches.
     let target = fixture_finalizer(b"some_pub_key");
-    let pub_key = target.pub_key;
+    let pub_key = target.identity(&test_chain_id());
 
     // NOTE: the bond must be in the height-1 block: the TFC over headers 2..=4 has
     // snapshot height 1, and the roster snapshot taken at finalization only sees bonds
@@ -5132,13 +5132,13 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     let withdrawn = {
         let upgrade_1 = NetworkUpgrade::FeaturenetUpgrade1.activation_height(&network).map(|height| height.0);
         let mut model = PayoutModel {
-            bonds: vec![(zebrad::crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.pub_key.0)],
+            bonds: vec![(zebrad::crosslink::test_format::test_finalizer_key(b"supplied-bond").1 .0, SUPPLIED_STAKE, target.identity(&test_chain_id()).0)],
             banks: Default::default(),
             active_roster_max_n: params.active_roster_max_n,
         };
         for height in BONDED_SHIFT as u32..unbonded_at {
             if height == created_at {
-                model.bonds.push((bond_key, BONDED, target.pub_key.0));
+                model.bonds.push((bond_key, BONDED, target.identity(&test_chain_id()).0));
             }
             match upgrade_1.is_some_and(|upgrade_1| height >= upgrade_1) {
                 true => model.pay_split(pos_issuance(&network, height)),
@@ -5480,7 +5480,7 @@ fn crosslink_payout_changes_rule_at_featurenet_upgrade_1() {
             &key,
             input,
         );
-        model.bonds.push((bond.staking_action().expect("a staking transaction").bond_key().0, amount, finalizer.pub_key.0));
+        model.bonds.push((bond.staking_action().expect("a staking transaction").bond_key().0, amount, finalizer.identity(&test_chain_id()).0));
         bonds.push(bond);
     }
     assert_eq!(gen.next_upgrade(), NetworkUpgrade::Nu6_3, "the bond block is before the upgrade");
@@ -5599,7 +5599,7 @@ fn bft_rounds_scene_with_txs(
     // otherwise reorder members of equal stake, and a certificate's signers must be in roster
     // order.
     const RANK_STEP: u64 = 1_000_000;
-    let node = node_finalizer().pub_key;
+    let node = node_finalizer().identity(&test_chain_id());
     // Within the indices the harness connects by itself.
     let n = SYNTHETIC_FINALIZERS_MAX_N;
     let pub_keys: Vec<[u8; 32]> = (0..n).map(|k| synthetic_finalizer_identity(k.into())).collect();
@@ -6804,7 +6804,7 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
 
-    let node = node_finalizer().pub_key;
+    let node = node_finalizer().identity(&test_chain_id());
     let members_with = |finalizers: &[u16]| -> Vec<([u8; 32], u64)> {
         std::iter::once((node.0, SEAT_STAKE))
             .chain(finalizers.iter().map(|&k| (synthetic_finalizer_identity(k.into()), SEAT_STAKE)))
@@ -7599,11 +7599,12 @@ static FIXTURE_FINALIZERS: std::sync::Mutex<Vec<zebra_state::new_network::bft::N
 
 fn register_fixture_finalizer(keys: zebra_state::new_network::bft::NodeFinalizerKeys) -> zcash_primitives::bft::FinalizerAddress {
     let identity = keys.identity();
+    let address = zcash_primitives::bft::FinalizerAddress::of(&keys.cold_identity);
     let mut fixtures = FIXTURE_FINALIZERS.lock().unwrap();
     if !fixtures.iter().any(|held| held.identity() == identity) {
         fixtures.push(keys);
     }
-    zcash_primitives::bft::FinalizerAddress::of_identity(identity)
+    address
 }
 
 /// The version-0 hot key of the fixture finalizer whose identity is `identity`, if it is one.
@@ -7651,8 +7652,8 @@ fn with_fixture_certificates(
         let held = FIXTURE_FINALIZERS.lock().unwrap();
         txs.iter()
             .filter_map(|tx| tx.staking_action().and_then(|action| action.target_finalizer_address()))
-            .filter(|target| !certified.contains(&target.pub_key))
-            .filter_map(|target| held.iter().find(|keys| keys.identity() == target.pub_key).cloned())
+            .filter(|target| !certified.contains(&target.identity(&test_chain_id())))
+            .filter_map(|target| held.iter().find(|keys| keys.identity() == target.identity(&test_chain_id())).cloned())
             .collect()
     };
     std::thread::scope(|scope| {
@@ -7664,15 +7665,15 @@ fn with_fixture_certificates(
     for tx in txs {
         out.push(tx.clone());
         let Some(target) = tx.staking_action().and_then(|action| action.target_finalizer_address()) else { continue };
-        if certified.contains(&target.pub_key) {
+        if certified.contains(&target.identity(&test_chain_id())) {
             continue;
         }
-        let fixture = FIXTURE_FINALIZERS.lock().unwrap().iter().find(|keys| keys.identity() == target.pub_key).cloned();
+        let fixture = FIXTURE_FINALIZERS.lock().unwrap().iter().find(|keys| keys.identity() == target.identity(&test_chain_id())).cloned();
         if let Some(keys) = fixture {
             assert_eq!(keys.chain_id, network.genesis_hash().0, "fixtures are on the scenes' chain");
             let certificate = zebrad::crosslink::test_format::test_certify(&keys, 0);
             out.push(hot_key_tx(NetworkUpgrade::current(network, height), certificate));
-            certified.push(target.pub_key);
+            certified.push(target.identity(&test_chain_id()));
         }
     }
     out
@@ -7909,12 +7910,12 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
                 unique_pubkey,
                 signature,
                 bond_salt: zcash_primitives::bft::BondSalt([0; 32]),
-                this_finalizer: finalizer.pub_key,
+                this_finalizer: finalizer.identity(&test_chain_id()),
                 amount_zats: AMOUNT,
                 finalizer_signature: zcash_primitives::bft::sign_finalizer_reward_conversion(
                     signer,
                     &chain_id,
-                    finalizer.pub_key,
+                    finalizer.identity(&test_chain_id()),
                     &unique_pubkey,
                     AMOUNT,
                 )
@@ -8503,10 +8504,10 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     let inputs = matured_coinbases(&mut tf, &mut gen, &key, 4);
     let bonds: Vec<Arc<Transaction>> = inputs
         .into_iter()
-        .zip(identities.iter().zip(stakes))
+        .zip(cold_identities.iter().zip(stakes))
         .enumerate()
-        .map(|(i, (input, (identity, stake)))| {
-            let address = zcash_primitives::bft::FinalizerAddress::of_identity(PubKeyID(*identity));
+        .map(|(i, (input, (cold_identity, stake)))| {
+            let address = zcash_primitives::bft::FinalizerAddress::of(cold_identity);
             staking_tx_create_bond_funded(gen.next_upgrade(), format!("strict-bond-{i}").as_bytes(), address, stake, &key, input)
         })
         .collect();

@@ -307,19 +307,15 @@ impl IntoDisk for BondStatus {
     }
 }
 
-/// A [`FinalizerAddress`] is stored as its raw 96-byte wire form: the 32-byte public key, then
-/// the 64-byte signature over [`zcash_primitives::bft::FINALIZER_ADDRESS_MSG`]. Only addresses
-/// that passed [`FinalizerAddress::verify`] are ever written.
-const FINALIZER_ADDRESS_DISK_BYTES: usize = 96;
+/// A [`FinalizerAddress`] is stored as the 48 bytes a staking action carries: `K`, then `r`. Only
+/// addresses whose stamp passed on the database's chain are ever written.
+const FINALIZER_ADDRESS_DISK_BYTES: usize = FinalizerAddress::BYTES;
 
 impl IntoDisk for FinalizerAddress {
     type Bytes = [u8; FINALIZER_ADDRESS_DISK_BYTES];
 
     fn as_bytes(&self) -> Self::Bytes {
-        let mut bytes = [0u8; FINALIZER_ADDRESS_DISK_BYTES];
-        self.write(&mut bytes[..])
-            .expect("a finalizer address is exactly 96 bytes");
-        bytes
+        self.to_bytes()
     }
 }
 

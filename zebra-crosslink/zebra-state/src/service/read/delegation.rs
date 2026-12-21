@@ -132,15 +132,16 @@ pub fn bond_exists(
     finalized_state.delegation_bond(bond_key).is_some()
 }
 
-/// Resolve each finalizer public key in `keys` to a verified [`FinalizerAddress`], in order.
+/// Resolve each identity in `keys` to its [`FinalizerAddress`], in order.
 ///
-/// A raw public key can never be turned into an address (the address carries the key holder's
-/// signature), so a key resolves only if some staking action on chain carried a verified
-/// address for it, and resolves to `None` otherwise. Keys are looked up in the finalized
-/// `finalizer_address_by_key` index first; the rest are resolved from the staking actions of the
-/// retained non-finalized blocks, best chain first and in height order. Side-chain blocks are
-/// safe sources: an address is self-certifying, not chain state, so a verified address for a key
-/// stays valid whichever branch revealed it. Non-finalized candidates are verified here too.
+/// An identity can never be turned into an address (the address carries the intent secret `r`,
+/// which the identity commits to by hash), so an identity resolves only if some staking action on
+/// chain named it by an address whose stamp passes, and resolves to `None` otherwise. Identities
+/// are looked up in the finalized `finalizer_address_by_key` index first; the rest are resolved
+/// from the staking actions of the retained non-finalized blocks, best chain first and in height
+/// order. Side-chain blocks are safe sources: an address names its identity by hashing, not by
+/// chain state, so it stays valid whichever branch revealed it. Non-finalized candidates' stamps
+/// are checked here too.
 ///
 /// Callers must take the `non_finalized_state` snapshot *before* reading `finalized_state`. The
 /// write task commits a block to the database before it publishes a non-finalized state without
@@ -174,6 +175,7 @@ fn finalizer_addresses_in_chains<'a>(
         return addresses;
     }
 
+    let chain_id = finalized_state.network().genesis_hash().0;
     let mut found = HashMap::new();
     for chain in chains {
         let actions = chain
@@ -181,7 +183,7 @@ fn finalizer_addresses_in_chains<'a>(
             .values()
             .flat_map(|block| block.block.transactions.iter())
             .filter_map(|tx| tx.staking_action());
-        found.extend(first_verified_addresses(actions, &mut missing));
+        found.extend(first_verified_addresses(&chain_id, actions, &mut missing));
         if missing.is_empty() {
             break;
         }
@@ -195,10 +197,11 @@ fn finalizer_addresses_in_chains<'a>(
     addresses
 }
 
-/// The first verified address `actions` carries for each key in `missing`, in action order.
-/// Resolved keys are removed from `missing`; scanning stops once it is empty. Addresses that
-/// fail [`FinalizerAddress::verify`] are ignored.
+/// The first address `actions` carry for each identity in `missing` on the chain `chain_id`, in
+/// action order. Resolved identities are removed from `missing`; scanning stops once it is empty.
+/// Addresses whose stamp fails there are ignored ([`FinalizerAddress::checked_identity`]).
 pub(crate) fn first_verified_addresses<'a>(
+    chain_id: &[u8; 32],
     actions: impl IntoIterator<Item = &'a StakingAction>,
     missing: &mut HashSet<PubKeyID>,
 ) -> HashMap<PubKeyID, FinalizerAddress> {
@@ -211,8 +214,10 @@ pub(crate) fn first_verified_addresses<'a>(
         if missing.is_empty() {
             break;
         }
-        let key = address.pub_key;
-        if missing.contains(&key) && address.verify() {
+        let Some(key) = address.checked_identity(chain_id) else {
+            continue;
+        };
+        if missing.contains(&key) {
             missing.remove(&key);
             found.insert(key, address);
         }
@@ -293,7 +298,7 @@ mod finalizer_address_tests {
     use std::collections::HashSet;
 
     use zcash_primitives::{
-        bft::{finalizer_key_from_node_secret, BondSignature, FinalizerAddress, PubKeyID, TMSig},
+        bft::{identity::grind_intent_secret, BondSignature, FinalizerAddress, PubKeyID},
         transaction::StakingAction,
     };
     use zebra_chain::parameters::Network;
@@ -321,9 +326,26 @@ mod finalizer_address_tests {
 
     use super::{finalizer_addresses, finalizer_addresses_in_chains, first_verified_addresses};
 
+    fn chain_id() -> [u8; 32] {
+        Network::Mainnet.genesis_hash().0
+    }
+
+    /// An address whose stamp passes on mainnet, the test state's chain.
     fn address(secret: u8) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
-        FinalizerAddress::create(&key)
+        let (_, intent_secret) = grind_intent_secret(&[secret; 32], &chain_id(), &[secret; 32]);
+        FinalizerAddress { cold_key_hash: [secret; 32], intent_secret }
+    }
+
+    fn id(address: FinalizerAddress) -> PubKeyID {
+        address.identity(&chain_id())
+    }
+
+    /// `address` with another `r`, whose stamp fails.
+    fn failing(address: FinalizerAddress) -> FinalizerAddress {
+        let mut failing = address;
+        failing.intent_secret[0] ^= 1;
+        assert!(!failing.stamp_passes(&chain_id()));
+        failing
     }
 
     fn retarget(from_finalizer: FinalizerAddress, to_finalizer: FinalizerAddress) -> StakingAction {
@@ -337,21 +359,21 @@ mod finalizer_address_tests {
     }
 
     #[test]
-    fn first_verified_addresses_resolves_only_missing_keys_with_valid_signatures() {
+    fn first_verified_addresses_resolves_only_missing_identities_whose_stamp_passes() {
         let (a, b, c) = (address(1), address(2), address(3));
-        let forged_a = FinalizerAddress { sig: TMSig([9; 64]), ..a };
-        let mut missing = HashSet::from([a.pub_key, b.pub_key]);
+        let mut missing = HashSet::from([id(a), id(b), id(failing(a))]);
 
         let found = first_verified_addresses(
-            &[retarget(c, forged_a), retarget(a, b)],
+            &chain_id(),
+            &[retarget(c, failing(a)), retarget(a, b)],
             &mut missing,
         );
 
-        assert!(missing.is_empty());
+        assert_eq!(missing, HashSet::from([id(failing(a))]), "an address whose stamp fails names nobody");
         assert_eq!(found.len(), 2);
-        assert_eq!(found[&a.pub_key], a);
-        assert_eq!(found[&b.pub_key], b);
-        assert!(!found.contains_key(&c.pub_key), "c was not asked for");
+        assert_eq!(found[&id(a)], a);
+        assert_eq!(found[&id(b)], b);
+        assert!(!found.contains_key(&id(c)), "c was not asked for");
     }
 
     #[test]
@@ -374,7 +396,7 @@ mod finalizer_address_tests {
         let resolved = finalizer_addresses(
             &non_finalized_state,
             &state.db,
-            &[b.pub_key, a.pub_key, unknown],
+            &[id(b), id(a), unknown],
         );
 
         assert_eq!(resolved, vec![None, Some(a), None]);
@@ -428,12 +450,12 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(&state.db, &[retarget(a, a)]);
         state.db.write_batch(batch).unwrap();
         let best = chain_with_staking_action(retarget(b, b));
-        let side = chain_with_staking_action(retarget(FinalizerAddress { sig: TMSig([9; 64]), ..a }, c));
+        let side = chain_with_staking_action(retarget(failing(a), c));
 
         let resolved = finalizer_addresses_in_chains(
             [&best, &side],
             &state.db,
-            &[a.pub_key, b.pub_key, c.pub_key, PubKeyID([7; 32])],
+            &[id(a), id(b), id(c), PubKeyID([7; 32])],
         );
 
         assert_eq!(resolved, vec![Some(a), Some(b), Some(c), None]);

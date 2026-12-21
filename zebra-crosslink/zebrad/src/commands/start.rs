@@ -744,10 +744,8 @@ impl StartCmd {
                 zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME,
                 crate::crosslink::test_format::fixture_intent_counter(&bft_key_secret, chain_id),
             );
-            // The identity is derived from a cold key, which has no Ed25519 key to sign an address
-            // with, so its address is the unsigned form (PoC shortcut S8).
-            let finalizer_address = zcash_primitives::bft::FinalizerAddress::of_identity(finalizer_keys.identity());
-            info!(name: "finalizer.address", address = %finalizer_address.encode());
+            let finalizer_address = zcash_primitives::bft::FinalizerAddress::of(&finalizer_keys.cold_identity);
+            info!(name: "finalizer.address", address = %finalizer_address.encode(zcash_protocol::consensus::Parameters::network_type(&config.network.network)));
             stp_finalizer_key = Some(crosslink::FinalizerKey {
                 keys: finalizer_keys.clone(),
                 chain_id: config.network.network.genesis_hash().0,

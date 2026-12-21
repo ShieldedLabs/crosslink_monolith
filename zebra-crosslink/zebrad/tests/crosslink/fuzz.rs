@@ -1031,7 +1031,7 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
 /// active bond, unbonded every unbonding one, and finalizer rewards every bank. A generated input
 /// schedules no slashfork, so nothing is burned.
 fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u32, blocks: &[Arc<Block>]) {
-    let mut replay = zebra_state::StakingReplay::new(&Default::default(), slash_analysis_window);
+    let mut replay = zebra_state::StakingReplay::new(network.genesis_hash().0, &Default::default(), slash_analysis_window);
     for (i, block) in blocks.iter().enumerate() {
         let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize - 1].clone();
         // Every block pays issuance, as on the node (see staking_replay_matches).
@@ -2305,7 +2305,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             main.push(Some(Arc::new(block)));
         }
     }
-    let replay = zebra_state::StakingReplay::new(&Default::default(), BFT_ROUNDS_PARAMETERS.staking.slash_analysis_window());
+    let replay = zebra_state::StakingReplay::new(scene.gen.network.genesis_hash().0, &Default::default(), BFT_ROUNDS_PARAMETERS.staking.slash_analysis_window());
     let mut f = EngineFuzz {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),

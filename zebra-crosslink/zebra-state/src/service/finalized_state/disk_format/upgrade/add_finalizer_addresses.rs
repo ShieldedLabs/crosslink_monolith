@@ -4,7 +4,8 @@
 //! Retarget from/to [`FinalizerAddress`](zcash_primitives::bft::FinalizerAddress) as each block
 //! is committed. A database from an earlier format has the column family created empty when it
 //! is opened, so this upgrade rescans the staking actions of every finalized block up to the
-//! initial tip and indexes them in block order, keeping the first verified address per key.
+//! initial tip and indexes them in block order, keeping the first address per identity whose
+//! stamp passes on the database's chain.
 //! Blocks committed while the upgrade runs are indexed by the normal commit path.
 
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -69,22 +70,26 @@ impl DiskFormatUpgrade for Upgrade {
         db: &ZebraDb,
         cancel_receiver: &Receiver<CancelFormatChange>,
     ) -> Result<Result<(), String>, CancelFormatChange> {
-        // Every row must be keyed by its own public key and carry a valid signature: the index
-        // may only ever hold addresses a key holder actually signed.
+        // Every row's address must pass its stamp on the database's chain and be keyed by the
+        // identity it names there: the index may only ever hold addresses consensus takes.
+        let chain_id = db.network().genesis_hash().0;
         for (key, address) in db.all_finalizer_addresses() {
             check_cancelled(cancel_receiver)?;
 
-            if address.pub_key != key {
-                return Ok(Err(format!(
-                    "finalizer address for key {} is keyed under the wrong public key",
-                    key
-                )));
-            }
-            if !address.verify() {
-                return Ok(Err(format!(
-                    "finalizer address for key {} does not verify",
-                    key
-                )));
+            match address.checked_identity(&chain_id) {
+                None => {
+                    return Ok(Err(format!(
+                        "finalizer address for identity {} fails its stamp",
+                        key
+                    )))
+                }
+                Some(identity) if identity != key => {
+                    return Ok(Err(format!(
+                        "finalizer address for identity {} is keyed under the wrong identity",
+                        key
+                    )))
+                }
+                Some(_) => {}
             }
         }
 
@@ -103,16 +108,19 @@ fn check_cancelled(
 
 #[cfg(test)]
 mod tests {
-    use zcash_primitives::bft::{finalizer_key_from_node_secret, FinalizerAddress, PubKeyID, TMSig};
+    use zcash_primitives::bft::{identity::grind_intent_secret, FinalizerAddress, PubKeyID};
     use zebra_chain::parameters::Network;
 
     use crate::{service::finalized_state::FinalizedState, Config};
 
     use super::*;
 
-    fn address(secret: u8) -> FinalizerAddress {
-        let (key, _) = finalizer_key_from_node_secret(&[secret; 32]);
-        FinalizerAddress::create(&key)
+    /// An address whose stamp passes on mainnet, the test database's chain, and its identity.
+    fn address(secret: u8) -> (FinalizerAddress, PubKeyID) {
+        let chain_id = Network::Mainnet.genesis_hash().0;
+        let (_, intent_secret) = grind_intent_secret(&[secret; 32], &chain_id, &[secret; 32]);
+        let address = FinalizerAddress { cold_key_hash: [secret; 32], intent_secret };
+        (address, address.identity(&chain_id))
     }
 
     fn validate(db: &ZebraDb) -> Result<(), String> {
@@ -121,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_forged_or_misfiled_addresses() {
+    fn validate_rejects_failing_or_misfiled_addresses() {
         // No format checks of its own: the test plants invalid addresses and validates them
         // itself, and the check a shutdown runs would panic on what it leaves behind.
         let state = FinalizedState::new_with_debug(
@@ -134,7 +142,7 @@ mod tests {
         )
         .expect("opening an ephemeral database should succeed");
         let db = &state.db;
-        let (a, b) = (address(1), address(2));
+        let ((a, a_identity), (b, b_identity)) = (address(1), address(2));
         let insert = |key: PubKeyID, address: FinalizerAddress| {
             db.finalizer_address_by_key_cf()
                 .new_batch_for_writing()
@@ -144,13 +152,15 @@ mod tests {
         };
 
         assert_eq!(validate(db), Ok(()));
-        insert(a.pub_key, a);
+        insert(a_identity, a);
         assert_eq!(validate(db), Ok(()));
 
-        insert(b.pub_key, FinalizerAddress { sig: TMSig([9; 64]), ..b });
-        assert!(validate(db).unwrap_err().contains("does not verify"));
+        let mut failing = b;
+        failing.intent_secret[0] ^= 1;
+        insert(b_identity, failing);
+        assert!(validate(db).unwrap_err().contains("fails its stamp"));
 
-        insert(b.pub_key, a);
-        assert!(validate(db).unwrap_err().contains("wrong public key"));
+        insert(b_identity, a);
+        assert!(validate(db).unwrap_err().contains("wrong identity"));
     }
 }

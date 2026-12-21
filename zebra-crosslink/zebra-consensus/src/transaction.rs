@@ -526,7 +526,7 @@ where
             let params = network.crosslink_parameters();
             let staking = params.staking;
             check_staking_day_window(&tx, height, &params)?;
-            check_staking_target_capability(&tx, height, &network)?;
+            check_staking_target_capability(&tx, &network)?;
 
             tracing::trace!(?tx_id, "passed quick checks");
 
@@ -715,7 +715,7 @@ where
 
         let finalizer_bank = if staking_action.kind() == StakingActionKind::ConvertFinalizerRewardToDelegationBond {
             let zs::Response::FinalizerRewardBalance(balance) = state
-                .oneshot(zs::Request::FinalizerRewardBalance(staking_action.target_finalizer_pk()))
+                .oneshot(zs::Request::FinalizerRewardBalance(staking_action.target_finalizer(&network.genesis_hash().0)))
                 .await
                 .map_err(TransactionError::from)?
             else {
@@ -734,7 +734,7 @@ where
             staking_action.kind(),
             bond_key,
             staking_action.amount_zats(),
-            staking_action.from_finalizer_address().map(|from| from.pub_key),
+            staking_action.from_finalizer_address().map(|from| from.identity(&network.genesis_hash().0)),
             finalizer_bank,
             bond_info,
             height,
@@ -1040,22 +1040,17 @@ fn check_staking_withdrawal_finality(
     }
 }
 
-/// Checks that a staking action's target finalizer address, when it carries one,
-/// is a valid capability: the address embeds the finalizer key's signature over
-/// the standard message, and from FeaturenetUpgrade3 its key is not one anyone can sign for.
-/// Needs only the height, so it runs for mempool and block paths alike.
-fn check_staking_target_capability(tx: &Transaction, height: block::Height, network: &Network) -> Result<(), TransactionError> {
+/// Checks that each finalizer address a staking action carries passes its work stamp on this
+/// chain (`FinalizerAddress::checked_identity`), so the identity it names is the one the stake
+/// belongs to, and that a hot-key certificate authorizes itself. Needs only the network, so it
+/// runs for mempool and block paths alike.
+fn check_staking_target_capability(tx: &Transaction, network: &Network) -> Result<(), TransactionError> {
     if let Some(staking_action) = tx.staking_action() {
-        // Retarget's claimed current target must be a valid capability too;
-        // whether it matches the bond's actual target is a contextual check
-        // in zebra-state (validate_delegation_bonds).
-        for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
-            if let Some(addr) = addr {
-                if !addr.verify_on(network, height.0) {
-                    return Err(TransactionError::StakingActionInvalidFinalizerAddress {
-                        pub_key: addr.pub_key,
-                    });
-                }
+        // Retarget's claimed current target must pass too; whether it names the bond's actual
+        // target is a contextual check in zebra-state (validate_delegation_bonds).
+        for address in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()].into_iter().flatten() {
+            if address.checked_identity(&network.genesis_hash().0).is_none() {
+                return Err(TransactionError::StakingActionInvalidFinalizerAddress { address });
             }
         }
 
@@ -1160,7 +1155,7 @@ pub fn check_block_transaction(
 
     // The target finalizer address must be a valid capability (its embedded
     // signature verifies); the state contextual check enforces the same rule on blocks.
-    check_staking_target_capability(tx, height, network)?;
+    check_staking_target_capability(tx, network)?;
 
     check_structure_and_network_rules(tx, height, network)?;
 

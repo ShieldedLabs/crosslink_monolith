@@ -652,8 +652,8 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::PublishedHotKey`]: `None` when the identity has none.
     PublishedHotKey(Option<zcash_primitives::bft::hot_key::PublishedHotKey>),
 
-    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested key, in request
-    /// order, `None` where the chain has not revealed the key's address.
+    /// Response to [`ReadRequest::FinalizerAddresses`]: one entry per requested identity, in
+    /// request order, `None` where the chain has not revealed the identity's address.
     FinalizerAddresses(Vec<Option<zcash_primitives::bft::FinalizerAddress>>),
 
     /// Response to [`ReadRequest::InvalidStakingActions`]: the indices of the actions the block

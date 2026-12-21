@@ -93,9 +93,9 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 ///   drops BFT because following Π_bft's decision needs a reorganization below its committed
 ///   tip, so a restart can tell that state from a decided snapshot that was only lost with the
 ///   non-finalized state. Created empty when the database is opened; no migration.
-/// - 31.3.0: Adds the `finalizer_address_by_key` column family: finalizer public key -> the
-///   first verified `FinalizerAddress` carried by a finalized Create target or Retarget from/to
-///   address. Databases from 31.2.0 and earlier are backfilled by scanning the finalized blocks'
+/// - 31.3.0: Adds the `finalizer_address_by_key` column family: identity -> the first
+///   `FinalizerAddress` whose stamp passes carried by a finalized Create target or Retarget
+///   from/to address. Databases from 31.2.0 and earlier are backfilled by scanning the finalized blocks'
 ///   staking actions (`AddFinalizerAddresses` format upgrade).
 /// - 31.0.0: Crosslink staking action signatures. The txid digest now zeroes a staking
 ///   action's signature fields, so every stored transaction carrying a staking action gets a

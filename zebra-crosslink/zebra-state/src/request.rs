@@ -1671,10 +1671,10 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
 
-    /// The verified finalizer address the chain has revealed for each public key, in the order
-    /// given: `None` for a key no committed staking action (finalized, or in a retained
-    /// non-finalized block) has carried an address for. A raw public key is never converted into
-    /// an address.
+    /// The finalizer address the chain has revealed for each identity, in the order given:
+    /// `None` for an identity no committed staking action (finalized, or in a retained
+    /// non-finalized block) has named by an address whose stamp passes. An identity is never
+    /// converted into an address.
     ///
     /// Returns [`ReadResponse::FinalizerAddresses`].
     FinalizerAddresses(Vec<PubKeyID>),

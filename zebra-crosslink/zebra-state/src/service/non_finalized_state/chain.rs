@@ -1985,6 +1985,7 @@ impl Chain {
         _transaction_hash: &transaction::Hash,
         transaction_location: disk_format::TransactionLocation,
     ) -> Result<(), ValidateContextError> {
+        let chain_id = self.network().genesis_hash().0;
         let ChainInner { chain_value_pools, delegation_bonds, bond_retargets, bond_txids, finalizer_rewards, hot_keys, hot_key_reverts, .. } = &mut self.inner;
         if let Some(certificate) = staking_action.hot_key_certificate() {
             // Unconditional: contextual validation has applied the version rule
@@ -2010,6 +2011,7 @@ impl Chain {
             delegation_bonds,
             bond_retargets,
             finalizer_rewards,
+            &chain_id,
             staking_action,
             _transaction_hash,
             transaction_location
@@ -2079,7 +2081,8 @@ impl Chain {
                     self.delegation_bonds.remove(&bond_key).is_some(),
                     "bond must be present if it was added to chain"
                 );
-                *self.finalizer_rewards.entry(staking_action.target_finalizer_pk()).or_insert(0)
+                let chain_id = self.network().genesis_hash().0;
+                *self.finalizer_rewards.entry(staking_action.target_finalizer(&chain_id)).or_insert(0)
                     += staking_action.amount_zats();
             }
             // Hot keys are restored at block level, via hot_key_reverts.
@@ -2344,7 +2347,7 @@ impl Chain {
                 .expect("every height below activation is finalized or in this chain")
         });
 
-        slash_burn_set(&self.inner.delegation_bonds, window_blocks, &slashed_finalizers, activation, slash_analysis_window)
+        slash_burn_set(&self.network().genesis_hash().0, &self.inner.delegation_bonds, window_blocks, &slashed_finalizers, activation, slash_analysis_window)
     }
 
     // Burns before the activation block is pushed: the bonds in the slash window and the

@@ -251,9 +251,7 @@ pub struct Config {
     /// User-led slashfork rules, as supplied in the config file. These are merged with
     /// [`zebra_chain::parameters::slashfork::shipped_slashforks`] and validated by building a
     /// [`SlashForkSchedule`] into `slashfork_schedule`; after loading, this holds the canonical,
-    /// merged list. `terminated_finalizers` accepts legacy 64-character hex keys or verified
-    /// 134-character `zfinv1` addresses. Signatures are checked at config load; consensus retains
-    /// only the keys.
+    /// merged list. `terminated_finalizers` takes each finalizer's identity as 64 hex characters.
     pub slashforks: Vec<SlashForkConfig>,
 
     /// Ignore the slashfork rules shipped in the executable and use only `slashforks`. Lets a

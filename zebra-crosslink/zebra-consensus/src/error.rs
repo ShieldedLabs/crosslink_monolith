@@ -340,13 +340,13 @@ pub enum TransactionError {
     },
 
     #[error(
-        "staking action target finalizer address is not a valid capability: the embedded \
-         signature does not verify, or the key is small order, for pub key {pub_key}"
+        "staking action names a finalizer address whose work stamp fails on this chain: \
+         {address:?}"
     )]
     #[non_exhaustive]
     StakingActionInvalidFinalizerAddress {
-        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<[u8; 32]>(), PubKeyID)"))]
-        pub_key: PubKeyID,
+        #[cfg_attr(any(test, feature = "proptest-impl"), proptest(strategy = "proptest::strategy::Strategy::prop_map(proptest::prelude::any::<([u8; 32], [u8; 16])>(), |(cold_key_hash, intent_secret)| zcash_primitives::bft::FinalizerAddress { cold_key_hash, intent_secret })"))]
+        address: zcash_primitives::bft::FinalizerAddress,
     },
 
     #[error(
@@ -529,7 +529,7 @@ impl TransactionError {
             | SmallOrder
             | IronwoodProofSize
             | StakingActionBondKeyInvalid { .. }
-            // Signatures over standalone messages, not the sighash.
+            // A finalizer address's stamp, a hash of the address and the chain.
             | StakingActionInvalidFinalizerAddress { .. }
             // A certificate's chain and cold signature, which no upgrade changes.
             | StakingActionHotKeyCertificateInvalid { .. }

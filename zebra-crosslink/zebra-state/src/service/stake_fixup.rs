@@ -132,6 +132,7 @@ pub fn fixup_aggregated_stakes(
         tip_height.0,
     );
     let mut replay = StakingReplay::new(
+        network.genesis_hash().0,
         &config.slashfork_schedule,
         network.crosslink_parameters().staking.slash_analysis_window(),
     );
