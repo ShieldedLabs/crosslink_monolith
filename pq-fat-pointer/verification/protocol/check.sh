@@ -3,7 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 v=$PWD
-(cd protocol && sha256sum -c source.sha256)
 if [[ $# == 1 && $1 == --leap ]]; then
     cd ../formal
     exec leap --offline lean "$v/protocol/FlatProtocol.lean"
@@ -12,6 +11,7 @@ if [[ $# != 1 || $1 != /* || $1 == *:* ]]; then
     echo "usage: bash protocol/check.sh --leap | NEW_ABSOLUTE_DIRECTORY" >&2
     exit 2
 fi
+(cd protocol && sha256sum -c source.sha256)
 mkdir -- "$1"
 work=$(realpath -- "$1")
 mkdir -p "$work/formal/.lake"
@@ -43,35 +43,8 @@ cargo test --locked --offline --manifest-path rust/Cargo.toml
 cargo build --locked --offline --release --manifest-path rust/Cargo.toml --example roster
 python3 -B check_application.py --formal "$work/formal" --lean "$bin/lean" \
     --evidence "$work/vote.tsv" | tee "$work/agreement.log"
-cd ../engine
-sha256sum -c "$v/protocol/engine.sha256"
-cargo build --locked --offline --release
-cargo test --locked --offline --release --lib
-engine=$PWD/target/release/crosslink-engine
-fixture=$PWD/../statement/target/release/examples/fixture
-head -n 6 measurements/blake3/full.sha256 > "$work/full.sha256"
+bash protocol/fixtures/check.sh "$work" "$bin/lean"
 cd "$work"
-for spec in 1:10 2:10 8:10 32:10 256:10 1024:10 1024:11; do
-    n=${spec%:*}
-    height=${spec#*:}
-    file="s$n"
-    if [[ $n == 1024 ]]; then file="h$height"; fi
-    "$fixture" "$n" "$file.batch" "$file.public" "$height"
-    (
-        ulimit -v 8388608
-        ulimit -c 0
-        export RAYON_NUM_THREADS=16
-        "$engine" flat prove "$file.batch" "$file.proof"
-        "$engine" flat verify "$file.public" "$file.proof"
-    )
-    (
-        cd formal
-        "$bin/lean" -s 131072 --run ProtocolCases.lean "../$file.public" "../$file.proof" "../$file.batch"
-    ) | tee "$file.log"
-done
-sha256sum -c full.sha256
-sha256sum -c "$v/protocol/small.sha256"
-cat s{1,2,8,32,256}.log h{10,11}.log | cmp - "$v/protocol/cases.txt"
 for src in FlatProtocol ProtocolAudit ProtocolCases; do
     cmp "formal/$src.lean" "$v/protocol/$src.lean"
 done

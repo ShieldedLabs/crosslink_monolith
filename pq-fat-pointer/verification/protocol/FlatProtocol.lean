@@ -6,9 +6,9 @@ public import DisclosedVote
 public import Blake3Chunk
 
 /-!
-M3 design candidate, flat BLINCS-128 only. The proposed transport has one
-profile and carries the existing profile-1 arithmetic payload. It neither
-enables a production protocol nor asserts a security theorem.
+M3 design candidate, flat BLINCS-128 only. A single configuration fixes
+both the envelope and the Fiat–Shamir domain. This file specifies a
+mathematical system. It makes no production or security claim.
 -/
 
 @[expose] public section
@@ -16,8 +16,36 @@ namespace FlatProtocol
 open FlatSpec FlatContract
 
 def cap : Nat := 1048576
-def marker : Bytes := [67, 70, 80, 4, 1, 1, 0, 0]
-def cfg : Config := ⟨4, 1, [1, 1, 0, 0]⟩
+
+/-- Version, signature suite and profile are one-byte registry identifiers.
+    Only the tuple below is enabled. Length is determined after proving. -/
+structure Profile where
+  version : UInt8
+  suite : UInt8
+  profile : UInt8
+deriving DecidableEq
+
+def Profile.tag (p : Profile) : Bytes :=
+  [67, 70, 80, p.version, p.suite, p.profile, 0, 0]
+
+def Profile.config (p : Profile) : Config :=
+  ⟨p.version.toNat, p.profile.toNat, [p.suite, p.profile, 0, 0]⟩
+
+def enabledProfile : Profile := ⟨4, 1, 1⟩
+def marker : Bytes := enabledProfile.tag
+def cfg : Config := enabledProfile.config
+
+theorem Profile.tag_injective : Function.Injective Profile.tag := by
+  rintro ⟨a,b,c⟩ ⟨x,y,z⟩ h
+  simpa [tag] using h
+
+theorem Profile.config_injective : Function.Injective Profile.config := by
+  rintro ⟨a,b,c⟩ ⟨x,y,z⟩ h
+  simp [config] at h
+  obtain ⟨eq,_,rfl,rfl⟩ := h
+  have : a = x := UInt8.toNat_inj.mp eq
+  subst x
+  rfl
 
 /-- The body carries exactly the declared number of bytes. The cap on the
     complete frame is an additional check before invoking this decoder. -/
@@ -169,11 +197,23 @@ decreasing_by
 def hash (tag : String) (data : FlatSpec.Bytes) : FlatSpec.Bytes :=
   write (tree (key tag) data 0 true).1
 
-def domain : FlatSpec.Bytes :=
-  hash "domain" ("Crosslink BLINCS128 flat WHIR BLAKE3 v3".toUTF8.toList ++ [1])
+/-- Public framing bytes 0 through 7 are hashed before the first root.
+    The BLAKE3 primitive tags (Crosslink/v3/...) are unchanged. -/
+def domainInput (tag : FlatSpec.Bytes) : FlatSpec.Bytes :=
+  "Crosslink flat WHIR BLAKE3".toUTF8.toList ++ tag
 
-def init (input : FlatSpec.Bytes) : FlatSpec.Bytes :=
-  hash "FS/init" (domain ++ hash "flat/input" input)
+def domain (tag : FlatSpec.Bytes) : FlatSpec.Bytes := hash "domain" (domainInput tag)
+
+def initFor (tag input : FlatSpec.Bytes) : FlatSpec.Bytes :=
+  hash "FS/init" (domain tag ++ hash "flat/input" input)
+
+def init := initFor marker
+
+/-- Separation of inputs to BLAKE3. No injectivity of the hash is assumed. -/
+theorem domainInput_eq (p q : Profile) :
+    domainInput p.tag = domainInput q.tag ↔ p.config = q.config := by
+  rw [Profile.config_injective.eq_iff, ← Profile.tag_injective.eq_iff]
+  exact ⟨List.append_cancel_left, congrArg (_ ++ ·)⟩
 end Hash
 
 /-- A scalar is three little-endian 64-bit limbs in the polynomial basis. -/
@@ -233,10 +273,12 @@ def readRoot : Walk Bytes := do
     events := .digest d :: s.events }
   return d
 
+def readScalar : Walk Unit := do
+  let a ← takeFront 24
+  modify fun s => { s with sponge := absorb s.sponge a, events := .value (low 24 a) :: s.events }
+
 def readScalars (n : Nat) : Walk Unit := do
-  for _ in [:n] do
-    let a ← takeFront 24
-    modify fun s => { s with sponge := absorb s.sponge a, events := .value (low 24 a) :: s.events }
+  for _ in [:n] do readScalar
 
 def challenge : Walk Scalar := do
   let s ← get
@@ -342,7 +384,7 @@ def schedule (g : Shape) : Walk Unit := do
       openRows v root (v.folds == 6) qs
       root := next
 
-def transcript (k : Nat) (input proof : Bytes) : Option (List Event) := do
+def replay (k : Nat) (seed proof : Bytes) : Option (List Event) := do
   guard (1 ≤ k && k ≤ 1024)
   let g := shape k
   guard (18 ≤ g.mu && g.mu ≤ 30 && g.lanes ≤ 64)
@@ -350,10 +392,12 @@ def transcript (k : Nat) (input proof : Bytes) : Option (List Event) := do
   let (_,s) ← (schedule g).run {
     front := proof.take n
     back := (proof.drop n).reverse
-    sponge := ⟨Hash.init input, []⟩ }
+    sponge := ⟨seed, []⟩ }
   guard (s.front.isEmpty && s.back.isEmpty && s.ground.isNone)
   return s.events.reverse
 
+def transcript (k : Nat) (input proof : Bytes) : Option (List Event) :=
+  replay k (Hash.init input) proof
 
 namespace Algebra
 abbrev Point := List Scalar
@@ -901,11 +945,15 @@ def coins (n : Nat) : Send Point := (List.range n).mapM fun _ => coin
 def nonceStep (s : Sponge) (n : Nat) :=
   squeeze (absorb s (littleEndian 24 n) 4)
 
-/-- Bounded least-nonce selection, with failure explicit. -/
-def nonce (s : Sponge) : Option Nat := Id.run do
-  for n in [:2^64] do
-    if (nonceStep s n).2.1 % 131072 == 0 then return some n
-  return none
+/-- A finite search with an explicit failure case. The mathematical
+    generator must account for this case even on a valid witness. -/
+def first (p : Nat → Bool) (start : Nat) : Nat → Option Nat
+  | 0 => none
+  | count+1 => if p start then some start else first p (start+1) count
+
+def hit (s : Sponge) (n : Nat) : Bool := (nonceStep s n).2.1 % 131072 == 0
+
+def nonce (s : Sponge) : Option Nat := first (hit s) 0 (2^64)
 
 def sampleRows (v : Level) : Send (List Nat) := do
   let w ← get
@@ -942,10 +990,13 @@ def reduce (n : Nat) (f : Weight) (sel : Option Point := none) : Send Point := d
     p := p ++ [← coin]
   return p
 
-def traceRow (c : HashTranscript.Call) : Point :=
+def rowBits (c : HashTranscript.Call) : Point :=
   let words := c.input.key.toList ++ c.input.message.toList ++ c.input.control.toList ++
     c.output.toList ++ c.fill.carry
-  words.flatMap (fun x => bits 32 x.toNat) ++ List.replicate (16384-372*32) 0
+  words.flatMap (fun x => bits 32 x.toNat)
+
+def traceRow (c : HashTranscript.Call) : Point :=
+  rowBits c ++ List.replicate (16384-372*32) 0
 
 abbrev Matrix := List Point
 
@@ -954,12 +1005,14 @@ def folded (rows : Matrix) (p : Point) : Point :=
 
 def active (rows : Matrix) (p : Point) := mle (List.replicate rows.length 1) p
 
+def stackBit (rows : Matrix) (stride i j : Nat) : Scalar :=
+  let row := rows.getD ((i/64) % stride) []
+  row.getD (4096*(i/(64*stride)) + 64*(i%64) + j) 0
+
 def stack (g : Shape) (rows : Matrix) (p : Point) : Point :=
   let stride := g.groups * 2^g.blockLog
   (List.range 64).map fun j =>
-    mle ((List.range (3*stride*64)).map fun i =>
-      let row := rows.getD ((i/64) % stride) []
-      row.getD (4096*(i/(64*stride)) + 64*(i%64) + j) 0) p
+    mle ((List.range (3*stride*64)).map fun i => stackBit rows stride i j) p
 
 def packed (g : Shape) (rows : Matrix) (p : Point) := poly (stack g rows p) 2
 
@@ -1106,5 +1159,302 @@ theorem candidate_perfect_iff : Complete candidate cfg 0 ↔
     ∀ (s : Statement) (w : Witness s), ValidFatPointer s w →
       ∃ b, make Honest.emit cfg s w = some b ∧ 12 + b.1.val ≤ cap ∧ checks s b :=
   perfect Honest.emit
+
+
+/-- Every accepted frame selects the caller's configuration. The verifier
+    replays the same actual eight bytes the caller sees at the start. -/
+theorem accepted_profile {c : Config} {r : Request} (ok : Accepts candidate c r) :
+    c = cfg ∧ r.proof.take 8 = marker ∧
+    (∀ p : Profile, Hash.domainInput (r.proof.take 8) = Hash.domainInput p.tag ↔ c = p.config) ∧
+    ∃ (s : Statement) (rows : Roster s) (hs tail : Bytes) (events : List Event),
+      r.statement = s.encode ∧ r.proof.drop 12 = rosterBytes rows ++ hs ++ tail ∧
+      replay s.signers.card
+        (Hash.initFor (r.proof.take 8) (r.statement ++ (rosterBytes rows ++ hs))) tail = some events ∧
+      (Algebra.equations Algebra.tables (shape s.signers.card) s rows hs).run events = some ((),[]) := by
+  obtain ⟨hc,_,s,b,st,_,wire,rows,hs,tail,events,_,_,_,parts,run,eqs⟩ :=
+    (accepts Honest.emit ..).mp ok
+  have tag : r.proof.take 8 = marker := by rw [wire]; rfl
+  refine ⟨hc,tag,?_,s,rows,hs,tail,events,st,?_,?_,eqs⟩
+  · intro p
+    rw [tag,hc]
+    exact Hash.domainInput_eq enabledProfile p
+  · rw [wire]
+    unfold encode
+    rw [← List.append_assoc]
+    have size : (marker ++ (unsigned 4 b.fst).val).length = 12 := by
+      rw [List.length_append, (unsigned 4 b.fst).property]
+      rfl
+    rw [← size, List.drop_left]
+    exact parts
+  · rw [tag,st]
+    exact run
+
+
+/-- The caller can pin the expected vote and chain commitment while leaving
+    the bitmap to the aggregator. Read the very statement passed to Accepts. -/
+def Delivered (ctx : Caller) (c : Config) (r : Request) : Prop :=
+  (∃ s, ctx.read r.statement = some s) ∧ Accepts candidate c r
+
+theorem pinned_admission {ctx : Caller} {c : Config} {r : Request}
+    (ok : Delivered ctx c r) :
+    ∃ s : Statement, r.statement = s.encode ∧ ctx.Matches s ∧ Eligible s ∧
+      ∃! rows : Roster s,
+        (r.proof.drop 12).take (52*s.seats.val) = rosterBytes rows ∧
+        rosterDigest rows = ctx.rosterRoot ∧ Admissible s rows := by
+  obtain ⟨⟨s,pinned⟩,accepted⟩ := ok
+  obtain ⟨bytes,header,signers,pins⟩ := (ctx.read_iff s _).mp pinned
+  obtain ⟨_,_,t,b,st,_,wire,rows,hs,tail,_,adm,digest,_,parts,_⟩ :=
+    (accepts Honest.emit ..).mp accepted
+  cases Statement.encode_injective (st.symm.trans bytes)
+  have payload : r.proof.drop 12 = b.2.val := by
+    rw [wire,encode,← List.append_assoc]
+    have size : (marker ++ (unsigned 4 b.fst).val).length = 12 := by
+      rw [List.length_append, (unsigned 4 b.fst).property]
+      rfl
+    rw [← size, List.drop_left]
+  have actual : (r.proof.drop 12).take (52*s.seats.val) = rosterBytes rows := by
+    rw [payload, parts, List.append_assoc, ← roster_length s rows, List.take_left]
+  refine ⟨s,bytes,pins,⟨header,signers⟩,rows,⟨actual,digest.trans pins.2.2.1,adm⟩,?_⟩
+  intro other h
+  have eq := h.1.symm.trans actual
+  exact (roster_unique s (xs := []) (ys := []) (by rw [eq])).1
+
+private theorem table_calls {α : Type} {n : Nat} (f : Fin n → HashTranscript.Plan α) :
+    (HashTranscript.Plan.table f).calls = (List.finRange n).flatMap fun i => (f i).calls := by
+  induction n with
+  | zero => simp [HashTranscript.Plan.table, HashTranscript.Plan.calls]
+  | succ n ih =>
+    rw [HashTranscript.Plan.table, HashTranscript.Plan.calls_bind, HashTranscript.Plan.map,
+        HashTranscript.Plan.calls_bind, ih, List.finRange_succ]
+    simp [HashTranscript.Plan.calls, List.flatMap_map]
+
+/-- A sparse bitmap chooses whole blocks in increasing position order.
+    An unselected row contributes no compression requests. -/
+theorem calls_ordered (s : Statement) (w : Witness s) (ok : ValidFatPointer s w) :
+    calls s w = ((List.finRange s.seats.val).filter fun i => s.selected i.val).flatMap
+      (fun i => (FlatTrace.slot s w s.vote.identity i).calls) := by
+  rw [calls, table_calls]
+  suffices ∀ xs : List (Fin s.seats.val),
+      (xs.flatMap fun i => (FlatTrace.slot s w s.vote.identity i).calls) =
+      (xs.filter fun i => s.selected i.val).flatMap
+        (fun i => (FlatTrace.slot s w s.vote.identity i).calls) from this _
+  intro xs
+  induction xs with
+  | nil => rfl
+  | cons i xs ih =>
+    cases sel : s.selected i.val with
+    | true => simp [sel, ih]
+    | false =>
+      have miss : i ∉ s.signers := by simp [Statement.signers, sel]
+      have absent : w.signatureAt i = none := by
+        rw [ok.selected_iff] at miss
+        cases e : w.signatureAt i <;> simp_all
+      rw [List.flatMap_cons, ih]
+      simp [sel, FlatTrace.slot, absent, HashTranscript.Plan.calls]
+
+theorem selected_block (s : Statement) (w : Witness s) (ok : ValidFatPointer s w)
+    (i : Fin s.seats.val) (selected : s.selected i.val = true) :
+    ∃ σ, w.signatureAt i = some σ ∧ Signed s.vote (w.roster i).key σ ∧
+      (FlatTrace.slot s w s.vote.identity i).calls =
+        (SignatureTrace.program s.vote.identity (w.roster i).key σ).calls ∧
+      (FlatTrace.slot s w s.vote.identity i).calls.length = 561 := by
+  obtain ⟨σ,found,signed⟩ := ok.signed i (by simp [Statement.signers, selected])
+  refine ⟨σ,found,signed,?_⟩
+  simp only [FlatTrace.slot, found, HashTranscript.Plan.map, HashTranscript.Plan.calls_bind,
+    HashTranscript.Plan.calls, List.append_nil, true_and]
+  exact SignatureTrace.cost ..
+
+theorem row_width (c : HashTranscript.Call) :
+    (Honest.rowBits c).length = 372*32 := by
+  have width (xs : List FatPointer.Blake3.Word) :
+      (xs.flatMap fun x => Algebra.bits 32 x.toNat).length = xs.length * 32 := by
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.flatMap_cons,List.length_append,ih,List.length_cons,Nat.succ_mul,Nat.add_comm]
+      simp [Algebra.bits]
+  rw [Honest.rowBits,width]
+  simp only [List.length_append, HashTranscript.Call.fill, FatPointer.Blake3.carries_length,
+    Vector.length_toList]
+
+theorem trace_padding (c : HashTranscript.Call) :
+    (Honest.traceRow c).length = 16384 ∧
+    (Honest.traceRow c).drop (372*32) = List.replicate 4480 0 := by
+  constructor
+  · rw [Honest.traceRow,List.length_append,row_width,List.length_replicate]
+  · rw [Honest.traceRow, ← row_width c, List.drop_left, row_width]
+
+/-- Slots after the last real call in a strip contribute zero to
+    every lane, including a partially occupied final group. -/
+theorem unused_stack_bit (cs : List HashTranscript.Call) (stride i j : Nat)
+    (outside : cs.length ≤ (i/64) % stride) :
+    Honest.stackBit (cs.map Honest.traceRow) stride i j = 0 := by
+  simp [Honest.stackBit, List.getD_eq_getElem?_getD, List.getElem?_eq_none outside]
+
+theorem stride_covers (k : Nat) :
+    561*k ≤ (shape k).groups * 2^(shape k).blockLog := by
+  let b := 2^(shape k).blockLog
+  have hb : 0 < b := Nat.pow_pos (by decide)
+  change 561*k ≤ ((561*k + b - 1) / b) * b
+  have := Nat.mod_add_div (561*k + b - 1) b
+  have := Nat.mod_lt (561*k + b - 1) hb
+  rw [Nat.mul_comm _ b]
+  omega
+
+
+/-- Roster bytes, hints, proof tail and event sequence are all unique
+    for fixed statement and payload. This is a parsing property. -/
+theorem unique_replay (s : Statement) (b : Body)
+    {r₁ r₂ : Roster s} {h₁ h₂ t₁ t₂ : Bytes} {e₁ e₂ : List Event}
+    (l₁ : h₁.length = 80*s.signers.card) (l₂ : h₂.length = 80*s.signers.card)
+    (p₁ : b.2.val = rosterBytes r₁ ++ h₁ ++ t₁)
+    (p₂ : b.2.val = rosterBytes r₂ ++ h₂ ++ t₂)
+    (run₁ : transcript s.signers.card (s.encode ++ (rosterBytes r₁ ++ h₁)) t₁ = some e₁)
+    (run₂ : transcript s.signers.card (s.encode ++ (rosterBytes r₂ ++ h₂)) t₂ = some e₂) :
+    r₁ = r₂ ∧ h₁ = h₂ ∧ t₁ = t₂ ∧ e₁ = e₂ := by
+  rw [List.append_assoc] at p₁ p₂
+  obtain ⟨rfl,same⟩ := roster_unique s (p₁.symm.trans p₂)
+  have hs := congrArg (List.take (80*s.signers.card)) same
+  rw [← l₁,List.take_left,l₁,← l₂,List.take_left] at hs
+  subst h₂
+  have ts := List.append_cancel_left same
+  subst t₂
+  exact ⟨rfl,rfl,rfl,Option.some.inj (run₁.symm.trans run₂)⟩
+
+namespace Honest
+
+private theorem first_none (p : Nat → Bool) (a k : Nat) :
+    first p a k = none ↔ ∀ i, a ≤ i → i < a+k → p i = false := by
+  induction k generalizing a with
+  | zero => exact ⟨fun _ i lo hi => by omega, fun _ => rfl⟩
+  | succ k ih =>
+    rw [first]
+    cases h : p a with
+    | true =>
+      simp only [ite_true, reduceCtorEq, false_iff]
+      intro all
+      have := all a (by omega) (by omega)
+      simp [h] at this
+    | false =>
+      simp only [Bool.false_eq_true, ite_false, ih]
+      constructor
+      · intro all i lo hi
+        by_cases e : a = i
+        · exact e ▸ h
+        · exact all i (by omega) (by omega)
+      · exact fun all i lo hi => all i (by omega) (by omega)
+
+private theorem first_some (p : Nat → Bool) (a k n : Nat) :
+    first p a k = some n → a ≤ n ∧ n < a+k ∧ p n = true ∧
+      ∀ i, a ≤ i → i < n → p i = false := by
+  induction k generalizing a with
+  | zero => simp [first]
+  | succ k ih =>
+    rw [first]
+    cases h : p a with
+    | true =>
+      simp only [ite_true, Option.some.injEq]
+      rintro rfl
+      exact ⟨le_rfl, by omega,h,fun i lo hi => by omega⟩
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      intro result
+      obtain ⟨lo,hi,hit,minimal⟩ := ih (a+1) result
+      refine ⟨by omega, by omega, hit, ?_⟩
+      intro i left right
+      by_cases e : a = i
+      · exact e ▸ h
+      · exact minimal i (by omega) right
+
+/-- Exact remaining obligation. No assumption of success is built into
+    this definition or inferred from successful test cases. -/
+theorem nonce_failure (s : Sponge) :
+    nonce s = none ↔ ∀ n, n < 2^64 → hit s n = false := by
+  simp only [nonce, first_none, Nat.zero_le, true_implies, zero_add]
+
+theorem nonce_least {s : Sponge} {n : Nat} (h : nonce s = some n) :
+    n < 2^64 ∧ hit s n = true ∧ ∀ i < n, hit s i = false := by
+  have spec := first_some (hit s) 0 (2^64) n h
+  simpa only [Nat.zero_le, true_and, true_implies, zero_add] using spec
+
+end Honest
+
+/-- The two byte cursors recover exactly one token and leave the
+    unconsumed portions and transcript state intact. -/
+theorem read_front_token (c : Cursor) (bs : Bytes) :
+    (takeFront bs.length).run {c with front := bs ++ c.front} = some (bs,c) := by
+  simp [takeFront,guard]
+
+theorem read_back_token (c : Cursor) (bs : Bytes) :
+    (takeBack bs.length).run {c with back := bs.reverse ++ c.back} = some (bs,c) := by
+  simp [takeBack,guard]
+
+theorem cached_challenge (c : Cursor) (x : Scalar) :
+    challenge.run {c with ground := some x} =
+      some (x,{c with ground := none, events := Event.challenge x :: c.events}) := by
+  rfl
+
+theorem nonce_read {n : Nat} (h : n < 2^64) :
+    low 24 (littleEndian 24 n) = n ∧ low 8 (littleEndian 24 n) = n := by
+  constructor
+  · rw [low,List.take_of_length_le (by simp)]
+    exact littleEndian_read (by omega)
+  · change RosterSpec.le (littleEndian 8 n) = n
+    exact littleEndian_read h
+
+/-- Whenever the generator finds a nonce, the verifier reads exactly
+    that nonce and caches the same next challenge. -/
+theorem nonce_roundtrip (c : Cursor) {n : Nat} (hit : Honest.nonce c.sponge = some n) :
+    let step := Honest.nonceStep c.sponge n
+    grind.run {c with front := littleEndian 24 n ++ c.front} =
+      some ((),{c with sponge := step.2.2, ground := some step.1,
+                       events := Event.nonce n :: c.events}) := by
+  obtain ⟨small,pass,_⟩ := Honest.nonce_least hit
+  have token := read_front_token c (littleEndian 24 n)
+  rw [littleEndian_length] at token
+  obtain ⟨a,b⟩ := nonce_read small
+  simp [Honest.hit,Honest.nonceStep] at pass
+  change n < 18446744073709551616 at small
+  simp [grind,token,a,b,small,guard,pass,Honest.nonceStep]
+
+
+/-- Sending and replaying a root from the same initial state give the
+    same updated sponge, for arbitrary surrounding messages. -/
+theorem root_roundtrip (s : Sponge) (bs : Bytes) (size : bs.length = 32)
+    (before after back : Bytes) (es : List Event) :
+    ∃ t : Sponge,
+      (Honest.sendRoot bs).run ⟨s,before,back⟩ = some ((),⟨t,before ++ bs,back⟩) ∧
+      readRoot.run ⟨bs ++ after,back,s,es,none⟩ =
+        some (bs,⟨after,back,t,.digest bs :: es,none⟩) := by
+  have token := read_front_token ⟨after,back,s,es,none⟩ bs
+  rw [size] at token
+  let half := fun xs => xs ++ List.replicate 8 (0 : UInt8)
+  refine ⟨absorb (absorb s (half (bs.take 16))) (half (bs.drop 16)), ?_, ?_⟩
+  · simp [Honest.sendRoot,guard,size,half]
+  · simp [readRoot,token,half]
+
+theorem scalar_roundtrip (s : Sponge) (x : Scalar) (size : x < 2^192)
+    (before after back : Bytes) (es : List Event) :
+    let bs := littleEndian 24 x
+    let t := absorb s bs
+    (Honest.scalar x).run ⟨s,before,back⟩ = some ((),⟨t,before ++ bs,back⟩) ∧
+    readScalar.run ⟨bs ++ after,back,s,es,none⟩ =
+      some ((),⟨after,back,t,.value x :: es,none⟩) := by
+  have token := read_front_token ⟨after,back,s,es,none⟩ (littleEndian 24 x)
+  rw [littleEndian_length] at token
+  have exactValue : low 24 (littleEndian 24 x) = x := by
+    rw [low, List.take_of_length_le (by simp)]
+    exact littleEndian_read size
+  constructor
+  · simp only [Honest.scalar,guard,ite_eq_left size]
+    rfl
+  · simp [readScalar,token,exactValue]
+
+theorem challenge_roundtrip (s : Sponge) (before after back : Bytes) (es : List Event) :
+    ∃ (x : Scalar) (t : Sponge),
+      Honest.coin.run ⟨s,before,back⟩ = some (x,⟨t,before,back⟩) ∧
+      challenge.run ⟨after,back,s,es,none⟩ =
+        some (x,⟨after,back,t,.challenge x :: es,none⟩) :=
+  ⟨(squeeze s).1,(squeeze s).2.2,rfl,rfl⟩
 
 end FlatProtocol

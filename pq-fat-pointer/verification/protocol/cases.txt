@@ -1,9 +1,11 @@
-signers=1 frame=170912 events=582 max_estimate=533116
+seats=1 signers=1 frame=170272 events=582 max_estimate=533116
 signers=1 hints, equations and negative checks passed.
-signers=2 frame=183988 events=619 max_estimate=533116
+seats=2 signers=2 frame=183892 events=619 max_estimate=533116
 signers=2 hints, equations and negative checks passed.
-signers=8 frame=227732 events=637 max_estimate=533116
-signers=32 frame=246068 events=690 max_estimate=533116
-signers=256 frame=321180 events=751 max_estimate=533116
-signers=1024 frame=445692 events=814 max_estimate=533116
-signers=1024 frame=445276 events=814 max_estimate=533116
+seats=8 signers=8 frame=227892 events=637 max_estimate=533116
+seats=32 signers=32 frame=244916 events=690 max_estimate=533116
+seats=256 signers=256 frame=320860 events=751 max_estimate=533116
+seats=1024 signers=1024 frame=446684 events=814 max_estimate=533116
+seats=1024 signers=1024 frame=447100 events=814 max_estimate=533116
+seats=1024 signers=3 frame=235452 events=619 max_estimate=533116
+signers=3 hints, equations and negative checks passed.
