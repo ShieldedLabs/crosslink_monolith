@@ -2403,24 +2403,26 @@ fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &t
 /// checked against PoW blocks that node held, so co-signing, checking co-signatures and refusing
 /// all read one set of keys from the window's second half: from the first decision whose headers
 /// reach the certificate's block to the one whose snapshot does.
-fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>> {
-    let carried = {
+///
+/// With the keys, the first BFT height whose votes they check: the one above the decided tip.
+fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<(u64, Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>)> {
+    let (from_height, carried) = {
         let chain = BFT_CHAIN.read().unwrap();
-        chain
-            .tip
-            .as_ref()
+        let tip = chain.tip.as_ref();
+        let carried = tip
             .and_then(|tip| decided_block(&chain, tip.height.index()))
-            .and_then(|block| block.headers.last().map(|header| Hash(BlockHash::from_header_data(header).0)))
+            .and_then(|block| block.headers.last().map(|header| Hash(BlockHash::from_header_data(header).0)));
+        (tip.map_or(0, |tip| tip.height.0.saturating_add(1)), carried)
     };
     let Some(top) = carried else {
-        return Some(block_writer.finalized_state.db.all_finalizer_hot_keys());
+        return Some((from_height, block_writer.finalized_state.db.all_finalizer_hot_keys()));
     };
     let aggregate = match block_writer.non_finalized_state.find_chain(|chain| chain.contains_block_hash(top)) {
         Some(chain) => chain.aggregated_snapshot_at(top),
         None => block_writer.finalized_state.db.aggregated_snapshot(&top),
     };
     aggregate.map(|AggregatedStakes(_, hot_keys)| {
-        hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.seated()?.clone()))).collect()
+        (from_height, hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.seated()?.clone()))).collect())
     })
 }
 
@@ -2444,7 +2446,7 @@ fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&te
     // Without keys of its own the node runs no D28 runtime, so nothing co-signs or checks.
     let Some(own) = own else { return };
     let () = ASSUME_DECIDED_TOP_HELD;
-    let Some(hot_keys) = decided_hot_keys(block_writer) else {
+    let Some((from_height, hot_keys)) = decided_hot_keys(block_writer) else {
         tracing::debug!("the decided tip's top PoW block or its stake aggregate is not held: the hot keys D28 co-signs and refuses by stay as they were");
         return;
     };
@@ -2466,6 +2468,7 @@ fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&te
     }
     let watch = own.watch();
     watch.set_published_hot_keys(
+        from_height,
         hot_keys.into_iter().map(|(identity, hot_key)| (identity.0, hot_key.key_version, hot_key.hot_key)),
     );
     let verified = watch.cosignatures_verified();

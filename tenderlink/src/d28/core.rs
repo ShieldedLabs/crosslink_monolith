@@ -13,11 +13,11 @@ impl<S: Storage> Engine<S> {
     /// key's co-signature (`KeyWatch::refuses`). Only what arrives is refused: a group this node
     /// already holds (recovery, its own regions) was admitted when it arrived and stays valid.
     fn refused(&self, v: &Vote) -> bool {
-        self.c().members.get(v.content.signer as usize).is_some_and(|m| self.key.watch().refuses(m, v.cosig.as_ref()))
+        self.c().members.get(v.content.signer as usize).is_some_and(|m| self.key.watch().refuses(m, v.content.height, v.cosig.as_ref()))
     }
     /// As [`Engine::refused`], for a received proposal header (`KeyWatch::refuses_proposal`).
     fn refused_header(&self, h: &Header) -> bool {
-        self.c().members.get(h.content.signer as usize).is_some_and(|m| self.key.watch().refuses_proposal(m, h.cosig.as_ref()))
+        self.c().members.get(h.content.signer as usize).is_some_and(|m| self.key.watch().refuses_proposal(m, h.content.height, h.cosig.as_ref()))
     }
     /// Whether group `group` of `f`, valid by the chain's rule, still holds its quorum without
     /// the votes this node refused on arrival (`rx_refused`): only then does it stand here as the

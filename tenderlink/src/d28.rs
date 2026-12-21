@@ -403,8 +403,8 @@ impl Vote {
         }
         let member = c.members.get(self.content.signer as usize);
         let cosig = match vote_message(c, self.content) {
-            Ok((bytes, len, _, cosign)) => watch.kept_cosig(self.cosig.clone(), member, cosign, &bytes[..len]),
-            Err(_) => watch.kept_cosig(self.cosig.clone(), None, &[], &[]),
+            Ok((bytes, len, _, cosign)) => watch.kept_cosig(self.cosig.clone(), member, self.content.height, cosign, &bytes[..len]),
+            Err(_) => watch.kept_cosig(self.cosig.clone(), None, self.content.height, &[], &[]),
         };
         Vote { cosig, ..self.clone() }
     }
@@ -501,7 +501,7 @@ impl Header {
             return self.clone();
         }
         let member = c.members.get(self.content.signer as usize);
-        let cosig = watch.kept_cosig(self.cosig.clone(), member, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
+        let cosig = watch.kept_cosig(self.cosig.clone(), member, self.content.height, context::PROPOSAL_COSIGN, &Self::message(c, self.content));
         Header { cosig, ..self.clone() }
     }
     pub fn identity(&self, c: &Config) -> Id {

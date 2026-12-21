@@ -151,11 +151,45 @@ const VOTES_VERIFIED_KEPT: usize = 64;
 
 /// Assumption, kept by the runtime's `keep_verified_cosigs` on every frame it receives before the
 /// engine sees it: a received vote's co-signature verified under the key [`KeyWatch`] held for its
-/// version, or was dropped. [`KeyWatch::refuses`] reads only the version a co-signature names.
+/// version at its height, or was dropped. [`KeyWatch::refuses`] reads only the version a
+/// co-signature names.
 /// The two read the published keys at two instants, so a frame that arrives as the host sets new
 /// keys can be checked under the old set and refused under the new: one frame per change, which
 /// replay sends again.
 pub(super) const ASSUME_COSIGS_VERIFIED_ON_ARRIVAL: () = ();
+
+/// The newest hot key of each identity that one decided BFT chain carries, and the first height
+/// whose votes are checked by them: the one after that chain's tip.
+#[derive(Default)]
+struct PublishedKeys {
+    from_height: u64,
+    keys: std::collections::HashMap<Id, (u64, PublicKey)>,
+}
+
+/// The keys the host last set, and those it set before them. A vote of height `h` is checked by
+/// the keys of the decided chain whose tip is `h - 1`, those its signer co-signs by. The host sets
+/// the next height's keys as it applies a decision, and the engine goes on taking frames of the
+/// decided height until its next tick takes the tip: a vote of that height is checked by the keys
+/// set before. A vote below both sets' heights, of a height the engine has left, is checked by
+/// none.
+#[derive(Default)]
+struct Published {
+    current: PublishedKeys,
+    before: PublishedKeys,
+}
+
+impl Published {
+    fn at(&self, identity: &Id, height: u64) -> Option<&(u64, PublicKey)> {
+        let set = if height >= self.current.from_height {
+            &self.current
+        } else if height >= self.before.from_height {
+            &self.before
+        } else {
+            return None;
+        };
+        set.keys.get(identity)
+    }
+}
 
 /// What one node's D28 runtime knows of other identities' hot keys, and counts of what it checked
 /// with them. Held by the node's [`HotKeys`], which its runtime and its host share, so two nodes in
@@ -164,12 +198,12 @@ pub(super) const ASSUME_COSIGS_VERIFIED_ON_ARRIVAL: () = ();
 pub struct KeyWatch {
     /// The newest hot key of each identity that the decided BFT chain carries: in force at the
     /// newest PoW block whose header the decided tip holds. The host sets it as each decision is
-    /// applied, before the engine takes the next height, so every node at a height holds the same
-    /// keys. Co-signatures are checked against it and old-key votes refused by it. Nothing is
-    /// gossiped (PoC shortcut S7). The host reads the keys from a stake aggregate, which names
-    /// staked identities only: a member that unbonded since its roster's snapshot is not here, so
-    /// its votes are neither refused nor its co-signatures kept.
-    published: std::sync::RwLock<std::collections::HashMap<Id, (u64, PublicKey)>>,
+    /// applied, for the heights above it, so every node checks a height's votes by the keys their
+    /// signers co-sign by. Co-signatures are checked against it and old-key votes refused by it.
+    /// Nothing is gossiped (PoC shortcut S7). The host reads the keys from a stake aggregate,
+    /// which names staked identities only: a member that unbonded since its roster's snapshot is
+    /// not here, so its votes are neither refused nor its co-signatures kept.
+    published: std::sync::RwLock<Published>,
     cosignatures_verified: AtomicU64,
     cosignatures_stripped: AtomicU64,
     /// How many times a vote was not counted for lacking the newest key's co-signature: checks,
@@ -187,11 +221,16 @@ pub struct KeyWatch {
 }
 
 impl KeyWatch {
-    /// Sets the newest hot key of each identity the decided chain carries, replacing what was set
-    /// before.
-    pub fn set_published_hot_keys(&self, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
+    /// Sets the newest hot key of each identity the decided chain carries, by which votes of
+    /// `from_height` (one above that chain's tip) and above are checked. Keys set for the same
+    /// height are replaced; keys set for another still check the heights below `from_height`.
+    pub fn set_published_hot_keys(&self, from_height: u64, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
         let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
-        *self.published.write().unwrap() = keys;
+        let mut published = self.published.write().unwrap();
+        if published.current.from_height != from_height {
+            published.before = std::mem::take(&mut published.current);
+        }
+        published.current = PublishedKeys { from_height, keys };
     }
 
     /// How many co-signatures have verified under a published key.
@@ -244,16 +283,16 @@ impl KeyWatch {
         self.evidence.observe(c, member, vote);
     }
 
-    /// Whether a received vote by `member`, carrying `cosig`, is left uncounted: optimistic
-    /// refusal (pq-plan, "Optimistic refusal with co-signing"). Once the decided chain carries a
-    /// newer hot key for `member`'s identity than the roster names, a vote signed with the
-    /// roster's key counts only with a co-signature by that newest key, so a thief holding the old
-    /// key gets no vote counted, relayed or put into a certificate here, while the owner, who
-    /// co-signs, loses nothing. The vote stays valid by the chain's rule: this is local policy, as
-    /// if the vote had not arrived. A node whose decided chain carries no newer key refuses
-    /// nothing, as before.
-    pub(super) fn refuses(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
-        let refused = self.lacks_newest_cosig(member, cosig);
+    /// Whether a received vote by `member` at `height`, carrying `cosig`, is left uncounted:
+    /// optimistic refusal (pq-plan, "Optimistic refusal with co-signing"). Once the decided chain
+    /// below `height` carries a newer hot key for `member`'s identity than the roster names, a
+    /// vote signed with the roster's key counts only with a co-signature by that newest key, so a
+    /// thief holding the old key gets no vote counted, relayed or put into a certificate here,
+    /// while the owner, who co-signs from the same decided chain, loses nothing. The vote stays
+    /// valid by the chain's rule: this is local policy, as if the vote had not arrived. A node
+    /// whose decided chain below `height` carries no newer key refuses nothing.
+    pub(super) fn refuses(&self, member: &Member, height: u64, cosig: Option<&CoSig>) -> bool {
+        let refused = self.lacks_newest_cosig(member, height, cosig);
         if refused {
             self.votes_refused.fetch_add(1, Ordering::Relaxed);
         }
@@ -264,19 +303,19 @@ impl KeyWatch {
     /// decided chain carries a newer key for its identity, a header signed with the roster's key
     /// is left out without a co-signature by the newest, so a thief holding the old key cannot
     /// propose at the heights the owner proposes (pq-plan, "Data formats for co-signing").
-    pub(super) fn refuses_proposal(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
-        let refused = self.lacks_newest_cosig(member, cosig);
+    pub(super) fn refuses_proposal(&self, member: &Member, height: u64, cosig: Option<&CoSig>) -> bool {
+        let refused = self.lacks_newest_cosig(member, height, cosig);
         if refused {
             self.proposals_refused.fetch_add(1, Ordering::Relaxed);
         }
         refused
     }
 
-    /// Whether the decided chain carries a newer hot key for `member`'s identity than the roster
-    /// names, and `cosig` names another version than that one.
-    fn lacks_newest_cosig(&self, member: &Member, cosig: Option<&CoSig>) -> bool {
+    /// Whether the decided chain below `height` carries a newer hot key for `member`'s identity
+    /// than the roster names, and `cosig` names another version than that one.
+    fn lacks_newest_cosig(&self, member: &Member, height: u64, cosig: Option<&CoSig>) -> bool {
         let () = ASSUME_COSIGS_VERIFIED_ON_ARRIVAL;
-        match self.published.read().unwrap().get(&member.identity) {
+        match self.published.read().unwrap().at(&member.identity, height) {
             Some((version, _)) if *version > member.key_version => cosig.map(|cosig| cosig.key_version) != Some(*version),
             _ => false,
         }
@@ -306,10 +345,11 @@ impl KeyWatch {
             .collect()
     }
 
-    /// `cosig`, if it verifies for `member` (see [`CoSig::verify_for`]); otherwise none, counted.
-    pub(super) fn kept_cosig(&self, cosig: Option<CoSig>, member: Option<&Member>, context: &[u8], message: &[u8]) -> Option<CoSig> {
+    /// `cosig`, if it verifies for `member` at `height` (see [`CoSig::verify_for`]); otherwise
+    /// none, counted.
+    pub(super) fn kept_cosig(&self, cosig: Option<CoSig>, member: Option<&Member>, height: u64, context: &[u8], message: &[u8]) -> Option<CoSig> {
         let cosig = cosig?;
-        if member.is_some_and(|member| cosig.verify_for(member, context, message, self)) {
+        if member.is_some_and(|member| cosig.verify_for(member, height, context, message, self)) {
             Some(cosig)
         } else {
             self.cosignatures_stripped.fetch_add(1, Ordering::Relaxed);
@@ -319,17 +359,17 @@ impl KeyWatch {
 }
 
 impl CoSig {
-    /// Whether this co-signature is worth keeping beside `member`'s signature on `message`: its
-    /// version is newer than the one `member`'s roster entry names, it is the version `member`'s
-    /// identity last published as `watch` knows it, and that published key made it under
-    /// `context`. The signature does not cover the co-signature, so a relay can change, add or
-    /// drop one at will: one that fails is dropped, and never decides whether what carried it is
-    /// valid.
-    pub fn verify_for(&self, member: &Member, context: &[u8], message: &[u8], watch: &KeyWatch) -> bool {
+    /// Whether this co-signature is worth keeping beside `member`'s signature at `height` on
+    /// `message`: its version is newer than the one `member`'s roster entry names, it is the
+    /// version `member`'s identity last published below `height` as `watch` knows it, and that
+    /// published key made it under `context`. The signature does not cover the co-signature, so a
+    /// relay can change, add or drop one at will: one that fails is dropped, and never decides
+    /// whether what carried it is valid.
+    pub fn verify_for(&self, member: &Member, height: u64, context: &[u8], message: &[u8], watch: &KeyWatch) -> bool {
         if self.key_version <= member.key_version {
             return false;
         }
-        let published = watch.published.read().unwrap().get(&member.identity).cloned();
+        let published = watch.published.read().unwrap().at(&member.identity, height).cloned();
         match published {
             Some((version, key)) if version == self.key_version => {
                 let verified = self.signature.verify(&key, context, message);

@@ -876,7 +876,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
     assert_eq!(kept(&vote), None);
     assert_eq!(watch.cosignatures_stripped(), stripped + 1);
 
-    watch.set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    watch.set_published_hot_keys(3, [(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
     let verified = watch.cosignatures_verified();
     assert_eq!(kept(&vote), Some(cosig.clone()), "co-signed by the published key");
     assert_eq!(watch.cosignatures_verified(), verified + 1);
@@ -897,12 +897,12 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
         assert_eq!(kept(&v), None, "{what}: dropped");
         assert_eq!(watch.cosignatures_stripped(), stripped + 1, "{what}: counted");
     }
-    watch.set_published_hot_keys([(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
+    watch.set_published_hot_keys(3, [(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
     let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], Scheme::MlDsa44Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote.clone() };
     assert_eq!(rostered.cosig, None, "keys whose newest is the roster's do not co-sign");
 
     // A received frame keeps only the co-signatures that verify before the engine sees it.
-    watch.set_published_hot_keys([(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    watch.set_published_hot_keys(3, [(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
     let limits = wire::Limits { max_members: 4, max_body: 4096 };
     let others = [Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap(), vote];
     let groups = [Group { kind: CertKind::Row { round: 0, kind: VoteKind::Precommit }, votes: Votes::Dense(&others) }];
@@ -927,7 +927,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
     // A header's co-signature likewise.
     let header_content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(b"body"), signer: c.proposer(3, 0) as u32 };
     let proposer = header_content.signer as usize;
-    watch.set_published_hot_keys([(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
+    watch.set_published_hot_keys(3, [(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
     let h = Header::try_sign(&c, &keys[proposer], header_content).unwrap();
     assert!(h.with_verified_cosig(&c, &watch).cosig.is_some());
     let mut bad = h;
@@ -984,7 +984,7 @@ fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
         e.init(&c, 3, 0, &mut s).unwrap();
         let watch = mine.watch();
         if let Some(version) = published {
-            watch.set_published_hot_keys([(keys[1].identity(), version, keys[1].public_key(version).unwrap())]);
+            watch.set_published_hot_keys(3, [(keys[1].identity(), version, keys[1].public_key(version).unwrap())]);
         }
         // As the runtime does with every frame before the engine sees it.
         let vote = vote.with_verified_cosig(&c, watch);
@@ -1026,7 +1026,7 @@ fn a_group_with_one_stale_vote_still_counts_the_others() {
         let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
         e.init(&c, 3, 0, &mut s).unwrap();
         if aware {
-            mine.watch().set_published_hot_keys([(keys[1].identity(), 1, keys[1].public_key(1).unwrap())]);
+            mine.watch().set_published_hot_keys(3, [(keys[1].identity(), 1, keys[1].public_key(1).unwrap())]);
         }
         let votes: Vec<_> = polka.iter().map(|vote| vote.with_verified_cosig(&c, mine.watch())).collect();
         let groups = [Group { kind: CertKind::Polka { round: 0, id }, votes: Votes::Dense(&votes) }];
@@ -1035,6 +1035,43 @@ fn a_group_with_one_stale_vote_still_counts_the_others() {
         assert!(e.prevotes()[2].is_some() && e.prevotes()[3].is_some(), "the honest votes count (aware: {aware})");
         assert_eq!(mine.watch().votes_refused(), u64::from(aware));
     }
+}
+
+/// A height's votes are checked by the keys of the decision below it, by which their signers
+/// co-sign, though the host sets the next height's keys as it applies a decision and the engine
+/// takes frames of the decided height until its next tick. Member 1's bare prevote at height 3
+/// counts when decision 3 is the first to carry its version-1 key, as when the roster snapshot
+/// follows the certificate's block at once and no height co-signs; it is refused when decision 2
+/// carries the key (control). A prevote co-signed by version 1 counts at height 3 though decision
+/// 3 carries version 2, and a bare one is refused there.
+#[test]
+fn a_rotation_the_decided_height_carries_refuses_nothing_at_that_height() {
+    let (keys, c) = rotating_roster();
+    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
+    let bare = Vote::try_sign(&c, &keys[1], content).unwrap();
+    let v1 = Vote::try_sign(&c, &newest_at(1, 1), content).unwrap();
+    let published = |version: u64| [(keys[1].identity(), version, keys[1].public_key(version).unwrap())];
+    // Whether a node at height 3 counts `vote` once it has applied decisions 2 and 3, each
+    // carrying member 1's key of the version given, or none.
+    let counted = |at_2: Option<u64>, at_3: Option<u64>, vote: &Vote| -> bool {
+        let mine = rotating_roster().0.swap_remove(0);
+        let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
+        let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+        e.init(&c, 3, 0, &mut s).unwrap();
+        let watch = mine.watch();
+        watch.set_published_hot_keys(3, at_2.map(published).into_iter().flatten());
+        watch.set_published_hot_keys(4, at_3.map(published).into_iter().flatten());
+        // As the runtime does with every frame before the engine sees it.
+        let vote = vote.with_verified_cosig(&c, watch);
+        e.receive(ordinary(Some(&vote), None, &[]), None, &mut s).unwrap();
+        let counted = e.prevotes()[1].is_some();
+        assert_eq!(watch.votes_refused() > 0, !counted, "a refusal is counted exactly when the vote is not");
+        counted
+    };
+    assert!(counted(None, Some(1), &bare), "only the decided height carries version 1: counted");
+    assert!(!counted(Some(1), Some(1), &bare), "the height below carries version 1: refused");
+    assert!(counted(Some(1), Some(2), &v1), "co-signed by the version the height below carries: counted");
+    assert!(!counted(Some(1), Some(2), &bare), "no co-signature, the height below carrying version 1: refused");
 }
 
 /// Optimistic refusal of a proposal (Q23): once a node's decided chain carries the proposer's
@@ -1063,7 +1100,7 @@ fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
         e.init(&c, 3, 0, &mut s).unwrap();
         let watch = mine.watch();
         if let Some(version) = published {
-            watch.set_published_hot_keys([(keys[proposer].identity(), version, keys[proposer].public_key(version).unwrap())]);
+            watch.set_published_hot_keys(3, [(keys[proposer].identity(), version, keys[proposer].public_key(version).unwrap())]);
         }
         let header = header.with_verified_cosig(&c, watch);
         e.receive(ordinary(Some(&vote), Some(Proposal { header: &header, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
@@ -1087,7 +1124,7 @@ fn certificate_assembled_from_co_signed_votes_reaches_quorum() {
     let mut e = Engine::boot(MemoryStore::default(), &keys[0], c.clone()).unwrap();
     let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
     e.init(&c, 7, 0, &mut s).unwrap();
-    keys[0].watch().set_published_hot_keys((1..4).map(|i| (keys[i].identity(), 1, keys[i].public_key(1).unwrap())));
+    keys[0].watch().set_published_hot_keys(7, (1..4).map(|i| (keys[i].identity(), 1, keys[i].public_key(1).unwrap())));
     let rotated: Vec<_> = (0..4).map(|i| newest_at(i, 1)).collect();
     let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
     let proposer = c.proposer(7, 0);
