@@ -53,6 +53,7 @@ const read = async path => {
 const designPath = file => host+"/blob/"+progress.revision+"/pq-fat-pointer/verification/"+file;
 const studyPath = () => host+"/tree/"+progress.study+"/pq-fat-pointer/verification/protocol/feasibility";
 const relayPath = () => host+"/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay";
+const accessPath = () => host+"/tree/"+progress.access+"/pq-fat-pointer/verification/protocol/public-access";
 let disconnectGraph;
 let report, progress, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
 const paths = new Map();
@@ -920,9 +921,13 @@ function evidence() {
       ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
     <h2>M3 · Compact protocol</h2>
     <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the
-      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and two supporting studies from fresh builds.
-      The axiom checks covered 530 protocol declarations, 41 in the <a href="${studyPath()}">feasibility study</a>
-      and 302 in the <a href="${relayPath()}">relay study</a>.</p>
+      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and three supporting studies from fresh builds.
+      The axiom checks covered 530 protocol declarations, 41 in the <a href="${studyPath()}">feasibility study</a>,
+      302 in the <a href="${relayPath()}">relay study</a> and 263 in the
+      <a href="${accessPath()}">verifier replay study</a>.</p>
+    <p>Using only the public statement and certificate, Lean and Rust agreed on 5,526 verifier events
+      across eight proofs. Both rejected 128 framing changes. This comparison covers the public transcript.
+      Rust also checked the proof equations.</p>
     <p>${link("rules","M3-07","Honest generation")} still needs a proof that every honest nonce search succeeds.
       ${link("rules","M3-08","Strict extraction")} still needs an argument for certificates that were already public.
       The studies leave both security questions open.</p>
@@ -1097,7 +1102,7 @@ async function copy(event) {
 }
 async function start() {
   [report,progress] = await Promise.all([payload("register"),payload("progress")]);
-  if (![progress.revision,progress.study,progress.relay].every(s=>/^[0-9a-f]{40}$/.test(s))
+  if (![progress.revision,progress.study,progress.relay,progress.access].every(s=>/^[0-9a-f]{40}$/.test(s))
       || Object.keys(progress.requirements).length!==Object.keys(report.packets).length
       || Object.keys(report.packets).some(k=>!Array.isArray(progress.requirements[k])))
     throw Error("Incomplete dependency record.");

@@ -102,7 +102,8 @@ function dependencyMap(key, mode) {
           <a href="#rules/M3-07"><b>M3-07 · Completeness</b><span>Can the honest prover always produce a certificate?</span></a>
           <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>What must the extractor recover when a relay forwards a proof?</span></a>
         </div>
-        <p><a href="${studyPath()}">Feasibility study</a> · <a href="${relayPath()}">Relay study</a></p>
+        <p><a href="${studyPath()}">Feasibility study</a> · <a href="${relayPath()}">Relay study</a> ·
+          <a href="${accessPath()}">Verifier replay</a></p>
         <p class="muted">The proposed protocol awaits adoption. Recursion is excluded.</p>`;
     }
     const id = selected, r = rules[id];
@@ -128,14 +129,24 @@ function dependencyMap(key, mode) {
           <p><strong>Visible proving request.</strong> If the extractor can see Alice’s signed batch, Lean shows it can
             check and save it for exact copies. We must account for that work and storage.</p>
           <p><strong>Only public bytes.</strong> If the extractor starts with just the statement and proof,
-            it can read the roster. How to recover valid signatures remains open.</p>
-          <details class="relay-test"><summary>What the 1,024-signer test showed</summary>
+            it can read the roster. Replaying the verifier adds no private information.
+            How to obtain valid signatures remains open.</p>
+          <details class="view-test"><summary>Would a verifier log help?</summary>
+            <p>A log can save computation. Lean proves that one read of the public bytes is enough to
+              reproduce every answer a program gets from repeated reads of those bytes and an accurate
+              verifier log. The cost of replay and storage still counts.</p>
+            <p>Lean and Rust matched 5,526 verifier events across eight proofs using only public files.
+              Each full vote had 814 events. These show what the verifier saw. They leave Alice’s
+              earlier proving activity unobserved.</p>
+            <p><a href="${accessPath()}">Read the verifier replay study</a></p>
+          </details>
+          <details class="relay-test"><summary>How did we check the signed batch?</summary>
             <p>Lean read the roster from the proposed proof and used separately supplied signatures to reproduce
               the signed batch byte for byte on two full votes. Bob and the verifier need no signatures.</p>
             <p>Lean and Rust also agreed on 152 checks across eight examples, including changed bytes,
               missing records and repeated copies.</p>
-          </details>
-          <p><a href="${relayPath()}">Read the relay study and Lean statements</a></p>`}
+            <p><a href="${relayPath()}">Read the relay study and Lean statements</a></p>
+          </details>`}
         <h3>Still to prove</h3><p>${references(r,"remaining")}</p>
         <p><a href="${designPath("protocol/REVIEW.md")+"#L"+r.line}">Full decision record ↗</a></p>
         <p>Related questions · ${joinWords(r.related.map(x=>link("question",x)))}</p>`}

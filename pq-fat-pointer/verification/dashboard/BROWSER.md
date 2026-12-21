@@ -3,7 +3,7 @@
 The [review overview](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/) distinguishes three questions. What has the project owner agreed to require? What has Lean proved? Which statements and assumptions have designated reviewers checked?
 
 * The [eight M2 decisions](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#decision) reflect the [accepted scope](../profiles/SUITES.md). The original recommendations and downloadable manual remain available as historical review material.
-* The [nine M3 requirements](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules) follow the [protocol record](../protocol/REVIEW.md). Their arrows suggest an order of review. The details link to the Lean sources, open obligations and relevant M2 questions. All nine requirements were agreed. Their formal audits remain pending. [Completeness](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/M3-07) and [extraction on copies](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/M3-08) remain open. The [feasibility study](../protocol/feasibility/README.md) covers the nonce search and sampling. The [relay study](../protocol/relay/README.md) distinguishes visible proving requests from pre-existing public certificates. Keep 17-bit grinding and strict extraction. Adoption is open.
+* The [nine M3 requirements](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules) follow the [protocol record](../protocol/REVIEW.md). Their arrows suggest an order of review. The details link to the Lean sources, open obligations and relevant M2 questions. All nine requirements were agreed. Their formal audits remain pending. [Completeness](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/M3-07) and [extraction on copies](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/M3-08) remain open. The [feasibility study](../protocol/feasibility/README.md) covers the nonce search and sampling. The [relay study](../protocol/relay/README.md) distinguishes visible proving requests from pre-existing public certificates. The [verifier replay study](../protocol/public-access/README.md) shows how one public read can reproduce the answers with explicit replay costs. Keep 17-bit grinding and strict extraction. Adoption is open.
 * The [M2 Lean graph](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/lean) includes all 58 questions. The original formal statuses are 22 proved, 16 conditional, nine definitions and 11 open. All 58 human audits remain pending. Only a designated reviewer can approve a declaration. Recursion is excluded.
 
 ## What a Lean arrow means
@@ -22,17 +22,17 @@ output=$(mktemp -d)
 python3 -B -m unittest dashboard.test_render dashboard.test_progress
 python3 -B -m dashboard.progress "$m2" --out "$output/verification"
 python3 -B -m dashboard.checksums "$output/verification" \
-    --expect 15534e0e8ff5ac30260b0d3f422b2e648ad88c5c8f5fed811106957887cf7acc
+    --expect d9d66b698513c553b951b70c3b0f52bb1aeab089c1498c32818b79d3ad237963
 ```
 
-The generator checks the input against the original [M2 release digests](../RESULTS.md#reproduction-record) before copying any files. It verifies that the register matches this checkout, the pinned design records match the summaries and the source references resolve. It changes the page, stylesheet and navigation script and adds the graph, its data file and the original checksums. All other artifacts, including 5,844 Lean terms, the signed examples table, all worksheets, their ZIP and the manual, must be identical. The refreshed checksum covers both the old evidence and the new interface. This is a presentation check. The [protocol replay](../protocol/README.md), [feasibility replay](../protocol/feasibility/README.md) and [relay replay](../protocol/relay/README.md) have their own instructions.
+The generator checks the input against the original [M2 release digests](../RESULTS.md#reproduction-record) before copying any files. It verifies that the register matches this checkout, the pinned design records match the summaries and the source references resolve. It changes the page, stylesheet and navigation script and adds the graph, its data file and the original checksums. All other artifacts, including 5,844 Lean terms, the signed examples table, all worksheets, their ZIP and the manual, must be identical. The refreshed checksum covers both the old evidence and the new interface. This is a presentation check. The [protocol replay](../protocol/README.md), [feasibility replay](../protocol/feasibility/README.md), [relay study](../protocol/relay/README.md) and [public verifier comparison](../protocol/public-access/README.md) have their own instructions.
 
 | File | SHA-256 |
 | --- | --- |
 | Original `m2-checksums.txt` | `c80d6aba6fa522a11b982bc52aa2315448837f245e3ec3ac3d5cc96db713765c` |
 | Unchanged `register.json` | `e74b6ed06ff8f18f46273df35bd80bc0bc0390cb3d136442698b524a905a6249` |
-| Added `progress.json` | `df5148c10bdecbc6e2c7bac1dea0cdc2df0c4213ea3d40a2ec85a4e07b78095c` |
-| Current `checksums.txt` | `15534e0e8ff5ac30260b0d3f422b2e648ad88c5c8f5fed811106957887cf7acc` |
+| Added `progress.json` | `dd0622d77a0a341340f3b1dea6560b73867dd6ae288abdc5ff504c8add739f63` |
+| Current `checksums.txt` | `d9d66b698513c553b951b70c3b0f52bb1aeab089c1498c32818b79d3ad237963` |
 
 The browser tests require `playwright-core` and compatible Chromium and Firefox installations. Use `CHROMIUM_BIN` and `FIREFOX_BIN` to specify executable paths if needed.
 
@@ -41,4 +41,4 @@ node dashboard/browser-test.cjs "$output/verification"
 REVIEW_BROWSER=firefox node dashboard/browser-test.cjs "$output/verification"
 ```
 
-Both browsers passed on 21 December. The tests cover every graph entry, the relay example, the grinding decision, direct links, reset, evidence links, declaration paths, mismatched cached files, all 389 example cases and the manual. They include 1,380, 810, 650, 390 and 320 pixel viewports.
+Both browsers passed on 21 December. The tests cover every graph entry, both parts of the relay example, the grinding decision, direct links, reset, evidence links, declaration paths, mismatched cached files, all 389 example cases and the manual. They include 1,380, 810, 650, 390 and 320 pixel viewports.

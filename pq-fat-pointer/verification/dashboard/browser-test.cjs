@@ -143,6 +143,15 @@ const server = http.createServer((req,res) => {
               assert.ok(text.includes(phrase));
             assert.equal(await page.locator('.inspection a[href$="protocol/relay"]').getAttribute("href"),
               "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay");
+            const replay=page.locator(".view-test");
+            await replay.locator("summary").click();
+            const replayText=await replay.innerText();
+            for (const phrase of ["one read of the public bytes","cost of replay and storage","5,526 verifier events",
+                "only public files","814 events"]) assert.ok(replayText.includes(phrase),phrase);
+            assert.equal(await replay.locator("a").getAttribute("href"),
+              "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.access+"/pq-fat-pointer/verification/protocol/public-access");
+            await width("M3-08 replay");
+            await replay.locator("summary").click();
             const example=page.locator(".relay-test");
             await example.locator("summary").click();
             assert.match(await example.innerText(),/separately supplied signatures/);

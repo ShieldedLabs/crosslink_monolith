@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import csv
 import json
 from pathlib import Path
 import tempfile
@@ -110,6 +111,28 @@ class DesignRecord(unittest.TestCase):
             with patch.dict(progress.PINS, {path: "0" * 64}):
                 with self.assertRaisesRegex(ValueError, "pinned"):
                     progress.records(self.report, self.data)
+
+    def test_public_verifier_evidence(self):
+        result = progress.records(self.report, self.data)
+        self.assertRegex(result["access"], r"^[0-9a-f]{40}$")
+        self.assertNotIn(result["access"], [result[x] for x in ("study", "revision", "relay")])
+        for name in ("README.md", "source.sha256", "replay.txt", "events.tsv", "declarations.txt"):
+            path = "protocol/public-access/" + name
+            self.assertIn(path, progress.PINS)
+            with patch.dict(progress.PINS, {path: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    progress.records(self.report, self.data)
+        study = progress.V / "protocol/public-access"
+        with (study / "events.tsv").open() as data:
+            rows = list(csv.DictReader(data, delimiter="\t"))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(sum(int(r["events"]) for r in rows), 5526)
+        self.assertEqual(sum(int(r["framing_checks"]) for r in rows), 128)
+        self.assertEqual([int(r["events"]) for r in rows if r["signers"] == "1024"], [814, 814])
+        declarations = (study / "declarations.txt").read_text().splitlines()
+        self.assertEqual(sum(int(line.split()[2]) for line in declarations
+                             if line.startswith(("FlatAccess", "FlatPublicView ", "FlatSingleRead "))
+                             and line.endswith(" declarations")), 263)
 
     def test_changed_decision_fails_closed(self):
         with patch.dict(progress.PINS, {"protocol/REVIEW.md": "0" * 64}):

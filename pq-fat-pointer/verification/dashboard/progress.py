@@ -16,7 +16,13 @@ V = HERE.parent
 DECISION_REV = "030984a6e4af58c0378c66618de7de673843c15e"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
+ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 PINS = {
+    "protocol/public-access/README.md": "a6bfddf4aa0c9a62aa5aca63e2802b643cd333c7f697b5e008ddf49536a3f152",
+    "protocol/public-access/source.sha256": "a82b856babc338b9a1b717676c27f100c64d40811dd97594306b3054fb8a2491",
+    "protocol/public-access/replay.txt": "2cc92802831a93bb37340f09b44c4435b280df4af5a48545c6875cbf45ea95d6",
+    "protocol/public-access/events.tsv": "7f0ccf5794e8f979371c5217689530cb425421490255f020dcee17d3c618792a",
+    "protocol/public-access/declarations.txt": "c55e27de3712c3bc467366fd56aa060dee0f7b15fb425cc42a8f83976b856ebd",
     "protocol/relay/README.md": "39c6d1beea1be5e59a41585619160d1bfe98eecfd367c95d5f8e9b8321f04e08",
     "protocol/relay/source.sha256": "37a80de09269c5efa5d13144d11bf3a27c02cc9f16d0fa3fd44e474ceb66da05",
     "protocol/relay/replay.txt": "db527d9fc29bd4c99ce9aed40400658d5b294be105c78bde7ede6870f227d109",
@@ -161,7 +167,7 @@ def records(report: dict, data: dict) -> dict:
             "sources": {"evidence": lean_links(evidence), "remaining": lean_links(remaining)},
         }
     return {"revision": DECISION_REV, "study": STUDY_REV, "relay": RELAY_REV,
-            "agreed": agreed,
+            "access": ACCESS_REV, "agreed": agreed,
             "protocol": rules, "notes": NOTES,
             "requirements": graph(packets, data)}
 
