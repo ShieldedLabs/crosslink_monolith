@@ -146,9 +146,15 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let mut args = args.as_slice();
     let mut rate = 1;
+    let mut jobs_at_once = 1usize;
     // Options before the method, in any order.
     loop {
         match args {
+            [flag, value, rest @ ..] if flag == "--jobs" => {
+                jobs_at_once = value.parse::<usize>()?;
+                ensure!((1..=16).contains(&jobs_at_once), "expected 1 to 16 jobs at once");
+                args = rest;
+            }
             [flag, value, rest @ ..] if flag == "--log-inv-rate" => {
                 rate = value.parse::<usize>()?;
                 ensure!(
@@ -176,7 +182,7 @@ fn main() -> Result<()> {
     }
     let [method, mode, file, rest @ ..] = args else {
         bail!(
-            "use [--log-inv-rate N] [--low-memory N] flat prove|prove-many|verify or merge prove|prove-many|verify ..."
+            "use [--log-inv-rate N] [--low-memory N] [--jobs K] flat prove|prove-many|verify or merge prove|prove-many|verify ..."
         )
     };
     if method == "merge" {
@@ -207,13 +213,29 @@ fn main() -> Result<()> {
                 let (jobs, tail) = args[2..].as_chunks::<2>();
                 ensure!(tail.is_empty(), "expected one output path per batch");
                 // Reuse storage only. Each job starts a new transcript and
-                // verifies its proof before writing it.
-                let mut workspace = flat::Workspace::default();
-                for [input, output] in jobs {
-                    let batch: Batch = encoding.deserialize(&fs::read(input)?)?;
-                    let proof = flat::prove_with(&batch, rate, Some(&mut workspace))?;
-                    fs::File::create_new(output)?.write_all(&proof)?;
-                }
+                // verifies its proof before writing it. With `--jobs K`, K
+                // proofs are in flight on the process's shared pools, each
+                // with its own storage: one proof leaves cores, the GPU and
+                // the matrix unit idle in turn, which the others fill.
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let outcome: Vec<Result<()>> = std::thread::scope(|scope| {
+                    let workers: Vec<_> = (0..jobs_at_once.min(jobs.len()))
+                        .map(|_| {
+                            scope.spawn(|| -> Result<()> {
+                                let mut workspace = flat::Workspace::default();
+                                loop {
+                                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    let Some([input, output]) = jobs.get(i) else { return Ok(()) };
+                                    let batch: Batch = encoding.deserialize(&fs::read(input)?)?;
+                                    let proof = flat::prove_with(&batch, rate, Some(&mut workspace))?;
+                                    fs::File::create_new(output)?.write_all(&proof)?;
+                                }
+                            })
+                        })
+                        .collect();
+                    workers.into_iter().map(|w| w.join().expect("a prover thread finished")).collect()
+                });
+                outcome.into_iter().collect::<Result<()>>()?;
             }
             ("verify", [path]) => {
                 let st: Statement = encoding.deserialize(&fs::read(file)?)?;

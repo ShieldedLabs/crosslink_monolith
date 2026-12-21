@@ -199,12 +199,41 @@ sub-block materialised at once, 1.6 GiB).
 The trade does not run far the other way. Tier 0 already stores every
 intermediate, and a proof's time is arithmetic at the hardware's rates
 (the NTT's carry-less products, the sumcheck's field products, the matrix
-unit), not memory. Two things buy time with memory: a process that proves
-repeatedly keeps its pages and GPU mappings, 0.540 s warm against 0.586 s
-fresh; and proving several votes at once uses the cores, the GPU and the
-matrix unit the single proof leaves idle, two concurrent proofs taking
-1.07 s against 1.21 s one after the other and three 1.57 s against 1.81 s,
-at 4.4 GiB each. Within one proof there is nothing left to store.
+unit), not memory. What buys time with memory is keeping the process: see
+the next section.
+
+### Throughput
+
+A proof is 6.6 CPU seconds of user time in a warm process, and keeps about
+13 of the 16 cores busy on average over its stages (the commit 12, the
+sumcheck 15, the opening 9). With the four efficiency cores worth about a
+third of a performance core each, that is close to the machine's rate for
+this work, so throughput follows the CPU seconds, and proving several
+votes at once fills only the gaps. `flat prove-many --jobs K` runs K
+proofs in flight on the process's shared pools, each with its own
+storage (K times a tier's memory), and writes the same bytes:
+
+| Six 1,024-signature proofs | Per proof | Proofs per second | CPU user seconds |
+| --- | ---: | ---: | ---: |
+| Fresh processes, one after the other | 0.630 s | 1.59 | 7.8 each |
+| One process, `prove-many` | 0.532 s | 1.88 | 39.7 |
+| One process, `--jobs 2` | 0.517 s | 1.93 | 40.2 |
+| One process, `--jobs 3` | 0.526 s | 1.90 | 40.9 |
+| Two processes at once, 12 threads each | 0.515 s | 1.94 | |
+| Four processes at once, 4 threads each | 0.511 s | 1.96 | |
+
+The warm process is the larger gain: its pages and GPU mappings stay, and
+it skips the 0.7 s of page faults a fresh proof pays. Concurrency adds a
+few percent by filling the opening's idle cores and the GPU's and matrix
+unit's idle time, and more jobs than two cost contention. Two things did
+not help: a permit count that lets only 8, 6 or 4 threads issue to the
+matrix unit at once, the rest sleeping (CPU rose from 40.7 to 43.6 user
+seconds and throughput fell, so a thread issuing `BMOPA` holds its core
+for the kernel's whole duration whatever the queue), and the byte
+histograms in place of the unit (8.2 CPU seconds a proof against 6.6).
+Lower CPU seconds come from the same places as lower latency: the NTT at
+the `PMULL` rate, the field products of rounds 4 to 6, and round 7's
+tables.
 
 ### Reproduce
 
@@ -219,7 +248,7 @@ echo "$out/results"
 
 `CROSSLINK_NO_GPU=1` selects the CPU builder and `CROSSLINK_NO_SME=1` the
 byte histograms in the same binary, `--low-memory 1` or `2` the memory
-tiers above; `CROSSLINK_STAGE_RUSAGE=1`,
+tiers above, `--jobs K` several proofs in flight in `prove-many`; `CROSSLINK_STAGE_RUSAGE=1`,
 `CROSSLINK_SPANS=1` (`2` for every span in order) and `CROSSLINK_GPU_TRACE=1`
 print the stage, span and GPU timings used above. The raw CSV files of the
 two harness runs are in [measurements/m4max/](measurements/m4max/).
