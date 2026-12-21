@@ -19,6 +19,27 @@ intermediate digests. Zero knowledge is outside the design.
 
 ## Recursive BLAKE3 authentication in v3
 
+See the [recursive proof map](../verification/recursion/README.md) and
+[review questions REC-01 through REC-14](../verification/recursion/REVIEW.md).
+The model covers one parent over flat children. Its
+[ordered forest theorem](../verification/recursion/RecContract.lean)
+relates all deferred checks to directly checked openings before proof
+compression. The [suffix construction](../verification/recursion/RecSuffix.lean)
+uses those openings to reconstruct bytes. The [relay serializer](../verification/recursion/RecRelay.lean)
+uses one supplied assignment to build every child file in the stated order.
+The [proposed rule for prior issuance](../verification/recursion/RecCredit.lean)
+makes the receipt and verification requirements explicit for a single
+outcome of the experiment. Extracting the openings, proving native acceptance
+and establishing the joint experiment are separate obligations.
+
+For the interactive link check, the
+[conditional bound](../verification/recursion/RecDestinations.lean)
+counts final-claim coincidences for a fixed trace and witness, independent
+uniform field challenges and the specified physical binding. It assumes
+correct terminal evaluation. The fraction is at most `55 / 2^192` for up
+to 18 rounds. The commitment, Fiat–Shamir transcript and classical and
+quantum composition arguments remain open.
+
 The [current parent](../engine/MERGE.md) proves a set of opening equations
 and replays public reductions. [MergeAuth.lean](MergeAuth.lean) establishes
 the following deterministic properties.

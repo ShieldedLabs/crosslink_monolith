@@ -1,0 +1,89 @@
+Recursive v3 verification · 21 December 2026
+One parent over flat BLINCS-128 children. Human review pending.
+Engineering evidence only. The deployment has no end-to-end security proof.
+
+Source and tools
+  Repository branch zkpsigs. Engine sources as at 32b1b07a.
+  The authoritative file digests are inputs.sha256 and source.sha256.
+  Pinned leanVM 029b584a0d74aa62dd1868b7aabda2a5ed406f16 with the engine patches.
+  Clean f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f
+  Leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+  Lean 4.35.0, x86_64-unknown-linux-gnu, eb6cafb7290e8bd5f2937522d8d804f58f02bafc
+  rustc 1.99.1 (58cf8f9c3 2026-10-13), cargo 1.99.1 (5f94df478 2026-08-27)
+  Extraction rustc 1.100.0-nightly (923c95cdf 2026-09-16)
+  Aeneas nightly-2026.11.09-5a392f4, Charon 454586e9b770231e66d2062993e632dfc06463e2
+  Translation evidence SHA-256 bd85eccc33e4a4e1a8731d45f054301895118c4545aa514e37b6a1d2115d4ce2
+
+Lean scope and audit
+  Leap checked the recursive model, test adapter, translated Rust fragment,
+  host lemmas and both audits in development. The stock builds used separate
+  projects, clean output directories and the external pinned dependencies.
+  Both stock declaration printouts matched the normalized Leap output.
+  Official leanchecker --fresh passed for RecAudit and HostAudit.
+  All 69 local modules in the circuit build and all 3 in the host build
+  matched the sources in the manifests. Neither used Leap artifacts.
+  RecAudit covers 22 recursive proof modules and four reused modules.
+  It checked 1,635 definitions, proofs and opaque declarations including
+  generated helpers. Of these, 1,294 come from the recursive modules.
+  HostAudit checked 113 declarations including 20 shared layout declarations.
+  The axiom whitelist is propext, Classical.choice and Quot.sound.
+  Neither the test adapter nor test fixtures are imported by the proofs.
+  No unresolved Leap and stock Lean compatibility difference was found.
+  The initial scratch setup encountered a loop in a temporary dependency
+  symlink. The script now creates a single link in a new directory.
+  A superseded run lacked a usable replay log and is excluded.
+  A development printout accidentally displayed Alternative.failure
+  for REC-07. The theorem RecursiveV3.failure itself was checked. Both
+  audits now use fully qualified names, and a separate check requires the
+  right name in the right group of declarations.
+
+Rust and independent agreement
+  Release profile, LTO off, eight codegen units, four Rayon threads,
+  native CPU target, GPU disabled. These runs are correctness tests.
+  8 recursion unit tests, 5 merge integration tests including both normally
+  ignored cases, and 1 isolated observation driver passed.
+  Fresh CLI processes accepted 10 individual public child proofs and 11
+  parents. Eight invalid uses returned the normal rejection code.
+  1,024 stack shapes and 60 query schedules matched the Lean computations.
+  7 mixed-count parents at profile 1 covered arities 2 through 8.
+  3 further two-child parents covered profiles 2, 3 and 4.
+  1 parent combined two distinct 1,024-signer votes at profile 1, using a
+  tracked child and another freshly signed and proved by the fixture.
+  The full child files were 445,680 and 446,640 bytes. Both public prefixes
+  were 145,504 bytes. The parent was 515,002 bytes including a 223,784-byte
+  packed body. Its authentication forest had 15,016 active calls.
+  All 174 tree segments across the merges matched the offset, row length
+  and equation count selected by Rust.
+  42 child trees plus 44 parent body trees contained 5,520 sampled queries
+  with 7 repeated positions within trees. Lean recomputed 90,735 BLAKE3
+  calls and checked the modeled fixed and copied columns, projections,
+  links, omitted words and roots.
+  Lean reconstructed the 10 complete child files and 11 packed bodies from
+  observed openings, matching every byte and prefix boundary.
+  The ordered serializer used the same opening assignment for each
+  parent and matched all 43 child positions, with no deduplication.
+  In the full case it rejected a short opening list and an extra job.
+  The altered-counter negative control failed precisely at call 0, column 12.
+  Repeated clean builds gave the same digest over 435 observation files.
+  See cases.sha256 and agreement.txt. No operating system timers are pinned.
+
+Optional REC-06 check, separate from check.sh
+  Repeated the same previously verified A, B, A merge with roster reuse
+  disabled only in a disposable writer. The standard verifier accepted
+  both encodings. Schedule.parse gave equal parts and different seed
+  preimages. See the reproduction commands in README.md.
+  Reference SHA-256 3dc1f085b560876afab9b1d90103254647f219e4d2e1c47fe60eaf07a53a65b0
+  Explicit  SHA-256 6999711767166d33f28b04be991bd4ae8b80cd64beac1c15298a4ce2e79e8577
+
+Trust boundary
+  Rust supplies query data, roots, expected values and projection coefficients
+  for the comparison. It computes the transcript and verifies the packed
+  proof. This test does not implement independent Fiat–Shamir derivation.
+  Source selection and translation are trusted for the Aeneas arithmetic
+  fragment. No complete Rust verifier or compiled binary is verified here.
+  The interactive bound requires fixed inputs, physical binding, uniform
+  challenges and correct terminal evaluation. It is a local calculation.
+  REC-03 and REC-04 define a proposed deterministic accounting test.
+  It takes an already supplied result and independently justified history.
+  No honest generation, extractor, prior issuance, adaptive, classical or
+  quantum end-to-end security claim follows from these checks.

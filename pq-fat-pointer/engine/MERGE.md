@@ -106,5 +106,10 @@ from untrusted bytes.
    proof verifier executes inside the parent circuit.
 
 [MergeAuth.lean](../formal/MergeAuth.lean) proves deterministic identities
-for the path, prefix, encoding and row split. See [security scope](../formal/SECURITY.md)
-for the assumptions and the missing end-to-end result.
+for the path, prefix, encoding and row split. The [recursive verification
+guide](../verification/recursion/README.md) connects these lemmas to an
+ordered forest, an independent Lean envelope reader, reconstruction of
+standalone opening bytes and a conditional interactive link bound.
+See the [review queue](../verification/recursion/REVIEW.md) and
+[security scope](../formal/SECURITY.md) for the assumptions and the
+missing end-to-end result.

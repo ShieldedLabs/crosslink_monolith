@@ -15,15 +15,17 @@ mkdir -- "$1"
 work=$(realpath "$1")
 if [[ $kind == model ]]; then
   deps=$root/formal
-  modules=(RecFrame RecReference RecSchedule RecSparse RecCircuit RecWalk RecContract RecCapacity RecBundle)
-  target=RecBundle
+  modules=(RecFrame RecReference RecSchedule RecSparse RecCircuit RecWalk RecContract RecCapacity RecBundle
+    RecLayout RecWires RecTokens RecOpenings RecSuffix RecPacked RecSegments RecBatching
+    RecLinks RecSoundness RecDestinations RecRelay RecCredit)
+  targets=(RecDestinations RecCredit)
   audit=RecAudit
   sources=("$deps"/*.lean)
   for name in "${modules[@]}" "$audit"; do sources+=("$here/$name.lean"); done
 else
   deps=$root/verification/rust/proofs
   modules=(RecLayout Geometry HostProof)
-  target=HostProof
+  targets=(HostProof)
   audit=HostAudit
   sources=("$here/RecLayout.lean" "$here/host"/{Geometry,HostProof,HostAudit}.lean)
 fi
@@ -47,15 +49,16 @@ for name in "${modules[@]}"; do
   printf '\n[[lean_lib]]\nname = "%s"\n' "$name" >> lakefile.toml
 done
 if [[ "$mode" == leap ]]; then
-  leap build --offline -j4 "$target"
+  leap build --offline -j4 "${targets[@]}"
   exec leap --offline lean "$audit.lean"
 fi
 "$bin/lean" --version
 test ! -e .lake/build
-"$bin/lake" --no-cache build "$target" | tee "$work/build.log"
+"$bin/lake" --no-cache build "${targets[@]}" | tee "$work/build.log"
 "$bin/lake" env printenv LEAN_PATH > "$work/lean.path"
 mkdir "$work/audit"
-export LEAN_PATH="$work/audit:$(cat "$work/lean.path")"
+export LEAN_PATH
+LEAN_PATH="$work/audit:$(cat "$work/lean.path")"
 [[ $LEAN_PATH != *"/.lake/leap/"* && ! -e .lake/leap ]]
 for name in "${modules[@]}"; do
   test -s ".lake/build/lib/lean/$name.olean"

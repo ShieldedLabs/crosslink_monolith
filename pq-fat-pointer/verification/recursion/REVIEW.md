@@ -1,10 +1,22 @@
 # Recursive BLINCS proofs · Human review
 
-**Start with REC-01 through REC-05.** Reply with an ID and your decision, or ask for a walkthrough. Every recommendation below is provisional. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
+**Seven owner decisions and seven technical questions are pending. Start with REC-01 through REC-05.** Reply with an ID and your decision, or ask for a walkthrough. Every recommendation below is provisional. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
 
 A relay can combine two public flat proofs without ever receiving a signature. The parent verifier receives the ordered public statements and the parent bytes. It checks part of each child directly. The parent circuit must cover **every** opening and row check left out of that direct check.
 
 ## Decisions for the owner
+
+The links below open the corresponding declarations from the official Lean build. Approval of a requirement says what future proofs must establish. It never approves a proof or a security parameter by itself.
+
+| ID | Suggested decision |
+| --- | --- |
+| [REC-01](declarations.txt#L27) | Require a separate valid vote and strict quorum at each position. |
+| [REC-02](declarations.txt#L48) | Verify one layer of two to eight flat children with compatible dimensions. |
+| [REC-03](declarations.txt#L77) | Extract complete child certificates from the relay and account for signature knowledge at the child boundary. |
+| [REC-04](declarations.txt#L177) | Credit exact, previously issued bytes only, with evidence at the right layer. |
+| [REC-05](declarations.txt#L295) | Retain perfect completeness, including grinding and capacity limits. |
+| [REC-06](declarations.txt#L319) | Allow either explicit repetition or a reference to the first roster. Bind the actual encoding. |
+| [REC-07](declarations.txt#L349) | Carry forward the separate classical and quantum goals and the two-verifier requirement. |
 
 ### REC-01 · What does a parent certify? · Pending
 
@@ -14,9 +26,9 @@ Should a successful merge mean that **every** vote in the supplied order has its
 
 ### REC-02 · Which recursion do we support? · Pending
 
-Should we verify the current single layer of two to eight flat children, including mixed signer counts when the stack dimensions match?
+Should we verify the current single layer of two to eight flat children, including different signer counts when both children fit the same proof layout?
 
-**Recommend yes.** Start with the two-child example and quantify the result over all supported arities. Use one caller-selected profile throughout, the same stack dimension and each child’s actual lane count. The current engine does not take another parent as a child. Unbounded trees and the old zkDSL guest require separate specifications.
+**Recommend yes.** Start with the two-child example and quantify the result over all supported arities. Use one caller-selected profile throughout. All children must use the same stack dimension, which fixes the number of verification rounds. The number of active lanes may differ. The tests combine four and six signers in this way. The current engine does not take another parent as a child. Unbounded trees and the old zkDSL guest require separate specifications.
 
 ### REC-03 · What must an aggregator know? · Pending
 
@@ -24,11 +36,15 @@ Suppose a relay downloads two honestly published flat proofs and makes a new par
 
 **Recommend the latter.** Require an ordered, complete flat certificate for each child under the same configuration, tied to the public reduction in this parent. Require a separate composition argument to reach the underlying signature witnesses or a qualifying earlier honest issuance for each child. Keep the [flat M3-08 rule](../protocol/issued-only/README.md) intact. A mathematical existence proof alone does not supply an efficient extractor. No signature recovery from public bytes is promised.
 
+**What we have proved.** Given one set of satisfying private openings in order, [the Lean serializer](RecRelay.lean) rebuilds the corresponding files. It checks the number of jobs and openings and uses each child’s own prefix. Proving acceptance by the deployed verifier still requires [`Packed.NativeBridge`](RecPacked.lean) and the native schedule and size properties. A relay that can successfully prove a parent has yet to be shown to admit an efficient extractor for those openings.
+
 ### REC-04 · When may a previous proof be credited? · Pending
 
 Should the exception for a previously issued parent require the exact configuration, ordered statements **and** proof bytes, with independent evidence of earlier honest issuance?
 
-**Recommend yes.** Always run the verifier. A different parent built from published children is a new parent. An exact previously issued child can receive credit only at the child boundary. A re-encoding, a reordered list, or an unknown origin receives no automatic credit. A public history is a security experiment input, never a verifier shortcut.
+**Recommend yes.** Always run the verifier. A different parent built from published children is a new parent. An exact previously issued child can receive credit only at the child boundary. A re-encoding, a reordered list, or an unknown origin receives no automatic credit. The verifier has no history input.
+
+**What the proposal means in Lean.** In [the candidate accounting rule](RecCredit.lean), `without_result` still requires verification even if a parent is an exact copy. `children_only` says that no number of child receipts justifies skipping parent extraction. `new_child` requires a valid roster and signatures for the child at that position if there is no exact earlier receipt for it. Establishing the origin of those receipts and providing the extraction procedure are separate tasks. This proposed rule does not change v3 verification.
 
 ### REC-05 · What counts as an honest failure? · Pending
 
@@ -40,13 +56,25 @@ Should we retain perfect completeness for every supported merge of honest childr
 
 If the second roster is identical to the first, should the verifier accept both explicitly repeating it and reusing the first roster?
 
-**Recommend yes for v3.** The writer prefers reuse. Require one interpretation of each accepted byte string, compare lengths, reconstruct the exact first roster and recheck it against the child statement. Bind the original flag and transmitted bytes into the parent transcript. The two encodings are different submissions for REC-04. Requiring a unique representation of every semantic claim would change the acceptance policy.
+**Recommend yes for v3.** The writer prefers reuse. Require one interpretation of each accepted byte string, compare lengths, reconstruct the exact first roster and recheck it against the child statement. Bind the original flag and transmitted bytes into the parent transcript. The two encodings are different submissions for REC-04. Requiring a unique representation of every semantic claim would change the acceptance policy. In a [three-child test](README.md#checking-both-roster-encodings), the unchanged Rust verifier accepted both encodings and the Lean reader restored the same children.
 
 ### REC-07 · Which security and implementation claims are required? · Pending
 
-Should the parent inherit the flat classical and quantum targets and require both an independent Lean verifier and a corresponding portable Rust verifier?
+Should the parent inherit the [flat classical and quantum targets](../profiles/SUITES.md#agreed-security-requirements) and require both an independent Lean verifier and a corresponding portable Rust verifier?
 
-**Recommend yes.** Account for the parent, all children, prior proofs and adaptive reuse together. Keep the budget and assumptions explicit. Require correspondence on malformed inputs as well as valid ones. Keep the security argument, kernel proofs, Charon/Aeneas translation, native tests and accelerated code audits separate. No zero-knowledge claim.
+**Recommend yes.** Account for the parent, all children, prior proofs and adaptive reuse together. Keep the budget and assumptions explicit. The long-term 160-bit system target is a goal. The executable BLINCS-128 profile has no certified security level. Require correspondence on malformed inputs as well as valid ones. Keep the security argument, kernel proofs, Charon/Aeneas translation, native tests and accelerated code audits separate. No zero-knowledge claim.
+
+## Examples to test the proposed decisions
+
+| Scenario | Recommended result |
+| --- | --- |
+| A and B certify different heights and each has a strict quorum. | The merge checks A and B separately. Consensus decides which heights it wants. |
+| A has 80% stake and B has exactly two thirds. | Reject. A cannot compensate for B. |
+| An aggregator repeats A in both positions. | The proof can certify two occurrences of A. It contributes no additional stake or distinct vote. |
+| A relay downloads two full child proofs, then creates a new parent. | Verify the parent and require extraction at the parent boundary. Earlier honest issuance of each exact child can be credited separately if evidenced. |
+| A party copies an earlier parent and can demonstrate its honest issuance. | Verify as usual. Only the security experiment may credit the prior issuance. |
+| The repeated roster is encoded differently. | A valid new proof may verify. Prior credit for the old encoding does not carry over. |
+| A verifier receives only parent bytes and public statements. | It should verify the parent. It has no obligation to reconstruct the child proofs or signatures. |
 
 ## Technical audit queue
 
@@ -54,13 +82,13 @@ Each item needs a reviewer to check that the formal statement says what the impl
 
 | ID | Question for review | Where to start | Status |
 | --- | --- | --- | --- |
-| REC-08 | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
-| REC-09 | Does the native child walk emit one obligation per level, using the same challenges, roots, sampled positions and public continuation as standalone verification? Can a deferred check ever count as acceptance on its own? | [WHIR patch](../../engine/blake3-whir.patch) | Pending |
-| REC-10 | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder](../../engine/src/flat/recursion/tree.rs) and [Rust control words](host/declarations.txt) | Pending |
-| REC-11 | Do the row equations use the exact words hashed for the same child and level? Does a repeated query keep every coefficient and every final equality? | [Row split](../../formal/MergeAuth.lean) | Pending |
-| REC-12 | Are all children’s equations enforced on one committed trace, with correct offsets and no cross-tree aliasing? Which argument justifies replacing all those equations with a random weighted check? | [Forest and link checks](../../engine/src/flat/recursion/tree.rs) | Pending |
-| REC-13 | Can satisfying openings be serialized into actual standalone proof bytes within the flat cap, and can an honest prover construct the parent within its own limits? | [Parent writer and verifier](../../engine/src/flat/recursion.rs) | Pending |
-| REC-14 | Which steps are proved about live Rust, which are about a model, and which still rely on a cryptographic assumption or testing? Can the official Lean kernel reproduce every claimed result without Leap artifacts? | [Rust projection](host/README.md) and [flat trust boundary](../rust/README.md#scope-and-trust-assumptions) | Pending |
+| [REC-08](declarations.txt#L365) | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
+| [REC-09](declarations.txt#L398) | Does the native child walk emit one obligation per level, using the same challenges, roots, sampled positions and public continuation as standalone verification? Can a deferred check ever count as acceptance on its own? | [WHIR patch](../../engine/blake3-whir.patch) | Pending |
+| [REC-10](declarations.txt#L418) | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder](../../engine/src/flat/recursion/tree.rs) and [Rust control words](host/declarations.txt) | Pending |
+| [REC-11](declarations.txt#L466) | Do the row equations use the exact words hashed for the same child and level? Does a repeated query keep every coefficient and every final equality? | [Row split](../../formal/MergeAuth.lean) | Pending |
+| [REC-12](declarations.txt#L530) | Are all children’s equations enforced on one committed trace, with correct offsets and no cross-tree aliasing? Which argument justifies replacing all those equations with a random weighted check? | [Forest and link checks](../../engine/src/flat/recursion/tree.rs) | Pending |
+| [REC-13](declarations.txt#L672) | Can satisfying openings be serialized into actual standalone proof bytes within the flat cap, and can an honest prover construct the parent within its own limits? | [Parent writer and verifier](../../engine/src/flat/recursion.rs) | Pending |
+| [REC-14](declarations.txt#L762) | Which steps are proved about live Rust, which are about a model, and which still rely on a cryptographic assumption or testing? Can the official Lean kernel reproduce every claimed result without Leap artifacts? | [Rust projection](host/README.md) and [flat trust boundary](../rust/README.md#scope-and-trust-assumptions) | Pending |
 
 ## Recording a decision
 

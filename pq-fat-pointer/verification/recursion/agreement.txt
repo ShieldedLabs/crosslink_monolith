@@ -1,0 +1,17 @@
+101 truncations, 256 first flags and 7 other envelope cases matched
+1024 signer counts and 60 WHIR schedules matched
+42 trees, 2352 queries, 2349 distinct leaves, 39697 BLAKE3 calls matched
+10 standalone children rebuilt, 1624928 suffix bytes, largest prefix 145504 bytes
+m1x2 matched 2 ordered child files, 8820 calls, 245874 parent bytes
+m1x3 matched 3 ordered child files, 13130 calls, 240623 parent bytes
+m1x4 matched 4 ordered child files, 17640 calls, 274900 parent bytes
+m1x5 matched 5 ordered child files, 21950 calls, 256913 parent bytes
+m1x6 matched 6 ordered child files, 26460 calls, 278910 parent bytes
+m1x7 matched 7 ordered child files, 30770 calls, 301779 parent bytes
+m1x8 matched 8 ordered child files, 35280 calls, 319328 parent bytes
+m2x2 matched 2 ordered child files, 6195 calls, 160378 parent bytes
+m3x2 matched 2 ordered child files, 5136 calls, 132258 parent bytes
+m4x2 matched 2 ordered child files, 4530 calls, 124778 parent bytes
+full matched 2 ordered child files, 15016 calls, 515002 parent bytes
+44 body trees, 3168 queries, 51038 BLAKE3 calls, 2100184 suffix bytes matched
+All 11 recursive v3 cases matched

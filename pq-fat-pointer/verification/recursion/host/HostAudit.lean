@@ -25,27 +25,27 @@ run_cmd do
 open RecursiveV3
 
 #eval "REC-10  Control words in the translated Rust projection"
-#print Layout.flags
-#print Layout.control
-#check Layout.shape
-#check Host.flags
-#check Host.build
-#check Host.shape
-#check Host.control
-#check Host.witness
-#check Host.same_tag
-#check Host.sibling
+#print RecursiveV3.Layout.flags
+#print RecursiveV3.Layout.control
+#check RecursiveV3.Layout.shape
+#check RecursiveV3.Host.flags
+#check RecursiveV3.Host.build
+#check RecursiveV3.Host.shape
+#check RecursiveV3.Host.control
+#check RecursiveV3.Host.witness
+#check RecursiveV3.Host.same_tag
+#check RecursiveV3.Host.sibling
 
 #eval "REC-11  Projection addresses"
-#print Layout.cell
-#check Host.projection
-#check Layout.location
-#check Layout.distinct
+#print RecursiveV3.Layout.cell
+#check RecursiveV3.Host.projection
+#check RecursiveV3.Layout.location
+#check RecursiveV3.Layout.distinct
 
 #eval "REC-14  Aeneas arithmetic scope"
-#print axioms Host.flags
-#print axioms Host.same_tag
-#print axioms Host.build
-#print axioms Host.shape
-#print axioms Host.sibling
-#print axioms Host.projection
+#print axioms RecursiveV3.Host.flags
+#print axioms RecursiveV3.Host.same_tag
+#print axioms RecursiveV3.Host.build
+#print axioms RecursiveV3.Host.shape
+#print axioms RecursiveV3.Host.sibling
+#print axioms RecursiveV3.Host.projection
