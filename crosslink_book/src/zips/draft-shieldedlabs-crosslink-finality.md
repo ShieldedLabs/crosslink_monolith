@@ -165,9 +165,9 @@ is final tells that node it is interested in that transaction. A wallet that ask
 status at a time that correlates with a transaction it made leaks that correlation to the node it
 asks, in the same way that asking for the transaction itself does.
 
-The block commitments field binds the fat pointer. Every full node and every light client that
-checks a block header sees the fat pointer and so the set of signers of the TFC it names; this set
-is already public on the BFT chain.
+The block commitments field binds the fat pointer. A full node sees it in the block; a light client
+sees it when a server supplies it with the header. Both can then see the signers of the TFC it
+names, whose identities are already public on the BFT chain.
 
 A light client's request for a TFC, or for the roster of a BFT height, names a public object of the
 chain and no wallet data; it reveals no more than a request for a block header does, namely that a

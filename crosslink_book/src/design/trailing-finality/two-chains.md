@@ -39,9 +39,9 @@ vote for exactly what it holds. [Activation](activation.md) describes the genesi
 
 ## The fat pointer
 
-A proof-of-work block cites the newest TFC it knows through its fat pointer, a field of the block
-header. The fat pointer holds three things: the hash of the TFC, its BFT height and the round of
-bounded Tendermint that decided it, and the signatures of the finalizers whose precommits decided
+A proof-of-work block cites the newest TFC it knows through its fat pointer, carried outside the
+block header. The fat pointer holds three things: the hash of the TFC, its BFT height and the round
+of bounded Tendermint that decided it, and the signatures of the finalizers whose precommits decided
 it. A TFC with a valid fat pointer and a decided parent is decided, and a block that cites it
 commits the work that follows to that decision.
 
