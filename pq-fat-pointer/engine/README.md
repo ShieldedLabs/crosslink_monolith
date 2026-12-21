@@ -69,7 +69,17 @@ hardware path to the verifier after the BLAKE3 changes. The
 buffer and hashes its leaves on the Apple GPU through the
 [metal crate](metal/src/lib.rs); see [GPU.md](GPU.md).
 [SME.md](SME.md) describes the first sumcheck rounds on the Arm matrix unit, and its kernel's Z3 proof.
-`--low-memory 1` or `2` trades time for memory (4.4, 2.7 or 2.1 GiB for 1,024 signatures), and `prove-many --jobs K` keeps K proofs in flight; ARM64.md has the tables.
+`--low-memory 1` or `2` trades time for memory (4.4, 2.7 or 2.1 GiB for 1,024 signatures); ARM64.md has the tables.
+
+**Run the prover as one long-lived process and prove sequentially.** A
+fresh process pays about 0.1 s of page faults and GPU setup per proof;
+`flat prove-many` (or any host that keeps the process) proves the same
+1,024 signatures in 0.53 s against 0.63 s, with the lowest latency per
+vote and one tier's memory. `prove-many --jobs K` can keep K proofs in
+flight, but it adds only a few percent of throughput, doubles each
+proof's latency and the memory, and is off unless asked for: use it only
+when proofs arrive faster than one every half second and no single one is
+waited on.
 See [ARM64 benchmarks](ARM64.md).
 Rerun `./setup.sh` after updating
 the branch to bring an existing checkout up to date.

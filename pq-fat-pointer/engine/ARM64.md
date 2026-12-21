@@ -235,6 +235,14 @@ Lower CPU seconds come from the same places as lower latency: the NTT at
 the `PMULL` rate, the field products of rounds 4 to 6, and round 7's
 tables.
 
+**Recommendation: one long-lived process, proving sequentially.** That is
+where the gain is (0.532 s against 0.630 s a proof), it keeps the latency
+of each vote at its lowest, and it needs one tier's memory. `--jobs 2`
+adds 3% of throughput for double the memory and about double the latency
+of each proof, so it suits only a host with bursts of independent proofs
+and nobody waiting on one; a finalizer proving its own vote once a height
+is not that.
+
 ### Reproduce
 
 ```sh
