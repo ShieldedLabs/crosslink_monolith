@@ -33,6 +33,8 @@ The [dependency check](dashboard/separation.py) distinguishes the algorithms fro
 
 The [pinned baseline](baseline.toml) preserves the source, measurement profile, proof fixture and the declaration digest of all 39 original Lean modules. Development of the custom prover and its formal specification continues on `zkpsigs`. The [signature suite checks](profiles/SUITES.md#checks) run on that branch.
 
+The [M7 Metal plan](METAL.md) tracks future correspondence of Apple GPU kernels and Rust dispatch with the flat prover’s reference computations. No Metal proof is complete. Hardware execution, CPU fallback and formal evidence are separate.
+
 The published M2 evidence pins an earlier leanVM patch stack. The newer Metal integration on `zkpsigs` changes that stack, so the historical replay rejects the development checkout. To reproduce M2, run the instructions below in a separate clean worktree at the [release commit](https://github.com/ShieldedLabs/crosslink_monolith/tree/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification). From the repository root, run
 
 ```bash
