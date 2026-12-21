@@ -1,5 +1,7 @@
 //! One native BLAKE3 proof over all selected signatures. No CPU trace,
 //! guest proof parsing, child proofs or separate commitment per signer.
+#[cfg(test)]
+mod full;
 mod links;
 mod packing;
 pub use native_blake3::engine::Workspace;
@@ -93,10 +95,13 @@ struct Instance {
 }
 // The same packed compression circuit serves signature and recursive
 // authentication witnesses. Only their public wiring equations differ.
-trait Circuit: Sync {
-    fn active(&self) -> usize;
+trait Circuit: HashLayout {
     fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F>;
     fn verify_links(&self, t: &mut Transcript<'_>) -> Result<(Vec<F>, F)>;
+}
+
+trait HashLayout: Sync {
+    fn active(&self) -> usize;
     fn log(&self) -> usize {
         engine::call_log(self.active())
     }
@@ -120,10 +125,13 @@ trait Circuit: Sync {
     }
 }
 
-impl Circuit for Instance {
+impl HashLayout for Instance {
     fn active(&self) -> usize {
         self.paths.len() * CALLS
     }
+}
+
+impl Circuit for Instance {
     fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F> {
         links::prove(ps, self, rows, scratch)
     }

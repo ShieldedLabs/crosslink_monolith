@@ -1,0 +1,437 @@
+//! A circuit over leanVM's binary extension field. All nonlinear results
+//! live in the same base-field stack as the BLAKE3 calls. Linear expressions
+//! only need a local tape, which is transposed and discarded at each segment.
+//!
+//! A wire's numeric value is advice. Only constants and public loop bounds
+//! may decide the shape of a circuit. A shape pass needs no private inputs.
+use super::*;
+use std::{
+    cell::RefCell,
+    ops::{Add, Mul},
+    panic::Location,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Count,
+    Witness,
+    Prove,
+    Verify,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Size {
+    pub calls: usize,
+    pub words: usize,
+    pub gates: usize,
+    pub segments: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Data {
+    pub size: Size,
+    pub calls: Vec<Call>,
+    pub words: Vec<F64>,
+    pub uppers: Vec<usize>,
+}
+
+// IDs of auxiliary words are relative to the start of the arithmetic area.
+// IDs for hash words are the physical indices in the first strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Id(u32);
+const INDEX: u32 = (1 << 29) - 1;
+const WIDE: u32 = 1 << 29;
+const KIND: u32 = 3 << 30;
+const AUX: u32 = 1 << 30;
+const HASH: u32 = 2 << 30;
+const LOCAL: u32 = 3 << 30;
+const CONST: Id = Id(0);
+const ONE: Id = Id(1);
+
+impl Id {
+    fn new(kind: u32, pos: usize, wide: bool) -> Self {
+        assert!(pos <= INDEX as usize);
+        Self(kind | if wide { WIDE } else { 0 } | pos as u32)
+    }
+    fn index(self) -> usize {
+        (self.0 & INDEX) as usize
+    }
+    fn wide(self) -> bool {
+        self.0 & WIDE != 0
+    }
+    fn local(self) -> bool {
+        self.0 & KIND == LOCAL
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Linear {
+    Add(Id, Id),
+    Scale(Id, u32),
+    Constant(u32),
+}
+
+#[derive(Default)]
+pub(super) struct Tape {
+    linear: Vec<Linear>,
+    factors: Vec<F>,
+    pub gates: Vec<[Id; 3]>,
+    pub rows: Vec<Triple>,
+}
+
+impl Tape {
+    fn factor(&mut self, k: F) -> u32 {
+        let i = self.factors.len();
+        self.factors.push(k);
+        i.try_into().unwrap()
+    }
+    fn push(&mut self, op: Linear, wide: bool) -> Id {
+        let id = Id::new(LOCAL, self.linear.len(), wide);
+        self.linear.push(op);
+        id
+    }
+    fn id(&mut self, w: W<'_>) -> Id {
+        if w.id != CONST || w.v == F::ZERO {
+            w.id
+        } else if w.v == F::ONE {
+            ONE
+        } else {
+            let k = self.factor(w.v);
+            self.push(Linear::Constant(k), w.wide())
+        }
+    }
+
+    /// Distribute the random terminal gate weights back to stack words.
+    /// The constant contribution moves to the claim in characteristic two.
+    pub fn transpose(&self, dst: &mut Accum, selector: &[F], point: &[F], beta: F, mix: F) {
+        let mut local = vec![F::ZERO; self.linear.len()];
+        let mut bias = F::ZERO;
+        let mut send = |local: &mut [F], id: Id, w: F| {
+            let i = id.index();
+            match id.0 & KIND {
+                LOCAL => local[i] += w,
+                HASH => dst.weights[i] += w,
+                AUX => {
+                    let j = dst.start + i;
+                    dst.weights[j] += w;
+                    if id.wide() {
+                        dst.weights[j + 1] += w * F::Y;
+                        dst.weights[j + 2] += w * F::new(0, 0, 1);
+                    }
+                }
+                _ if id == ONE => bias += w,
+                _ => debug_assert_eq!(id, CONST),
+            }
+        };
+        let sq = beta * beta;
+        for ((&[a, b, c], &e), &rho) in self.gates.iter().zip(point).zip(selector) {
+            let base = mix * e;
+            let wa = base * rho;
+            send(&mut local, a, wa);
+            send(&mut local, b, base * beta);
+            send(&mut local, c, wa * sq);
+        }
+        for (i, &op) in self.linear.iter().enumerate().rev() {
+            let w = local[i];
+            match op {
+                Linear::Add(a, b) => {
+                    send(&mut local, a, w);
+                    send(&mut local, b, w);
+                }
+                Linear::Scale(a, k) => send(&mut local, a, w * self.factors[k as usize]),
+                Linear::Constant(k) => dst.target += w * self.factors[k as usize],
+            }
+        }
+        dst.target += bias;
+    }
+}
+
+pub(super) struct Accum {
+    pub start: usize,
+    pub weights: Vec<F>,
+    pub target: F,
+}
+
+#[derive(Default)]
+struct State {
+    data: Data,
+    tape: Tape,
+    epoch: u32,
+    first: usize,
+    failure: Option<(usize, &'static Location<'static>)>,
+}
+
+pub(super) struct Builder {
+    mode: Mode,
+    state: RefCell<State>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct W<'a> {
+    c: &'a Builder,
+    id: Id,
+    epoch: u32,
+    v: F,
+}
+
+impl Builder {
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            state: RefCell::default(),
+        }
+    }
+    pub fn values(&self) -> bool {
+        matches!(self.mode, Mode::Witness | Mode::Prove)
+    }
+    fn recording(&self) -> bool {
+        matches!(self.mode, Mode::Prove | Mode::Verify)
+    }
+    fn wire(&self, id: Id, v: F) -> W<'_> {
+        W {
+            c: self,
+            id,
+            epoch: if id.local() {
+                self.state.borrow().epoch
+            } else {
+                0
+            },
+            v,
+        }
+    }
+    pub fn k(&self, v: F) -> W<'_> {
+        self.wire(CONST, v)
+    }
+    pub fn num(&self, n: u64) -> W<'_> {
+        self.k(F::new(n, 0, 0))
+    }
+    pub fn zero(&self) -> W<'_> {
+        self.k(F::ZERO)
+    }
+    pub fn one(&self) -> W<'_> {
+        self.k(F::ONE)
+    }
+    fn alloc(&self, v: F, wide: bool) -> W<'_> {
+        let mut s = self.state.borrow_mut();
+        let pos = s.data.size.words;
+        let n = if wide { 3 } else { 1 };
+        s.data.size.words += n;
+        if self.mode == Mode::Witness {
+            s.data
+                .words
+                .extend(v.to_limbs()[..n].iter().copied().map(F64));
+        }
+        self.wire(Id::new(AUX, pos, wide), v)
+    }
+    pub fn word(&self, n: u64) -> W<'_> {
+        self.alloc(F::new(n, 0, 0), false)
+    }
+    pub fn element(&self, v: F) -> W<'_> {
+        self.alloc(v, true)
+    }
+    pub fn bit(&self, bit: bool) -> W<'_> {
+        let w = self.word(bit as u64);
+        self.gate(w, w, w);
+        w
+    }
+    #[track_caller]
+    pub fn gate(&self, a: W<'_>, b: W<'_>, c: W<'_>) {
+        let mut s = self.state.borrow_mut();
+        for w in [a, b, c] {
+            w.check(self, s.epoch);
+        }
+        let n = s.data.size.gates;
+        s.data.size.gates += 1;
+        if self.mode == Mode::Witness && a.v * b.v != c.v && s.failure.is_none() {
+            s.failure = Some((n, Location::caller()));
+        }
+        if self.recording() {
+            let args = [a, b, c].map(|w| s.tape.id(w));
+            s.tape.gates.push(args);
+            if self.mode == Mode::Prove {
+                s.tape.rows.push(Triple {
+                    x: a.v,
+                    y: b.v,
+                    z: c.v,
+                });
+            }
+        }
+    }
+    /// One real compression. Four low output words alias the packed row.
+    /// The four upper words are separately bound at the same random point.
+    pub fn compress<'a>(&'a self, input: [W<'a>; 14]) -> [W<'a>; 8] {
+        let row = self.state.borrow().data.size.calls;
+        let mut call = [0; 36];
+        for (j, w) in input.into_iter().enumerate() {
+            assert!(!w.wide());
+            let lo = w.v.c0;
+            call[2 * j] = lo as u32;
+            call[2 * j + 1] = (lo >> 32) as u32;
+            let slot = self.wire(Id::new(HASH, 64 * row + j, false), w.v);
+            slot.equal(w);
+        }
+        let output = if self.values() {
+            engine::compress_xof(call.first_chunk().unwrap())
+        } else {
+            [0; 16]
+        };
+        call[28..].copy_from_slice(&output[..8]);
+        {
+            let mut s = self.state.borrow_mut();
+            s.data.size.calls += 1;
+            let offset = s.data.size.words;
+            if self.mode == Mode::Witness {
+                s.data.calls.push(call);
+            }
+            if matches!(self.mode, Mode::Witness | Mode::Count) {
+                s.data.uppers.push(offset);
+            }
+        }
+        std::array::from_fn(|i| {
+            let v = u64::from(output[2 * i]) | (u64::from(output[2 * i + 1]) << 32);
+            if i < 4 {
+                self.wire(Id::new(HASH, 64 * row + 14 + i, false), F::new(v, 0, 0))
+            } else {
+                self.word(v)
+            }
+        })
+    }
+
+    pub fn size(&self) -> Size {
+        self.state.borrow().data.size
+    }
+    pub fn take(&self) -> Result<Tape> {
+        let mut s = self.state.borrow_mut();
+        if let Some((gate, at)) = s.failure {
+            anyhow::bail!("unsatisfied parent constraint {gate} at {at}");
+        }
+        let gates = s.data.size.gates - s.first;
+        ensure!(gates > 0, "empty constraint segment");
+        s.epoch += 1;
+        s.data.size.segments += 1;
+        s.first += gates;
+        Ok(std::mem::take(&mut s.tape))
+    }
+    pub fn finish(self) -> Result<Data> {
+        let s = self.state.into_inner();
+        ensure!(
+            s.first == s.data.size.gates && s.failure.is_none(),
+            "unclosed circuit segment"
+        );
+        Ok(s.data)
+    }
+}
+
+impl<'a> W<'a> {
+    fn check(self, c: &Builder, epoch: u32) {
+        assert!(std::ptr::eq(self.c, c), "mixed circuit builders");
+        if self.id.local() {
+            assert_eq!(self.epoch, epoch, "unlatched linear expression");
+        }
+    }
+    fn wide(self) -> bool {
+        if self.id == CONST {
+            self.v.as_base().is_none()
+        } else {
+            self.id.wide()
+        }
+    }
+    pub fn value(self) -> F {
+        self.v
+    }
+    pub fn base(self) -> u64 {
+        assert!(!self.wide());
+        self.v.c0
+    }
+    pub fn builder(self) -> &'a Builder {
+        self.c
+    }
+    #[track_caller]
+    pub fn equal(self, b: Self) {
+        (self + b).is_zero();
+    }
+    #[track_caller]
+    pub fn is_zero(self) {
+        self.c.gate(self.c.zero(), self.c.zero(), self);
+    }
+    #[track_caller]
+    pub fn nonzero(self) {
+        let inv = self.c.alloc(self.v.inv(), self.wide());
+        self.c.gate(self, inv, self.c.one());
+    }
+    /// Materialize a linear expression that crosses a segment boundary.
+    pub fn pin(self) -> Self {
+        if !self.id.local() {
+            return self;
+        }
+        let x = self.c.alloc(self.v, self.wide());
+        x.equal(self);
+        x
+    }
+    pub fn scale(self, k: F) -> Self {
+        if k == F::ZERO {
+            return self.c.zero();
+        }
+        if k == F::ONE {
+            return self;
+        }
+        let v = self.v * k;
+        if self.id == CONST {
+            return self.c.k(v);
+        }
+        let wide = self.wide() || k.as_base().is_none();
+        let id = if self.c.recording() {
+            let mut s = self.c.state.borrow_mut();
+            self.check(self.c, s.epoch);
+            let k = s.tape.factor(k);
+            s.tape.push(Linear::Scale(self.id, k), wide)
+        } else {
+            Id::new(LOCAL, 0, wide)
+        };
+        self.c.wire(id, v)
+    }
+}
+
+impl Add for W<'_> {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        let c = self.c;
+        if self.id == CONST && self.v == F::ZERO {
+            return rhs;
+        }
+        if rhs.id == CONST && rhs.v == F::ZERO {
+            return self;
+        }
+        let v = self.v + rhs.v;
+        if self.id == CONST && rhs.id == CONST {
+            return c.k(v);
+        }
+        let wide = self.wide() || rhs.wide();
+        let id = if c.recording() {
+            let mut s = c.state.borrow_mut();
+            self.check(c, s.epoch);
+            rhs.check(c, s.epoch);
+            let a = s.tape.id(self);
+            let b = s.tape.id(rhs);
+            s.tape.push(Linear::Add(a, b), wide)
+        } else {
+            Id::new(LOCAL, 0, wide)
+        };
+        c.wire(id, v)
+    }
+}
+
+impl Mul for W<'_> {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        if self.id == CONST {
+            return rhs.scale(self.v);
+        }
+        if rhs.id == CONST {
+            return self.scale(rhs.v);
+        }
+        let w = self.c.alloc(self.v * rhs.v, self.wide() || rhs.wide());
+        self.c.gate(self, rhs, w);
+        w
+    }
+}

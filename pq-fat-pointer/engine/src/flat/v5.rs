@@ -199,7 +199,7 @@ impl Kernel for Native {
     }
 }
 
-fn read_equations(ctx: &Instance, tail: &[u8]) -> Result<Read> {
+pub(super) fn read_equations(ctx: &Instance, tail: &[u8]) -> Result<Read> {
     let Opening {
         mut transcript,
         shape,

@@ -1,6 +1,6 @@
 //! The BLAKE3 trace and reduction only. The embedding VM supplies its
 //! transcript, binding of memory claims, commitment and opening.
-pub use super::circuit::{TRIPLES, Triple, wires};
+pub use super::circuit::{TRIPLES, Triple, compress_xof, transpose_with_xof, wires};
 pub use super::sumcheck::{BlockRows, LowMemory, Reduction};
 use super::*;
 pub fn transpose(weights: &[Triple]) -> (Vec<F>, F) {
