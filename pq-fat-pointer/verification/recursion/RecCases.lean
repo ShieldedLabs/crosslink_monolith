@@ -1,5 +1,4 @@
-import RecDestinations
-import RecRelay
+import RecPlaced
 
 /-!
 Agreement tests only. Reads the observations from the Rust fixture driver.
@@ -187,6 +186,10 @@ def checkCall (bs : ByteArray) (row : Nat) (b : Block) : IO Digest := do
   let out := compress b
   ensureCase (digestAt bs i == b.key && messageAt bs (i+32) == b.message &&
     flags == b.control && digestAt bs (i+112) == out) s!"compression row {row}"
+  for h : j in [:18] do
+    let col : FatPointer.Wiring.Col := ⟨j, h.upper⟩
+    ensureCase ((TestField.limb bs (i+8*j)).toNat == Physical.cell b out col)
+      s!"packed column {row} {j}"
   return out
 
 structure TreeCase where
@@ -239,7 +242,7 @@ def checkProjection (c : TreeCase) (paths checks : ByteArray) : IO (List UInt8) 
   return (checks.extract (24*(w+n)) checks.size).toList
 
 def digestWord (d : Digest) (lane : FatPointer.Wiring.Lane) : Nat :=
-  (d[2*lane.val]'(by omega)).toNat + 2^32 * (d[2*lane.val+1]'(by omega)).toNat
+  Physical.pair d lane.val
 
 /-- Interpret all 18 base columns of the recorded call tape using the
 modeled fixed and copy checks. Sources must precede their consumers.

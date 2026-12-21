@@ -10,13 +10,13 @@ The links below open the corresponding declarations from the official Lean build
 
 | ID | Suggested decision |
 | --- | --- |
-| [REC-01](declarations.txt#L27) | Require a separate valid vote and strict quorum at each position. |
-| [REC-02](declarations.txt#L48) | Verify one layer of two to eight flat children with compatible dimensions. |
-| [REC-03](declarations.txt#L77) | Extract complete child certificates from the relay and account for signature knowledge at the child boundary. |
-| [REC-04](declarations.txt#L177) | Credit exact, previously issued bytes only, with evidence at the right layer. |
-| [REC-05](declarations.txt#L295) | Retain perfect completeness, including grinding and capacity limits. |
-| [REC-06](declarations.txt#L319) | Allow either explicit repetition or a reference to the first roster. Bind the actual encoding. |
-| [REC-07](declarations.txt#L349) | Carry forward the separate classical and quantum goals and the two-verifier requirement. |
+| [REC-01](declarations.txt#L29) | Require a separate valid vote and strict quorum at each position. |
+| [REC-02](declarations.txt#L50) | Verify one layer of two to eight flat children with compatible dimensions. |
+| [REC-03](declarations.txt#L79) | Extract complete child certificates from the relay and account for signature knowledge at the child boundary. |
+| [REC-04](declarations.txt#L179) | Credit exact, previously issued bytes only, with evidence at the right layer. |
+| [REC-05](declarations.txt#L297) | Retain perfect completeness, including grinding and capacity limits. |
+| [REC-06](declarations.txt#L321) | Allow either explicit repetition or a reference to the first roster. Bind the actual encoding. |
+| [REC-07](declarations.txt#L351) | Carry forward the separate classical and quantum goals and the two-verifier requirement. |
 
 ### REC-01 · What does a parent certify? · Pending
 
@@ -82,13 +82,13 @@ Each item needs a reviewer to check that the formal statement says what the impl
 
 | ID | Question for review | Where to start | Status |
 | --- | --- | --- | --- |
-| [REC-08](declarations.txt#L365) | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
-| [REC-09](declarations.txt#L398) | Does the native child walk emit one obligation per level, using the same challenges, roots, sampled positions and public continuation as standalone verification? Can a deferred check ever count as acceptance on its own? | [WHIR patch](../../engine/blake3-whir.patch) | Pending |
-| [REC-10](declarations.txt#L418) | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder](../../engine/src/flat/recursion/tree.rs) and [Rust control words](host/declarations.txt) | Pending |
-| [REC-11](declarations.txt#L466) | Do the row equations use the exact words hashed for the same child and level? Does a repeated query keep every coefficient and every final equality? | [Row split](../../formal/MergeAuth.lean) | Pending |
-| [REC-12](declarations.txt#L530) | Are all children’s equations enforced on one committed trace, with correct offsets and no cross-tree aliasing? Which argument justifies replacing all those equations with a random weighted check? | [Forest and link checks](../../engine/src/flat/recursion/tree.rs) | Pending |
-| [REC-13](declarations.txt#L672) | Can satisfying openings be serialized into actual standalone proof bytes within the flat cap, and can an honest prover construct the parent within its own limits? | [Parent writer and verifier](../../engine/src/flat/recursion.rs) | Pending |
-| [REC-14](declarations.txt#L762) | Which steps are proved about live Rust, which are about a model, and which still rely on a cryptographic assumption or testing? Can the official Lean kernel reproduce every claimed result without Leap artifacts? | [Rust projection](host/README.md) and [flat trust boundary](../rust/README.md#scope-and-trust-assumptions) | Pending |
+| [REC-08](declarations.txt#L367) | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
+| [REC-09](declarations.txt#L400) | Does the native child walk emit one obligation per level, using the same challenges, roots, sampled positions and public continuation as standalone verification? Can a deferred check ever count as acceptance on its own? | [WHIR patch](../../engine/blake3-whir.patch) | Pending |
+| [REC-10](declarations.txt#L420) | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder](../../engine/src/flat/recursion/tree.rs), [Rust control words](host/declarations.txt) and [physical placement](RecPlaced.lean) | Pending |
+| [REC-11](declarations.txt#L586) | Do the row equations use the exact words hashed for the same child and level? Does a repeated query keep every coefficient and every final equality? | [Row split](../../formal/MergeAuth.lean) and [physical projection](RecPlaced.lean) | Pending |
+| [REC-12](declarations.txt#L672) | Are all children’s equations enforced on one committed trace, with correct offsets and no cross-tree aliasing? Which argument justifies replacing all those equations with a random weighted check? | [Forest and link checks](../../engine/src/flat/recursion/tree.rs) and [conditional bound](README.md#what-the-interactive-bound-covers) | Pending |
+| [REC-13](declarations.txt#L844) | Can satisfying openings be serialized into actual standalone proof bytes within the flat cap, and can an honest prover construct the parent within its own limits? | [Parent writer and verifier](../../engine/src/flat/recursion.rs) | Pending |
+| [REC-14](declarations.txt#L934) | Which steps are proved about live Rust, which are about a model, and which still rely on a cryptographic assumption or testing? Can the official Lean kernel reproduce every claimed result without Leap artifacts? | [Rust projection](host/README.md) and [flat trust boundary](../rust/README.md#scope-and-trust-assumptions) | Pending |
 
 ## Recording a decision
 

@@ -17,8 +17,8 @@ if [[ $kind == model ]]; then
   deps=$root/formal
   modules=(RecFrame RecReference RecSchedule RecSparse RecCircuit RecWalk RecContract RecCapacity RecBundle
     RecLayout RecWires RecTokens RecOpenings RecSuffix RecPacked RecSegments RecBatching
-    RecLinks RecSoundness RecDestinations RecRelay RecCredit)
-  targets=(RecDestinations RecCredit)
+    RecLinks RecSoundness RecDestinations RecRelay RecCredit RecPhysical RecPlaced)
+  targets=(RecPlaced RecCredit)
   audit=RecAudit
   sources=("$deps"/*.lean)
   for name in "${modules[@]}" "$audit"; do sources+=("$here/$name.lean"); done

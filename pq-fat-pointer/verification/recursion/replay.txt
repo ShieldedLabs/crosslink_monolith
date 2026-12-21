@@ -18,13 +18,14 @@ Lean scope and audit
   Leap checked the recursive model, test adapter, translated Rust fragment,
   host lemmas and both audits in development. The stock builds used separate
   projects, clean output directories and the external pinned dependencies.
-  Both stock declaration printouts matched the normalized Leap output.
+  Both stock declaration printouts matched the normalized Leap output,
+  959 lines for the circuit and 61 for the host fragment. All 71 local
+  modules in the circuit build and all 3 in the host build matched the
+  sources in the manifests. Neither stock build used Leap artifacts.
   Official leanchecker --fresh passed for RecAudit and HostAudit.
-  All 69 local modules in the circuit build and all 3 in the host build
-  matched the sources in the manifests. Neither used Leap artifacts.
-  RecAudit covers 22 recursive proof modules and four reused modules.
-  It checked 1,635 definitions, proofs and opaque declarations including
-  generated helpers. Of these, 1,294 come from the recursive modules.
+  RecAudit covers 24 recursive proof modules and four reused modules.
+  It checked 1,767 definitions, proofs and opaque declarations including
+  generated helpers. Of these, 1,426 come from the recursive modules.
   HostAudit checked 113 declarations including 20 shared layout declarations.
   The axiom whitelist is propext, Classical.choice and Quot.sound.
   Neither the test adapter nor test fixtures are imported by the proofs.
@@ -56,15 +57,17 @@ Rust and independent agreement
   and equation count selected by Rust.
   42 child trees plus 44 parent body trees contained 5,520 sampled queries
   with 7 repeated positions within trees. Lean recomputed 90,735 BLAKE3
-  calls and checked the modeled fixed and copied columns, projections,
-  links, omitted words and roots.
+  calls and checked all 1,633,230 packed columns, the fixed and copied
+  wire values, projections, links, omitted words and roots. The adapter
+  recomputes compression directly. It does not export and check every
+  carry in the native prover.
   Lean reconstructed the 10 complete child files and 11 packed bodies from
   observed openings, matching every byte and prefix boundary.
   The ordered serializer used the same opening assignment for each
   parent and matched all 43 child positions, with no deduplication.
   In the full case it rejected a short opening list and an extra job.
   The altered-counter negative control failed precisely at call 0, column 12.
-  Repeated clean builds gave the same digest over 435 observation files.
+  Five clean Rust builds gave the same digest over 435 observation files.
   See cases.sha256 and agreement.txt. No operating system timers are pinned.
 
 Optional REC-06 check, separate from check.sh
@@ -81,8 +84,9 @@ Trust boundary
   proof. This test does not implement independent Fiat–Shamir derivation.
   Source selection and translation are trusted for the Aeneas arithmetic
   fragment. No complete Rust verifier or compiled binary is verified here.
-  The interactive bound requires fixed inputs, physical binding, uniform
-  challenges and correct terminal evaluation. It is a local calculation.
+  The interactive bound requires a fixed trace, faithful word encoding,
+  the specified placements, all modeled compression gates, uniform
+  independent challenges and correct terminal evaluation. It is local.
   REC-03 and REC-04 define a proposed deterministic accounting test.
   It takes an already supplied result and independently justified history.
   No honest generation, extractor, prior issuance, adaptive, classical or

@@ -32,13 +32,20 @@ makes the receipt and verification requirements explicit for a single
 outcome of the experiment. Extracting the openings, proving native acceptance
 and establishing the joint experiment are separate obligations.
 
-For the interactive link check, the
-[conditional bound](../verification/recursion/RecDestinations.lean)
-counts final-claim coincidences for a fixed trace and witness, independent
-uniform field challenges and the specified physical binding. It assumes
-correct terminal evaluation. The fraction is at most `55 / 2^192` for up
-to 18 rounds. The commitment, Fiat–Shamir transcript and classical and
-quantum composition arguments remain open.
+The [physical rows](../verification/recursion/RecPhysical.lean) pack a
+BLAKE3 call into 18 columns. Given injective encoding of 64-bit words,
+valid compression gates and the [specified placement](../verification/recursion/RecPlaced.lean),
+`Physical.represents` derives the authentication equations from the
+fixed and copied columns. `Physical.projection` shows that the row
+coefficients read the same message words. The placement still has to
+be derived from the Rust builder.
+
+For the interactive link check, `Physical.local_bound` counts final-claim
+coincidences for a fixed incorrect instance under these premises and
+independent uniform challenges. It assumes correct terminal evaluation.
+The fraction is at most `55 / 2^192` for up to 18 rounds. The commitment,
+Fiat–Shamir transcript and classical and quantum composition arguments
+remain open.
 
 The [current parent](../engine/MERGE.md) proves a set of opening equations
 and replays public reductions. [MergeAuth.lean](MergeAuth.lean) establishes

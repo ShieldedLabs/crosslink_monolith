@@ -1,5 +1,5 @@
 import Lean
-import RecDestinations
+import RecPlaced
 import RecCredit
 
 open Lean
@@ -14,7 +14,7 @@ run_cmd do
               `RecWalk, `RecContract, `RecCapacity, `RecBundle, `RecLayout,
               `RecWires, `RecTokens, `RecOpenings, `RecSuffix, `RecPacked,
               `RecSegments, `RecBatching, `RecLinks, `RecSoundness, `RecDestinations,
-              `RecRelay, `RecCredit] do
+              `RecRelay, `RecCredit, `RecPhysical, `RecPlaced] do
     let some idx := env.getModuleIdx? mod | throwError "Missing module {mod}"
     let mut count : Nat := 0
     for info in env.header.moduleData[idx.toNat]!.constants do
@@ -129,6 +129,24 @@ open RecursiveV3
 #check RecursiveV3.Addresses.block_tag
 #check RecursiveV3.Addresses.tag
 #check RecursiveV3.Addresses.halves
+#print RecursiveV3.Physical.cell
+#print RecursiveV3.Physical.Faithful
+#print RecursiveV3.Physical.Enabled
+#print RecursiveV3.Physical.Valid
+#print RecursiveV3.Physical.Located
+#check RecursiveV3.Physical.compression
+#print RecursiveV3.Physical.Run
+#print RecursiveV3.Physical.Leaf
+#check RecursiveV3.Physical.zeros
+#check RecursiveV3.Physical.leaf
+#print RecursiveV3.Physical.Reads
+#check RecursiveV3.Physical.branch
+#print RecursiveV3.Physical.route
+#print RecursiveV3.Physical.Uncovered
+#print RecursiveV3.Physical.Tree
+#print RecursiveV3.Physical.Placed
+#check RecursiveV3.Physical.wired
+#check RecursiveV3.Physical.auth
 
 #eval "REC-11  Same message words in both equations"
 #print RecursiveV3.Circuit.Basis
@@ -140,6 +158,10 @@ open RecursiveV3
 #check RecursiveV3.Circuit.batched_iff
 #check RecursiveV3.Circuit.individual_iff
 #check RecursiveV3.Addresses.projection_cell
+#check RecursiveV3.Physical.row_at
+#check RecursiveV3.Physical.read_word
+#print RecursiveV3.Physical.load
+#check RecursiveV3.Physical.projection
 #print RecursiveV3.Links.differences
 #check RecursiveV3.Links.length
 #check RecursiveV3.Links.all
@@ -172,6 +194,9 @@ open RecursiveV3
 #check RecursiveV3.Destinations.satisfies_iff
 #check RecursiveV3.Destinations.card
 #check RecursiveV3.Destinations.local_bound
+#check RecursiveV3.Physical.represents
+#check RecursiveV3.Physical.complete
+#check RecursiveV3.Physical.local_bound
 
 #eval "REC-13  Rebuilding standalone openings and size limits"
 #print RecursiveV3.Capacity.Scheduled
@@ -223,5 +248,10 @@ open RecursiveV3
 #print axioms RecursiveV3.Segments.alloc
 #print axioms RecursiveV3.Interactive.forest
 #print axioms RecursiveV3.Destinations.local_bound
+#print axioms RecursiveV3.Physical.compression
+#print axioms RecursiveV3.Physical.projection
+#print axioms RecursiveV3.Physical.auth
+#print axioms RecursiveV3.Physical.complete
+#print axioms RecursiveV3.Physical.local_bound
 #print axioms RecursiveV3.assemble
 #print axioms RecursiveV3.failure

@@ -24,6 +24,8 @@ RecSoundness checked 12 declarations
 RecDestinations checked 110 declarations
 RecRelay checked 25 declarations
 RecCredit checked 90 declarations
+RecPhysical checked 56 declarations
+RecPlaced checked 76 declarations
 "REC-01  Meaning at each index"
 structure FlatSpec.ValidFatPointer (s : FlatSpec.Statement) (w : FlatSpec.Witness s) : Prop
 number of parameters: 2
@@ -463,6 +465,124 @@ RecursiveV3.Addresses.halves (l r : FatPointer.Blake3.Digest) (side j : ℕ) (s 
   have cv := if side = 0 then l else r;
   have offset := 2 * (Layout.sibling side j - 4);
   msg[offset]? = cv[2 * j]? ∧ msg[offset + 1]? = cv[2 * j + 1]?
+def RecursiveV3.Physical.cell : FatPointer.Blake3.Block → FatPointer.Blake3.Digest → FatPointer.Wiring.Col → ℕ :=
+fun input out c =>
+  if ↑c < 4 then Physical.pair input.key ↑c
+  else
+    if ↑c < 12 then Physical.pair input.message (↑c - 4)
+    else if ↑c < 14 then Physical.pair input.control (↑c - 12) else Physical.pair out (↑c - 14)
+def RecursiveV3.Physical.Faithful : {K : Type} → [inst : Field K] → Circuit.Basis K → Prop :=
+fun {K} [Field K] b => ∀ (x y : ℕ), x < 2 ^ 64 → y < 2 ^ 64 → b.embed x = b.embed y → x = y
+def RecursiveV3.Physical.Enabled : Physical.Call → Prop :=
+fun x => x.carries.length = 336 ∧ ∀ w ∈ FatPointer.Blake3.wires x.input x.carries x.result, w.holds
+structure RecursiveV3.Physical.Valid {K : Type} [Field K] {n : ℕ} (b : Circuit.Basis K) (t : Fin n → Physical.Call)
+  (r : Fin n → Destinations.Rule K n) : Prop
+number of parameters: 6
+fields:
+  RecursiveV3.Physical.Valid.faithful : Physical.Faithful b
+  RecursiveV3.Physical.Valid.gates : ∀ (i : Fin n), Physical.Enabled (t i)
+  RecursiveV3.Physical.Valid.links : Destinations.Holds r (Physical.trace b t)
+constructor:
+  RecursiveV3.Physical.Valid.mk {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+    {r : Fin n → Destinations.Rule K n} (faithful : Physical.Faithful b) (gates : ∀ (i : Fin n), Physical.Enabled (t i))
+    (links : Destinations.Holds r (Physical.trace b t)) : Physical.Valid b t r
+def RecursiveV3.Physical.Located : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} → Circuit.Basis K → (Fin n → Destinations.Rule K n) → Fin n → Destinations.Kind K n → Bool → Bool → Prop :=
+fun {K} [Field K] {n} b r i kind first last =>
+  (r i).kind = kind ∧ (r i).control = b.embed (64 + 2 ^ 32 * Layout.flags first last)
+RecursiveV3.Physical.compression {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {i : Fin n} {kind : Destinations.Kind K n}
+  {first last : Bool} (atRow : Physical.Located b r i kind first last) (d : FatPointer.Blake3.Digest)
+  (h :
+    ∀ (j : FatPointer.Wiring.Lane),
+      Destinations.value (Physical.trace b t) (Destinations.cv kind j) = Physical.packed b d j) :
+  FatPointer.Blake3.valid (FatPointer.MergeAuth.block d first last (t i).input.message) (t i).carries (t i).result
+inductive RecursiveV3.Physical.Run : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) →
+          (Fin n → Destinations.Rule K n) → Destinations.Kind K n → Bool → List Physical.Msg → Fin n → Prop
+number of parameters: 6
+constructors:
+RecursiveV3.Physical.Run.last : ∀ {K : Type} [inst : Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {i : Fin n} {k : Destinations.Kind K n} {start : Bool},
+  Physical.Located b r i k start true → Physical.Run b t r k start [(t i).input.message] i
+RecursiveV3.Physical.Run.step : ∀ {K : Type} [inst : Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {i : Fin n} {k : Destinations.Kind K n} {start : Bool} {xs : List Physical.Msg}
+  {last : Fin n},
+  ↑i + xs.length = ↑last →
+    Physical.Located b r i k start false →
+      Physical.Run b t r (Destinations.Kind.next i) false xs last →
+        Physical.Run b t r k start ((t i).input.message :: xs) last
+def RecursiveV3.Physical.Leaf : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) → (Fin n → Destinations.Rule K n) → Circuit.Query K → Circuit.Row → Fin n → Prop :=
+fun {K} [Field K] {n} b t r q row last =>
+  q.skip + row.active.length = q.kind.blocks ∧
+    Physical.Run b t r
+      (Destinations.Kind.first
+        (Physical.packed b
+          (FatPointer.MergeAuth.prefixCV Sparse.leafKey true (List.replicate q.skip Circuit.zeroBlock)))
+        (Physical.lead q))
+      (decide (q.skip = 0)) row.active last
+RecursiveV3.Physical.zeros {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {i : Fin n} {key : FatPointer.Wiring.Lane → K}
+  {leading : Fin 8} {first last : Bool}
+  (loc : Physical.Located b r i (Destinations.Kind.first key leading) first last) :
+  List.take (↑leading) (Circuit.words (t i).input.message) = List.replicate (↑leading) 0
+RecursiveV3.Physical.leaf {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {q : Circuit.Query K} {row : Circuit.Row}
+  {last : Fin n} (h : Physical.Leaf b t r q row last) : Circuit.WiredLeaf q row (t last).result
+def RecursiveV3.Physical.Reads : {n : ℕ} →
+  (Fin n → Physical.Call) → Fin n → ℕ → FatPointer.Blake3.Digest → Option (Fin n) → Prop :=
+fun {n} t i offset d x =>
+  match x with
+  | none => ∀ (j : FatPointer.Wiring.Lane), Physical.pair (t i).input.message (offset + ↑j) = Physical.pair d ↑j
+  | some a => d = (t a).result
+RecursiveV3.Physical.branch {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {i : Fin n} {l r' : Option (Fin n)}
+  {x y : FatPointer.Blake3.Digest}
+  (loc : Physical.Located b r i (Destinations.Kind.node (Physical.packed b Sparse.nodeKey) l r') true true)
+  (left : Physical.Reads t i 0 x l) (right : Physical.Reads t i 4 y r') :
+  FatPointer.MergeAuth.Linked Sparse.nodeKey true [x ++ y] (t i).result
+def RecursiveV3.Physical.route : {n : ℕ} → List ℕ → Physical.Sites n → ℕ → Option (Fin n) :=
+fun {n} qs rows j => if j ∈ qs then some (rows j) else none
+def RecursiveV3.Physical.Uncovered : {n : ℕ} →
+  (Fin n → Physical.Call) → Fin n → ℕ → List ℕ → Sparse.Values → ℕ → Prop :=
+fun {n} t i offset qs missing j => j ∉ qs → Physical.Reads t i offset (missing j) none
+def RecursiveV3.Physical.Tree : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) →
+          (Fin n → Destinations.Rule K n) →
+            Sparse.Advice → FatPointer.Blake3.Digest → ℕ → List ℕ → Physical.Sites n → Prop :=
+fun {K} [Field K] {n} b t r missing expected x x_1 x_2 =>
+  Nat.brecOn (motive := fun x => List ℕ → Physical.Sites n → Prop) x (Physical.Tree._f b t r missing expected) x_1 x_2
+def RecursiveV3.Physical.Placed : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) → (Fin n → Destinations.Rule K n) → Obligation K → Circuit.Witness → Prop :=
+fun {K} [Field K] {n} b t r job w =>
+  have q := Capacity.query job;
+  q.Shape ∧
+    Sparse.Inside q.depth q.positions ∧
+      ∃ rows,
+        (∀ i ∈ q.positions, Physical.Leaf b t r q (w.rows i) (rows i)) ∧
+          Physical.Tree b t r w.missing q.root q.depth q.positions rows
+RecursiveV3.Physical.wired {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {missing : Sparse.Advice}
+  {expected : FatPointer.Blake3.Digest} {d : ℕ} {qs : List ℕ} {rows : Physical.Sites n} (inside : Sparse.Inside d qs)
+  (placed : Physical.Tree b t r missing expected d qs rows) :
+  Sparse.Wired missing expected d qs (Physical.values t rows)
+RecursiveV3.Physical.auth {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {job : Obligation K} {w : Circuit.Witness}
+  (placed : Physical.Placed b t r job w) : Links.Auth job w
 "REC-11  Same message words in both equations"
 structure RecursiveV3.Circuit.Basis (K : Type) [Field K] : Type
 number of parameters: 2
@@ -514,6 +634,28 @@ RecursiveV3.Addresses.projection_cell {K : Type} [Field K] {q : Circuit.Query K}
         a.2 < 12 ∧
           Option.map b.embed (Addresses.readWord r.active first a) =
             (List.map b.embed (List.flatMap Circuit.words r.active))[j]?
+RecursiveV3.Physical.row_at {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {k : Destinations.Kind K n} {start : Bool} {xs : List Physical.Msg} {last : Fin n}
+  (run : Physical.Run b t r k start xs last) (j : ℕ) (hj : j < xs.length) :
+  ∃ i, ↑i = ↑last + 1 - xs.length + j ∧ xs[j] = (t i).input.message
+RecursiveV3.Physical.read_word {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {q : Circuit.Query K} {row : Circuit.Row} {last : Fin n}
+  (h : Physical.Leaf b t r q row last) (j : ℕ) (hj : j < 8 * row.active.length) :
+  ∃ i,
+    ↑i = Physical.firstRow row last + j / 8 ∧
+      (List.map b.embed (List.flatMap Circuit.words row.active))[j]? = some (Physical.trace b t i ⟨4 + j % 8, ⋯⟩)
+def RecursiveV3.Physical.load : {K : Type} →
+  [inst : Field K] → {n : ℕ} → Circuit.Basis K → (Fin n → Physical.Call) → ℕ → ℕ → K :=
+fun {K} [Field K] {n} b t first j =>
+  if h : first + j / 8 < n then Physical.trace b t ⟨first + j / 8, h⟩ ⟨4 + j % 8, ⋯⟩ else 0
+RecursiveV3.Physical.projection {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {q : Circuit.Query K} {row : Circuit.Row} {last : Fin n}
+  (ok : Physical.Valid b t r) (shape : q.Shape) (h : Physical.Leaf b t r q row last) :
+  have coeff := List.drop (8 * q.skip) (Circuit.coefficients b q);
+  have first := Physical.firstRow row last;
+  (∀ j < coeff.length, first + j / 8 < n) ∧
+    FatPointer.MergeAuth.dot coeff (List.map (Physical.load b t first) (List.range coeff.length)) =
+      Circuit.projection b q row
 def RecursiveV3.Links.differences : {K : Type} →
   [inst : Field K] → Circuit.Basis K → Obligation K → Circuit.Witness → List K :=
 fun {K} [Field K] b j w =>
@@ -669,6 +811,36 @@ RecursiveV3.Destinations.local_bound {K : Type} [Field K] [DecidableEq K] [Finty
     55 *
       Interactive.transcripts (Fintype.card K) (Packed.callLog (Capacity.active jobs))
         (List.map Segments.terms jobs).sum
+RecursiveV3.Physical.represents {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  (faithful : Physical.Faithful b) (gates : ∀ (i : Fin n), Physical.Enabled (t i))
+  (placed : List.Forall₂ (Physical.Placed b t r) jobs ws) :
+  Links.Represents (Physical.trace b t) (Destinations.wires r) jobs ws
+RecursiveV3.Physical.complete {K : Type} [Field K] {n : ℕ} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (m : Model K) {rate dim : ℕ} {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} {e : Envelope} {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (profile : Schedule.plan rate ss = some dim)
+  (read : Packed.Reads m rate ss) (dims : Follows m rate dim ss) (bridge : Packed.NativeBridge m rate flat ss)
+  (frame : Schedule.parse rate ss wire = some e) (red : Reduce m rate ss e.parts jobs)
+  (faithful : Physical.Faithful m.basis) (gates : ∀ (i : Fin n), Physical.Enabled (t i))
+  (placed : List.Forall₂ (Physical.Placed m.basis t r) jobs ws)
+  (checked : Batching.Correct (Physical.trace m.basis t) (Destinations.wires r) (Links.errors m.basis jobs ws).get) :
+  ∃ fs, Relay.rebuild e.parts jobs ws = some fs ∧ Relay.Matched m rate flat ss wire fs
+RecursiveV3.Physical.local_bound {K : Type} [Field K] [DecidableEq K] [Fintype K] (two : ∀ (a : K), a + a = 0)
+  (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement} {ps : List RecursiveV3.Part} {jobs : List (Obligation K)}
+  {ws : List Circuit.Witness} (calls : Fin (Capacity.active jobs) → Physical.Call)
+  (rules : Fin (Capacity.active jobs) → Destinations.Rule K (Capacity.active jobs)) (red : Reduce m rate ss ps jobs)
+  (faithful : Physical.Faithful m.basis) (gates : ∀ (i : Fin (Capacity.active jobs)), Physical.Enabled (calls i))
+  (placed : List.Forall₂ (Physical.Placed m.basis calls rules) jobs ws) (cap : Capacity.active jobs ≤ 2 ^ 18)
+  (bad : ¬List.Forall₂ (Own m rate) ss ps)
+  (s : Interactive.Family K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length K)
+  (h p : Interactive.Strategy K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length) :
+  Interactive.accepted (Physical.trace m.basis calls) (Destinations.wires rules) (Links.errors m.basis jobs ws).get s h
+        p *
+      2 ^ 192 ≤
+    55 *
+      Interactive.transcripts (Fintype.card K) (Packed.callLog (Capacity.active jobs))
+        (List.map Segments.terms jobs).sum
 "REC-13  Rebuilding standalone openings and size limits"
 def RecursiveV3.Capacity.Scheduled : {K : Type} → ℕ → ℕ → List (Obligation K) → Prop :=
 fun {K} rate mu jobs =>
@@ -778,5 +950,10 @@ RecursiveV3.Packed.body_bound {K : Type} {rate calls : ℕ} {jobs : List (Obliga
 'RecursiveV3.Segments.alloc' depends on axioms: [propext, Classical.choice, Quot.sound]
 'RecursiveV3.Interactive.forest' depends on axioms: [propext, Classical.choice, Quot.sound]
 'RecursiveV3.Destinations.local_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.compression' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.projection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.auth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.local_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
 'RecursiveV3.assemble' depends on axioms: [propext, Classical.choice, Quot.sound]
 'RecursiveV3.failure' depends on axioms: [propext, Classical.choice, Quot.sound]
