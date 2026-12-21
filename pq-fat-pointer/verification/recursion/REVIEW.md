@@ -56,11 +56,11 @@ Each item needs a reviewer to check that the formal statement says what the impl
 | --- | --- | --- | --- |
 | REC-08 | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
 | REC-09 | Does the native child walk emit one obligation per level, using the same challenges, roots, sampled positions and public continuation as standalone verification? Can a deferred check ever count as acceptance on its own? | [WHIR patch](../../engine/blake3-whir.patch) | Pending |
-| REC-10 | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder and constraints](../../engine/src/flat/recursion/tree.rs) | Pending |
+| REC-10 | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder](../../engine/src/flat/recursion/tree.rs) and [Rust control words](host/declarations.txt) | Pending |
 | REC-11 | Do the row equations use the exact words hashed for the same child and level? Does a repeated query keep every coefficient and every final equality? | [Row split](../../formal/MergeAuth.lean) | Pending |
 | REC-12 | Are all children’s equations enforced on one committed trace, with correct offsets and no cross-tree aliasing? Which argument justifies replacing all those equations with a random weighted check? | [Forest and link checks](../../engine/src/flat/recursion/tree.rs) | Pending |
 | REC-13 | Can satisfying openings be serialized into actual standalone proof bytes within the flat cap, and can an honest prover construct the parent within its own limits? | [Parent writer and verifier](../../engine/src/flat/recursion.rs) | Pending |
-| REC-14 | Which steps are proved about live Rust, which are about a model, and which still rely on a cryptographic assumption or testing? Can the official Lean kernel reproduce every claimed result without Leap artifacts? | [Flat trust boundary](../rust/README.md#scope-and-trust-assumptions) | Pending |
+| REC-14 | Which steps are proved about live Rust, which are about a model, and which still rely on a cryptographic assumption or testing? Can the official Lean kernel reproduce every claimed result without Leap artifacts? | [Rust projection](host/README.md) and [flat trust boundary](../rust/README.md#scope-and-trust-assumptions) | Pending |
 
 ## Recording a decision
 
