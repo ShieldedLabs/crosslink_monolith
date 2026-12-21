@@ -10,7 +10,7 @@ unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
 export ELAN_TOOLCHAIN LEAN_PATH
 ELAN_TOOLCHAIN=$(<"$work/formal/lean-toolchain")
 bin=$(dirname "$(elan which lean)")
-export PATH="$bin:$PATH" LEAN_NUM_THREADS=6 RUST_MIN_STACK=8388608 RAYON_NUM_THREADS=16
+export PATH="$bin:$PATH" LEAN_NUM_THREADS=1 RUST_MIN_STACK=8388608 RAYON_NUM_THREADS=16
 LEAN_PATH="$work/formal:$(cat "$work/formal/lean.path")"
 ulimit -c 0
 ulimit -v 8388608
@@ -23,7 +23,9 @@ pinned
 mkdir "$work/requests"
 cd "$work/requests"
 driver="$work/driver/origins"
-lean_case=("$bin/lean" -s 131072 --run "$here/OriginCases.lean")
+# The list-based fixture interpreter needs only one worker. Reserve
+# 32 MiB per thread for these checks alongside the mapped proof libraries.
+lean_case=("$bin/lean" -j1 -s 32768 --run "$here/OriginCases.lean")
 pairs=(s1 s2 s8 s32 s256 sparse h10 h11)
 joins=(s8 h10)
 for f in "${pairs[@]}"; do

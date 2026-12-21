@@ -5,7 +5,7 @@ rustc 1.99.1 (58cf8f9c3 2026-10-13)
 
 Development with Leap passed, including OriginCases and OriginAudit.
 No compatibility issues on Lean 4.35.0.
-Two fresh stock builds of the final proofs produced identical declarations.
+Three fresh stock builds of the final proofs produced identical declarations.
 Each started with no project build outputs and no Lake artifact restoration.
 Only the pinned dependency packages were shared. Neither used Leap outputs.
 Transitive axiom checks allowed only propext, Classical.choice and Quot.sound.
@@ -27,7 +27,7 @@ FlatSelection checked 39 declarations
 FlatSelectedGame checked 27 declarations
 513 declarations from the nine new modules, including generated helpers.
 replaying OriginAudit with --fresh
-Both official kernel replays exited 0.
+All three official kernel replays exited 0.
 
 Flat proof request checks
 All eight pinned v4 packets matched two fresh generations each, with and
@@ -50,6 +50,22 @@ With only the target's public files and the supplied requests, Lean and
 Rust reconstructed the pinned 54,014-byte and 6,886,614-byte batches.
 Rust checked the compact equations. Lean checked the public projection
 and the full application witness. No general extraction theorem follows.
+
+Fixture interpreter memory
+The first adapter passed once and hit the 8 GiB address limit on a repeat
+of the 1,024-signer join. It retained all four large inputs and allowed
+six Lean workers with 128 MiB stacks. The revised test uses one worker
+with a 32 MiB stack and releases each control separately. No proof
+definition, Rust implementation, admission check or cap changed.
+A separate measured run used the pinned stock Lean interpreter, one
+process per test. RSS peaks from getrusage and sampled Linux VmPeak are in KiB.
+These figures describe the Lean test process, including mapped libraries.
+                    Peak RSS    VmPeak
+h10 request          4287860   6878252
+h11 request          4287892   6878252
+h10 overlap          4440964   6878252
+The full stock check reran all pairs and both joins from a fresh directory
+under the same per-process limit. All output digests matched.
 
 Separate application regression
 Eight Rust roster tests passed.

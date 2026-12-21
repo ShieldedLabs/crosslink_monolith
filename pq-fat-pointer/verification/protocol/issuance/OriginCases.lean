@@ -47,43 +47,63 @@ private def pairCase (stem : String) : IO Unit := do
     requireCase (observe (.call .managed b none)).signed.isSome "failed call receipt"
   IO.println s!"{s.seats.val}\t{s.signers.card}\t{r.proof.length}\t{retained [seen]}\t{retained [unseen]}"
 
-private def countSigned (s : Statement) (w : Witness s) : Nat :=
-  ((List.finRange s.seats.val).filter fun i => (w.signatureAt i).isSome).length
+private def selectedKeys (s : Statement) (rows : Roster s) (xs : List Notice) : List Bool :=
+  let w := Selection.build s rows (Selection.pool s rows xs)
+  (List.finRange s.seats.val).map fun i => (w.signatureAt i).isSome
+
+private def checkCount (s : Statement) (rows : Roster s) (xs : List Notice) (n : Nat) :
+    IO Unit := do
+  requireCase ((selectedKeys s rows xs).count true == n) "unexpected signer coverage"
+  if s.seats.val == 8 && n < 8 then
+    requireCase (Selection.finish s rows xs).isNone "incomplete witness"
+
+-- Handle each additional source separately. Keeping all four signed
+-- inputs live here can exhaust the interpreter's address space.
+private def controlCase (s : Statement) (rows : Roster s) (a : Notice) (stem : String) :
+    IO Unit := do
+  let (_, control, _) ← observeCase stem
+  requireCase (saved [control] s.encode).isNone "unexpected control statement"
+  requireCase (Selection.pool s rows [control]).isEmpty "ineligible source"
+  checkCount s rows [control] 0
+  checkCount s rows [a, control] (s.seats.val * 7 / 8)
+
+private def recoveredBytes (xs : List Notice) (x : Submission) : IO ByteArray := do
+  let some raw := Selection.recover xs x | throw (IO.userError "join failed")
+  return ⟨raw.toArray⟩
 
 private def combineCase (dir out : String) : IO Unit := do
   requireCase (!(← System.FilePath.pathExists (dir ++ "/target.batch"))) "unexpected target batch"
   let target ← loadPair (dir ++ "/target")
   let some ⟨s, view⟩ := FlatAccess.inspect target | throw (IO.userError "missing target view")
   let (_, a, _) ← observeCase (dir ++ "/a")
+  controlCase s view.rows a (dir ++ "/c")
+  controlCase s view.rows a (dir ++ "/d")
   let (rb, b, opaqueB) ← observeCase (dir ++ "/b")
-  let (_, c, _) ← observeCase (dir ++ "/c")
-  let (_, d, _) ← observeCase (dir ++ "/d")
   let n := s.seats.val
   let part := n * 7 / 8
-  requireCase (saved [a, b, c, d] target.statement).isNone "unexpected exact match"
-  let make := fun xs => Selection.build s view.rows (Selection.pool s view.rows xs)
-  let wa := make [a]
-  let wb := make [b]
-  let overlap := ((List.finRange n).filter fun i =>
-    (wa.signatureAt i).isSome && (wb.signatureAt i).isSome).length
+  requireCase (saved [a, b] target.statement).isNone "unexpected exact match"
+  -- Retain only the coverage flags between checks. The observer still
+  -- computes and validates the complete witness on the successful path.
+  let left := selectedKeys s view.rows [a]
+  let right := selectedKeys s view.rows [b]
+  let overlap := ((left.zip right).filter fun p => p.1 && p.2).length
+  requireCase (left.count true == part && right.count true == part) "source count"
   let x : Submission := ⟨target, rb.proof⟩
   let submitted := observe (.send x)
   let publicB := observe (.imported rb)
   let earlier := [a, submitted, b].take 1
   let cases : List (List Notice × Nat) :=
-    [([], 0), ([a], part), ([b], part), ([a, a], part), ([a, c], part),
-     ([a, d], part), ([c, d], 0), ([a, opaqueB], part), ([a, publicB], part),
-     (earlier, part), ([b, a], n)]
+    [([], 0), ([a], part), ([b], part), ([a, a], part), ([a, opaqueB], part),
+     ([a, publicB], part), (earlier, part), ([b, a], n)]
   for (xs, want) in cases do
-    let w := make xs
-    requireCase (countSigned s w == want) "unexpected signer coverage"
-    if n == 8 && want < n then
-      requireCase (Selection.finish s view.rows xs).isNone "incomplete witness"
-  let some raw := Selection.recover [a, b] x | throw (IO.userError "join failed")
-  let reverseBytes := (Disclosed.batch s).encode (make [b, a])
-  requireCase (raw == reverseBytes) "reverse order"
-  IO.FS.writeBinFile out ⟨raw.toArray⟩
-  IO.println s!"{n}\t{countSigned s wa}\t{countSigned s wb}\t{overlap}\t{countSigned s (make [a,b])}\t{raw.length}"
+    checkCount s view.rows xs want
+  let union := (selectedKeys s view.rows [a, b]).count true
+  let data ← recoveredBytes [a, b] x
+  let reversed := Selection.build s view.rows (Selection.pool s view.rows [b, a])
+  let reverseBytes : ByteArray := ⟨((Disclosed.batch s).encode reversed).toArray⟩
+  requireCase (data == reverseBytes) "reverse order"
+  IO.FS.writeBinFile out data
+  IO.println s!"{n}\t{left.count true}\t{right.count true}\t{overlap}\t{union}\t{data.size}"
 
 def main (args : List String) : IO Unit := do
   match args with
