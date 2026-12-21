@@ -3573,11 +3573,13 @@ proof = """
 TLC checks siblings, repeated citations and missing data. Join each admitted pointer to
 the checked block and the corresponding TFC. Replay L1, a withdrawal on both branches,
 wallet RPCs, a lost snapshot and a restart. Two sibling blocks carry different valid
-quorums for the same TFC. Compare branch-specific PoW and BFT roots with independent full rebuilds."""
+quorums for the same TFC. A diagnostic tracker checks that the separate
+certificate sequences survive a fork. FC-S021 checks the consensus roots."""
 limitation = """
 The unavailable-pointer cases are model inputs. The certificate is in the block body,
-outside the Zcash header. The #418 roots have no deployed proof circuit. Cryptographic
-verification and key management are separate checks."""
+outside the Zcash header. The FC-S020 tracker's roots are diagnostic and
+are not the #418 consensus Merkle roots. FC-S021 checks those separately.
+Cryptographic verification and key management are separate checks."""
 
 [property.human_review]
 spec = "formal/consensus/spec/Citation.tla"
@@ -3620,7 +3622,7 @@ kind = "manual"
 claim = """
 Check that each block's body citation matches the commitment in its header and that
 the BFT predecessor is the exact certificate carried by that TFC. FC-S021 covers roots."""
-inspect = ["Tracker#commit", "Tracker#decide", "Frontier#root", "Full rebuild#root"]
+inspect = ["Tracker#commit", "Tracker#decide", "Frontier#root", "Full rebuild#reference"]
 
 [property.artifacts]
 "Pass conditions" = "formal/consensus/spec/Citation.tla"
@@ -3637,8 +3639,8 @@ inspect = ["Tracker#commit", "Tracker#decide", "Frontier#root", "Full rebuild#ro
 "Checks" = "formal/consensus/citations/check.py"
 "Join" = "formal/consensus/citations/observations.py"
 "Tracker" = "formal/consensus/citations/roots.py"
-"Frontier" = "zebra-crosslink/zebra-chain/src/block/fat_pointer_history.rs"
-"Full rebuild" = "formal/consensus/citations/history_check.py"
+"Frontier" = "formal/consensus/citations/merkle.py"
+"Full rebuild" = "formal/consensus/citations/test_roots.py"
 
 [[property]]
 id = "FC-S021"

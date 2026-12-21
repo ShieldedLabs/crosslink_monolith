@@ -531,6 +531,9 @@ def fingerprint():
                "tenderlink/formal/check_lean.py",
                "tenderlink/Cargo.toml", "tenderlink/Cargo.lock",
                "librustzcash/zcash_primitives/src/bft.rs",
+               "librustzcash/components/zcash_protocol/src/consensus.rs",
+               "zebra-crosslink/zebra-chain/src/block",
+               "zebra-crosslink/zebra-chain/src/parameters",
                "zebra-crosslink/network-trace", "zebra-crosslink/peer-networking",
                "zebra-crosslink/zebra-state", "zebra-crosslink/zebrad", "zebra-crosslink/Cargo.*"]
     drafts = "crosslink_book/src/zips/draft-shieldedlabs-crosslink-"

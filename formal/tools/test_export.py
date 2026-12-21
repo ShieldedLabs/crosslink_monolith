@@ -175,6 +175,11 @@ class BrowserTests(unittest.TestCase):
                 properties = export.catalogue(path)["entries"]
                 seed = next(p for p in properties if p["id"] == "NET-S001")
                 self.assertEqual(seed["report"]["matches"], digest == "now")
+            # Committing unchanged checked inputs changes HEAD without changing evidence.
+            path.write_text(json.dumps(dict(report, digest="now", head="earlier-commit")))
+            properties = export.catalogue(path)["entries"]
+            seed = next(p for p in properties if p["id"] == "NET-S001")
+            self.assertTrue(seed["report"]["matches"])
 
     def test_multiple_fork_reports(self):
         with TemporaryDirectory() as tmp, patch.object(verify, "fingerprint", return_value="inputs"):

@@ -165,8 +165,9 @@ def catalogue(report=None, all_reports=False):
         item = entries[data["property"]["id"]]
         if all_reports and path.stem != item["id"]:
             raise ValueError(f"Unexpected property in {path}")
-        data["matches"] = (data["head"] == head and data["stable"]
-                           and data["digest"] == digest)
+        # A commit of the exact checked files does not invalidate the run.
+        # The fingerprint covers all consensus sources used by these suites.
+        data["matches"] = data["stable"] and data["digest"] == digest
         item["report"] = {key: data[key] for key in
                           ("started", "head", "dirty", "tier", "passed", "matches", "checks")}
     db = tomllib.loads((verify.ROOT / "formal/properties.toml").read_text(encoding="utf-8"))
