@@ -33,9 +33,10 @@ for file in "${src[@]}"; do
     printf '\n[[lean_lib]]\nname = "%s"\n' "$mod" >> lakefile.toml
 done
 if [[ $mode == leap ]]; then
-    leap build --offline -j6 FlatIssuedExecution FlatRosterComparison
-    cp "$here/IssuedCases.lean" .
+    leap build --offline -j6 FlatIssuedInbox FlatRosterComparison
+    cp "$here/IssuedCases.lean" "$here/InboxCases.lean" .
     leap --offline lean IssuedCases.lean
+    leap --offline lean InboxCases.lean
     exec leap --offline lean IssuedAudit.lean
 fi
 check_inputs() {
@@ -51,7 +52,7 @@ export PATH="$bin:$PATH" LAKE_ARTIFACT_CACHE=false LAKE_CACHE_DIR="$PWD/.lake/ca
 export LEAN_NUM_THREADS=6 RUST_MIN_STACK=8388608
 "$bin/lean" --version
 test ! -e .lake/build
-"$bin/lake" --no-cache build FlatIssuedExecution FlatRosterComparison | tee "$work/build.log"
+"$bin/lake" --no-cache build FlatIssuedInbox FlatRosterComparison | tee "$work/build.log"
 "$bin/lake" env printenv LEAN_PATH > lean.path
 export LEAN_PATH
 LEAN_PATH="$PWD:$(cat lean.path)"

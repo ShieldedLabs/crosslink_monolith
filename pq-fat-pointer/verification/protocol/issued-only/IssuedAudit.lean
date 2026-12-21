@@ -1,5 +1,5 @@
 import Lean
-import FlatIssuedExecution
+import FlatIssuedInbox
 import FlatRosterComparison
 
 open Lean
@@ -13,7 +13,7 @@ run_cmd do
               `FlatSimulation, `FlatMessages, `FlatAccountability, `FlatComparison,
               `FlatRosterComparison, `FlatPrior, `FlatIssuedGoals, `FlatIssuedRecord,
               `FlatIssuedAuthority, `FlatIssuedTransfer, `FlatIssuedExample,
-              `FlatIssuedPolicy, `FlatIssuedLifetime, `FlatIssuedExecution] do
+              `FlatIssuedPolicy, `FlatIssuedLifetime, `FlatIssuedExecution, `FlatIssuedInbox] do
     let some idx := env.getModuleIdx? mod | throwError "Missing module {mod}"
     let mut count : Nat := 0
     for info in env.header.moduleData[idx.toNat]!.constants do
@@ -85,3 +85,30 @@ run_cmd do
 #check FlatIssued.machine_duty
 #check FlatIssued.goals_iff
 #check FlatIssued.same_goals
+#print FlatIssued.CopiesInScope
+#check FlatIssued.copies_iff
+#print FlatIssued.Inbox.Item
+#print FlatIssued.Inbox.log
+#check FlatIssued.Inbox.logged
+#check FlatIssued.Inbox.uncredited
+#print FlatIssued.Inbox.Access
+#print FlatIssued.Inbox.payload
+#print FlatIssued.Inbox.meter
+#print FlatIssued.Inbox.charge
+#check FlatIssued.Inbox.charged
+#print FlatIssued.Inbox.game
+#print FlatIssued.Inbox.fromCall
+#check FlatIssued.Inbox.received
+#print FlatIssued.Inbox.setup
+#check FlatIssued.Inbox.preload
+#check FlatIssued.Inbox.invoke
+#check FlatIssued.Inbox.faithful
+#check FlatIssued.Inbox.failure
+#check FlatIssued.Inbox.same_pair
+#check FlatIssued.Inbox.copies
+#check FlatIssued.Inbox.equivalent
+#print FlatIssued.Inbox.forward
+#check FlatIssued.Inbox.fits_all
+#check FlatIssued.Inbox.public_requirement
+#check FlatIssued.Inbox.all_accepted
+#check FlatIssued.Inbox.service_only

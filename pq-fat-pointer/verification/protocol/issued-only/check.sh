@@ -23,5 +23,6 @@ else
 fi
 bash "$here/cases.sh" "$work" "$fixtures"
 cmp "$work/cases.tsv" "$here/cases.tsv"
+cmp "$work/inbox.tsv" "$here/inbox.tsv"
 bash "$here/../public-access/application.sh" "$work" "$fixtures"
 check_inputs

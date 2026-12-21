@@ -16,12 +16,14 @@ LEAN_PATH="$work/formal:$(cat "$work/formal/lean.path")"
  head -6 "$v/../engine/measurements/blake3/full.sha256" | sha256sum --quiet -c -
  sha256sum --quiet -c "$v/protocol/small.sha256" "$v/protocol/v4.sha256")
 rustc --edition=2024 -D warnings -O "$here/cases.rs" -o "$work/compare"
+rustc --edition=2024 -D warnings -O "$here/inbox.rs" -o "$work/inbox"
 mkdir "$work/public"
 cd "$work/public"
 ulimit -c 0
 ulimit -v 8388608
 printf 'fixture\tcase\tduty\n' > "$work/cases.tsv"
-for f in s1 s2 s8 s32 s256 sparse h10 h11; do
+fixtures_used=(s1 s2 s8 s32 s256 sparse h10 h11)
+for f in "${fixtures_used[@]}"; do
     cp "$fixtures/$f.public" "$fixtures/$f.v4" .
     "$work/compare" "$f" > "$f.rust"
     "$bin/lean" -j1 -s 32768 --run "$here/IssuedCases.lean" "$f" > "$f.lean"
@@ -36,3 +38,22 @@ for f in s1 s2 s8 s32 s256 sparse h10 h11; do
     cat "$f.lean" >> "$work/cases.tsv"
     echo "$f public-only decisions agree"
 done
+
+# Test the public byte charge separately. No one is credited by these tests.
+"$work/inbox" "${fixtures_used[@]}" > inbox.rust
+"$bin/lean" -j1 -s 32768 --run "$here/InboxCases.lean" "${fixtures_used[@]}" > inbox.lean
+cmp inbox.rust inbox.lean
+awk -F '\t' '
+    NF != 12 || seen[$1,$2,$3]++ {exit 1}
+    $3 == "base" {
+        if ($9 != ($2 == "call") || $5 != $6 || $5 != 8*($4-1)) exit 1
+        if ($1 == "proof-1048576" && $4 != 1048816) exit 1
+        if ($1 == "proof-1048577" && $4 != 1048817) exit 1
+        if ($1 == "absent" && $4 != 2) exit 1
+        base++
+    }
+    END {if (NR!=48 || base!=24) exit 1}
+' inbox.lean
+printf 'fixture\tpath\tschedule\tsteps\tstorage_bits\tadvice_bits\thash_queries\tsigning_queries\tproving_queries\tgates\tqubits\tcoherent_hash_queries\n' > "$work/inbox.tsv"
+cat inbox.lean >> "$work/inbox.tsv"
+echo "All 48 cost calculations agree"

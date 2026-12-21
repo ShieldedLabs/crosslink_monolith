@@ -45,15 +45,42 @@ The separate external endorsement argument asks whether the marked keys really s
 
 [Repeated observations](FlatIssuedLifetime.lean#L71-L119) may be correlated. Charging a distinct earlier pair once requires a bound covering *any* use of that pair across the run. Each marginal must include the full prefix and its costs. This leaves concrete lifetime errors open.
 
+## Copies of unknown origin
+
+Bob forwards the pair Alice just proved. Compare two ways he could receive it.
+
+* **Recorded call.** The experiment actually runs the honest service on Alice's input. An exact accepted result qualifies for the exception.
+* **Preloaded bytes.** The same statement and proof arrive through the program's initial information. There is no established prior issuance in this run. If the verifier accepts, the knowledge claim must cover extraction.
+
+The [same-pair theorem](FlatIssuedInbox.lean#L281-L302) compares both inputs in one experiment. Bob's program and the code supplying an opening see the same bytes and the same side input. Neither sees the origin marker. The costs can differ. A service call incurs an additional charge, even [when it fails](FlatIssuedInbox.lean#L267-L280).
+
+### When the distinction matters
+
+An exception on one submission can leave the overall knowledge guarantee unchanged. [Lean proves the equivalence](FlatIssuedInbox.lean#L21-L48) under two conditions.
+
+1. For each program and each input in scope, there is an input for that same program with **no credited history**, also within budget.
+2. For every extractor, its entire joint distribution on these inputs agrees, including both the public output and the opening. Agreement on just the public bytes does not establish this premise.
+
+The extractor is chosen once per program. Its failure bound on the uncredited input then applies to the strict opening test on the original input. Its cost and public-output bounds still apply on the original input. This proves the equivalence for [one explicit family](FlatIssuedInbox.lean#L97-L165) that permits arbitrary prior bytes. The [service-only example](FlatIssuedInbox.lean#L374-L381) lacks such an uncredited input.
+
+In a [restricted relay experiment](FlatIssuedInbox.lean#L304-L372), the reader can see only the two public byte strings. If a knowledge proof covered this experiment and the full input budget, **one reader would have to supply a valid opening for every accepted pair**, up to the stated error. This is a necessary condition on the claim. The theorem supplies no reader and draws no conclusion about whether recovery is possible. The ordinary verifier and a forwarding node have no such duty.
+
+### Scope and costs
+
+The [setup](FlatIssuedInbox.lean#L167-L265) permits arbitrary preloaded data or one actual service call fixed by its input. Its proof covers every supported result of that call, including failure. No output is selected in advance. The counter charges one presence byte, the statement and the proof as both advice and storage. A 238-byte statement and a proof at the 1 MiB cap therefore use 1,048,815 bytes in this model. The extra tag belongs only to the experiment. The wire format is unchanged.
+
+The side input and costs are parameters. A concrete implementation must justify the work, memory and query bounds, including all preprocessing, side information, original program runs, physical access and service work. A probability law for measured results gives no procedure to duplicate quantum state. The theorem compares alternative executions. It assumes no cloning. Access to an original program, a private service or correlated side information could change the joint law. Requiring the same bytes to arise with the same side information in an uncredited run needs an independent argument in each model.
+
 ## Human review
 
-[Read the 57 printed Lean statements by topic](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#issued/M3-08) or [try the rule on a forwarded proof](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/M3-08). The statement guide follows the output of [IssuedAudit.lean](IssuedAudit.lean). The 293 declaration checks include generated helpers. They do not count completed reviews.
+[Read the 84 printed Lean statements by topic](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#issued/M3-08) or [try the rule on a forwarded proof](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/M3-08). The statement guide follows the output of [IssuedAudit.lean](IssuedAudit.lean). The 413 declaration checks include generated helpers. They do not count completed reviews.
 
 The following links supplement the [frozen 58 M2 audit questions](../../register/README.md). Every item in this table awaits human review. The [elaborated statements](declarations.txt) and [source digests](source.sha256) identify the exact version. No prior human approval transfers.
 
 | Review alongside | Statements to check | Human judgement needed |
 | --- | --- | --- |
 | SEC-02, THR-10 | [Faithful and origin](FlatPrior.lean#L105-L152), [failure and frequency](FlatIssuedGoals.lean#L71-L169), [three origins](FlatIssuedExample.lean#L105-L155) | Can only a genuine earlier issuance excuse this exact pair? Does an unknown copy still require a witness? |
+| SEC-03, SEC-04, THR-10, TRUST-02 | [Budget and access](FlatIssuedInbox.lean#L97-L165), [setup](FlatIssuedInbox.lean#L184-L265), [obligation for public inputs](FlatIssuedInbox.lean#L304-L372) | Are the uncredited input and the whole joint law available on the stated budget? What authorises any additional access? |
 | SEC-01, SEC-03, SEC-04, SEC-05, TRUST-02 | [ProtocolGoals](FlatIssuedGoals.lean#L25-L64), [composed](FlatIssuedLifetime.lean#L25-L69) | Are the systems, setup, adversary and extractor access, costs and close distributions adequate in both models? Is honest error still zero? |
 | SEC-06 through SEC-09, THR-03, THR-11 | [Earlier risks](FlatIssuedRecord.lean#L43-L61), [Authorisation](FlatIssuedAuthority.lean#L36-L78), [unattested](FlatIssuedAuthority.lean#L118-L144) | Do the original signing history and the actual submitted bitmap carry all the application obligations? |
 | THR-05, IMP-04 | [MachineGoals and same_goals](FlatIssuedExecution.lean#L44-L101), [decision](FlatIssuedPolicy.lean#L52-L85) | Does verification stay independent of the experiment and include malformed inputs and faults? |
@@ -76,6 +103,8 @@ bash check.sh "$run/official"
 The official command needs only stock Lean, Rust and the existing test dependencies. [kernel.sh](kernel.sh) rebuilds the project from source with Lake artifact restoration disabled. It checks transitive axioms, audits the statements and runs `leanchecker --fresh` over their import closure. The harness compares the results with the checked-in declarations. An optional second argument to `check.sh` can supply an existing pinned fixture directory.
 
 [The native test](native.sh) generates and verifies proposed v4 certificates. The [public comparator](cases.sh) gives the Lean and Rust test programs only the two public files per fixture. Variants of the earlier history and the rejection flags are synthetic. These are routing tests, separate from Rust verification of the compact proof and the [signed application regression](../public-access/application.sh). See the [decision table](cases.tsv) and [run evidence](replay.txt).
+
+The [accounting comparison](inbox.tsv) adds 48 cases. The [Lean](InboxCases.lean) and [Rust](inbox.rs) programs check nine counters on eight public inputs, an absent result, an empty pair, the proof cap and one byte over the cap. Each input uses both access paths and two synthetic work schedules. These comparisons exercise the arithmetic. They do not measure or certify a physical resource bound.
 
 ### Optional roster pilot regression
 
@@ -111,6 +140,9 @@ import Admission
 #print axioms Admission.compare_rosters
 #print axioms FlatIssued.same_goals
 #print axioms FlatIssued.Setup.origin
+#print axioms FlatIssued.copies_iff
+#print axioms FlatIssued.Inbox.faithful
+#print axioms FlatIssued.Inbox.all_accepted
 LEAN
   "$bin/lean" -t0 -o Coexistence.olean Coexistence.lean
   "$bin/leanchecker" -v PilotBridge Admission Coexistence

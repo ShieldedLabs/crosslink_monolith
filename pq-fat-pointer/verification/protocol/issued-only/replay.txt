@@ -1,24 +1,26 @@
-M3-08 · Exact earlier honest issuance · 21 December 2026
+M3-08 · Exact earlier honest issuance and copies of unknown origin · 21 December 2026
 Flat only. Recursion excluded. Protocol adoption and human review pending.
 leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
 Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
 rustc 1.99.1 (58cf8f9c3 2026-10-13)
 
 Development
-Leap built the nine new modules and checked IssuedCases and IssuedAudit.
+Leap built the ten study modules and checked IssuedCases, InboxCases
+and IssuedAudit.
 Removing only Leap's build output and source-location prefixes yielded
-the same declaration text as stock Lean. The initial dependency conversion
+the same declaration text as stock Lean. In the first cycle dependency conversion
 exhausted temporary space. Reusing matching development dependencies
 resolved that. A separate inventory test found the wrong standard library
 when Leap was first on PATH. It passed with the stock bin directory first.
-No change to a proof was required for toolchain compatibility.
+The current development build reused the matching dependency conversion.
+The official builds below recompiled the study from source independently.
 
 Official Lean
 Three independent stock builds from source in empty project directories.
 Only external package dependencies were shared. Lake artifact restoration
 was disabled. No Leap artifacts or Leap build paths entered any run.
 The complete audit reports compared byte for byte. The axiom check covered
-1,608 declarations in 24 modules, including 293 in the nine new modules.
+1,728 declarations in 25 modules, including 413 in the ten study modules.
 Allowed transitive axioms were propext, Classical.choice and Quot.sound.
 FlatProtocol checked 530 declarations
 FlatRelay checked 25 declarations
@@ -44,23 +46,21 @@ FlatIssuedExample checked 58 declarations
 FlatIssuedPolicy checked 63 declarations
 FlatIssuedLifetime checked 3 declarations
 FlatIssuedExecution checked 15 declarations
-57 named outputs from #print and #check. Declaration counts include helpers.
+FlatIssuedInbox checked 120 declarations
+84 named outputs from #print and #check. Declaration counts include helpers.
 replaying IssuedAudit with --fresh
 All three fresh kernel replays exited 0.
 
 Native flat checks
 Engine source 6d25581da3c41b43c1e8a5defb49fd030744cca2
-Initial engine source cf9f830c9110540a3202bc23ab87dff849c54a69
 leanVM base 029b584a0d74aa62dd1868b7aabda2a5ed406f16, patched in scratch.
-Two builds from the initial source and a clean Git archive of the updated
-source each generated eight signed batches, public statements, v3 proofs,
-proposed v4 proofs and transcript vectors. All 40 files matched across
-the three builds and against the pinned digests. On both revisions,
-another build using existing fixtures also reproduced the v4 proofs
-and vectors.
+One clean build generated eight signed batches, public statements, v3
+proofs, proposed v4 proofs and transcript vectors. All 40 files matched
+the earlier clean run and pinned digests. A second build with existing
+fixtures reproduced all 16 proposed v4 proofs and transcript vectors.
 Rust checked both proof formats. Native generation and comparison used
 an 8 GiB per-process address-space limit. These are Linux x86-64 checks.
-No Apple GPU code was exercised. The Lean inputs did not change.
+No Apple GPU code was exercised.
 
 Extraction duty
 Each fixture supplied only a public statement and proposed v4 certificate
@@ -69,6 +69,13 @@ tests are synthetic. No signed input is used to classify the obligation.
 Eight fixtures with 28 histories each. Both adapters agreed in all 224 cases.
 32 prior, 176 extract, 16 reject. Both 1,024-signer fixtures were covered.
 No general extractor, real-world origin or security estimate follows.
+
+Inbox accounting
+Lean and Rust agreed on all 48 model calculations for all nine counters.
+Eight public pairs plus absent, empty, 1 MiB and 1 MiB + 1 proof cases.
+Two delivery paths and two charge schedules. A failed call still costs
+a query. The values illustrate accounting, not physical resource usage.
+The comparison theorem is conditional on scope, cost and joint laws.
 
 Separate signed application check
 Eight Rust roster tests passed.
@@ -86,17 +93,29 @@ Aeneas nightly-2026.11.09-5a392f4, Charon 454586e9b770231e66d2062993e632dfc06463
 Extraction evidence SHA-256 db9cc8a2e5458dbc3d93d5e560b0eca8db28edbe3278cdb657374e14c7503d2a
 replaying RustAudit with --fresh
 Passed the Rust roster extraction, official Lean build, axiom audit and replay.
+'Admission.execute_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Admission.admit_typed' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Admission.compare_rosters' depends on axioms: [propext, Classical.choice, Quot.sound]
+'FlatIssued.same_goals' depends on axioms: [propext, Classical.choice, Quot.sound]
+'FlatIssued.Setup.origin' depends on axioms: [propext, Classical.choice, Quot.sound]
+'FlatIssued.copies_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'FlatIssued.Inbox.faithful' depends on axioms: [propext, Classical.choice, Quot.sound]
+'FlatIssued.Inbox.all_accepted' depends on axioms: [propext, Classical.choice, Quot.sound]
+replaying Coexistence
+replaying Admission
+replaying PilotBridge
 Extracted Aeneas model returned 312 normal results (134 exact offsets, 178 rejections).
 Reconstructed all three regions byte for byte on 145 Rust and Lean inputs, including 134 direct model results.
 Roster admission only. Lean and Rust agree on 328 decisions (145 exact offsets, 183 rejections).
 The pilot covers the roster prefix. It does not verify a compact certificate.
 
 Evidence digests
-849da7300f05de163afcd5957463ff368c33abb4105ef0bab812f98b6c52b84a  source.sha256
+38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b  source.sha256
 f3ec2af629f4afef597beed58ec2fc7557e791b4c543bc4dd23de64f2df67c19  inputs.sha256
 9f2b4aa55310a16cd963a31f6503ccdf61da40c68f98bebd455a161ae9091e64  engine.sha256
-40c01246127f6db9f5378ab453fe9bfdd248f0b9245c33645f8a73c1f0dd14a8  declarations.txt
+d3c171a47c6dd9802990e1d25e0d92c7075bd3191811d2db8334f926997c8688  declarations.txt
 9784c5941d68b105ef2cc6d233bd5a1c55f5c5e325ebf3a3bd6a89c630d2f207  cases.tsv
+00307cadb5fb719e3cd8e0a085828f695b0ef8c995675836848a142b8b0392b8  inbox.tsv
 db9e8b6ba985ae895682ef3be059d7b7abcf31a6f7ad79152020d7a9752b670a  vote.tsv
 e90abfb48d0a2568c828d56626f08609640eac3568797b149a2829c7c95deed1  rosters.json
 8eb703068e858efd288a424cade603dea82ede973b0e330093de5d898d124af0  admission.tsv

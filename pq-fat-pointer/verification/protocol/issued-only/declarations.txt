@@ -22,6 +22,7 @@ FlatIssuedExample checked 58 declarations
 FlatIssuedPolicy checked 63 declarations
 FlatIssuedLifetime checked 3 declarations
 FlatIssuedExecution checked 15 declarations
+FlatIssuedInbox checked 120 declarations
 structure FlatIssued.Profile (m : FlatContract.Model) (S : FlatContract.System) (c : FlatContract.Config) : Type 1
 number of parameters: 3
 fields:
@@ -571,3 +572,193 @@ FlatIssued.same_goals {m : FlatContract.Model} {S : FlatContract.System} {c : Fl
   (correct : FlatContract.VerifierGoals S lean rust obs scratch steps) (p : FlatIssued.Profile m S c) :
   (FlatContract.Execution.CompleteOn lean S c 0 ↔ FlatContract.Execution.CompleteOn rust S c 0) ∧
     (FlatIssued.MachineGoals lean p ↔ FlatIssued.MachineGoals rust p)
+def FlatIssued.CopiesInScope : {m : FlatContract.Model} →
+  {S : FlatContract.System} →
+    {c : FlatContract.Config} → FlatContract.Experiment m S c → FlatContract.Budget m → Prop :=
+fun {m} {S} {c} E B =>
+  ∀ (a : E.Program) (z : E.Auxiliary),
+    FlatContract.InScope E B a z →
+      ∃ z', FlatContract.InScope E B a z' ∧ E.history z' = [] ∧ ∀ (e : E.Extractor), E.joint a e z = E.joint a e z'
+FlatIssued.copies_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (copies : FlatIssued.CopiesInScope E B) :
+  FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.issuedOnly ε δ ↔
+    FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict ε δ
+structure FlatIssued.Inbox.Item (S : FlatContract.System) (c : FlatContract.Config) (A : Type) : Type
+number of parameters: 3
+fields:
+  FlatIssued.Inbox.Item.answer : Option FlatContract.Request
+  FlatIssued.Inbox.Item.side : A
+  FlatIssued.Inbox.Item.called : Bool
+  FlatIssued.Inbox.Item.possible : self.called = true → ∃ b, self.answer ∈ (FlatOrigin.issue S c b).support
+constructor:
+  FlatIssued.Inbox.Item.mk {S : FlatContract.System} {c : FlatContract.Config} {A : Type}
+    (answer : Option FlatContract.Request) (side : A) (called : Bool)
+    (possible : called = true → ∃ b, answer ∈ (FlatOrigin.issue S c b).support) : FlatIssued.Inbox.Item S c A
+def FlatIssued.Inbox.log : {S : FlatContract.System} →
+  {c : FlatContract.Config} → {A : Type} → FlatIssued.Inbox.Item S c A → List FlatContract.Request :=
+fun {S} {c} {A} z =>
+  match z.answer with
+  | none => []
+  | some q => if z.called = true ∧ FlatContract.Accepts S c q then [q] else []
+FlatIssued.Inbox.logged {S : FlatContract.System} {c : FlatContract.Config} {A : Type} (z : FlatIssued.Inbox.Item S c A)
+  (q : FlatContract.Request) :
+  q ∈ FlatIssued.Inbox.log z ↔ z.called = true ∧ z.answer = some q ∧ FlatContract.Accepts S c q
+FlatIssued.Inbox.uncredited {S : FlatContract.System} {c : FlatContract.Config} {A : Type}
+  (o : Option FlatContract.Request) (t : A) : FlatIssued.Inbox.log (FlatIssued.Inbox.incoming o t) = []
+structure FlatIssued.Inbox.Access (m : FlatContract.Model) : Type 1
+number of parameters: 1
+fields:
+  FlatIssued.Inbox.Access.Side : Type
+  FlatIssued.Inbox.Access.Program : Type
+  FlatIssued.Inbox.Access.Extractor : Type
+  FlatIssued.Inbox.Access.run : self.Program → Option FlatContract.Request → self.Side → PMF FlatContract.Submission
+  FlatIssued.Inbox.Access.joint : self.Program →
+      self.Extractor → Option FlatContract.Request → self.Side → PMF FlatContract.Joint
+  FlatIssued.Inbox.Access.runWork : self.Program → Option FlatContract.Request → self.Side → FlatContract.Cost
+  FlatIssued.Inbox.Access.jointWork : self.Program →
+      self.Extractor → Option FlatContract.Request → self.Side → FlatContract.Cost
+  FlatIssued.Inbox.Access.setupWork : Option FlatContract.Request → self.Side → FlatContract.Cost
+constructor:
+  FlatIssued.Inbox.Access.mk {m : FlatContract.Model} (Side Program Extractor : Type)
+    (run : Program → Option FlatContract.Request → Side → PMF FlatContract.Submission)
+    (joint : Program → Extractor → Option FlatContract.Request → Side → PMF FlatContract.Joint)
+    (runWork : Program → Option FlatContract.Request → Side → FlatContract.Cost)
+    (jointWork : Program → Extractor → Option FlatContract.Request → Side → FlatContract.Cost)
+    (setupWork : Option FlatContract.Request → Side → FlatContract.Cost) : FlatIssued.Inbox.Access m
+def FlatIssued.Inbox.payload : Option FlatContract.Request → FlatContract.Cost :=
+fun o =>
+  FlatRelay.copyCost
+    (1 +
+      match o with
+      | none => 0
+      | some q => List.length q.statement + List.length q.proof)
+def FlatIssued.Inbox.meter : Option FlatContract.Request →
+  Bool → FlatContract.Cost → FlatContract.Cost → FlatContract.Cost :=
+fun o called setupWork extra =>
+  have base := FlatRelay.plus (FlatIssued.Inbox.payload o) extra;
+  have query :=
+    { steps := 0, storageBits := 0, adviceBits := 0, hashQueries := 0, signingQueries := 0, provingQueries := 1,
+      gates := 0, qubits := 0, coherentHashQueries := 0 };
+  if called = true then FlatRelay.plus (FlatRelay.plus query setupWork) base else base
+def FlatIssued.Inbox.charge : {S : FlatContract.System} →
+  {c : FlatContract.Config} →
+    {A : Type} → FlatIssued.Inbox.Item S c A → FlatContract.Cost → FlatContract.Cost → FlatContract.Cost :=
+fun {S} {c} {A} z setupWork extra => FlatIssued.Inbox.meter z.answer z.called setupWork extra
+FlatIssued.Inbox.charged {S : FlatContract.System} {c : FlatContract.Config} {A : Type}
+  {z : FlatIssued.Inbox.Item S c A} {setupWork extra cap : FlatContract.Cost}
+  (paid : (FlatIssued.Inbox.charge z setupWork extra).fits cap) :
+  (FlatRelay.plus (FlatIssued.Inbox.payload z.answer) extra).fits cap ∧
+    (z.called = true → 1 + setupWork.provingQueries + extra.provingQueries ≤ cap.provingQueries ∧ setupWork.fits cap)
+def FlatIssued.Inbox.game : {m : FlatContract.Model} →
+  (S : FlatContract.System) → (c : FlatContract.Config) → FlatIssued.Inbox.Access m → FlatContract.Experiment m S c :=
+fun {m} S c D =>
+  { Program := D.Program, Auxiliary := FlatIssued.Inbox.Item S c D.Side, Extractor := D.Extractor,
+    history := FlatIssued.Inbox.log, issued := ⋯, run := fun a z => D.run a z.answer z.side,
+    runCost := fun a z => FlatIssued.Inbox.charge z (D.setupWork z.answer z.side) (D.runWork a z.answer z.side),
+    joint := fun a e z => D.joint a e z.answer z.side,
+    jointCost := fun a e z =>
+      FlatIssued.Inbox.charge z (D.setupWork z.answer z.side) (D.jointWork a e z.answer z.side) }
+def FlatIssued.Inbox.fromCall : (S : FlatContract.System) →
+  (c : FlatContract.Config) →
+    {A : Type} → FlatOrigin.Input → A → Option FlatContract.Request → FlatIssued.Inbox.Item S c A :=
+fun S c {A} b t o =>
+  if h : o ∈ (FlatOrigin.issue S c b).support then { answer := o, side := t, called := true, possible := ⋯ }
+  else FlatIssued.Inbox.incoming o t
+FlatIssued.Inbox.received (S : FlatContract.System) (c : FlatContract.Config) {A : Type} {b : FlatOrigin.Input} (t : A)
+  {o : Option FlatContract.Request} (seen : o ∈ (FlatOrigin.issue S c b).support) :
+  FlatIssued.Inbox.fromCall S c b t o = { answer := o, side := t, called := true, possible := ⋯ }
+def FlatIssued.Inbox.setup : {m : FlatContract.Model} →
+  (S : FlatContract.System) →
+    (c : FlatContract.Config) → (D : FlatIssued.Inbox.Access m) → FlatIssued.Setup (FlatIssued.Inbox.game S c D) :=
+fun {m} S c D =>
+  { Seed := FlatIssued.Inbox.Seed D.Side, client := FlatIssued.Inbox.client m, code := fun x => (),
+    initial := fun x =>
+      match x with
+      | FlatIssued.Inbox.Seed.preload o t => { statement := [], batch := [] }
+      | FlatIssued.Inbox.Seed.invoke b t => b,
+    steps := fun x =>
+      match x with
+      | FlatIssued.Inbox.Seed.preload o t => 0
+      | FlatIssued.Inbox.Seed.invoke b t => 1,
+    attach := fun i ps x =>
+      PMF.pure
+        (match i with
+        | FlatIssued.Inbox.Seed.preload o t => FlatIssued.Inbox.incoming o t
+        | FlatIssued.Inbox.Seed.invoke b t =>
+          match ps with
+          | [FlatOrigin.Public.received o] => FlatIssued.Inbox.fromCall S c b t o
+          | x => FlatIssued.Inbox.incoming none t) }
+FlatIssued.Inbox.preload {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (D : FlatIssued.Inbox.Access m) (o : Option FlatContract.Request) (t : D.Side) :
+  (FlatIssued.Inbox.setup S c D).draw (FlatIssued.Inbox.Seed.preload o t) = PMF.pure ([], FlatIssued.Inbox.incoming o t)
+FlatIssued.Inbox.invoke {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (D : FlatIssued.Inbox.Access m) (b : FlatOrigin.Input) (t : D.Side) :
+  (FlatIssued.Inbox.setup S c D).draw (FlatIssued.Inbox.Seed.invoke b t) =
+    PMF.map (fun o => ([FlatOrigin.Event.call FlatOrigin.Route.managed b o], FlatIssued.Inbox.fromCall S c b t o))
+      (FlatOrigin.issue S c b)
+FlatIssued.Inbox.faithful {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (D : FlatIssued.Inbox.Access m) : (FlatIssued.Inbox.setup S c D).Faithful
+FlatIssued.Inbox.failure {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (D : FlatIssued.Inbox.Access m) (b : FlatOrigin.Input) (t : D.Side) (failed : none ∈ (FlatOrigin.issue S c b).support)
+  (a : D.Program) (cap : FlatContract.Cost)
+  (paid : ((FlatIssued.Inbox.game S c D).runCost a (FlatIssued.Inbox.fromCall S c b t none)).fits cap) :
+  (FlatIssued.Inbox.game S c D).history (FlatIssued.Inbox.fromCall S c b t none) = [] ∧ 1 ≤ cap.provingQueries
+FlatIssued.Inbox.same_pair {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (D : FlatIssued.Inbox.Access m) (b : FlatOrigin.Input) (t : D.Side) (q : FlatContract.Request)
+  (made : some q ∈ (FlatOrigin.issue S c b).support) (ok : FlatContract.Accepts S c q) (a : D.Program) (e : D.Extractor)
+  (B : FlatContract.Budget m) :
+  have h := FlatIssued.Inbox.fromCall S c b t (some q);
+  have z := FlatIssued.Inbox.incoming (some q) t;
+  let E := FlatIssued.Inbox.game S c D;
+  q ∈ E.history h ∧
+    q ∉ E.history z ∧
+      (FlatContract.InScope E B a h → FlatContract.InScope E B a z) ∧
+        E.run a h = E.run a z ∧ E.joint a e h = E.joint a e z
+FlatIssued.Inbox.copies {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (D : FlatIssued.Inbox.Access m) (B : FlatContract.Budget m) : FlatIssued.CopiesInScope (FlatIssued.Inbox.game S c D) B
+FlatIssued.Inbox.equivalent {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config) {ε δ : ENNReal}
+  (D : FlatIssued.Inbox.Access m) (B : FlatContract.Budget m) :
+  FlatContract.KnowledgeSoundness (FlatIssued.Inbox.game S c D) B FlatContract.ReplayRule.issuedOnly ε δ ↔
+    FlatContract.KnowledgeSoundness (FlatIssued.Inbox.game S c D) B FlatContract.ReplayRule.strict ε δ
+def FlatIssued.Inbox.forward : {m : FlatContract.Model} →
+  FlatRelay.Readers m → (Option FlatContract.Request → FlatContract.Cost) → FlatIssued.Inbox.Access m :=
+fun {m} R reserve =>
+  { Side := Unit, Program := Unit, Extractor := R.Code,
+    run := fun x o x_1 => PMF.pure { request := o.getD { statement := [], proof := [] }, alternative := [] },
+    joint := fun x e o x_1 =>
+      have q := o.getD { statement := [], proof := [] };
+      PMF.map (FlatRelay.deliver { request := q, alternative := [] }) (R.run e q),
+    runWork := fun x x_1 x_2 =>
+      { steps := 0, storageBits := 0, adviceBits := 0, hashQueries := 0, signingQueries := 0, provingQueries := 0,
+        gates := 0, qubits := 0, coherentHashQueries := 0 },
+    jointWork := fun x e o x_1 => R.cost e (o.getD { statement := [], proof := [] }),
+    setupWork := fun o x => reserve o }
+FlatIssued.Inbox.fits_all (S : FlatContract.System) (c : FlatContract.Config) (fmt : FlatContract.Format S)
+  (cap : FlatContract.Cost) (large : (FlatRelay.copyCost 1048815).fits cap) (q : FlatContract.Request)
+  (ok : FlatContract.Accepts S c q) : (FlatIssued.Inbox.payload (some q)).fits cap
+FlatIssued.Inbox.public_requirement {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  {ε δ : ENNReal} (R : FlatRelay.Readers m) (reserve : Option FlatContract.Request → FlatContract.Cost)
+  (B : FlatContract.Budget m)
+  (h :
+    FlatContract.KnowledgeSoundness (FlatIssued.Inbox.game S c (FlatIssued.Inbox.forward R reserve)) B
+      FlatContract.ReplayRule.issuedOnly ε δ) :
+  ∃ e,
+    ∀ (q : FlatContract.Request),
+      (FlatIssued.Inbox.payload (some q)).fits B.adversary →
+        (FlatRelay.plus (FlatIssued.Inbox.payload (some q)) (R.cost e q)).fits B.extractor ∧
+          (FlatContract.Accepts S c q → (R.run e q).toOuterMeasure {x | ¬FlatRelay.ValidReply q.statement x} ≤ ε)
+FlatIssued.Inbox.all_accepted {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  {ε δ : ENNReal} (R : FlatRelay.Readers m) (reserve : Option FlatContract.Request → FlatContract.Cost)
+  (B : FlatContract.Budget m) (fmt : FlatContract.Format S) (large : (FlatRelay.copyCost 1048815).fits B.adversary)
+  (h :
+    FlatContract.KnowledgeSoundness (FlatIssued.Inbox.game S c (FlatIssued.Inbox.forward R reserve)) B
+      FlatContract.ReplayRule.issuedOnly ε δ) :
+  ∃ e,
+    ∀ (q : FlatContract.Request),
+      FlatContract.Accepts S c q →
+        (FlatRelay.plus (FlatIssued.Inbox.payload (some q)) (R.cost e q)).fits B.extractor ∧
+          (R.run e q).toOuterMeasure {x | ¬FlatRelay.ValidReply q.statement x} ≤ ε
+FlatIssued.Inbox.service_only {m : FlatContract.Model} (s : FlatIssued.Example.Success) (cost extra : FlatContract.Cost)
+  (B : FlatContract.Budget m) (active : cost.fits B.adversary) :
+  ¬FlatIssued.CopiesInScope (FlatIssued.Example.relay m s FlatIssued.Example.Path.service cost extra) B
