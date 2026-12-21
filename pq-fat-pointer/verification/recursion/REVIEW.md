@@ -1,6 +1,6 @@
 # Recursive BLINCS proofs · Human review
 
-**The seven design decisions are agreed. Seven technical questions remain pending.** Start with REC-08. No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
+**Requirements REC-01 through REC-14 are agreed. All seven declaration audits remain pending.** No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
 
 A relay can combine two public flat proofs without ever receiving a signature. The parent verifier receives the ordered public statements and the parent bytes. It checks part of each child directly. The parent circuit must cover **every** opening and row check left out of that direct check.
 
@@ -77,6 +77,18 @@ Should the parent inherit the [flat classical and quantum targets](../profiles/S
 | A verifier receives only parent bytes and public statements. | It should verify the parent. It has no obligation to reconstruct the child proofs or signatures. |
 
 ## Technical audit queue
+
+### Agreed technical requirements
+
+* **REC-08.** Require unambiguous parsing and complete consumption. Bind the version, profile, arity, ordered statements, lengths, explicit child records and all arithmetic values cryptographically. Remove the reference flag in the new format and reject trailing bytes.
+* **REC-09.** Account for every standalone check with the same challenges, commitments, sampled positions and continuation. The circuit must enforce every deferred check. Any required failure invalidates the parent.
+* **REC-10.** A shared Merkle path must authenticate every occurrence to the correct root. Preserve repetitions, left and right order at every depth, BLAKE3 keys and flags, and zero padding in omitted and partial words.
+* **REC-11.** Use exactly the authenticated words for the corresponding child and round. Sharing must preserve each occurrence’s coefficients and every final equality.
+* **REC-12.** Keep random weighted batching. Cover every equation of every child on one committed trace with correct offsets and no unintended overlap. Justify coefficient derivation and count the loss in both security budgets. The conditional local bound leaves end-to-end soundness open.
+* **REC-13.** Every child must correspond to a valid standalone proof serializable within the flat cap. Recipients need never reconstruct it. All supported honest merges, including eight compatible full-size children with explicit rosters, must fit documented limits. Account for the entire envelope separately from the parent body.
+* **REC-14.** Distinguish the specification, checked Lean model, implementation correspondence, tests and cryptographic assumptions in the public review. Identify exact revisions. Independently rebuild and replay affected claims with the official Lean kernel after changes. Document compiler, hardware and operating system assumptions.
+
+### Declaration audits
 
 Each item needs a reviewer to check that the formal statement says what the implementation and protocol require. A successful Lean check cannot make that decision. The [evidence index](README.md) maps the [exact Lean declarations](declarations.txt) to these questions. Read the assumptions alongside the result.
 
