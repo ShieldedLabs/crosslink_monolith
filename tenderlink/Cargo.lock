@@ -66,12 +66,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
-name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
-
-[[package]]
 name = "base64ct"
 version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1486,20 +1480,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shielded_labs_snow"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "012d3f50cecf2aa8a551da08a08d65b04d63483c91684093070018d866916a51"
-dependencies = [
- "blake2",
- "chacha20poly1305",
- "curve25519-dalek",
- "getrandom 0.3.3",
- "rustc_version",
- "subtle",
-]
-
-[[package]]
 name = "shielded_transport_pigeon"
 version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1609,9 +1589,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 name = "tenderlink"
 version = "0.1.0"
 dependencies = [
- "base64",
  "blake3",
- "byteorder",
  "chrono",
  "ed25519-zebra",
  "hex",
@@ -1622,13 +1600,10 @@ dependencies = [
  "rand_pcg",
  "serde",
  "serde_json",
- "shielded_labs_snow",
  "shielded_transport_pigeon",
- "socket2",
  "static_assertions",
  "tokio",
  "tracing",
- "windows-sys 0.61.2",
  "zcash_primitives",
  "zebra-debug-time",
  "zebra-logging",

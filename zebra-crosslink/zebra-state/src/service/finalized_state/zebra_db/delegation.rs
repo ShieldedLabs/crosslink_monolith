@@ -28,6 +28,9 @@ pub const AGGREGATED_STAKES_BY_HASH: &str = "aggregated_stakes_by_hash";
 /// The name of the finalizer reward bank column family: finalizer key -> unconverted
 /// commission. Only keys that have ever earned commission have a row.
 pub const FINALIZER_REWARD_BY_KEY: &str = "finalizer_reward_by_key";
+/// Finalizers whose lockbox was burned at a slash activation.
+pub const TERMINATED_FINALIZER_BY_KEY: &str = "terminated_finalizer_by_key";
+type TerminatedFinalizerByKeyCf<'cf> = TypedColumnFamily<'cf, PubKeyID, Height>;
 
 /// The type for reading delegation bonds from the database.
 pub type DelegationBondByKeyCf<'cf> = TypedColumnFamily<'cf, BondKey, DelegationBond>;
@@ -88,6 +91,13 @@ impl ZebraDb {
     pub(crate) fn finalizer_reward_by_key_cf(&self) -> FinalizerRewardByKeyCf<'_> {
         FinalizerRewardByKeyCf::new(&self.db, FINALIZER_REWARD_BY_KEY)
             .expect("column family was created when database was created")
+    }
+
+    /// Whether a finalized activation has terminated this finalizer.
+    pub fn is_terminated_finalizer(&self, finalizer: &PubKeyID) -> bool {
+        TerminatedFinalizerByKeyCf::new(&self.db, TERMINATED_FINALIZER_BY_KEY)
+            .expect("column family exists")
+            .zs_contains(finalizer)
     }
 
     /// Returns a typed handle to the finalizer address by key column family.
@@ -295,6 +305,10 @@ impl DiskWriteBatch {
         // commissions, as the non-finalized state does, so they start from zero. The value
         // stays in the finalizer rewards pool.
         let mut banks: HashMap<PubKeyID, u64> = finalized.bank_burns.iter().map(|finalizer| (*finalizer, 0)).collect();
+        let terminated_cf = db.db.cf_handle(TERMINATED_FINALIZER_BY_KEY).unwrap();
+        for finalizer in &finalized.bank_burns {
+            self.zs_insert(&terminated_cf, *finalizer, *height);
+        }
 
         self.prepare_finalizer_addresses_batch(
             db,
@@ -414,6 +428,7 @@ impl DiskWriteBatch {
         &mut self,
         db: &ZebraDb,
         hash: block::Hash,
+        height: Height,
         overlay: &BondBatchOverlay,
     ) {
         let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
@@ -473,6 +488,7 @@ impl DiskWriteBatch {
             }
         }
 
+        crate::new_network::bft::trace_stake_inputs(hash, height, active_bonds.iter().copied(), banks.iter().copied());
         let aggregated = aggregate_stakes(active_bonds, banks);
         let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
         self.zs_insert(&cf, hash, AggregatedStakes(aggregated));

@@ -50,6 +50,7 @@
       # `../`, copied into place next to the unpacked workspace source.
       siblingSrcs = {
         "crosslink-wallet" = ../crosslink-wallet;
+        "packaging" = ../packaging; # Wallet window icon for issuance-scan builds.
         "clay-rs" = ../clay-rs;
         "crosslink-visualizer-link" = ../crosslink-visualizer-link;
         "librustzcash" = ../librustzcash;
@@ -88,14 +89,13 @@
         nativeBuildInputs = with pkgs; [
           pkg-config
           protobuf
+          python3 # Generate the wallet icon from favicon.png.
         ];
 
-        buildInputs =
-          with pkgs;
-          [
-            llvmPackages.libclang
-            rocksdb
-          ];
+        buildInputs = with pkgs; [
+          llvmPackages.libclang
+          rocksdb
+        ];
 
         LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
       };

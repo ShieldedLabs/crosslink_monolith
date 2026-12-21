@@ -191,8 +191,8 @@ theorem local_projects (h : Step Q S T) : Step Q (complete Q S) (complete Q T) :
 /-- Real correct actions use actual current evidence. Outsiders may update every
 outsider field/history arbitrarily, with no monotonicity or voting restriction. -/
 inductive OpenStep (Q : Quorums Node) : State Node Value → State Node Value → Prop
-  | kernel {S T} : Step Q S T → OpenStep Q S T
-  | outsider {S T} : CorrectFrame Q S T → OpenStep Q S T
+  | kernel {S T : State Node Value} : Step Q S T → OpenStep Q S T
+  | outsider {S T : State Node Value} : CorrectFrame Q S T → OpenStep Q S T
 
 theorem step_projects (h : OpenStep Q S T) : Step Q (complete Q S) (complete Q T) := by
   cases h with
@@ -200,8 +200,8 @@ theorem step_projects (h : OpenStep Q S T) : Step Q (complete Q S) (complete Q T
   | outsider hf => rw [frame_stutters hf]; exact Step.stutter _
 
 inductive OpenReachable (Q : Quorums Node) : State Node Value → Prop
-  | initial {S} : Initial Q S → OpenReachable Q S
-  | next {S T} : OpenReachable Q S → OpenStep Q S T → OpenReachable Q T
+  | initial {S : State Node Value} : Initial Q S → OpenReachable Q S
+  | next {S T : State Node Value} : OpenReachable Q S → OpenStep Q S T → OpenReachable Q T
 
 theorem reachable_projects (h : OpenReachable Q S) : Reachable Q (complete Q S) := by
   induction h with
@@ -214,8 +214,8 @@ theorem certificate_agreement (h : OpenReachable Q S) {r s : Nat} {v w : Value}
 
 /-- Finite open-world continuations, with no fixed length bound. -/
 inductive Path (Q : Quorums Node) : State Node Value → State Node Value → Prop
-  | refl (S) : Path Q S S
-  | next {S T U} : Path Q S T → OpenStep Q T U → Path Q S U
+  | refl (S : State Node Value) : Path Q S S
+  | next {S T U : State Node Value} : Path Q S T → OpenStep Q T U → Path Q S U
 
 theorem Path.reachable (h : Path Q S T) (hs : OpenReachable Q S) : OpenReachable Q T := by
   induction h with
@@ -403,7 +403,8 @@ theorem arbitrary_round_with_outsider_updates (r : Nat) (v : Value)
   have pc : C.pc true r (some v) := Or.inr ⟨rfl, round.symm, rfl⟩
   let T := overwriteOutsiders network.toQuorums C B
   have step : OpenStep network.toQuorums C T := arbitrary_outsider_step B
-  have tpv : T.pv true r (some v) := by simpa [T, overwriteOutsiders, trusted] using pv
+  have tpv : T.pv true r (some v) := by
+    simpa [T, overwriteOutsiders, trusted, C, State.addPC] using pv
   have tpc : T.pc true r (some v) := by simpa [T, overwriteOutsiders, trusted] using pc
   refine ⟨C, T, hC, OpenReachable.next hC step, step, ?_, overwrite_outside B outside,
     pv, pc, tpv, tpc, trusted_quorum pc, trusted_quorum tpc⟩

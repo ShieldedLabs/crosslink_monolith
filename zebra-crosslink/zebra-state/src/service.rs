@@ -26,7 +26,6 @@ use std::{
 use futures::future::FutureExt;
 use tower::{util::BoxService, Service, ServiceExt};
 use tracing::{instrument, Instrument, Span};
-use derivative::Derivative;
 
 #[cfg(any(test, feature = "proptest-impl"))]
 use tower::buffer::Buffer;
@@ -73,6 +72,7 @@ mod queued_blocks;
 pub(crate) mod read;
 pub mod stake_fixup;
 pub mod staking_replay;
+mod staking_trace;
 mod traits;
 pub mod write;
 
@@ -105,8 +105,7 @@ pub use self::traits::{ReadState, State};
 ///
 /// To quickly get the latest block, use [`LatestChainTip`] or [`ChainTipChange`].
 /// They can read the latest block directly, without queueing any requests.
-#[derive(Derivative)]
-#[derivative(Debug)]
+#[derive(Debug)]
 pub(crate) struct StateService {
     // Configuration
     //
@@ -783,6 +782,21 @@ impl ReadStateService {
         self.non_finalized_state_receiver.cloned_watch_data()
     }
 
+    /// Both wallet status methods need a marker sampled around the same chain
+    /// snapshot. The writer can publish the marker before its matching chain.
+    fn status_view(
+        &self,
+    ) -> std::io::Result<(NonFinalizedState, Option<(block::Height, block::Hash)>)> {
+        use crate::new_network::fin;
+
+        fin::sample_status_view(
+            fin::fin,
+            || self.latest_non_finalized_state(),
+            |chain, marker| fin::marker_on_best(chain, &self.db, marker),
+        )
+        .ok_or_else(|| std::io::Error::other("could not sample a consistent Crosslink finality view"))
+    }
+
     /// Gets a clone of the latest, best non-finalized chain from the `non_finalized_state_receiver`
     fn latest_best_chain(&self) -> Option<Arc<Chain>> {
         self.non_finalized_state_receiver
@@ -1201,27 +1215,29 @@ impl Service<ReadRequest> for ReadStateService {
             }
 
             ReadRequest::CrosslinkBlockFinality(hash) => {
-                Ok(ReadResponse::CrosslinkBlockFinality(
-                    crate::new_network::fin::block_finality(
-                        &state.latest_non_finalized_state(),
-                        &state.db,
-                        hash,
-                    ),
-                ))
+                let (selected, marker) = state.status_view()?;
+                let answer = crate::new_network::fin::block_finality_with_marker(
+                    &selected, &state.db, hash, marker,
+                );
+                Ok(ReadResponse::CrosslinkBlockFinality(answer))
             }
 
             ReadRequest::CrosslinkTxFinality(hash) => {
-                // One read of the best chain answers both halves: which block mined the
-                // transaction, and where that block sits relative to `fin`.
-                let non_finalized_state = state.latest_non_finalized_state();
+                let (non_finalized_state, marker) = state.status_view()?;
                 let mined = read::mined_transaction(
                     non_finalized_state.best_chain().cloned(),
                     &state.db,
                     hash,
                 );
-                Ok(ReadResponse::CrosslinkTxFinality(
-                    mined.map(|tx| crate::new_network::fin::finality_at_height(tx.height)),
-                ))
+                if mined.is_none() {
+                    network_trace::wallet::record(|| {
+                        let tip = read::best_tip(&non_finalized_state, &state.db);
+                        let best = tip.map_or_else(|| "-".to_owned(), |(_, id)| id.to_string());
+                        format!("Tx {hash} {best} unread - - None")
+                    });
+                }
+                let answer = mined.map(|tx| crate::new_network::fin::mined_finality(hash, &tx, marker));
+                Ok(ReadResponse::CrosslinkTxFinality(answer))
             }
 
             ReadRequest::CrosslinkIsActivated => Ok(ReadResponse::CrosslinkIsActivated(
@@ -2119,20 +2135,17 @@ pub fn burn_delegation_bonds(delegation_bonds: &mut HashMap<BondKey, (Delegation
 
 /// Empties the reward bank of every slashed finalizer, so a slash burns the commission it
 /// banked along with the bonds delegated to it. The value stays in the `finalizer_rewards`
-/// pool, locked like a burned bond's in `staking_bonded`. Returns each emptied bank's prior
-/// balance, for a revert to add back.
+/// pool, locked like a burned bond's in `staking_bonded`. Returns every terminated key
+/// with its prior balance, including zero, so the activation also records BB5.
 ///
 /// The bank is set to zero, not removed: a chain's banks shadow the finalized state's, and
 /// a missing entry would let the finalized balance show through.
 pub fn burn_finalizer_banks<'a>(finalizer_rewards: &mut HashMap<PubKeyID, u64>, finalizers: impl IntoIterator<Item = &'a PubKeyID>) -> Vec<(PubKeyID, u64)> {
     let mut reverts = Vec::new();
     for finalizer in finalizers {
-        if let Some(bank) = finalizer_rewards.get_mut(finalizer) {
-            if *bank != 0 {
-                reverts.push((*finalizer, *bank));
-                *bank = 0;
-            }
-        }
+        let bank = finalizer_rewards.entry(*finalizer).or_insert(0);
+        reverts.push((*finalizer, *bank));
+        *bank = 0;
     }
     reverts
 }

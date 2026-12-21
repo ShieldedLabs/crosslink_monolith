@@ -2,7 +2,7 @@
 //!
 //! `fin` is not a function of the chain: it is memory of what this node has already called
 //! final, and the fork-choice floor that memory imposes (Rules L1 and F2 of the Trailing Finality ZIP). It advances
-//! only where the best chain changes, only to `candidate(bc_best)`, and never backwards.
+//! from the roster block at activation (L3) to later candidates on the best chain (L1).
 //!
 //! The in-memory copy here is a cache of the database row, so readers do not touch rocksdb; the
 //! row is what survives a restart. Both are written by [`advance`], which runs on the sync
@@ -11,6 +11,7 @@
 use std::sync::RwLock;
 
 use network_trace::fin::{observe, Event};
+use network_trace::wallet;
 use zcash_primitives::bft::{BftHeight, FatPointerToTFC};
 use zebra_chain::block::{Hash, Height};
 
@@ -47,11 +48,11 @@ pub(crate) fn load(db: &ZebraDb) {
 
 /// Record that `fin` has moved to `hash` at `height`.
 ///
-/// The caller owns the test of Rule L1 of the Trailing Finality ZIP: it has already established that the new marker is a descendant
-/// of the old one and that the block is committed. A regression is a programmer error rather
+/// The caller has established that the block is committed and is either the initial
+/// marker (L3) or a descendant of the old one (L1). A regression is a programmer error rather
 /// than a recoverable condition, so it aborts instead of being silently ignored -- a `fin` that
 /// moved back would let the node abandon a block it had already called final.
-pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
+pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) -> Result<(), rocksdb::Error> {
     let previous = *FIN.read().unwrap();
     if let Some((previous_height, _)) = previous {
         assert!(
@@ -62,12 +63,9 @@ pub(crate) fn advance(db: &ZebraDb, height: Height, hash: Hash) {
         );
     }
 
-    if let Err(err) = db.write_crosslink_fin(height, hash) {
-        tracing::error!("could not store fin at height {}: {err}", height.0);
-        return;
-    }
-
+    db.write_crosslink_fin(height, hash)?;
     publish(height, hash);
+    Ok(())
 }
 
 /// L2 covers both reader interfaces, including the first publication after restart.
@@ -81,17 +79,18 @@ fn publish(height: Height, hash: Hash) {
 /// The finality status of the bc-block `hash` (the block status view of Rule WL1 of the Trailing
 /// Finality ZIP).
 ///
-/// `fin` and the best chain are read together here, so the answer cannot mix two moments. The
-/// three states are the table's: at or below `fin` on the best chain, on the best chain above
+/// The three states are at or below `fin` on the best chain, on the best chain above
 /// it, or not on the best chain at all -- which is also the answer for a block this node has
 /// never seen.
 ///
 /// @Todo: The block status view of Rule WL1 carries a confirmation count with the middle state. The count is not carried
 /// here because it would change `TFLBlockFinality`, and with it the test format stage 3 set.
-pub(crate) fn block_finality(
+/// Classify a block using a marker sampled with the selected-chain snapshot.
+pub(crate) fn block_finality_with_marker(
     non_finalized_state: &NonFinalizedState,
     db: &ZebraDb,
     hash: Hash,
+    marker: Option<(Height, Hash)>,
 ) -> crate::crosslink::TFLBlockFinality {
     use crate::crosslink::TFLBlockFinality::*;
 
@@ -100,20 +99,99 @@ pub(crate) fn block_finality(
         .and_then(|chain| chain.height_by_hash(hash))
         .or_else(|| db.height(hash));
 
-    let Some(height) = height else {
+    // A missing block needs no marker lookup unless we are tracing the query.
+    if height.is_none() && !network_trace::status::enabled() && !wallet::enabled() {
         return CantBeFinalized;
-    };
-
-    finality_at_height(height)
+    }
+    let answer = height.map_or(CantBeFinalized, |h| classify(h, marker));
+    network_trace::status::observe(hash, marker.map(|(_, id)| id), &answer);
+    wallet::record(|| {
+        let tip = crate::service::read::best_tip(non_finalized_state, db);
+        let best = wallet::point(tip.map(|(h, id)| (h.0, id)));
+        let fin = wallet::point(marker.map(|(h, id)| (h.0, id)));
+        let found = height.map_or_else(|| "-".into(), |h| h.0.to_string());
+        format!("Block {hash} {best} {fin} {found} {answer:?}")
+    });
+    answer
 }
 
-/// The finality status of a block on the best chain at `height`.
-///
-/// `fin` lies on the best chain and so does the block, so the height decides ancestry.
-pub(crate) fn finality_at_height(height: Height) -> crate::crosslink::TFLBlockFinality {
+/// A marker must be on the selected chain used for the answer.
+pub(crate) fn marker_on_best(
+    non_finalized_state: &NonFinalizedState,
+    db: &ZebraDb,
+    marker: Option<(Height, Hash)>,
+) -> bool {
+    marker.is_none_or(|(height, hash)| {
+        non_finalized_state
+            .best_chain()
+            .and_then(|chain| chain.hash_by_height(height))
+            .or_else(|| db.hash(height)) == Some(hash)
+    })
+}
+
+/// Sample the marker around a selected-chain snapshot. The writer can publish
+/// the marker before publishing its new chain, so also check chain membership.
+pub(crate) fn sample_status_view<S>(
+    mut marker: impl FnMut() -> Option<(Height, Hash)>,
+    mut selected: impl FnMut() -> S,
+    mut contains: impl FnMut(&S, Option<(Height, Hash)>) -> bool,
+) -> Option<(S, Option<(Height, Hash)>)> {
+    let start = std::time::Instant::now();
+    loop {
+        let before = marker();
+        let chain = selected();
+        if before == marker() && contains(&chain, before) {
+            return Some((chain, before));
+        }
+        if start.elapsed() > std::time::Duration::from_secs(2) {
+            return None;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod status_view_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn retries_when_the_marker_changes_or_the_chain_lags() {
+        let old = Some((Height(1), Hash([1; 32])));
+        let new = Some((Height(2), Hash([2; 32])));
+        let calls = Cell::new(0);
+        let view = sample_status_view(
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n == 0 { old } else { new }
+            },
+            || if calls.get() <= 3 { "old chain" } else { "new chain" },
+            |chain, marker| chain == &"new chain" && marker == new,
+        );
+        assert_eq!(view, Some(("new chain", new)));
+        assert!(calls.get() >= 6);
+    }
+}
+
+/// Classify against the marker captured with this transaction's selected chain.
+pub(crate) fn mined_finality(
+    hash: zebra_chain::transaction::Hash,
+    tx: &crate::MinedTx,
+    marker: Option<(Height, Hash)>,
+) -> crate::crosslink::TFLBlockFinality {
+    let answer = classify(tx.height, marker);
+    wallet::record(|| {
+        let fin = wallet::point(marker.map(|(h, id)| (h.0, id)));
+        format!("Tx {hash} {} {fin} {} {} {answer:?}", tx.best_chain_tip_hash, tx.height.0, tx.confirmations)
+    });
+    answer
+}
+
+fn classify(height: Height, marker: Option<(Height, Hash)>) -> crate::crosslink::TFLBlockFinality {
     use crate::crosslink::TFLBlockFinality::*;
 
-    match fin() {
+    match marker {
         Some((fin_height, _)) if height <= fin_height => Finalized,
         _ => NotYetFinalized,
     }

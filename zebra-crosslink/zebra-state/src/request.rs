@@ -1548,8 +1548,8 @@ pub enum ReadRequest {
     /// occasional exports, not for anything on a hot path.
     CrosslinkChainPrefix(Option<block::Height>),
 
-    /// The roster for the next BFT height to decide: the stakes at the bft-tip.s snapshot, or
-    /// the last non-empty roster when those are empty.
+    /// The roster for the next BFT height to decide: the stakes at the BFT tip's snapshot, or
+    /// the last positive-stake roster when the new aggregate has no positive power.
     CrosslinkRoster,
 
     /// The same roster as [`ReadRequest::CrosslinkRoster`], each member paired with the verified

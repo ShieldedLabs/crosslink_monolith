@@ -1,0 +1,123 @@
+"""Replay ledger effects in block order. TLC decides admissibility independently."""
+
+from dataclasses import replace
+
+from .ledger import Balance, Bond
+
+
+def nonzero(banks):
+    return {k: v for k, v in banks.items() if v}
+
+
+def matches(observed, bonds, banks, pools):
+    return (observed.bonds == bonds and nonzero(observed.banks) == nonzero(banks)
+            and observed.pools == tuple(pools))
+
+
+def current_tx(ledger, path, b, bond):
+    if not bond:
+        return "-"
+    if bond.spent != "-":
+        return bond.spent
+    created = b if bond.created == b.height else ledger.blocks[path[bond.created]]
+    tx, = [a.tx for a in created.actions if a.index == bond.index and a.kind in ("Create", "Convert")]
+    return tx
+
+
+def observation(ledger, b, a, bond, bank):
+    p = ledger.rules
+    path = ledger.paths[b.parent]
+    state = {"A": "Active", "U": "Unbonding", "W": "Withdrawn", "B": "Burned"}
+    # TLC uses small integers. Only comparisons survive here. Do all value
+    # transfers before this projection, with arbitrary-precision integers.
+    value = bond.value if bond else 0
+    rank = sorted({0, value, bank, a.amount}).index
+    rules = {k: min(getattr(p, k), b.height + 1) for k in ("staking", "split", "txids", "finality")}
+    rules.update(period=p.period, window=p.window, delay=p.delay)
+    return dict(
+        rules=rules, height=b.height, bank=rank(bank),
+        path=path if a.kind == "Withdraw" else [], cited=ledger.cited[b.parent], sigma=ledger.sigma,
+        bond=dict(state=state[bond.status[0]] if bond else "Missing", value=rank(value),
+                  tx=current_tx(ledger, path, b, bond), target=bond.target if bond else "-",
+                  created=bond.created if bond else 0,
+                  unbonded=int(bond.status[1:]) if bond and bond.status.startswith("U") else 0),
+        terminated=any(h <= b.height and key == a.target for h, key in p.burns),
+        action=dict(kind=a.kind, amount=rank(a.amount), source=a.source, spends=a.spends,
+                    powerOfTen=a.amount in {10**i for i in range(20)}),
+        accepted=a.accepted,
+    )
+
+
+def apply(a, bonds, banks, pools):
+    """Update the independent copy only after an observed successful check."""
+    if a.kind in ("Create", "Convert"):
+        bonds[a.key] = Bond(a.amount, a.target, a.height, a.index, "-", "A")
+        pools[0] += a.amount
+        if a.kind == "Convert":
+            banks[a.target] -= a.amount
+            pools[2] -= a.amount
+        return
+    bond = bonds[a.key]
+    if a.spends != "-":
+        bond = replace(bond, spent=a.tx)
+    if a.kind == "Retarget":
+        bond = replace(bond, target=a.target)
+    elif a.kind == "Unbond":
+        bond = replace(bond, status=f"U{a.height}")
+        pools[0] -= bond.value
+        pools[1] += bond.value
+    elif a.kind == "Withdraw":
+        bond = replace(bond, status=f"W{a.height}")
+        pools[1] -= bond.value
+    bonds[a.key] = bond
+
+
+def burn_row(ledger, b, parent, targets):
+    """A direct history of exposure, independent of Zebra's reverse calculation."""
+    p = ledger.rules
+    if set(parent.bonds) != set(b.before.bonds):
+        raise ValueError("burn added or removed bond records")
+    bonds, banks = [], []
+    ancestors = [ledger.blocks[h] for h in ledger.paths[b.parent][1:]]
+    for key, bond in parent.bonds.items():
+        after = b.before.bonds[key]
+        if replace(after, status=bond.status) != bond:
+            raise ValueError("burn changed bond value or metadata")
+        history = []
+        for ancestor in ancestors:
+            old = ancestor.paid.bonds.get(key)
+            delegated = old is not None and old.status == "A" and old.target in targets
+            left = any(a.kind == "Retarget" and a.key == key and a.source in targets
+                       for a in ancestor.actions)
+            if delegated or left:
+                history.append(dict(height=ancestor.height, delegated=delegated, left=left))
+        bonds.append(dict(history=history, before=bond.status, after=after.status))
+    for key in sorted(parent.banks.keys() | b.before.banks.keys() | targets):
+        x, y = parent.banks.get(key, 0), b.before.banks.get(key, 0)
+        rank = sorted({0, x, y}).index
+        banks.append(dict(terminated=key in targets, before=rank(x), after=rank(y)))
+    rank = sorted(set(parent.pools + b.before.pools)).index
+    return dict(height=b.height, calendar=dict(period=p.period, window=p.window),
+                bonds=bonds, banks=banks, before=list(map(rank, parent.pools)),
+                after=list(map(rank, b.before.pools)))
+
+
+def ledger_rows(ledger):
+    rows = []
+    burns = []
+    empty = Balance({}, {}, (0, 0, 0))
+    for b in ledger.blocks.values():
+        parent = empty if b.height == 1 else ledger.blocks[b.parent].paid
+        targets = {key for h, key in ledger.rules.burns if h == b.height}
+        if targets:
+            burns.append(burn_row(ledger, b, parent, targets))
+        elif not matches(b.before, parent.bonds, parent.banks, parent.pools):
+            raise ValueError(f"{b.hash}: input ledger differs from its parent")
+        bonds, banks, pools = b.before.bonds.copy(), b.before.banks.copy(), list(b.before.pools)
+        for a in b.actions:
+            rows.append(observation(ledger, b, a, bonds.get(a.key), banks.get(a.target, 0)))
+            if a.accepted:
+                apply(a, bonds, banks, pools)
+        if b.after is not None and not matches(b.after, bonds, banks, pools):
+            raise ValueError(f"{b.hash}: wrong post-action balances, bond metadata or pools")
+    return rows, burns

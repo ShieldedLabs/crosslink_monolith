@@ -1,0 +1,197 @@
+"""Check one or more Bounded Tendermint rules on engine and Zebra choices."""
+
+import argparse
+from collections import defaultdict
+from pathlib import Path
+
+from replay import HERE, check, project, require
+from checks import engine_capture, expect, scene, tlc
+
+STATES = {2: 32, 3: 48, 4: 864, 7: 240, 8: 120, 12: 5760}
+ENGINE = (
+    "lone_heavy_self_insertion_decides",
+    "any_round_dec_pending_exact_header_and_local_event",
+    "preround_raw_zero_decides_without_signing",
+    "propose_quorum_fallback_and_ordinary_resend",
+    "same_id_different_header_pending_never_aliases",
+    "form_b_waits_then_late_polka_updates_valid_without_second_precommit",
+    "valid_answer_prevotes_the_value_at_once",
+    "propose_timeout_prevotes_nil_before_the_first_answer",
+    "a_lost_check_lapses_to_no_within_two_ticks",
+    "no_is_reasked_then_valid_locks_and_decides",
+    "earlier_no_does_not_block_a_pending_decision",
+    "reproposal_checks_prior_round_against_the_lock",
+    "host_veto_and_late_approval_have_distinct_effects",
+)
+
+# Require a relevant choice from every selected node scenario.
+NODE = {
+    "bft_round_decides_the_nodes_proposal": {2, 3, 7, 12},
+    "bft_node_locked_on_a_value_does_not_prevote_a_fresh_one": {3},
+    "bft_node_locked_on_a_value_proposes_it_again": {2, 4},
+    "bft_node_locked_on_a_value_precommits_a_later_quorum": {3, 7},
+    "bft_late_quorum_changes_the_next_proposal_without_a_second_precommit": {2, 4, 7, 8},
+    "bft_nil_quorum_preserves_the_previous_proposal": {2, 4, 8},
+    "bft_quorum_for_a_replacement_proposal": {3, 7},
+    "bft_node_given_another_value_decides_what_the_rest_precommitted": {12},
+    "live_bft_quorum_is_strict_across_featurenet_upgrade_2": {12},
+}
+
+
+def model(rule):
+    spec = HERE.parent / "spec"
+    expect(tlc(HERE / "ChoiceCases.tla", HERE / f"TL{rule}.cfg",
+               spec / "Choices.tla", spec / "Voting.tla"),
+           f"Rule {rule} choices", states=STATES[rule])
+
+
+def replay(rule, records, label):
+    require(records, f"no Rule {rule} observations from {label}")
+    for i in range(0, len(records), 100):
+        batch = records[i:i+100]
+        expect(check(rule, batch), f"{label} Rule {rule} from {i+1}", states=len(batch))
+
+
+def nodes(rules):
+    data = defaultdict(list)
+    for name, covers in NODE.items():
+        if not rules.intersection(covers):
+            continue
+        captured = project(scene(name, "CHOICE_TRACE")["CHOICE_TRACE"])
+        require(covers <= captured.keys(), f"{name}: missing choices {covers - captured.keys()}")
+        if name == "bft_quorum_for_a_replacement_proposal":
+            require(any(r["prevote"] not in (0, r["p"]["value"]) for r in captured[7]),
+                    "missing proposal replacement between phases")
+        for rule in rules.intersection(captured):
+            data[rule].extend(captured[rule])
+        print(name, sorted(captured), flush=True)
+    for rule in sorted(rules):
+        records = data[rule]
+        if rule == 2:
+            require({r["p"]["fresh"] for r in records} == {True, False}, "missing proposer path")
+        if rule == 3:
+            require(any(r["before"]["lock"]["value"] and r["vote"] == 0 for r in records),
+                    "missing lock conflict")
+        if rule == 4:
+            require(any(r["before"]["lock"]["value"] != r["vote"] and r["vote"] for r in records),
+                    "missing later certificate for a different value")
+        if rule == 7:
+            require(any(r["step"] == "Precommit" and r["before"]["lock"]["value"] for r in records),
+                    "missing late quorum with a previous lock")
+        if rule == 8:
+            require({r["expired"] for r in records} == {True, False}, "missing nil trigger")
+        replay(rule, records, "Zebra")
+
+
+def damaged_capture(text):
+    """Dropping any one of the critical adjacent observations must invalidate a trace."""
+    lines = text.splitlines(keepends=True)
+    for event in ("Proposed", "Signed", "Decide"):
+        i = next(i for i, line in enumerate(lines) if line.startswith(event + " "))
+        try:
+            project("".join(lines[:i] + lines[i+1:]))
+        except ValueError as exc:
+            require("missing or mismatched" in str(exc) or "ends before" in str(exc), str(exc))
+        else:
+            raise ValueError(f"undetected missing {event}")
+    print("Detected all three dropped output records", flush=True)
+
+
+def faults(rule, rows):
+    def reject(label, row, **changes):
+        expect(check(rule, [dict(row, **changes)]), label, violation=f"ObservedTL{rule}")
+
+    if rule == 2:
+        a = next(r for r in rows if not r["p"]["fresh"])
+        reject("Wrong proposer", a, me=0)
+        reject("Forgot valid value", a, p=dict(a["p"], fresh=True))
+        reject("Re-proposed another body", a, p=dict(a["p"], value=a["p"]["value"]+1))
+        reject("Changed valid round", a, p=dict(a["p"], prior=a["round"]))
+    if rule == 3:
+        a = next(r for r in rows if r["vote"] and not r["expired"])
+        reject("Missing policy approval", a, yes=False)
+        reject("Invalid proposal", a, p=dict(a["p"], valid=False))
+        reject("Unresolved validation", a, p=dict(a["p"], checking=True))
+        reject("Ignored lock", a, before=dict(a["before"], lock=dict(value=a["vote"]+1, round=0)))
+        reject("Premature nil", a, yes=False, vote=0)
+    if rule == 4:
+        a = next(r for r in rows if r["vote"] and r["before"]["lock"]["value"])
+        proof = a["proof"]
+        reject("Missing proof", a, proof=dict(proof, votes=[]))
+        reject("Wrong round", a, proof=dict(proof, round=a["round"]))
+        reject("Wrong value", a, proof=dict(proof, value=a["vote"]+1))
+        reject("Repeated signer", a, proof=dict(proof, votes=proof["votes"]*2))
+        old = next(r for r in rows if r["p"]["justified"] and not r["vote"] and r["p"]["valid"])
+        reject("Bypassed newer lock", old, yes=True, vote=old["p"]["value"])
+        wait = next(r for r in rows if not r["p"]["justified"] and r["p"]["valid"])
+        reject("Premature nil without certificate", wait, expired=False)
+    if rule == 7:
+        a = next(r for r in rows if r["step"] == "Prevote")
+        old, new = a["before"], a["after"]
+        reject("No host approval", a, yes=False)
+        reject("Unlocked precommit", a, after=dict(new, lock=old["lock"]))
+        reject("Precommit without adoption", a, after=dict(new, valid=old["valid"]))
+        reject("Lock without precommit", a, after=dict(new, pc=old["pc"]))
+        reject("Missing counted votes", a, counted=[])
+        reject("Wrong certificate", a, cert=dict(a["cert"], phase="C"))
+        late = next(r for r in rows if r["step"] == "Precommit")
+        reject("Relocked on late quorum", late, after=dict(late["after"], lock=late["after"]["valid"]))
+        reject("Second precommit", late, after=dict(late["after"], pc=new["pc"]))
+    if rule == 8:
+        a = next(r for r in rows if r["expired"])
+        reject("Missing expiry", a, expired=False, counted=[])
+        q = next(r for r in rows if not r["expired"])
+        reject("Lost nil quorum", q, counted=[])
+        reject("Changed lock", a, after=dict(a["after"], lock=dict(value=1, round=0)))
+        reject("Late nil", a, step="Precommit")
+    if rule == 12:
+        a = next(r for r in rows if len(r["cert"]["votes"]) >= 3)
+        p, cert = a["p"], a["cert"]
+        reject("Negative validity answer", a, p=dict(p, valid=False))
+        reject("Wrong proposal body", a, p=dict(p, body=p["body"]+1))
+        reject("Wrong proposer", a, p=dict(p, signer=0))
+        reject("No quorum", a, cert=dict(cert, votes=cert["votes"][:2]))
+        reject("Repeated signer", a, cert=dict(cert, votes=cert["votes"]*2))
+        for field, value in (("phase", "V"), ("value", 0), ("round", p["round"]+1)):
+            first, *others = cert["votes"]
+            reject(f"Mixed {field}", a, cert=dict(cert, votes=[dict(first, **{field: value}), *others]))
+
+
+def engine(rules):
+    text = engine_capture(ENGINE, "CHOICE_TRACE")["CHOICE_TRACE"]
+    records = project(text)
+    damaged_capture(text)
+    for rule in sorted(rules):
+        rows = records[rule]
+        replay(rule, rows, "Engine")
+        faults(rule, rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rule", type=int, choices=tuple(STATES))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--model-only", action="store_true")
+    mode.add_argument("--engine-only", action="store_true")
+    mode.add_argument("--node-only", action="store_true")
+    mode.add_argument("--node", action="store_true", help="include Zebra scenarios")
+    mode.add_argument("--replay", type=Path, nargs="+", metavar="CHOICE_TRACE")
+    args = parser.parse_args()
+    rules = {args.rule} if args.rule else set(STATES)
+    if args.replay:
+        for path in args.replay:
+            data = project(path.read_text(encoding="utf-8"))
+            for rule in sorted(rules if args.rule else data):
+                replay(rule, data.get(rule), path.name)
+        return
+    if not args.engine_only and not args.node_only:
+        for rule in sorted(rules):
+            model(rule)
+    if not args.model_only and not args.node_only:
+        engine(rules)
+    if args.node or args.node_only:
+        nodes(rules)
+
+
+if __name__ == "__main__":
+    main()

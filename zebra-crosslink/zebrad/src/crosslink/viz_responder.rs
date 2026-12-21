@@ -411,20 +411,21 @@ impl VizScene {
 /// The instruction strings of the test-format file loaded last, shown by every visualizer.
 pub static LOADED_INSTR_STRINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Starts running a .zeccltf test-format file given as its bytes, as the visualizer's "load"
-/// does: its instructions become what every visualizer lists, and the run starts in the
-/// background. Untrusted input: the instructions are checked as they run.
-pub fn load_test_format(tfl_handle: NodeHandle, bytes: Vec<u8>) -> Result<(), String> {
+/// Parse and format the test outside the peer lock. Only publish and start it if
+/// the caller still has a live connection when it invokes the returned closure.
+pub(super) fn prepare_test_format(tfl_handle: NodeHandle, bytes: Vec<u8>) -> Result<impl FnOnce(), String> {
     let tf = test_format::TF::read_from_bytes(&bytes)?;
-    *LOADED_INSTR_STRINGS.lock().unwrap() = tf.instrs.iter()
+    let instructions = tf.instrs.iter()
         .map(|instr| test_format::TFInstr::string_from_instr(&bytes, instr))
         .collect();
-    *TEST_INSTR_C.lock().unwrap() = 0;
-    TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
-    tokio::task::spawn(async move {
-        test_format::read_instrs(tfl_handle, &bytes, &tf.instrs, test_format::ReadOptions::UNTRUSTED).await;
-    });
-    Ok(())
+    Ok(move || {
+        *LOADED_INSTR_STRINGS.lock().unwrap() = instructions;
+        *TEST_INSTR_C.lock().unwrap() = 0;
+        TEST_FAILED_INSTR_IDXS.lock().unwrap().clear();
+        tokio::task::spawn(async move {
+            test_format::read_instrs(tfl_handle, &bytes, &tf.instrs, test_format::ReadOptions::UNTRUSTED).await;
+        });
+    })
 }
 
 /// Answers visualizer requests from the node's state. One per client: it remembers what that
@@ -776,10 +777,11 @@ impl VizResponder {
         {
             // Terminated finalizers, derived the same way tenderlink filters its roster:
             // a pure function of the slashfork schedule at the current working height (the
-            // next block to decide) and the current finalized BC height. Identical source
+            // next block to decide) and the roster watermark. Identical source
             // means the viz display and the actual consensus roster always agree.
             let working_bft_height = BftHeight64::from_index(internal.blocks.len());
-            let finalized_bc_height = internal.bft_final_snapshot().map_or(BlockHeight64(0), |(h, _)| BlockHeight64::from(h));
+            let finalized_bc_height = internal.tip.as_ref().and_then(|tip| tip.roster_watermark)
+                .map_or(BlockHeight64(0), BlockHeight64::from);
             response.blacklisted_finalizers = zebra_state::new_network::bft::terminated_finalizers_at(
                 &self.tfl_handle.slashforks, working_bft_height, finalized_bc_height,
             )

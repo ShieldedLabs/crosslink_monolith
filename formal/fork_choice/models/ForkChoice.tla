@@ -1,5 +1,5 @@
 ---------------------------- MODULE ForkChoice ----------------------------
-EXTENDS FinalizedPrefix, BestChain, LocalFinality
+EXTENDS Finality
 
 \* A small tree of valid blocks. Letters stand for distinct block hashes.
 \* G is a common anchor after activation, with fin already set to G.
@@ -98,12 +98,15 @@ Next ==
 F1 == FinalizedPrefix(Path(best), fin)
 
 \* G never arrives. The initial state has no transition to check.
+\* The bounded example keeps the incumbent on an equal-work arrival.
 F2 ==
     last.arrival = "G" \/
-    BestChain(Path(last.tip), Path(last.arrival), Work(last.tip), Work(last.arrival),
+    BestChain(Path(last.tip), Path(last.arrival), Work(last.arrival) > Work(last.tip),
               last.marker, ReorgLimit, best)
 
+\* This model assumes active BFT. Participation explores conflicts.
 L1 ==
-    last.arrival = "G" \/
-    LocalFinality(last.tip, Path(best), Tree[best].snapshot, Sigma, last.marker, fin)
+    LET active == [prior |-> "-", path |-> <<>>, confirmed |-> <<>>, limit |-> ReorgLimit]
+    IN last.arrival = "G" \/
+       LocalFinality(last.tip, Path(best), Tree[best].snapshot, Sigma, last.marker, fin, active)
 ===========================================================================

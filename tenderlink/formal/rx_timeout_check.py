@@ -29,6 +29,8 @@ def main():
         "TIMEOUT_WEIGHT": ("core", "fn timeout_weight("),
         "ROW_MERGE": ("core", "// Independent complete groups repair rows, but never own signing bytes.\n        for position"),
         "POST_TIMEOUT": ("core", "if self.d().step != Step::PreRound\n            && self.d().step != Step::Decided\n            && self.d().timers[3].active"),
+        "WITHHOLDS": ("core", "fn withholds("),
+        "POLKA_DUE": ("core", "fn polka_due("),
         "DRIVE": ("core", "pub(super) fn drive("),
         "START": ("api", "fn start("),
         "ARM": ("core", "fn arm("),

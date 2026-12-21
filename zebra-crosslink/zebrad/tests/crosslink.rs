@@ -53,6 +53,10 @@ pub fn set_test_name(name: &'static str) {
 
 /// Crosslink Test entrypoint
 pub fn test_start() {
+    start_with_slashfork(None);
+}
+
+fn start_with_slashfork(rule: Option<zebra_chain::parameters::SlashForkConfig>) {
     zebrad::crosslink::test_timing::mark_boot_begin();
     // init globals
     {
@@ -91,6 +95,7 @@ pub fn test_start() {
             if let Ok(mode) = std::env::var("CROSSLINK_TEST_PAYLOAD_MODE") {
                 base.state.bft_payload_mode = mode;
             }
+            base.state.slashforks.extend(rule);
             // As ZebradConfig::load does, which this config skips.
             base.resolve_slashforks();
             // A finalizer identity the test knows, so a scenario can bond to the node and the BFT
@@ -1625,9 +1630,7 @@ fn crosslink_reject_pos_with_signature_on_different_data() {
 /// [`ReadRequest::CrosslinkBlockFinality`] the RPC issues: a block this node does not hold, a
 /// block on the best chain while `fin` is unset, and the same block once `fin` has reached it.
 ///
-/// @Todo: the two finalized-tip RPCs return `fin` itself, which this reads only through the
-/// block status above it. Asserting on that request directly needs a test-format instruction
-/// stage 3 did not define; a JSON-RPC level test needs a harness that does not exist.
+/// The wallet views scenario also exercises the JSON-RPC methods.
 #[test]
 fn crosslink_finality_reads_before_and_after_the_first_decision() {
     set_test_name(function_name!());
@@ -1689,6 +1692,84 @@ fn crosslink_finality_reads_before_and_after_the_first_decision() {
         0,
     );
 
+    test_bytes(tf.write_to_bytes());
+}
+
+/// WL1–WL3. The same transaction is pending, mined and then absent from
+/// the selected chain. Only the other branch contains the final block.
+#[test]
+fn crosslink_wallet_views_across_reorg() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut left = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let mut right = left.clone();
+    let common = left.tip.clone();
+    let input = left.mature_coinbase_for(&key).unwrap();
+    let tx = transparent_spend(left.next_upgrade(), &key, input);
+    let views = |tf: &mut TF| {
+        for method in ["getbestblockhash", "getbestblockheightandhash",
+                       "get_tfl_final_block_hash", "get_tfl_final_block_height_and_hash"] {
+            tf.push_instr_call_rpc(method, "[]", 0);
+        }
+    };
+    let block = |tf: &mut TF, b: &Arc<Block>| {
+        let args = format!(r#"["{}"]"#, b.hash());
+        tf.push_instr_call_rpc("get_tfl_block_finality_from_hash", &args, 0);
+        tf.push_instr_call_rpc("getblockheader", &args, 0);
+    };
+    let status = |tf: &mut TF, t: &Arc<Transaction>| {
+        tf.push_instr_call_rpc("get_tfl_tx_finality_from_hash", &format!(r#"["{}"]"#, t.hash()), 0);
+    };
+
+    tf.push_instr_submit_tx(&tx, 0);
+    tf.push_instr_expect_mempool_contains(&tx, 0);
+    views(&mut tf);
+    block(&mut tf, &common);
+    status(&mut tf, &tx);
+    let unknown = format!(r#"["{}"]"#, "ab".repeat(32));
+    tf.push_instr_call_rpc("get_tfl_block_finality_from_hash", &unknown, 0);
+    tf.push_instr_call_rpc("get_tfl_tx_finality_from_hash", &unknown, 0);
+    let a = left.next_block_with_txs(&miner, &[tx.clone()]);
+    tf.push_instr_load_pow(&a, 0);
+    // The second spend is mined at different heights on the two forks.
+    let shared = transparent_spend(left.next_upgrade(), &key, left.mature_coinbase_for(&key).unwrap());
+    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[shared.clone()]), 0);
+    // Hold the lead through the four blocks needed for B's decision.
+    for _ in 0..2 {
+        tf.push_instr_load_pow(&left.next_block(&miner), 0);
+    }
+    let b = right.next_block_with_txs(&diagram_fork_miner(), &[shared.clone()]);
+    tf.push_instr_load_pow(&b, 0);
+    let mut tail = Vec::new();
+    for _ in 0..3 {
+        tail.push(right.next_block(&diagram_fork_miner()));
+        tf.push_instr_load_pow(&right.tip, 0);
+    }
+    tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
+    views(&mut tf);
+    block(&mut tf, &a);
+    status(&mut tf, &tx);
+    status(&mut tf, &shared);
+    status(&mut tf, &b.transactions[0]);
+    let genesis = next_signed_pos(&mut 0, &mut FatPointerToTFC::null(), &tail);
+    push_decided_pos(&mut tf, &genesis, 0);
+    right.next_block(&diagram_fork_miner());
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut right, &genesis.0.fat_ptr), 0);
+    tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&b.hash()), 0);
+    views(&mut tf);
+    block(&mut tf, &common);
+    block(&mut tf, &b);
+    block(&mut tf, &right.tip);
+    tf.push_instr_call_rpc("get_tfl_block_finality_from_hash", &format!(r#"["{}"]"#, a.hash()), 0);
+    status(&mut tf, &tx);
+    status(&mut tf, &shared);
+    status(&mut tf, &b.transactions[0]);
+    status(&mut tf, &right.tip.transactions[0]);
+    tf.push_instr_call_rpc("notify_tfl_block_becomes_final_by_hash", &format!(r#"["{}"]"#, b.hash()), 0);
+    tf.push_instr_call_rpc("notify_tfl_tx_becomes_final_by_hash", &format!(r#"["{}"]"#, b.transactions[0].hash()), 0);
     test_bytes(tf.write_to_bytes());
 }
 
@@ -2223,6 +2304,220 @@ fn crosslink_reject_pow_chain_fork_that_is_competing_against_a_shorter_finalized
     test_bytes(tf.write_to_bytes());
 }
 
+// C2. Give each node a different child of the same TFC. The new PoW tip
+// cites their common parent, so both nodes must finalize its snapshot.
+fn same_citation_scene(start: usize) {
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, pow) = bonded_pow_chain_for(&mut tf, 15);
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    let genesis = next_signed_pos(&mut height, &mut ptr, &pow[1..4]);
+    push_decided_pos(&mut tf, &genesis, 0);
+    gen.next_block(&miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &ptr), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
+
+    let parent = next_signed_pos(&mut height, &mut ptr, &pow[7..10]);
+    push_decided_pos(&mut tf, &parent, 0);
+    let citation = ptr.clone();
+    let child = next_signed_pos(&mut height, &mut ptr, &pow[start..start + 3]);
+    push_decided_pos(&mut tf, &child, 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
+    gen.next_block(&miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &citation), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[6].hash()), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_same_citation_left() {
+    set_test_name(function_name!());
+    same_citation_scene(10);
+}
+
+#[test]
+fn crosslink_same_citation_right() {
+    set_test_name(function_name!());
+    same_citation_scene(11);
+}
+
+// C3. Both runs share the PoW prefix and genesis TFC. Supply different decisions at
+// BFT height one. Their confirmation headers never become the node's best chain.
+fn conflicting_decision_scene(branch: usize) {
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(FAT_POINTER_BINDING_UPGRADE),
+        featurenet_upgrade_5: Some(carrier_height()),
+        ..Default::default()
+    });
+    let network = test_network(&HARNESS_PARAMETERS, &config);
+    let mut tf = TF::new_with_node_config(&HARNESS_PARAMETERS, &config);
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut common = vec![gen.tip.clone()];
+    for _ in 0..5 {
+        common.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    let genesis = next_signed_pos_at_round(&mut height, &mut ptr, &common[1..4], 0);
+    push_decided_pos(&mut tf, &genesis, 0);
+    gen.next_block(&miner);
+    common.push(point_tip_at_bft(&mut gen, &ptr));
+    tf.push_instr_load_pow(&gen.tip, 0);
+    tf.push_instr_expect_finalized_tip(Some(&common[0].hash()), 0);
+
+    let reward = if branch == 1 { miner } else { diagram_fork_miner() };
+    for _ in 0..branch {
+        gen.next_block(&reward);
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &ptr), 0);
+    }
+    let mut proof = gen.clone();
+    let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
+    let headers: Vec<_> = (0..sigma).map(|_| proof.next_block(&reward)).collect();
+    let decision = next_signed_pos(&mut height, &mut ptr, &headers);
+    push_decided_pos(&mut tf, &decision, 0);
+    tf.push_instr_expect_finalized_tip(Some(&common[0].hash()), 0);
+
+    // The tip cites its parent. With sigma = 3, fin is one below the fork or at it.
+    gen.next_block(&reward);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &ptr), 0);
+    tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+    let confirmed = common.len() + branch - sigma;
+    tf.push_instr_expect_finalized_tip(Some(&common[confirmed].hash()), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_conflicting_decision_left() {
+    set_test_name(function_name!());
+    conflicting_decision_scene(1);
+}
+
+#[test]
+fn crosslink_conflicting_decision_right() {
+    set_test_name(function_name!());
+    conflicting_decision_scene(2);
+}
+
+// C1 and C4. Exercise the two directions of ancestry on the same fork.
+#[test]
+fn crosslink_bidirectional_ancestry() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut gen, miner, mut pow) = bonded_pow_chain_for(&mut tf, 9);
+    let mut alt = gen.clone();
+    for _ in 0..7 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let mut other = Vec::new();
+    for _ in 0..6 {
+        other.push(alt.next_block(&diagram_fork_miner()));
+        tf.push_instr_load_pow(&alt.tip, 0);
+    }
+
+    // Genesis and its first child share a snapshot. The next decision advances to pow[9].
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    for _ in 0..2 {
+        let tfc = next_signed_pos(&mut height, &mut ptr, &pow[1..4]);
+        push_decided_pos(&mut tf, &tfc, 0);
+    }
+    let first = ptr.clone();
+    let tfc = next_signed_pos(&mut height, &mut ptr, &pow[10..13]);
+    push_decided_pos(&mut tf, &tfc, 0);
+    let second = ptr.clone();
+
+    // Reject the same snapshot, an earlier snapshot and a higher one on the other branch.
+    for window in [&pow[10..13], &pow[9..12], &other[2..5]] {
+        let invalid = next_signed_pos(&mut height.clone(), &mut ptr.clone(), window);
+        tf.push_instr_check_pos(&invalid, SHOULD_FAIL);
+    }
+    let sibling = next_signed_pos(&mut height.clone(), &mut ptr.clone(), &pow[12..15]);
+    tf.push_instr_check_pos(&sibling, 0);
+    let tfc = next_signed_pos(&mut height, &mut ptr, &pow[11..14]);
+    push_decided_pos(&mut tf, &tfc, 0);
+    tf.push_instr_expect_pos_chain_length(4, 0);
+
+    // Skip a TFC, then repeat the identical pointer. Both are valid.
+    for citation in [&first, &ptr, &ptr] {
+        gen.next_block(&miner);
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, citation), 0);
+    }
+    for (i, citation) in [&second, &FatPointerToTFC::null()].into_iter().enumerate() {
+        let mut bad = gen.clone();
+        let reward = zcash_transparent::address::TransparentAddress::PublicKeyHash([2 + i as u8; 20]);
+        bad.next_block(&Address::Transparent(reward));
+        tf.push_instr_load_pow(&point_tip_at_bft(&mut bad, citation), SHOULD_FAIL);
+    }
+    // This sibling is absent from the node's local index. The gate cannot resolve it.
+    gen.next_block(&miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &sibling.0.fat_ptr), SHOULD_DEFER);
+    test_bytes(tf.write_to_bytes());
+}
+
+// R1. Keep the same decision across both switches and ask the real proposal host each time.
+#[test]
+fn crosslink_reorg_below_decided_snapshot() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let other = diagram_fork_miner();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut pow = vec![gen.tip.clone()];
+
+    // pow[0..9], common to both branches.
+    for _ in 2..10 {
+        pow.push(gen.next_block(&miner_addr));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    for i in 0..3 {
+        let bft = next_signed_pos(pos_h, fat_ptr, &pow[i..i + 3]);
+        push_decided_pos(&mut tf, &bft, 0);
+    }
+
+    let common = fat_ptr.clone();
+    let mut alt = gen.clone();
+    for _ in 0..5 {
+        pow.push(gen.next_block(&miner_addr));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    // Decide pow[9] without citing it yet. The fork at pow[8] is still admissible.
+    let decision = next_signed_pos(pos_h, fat_ptr, &pow[10..13]);
+    push_decided_pos(&mut tf, &decision, 0);
+    tf.push_instr_expect_proposal_snapshot(Some(&pow[10].hash()), 0);
+
+    // A higher snapshot on the competing branch cannot extend pow[9].
+    for i in 0..7 {
+        alt.next_block(&other);
+        // Win first with a null pointer, then cite the earlier common decision.
+        if i == 6 {
+            point_tip_at_bft(&mut alt, &common);
+        }
+        tf.push_instr_load_pow(&alt.tip, 0);
+    }
+    tf.push_instr_expect_finalized_tip(Some(&pow[1].hash()), 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_proposal_snapshot(None, 0);
+
+    // Return to the original branch and cite the decision so fin can advance.
+    for i in 0..4 {
+        gen.next_block(&miner_addr);
+        if i == 3 {
+            point_tip_at_bft(&mut gen, fat_ptr);
+        }
+        pow.push(gen.tip.clone());
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    tf.push_instr_expect_finalized_tip(Some(&pow[9].hash()), 0);
+    tf.push_instr_expect_proposal_snapshot(Some(&pow[14].hash()), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
 // The fork-choice floor of Rule F2 of the Trailing Finality ZIP: a decision does not move the node, `fin` does, and
 // `fin` moves only where the best chain changes. The old shape of this test asserted the
 // opposite -- that deciding a snapshot collapsed the node onto that branch -- which is the
@@ -2353,10 +2648,14 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
         pow.push(gen.next_block(&miner_addr));
         tf.push_instr_load_pow(&gen.tip, 0);
     }
-    for i in 0..3 {
+    for i in 0..2 {
         let bft = next_signed_pos(pos_h, fat_ptr, &pow[i..i + 3]);
         push_decided_pos(&mut tf, &bft, 0);
     }
+
+    let first_citation = fat_ptr.clone(); // TFC 1 names pow[0].
+    let common_decision = next_signed_pos(pos_h, fat_ptr, &pow[2..5]); // TFC 2 names pow[1].
+    push_decided_pos(&mut tf, &common_decision, 0);
 
     // Branch B, the five blocks after pow[8]: pow[9..14], a side chain holding the snapshot that gets decided.
     let mut genb = gen.clone();
@@ -2376,15 +2675,23 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     // The next height on it, snapshot pow[10]. Checked, never stored.
     let next = next_signed_pos(&mut pos_h.clone(), &mut fat_ptr.clone(), &pow[11..14]);
 
-    // Branch A runs on. The block after this loop is the first whose commit takes branch A's first block into the
-    // finalized state, which leaves branch B on no chain this node holds.
-    for _ in 21..109 {
+    // Advance local fin to pow[0] before branch B falls outside the reorg limit.
+    for _ in 21..108 {
         tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
     }
+    gen.next_block(&miner_addr);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &first_citation), 0);
     tf.push_instr_expect_bft_dropped(false, None, 0);
     tf.push_instr_check_pos(&next, 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
 
-    tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
+    // This commit discards branch B.
+    gen.next_block(&miner_addr);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &first_citation), 0);
+    tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
+
+    // A new process must recover the same reason for stopping BFT before doing more work.
+    tf.push_instr_restart(true);
     tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
 
     // Pending because BFT is dropped, with no block named: nothing on the dropped branch can arrive.
@@ -2394,12 +2701,20 @@ fn crosslink_dropping_bft_at_the_reorg_depth_records_it_and_keeps_pow_running() 
     tf.push_instr_expect_rejection_reason("BFT is dropped", 0);
     tf.push_instr_expect_node_alive(0);
 
-    // Proof of work goes on, from loaded blocks and from the node's own templates.
-    tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
+    // Citing the last decision on the common prefix would normally advance local fin.
+    // Rule B4 freezes it even though the cited decision is still available.
+    gen.next_block(&miner_addr);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut gen, &common_decision.0.fat_ptr), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
     tf.push_instr_expect_pow_chain_length(111 + BONDED_SHIFT, 0);
     tf.push_instr_mine_from_template(0);
     tf.push_instr_expect_pow_chain_length(112 + BONDED_SHIFT, 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
 
+    tf.push_instr_restart(false);
+    tf.push_instr_expect_bft_dropped(true, Some(&decided_snapshot), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[0].hash()), 0);
+    tf.push_instr_expect_pos_chain_length(4, 0);
     test_bytes(tf.write_to_bytes());
 }
 
@@ -4194,6 +4509,133 @@ fn crosslink_bft_genesis_with_no_roster_is_refused() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// A known bond entry with zero voting power does not make a usable genesis roster.
+#[test]
+fn crosslink_bft_genesis_with_zero_power_bond_is_refused() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+
+    let network = regtest_network(&HARNESS_PARAMETERS);
+    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let (key, _) = zebrad::crosslink::test_format::test_finalizer_key(b"zero-power-bond");
+    let target = zcash_primitives::bft::FinalizerAddress::create(&key);
+    let upgrade = NetworkUpgrade::current(&network, zebra_chain::block::Height(1));
+    let bond = staking_tx_create_bond(upgrade, b"zero-power-bond", target, 0);
+    let mut gen = BlockGen::init_at_genesis_plus_1_with_txs(
+        network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr, &[bond],
+    );
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 2..=4 {
+        pow.push(gen.next_block(&miner_addr));
+    }
+    for block in &pow {
+        tf.push_instr_load_pow(block, 0);
+    }
+
+    let bft = next_pos(&mut 0, &mut FatPointerToTFC::null(), &pow[1..], &[]);
+    tf.push_instr_load_pos(&bft, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("nothing is bonded", 0);
+    tf.push_instr_expect_pos_chain_length(0, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+fn incumbent_excluded_at(height: u64) -> TF {
+    use zebrad::crosslink::test_format::test_finalizer_key;
+
+    let (_, incumbent) = test_finalizer_key(synthetic_finalizer_seed(SUPPLIED_FINALIZER).as_bytes());
+    let config = format!(
+        "[network]\nnetwork = \"Regtest\"\n\n[[state.slashforks]]\npow_activation_height = {}\n\
+         bft_certificate_height = {height}\nterminated_finalizers = [\"{incumbent}\"]\n",
+        2 * u64::from(zcash_primitives::transaction::STAKING_PERIOD),
+    );
+    TF::new_with_node_config(&HARNESS_PARAMETERS, &config)
+}
+
+/// VR5. Genesis exists even though its only funded finalizer is excluded from height 1.
+#[test]
+fn crosslink_roster_empty_after_slash_fork() {
+    set_test_name(function_name!());
+    let mut tf = incumbent_excluded_at(1);
+    let (_, _, pow) = bonded_pow_chain_for(&mut tf, 8);
+    let genesis = next_signed_pos(&mut 0, &mut FatPointerToTFC::null(), &pow[4..7]);
+    push_decided_pos(&mut tf, &genesis, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+// S2 and VR1. Only the transient branch's citation differs between these runs.
+// Both nodes end up on the same best chain, with the same off-chain TFC snapshot.
+fn roster_source_scene(later: bool) {
+    use zcash_primitives::bft::FinalizerAddress;
+    use zebrad::crosslink::test_format::test_finalizer_key;
+
+    // The incumbent votes through height 3. At height 4 only the newcomer is eligible.
+    let mut tf = incumbent_excluded_at(4);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = bonded_start(&mut tf, regtest_network(&HARNESS_PARAMETERS));
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 0..8 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let (mut height, mut ptr) = (0, FatPointerToTFC::null());
+    let mut decisions = Vec::new();
+    for i in 0..3 {
+        let decision = next_signed_pos(&mut height, &mut ptr, &pow[i..i + 3]);
+        push_decided_pos(&mut tf, &decision, 0);
+        decisions.push(decision);
+    }
+
+    let i = usize::from(later);
+    let mut transient = gen.clone();
+    transient.next_block(&diagram_fork_miner());
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut transient, &decisions[i + 1].0.fat_ptr), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[i].hash()), 0);
+
+    let mut best = gen.clone();
+    for _ in 0..6 {
+        tf.push_instr_load_pow(&best.next_block(&miner), 0);
+    }
+
+    // Only the sibling snapshot has the newcomer. A second bond contributes zero.
+    let (new, newcomer) = test_finalizer_key(b"snapshot newcomer");
+    let (empty, zero) = test_finalizer_key(b"snapshot zero");
+    let bond = staking_tx_create_bond_funded(
+        gen.next_upgrade(), b"new stake", FinalizerAddress::create(&new), 100_000_000,
+        &key, gen.mature_coinbase_for(&key).expect("mature coinbase"),
+    );
+    let unfunded = staking_tx_create_bond(
+        gen.next_upgrade(), b"zero stake", FinalizerAddress::create(&empty), 0,
+    );
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[bond, unfunded]), 0);
+    let mut tail = Vec::new();
+    for _ in 0..3 {
+        tail.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+    let decision = next_signed_pos(&mut height, &mut ptr, &tail);
+    push_decided_pos(&mut tf, &decision, 0);
+    tf.push_instr_expect_pow_tip(&best.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[i].hash()), 0);
+    tf.push_instr_expect_roster_includes(newcomer.0, TEST_STAKE_IGNORED, 0);
+    tf.push_instr_expect_roster_includes(zero.0, TEST_STAKE_IGNORED, SHOULD_FAIL);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_roster_source_early_fin() {
+    set_test_name(function_name!());
+    roster_source_scene(false);
+}
+
+#[test]
+fn crosslink_roster_source_late_fin() {
+    set_test_name(function_name!());
+    roster_source_scene(true);
+}
+
 #[test]
 fn crosslink_force_roster() {
     set_test_name(function_name!());
@@ -4216,50 +4658,31 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
 
-    // let (_, prv_key, pub_key) = test_finalizer_key(&[0]);
-
-    // tf.push_instr_roster_force_include(pub_key, 42000, 0);
-    // tf.push_instr_expect_roster_includes(pub_key, 42000, SHOULD_FAIL);
-
     let network = regtest_network(&HARNESS_PARAMETERS);
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
-
+    let miner = TestKey::new(b"newcomer miner");
+    let miner_addr = miner.address();
     let (prv_key, pub_key) =
         zebrad::crosslink::test_format::test_finalizer_key("some_pub_key".as_bytes());
-    // The roster is keyed on the finalizer address's pub_key (target_finalizer_pk), which is
-    // pub_key here, so EXPECT_ROSTER_INCLUDES(pub_key) below matches.
     let target = zcash_primitives::bft::FinalizerAddress::create(&prv_key);
-
-    // NOTE: the bond must be in the height-1 block: the TFC over headers 2..=4 has
-    // snapshot height 1, and the roster snapshot taken at finalization only sees bonds
-    // already in the finalized state. Amount 0 as the bond can't be funded (see
-    // staking_tx_create_bond).
-    let height_1_upgrade = NetworkUpgrade::current(&network, zebra_chain::block::Height(1));
-    let staking_tx = staking_tx_create_bond(height_1_upgrade, b"newcomer-bond", target, 0);
-    let mut gen = BlockGen::init_at_genesis_plus_1_with_txs(
-        network,
-        BlockGen::REGTEST_GENESIS_HASH,
-        &miner_addr,
-        &[staking_tx],
-    );
-
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     let mut pow_common = vec![gen.tip.clone()];
-    for _ in 2..5 {
+    while gen.mature_coinbase_for(&miner).is_none() {
         pow_common.push(gen.next_block(&miner_addr));
     }
-    for block in &pow_common[0..4] {
+    let input = gen.mature_coinbase_for(&miner).expect("mined coinbase matured");
+    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"newcomer-bond", target, 100_000_000, &miner, input);
+    pow_common.push(gen.next_block_with_txs(&miner_addr, &[bond]));
+    for _ in 0..3 {
+        pow_common.push(gen.next_block(&miner_addr));
+    }
+    for block in &pow_common {
         tf.push_instr_load_pow(block, 0);
     }
 
-    // The window is [2,3,4] so its snapshot -- the parent of its deepest header, which is what
-    // a TFC finalizes -- is height 1, the block carrying the bond.
+    // The three headers after the bond point back to its positive-stake block.
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
-    let bft = next_pos(pos_h, fat_ptr, &pow_common[1..4], &[]);
+    let bft = next_pos(pos_h, fat_ptr, &pow_common[pow_common.len() - 3..], &[]);
     tf.push_instr_load_pos(&bft, 0);
-
-    // NOTE: membership only: the bond is created with 0 stake, but finalizer rewards
-    // accrue to it by the time the roster snapshot is taken, so the exact voting power
-    // depends on the reward schedule
     tf.push_instr_expect_roster_includes(pub_key.0, TEST_STAKE_IGNORED, 0);
 
     test_bytes(tf.write_to_bytes());
@@ -4630,6 +5053,24 @@ fn crosslink_finality_diagram_1_candidate() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// L3. The activation block has no pointer. Its roster ancestor is already final
+/// before the first vote, and the marker survives a crash at this boundary.
+#[test]
+fn crosslink_fin_at_activation_survives_restart() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let bootstrap = BFT_ROUNDS_PARAMETERS.bootstrap;
+    let activation = bootstrap.activation_height().unwrap();
+    let scene = bft_rounds_scene_loading_to(&mut tf, &[true], activation - 1);
+    let roster = scene.pow_at(bootstrap.roster_height().unwrap()).hash();
+    tf.push_instr_expect_finalized_tip(None, 0);
+    tf.push_instr_load_pow(scene.pow_at(activation), 0);
+    tf.push_instr_expect_finalized_tip(Some(&roster), 0);
+    tf.push_instr_restart(true);
+    tf.push_instr_expect_finalized_tip(Some(&roster), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// L2. The same database must yield the exact marker after both kinds of restart.
 #[test]
 fn crosslink_fin_survives_restarts() {
@@ -4963,7 +5404,7 @@ fn crosslink_reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block(
 #[test]
 fn crosslink_withdrawal_waits_for_finality_from_featurenet_upgrade_4() {
     set_test_name(function_name!());
-    test_bytes(withdrawal_finality_scene(false, true));
+    test_bytes(withdrawal_finality_scene(WithdrawalCase::Boundary));
 }
 
 /// As `crosslink_withdrawal_waits_for_finality_from_featurenet_upgrade_4`, with the TFC
@@ -4972,7 +5413,7 @@ fn crosslink_withdrawal_waits_for_finality_from_featurenet_upgrade_4() {
 #[test]
 fn crosslink_withdrawal_waits_for_finality_from_featurenet_upgrade_4_control() {
     set_test_name(function_name!());
-    test_bytes(withdrawal_finality_scene(true, true));
+    test_bytes(withdrawal_finality_scene(WithdrawalCase::Early));
 }
 
 /// As `crosslink_withdrawal_waits_for_finality_from_featurenet_upgrade_4`, on a chain where
@@ -4981,12 +5422,25 @@ fn crosslink_withdrawal_waits_for_finality_from_featurenet_upgrade_4_control() {
 #[test]
 fn crosslink_withdrawal_needs_no_finality_before_featurenet_upgrade_4() {
     set_test_name(function_name!());
-    test_bytes(withdrawal_finality_scene(false, false));
+    test_bytes(withdrawal_finality_scene(WithdrawalCase::Legacy));
 }
 
-/// `upgrade_4` schedules FeaturenetUpgrade4 the block after FeaturenetUpgrade3; otherwise it
-/// stays above every height the scene reaches.
-fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool) -> Vec<u8> {
+/// S2 / WD5. Neither the local marker nor the withdrawal block's own citation
+/// may stand in for the citation on its parent.
+#[test]
+fn crosslink_withdrawal_uses_its_own_parent() {
+    set_test_name(function_name!());
+    test_bytes(withdrawal_finality_scene(WithdrawalCase::Fork));
+}
+
+enum WithdrawalCase {
+    Boundary,
+    Early,
+    Legacy,
+    Fork,
+}
+
+fn withdrawal_finality_scene(case: WithdrawalCase) -> Vec<u8> {
     use std::collections::BTreeMap;
     use zcash_primitives::transaction::StakingAction;
     use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
@@ -5008,6 +5462,7 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking, ..params };
     // While no rule is selected the scene is built for D, so the control still runs.
     let rule = zcash_primitives::bft::WITHDRAWAL_FINALITY.unwrap_or(zcash_primitives::bft::WithdrawalFinality::NextStakingPeriod);
+    let upgrade_4 = !matches!(case, WithdrawalCase::Legacy);
     let upgrade_3 = 1 + BONDED_SHIFT as u32 + 1;
     let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
         featurenet_upgrade_3: Some(upgrade_3),
@@ -5127,7 +5582,33 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     mine_until(&mut gen, &mut tf, &mut blocks, first_try - 1);
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
 
-    if finalized_before_withdrawal {
+    if matches!(case, WithdrawalCase::Fork) {
+        let enough = finalizing(&mut tf, &blocks, pos_h, fat_ptr, None, required);
+        let pointer = &enough.0.fat_ptr;
+        let mut citing = gen.clone();
+        for _ in 0..3 {
+            tf.push_instr_load_pow(&gen.next_block(&miner), 0);
+        }
+        // A shorter chain cites the decision. The withdrawal is valid here,
+        // although the best tip has no citation and fin is still unset.
+        tf.push_instr_load_pow(&next_citing(&mut citing, &[], pointer), 0);
+        tf.push_instr_load_pow(&next_citing(&mut citing, &[withdraw.clone()], pointer), 0);
+        tf.push_instr_expect_pow_tip(&gen.tip.hash(), 0);
+        tf.push_instr_expect_finalized_tip(None, 0);
+
+        // Let that chain overtake. The same transaction extending the old
+        // best tip now fails, even though fin and the child both suffice.
+        for _ in 0..2 {
+            tf.push_instr_load_pow(&next_citing(&mut citing, &[], pointer), 0);
+        }
+        tf.push_instr_expect_pow_tip(&citing.tip.hash(), 0);
+        tf.push_instr_expect_finalized_tip(Some(&blocks[&required].hash()), 0);
+        tf.push_instr_load_pow(&next_citing(&mut gen, &[withdraw], pointer), SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason(REFUSAL, 0);
+        return tf.write_to_bytes();
+    }
+
+    if matches!(case, WithdrawalCase::Early) {
         let enough = finalizing(&mut tf, &blocks, pos_h, fat_ptr, None, required);
         let block = next_citing(&mut gen, &[], &enough.0.fat_ptr);
         load(&mut tf, &mut blocks, block);
@@ -5171,6 +5652,179 @@ fn withdrawal_finality_scene(finalized_before_withdrawal: bool, upgrade_4: bool)
     tf.push_instr_expect_pow_chain_length(first_try as usize + 3, 0);
 
     tf.write_to_bytes()
+}
+
+fn convert_reward(upgrade: NetworkUpgrade, bank: &[u8], bond: &[u8], amount_zats: u64) -> Arc<Transaction> {
+    use zcash_primitives::{bft::{sign_finalizer_reward_conversion, BondSalt}, transaction::StakingAction};
+    let (key, this_finalizer) = zebrad::crosslink::test_format::test_finalizer_key(bank);
+    signed_staking_tx(upgrade, bond, 0, |unique_pubkey, signature| StakingAction::ConvertFinalizerRewardToDelegationBond {
+        unique_pubkey,
+        signature,
+        bond_salt: BondSalt([0; 32]),
+        this_finalizer,
+        amount_zats,
+        finalizer_signature: sign_finalizer_reward_conversion(&key, &unique_pubkey, amount_zats),
+    })
+}
+
+/// S2. Each branch has its own current bond transaction, target, and lockbox.
+/// Two draws can exhaust the parent balance. No draw can spend this block's pay.
+#[test]
+fn crosslink_staking_actions_follow_their_branch() {
+    use zcash_primitives::{bft::FinalizerAddress, transaction::StakingAction};
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+    use zebrad::crosslink::test_format::test_finalizer_key;
+
+    set_test_name(function_name!());
+    let staking = short_staking(&HARNESS_PARAMETERS);
+    let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking, ..HARNESS_PARAMETERS };
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_3: Some(5), featurenet_upgrade_4: Some(6), ..Default::default()
+    });
+    let network = test_network(&params, &config);
+    let mut tf = TF::new_with_node_config(&params, &config);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut right = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&right.tip, 0);
+    let height = |g: &BlockGen| g.tip.coinbase_height().unwrap().0;
+    while height(&right) + 1 < staking.period {
+        tf.push_instr_load_pow(&right.next_block(&miner), 0);
+    }
+    let upgrade = right.next_upgrade();
+    let finalizer = |seed: &[u8]| FinalizerAddress::create(&test_finalizer_key(seed).0);
+    let (a, b, c) = (finalizer(b"A"), finalizer(b"B"), finalizer(b"C"));
+    const BOND: &[u8] = b"fork-bond";
+    let retarget = |from_finalizer, to_finalizer, prior: &Arc<Transaction>| {
+        signed_staking_tx(upgrade, BOND, 0, |unique_pubkey, signature| StakingAction::RetargetDelegationBond {
+            unique_pubkey, signature, from_finalizer, to_finalizer, spends: Some(TxId::from(prior.hash())),
+        })
+    };
+    let unbond = |prior: &Arc<Transaction>| {
+        signed_staking_tx(upgrade, BOND, 0, |unique_pubkey, signature| StakingAction::BeginDelegationUnbonding {
+            unique_pubkey, signature, spends: Some(TxId::from(prior.hash())),
+        })
+    };
+    let input = right.mature_coinbase_for(&key).unwrap();
+    let create = staking_tx_create_bond_funded(upgrade, BOND, a, 100_000_000, &key, input);
+    tf.push_instr_load_pow_rejected(&right.clone().next_block_with_txs(&miner, &[create.clone(), unbond(&create)]), "staking action delay");
+    let first = retarget(a, b, &create);
+    tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[create, first.clone()]), 0);
+    let bank = pos_issuance(&network, staking.period) / 10;
+    tf.push_instr_expect_finalizer_bank(b.pub_key.0, bank, 0);
+
+    let mut left = right.clone();
+    let draw = |name: &[u8], amount| convert_reward(upgrade, b"B", name, amount);
+    let one = draw(b"first", 7);
+    let two = draw(b"second", bank - 7);
+    let reject = |tf: &mut TF, g: &BlockGen, txs: &[Arc<Transaction>], why: &str| {
+        tf.push_instr_load_pow_rejected(&g.clone().next_block_with_txs(&miner, txs), why);
+    };
+    reject(&mut tf, &left, &[one.clone(), draw(b"second", bank - 6)], "cannot cover conversion");
+    reject(&mut tf, &left, &[one.clone(), draw(b"first", 8)], "duplicate delegation bond");
+    let second = retarget(b, c, &first);
+    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[second.clone(), one, two]), 0);
+
+    // The move from B spends a stale transaction here. Even a fresh txid
+    // cannot authorize it with the wrong source. On the sibling it works.
+    let sibling = retarget(b, a, &first);
+    reject(&mut tf, &left, &[sibling.clone()], "current txid");
+    reject(&mut tf, &left, &[retarget(b, a, &second)], "current target");
+    let back = retarget(c, b, &second);
+    let again = retarget(b, c, &back);
+    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[back, again]), 0);
+    while height(&left) % staking.period < staking.day_window {
+        tf.push_instr_load_pow(&left.next_block(&miner), 0);
+    }
+    tf.push_instr_load_pow(&left.next_block_with_txs(&miner, &[convert_reward(upgrade, b"C", b"outside-day", 1)]), 0);
+    tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[sibling.clone()]), 0);
+    tf.push_instr_expect_pow_tip(&left.tip.hash(), 0);
+    tf.push_instr_expect_staking_replay_matches(0);
+
+    // Overtaking removes all three conversions. Retargeting a mature bond
+    // does not restart the delay, even immediately before unbonding.
+    while height(&right) + 1 < 2 * staking.period {
+        tf.push_instr_load_pow(&right.next_block(&miner), 0);
+    }
+    let moved = retarget(a, c, &sibling);
+    tf.push_instr_load_pow(&right.next_block_with_txs(&miner, &[moved.clone(), unbond(&moved)]), 0);
+    tf.push_instr_expect_pow_tip(&right.tip.hash(), 0);
+    tf.push_instr_expect_bond(test_finalizer_key(b"first").1.0, TF_BOND_ABSENT, TEST_STAKE_IGNORED, 0);
+    tf.push_instr_expect_staking_replay_matches(0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The slash window includes the first block's ending state and every
+/// retarget away in its interior, including visits lasting less than a block.
+#[test]
+fn crosslink_staking_burns_precede_actions() {
+    use zcash_primitives::bft::FinalizerAddress;
+    use zebrad::crosslink::test_format::test_finalizer_key;
+
+    set_test_name(function_name!());
+    // Regtest subsidy reaches zero before TOML's first allowed activation
+    // (10,368). Supply the rule directly for this short staking calendar.
+    let staking = zcash_primitives::bft::StakingParameters { period: 14, day_window: 3, action_delay: 4 };
+    let activation = 3 * staking.period;
+    let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking, ..HARNESS_PARAMETERS };
+    let start = activation - staking.slash_analysis_window();
+    let bad = FinalizerAddress::create(&test_finalizer_key(b"terminated").0);
+    let safe = FinalizerAddress::create(&test_finalizer_key(b"survives").0);
+    let (network, config) = network_with_featurenet_upgrade_at(&params, 5);
+    let mut tf = TF::new_with_node_config(&params, &config);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let until = |tf: &mut TF, g: &mut BlockGen, n: u32| {
+        while g.tip.coinbase_height().unwrap().0 + 1 < n {
+            tf.push_instr_load_pow(&g.next_block(&miner), 0);
+        }
+        assert_eq!(g.tip.coinbase_height().unwrap().0 + 1, n);
+    };
+    let seeds: [&[u8]; 5] = [b"edge", b"inside", b"visit", b"unbond", b"active"];
+    let mut inputs = matured_coinbases(&mut tf, &mut gen, &key, seeds.len() + 1);
+    let last = inputs.pop().unwrap();
+    until(&mut tf, &mut gen, activation - 2 * staking.period);
+    let upgrade = gen.next_upgrade();
+    let bonds = seeds.into_iter().zip(inputs).map(|(seed, input)| {
+        let target = if seed == b"visit" { safe } else { bad };
+        staking_tx_create_bond_funded(upgrade, seed, target, 10_000_000, &key, input)
+    }).collect::<Vec<_>>();
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
+
+    until(&mut tf, &mut gen, start);
+    let leave = |seed| staking_tx_retarget(upgrade, seed, bad, safe);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[leave(b"edge")]), 0);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[
+        leave(b"inside"), staking_tx_retarget(upgrade, b"visit", safe, bad), leave(b"visit"),
+    ]), 0);
+    until(&mut tf, &mut gen, activation - staking.period);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[staking_tx_unbond(upgrade, b"unbond")]), 0);
+    until(&mut tf, &mut gen, activation);
+    tf.push_instr_expect_finalizer_bank(bad.pub_key.0, 0, SHOULD_FAIL);
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active")]), "burned");
+    let draw = convert_reward(upgrade, b"terminated", b"draw", 1);
+    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[draw]), "was terminated");
+    let new = staking_tx_create_bond_funded(upgrade, b"new", bad, 100_000_000, &key, last);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[new]), 0);
+    for seed in seeds {
+        let status = if seed == b"edge" { TF_BOND_ACTIVE } else { TF_BOND_BURNED };
+        tf.push_instr_expect_bond(test_finalizer_key(seed).1.0, status, TEST_STAKE_IGNORED, 0);
+    }
+    tf.push_instr_expect_bond(test_finalizer_key(b"new").1.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
+    tf.push_instr_expect_finalizer_bank(bad.pub_key.0, 0, SHOULD_FAIL);
+    tf.push_instr_expect_staking_replay_matches(0);
+    // BB5 / LC5. Even after a new bond replenishes its bank, this finalizer
+    // is still terminated and must not convert its commission.
+    let post = convert_reward(upgrade, b"terminated", b"post-burn", 1);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[post]), SHOULD_FAIL);
+    *zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap() = tf.write_to_bytes();
+    start_with_slashfork(Some(zebra_chain::parameters::SlashForkConfig {
+        pow_activation_height: BlockHeight64(u64::from(activation)),
+        bft_certificate_height: BftHeight64(1),
+        terminated_finalizers: vec![bad.pub_key],
+    }));
 }
 
 /// A test can mine to a key it holds and spend the matured coinbase with a fee: first a plain
@@ -5391,6 +6045,36 @@ fn pos_issuance(network: &Network, height: u32) -> u64 {
     u64::from(pos_subsidy(height, network, subsidy).expect("the staking share is a valid amount"))
 }
 
+/// D5 and CM3 go in opposite key directions. Seven tied bonds share one
+/// pool. Only the three largest finalizer keys share the other. Both leave dust.
+#[test]
+fn crosslink_reward_remainders_follow_opposite_key_orders() {
+    set_test_name(function_name!());
+    let params = zcash_primitives::bft::ZcashCrosslinkParameters { active_roster_max_n: 3, ..HARNESS_PARAMETERS };
+    let (network, config) = network_with_featurenet_upgrade_at(&params, 5);
+    let mut tf = TF::new_with_node_config(&params, &config);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = BlockGen::init_at_genesis_plus_1(network.clone(), BlockGen::REGTEST_GENESIS_HASH, &miner);
+    tf.push_instr_load_pow(&gen.tip, 0);
+    let inputs = matured_coinbases(&mut tf, &mut gen, &key, 7);
+    let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: 3 };
+    let bonds = inputs.into_iter().enumerate().map(|(i, input)| {
+        let signing = zebrad::crosslink::test_format::test_finalizer_key(format!("tie-finalizer-{i}").as_bytes()).0;
+        let target = zcash_primitives::bft::FinalizerAddress::create(&signing);
+        let tx = staking_tx_create_bond_funded(gen.next_upgrade(), format!("tie-bond-{i}").as_bytes(), target, 10_000_000, &key, input);
+        model.bonds.push((tx.staking_action().unwrap().bond_key().0, 10_000_000, target.pub_key.0));
+        tx
+    }).collect::<Vec<_>>();
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
+    let issue = pos_issuance(&network, gen.tip.coinbase_height().unwrap().0);
+    assert_ne!((issue - issue / 10) % 7, 0);
+    assert_ne!((issue / 10) % 3, 0);
+    model.pay_split(issue);
+    model.expect(&mut tf);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// FeaturenetUpgrade1 changes how a block's staking issuance is paid out. One more finalizer than
 /// the roster has seats has a bond each, so the smallest is outside it. The bonds are made in
 /// the block before the upgrade, which pays them under the old rule, and the upgrade block pays
@@ -5533,8 +6217,17 @@ fn bft_rounds_scene(tf: &mut TF, node_proposes: &[bool]) -> BftRoundsScene {
 /// As `bft_rounds_scene`, generating the same blocks up to BFT activation but loading those
 /// above the bonds only up to `last_loaded`. The rest are in `pow` for the scenario to load.
 fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded: u32) -> BftRoundsScene {
+    bft_rounds_with_params(tf, node_proposes, last_loaded, &BFT_ROUNDS_PARAMETERS)
+}
+
+fn bft_rounds_with_params(
+    tf: &mut TF,
+    node_proposes: &[bool],
+    last_loaded: u32,
+    params: &zcash_primitives::bft::ZcashCrosslinkParameters,
+) -> BftRoundsScene {
     const STAKE: u64 = 100_000_000;
-    let network = regtest_network(&BFT_ROUNDS_PARAMETERS);
+    let network = regtest_network(params);
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
@@ -5553,7 +6246,7 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
             let members: Vec<([u8; 32], u64)> = std::iter::once((node.1 .0, *node_stake))
                 .chain(finalizers.iter().map(|&k| (pub_keys[usize::from(k)], STAKE)))
                 .collect();
-            node_proposes.iter().enumerate().all(|(round, &is_node)| (bft_proposer(&members, BFT_ROUNDS_PARAMETERS.active_roster_max_n, 1, round as u32) == Some(node.1 .0)) == is_node)
+            node_proposes.iter().enumerate().all(|(round, &is_node)| (bft_proposer(&members, params.active_roster_max_n, 1, round as u32) == Some(node.1 .0)) == is_node)
         })
         .expect("some stakes and three synthetic finalizers put the proposer where asked");
 
@@ -5584,7 +6277,7 @@ fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded:
     let member_pub_keys: Vec<([u8; 32], u64)> = std::iter::once((node.1 .0, node_stake))
         .chain(finalizers.iter().map(|&k| (pub_keys[usize::from(k)], STAKE)))
         .collect();
-    BftRoundsScene { finalizers, node_stake, total_stake: node_stake + 3 * STAKE, member_pub_keys, active_roster_max_n: BFT_ROUNDS_PARAMETERS.active_roster_max_n, pow, gen, miner }
+    BftRoundsScene { finalizers, node_stake, total_stake: node_stake + 3 * STAKE, member_pub_keys, active_roster_max_n: params.active_roster_max_n, pow, gen, miner }
 }
 
 /// What `bft_rounds_scene` built.
@@ -5638,6 +6331,35 @@ impl BftRoundsScene {
         let parent = FatPointerToTFC::from_parts(self.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
         bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, parent, 0, &self.tail_above(snapshot))
     }
+}
+
+/// VR3–4. Four equally funded finalizers compete for two seats. New bonds on the
+/// same branch must not change the installed voters in the middle of height 1.
+#[test]
+fn crosslink_voting_roster_frozen_while_pow_advances() {
+    set_test_name(function_name!());
+    let params = zcash_primitives::bft::ZcashCrosslinkParameters {
+        active_roster_max_n: 2,
+        ..BFT_ROUNDS_PARAMETERS
+    };
+    let mut tf = TF::new(&params);
+    let mut scene = bft_rounds_with_params(&mut tf, &[], 111, &params);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, None, 0);
+
+    let miner = TestKey::new(b"crosslink test miner");
+    let newcomer = zebrad::crosslink::test_format::test_finalizer_key(b"after-roster-cut").0;
+    let bonds: Vec<_> = matured_coinbases(&mut tf, &mut scene.gen, &miner, 4)
+        .into_iter().enumerate().map(|(i, input)| staking_tx_create_bond_funded(
+            scene.gen.next_upgrade(), format!("late-stake-{i}").as_bytes(),
+            zcash_primitives::bft::FinalizerAddress::create(&newcomer), 100_000_000, &miner, input,
+        )).collect();
+    tf.push_instr_load_pow(&scene.gen.next_block_with_txs(&scene.miner, &bonds), 0);
+    tf.push_instr_expect_pow_tip(&scene.gen.tip.hash(), 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(1, 0, None, 0);
+    tf.push_instr_expect_pos_chain_length(1, 0);
+    test_bytes(tf.write_to_bytes());
 }
 
 /// The node proposes at height 1, round 0; three synthetic finalizers prevote and precommit its
@@ -6531,6 +7253,93 @@ fn crosslink_bft_node_given_another_value_decides_what_the_rest_precommitted() {
     test_bytes(tf.write_to_bytes());
 }
 
+/// With no proposal, the first expired timer casts a nil prevote. A quorum
+/// of prevotes for an unavailable body starts a fresh timer in each step.
+fn bft_absent_proposal(early: bool) {
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let timeout = if early {
+        let id = bft_value_id(&bft_proposal_value(&scene.height_1_proposal(20)));
+        for k in scene.finalizers {
+            tf.push_instr_bft_recv_vote(k, 0, 1, 0, &id, 0);
+        }
+        D28_PREVOTE_TIMEOUT_MILLIS
+    } else {
+        D28_PROPOSE_TIMEOUT_MILLIS
+    };
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, SHOULD_FAIL);
+    for _ in 0..=d28_timeout_millis(timeout, 0).div_ceil(BFT_TICK_MILLIS) {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, 0);
+    tf.push_instr_expect_bft_sent(1, 1, 0, None, SHOULD_FAIL);
+    if early {
+        for _ in 0..=d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+            tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+        tf.push_instr_expect_bft_sent(1, 1, 0, None, 0);
+    }
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_propose_timeout_without_a_proposal() {
+    set_test_name(function_name!());
+    bft_absent_proposal(false);
+}
+
+#[test]
+fn crosslink_bft_prevote_timeout_in_both_steps() {
+    set_test_name(function_name!());
+    bft_absent_proposal(true);
+}
+
+#[test]
+fn crosslink_bft_precommits_advance_without_a_local_prevote() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false, false]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 0, &[0; 32], 0);
+    }
+    for _ in 0..=d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 0).div_ceil(BFT_TICK_MILLIS) {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    tf.push_instr_expect_bft_step(1, 1, None, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, None, SHOULD_FAIL);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The proposer sends B to the node and A to the other voters. A prevote
+/// quorum for A authorizes replacing B. The node cannot repeat its prevote.
+#[test]
+fn crosslink_bft_quorum_for_a_replacement_proposal() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false]);
+    let proposer = u16::try_from(scene.proposer(1, 0)).expect("another member proposes");
+    let a = bft_proposal_value(&scene.height_1_proposal(20));
+    let b = bft_proposal_value(&scene.height_1_proposal(30));
+    let (id_a, id_b) = (bft_value_id(&a), bft_value_id(&b));
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &b, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id_b), 0);
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, 0, 1, 0, &id_a, 0);
+    }
+    tf.push_instr_bft_recv_proposal(proposer, 1, 0, -1, 0, &a, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id_a), SHOULD_FAIL);
+    tf.push_instr_expect_bft_sent(1, 1, 0, Some(&id_a), 0);
+    tf.push_instr_expect_bft_sent(1, 1, 0, Some(&id_b), SHOULD_FAIL);
+    test_bytes(tf.write_to_bytes());
+}
+
 /// The decide race: the node validates a proposal as Pass, then a depth commit drops the side
 /// chain holding its snapshot, then the rest of the roster precommits it. Tenderlink decides on the
 /// Pass it cached, and the node's re-validation now fails for the missing block. The decision is parked, not
@@ -6668,6 +7477,62 @@ fn crosslink_bft_node_locked_on_a_value_proposes_it_again() {
     tf.push_instr_expect_bft_sent(2, 1, 1, Some(&id_b), 0);
 
     test_bytes(tf.write_to_bytes());
+}
+
+/// A late quorum can change the next proposal after a nil precommit. The lock
+/// stays on B in both schedules. The node proposes in round 2.
+fn bft_after_nil_precommit(late_quorum: bool) {
+    let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
+    let scene = bft_rounds_scene(&mut tf, &[false, false, true]);
+    assert_eq!(4 * scene.node_stake, scene.total_stake);
+    let (value_a, id_b) = bft_lock_on_b_then_round_1(&mut tf, &scene);
+    let id_a = bft_value_id(&value_a);
+    let proposer = u16::try_from(scene.proposer(1, 1)).expect("another member proposes");
+    tf.push_instr_bft_recv_proposal(proposer, 1, 1, -1, 0, &value_a, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 1, None, 0);
+
+    // Together with the node's nil prevote, two other votes start the timer.
+    // Two nil votes also complete a nil quorum, which acts immediately.
+    let [first, second, last] = scene.finalizers;
+    for k in [first, second] {
+        tf.push_instr_bft_recv_vote(k, if late_quorum { 0 } else { TF_BFT_NIL }, 1, 1, &id_a, 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if late_quorum {
+        tf.push_instr_expect_bft_sent(1, 1, 1, None, SHOULD_FAIL);
+        for _ in 0..d28_timeout_millis(D28_PREVOTE_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
+            tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        }
+    }
+    tf.push_instr_expect_bft_sent(1, 1, 1, None, 0);
+    if late_quorum {
+        tf.push_instr_bft_recv_vote(last, 0, 1, 1, &id_a, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_sent(1, 1, 1, Some(&id_a), SHOULD_FAIL);
+    }
+    for k in scene.finalizers {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT | TF_BFT_NIL, 1, 1, &[0; 32], 0);
+    }
+    for _ in 0..=d28_timeout_millis(D28_PRECOMMIT_TIMEOUT_MILLIS, 1).div_ceil(BFT_TICK_MILLIS) {
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    let expected = if late_quorum { &id_a } else { &id_b };
+    tf.push_instr_expect_bft_sent(2, 1, 2, Some(expected), 0);
+    tf.push_instr_expect_bft_sent(0, 1, 2, Some(expected), 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+#[test]
+fn crosslink_bft_late_quorum_changes_the_next_proposal_without_a_second_precommit() {
+    set_test_name(function_name!());
+    bft_after_nil_precommit(true);
+}
+
+#[test]
+fn crosslink_bft_nil_quorum_preserves_the_previous_proposal() {
+    set_test_name(function_name!());
+    bft_after_nil_precommit(false);
 }
 
 #[path = "crosslink/fuzz.rs"]
@@ -6842,11 +7707,8 @@ impl TwelveSeats {
     }
 }
 
-/// Eight precommits decide a height whose roster is the stake below FeaturenetUpgrade2, and do
-/// not decide the first height whose roster is the stake above it, where nine do: the quorum
-/// turns strict where the roster's snapshot crosses the upgrade, through the node's own engine
-/// with twelve equal seats. Without the upgrade eight decide both heights. Synthetic finalizers
-/// propose both heights, so the test knows both blocks.
+/// The live Tenderlink engine uses a strict quorum on both sides of the upgrade.
+/// Historical certificate admission has its own per-height rule.
 ///
 /// The quorum is counted in stake. Twelve seats of `SEAT_STAKE` are `n = 12 * SEAT_STAKE`, so
 /// 2f+1 is `8 * SEAT_STAKE - 1` and needs eight seats, one unit short of two thirds; the strict
@@ -6866,7 +7728,7 @@ fn bft_quorum_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     tf.push_instr_bft_recv_proposal(proposer_1, 1, 0, -1, 0, &value_1, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id_1), 0);
-    for &k in &scene.finalizers[..8] {
+    for &k in &scene.finalizers[..9] {
         tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id_1, 0);
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
@@ -6874,8 +7736,8 @@ fn bft_quorum_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     tf.push_instr_expect_bft_step(2, 0, None, 0);
 
     // Height 2's roster is the stake at 60, above the upgrade when it is scheduled. Its proposal
-    // cites height 1 with the eight precommits that decided it.
-    let seeds = scene.seeds(8);
+    // cites height 1 with the nine precommits that decided it.
+    let seeds = scene.seeds(9);
     let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
     let decided_1 = signed_fat_pointer(&block_1, 1, 0, &seeds, &VoteNamespace::NIL);
     let block_2 = bft_proposal(&TWELVE_SEATS_PARAMETERS, 2, decided_1, 0, &scene.tail_above(80));
@@ -6889,29 +7751,26 @@ fn bft_quorum_across_featurenet_upgrade_2(upgrade: Option<u32>) {
     }
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-    let strict = upgrade.is_some();
-    tf.push_instr_expect_bft_step(3, 0, None, if strict { SHOULD_FAIL } else { 0 });
-    if strict {
-        for &k in &scene.finalizers[8..9] {
-            tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 2, 0, &id_2, 0);
-        }
-        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
-        tf.push_instr_expect_bft_step(3, 0, None, 0);
+    tf.push_instr_expect_bft_step(3, 0, None, SHOULD_FAIL);
+    for &k in &scene.finalizers[8..9] {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 2, 0, &id_2, 0);
     }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_step(3, 0, None, 0);
 
     test_bytes(tf.write_to_bytes());
 }
 
 #[test]
-fn crosslink_bft_quorum_turns_strict_where_the_roster_snapshot_reaches_featurenet_upgrade_2() {
+fn crosslink_live_bft_quorum_is_strict_across_featurenet_upgrade_2() {
     set_test_name(function_name!());
     // Between the roster height, 20, and height 1's snapshot, 60.
     bft_quorum_across_featurenet_upgrade_2(Some(50));
 }
 
 #[test]
-fn crosslink_bft_quorum_stays_2f_plus_1_below_featurenet_upgrade_2() {
+fn crosslink_live_bft_quorum_is_strict_without_featurenet_upgrade_2() {
     set_test_name(function_name!());
     bft_quorum_across_featurenet_upgrade_2(None);
 }

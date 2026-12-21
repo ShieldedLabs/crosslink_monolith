@@ -263,6 +263,7 @@ tracing-futures = { workspace = true }
 tracing = { workspace = true }
 
 metrics = { workspace = true }
+network-trace.workspace = true
 
 dirs = { workspace = true }
 

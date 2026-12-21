@@ -711,7 +711,7 @@ impl DiskWriteBatch {
 
         // Snapshot the aggregated stakes as of this block, in this same batch: a
         // separate write could be torn from the block by a process death between them.
-        self.prepare_aggregated_stakes_batch(zebra_db, finalized.hash, &bond_overlay);
+        self.prepare_aggregated_stakes_batch(zebra_db, finalized.hash, finalized.height, &bond_overlay);
 
         // Commit UTXOs and value pools
         self.prepare_chain_value_pools_batch(

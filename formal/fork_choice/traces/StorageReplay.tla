@@ -1,5 +1,5 @@
 --------------------------- MODULE StorageReplay ---------------------------
-EXTENDS DurableFinality, Sequences, Naturals
+EXTENDS Finality
 CONSTANTS Rows, ProcessOnly
 VARIABLES row, durable, committed
 
