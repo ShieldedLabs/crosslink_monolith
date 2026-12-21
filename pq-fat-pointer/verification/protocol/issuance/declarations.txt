@@ -1,0 +1,395 @@
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatPublicView checked 37 declarations
+FlatService checked 56 declarations
+FlatSchedule checked 154 declarations
+FlatArchive checked 28 declarations
+FlatRouting checked 54 declarations
+FlatOnline checked 53 declarations
+FlatPaired checked 53 declarations
+FlatExternal checked 49 declarations
+FlatSelection checked 39 declarations
+FlatSelectedGame checked 27 declarations
+FlatOrigin.opening_iff (b : FlatOrigin.Input) (s : FlatSpec.Statement) (w : FlatSpec.Witness s) :
+  b.opening = some { statement := s, witness := w } ↔
+    b.statement = s.encode ∧ b.batch = (FlatSpec.Disclosed.batch s).encode w ∧ FlatSpec.ValidFatPointer s w
+FlatOrigin.valid_iff (b : FlatOrigin.Input) : b.valid = true ↔ ∃ x, b.opening = some x
+FlatOrigin.rejected (S : FlatContract.System) (c : FlatContract.Config) (b : FlatOrigin.Input)
+  (invalid : b.valid ≠ true) : FlatOrigin.issue S c b = PMF.pure none
+FlatOrigin.issued_iff (S : FlatContract.System) (c : FlatContract.Config) (b : FlatOrigin.Input)
+  (r : FlatContract.Request) :
+  some r ∈ (FlatOrigin.issue S c b).support ↔
+    ∃ s w,
+      b.statement = s.encode ∧
+        b.batch = (FlatSpec.Disclosed.batch s).encode w ∧
+          FlatSpec.ValidFatPointer s w ∧
+            r.statement = b.statement ∧ some r.proof ∈ (FlatContract.proveBytes S c s w).support
+FlatOrigin.produced {S : FlatContract.System} {c : FlatContract.Config} {b : FlatOrigin.Input}
+  {r : FlatContract.Request} (sent : some r ∈ (FlatOrigin.issue S c b).support) :
+  b.valid = true ∧ r.statement = b.statement ∧ (FlatContract.Accepts S c r → FlatContract.Issuable S c r)
+FlatOrigin.service_iff (S : FlatContract.System) (c : FlatContract.Config) (r : FlatContract.Request) :
+  FlatContract.Issuable S c r ↔ FlatContract.Accepts S c r ∧ ∃ b, some r ∈ (FlatOrigin.issue S c b).support
+FlatOrigin.candidate_run {b : FlatOrigin.Input} {r : FlatContract.Request}
+  (sent : some r ∈ (FlatOrigin.issue FlatProtocol.candidate FlatProtocol.cfg b).support) :
+  FlatOrigin.issue FlatProtocol.candidate FlatProtocol.cfg b = PMF.pure (some r)
+FlatOrigin.capture_iff (mode : FlatOrigin.Route) (a b : FlatOrigin.Input) :
+  FlatOrigin.capture mode a = some b ↔ mode = FlatOrigin.Route.managed ∧ a = b ∧ b.valid = true
+FlatOrigin.hidden (b : FlatOrigin.Input) (r : FlatContract.Request) :
+  FlatOrigin.observe (FlatOrigin.Event.call FlatOrigin.Route.outside b (some r)) =
+    FlatOrigin.observe (FlatOrigin.Event.imported r)
+FlatOrigin.receipt (v : FlatOrigin.Event) (b : FlatOrigin.Input) :
+  (FlatOrigin.observe v).signed = some b ↔
+    b.valid = true ∧ ∃ answer, v = FlatOrigin.Event.call FlatOrigin.Route.managed b answer
+FlatOrigin.erase_step {X : Type} (S : FlatContract.System) (c : FlatContract.Config) (move : FlatOrigin.Move X) :
+  PMF.map (FlatOrigin.relabel FlatOrigin.publicEvent) (FlatOrigin.step S c move) = FlatOrigin.bare S c move
+FlatOrigin.paths_map {X Y Z : Type} (t : X → PMF (Y × X)) (u : X → PMF (Z × X)) (f : Y → Z)
+  (same : ∀ (x : X), PMF.map (FlatOrigin.relabel f) (t x) = u x) (n : ℕ) (x : X) :
+  PMF.map (List.map f) (FlatOrigin.paths t n x) = FlatOrigin.paths u n x
+FlatOrigin.paths_take {X Y : Type} (t : X → PMF (Y × X)) (k n : ℕ) (le : k ≤ n) (x : X) :
+  PMF.map (List.take k) (FlatOrigin.paths t n x) = FlatOrigin.paths t k x
+FlatOrigin.erase_history (S : FlatContract.System) (c : FlatContract.Config) {m : FlatContract.Model}
+  (C : FlatOrigin.Client m) (a : C.Code) (z : C.Aux) (n : ℕ) :
+  PMF.map (List.map FlatOrigin.publicEvent) (FlatOrigin.history S c C a z n) = FlatOrigin.plain S c C a z n
+FlatOrigin.history_take (S : FlatContract.System) (c : FlatContract.Config) {m : FlatContract.Model}
+  (C : FlatOrigin.Client m) (a : C.Code) (z : C.Aux) {k n : ℕ} (le : k ≤ n) :
+  PMF.map (List.take k) (FlatOrigin.history S c C a z n) = FlatOrigin.history S c C a z k
+FlatOrigin.history_real (S : FlatContract.System) (c : FlatContract.Config) {m : FlatContract.Model}
+  (C : FlatOrigin.Client m) (a : C.Code) (z : C.Aux) (n : ℕ) {log : List FlatOrigin.Event}
+  (seen : log ∈ (FlatOrigin.history S c C a z n).support) : log.length = n ∧ ∀ v ∈ log, FlatOrigin.Real S c v
+FlatOrigin.issued_on_call (S : FlatContract.System) (c : FlatContract.Config) {m : FlatContract.Model}
+  (C : FlatOrigin.Client m) (a : C.Code) (z : C.Aux) (n : ℕ) {log : List FlatOrigin.Event}
+  (seen : log ∈ (FlatOrigin.history S c C a z n).support) {mode : FlatOrigin.Route} {b : FlatOrigin.Input}
+  {r : FlatContract.Request} (called : FlatOrigin.Event.call mode b (some r) ∈ log) (ok : FlatContract.Accepts S c r) :
+  FlatContract.Issuable S c r ∧ r.statement = b.statement ∧ b.valid = true
+FlatOrigin.entry_iff (xs : List FlatOrigin.Event) (b : FlatOrigin.Input) :
+  b ∈ FlatOrigin.entries (List.map FlatOrigin.observe xs) ↔
+    b.valid = true ∧ ∃ answer, FlatOrigin.Event.call FlatOrigin.Route.managed b answer ∈ xs
+FlatOrigin.miss_iff (xs : List FlatOrigin.Event) (st : FlatSpec.Bytes) :
+  FlatOrigin.saved (List.map FlatOrigin.observe xs) st = none ↔ ¬FlatOrigin.Covered xs st
+FlatOrigin.hit_valid {xs : List FlatOrigin.Event} {st raw : FlatSpec.Bytes}
+  (ok : FlatOrigin.saved (List.map FlatOrigin.observe xs) st = some raw) : FlatRelay.ValidReply st (some raw)
+FlatOrigin.reuse (xs : List FlatOrigin.Event) (r : FlatContract.Request) :
+  FlatContract.Opens r.statement
+      (FlatRelay.readReply r.statement (FlatOrigin.saved (List.map FlatOrigin.observe xs) r.statement)) ↔
+    FlatOrigin.Covered xs r.statement
+FlatOrigin.earlier_input {past : List FlatOrigin.Event} {b : FlatOrigin.Input} {answer : Option FlatContract.Request}
+  (seen : FlatOrigin.Event.call FlatOrigin.Route.managed b answer ∈ past) (valid : b.valid = true)
+  (r : FlatContract.Request) (same : r.statement = b.statement) :
+  FlatContract.Opens r.statement
+    (FlatRelay.readReply r.statement (FlatOrigin.saved (List.map FlatOrigin.observe past) r.statement))
+FlatOrigin.outside_only (past : List FlatOrigin.Event)
+  (outside :
+    ∀ (b : FlatOrigin.Input) (answer : Option FlatContract.Request),
+      FlatOrigin.Event.call FlatOrigin.Route.managed b answer ∉ past) :
+  FlatOrigin.entries (List.map FlatOrigin.observe past) = []
+FlatOrigin.stable (xs ys : List FlatOrigin.Notice) {st raw : FlatSpec.Bytes} (ok : FlatOrigin.saved xs st = some raw) :
+  FlatOrigin.saved (xs ++ ys) st = some raw
+FlatOrigin.input_cost {b : FlatOrigin.Input} (ok : b.valid = true) :
+  b.bytes ≤ 6886852 ∧
+    ∀ (s : FlatSpec.Statement), b.statement = s.encode → ↑s.seats = 1024 → s.signers.card = 1024 → b.bytes = 6886852
+FlatOrigin.archive_cap (xs : List FlatOrigin.Event) :
+  FlatOrigin.retained (List.map FlatOrigin.observe xs) ≤ xs.length * 6886852
+FlatOrigin.retained_input {xs : List FlatOrigin.Event} {b : FlatOrigin.Input} {answer : Option FlatContract.Request}
+  (seen : FlatOrigin.Event.call FlatOrigin.Route.managed b answer ∈ xs) (ok : b.valid = true) :
+  b.bytes ≤ FlatOrigin.retained (List.map FlatOrigin.observe xs)
+FlatOrigin.answer_prefix {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (e : R.Code) (seed : R.Seed)
+  (xs : List FlatOrigin.Notice) (i : ℕ) :
+  FlatOrigin.answer R e seed (List.take (i + 1) xs) i = FlatOrigin.answer R e seed xs i
+FlatOrigin.no_future {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (e : R.Code) (seed : R.Seed)
+  (xs ys : List FlatOrigin.Notice) (i : ℕ) (live : i < xs.length) :
+  FlatOrigin.answer R e seed (xs ++ ys) i = FlatOrigin.answer R e seed xs i
+FlatOrigin.no_receipts (xs : List FlatOrigin.Event) (absent : ∀ (st : FlatSpec.Bytes), ¬FlatOrigin.Covered xs st) :
+  List.map FlatOrigin.observe xs = FlatOrigin.released (List.map FlatOrigin.publicEvent xs)
+FlatOrigin.cold_start {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (e : R.Code) (seed : R.Seed)
+  (xs : List FlatOrigin.Event) (x : FlatContract.Submission)
+  (absent : ∀ (st : FlatSpec.Bytes), ¬FlatOrigin.Covered xs st) :
+  FlatOrigin.route R e seed (List.map FlatOrigin.observe xs) x =
+    R.onMiss e seed (FlatOrigin.released (List.map FlatOrigin.publicEvent xs)) x
+FlatOrigin.bad_iff {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (e : R.Code) (seed : R.Seed)
+  (xs : List FlatOrigin.Event) (x : FlatContract.Submission) :
+  ¬FlatRelay.ValidReply x.request.statement (FlatOrigin.route R e seed (List.map FlatOrigin.observe xs) x) ↔
+    ¬FlatOrigin.Covered xs x.request.statement ∧
+      ¬FlatRelay.ValidReply x.request.statement (R.onMiss e seed (List.map FlatOrigin.observe xs) x)
+FlatOrigin.failure_iff {m : FlatContract.Model} (R : FlatOrigin.Fallback m) {S : FlatContract.System}
+  {c : FlatContract.Config} (E : FlatContract.Experiment m S c) (z : E.Auxiliary) (e : R.Code) (p : FlatOrigin.Play R)
+  (i : ℕ) :
+  FlatContract.ExtractionFailure E FlatContract.ReplayRule.strict z (FlatOrigin.report R e p i) ↔
+    FlatOrigin.Unresolved R S c e p i
+FlatOrigin.storage_paid {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {C : FlatOrigin.Client m} {R : FlatOrigin.Fallback m} (P : FlatOrigin.Plan S c C) (M : FlatOrigin.Meter P R)
+  {a : C.Code} {e : R.Code} {z : C.Aux} {cap : FlatContract.Cost} (paid : (FlatOrigin.jointBill P M a e z).fits cap)
+  {log : List FlatOrigin.Event} (used : log ∈ (FlatOrigin.history S c C a z (P.rounds a)).support) :
+  FlatOrigin.retained (List.map FlatOrigin.observe log) ≤ cap.steps ∧
+    8 * FlatOrigin.retained (List.map FlatOrigin.observe log) ≤ cap.storageBits
+FlatOrigin.no_change {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {C : FlatOrigin.Client m} {R : FlatOrigin.Fallback m} (P : FlatOrigin.Plan S c C) (M : FlatOrigin.Meter P R)
+  (a : C.Code) (e : R.Code) (z : C.Aux) :
+  PMF.map FlatContract.Joint.publicOutput ((FlatOrigin.game P M).joint a e z) = (FlatOrigin.game P M).run a z
+FlatOrigin.exact_error {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {C : FlatOrigin.Client m} {R : FlatOrigin.Fallback m} (P : FlatOrigin.Plan S c C) (M : FlatOrigin.Meter P R)
+  (a : C.Code) (e : R.Code) (z : C.Aux) :
+  ((FlatOrigin.game P M).joint a e z).toOuterMeasure
+      {x | FlatContract.ExtractionFailure (FlatOrigin.game P M) FlatContract.ReplayRule.strict z x} =
+    (FlatOrigin.plays P R a e z).toOuterMeasure (FlatOrigin.Missed P R a e)
+FlatOrigin.strict_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {C : FlatOrigin.Client m} {R : FlatOrigin.Fallback m} (P : FlatOrigin.Plan S c C) (M : FlatOrigin.Meter P R)
+  {B : FlatContract.Budget m} {ε δ : ENNReal} (live : FlatContract.Live (FlatOrigin.game P M) B) (small : ε + δ < 1) :
+  FlatContract.KnowledgeSoundness (FlatOrigin.game P M) B FlatContract.ReplayRule.strict ε δ ↔
+    ∀ (a : (FlatOrigin.game P M).Program),
+      (∃ z, FlatContract.InScope (FlatOrigin.game P M) B a z) →
+        ∃ e,
+          ∀ (z : (FlatOrigin.game P M).Auxiliary),
+            FlatContract.InScope (FlatOrigin.game P M) B a z →
+              (FlatOrigin.jointBill P M a e z).fits B.extractor ∧
+                (FlatOrigin.plays P R a e z).toOuterMeasure (FlatOrigin.Missed P R a e) ≤ ε
+FlatOrigin.lifetime_bound {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {C : FlatOrigin.Client m} (P : FlatOrigin.Plan S c C) (R : FlatOrigin.Fallback m) (a : C.Code) (e : R.Code)
+  (z : C.Aux) {risk : Fin (P.rounds a) → ENNReal}
+  (each :
+    ∀ (i : Fin (P.rounds a)),
+      (FlatOrigin.plays P R a e z).toOuterMeasure {p | FlatOrigin.Unresolved R S c e p ↑i} ≤ risk i) :
+  (FlatOrigin.plays P R a e z).toOuterMeasure (FlatOrigin.Lifetime P R a e) ≤ ∑ i, risk i
+FlatOrigin.of_lifetime {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {C : FlatOrigin.Client m} {R : FlatOrigin.Fallback m} (P : FlatOrigin.Plan S c C) (M : FlatOrigin.Meter P R)
+  {B : FlatContract.Budget m} {ε δ : ENNReal} (live : FlatContract.Live (FlatOrigin.game P M) B) (small : ε + δ < 1)
+  (works :
+    ∀ (a : (FlatOrigin.game P M).Program),
+      (∃ z, FlatContract.InScope (FlatOrigin.game P M) B a z) →
+        ∃ e,
+          ∀ (z : (FlatOrigin.game P M).Auxiliary),
+            FlatContract.InScope (FlatOrigin.game P M) B a z →
+              (FlatOrigin.jointBill P M a e z).fits B.extractor ∧
+                (FlatOrigin.plays P R a e z).toOuterMeasure (FlatOrigin.Lifetime P R a e) ≤ ε) :
+  FlatContract.KnowledgeSoundness (FlatOrigin.game P M) B FlatContract.ReplayRule.strict ε δ
+FlatOrigin.Paired.same_history (S : FlatContract.System) (c : FlatContract.Config) (m : FlatContract.Model)
+  (mode other : FlatOrigin.Route) (b : FlatOrigin.Input) :
+  FlatOrigin.plain S c (FlatOrigin.Paired.client m mode) () b 2 =
+    FlatOrigin.plain S c (FlatOrigin.Paired.client m other) () b 2
+FlatOrigin.Paired.bill_exact (mode : FlatOrigin.Route) (b : FlatOrigin.Input) (y : Option FlatContract.Request) :
+  FlatOrigin.retained (List.map FlatOrigin.observe (FlatOrigin.Paired.tape mode b y)) =
+    FlatOrigin.Paired.byteCount mode b
+FlatOrigin.Paired.public_law (S : FlatContract.System) (c : FlatContract.Config) (m : FlatContract.Model)
+  (mode : FlatOrigin.Route) (fees : FlatOrigin.Paired.Charges) (b : FlatOrigin.Input) :
+  (FlatOrigin.Paired.test S c m mode fees).run () b = PMF.map FlatOrigin.Paired.forward (FlatOrigin.issue S c b)
+FlatOrigin.Paired.failure_law (S : FlatContract.System) (c : FlatContract.Config) (m : FlatContract.Model)
+  (mode : FlatOrigin.Route) (fees : FlatOrigin.Paired.Charges) (b : FlatOrigin.Input) :
+  ((FlatOrigin.Paired.test S c m mode fees).joint () () b).toOuterMeasure
+      (FlatOrigin.Paired.Failure S c m mode fees b) =
+    (FlatOrigin.issue S c b).toOuterMeasure
+      {y |
+        FlatContract.Accepts S c (FlatOrigin.Paired.forward y).request ∧
+          ¬FlatOrigin.Covered [FlatOrigin.Event.call mode b y] (FlatOrigin.Paired.forward y).request.statement}
+FlatOrigin.Paired.managed_zero (S : FlatContract.System) (c : FlatContract.Config) (m : FlatContract.Model)
+  (fees : FlatOrigin.Paired.Charges) (b : FlatOrigin.Input) :
+  ((FlatOrigin.Paired.test S c m FlatOrigin.Route.managed fees).joint () () b).toOuterMeasure
+      (FlatOrigin.Paired.Failure S c m FlatOrigin.Route.managed fees b) =
+    0
+FlatOrigin.Paired.outside_error (S : FlatContract.System) (c : FlatContract.Config) (m : FlatContract.Model)
+  (fees : FlatOrigin.Paired.Charges) (b : FlatOrigin.Input) :
+  ((FlatOrigin.Paired.test S c m FlatOrigin.Route.outside fees).joint () () b).toOuterMeasure
+      (FlatOrigin.Paired.Failure S c m FlatOrigin.Route.outside fees b) =
+    (FlatOrigin.issue S c b).toOuterMeasure {y | FlatContract.Accepts S c (FlatOrigin.Paired.forward y).request}
+FlatOrigin.Paired.managed_strict (S : FlatContract.System) (c : FlatContract.Config) (m : FlatContract.Model)
+  (fees : FlatOrigin.Paired.Charges) {B : FlatContract.Budget m}
+  (live : FlatContract.Live (FlatOrigin.Paired.test S c m FlatOrigin.Route.managed fees) B)
+  (paid :
+    ∀ (b : FlatOrigin.Input),
+      (fees.original b).fits B.adversary →
+        (FlatRelay.plus (fees.original b)
+              (FlatRelay.plus (fees.other FlatOrigin.Route.managed b)
+                (FlatOrigin.storage (FlatOrigin.Paired.byteCount FlatOrigin.Route.managed b)))).fits
+          B.extractor) :
+  FlatContract.KnowledgeSoundness (FlatOrigin.Paired.test S c m FlatOrigin.Route.managed fees) B
+    FlatContract.ReplayRule.strict 0 0
+FlatOrigin.Paired.contrast (m : FlatContract.Model) (fees : FlatOrigin.Paired.Charges) {r : FlatContract.Request}
+  (issued : FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg r) :
+  ∃ b,
+    b.valid = true ∧
+      b.statement = r.statement ∧
+        (∀ (route : FlatOrigin.Route),
+            (FlatOrigin.Paired.test FlatProtocol.candidate FlatProtocol.cfg m route fees).run () b =
+              PMF.pure { request := r, alternative := [] }) ∧
+          ((FlatOrigin.Paired.test FlatProtocol.candidate FlatProtocol.cfg m FlatOrigin.Route.managed fees).joint () ()
+                    b).toOuterMeasure
+                (FlatOrigin.Paired.Failure FlatProtocol.candidate FlatProtocol.cfg m FlatOrigin.Route.managed fees b) =
+              0 ∧
+            ((FlatOrigin.Paired.test FlatProtocol.candidate FlatProtocol.cfg m FlatOrigin.Route.outside fees).joint ()
+                    () b).toOuterMeasure
+                (FlatOrigin.Paired.Failure FlatProtocol.candidate FlatProtocol.cfg m FlatOrigin.Route.outside fees b) =
+              1
+FlatOrigin.Paired.strict_separation (m : FlatContract.Model) (fees : FlatOrigin.Paired.Charges)
+  {B : FlatContract.Budget m} {r : FlatContract.Request}
+  (issued : FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg r)
+  (clients : ∀ (b : FlatOrigin.Input), b.valid = true → (fees.original b).fits B.adversary)
+  (paid :
+    ∀ (b : FlatOrigin.Input),
+      (fees.original b).fits B.adversary →
+        (FlatRelay.plus (fees.original b)
+              (FlatRelay.plus (fees.other FlatOrigin.Route.managed b)
+                (FlatOrigin.storage (FlatOrigin.Paired.byteCount FlatOrigin.Route.managed b)))).fits
+          B.extractor) :
+  FlatContract.KnowledgeSoundness
+      (FlatOrigin.Paired.test FlatProtocol.candidate FlatProtocol.cfg m FlatOrigin.Route.managed fees) B
+      FlatContract.ReplayRule.strict 0 0 ∧
+    ∀ (ε δ : ENNReal),
+      ¬FlatContract.KnowledgeSoundness
+          (FlatOrigin.Paired.test FlatProtocol.candidate FlatProtocol.cfg m FlatOrigin.Route.outside fees) B
+          FlatContract.ReplayRule.strict ε δ
+FlatOrigin.Mixed.service_run {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  (m : FlatContract.Model) (b : FlatOrigin.Input) :
+  FlatOrigin.history S c (FlatOrigin.Mixed.client D m) () (Sum.inl b) 2 =
+    PMF.map (FlatOrigin.Paired.tape FlatOrigin.Route.managed b) (FlatOrigin.issue S c b)
+FlatOrigin.Mixed.import_run {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  (m : FlatContract.Model) (z : { r // D.allowed r }) :
+  FlatOrigin.history S c (FlatOrigin.Mixed.client D m) () (Sum.inr z) 2 = PMF.pure (FlatOrigin.Mixed.priorTape ↑z)
+FlatOrigin.Mixed.prior_run {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) (z : { r // D.allowed r }) :
+  (FlatOrigin.Mixed.test D R F).run () (Sum.inr z) = PMF.pure { request := ↑z, alternative := [] }
+FlatOrigin.Mixed.prior_joint {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) (e : R.Code)
+  (z : { r // D.allowed r }) :
+  (FlatOrigin.Mixed.test D R F).joint () e (Sum.inr z) =
+    PMF.map (FlatRelay.deliver { request := ↑z, alternative := [] }) ((FlatOrigin.Mixed.reader R F).run e ↑z)
+FlatOrigin.Mixed.prior_bill {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) (e : R.Code)
+  (z : { r // D.allowed r }) :
+  (FlatOrigin.Mixed.test D R F).jointCost () e (Sum.inr z) = FlatRelay.plus (FlatRelay.bill ↑z) (F.prior e ↑z)
+FlatOrigin.Mixed.fresh_zero {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) (e : R.Code)
+  (b : FlatOrigin.Input) :
+  ((FlatOrigin.Mixed.test D R F).joint () e (Sum.inl b)).toOuterMeasure
+      {x | FlatContract.ExtractionFailure (FlatOrigin.Mixed.test D R F) FlatContract.ReplayRule.strict (Sum.inl b) x} =
+    0
+FlatOrigin.Mixed.prior_iff {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) (e : R.Code)
+  (z : { r // D.allowed r }) {ε : ENNReal} :
+  ((FlatOrigin.Mixed.test D R F).joint () e (Sum.inr z)).toOuterMeasure
+        {x |
+          FlatContract.ExtractionFailure (FlatOrigin.Mixed.test D R F) FlatContract.ReplayRule.strict (Sum.inr z) x} ≤
+      ε ↔
+    FlatContract.Accepts S c ↑z →
+      ((FlatOrigin.Mixed.reader R F).run e ↑z).toOuterMeasure {x | ¬FlatRelay.ValidReply (↑z).statement x} ≤ ε
+FlatOrigin.Mixed.mixed_iff {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) {B : FlatContract.Budget m}
+  {ε δ : ENNReal} (live : FlatContract.Live (FlatOrigin.Mixed.test D R F) B) (small : ε + δ < 1) :
+  FlatContract.KnowledgeSoundness (FlatOrigin.Mixed.test D R F) B FlatContract.ReplayRule.strict ε δ ↔
+    ∃ e,
+      FlatOrigin.Mixed.PaysManaged R F B e ∧
+        ∀ (r : FlatContract.Request),
+          D.allowed r →
+            (FlatRelay.bill r).fits B.adversary →
+              (FlatRelay.plus (FlatRelay.bill r) (F.prior e r)).fits B.extractor ∧
+                (FlatContract.Accepts S c r →
+                  ((FlatOrigin.Mixed.reader R F).run e r).toOuterMeasure {x | ¬FlatRelay.ValidReply r.statement x} ≤ ε)
+FlatOrigin.Mixed.prior_necessary {S : FlatContract.System} {c : FlatContract.Config} (D : FlatRelay.Source S c)
+  {m : FlatContract.Model} (R : FlatOrigin.Fallback m) (F : FlatOrigin.Mixed.Fees R) {B : FlatContract.Budget m}
+  {ε δ : ENNReal}
+  (strong : FlatContract.KnowledgeSoundness (FlatOrigin.Mixed.test D R F) B FlatContract.ReplayRule.strict ε δ) :
+  FlatRelay.PublicOpening D (FlatOrigin.Mixed.reader R F) B ε
+FlatOrigin.Mixed.history_alone {S : FlatContract.System} {c : FlatContract.Config} {m : FlatContract.Model}
+  {B : FlatContract.Budget m} {ε δ : ENNReal} (F : FlatOrigin.Mixed.Fees (FlatOrigin.noOtherAccess m))
+  {r : FlatContract.Request} (issued : FlatContract.Issuable S c r) (fits : (FlatRelay.bill r).fits B.adversary) :
+  ¬FlatContract.KnowledgeSoundness (FlatOrigin.Mixed.test (FlatRelay.priorIssue S c) (FlatOrigin.noOtherAccess m) F) B
+      FlatContract.ReplayRule.strict ε δ
+FlatOrigin.Selection.pool_iff (s : FlatSpec.Statement) (rows : FlatSpec.Roster s) (past : List FlatOrigin.Event)
+  (p : FlatOrigin.Selection.Piece) :
+  p ∈ FlatOrigin.Selection.pool s rows (List.map FlatOrigin.observe past) ↔ FlatOrigin.Selection.FromCall s rows past p
+FlatOrigin.Selection.genuine (s : FlatSpec.Statement) (rows : FlatSpec.Roster s) {past : List FlatOrigin.Event}
+  {p : FlatOrigin.Selection.Piece} (h : FlatOrigin.Selection.FromCall s rows past p) :
+  FlatSpec.Signed s.vote p.key p.bytes
+FlatOrigin.Selection.picked (s : FlatSpec.Statement) (rows : FlatSpec.Roster s) {past : List FlatOrigin.Event}
+  {k : FlatSpec.Octets 48} {σ : FlatSpec.Signature}
+  (h : FlatOrigin.Selection.pick (FlatOrigin.Selection.pool s rows (List.map FlatOrigin.observe past)) k = some σ) :
+  FlatSpec.Signed s.vote k σ
+FlatOrigin.Selection.build_iff (s : FlatSpec.Statement) (rows : FlatSpec.Roster s) (past : List FlatOrigin.Event)
+  (admit : FlatSpec.Admissible s rows) (root : FlatSpec.rosterDigest rows = s.rosterRoot) :
+  FlatSpec.ValidFatPointer s
+      (FlatOrigin.Selection.build s rows (FlatOrigin.Selection.pool s rows (List.map FlatOrigin.observe past))) ↔
+    FlatOrigin.Selection.Available s rows past
+FlatOrigin.Selection.safe (s : FlatSpec.Statement) (rows : FlatSpec.Roster s) (xs : List FlatOrigin.Notice)
+  {raw : FlatSpec.Bytes} (h : FlatOrigin.Selection.finish s rows xs = some raw) :
+  FlatRelay.ValidReply s.encode (some raw)
+FlatOrigin.Selection.finish_iff (s : FlatSpec.Statement) (rows : FlatSpec.Roster s) (past : List FlatOrigin.Event)
+  (admit : FlatSpec.Admissible s rows) (root : FlatSpec.rosterDigest rows = s.rosterRoot) :
+  FlatRelay.ValidReply s.encode (FlatOrigin.Selection.finish s rows (List.map FlatOrigin.observe past)) ↔
+    FlatOrigin.Selection.Available s rows past
+FlatOrigin.Selection.recover_iff (past : List FlatOrigin.Event) (x : FlatContract.Submission)
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg x.request) :
+  FlatRelay.ValidReply x.request.statement (FlatOrigin.Selection.recover (List.map FlatOrigin.observe past) x) ↔
+    FlatOrigin.Selection.ByKey past x.request
+FlatOrigin.Selection.ready_iff (m : FlatContract.Model) (past : List FlatOrigin.Event) (x : FlatContract.Submission)
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg x.request) :
+  FlatRelay.ValidReply x.request.statement
+      (FlatOrigin.route (FlatOrigin.Selection.byKey m) () () (List.map FlatOrigin.observe past) x) ↔
+    FlatOrigin.Selection.Ready past x.request
+FlatOrigin.Selection.succeeds_iff (m : FlatContract.Model) (log : List FlatOrigin.Event) (i : ℕ)
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg (FlatOrigin.submission log i).request) :
+  FlatContract.Opens (FlatOrigin.submission log i).request.statement
+      (FlatOrigin.report (FlatOrigin.Selection.byKey m) () (log, ()) i).opening ↔
+    FlatOrigin.Selection.Ready (List.take i log) (FlatOrigin.submission log i).request
+FlatOrigin.Selection.uncovered_iff (m : FlatContract.Model) (log : List FlatOrigin.Event) (i : ℕ) :
+  FlatOrigin.Unresolved (FlatOrigin.Selection.byKey m) FlatProtocol.candidate FlatProtocol.cfg () (log, ()) i ↔
+    FlatOrigin.Selection.Uncovered log i
+FlatOrigin.Selection.from_call {m : FlatContract.Model} {C : FlatOrigin.Client m} {a : C.Code} {z : C.Aux} {n i : ℕ}
+  {log : List FlatOrigin.Event}
+  (run : log ∈ (FlatOrigin.history FlatProtocol.candidate FlatProtocol.cfg C a z n).support) {b : FlatOrigin.Input}
+  {r : FlatContract.Request} (seen : FlatOrigin.Event.call FlatOrigin.Route.managed b (some r) ∈ List.take i log)
+  (same : r.statement = (FlatOrigin.submission log i).request.statement) : ¬FlatOrigin.Selection.Uncovered log i
+FlatOrigin.Selection.coverage_error {m : FlatContract.Model} {C : FlatOrigin.Client m}
+  (P : FlatOrigin.Plan FlatProtocol.candidate FlatProtocol.cfg C)
+  (M : FlatOrigin.Meter P (FlatOrigin.Selection.byKey m)) (a : C.Code) (z : C.Aux) :
+  ((FlatOrigin.game P M).joint a () z).toOuterMeasure
+      {x | FlatContract.ExtractionFailure (FlatOrigin.game P M) FlatContract.ReplayRule.strict z x} =
+    (FlatOrigin.history FlatProtocol.candidate FlatProtocol.cfg C a z (P.rounds a)).toOuterMeasure
+      (FlatOrigin.Selection.Gap P a)
+FlatOrigin.Selection.strict_coverage_iff {m : FlatContract.Model} {C : FlatOrigin.Client m}
+  (P : FlatOrigin.Plan FlatProtocol.candidate FlatProtocol.cfg C)
+  (M : FlatOrigin.Meter P (FlatOrigin.Selection.byKey m)) {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (live : FlatContract.Live (FlatOrigin.game P M) B) (small : ε + δ < 1) :
+  FlatContract.KnowledgeSoundness (FlatOrigin.game P M) B FlatContract.ReplayRule.strict ε δ ↔
+    ∀ (a : (FlatOrigin.game P M).Program) (z : (FlatOrigin.game P M).Auxiliary),
+      FlatContract.InScope (FlatOrigin.game P M) B a z →
+        (FlatOrigin.jointBill P M a () z).fits B.extractor ∧
+          (FlatOrigin.history FlatProtocol.candidate FlatProtocol.cfg C a z (P.rounds a)).toOuterMeasure
+              (FlatOrigin.Selection.Gap P a) ≤
+            ε
+FlatOrigin.Selection.no_input_bound {m : FlatContract.Model} {C : FlatOrigin.Client m}
+  (P : FlatOrigin.Plan FlatProtocol.candidate FlatProtocol.cfg C)
+  (M : FlatOrigin.Meter P (FlatOrigin.Selection.byKey m)) (a : C.Code) (z : C.Aux) :
+  (FlatOrigin.history FlatProtocol.candidate FlatProtocol.cfg C a z (P.rounds a)).toOuterMeasure
+      {log |
+        have i := ↑(P.pick a (List.map FlatOrigin.publicEvent log));
+        FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg (FlatOrigin.submission log i).request ∧
+          ∀ (st : FlatSpec.Bytes), ¬FlatOrigin.Covered (List.take i log) st} ≤
+    ((FlatOrigin.game P M).joint a () z).toOuterMeasure
+      {x | FlatContract.ExtractionFailure (FlatOrigin.game P M) FlatContract.ReplayRule.strict z x}
+FlatOrigin.Selection.strict_from_coverage {m : FlatContract.Model} {C : FlatOrigin.Client m}
+  (P : FlatOrigin.Plan FlatProtocol.candidate FlatProtocol.cfg C)
+  (M : FlatOrigin.Meter P (FlatOrigin.Selection.byKey m)) {B : FlatContract.Budget m}
+  (live : FlatContract.Live (FlatOrigin.game P M) B)
+  (paid :
+    ∀ (a : (FlatOrigin.game P M).Program) (z : (FlatOrigin.game P M).Auxiliary),
+      FlatContract.InScope (FlatOrigin.game P M) B a z → (FlatOrigin.jointBill P M a () z).fits B.extractor)
+  (coverage :
+    ∀ (a : (FlatOrigin.game P M).Program) (z : (FlatOrigin.game P M).Auxiliary),
+      FlatContract.InScope (FlatOrigin.game P M) B a z →
+        ∀ log ∈ (FlatOrigin.history FlatProtocol.candidate FlatProtocol.cfg C a z (P.rounds a)).support,
+          ∀ (i : Fin (P.rounds a)),
+            FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg (FlatOrigin.submission log ↑i).request →
+              FlatOrigin.Selection.Ready (List.take (↑i) log) (FlatOrigin.submission log ↑i).request) :
+  FlatContract.KnowledgeSoundness (FlatOrigin.game P M) B FlatContract.ReplayRule.strict 0 0
+FlatOrigin.Selection.cold {past : List FlatOrigin.Event} {r : FlatContract.Request}
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg r)
+  (nothing : ∀ (st : FlatSpec.Bytes), ¬FlatOrigin.Covered past st) : ¬FlatOrigin.Selection.Ready past r
+FlatOrigin.Selection.prior_gap {m : FlatContract.Model} {B : FlatContract.Budget m}
+  (F : FlatOrigin.Mixed.Fees (FlatOrigin.Selection.byKey m)) {r : FlatContract.Request}
+  (issued : FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg r)
+  (fits : (FlatRelay.bill r).fits B.adversary) {ε δ : ENNReal} :
+  ¬FlatContract.KnowledgeSoundness
+      (FlatOrigin.Mixed.test (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg)
+        (FlatOrigin.Selection.byKey m) F)
+      B FlatContract.ReplayRule.strict ε δ
