@@ -2162,6 +2162,7 @@ dependencies = [
 name = "zcash_primitives"
 version = "0.30.0"
 dependencies = [
+ "bech32",
  "blake2b_simd",
  "blake3",
  "blake3-servil-core",
@@ -2189,6 +2190,7 @@ dependencies = [
  "serde-big-array",
  "sha2 0.10.9",
  "tracing",
+ "zcash_address",
  "zcash_encoding",
  "zcash_note_encryption",
  "zcash_protocol",
