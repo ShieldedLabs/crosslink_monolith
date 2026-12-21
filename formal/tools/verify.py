@@ -540,6 +540,8 @@ def fingerprint():
     paths = version("git", "ls-files", "-co", "--exclude-standard", "--", *targets, drafts + "*.md")
     digest = hashlib.sha256()
     for path in sorted(paths.splitlines()):
+        if "__pycache__" in Path(path).parts or Path(path).suffix == ".pyc":
+            continue
         if (ROOT / path).is_file() and (path.startswith(drafts) or Path(path).suffix != ".md"):
             digest.update(path.encode() + b"\0")
             digest.update(hashlib.sha256((ROOT / path).read_bytes()).digest())
