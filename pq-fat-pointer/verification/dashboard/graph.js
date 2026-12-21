@@ -1,0 +1,235 @@
+"use strict";
+
+// Each view has its own edges. The M3 DAG is a suggested order of review.
+// The other DAG is derived from references in the checked M2 declarations.
+function dependencyMap(key, mode) {
+  const lean = key === "lean" || Object.hasOwn(progress.requirements,key);
+  const rules = lean ? report.packets : progress.protocol;
+  const ids = Object.keys(rules).sort();
+  let selected = lean && key==="lean" ? "" : key;
+  if (selected && !Object.hasOwn(rules,selected)) throw Error("Unknown dependency graph entry.");
+  let direct = !!selected && mode === "direct";
+  const parents = id => lean ? progress.requirements[id] : rules[id].parents;
+  const children = id => ids.filter(x=>parents(x).includes(id));
+  const up = new Map(), levels = [];
+  let todo = ids.slice();
+  while (todo.length) {
+    const row = todo.filter(id=>parents(id).every(p=>up.has(p)));
+    if (!row.length) throw Error("Inconsistent dependency order.");
+    levels.push(row);
+    for (const id of row) up.set(id,new Set(parents(id).flatMap(p=>[p,...up.get(p)])));
+    todo = todo.filter(id=>!up.has(id));
+  }
+  // Group related entries together without changing the order of the layers.
+  const positionOf = new Map();
+  for (const row of levels) {
+    const score = id=>parents(id).reduce((n,p)=>n+positionOf.get(p),0)/Math.max(1,parents(id).length);
+    if (lean || row.length===2) row.sort((a,b)=>score(a)-score(b));
+    row.forEach((id,i)=>positionOf.set(id,(i+.5)/row.length));
+  }
+  const reaches = (a,b)=>up.get(b).has(a);
+  const label = id=>id+" · "+rules[id].title;
+  const view = lean ? "lean" : "";
+  const summary = lean
+    ? "Each node represents the first Lean declaration in one audit question. Arrows follow actual type, definition and proof dependencies, passing through intermediate helpers."
+    : "These nine requirements are agreed. Arrows suggest an order for reviewing them. Pick a requirement to see its evidence and what remains to prove.";
+  const tabs = [["","Protocol",Object.keys(progress.protocol).length],["lean","Lean questions",items.length]];
+  const page = h`<section class="dependency-page">
+    <div class="graph-intro">
+      <div><p class="overline">Flat proof · ${lean ? "M2 register" : "M3 requirements"}</p><h1>Dependency graph</h1></div>
+      <nav aria-label="Graph views" class="graph-tabs">
+        ${tabs.map(([slug,name,n])=>h`<a href="${route("rules",slug)}" ${slug===view && h`aria-current="page"`}>${name} <b>${n}</b></a>`)}
+      </nav>
+    </div>
+    <p class="graph-summary">${summary}</p>
+    <div id="dependency-view" class="${lean ? "lean-map" : "protocol-map"}">
+      <div class="graph-column">
+        <div class="graph-tools">
+          <select aria-label="Choose a graph entry" id="graph-select">
+            <option value="">${lean ? "Find a question" : "Choose a requirement"}</option>
+            ${ids.map(id=>h`<option value="${id}">${label(id)}</option>`)}
+          </select>
+          <button type="button" id="direct" aria-pressed="false" disabled>Direct links</button>
+          <button type="button" id="graph-reset" disabled>Reset</button>
+          <button type="button" id="jump-detail">Details ↓</button>
+        </div>
+        <div class="graph-viewport" role="region" aria-label="Dependency diagram" tabindex="0"><div id="diagram"></div></div>
+        <div class="graph-legend">
+          <span class="before">Prerequisites</span><span class="after">Dependents</span>
+          ${lean && Object.entries(statuses).map(([k,v])=>h`<span><i class="state-dot ${k}"></i>${v}</span>`)}
+        </div>
+      </div>
+      <aside id="graph-detail" tabindex="-1" aria-live="polite" aria-atomic="true"></aside>
+    </div>
+    <div class="graph-note">
+      <h2>Reading the arrows</h2>
+      <p>Read from top to bottom. The full graph omits shortcuts when a longer path connects the same entries. Select an entry and switch on <strong>Direct links</strong> to see all its immediate connections, including those shortcuts.</p>
+      ${lean ? h`<p>Each path stops at the next primary declaration. Secondary roots can add further dependencies.
+        Open a question and choose <strong>Trace dependencies</strong> for the complete list. An arrow alone says nothing about whether a proof is complete.</p>`
+        : h`<p>Protocol links describe a review sequence. For dependencies extracted from Lean, switch to ${link("rules","lean","the M2 questions")}.
+        The <a href="${designPath("protocol/REVIEW.md")}">M3 record</a> tracks the additional work on compact proofs.</p>`}
+    </div>
+  </section>`;
+
+  function references(rule,field) {
+    let text = rule[field];
+    const parts = [];
+    for (const [name,path] of rule.sources[field]) {
+      const i = text.indexOf(name);
+      if (i<0) throw Error("The Lean source links differ from the review record.");
+      parts.push(text.slice(0,i),h`<a class="graph-source" href="${host}/blob/${progress.revision}/pq-fat-pointer/${path}">${name}</a>`);
+      text=text.slice(i+name.length);
+    }
+    return [...parts,text];
+  }
+
+  function inspector() {
+    if (!selected) {
+      if (lean) {
+        const n = ids.reduce((s,id)=>s+parents(id).length,0);
+        return h`<p class="overline">M2 · Checked register</p>
+          <h2>${ids.length} questions, ${n} links</h2>
+          <p>Choose a question to trace its prerequisites and see what depends on it. For example, follow
+            ${link("rules","SEC-01","honest generation")} or ${link("rules","IMP-04","verifier agreement")}.</p>
+          <div class="graph-pills">${Object.entries(statuses).map(([k,v])=>chip(k,report.summary.formal[k]+" "+v.toLowerCase()))}</div>
+          <p>All ${progress.agreed.length} design decisions are agreed. ${report.summary.human.pending} declaration audits remain pending.</p>`;
+      }
+      return h`<p class="overline">M3 · Design record</p>
+        <h2>All ${ids.length} requirements agreed</h2>
+        <p>On 21 December 2026 the project owner agreed what the compact proof must establish. Each requirement still has open proof work and a pending declaration audit.</p>
+        <h3>Two questions before implementation</h3>
+        <div class="gate-list">
+          <a href="#rules/M3-07"><b>M3-07 · Completeness</b><span>Can the honest prover always produce a certificate?</span></a>
+          <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>What must the extractor recover when a relay forwards a proof?</span></a>
+        </div>
+        <p><a href="${studyPath()}">Read the Lean feasibility study</a></p>
+        <p class="muted">The proposed protocol awaits adoption. Recursion is excluded.</p>`;
+    }
+    const id = selected, r = rules[id];
+    const row = (title,links)=>h`<div class="link-row"><b>${title}</b><div>
+      ${links.length ? links.map(x=>h`<a class="node-link" href="${route("rules",x)}" data-jump="${x}" title="${label(x)}">${x}</a>`) : "None"}</div></div>`;
+    const study = id==="M3-07" || id==="M3-08";
+    const related = Object.keys(progress.protocol).filter(k=>progress.protocol[k].related.includes(id));
+    return h`<div class="inspection" data-selection="${id}">
+      <p class="overline">${id}</p><h2>${r.title}</h2>
+      <div class="graph-pills">${lean ? [state(r),progress.notes[id] && chip("agreed","Design agreed"),
+          chip(r.human,"Audit · "+states[r.human])] :
+        [chip("agreed","Agreed"),chip("open","Proof work open"),chip("pending","Audit pending")]}</div>
+      ${lean ? h`<p>${progress.notes[id] || r.question}</p>
+        <p>Primary declaration · ${declLink(r.roots[0])}</p>
+        <p>${link("question",id,"Open "+id,"button")} ${link("scope",id,"Trace dependencies","alt-button")}</p>
+        ${related.length>0 && h`<p>Related requirements · ${joinWords(related.map(x=>link("rules",x)))}</p>`}` :
+        h`<p class="rule-decision">${r.decision}</p>
+        <h3>Evidence</h3><p>${references(r,"evidence")}</p>
+        ${study && h`<p>${id==="M3-07"
+          ? "Lean also proves direct sampling always returns the requested indices. The proposed size formula peaks at 591,140 bytes."
+          : "Lean proves what strict extraction implies for a forwarding program. A concrete extractor remains open."}
+          <a href="${studyPath()}">Feasibility study</a></p>`}
+        <h3>Still to prove</h3><p>${references(r,"remaining")}</p>
+        <p><a href="${designPath("protocol/REVIEW.md")+"#L"+r.line}">Full decision record ↗</a></p>
+        <p>Related questions · ${joinWords(r.related.map(x=>link("question",x)))}</p>`}
+      <div class="graph-links">${row("Prerequisites",parents(id))}${row("Dependents",children(id))}</div>
+    </div>`;
+  }
+
+  function enable() {
+    const canvas = document.getElementById("diagram");
+    const detail = document.getElementById("graph-detail");
+    const select = document.getElementById("graph-select");
+    const nearby = document.getElementById("direct");
+    const reset = document.getElementById("graph-reset");
+    const viewport = canvas.parentNode;
+    let nodes, layout;
+    function connect() {
+      if (!canvas.isConnected) return;
+      const links = [];
+      for (const [to,node] of nodes) {
+        const from = parents(to).filter(p=>nodes.has(p) && (direct
+          ? p===selected || to===selected
+          : !parents(to).some(q=>q!==p && reaches(p,q))));
+        from.sort((a,b)=>nodes.get(a).offsetLeft-nodes.get(b).offsetLeft);
+        from.forEach((p,i)=>{
+          const start = nodes.get(p);
+          const kind = !selected ? "base" : to===selected || reaches(to,selected) ? "before"
+            : p===selected || reaches(selected,p) ? "after" : "faint";
+          const x = start.offsetLeft+start.offsetWidth/2, y = start.offsetTop+start.offsetHeight;
+          const u = node.offsetLeft+node.offsetWidth*(i+1)/(from.length+1), v = node.offsetTop-2;
+          let path = "M"+x+" "+y, a=x, b=y;
+          // For a skipped row, route through a gap, never through a button.
+          for (const row of layout) {
+            const top = row[0].offsetTop, bottom = top+row[0].offsetHeight;
+            if (top<=y || bottom>=v) continue;
+            const target = x+(u-x)*(top-y)/(v-y);
+            const gaps = row.map((n,j)=>j ? (n.offsetLeft+row[j-1].offsetLeft+row[j-1].offsetWidth)/2 : n.offsetLeft-6);
+            gaps.push(row.at(-1).offsetLeft+row.at(-1).offsetWidth+6);
+            const gap = gaps.reduce((best,g)=>Math.abs(target-g)<Math.abs(target-best)?g:best);
+            const m=(top+b)/2;
+            path+=" C"+a+" "+m+" "+gap+" "+m+" "+gap+" "+top+" V"+bottom;
+            a=gap; b=bottom;
+          }
+          const m=(v+b)/2;
+          path+=" C"+a+" "+m+" "+u+" "+m+" "+u+" "+v;
+          links.push({kind,path});
+        });
+      }
+      links.sort((a,b)=>Number(b.kind==="faint")-Number(a.kind==="faint"));
+      // All geometry is numeric. The h tag escapes text and attributes.
+      put(canvas.querySelector(".wires"),h`<svg aria-hidden="true" width="${canvas.offsetWidth}" height="${canvas.offsetHeight}">
+        <defs>${["before","after","faint","base"].map(k=>h`<marker id="tip-${k}" class="${k}" viewBox="0 0 8 8"
+          markerWidth="6" markerHeight="6" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z"/></marker>`)}</defs>
+        ${links.map(({path,kind})=>h`<path class="wire ${kind}" d="${path}" marker-end="url(#tip-${kind})"/>`)}
+      </svg>`);
+    }
+    function show(focus=false) {
+      const rows = direct ? [parents(selected),[selected],children(selected)].filter(r=>r.length) : levels;
+      const cls = id=>!selected || selected===id ? "" : reaches(id,selected) ? "before"
+        : reaches(selected,id) ? "after" : "other";
+      nearby.disabled=reset.disabled=!selected;
+      nearby.setAttribute("aria-pressed",String(direct));
+      select.value=selected;
+      put(canvas,h`<div class="wires"></div>${rows.map(row=>h`<div class="graph-level" data-size="${row.length}">
+        ${row.map(id=>h`<button type="button" class="rule-node ${cls(id)}" data-id="${id}" aria-pressed="${String(selected===id)}"
+          aria-label="${label(id)+" · "+(lean?statuses[rules[id].formal]:"Agreed")}" title="${label(id)}">
+          ${lean && h`<i class="state-dot ${rules[id].formal}"></i>`}<b>${id}</b>${!lean && h`<span>${rules[id].title}</span>`}
+        </button>`)}
+      </div>`)}
+      `);
+      nodes = new Map([...canvas.querySelectorAll(".rule-node")].map(b=>[b.dataset.id,b]));
+      layout = rows.map(row=>row.map(id=>nodes.get(id)));
+      put(detail,inspector());
+      connect();
+      const target = nodes.get(selected);
+      viewport.scrollLeft = target ? target.offsetLeft+target.offsetWidth/2-viewport.clientWidth/2 : 0;
+      if (focus) (target || select).focus({preventScroll:true});
+    }
+    function choose(id,focus=false) {
+      selected=id;
+      if (!id) direct=false;
+      history.replaceState(null,"",route("rules",id||view)+(direct?"/direct":""));
+      show(focus);
+    }
+    canvas.addEventListener("click",e=>{
+      const b=e.target.closest(".rule-node");
+      if (b) choose(b.dataset.id===selected ? "" : b.dataset.id,true);
+    });
+    select.onchange=()=>choose(select.value);
+    nearby.onclick=()=>{direct=!direct; choose(selected);};
+    reset.onclick=()=>choose("",true);
+    detail.addEventListener("click",e=>{
+      const link=e.target.closest("[data-jump]");
+      if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      choose(link.dataset.jump,true);
+      if (viewport.getBoundingClientRect().bottom<0) viewport.scrollIntoView({block:"center"});
+    });
+    document.getElementById("jump-detail").onclick=()=>{
+      detail.focus({preventScroll:true});
+      detail.scrollIntoView({block:"start"});
+    };
+    show();
+    const observer = new ResizeObserver(connect);
+    observer.observe(canvas);
+    return ()=>observer.disconnect();
+  }
+  return {page,enable};
+}

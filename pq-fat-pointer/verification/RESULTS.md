@@ -1,6 +1,6 @@
 # Flat verification checks
 
-**Application contract under review. Recursion excluded.** The [decision brief](REVIEW.md) explains the outstanding decisions. The existing compact proof system has no end-to-end verification claim from these checks. Human review remains pending.
+**M2 audit evidence · Recursion excluded.** The [application design](profiles/SUITES.md) and [protocol requirements](protocol/REVIEW.md) are agreed. The existing compact proof system has no end-to-end verification claim from these checks. Human audits remain pending. The [updated browser](dashboard/BROWSER.md) preserves this evidence and has a separate checksum.
 
 ## Replay on 20 December 2026
 
@@ -53,7 +53,7 @@ The [admission constructor](https://blincs-prover-notes.charmingblueberry4096.ch
 
 ## Reproduction record
 
-Use the [one-command replay](README.md#reproduce-the-published-release-in-one-command) from this commit. The source revision identifies the checked inputs. The review revision identifies the material used to generate the release. The last five fields use SHA-256. The inventory digest covers the canonical declaration list, including proof hashes and axiom sets. The final two digests identify the [worksheet archive](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/review-e3a38a3749757abe9be99b25a2d71f2ea47c4592.zip) and [checksums.txt](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/checksums.txt). Use a trusted copy of this record.
+Use the [one-command replay](README.md#reproduce-the-published-release-in-one-command) from [the M2 release commit](https://github.com/ShieldedLabs/crosslink_monolith/tree/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification). The source revision identifies the checked inputs. The review revision identifies the material used to generate the release. The last five fields use SHA-256. The inventory digest covers the canonical declaration list, including proof hashes and axiom sets. The final two digests identify the [worksheet archive](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/review-e3a38a3749757abe9be99b25a2d71f2ea47c4592.zip) and [original checksums](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/m2-checksums.txt). Use a trusted copy of this record.
 
 ```toml
 source = "6ee83424e04b1c1b21c49df4dc69bba0253d8bb9"

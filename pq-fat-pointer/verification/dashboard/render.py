@@ -93,7 +93,7 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
     if not report["checked"]["full"] or report["checked"]["fresh"] != "Replay":
         raise ValueError("Publication requires a full signed-fixture run and joint kernel replay")
     out.mkdir(parents=True, exist_ok=False)
-    for file in ["index.html", "review.css", "review.js", "mark.svg"]:
+    for file in ["index.html", "review.css", "review.js", "graph.js", "mark.svg"]:
         shutil.copyfile(HERE / file, out / file)
     (out / "register.json").write_text(serialized(report))
     (out / "surface.tsv").write_text(api)
@@ -109,7 +109,9 @@ def render(report: dict, index: Index, classification: dict, api: str, out: Path
     pairs = comparisons.describe(report, records)
     offline.path(out, revision).write_bytes(offline.contents(out, report, decisions, revision, pairs))
     write_terms(out, index, classification, boundaries=separation.review(index), decisions=decisions, pairs=pairs)
+    from .progress import attach
     seal_page(out, revision)
+    attach(out)
     (out / checksums.FILE).write_bytes(checksums.catalogue(out))
 
 

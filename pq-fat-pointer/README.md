@@ -1,8 +1,9 @@
 # Experimental Crosslink fat pointers
 
-> **Flat verification design review · M2 · Recursion excluded.**
-> Start with the [eight design decisions](verification/REVIEW.md) or
-> [browse the Lean statements](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/).
+> **Flat verification · M3 · Recursion excluded.**
+> Explore the [dependency graph](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules),
+> [nine agreed requirements](verification/protocol/REVIEW.md) and
+> [feasibility study](verification/protocol/feasibility/README.md).
 > The [replay results](verification/RESULTS.md) cover disclosed votes
 > and an extracted Rust roster checker. Compact proof security and
 > production verifier correspondence remain open.

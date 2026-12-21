@@ -1,6 +1,6 @@
 # Human review of the BLINCS flat certificate
 
-**M2 proposal. Flat only. Recursion excluded.** The [decision brief](../REVIEW.md) is the starting point. The [public browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/) and [Verso manual](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/manual/) are two views of the same record. The original release starts with every human decision pending.
+**M2 audit register · Flat only · Recursion excluded.** The [accepted design](../profiles/SUITES.md) and [M3 record](../protocol/REVIEW.md) are separate from approval of a human audit. [Explore the dependencies](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/lean). The [public browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/) and [Verso manual](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/manual/) are two views of the same record. The original release starts with every human decision pending.
 
 ## How to read a question
 

@@ -71,7 +71,7 @@ def check_links(out: Path, index: Index, report: dict) -> None:
             if not key or key in pages[path].ids:
                 continue
             if path == "/verification/index.html":
-                if key in {"questions", "declarations", "evidence", "examples", "decision", "overview"}:
+                if key in {"questions", "declarations", "evidence", "examples", "decision", "overview", "rules"}:
                     continue
                 if key.startswith("compare/") and key[8:] in {item[0] for item in comparisons.PAIRS}:
                     continue
@@ -146,7 +146,8 @@ def check_terms(out: Path, index: Index, classification: dict) -> None:
 def check_page(out: Path) -> None:
     """A cached payload from a different release must not be displayed."""
     html = (out / "index.html").read_text()
-    for name in ("register", "names"):
+    has_graph = (out / "progress.json").exists() or "progress-sha256" in html or "graph.js" in html
+    for name in (("register", "names", "progress") if has_graph else ("register", "names")):
         value = hashlib.sha256((out / (name + ".json")).read_bytes()).hexdigest()
         if html.count(f'<meta name="{name}-sha256" content="{value}">') != 1:
             raise ValueError("Inconsistent release page for " + name)
@@ -170,6 +171,9 @@ def validate(out: Path, report: dict, index: Index, mapping: dict, api: str) -> 
         raise ValueError("Review material changed during the build")
     worksheets.check(out, report, index, revision)
     topics = json.loads((out / "names.json").read_text())
+    from .progress import records as design_records
+    if json.loads((out / "progress.json").read_bytes()) != design_records(report, topics):
+        raise ValueError("Published dependencies differ from the decision records")
     if topics["decisions"] != brief.decisions(report):
         raise ValueError("Public design decisions differ from the review brief")
     if topics["pairs"] != comparisons.describe(report, records):

@@ -6,7 +6,7 @@ const meta = key => document.querySelector('meta[name="'+key+'"]')?.content || "
 const registerDigest = meta("register-sha256");
 const reviewRevision = meta("review-revision");
 const reviewRef = /^[a-f0-9]{40}$/.test(reviewRevision) ? reviewRevision : "";
-const reviewFolder = host + "/tree/" + (reviewRef || "formal/blincs-flat") + "/pq-fat-pointer/verification";
+const reviewFolder = host + "/tree/" + (reviewRef || "zkpsigs") + "/pq-fat-pointer/verification";
 const statuses = {open:"Open goal", conditional:"Conditional", definition:"Definition", proved:"Proved in Lean"};
 const states = {pending:"Pending", reviewed:"Reviewed", stale:"Stale"};
 const implementations = {none:"No implementation evidence", kernel:"Mathematical model",
@@ -50,7 +50,10 @@ const read = async path => {
   if (!res.ok) throw Error("Unable to load " + path);
   return res;
 };
-let report, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
+const designPath = file => host+"/blob/"+progress.revision+"/pq-fat-pointer/verification/"+file;
+const studyPath = () => host+"/tree/"+progress.study+"/pq-fat-pointer/verification/protocol/feasibility";
+let disconnectGraph;
+let report, progress, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
 const paths = new Map();
 const scopeClasses = {review:"Named for review",meaning:"Type or definition",evidence:"Proof only"};
 const edgeLabels = ["Type","Definition","Proof"];
@@ -118,6 +121,7 @@ function getIndex() {
     edges = data.edges;
     separation = data.separation;
     decisions = data.decisions;
+    if (decisions.length!==progress.agreed.length) throw Error("Incomplete design record.");
     pairs = data.pairs;
     if (!Array.isArray(pairs) || !pairs.length || new Set(pairs.map(p=>p.key)).size!==pairs.length ||
         pairs.some(p=>p.samples.length!==2 || p.questions.some(id=>!Object.hasOwn(report.packets,id)))) {
@@ -187,7 +191,7 @@ function openList(rows) {
   return h`<div class="questions">${rows.map(([id,p]) => h`
     <a class="question" href="${route("question", id)}">
       <span class="qid">${id}</span><span class="question-desc"><b>${p.title}</b><span>${p.question}</span></span>
-      <span class="q-status">${state(p)}<span>Human review · ${states[p.human]}</span></span>
+      <span class="q-status">${progress.notes[id] && chip("agreed","Design agreed")}${state(p)}<span>Human audit · ${states[p.human]}</span></span>
     </a>`)}</div>`;
 }
 function overview() {
@@ -203,11 +207,11 @@ function overview() {
   };
   return h`<section class="lead">
     <div class="introduction">
-      <p class="overline">BLINCS-128 · Design review</p>
+      <p class="overline">BLINCS-128 · Formal verification</p>
       <h1>Flat proof<br>verification</h1>
       <p class="lede">Lean can check the roster, stake and raw signatures behind a vote. Security of the compact proof and correctness of the production verifier remain open.</p>
-      <div class="actions"><a href="#decision" class="button">Start the design review</a>
-        <a href="#questions" class="alt-button">All ${items.length} questions</a></div>
+      <div class="actions"><a href="#decision" class="button">${progress.agreed.length} agreed decisions</a>
+        <a href="#rules" class="alt-button">Dependency graph ↗</a></div>
     </div>
     <div class="map">
       <div class="map-title">Which claims hold?</div>
@@ -220,8 +224,13 @@ function overview() {
       <div class="map-note">Checked code ${idLink()} · Recursion excluded</div>
     </div>
   </section>
-  <div class="section-heading"><div><p class="overline">Unresolved obligations</p>
-    <h2>${open.length} open goals</h2></div><p>${pending} of ${items.length} questions still need human review.</p></div>
+  <section class="review-summary" aria-label="Review progress">
+    <a href="#decision"><span class="overline">M2 · Design</span><b>${progress.agreed.length} decisions agreed</b><span>Application and security requirements →</span></a>
+    <a href="#rules"><span class="overline">M3 · Protocol</span><b>${Object.keys(progress.protocol).length} requirements agreed</b><span>Evidence and remaining proofs →</span></a>
+    <a href="#questions"><span class="overline">M2 · Declaration audit</span><b>${pending} of ${items.length} pending</b><span>Questions for human reviewers →</span></a>
+  </section>
+  <div class="section-heading"><div><p class="overline">M2 · Formal status</p>
+    <h2>${open.length} open goals</h2></div><p>Design agreement records what we want to prove.<br>Proofs and human audits are tracked separately.</p></div>
   ${openList(open)}
   <section class="reading">
     <article><p class="overline">Application</p><h2>What does a vote prove?</h2>
@@ -246,22 +255,23 @@ function decisionPage() {
   const text = advice=>advice.split("\u0060").map((s,i)=>i%2 ? mono(s) : s);
   return h`<section class="detail brief">
     ${heading("M2 · Application and security contract","Design decisions",
-      "Decide what one valid certificate must establish and what the caller must supply. Approval starts work on the proof protocol. It grants no security claim or audit sign-off.")}
+      "All eight decisions were agreed on 20 December 2026. The nine protocol requirements were agreed on 21 December. Formal proofs and human audits remain separate.")}
+    <p><a href="${designPath("profiles/SUITES.md")}">Accepted scope</a> · ${link("rules",null,"Protocol requirements and dependencies")}</p>
     <p>The ${decisions.length} decisions below cover every open goal. Begin with the primary questions.
       Expand the supporting questions for related definitions and proofs. The list covers all ${items.length} questions once.</p>
-    <p>${offlineDownload()} · <a href="${reviewFolder}/REVIEW.md">Read the versioned brief</a> ·
+    <p>${offlineDownload()} · <a href="${reviewFolder}/REVIEW.md">Original M2 brief</a> ·
       ${link("questions",null,"All review questions")} · ${link("examples",null,"Test cases")}</p>
     <ol class="decisions">
-      ${decisions.map(d=>h`<li>
+      ${decisions.map((d,i)=>h`<li>
         <h2>${d.question}</h2>
-        <p>${text(d.recommendation)}</p>
+        <p>${chip("agreed","Agreed")} ${text(progress.agreed[i])}</p>
         <div>${questionsByDecision(d.codes)}
         ${d.support.length>0 && h`<details><summary>Supporting questions (${d.support.length})</summary>
           ${questionsByDecision(d.support)}</details>`}</div>
       </li>`)}
     </ol>
     <div class="note"><h3>Where the decision stops</h3>
-      <p>Recursion is excluded. A protocol proposal requires a separate review of its prover, verifier, encodings, assumptions and costs. Only designated people can record human review of a declaration.</p></div>
+      <p>Recursion is excluded. The proposed protocol still needs proofs, resource bounds and an adoption decision. Only designated people can record human review of a declaration.</p></div>
     <div class="next">${link("questions",null,"Review questions","button")}<a href="manual/">Technical manual</a></div>
   </section>`;
 }
@@ -519,8 +529,9 @@ function listPage(kind) {
     kind === "scope" ? h`<div class="scope-heading"><div class="trail">${link("question",model.id,"Back to "+model.id)}</div>
     ${heading("Review dependencies · "+model.id,report.packets[model.id].title,
       "Start with the named declarations. Type and definition dependencies contribute to the meaning. Proof-only dependencies also contribute to the checked evidence. Select an entry to see the path from this question.")}</div>` : question ?
-    heading("Review register","Review questions",
-      "Open goals appear first. Formal status, implementation evidence and human review are tracked separately.") :
+    heading("M2 · Review register","Review questions",
+      h`Open goals appear first. The ${link("decision",null,"design decisions")} are agreed. A pending audit means a reviewer still needs to check the Lean statement and its assumptions.`,
+      link("rules","lean","Dependency graph","alt-button")) :
     heading("Declaration browser","Lean declarations",
       "Inspect the exact statement, dependencies and source of any declaration. Historical entries are excluded from flat verification.");
   const extra = cases ? [dropdown("scope","Check",caseGroups,model.scope),
@@ -530,7 +541,7 @@ function listPage(kind) {
     : question ? [
       dropdown("formal","Formal status",statuses,model.formal),
       dropdown("area","Area",sameOptions(items.map(([,p])=>p.area)),model.area),
-      dropdown("human","Human review",states,model.human)]
+      dropdown("human","Human audit",states,model.human)]
     : [dropdown("type","Kind",kinds,model.type),
        dropdown("use",kind === "scope" ? "Role in "+model.id : "Review role",kind === "scope" ? scopeClasses : classes,model.use),
        dropdown("module","Module",sameOptions(kind==="scope" ? model.rows.map(row=>row[1]) : Object.keys(report.modules)),model.module)];
@@ -632,8 +643,9 @@ async function statement(view) {
 }
 function evidenceFor(p) {
   return h`<div class="evidence-card"><h3>Review status</h3>
-    ${tagValues([["Formal statement",state(p)],["Implementation",implementations[p.implementation]],
-      ["Human review",chip(p.human, states[p.human])],["Checked source",idLink()]])}
+    ${tagValues([...(progress.notes[p.id] ? [["Design",chip("agreed","Agreed")]] : []),
+      ["Formal statement",state(p)],["Implementation",implementations[p.implementation]],
+      ["Human audit",chip(p.human, states[p.human])],["M2 source",idLink()]])}
     ${p.reviewedBuild === "changed" && h`<p class="warning">The build evidence has changed since semantic review.</p>`}
     ${p.human === "stale" && h`<p class="warning">The meaning or assumptions have changed since review.</p>`}
     <p class="subtle">A human review covers the wording and assumptions of a claim. It cannot close an open goal.</p>
@@ -657,6 +669,7 @@ async function question(id) {
   const stored = Object.hasOwn(report.packets,id) && report.packets[id];
   if (!stored) throw Error("This review question is absent from the current register.");
   const p = {...stored,id};
+  const related = Object.keys(progress.protocol).filter(k=>progress.protocol[k].related.includes(id));
   const row = await lookup(p.roots[0]);
   const next = items[(items.findIndex(([key]) => key === id)+1)%items.length];
   return h`<section class="detail">
@@ -665,8 +678,11 @@ async function question(id) {
       <div class="principal">
         <h1>${p.title}</h1>
         <p class="big-question">${p.question}</p>
+        ${progress.notes[id] && h`<div class="agreed-scope"><h3>Agreed requirement</h3><p>${progress.notes[id]}</p>
+          <p><a href="${designPath("profiles/SUITES.md")}">Accepted scope</a>
+          ${related.length>0 && h` · ${joinWords(related.map(q=>link("rules",q)))}`}</p></div>`}
         <p>${p.meaning}</p>
-        <div class="note"><h3>Scope and limits</h3><p>${p.limit}</p></div>
+        <div class="note"><h3>${progress.notes[id] ? "Original M2 scope and limits" : "Scope and limits"}</h3><p>${p.limit}</p></div>
         ${pairedLinks(pairs.filter(pair=>pair.questions.includes(id)))}
       </div>
       ${evidenceFor(p)}
@@ -674,7 +690,7 @@ async function question(id) {
     <div class="scope-link">
       <div><h2>What does this question depend on?</h2>
         <p>${format(p.roots.length)} named declarations · ${format(p.semanticCount-p.roots.length)} type and definition dependencies · ${format(p.evidenceCount-p.semanticCount)} proof-only dependencies</p>
-      </div>${link("scope",id,"Trace dependencies","button")}</div>
+      </div>${link("rules",id,"View graph","alt-button")}${link("scope",id,"Trace dependencies","button")}</div>
     <h2>Primary Lean declaration</h2>${await statement(row)}
     ${p.roots.length>1 && h`<h2>Related declarations</h2>${constants(p.roots.slice(1))}`}
     <h2>Assumptions to review</h2>${boundaries(["foundation",...p.trust])}
@@ -901,7 +917,13 @@ function evidence() {
       <p>Review ${link("question","SEC-01","completeness")}, ${link("question","SEC-03","classical soundness")},
       ${link("question","SEC-04","quantum soundness")}, ${link("question","SEC-02","knowledge extraction")} and
       ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
-    <h2>Official kernel replay</h2>${tagValues(table)}
+    <h2>M3 · Compact protocol</h2>
+    <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the proposed protocol and the feasibility study from a fresh build.
+      The axiom check covered 530 protocol definitions and theorems and 41 in the study. Neither count measures end-to-end security.</p>
+    <p>${link("rules","M3-07","Honest generation")} and ${link("rules","M3-08","extraction on copies")} still need full arguments.
+      The <a href="${designPath("protocol/REVIEW.md")}">decision record</a> and
+      <a href="${studyPath()}">feasibility study</a> link to Lean source, statements and reproducible checks.</p>
+    <h2>M2 · Official kernel replay</h2>${tagValues(table)}
     <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
     <p>Past modules remain visible for context. Historical and recursive results are excluded from flat coverage. A declaration count cannot measure security.</p>
     ${independence()}
@@ -925,13 +947,15 @@ function evidence() {
     <p>Use a checkout of the <a href="${reviewFolder}">review material</a> with Git history and the <a href="${reviewFolder}/rust#reproduce-on-x86-64-linux">extraction prerequisites</a>. The checked source identifies the proof inputs. The review revision adds the resulting register and documentation. Run these commands from <code>pq-fat-pointer</code>.</p>
     ${codeBlock("Official replay and register check","./engine/setup.sh\ncd verification\n./rust/extract.sh --install\nrun=$(mktemp -d)\n./check.sh --full --work-dir \"$run/replay\"\npython3 -B -m register \"$run/replay\"")}
     <p>Leap accelerates iteration. The final check uses a clean official Lean build, regenerates the Rust model and runs <code>leanchecker --fresh</code> on the combined imports.</p>
-    ${reviewRef && h`<h3>Rebuild the entire review release</h3>
-    <p>Use the commit containing the <a href="${host}/blob/formal/blincs-flat/pq-fat-pointer/verification/RESULTS.md">release record</a>
+    ${reviewRef && h`<h3>Rebuild the original M2 release</h3>
+    <p>Use the commit containing the <a href="${host}/blob/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification/RESULTS.md">release record</a>
       whose review revision matches <code>${reviewRef}</code>. That record is added after the manual and dashboard are built.
       Read it from a trusted checkout. The same extraction prerequisites apply.</p>
     ${codeBlock("From the verification directory","run=$(mktemp -d)\npython3 -B -m dashboard.reproduce \"$run/full\"")}
     <p>The command generates both full signed batches, runs the official checks, inspects all named declarations and
-      compares every public file with the recorded release. The result is in <code>matched.json</code>.</p>`}
+      compares every M2 file with the recorded release. The result is in <code>matched.json</code>.</p>
+    <p>For the current interface, follow the <a href="${host}/blob/zkpsigs/pq-fat-pointer/verification/dashboard/BROWSER.md">graph build instructions</a>.
+      The interface refresh checks the original release and preserves the register, worksheets, manual and Lean terms byte for byte.</p>`}
     <details class="review-changes">
       <summary>Try changing the quorum rule on a temporary copy</summary>
       <p>The ${link("lean","FlatSpec.Admissible.signers_nonempty","nonempty signer theorem")}
@@ -978,6 +1002,8 @@ function title(text) {
 }
 async function render() {
   const event = ++sequence;
+  disconnectGraph?.();
+  disconnectGraph=undefined;
   const [type, part, context] = location.hash.slice(1).split("/");
   const kind = type || "overview";
   const active = {question:"questions",scope:"questions",lean:"declarations",examples:"evidence",case:"evidence",compare:"evidence",decision:"questions"}[kind] || kind;
@@ -986,13 +1012,17 @@ async function render() {
     else a.removeAttribute("aria-current");
   }
   root.setAttribute("aria-busy","true");
-  let result, pageTitle;
+  let result, pageTitle, diagram;
   try {
     const key = decodeURIComponent(part || "");
     if (kind==="questions" || kind==="declarations") {
       if (kind==="declarations") await getIndex();
       result=listPage(kind);
       pageTitle=kind==="questions" ? "Review questions" : "Lean declarations";
+    } else if (kind==="rules") {
+      diagram=dependencyMap(key,context);
+      result=diagram.page;
+      pageTitle="Dependency graph";
     } else if (kind==="decision") {
       await getIndex();
       result=decisionPage();
@@ -1037,6 +1067,7 @@ async function render() {
     put(root,result);
     if (["questions","declarations","scope","examples"].includes(kind)) enableList(kind);
     if (kind==="lean") enableImpact(key);
+    if (diagram) disconnectGraph=diagram.enable();
   } catch(error) {
     if (event!==sequence) return;
     put(root,h`<div class="empty" role="alert"><h2>Couldn’t display that entry</h2>
@@ -1062,7 +1093,11 @@ async function copy(event) {
   setTimeout(()=>{ button.textContent="Copy"; },1800);
 }
 async function start() {
-  report = await payload("register");
+  [report,progress] = await Promise.all([payload("register"),payload("progress")]);
+  if (![progress.revision,progress.study].every(s=>/^[0-9a-f]{40}$/.test(s))
+      || Object.keys(progress.requirements).length!==Object.keys(report.packets).length
+      || Object.keys(report.packets).some(k=>!Array.isArray(progress.requirements[k])))
+    throw Error("Incomplete dependency record.");
   if (report.version !== 1 || !report.checked.full) throw Error("Missing complete verification record.");
   items = Object.entries(report.packets).sort(([a,p],[b,q]) =>
     Number(q.formal==="open")-Number(p.formal==="open") || a.localeCompare(b));

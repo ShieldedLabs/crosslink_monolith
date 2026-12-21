@@ -1,8 +1,10 @@
 # BLINCS-128 flat certificate verification
 
-**Design checkpoint M2 · Flat proofs only · Recursion excluded**
+**M3 protocol review · Flat proofs only · Recursion excluded**
 
-This checkpoint proposes what a verified vote establishes. Approval comes before selecting a compact proof protocol. Start with the [review brief](REVIEW.md), [comparison with earlier Lean goals](CROSSWALK.md), [engine guide](ENGINE.md), [application and security specification](manual/chapters.md), [review questions](register/packets.toml) and [signed examples](../formal/FlatExistence.lean).
+The [eight M2 decisions](profiles/SUITES.md) and [nine M3 requirements](protocol/REVIEW.md) are agreed. The [proposed compact protocol](protocol/README.md) awaits adoption. Read the [feasibility study](protocol/feasibility/README.md) for the completeness and extraction questions. The 58 M2 human audits remain pending.
+
+The [dependency graph](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules) separates protocol review order from [dependencies in Lean](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/lean). [Rebuild the current browser](dashboard/BROWSER.md) from the checked M2 release. The [original brief](REVIEW.md), [comparison with earlier Lean goals](CROSSWALK.md), [engine guide](ENGINE.md), [application specification](manual/chapters.md), [review questions](register/packets.toml) and [signed examples](../formal/FlatExistence.lean) describe the underlying evidence.
 
 The [review browser](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/) and [technical manual](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/manual/) use one register. [Replay results](RESULTS.md) identify the checked revisions and release digest. [Register generation](register/README.md) explains the fingerprints, deployment checks and human review process.
 

@@ -1,10 +1,6 @@
 # M2 decision brief
 
-**Flat only. Recursion excluded.** The proposed contract concerns one certificate for one vote. It applies to every supported roster length from 1 through 1,024. The production engine remains unchanged.
-
-## What approval would mean
-
-Approve the meaning of a valid vote, the caller’s responsibilities and the goals that a later protocol must meet. Approval would authorise work on the mathematical prover, proof format and verifier specification at M3. It would grant no formal result or audit status. Protocol selection and adoption each require their own evidence.
+**Original M2 brief · Flat only · Recursion excluded.** The [accepted design](profiles/SUITES.md) records the decisions of 20 December 2026 and clarifies which historical recommendations concern external authorisation. The [current brief](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#decision) and [M3 requirements](protocol/REVIEW.md) track those decisions. Approval of the design leaves all human audits pending. The tables below preserve the original release.
 
 ## Read these questions first
 

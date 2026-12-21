@@ -95,10 +95,81 @@ const server = http.createServer((req,res) => {
       }
     }
 
+    const progress = JSON.parse(fs.readFileSync(path.join(folder,"progress.json")));
+    const protocol = Object.keys(progress.protocol);
+    const lean = progress.requirements;
+    const m3 = Object.fromEntries(protocol.map(id=>[id,progress.protocol[id].parents]));
+    assert.equal(protocol.length,9);
+    assert.deepEqual(Object.keys(lean).sort(),questions.slice().sort());
+    assert.equal(Object.values(lean).flat().length,266);
+    // Test the full and immediate-neighbour forms for every node. Compare
+    // with the exported adjacency lists, independently of the browser view.
+    for (const [view,table] of [["#rules",m3],["#rules/lean",lean]]) {
+      await show(view,"#graph-select");
+      const node = id=>page.locator('.rule-node[data-id="'+id+'"]');
+      const visibleIds=()=>page.locator(".rule-node").evaluateAll(bs=>bs.map(b=>b.dataset.id).sort());
+      const reset=page.locator("#graph-reset"),direct=page.locator("#direct");
+      const ids=Object.keys(table).sort();
+      assert.deepEqual(await visibleIds(),ids);
+      assert.equal(await direct.isDisabled(),true);
+      assert.equal(await page.locator(".wire").count(),view==="#rules"?9:91);
+      await node(ids[0]).click();
+      assert.equal(await node(ids[0]).getAttribute("aria-pressed"),"true");
+      assert.ok(page.url().endsWith("#rules/"+ids[0]));
+      await node(ids[0]).click();
+      assert.equal(await reset.isDisabled(),true);
+      for (const id of ids) {
+        await page.selectOption("#graph-select",id);
+        const neighbours=[...table[id],...ids.filter(x=>table[x].includes(id))].sort();
+        assert.equal(await page.locator(".inspection").getAttribute("data-selection"),id);
+        const connected=await page.locator(".node-link").evaluateAll(bs=>bs.map(b=>b.dataset.jump).sort());
+        assert.deepEqual(connected,neighbours);
+        if (view==="#rules") {
+          const entry=progress.protocol[id];
+          const text=await page.textContent(".inspection");
+          const anchors=await page.locator(".inspection .graph-source").evaluateAll(links=>links.map(a=>a.href));
+          assert.deepEqual(anchors,Object.values(entry.sources).flat().map(([,file])=>
+              "https://github.com/ShieldedLabs/crosslink_monolith/blob/"+progress.revision+"/pq-fat-pointer/"+file));
+          for (const value of [entry.decision,entry.evidence,entry.remaining,"Agreed","Audit pending"])
+            assert.ok(text.includes(value),"missing "+id+" review evidence");
+          assert.ok((await page.locator('.inspection a[href*="protocol/REVIEW.md"]').getAttribute("href"))
+              .endsWith("REVIEW.md#L"+entry.line));
+        } else {
+          const q=reg.packets[id];
+          assert.equal(await page.locator(".inspection code").textContent(),q.roots[0]);
+          assert.equal(await page.locator(".inspection .button").getAttribute("href"),"#question/"+id);
+          assert.equal(await page.locator(".inspection .badge.agreed").count(),progress.notes[id]?1:0);
+          assert.equal(await page.locator(".inspection .badge."+q.formal).count(),1);
+          assert.equal(await page.locator(".inspection .badge."+q.human).count(),1);
+        }
+        if (await direct.getAttribute("aria-pressed")==="false") await direct.click();
+        assert.deepEqual(await visibleIds(),[...neighbours,id].sort());
+        assert.equal(await page.locator(".wire").count(),neighbours.length);
+        assert.ok(page.url().endsWith("#rules/"+id+"/direct"));
+        await width(id+" direct");
+      }
+      await reset.click();
+      assert.deepEqual(await visibleIds(),ids);
+      assert.equal(await direct.isDisabled(),true);
+      assert.ok(page.url().endsWith(view));
+    }
+    await show("#rules/M3-07/direct",".inspection");
+    await page.locator('[data-jump="M3-06"]').click();
+    assert.ok(page.url().endsWith("#rules/M3-06/direct"));
+    await page.locator("#direct").click();
+    assert.equal(await page.locator(".rule-node").count(),9);
+    await page.locator('.inspection a[href="#question/SEC-03"]').click();
+    await page.locator(".agreed-scope").waitFor();
+    await page.locator(".scope-link .alt-button").click();
+    await page.locator('.inspection[data-selection="SEC-03"]').waitFor();
+    assert.equal(await page.locator(".rule-node").count(),58);
     await show("#overview",".map");
     assert.equal(await page.locator(".question").count(),reg.summary.formal.open);
+    assert.equal(await page.locator(".review-summary a").count(),3);
+    assert.equal(await page.locator(".question .badge.agreed").count(),reg.summary.formal.open);
     await page.locator(".actions .button").click();
     await page.waitForSelector(".decisions");
+    assert.equal(await page.locator(".decisions .badge.agreed").count(),8);
     const links=await page.locator(".decisions li a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
     const agenda = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).decisions;
     assert.deepEqual(links,agenda.flatMap(d=>d.codes.concat(d.support)));
@@ -431,6 +502,10 @@ const server = http.createServer((req,res) => {
       await size(n);
       for (const [route,sel,label] of [
         ["#overview",".map","overview"],
+        ["#rules",".protocol-map","requirements"],
+        ["#rules/M3-07",".inspection","sampling"],
+        ["#rules/lean",".lean-map","dependency"],
+        ["#rules/SEC-02/direct",".inspection","direct"],
         ["#decision",".decisions","decision"],
         ["#questions",".questions","questions"],
         ["#question/SEC-02",".evidence-card","knowledge"],
@@ -556,6 +631,12 @@ const server = http.createServer((req,res) => {
     await stale.waitForSelector("[role=alert]");
     assert.ok((await stale.textContent("[role=alert]")).includes("match this release"));
     await stale.close();
+    const cachedMap=await ctx.newPage();
+    await cachedMap.route("**/progress.json",r=>r.fulfill({status:200,contentType:"application/json",body:"{}"}));
+    await cachedMap.goto(address+"#rules");
+    await cachedMap.waitForSelector("[role=alert]");
+    assert.ok((await cachedMap.textContent("[role=alert]")).includes("match this release"));
+    await cachedMap.close();
     const mixed=await ctx.newPage();
     await mixed.route("**/examples.tsv",r=>r.fulfill({status:200,body:"unfinished"}));
     await mixed.goto(address+"#examples");

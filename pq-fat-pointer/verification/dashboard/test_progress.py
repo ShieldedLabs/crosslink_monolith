@@ -1,0 +1,127 @@
+"""Guard the separation between decisions, Lean proofs and human audits."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from . import brief, progress, render, validate
+
+
+def example():
+    # A refers through two helpers to B, B to C. D has two paths to C,
+    # one through B and one bypassing B. The helpers also refer to each other.
+    names = ["A", "B", "C", "D", "helper", "again"]
+    edges = [
+        [[4], [], []], [[], [2], []], [[], [], []],
+        [[], [1], [2]], [[], [], [5]], [[4], [1], []],
+    ]
+    questions = {x: {"roots": [x]} for x in names[:4]}
+    questions["A"]["roots"].append("C")  # A secondary root does not add an edge.
+    return questions, {"names": [[x] for x in names], "edges": edges}
+
+
+class Dependencies(unittest.TestCase):
+    def test_all_edge_kinds_and_stopping_at_primary(self):
+        packets, data = example()
+        self.assertEqual(progress.graph(packets, data),
+                         {"A": ["B"], "B": ["C"], "C": [], "D": ["B", "C"]})
+
+    def test_primary_cycle_rejected(self):
+        packets, data = example()
+        data["edges"][2][0] = [0]
+        with self.assertRaisesRegex(ValueError, "Cycle"):
+            progress.graph(packets, data)
+
+    def test_shared_root_rejected(self):
+        packets, data = example()
+        packets["B"]["roots"] = ["A"]
+        with self.assertRaisesRegex(ValueError, "primary"):
+            progress.graph(packets, data)
+
+    def test_invalid_reference_rejected(self):
+        for bad in [False, -1, 6, "4"]:
+            packets, data = example()
+            data["edges"][0][0] = [bad]
+            with self.assertRaisesRegex(ValueError, "Invalid"):
+                progress.graph(packets, data)
+
+    def test_disagreement_with_reverse_edges(self):
+        packets, data = example()
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / "terms").mkdir()
+            used = {"A": [], "B": ["D", "again"], "C": ["B", "D"],
+                    "D": [], "helper": ["A", "again"], "again": ["helper"]}
+            (out / "terms/one.json").write_text(json.dumps([
+                {"name": name, "usedBy": readers} for name, readers in used.items()]))
+            links = progress.graph(packets, data)
+            progress.check_reverse(out, packets, links)
+            links["D"] = ["B"]
+            with self.assertRaisesRegex(ValueError, "reverse"):
+                progress.check_reverse(out, packets, links)
+
+    def test_link_check(self):
+        self.assertEqual(progress.lean_links("[goal](../../formal/FlatGoals.lean#L53-L65)"),
+                         [["goal", "formal/FlatGoals.lean#L53-L65"]])
+        for bad in ("https://invalid.test", "../../formal/FlatGoals.lean#L21-L19",
+                    "../FlatGoals.lean", "FlatProtocol.lean#L0", "FlatProtocol.lean#L99999"):
+            with self.assertRaises(ValueError):
+                progress.lean_links("[invalid](" + bad + ")")
+
+
+class DesignRecord(unittest.TestCase):
+    def setUp(self):
+        self.raw = (progress.V / "register/register.json").read_bytes()
+        self.report = json.loads(self.raw)
+        # The actual release is checked separately. These empty edges isolate
+        # design status from theorem coverage in this test.
+        packets = self.report["packets"]
+        self.data = {"names": [[p["roots"][0]] for p in packets.values()],
+                     "edges": [[[], [], []] for _ in packets],
+                     "decisions": brief.decisions(self.report)}
+
+    def test_no_implied_audit_or_proof(self):
+        original = deepcopy(self.report)
+        result = progress.records(self.report, self.data)
+        self.assertEqual(original, self.report)
+        self.assertEqual(len(result["agreed"]), 8)
+        self.assertEqual(len(result["protocol"]), 9)
+        self.assertEqual(result["requirements"].keys(), self.report["packets"].keys())
+        self.assertEqual(self.report["summary"]["human"], {"pending": 58})
+        for key, row in self.report["packets"].items():
+            if row["formal"] == "open":
+                self.assertIn(key, result["notes"])
+                self.assertEqual(row["human"], "pending")
+        for r in result["protocol"].values():
+            self.assertTrue(r["decision"] and r["evidence"] and r["remaining"])
+            self.assertTrue(r["sources"]["evidence"])
+
+    def test_changed_decision_fails_closed(self):
+        with patch.dict(progress.PINS, {"protocol/REVIEW.md": "0" * 64}):
+            with self.assertRaisesRegex(ValueError, "pinned"):
+                progress.records(self.report, self.data)
+        self.data["decisions"][0]["recommendation"] = "Revised"
+        with self.assertRaisesRegex(ValueError, "brief"):
+            progress.records(self.report, self.data)
+
+    def test_cached_progress_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "index.html").write_text("<html><head></head></html>")
+            (folder / "names.json").write_text(json.dumps(self.data))
+            (folder / "register.json").write_bytes(self.raw)
+            (folder / "terms").mkdir()
+            (folder / "terms/one.json").write_text(json.dumps([
+                {"name": name, "usedBy": []} for [name] in self.data["names"]]))
+            render.seal_page(folder, "1" * 40)
+            progress.attach(folder)
+            validate.check_page(folder)
+            with self.assertRaisesRegex(ValueError, "unsealed"):
+                progress.attach(folder)
+            (folder / "progress.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "progress"):
+                validate.check_page(folder)
