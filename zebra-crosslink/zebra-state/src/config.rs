@@ -242,6 +242,11 @@ pub struct Config {
     /// characters, instead of from the seed (`seed_file`).
     pub explicit_bft_key_secret: Option<RedactedString>,
 
+    /// Development only: the intent counter an earlier grind found for the secret the finalizer
+    /// key derives from, on this chain. Used when its candidate passes the stamp; otherwise, and
+    /// when unset, the node grinds the intent secret (under a second).
+    pub explicit_bft_intent_counter: Option<u64>,
+
     /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers
     /// fetch the body for, or "merkle:<leaf_bytes>" as shards of that many bytes, 32768 to
     /// 1048576. Defaults to "inline". An inline node ignores outlined and Merkle proposals, so
@@ -444,6 +449,7 @@ impl Default for Config {
             seed_file: None,
             bft_public_address: None,
             explicit_bft_key_secret: None,
+            explicit_bft_intent_counter: None,
             bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
             disable_shipped_slashforks: false,

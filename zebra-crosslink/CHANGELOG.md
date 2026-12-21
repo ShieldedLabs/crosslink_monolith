@@ -63,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- `explicit_bft_intent_counter` in `[state]`, for development beside `explicit_bft_key_secret`:
+  the intent counter an earlier grind found for the finalizer's secret on the chain. The node
+  takes it when its candidate passes the stamp, and grinds otherwise or when it is unset.
+
 - Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
   `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the
   upload cap, blocks, BFT decisions and transaction bodies wait; over the download cap, the node

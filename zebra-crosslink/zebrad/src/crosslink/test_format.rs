@@ -164,8 +164,8 @@ pub fn test_cold_certificate(
 
 /// The certificate `keys` sign for their hot key of `key_version` on their chain, as
 /// `NodeFinalizerKeys::certify` signs it but with [test_cold_certificate]'s fixed randomness. Kept
-/// once signed: signing with given randomness builds BLINCS's small-cache signer first, and a scene
-/// certifies every fixture it bonds to.
+/// once signed, in the process and in the temporary directory: signing with given randomness
+/// builds BLINCS's small-cache signer first, and a scene certifies every fixture it bonds to.
 pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
     type Key = ([u8; 32], [u8; 32], u64, Vec<u8>);
     static CERTIFICATES: Mutex<Vec<(Key, zcash_primitives::bft::hot_key::HotKeyCertificate)>> = Mutex::new(Vec::new());
@@ -174,7 +174,43 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
     if let Some((_, held)) = CERTIFICATES.lock().unwrap().iter().find(|(held, _)| *held == key) {
         return held.clone();
     }
-    let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, &keys.cold_key, keys.cold_identity.intent_commitment);
+    let cold_key = keys.cold_key.public_key();
+    let wanted = |held: &zcash_primitives::bft::hot_key::HotKeyCertificate| {
+        held.chain_id == keys.chain_id
+            && held.key_version == key_version
+            && held.hot_key == hot_key
+            && held.cold_key == cold_key
+            && held.intent_commitment == keys.cold_identity.intent_commitment
+            && held.check(&keys.chain_id).is_ok()
+    };
+    // Kept on disk too, by everything the certificate signs: nextest runs each test in a process
+    // of its own, and a fixture's first signature with given randomness builds BLINCS's
+    // small-cache signer (about a second), so each test signed its fixtures again. A kept
+    // certificate is taken only if it certifies this key and its cold signature verifies.
+    let path = {
+        let mut material = cold_key.to_bytes();
+        material.extend_from_slice(&key.0);
+        material.extend_from_slice(&key.1);
+        material.extend_from_slice(&key_version.to_le_bytes());
+        material.extend_from_slice(&key.3);
+        let mut name = [0u8; 32];
+        zcash_primitives::bft::scheme::derive("Crosslink test certificate file", &material, &mut name);
+        std::env::temp_dir().join("crosslink-test-certificates").join(format!("{}.cert", hex::encode(name)))
+    };
+    let kept = std::fs::read(&path).ok().and_then(|bytes| zcash_primitives::bft::hot_key::HotKeyCertificate::from_bytes(&bytes)).filter(wanted);
+    let certificate = kept.unwrap_or_else(|| {
+        let certificate = test_cold_certificate(keys.chain_id, key_version, hot_key, &keys.cold_key, keys.cold_identity.intent_commitment);
+        // Written whole under another name, then renamed, so a process reading it never sees
+        // part of one.
+        let partial = path.with_extension(format!("{}.partial", std::process::id()));
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&partial, certificate.to_bytes()))
+            .and_then(|()| std::fs::rename(&partial, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        certificate
+    });
     CERTIFICATES.lock().unwrap().push((key, certificate.clone()));
     certificate
 }

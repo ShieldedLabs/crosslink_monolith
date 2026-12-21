@@ -99,6 +99,11 @@ pub fn test_start() {
                 let secret = zebrad::crosslink::test_finalizer_secret(zebrad::crosslink::TEST_NODE_FINALIZER_SEED.as_bytes());
                 base.state.explicit_bft_key_secret = Some(hex::encode(secret).into());
             }
+            // The counter the test data keeps for a fixture's secret, so the node grinds only for
+            // a secret no fixture has.
+            base.state.explicit_bft_intent_counter = base.state.bft_key_secret().and_then(|secret| {
+                zebrad::crosslink::test_format::fixture_intent_counter(&secret, base.network.network.genesis_hash().0)
+            });
             base.state.ephemeral = true;
             // lightwallet_server's ports default to the P2P port + 10001 and + 10000, the same in
             // every test, so tests running side by side (the fuzzer runs 16) answered each other's

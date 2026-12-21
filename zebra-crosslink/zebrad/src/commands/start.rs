@@ -732,9 +732,7 @@ impl StartCmd {
 
             // The finalizer identity on this chain: derived from the node seed unless the config
             // names a secret. The cold key's salt state is kept beside the seed. Deriving the
-            // identity grinds its intent secret; a test fixture's secret (the harness configures
-            // its nodes with them) takes the counter the test data keeps, which is checked against
-            // the stamp, and any other secret grinds.
+            // identity grinds its intent secret, unless the config names a counter that passes.
             let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
             let chain_id = config.network.network.genesis_hash().0;
             let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(
@@ -742,7 +740,7 @@ impl StartCmd {
                 chain_id,
                 zebra_state::new_network::bft::cold_salt_path_for_seed(&crate::seed::path(&config)?),
                 zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME,
-                crate::crosslink::test_format::fixture_intent_counter(&bft_key_secret, chain_id),
+                config.state.explicit_bft_intent_counter,
             );
             let finalizer_address = zcash_primitives::bft::FinalizerAddress::of(&finalizer_keys.cold_identity);
             info!(name: "finalizer.address", address = %finalizer_address.encode(zcash_protocol::consensus::Parameters::network_type(&config.network.network)));
