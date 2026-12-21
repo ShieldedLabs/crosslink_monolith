@@ -81,6 +81,20 @@ struct PlaneSums {
     products: [[F; 3]; 16],
 }
 
+// Whether round two's products come from the pairs (the histogram path) rather
+// than from the sums the fold or matrix paths stored.
+fn round_two_reads_pairs(columns: &[PlaneSums]) -> bool {
+    #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
+    {
+        columns.iter().any(|c| c.extra.is_none())
+    }
+    #[cfg(not(any(test, target_feature = "gfni", target_arch = "aarch64")))]
+    {
+        let _ = columns;
+        true
+    }
+}
+
 // A field element has three u64 coefficients. On AVX2 and ARM64,
 // align each bucket for one 256-bit or two 128-bit operations. The last
 // word mirrors the third coefficient and stays out of the field arithmetic.
@@ -310,24 +324,28 @@ fn planes(
     weights: &[F],
     storage: &mut [&mut [Pair]],
 ) -> Vec<PlaneSums> {
-    planes_from(read, 0, active, zero_pad, weights, storage)
+    let rows = storage.iter_mut().map(|r| Some(&mut **r)).collect();
+    planes_from(read, 0, active, zero_pad, weights, rows)
 }
 
-// The planes from `first_plane` on, one per storage row.
+/// Where a plane's gate pairs go: a kept row, or a worker's scratch that the
+/// next plane overwrites when the pairs are recomputed later instead.
+type PairRows<'a> = Vec<Option<&'a mut [Pair]>>;
+
+// The planes from `first_plane` on, one per row.
 fn planes_from(
     read: impl Fn(usize, usize) -> u64 + Sync,
     first_plane: usize,
     active: usize,
     zero_pad: bool,
     weights: &[F],
-    storage: &mut [&mut [Pair]],
+    rows: PairRows<'_>,
 ) -> Vec<PlaneSums> {
     #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
-    let folds = columns::prepare(weights, storage.len());
+    let folds = columns::prepare(weights, rows.len());
     #[cfg(target_arch = "aarch64")]
-    let sme = sme::prepare(weights, storage.len());
-    storage
-        .into_par_iter()
+    let sme = sme::prepare(weights, rows.len());
+    rows.into_par_iter()
         .enumerate()
         .map_init(
             || {
@@ -335,15 +353,20 @@ fn planes_from(
                 let ws = sme.as_ref().map(|_| sme::Workspace::new());
                 #[cfg(not(target_arch = "aarch64"))]
                 let ws: Option<()> = None;
-                (vec![0u64; USED_BITS], ws)
+                (vec![0u64; USED_BITS], ws, Vec::<Pair>::new())
             },
-            |(bits, ws), (index, pairs)| {
-                let index = first_plane + index;
-                let mask = if zero_pad {
-                    ((1u128 << active.saturating_sub(index * 64).min(64)) - 1) as u64
-                } else {
-                    u64::MAX
+            |(bits, ws, scratch), (index, row)| {
+                let pairs: &mut [Pair] = match row {
+                    Some(row) => row,
+                    None => {
+                        if scratch.is_empty() {
+                            *scratch = vec![[0; 2]; CARRY_BITS];
+                        }
+                        scratch
+                    }
                 };
+                let index = first_plane + index;
+                let mask = plane_mask(index, active, zero_pad);
                 // The matrix path takes the words as they are; the others bit-slice them.
                 for (word, dst) in bits.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                     *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
@@ -368,6 +391,100 @@ fn planes_from(
             },
         )
         .collect()
+}
+
+/// The active calls of plane `index`, as a lane mask.
+fn plane_mask(index: usize, active: usize, zero_pad: bool) -> u64 {
+    if zero_pad {
+        ((1u128 << active.saturating_sub(index * 64).min(64)) - 1) as u64
+    } else {
+        u64::MAX
+    }
+}
+
+/// The gate pairs of planes `first..first + count` again, into `out`, for a
+/// round that reads them when they were not kept.
+#[inline(never)]
+fn recompute_pairs(
+    read: &(impl Fn(usize, usize) -> u64 + Sync),
+    first: usize,
+    count: usize,
+    active: usize,
+    zero_pad: bool,
+    out: &mut [Pair],
+) {
+    assert_eq!(out.len(), count * CARRY_BITS);
+    out.par_chunks_exact_mut(CARRY_BITS)
+        .enumerate()
+        .map_init(
+            || {
+                #[cfg(target_arch = "aarch64")]
+                let ws = sme::Workspace::new();
+                #[cfg(not(target_arch = "aarch64"))]
+                let ws = vec![0u64; USED_BITS];
+                ws
+            },
+            |ws, (i, pairs)| {
+                let index = first + i;
+                let mask = plane_mask(index, active, zero_pad);
+                #[cfg(target_arch = "aarch64")]
+                {
+                    for word in 0..sme::USED_WORDS {
+                        ws.set_word(word, &core::array::from_fn(|lane| read(index * 64 + lane, word)));
+                    }
+                    sme::gate_pairs(mask, ws, pairs);
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    for (word, dst) in ws.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                        *dst = core::array::from_fn(|lane| read(index * 64 + lane, word));
+                        transpose(dst);
+                    }
+                    for_each_wire(ws, mask, |i, g| {
+                        if i < CARRY_BITS {
+                            pairs[i] = [g.x, g.y];
+                        }
+                    });
+                }
+            },
+        )
+        .for_each(drop);
+}
+
+/// Planes recomputed at a time: 256 planes of gate pairs are 44 MiB.
+const RECOMPUTE_PLANES: usize = 256;
+
+/// [`curvature`] over planes recomputed from the trace a chunk at a time.
+fn curvature_recomputed(
+    read: &(impl Fn(usize, usize) -> u64 + Sync),
+    chunks: usize,
+    active: usize,
+    zero_pad: bool,
+    weights: &[F],
+    prefix: &[F],
+    pairs: usize,
+    active_pad: usize,
+) -> Vec<F> {
+    let width = 1usize << prefix.len();
+    // A pair spans 2 * width calls; a chunk's planes hold whole pairs.
+    assert!(2 * width <= RECOMPUTE_PLANES * 64);
+    let chunk_pairs = RECOMPUTE_PLANES * 64 / (2 * width);
+    let mut d = vec![F::ZERO; pairs];
+    let mut buf = vec![[0u64; 2]; RECOMPUTE_PLANES * CARRY_BITS];
+    let zeros = vec![[0u64; 2]; CARRY_BITS];
+    for start in (0..chunks).step_by(RECOMPUTE_PLANES) {
+        // Pairs starting at or past the active calls have zero curvature.
+        let Some(rel_active) = active_pad.checked_sub(start * 64).filter(|&a| a > 1) else { break };
+        let n = (chunks - start).min(RECOMPUTE_PLANES);
+        recompute_pairs(read, start, n, active, zero_pad, &mut buf[..n * CARRY_BITS]);
+        let mut p: Vec<&[Pair]> = buf[..n * CARRY_BITS].chunks_exact(CARRY_BITS).collect();
+        p.resize(RECOMPUTE_PLANES, zeros.as_slice());
+        let dc = curvature(&p, weights, prefix, chunk_pairs, rel_active);
+        let at = start * 64 / (2 * width);
+        let take = chunk_pairs.min(pairs - at);
+        d[at..at + take].copy_from_slice(&dc[..take]);
+    }
+    d
 }
 
 // Table of the MLE of every 8-bit column at a fixed point. Divide a longer
@@ -785,6 +902,7 @@ pub fn prove(
         call_log,
         None,
         &mut [],
+        LowMemory::default(),
     )?
     .0)
 }
@@ -793,6 +911,29 @@ pub fn prove(
 // openings at exactly the same transcript boundaries on every target.
 const DENSE_LOG: usize = if cfg!(target_arch = "aarch64") { 7 } else { 8 };
 const _: () = assert!(DENSE_LOG <= crate::engine::MIN_FOLD_LOG);
+
+/// Dense rows of this many calls take 0.3 GiB for a million calls, a quarter of the default's.
+pub(super) const LEAN_DENSE_LOG: usize = 9;
+
+/// What the reduction keeps in memory. The transcript is the same whatever it keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LowMemory {
+    /// Recompute the packed gate pairs for every round that reads them
+    /// instead of storing a plane's 172 KiB; 1.5 GiB less for a million calls.
+    pub recompute_pairs: bool,
+    /// Calls per dense row, as a log: a larger row count means fewer, smaller
+    /// rows and more rounds on the packed representation.
+    pub dense_log: usize,
+}
+
+impl Default for LowMemory {
+    fn default() -> Self {
+        Self {
+            recompute_pairs: false,
+            dense_log: DENSE_LOG,
+        }
+    }
+}
 
 // Shared storage is only used for large traces (at least nine planes).
 // One dense row spans at least two planes except at the tail.
@@ -805,17 +946,29 @@ const _: () = assert!(DENSE_LOG >= 7 && 9 * PLANE_BYTES >= 5 * ROW_BYTES);
 
 // Each column byte holds one witness bit from eight consecutive calls.
 // leanVM folds all 64 bits of a word against the same equality weights.
-fn dense_row_builder(
+fn dense_row_builder<'a>(
+    read: impl Fn(usize, usize) -> u64 + Sync + 'a,
+    active: usize,
+    eq: Vec<F>,
+) -> Box<dyn Fn(usize, &mut [F]) + Sync + 'a> {
+    match eq.len() {
+        128 => Box::new(dense_row_builder_with::<16>(read, active, eq)),
+        256 => Box::new(dense_row_builder_with::<32>(read, active, eq)),
+        512 => Box::new(dense_row_builder_with::<64>(read, active, eq)),
+        n => unreachable!("dense rows of {n} calls"),
+    }
+}
+
+fn dense_row_builder_with<const CHUNKS: usize>(
     read: impl Fn(usize, usize) -> u64 + Sync,
     active: usize,
     eq: Vec<F>,
 ) -> impl Fn(usize, &mut [F]) + Sync {
-    const CHUNKS: usize = (1 << DENSE_LOG) / 8;
-    assert_eq!(eq.len(), 1 << DENSE_LOG);
+    assert_eq!(eq.len(), 8 * CHUNKS);
     let fold = primitives::bit_fold::BitFold::new(&eq);
     // Thousands of rows are already distributed by dense_step. For
     // short traces, also divide a single row between idle workers.
-    let split_row = active.div_ceil(2 << DENSE_LOG) < rayon::current_num_threads() * 4;
+    let split_row = active.div_ceil(2 * eq.len()) < rayon::current_num_threads() * 4;
     move |idx, out| {
         let base = idx * eq.len();
         let n = (active - base).min(eq.len());
@@ -873,7 +1026,7 @@ fn dense_step(
     weights: &[F],
     pairs: usize,
     previous: Option<F>,
-    build: &(impl Fn(usize, &mut [F]) + Sync),
+    build: &(dyn Fn(usize, &mut [F]) + Sync),
 ) -> Vec<F> {
     let stride = if previous.is_some() { 2 } else { 1 };
     assert!(rows.len().div_ceil(2 * stride) <= pairs);
@@ -1043,8 +1196,14 @@ pub(super) fn prove_inner(
     call_log: usize,
     block_log: Option<usize>,
     storage: &mut [Pair],
+    low: LowMemory,
 ) -> Result<Reduced> {
     let zero_pad = block_log.is_some();
+    // The rows saved for the opening come from the dense representation, so it
+    // must exist by that round. Only block traces of at least 128 planes
+    // recompute; smaller ones keep their planes in worker-local rows.
+    let dense_log = block_log.map_or(low.dense_log, |log| low.dense_log.min(log));
+    let recompute = low.recompute_pairs && zero_pad && storage.is_empty() && active.div_ceil(64) >= 128;
 
     let mut reduction = Reduction::new(
         challenge(&[]),
@@ -1084,15 +1243,24 @@ pub(super) fn prove_inner(
         let mut local = Vec::new();
         // A GPU takes the leading planes while the CPU does the rest; both
         // write their gate pairs into their own part of the storage.
-        let gpu_count = if zero_pad { gpu_plane_count(trace, active, storage) } else { 0 };
+        let gpu_count = if zero_pad && !recompute { gpu_plane_count(trace, active, storage) } else { 0 };
         let weights = &reduction.weights[..CARRY_BITS];
         let (gpu_storage, cpu_storage) = storage.split_at_mut(gpu_count * CARRY_BITS);
-        let mut cpu_rows = row_slices(cpu_storage, &mut local, chunks - gpu_count, CARRY_BITS);
+        let mut cpu_rows = if recompute {
+            Vec::new()
+        } else {
+            row_slices(cpu_storage, &mut local, chunks - gpu_count, CARRY_BITS)
+        };
         let (gpu_columns, cpu_columns) = std::thread::scope(|scope| {
             let gpu = (gpu_count > 0).then(|| {
                 scope.spawn(|| gpu_planes(trace, gpu_count, weights, gpu_storage))
             });
-            let cpu = planes_from(&read, gpu_count, active, zero_pad, weights, &mut cpu_rows);
+            let rows: PairRows<'_> = if recompute {
+                (0..chunks).map(|_| None).collect()
+            } else {
+                cpu_rows.iter_mut().map(|r| Some(&mut **r)).collect()
+            };
+            let cpu = planes_from(&read, gpu_count, active, zero_pad, weights, rows);
             let gpu = gpu.map(|g| g.join().expect("the GPU thread finished"));
             (gpu, cpu)
         });
@@ -1109,27 +1277,36 @@ pub(super) fn prove_inner(
         rows.extend(cpu_rows);
         let mut packed: Vec<_> = rows.into_iter().map(|row| &*row).collect();
         let zeros = vec![[0, 0]; CARRY_BITS];
-        let pad = if zero_pad {
+        let pad = if zero_pad || recompute {
             zeros.as_slice()
         } else {
             packed[packed.len() - 1]
         };
         packed.resize((1 << call_log) / 64, pad);
 
-        let packed_rounds = if zero_pad { DENSE_LOG } else { call_log };
+        let packed_rounds = if zero_pad { dense_log } else { call_log };
         for i in 0..packed_rounds {
             let pairs = 1 << (call_log - i - 1);
             let weights = &reduction.weights[..CARRY_BITS];
-            let d = if i < 4 {
+            let active_pad = active + usize::from(zero_pad);
+            let d = if i == 2 && recompute && round_two_reads_pairs(&columns) {
+                // The histogram path's round two reads the pairs: a chunk of planes at a time.
+                let mut d = vec![F::ZERO; pairs];
+                let mut buf = vec![[0u64; 2]; RECOMPUTE_PLANES * CARRY_BITS];
+                for start in (0..chunks).step_by(RECOMPUTE_PLANES) {
+                    let n = (chunks - start).min(RECOMPUTE_PLANES);
+                    recompute_pairs(&read, start, n, active, zero_pad, &mut buf[..n * CARRY_BITS]);
+                    let p: Vec<&[Pair]> = buf[..n * CARRY_BITS].chunks_exact(CARRY_BITS).collect();
+                    let dc = early_curvature(&mut columns[start..start + n], &p, weights, &reduction.point, 8 * n);
+                    d[8 * start..8 * (start + n)].copy_from_slice(&dc);
+                }
+                d
+            } else if i < 4 {
                 early_curvature(&mut columns, &packed, weights, &reduction.point, pairs)
+            } else if recompute {
+                curvature_recomputed(&read, chunks, active, zero_pad, weights, &reduction.point, pairs, active_pad)
             } else {
-                curvature(
-                    &packed,
-                    weights,
-                    &reduction.point,
-                    pairs,
-                    active + usize::from(zero_pad),
-                )
+                curvature(&packed, weights, &reduction.point, pairs, active_pad)
             };
             advance(&mut reduction, d)?;
         }
@@ -1141,19 +1318,19 @@ pub(super) fn prove_inner(
         let mut dense = row_slices(
             primitives::cast_slice_mut(storage),
             &mut local,
-            active.div_ceil(1 << DENSE_LOG),
+            active.div_ceil(1 << dense_log),
             USED_BITS + 1,
         );
         // Overwrite every coordinate, including the partial row's IV selector.
         let build = dense_row_builder(&read, active, eq_table_serial(&reduction.point));
         let mut previous = None;
-        for i in DENSE_LOG..call_log {
+        for i in dense_log..call_log {
             let d = dense_step(
                 &mut dense,
                 &reduction.weights,
                 1 << (call_log - i - 1),
                 previous,
-                &build,
+                &*build,
             );
             if log == i {
                 // The next challenge overwrites these rows. Snapshot the
@@ -1277,7 +1454,7 @@ mod tests {
             );
             let build = dense_row_builder(read, active, eq_table_serial(&point[..DENSE_LOG]));
             let pairs = rows.len().div_ceil(2);
-            dense_step(&mut rows, &weights, pairs, None, &build);
+            dense_step(&mut rows, &weights, pairs, None, &*build);
             let mut depth = DENSE_LOG;
             loop {
                 let eq = eq_table_serial(&point[..depth]);
@@ -1304,7 +1481,7 @@ mod tests {
                     break;
                 }
                 let pairs = rows.len().div_ceil(4);
-                dense_step(&mut rows, &weights, pairs, Some(point[depth]), &build);
+                dense_step(&mut rows, &weights, pairs, Some(point[depth]), &*build);
                 depth += 1;
             }
         }

@@ -1,16 +1,19 @@
 diff --git a/crates/prover/lean_vm_core/src/pcs.rs b/crates/prover/lean_vm_core/src/pcs.rs
-index 721ca01..b687c18 100644
+index 721ca01..e043b0b 100644
 --- a/crates/prover/lean_vm_core/src/pcs.rs
 +++ b/crates/prover/lean_vm_core/src/pcs.rs
-@@ -29,6 +29,7 @@ use primitives::field::{F64, F192};
+@@ -29,6 +29,10 @@ use primitives::field::{F64, F192};
  
  use ::pcs::ood::ood_sample;
  use ::pcs::stack_open::open_stacked_with_lanes;
 +pub use ::pcs::Words;
++/// Keep less of the level-0 codeword than the machine's default, from level 1: fewer bytes
++/// stay in memory and the opening rebuilds the rows it needs from the stack.
++pub use ::pcs::whir::set_low_memory_level as set_low_memory_commit;
  pub use ::pcs::stack_open::{LaneEvaluations, RingSwitchClaim, RingSwitchOpen, StackClaim};
  use ::pcs::whir::{ProverData, commit as whir_commit};
  
-@@ -149,14 +150,14 @@ fn commit_inner(
+@@ -149,14 +153,14 @@ fn commit_inner(
  /// The OOD sample's claim follows `points`. The opening consumes the commitment: it frees the codeword and tree once
  /// the L0 queries are answered.
  pub fn open(ps: &mut ProverState, c: Committed, q: Vec<F64>, points: &[StackClaim], ring: &RingSwitchOpen) {
@@ -201,7 +204,7 @@ index 9f22a8a..daade91 100644
  ///
  /// Opening a leaf group takes its rows again: the levels below `cut` are recomputed from them.
 diff --git a/crates/prover/pcs/src/ntt/encode.rs b/crates/prover/pcs/src/ntt/encode.rs
-index efcee39..b353315 100644
+index efcee39..bc8be78 100644
 --- a/crates/prover/pcs/src/ntt/encode.rs
 +++ b/crates/prover/pcs/src/ntt/encode.rs
 @@ -9,6 +9,7 @@ use super::plan::Plan;
@@ -212,6 +215,15 @@ index efcee39..b353315 100644
  
  // The gathered pass writes disjoint stripes of the same huge pages from
  // many workers. Touch one word per 2 MiB region in parallel first, so
+@@ -32,7 +33,7 @@ fn touch_codeword(data: &mut [std::mem::MaybeUninit<F64>]) {
+ pub(crate) type RowSink<'a> = dyn Fn(usize, &[F64]) + Sync + 'a;
+ 
+ /// What [`AdditiveNttF64::encode_lane_major`](super::AdditiveNttF64::encode_lane_major) is asked to keep of its codeword.
+-#[derive(Clone, Copy, PartialEq, Eq)]
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub(crate) enum Keep {
+     /// All of it: the deep pass is written back.
+     Whole,
 @@ -48,10 +49,10 @@ pub(crate) enum Keep {
  /// Each carries the encode's [`Plan`].
  pub(crate) enum Codeword {
@@ -249,6 +261,52 @@ index efcee39..b353315 100644
                  touch_codeword(data);
                  let mut win = Window::uninit(data, num_ntts, 0);
                  done = Some(self.transform(&mut win, log_inv_rate, Source::Rows(msg), Some(on_rows), defer_deep));
+diff --git a/crates/prover/pcs/src/ntt/openings.rs b/crates/prover/pcs/src/ntt/openings.rs
+index 3788a94..93423a0 100644
+--- a/crates/prover/pcs/src/ntt/openings.rs
++++ b/crates/prover/pcs/src/ntt/openings.rs
+@@ -5,6 +5,10 @@ use primitives::field::F64;
+ use super::encode::Codeword;
+ use super::plan::Plan;
+ use super::scratch::with_scratch;
++
++/// The sub-blocks a low-memory rebuild holds at once, by level: each batch reads the message again.
++const REBUILD_BYTES_LEVEL_1: usize = 512 << 20;
++const REBUILD_BYTES_LEVEL_2: usize = 128 << 20;
+ use super::source::Lanes;
+ use super::stage::{BATCH, Stage};
+ use super::twiddles::AdditiveNttF64;
+@@ -77,11 +81,27 @@ impl AdditiveNttF64 {
+             }
+             Codeword::Nothing(plan, n_lanes) => {
+                 let log_sub = plan.log_sub();
++                let sub_len = plan.sub_len();
+                 let mut subs: Vec<usize> = positions.iter().map(|q| q >> log_sub).collect();
+                 subs.dedup();
+-                let built = Rebuild::new(&plan, Lanes { words: msg, n_lanes }, &subs).run(self);
+-                let sub_len = plan.sub_len();
+-                self.finished_rows(&plan, positions, |i, _| &built[i * sub_len..][..sub_len])
++                // A rebuild holds every sub-block it is asked for at once, 16 MiB each. Asked for
++                // less memory, take them a bounded batch at a time; each batch reads the message again.
++                let per_batch = match crate::whir::low_memory() {
++                    0 => subs.len().max(1),
++                    1 => (REBUILD_BYTES_LEVEL_1 / (sub_len * size_of::<F64>())).max(1),
++                    _ => (REBUILD_BYTES_LEVEL_2 / (sub_len * size_of::<F64>())).max(1),
++                };
++                let mut out = Vec::with_capacity(positions.len() * plan.num_ntts);
++                let mut from = 0;
++                for batch in subs.chunks(per_batch) {
++                    let built = Rebuild::new(&plan, Lanes { words: msg, n_lanes }, batch).run(self);
++                    let last = *batch.last().expect("a batch has a sub-block");
++                    let to = from + positions[from..].partition_point(|q| (q >> log_sub) <= last);
++                    out.extend(self.finished_rows(&plan, &positions[from..to], |i, _| &built[i * sub_len..][..sub_len]));
++                    from = to;
++                }
++                debug_assert_eq!(from, positions.len());
++                out
+             }
+         }
+     }
 diff --git b/crates/prover/pcs/src/ntt/words.rs b/crates/prover/pcs/src/ntt/words.rs
 new file mode 100644
 index 0000000..550675a
@@ -493,10 +551,10 @@ index 4b3ec25..1537551 100644
                      format!("lane_vars={lane_vars}, lanes={lanes_count}, qkeccak_vars={qkeccak_vars}, offset={offset}");
                  // The reference: the stack and the weight coefficient by coefficient, lanes interleaved, the stack's
 diff --git a/crates/prover/pcs/src/whir.rs b/crates/prover/pcs/src/whir.rs
-index 1042bec..3b9c8a6 100644
+index 1042bec..28bc8f5 100644
 --- a/crates/prover/pcs/src/whir.rs
 +++ b/crates/prover/pcs/src/whir.rs
-@@ -23,7 +23,7 @@
+@@ -23,14 +23,14 @@
  //! `E`; the committed alphabet remains `K = GF(2^64)`.
  
  use crate::merkle;
@@ -505,14 +563,59 @@ index 1042bec..3b9c8a6 100644
  use crate::stack_open::Terms;
  use fiat_shamir_prover::ProverState;
  use fiat_shamir_prover::merkle::Hash;
-@@ -138,28 +138,34 @@ fn commit_keeping(message: &[F64], log_n: usize, log_inv_rate: usize, max_keep:
+ use primitives::field::{Acc8, F64, F192, F192Unreduced, F192x8, fold_pairs8_ext, msg_terms8_ext, powers};
+ use primitives::multilinear::{eq_table, interp};
+ use std::mem::MaybeUninit;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicU8, Ordering};
+ 
+ use verifier::{INITIAL_FOLDING_FACTOR, QUERY_GRINDING_BITS, WhirConfig};
+ 
+@@ -87,11 +87,24 @@ pub struct ProverData {
+ ///   the commit keeps none and encodes half of the cosets at a time; otherwise it keeps them as below.
+ const KEEP_CODEWORD_MAX_BYTES: usize = 1 << 32;
+ 
+-static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
++static LOW_MEMORY: AtomicU8 = AtomicU8::new(0);
+ 
+ /// Sets whether commits keep an L0 codeword only up to 1 GiB, not 4 GiB: lower peak memory, slower proving.
+ pub fn set_low_memory(on: bool) {
+-    LOW_MEMORY.store(on, Ordering::Relaxed);
++    set_low_memory_level(u8::from(on));
++}
++
++/// How far commits trade time for memory: 0 keeps the L0 codeword up to 4 GiB
++/// (always, on Apple silicon); from 1 only up to 1 GiB, so a large one is
++/// never whole and the opening rebuilds its rows, 512 MiB of sub-blocks at a
++/// time at level 1 and 128 MiB at level 2 or more.
++pub fn set_low_memory_level(level: u8) {
++    LOW_MEMORY.store(level, Ordering::Relaxed);
++}
++
++/// The level [`set_low_memory`] asked for.
++pub(crate) fn low_memory() -> u8 {
++    LOW_MEMORY.load(Ordering::Relaxed)
+ }
+ 
+ /// Commit to the `F64` message of a `2^log_n`-word witness: the message is its
+@@ -112,7 +125,7 @@ pub fn set_low_memory(on: bool) {
+ /// in front, so the NTT has no masked tail. The padding is the image's zeros and
+ /// never rides the proof.
+ pub fn commit(message: &[F64], log_n: usize, log_inv_rate: usize) -> (Commitment, ProverData) {
+-    let max_keep = if LOW_MEMORY.load(Ordering::Relaxed) {
++    let max_keep = if low_memory() >= 1 {
+         KEEP_CODEWORD_MAX_BYTES / 4
+     } else {
+         KEEP_CODEWORD_MAX_BYTES
+@@ -138,28 +151,35 @@ fn commit_keeping(message: &[F64], log_n: usize, log_inv_rate: usize, max_keep:
      let n_positions = 1usize << k_code;
      let row_words = n_lanes.next_multiple_of(8).min(1usize << INITIAL_FOLDING_FACTOR);
  
 -    // Leaves are hashed as the encode finishes each block of rows.
 -    let tree = merkle::MerkleBuilder::new(n_positions, row_words, n_lanes, 1usize << INITIAL_FOLDING_FACTOR);
 +    let bytes = n_positions * row_words * size_of::<F64>();
-+    let keep = if !primitives::REBUILD_OVER_STORE {
++    // Apple silicon stores the whole codeword, except when asked to spend time for memory.
++    let keep = if !primitives::REBUILD_OVER_STORE && low_memory() == 0 {
 +        Keep::Whole
 +    } else if bytes > max_keep {
 +        Keep::Nothing
@@ -556,7 +659,7 @@ index 1042bec..3b9c8a6 100644
      let root = merkle_tree.root();
  
      (
-@@ -232,9 +238,11 @@ pub(crate) fn ligero_commit_ext(
+@@ -232,9 +252,11 @@ pub(crate) fn ligero_commit_ext(
      let log_block_len = log_msg_cols + log_inv_rate;
      assert_eq!(poly.len(), num_interleaved * msg_cols);
  
@@ -570,7 +673,7 @@ index 1042bec..3b9c8a6 100644
      let codeword = tracing::info_span!(
          "NTT",
          kind = "extension encode",
-@@ -243,10 +251,13 @@ pub(crate) fn ligero_commit_ext(
+@@ -243,10 +265,13 @@ pub(crate) fn ligero_commit_ext(
      )
      .in_scope(|| {
          let on_rows = |row, rows: &[F64]| builder.absorb(row, rows);
@@ -586,7 +689,7 @@ index 1042bec..3b9c8a6 100644
  
      LigeroWitness {
          ntt,
-@@ -653,7 +664,7 @@ fn fold_rounds(
+@@ -653,7 +678,7 @@ fn fold_rounds(
  pub(crate) fn recursive_prover_with_prepared_basis(
      config: &WhirConfig,
      log_n: usize,
@@ -595,7 +698,7 @@ index 1042bec..3b9c8a6 100644
      b_initial: InitialBasis,
      target: F192,
      prover_data: ProverData,
-@@ -888,7 +899,7 @@ pub(crate) mod tests {
+@@ -888,7 +913,7 @@ pub(crate) mod tests {
                  let prove = |msg: &[F64]| {
                      let (cm, pd) = commit(msg, log_n, pc.log_inv_rates[0]);
                      let mut ps = fiat_shamir_prover::ProverState::from_label(b"whir-test");
@@ -604,7 +707,7 @@ index 1042bec..3b9c8a6 100644
                      (cm.root, ps.sample())
                  };
                  assert_eq!(prove(&witness[..used]), prove(&witness), "n_lanes = {n_lanes}");
-@@ -927,7 +938,7 @@ pub(crate) mod tests {
+@@ -927,7 +952,7 @@ pub(crate) mod tests {
                  let (cm, pd) = commit_keeping(&witness, log_n, pc.log_inv_rates[0], max_keep);
                  assert_eq!(matches!(pd.codeword, Codeword::Nothing(..)), max_keep == 0);
                  let mut ps = fiat_shamir_prover::ProverState::from_label(b"whir-test");

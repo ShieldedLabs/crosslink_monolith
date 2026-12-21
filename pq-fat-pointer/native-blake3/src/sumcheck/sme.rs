@@ -250,9 +250,12 @@ fn store_slice(keys: &mut [u32], base: usize, slice: &[U32x8; 32], counts: &mut 
     }
 }
 
+/// The adders' operand words of the recorded calls, then the call-sliced gate
+/// inputs the later rounds read: each gate's 64 calls in one word, as the
+/// bit-sliced circuit would emit them.
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
-pub(super) fn plane(mask: u64, ws: &mut Workspace, pairs: &mut [Pair], tables: &Tables) -> PlaneSums {
+pub(super) fn gate_pairs(mask: u64, ws: &mut Workspace, pairs: &mut [Pair]) {
     let mut x = [U32x8::default(); ADDS];
     let mut y = [U32x8::default(); ADDS];
     for (cc, words) in ws.calls.iter().enumerate() {
@@ -265,8 +268,6 @@ pub(super) fn plane(mask: u64, ws: &mut Workspace, pairs: &mut [Pair], tables: &
             ws.y[chunk][c0..c0 + CALL_LANES].copy_from_slice(&crosslink_sme::lanes::transpose_8x8(ys));
         }
     }
-    // The call-sliced gate inputs the later rounds read: each gate's 64
-    // calls in one word, as the bit-sliced circuit would emit them.
     let mut tx = [[0u64; 32]; LANES];
     let mut ty = [[0u64; 32]; LANES];
     for (chunk, (xs, ys)) in ws.x.iter().zip(&ws.y).enumerate() {
@@ -279,6 +280,12 @@ pub(super) fn plane(mask: u64, ws: &mut Workspace, pairs: &mut [Pair], tables: &
             }
         }
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+pub(super) fn plane(mask: u64, ws: &mut Workspace, pairs: &mut [Pair], tables: &Tables) -> PlaneSums {
+    gate_pairs(mask, ws, pairs);
     let mut a = [0u32; 256];
     let mut a_tail = [0u32; 4];
     let mut words = [[U32x8::default(); 64]; 4];

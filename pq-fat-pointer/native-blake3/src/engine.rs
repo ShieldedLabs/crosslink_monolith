@@ -1,7 +1,7 @@
 //! The BLAKE3 trace and reduction only. The embedding VM supplies its
 //! transcript, binding of memory claims, commitment and opening.
 pub use super::circuit::{TRIPLES, Triple, wires};
-pub use super::sumcheck::{BlockRows, Reduction};
+pub use super::sumcheck::{BlockRows, LowMemory, Reduction};
 use super::*;
 pub fn transpose(weights: &[Triple]) -> (Vec<F>, F) {
     super::circuit::transpose(weights)
@@ -153,9 +153,40 @@ pub struct Workspace {
     planes: Planes,
     /// Packed gate storage whose pages the rayon pool is touching; see [`Self::prepare`].
     pending: Option<std::sync::mpsc::Receiver<Vec<[u64; 2]>>>,
+    /// How much the reduction keeps in memory; see [`Self::set_low_memory`].
+    tier: u8,
 }
 
 impl Workspace {
+    /// Trade time for memory in the reductions this workspace runs:
+    ///
+    /// - 0 keeps the packed gate pairs (1.5 GiB for a million calls), faults
+    ///   them in ahead with [`Self::prepare`], and builds the dense rows at
+    ///   128 calls each in the same storage, the fastest;
+    /// - 1 keeps the pairs but allocates them only when the reduction starts,
+    ///   so they can take pages the commitment freed;
+    /// - 2 recomputes the gate pairs for each round that reads them, and
+    ///   builds the dense rows at 512 calls each (0.3 GiB), running two more
+    ///   rounds on the packed representation.
+    ///
+    /// The transcript is the same at every tier.
+    pub fn set_low_memory(&mut self, tier: u8) {
+        self.tier = tier;
+        if tier >= 2 {
+            self.planes = Planes::default();
+        }
+        if tier >= 1 {
+            self.pending = None;
+        }
+    }
+
+    fn low_memory(&self) -> LowMemory {
+        LowMemory {
+            recompute_pairs: self.tier >= 2,
+            dense_log: if self.tier >= 2 { sumcheck::LEAN_DENSE_LOG } else { LowMemory::default().dense_log },
+        }
+    }
+
     /// Allocate the packed gate storage for `active` calls now and touch its
     /// pages on the rayon pool, so the page faults of a fresh process overlap
     /// the commitment, which runs on the other pool, instead of the first
@@ -163,7 +194,7 @@ impl Workspace {
     pub fn prepare(&mut self, active: usize) {
         self.release_unless_fits(active);
         let chunks = active.div_ceil(64);
-        if chunks < 128 || self.planes.len() != 0 || self.pending.is_some() {
+        if self.tier >= 1 || chunks < 128 || self.planes.len() != 0 || self.pending.is_some() {
             return;
         }
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -239,9 +270,10 @@ impl Workspace {
         // Both passes overwrite all their live words, even in the partial
         // plane. Padding comes from a separate all-zero plane.
         let chunks = active.div_ceil(64);
-        if chunks >= 128 && self.planes.len() == 0 {
+        if self.tier < 2 && chunks >= 128 && self.planes.len() == 0 {
             self.planes = Planes::allocate(chunks * CARRY_BITS);
         }
+        let low = self.low_memory();
         let ((r, _), blocks) = sumcheck::prove_inner(
             challenge,
             |i, j| strips[i + (j / 64) * stride][j % 64],
@@ -250,6 +282,7 @@ impl Workspace {
             log,
             Some(row_log),
             self.planes.pairs(),
+            low,
         )?;
         Ok((r, blocks))
     }
@@ -301,6 +334,41 @@ mod tests {
         assert_eq!(ptr, buffer.planes.pairs().as_ptr());
         buffer.release_unless_fits(STRIDE - 64);
         assert_eq!(buffer.planes.len(), 0);
+        Ok(())
+    }
+
+    // The tiers trade memory for time, never transcript: the same proof,
+    // block rows and folded row from a trace large enough to recompute.
+    #[test]
+    fn low_memory_tiers_match_the_stored_reduction() -> Result<()> {
+        const STRIDE: usize = 1 << 14;
+        const ACTIVE: usize = 129 * 64 - 5;
+        let mut data = vec![[0; 64]; 3 * STRIDE];
+        for i in 0..ACTIVE {
+            let mut call: Call =
+                std::array::from_fn(|j| ((i * 36 + j) as u32).wrapping_mul(0x9e37_79b9));
+            call[24..28].copy_from_slice(&[i as u32, 0, 64, 27]);
+            let hash = compress(call[..28].try_into().unwrap());
+            call[28..].copy_from_slice(&hash);
+            let row = try_witness(&call).unwrap();
+            for s in 0..3 {
+                data[s * STRIDE + i].copy_from_slice(&row[s * 64..][..64]);
+            }
+        }
+        let run = |tier: u8| -> Result<_> {
+            let mut buffer = Workspace::default();
+            buffer.set_low_memory(tier);
+            let mut ps = fiat_shamir_prover::ProverState::from_label(b"memory tiers");
+            let (_, rows) = buffer.reduce_strips_at(&data, ACTIVE, 14, 12, |coeff| {
+                ps.add_scalars(coeff);
+                ps.sample()
+            })?;
+            assert_eq!(buffer.planes.len() == 0, tier >= 2);
+            Ok((ps.into_proof(), rows.blocks, rows.folded))
+        };
+        let stored = run(0)?;
+        assert_eq!(run(1)?, stored);
+        assert_eq!(run(2)?, stored);
         Ok(())
     }
 

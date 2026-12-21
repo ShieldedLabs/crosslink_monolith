@@ -161,6 +161,31 @@ wall time. Page faults on the 4 GiB a fresh process touches cost about 0.7
 CPU seconds of system time; a process that proves repeatedly keeps its
 pages and runs about 8% faster.
 
+### Memory tiers
+
+The 4.4 GiB a fresh proof takes is three buffers alive together: the
+whole level-0 codeword (1.9 GB, kept so the GPU hashes every leaf from it
+and the opening reads its rows), the packed gate pairs of the sumcheck
+(1.5 GB, read by rounds 4 to 6 and reused for the dense rows), and the
+witness stack (0.9 GB). `--low-memory N` (or `CROSSLINK_LOW_MEMORY=N`)
+trades time for two of them; every tier writes the same proof bytes.
+
+| Tier | Peak RSS | Fresh prove | What changes |
+| --- | ---: | ---: | --- |
+| 0 | 4.36 GiB | 0.58 s | Everything stored and faulted in ahead. |
+| 1 | 2.65 GiB | 0.74 s | No whole level-0 codeword: the encode runs half the cosets at a time into a half-size buffer, the CPU hashes the leaves as blocks finish, and the opening rebuilds the rows its queries need from the stack, 512 MiB of sub-blocks at a time. Freed pages go back to the kernel between stages. |
+| 2 | 2.30 GiB | 1.17 s | The gate pairs are recomputed from the trace for each round that reads them (rounds 4 to 8), the dense rows start at 512 calls instead of 128 (0.3 GiB instead of 1.3), and the opening rebuilds 128 MiB at a time. |
+
+Measured on the height-10 batch with `CROSSLINK_STAGE_RUSAGE=1`, which
+now prints the resident size after each stage. Tier 1's peak is the
+sumcheck (stack plus gate pairs); tier 2's is the opening (stack, the
+level-1 codeword and a rebuild batch), so the two remaining buffers,
+the stack and the extension codewords, set its floor. What did not help:
+recomputing the gate pairs while keeping the dense rows at 128 calls
+(the rows then need their own 1.3 GiB at round 7, and the peak does not
+move), and the rebuild without a batch bound (every queried 16 MiB
+sub-block materialised at once, 1.6 GiB).
+
 ### Reproduce
 
 ```sh
@@ -173,7 +198,8 @@ echo "$out/results"
 ```
 
 `CROSSLINK_NO_GPU=1` selects the CPU builder and `CROSSLINK_NO_SME=1` the
-byte histograms in the same binary; `CROSSLINK_STAGE_RUSAGE=1`,
+byte histograms in the same binary, `--low-memory 1` or `2` the memory
+tiers above; `CROSSLINK_STAGE_RUSAGE=1`,
 `CROSSLINK_SPANS=1` (`2` for every span in order) and `CROSSLINK_GPU_TRACE=1`
 print the stage, span and GPU timings used above. The raw CSV files of the
 two harness runs are in [measurements/m4max/](measurements/m4max/).

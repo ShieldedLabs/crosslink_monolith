@@ -144,20 +144,39 @@ fn main() -> Result<()> {
         .with_fixint_encoding()
         .reject_trailing_bytes();
     let args: Vec<_> = env::args().skip(1).collect();
-    let (rate, args) = match args.as_slice() {
-        [flag, value, rest @ ..] if flag == "--log-inv-rate" => {
-            let rate = value.parse::<usize>()?;
-            ensure!(
-                (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate),
-                "expected log inverse rate 1 through 4"
-            );
-            (rate, rest)
+    let mut args = args.as_slice();
+    let mut rate = 1;
+    // Options before the method, in any order.
+    loop {
+        match args {
+            [flag, value, rest @ ..] if flag == "--log-inv-rate" => {
+                rate = value.parse::<usize>()?;
+                ensure!(
+                    (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate),
+                    "expected log inverse rate 1 through 4"
+                );
+                args = rest;
+            }
+            [flag, value, rest @ ..] if flag == "--low-memory" => {
+                let tier = value.parse::<u8>()?;
+                ensure!(tier <= 2, "expected low-memory tier 0 through 2");
+                flat::set_low_memory(tier);
+                args = rest;
+            }
+            _ => break,
         }
-        args => (1, args),
-    };
+    }
+    if let Some(tier) = env::var("CROSSLINK_LOW_MEMORY")
+        .ok()
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|_| !env::args().any(|a| a == "--low-memory"))
+    {
+        ensure!(tier <= 2, "expected CROSSLINK_LOW_MEMORY 0 through 2");
+        flat::set_low_memory(tier);
+    }
     let [method, mode, file, rest @ ..] = args else {
         bail!(
-            "use [--log-inv-rate N] flat prove|prove-many|verify or merge prove|prove-many|verify ..."
+            "use [--log-inv-rate N] [--low-memory N] flat prove|prove-many|verify or merge prove|prove-many|verify ..."
         )
     };
     if method == "merge" {

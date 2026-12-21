@@ -3,6 +3,29 @@
 mod links;
 mod packing;
 pub use native_blake3::engine::Workspace;
+
+/// How much memory every proof of this process may use, against time:
+///
+/// - 0: everything stored, the fastest;
+/// - 1: no whole level-0 codeword is kept: the leaves are hashed on the CPU
+///   as the encode finishes them, half the cosets at a time, and the
+///   opening rebuilds the rows it needs from the stack, a few hundred
+///   megabytes at a time; the gate pairs are allocated when the sumcheck
+///   starts rather than faulted in during the commitment;
+/// - 2: the gate pairs are recomputed for each round that reads them and
+///   the dense rows are built at 512 calls each.
+///
+/// Every tier produces the same proof. ARM64.md has the measurements.
+static LOW_MEMORY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_low_memory(tier: u8) {
+    LOW_MEMORY.store(tier, std::sync::atomic::Ordering::Relaxed);
+    pcs::set_low_memory_commit(tier);
+}
+
+pub fn low_memory() -> u8 {
+    LOW_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
+}
 #[doc(hidden)]
 pub use packing::wire_values;
 pub mod recursion;
@@ -409,6 +432,37 @@ fn prove_calls(
     Ok(proof)
 }
 
+// Diagnostic: the process's resident memory now, in bytes (macOS only; 0 elsewhere).
+#[cfg(target_os = "macos")]
+pub(crate) fn resident_bytes() -> u64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct MachTaskBasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        user_time: [u32; 2],
+        system_time: [u32; 2],
+        policy: i32,
+        suspend_count: i32,
+    }
+    unsafe extern "C" {
+        fn mach_task_self() -> u32;
+        fn task_info(task: u32, flavor: u32, info: *mut MachTaskBasicInfo, count: *mut u32) -> i32;
+    }
+    const MACH_TASK_BASIC_INFO: u32 = 20;
+    let mut info = MachTaskBasicInfo::default();
+    let mut count = (size_of::<MachTaskBasicInfo>() / 4) as u32;
+    // SAFETY: task_info fills at most `count` natural words of the struct we point it at.
+    let rc = unsafe { task_info(mach_task_self(), MACH_TASK_BASIC_INFO, &mut info, &mut count) };
+    if rc == 0 { info.resident_size } else { 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn resident_bytes() -> u64 {
+    0
+}
+
 // Diagnostic: CPU seconds (user + system) consumed by the whole process so far.
 #[cfg(unix)]
 pub(crate) fn cpu_split() -> (f64, f64) {
@@ -465,11 +519,12 @@ fn prove_stack(
         if trace {
             let (c, w) = (cpu_split(), start.elapsed());
             eprintln!(
-                "stage={name} wall_s={:.4} user_s={:.4} sys_s={:.4} threads_avg={:.2}",
+                "stage={name} wall_s={:.4} user_s={:.4} sys_s={:.4} threads_avg={:.2} rss_gib={:.2}",
                 (w - *wall).as_secs_f64(),
                 c.0 - cpu.0,
                 c.1 - cpu.1,
-                (c.0 - cpu.0 + c.1 - cpu.1) / (w - *wall).as_secs_f64().max(1e-9)
+                (c.0 - cpu.0 + c.1 - cpu.1) / (w - *wall).as_secs_f64().max(1e-9),
+                resident_bytes() as f64 / (1u64 << 30) as f64
             );
             *cpu = c;
             *wall = w;
@@ -480,6 +535,7 @@ fn prove_stack(
     // The sumcheck's gate storage is faulted in while the commitment runs.
     let mut local = Workspace::default();
     let workspace = workspace.unwrap_or(&mut local);
+    workspace.set_low_memory(low_memory());
     workspace.prepare(ctx.active());
     let (commitment, ood) = if ctx.lane_log().is_some() {
         pcs::commit_with_lanes(&mut ps, &stack, shape, rate)
@@ -488,6 +544,9 @@ fn prove_stack(
     };
     let committed = start.elapsed();
     mark("commit", &mut cpu, &mut wall);
+    if low_memory() >= 1 {
+        allocator::release();
+    }
     let strips = primitives::cast_slice::<_, [u64; 64]>(&stack[..]);
     let row_log = ctx.lane_log().unwrap_or_else(|| ctx.block_log());
     let (r, reductions) =
@@ -505,6 +564,9 @@ fn prove_stack(
     drop(reductions);
     let hashed = start.elapsed();
     mark("hash", &mut cpu, &mut wall);
+    if low_memory() >= 1 {
+        allocator::release();
+    }
     let rows = &strips[..stride];
     let point = ctx.prove_links(&mut ps, rows, workspace.scratch_words());
     drop(local);
