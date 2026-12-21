@@ -1,0 +1,40 @@
+# A finalizer address (zfinv2) in the Stake dialog, checked on the node's chain as it is pasted:
+# refused with its reason under the button that pasted it, and taken once it passes. The room
+# for the reason is kept, so a paste moves nothing. The roster names finalizers by their
+# addresses, short with both ends kept, and copies them whole.
+settle 300
+click "Stake"
+expect "No finalizer address pasted"
+shot stake_empty
+clipboard zfintest1notanaddress
+click "Paste Address"
+expect "not bech32m"
+shot stake_refused
+# A text form whose checksum holds, with one byte of its intent secret changed: only the stamp
+# catches it.
+clipboard zfintest1qgqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszgxcxk62e5cex92en2tzmyx8szgh5exqh
+click "Paste Address"
+expect "its work stamp fails on this"
+clipboard zfin1qgqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszgxcxk62e5cex92en2tzmyx8szqm26ha4
+click "Paste Address"
+expect "a mainnet finalizer address"
+clipboard zfintest1qgqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszgxcxk62e5cex92en2tzmyx8szqfqa272
+click "Paste Address"
+expect_not "Not a finalizer address"
+expect "qgqszqgpqy..8szqfqa272"
+# The roster names the node's own finalizer the same way, so the line is found by its place.
+hover 200 355
+expect "zfintest1qgqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszgxcxk62e5cex92en2tzmyx8szqfqa272"
+shot stake_address
+move 900 300
+scales stake_address
+key esc
+
+# The node's own address, copied whole from beside it, and a roster row's from its copy icon.
+click "Copy"
+expect_clipboard zfintest1qgqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszgxcxk62e5cex92en2tzmyx8szqfqa272
+expect "q2amhwamhw..f2rsapyr20"
+click "<f0c5>"
+expect_clipboard zfintest1q2amhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamkjcqpmk7765t2e4w3npa604f2rsapyr20
+hover "q2amhwamhw..f2rsapyr20"
+shot roster_address_hover

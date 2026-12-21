@@ -114,6 +114,7 @@ gives the same pixels every time.
 | `wheel <dy> [dx]`, `scroll <dx> <dy>`, `zoom <d>` | Mouse wheel clicks; touchpad pixels; pinch. A pinch zooms the block map, not the interface: that is `uizoom`. |
 | `expect "text"`, `expect_not "text"` | Fail unless the text is, or is not, on screen. |
 | `expect_cursor <shape>` | Fail unless the widget under the pointer asks for that shape (`default`, `pointer`, `ewresize`). |
+| `clipboard <text>`, `expect_clipboard <text>` | Put text on the scripted run's clipboard, which the GUI's paste buttons take; fail unless it holds that text, as after a copy. |
 | `find "text"`, `dump [file]` | Print matching texts, or all: `x y height colour text`. |
 | `shot <name> [x y w h]` | Save `<name>.png`, and lint the screen under that name. |
 | `lint [name]` | Print the screen's findings and save `lint_<name>.png` with each one boxed. |
@@ -382,7 +383,7 @@ after adding a screen or a widget; if your change is in the list, fold the copie
 
 Say these are unchecked unless a person looked, or you ran a real window and say what you saw:
 
-- The pointer's shape on screen, the window title and icon, the clipboard, sound.
+- The pointer's shape on screen, the window title and icon, the system's clipboard, sound.
 - macOS and Linux. The scripted run is the same code on each, but only Windows has run it.
 - The GUI on a live node. `src/main.rs` (the `crosslink-wallet` program) feeds it real blocks
   from zebrad over STP; after changing a type or function that file uses, also build it with

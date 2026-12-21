@@ -21,6 +21,10 @@ use crate::gui::CursorIcon;
 /// the life of the process. A scripted run's exit code comes from this.
 pub static FAILURES: AtomicUsize = AtomicUsize::new(0);
 
+/// The clipboard of a window that has none of its own, as a scripted one: `clipboard` fills it,
+/// `expect_clipboard` reads it, and the GUI's copy and paste use it.
+pub static CLIPBOARD: Mutex<Option<String>> = Mutex::new(None);
+
 pub struct LoggedText {
     pub x: i32,
     pub y: i32,
@@ -924,6 +928,12 @@ impl ScriptWindow {
                 if found != (cmd == "expect") {
                     fail(&format!("line {}: {} {:?}", self.pc + 1, cmd, needle));
                 }
+            }
+            "clipboard" => *CLIPBOARD.lock().unwrap() = (!rest.is_empty()).then(|| rest.to_string()),
+            "expect_clipboard" => {
+                if !self.need_fresh() { return false; }
+                let got = CLIPBOARD.lock().unwrap().clone().unwrap_or_default();
+                if got != rest { fail(&format!("line {}: expect_clipboard {:?} but the clipboard holds {:?}", self.pc + 1, rest, got)); }
             }
             "expect_cursor" => {
                 if !self.need_fresh() { return false; }

@@ -14,7 +14,7 @@ click "Receive"
 shot modal_receive
 key esc
 click "Stake"
-expect "Paste Identity"
+expect "No finalizer address pasted"
 shot modal_stake
 key esc
 click "Edit Stake"
@@ -33,7 +33,7 @@ key esc
 click "User"
 shot modal_user
 key esc
-expect_not "Paste Identity"
+expect_not "No finalizer address pasted"
 
 click "Faucet Wallet"
 shot faucet_wallet
