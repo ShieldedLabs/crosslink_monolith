@@ -93,15 +93,16 @@ before_staking() {
   done
 }
 
-# Each wallet has its node sign a version-0 hot-key certificate and publishes it; all four must
-# be mined by the roster height, or that node has no seat. After the bonds: those must land in
-# the staking day's window, and certificates are exempt from it.
+# Each wallet has its node sign a version-0 hot-key certificate and publishes it once its node's
+# tip holds the bonds; all four must be mined by the roster height, or that node has no seat.
+# After the bonds: those must land in the staking day's window, and certificates are exempt from it.
 after_bonds() {
   settle 0 1000000 || return 1
   for n in 1 2 3 0; do
     # A wallet builds against its own node's tip, which can trail node 0's burst of generated
-    # blocks; built too far below it, the action can be refused or expire.
-    until t0=$(tip 0); [ "$(tip $n)" -ge $((t0 - 2)) ] \
+    # blocks; built too far below it, the action can be refused or expire. A certificate needs an
+    # active bond to its identity, so node n's tip must also hold every bond (mined by $staked).
+    until t0=$(tip 0); [ "$(tip $n)" -ge $((t0 - 2)) ] && [ "$(tip $n)" -ge "$staked" ] \
           && [ "$(num "$(wrpc $n wallet_spendable_funds | jq -r '.result.tip_height // 0' 2>/dev/null)")" -ge $((t0 - 2)) ]; do
       [ "$(date +%s)" -lt "$DEADLINE" ] || { fail "node$n or wallet$n never caught up with node0 at $t0"; return 1; }
       sleep 1
