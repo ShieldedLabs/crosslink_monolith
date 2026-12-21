@@ -165,15 +165,15 @@ async fn call(ctx: &RpcContext, method: &str, params: Vec<Value>) -> Result<Valu
                 .map(|(finalizer, positions)| (finalizer.to_string(), positions.iter().map(position).collect()))
                 .collect();
             // zebrad read these from its state; the wallet knows the current roster's.
-            let roster = ctx.wallet_state.lock().unwrap().roster.clone();
+            let (roster, chain) = { let ws = ctx.wallet_state.lock().unwrap(); (ws.roster.clone(), ws.chain) };
             let finalizer_addresses: serde_json::Map<String, Value> = active
                 .keys()
                 .map(|finalizer| {
                     let address = roster
                         .iter()
                         .find(|m| m.pub_key == *finalizer)
-                        .and_then(|m| m.finalizer_address)
-                        .map(|a| Value::String(super::finalizer_address_text(&a)))
+                        .and_then(|m| m.finalizer_address.zip(chain))
+                        .map(|(a, chain)| Value::String(super::finalizer_address_text(&a, chain.network)))
                         .unwrap_or(Value::Null);
                     (finalizer.to_string(), address)
                 })

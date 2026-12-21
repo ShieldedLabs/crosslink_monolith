@@ -1304,6 +1304,25 @@ pub struct NodeConnection {
     pub finalizer: Option<bft::PubKeyID>,
 }
 
+/// The chain the wallet's node is on, both halves as the node names them: its network, whose
+/// text form a finalizer address takes (`zfinregtest1` on Regtest, not `zfintest1`), and its
+/// genesis block hash, the chain id an address names an identity on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeChain {
+    pub network: NetworkType,
+    pub id:      [u8; 32],
+}
+
+/// The network a node's `LightdInfo::chain_name` names, as lightwalletd names zcashd's chains.
+pub fn network_from_chain_name(chain_name: &str) -> Option<NetworkType> {
+    match chain_name {
+        "main"    => Some(NetworkType::Main),
+        "test"    => Some(NetworkType::Test),
+        "regtest" => Some(NetworkType::Regtest),
+        _         => None,
+    }
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct WalletState {
     pub seed_setup: SeedSetup,
@@ -1335,9 +1354,9 @@ pub struct WalletState {
     pub miner_local_txs: [WalletTx; 3],
     pub miner_txs:     Vec<WalletTx>,
     pub roster:        Vec<WalletRosterMember>,
-    /// The genesis block hash of the node's chain, once the sync loop has fetched it: what a
-    /// finalizer address names an identity on ([decode_finalizer_address]).
-    pub chain_id: Option<[u8; 32]>,
+    /// The node's chain, once the sync loop has asked the node for it: what a finalizer address
+    /// is written in and names an identity on ([decode_finalizer_address]).
+    pub chain: Option<NodeChain>,
 
     pub waiting_for_faucet: bool,
     pub waiting_for_stake_to_finalizer: bool,
@@ -1481,16 +1500,15 @@ impl WalletState {
 }
 
 /// The one rule for "a finalizer address this wallet can stake to", shared by the GUI and the RPC:
-/// a zfinv2 address for the wallet's network whose stamp passes on the chain `chain_id`
-/// ([WalletState::chain_id]). The reason it fails is for the GUI to show under the pasted address.
-pub fn decode_finalizer_address(text: &str, chain_id: &[u8; 32]) -> Result<bft::FinalizerAddress, String> {
-    let network = TEST_NETWORK.network_type(); // @todo: the wallet loop is hard-wired to TEST_NETWORK too
-    bft::FinalizerAddress::decode(text.trim(), network, chain_id).map_err(|error| format!("Not a finalizer address: {error}."))
+/// a zfinv2 address in the node's network's text form whose stamp passes on the node's chain
+/// ([WalletState::chain]). The reason it fails is for the GUI to show under the pasted address.
+pub fn decode_finalizer_address(text: &str, chain: &NodeChain) -> Result<bft::FinalizerAddress, String> {
+    bft::FinalizerAddress::decode(text.trim(), chain.network, &chain.id).map_err(|error| format!("Not a finalizer address: {error}."))
 }
 
-/// A finalizer address's text form on the wallet's network.
-pub fn finalizer_address_text(address: &bft::FinalizerAddress) -> String {
-    address.encode(TEST_NETWORK.network_type()) // @todo: the wallet loop is hard-wired to TEST_NETWORK too
+/// A finalizer address's text form on the node's network, as the node writes it.
+pub fn finalizer_address_text(address: &bft::FinalizerAddress, network: NetworkType) -> String {
+    address.encode(network)
 }
 
 /// The one rule for "an address this wallet can send to", shared by the GUI and the RPC send:
@@ -4487,8 +4505,23 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
     };
+    // The node's network, for finalizer addresses' text form. A node that names no network the
+    // wallet knows gets asked again: an address written for the wrong network is refused there.
+    let node_chain = loop {
+        match lightwallet_rpc(client.get_lightd_info(Empty {})).await {
+            Ok(info) => {
+                let chain_name = info.into_inner().chain_name;
+                match network_from_chain_name(&chain_name) {
+                    Some(network) => break NodeChain { network, id: genesis_hash },
+                    None => tracing::warn!(name: "wallet.unknown_chain_name", chain_name = %chain_name),
+                }
+            }
+            Err(err) => { tracing::warn!(name: "wallet.lightd_info_fetch_failed", error = %err) },
+        }
+        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+    };
 
-    wallet_state.lock().unwrap().chain_id = Some(genesis_hash);
+    wallet_state.lock().unwrap().chain = Some(node_chain);
 
     let mut roster: Vec<RosterMember> = Vec::new();
     let mut pow_cache = PoWCache::new(0, genesis_hash);
@@ -5655,10 +5688,10 @@ pub async fn wallet_main_env(wallet_state: Arc<Mutex<WalletState>>, env: WalletE
                 let mut tx = ProposedTx::EMPTY;
                 let res = match request {
                     StakingActionRequest::CreateNewDelegationBond{ amount_zats, target_finalizer } =>
-                        decode_finalizer_address(&target_finalizer, &genesis_hash).and_then(|target_finalizer|
+                        decode_finalizer_address(&target_finalizer, &node_chain).and_then(|target_finalizer|
                             user_wallet.stake_ironwood_to_finalizer(network, &mut tx, &mut client, &user_usk, amount_zats, &orchard_tree, target_finalizer)),
                     StakingActionRequest::RetargetDelegationBond{ bond_key, target_finalizer } =>
-                        decode_finalizer_address(&target_finalizer, &genesis_hash).and_then(|target_finalizer|
+                        decode_finalizer_address(&target_finalizer, &node_chain).and_then(|target_finalizer|
                             user_wallet.retarget_bond_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key, target_finalizer)),
                     StakingActionRequest::BeginDelegationUnbonding{ bond_key } =>
                         user_wallet.begin_unbonding_using_ironwood(network, &mut tx, &mut client, &user_usk, &orchard_tree, bond_key),
@@ -6866,7 +6899,7 @@ mod tests {
             reason(&Address::Tex([3; 20]).encode(&TEST_NETWORK)),
             reason(&full_ua.encode(&MAIN_NETWORK)),
             reason(&full_ua.to_zcash_address(NetworkType::Regtest).to_string()),
-            reason(&finalizer_address_text(&test_finalizer_address(1))),
+            reason(&finalizer_address_text(&test_finalizer_address(1), NetworkType::Test)),
             reason(&orchard_ua[..orchard_ua.len() - 1]),
             reason("send it to my friend please"),
             reason(&UnifiedAddress::from_receivers(None, Some(sapling), Some(transparent)).unwrap().encode(&TEST_NETWORK)),

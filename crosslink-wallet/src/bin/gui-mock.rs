@@ -139,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }).collect();
         {
             let mut ws = wallet_state.lock().unwrap();
-            ws.chain_id = Some(MOCK_CHAIN_ID);
+            ws.chain = Some(wallet::NodeChain { network: zcash_protocol::consensus::NetworkType::Test, id: MOCK_CHAIN_ID });
             ws.node.finalizer = Some(named[2].0);
         }
         wallet_state.lock().unwrap().roster = vec![

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 //use clay::*; // @Temporary
 use FontKind::Normal;
+use zcash_protocol::consensus::NetworkType;
 use wallet::{ BlockHeight, SPENDABLE_CONFIRMATIONS, TxParts, TxStatus, Unfunded, WalletState, WalletTxKind, WalletTxPart, WalletRosterMember, FinalizerFilters, FinalizerRecencyStatus, PubKeyID, str_from_ctaz };
 
 use super::*;
@@ -1583,8 +1584,8 @@ fn colour_from_hash(hash: &[u8; 32], is_online:bool) -> (u8, u8, u8, u8) {
 
 /// A finalizer as the wallet names it. With an address: the address's prefix through its
 /// separator `1` (`prefix`, drawn small), then the rest (`body`), of which a person compares
-/// the two ends. Without one: the identity's raw key, in `body`. `copy` and `tooltip` hold the
-/// whole text.
+/// the two ends, written for the node's network. Without one, or before the node has named its
+/// network: the identity, in `body`. `copy` and `tooltip` hold the whole text.
 struct FinalizerName {
     prefix:  String,
     body:    String,
@@ -1597,9 +1598,9 @@ struct FinalizerName {
 const ADDRESS_END_CHARS:     usize = 10;
 const ADDRESS_END_CHARS_MIN: usize = 4;
 
-fn finalizer_name(pub_key: PubKeyID, address: Option<wallet::bft::FinalizerAddress>) -> FinalizerName {
-    if let Some(address) = address {
-        let full = wallet::finalizer_address_text(&address);
+fn finalizer_name(pub_key: PubKeyID, address: Option<wallet::bft::FinalizerAddress>, network: Option<NetworkType>) -> FinalizerName {
+    if let Some(address) = address && let Some(network) = network {
+        let full = wallet::finalizer_address_text(&address, network);
         // Bech32's separator is the last `1`; the prefix holds none.
         let split = full.rfind('1').map_or(0, |i| i + 1);
         FinalizerName {
@@ -1646,8 +1647,8 @@ fn finalizer_name_fit<'a>(ui: &mut Context, name: &'a FinalizerName, h: f32, max
 }
 
 /// The name as one string, for tooltips and history rows.
-fn finalizer_name_inline(pub_key: &PubKeyID, address: Option<wallet::bft::FinalizerAddress>) -> String {
-    let name = finalizer_name(*pub_key, address);
+fn finalizer_name_inline(pub_key: &PubKeyID, address: Option<wallet::bft::FinalizerAddress>, network: Option<NetworkType>) -> String {
+    let name = finalizer_name(*pub_key, address, network);
     if name.prefix.is_empty() { name.body } else { format!("{}{}", name.prefix, address_body_ends(&name.body, ADDRESS_END_CHARS)) }
 }
 
@@ -1655,8 +1656,9 @@ fn shown_finalizer(
     addresses: &HashMap<PubKeyID, wallet::bft::FinalizerAddress>,
     pk: &PubKeyID,
     address: Option<wallet::bft::FinalizerAddress>,
+    network: Option<NetworkType>,
 ) -> String {
-    finalizer_name_inline(pk, address.or_else(|| addresses.get(pk).copied()))
+    finalizer_name_inline(pk, address.or_else(|| addresses.get(pk).copied()), network)
 }
 
 /// The address's prefix drawn small, then its body (or the unknown label), as a roster row has it.
@@ -1714,7 +1716,7 @@ fn finalizer_is_online(pub_key: PubKeyID, bft_status: &wallet::TFLRecencyStatus,
 }
 
 
-pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wallet::TFLRecencyStatus, finalizers: &[WalletRosterMember], total_val: u64, height:u32, seconds_since_connected:u64, filters:&FinalizerFilters, id:ui::Id, is_real_finalizers: bool) {
+pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wallet::TFLRecencyStatus, finalizers: &[WalletRosterMember], total_val: u64, height:u32, seconds_since_connected:u64, filters:&FinalizerFilters, id:ui::Id, is_real_finalizers: bool, network: Option<NetworkType>) {
     let mut rem_hovered = false;
     let finalizer_pill_rad = ui.scale(8.0);
     if finalizers.len() > 0 && total_val > 0 && let _ = elem().decl(Decl {
@@ -1817,7 +1819,7 @@ pub fn finalizer_ratio_bar(ui: &mut Context, data: &mut UiData, bft_status: &wal
                     let online_str = if recency_unknown(bft_status) { "status N/A" } else { ["OFFLINE", "ONLINE"][is_online as usize] };
                     if is_real_finalizers{
                         let bank = bank_balance(&data.finalizer_banks, &finalizer.pub_key);
-                        let name = finalizer_name_inline(&finalizer.pub_key, finalizer.finalizer_address);
+                        let name = finalizer_name_inline(&finalizer.pub_key, finalizer.finalizer_address, network);
                         set_tooltip_text!(data, "{}  {}  {} cTAZ    {:.2}%    commission bank: {} cTAZ", name, online_str, str_from_ctaz(finalizer.voting_power), 100.0*pct, str_from_ctaz(bank));
                         data.tooltip_font = Mono;
                     } else {
@@ -1952,7 +1954,8 @@ pub fn ui_left_pane(ui: &mut Context,
     // source wins: this wallet's stake txs, then the BFT roster, then the PoW-tip roster. A tx's
     // address names an identity only once the node has named its chain, and only where its
     // stamp passes there; a roster's comes paired with its identity.
-    let chain_id = wallet_state.lock().unwrap().chain_id;
+    let chain = wallet_state.lock().unwrap().chain;
+    let network = chain.map(|chain| chain.network);
     let mut finalizer_addresses: HashMap<PubKeyID, wallet::bft::FinalizerAddress> = HashMap::new();
     let mut staked_roster_unbonded: Vec<(wallet::bft::BondKey, u64 /* unbonded height */, u64 /* current estimated */)>;
     let mut staked_roster_bonded: Vec<(wallet::bft::BondKey, PubKeyID /* target finalizer */, u64 /* current estimated */)>;
@@ -1962,7 +1965,7 @@ pub fn ui_left_pane(ui: &mut Context,
         let mut address_candidates: Vec<(PubKeyID, wallet::bft::FinalizerAddress)> = Vec::new();
         {
             let lock = wallet_state.lock().unwrap();
-            if let Some(chain_id) = &chain_id {
+            if let Some(chain_id) = chain.as_ref().map(|chain| &chain.id) {
                 for tx in lock.user_txs.iter().chain(lock.miner_txs.iter()).chain(lock.user_local_txs.iter()).chain(lock.miner_local_txs.iter()) {
                     if let Some(action) = &tx.staking_action {
                         for address in [action.target_finalizer_address(), action.from_finalizer_address()].into_iter().flatten() {
@@ -2169,7 +2172,7 @@ pub fn ui_left_pane(ui: &mut Context,
             // says so. Returns the address once it passes.
             let finalizer_address_field = |ui: &mut Context, data: &mut UiData| -> Option<wallet::bft::FinalizerAddress> {
                 // Decoded each frame, not cached: it costs one hash, and it gates the stake.
-                let decoded = chain_id.map(|chain_id| wallet::decode_finalizer_address(&data.stake_address, &chain_id));
+                let decoded = chain.map(|chain| wallet::decode_finalizer_address(&data.stake_address, &chain));
                 let address = decoded.as_ref().and_then(|decoded| decoded.as_ref().ok().copied());
                 let h = ui.scale(TEXT_BODY);
                 let line_id = id("Pasted Finalizer Address");
@@ -2177,7 +2180,7 @@ pub fn ui_left_pane(ui: &mut Context,
                     if data.stake_address.is_empty() {
                         ui.text("No finalizer address pasted", TextDecl { h, colour: WHITE.mul(0.6), align: AlignX::Center, ..TextDecl });
                     } else if let Some(address) = address {
-                        let name = finalizer_name(PubKeyID([0; 32]), Some(address));
+                        let name = finalizer_name(PubKeyID([0; 32]), Some(address), network);
                         let (prefix, label) = finalizer_name_fit(ui, &name, h, ui.left_pane_px - ui.scale(64.0));
                         ui_roster_identity_text(ui, data, prefix, &label, WHITE, h);
                     } else {
@@ -2185,11 +2188,11 @@ pub fn ui_left_pane(ui: &mut Context,
                     }
                 }
                 if let Some(address) = address && ui.hovered(line_id) {
-                    set_tooltip_text!(data, "{}", wallet::finalizer_address_text(&address));
+                    set_tooltip_text!(data, "{}", finalizer_name(PubKeyID([0; 32]), Some(address), network).copy);
                     data.tooltip_wrap = Wrap::None;
                     data.tooltip_font = Mono;
                 }
-                if button(ui, "Paste Address", chain_id.is_some()) {
+                if button(ui, "Paste Address", chain.is_some()) {
                     if let Some(text) = ui.input().get_from_clipboard() {
                         data.stake_address = pasted_address(&text);
                     }
@@ -3099,7 +3102,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                 }
 
 
-                                finalizer_ratio_bar(ui, data, bft_status, &bonded_finalizers, total_bonded, height, seconds_since_connected, &filters, ui::id("Left Pane Ratio Bar"), true);
+                                finalizer_ratio_bar(ui, data, bft_status, &bonded_finalizers, total_bonded, height, seconds_since_connected, &filters, ui::id("Left Pane Ratio Bar"), true, network);
 
 
                                 if edit_stake_openable(ui, data, id, activated, true) {
@@ -3141,7 +3144,7 @@ pub fn ui_left_pane(ui: &mut Context,
                                             let id = id_index(id_label, index);
                                             let header_hovered = ui.hovered(id);
                                             is_hovered |= header_hovered;
-                                            let name = finalizer_name(finalizer, finalizer_addresses.get(&finalizer).copied());
+                                            let name = finalizer_name(finalizer, finalizer_addresses.get(&finalizer).copied(), network);
 
                                             let colour = BUTTON_GREY.mul(0.6);
 
@@ -3811,14 +3814,14 @@ pub fn ui_left_pane(ui: &mut Context,
                                             let sent_stake = (tx_kind == WalletTxKind::Stake || tx_kind == WalletTxKind::Retarget || tx_kind == WalletTxKind::ConvertReward);
                                             // Stake positions come only once the node has named its chain, so with none
                                             // there is no bond to compare the nil identity with.
-                                            let target_pk = chain_id.map_or(PubKeyID([0; 32]), |chain_id| staking_action.target_finalizer(&chain_id));
-                                            let target_name = shown_finalizer(&finalizer_addresses, &target_pk, staking_action.target_finalizer_address());
+                                            let target_pk = chain.map_or(PubKeyID([0; 32]), |chain| staking_action.target_finalizer(&chain.id));
+                                            let target_name = shown_finalizer(&finalizer_addresses, &target_pk, staking_action.target_finalizer_address(), network);
 
                                             if sent_stake {
                                                 for bond in &staked_roster_bonded {
                                                     if bond.0 == staking_action.bond_key() {
                                                         break 'get_label if bond.1 != target_pk {
-                                                            frame_strf!(data, "{} @ {} to {} (moved to {}), now {} cTAZ", label, tx_h.0, target_name, shown_finalizer(&finalizer_addresses, &bond.1, None), str_from_ctaz(bond.2))
+                                                            frame_strf!(data, "{} @ {} to {} (moved to {}), now {} cTAZ", label, tx_h.0, target_name, shown_finalizer(&finalizer_addresses, &bond.1, None, network), str_from_ctaz(bond.2))
                                                         } else {
                                                             frame_strf!(data, "{} @ {} to {}, now {} cTAZ", label, tx_h.0, target_name, str_from_ctaz(bond.2))
                                                         };
@@ -3978,6 +3981,7 @@ pub fn ui_right_pane(ui: &mut Context,
                  dummy_2: &mut Id) {
 
     let bft_status = &viz.bft_recency_status;
+    let network = wallet_state.lock().unwrap().chain.map(|chain| chain.network);
     // Finalizers signed two blocks at one height. BFT keeps running on the block this node
     // decided, so nothing else would show it.
     for conflict in &bft_status.conflicts {
@@ -4111,7 +4115,7 @@ pub fn ui_right_pane(ui: &mut Context,
             height: fit!(),
             ..Decl
         }) {
-            let my_name = finalizer_name(viz.my_finalizer_pk, viz.my_finalizer_address);
+            let my_name = finalizer_name(viz.my_finalizer_pk, viz.my_finalizer_address, network);
 
             let identity_row_id = id("Your Finalizer Identity");
             if let _ = elem().decl(Decl {
@@ -4314,9 +4318,9 @@ pub fn ui_right_pane(ui: &mut Context,
             finalizer_address: None,
         }];
 
-        finalizer_ratio_bar(ui, data, bft_status, &online_offline_roster_members, total_stake, height, seconds_since_connected, &FinalizerFilters::default(), ui::id("Right Pane Ratio Bar 1"), false);
+        finalizer_ratio_bar(ui, data, bft_status, &online_offline_roster_members, total_stake, height, seconds_since_connected, &FinalizerFilters::default(), ui::id("Right Pane Ratio Bar 1"), false, network);
 
-        finalizer_ratio_bar(ui, data, bft_status, &bar_roster, total_stake, height, seconds_since_connected, &filters, ui::id("Right Pane Ratio Bar 2"), true);
+        finalizer_ratio_bar(ui, data, bft_status, &bar_roster, total_stake, height, seconds_since_connected, &filters, ui::id("Right Pane Ratio Bar 2"), true, network);
 
         // Who signed the fat pointer for the tab's tip. Chips share colours with the
         // roster below and light up when the matching roster member is hovered.
@@ -4393,7 +4397,7 @@ pub fn ui_right_pane(ui: &mut Context,
                         let _ = elem().decl(Decl { colour, height: fixed!(ui.scale(2.0)), width: percent!(1.0), ..Decl });
                     }
 
-                    let name = finalizer_name(member.pub_key, member.finalizer_address);
+                    let name = finalizer_name(member.pub_key, member.finalizer_address, network);
                     let finalizer_status = get_finalizer_status(bft_status, member.pub_key);
                     let roster_member_id =  id_index("Roster Member", index as u32);
                     if let _ = elem().decl(Decl {
@@ -6257,21 +6261,30 @@ mod roster_identity_tests {
     fn finalizer_names_keep_the_address_whole_to_copy_and_its_ends_to_read() {
         let pk = PubKeyID([7; 32]);
         let address = wallet::bft::FinalizerAddress { cold_key_hash: [1; 32], intent_secret: [2; 16] };
-        let full = wallet::finalizer_address_text(&address);
-        let name = finalizer_name(pk, Some(address));
+        let test = Some(NetworkType::Test);
+        let full = wallet::finalizer_address_text(&address, NetworkType::Test);
+        let name = finalizer_name(pk, Some(address), test);
         assert_eq!(name.prefix, "zfintest1");
         assert_eq!(format!("{}{}", name.prefix, name.body), full);
         assert_eq!(name.copy, full);
         assert!(name.tooltip.contains(&full));
-        let inline = finalizer_name_inline(&pk, Some(address));
+        let inline = finalizer_name_inline(&pk, Some(address), test);
         assert_eq!(inline, format!("zfintest1{}..{}", &name.body[..ADDRESS_END_CHARS], &name.body[name.body.len() - ADDRESS_END_CHARS..]));
 
-        let name = finalizer_name(pk, None);
+        // Regtest writes its own prefix, as the node does.
+        let regtest = finalizer_name(pk, Some(address), Some(NetworkType::Regtest));
+        assert_eq!(regtest.prefix, "zfinregtest1");
+        assert_eq!(regtest.copy, wallet::finalizer_address_text(&address, NetworkType::Regtest));
+
+        // Before the node names its network, an address is shown as the identity it names.
+        assert_eq!(finalizer_name(pk, Some(address), None).body, finalizer_name(pk, None, test).body);
+
+        let name = finalizer_name(pk, None, test);
         assert!(name.prefix.is_empty());
         assert!(name.body.contains("Unknown (identity:"));
         assert_eq!(name.copy, pk.to_string());
         assert!(name.body.contains(&name.copy) && name.tooltip.contains(&name.copy));
-        assert_eq!(finalizer_name_inline(&pk, None), name.body);
+        assert_eq!(finalizer_name_inline(&pk, None, test), name.body);
     }
 
     #[test]
