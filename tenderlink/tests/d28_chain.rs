@@ -1074,6 +1074,41 @@ fn a_rotation_the_decided_height_carries_refuses_nothing_at_that_height() {
     assert!(!counted(Some(1), Some(2), &bare), "no co-signature, the height below carrying version 1: refused");
 }
 
+/// The host may apply several fetched decisions before the engine's next tick takes the tip: a
+/// prevote at the engine's height, co-signed by the version the decision below that height
+/// carries, still verifies and counts once the host has set the keys of two heights above it.
+#[test]
+fn a_co_signed_vote_at_the_engines_height_verifies_after_two_decisions_between_ticks() {
+    let (keys, c) = rotating_roster();
+    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
+    let v1 = Vote::try_sign(&c, &newest_at(1, 1), content).unwrap();
+    let published = |version: u64| [(keys[1].identity(), version, keys[1].public_key(version).unwrap())];
+    let mine = rotating_roster().0.swap_remove(0);
+    let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
+    let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+    e.init(&c, 3, 0, &mut s).unwrap();
+    let watch = mine.watch();
+    // Decision 2 carries version 1, for height 3; decisions 3 and 4 are applied before a tick.
+    watch.set_published_hot_keys(3, published(1));
+    watch.set_published_hot_keys(4, published(2));
+    watch.set_published_hot_keys(5, published(2));
+    let (verified, stripped) = (watch.cosignatures_verified(), watch.cosignatures_stripped());
+    // As the runtime does with every frame before the engine sees it.
+    let vote = v1.with_verified_cosig(&c, watch);
+    assert_eq!(vote.cosig.as_ref().map(|cosig| cosig.key_version), Some(1), "the co-signature is kept");
+    assert_eq!((watch.cosignatures_verified(), watch.cosignatures_stripped()), (verified + 1, stripped), "verified, not stripped");
+    e.receive(ordinary(Some(&vote), None, &[]), None, &mut s).unwrap();
+    assert!(e.prevotes()[1].is_some(), "counted");
+    assert_eq!(watch.votes_refused(), 0);
+
+    // A rollback to height 4 drops the set from 5, and the set below still checks its height.
+    let v2_at_5 = Vote::try_sign(&c, &newest_at(1, 2), VoteContent { height: 5, ..content }).unwrap();
+    assert!(v2_at_5.with_verified_cosig(&c, watch).cosig.is_some(), "height 5 is checked by the set from 5");
+    watch.set_published_hot_keys(4, published(1));
+    assert!(v2_at_5.with_verified_cosig(&c, watch).cosig.is_none(), "the set from 5 is gone: height 5 is checked by the one from 4");
+    assert!(v1.with_verified_cosig(&c, watch).cosig.is_some(), "height 3 is still checked by its own set");
+}
+
 /// Optimistic refusal of a proposal (Q23): once a node's decided chain carries the proposer's
 /// version-1 key, the proposer's header signed with its roster key (version 0) is not installed
 /// without a co-signature by version 1, and is with one; the frame's vote by another member counts

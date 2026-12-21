@@ -166,28 +166,37 @@ struct PublishedKeys {
     keys: std::collections::HashMap<Id, (u64, PublicKey)>,
 }
 
-/// The keys the host last set, and those it set before them. A vote of height `h` is checked by
-/// the keys of the decided chain whose tip is `h - 1`, those its signer co-signs by. The host sets
-/// the next height's keys as it applies a decision, and the engine goes on taking frames of the
-/// decided height until its next tick takes the tip: a vote of that height is checked by the keys
-/// set before. A vote below both sets' heights, of a height the engine has left, is checked by
-/// none.
+/// How many of the key sets the host set last [`Published`] keeps: how many decisions the host
+/// can apply between two engine ticks and still have the engine's height checked by its own set.
+const PUBLISHED_SETS_KEPT: usize = 8;
+
+/// The key sets the host set last, oldest first, at most [`PUBLISHED_SETS_KEPT`], each from a
+/// higher height than the one before. A vote of height `h` is checked by the keys of the decided
+/// chain whose tip is `h - 1`, those its signer co-signs by: the newest set from `h` or below. The
+/// host sets the next height's keys as it applies a decision, and may apply several before the
+/// engine's next tick takes the tip, while the engine goes on taking frames of its own height. A
+/// vote below every kept set's height, of a height the engine has long left, is checked by none.
 #[derive(Default)]
 struct Published {
-    current: PublishedKeys,
-    before: PublishedKeys,
+    sets: std::collections::VecDeque<PublishedKeys>,
 }
 
 impl Published {
     fn at(&self, identity: &Id, height: u64) -> Option<&(u64, PublicKey)> {
-        let set = if height >= self.current.from_height {
-            &self.current
-        } else if height >= self.before.from_height {
-            &self.before
-        } else {
-            return None;
-        };
-        set.keys.get(identity)
+        self.sets.iter().rev().find(|set| set.from_height <= height)?.keys.get(identity)
+    }
+
+    /// Keeps `set`, replacing any kept from its height or above: a set from a lower height than
+    /// the newest follows a rollback of the decided chain, which the sets above it no longer
+    /// describe.
+    fn set(&mut self, set: PublishedKeys) {
+        while self.sets.back().is_some_and(|newest| newest.from_height >= set.from_height) {
+            self.sets.pop_back();
+        }
+        if self.sets.len() == PUBLISHED_SETS_KEPT {
+            self.sets.pop_front();
+        }
+        self.sets.push_back(set);
     }
 }
 
@@ -223,14 +232,11 @@ pub struct KeyWatch {
 impl KeyWatch {
     /// Sets the newest hot key of each identity the decided chain carries, by which votes of
     /// `from_height` (one above that chain's tip) and above are checked. Keys set for the same
-    /// height are replaced; keys set for another still check the heights below `from_height`.
+    /// height or above are replaced; the last few sets for lower heights still check the heights
+    /// below `from_height`, each from its own.
     pub fn set_published_hot_keys(&self, from_height: u64, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
         let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
-        let mut published = self.published.write().unwrap();
-        if published.current.from_height != from_height {
-            published.before = std::mem::take(&mut published.current);
-        }
-        published.current = PublishedKeys { from_height, keys };
+        self.published.write().unwrap().set(PublishedKeys { from_height, keys });
     }
 
     /// How many co-signatures have verified under a published key.
