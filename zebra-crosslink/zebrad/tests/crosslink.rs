@@ -7942,9 +7942,10 @@ fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
 /// A finalizer's node prepares the request for its hot key of version 2
 /// (`NodeFinalizerKeys::prepare_hot_key_certificate`); a custody holding only the cold seed signs
 /// it, as the offline signer does; the node completes it (`submit_cold_signed`), and a PoW block
-/// publishes the certificate, which is accepted. In the scene that is not the control, the custody
-/// answers the request for version 3 instead: the node refuses that response for this request, and
-/// the certificate those parts and that signature make is refused by consensus.
+/// publishes the certificate, which is accepted: the control. In the other scene the custody
+/// signs the request for version 3 instead: the node refuses that response for this request, as
+/// answering another request, and the certificate version 2's parts and that signature would make
+/// is refused by consensus.
 fn cold_sign_request_scene(name: &'static str, control: bool) {
     use zcash_primitives::bft::cold_sign::{ColdSignKind, ColdSigner, SeedColdSigner};
     set_test_name(name);
@@ -7968,7 +7969,8 @@ fn cold_sign_request_scene(name: &'static str, control: bool) {
         keys.submit_cold_signed(&request, &response).unwrap()
     } else {
         let other = custody.sign_request(&keys.prepare_hot_key_certificate(3).unwrap()).unwrap();
-        assert!(keys.submit_cold_signed(&request, &other).is_err(), "the node takes a response only for its request");
+        let refused = keys.submit_cold_signed(&request, &other).unwrap_err();
+        assert!(refused.contains("answers another request"), "the node takes a response only for its own request: {refused}");
         let ColdSignKind::HotKeyCertificate(unsigned) = request.kind.clone();
         unsigned.assemble(other.sig)
     };
@@ -7988,12 +7990,12 @@ fn cold_sign_request_scene(name: &'static str, control: bool) {
 }
 
 #[test]
-fn crosslink_hot_key_certificate_answering_another_cold_sign_request_is_refused() {
+fn crosslink_hot_key_certificate_signed_for_another_cold_sign_request_is_refused() {
     cold_sign_request_scene(function_name!(), false);
 }
 
 #[test]
-fn crosslink_hot_key_certificate_answering_another_cold_sign_request_is_refused_control() {
+fn crosslink_hot_key_certificate_signed_for_another_cold_sign_request_is_refused_control() {
     cold_sign_request_scene(function_name!(), true);
 }
 

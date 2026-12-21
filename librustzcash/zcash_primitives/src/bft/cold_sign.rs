@@ -17,8 +17,8 @@ use std::io::{self, Read, Write};
 use std::string::String;
 use std::vec::Vec;
 
-use super::hot_key::{self, HotKeyCertificate, UnsignedHotKeyCertificate};
-use super::scheme::{self, derive, ColdPublicKey, ColdSignature};
+use super::hot_key::{self, read_tagged, HotKeyCertificate, UnsignedHotKeyCertificate};
+use super::scheme::{self, derive, ColdPublicKey, ColdSignature, PublicKey};
 use super::PubKeyID;
 
 #[cfg(any(test, feature = "cold-signing"))]
@@ -37,6 +37,21 @@ pub const RESPONSE_FORMAT: u8 = 1;
 
 /// The BLAKE3 key-derivation context of [`ColdSignRequest::digest`].
 pub const REQUEST_DIGEST_CONTEXT: &str = "Crosslink cold sign request v1";
+
+/// The BLAKE3 key-derivation context of [`hot_key_fingerprint`].
+pub const HOT_KEY_FINGERPRINT_CONTEXT: &str = "Crosslink hot key fingerprint v1";
+
+/// The length of [`hot_key_fingerprint`].
+pub const HOT_KEY_FINGERPRINT_BYTES: usize = 8;
+
+/// A short name for a tagged hot key, for a person to compare where the full key is too long to
+/// read: a request's summary shows it, and so does the node that prepared the request
+/// (`finalizer.cold_sign_request`). It names the key to a person; it proves nothing.
+pub fn hot_key_fingerprint(hot_key: &PublicKey) -> [u8; HOT_KEY_FINGERPRINT_BYTES] {
+    let mut fingerprint = [0u8; HOT_KEY_FINGERPRINT_BYTES];
+    derive(HOT_KEY_FINGERPRINT_CONTEXT, &hot_key.to_bytes(), &mut fingerprint);
+    fingerprint
+}
 
 /// The longest `to_sign` a request may carry: far above any artefact's (a hot-key certificate's
 /// is under 1,500 bytes), and low enough that reading one allocates little.
@@ -262,8 +277,6 @@ impl ColdSignRequest {
         let digest = hex::encode(self.digest());
         match &self.kind {
             ColdSignKind::HotKeyCertificate(unsigned) => {
-                let mut fingerprint = [0u8; 8];
-                derive(REQUEST_DIGEST_CONTEXT, &unsigned.hot_key.to_bytes(), &mut fingerprint);
                 std::format!(
                     "Certify a hot key for a Crosslink finalizer\n  \
                      chain     {}\n  \
@@ -275,7 +288,7 @@ impl ColdSignRequest {
                     PubKeyID(self.kind.identity()),
                     unsigned.key_version,
                     unsigned.hot_key.scheme(),
-                    hex::encode(fingerprint),
+                    hex::encode(hot_key_fingerprint(&unsigned.hot_key)),
                 )
             }
         }
@@ -386,8 +399,10 @@ impl ColdSignResponse {
         }
         let mut request_digest = [0u8; 32];
         reader.read_exact(&mut request_digest)?;
-        let cold = ColdPublicKey::from_bytes(&read_tagged(&mut reader, ColdPublicKey::tagged_len)?).ok_or_else(|| invalid("cold key"))?;
-        let sig = ColdSignature::from_bytes(&read_tagged(&mut reader, ColdSignature::tagged_len)?).ok_or_else(|| invalid("cold signature"))?;
+        let cold = ColdPublicKey::from_bytes(&read_tagged(&mut reader, ColdPublicKey::tagged_len, "a cold sign response's key")?)
+            .ok_or_else(|| invalid("cold key"))?;
+        let sig = ColdSignature::from_bytes(&read_tagged(&mut reader, ColdSignature::tagged_len, "a cold sign response's signature")?)
+            .ok_or_else(|| invalid("cold signature"))?;
         Ok(ColdSignResponse { request_digest, cold, sig })
     }
 
@@ -397,17 +412,6 @@ impl ColdSignResponse {
         let response = ColdSignResponse::read(&mut reader).ok()?;
         reader.is_empty().then_some(response)
     }
-}
-
-/// Reads one tagged field, its length from its tag.
-fn read_tagged<R: Read>(mut reader: R, len_of: fn(u8) -> Option<usize>) -> io::Result<Vec<u8>> {
-    let mut tag = [0u8; 1];
-    reader.read_exact(&mut tag)?;
-    let len = len_of(tag[0]).ok_or_else(|| invalid("scheme tag"))?;
-    let mut bytes = std::vec![0u8; len];
-    bytes[0] = tag[0];
-    reader.read_exact(&mut bytes[1..])?;
-    Ok(bytes)
 }
 
 /// A custody of a cold key that signs in the caller's process: a node's test signer, a wallet
@@ -465,13 +469,17 @@ impl SeedColdSigner {
         identity
     }
 
-    /// Takes `identity` as the signer's on the chain `chain_id` if it is the one the cold seed
-    /// gives there with its intent counter, so the signer need not grind for it.
+    /// Takes `identity` as the signer's on the chain `chain_id`, in place of any it held there, if
+    /// it is the one the cold seed gives there with its intent counter, so the signer need not
+    /// grind for it. A counter that passes the stamp after the first that does gives another
+    /// identity, which the signer then takes as its own.
     pub fn knows_identity(&self, chain_id: [u8; 32], identity: ColdIdentity) -> bool {
         let given = ColdIdentity::from_intent_counter(&self.cold_seed, &chain_id, &self.key.public_key(), identity.intent_counter);
         let known = given == Some(identity);
         if known {
-            self.identities.lock().unwrap().push((chain_id, identity));
+            let mut identities = self.identities.lock().unwrap();
+            identities.retain(|(chain, _)| *chain != chain_id);
+            identities.push((chain_id, identity));
         }
         known
     }

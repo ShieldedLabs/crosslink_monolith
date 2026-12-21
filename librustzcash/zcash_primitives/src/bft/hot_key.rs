@@ -85,12 +85,12 @@ impl core::fmt::Display for CertificateError {
     }
 }
 
-/// Reads one tagged field, its length from its tag.
-fn read_tagged<R: Read>(mut reader: R, len_of: fn(u8) -> Option<usize>, what: &str) -> io::Result<Vec<u8>> {
+/// Reads one tagged field, its length from its tag; `what` names the field in an error.
+pub(super) fn read_tagged<R: Read>(mut reader: R, len_of: fn(u8) -> Option<usize>, what: &str) -> io::Result<Vec<u8>> {
     let mut tag = [0u8; 1];
     reader.read_exact(&mut tag)?;
     let len = len_of(tag[0])
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, std::format!("unknown scheme tag {} in a hot-key certificate's {what}", tag[0])))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, std::format!("unknown scheme tag {} in {what}", tag[0])))?;
     let mut bytes = std::vec![0u8; len];
     bytes[0] = tag[0];
     reader.read_exact(&mut bytes[1..])?;
@@ -141,8 +141,8 @@ impl UnsignedHotKeyCertificate {
         reader.read_exact(&mut chain_id)?;
         reader.read_exact(&mut key_version)?;
         let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, std::format!("invalid {what} in a hot-key certificate"));
-        let hot_key = PublicKey::from_bytes(&read_tagged(&mut reader, Scheme::tagged_public_key_len, "hot key")?).ok_or_else(|| invalid("hot key"))?;
-        let cold_key = ColdPublicKey::from_bytes(&read_tagged(&mut reader, ColdPublicKey::tagged_len, "cold key")?).ok_or_else(|| invalid("cold key"))?;
+        let hot_key = PublicKey::from_bytes(&read_tagged(&mut reader, Scheme::tagged_public_key_len, "a hot-key certificate's hot key")?).ok_or_else(|| invalid("hot key"))?;
+        let cold_key = ColdPublicKey::from_bytes(&read_tagged(&mut reader, ColdPublicKey::tagged_len, "a hot-key certificate's cold key")?).ok_or_else(|| invalid("cold key"))?;
         let mut intent_commitment = [0u8; 32];
         reader.read_exact(&mut intent_commitment)?;
         Ok(UnsignedHotKeyCertificate { chain_id, key_version: u64::from_le_bytes(key_version), hot_key, cold_key, intent_commitment })
@@ -211,7 +211,7 @@ impl HotKeyCertificate {
     /// it is one a chain accepts.
     pub fn read<R: Read>(mut reader: R) -> io::Result<HotKeyCertificate> {
         let unsigned = UnsignedHotKeyCertificate::read(&mut reader)?;
-        let cold_signature = ColdSignature::from_bytes(&read_tagged(&mut reader, ColdSignature::tagged_len, "cold signature")?)
+        let cold_signature = ColdSignature::from_bytes(&read_tagged(&mut reader, ColdSignature::tagged_len, "a hot-key certificate's cold signature")?)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid cold signature in a hot-key certificate"))?;
         Ok(unsigned.assemble(cold_signature))
     }

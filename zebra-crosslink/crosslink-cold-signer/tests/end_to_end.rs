@@ -82,6 +82,14 @@ fn the_tool_refuses_a_tampered_request_or_one_for_another_key() {
     assert!(!refused.status.success());
     assert!(text(&refused.stderr).contains("not the ones its parts give"), "{}", text(&refused.stderr));
     assert!(!response_path.exists(), "nothing is written for a refused request");
+    // Refused before the person is asked: without --yes it neither shows the request nor prompts.
+    let unasked = tool(&[
+        "sign", "--node-secret", secret.to_str().unwrap(), "--salt", salt.to_str().unwrap(),
+        "--request", tampered_path.to_str().unwrap(), "--response", response_path.to_str().unwrap(),
+    ]);
+    assert!(!unasked.status.success());
+    assert!(!text(&unasked.stdout).contains("Type yes"), "{}", text(&unasked.stdout));
+    assert!(text(&unasked.stderr).contains("not the ones its parts give"), "{}", text(&unasked.stderr));
 
     let other = dir.path().join("other");
     std::fs::write(&other, request(&OTHER_NODE_SECRET, 2, &salt).to_bytes()).unwrap();

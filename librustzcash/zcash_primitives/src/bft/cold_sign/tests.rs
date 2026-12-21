@@ -140,12 +140,32 @@ fn a_request_with_an_unknown_format_or_kind_or_an_oversized_to_sign_is_refused()
     assert_eq!(ColdSignRequest::from_bytes(&long), None);
 }
 
-/// The summary names what the signature covers: the identity, the version and the digest.
+/// The summary names what the signature covers: the identity, the version, the hot key's
+/// fingerprint and the digest.
 #[test]
-fn a_summary_names_the_identity_version_and_request() {
+fn a_summary_names_the_identity_version_hot_key_and_request() {
     let request = ColdSignRequest::hot_key_certificate(unsigned(7));
     let summary = request.summary();
     assert!(summary.contains(&std::format!("{}", PubKeyID(request.identity))), "{summary}");
     assert!(summary.contains("version   7"), "{summary}");
+    assert!(summary.contains(&hex::encode(hot_key_fingerprint(&hot(7)))), "{summary}");
     assert!(summary.contains(&hex::encode(request.digest())), "{summary}");
+}
+
+/// An identity given with a later counter that also passes the stamp replaces the one the signer
+/// ground, so it signs for the identity it was given, and refuses the one it held before.
+#[test]
+fn a_known_identity_replaces_the_one_the_signer_ground() {
+    let signer = SeedColdSigner::new(COLD_SEED, test_salt().to_path_buf());
+    let ground = signer.identity_on(&CHAIN);
+    let later = (ground.intent_counter + 1..)
+        .find_map(|counter| ColdIdentity::from_intent_counter(&COLD_SEED, &CHAIN, &signer.cold_key(), counter))
+        .unwrap();
+    assert!(signer.knows_identity(CHAIN, later));
+    assert_eq!(signer.identity_on(&CHAIN), later);
+
+    let mut for_later = unsigned(2);
+    for_later.intent_commitment = later.intent_commitment;
+    assert!(signer.sign_request(&ColdSignRequest::hot_key_certificate(for_later)).is_ok());
+    assert!(matches!(signer.sign_request(&ColdSignRequest::hot_key_certificate(unsigned(2))), Err(ColdSignError::WrongIdentity)));
 }

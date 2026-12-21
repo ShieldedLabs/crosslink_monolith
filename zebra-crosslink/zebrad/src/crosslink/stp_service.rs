@@ -284,7 +284,7 @@ pub fn spawn(handle: NodeHandle, setup: StpSetup) -> std::io::Result<StpService>
         discovery: setup.discovery,
         finalizer_key: setup.finalizer_key,
         latest_chain_tip: setup.latest_chain_tip,
-        cold_requests: std::sync::Mutex::new(Vec::new()),
+        cold_requests: PendingColdRequests::default(),
     });
     let service_thread = {
         let stop = stop.clone();
@@ -378,14 +378,39 @@ struct Shared {
     discovery: Discovery,
     finalizer_key: Option<FinalizerKey>,
     latest_chain_tip: zebra_state::LatestChainTip,
-    /// The cold sign requests this node prepared and has not had answered, newest last, at most
-    /// [MAX_PENDING_COLD_REQUESTS]: a response names its request only by digest. A restart forgets
-    /// them, and preparing again makes the same request, which the same response answers.
-    cold_requests: std::sync::Mutex<Vec<zcash_primitives::bft::cold_sign::ColdSignRequest>>,
+    cold_requests: PendingColdRequests,
 }
 
 /// How many prepared cold sign requests a node keeps unanswered; the oldest goes first.
 const MAX_PENDING_COLD_REQUESTS: usize = 16;
+
+/// The cold sign requests this node prepared and has not had answered, newest last, at most
+/// [MAX_PENDING_COLD_REQUESTS]: a response names its request only by digest. A restart forgets
+/// them, and preparing again makes the same request, which the same response answers.
+#[derive(Default)]
+struct PendingColdRequests(std::sync::Mutex<Vec<zcash_primitives::bft::cold_sign::ColdSignRequest>>);
+
+impl PendingColdRequests {
+    /// Keeps `request` as the newest, once; past the bound the oldest is forgotten.
+    fn remember(&self, request: zcash_primitives::bft::cold_sign::ColdSignRequest) {
+        let mut pending = self.0.lock().unwrap();
+        pending.retain(|held| *held != request);
+        pending.push(request);
+        if pending.len() > MAX_PENDING_COLD_REQUESTS {
+            pending.remove(0);
+        }
+    }
+
+    /// The kept request whose digest is `digest`.
+    fn find(&self, digest: &[u8; 32]) -> Option<zcash_primitives::bft::cold_sign::ColdSignRequest> {
+        self.0.lock().unwrap().iter().find(|held| held.digest() == *digest).cloned()
+    }
+
+    /// Forgets `request`, now answered.
+    fn forget(&self, request: &zcash_primitives::bft::cold_sign::ColdSignRequest) {
+        self.0.lock().unwrap().retain(|held| held != request);
+    }
+}
 
 /// The visualizer subscription messages of one peer not yet taken by its worker. Each says
 /// what the peer wants now, so only the newest of a kind matters.
@@ -795,13 +820,18 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
                     .unwrap_or_else(|error| Err(format!("preparing the certificate stopped: {error}")))
             } {
                 Ok(request) => {
+                    let zcash_primitives::bft::cold_sign::ColdSignKind::HotKeyCertificate(unsigned) = &request.kind;
+                    // The fingerprint the request's summary shows, for the operator to compare.
+                    tracing::info!(
+                        name: "finalizer.cold_sign_request",
+                        identity = %key.keys.identity(),
+                        key_version,
+                        hot_key_fingerprint = %hex::encode(zcash_primitives::bft::cold_sign::hot_key_fingerprint(&unsigned.hot_key)),
+                        request = %hex::encode(request.digest()),
+                        "prepared a hot-key certificate's cold sign request",
+                    );
                     let bytes = request.to_bytes();
-                    let mut pending = shared.cold_requests.lock().unwrap();
-                    pending.retain(|held| *held != request);
-                    pending.push(request);
-                    if pending.len() > MAX_PENDING_COLD_REQUESTS {
-                        pending.remove(0);
-                    }
+                    shared.cold_requests.remember(request);
                     ControlResult::ColdSignRequest(bytes)
                 }
                 Err(error) => ControlResult::Failed(error),
@@ -810,14 +840,13 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
         },
         ControlCmd::SignColdRequestWithNodeKey(bytes) => match &shared.finalizer_key {
             // The node's own cold key (PoC shortcut S5) signs off the async worker, as every node
-            // signature is, after the same checks any custody makes.
+            // signature is, and only a request the node prepares, for one of its own hot keys.
             Some(key) => {
-                use zcash_primitives::bft::cold_sign::{ColdSignRequest, ColdSigner};
-                let Some(request) = ColdSignRequest::from_bytes(&bytes) else {
+                let Some(request) = zcash_primitives::bft::cold_sign::ColdSignRequest::from_bytes(&bytes) else {
                     return ControlResult::Failed("the cold sign request does not parse".to_owned());
                 };
-                let signer = key.keys.cold_signer.clone();
-                match tokio::task::spawn_blocking(move || signer.sign_request(&request).map_err(|error| error.to_string())).await {
+                let keys = key.keys.clone();
+                match tokio::task::spawn_blocking(move || keys.sign_own_cold_request(&request)).await {
                     Ok(Ok(response)) => ControlResult::ColdSignResponse(response.to_bytes()),
                     Ok(Err(error)) => ControlResult::Failed(error),
                     Err(error) => ControlResult::Failed(format!("signing the request stopped: {error}")),
@@ -830,8 +859,7 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
                 let Some(response) = zcash_primitives::bft::cold_sign::ColdSignResponse::from_bytes(&bytes) else {
                     return ControlResult::Failed("the cold sign response does not parse".to_owned());
                 };
-                let request = shared.cold_requests.lock().unwrap().iter().find(|held| held.digest() == response.request_digest).cloned();
-                let Some(request) = request else {
+                let Some(request) = shared.cold_requests.find(&response.request_digest) else {
                     return ControlResult::Failed(format!(
                         "this node prepared no request {} (or forgot it, on a restart): prepare it again",
                         hex::encode(response.request_digest)
@@ -839,7 +867,7 @@ async fn control(shared: &Shared, cmd: ControlCmd) -> ControlResult {
                 };
                 match key.keys.submit_cold_signed(&request, &response) {
                     Ok(certificate) => {
-                        shared.cold_requests.lock().unwrap().retain(|held| *held != request);
+                        shared.cold_requests.forget(&request);
                         tracing::info!(
                             name: "finalizer.hot_key_certificate",
                             identity = %key.keys.identity(),
@@ -992,5 +1020,44 @@ mod tests {
         assert_eq!(load_or_create_seed(None, &dir).unwrap(), first);
         assert_eq!(load_or_create_seed(Some("configured"), &dir).unwrap(), "configured");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A request with a cold key of `n`'s bytes for a hot key of version `version`: enough for the
+    /// table, which only compares requests and their digests.
+    fn cold_request(n: u8, version: u64) -> zcash_primitives::bft::cold_sign::ColdSignRequest {
+        use zcash_primitives::bft::{hot_key::UnsignedHotKeyCertificate, scheme::{ColdPublicKey, Scheme, SecretKey, BLINCS_PUBLIC_KEY_BYTES}};
+        zcash_primitives::bft::cold_sign::ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
+            chain_id: [1; 32],
+            key_version: version,
+            hot_key: SecretKey::derive(Scheme::Ed25519, &[2; 32], 0).unwrap().public_key(),
+            cold_key: ColdPublicKey::Blincs([n; BLINCS_PUBLIC_KEY_BYTES]),
+            intent_commitment: [3; 32],
+        })
+    }
+
+    /// A response finds its request by digest; preparing again keeps one copy as the newest; past
+    /// the bound the oldest goes; an answered request is forgotten.
+    #[test]
+    fn pending_cold_requests_are_found_by_digest_and_bounded() {
+        let pending = PendingColdRequests::default();
+        let first = cold_request(0, 0);
+        pending.remember(first.clone());
+        assert_eq!(pending.find(&first.digest()), Some(first.clone()));
+        assert_eq!(pending.find(&cold_request(0, 1).digest()), None);
+
+        for version in 1..MAX_PENDING_COLD_REQUESTS as u64 {
+            pending.remember(cold_request(0, version));
+        }
+        // Prepared again, the first is the newest, so the next one past the bound drops the
+        // second instead.
+        pending.remember(first.clone());
+        assert_eq!(pending.0.lock().unwrap().len(), MAX_PENDING_COLD_REQUESTS);
+        pending.remember(cold_request(1, 0));
+        assert_eq!(pending.find(&first.digest()), Some(first.clone()));
+        assert_eq!(pending.find(&cold_request(0, 1).digest()), None);
+        assert_eq!(pending.0.lock().unwrap().len(), MAX_PENDING_COLD_REQUESTS);
+
+        pending.forget(&first);
+        assert_eq!(pending.find(&first.digest()), None);
     }
 }

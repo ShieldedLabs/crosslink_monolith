@@ -914,13 +914,31 @@ impl NodeFinalizerKeys {
         Ok(certificate)
     }
 
+    /// The node's own cold key's response to `request` (PoC shortcut S5), given only for a request
+    /// this node prepares itself ([`NodeFinalizerKeys::prepare_hot_key_certificate`]): one that
+    /// certifies one of the node's own hot keys. Whoever can ask the node to sign can then have it
+    /// certify only keys the node holds, as with any custody that checks what it signs.
+    pub fn sign_own_cold_request(
+        &self,
+        request: &zcash_primitives::bft::cold_sign::ColdSignRequest,
+    ) -> Result<zcash_primitives::bft::cold_sign::ColdSignResponse, String> {
+        use zcash_primitives::bft::cold_sign::{ColdSignKind, ColdSigner};
+        let ColdSignKind::HotKeyCertificate(unsigned) = &request.kind;
+        if self.prepare_hot_key_certificate(unsigned.key_version).as_ref() != Ok(request) {
+            return Err(format!(
+                "the node's cold key signs only a request the node prepares, for one of its own hot keys; this one names another key as version {}",
+                unsigned.key_version
+            ));
+        }
+        self.cold_signer.sign_request(request).map_err(|error| error.to_string())
+    }
+
     /// The certificate for this node's hot key of `key_version`, signed by the node's own cold key
-    /// (PoC shortcut S5): [`NodeFinalizerKeys::prepare_hot_key_certificate`], the cold signer, then
-    /// [`NodeFinalizerKeys::submit_cold_signed`].
+    /// (PoC shortcut S5): [`NodeFinalizerKeys::prepare_hot_key_certificate`],
+    /// [`NodeFinalizerKeys::sign_own_cold_request`], then [`NodeFinalizerKeys::submit_cold_signed`].
     pub fn certify(&self, key_version: u64) -> Result<zcash_primitives::bft::hot_key::HotKeyCertificate, String> {
-        use zcash_primitives::bft::cold_sign::ColdSigner;
         let request = self.prepare_hot_key_certificate(key_version)?;
-        let response = self.cold_signer.sign_request(&request).map_err(|error| error.to_string())?;
+        let response = self.sign_own_cold_request(&request)?;
         self.submit_cold_signed(&request, &response)
     }
 }
@@ -4098,6 +4116,30 @@ mod tests {
     /// secret derived from the same secret. Each certificate passes the checks consensus makes,
     /// speaks for that identity and names the key D28 signs with for a roster entry of that
     /// version; it becomes the newest only once published, not when signed.
+    /// The node's own cold key signs only requests the node prepares: a well-formed request for
+    /// the node's identity naming a hot key it does not hold is refused, though a custody holding
+    /// the cold seed, asked by its owner, would sign it.
+    #[test]
+    fn node_cold_key_signs_only_requests_for_its_own_hot_keys() {
+        use zcash_primitives::bft::{
+            cold_sign::{ColdSignKind, ColdSignRequest, ColdSigner},
+            scheme::{Scheme, SecretKey},
+        };
+        const SECRET: [u8; 32] = [0x35; 32];
+        const CHAIN: [u8; 32] = [0x36; 32];
+        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), Scheme::Ed25519, None);
+        let own = keys.prepare_hot_key_certificate(4).unwrap();
+        assert!(keys.sign_own_cold_request(&own).is_ok());
+
+        let ColdSignKind::HotKeyCertificate(mut foreign) = own.kind.clone();
+        foreign.hot_key = SecretKey::derive(Scheme::Ed25519, &[0x37; 32], 4).unwrap().public_key();
+        let foreign = ColdSignRequest::hot_key_certificate(foreign);
+        assert_eq!(foreign.check(), Ok(()));
+        let refused = keys.sign_own_cold_request(&foreign).unwrap_err();
+        assert!(refused.contains("signs only a request the node prepares"), "{refused}");
+        assert!(keys.cold_signer.sign_request(&foreign).is_ok(), "the custody itself checks only the key and identity");
+    }
+
     #[test]
     fn node_keys_certify_hot_keys() {
         use zcash_primitives::bft::{hot_key, identity, scheme::Scheme};
