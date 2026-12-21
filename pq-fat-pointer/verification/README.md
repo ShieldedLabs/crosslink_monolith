@@ -2,7 +2,7 @@
 
 **M3 protocol review · Flat proofs only · Recursion excluded**
 
-The [eight M2 decisions](profiles/SUITES.md) and [nine M3 requirements](protocol/REVIEW.md) are agreed. The [proposed compact protocol](protocol/README.md) awaits adoption. Read the [feasibility study](protocol/feasibility/README.md) for the generation question and the [relay study](protocol/relay/README.md) for strict extraction on copied proofs. The 58 M2 human audits remain pending.
+The [eight M2 decisions](profiles/SUITES.md) and [nine M3 requirements](protocol/REVIEW.md) are agreed. The [proposed compact protocol](protocol/README.md) awaits adoption. Read the [feasibility study](protocol/feasibility/README.md) for the generation question and the [relay study](protocol/relay/README.md) for strict extraction on copied proofs. The [verifier replay study](protocol/public-access/README.md) shows what a program can reproduce from one read of the public inputs. The 58 M2 human audits remain pending.
 
 The [dependency graph](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules) separates protocol review order from [dependencies in Lean](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules/lean). [Rebuild the current browser](dashboard/BROWSER.md) from the checked M2 release. The [original brief](REVIEW.md), [comparison with earlier Lean goals](CROSSWALK.md), [engine guide](ENGINE.md), [application specification](manual/chapters.md), [review questions](register/packets.toml) and [signed examples](../formal/FlatExistence.lean) describe the underlying evidence.
 

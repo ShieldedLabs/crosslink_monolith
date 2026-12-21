@@ -1,0 +1,54 @@
+M3-08 public access and verifier replay, 21 December 2026
+leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+Development with Leap passed, including AccessAudit and ViewCases.
+No compatibility issues on the pinned toolchain.
+Two independent stock builds used empty local output directories.
+Lake artifact restoration disabled. No Leap path in either project.
+Both stock kernel replays exited 0. The declaration records were identical.
+Transitive axiom check allowed only propext, Classical.choice and Quot.sound.
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatComposition checked 9 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatPublicView checked 37 declarations
+FlatAccessMachine checked 148 declarations
+FlatAccessProof checked 27 declarations
+FlatAccessCosts checked 20 declarations
+FlatSingleRead checked 31 declarations
+replaying AccessAudit with --fresh
+
+Public statement and proposed v4 certificate only
+The second replay started with the sixteen digest-checked public inputs.
+The Rust verifier completed its equations and consumed the full proof.
+Lean recomputed the projection. It did not run the final algebra in this test.
+The two runs had identical raw event bytes, counts and digests.
+s1 verified and matched 582 events, 311 rows, 16 framing checks.
+s2 verified and matched 619 events, 311 rows, 16 framing checks.
+s8 verified and matched 637 events, 333 rows, 16 framing checks.
+s32 verified and matched 690 events, 335 rows, 16 framing checks.
+s256 verified and matched 751 events, 352 rows, 16 framing checks.
+sparse verified and matched 619 events, 311 rows, 16 framing checks.
+h10 verified and matched 814 events, 354 rows, 16 framing checks.
+h11 verified and matched 814 events, 354 rows, 16 framing checks.
+Total 5,526 events, 2,661 queried rows and 128 framing rejections per implementation.
+The framing rejections are distinct from the application tests below.
+
+Separate signed-input regression
+Eight Rust roster tests passed.
+Compared the caller, signed batch and proof roster on 13 inputs (4 matches, 9 rejections).
+Raw witnesses. Lean and Rust agree on 61 decisions (14 accepted, 47 rejected).
+Raw decisions include 12 malformed layouts rejected in Lean and Rust.
+The disclosed Lean plan matched direct verification on 28 decoded small witnesses.
+Checked 14 sparse vote cases (7 accepted, 7 rejected).
+Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.
+
+SHA-256 of generated evidence
+c55e27de3712c3bc467366fd56aa060dee0f7b15fb425cc42a8f83976b856ebd  audit.log
+7f0ccf5794e8f979371c5217689530cb425421490255f020dcee17d3c618792a  events.tsv
+db9e8b6ba985ae895682ef3be059d7b7abcf31a6f7ad79152020d7a9752b670a  vote.tsv
+e90abfb48d0a2568c828d56626f08609640eac3568797b149a2829c7c95deed1  rosters.json

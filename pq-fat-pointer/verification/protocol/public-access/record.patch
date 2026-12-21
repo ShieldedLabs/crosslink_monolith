@@ -1,0 +1,60 @@
+--- a/upstream/crates/verifier/src/transcript.rs
++++ b/upstream/crates/verifier/src/transcript.rs
+@@ -75,2 +75,3 @@
+     read: Read,
++    pub public_events: Vec<u8>,
+     checked: bool, // false for a replay, which walks the proof and checks none of it
+@@ -85,2 +86,3 @@
+             read: Read::default(),
++            public_events: Vec::new(),
+             checked,
+@@ -96,3 +98,6 @@
+     pub fn sample(&mut self) -> E {
+-        self.sponge.sample()
++        let result = self.sponge.sample();
++        self.public_events.push(2);
++        self.public_events.extend(result.to_bytes());
++        result
+     }
+@@ -146,2 +151,4 @@
+         }
++        self.public_events.push(0);
++        self.public_events.extend(digest.0);
+         Ok(digest)
+@@ -152,2 +159,4 @@
+         self.sponge.observe(value);
++        self.public_events.push(1);
++        self.public_events.extend(value.to_bytes());
+         Ok(value)
+@@ -172,2 +181,4 @@
+         }
++        self.public_events.push(3);
++        self.public_events.extend(nonce.c0.to_le_bytes());
+         Ok(())
+@@ -234,2 +245,8 @@
+         let rows = paths.iter().map(|path| path.leaf.clone()).collect();
++        for path in &paths {
++            self.public_events.extend((path.leaf_index as u64).to_le_bytes());
++            for word in &path.leaf[leaf_words - row_words..] {
++                self.public_events.extend(word.to_bytes());
++            }
++        }
+         self.read.openings.push(paths);
+--- a/upstream/crates/verifier/src/whir.rs
++++ b/upstream/crates/verifier/src/whir.rs
+@@ -371,2 +371,7 @@
+             } else {
++                transcript.public_events.push(4);
++                for field in [fold_count, mu, depth, queries.len(), row_words] {
++                    transcript.public_events.extend((field as u64).to_le_bytes());
++                }
++                transcript.public_events.push(u8::from(final_level));
+                 Some(transcript.merkle(current_root, depth, &queries, row_words, leaf_words)?)
+@@ -425,2 +430,7 @@
+         } else {
++            transcript.public_events.push(4);
++            for field in [fold_count, mu, depth, queries.len(), row_words] {
++                transcript.public_events.extend((field as u64).to_le_bytes());
++            }
++            transcript.public_events.push(u8::from(final_level));
+             let words = transcript.merkle(current_root, depth, &queries, row_words, leaf_words)?;
