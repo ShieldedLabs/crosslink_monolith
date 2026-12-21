@@ -133,7 +133,7 @@ impl ZebraDb {
             .zs_get(&HotKeyVersion(identity, key_version))
     }
 
-    /// Every published hot key, used to seed a non-finalized chain.
+    /// Every published hot key: what the decided BFT chain names before it has a tip.
     pub fn all_finalizer_hot_keys(&self) -> Vec<(PubKeyID, PublishedHotKey)> {
         self.finalizer_hot_key_by_id_cf()
             .zs_items_in_range_ordered(..)

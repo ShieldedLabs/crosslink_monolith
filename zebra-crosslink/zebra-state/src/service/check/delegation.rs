@@ -1274,6 +1274,51 @@ mod tests {
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &bonded, &finalized_state.db), Vec::<usize>::new());
     }
 
+    /// A chain holds no hot key for an identity it has not staked; a certificate for one is held to
+    /// the version the finalized state has in force.
+    #[test]
+    fn a_hot_key_version_the_chain_does_not_hold_is_read_from_the_finalized_state() {
+        use zcash_primitives::bft::{
+            hot_key::{HotKeyCertificate, PublishedHotKey},
+            identity::{cold_key_hash, identity_of},
+            scheme::{ColdSecretKey, Scheme, SecretKey},
+        };
+        use zcash_primitives::transaction::StakingAction;
+
+        const INTENT_COMMITMENT: [u8; 32] = [0x63; 32];
+        let cold = ColdSecretKey::from_cold_seed(&[0x60; 32]);
+        let chain_id = Network::Mainnet.genesis_hash().0;
+        let identity = PubKeyID(identity_of(&chain_id, &cold_key_hash(&cold.public_key()), &INTENT_COMMITMENT));
+        let hot = |version| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x61; 32], version).unwrap().public_key();
+        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
+        let publish = |version: u64| {
+            let certificate = HotKeyCertificate::sign(chain_id, version, hot(version as u32), &cold, INTENT_COMMITMENT, &salt).unwrap();
+            StakingAction::PublishHotKey(std::sync::Arc::new(certificate))
+        };
+        let finalized_state = finalized_state();
+        finalized_state
+            .db
+            .finalizer_hot_key_by_id_cf()
+            .new_batch_for_writing()
+            .zs_insert(&identity, &PublishedHotKey { key_version: 2, hot_key: hot(2) })
+            .write_batch()
+            .unwrap();
+        let chain = Chain::new(
+            &Network::Mainnet,
+            Height(CREATED),
+            NoteCommitmentTrees::default(),
+            Default::default(),
+            ValueBalance::zero(),
+            [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), identity, loc(CREATED)), BondStatus::Active)],
+            std::iter::empty(),
+            std::iter::empty(),
+        );
+        assert!(chain.hot_keys.is_empty());
+        let height = Height(CREATED + 1);
+        assert_eq!(invalid_in_order(&[publish(1)], height, &chain, &finalized_state.db), vec![0], "below version 2 in force");
+        assert_eq!(invalid_in_order(&[publish(3)], height, &chain, &finalized_state.db), Vec::<usize>::new(), "above it");
+    }
+
     /// A reward conversion is authorized only by the hot key its finalizer last published: as the
     /// chain the block extends holds it, or as a certificate earlier in the block replaces it.
     /// Not before the finalizer has published any, not by a key a later certificate replaced, not

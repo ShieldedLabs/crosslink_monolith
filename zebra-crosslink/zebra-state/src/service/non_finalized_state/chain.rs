@@ -200,8 +200,10 @@ pub struct ChainInner {
     /// this chain holds but the finalized state does not answers from here.
     pub(crate) aggregated_stakes: Vec<disk_format::AggregatedStakes>,
 
-    /// Each identity's hot key in force at this chain's tip: the newest published certificate's,
-    /// seeded from the finalized state and updated by `PublishHotKey` actions in this chain.
+    /// Hot keys in force at this chain's tip: each identity's newest published certificate's,
+    /// for the identities this chain has staked (`Chain::hold_hot_keys`, from the finalized state)
+    /// and those its `PublishHotKey` actions name. An identity with no entry has the key the
+    /// finalized state holds for it.
     pub(crate) hot_keys: HashMap<PubKeyID, PublishedHotKey>,
 
     /// The hot key each certificate replaced, at each block height, in block order, to restore
@@ -2338,6 +2340,36 @@ impl Chain {
         );
         self.aggregated_stakes.push(disk_format::AggregatedStakes(stakes, hot_keys));
         Ok(())
+    }
+
+    /// The identities this chain's snapshot rows may name: every target of an active bond, and
+    /// every finalizer with a non-empty bank.
+    pub(crate) fn staked_identities(&self) -> Vec<PubKeyID> {
+        let mut identities: Vec<PubKeyID> = self
+            .delegation_bonds
+            .values()
+            .filter(|(_, status)| matches!(status, BondStatusInChain::Active))
+            .map(|(bond, _)| bond.target_finalizer)
+            .chain(self.finalizer_rewards.iter().filter(|(_, bank)| **bank != 0).map(|(finalizer, _)| *finalizer))
+            .collect();
+        identities.sort();
+        identities.dedup();
+        identities
+    }
+
+    /// Holds the hot key `hot_key_of` gives (the finalized state's) for each of `identities` this
+    /// chain holds none for. `hot_keys` holds the keys its blocks published over those the
+    /// finalized state held when they were taken in: validation reads a key from the finalized
+    /// state when the chain holds none, but a snapshot row is built from the chain alone, so the
+    /// chain holds the key of every identity a row may name.
+    pub(crate) fn hold_hot_keys(&mut self, identities: &[PubKeyID], hot_key_of: impl Fn(&PubKeyID) -> Option<PublishedHotKey>) {
+        for identity in identities {
+            if !self.hot_keys.contains_key(identity) {
+                if let Some(published) = hot_key_of(identity) {
+                    self.inner.hot_keys.insert(*identity, published);
+                }
+            }
+        }
     }
 
     // Lazy burn-set computation at activation: the chain's bond state at the end of

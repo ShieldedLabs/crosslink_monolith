@@ -842,7 +842,8 @@ impl ReadStateService {
                     self.db.finalized_value_pool(),
                     self.db.all_bonds(),
                     self.db.all_finalizer_rewards(),
-                    self.db.all_finalizer_hot_keys(),
+                    // Validation reads a key the chain holds none for from the finalized state.
+                    std::iter::empty(),
                 ));
                 (chain, finalized_tip_height)
             }
