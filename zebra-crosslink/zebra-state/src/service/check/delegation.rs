@@ -1384,4 +1384,66 @@ mod tests {
         assert_eq!(invalid(&chain, &[publish, convert(&hot(2))]), Vec::<usize>::new(), "published earlier in the block");
     }
 
+    /// Within one block, a certificate sees the bonds the actions before it leave active, and
+    /// none after it: refused before the bond that targets its identity, taken after it, and
+    /// refused after a retarget or unbond takes the only one away.
+    #[test]
+    fn a_hot_key_certificate_sees_the_bonds_of_earlier_actions_in_its_block() {
+        use zcash_primitives::bft::{
+            hot_key::HotKeyCertificate,
+            identity::{cold_key_hash, grind_intent_secret, intent_commitment},
+            scheme::{ColdSecretKey, Scheme, SecretKey},
+        };
+        use zcash_primitives::transaction::StakingAction;
+
+        const NEW_KEY: BondKey = BondKey([0x70; 32]);
+        let network = Network::Mainnet;
+        let chain_id = network.genesis_hash().0;
+        let cold_seed = [0x71; 32];
+        let cold = ColdSecretKey::from_cold_seed(&cold_seed);
+        let cold_key_hash = cold_key_hash(&cold.public_key());
+        // A bond names the identity through an address whose stamp passes, so the certificate
+        // carries that address's intent commitment.
+        let (_, intent_secret) = grind_intent_secret(&cold_seed, &chain_id, &cold_key_hash);
+        let address = FinalizerAddress { cold_key_hash, intent_secret };
+        let identity = address.identity(&chain_id);
+        let (other, other_id) = address_on(&network, 2);
+        let salt = std::env::temp_dir().join("zebra-state-test-blincs.salt");
+        let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x72; 32], 0).unwrap().public_key();
+        let certificate = HotKeyCertificate::sign(chain_id, 0, hot, &cold, intent_commitment(&intent_secret), &salt).unwrap();
+        assert_eq!(certificate.identity(), identity.0);
+        let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
+
+        let finalized_state = finalized_state();
+        let chain_with_bond = |target: PubKeyID| {
+            Chain::new(
+                &network,
+                Height(CREATED),
+                NoteCommitmentTrees::default(),
+                Default::default(),
+                ValueBalance::zero(),
+                [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED)), BondStatus::Active)],
+                std::iter::empty(),
+                std::iter::empty(),
+            )
+        };
+        let height = Height(CREATED + STAKING_ACTION_DELAY);
+        let invalid = |chain: &Chain, actions: &[StakingAction]| invalid_in_order(actions, height, chain, &finalized_state.db);
+
+        let create = StakingAction::CreateNewDelegationBond {
+            amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
+        };
+        let unbonded = chain_with_bond(other_id);
+        assert_eq!(invalid(&unbonded, &[publish.clone(), create.clone()]), vec![0], "the certificate before its bond");
+        assert_eq!(invalid(&unbonded, &[create, publish.clone()]), Vec::<usize>::new(), "the bond, then the certificate");
+
+        let retarget = |from, to| StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: None };
+        assert_eq!(invalid(&unbonded, &[retarget(other, address), publish.clone()]), Vec::<usize>::new(), "retargeted to it, then the certificate");
+
+        let bonded = chain_with_bond(identity);
+        assert_eq!(invalid(&bonded, &[publish.clone()]), Vec::<usize>::new(), "bonded by the chain");
+        assert_eq!(invalid(&bonded, &[retarget(address, other), publish.clone()]), vec![1], "retargeted away, then the certificate");
+        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
+        assert_eq!(invalid(&bonded, &[unbond, publish]), vec![1], "unbonded, then the certificate");
+    }
 }
