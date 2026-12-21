@@ -99,12 +99,25 @@ const server = http.createServer((req,res) => {
     const protocol = Object.keys(progress.protocol);
     const lean = progress.requirements;
     const m3 = Object.fromEntries(protocol.map(id=>[id,progress.protocol[id].parents]));
+    const rec=Object.fromEntries(Object.entries(progress.current.recursion).map(([k,v])=>[k,v.parents]));
     assert.equal(protocol.length,9);
+    assert.equal(Object.keys(rec).length,14);
+    await show("#current",".current-status");
+    assert.equal(await page.locator(".evidence-levels article").count(),6);
+    assert.equal(await page.locator(".current-list:first-of-type article").count(),28);
+    assert.equal(await page.locator("#metal-review article").count(),7);
+    await page.click("#metal-review summary");
+    for (const [id,r] of Object.entries(progress.current.metal)) {
+      const row=page.locator("#metal-review article").filter({hasText:id});
+      assert.ok((await row.textContent()).includes(r.question));
+      assert.ok((await row.locator("a").last().getAttribute("href")).endsWith("#"+r.anchor));
+    }
+    await width("status");
     assert.deepEqual(Object.keys(lean).sort(),questions.slice().sort());
     assert.equal(Object.values(lean).flat().length,266);
     // Test the full and immediate-neighbour forms for every node. Compare
     // with the exported adjacency lists, independently of the browser view.
-    for (const [view,table] of [["#rules",m3],["#rules/lean",lean]]) {
+    for (const [view,table] of [["#rules",m3],["#rules/lean",lean],["#rules/recursion",rec]]) {
       await show(view,"#graph-select");
       const node = id=>page.locator('.rule-node[data-id="'+id+'"]');
       const visibleIds=()=>page.locator(".rule-node").evaluateAll(bs=>bs.map(b=>b.dataset.id).sort());
@@ -112,7 +125,7 @@ const server = http.createServer((req,res) => {
       const ids=Object.keys(table).sort();
       assert.deepEqual(await visibleIds(),ids);
       assert.equal(await direct.isDisabled(),true);
-      assert.equal(await page.locator(".wire").count(),view==="#rules"?9:91);
+      assert.equal(await page.locator(".wire").count(),view==="#rules"?9:view==="#rules/recursion"?17:91);
       await node(ids[0]).click();
       assert.equal(await node(ids[0]).getAttribute("aria-pressed"),"true");
       assert.ok(page.url().endsWith("#rules/"+ids[0]));
@@ -139,7 +152,7 @@ const server = http.createServer((req,res) => {
             assert.ok(text.includes("prototype is deferred"));
           }
           if (id==="M3-08") {
-            for (const phrase of ["a program called an extractor","no signatures or issuance log","remains open"])
+            for (const phrase of ["Extraction is optional","no signatures or issuance log","every submitted certificate"])
               assert.ok(text.includes(phrase));
             assert.equal(await page.locator('.inspection a[href$="protocol/relay"]').getAttribute("href"),
               "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay");
@@ -227,6 +240,12 @@ const server = http.createServer((req,res) => {
             assert.match(await example.innerText(),/152 checks across eight examples/);
             await example.locator("summary").click();
           }
+        } else if (view==="#rules/recursion") {
+          const entry=progress.current.recursion[id];
+          const detail=page.locator(".inspection");
+          assert.ok((await detail.textContent()).includes(entry.decision));
+          assert.ok((await detail.locator('a[href*="declarations.txt"]').getAttribute("href")).endsWith("#"+entry.anchor));
+          assert.ok((await detail.textContent()).includes("Full proof open"));
         } else {
           const q=reg.packets[id];
           assert.equal(await page.locator(".inspection code").textContent(),q.roots[0]);
@@ -291,6 +310,9 @@ const server = http.createServer((req,res) => {
     assert.equal(await page.locator(".review-summary a").count(),3);
     assert.equal(await page.locator(".question .badge.agreed").count(),reg.summary.formal.open);
     await page.locator(".actions .button").click();
+    await page.waitForSelector(".current-status");
+    await show("#overview",".map");
+    await page.locator('.review-summary a[href="#decision"]').click();
     await page.waitForSelector(".decisions");
     assert.equal(await page.locator(".decisions .badge.agreed").count(),8);
     assert.equal(await page.locator('.decisions a[href="#rules/M3-08"]').count(),1);
@@ -660,6 +682,9 @@ const server = http.createServer((req,res) => {
       await size(n);
       for (const [route,sel,label] of [
         ["#overview",".map","overview"],
+        ["#current",".current-status","status"],
+        ["#rules/recursion","#diagram","recursion"],
+        ["#rules/REC-09",".inspection","full-child"],
         ["#rules",".protocol-map","requirements"],
         ["#rules/M3-07",".inspection","sampling"],
         ["#rules/M3-08",".inspection","relay"],

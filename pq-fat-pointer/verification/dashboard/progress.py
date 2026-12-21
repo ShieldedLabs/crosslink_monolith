@@ -11,23 +11,29 @@ import re
 import shutil
 
 from . import brief, checksums
+from .current import current
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "56074cb6a2dcc37d00aec31b52afbc2dbcf0738c"
+DECISION_REV = "29eff7c940f826283d34421e399e83251c2e80cc"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
-    "protocol/issued-only/README.md": "169434241d8cca1e94d112954630643fffb93cb654ed0cf3032068cd8bb06488",
+    "recursion/declarations.txt": "735dffd582fda33ea3b38c59931a4caa866b6b3e40467059a09e304183446dcb",
+    "recursion/REVIEW.md": "a935c9f7d932cd6fa7d5e86b15bede6689988b3f297740fa2ddc6f69adc74adb",
+    "compact/v5/FULL.md": "022b8ac379cf2c68ac1b4b44cc142f44b3e91594674211d9bea7ed7a5f31ed77",
+    "compact/v5/declarations.txt": "cb31e650e3a9a99677ff03d4758133959856ffc4a69a52dfe5f8feb8cdd124cf",
+    "compact/REVIEW.md": "1da10fa02227cd9cad5a8111b072b605f6ed0e8a78fdac40ae56da4712bfa698",
+    "protocol/issued-only/README.md": "51eaf5d584915c189e0fc48ef098ea17e099ae4236f64154a5f8d6c2495a3102",
     "protocol/issued-only/source.sha256": "38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b",
     "protocol/issued-only/replay.txt": "4d75496cb529016fed00c7dfda71835d7ec65b30289fc5269d5ff0329e03460c",
     "protocol/issued-only/cases.tsv": "9784c5941d68b105ef2cc6d233bd5a1c55f5c5e325ebf3a3bd6a89c630d2f207",
     "protocol/issued-only/inbox.tsv": "00307cadb5fb719e3cd8e0a085828f695b0ef8c995675836848a142b8b0392b8",
     "protocol/issued-only/declarations.txt": "d3c171a47c6dd9802990e1d25e0d92c7075bd3191811d2db8334f926997c8688",
     "METAL.md": "47efd14c6a8a35628d828eb4b280f5bf12750051d61471a1af2937ddc6e5923b",
-    "metal/README.md": "33b670c0c6bbb3a759823824225cd4831a307b19d500ee40c5f09bf5eef324bc",
+    "metal/README.md": "2821ed3f6ecb6d4e10309cc259e7642846f75edc539c23d5f5872c697e5dfbcd",
     "metal/replay.txt": "a8159104978c0ffb4b87c2bd0e5f8077707a6c58d7cc18fdb63aa51e22c54f9d",
     "metal/declarations.txt": "fc6f89a9a52b82c48d12a201dc93286d45e7874af02a817b39a6c2778b484503",
     "metal/source.sha256": "dc7323dfa81905916850dac686fbb30dff14779d2f4fce63e060bb18c3d96117",
@@ -49,8 +55,8 @@ PINS = {
     "protocol/relay/replay.txt": "db527d9fc29bd4c99ce9aed40400658d5b294be105c78bde7ede6870f227d109",
     "protocol/relay/cases.txt": "e972409815d657fb16a89ebf97fa5a15f029b039875165ec8065d88abe7e3d5a",
     "protocol/FlatProtocol.lean": "28ac68fb3b0a7f4f3bc1de00050f0e2b61f933f44217c20bf30398289492e344",
-    "protocol/REVIEW.md": "a44d1dffe4f9ef06e4cdd6d85c9ce346cf12ff9590f2b8f33e07ee6be89ddf17",
-    "profiles/SUITES.md": "f0ec838001a90e30fa4b88bdb17965bb6a6f9a91a67646d6c5372461189bab56",
+    "protocol/REVIEW.md": "c3a889b419626de40fe08c075dfcacd80ce1e7b4f7ec926ea8c3a8fab68d0ca5",
+    "profiles/SUITES.md": "b81d781da55b199d17e5d5628681824d6487885aadb3d30ac05cd5f2504b5374",
     "protocol/feasibility/README.md": "ad4f9bc28f72886507b93713db80b7a40d81c67cacd46a82fdb5e1a15ebf9fc9",
     "protocol/feasibility/source.sha256": "0a2de735ad90ec280f44a2f61c32bc37e26002742d187828d00584aa01fd4880",
 }
@@ -63,7 +69,7 @@ ORDER = [
     ("Constraints", [3], ["APP-04", "HASH-06", "HASH-07", "SEC-09"]),
     ("Commitment checks", [4, 5], ["SEC-03", "SEC-04", "SEC-05"]),
     ("Completeness", [4, 5, 6], ["SEC-01", "THR-08"]),
-    ("Soundness and extraction", [2, 5, 6],
+    ("Honest attribution", [2, 5, 6],
      ["SEC-02", "SEC-03", "SEC-04", "THR-03", "THR-05", "THR-07", "THR-10", "THR-11",
       "THR-12", "THR-13", "TRUST-02"]),
     ("Verifier agreement", [1, 4, 6], ["IMP-04", "THR-05", "TRUST-01"]),
@@ -73,16 +79,16 @@ ORDER = [
 # keyed by a primary question so a reordered brief cannot change the decision.
 CLARIFICATIONS = {
     "SEC-07": "The aggregator may choose the bitmap, including after receiving more signatures. Verify exactly that subset. Count each in-range position once. The proof must cover the actual choice.",
-    "SEC-02": "M3-08 now uses issuedOnly. An exact earlier honest issuance under the same configuration needs no new extraction. Require a full opening on every other accepted pair. Relays and verifiers need no signatures or issuance log.",
+    "SEC-02": "Prevent false attribution to any honest signer, including on forwarded votes. Extraction is an optional proof technique. The earlier issuedOnly study models one such approach. Verifiers never require receipts or signatures.",
     "SEC-08": "Allow signing requests until submission. Check each selected signature against the exact vote and its own full verification key. Signing logs, key usage policies and signer intent belong to external analysis.",
-    "SEC-01": "Require perfect completeness, including successful generation. Cover soundness, knowledge and statement binding for both classical and quantum adversaries over the system’s lifetime. The chain supplies the authoritative roster. Compromise and finality are outside proof verification.",
+    "SEC-01": "Require perfect completeness, including successful generation. Cover soundness, aggregate unforgeability and statement binding for both classical and quantum adversaries over the system’s lifetime. The chain supplies the authoritative roster. Compromise and finality are outside proof verification.",
 }
 
 # Short summaries of the accepted application contract. These describe the
 # decisions recorded in profiles/SUITES.md, independently of formal status.
 NOTES = {
     "SEC-01": "Perfect completeness. Every valid input must produce an accepted certificate. The finite nonce search still needs a guarantee.",
-    "SEC-02": "Require a valid roster and all selected signatures for any accepted pair outside the independently established history. Match both the statement and proof byte for byte under the same configuration. A public copy of unknown origin still requires extraction.",
+    "SEC-02": "Require soundness and aggregate unforgeability for every selected signer. A forwarded proof gets the same checks. The verifier needs no provenance. Extraction is optional.",
     "SEC-03": "Account for classical programs, their prior information, queries and repeated attempts across the system’s lifetime.",
     "SEC-04": "Cover quantum adversaries separately. They can evaluate public hashes in superposition. Proof submissions and real signing requests remain classical.",
     "SEC-05": "Bind one proof to the exact public statement, including the signer bitmap. The caller fixes the permitted configuration.",
@@ -170,7 +176,7 @@ def coverage(path: Path) -> dict[str, int]:
     return sizes
 
 
-# Current M3 implications beside the immutable M2 declaration packets.
+# The historical issuedOnly study remains separate from current requirements.
 # Each link is checked just like the entries in the main design record.
 UPDATES = {
     "SEC-02": ("The experiment must establish the earlier honest call independently of submission.",
@@ -420,12 +426,12 @@ def records(report: dict, data: dict) -> dict:
     for number, ((line, row), (title, parents, related)) in enumerate(zip(rows, ORDER, strict=True), 1):
         code, decision, evidence, remaining = (s.strip() for s in row.strip("|").split(" | "))
         ids = [f"M3-{n:02}" for n in parents]
-        if (code != f"M3-{number:02}" or not decision.startswith("**Agreed.** ")
+        if (code != f"M3-{number:02}" or not decision.startswith("**Revised with SEC-02.** " if number == 8 else "**Agreed.** ")
                 or not set(ids) <= rules.keys() or not set(related) <= packets.keys()):
             raise ValueError("Inconsistent protocol decision " + code)
         rules[code] = {
             "title": title, "parents": ids, "related": related, "line": line,
-            "decision": decision.removeprefix("**Agreed.** "),
+            "decision": decision.split("** ", 1)[1],
             "evidence": LINK.sub(r"\1", evidence),
             "remaining": LINK.sub(r"\1", remaining),
             "sources": {"evidence": lean_links(evidence), "remaining": lean_links(remaining)},
@@ -434,10 +440,12 @@ def records(report: dict, data: dict) -> dict:
     if ("issuedOnly" not in rules["M3-08"]["decision"] or "issuedOnly" not in suites
             or not UPDATES.keys() <= packets.keys()):
         raise ValueError("Check the M3-08 update")
-    return {"revision": DECISION_REV, "issued": issued, "study": STUDY_REV, "relay": RELAY_REV,
+    review = current(packets)
+    notes = {**NOTES, **{key: row["text"] for key, row in review["updates"].items()}}
+    return {"revision": DECISION_REV, "current": review, "issued": issued, "study": STUDY_REV, "relay": RELAY_REV,
             "access": ACCESS_REV, "issuance": ISSUANCE_REV,
             "coverage": coverage(V / "protocol/issuance/joins.tsv"), "agreed": agreed,
-            "protocol": rules, "notes": NOTES,
+            "protocol": rules, "notes": notes,
             "requirements": graph(packets, data)}
 
 

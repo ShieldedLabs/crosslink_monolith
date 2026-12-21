@@ -105,6 +105,29 @@ class DesignRecord(unittest.TestCase):
             self.assertTrue(r["decision"] and r["evidence"] and r["remaining"])
             self.assertTrue(r["sources"]["evidence"])
 
+    def test_full_pair_scope_and_latest_owner_updates(self):
+        result = progress.records(self.report, self.data)
+        current = result["current"]
+        self.assertEqual(len(current["updates"]), 28)
+        self.assertEqual(len(current["recursion"]), 14)
+        self.assertEqual(len(current["metal"]), 7)
+        self.assertIn("optional", result["notes"]["THR-01"])
+        self.assertIn("optional", result["notes"]["SEC-02"])
+        self.assertIn("exactly two", current["recursion"]["REC-02"]["decision"])
+        self.assertIn("complete roster", current["recursion"]["REC-06"]["decision"])
+        self.assertIn("inside", current["recursion"]["REC-09"]["decision"])
+        self.assertEqual(current["metal"]["M7-01"]["anchor"], "L9-L10")
+        self.assertIn("public", result["notes"]["ENC-01"])
+        seen = set()
+        for key, entry in current["recursion"].items():
+            self.assertTrue(set(entry["parents"]) <= seen)
+            seen.add(key)
+        for path in ("compact/REVIEW.md", "compact/v5/FULL.md", "compact/v5/declarations.txt",
+                     "recursion/REVIEW.md", "recursion/declarations.txt"):
+            with patch.dict(progress.PINS, {path: "0" * 64}):
+                with self.assertRaises(ValueError):
+                    progress.records(self.report, self.data)
+
     def test_metal_pilot_is_pinned_separately_from_the_original_questions(self):
         self.assertEqual(len(self.report["packets"]), 58)
         for path in ("METAL.md", "metal/README.md", "metal/replay.txt", "metal/declarations.txt",

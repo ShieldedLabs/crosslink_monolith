@@ -6,7 +6,7 @@ const meta = key => document.querySelector('meta[name="'+key+'"]')?.content || "
 const registerDigest = meta("register-sha256");
 const reviewRevision = meta("review-revision");
 const reviewRef = /^[a-f0-9]{40}$/.test(reviewRevision) ? reviewRevision : "";
-const reviewFolder = host + "/tree/" + (reviewRef || "zkpsigs") + "/pq-fat-pointer/verification";
+const reviewFolder = host + "/tree/" + (reviewRef || "dev") + "/pq-fat-pointer/verification";
 const statuses = {open:"Open goal", conditional:"Conditional", definition:"Definition", proved:"Proved in Lean"};
 const states = {pending:"Pending", reviewed:"Reviewed", stale:"Stale"};
 const implementations = {none:"No implementation evidence", kernel:"Mathematical model",
@@ -59,7 +59,7 @@ function issuedNote(id) {
   const update=progress.issued.updates[id];
   if (!update) return "";
   const [message,path]=update;
-  return h`<div class="issued-note"><strong>M3-08 · Current rule</strong>${message}<br>
+  return h`<div class="issued-note"><strong>M3-08 · Optional extraction study</strong>${message}<br>
     <a href="${host}/blob/${progress.revision}/pq-fat-pointer/${path}">Updated Lean statement</a> ·
     ${link("issued",id,"Read in this browser")} · ${link("rules","M3-08","Try a copy")}</div>`;
 }
@@ -206,6 +206,48 @@ function openList(rows) {
       <span class="q-status">${progress.notes[id] && chip("agreed","Design agreed")}${state(p)}<span>Human audit · ${states[p.human]}</span></span>
     </a>`)}</div>`;
 }
+function currentStatus() {
+  const {updates,metal,modules,declarations} = progress.current;
+  const ref = progress.revision;
+  const evidenceRows = [
+    ["Specification", "Two complete flat proofs", "The relay has two flat certificates. The parent must enforce every child check against its own ordered statement. A repeated vote has no additional stake.", "compact/v5/FULL.md", "Read the target"],
+    ["Lean model", "The two-child relation", "The checked normalization theorem connects each private opening to a serializable child accepted by the standalone specification. Both inputs must satisfy separate admission and quorum checks.", "compact/v5/declarations.txt#L275", "Inspect the statements"],
+    ["Rust correspondence", "Portable driver", "Charon and Aeneas translate the Rust pair checker. Its equivalence holds with Lean kernels and conditionally with a backend that satisfies the hash, transcript and algebra specifications. The native backend and the full parent circuit still need proofs.", "compact/v5/FullPair.lean", "Read the proofs"],
+    ["Tests", "Flat and partial merge", "Eight flat fixtures include two 1,024-signature votes. The existing two- and eight-child merge tests exercise a partial WHIR design. Their recipients still replay child checks.", "compact/v5/cases/certificates.sha256", "Check fixture digests"],
+    ["Assumptions", "Security bounds remain open", "The target is 160 bits across the system’s lifetime. Both classical and quantum analyses must cover repeated and adaptive use. Honest attribution remains required for every signer. Extraction is optional. Perfect completeness still includes the finite 17-bit nonce search.", "profiles/SUITES.md", "Review the assumptions"],
+    ["Trusted platform", "Kernel replay and execution", "A clean official Lean build checked "+format(declarations)+" declarations in "+modules+" project modules. It excludes Leap’s development cache. The translation tools, compiler, OS, allocation and hardware require separate review. A CPU fallback gives no evidence of Metal execution.", "compact/v5/kernel.sh", "Inspect the replay"]
+  ];
+  return h`<section class="current-status">
+    ${heading("Current work · Full 2-to-1 recursion","What a parent must prove",
+      "The recipient should verify a single proof and two ordered statements against the expected configuration. Each flat proof supplies its own roster and hints inside the circuit.")}
+    <div class="boundaries">
+      <div><span>Relay input</span><b>2 flat proofs</b><p>Both include their full rosters. No raw signatures needed.</p></div>
+      <div><span>Parent circuit</span><b>2 full verifications</b><p>Recompute the transcript, enforce every equation and check each quorum.</p></div>
+      <div><span>Recipient input</span><b>1 proof + 476 bytes</b><p>Two public statements of 238 bytes each. The configuration is pinned separately.</p></div>
+    </div>
+    <p class="status-callout"><strong>Full circuit in progress.</strong> The partial merge keeps child reductions in the proof. Its size and timing apply only to that baseline. Verifying an arbitrary number of votes is deferred.</p>
+    <div class="actions">${link("rules","recursion","Recursion graph","button")}
+      <a class="alt-button" href="${designPath("recursion/REVIEW.md")}">Review record ↗</a></div>
+    <div class="section-heading"><div><p class="overline">Evidence by scope</p><h2>What has been checked?</h2></div>
+      <p>Source <a href="${host+"/tree/"+ref+"/pq-fat-pointer"}">${mono(ref.slice(0,12))}</a> · <a href="${designPath("compact/v5/check.sh")}">Reproduce</a></p></div>
+    <div class="evidence-levels">${evidenceRows.map(([kind,title,body,file,label])=>h`
+      <article><span>${kind}</span><div><h3>${title}</h3><p>${body}</p></div><a href="${designPath(file)}">${label} ↗</a></article>`)}</div>
+    <div class="section-heading"><div><p class="overline">Human review</p><h2>Requirements and audits</h2></div></div>
+    <p>Agreeing a requirement defines the goal. All 58 original declaration audits, nine protocol audits and seven recursive technical audits are pending. The <a href="#rules/lean">Lean dependency graph</a> retains the original statements and proof statuses.</p>
+    <details class="current-list"><summary>${Object.keys(updates).length} additional requirements agreed</summary>
+      <p>These cover the application, encoding, BLAKE3, signatures, implementations and security arguments. THR-01 is agreed. The v5 candidate uses 64-bit stakes.</p>
+      ${Object.entries(updates).map(([id,r])=>h`<article><b>${link("question",id)}</b><div>${r.text} <a href="${designPath("compact/REVIEW.md")+"#L"+r.line}">Decision ↗</a></div></article>`)}
+    </details>
+    <details class="current-list" id="metal-review"><summary>7 Metal questions pending · Resume at M7-01</summary>
+      <p>The <a href="${designPath("metal/PLAN.md")}">Metal verification plan</a> covers nine entry points. The first model covers one dispatch. The seven review bookmarks below remain open.</p>
+      ${Object.entries(metal).map(([id,r])=>h`<article>
+        <b><a href="${designPath("metal/README.md")+"#"+id.toLowerCase()}">${id}</a></b>
+        <div><strong>${r.title}</strong> · Pending<p>${r.question}</p>
+        <a href="${designPath("metal/declarations.txt")+"#"+r.anchor}">Lean statements · ${r.anchor}</a></div></article>`)}
+    </details>
+  </section>`;
+}
+
 function overview() {
   const open = items.filter(([,p]) => p.formal === "open");
   const pending = items.filter(([,p]) => p.human !== "reviewed").length;
@@ -220,20 +262,20 @@ function overview() {
   return h`<section class="lead">
     <div class="introduction">
       <p class="overline">BLINCS-128 · Formal verification</p>
-      <h1>Flat proof<br>verification</h1>
-      <p class="lede">Lean can check the roster, stake and raw signatures behind a vote. Security of the compact proof and correctness of the production verifier remain open.</p>
-      <div class="actions"><a href="#decision" class="button">${progress.agreed.length} agreed decisions</a>
+      <h1>BLINCS proof<br>verification</h1>
+      <p class="lede">Lean checks the two-child specification and the portable Rust driver under explicit assumptions. Full recursion and end-to-end security remain open.</p>
+      <div class="actions"><a href="#current" class="button">Full 2-to-1 recursion</a>
         <a href="#rules" class="alt-button">Dependency graph ↗</a></div>
     </div>
     <div class="map">
       <div class="map-title">Which claims hold?</div>
       ${[
-        ["SEC-02","Compact proof","Signature knowledge and forwarded proofs"],
+        ["SEC-02","Compact proof","Honest attribution and forwarded proofs"],
         ["IMP-04","Production verifier","Agreement on acceptance and rejection"],
         ["HASH-04","Disclosed witness","Ordered BLAKE3 calls and vote validity"],
         ["IMP-01","Roster admission","Independent Lean and extracted Rust"]
       ].map(stage)}
-      <div class="map-note">Checked code ${idLink()} · Recursion excluded</div>
+      <div class="map-note">M2 snapshot ${idLink()} · Recursion excluded from M2</div>
     </div>
   </section>
   <section class="review-summary" aria-label="Review progress">
@@ -241,6 +283,7 @@ function overview() {
     <a href="#rules"><span class="overline">M3 · Protocol</span><b>${Object.keys(progress.protocol).length} requirements agreed</b><span>Evidence and remaining proofs →</span></a>
     <a href="#questions"><span class="overline">M2 · Declaration audit</span><b>${pending} of ${items.length} pending</b><span>Questions for human reviewers →</span></a>
   </section>
+  <a class="current-link" href="#current"><span>Latest review · 64-bit stakes and full 2-to-1 recursion</span><b>Evidence and bookmarks →</b></a>
   <div class="section-heading"><div><p class="overline">M2 · Formal status</p>
     <h2>${open.length} open goals</h2></div><p>Design agreement records what we want to prove.<br>Proofs and human audits are tracked separately.</p></div>
   ${openList(open)}
@@ -277,8 +320,8 @@ function issuedGuide(key) {
   return h`<section class="detail issued-guide" data-group="${id}">
     <div class="trail">${link("rules","M3-08","M3-08")}<span>/</span>Lean review</div>
     <h1>Forwarded certificates</h1>
-    <p>${count} statements printed by Lean for the revised extraction rule. The kernel checked
-      the proofs under their stated assumptions. A general extractor and security bounds remain open.</p>
+    <p>${count} statements printed by Lean for an optional extraction argument. The kernel checked
+      the proofs under their stated assumptions. The protocol requires honest attribution on every forwarding path. Security bounds remain open.</p>
     <div class="issued-layout">
       <nav class="reading-groups" aria-label="Statements by topic">
         ${groups.map(([key,topic])=>h`<a href="${route("issued",key)}" ${key===id?h`aria-current="page"`:""}>
@@ -327,14 +370,14 @@ function decisionPage() {
         <h2>${d.question}</h2>
         <p>${chip("agreed","Agreed")} ${text(progress.agreed[i])}</p>
         ${d.codes.includes("SEC-02") && h`<p>${link("rules","M3-08","Try a forwarded certificate")} ·
-          ${link("issued","M3-08","Read the Lean statements")} · <a href="${issuedPath()}">Revised goals on GitHub</a></p>`}
+          ${link("issued","M3-08","Read the Lean statements")} · <a href="${issuedPath()}">Optional extraction study</a></p>`}
         <div>${questionsByDecision(d.codes)}
         ${d.support.length>0 && h`<details><summary>Supporting questions (${d.support.length})</summary>
           ${questionsByDecision(d.support)}</details>`}</div>
       </li>`)}
     </ol>
     <div class="note"><h3>Where the decision stops</h3>
-      <p>Recursion is excluded. The proposed protocol still needs proofs, resource bounds and an adoption decision. Only designated people can record human review of a declaration.</p></div>
+      <p>Recursion is tracked in the ${link("rules","recursion","separate graph")}. The proposed protocol still needs proofs, resource bounds and an adoption decision. Only designated people can record human review of a declaration.</p></div>
     <div class="next">${link("questions",null,"Review questions","button")}<a href="manual/">Technical manual</a></div>
   </section>`;
 }
@@ -743,12 +786,12 @@ async function question(id) {
         <h1>${p.title}</h1>
         <p class="big-question">${p.question}</p>
         ${progress.notes[id] && h`<div class="agreed-scope"><h3>Agreed requirement</h3><p>${progress.notes[id]}</p>
-          <p><a href="${designPath("profiles/SUITES.md")}">Accepted scope</a>
+          <p><a href="${progress.current.updates[id] ? designPath("compact/REVIEW.md")+"#L"+progress.current.updates[id].line : designPath("profiles/SUITES.md")}">Accepted scope</a>
           ${related.length>0 && h` · ${joinWords(related.map(q=>link("rules",q)))}`}</p></div>`}
         ${issuedNote(id)}
         ${progress.issued.updates[id] ? h`<details class="prior-scope">
           <summary>Original M2 statement and limits</summary>
-          <p>The historical register uses the strict rule. The current M3-08 decision is shown above.</p>
+          <p>The historical register uses the strict rule. The ${link("rules","M3-08","current decision")} requires honest attribution. Extraction is optional.</p>
           <p>${p.meaning}</p><p>${p.limit}</p>
         </details>` : h`<p>${p.meaning}</p>
         <div class="note"><h3>${progress.notes[id] ? "Original M2 scope and limits" : "Scope and limits"}</h3><p>${p.limit}</p></div>`}
@@ -984,7 +1027,7 @@ function evidence() {
       "The official kernel checked the imported proof closure in a fresh environment. Production verification, proof security and human review remain separate obligations.")}
     <div class="note"><h3>What is still open?</h3>
       <p>Review ${link("question","SEC-01","completeness")}, ${link("question","SEC-03","classical soundness")},
-      ${link("question","SEC-04","quantum soundness")}, ${link("question","SEC-02","knowledge extraction")} and
+      ${link("question","SEC-04","quantum soundness")}, ${link("question","SEC-02","honest signer attribution")} and
       ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
     <h2>M3 · Compact protocol</h2>
     <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the
@@ -994,10 +1037,10 @@ function evidence() {
       <a href="${accessPath()}">verifier replay study</a>, 513 in the
       <a href="${issuancePath()}">proving request study</a> and ${progress.issued.declarations} in the
       <a href="${issuedPath()}">issuedOnly study</a>.</p>
-    <p>${link("issued","M3-08","Inspect the revised Lean statements")} or
-      ${link("rules","M3-08","try the current rule")}. Lean and Rust agreed on ${progress.issued.total} extraction decisions
-      across eight public pairs using simulated histories and acceptance flags. These tests check
-      when extraction is required. The experiment needs independent evidence of an earlier honest issuance.
+    <p>${link("issued","M3-08","Inspect the optional extraction study")} or
+      ${link("rules","M3-08","try the earlier extraction rule")}. Lean and Rust agreed on ${progress.issued.total} extraction decisions
+      across eight public pairs using simulated histories and acceptance flags. These tests compare two possible extraction premises.
+      The earlier study tracks honest issuance inside its experiment.
       The verifier always checks the certificate and needs no such record.</p>
     <p>The ${link("issued","SEC-04","inbox theorem")} identifies when the overall extraction guarantees
       coincide. Lean and Rust agreed on
@@ -1012,7 +1055,7 @@ function evidence() {
       across eight proofs. Both rejected 128 framing changes. This comparison covers the public transcript.
       Rust also checked the proof equations.</p>
     <p>${link("rules","M3-07","Honest generation")} still needs a proof that every honest nonce search succeeds.
-      ${link("rules","M3-08","Extraction")} remains open for new accepted pairs and copies of unknown origin.
+      ${link("rules","M3-08","Honest attribution")} remains open for every signer, including on relayed copies. Extraction is optional.
       The studies leave both security questions open.</p>
     <h2>Apple Metal · One BLAKE3 dispatch</h2>
     <p>The <a href="${designPath("METAL.md")}">M7 plan</a> covers nine kernels. The first study
@@ -1056,7 +1099,7 @@ function evidence() {
     ${codeBlock("From the verification directory","run=$(mktemp -d)\npython3 -B -m dashboard.reproduce \"$run/full\"")}
     <p>The command generates both full signed batches, runs the official checks, inspects all named declarations and
       compares every M2 file with the recorded release. The result is in <code>matched.json</code>.</p>
-    <p>For the current interface, follow the <a href="${host}/blob/zkpsigs/pq-fat-pointer/verification/dashboard/BROWSER.md">graph build instructions</a>.
+    <p>For the current interface, follow the <a href="${host}/blob/dev/pq-fat-pointer/verification/dashboard/BROWSER.md">graph build instructions</a>.
       The interface refresh checks the original release and preserves the register, worksheets, manual and Lean terms byte for byte.</p>`}
     <details class="review-changes">
       <summary>Try changing the quorum rule on a temporary copy</summary>
@@ -1121,6 +1164,9 @@ async function render() {
       if (kind==="declarations") await getIndex();
       result=listPage(kind);
       pageTitle=kind==="questions" ? "Review questions" : "Lean declarations";
+    } else if (kind==="current") {
+      result=currentStatus();
+      pageTitle="Verification status";
     } else if (kind==="rules") {
       diagram=dependencyMap(key,context);
       result=diagram.page;
@@ -1165,7 +1211,7 @@ async function render() {
       pageTitle="Replay evidence";
     } else if (kind==="overview" || kind==="main") {
       result=overview();
-      pageTitle="Flat proof verification";
+      pageTitle="BLINCS proof verification";
     } else throw Error("This section is absent from the register.");
     if (event!==sequence) return;
     title(pageTitle);

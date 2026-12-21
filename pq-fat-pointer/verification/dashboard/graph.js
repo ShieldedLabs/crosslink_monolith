@@ -4,9 +4,10 @@
 // The other DAG is derived from references in the checked M2 declarations.
 function dependencyMap(key, mode) {
   const lean = key === "lean" || Object.hasOwn(progress.requirements,key);
-  const rules = lean ? report.packets : progress.protocol;
+  const rec = key==="recursion" || Object.hasOwn(progress.current.recursion,key);
+  const rules = rec ? progress.current.recursion : lean ? report.packets : progress.protocol;
   const ids = Object.keys(rules).sort();
-  let selected = lean && key==="lean" ? "" : key;
+  let selected = ["lean","recursion"].includes(key) ? "" : key;
   if (selected && !Object.hasOwn(rules,selected)) throw Error("Unknown dependency graph entry.");
   let direct = !!selected && mode === "direct";
   const parents = id => lean ? progress.requirements[id] : rules[id].parents;
@@ -29,14 +30,14 @@ function dependencyMap(key, mode) {
   }
   const reaches = (a,b)=>up.get(b).has(a);
   const label = id=>id+" · "+rules[id].title;
-  const view = lean ? "lean" : "";
-  const summary = lean
+  const view = rec ? "recursion" : lean ? "lean" : "";
+  const summary = rec ? "Arrows suggest a review order for full verification of two flat proofs. Choose a requirement to see its scope and the earlier model. All seven technical audits are pending." : lean
     ? "Each node represents the first Lean declaration in one audit question. Arrows follow actual type, definition and proof dependencies, passing through intermediate helpers."
     : "These nine requirements are agreed. Arrows suggest an order for reviewing them. Pick a requirement to see its evidence and what remains to prove.";
-  const tabs = [["","Protocol",Object.keys(progress.protocol).length],["lean","Lean questions",items.length]];
+  const tabs = [["","Protocol",Object.keys(progress.protocol).length],["recursion","Recursion",Object.keys(progress.current.recursion).length],["lean","Lean questions",items.length]];
   const page = h`<section class="dependency-page">
     <div class="graph-intro">
-      <div><p class="overline">Flat proof · ${lean ? "M2 register" : "M3 requirements"}</p><h1>Dependency graph</h1></div>
+      <div><p class="overline">${rec ? "Two-child recursion" : lean ? "Flat proof · M2 register" : "Flat proof · M3 requirements"}</p><h1>Dependency graph</h1></div>
       <nav aria-label="Graph views" class="graph-tabs">
         ${tabs.map(([slug,name,n])=>h`<a href="${route("rules",slug)}" ${slug===view && h`aria-current="page"`}>${name} <b>${n}</b></a>`)}
       </nav>
@@ -64,7 +65,7 @@ function dependencyMap(key, mode) {
     <div class="graph-note">
       <h2>Reading the arrows</h2>
       <p>Read from top to bottom. The full graph omits shortcuts when a longer path connects the same entries. Select an entry and switch on <strong>Direct links</strong> to see all its immediate connections, including those shortcuts.</p>
-      ${lean ? h`<p>Each path stops at the next primary declaration. Secondary roots can add further dependencies.
+      ${rec ? h`<p>These are review dependencies. The <a href="${designPath("recursion/REVIEW.md")}">original partial merge</a> has a narrower scope. ${link("current","","Compare the evidence")}.</p>` : lean ? h`<p>Each path stops at the next primary declaration. Secondary roots can add further dependencies.
         Open a question and choose <strong>Trace dependencies</strong> for the complete list. An arrow alone says nothing about whether a proof is complete.</p>`
         : h`<p>Protocol links describe a review sequence. For dependencies extracted from Lean, switch to ${link("rules","lean","the M2 questions")}.
         The <a href="${designPath("protocol/REVIEW.md")}">M3 record</a> tracks the additional work on compact proofs.</p>`}
@@ -220,6 +221,15 @@ function dependencyMap(key, mode) {
 
   function inspector() {
     if (!selected) {
+      if (rec) return h`<p class="overline">Full 2-to-1 recursion</p>
+        <h2>What must the parent prove?</h2>
+        <p>Verify each flat proof in full. Keep the two votes in order and require each quorum independently.</p>
+        <div class="gate-list">
+          <a href="#rules/REC-02"><b>REC-02 · Scope</b><span>Two flat proofs, one parent</span></a>
+          <a href="#rules/REC-06"><b>REC-06 · Who sees the rosters?</b><span>Each flat proof supplies its own roster to the circuit.</span></a>
+          <a href="#rules/REC-09"><b>REC-09 · Child verification</b><span>Every child check belongs inside the parent.</span></a>
+        </div>
+        <p>${link("current","","See current evidence")} · <a href="${designPath("compact/v5/FullPair.lean")}">Lean specification</a></p>`;
       if (lean) {
         const n = ids.reduce((s,id)=>s+parents(id).length,0);
         return h`<p class="overline">M2 · Checked register</p>
@@ -235,15 +245,25 @@ function dependencyMap(key, mode) {
         <h3>Two questions before implementation</h3>
         <div class="gate-list">
           <a href="#rules/M3-07"><b>M3-07 · Completeness</b><span>Can the honest prover always produce a certificate?</span></a>
-          <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>Which forwarded certificates need a new opening?</span></a>
+          <a href="#rules/M3-08"><b>M3-08 · Honest attribution</b><span>What must a forwarded certificate establish?</span></a>
         </div>
         <p><a href="${studyPath()}">Feasibility study</a> · <a href="${relayPath()}">Relay study</a> ·
-          <a href="${accessPath()}">Verifier replay</a> · <a href="${issuancePath()}">Proving requests</a> · <a href="${issuedPath()}">Current rule</a></p>
-        <p class="muted">The proposed protocol awaits adoption. Recursion is excluded.</p>`;
+          <a href="${accessPath()}">Verifier replay</a> · <a href="${issuancePath()}">Proving requests</a> · <a href="${issuedPath()}">Earlier extraction study</a></p>
+        <p class="muted">The flat protocol awaits adoption. ${link("rules","recursion","Recursion has a separate graph")}.</p>`;
     }
     const id = selected, r = rules[id];
     const row = (title,links)=>h`<div class="link-row"><b>${title}</b><div>
       ${links.length ? links.map(x=>h`<a class="node-link" href="${route("rules",x)}" data-jump="${x}" title="${label(x)}">${x}</a>`) : "None"}</div></div>`;
+    if (rec) return h`<div class="inspection" data-selection="${id}">
+      <p class="overline">${id}</p><h2>${r.title}</h2>
+      <div class="graph-pills">${chip("agreed","Requirement agreed")}${chip("open","Full proof open")}</div>
+      <p class="rule-decision">${r.decision}</p>
+      <p><a href="${designPath("compact/v5/FULL.md")}">Full 2-to-1 target</a> · ${link("current","","Evidence")}</p>
+      <h3>Partial merge baseline</h3>
+      <p>The <a href="${designPath("recursion/declarations.txt")+"#"+r.anchor}">original Lean statements</a> cover a partial WHIR merge. Its recipient replays child checks. The full proof must enforce those checks internally.</p>
+      <p><a href="${designPath("recursion/REVIEW.md")}">Review notes</a> · ${id >= "REC-08" ? "Declaration audit pending" : "Design decision only"}</p>
+      <div class="graph-links">${row("Prerequisites",parents(id))}${row("Dependents",children(id))}</div>
+    </div>`;
     const related = Object.keys(progress.protocol).filter(k=>progress.protocol[k].related.includes(id));
     return h`<div class="inspection" data-selection="${id}">
       <p class="overline">${id}</p><h2>${r.title}</h2>
@@ -256,17 +276,16 @@ function dependencyMap(key, mode) {
         <p>${link("question",id,"Open "+id,"button")} ${link("scope",id,"Trace dependencies","alt-button")}</p>
         ${related.length>0 && h`<p>Related requirements · ${joinWords(related.map(x=>link("rules",x)))}</p>`}` :
         h`<p class="rule-decision">${r.decision}</p>
-        ${id==="M3-08" && h`${replayExample()}
+        ${id==="M3-08" && h`<h3>Optional proof technique · Historical study</h3>${replayExample()}
           <p>Bob and the verifier need no signatures or issuance log. In the security argument,
-            a program called an extractor must supply a valid roster and every selected signature
-            when the exception does not apply. This is a requirement on the security argument.
-            It does not promise that Bob can recover the signatures from the proof.</p>`}
+            an extractor could help prove honest attribution. The demonstration shows the earlier
+            extraction rule. The current requirement allows other proof techniques.</p>`}
         <h3>Evidence</h3><p>${references(r,"evidence")}</p>
         ${id==="M3-07" && h`<p>Keep 17-bit grinding. Lean identifies when the search fails.
           The direct sampling prototype is deferred. <a href="${studyPath()}">Feasibility study</a></p>`}
         ${id==="M3-08" && h`<p>${link("issued","M3-08","Read the Lean statements")} · <a href="${issuedPath()}">Assumptions</a></p>
           <p>The experiment must account for roster and signing risks on the original issuance.
-            A general extractor for new proofs and copies of unknown origin remains open.</p>
+            The attribution guarantee must hold for every submitted certificate, even with unknown provenance.</p>
           ${copyModel()}
           ${coverageExample()}
           <details class="view-test"><summary>Would a verifier log help?</summary>
