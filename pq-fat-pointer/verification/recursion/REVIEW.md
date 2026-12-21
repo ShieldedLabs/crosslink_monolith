@@ -56,7 +56,7 @@ Should we retain perfect completeness for every supported merge of honest childr
 
 Include every roster in full, even when identical. Require its own statement and commitment check. The proposed reader would reject references and avoid reconstruction. Versioning, wire details and deployment are undecided. The [three-child test](README.md#checking-both-roster-encodings) describes current v3 behavior, where the writer prefers reuse and the reader accepts both encodings.
 
-At most seven rosters can be elided, each with at most 1,024 rows of 52 bytes. That adds at most 372,736 roster bytes (364 KiB) before any change to headers or the parent body. The [existing frame bound](RecFrame.lean#L202) allows a separate 1 MiB for each full child reduction and another 1 MiB for the parent body. A single 1 MiB cap on the entire wire would be a different requirement. Prove the new encoding fits and repeat the transcript and end-to-end checks before migration.
+The 52-byte v3 rows made the maximum elision 364 KiB. With [64-bit stakes](../compact/REVIEW.md), each of up to seven repeated rosters adds at most 1,024 × 56 bytes. The maximum is **401,408 bytes (392 KiB)** before changes to headers or the parent body. The [existing frame bound](RecFrame.lean#L202) allows a separate 1 MiB for each full child reduction and another 1 MiB for the parent body. A single 1 MiB cap on the entire wire would be a different requirement. Prove the new encoding fits and repeat the transcript and end-to-end checks before migration.
 
 ### REC-07 · Which security and implementation claims are required? · Agreed
 
