@@ -11,17 +11,17 @@ The statements quantify over the inputs satisfying their assumptions. They use A
 
 ## Audit queue
 
-All seven groups below await human review. They are separate from the [58 original verifier questions](../register/README.md). The [review script](MetalAudit.lean) prints the exact statements and checks transitive axioms. Read the [run record](replay.txt) for the input digests and tool versions.
+**Resume human review at M7-01.** The BLAKE3 `chain` shader source and semantics were explained. Approval is still pending for M7-01 through M7-07. They are separate from the [58 original verifier questions](../register/README.md). The [review script](MetalAudit.lean) prints the exact statements and checks transitive axioms. Read the [run record](replay.txt) for the input digests and tool versions.
 
-| Review | Stock Lean statements | What a reviewer should check |
-| --- | --- | --- |
-| M7-01 · Shader text | [Source and text equality](declarations.txt#L9-L10) | Does the [fixed printer](MetalSource.lean) describe the [production source](../../engine/metal/src/blake3.metal)? Are the same [instructions and table entries](MetalProgram.lean) interpreted in order? |
-| M7-02 · Compression | [Mix, round, schedule and compression](declarations.txt#L11-L16) | Check the four distinct indices, 32-bit addition, left and right rotations, seven rows of the schedule, zero counter and the final XORs against the [reference](../../formal/Blake3Chunk.lean#L36-L85). |
-| M7-03 · Keyed hashing | [Row, prefix and parent](declarations.txt#L17-L28) | Does the [block loop](MetalChain.lean) use the correct first and last flags? Does resuming from an intermediate value give the complete keyed message with the right prefix? |
-| M7-04 · Indices | [Grid, bounds, unique writers and coverage](declarations.txt#L29-L62) | Do [these expressions](MetalGrid.lean) match the width and order of the Metal pointer arithmetic? Are all inactive threads excluded? Are all live output words covered exactly once? |
-| M7-05 · Interface | [Host definitions](declarations.txt#L63-L93) | Do the command, [input view, thread result](MetalHost.lean#L93-L127) and [store intervals](MetalHost.lean#L153-L169) express the intended contract? |
-| M7-06 · Extraction | [Host arguments and execution](declarations.txt#L94-L120) | Compare the [projection](launch.rs) and [translated functions](Launch.lean) with the [original dispatch](../../engine/metal/src/lib.rs#L214-L256), [leaves](../../engine/metal/src/lib.rs#L325-L337) and [parent call](../../engine/metal/src/lib.rs#L369-L377). Check every cast and division. |
-| M7-07 · Composition | [Leaf and parent results](declarations.txt#L121-L136) | Are the size, placement, prefix and key hypotheses sufficient? Which caller must supply each one? What guarantees the values are actually written before use? |
+| Review | Stock Lean statements | What a reviewer should check | Human review |
+| --- | --- | --- | --- |
+| <a id="m7-01"></a>[M7-01](#m7-01) · Shader text | [Source and text equality](declarations.txt#L9-L10) | Does the [fixed printer](MetalSource.lean) describe the [production source](../../engine/metal/src/blake3.metal)? Are the same [instructions and table entries](MetalProgram.lean) interpreted in order? | Pending · Resume here |
+| <a id="m7-02"></a>[M7-02](#m7-02) · Compression | [Mix, round, schedule and compression](declarations.txt#L11-L16) | Check the four distinct indices, 32-bit addition, left and right rotations, seven rows of the schedule, zero counter and the final XORs against the [reference](../../formal/Blake3Chunk.lean#L36-L85). | Pending |
+| <a id="m7-03"></a>[M7-03](#m7-03) · Keyed hashing | [Row, prefix and parent](declarations.txt#L17-L28) | Does the [block loop](MetalChain.lean) use the correct first and last flags? Does resuming from an intermediate value give the complete keyed message with the right prefix? | Pending |
+| <a id="m7-04"></a>[M7-04](#m7-04) · Indices | [Grid, bounds, unique writers and coverage](declarations.txt#L29-L62) | Do [these expressions](MetalGrid.lean) match the width and order of the Metal pointer arithmetic? Are all inactive threads excluded? Are all live output words covered exactly once? | Pending |
+| <a id="m7-05"></a>[M7-05](#m7-05) · Interface | [Host definitions](declarations.txt#L63-L93) | Do the command, [input view, thread result](MetalHost.lean#L93-L127) and [store intervals](MetalHost.lean#L153-L169) express the intended contract? | Pending |
+| <a id="m7-06"></a>[M7-06](#m7-06) · Extraction | [Host arguments and execution](declarations.txt#L94-L120) | Compare the [projection](launch.rs) and [translated functions](Launch.lean) with the [original dispatch](../../engine/metal/src/lib.rs#L214-L256), [leaves](../../engine/metal/src/lib.rs#L325-L337) and [parent call](../../engine/metal/src/lib.rs#L369-L377). Check every cast and division. | Pending |
+| <a id="m7-07"></a>[M7-07](#m7-07) · Composition | [Leaf and parent results](declarations.txt#L121-L136) | Are the size, placement, prefix and key hypotheses sufficient? Which caller must supply each one? What guarantees the values are actually written before use? | Pending |
 
 ## What connects the source to Lean
 
