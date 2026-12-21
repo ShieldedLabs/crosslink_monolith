@@ -12,7 +12,7 @@
 // 256-bucket tables of 192-bit weights per pass in threadgroup memory. Its
 // last step reduces each table to the eight sums of weights whose key has
 // bit b set. Pass 0 also records the gate pairs for the later CPU rounds
-// and the 16-bucket tail of the mixed products.
+// and the four tail bits of the mixed products.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -146,8 +146,8 @@ inline uint ballot(bool pred) {
 // weight has that bit. Bit j of the sum for key bit b is the parity of
 // their intersection. Lane L keeps the sums of key bits L, L+32, ..., so the
 // 264 sums of a SIMD group live in its registers until the end.
-constant uint KEY_BITS = 4 * 64 + 8;   // four words and the tail, padded to a lane multiple
-constant uint PER_LANE = KEY_BITS / 32;  // 9
+constant uint KEY_BITS = 4 * 64 + 8;          // four words and the tail, padded to eight
+constant uint PER_LANE = (KEY_BITS + 31) / 32;  // 9: the tail's four bits take a ninth word
 
 struct Sums {
     uint masks[PER_LANE];        // this lane's key-bit masks for the current step
@@ -173,13 +173,15 @@ inline ulong add(thread Circuit& c, thread Sums& s, uint adder, ulong a, ulong b
         c.pairs[2 * gate] = x;
         c.pairs[2 * gate + 1] = y;
     }
-    ulong words[4];
+    // The tail is a fifth word, so that the key half of every k is one in-bounds read.
+    ulong words[5];
     uint tail;
     masks(x, y, words, tail);
+    words[4] = tail;
     // Lane masks of the 264 key bits; lane L keeps bits L + 32k.
 #pragma clang loop unroll(full)
     for (uint k = 0; k < PER_LANE; k++) {
-        uint keyhalf = k < 8 ? (uint)(words[k / 2] >> (32 * (k % 2))) : tail;
+        uint keyhalf = (uint)(words[k / 2] >> (32 * (k % 2)));
         for (uint j = 0; j < 32; j++) {
             uint m = ballot(((keyhalf >> j) & 1u) != 0);
             if (c.lane == j) s.masks[k] = m;
@@ -323,7 +325,10 @@ kernel void histograms(const device ulong* bits [[buffer(0)]],
     // partial[plane][group][key bit][limb]
     device uint* o = partial + ((plane * 4 + group) * KEY_BITS) * 6;
     for (uint k = 0; k < PER_LANE; k++) {
-        for (uint l = 0; l < 6; l++) o[(32 * k + lane) * 6 + l] = s.acc[k][l];
+        // The last word holds only the tail's bits; the other lanes' slots belong to the next group.
+        if (32 * k + lane < KEY_BITS) {
+            for (uint l = 0; l < 6; l++) o[(32 * k + lane) * 6 + l] = s.acc[k][l];
+        }
     }
 }
 

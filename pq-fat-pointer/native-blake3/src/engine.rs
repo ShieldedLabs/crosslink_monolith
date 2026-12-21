@@ -117,7 +117,7 @@ impl Default for Planes {
 impl Planes {
     fn allocate(pairs: usize) -> Self {
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        if crosslink_metal::sumcheck::plane_share() > 0.0
+        if crosslink_metal::sumcheck::plane_share(rayon::current_num_threads()) > 0.0
             && let Some(shared) = crosslink_metal::sumcheck::SharedBuffer::zeroed(2 * pairs)
         {
             return Self::Shared(shared);
@@ -198,7 +198,7 @@ impl Workspace {
             return;
         }
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        if crosslink_metal::sumcheck::plane_share() > 0.0 {
+        if crosslink_metal::sumcheck::plane_share(rayon::current_num_threads()) > 0.0 {
             return;
         }
         let mut pairs = vec![[0u64; 2]; chunks * CARRY_BITS];

@@ -59,7 +59,8 @@ mod gpu {
         library: Library,
         chain: ComputePipelineState,
         /// The sumcheck kernels, built on first use: the GPU compiles their
-        /// unrolled code for close to a second, and they are an opt-in experiment.
+        /// unrolled code for close to a second, and they run only with few CPU
+        /// threads or when asked for.
         sumcheck: OnceLock<Option<SumcheckPipelines>>,
         /// Shared buffers over caller memory, by base address.
         registered: Mutex<BTreeMap<usize, Registered>>,

@@ -18,15 +18,26 @@ pub const SUMS: usize = 4 * 64 + 4;
 /// Key bits per plane, padded to whole lanes: four words and the tail.
 const KEY_BITS: usize = 4 * 64 + 8;
 
-/// The share of planes the GPU takes in the first rounds: `CROSSLINK_GPU_PLANES`, a
-/// fraction, default zero. The GPU kernel is slower than the CPU's histograms on the
-/// tested hardware (see GPU.md), so it is an opt-in experiment.
-pub fn plane_share() -> f64 {
-    std::env::var("CROSSLINK_GPU_PLANES")
+/// The share of planes the GPU takes in the first rounds, given the threads the
+/// CPU has for the rest. `CROSSLINK_GPU_PLANES`, a fraction, overrides it.
+///
+/// At the machine's full thread count the GPU kernel is slower than the CPU's
+/// matrix unit (GPU.md), but it is a second engine, and with few threads its
+/// planes are nearly free. Measured on an M4 Max at 1,024 signatures (ARM64.md,
+/// "Fewer threads"), every proof checked against the reference: 0.7 is best up
+/// to two threads, 0.5 at four, and from eight threads no share gains.
+pub fn plane_share(threads: usize) -> f64 {
+    if let Some(share) = std::env::var("CROSSLINK_GPU_PLANES")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0)
+    {
+        return share.clamp(0.0, 1.0);
+    }
+    match threads {
+        0..=2 => 0.7,
+        3..=4 => 0.5,
+        _ => 0.0,
+    }
 }
 
 /// GPU-shared memory the CPU reads and writes as words.

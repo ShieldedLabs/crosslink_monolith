@@ -85,10 +85,12 @@ unchanged, and every one is byte for byte the original build's.
 
 ### What did not pay, and why
 
-* **The first four sumcheck rounds on the GPU.** Correct, opt-in with
-  `CROSSLINK_GPU_PLANES`, and 200 to 250 ms against 160 ms on the CPU;
-  splitting the planes between the two gave nothing. [GPU.md](GPU.md) has
-  the three forms measured and the arithmetic. This GPU sustains about
+* **The first four sumcheck rounds on the GPU, at sixteen threads.** 200 to
+  250 ms against 160 ms on the CPU then (90 ms on the matrix unit now);
+  splitting the planes between the two gave nothing at this thread count.
+  [GPU.md](GPU.md) has the three forms measured and the arithmetic. With
+  four threads or fewer the GPU's share pays, and is on by default there
+  ("Fewer threads" below). This GPU sustains about
   0.7 T dependent 32-bit integer lane operations per second, 64-bit
   operations cost 2.5 times more, and 32 KB of threadgroup memory leaves one
   threadgroup per core once the 192-bit bucket tables are resident.
@@ -242,6 +244,41 @@ adds 3% of throughput for double the memory and about double the latency
 of each proof, so it suits only a host with bursts of independent proofs
 and nobody waiting on one; a finalizer proving its own vote once a height
 is not that.
+
+### Fewer threads
+
+The proof scales nearly linearly to eight threads and gains a fifth more
+from the last eight (the efficiency cores and the pools' overhead):
+
+| Threads (`RAYON_NUM_THREADS`, `CROSSLINK_POOL_THREADS`) | Prove | Commit | Sumcheck | Opening | CPU user |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.06 s | 1.27 s | 2.59 s | 0.85 s | 4.9 s |
+| 2 | 2.61 s | 0.65 s | 1.32 s | 0.46 s | 5.0 s |
+| 4 | 1.42 s | 0.35 s | 0.72 s | 0.25 s | 5.2 s |
+| 8 | 0.80 s | 0.20 s | 0.39 s | 0.16 s | 5.6 s |
+| 16 | 0.66 s | 0.18 s | 0.29 s | 0.14 s | 6.7 s |
+
+With one thread the GPU and the matrix unit matter more, since they are
+engines the thread hands work to: without the GPU the proof takes 6.5 s,
+without SME 6.2 s. The GPU share of the first sumcheck rounds
+([GPU.md](GPU.md)), which loses at sixteen threads, wins here: round 0 from
+one thread takes 764 ms on the matrix unit (one issuing thread reaches a
+third of a unit's rate and prepares the planes alone) and 275 ms with the
+GPU taking 0.7 of the planes, the proof 5.16 s against 4.76 s. At two
+threads the share saves 150 ms of round 0 and 3% of the proof, at four
+54 ms and 3%, and from eight threads nothing, so the default share is 0.7
+up to two threads, 0.5 at four and none above; `CROSSLINK_GPU_PLANES`
+overrides it. Every proof of that sweep was compared with the reference,
+which is how the kernel's missing tail sums were found (GPU.md).
+
+Where a single-threaded proof would go next, by size: the NTT (1.27 s in
+the commit and about half the opening) on the GPU through byte-table
+twiddle multiplies, which at sixteen threads did not beat the CPU's 80 ms
+but would beat one thread's 1.3 s several times over; the dense row build
+of round 7 (0.53 s) as GPU table lookups; and rounds 4 to 6 (1.08 s) only
+if their field products went to the GPU too. Page faults are 0.7 s of a
+fresh single-threaded proof, 14%, so the long-lived process matters most
+here.
 
 ### Reproduce
 

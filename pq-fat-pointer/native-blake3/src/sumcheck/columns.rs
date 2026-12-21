@@ -16,9 +16,17 @@ const GATES: usize = 512;
 const _: () = assert!(CARRY_BITS.is_multiple_of(GATES));
 type Sums = [[F; 64]; 4];
 type Tail = [Bucket; 16];
-type Group = [[F; 9]; 5];
+pub(super) type Group = [[F; 9]; 5];
 
+#[derive(PartialEq, Debug)]
 pub(super) struct Nibbles(Box<[Group; 4]>);
+
+#[cfg(test)]
+impl Nibbles {
+    pub(super) fn groups(&self) -> &[Group; 4] {
+        &self.0
+    }
+}
 
 pub(super) fn prepare(weights: &[F], planes: usize) -> Option<Vec<BitFold>> {
     // The setup cost dominates on short traces. Other targets retain the

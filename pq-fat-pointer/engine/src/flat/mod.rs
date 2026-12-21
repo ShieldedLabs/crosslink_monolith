@@ -338,9 +338,9 @@ fn witness_with<'a>(
 ) -> Result<pcs::Words> {
     assert!(stride.is_multiple_of(8) && active <= stride);
     let tiles = stride / 8;
-    // Only the GPU sumcheck experiment reads the stack from the GPU.
+    // Only the GPU's share of the first sumcheck rounds reads the stack from the GPU.
     #[cfg(target_os = "macos")]
-    let shared = crosslink_metal::sumcheck::plane_share() > 0.0;
+    let shared = crosslink_metal::sumcheck::plane_share(rayon::current_num_threads()) > 0.0;
     #[cfg(not(target_os = "macos"))]
     let shared = false;
     // SAFETY: the three equal disjoint slices of tiles cover the words. Every

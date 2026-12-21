@@ -86,7 +86,7 @@ time of the parent levels for each commitment. `CROSSLINK_STAGE_RUSAGE=1`
 prints wall, user and system time per proving stage, and
 `CROSSLINK_SPANS=1` the time inside each leanVM tracing span.
 
-## The first sumcheck rounds on the GPU: an experiment that did not pay
+## The first sumcheck rounds on the GPU: pays only with few threads
 
 The BLAKE3 call sumcheck's first four rounds take about 160 ms of the
 proof on the CPU: byte histograms of 192-bit gate weights keyed by bits of
@@ -97,10 +97,14 @@ BLAKE3 circuit with one SIMD group per G function column, rotations as
 lane shuffles and the diagonal passes exchanged through threadgroup
 memory, then forms the same 260 sums the x86-64 GFNI path uses, so the
 CPU finishes rounds 0 to 3 from them unchanged. The result is byte for
-byte the reference proof. Set `CROSSLINK_GPU_PLANES=0.4` to let the GPU
-take that share of the planes while the CPU does the rest.
+byte the reference proof: the test `gpu_planes_match_the_cpu_planes` in
+`native-blake3` compares the kernel's 260 raw sums, the unpacked tables and
+the gate pairs of every plane with the CPU's, and `CROSSLINK_GPU_CHECK=1`
+makes a proof compare every plane it assembled with a CPU-only pass.
+By default the GPU takes a share of the planes only when the thread pool
+is small (below); `CROSSLINK_GPU_PLANES` sets any share.
 
-It is off by default because it is slower. Three forms were measured on
+At the full thread count it is slower. Three forms were measured on
 the M4 Max at 1,024 signatures (8,976 planes):
 
 * Threadgroup-memory histograms, four 256-bucket tables of 24 bytes per
@@ -122,5 +126,32 @@ the M4 Max at 1,024 signatures (8,976 planes):
   the busy CPU, and the bit-slice transpose's first-touch cost does not
   shrink with the share.
 
-The committed trace now lives in a page-aligned, GPU-registered buffer for
+With fewer CPU threads the GPU is a second engine, and its share pays.
+Round 0 and the whole proof at 1,024 signatures, every proof byte for byte
+the reference (`RAYON_NUM_THREADS` and `CROSSLINK_POOL_THREADS` set
+together):
+
+| Threads | Share 0 | Best share | Round 0 | Proof |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 764 ms, 5.16 s | 0.7 | 275 ms | 4.76 s |
+| 2 | 373 ms, 2.59 s | 0.7 | 221 ms | 2.51 s |
+| 4 | 221 ms, 1.42 s | 0.5 | 167 ms | 1.38 s |
+| 8 | 130 ms, 0.80 s | none (0.3: 126 ms, 0.80 s) | | |
+| 16 | 91 ms, 0.62 s | none (0.2: 110 ms, 0.65 s) | | |
+
+The default share is therefore 0.7 up to two threads, 0.5 at three or
+four, and none above (`plane_share` in `metal/src/sumcheck.rs`).
+
+Until 21 December 2026 this path produced invalid proofs. The kernel's
+word count `KEY_BITS / 32` was 8 in integer division, not the 9 its
+comment claimed, so the tail's four sums were never accumulated and came
+back zero. The 256 key-word sums were right, so rounds 0 to 2 matched the
+CPU and round 3 diverged, where the tail enters the mixed products, and the
+engine's own verification rejected every such proof. The earlier statement
+here that the proofs were byte for byte the reference was wrong: the
+timings had been read from runs that failed after their stage times
+printed. The test above now covers the raw sums, and every number in the
+table came from a proof compared with the reference.
+
+The committed trace lives in a page-aligned, GPU-registered buffer for
 this path, which also keeps the stack type (`pcs::Words`) uniform.

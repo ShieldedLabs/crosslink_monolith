@@ -1146,7 +1146,7 @@ pub(super) type Strips<'a> = (&'a [[u64; 64]], usize);
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn gpu_plane_count(trace: Option<Strips<'_>>, active: usize, storage: &[Pair]) -> usize {
     // The share comes first: probing the GPU must not start Metal for nothing.
-    let share = crosslink_metal::sumcheck::plane_share();
+    let share = crosslink_metal::sumcheck::plane_share(rayon::current_num_threads());
     if share == 0.0 {
         return 0;
     }
@@ -1186,6 +1186,46 @@ fn gpu_planes(trace: Option<Strips<'_>>, planes: usize, weights: &[F], storage: 
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 fn gpu_planes(_: Option<Strips<'_>>, _: usize, _: &[F], _: &mut [Pair]) -> Option<Vec<PlaneSums>> {
     None
+}
+
+// `CROSSLINK_GPU_CHECK`: every assembled plane and its pairs against a CPU-only pass.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn check_all_planes(
+    read: &(impl Fn(usize, usize) -> u64 + Sync),
+    chunks: usize,
+    active: usize,
+    zero_pad: bool,
+    weights: &[F],
+    columns: &[PlaneSums],
+    packed: &[&[Pair]],
+) {
+    let mut pairs = vec![[0u64; 2]; chunks * CARRY_BITS];
+    let rows: PairRows<'_> = pairs.chunks_exact_mut(CARRY_BITS).map(Some).collect();
+    let cpu = planes_from(read, 0, active, zero_pad, weights, rows);
+    eprintln!("check: {} columns, {} packed rows, {chunks} chunks", columns.len(), packed.len());
+    let mut bad = 0;
+    for (p, (g, c)) in columns.iter().zip(&cpu).enumerate() {
+        let first: Vec<usize> = (0..32).filter(|&b| g.first[b] != c.first[b]).collect();
+        let products = g.products != c.products;
+        let extra = g.extra != c.extra;
+        if !first.is_empty() || products || extra {
+            if bad < 4 {
+                eprintln!("check: plane {p} differs: first sums at {first:?}, products {products}, nibble tables {extra}");
+            }
+            bad += 1;
+        }
+    }
+    let mut bad_rows = 0;
+    for (p, (g, c)) in packed.iter().zip(pairs.chunks_exact(CARRY_BITS)).enumerate() {
+        if *g != c {
+            if bad_rows < 4 {
+                let i = g.iter().zip(c).position(|(a, b)| a != b).unwrap();
+                eprintln!("check: pairs of plane {p} differ first at gate {i}: assembled {:x?} cpu {:x?}", g[i], c[i]);
+            }
+            bad_rows += 1;
+        }
+    }
+    eprintln!("check: {bad} planes with differing sums, {bad_rows} planes with differing pairs");
 }
 
 pub(super) fn prove_inner(
@@ -1283,6 +1323,10 @@ pub(super) fn prove_inner(
             packed[packed.len() - 1]
         };
         packed.resize((1 << call_log) / 64, pad);
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if gpu_count > 0 && std::env::var_os("CROSSLINK_GPU_CHECK").is_some() {
+            check_all_planes(&read, chunks, active, zero_pad, weights, &columns, &packed);
+        }
 
         let packed_rounds = if zero_pad { dense_log } else { call_log };
         for i in 0..packed_rounds {
@@ -1815,6 +1859,138 @@ mod tests {
                         .map(|(j, &w)| w * eval(j, 0) * eval(j, 1))
                         .sum();
                     assert_eq!(actual, expected, "active={active} depth={depth} pair={i}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+mod gpu_tests {
+    use super::*;
+    use crate::circuit::{compress, try_witness};
+    use crosslink_metal::sumcheck::SharedBuffer;
+
+    // The GPU's first rounds give the CPU's plane sums and gate pairs, plane for plane.
+    #[test]
+    fn gpu_planes_match_the_cpu_planes() {
+        const PLANES: usize = 64;
+        const STRIDE: usize = PLANES * 64;
+        let Some(mut trace) = SharedBuffer::zeroed(3 * STRIDE * 64) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        {
+            let (strips, rest) = trace.as_mut_slice().as_chunks_mut::<64>();
+            assert!(rest.is_empty());
+            for i in 0..STRIDE {
+                let mut call = [0u32; 36];
+                for w in call[..24].iter_mut() {
+                    *w = random() as u32;
+                }
+                call[24..28].copy_from_slice(&[7, 0, 64, 27]);
+                let hash = compress(call[..28].try_into().unwrap());
+                call[28..].copy_from_slice(&hash);
+                let row = try_witness(&call).unwrap();
+                for (s, words) in row.as_chunks::<64>().0.iter().take(3).enumerate() {
+                    strips[i + s * STRIDE] = *words;
+                }
+            }
+        }
+        let weights: Vec<F> = (0..CARRY_BITS).map(|_| F::new(random(), random(), random())).collect();
+        let strips = trace.as_slice().as_chunks::<64>().0;
+        let read = |i: usize, j: usize| strips[i + (j / 64) * STRIDE][j % 64];
+
+        let mut gpu_store = SharedBuffer::zeroed(2 * PLANES * CARRY_BITS).unwrap();
+        let gpu_pairs = gpu_store.as_mut_slice().as_chunks_mut::<2>().0;
+
+        // The kernel's 260 raw sums of the first plane against a brute-force sum over its gates.
+        {
+            let limbs: Vec<[u64; 3]> = weights.iter().map(|w| w.to_limbs()).collect();
+            let raw = crosslink_metal::sumcheck::first_rounds(trace.as_slice(), STRIDE, PLANES * 64, &limbs, gpu_pairs)
+                .expect("the GPU takes a shared trace");
+            let mut brute = [F::ZERO; 260];
+            for (gate, &pair) in gpu_pairs[..CARRY_BITS].iter().enumerate() {
+                let (words, mixed) = super::columns::masks(pair);
+                for b in 0..256 {
+                    if (words[b / 64] >> (b % 64)) & 1 == 1 {
+                        brute[b] += weights[gate];
+                    }
+                }
+                for g in 0..4 {
+                    if (mixed >> (16 * g)) & 1 == 1 {
+                        brute[256 + g] += weights[gate];
+                    }
+                }
+            }
+            let bad: Vec<usize> = (0..260).filter(|&b| F::from_limbs(raw[0][b]) != brute[b]).collect();
+            for &b in bad.iter().take(6) {
+                eprintln!("raw sum {b}: gpu {:x?} brute {:x?}", raw[0][b], brute[b].to_limbs());
+            }
+            assert!(bad.is_empty(), "plane 0: raw sums differ at {bad:?}");
+        }
+
+        let gpu = gpu_planes(Some((strips, STRIDE)), PLANES, &weights, gpu_pairs).expect("the GPU takes a shared trace");
+
+        let mut cpu_pairs = vec![[0u64; 2]; PLANES * CARRY_BITS];
+        let rows: PairRows<'_> = cpu_pairs.chunks_exact_mut(CARRY_BITS).map(Some).collect();
+        let cpu = planes_from(&read, 0, STRIDE, true, &weights, rows);
+
+        assert_eq!(gpu.len(), cpu.len());
+        if let Some(i) = gpu_pairs.iter().zip(&cpu_pairs).position(|(g, c)| g != c) {
+            let (plane, gate) = (i / CARRY_BITS, i % CARRY_BITS);
+            let differing = gpu_pairs.iter().zip(&cpu_pairs).filter(|(g, c)| g != c).count();
+            panic!(
+                "gate pairs differ at plane {plane} gate {gate} (adder {}, bit {}): gpu {:x?} cpu {:x?}; {differing} of {} differ",
+                gate / 32,
+                gate % 32,
+                gpu_pairs[i],
+                cpu_pairs[i],
+                gpu_pairs.len()
+            );
+        }
+        for (p, (g, c)) in gpu.iter().zip(&cpu).enumerate() {
+            let bad: Vec<usize> = (0..32).filter(|&b| g.first[b] != c.first[b]).collect();
+            assert!(bad.is_empty(), "plane {p}: first sums differ at {bad:?}");
+            assert_eq!(g.products, c.products, "plane {p}: products differ");
+            let (Some(ge), Some(ce)) = (&g.extra, &c.extra) else {
+                panic!("plane {p}: nibble tables present {} on the GPU, {} on the CPU", g.extra.is_some(), c.extra.is_some())
+            };
+            let bad: Vec<(usize, usize, usize)> = (0..4)
+                .flat_map(|group| (0..5).flat_map(move |entry| (0..9).map(move |k| (group, entry, k))))
+                .filter(|&(group, entry, k)| ge.groups()[group][entry][k] != ce.groups()[group][entry][k])
+                .collect();
+            assert!(bad.is_empty(), "plane {p}: nibble tables differ at (group, entry, term) {bad:?}");
+        }
+
+        // The CPU's planes from a later first plane, as behind the GPU, are the same planes.
+        for active in [STRIDE, STRIDE - 5] {
+            let mut all_pairs = vec![[0u64; 2]; PLANES * CARRY_BITS];
+            let rows: PairRows<'_> = all_pairs.chunks_exact_mut(CARRY_BITS).map(Some).collect();
+            let all = planes_from(&read, 0, active, true, &weights, rows);
+            for first in [1usize, 24, 63] {
+                let mut pairs = vec![[0u64; 2]; (PLANES - first) * CARRY_BITS];
+                let rows: PairRows<'_> = pairs.chunks_exact_mut(CARRY_BITS).map(Some).collect();
+                let part = planes_from(&read, first, active, true, &weights, rows);
+                assert_eq!(part.len(), PLANES - first);
+                for (p, (a, b)) in all[first..].iter().zip(&part).enumerate() {
+                    let bad: Vec<usize> = (0..32).filter(|&i| a.first[i] != b.first[i]).collect();
+                    assert!(bad.is_empty(), "active {active} first {first}: plane {} first sums differ at {bad:?}", first + p);
+                    assert_eq!(a.products, b.products, "active {active} first {first}: plane {} products differ", first + p);
+                }
+                if let Some(i) = pairs.iter().zip(&all_pairs[first * CARRY_BITS..]).position(|(a, b)| a != b) {
+                    panic!(
+                        "active {active} first {first}: gate pairs differ at plane {} gate {}",
+                        first + i / CARRY_BITS,
+                        i % CARRY_BITS
+                    );
                 }
             }
         }
