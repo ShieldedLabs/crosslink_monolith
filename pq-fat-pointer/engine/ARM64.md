@@ -130,9 +130,15 @@ unchanged, and every one is byte for byte the original build's.
   kernel, the other threads waiting: 3 permits made round 0 130 ms, 4 made
   it 114 ms, 6 made it 99 ms and 8 matched the 90 ms of no limit. The
   machine has three units, and BLAKE3-Servil drives them from one thread
-  while the rest hash on NEON; that pays only if the waiting threads
-  prepare the next planes rather than wait, a restructuring of the round
-  worth perhaps 12 to 15 ms.
+  while the rest hash on NEON. The restructuring that follows from it, the
+  rayon workers preparing planes into a queue and a few threads running
+  the kernel back to back, was 87 to 88 ms with 8 kernel threads, 96 with
+  6, 114 with 4 and 155 with 2, and 100 to 105 with 10 to 16 (the threads
+  then crowd the cores): one thread issues `BMOPA` at about a third of a
+  unit's rate, so a unit needs three, and the pipeline's 3 ms gain did not
+  pay for its channels and threads.
+* **Buffers offset modulo 4 KiB** for the kernel's keys, tail and counts,
+  which BLAKE3-Servil found the unit prefers: 88 to 92 ms either way.
 * **The dense row build (round 7) and the NTT on the matrix unit.** Both are
   bit-matrix products too, but with a 128-deep reduction (the rows) or a
   64-deep one (a twiddle multiply), each 32-bit count feeds one output bit,

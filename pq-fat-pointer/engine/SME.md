@@ -87,9 +87,14 @@ about four hundred SME commits, say what to expect of the unit:
   sets the pace": more threads on the units add heat, not throughput. One
   thread holds the SME2 turn and the rest hash on NEON. Here the unit's
   8.2 billion `BMOPA` a second is reached by eight threads alone and falls
-  to about 6.3 billion beside the other cores' preparation; a permit count
-  with idle waiters only loses (above), so the gain is in a turn design
-  where the waiting threads prepare planes for the holders.
+  to about 6.3 billion beside the other cores' preparation. Their turn does
+  not carry over as it stands: one thread issues `BMOPA` at about a third
+  of a unit's rate, so eight kernel threads are needed for three units, and
+  a pipeline of preparing workers feeding eight kernel threads gained 3 ms
+  on the 90 ms round ([ARM64.md](ARM64.md)). The unit's slow state after
+  other work, which they measured at about a quarter, is likely what the
+  in-situ rate shows, but back-to-back kernels from few threads did not
+  recover it here.
 * **Mode switches and drains cost.** They measured about 1 us for a
   NEON-to-SME2 or SME2-to-NEON transition on the M6 and about 0.2 us for
   the unit's slow state after other work between kernels, and replaced
