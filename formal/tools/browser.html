@@ -32,10 +32,18 @@ summary{cursor:pointer;padding:6px 0;overflow-wrap:anywhere;font-weight:550}
 details details{margin-left:16px}
 table{width:100%;border-collapse:collapse;font-size:.9rem;overflow-wrap:anywhere}
 th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #d9e3e7}
+tr.focused{background:#ceeae5}
 .files td:last-child{font-family:monospace;overflow-wrap:anywhere}
 pre{background:#122736;color:#e4f6fa;padding:16px;border-radius:8px;overflow:auto;font-size:.85rem}
 .meta{color:#006866;font-size:.88rem;font-weight:600}
 .intro{font-size:1.13rem}
+.guide{container-type:inline-size}
+.guide p{overflow-wrap:anywhere}
+.guide pre{tab-size:4;line-height:1.55}
+.guide .example{margin:8px 0 16px;background:#eef6f5;border-left:3px solid #20837e;color:#184740;font-size:.88rem}
+.guide .next{display:block;width:fit-content;margin:16px 0;font-weight:600}
+@container (min-width:760px){.illustrated{display:grid;grid-template-columns:1fr 26rem;gap:20px;align-items:start}}
+@container (max-width:420px){.guide .example{padding:10px;font-size:.8rem}}
 var{font:italic 1.08em Georgia,serif;white-space:nowrap}
 var.fin{font:normal 1em sans-serif}
 var sub{font-style:normal}
@@ -294,10 +302,48 @@ function relationships(p) {
   ruleTable(box,r.rerun,true);
   add(box,'pre',r.rerun.map(id=>'python3 -B formal/tools/verify.py --property '+rules.get(id).id+' --strict').join('\n'));
 }
+function explain(guide) {
+  if (!guide) return;
+  const panel = add(article,'section','','guide');
+  add(panel,'h2','How it works');
+  const intro = add(panel,'div','',guide.example ? 'illustrated' : '');
+  const text = add(intro,'div');
+  for (const paragraph of guide.explanation.trim().split(/\n\s*\n/)) prose(add(text,'p'),paragraph);
+  if (guide.example) add(intro,'pre',guide.example.trimEnd(),'example');
+  if (guide.python) {
+    const python = section(panel,'Python pseudocode',true);
+    add(add(python,'pre'),'code',guide.python.trimEnd());
+  }
+  if (guide.operator) {
+    const op = guide.operator;
+    const tla = section(panel,'TLA+ · '+op.title);
+    add(add(tla,'pre'),'code',op.code);
+    if (op.url) links(tla,[{title:'View source on GitHub ↗',url:op.url}]);
+  }
+  if (guide.next) {
+    const next = guide.next;
+    add(panel,'a','Next · '+next.id+' · '+next.title,'next').href = '#'+next.id;
+  }
+}
+function selectedObligation(p) {
+  const id = location.hash.slice(1) || query.value.trim().toUpperCase();
+  const obligations = p.obligations || [];
+  return obligations.find(o=>o.id===id) ||
+    (!location.hash && id && obligations.find(o=>o.explainer && matches(o)));
+}
 function show(p) {
   article.replaceChildren();
   $('main').scrollTop = 0;
   if (!p) return add(article, 'p', 'No matches. Try another search or origin.');
+  const obligation = selectedObligation(p);
+  if (obligation?.explainer) {
+    add(article,'a',p.id+' · '+p.title,'meta').href = '#'+p.id;
+    add(article,'h1',obligation.title);
+    add(article,'small',obligation.id+' · Supporting obligation · '+p.origin);
+    prose(add(article,'p','','intro'),obligation.requirement);
+    explain(obligation.explainer);
+    return;
+  }
   const status = p.human_review ? 'Integrated' : 'Candidate';
   add(article, 'div', [p.id, p.category, status].join('  ·  '), 'meta');
   add(article, 'h1', p.title);
@@ -309,9 +355,30 @@ function show(p) {
   }
   if (p.human_review) evidence(article,p);
   prose(add(article,'p','','intro'),p.requirement);
+  explain(p.explainer);
   if (!p.human_review) {
     add(article, 'small', 'Awaiting integration. Origin identifies the source of the idea. Proof status is separate.');
-    return links(article, p.links);
+    if (p.obligations?.length) {
+      add(article,'h2','Supporting obligations');
+      const table = add(article,'table');
+      const header = add(add(table,'thead'),'tr');
+      for (const title of ['ID','Name','Requirement']) add(header,'th',title);
+      const body = add(table,'tbody');
+      for (const o of p.obligations) {
+        const row = add(body,'tr');
+        if (!o.explainer) row.id = o.id;
+        add(add(row,'td'),'a',o.id).href = '#'+o.id;
+        const title = add(row,'td');
+        if (o.explainer) add(title,'a',o.title).href = '#'+o.id;
+        else title.textContent = o.title;
+        prose(add(row,'td'),o.requirement);
+        if (obligation === o) row.className = 'focused';
+      }
+    }
+    if (p.limitation) prose(add(article,'p'),p.limitation);
+    links(article, p.links);
+    article.querySelector('tr.focused')?.scrollIntoView({block:'nearest'});
+    return;
   }
   if (p.impact) relationships(p);
   add(article, 'h2', 'Assumptions');
@@ -370,8 +437,9 @@ function show(p) {
 function matches(item) {
   const words = item.human_review ? ['integrated'] : [];
   JSON.stringify(item, (key,value)=>{
+    if (key === 'report' || key === 'next') return undefined;
     if (typeof value === 'string' && key !== 'url') words.push(value);
-    return key === 'report' ? undefined : value;
+    return value;
   });
   const text = words.join(' ').toLowerCase();
   return query.value.trim().toLowerCase().split(/\s+/).every(word=>text.includes(word));
@@ -383,14 +451,15 @@ function compareProperties(a, b) {
 }
 function selectedByHash(p) {
   const id = location.hash.slice(1);
-  return p.id === id || p.aliases?.includes(id);
+  return p.id === id || p.aliases?.includes(id) || p.obligations?.some(o=>o.id===id);
 }
 function refresh() {
   graphResize?.disconnect();
   const groups = new Map();
   const term = query.value.trim().toUpperCase();
   const visible = entries.filter(p=>(!origin.value || p.origin===origin.value) && matches(p));
-  const exact = visible.find(p=>p.rule?.id===term || p.id===term);
+  const exact = visible.find(p=>p.rule?.id===term || p.id===term ||
+    p.obligations?.some(o=>o.id===term));
   for (const p of visible) {
     const group = p.category;
     if (!groups.has(group)) groups.set(group, []);
@@ -405,10 +474,12 @@ function refresh() {
   for (const [name, items] of groups) {
     add(nav,'strong',name);
     for (const p of items) {
-      const link = add(nav,'a',p.title);
-      link.href = '#'+p.id;
+      const child = term && selectedObligation(p);
+      const shown = child?.explainer && matches(child) ? child : p;
+      const link = add(nav,'a',shown.title);
+      link.href = '#'+shown.id;
       if (p.human_review) add(link,'span','Integrated','tag');
-      add(link,'small',(p.rule ? p.rule.id+' · ' : '')+p.id+' · '+p.origin);
+      add(link,'small',(p.rule ? p.rule.id+' · ' : '')+shown.id+' · '+p.origin);
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }

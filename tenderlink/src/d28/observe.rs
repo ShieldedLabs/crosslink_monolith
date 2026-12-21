@@ -367,3 +367,55 @@ impl<S: Storage> Engine<S> {
         rounds::record(|| format!("Stable {}", self.round_state()));
     }
 }
+
+// Keep the signing stream separate from consensus choices. A descriptor change
+// may still be buffered, and a signer may return before OWN is written.
+fn signing_context(d: &Descriptor) -> String {
+    format!(
+        "{} {} {} {}:{}",
+        choice::value(Some(d.config)),
+        d.height,
+        d.round,
+        choice::number(d.locked_round),
+        choice::value(d.locked_id)
+    )
+}
+
+// Compare exact signed records without emitting signature bytes.
+fn signed_record(v: &Vote) -> String {
+    format!("{}:{}", choice::vote(ballot(v)), blake3::hash(&v.signature))
+}
+
+pub(super) fn write_error() {
+    network_trace::signing::record(|| "WriteError".into());
+}
+
+pub(super) fn signing_image(event: &str, store: &impl Storage) {
+    let Some(d) = store.descriptor() else { return };
+    network_trace::signing::record(|| {
+        let votes = choice::votes(d.intents[1..].iter().flatten().copied().map(content));
+        let own = [VoteKind::Prevote, VoteKind::Precommit]
+            .into_iter()
+            .filter_map(|k| store.own(k))
+            .filter(|v| v.content.height == d.height && v.content.round == d.round)
+            .map(signed_record)
+            .collect::<Vec<_>>()
+            .join(",");
+        let own = if own.is_empty() { "-" } else { &own };
+        format!("{event} {} {votes} {own}", signing_context(d))
+    });
+}
+
+pub(super) fn signing_call(d: &Descriptor, v: VoteContent) {
+    if v.kind != VoteKind::Enter {
+        network_trace::signing::record(|| {
+            format!("Call {} {}", signing_context(d), choice::vote(content(v)))
+        });
+    }
+}
+
+pub(super) fn signed_vote(event: &str, v: &Vote) {
+    if v.content.kind != VoteKind::Enter {
+        network_trace::signing::record(|| format!("{event} {}", signed_record(v)));
+    }
+}

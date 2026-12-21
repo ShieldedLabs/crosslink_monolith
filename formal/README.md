@@ -18,6 +18,37 @@ starting TLC or building a node.
 python3 -B formal/tools/verify.py --list-rules
 ```
 
+### Signing pilot (P-026 and P-068)
+
+Read [Signing.tla](consensus/spec/Signing.tla) for the five predicates. Run the standalone
+pilot with Cargo, Python and TLC from the repository root.
+
+```sh
+python3 -B formal/consensus/signing/check.py
+```
+
+The [Rust test](../tenderlink/src/d28/tests/signing.rs) covers 84 scenarios. It combines
+prevotes and precommits, block and nil votes, three emission modes and seven restart cases.
+It interrupts before or after signing, restarts after publication, or fails a write of
+the intent or signed vote. Each failed write either keeps the old bytes or installs the
+new bytes. Only the test backend knows which happened. The engine gets the same error.
+
+P-068 requires the failed engine to stop signing and publishing. The test tries to use
+it again, then discards it and reopens storage. If the signed vote survived, the new
+engine must reuse it. If only the intent survived, it may sign that same choice.
+
+P-060 checks the saved intent before signing. P-062 checks the intent and signed record
+before each handoff to `Sink::send`, including restart, periodic and targeted replays.
+P-063 checks the restored choices, signed records and lock. P-026 checks for conflicting
+signatures across the restart. The test also tries to override each recovered intent.
+
+The production probes use `SIGNING_TRACE` with a fresh path. The test adds case markers,
+decodes the installed bytes and records the votes received by the sink. Only marked
+`Signing 3` captures work with `check.py --replay PATH`. Traces use signature digests.
+The pilot covers one key, height, round and roster with simulated atomic storage. It
+excludes physical disk failures, torn writes, rollback, key replacement and network delivery.
+P-026 and P-068 remain candidates outside the standard verification tiers.
+
 ## Browse properties
 
 From the repository root, use Python 3.11+ and Git to export and open a standalone HTML file.
@@ -30,6 +61,13 @@ Omit `--open` to write `formal/reports/index.html` without launching a browser. 
 to include the last local run, `--report path/to/results.json` for a specific run, or
 `--all-reports` for the latest local run of each property. Evidence reflects the exported
 checkout. A different commit, changed inputs or changes during a run mark the result stale.
+
+The exporter joins [properties.toml](properties.toml) and [explainers.toml](explainers.toml)
+by property or obligation ID. To add a guide, create a table such as `[P-026]` with an
+`explanation`. Optional fields are `example`, `python`, `predicate` and `next`. A reference
+such as `Signing predicates#SignOnce` selects an artifact on the parent property and an
+operator to extract from its TLA+ source. Use `next` for the next guide’s ID. Python
+pseudocode is a reading aid. The TLA+ predicate defines the check.
 
 The [public property browser](https://crosslink-consensus-rules.charmingblueberry4096.chatgpt.site)
 mirrors `formal/reports/index.html`. Update and publish both copies together. The Site source
@@ -55,6 +93,10 @@ origin, requirement and optional repository-relative source. Candidates await in
 this workflow even if another project has already checked them. Origin records the basis of the
 idea, not the author of the wording or the strength of the evidence. Each correspondence group
 also records its own origin.
+
+Use `[[candidate.obligations]]` for supporting requirements reviewed with their parent.
+Each has a unique ID, category, title, requirement and optional source. It inherits the
+parent’s origin. Its ID links to the individual row and remains searchable.
 
 Find the integrated `[[property]]` you care about.
 Its `[property.human_review]` section points to the formal statements that define success.

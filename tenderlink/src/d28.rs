@@ -1243,7 +1243,10 @@ impl<S: Storage> Engine<S> {
                 // not merely precede emission of the resulting OWN record.
                 self.checkpoint()?;
                 let v = sink.with_signing_permit(Some(k), || {
-                    Vote::try_sign(self.c(), &self.key, intent)
+                    observe::signing_call(self.d(), intent);
+                    let vote = Vote::try_sign(self.c(), &self.key, intent)?;
+                    observe::signed_vote("Signed", &vote);
+                    Ok(vote)
                 })?;
                 self.store.write_own(k, v)?;
                 self.observe_signed(&v);
@@ -1300,6 +1303,7 @@ impl<S: Storage> Engine<S> {
             let Some(v) = self.own_current(k) else {
                 return Ok(());
             };
+            observe::signed_vote("Publish", v);
             sink.send(
                 target,
                 Frame {
@@ -1377,6 +1381,7 @@ impl<S: Storage> Engine<S> {
             }
         };
         let groups = group;
+        observe::signed_vote("Publish", v);
         sink.send(
             target,
             Frame {

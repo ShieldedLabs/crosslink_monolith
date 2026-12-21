@@ -20,6 +20,7 @@ pub mod fork;
 mod lines;
 pub mod roster;
 pub mod rounds;
+pub mod signing;
 pub mod snapshot;
 pub mod staking;
 pub mod status;

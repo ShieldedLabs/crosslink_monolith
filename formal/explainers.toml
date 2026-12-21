@@ -1,0 +1,146 @@
+# Keys are property or obligation IDs from properties.toml.
+# A predicate refers to an artifact on the parent property and a TLA+ operator.
+[P-026]
+predicate = "Signing predicates#SignOnce"
+next = "P-060"
+explanation = """
+Alice prevotes for block A at height 100, round 3. She can send the vote again, even after
+a restart. If she also signs a prevote for B or nil in that same slot, she has equivocated.
+Two conflicting quorums could then count her stake.
+
+Check one validator key at a time. The height, round and phase identify the slot. A precommit
+or a prevote in a later round belongs to a different slot. Other rules, including the lock
+rules, still govern what Alice may sign there."""
+example = """
+First vote    Height 100 · Round 3 · Prevote A
+
+Second vote in the same slot
+  Prevote A      Same choice
+  Prevote B      Conflict
+  Prevote nil    Conflict
+
+Different slot
+  Precommit B    Check the precommit rules
+  Round 4        Check the lock rules"""
+python = '''
+def sign_once(signed):
+    for a in signed:
+        for b in signed:
+            if (a.height == b.height
+                    and a.round == b.round
+                    and a.phase == b.phase):
+                assert a.value == b.value
+'''
+
+[P-060]
+predicate = "Signing predicates#WriteBeforeSigning"
+next = "P-062"
+explanation = """
+Imagine Alice signs a prevote for A and crashes before saving her choice. On restart she
+could see B first and sign a conflicting prevote. Saving her intention before calling the
+signer closes that gap, even if she crashes before the signature comes back.
+
+Here, saved is the durable checkpoint and current is the state in memory. The checkpoint
+must also contain the current lock, which can constrain Alice’s choices in later rounds."""
+example = """
+Choose A
+   ↓
+Save the intent and current lock
+   ↓
+Call the signer
+   ↓
+Crash before saving the signature
+   ↓
+Recovery still knows Alice chose A"""
+python = '''
+def write_before_signing(saved, current, vote):
+    assert saved.config == current.config
+    assert saved.height == current.height
+    assert saved.round == current.round
+    assert saved.lock == current.lock
+    assert vote.height == saved.height
+    assert vote.round == saved.round
+    assert vote in saved.intents
+'''
+
+[P-062]
+predicate = "Signing predicates#PersistBeforePublication"
+next = "P-063"
+explanation = """
+If Alice crashes immediately after sending her vote, she should be able to resend the
+same signed vote without calling the signer again. P-060 preserves her choice. P-062
+also preserves the signature that went out.
+
+The pilot checks each handoff to the runtime, including replays. It compares a fingerprint
+of the signature with the saved record so the trace can omit the raw signature bytes."""
+example = """
+Save the voting intention       P-060
+   ↓
+Sign the vote
+   ↓
+Save the signed vote            P-062
+   ↓
+Hand it to the runtime
+   ↓
+After restart, reuse the saved vote"""
+python = '''
+def persist_before_publication(saved, vote, fingerprint):
+    assert vote.height == saved.height
+    assert vote.round == saved.round
+    assert vote in saved.intents
+    assert {"vote": vote, "digest": fingerprint} in saved.own
+'''
+
+[P-063]
+predicate = "Signing predicates#RestoreChoices"
+next = "P-068"
+explanation = """
+On restart, Alice must recover exactly the signing state that survived on disk. Compare
+the validator configuration, height, round, lock, voting intentions and signed votes.
+Equality here covers those fields of the checkpoint.
+
+A storage error can arrive after a write has taken effect. The test backend independently
+decodes the stored bytes so the checker can tell which state Alice should recover."""
+example = """
+What survived          What Alice can do
+
+Intent for A only      Finish signing A
+Intent + signed A      Reuse signed A
+
+Both preserve the choice of A."""
+python = '''
+def restore_choices(saved, recovered):
+    assert recovered == saved
+'''
+
+[P-068]
+predicate = "Signing predicates#StopOnWriteError"
+explanation = """
+Alice tries to save a vote for A. The disk reports an error. The old record may still be
+there, or the new one may already have landed. Alice cannot safely infer which one she has.
+
+The failed engine must stop. A new engine can reopen storage and recover the surviving
+state. P-063 checks the contents of that recovery. P-068 checks that no signer call,
+signed vote or publication intervened. The other voting rules still apply afterwards."""
+example = """
+Write fails
+  ├─ Old bytes remain
+  └─ New bytes landed
+
+Either way, stop the engine.
+
+Error → Sign                    Forbidden
+Error → Publish                 Forbidden
+Error → Restore → Sign          Passes P-068
+Error → Restore → Publish       Passes P-068"""
+python = '''
+def stop_on_write_error(events):
+    stopped = False
+    for event in events:
+        if event.kind == "WriteError":
+            stopped = True
+        elif event.kind == "Restore":
+            stopped = False
+        elif event.kind in {"Call", "Signed", "Publish"}:
+            assert not stopped
+'''

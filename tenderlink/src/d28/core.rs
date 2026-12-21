@@ -1033,6 +1033,7 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         self.validate_descriptor()?;
+        observe::signing_image("Restore", &self.store);
         for s in [
             self.d().slot,
             self.d().vc.map(|v| v.proposal),

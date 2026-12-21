@@ -97,6 +97,32 @@ def attach_impact(entries):
     return list(nodes)
 
 
+def attach_explainers(entries, sources, explainers):
+    """Join explanatory text by canonical ID, including nested obligations."""
+    rows = {row["id"]: (row, item) for item in entries.values()
+            for row in [item, *item.get("obligations", [])]}
+    for key, guide in explainers.items():
+        if key not in rows:
+            raise ValueError(f"Unknown explainer ID {key}")
+        if not isinstance(guide, dict) or not guide.get("explanation") or (
+            guide.keys() - {"explanation", "example", "python", "predicate", "next"}
+            or not all(isinstance(v, str) and v.strip() for v in guide.values())
+        ):
+            raise ValueError(f"Invalid explainer for {key}")
+        row, parent = rows[key]
+        row["explainer"] = info = guide.copy()
+        if ref := info.pop("predicate", None):
+            label, _, name = ref.partition("#")
+            path = parent.get("artifacts", {}).get(label)
+            if not path or not name:
+                raise ValueError(f"Invalid predicate for {key}: {ref}")
+            info["operator"] = sources.operator(path, name)
+        if target := info.get("next"):
+            if target not in explainers or target == key:
+                raise ValueError(f"Invalid next explainer for {key}: {target}")
+            info["next"] = dict(id=target, title=rows[target][0]["title"])
+
+
 def catalogue(report=None, all_reports=False):
     head = verify.version("git", "rev-parse", "HEAD")
     sources = Sources(head)
@@ -122,11 +148,25 @@ def catalogue(report=None, all_reports=False):
     for item in db.get("candidate", []):
         if item["id"] in entries:
             raise ValueError(f"Duplicate ID {item['id']}")
-        item["links"] = [sources.link(item["source"])] if "source" in item else []
+        paths = dict.fromkeys(row["source"] for row in [item, *item.get("obligations", [])]
+                              if "source" in row)
+        item["links"] = [sources.link(path) for path in paths]
+        item["links"].extend(sources.link(path, label)
+                             for label, path in item.get("artifacts", {}).items())
         entries[item["id"]] = item
+    ids = set(entries)
     for item in entries.values():
+        for obligation in item.get("obligations", []):
+            if not all(obligation.get(k) for k in ("id", "title", "category", "requirement")):
+                raise ValueError(f"Incomplete obligation under {item['id']}")
+        for key in [*item.get("aliases", []), *(o["id"] for o in item.get("obligations", []))]:
+            if key in ids:
+                raise ValueError(f"Duplicate ID {key}")
+            ids.add(key)
         if not all(item.get(k) for k in ("id", "category", "title", "origin", "requirement")):
             raise ValueError(f"Incomplete entry {item.get('id')}")
+    guides = tomllib.loads((verify.ROOT / "formal/explainers.toml").read_text(encoding="utf-8"))
+    attach_explainers(entries, sources, guides)
     return dict(head=head, entries=list(entries.values()), order=order)
 
 

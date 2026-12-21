@@ -3151,8 +3151,70 @@ id = "P-026"
 category = "Voting"
 title = "Sign once"
 origin = "Tenderlink"
-requirement = "An honest key chooses once per height, round and vote type, including nil."
+requirement = """
+For each height, round and vote type, an honest key may sign at most one choice, including
+nil. After a restart it may sign the same vote again, but it must never sign a conflicting vote."""
 source = "tenderlink/formal/d28.qnt"
+limitation = """
+The Lean proof covers an abstract signer with two vote types. It does not verify Rust,
+round entry votes or proposals. The P-060, P-062 and P-063 pilot checks one signer at a
+fixed height and round with simulated storage. It follows local votes up to the runtime
+handoff. The draft leaves recovery after total loss of records open."""
+
+[candidate.artifacts]
+"Signing predicates" = "formal/consensus/spec/Signing.tla"
+"Crash replay" = "formal/consensus/signing/SigningReplay.tla"
+"Pilot runner" = "formal/consensus/signing/check.py"
+"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
+
+[[candidate.obligations]]
+id = "P-059"
+category = "Durability"
+title = "Exclusive authority"
+requirement = "Only one active signing authority controls a validator key."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate.obligations]]
+id = "P-060"
+category = "Durability"
+title = "Write before signing"
+requirement = "Persist the exact vote choice before invoking the signer."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate.obligations]]
+id = "P-061"
+category = "Durability"
+title = "Batch authorization"
+requirement = "Every vote in a signing batch has durable authorization."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate.obligations]]
+id = "P-062"
+category = "Durability"
+title = "Publication order"
+requirement = "Persist the matching intent and exact signed vote before sending or replaying it."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate.obligations]]
+id = "P-063"
+category = "Durability"
+title = "Crash recovery"
+requirement = "Restore vote choices and locks before signing again."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate.obligations]]
+id = "P-064"
+category = "Durability"
+title = "Retirement"
+requirement = "A signer cannot sign again for retired heights or rounds."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
+
+[[candidate.obligations]]
+id = "P-065"
+category = "Durability"
+title = "Rollback protection"
+requirement = "Old snapshots cannot restore retired signing rights."
+source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
 
 [[candidate]]
 id = "P-032"
@@ -3267,62 +3329,6 @@ requirement = "Recheck progress after processing received votes before advancing
 source = "tenderlink/formal/RX_TIMEOUT.md"
 
 [[candidate]]
-id = "P-059"
-category = "Durability"
-title = "Exclusive authority"
-origin = "Tenderlink"
-requirement = "Only one active signing authority controls a validator key."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-060"
-category = "Durability"
-title = "Write before signing"
-origin = "Tenderlink"
-requirement = "Persist the exact vote choice before invoking the signer."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-061"
-category = "Durability"
-title = "Batch authorization"
-origin = "Tenderlink"
-requirement = "Every vote in a signing batch has durable authorization."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-062"
-category = "Durability"
-title = "Publication order"
-origin = "Tenderlink"
-requirement = "Publish only signatures matching durable authorization."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-063"
-category = "Durability"
-title = "Crash recovery"
-origin = "Tenderlink"
-requirement = "Restore vote choices and locks before signing again."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-064"
-category = "Durability"
-title = "Retirement"
-origin = "Tenderlink"
-requirement = "A signer cannot sign again for retired heights or rounds."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
-id = "P-065"
-category = "Durability"
-title = "Rollback protection"
-origin = "Tenderlink"
-requirement = "Old snapshots cannot restore retired signing rights."
-source = "tenderlink/formal/DURABILITY_UNBOUNDED.md"
-
-[[candidate]]
 id = "P-066"
 category = "Durability"
 title = "Atomic checkpoint"
@@ -3343,8 +3349,19 @@ id = "P-068"
 category = "Durability"
 title = "Terminal errors"
 origin = "Tenderlink"
-requirement = "Uncertain writes halt further signing and publication."
+requirement = """
+After a write error, the engine must stop signing and publishing, even if the write took
+effect. Only a new engine that reopens storage and recovers its contents may resume."""
 source = "tenderlink/formal/STORAGE_LAYOUT.md"
+limitation = """
+The P-026 pilot tests failed writes of the vote intent and signed vote with simulated
+atomic storage at one height and round. It checks local prevotes and precommits."""
+
+[candidate.artifacts]
+"Signing predicates" = "formal/consensus/spec/Signing.tla"
+"Crash replay" = "formal/consensus/signing/SigningReplay.tla"
+"Pilot runner" = "formal/consensus/signing/check.py"
+"Rust crash tests" = "tenderlink/src/d28/tests/signing.rs"
 
 [[candidate]]
 id = "P-069"

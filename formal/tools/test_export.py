@@ -33,6 +33,37 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("====", statement["code"])
         self.assertIn("WeightedPacketJump", export.render(data))
 
+    def test_signing_obligations(self):
+        entries = {p["id"]: p for p in export.catalogue()["entries"]}
+        signer = entries["P-026"]
+        self.assertNotIn("human_review", signer)
+        ids = [o["id"] for o in signer["obligations"]]
+        self.assertEqual(ids, [f"P-{i:03}" for i in range(59, 66)])
+        self.assertTrue(entries.keys().isdisjoint(ids))
+        self.assertEqual([s["title"] for s in signer["links"]],
+                         ["d28.qnt", "DURABILITY_UNBOUNDED.md", *signer["artifacts"]])
+
+    def test_explainers(self):
+        entries = export.catalogue()["entries"]
+        rows = {row["id"]: row for item in entries for row in [item, *item.get("obligations", [])]}
+        expected = {"P-026": "SignOnce", "P-060": "WriteBeforeSigning",
+                    "P-062": "PersistBeforePublication", "P-063": "RestoreChoices",
+                    "P-068": "StopOnWriteError"}
+        for key, name in expected.items():
+            info = rows[key]["explainer"]
+            self.assertTrue(info["operator"]["code"].startswith(name + "("))
+            compile(info["python"], key, "exec")
+        self.assertEqual(rows["P-063"]["explainer"]["next"]["id"], "P-068")
+
+    def test_explainer_validation(self):
+        entries = {"P": {"id": "P"}}
+        for guides in ({"unknown": {"explanation": "Example"}},
+                       {"P": {"explanation": "Example", "next": "missing"}},
+                       {"P": {"explanation": "Example", "predicate": "missing#Test"}},
+                       {"P": {"explanation": "Example", "pyhton": "typo"}}):
+            with self.assertRaises(ValueError):
+                export.attach_explainers(entries, None, guides)
+
     def test_rule_hierarchy(self):
         data = export.catalogue()
         rules = {p["impact"]["id"]: p["impact"] for p in data["entries"] if "impact" in p}
