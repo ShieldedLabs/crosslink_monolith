@@ -50,8 +50,8 @@ block that contained its TFC would contain headers of blocks that contain it in 
 cannot hold the signatures that decided it, since they are signatures over the TFC. The fat pointer
 therefore sits in the block, beside the hash of the TFC it proves.
 
-The fat pointer travels with the block, outside its header, which stays a Zcash header. Three
-details keep the change small for the rest of the network:
+The fat pointer travels with the block, beside its header, which is a Zcash header. Three details
+keep the change small for the rest of the network:
 
 - The block hash is the hash of the header, as in Zcash. One proof of work has one block hash,
   whatever fat pointer accompanies it, and the block a child names as its parent, and the block a
