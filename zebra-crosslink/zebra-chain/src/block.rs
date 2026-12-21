@@ -25,6 +25,7 @@ mod header;
 mod height;
 mod serialize;
 
+pub mod fat_pointer_history;
 pub mod genesis;
 pub mod merkle;
 
@@ -61,6 +62,9 @@ pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, FatPoin
 pub struct Block {
     /// The block header, containing block metadata.
     pub header: Arc<Header>,
+    /// The TFC citation carried after the header, before the transaction count.
+    /// Logical block versions below 5 have an implicit null citation.
+    pub fat_pointer_to_tfc: FatPointerToTFC,
     /// The block transactions.
     pub transactions: Vec<Arc<Transaction>>,
 }

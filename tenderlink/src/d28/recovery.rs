@@ -80,6 +80,7 @@ impl<S: Storage> Engine<S> {
             // even when both proposals happen to have identical bytes.
             if !d.proposal_published
                 && (self.slot_referenced(i.slot)
+                    || self.store.header(i.slot).is_some()
                     || self.store.body(i.slot).len() > self.c().max_body
                     || self.c().body_id(self.store.body(i.slot)) != p.id)
             {

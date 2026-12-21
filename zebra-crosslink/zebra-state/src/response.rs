@@ -439,7 +439,12 @@ pub enum ReadResponse {
     CrosslinkAggregatedStakes(Option<Vec<(zcash_primitives::bft::PubKeyID, u64)>>),
 
     /// Response to [`ReadRequest::CrosslinkFatPointerToBftChainTip`].
-    CrosslinkFatPointerToBftChainTip(zcash_primitives::bft::FatPointerToTFC),
+    CrosslinkFatPointerToBftChainTip {
+        /// The pointer carried outside the header.
+        pointer: zcash_primitives::bft::FatPointerToTFC,
+        /// The root after including the citation, from the history upgrade.
+        history_root: Option<[u8; 32]>,
+    },
 
     /// Response to [`ReadRequest::CrosslinkChainPrefix`], or why the prefix could not be read.
     CrosslinkChainPrefix(Result<std::sync::Arc<crate::service::chain_prefix::ChainPrefix>, String>),
@@ -797,7 +802,7 @@ impl TryFrom<ReadResponse> for Response {
             | ReadResponse::IsTransparentOutputSpent(_)
             | ReadResponse::CrosslinkIsAncestor(_)
             | ReadResponse::CrosslinkAggregatedStakes(_)
-            | ReadResponse::CrosslinkFatPointerToBftChainTip(_)
+            | ReadResponse::CrosslinkFatPointerToBftChainTip { .. }
             | ReadResponse::CrosslinkChainPrefix(_)
             | ReadResponse::CrosslinkRoster(_)
             | ReadResponse::CrosslinkRosterWithAddresses(_)

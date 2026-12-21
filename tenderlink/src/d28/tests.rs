@@ -166,6 +166,9 @@ mod barrier_errors {
         fn write_header(&mut self, slot: usize, header: Header) -> Result<()> {
             self.inner.write_header(slot, header)
         }
+        fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {
+            self.inner.publish_proposal(d, header)
+        }
         fn region_header(&self, region: usize) -> Option<RegionHeader> {
             self.inner.region_header(region)
         }
@@ -2429,7 +2432,7 @@ mod folded_validity {
     }
 
     #[test]
-    fn a_lost_check_lapses_to_no_within_two_ticks() {
+    fn an_unanswered_check_waits_past_two_ticks_until_rule_6() {
         let c = config([1; 4]);
         let (mut e, mut o) = engine(&c, 1, 4, 0);
         let h = header(&c, 0, None, b"lost");
@@ -2437,10 +2440,10 @@ mod folded_validity {
         e.receive(proposal_frame(&h, b"lost"), None, &mut o).unwrap();
         e.elapse(9, &mut o).unwrap(); // first tick
         assert!(e.own_current(VoteKind::Prevote).is_none());
-        e.elapse(10, &mut o).unwrap(); // second tick: lapsed, "no"
-        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
-        // The late answer still counts for lines 36/49.
+        e.elapse(10, &mut o).unwrap(); // second tick leaves the check pending
+        assert!(e.own_current(VoteKind::Prevote).is_none());
         e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, Some(h.content.id));
         assert_eq!(e.d().statuses[e.d().slot.unwrap().index], Status::Valid);
     }
 

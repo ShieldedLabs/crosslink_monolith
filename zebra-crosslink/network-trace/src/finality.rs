@@ -12,6 +12,8 @@ pub enum Event<H> {
     Boot,
     Commit(H, H, Option<H>, Locations),
     Decision,
+    /// After Boot, a missing snapshot became available for this stored TFC.
+    Replay(H),
     /// Snapshot considered by the host and snapshot in its actual response.
     Proposal(Option<H>, Option<H>),
     Need(H),
@@ -27,8 +29,11 @@ pub struct State<H> {
     pub bonds: Locations,
     pub queued: bool,
     pub dropped: bool,
+    pub suspended: bool,
     pub task: bool,
     pub record: Option<H>,
+    /// TFC identity of the first unresolved decision during recovery.
+    pub pending: Option<H>,
 }
 
 /// A single append stream orders the writer and the Tenderlink runtime. Restore
@@ -56,9 +61,19 @@ pub enum Output {
 /// Record successful local signatures, the last boundary before transport
 /// ownership, and the moment the node closes both paths.
 pub fn record_output(event: Output) {
+    append(format_args!("Output {event:?}"));
+}
+
+/// An error can leave the record either present or absent. Observe it separately
+/// in the writer's state and during recovery.
+pub fn record_stop_write_failure(hash: impl Display) {
+    append(format_args!("StopWriteFailed {hash}"));
+}
+
+fn append(row: std::fmt::Arguments<'_>) {
     if let Ok(Some(file)) = &*CAPTURE {
-        if let Err(error) = writeln!(file.lock().unwrap(), "Output {event:?}") {
-            tracing::error!(%error, "cannot record BFT output");
+        if let Err(error) = writeln!(file.lock().unwrap(), "{row}") {
+            tracing::error!(%error, "cannot record BFT event");
         }
     }
 }
@@ -80,7 +95,8 @@ impl FinalityTrace {
         let Some(file) = CAPTURE.as_ref().map_err(io::Error::other)? else {
             return Ok(None);
         };
-        writeln!(file.lock().unwrap(), "BftFinality 2 {limit} {sigma}")?;
+        // Version 4 opens the lifetime before the runner can emit any output.
+        writeln!(file.lock().unwrap(), "BftFinality 4 {limit} {sigma}")?;
         Ok(Some(Self(file)))
     }
 
@@ -96,6 +112,7 @@ impl FinalityTrace {
                 )
             }
             Event::Decision => "Decision".to_owned(),
+            Event::Replay(tfc) => format!("Replay {tfc}"),
             Event::Proposal(candidate, offered) => {
                 format!("Proposal {} {}", hash(candidate), hash(offered))
             }
@@ -103,7 +120,7 @@ impl FinalityTrace {
             Event::Conflict(id) => format!("Conflict {id}"),
         };
         let row = format!(
-            "{input} | {} {} {} {} {} {} {} {} {} {}\n",
+            "{input} | {} {} {} {} {} {} {} {} {} {} {} {}\n",
             state.best,
             hash(state.fin),
             hash(state.snapshot),
@@ -112,8 +129,10 @@ impl FinalityTrace {
             locations(state.bonds),
             state.queued,
             state.dropped,
+            state.suspended,
             state.task,
-            hash(state.record)
+            hash(state.record),
+            hash(state.pending)
         );
         self.0.lock().unwrap().write_all(row.as_bytes())
     }

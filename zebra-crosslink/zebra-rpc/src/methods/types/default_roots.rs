@@ -55,7 +55,8 @@ pub struct DefaultRoots {
     pub(crate) block_commitments_hash: ChainHistoryBlockTxAuthCommitmentHash,
 
     /// The value in ZIP 244's terminator slot, in display order: the fat pointer's digest from
-    /// `FeaturenetUpgrade2` until `FeaturenetUpgrade5`, else zero. Pools recomputing the
+    /// `FeaturenetUpgrade2` until `FeaturenetUpgrade5`, then zero until the history upgrade, then the
+    /// Crosslink extension digest. Pools recomputing the
     /// commitment need it.
     #[serde(rename = "fatpointerdigest")]
     #[serde(with = "hex")]
@@ -68,6 +69,11 @@ pub struct DefaultRoots {
     #[serde(rename = "fatpointercommitment", default, skip_serializing_if = "Option::is_none")]
     #[new(default)]
     pub(crate) fat_pointer_commitment: Option<String>,
+
+    /// The branch-local root including the proposed citation, in display order.
+    #[serde(rename = "fatpointerhistoryroot", default, skip_serializing_if = "Option::is_none")]
+    #[new(default)]
+    pub(crate) fat_pointer_history_root: Option<String>,
 }
 
 impl DefaultRoots {
@@ -79,7 +85,8 @@ impl DefaultRoots {
         chain_history_root: Option<ChainHistoryMmrRootHash>,
         mempool_txs: &[VerifiedUnminedTx],
         fat_pointer: &FatPointerToTFC,
-    ) -> Self {
+        history_root: Option<[u8; 32]>,
+    ) -> Result<Self, block::CommitmentError> {
         let chain_history_root = chain_history_root
             .or_else(|| {
                 (NetworkUpgrade::Heartwood.activation_height(net) == Some(height))
@@ -101,13 +108,15 @@ impl DefaultRoots {
             .collect();
 
         let uses_bft_info = block::uses_bft_info_commitment(net, height, fat_pointer);
-        let fat_pointer_digest = if uses_bft_info {
+        let fat_pointer_digest = if let Some(root) = history_root {
+            block::fat_pointer_history::crosslink(&root)
+        } else if uses_bft_info {
             [0; 32]
         } else {
             block::fat_pointer_digest_at(net, height, fat_pointer)
         };
 
-        Self {
+        Ok(Self {
             merkle_root: iter::once(coinbase.hash)
                 .chain(mempool_txs.iter().map(|tx| tx.transaction.id.mined_id()))
                 .collect(),
@@ -133,7 +142,8 @@ impl DefaultRoots {
                     &chain_history_root,
                     &auth_data_root,
                     fat_pointer,
-                )
+                    history_root,
+                )?
             },
             fat_pointer_digest: {
                 let mut display_order = fat_pointer_digest;
@@ -145,6 +155,10 @@ impl DefaultRoots {
                 display_order.reverse();
                 hex::encode(display_order)
             }),
-        }
+            fat_pointer_history_root: history_root.map(|mut root| {
+                root.reverse();
+                hex::encode(root)
+            }),
+        })
     }
 }

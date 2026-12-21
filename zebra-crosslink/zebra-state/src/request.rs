@@ -8,7 +8,7 @@ use std::{
 };
 
 use tower::{BoxError, Service, ServiceExt};
-use zcash_primitives::bft::{BlockHeight64, BondKey, PubKeyID};
+use zcash_primitives::bft::{BondKey, PubKeyID};
 use zebra_chain::{
     amount::{DeferredPoolBalanceChange, NegativeAllowed},
     block::{self, Block, HeightDiff},
@@ -342,6 +342,9 @@ pub struct ContextuallyVerifiedBlock {
 
     /// Whether this block pays PoS issuance; see [`SemanticallyVerifiedBlock::pos_payout`].
     pub(crate) pos_payout: bool,
+
+    /// This block's own PoW certificate frontier. Forks share the immutable prefix.
+    pub(crate) pointer_history: Option<Arc<block::fat_pointer_history::History>>,
 }
 
 /// Wraps note commitment trees and the history tree together.
@@ -353,6 +356,8 @@ pub struct Treestate {
     pub note_commitment_trees: NoteCommitmentTrees,
     /// History tree.
     pub history_tree: Arc<HistoryTree>,
+    /// PoW certificate history after this block, if the upgrade is active.
+    pub(crate) pointer_history: Option<Arc<block::fat_pointer_history::History>>,
 }
 
 impl Treestate {
@@ -360,10 +365,12 @@ impl Treestate {
     pub(crate) fn new(
         note_commitment_trees: NoteCommitmentTrees,
         history_tree: Arc<HistoryTree>,
+        pointer_history: Option<Arc<block::fat_pointer_history::History>>,
     ) -> Self {
         Self {
             note_commitment_trees,
             history_tree,
+            pointer_history,
         }
     }
 }
@@ -594,6 +601,7 @@ impl ContextuallyVerifiedBlock {
                 deferred_pool_balance_change,
             )?,
             pos_payout,
+            pointer_history: None,
         })
     }
 }
@@ -1537,11 +1545,9 @@ pub enum ReadRequest {
     /// bond state, so this covers committed blocks only.
     CrosslinkAggregatedStakes(block::Hash),
 
-    /// The fat pointer a block template at this PoW height should carry, extending this node.s
-    /// best tip: the newest decided bft-block the height may cite under the depth rule (before
-    /// FeaturenetUpgrade5) and `do_not_include_until_bc_height`, whose snapshot lies on the best
-    /// chain; else the parent.s own pointer (the miner's duty under Determinability in the Trailing Finality ZIP).
-    CrosslinkFatPointerToBftChainTip(BlockHeight64),
+    /// Resolve the citation and its root against the exact parent selected by
+    /// the miner. None requests only the newest suitable pointer for display.
+    CrosslinkFatPointerToBftChainTip(Option<(block::Height, block::Hash)>),
 
     /// The best chain from genesis to this height (the best tip if `None`), with the decided BFT
     /// chain, for writing out as a chain prefix. Reads every block in the range, so it is for

@@ -35,6 +35,7 @@ const VERIFY_TIMEOUT_SECONDS: u64 = 10;
 /// The generated block should fail validation.
 pub fn block_no_transactions() -> Block {
     Block {
+        fat_pointer_to_tfc: zebra_chain::block::FatPointerToTFC::null(),
         header: zebra_test::vectors::DUMMY_HEADER[..]
             .zcash_deserialize_into()
             .unwrap(),

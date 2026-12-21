@@ -19,7 +19,7 @@ def tla(value):
         return str(value).upper()
     if isinstance(value, int) and 0 <= value < 2**31:
         return str(value)
-    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_:-]+", value):
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_:?-]+", value):
         return f'"{value}"'
     if isinstance(value, (tuple, list)):
         return "<<" + ", ".join(map(tla, value)) + ">>"

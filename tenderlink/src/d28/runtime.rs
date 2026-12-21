@@ -340,6 +340,7 @@ pub struct Participation(Arc<std::sync::Mutex<OutputState>>);
 #[derive(Default)]
 struct OutputState {
     stopped: bool,
+    suspended: bool,
     proposals_paused: bool,
 }
 
@@ -348,6 +349,7 @@ impl Participation {
         let mut state = self.0.lock().unwrap();
         if !state.stopped {
             state.stopped = true;
+            state.suspended = false;
             record_output(Output::Stop);
         }
     }
@@ -357,18 +359,37 @@ impl Participation {
         self.0.lock().unwrap().stopped = true;
     }
 
+    /// Hold every signature and transport handoff while the host restores an
+    /// unresolved certified decision. This is reversible after that exact
+    /// decision is durably stored; a B4 stop is not.
+    pub fn suspend(&self) {
+        let mut state = self.0.lock().unwrap();
+        if !state.stopped {
+            state.suspended = true;
+        }
+    }
+
+    pub fn resume(&self) {
+        self.0.lock().unwrap().suspended = false;
+    }
+
+    pub fn suspended(&self) -> bool {
+        self.0.lock().unwrap().suspended
+    }
+
     /// Pausing proposal signatures leaves voting and transport running.
     pub fn pause_proposals(&self, pause: bool) {
         self.0.lock().unwrap().proposals_paused = pause;
     }
 
     pub fn proposals_paused(&self) -> bool {
-        self.0.lock().unwrap().proposals_paused
+        let state = self.0.lock().unwrap();
+        state.proposals_paused || state.suspended
     }
 
     fn permit(&self) -> super::Result<std::sync::MutexGuard<'_, OutputState>> {
         let guard = self.0.lock().map_err(|_| Error::Inactive)?;
-        if guard.stopped {
+        if guard.stopped || guard.suspended {
             return Err(Error::Inactive);
         }
         Ok(guard)
@@ -718,12 +739,32 @@ impl Asker {
         Some((asked, answer))
     }
 }
+/// The worker has one slot. Rotate roles, not tags, because a round change
+/// can replace one tag while another has been continuously ready.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ValidationRole {
+    #[default]
+    Own,
+    Current,
+    Pending,
+}
+impl ValidationRole {
+    fn next(self) -> Self {
+        match self {
+            Self::Own => Self::Current,
+            Self::Current => Self::Pending,
+            Self::Pending => Self::Own,
+        }
+    }
+}
+
 #[derive(Default)]
 struct HostWork {
     acquisition: Option<Acquisition>,
     acquire_after: u64,
     validations: Vec<Validation>,
     asker: Asker,
+    first_validation: ValidationRole,
     decision: Option<Work<HostTip>>,
     decision_height: Option<u64>,
     peers: Option<Work<()>>,
@@ -737,14 +778,48 @@ impl HostWork {
         self.acquisition = None;
         self.acquire_after = 0;
         self.validations.clear();
+        self.first_validation = ValidationRole::default();
         self.decision = None;
         self.decision_height = None;
         self.peers = None;
     }
-    /// Request the check of this node's own proposal once the host has it.
-    fn ask_own(&mut self, host: &HostCallbacks) -> io::Result<()> {
-        if let Some(Acquisition { tag, body: Some(body), .. }) = &self.acquisition {
-            self.asker.ask(host, Asked::Own(*tag), body)?;
+    /// Advance only on admission. An unanswered check, including a retired
+    /// generation's, owns the slot until its answer has been polled.
+    fn schedule_validation(
+        &mut self,
+        host: &HostCallbacks,
+        current: Option<BodyTag>,
+        pending: Option<BodyTag>,
+    ) -> io::Result<()> {
+        if self.asker.asked.is_some() {
+            return Ok(());
+        }
+        let mut role = self.first_validation;
+        loop {
+            let accepted = if role == ValidationRole::Own {
+                match &self.acquisition {
+                    Some(Acquisition { tag, body: Some(body), .. }) =>
+                        self.asker.ask(host, Asked::Own(*tag), body)?,
+                    _ => false,
+                }
+            } else {
+                let tag = if role == ValidationRole::Current { current } else { pending };
+                if let Some(v) = self.validations.iter_mut().find(|v| v.ready && Some(v.tag) == tag) {
+                    let submitted = self.asker.ask(host, Asked::Body(v.tag), &v.value)?;
+                    v.ready = !submitted;
+                    submitted
+                } else {
+                    false
+                }
+            };
+            if accepted {
+                self.first_validation = role.next();
+                break;
+            }
+            role = role.next();
+            if role == self.first_validation {
+                break;
+            }
         }
         Ok(())
     }
@@ -793,24 +868,18 @@ impl HostWork {
                 });
             }
         }
-        // One validity request is out at a time. The round's proposal goes
-        // first, this node's own and then the received slot, since its prevote
-        // waits on the answer; the pending decision comes after. A body not
-        // asked now stays "no" and is asked once the request ahead answers.
-        self.ask_own(host)?;
+        // Collect both roles and coalesce retries *before* submission. The
+        // same retained generation can serve both roles.
         let d = engine.view().expect("initialized");
-        let refs = [d.slot, d.pending.map(|p| p.proposal)];
-        let tags: Vec<_> = refs
-            .into_iter()
-            .flatten()
-            .filter(|s| d.statuses[s.index] != Status::Valid)
-            .map(|s| (engine.body_tag(s), s))
-            .collect();
+        let tags = [d.slot, d.pending.map(|p| p.proposal)].map(|slot| {
+            slot.filter(|s| d.statuses[s.index] != Status::Valid)
+                .map(|s| (engine.body_tag(s), s))
+        });
         self.validations
-            .retain(|v| tags.iter().any(|(tag, _)| *tag == v.tag));
-        for (tag, slot) in tags {
-            let index = if let Some(i) = self.validations.iter().position(|v| v.tag == tag) {
-                i
+            .retain(|v| tags.iter().flatten().any(|(tag, _)| *tag == v.tag));
+        for (tag, slot) in tags.into_iter().flatten() {
+            if let Some(v) = self.validations.iter_mut().find(|v| v.tag == tag) {
+                v.ready |= events.retries.contains(&Some(tag));
             } else {
                 self.validations.push(Validation {
                     tag,
@@ -818,17 +887,11 @@ impl HostWork {
                     reason: TMStatusReason::None,
                     ready: true,
                 });
-                self.validations.len() - 1
-            };
-            let validation = &mut self.validations[index];
-            if events.retries.contains(&Some(tag)) {
-                validation.ready = true;
-            }
-            if validation.ready && self.asker.ask(host, Asked::Body(tag), &validation.value)? {
-                validation.ready = false;
             }
         }
         events.retries = [None; 2];
+        let [current, pending] = tags.map(|entry| entry.map(|(tag, _)| tag));
+        self.schedule_validation(host, current, pending)?;
         if d.step == Step::Decided && self.decision_height != Some(d.height) {
             let pending = d.pending.ok_or_else(|| core_error(Error::Corrupt))?;
             let proposal = engine.proposal(pending.proposal);
@@ -877,7 +940,8 @@ impl HostWork {
                         }
                     }
                 }
-                self.ask_own(host)?;
+                // The following schedule pass arbitrates the freed worker
+                // among own, current and pending checks.
                 let metrics = config.metrics.as_ref().map(|m| &m.host_validate_completed);
                 if let Some((asked, (status, reason))) = self.asker.poll(cx, metrics) {
                     if let Some(tip) = completion_tip(engine, config, host)? {
@@ -2459,6 +2523,7 @@ mod tests {
             version: 1,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
+            fat_pointer_history_root: [0; 32],
             headers: vec![],
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),
@@ -3415,6 +3480,24 @@ mod tests {
     }
 
     #[test]
+    fn b4_stop_pending_decision_suspends_output_until_host_resolves_it() {
+        let (config, _) = fixture();
+        let events = Events::new(&config, VotesFor::default());
+        config.participation.suspend();
+        assert!(config.participation.suspended());
+        assert!(config.participation.proposals_paused());
+        assert_eq!(events.with_signing_permit(Some(VoteKind::Prevote), || Ok(())), Err(Error::Inactive));
+        config.participation.resume();
+        assert!(!config.participation.suspended());
+        assert!(events.with_signing_permit(Some(VoteKind::Prevote), || Ok(())).is_ok());
+        config.participation.suspend();
+        config.participation.stop();
+        config.participation.resume();
+        assert!(!config.participation.suspended());
+        assert_eq!(events.with_signing_permit(None, || Ok(())), Err(Error::Inactive));
+    }
+
+    #[test]
     fn b4_stop_blocks_a_vote_already_queued_for_transport() {
         let (config, key, mut engine, mut events, mut network) = metrics_fixture();
         for (index, peer) in network.peers.iter_mut().enumerate() {
@@ -3752,6 +3835,36 @@ mod tests {
         rt.block_on(work.poll(&mut engine, &mut events, deadline, &config, &host)).unwrap();
         assert!(work.asker.asked.is_none());
         assert_eq!(engine.own_current(VoteKind::Prevote).unwrap().content.id, None);
+    }
+
+    #[test]
+    fn validation_rotates_across_roles_despite_replacement_and_retries() {
+        let (host, release, calls) = blocked_validator();
+        let mut work = HostWork::default();
+        let pending = BodyTag { height: 1, header: [7; 32], generation: 1 };
+        for i in 0..9 {
+            // Both competing tags change between admissions. The pending
+            // generation stays due, even if every current retry is ready.
+            let own = ProposalTag { height: 1, round: i };
+            let current = BodyTag { height: 1, header: [3; 32], generation: i + 2 };
+            work.acquisition = Some(Acquisition {
+                tag: own, work: None, body: Some(Arc::new(BlockValue(vec![0]))),
+            });
+            work.validations = [current, pending].map(|tag| Validation {
+                tag, value: Arc::new(BlockValue(vec![1])), reason: TMStatusReason::None, ready: true,
+            }).into();
+            let expected = [Asked::Own(own), Asked::Body(current), Asked::Body(pending)][i as usize % 3];
+            work.schedule_validation(&host, Some(current), Some(pending)).unwrap();
+            assert_eq!(work.asker.asked.unwrap().0, expected);
+            let next = work.first_validation;
+            work.schedule_validation(&host, Some(current), Some(pending)).unwrap();
+            assert_eq!(work.first_validation, next, "busy polls cannot consume a turn");
+            release.send(()).unwrap();
+            await_validator(&work);
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert_eq!(work.asker.poll(&mut cx, None).unwrap().0, expected);
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 9);
     }
 
     #[test]

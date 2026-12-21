@@ -144,32 +144,41 @@ correct non-equivocating signing/recovery.
 Validity has two answers (issue #521), not the source's trimodal validity. T
 (yes) latches for a body generation. F (no) covers every reason the host cannot
 say yes, including an input it does not have yet, such as the PoW block a
-proposal points at. F does not latch: the body is asked again once per rho tick
-while it is retained, and a later T is used by 36, 49 and the decision path.
-While the first check is outstanding, the volatile mark Engine::asking
-suppresses an immediate nil based on the stored F. A restart drops the mark.
-It lapses at the second periodic tick after installation. In the propose step,
-either the propose or prevote deadline forces nil even with the mark set.
+proposal points at. While the body is retained, a rho tick makes its check
+eligible for retry. Repeated ticks coalesce while the worker is busy. A later
+T is used by 36, 49 and the decision path. The volatile mark Engine::asking
+suppresses an immediate nil based on the stored F until the first answer,
+retirement or restart. In the propose step, either the propose or prevote
+deadline forces nil even with the mark set.
 A T answer must be processed strictly before both applicable deadlines to
 enable a value prevote, subject to the lock and voting rules. An answer after
 expiry can still enable 36/49 or decision, never a second prevote.
-A missing block gives F(NeedsBlock). A validator that has gone gives F. Host checks run on one validator thread connected by a one-slot
-channel, so at most one check is outstanding; the round's body goes before the
-pending decision's. A body that finds the channel busy is not asked yet and
-stays F and is asked once the channel frees. A deadline does not cancel
-the host call or release the channel.
+A missing block gives F(NeedsBlock). The runtime admits one check at a time.
+It rotates among its own candidate, the current proposal and the pending
+decision, skipping roles with no work due. Shared body generations use one
+answer. A voting deadline neither cancels the check nor frees the worker.
+
+Within a height, each admission moves the cursor past the role served.
+While a role stays ready, at most two other admissions can precede it.
+Changing a competing proposal or ticking its retry cannot move the cursor.
+There can also be one earlier call still in flight, even from an old height.
+Thus, if the host returns and the runtime keeps polling and scheduling, a
+continuously ready check eventually receives service. If D bounds a call
+through consumption of its answer, and P bounds each wait for the next
+scheduling pass with a free worker, 4D + 3P suffices from readiness through
+the answer, including that earlier call. This is a conditional upper bound.
+It excludes acquisition, time to become ready and the host's ability to
+give a positive answer. A bound on admission count alone gives no clock bound.
 
 * STRONG M9c (re-asked): after acquisition at t, if a correct holder already
   has T, the copy's latest answer is T by max(t,s)+d. Here s replaces the
   source's stabilization time T*, and d includes the in-flight check, the rho
   re-ask pacing and host latency.
-* M9e (first answer; new, see below): after s, the check started at the
-  install of a copy of a body that is T at a correct holder answers T within
-  d0 <= rho of the install, before the second tick. Use d >= d0 throughout.
-  Measure up to processing the answer in the engine. Include any wait for the
-  one-slot validator channel (at most the one check ahead of it). In particular, every input the
-  host reads to validate such a body reaches every correct node before that
-  node installs the body.
+* M9e (first answer): after s, the first check of a copy of a body that is
+  T at a correct holder answers T within d0 of installation. Use d >= d0
+  throughout. Include scheduling, worker contention and processing the
+  answer in the engine. Every input needed for that answer must be available
+  when the host checks the body. A rho tick only schedules retries.
 * M9d for a correct fresh candidate, and soundness (T is never returned for an
   objectively invalid body), are unchanged.
 
@@ -790,7 +799,7 @@ correct set. In particular retain STRONG M9c in its re-asked form: once a
 correct holder has T at x, the latest answer for every correct copy still held
 or newly acquired is T by the applicable max(x,s)+d boundary (a later
 acquisition adds at most d). An earlier F does not latch; the copy is asked
-again every rho tick. Retain M9e for the first answer of an install-time
+again when a retry is due and the worker admits it. Retain M9e for the first answer of an install-time
 check. A previously held copy need not be fetched again merely to gain this
 bound. Correct fresh acquisition is still the source's zero-time locally-T
 operation. Neither voting deadline waits for validation.

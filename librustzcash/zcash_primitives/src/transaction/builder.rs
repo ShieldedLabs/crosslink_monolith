@@ -918,7 +918,7 @@ impl<P, U> Builder<P, U> {
                 | BranchId::FeaturenetUpgrade2
                 | BranchId::FeaturenetUpgrade3
                 | BranchId::FeaturenetUpgrade4
-                | BranchId::FeaturenetUpgrade5 => true,
+                | BranchId::FeaturenetUpgrade5 | BranchId::FeaturenetUpgrade6 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 BranchId::Nu7 => true,
                 _ => false,

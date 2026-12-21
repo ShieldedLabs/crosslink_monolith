@@ -191,6 +191,7 @@ fn remaining_transaction_value_scales_linearly() {
 
     let block = Arc::new(Block {
         header: genesis.header,
+        fat_pointer_to_tfc: genesis.fat_pointer_to_tfc,
         transactions,
     });
 

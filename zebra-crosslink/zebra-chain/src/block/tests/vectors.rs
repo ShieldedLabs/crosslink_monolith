@@ -103,6 +103,7 @@ fn chain_value_pool_change_propagates_transaction_value_balance_errors() {
         .zcash_deserialize_into()
         .expect("dummy header should deserialize");
     let block = Block {
+        fat_pointer_to_tfc: crate::block::FatPointerToTFC::null(),
         header: Arc::new(header),
         transactions: vec![Arc::new(coinbase)],
     };
@@ -194,9 +195,7 @@ fn blockheader_serialization() {
 fn blockheader_serialized_size() {
     let _init_guard = zebra_test::init();
 
-    // `BLOCKS` contains Mainnet and Testnet blocks, whose headers have the same size: version 4,
-    // so without the fat pointer `Header::serialized_size` reserves room for.
-    let v4_header_size = Header::serialized_size(&Network::Mainnet) - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE;
+    let v4_header_size = Header::serialized_size(&Network::Mainnet);
     for block in zebra_test::vectors::BLOCKS.iter() {
         let mut header = block[..v4_header_size]
             .zcash_deserialize_into::<Header>()
@@ -206,12 +205,10 @@ fn blockheader_serialized_size() {
             .zcash_serialize_to_vec()
             .expect("blockheader test vector should serialize");
 
-        // `serialized_size` is a bound that reserves the largest fat pointer, which a header
-        // carries from version 5; these version-4 headers carry none.
         assert_eq!(
             serialized_header.len(),
-            Header::serialized_size(&Network::Mainnet) - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE,
-            "a version-4 header should be Header::serialized_size on Mainnet, less the fat pointer allowance"
+            Header::serialized_size(&Network::Mainnet),
+            "a version-4 header should be Header::serialized_size on Mainnet"
         );
 
         // Regtest headers only differ in the size of the Equihash solution.
@@ -226,9 +223,8 @@ fn blockheader_serialized_size() {
 
         assert_eq!(
             serialized_header.len(),
-            Header::serialized_size(&Network::new_regtest(Default::default()))
-                - crate::block::header::FAT_POINTER_MAX_SERIALIZED_SIZE,
-            "a version-4 header should be Header::serialized_size on Regtest, less the fat pointer allowance"
+            Header::serialized_size(&Network::new_regtest(Default::default())),
+            "a version-4 header should be Header::serialized_size on Regtest"
         );
     }
 }

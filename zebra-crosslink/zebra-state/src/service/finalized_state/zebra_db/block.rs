@@ -137,8 +137,54 @@ impl ZebraDb {
         Some(header)
     }
 
-    /// Returns the raw [`block::Header`] with [`block::Hash`] or [`Height`], if
-    /// it exists in the finalized chain.
+    /// Per-height opening needed by FlyClient. Only the tip needs a frontier.
+    pub(crate) fn pow_history_root(&self, height: Height) -> Option<[u8; 32]> {
+        let cf = self.db.cf_handle("pow_certificate_history")?;
+        let bytes: RawBytes = self.db.zs_get(&cf, &height)?;
+        bytes.raw_bytes().as_slice().try_into().ok()
+    }
+
+    /// Restore the exact parent's frontier. A stale or torn record is unavailable,
+    /// never an instruction to start another tree.
+    pub(crate) fn pow_history_for_tip(
+        &self,
+        parent: block::Hash,
+    ) -> Option<Arc<block::fat_pointer_history::History>> {
+        use block::fat_pointer_history::{History, Layer};
+        let cf = self.db.cf_handle("pow_certificate_history")?;
+        let tip: RawBytes = self.db.zs_get(&cf, &())?;
+        let frontier = tip.raw_bytes().strip_prefix(&parent.0)?;
+        let root = self.pow_history_root(self.height(parent)?)?;
+        let tree = History::restore(Layer::Pow, frontier, root)?;
+        network_trace::citation::history(|| {
+            let state = crate::new_network::fin::trace_history(Some(&tree));
+            format!("Restore {parent} {state}")
+        });
+        Some(Arc::new(tree))
+    }
+
+    /// Read the existing block prefix, which stores the header and citation atomically.
+    /// Never treat an incomplete prefix, a different block or trailing data as a null pointer.
+    pub(crate) fn block_prefix(
+        &self,
+        id: HashOrHeight,
+    ) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
+        let raw = self.raw_block_header(id)?;
+        self.checked_prefix(id, &raw)
+    }
+
+    fn checked_prefix(
+        &self,
+        id: HashOrHeight,
+        raw: &RawBytes,
+    ) -> Option<(Arc<block::Header>, block::FatPointerToTFC)> {
+        let mut bytes = raw.raw_bytes().as_slice();
+        let (header, pointer) = Block::zcash_deserialize_prefix(&mut bytes).ok()?;
+        let expected = id.hash_or_else(|height| self.hash(height))?;
+        (bytes.is_empty() && header.hash() == expected).then_some((header, pointer))
+    }
+
+    /// Raw block prefix, including any version-dependent citation.
     #[allow(clippy::unwrap_in_result)]
     fn raw_block_header(&self, hash_or_height: HashOrHeight) -> Option<RawBytes> {
         // Block Header
@@ -158,7 +204,7 @@ impl ZebraDb {
     pub fn block(&self, hash_or_height: HashOrHeight) -> Option<Arc<Block>> {
         // Block
         let height = hash_or_height.height_or_else(|hash| self.height(hash))?;
-        let header = self.block_header(height.into())?;
+        let (header, fat_pointer_to_tfc) = self.block_prefix(hash_or_height)?;
 
         // Transactions
 
@@ -175,6 +221,7 @@ impl ZebraDb {
 
         Some(Arc::new(Block {
             header,
+            fat_pointer_to_tfc,
             transactions,
         }))
     }
@@ -185,7 +232,7 @@ impl ZebraDb {
     pub fn block_and_size(&self, hash_or_height: HashOrHeight) -> Option<(Arc<Block>, usize)> {
         let (raw_header, raw_txs) = self.raw_block(hash_or_height)?;
 
-        let header = Arc::<block::Header>::from_bytes(raw_header.raw_bytes());
+        let (header, fat_pointer_to_tfc) = self.checked_prefix(hash_or_height, &raw_header)?;
         let txs: Vec<_> = raw_txs
             .iter()
             .map(|raw_tx| Arc::<Transaction>::from_bytes(raw_tx.raw_bytes()))
@@ -209,6 +256,7 @@ impl ZebraDb {
 
         let block = Block {
             header,
+            fat_pointer_to_tfc,
             transactions: txs,
         };
         Some((Arc::new(block), size))
@@ -753,8 +801,20 @@ impl DiskWriteBatch {
             ..
         } = finalized;
 
-        // Commit block header data
-        self.zs_insert(&block_header_by_height, height, &block.header);
+        // Keep the existing on-disk prefix byte-for-byte. Only header-only APIs omit the citation.
+        let mut prefix = Vec::new();
+        block.zcash_serialize_prefix(&mut prefix).expect("a verified prefix serializes");
+        self.zs_insert(&block_header_by_height, height, &RawBytes::new_raw_bytes(prefix));
+
+        // The root, frontier, block prefix and chain indexes move in a single batch.
+        // Empty key = the one frontier. A height key = the root for a FlyClient opening.
+        if let Some(tree) = &finalized.treestate.pointer_history {
+            let cf = db.cf_handle("pow_certificate_history").expect("history column");
+            let mut frontier = hash.0.to_vec();
+            frontier.extend(tree.checkpoint());
+            self.zs_insert(&cf, &(), &RawBytes::new_raw_bytes(frontier));
+            self.zs_insert(&cf, height, &RawBytes::new_raw_bytes(tree.root().to_vec()));
+        }
 
         // Index the block hash and height
         self.zs_insert(&hash_by_height, height, hash);

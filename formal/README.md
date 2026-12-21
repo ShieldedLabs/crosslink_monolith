@@ -104,6 +104,9 @@ test `durable_store_reopens_from_the_files` to retain its trace. Replay with
 ### Storage slots and live references (P-072 and P-073)
 
 Read [Retention.tla](consensus/spec/Retention.tla). `PoolBound` checks fresh allocations.
+`LiveBodyAllocation` checks the three callers and requires a free position for each.
+An honest proposer using an exclusive key cannot receive its own proposal from the network
+while still reserving its bytes. This assumes that published signing state survives restart.
 `ReferenceIntegrity` checks each live header, body and certificate against the stored
 contents. They share the same trace and command.
 
@@ -119,8 +122,9 @@ The tests also reopen an older, inconsistent checkpoint in which both roles clai
 the same slot. Recovery must reject it, even when the block bytes are identical.
 
 Set `RETENTION_TRACE` to a fresh absolute path for one serial engine or Zebra scenario.
-Replay with `python3 -B formal/consensus/retention/check.py --replay PATH`. The trace
-contains positions, counts and digests. The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
+Replay with `python3 -B formal/consensus/retention/check.py --replay PATH`. Retention 3
+records the allocation site, positions, counts and digests. Earlier captures lack the caller.
+The [Lean proof](../tenderlink/formal/retention_unbounded_pool.lean)
 checks the abstract pool separately. The Rust tests check when a slot can be reused.
 
 ## Browse properties
@@ -168,11 +172,17 @@ this workflow even if another project has already checked them. Origin records t
 idea, not the author of the wording or the strength of the evidence. Each correspondence group
 also records its own origin.
 
-Use `[[property.obligations]]` or `[[candidate.obligations]]` for supporting requirements reviewed with their parent.
-Each has a unique ID, category, title, requirement and optional source. It inherits the
-parent’s origin. Its ID links to its explainer or table row and remains searchable.
+Use `[[property.obligations]]` or `[[candidate.obligations]]` for supporting requirements
+reviewed with their parent. Each has a unique ID, category, title, requirement and optional
+source. It inherits the parent’s origin unless it supplies its own. Its ID links to its
+explainer or table row and remains searchable.
 For an integrated property, set `predicate` to a checked statement in the parent’s
 `human_review` section. Leave it out when the obligation is still open.
+
+Use `prerequisites` for design dependencies on other property or obligation IDs, and
+`review_with` for related checks. The exporter validates these links and rejects cycles
+in prerequisites. Only integrated rules enter the executable rerun graph. A review of a
+design leaves both human specification review and evidence review open.
 
 Find the integrated `[[property]]` you care about.
 Its `[property.human_review]` section points to the formal statements that define success.

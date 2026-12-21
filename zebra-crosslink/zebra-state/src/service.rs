@@ -637,6 +637,29 @@ impl ReadStateService {
         })
     }
 
+    /// Look up this exact block's body citation, including on a losing branch.
+    /// An unavailable block is distinct from a block with a null citation.
+    pub fn any_chain_citation(&self, id: block::Hash) -> Option<block::FatPointerToTFC> {
+        self.non_finalized_state_receiver.with_watch_data(|state| {
+            state.chain_iter()
+                .find_map(|chain| chain.block(id.into()).map(|b| b.block.fat_pointer_to_tfc.clone()))
+                .or_else(|| self.db.block_prefix(id.into()).map(|(_, pointer)| pointer))
+        })
+    }
+
+    fn pow_history(
+        &self,
+        bft: &crate::new_network::bft::BftChain,
+        parent: block::Hash,
+        height: block::Height,
+        pointer: &block::FatPointerToTFC,
+    ) -> Result<Option<Arc<block::fat_pointer_history::History>>, block::CommitmentError> {
+        self.non_finalized_state_receiver.with_watch_data(|state| {
+            let held = state.chain_iter().find_map(|chain| chain.block(parent.into()));
+            check::pow_history(&self.network, &self.db, held, parent, height, pointer, check::PointerSource::Live(bft))
+        })
+    }
+
     /// Run the commit step's block commitment check early, on the history tree as of `block`'s
     /// parent (#303).
     ///
@@ -655,7 +678,19 @@ impl ReadStateService {
                 .or_else(|| (self.db.finalized_tip_hash() == parent_hash).then(|| self.db.history_tree()))
         });
         let Some(history_tree) = history_tree else { return Ok(()) };
-        check::block_commitment_is_valid_for_chain_history(block.clone(), &self.network, &history_tree)
+        let height = block.coinbase_height().ok_or_else(||
+            block::CommitmentError::MissingBlockHeight { block_hash: block.hash() })?;
+        let pointer_history = if block::fat_pointer_history::active(&self.network, height) {
+            self.pow_history(
+                &crate::new_network::bft::bft_chain().read().unwrap(),
+                parent_hash, height, &block.fat_pointer_to_tfc,
+            )?
+        } else {
+            None
+        };
+        check::block_commitment_is_valid_for_chain_history(
+            block.clone(), &self.network, &history_tree, pointer_history.as_deref(),
+        )
     }
 
     /// The network this state is for.
@@ -1153,16 +1188,28 @@ impl Service<ReadRequest> for ReadStateService {
                 state.is_ancestor_of(ancestor, descendant),
             )),
 
-            ReadRequest::CrosslinkFatPointerToBftChainTip(proposed_pow_height) => {
+            ReadRequest::CrosslinkFatPointerToBftChainTip(requested) => {
+                use zcash_primitives::bft::BlockHeight64;
+                let tip = state.best_tip();
+                if requested.is_some() && requested != tip {
+                    return Err("mining parent changed while preparing the template".into());
+                }
+                let height = requested.map(|(height, _)| height.next()).transpose()?;
                 let chain = crate::new_network::bft::bft_chain().read().unwrap();
-                Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(
-                    crate::new_network::bft::fat_pointer_for_template(
-                        &chain,
-                        &state.network.crosslink_parameters(),
-                        &state,
-                        proposed_pow_height,
-                    ),
-                ))
+                let pointer = crate::new_network::bft::fat_pointer_for_template(
+                    &chain,
+                    &state.network.crosslink_parameters(),
+                    &state,
+                    height.map_or(BlockHeight64(u64::MAX), BlockHeight64::from),
+                    tip.map(|(_, hash)| hash),
+                ).ok_or("template parent citation unavailable")?;
+                let history_root = match (requested, height) {
+                    (Some((_, parent)), Some(height)) => state
+                        .pow_history(&chain, parent, height, &pointer)?
+                        .map(|tree| tree.root()),
+                    _ => None,
+                };
+                Ok(ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root })
             }
 
             // Used by the chain prefix export, which writes the result to a file.
@@ -2135,17 +2182,20 @@ pub fn burn_delegation_bonds(delegation_bonds: &mut HashMap<BondKey, (Delegation
 
 /// Empties the reward bank of every slashed finalizer, so a slash burns the commission it
 /// banked along with the bonds delegated to it. The value stays in the `finalizer_rewards`
-/// pool, locked like a burned bond's in `staking_bonded`. Returns every terminated key
-/// with its prior balance, including zero, so the activation also records BB5.
+/// pool, locked like a burned bond's in `staking_bonded`. Returns each emptied bank's prior
+/// balance, for a revert to add back.
 ///
 /// The bank is set to zero, not removed: a chain's banks shadow the finalized state's, and
 /// a missing entry would let the finalized balance show through.
 pub fn burn_finalizer_banks<'a>(finalizer_rewards: &mut HashMap<PubKeyID, u64>, finalizers: impl IntoIterator<Item = &'a PubKeyID>) -> Vec<(PubKeyID, u64)> {
     let mut reverts = Vec::new();
     for finalizer in finalizers {
-        let bank = finalizer_rewards.entry(*finalizer).or_insert(0);
-        reverts.push((*finalizer, *bank));
-        *bank = 0;
+        if let Some(bank) = finalizer_rewards.get_mut(finalizer) {
+            if *bank != 0 {
+                reverts.push((*finalizer, *bank));
+                *bank = 0;
+            }
+        }
     }
     reverts
 }

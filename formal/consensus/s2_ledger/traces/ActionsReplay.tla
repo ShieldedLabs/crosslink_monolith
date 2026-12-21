@@ -10,5 +10,5 @@ ObservedActions ==
         clear == IF r.action.kind = "Withdraw" /\ r.bond.state = "Unbonding"
                  THEN WithdrawalAllowed(r.path, r.cited, r.sigma, r.bond.unbonded)
                  ELSE FALSE
-    IN r.accepted = ValidAction(r.rules, r.height, r.bond, r.bank, r.terminated, r.action, clear)
+    IN r.accepted = ValidAction(r.rules, r.height, r.bond, r.bank, r.action, clear)
 ================================================================================

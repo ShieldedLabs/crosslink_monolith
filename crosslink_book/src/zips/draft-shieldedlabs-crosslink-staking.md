@@ -550,8 +550,6 @@ Rules, in addition to G1, G2, G3, G6, G8 and G9:
 - **LC3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
   replayed into a second bond.
 - **LC4.** There is no staking day condition.
-- **LC5.** No slash fork in force has terminated $f$ at or below this block's height (the burning of
-  bonds [^crosslink-slash-forks-burning-bonds]).
 
 The finalizer signs offline, so the authorization needs no knowledge of the transaction.
 

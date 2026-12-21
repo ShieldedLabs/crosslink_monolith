@@ -45,7 +45,7 @@ fn slashfork(bft_certificate_height: BftHeight64) -> SlashForkConfig {
     }
 }
 
-fn header(i: u8, fat_pointer_to_tfc: FatPointerToTFC) -> BcBlockHeader {
+fn header(i: u8) -> BcBlockHeader {
     BcBlockHeader {
         version: 4,
         prev_block: crate::block::BlockHash([i; 32]),
@@ -55,7 +55,6 @@ fn header(i: u8, fat_pointer_to_tfc: FatPointerToTFC) -> BcBlockHeader {
         bits: 0x1f07_ffff,
         nonce: [i + 3; 32],
         solution: vec![i + 4; 16],
-        fat_pointer_to_tfc,
     }
 }
 
@@ -65,7 +64,8 @@ fn block(version: u32) -> TFC {
         version,
         height: BftHeight(41),
         previous_block_fat_ptr: signed_fat_pointer(&NIL_NAMESPACE),
-        headers: vec![header(0x10, FatPointerToTFC::null()), header(0x20, signed_fat_pointer(&NIL_NAMESPACE))],
+        fat_pointer_history_root: [0; 32],
+        headers: vec![header(0x10), header(0x20)],
         slashforks: if v2 { vec![slashfork(BftHeight64(5))] } else { vec![] },
         do_not_include_until_bc_height: BlockHeight64(if v2 { 0x1122_3344_5566_7788 } else { 0 }),
     }
@@ -128,7 +128,25 @@ fn kat_slashfork_bytes() {
     }
 }
 
-// K4: the TFC bytes at each version, and the keyed blake3 of them that finalizers vote on.
+#[test]
+fn version_three_binds_the_predecessor_history_after_the_legacy_tail() {
+    let mut tfc = block(2);
+    let mut expected = serialized(&tfc);
+    expected[..4].copy_from_slice(&3u32.to_le_bytes());
+    tfc.version = 3;
+    tfc.fat_pointer_history_root = [11; 32];
+    expected.extend_from_slice(&[11; 32]);
+    assert_eq!(serialized(&tfc), expected);
+    assert_eq!(TFC::zcash_deserialize(&expected[..]).unwrap(), tfc);
+    assert!(TFC::zcash_deserialize(&expected[..expected.len() - 1]).is_err());
+    let before = tfc.blake3_hash();
+    tfc.fat_pointer_history_root[31] ^= 1;
+    assert_ne!(before, tfc.blake3_hash());
+    tfc.version = 2;
+    assert!(tfc.zcash_serialize_to_vec().is_err());
+}
+
+// K4: The standalone header is exactly the sha256d input.
 #[test]
 fn kat_tfc_bytes_and_hash() {
     for (version, expected_bytes, expected_hash) in [
@@ -141,13 +159,8 @@ fn kat_tfc_bytes_and_hash() {
         let bytes = serialized(&block);
         assert_eq!(hex::encode(&bytes), expected_bytes);
         assert_eq!(hex::encode(block.blake3_hash().0), expected_hash);
-        // The carried headers' fat pointers are not in the bytes, so they read back null.
-        let mut without_pointers = block.clone();
-        for header in &mut without_pointers.headers {
-            header.fat_pointer_to_tfc = FatPointerToTFC::null();
-        }
-        assert_eq!(TFC::zcash_deserialize(&bytes[..]).expect("parses"), without_pointers);
-        assert_eq!(serialized(&without_pointers), bytes);
+        assert_eq!(TFC::zcash_deserialize(&bytes[..]).expect("parses"), block);
+        assert_eq!(serialized(&block), bytes);
     }
 }
 
@@ -155,16 +168,15 @@ fn kat_tfc_bytes_and_hash() {
 // pointer.
 #[test]
 fn kat_pow_header_bytes_and_hash() {
-    let header = header(0x20, signed_fat_pointer(&NIL_NAMESPACE));
+    let header = header(0x20);
     let mut bytes = Vec::new();
     crate::block::BlockHeader::write_data(&header, &mut bytes).expect("writing to a Vec never fails");
-    assert_eq!(hex::encode(&bytes), "0400000020202020202020202020202020202020202020202020202020202020202020202121212121212121212121212121212121212121212121212121212121212121222222222222222222222222222222222222222222222222222222222222222220f15365ffff071f2323232323232323232323232323232323232323232323232323232323232323102424242424242424242424242424242402020202020202020202020202020202020202020202020202020202020202020807060504030201050000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c8274ca5fb890503849ca265c3a85db3f22760eceb5208c5ba727b0facb5b387094eebc8305822abcf2652c142a000deb5c20c4eb0601e516a368751e2a574e081398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca6a9cd16de23f2c6d7055ef201cdf37c9bd940561660a47642d0a6ae9b9f00d639c0b62b4b70da184412d064b42dbe462cd409f43114686b37dd5798aa8f09f0e");
+    assert_eq!(hex::encode(&bytes), "0400000020202020202020202020202020202020202020202020202020202020202020202121212121212121212121212121212121212121212121212121212121212121222222222222222222222222222222222222222222222222222222222222222220f15365ffff071f23232323232323232323232323232323232323232323232323232323232323231024242424242424242424242424242424");
     assert_eq!(hex::encode(crate::block::BlockHash::from_header_data(&header).0), "07765c97aae1d5aef36b655fcfb11ec4df0d98015c9a0535ecef5081f0d36357");
     assert_eq!(crate::block::BlockHeader::read_data(&bytes[..]).expect("parses"), header);
 }
 
-// K5: a fat pointer is serialized into every PoW header and TFC, so its bytes are hashed by
-// both chains.
+// K5: A block citation and a TFC predecessor share the same encoding.
 #[test]
 fn kat_fat_pointer_bytes() {
     let fat_pointer = signed_fat_pointer(&NIL_NAMESPACE);

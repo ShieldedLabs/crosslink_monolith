@@ -87,7 +87,22 @@ def participation_coverage(states):
                           ("Conflict", "G"), ("Restart", "H"), ("Mine", "G")):
         if (phase, marker) not in reached:
             raise ValueError(f"Missing BFT witness: {phase} with fin {marker}")
-    print("Reached the exact limit, a switch, both stops, restart and continued mining.")
+    writes = {(s["phase"], s["record"], s["failed"]) for s in states}
+    for phase in ("Drop", "Conflict"):
+        for record, failed in (("B", "-"),):
+            if (phase, record, failed) not in writes:
+                raise ValueError(f"Missing stop write: {phase} with {record=} {failed=}")
+    for record, failed in (("B", "B"), ("-", "B")):
+        if ("Abort", record, failed) not in writes:
+            raise ValueError(f"Missing abort after uncertain write: {record=} {failed=}")
+    if not any(s["phase"] == "Restart" and s["record"] == "-" and s["pending"] == "B" for s in states):
+        raise ValueError("Missing recovery from an uncertain write with a durable pending warning")
+    for phase in ("Restart", "Unflushed"):
+        if not any(s["phase"] == phase and s["record"] == "-" and s["pending"] == "-" for s in states):
+            raise ValueError(f"Missing last reversible fork after {phase}")
+    if ("Retry", "B", "-") not in writes:
+        raise ValueError("Missing successful stop on retry")
+    print("Reached both stops, both interrupted writes, recovery holds and stop on retry.")
 
 
 def check(config):
@@ -116,7 +131,8 @@ def check(config):
     if case in ("Roster", "Rewards", "Actions", "Withdrawal",
                 "Mixed", "Strict", "Latest", "Shallow", "CopyDecision", "Rank", "Taller", "ClearPointer", "Repeat",
                 "Null", "Regress", "Offer", "Citation", "Marker", "Sibling", "Beyond", "Evict", "Bond", "Aggregate", "SkipFetch",
-                "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task", "LostRecord", "Resume", "Thaw",
+                "Premature", "StopWaiting", "LateSign", "LateSend", "Continue", "Task",
+                "LostRecord", "LosePending", "IgnoreEdge", "Reopen", "Resume", "Thaw",
                 "HeightOnly", "SideChain", "TieSwitch", "FreezeBest", "FreezeFin",
                 "Early", "Async", "IgnoreError", "WrongHash", "Forget",
                 "WaitForTFC", "WrongBranch", "Reset", "Switch", "Finalize", "Clear",

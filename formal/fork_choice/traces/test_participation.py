@@ -17,9 +17,62 @@ STOP = f"Output Stop\nCommit {X} {A} - - | {X} {G} {B} false false - false true 
 RESTART = "Output Stop\n" + HEADER + f"Boot | {X} {G} {B} false false - false true false {B}\n"
 MINE = f"Commit {Y} {X} {H} - | {Y} {G} {B} false false - false true false {B}\n"
 TRACE = PREFIX + STOP + RESTART + MINE
+ERROR = f"StopWriteFailed {B}\n"
+FAILED = STOP.replace("Output Stop\n", "Output Stop\n" + ERROR)
+
+
+def with_pending(text):
+    """A v3 capture that pauses output after the uncertain stop and restart."""
+    warned = False
+    restarted = False
+    lines = []
+    for line in text.splitlines():
+        if line == "Output Stop":
+            if warned:
+                continue
+            warned = True
+        if line.startswith("BftFinality 2 "):
+            restarted |= warned
+            line = line.replace("BftFinality 2 ", "BftFinality 3 ")
+        if " | " in line:
+            event, state = line.split(" | ")
+            fields = state.split()
+            if restarted:
+                fields[7:9] = ["false", "true", "false"]
+            else:
+                fields.insert(8, "false")
+            fields.append(B if warned else "-")
+            line = event + " | " + " ".join(fields)
+        lines.append(line)
+    return "\n".join(lines) + "\n"
 
 
 class Common(unittest.TestCase):
+    def test_reacquired_block_and_exact_delayed_replay(self):
+        data = with_pending(PREFIX) + f"""BftFinality 3 1 1
+Boot | {H} {G} - false false - false false true false - {X}
+Commit {B} {H} - - | {B} {G} - false false - false false true false - {X}
+Replay {X} | {B} {G} {B} true true 1:1 false false false false - -
+"""
+        self.assertEqual(history(data)[-1]["event"], "Replay")
+        new = data.replace("BftFinality 3", "BftFinality 4")
+        header = "BftFinality 4 1 1\n"
+        before, after = new.rsplit(header, 1)
+        late = "Output Handoff\n"
+        for trace, offset in ((before + late + header + after, -4),
+                              (before + header + late + after, -3)):
+            events = history(trace)
+            self.assertEqual(events[offset]["outputs"], ["Handoff"])
+            self.assertEqual(sum(len(e["outputs"]) for e in events), 1)
+        for fault in (data.replace(f"Replay {X}", f"Replay {Y}"),
+                      data.replace(f"Replay {X}", f"Need {X}"),
+                      data.replace(f"Commit {B} {H} - -", f"Commit {B} {H} {H} -", 1),
+                      data.replace(f"Commit {B} {H} - -", f"Commit {B} {H} - 2:1", 1),
+                      data.replace(f"Commit {B} {H} - -", f"Commit {B} {G} - -", 1),
+                      PREFIX + PREFIX.splitlines()[3] + "\n"):
+            with self.subTest(trace=fault), self.assertRaises(ValueError):
+                history(fault)
+
     def test_invalid_captures(self):
         for text in ("", TRACE[:-1], TRACE + HEADER, TRACE.replace(STOP, ""),
                      TRACE.replace(f"Commit {B} {H}", f"Commit {B} {X}"),
@@ -105,6 +158,55 @@ class L1(Replay):
 
 
 class B4(Replay):
+    def test_abort_before_depth_commit(self):
+        # The old tip and decision both survived. The next depth commit
+        # must record the stop before anything can leave the node.
+        v3 = with_pending(PREFIX)
+        header = v3.splitlines()[0] + "\n"
+        boot = header + f"Boot | {A} {G} {B} true true 1:1 false false true false - -\n"
+        retry = f"Output Stop\nCommit {X} {A} {H} - | {X} {G} {B} false false - false true false false {B} -\n"
+        aborted = v3 + "Output Stop\n" + ERROR
+        self.check(aborted + boot + retry, True)
+        self.check(aborted + boot + "Output Prevote\n" + retry)
+        self.check(aborted + "Output Handoff\n" + boot + retry)
+        self.check(aborted + boot.replace("true false - -", "false true - -") + retry)
+        self.check(aborted + boot.replace("true false - -", "true true - -") + retry)
+        self.check(aborted + boot + retry.replace(f"| {X} {G}", f"| {X} {H}"))
+        self.check(aborted + boot + retry.replace("Output Stop\n", ""))
+        with self.assertRaises(ValueError):
+            history(aborted.replace(ERROR, "Output Prevote\n" + ERROR) + boot)
+
+    def test_failed_write_cannot_reopen_participation(self):
+        # An error can arrive after the marker reached disk.
+        self.check(PREFIX + FAILED + RESTART + MINE, True)
+        # Before the write, the marker is absent. The host restores a shorter
+        # prefix but the database still contains both signed decisions.
+        common = f"Decision | {B} {G} {H} true true 1:1 false false true -\n"
+        prefix = PREFIX.replace("Decision |", common + "Decision |")
+        drop = FAILED.removesuffix(B + "\n") + "-\n"
+        boot = "Output Stop\n" + HEADER + f"Boot | {X} {G} {H} true true 1:1 false true false -\n"
+        mine = f"Commit {Y} {X} {H} - | {Y} {G} {H} true true 1:1 false true false -\n"
+        trace = prefix + drop + boot + boot + mine
+        self.check(trace)
+        self.check(with_pending(trace), True)
+        # A failed sync may lose a locally visible marker on restart.
+        self.check(prefix + FAILED + boot + mine)
+        self.check(with_pending(prefix + FAILED + boot + mine), True)
+        # A marker confirmed on restart cannot disappear on the next one.
+        self.check(PREFIX + FAILED + RESTART + RESTART.removesuffix(B + "\n") + "-\n")
+        self.check(prefix + drop.replace(ERROR, "") + boot.replace(f"{G} {H}", f"{G} {B}"))
+        self.check(trace.replace(ERROR, f"StopWriteFailed {A}\n"))
+        self.check(trace.replace(boot, boot.replace("true false -", "false true -")))
+        self.check(trace.replace(boot, boot.replace("true false -", "true true -")))
+        self.check(trace.replace(mine, mine.replace(f"| {Y} {G}", f"| {Y} {H}")))
+        for output in ("Proposal", "Prevote", "Handoff"):
+            self.check(with_pending(trace) + f"Output {output}\n")
+        for invalid in (prefix + ERROR, prefix + "Output Stop\n" + ERROR,
+                        trace.replace(ERROR, ERROR * 2), trace.replace(ERROR, "StopWriteFailed -\n"),
+                        trace.replace(boot, boot.replace(f"{G} {H}", f"{G} {A}"))):
+            with self.assertRaises(ValueError):
+                history(invalid)
+
     def test_outputs_before_during_and_after_stop(self):
         work = "Output Prevote\nOutput Handoff\n"
         self.check(PREFIX + work + STOP + RESTART + MINE, True)

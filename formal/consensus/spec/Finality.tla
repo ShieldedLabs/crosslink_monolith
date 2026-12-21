@@ -101,7 +101,8 @@ BeyondLimit(best, path, limit) ==
 \* Use the node's evidence before checking its response. The applied
 \* snapshot path (B1) stays distinct from the path to a block confirmed
 \* for a pending decision. A fetch request supplies no confirmed path.
-\* A previous stop survives restart until the node resynchronizes.
+\* prior remembers the established conflict across restarts of this
+\* database, even when the attempt to store its hash failed.
 BlockingBlock(best, bft) ==
     IF bft.prior # "-" THEN bft.prior
     ELSE IF BeyondLimit(best, bft.path, bft.limit) THEN bft.path[Len(bft.path)]
@@ -245,19 +246,37 @@ RetainsDecision(best, bft, held, aggregate, required, bonds, missing, queued) ==
 
 \* ## B4. Stop BFT at an irreversible conflict
 \*
-\* Check the stop and its recorded cause. Preserve fin even on the step
-\* that first discovers the conflict. The PoW tip may keep moving.
+\* Reopening without a marker can expose an unapplied decision or the
+\* last reversible fork, one block short of losing the decided branch.
+\* Hold output until the writer resolves the uncertainty. A hold is not
+\* a permanent stop. A normal live node can still follow at exactly limit.
+RecoveryEvidence(best, bft) ==
+    \/ bft.pending # "-"
+    \/ /\ ~BeyondLimit(best, bft.path, bft.limit)
+       /\ BeyondLimit(Append(best, "next"), bft.path, bft.limit)
+
+\* failed records what the trace saw. The node itself cannot consult it.
 StopsAtLimit(best, bft, record, stopped, task, decided, before, after) ==
-    /\ record = BlockingBlock(best, bft)
-    /\ IF CanFollowBFT(best, bft) THEN ~stopped
-       ELSE stopped /\ ~task /\ ~decided /\ after = before
+    LET cause == BlockingBlock(best, bft)
+    IN /\ IF bft.failed = "-" THEN record = cause
+          ELSE bft.failed = cause /\ record \in {"-", cause}
+       /\ stopped => cause # "-" /\ ~bft.suspended
+       /\ bft.suspended => record = "-" /\ RecoveryEvidence(best, bft)
+       /\ cause # "-" => stopped \/ bft.suspended
+       /\ stopped \/ bft.suspended => ~task /\ ~decided /\ after = before
+
+\* Once a process restarts after an established conflict, it needs a
+\* durable stop record or a replay hold justified by RecoveryEvidence.
+RecoveryStop(bft, record, boot) ==
+    boot /\ bft.prior # "-" => record = bft.prior \/ bft.suspended
 
 \* One writer interval contains local signatures, transport handoffs
 \* and the moment B4 shut both off. Work may finish before Stop. No
 \* output may follow it, even in that interval or during a restart.
 \* Transport delivery of an earlier handoff is outside this boundary.
-NoOutputAfterStop(best, bft, boot, outputs) ==
-    IF bft.prior # "-" THEN outputs = IF boot THEN <<"Stop">> ELSE <<>>
+NoOutputAfterStop(best, bft, stopped, boot, outputs) ==
+    IF bft.suspended THEN outputs = <<>>
+    ELSE IF bft.prior # "-" THEN outputs = IF boot \/ bft.wasSuspended THEN <<"Stop">> ELSE <<>>
     ELSE IF CanFollowBFT(best, bft) THEN ~Contains(outputs, "Stop")
     ELSE /\ Len(outputs) > 0
          /\ outputs[Len(outputs)] = "Stop"

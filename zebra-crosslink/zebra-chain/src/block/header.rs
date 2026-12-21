@@ -8,7 +8,7 @@ use thiserror::Error;
 use crate::{
     fmt::HexDebug,
     parameters::Network,
-    serialization::{sha256d, TrustedPreallocate, MAX_HEADERS_PER_MESSAGE},
+    serialization::{TrustedPreallocate, MAX_HEADERS_PER_MESSAGE},
     work::{difficulty::CompactDifficulty, equihash::Solution},
 };
 
@@ -18,7 +18,6 @@ use super::{merkle, Commitment, CommitmentError, Hash, Height};
 #[cfg(any(test, feature = "proptest-impl"))]
 use proptest_derive::Arbitrary;
 pub use zcash_primitives::transaction::CommandBuf;
-use zcash_primitives::bft;
 
 /// `CommandBuf` wrapped so it can be stored in a header and serialized as its text.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -107,11 +106,6 @@ pub struct Header {
     /// The Equihash solution.
     pub solution: Solution,
 
-    /// Crosslink fat pointer to PoS block.
-    #[serde(rename = "fat_pointer_to_bft_block")]
-    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
-    // A command string used during development.
-    // pub temp_command_buf: CommandBuf2,
 }
 
 
@@ -165,32 +159,26 @@ impl Header {
         Commitment::from_bytes(*self.commitment_bytes, network, height)
     }
 
-    /// Compute the hash of this header: `sha256d` over the header without its fat pointer, the
-    /// hash a standard Equihash miner computes and the one the difficulty filter compares.
+    /// The block hash is SHA256d of this complete Zcash header.
     pub fn hash(&self) -> Hash {
         Hash::from(self)
     }
 
     /// The version as serialization reads it: bit-reversed if any of its upper 16 bits is set.
     pub fn logical_version(&self) -> u32 {
-        if self.version & 0xffff_0000 != 0 {
-            self.version.reverse_bits()
-        } else {
-            self.version
-        }
+        zcash_primitives::block::logical_block_version(self.version)
     }
 
     /// The serialized size of a block header on Mainnet and Testnet (except Regtest), in bytes:
     /// the fields before the nonce, the 32-byte nonce, and the length-prefixed solution.
     pub const SERIALIZED_SIZE: usize =
-        Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE + FAT_POINTER_MAX_SERIALIZED_SIZE;
+        Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE;
 
     /// The serialized size of a block header on Regtest, in bytes:
     /// the fields before the nonce, the 32-byte nonce, and the length-prefixed solution.
     pub const REGTEST_SERIALIZED_SIZE: usize = Solution::INPUT_LENGTH
         + 32
-        + Solution::REGTEST_SERIALIZED_SIZE
-        + FAT_POINTER_MAX_SERIALIZED_SIZE;
+        + Solution::REGTEST_SERIALIZED_SIZE;
 
     /// Returns the size of a serialized block header on `network`, in bytes.
     ///
@@ -216,25 +204,6 @@ pub struct CountedHeader {
     /// The header for a block
     pub header: Arc<Header>,
 }
-
-/// An upper bound on the serialized size of the Crosslink [`bft::FatPointerToTFC`]
-/// carried in every block header.
-///
-/// Unlike every other header field, the fat pointer is *not* fixed-size: it is a 44-byte
-/// vote (`[u8; 76 - 32]`), a compact-size count, and a `Vec<FatPointerSignature>` whose
-/// length varies with the finalizer roster. Upstream's header-size API assumes a header
-/// whose size is constant per network, so we bound the variable part instead of measuring
-/// it, and the constants below become an over-estimate rather than an exact size.
-///
-/// Over-estimating is the safe direction for the one consensus-relevant caller,
-/// `zip317::block_production_fee_weight`, which subtracts the header size from the block
-/// byte budget: too large wastes a few bytes of block space, too small can build a block
-/// over `MAX_BLOCK_BYTES`. The 128-byte signature allowance is inherited from the previous
-/// `BLOCK_HEADER_LENGTH` and is an assumption, not a proof -- a roster large enough to
-/// exceed it would make this bound wrong.
-///
-/// @todo(crosslink): derive this from the roster size limit instead of assuming 128 bytes.
-pub const FAT_POINTER_MAX_SERIALIZED_SIZE: usize = (76 - 32) + 2 + 128;
 
 /// The Zcash accepted block version.
 ///

@@ -22,11 +22,11 @@ fn content(c: VoteContent) -> Ballot {
 
 impl<S: Storage> Engine<S> {
     // Read the roles independently of the allocator's search.
-    pub(super) fn observe_body_slot(&self, chosen: Option<usize>) {
+    pub(super) fn observe_body_slot(&self, site: BodyAllocation, chosen: Option<usize>) {
         retention::record(|| {
             let d = self.d();
             format!(
-                "Body {} {} {} {} {} {}",
+                "Body {site:?} {} {} {} {} {} {}",
                 number(d.slot.map(|r| r.index)),
                 number(d.vc.map(|r| r.proposal.index)),
                 number(d.pending.map(|r| r.proposal.index)),
@@ -50,9 +50,9 @@ impl<S: Storage> Engine<S> {
         });
     }
 
-    // Record the descriptor and the physical positions separately. A reserved
-    // body can still have a stale header. Only the live references give it meaning.
-    pub(super) fn observe_retention(&self, event: &str) {
+    // Read every physical position independently of the descriptor, including
+    // unused pairs and the interval between writing a body and committing it.
+    pub(super) fn observe_retention(&self, event: &str, written: Option<usize>) {
         retention::record(|| {
             let d = self.d();
             let reference = |r: Option<(usize, Id)>| {
@@ -60,22 +60,35 @@ impl<S: Storage> Engine<S> {
             };
             let bodies = [0, 1, 2].map(|i| {
                 let h = self.store.header(i);
+                let body = self.store.body(i);
+                // A zero-byte proposal is possible in the native test engine.
+                // Its header, reservation or current write distinguishes it
+                // from an empty position in the existing checkpoint format.
+                let present = h.is_some()
+                    || !body.is_empty()
+                    || written == Some(i)
+                    || d.reservation() == Some(i);
                 format!(
-                    "{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     value(h.map(|h| h.identity(self.c()))),
                     value(h.map(|h| h.content.id)),
-                    value(Some(self.c().body_id(self.store.body(i)))),
+                    value(present.then(|| self.c().body_id(body))),
+                    number(h.map(|h| h.content.height)),
+                    number(h.map(|h| h.content.round)),
+                    h.is_some_and(|h| h.verify(self.c())),
                 )
             });
             let regions = [0, 1, 2, 3].map(|i| {
                 let Some(h) = self.store.region_header(i) else {
                     return "-".into();
                 };
-                let (kind, id) = match h.kind {
-                    CertKind::Polka { id, .. } => ("Polka", Some(id)),
-                    CertKind::Decision { id, .. } => ("Decision", Some(id)),
-                    CertKind::Timeout { .. } | CertKind::Jump { .. } => ("Entry", None),
-                    CertKind::Row { .. } => ("Row", None),
+                // A timeout authorizes the *next* round. A jump names it.
+                let (kind, id, round) = match h.kind {
+                    CertKind::Polka { id, round } => ("Polka", Some(id), Some(round)),
+                    CertKind::Decision { id, round } => ("Decision", Some(id), Some(round)),
+                    CertKind::Timeout { round } => ("Entry", None, round.checked_add(1)),
+                    CertKind::Jump { round } => ("Entry", None, Some(round)),
+                    CertKind::Row { .. } => ("Row", None, None),
                 };
                 let mut hash = region_hasher(h.kind);
                 let mut count = 0;
@@ -84,17 +97,22 @@ impl<S: Storage> Engine<S> {
                     count += 1;
                 }
                 format!(
-                    "{}:{}:{}:{count}:{kind}:{}",
+                    "{}:{}:{}:{count}:{kind}:{}:{}:{}",
                     value(Some(h.digest)),
                     value(Some(*hash.finalize().as_bytes())),
                     h.count,
                     value(id),
+                    number(round),
+                    self.group_valid(Group {
+                        kind: h.kind,
+                        votes: Votes::Rows(self.store.region_rows(i)),
+                    }),
                 )
             });
             let slot = |r: SlotRef| (r.index, r.header);
             let region = |r: RegionRef| (r.index, r.digest);
             format!(
-                "{event} {} {} {} {} {} {} {} {} {} {}",
+                "{event} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 reference(d.slot.map(slot)),
                 reference(d.vc.map(|v| slot(v.proposal))),
                 reference(d.pending.map(|p| slot(p.proposal))),
@@ -103,6 +121,10 @@ impl<S: Storage> Engine<S> {
                 reference(d.pending.map(|p| region(p.certificate))),
                 reference(d.proposal_intent.map(|i| (i.slot, i.content.id))),
                 d.proposal_published,
+                d.height,
+                d.round,
+                number(d.valid_round),
+                number(written),
                 bodies.join(" "),
                 regions.join(" "),
             )
@@ -289,7 +311,7 @@ impl<S: Storage> Engine<S> {
             let slot = old
                 .slot
                 .map_or_else(|| "-".into(), |s| self.observed_proposal(s, old));
-            let checking = old.slot.is_some_and(|s| self.asking[s.index] > 0);
+            let checking = old.slot.is_some_and(|s| self.asking[s.index]);
             let timers = old
                 .timers
                 .map(|t| number(t.active.then_some(t.remaining)))
@@ -388,7 +410,7 @@ impl<S: Storage> Engine<S> {
             t.inc_precommit,
             self.timer_state(),
             choice::votes(self.table()),
-            d.slot.map_or(0, |s| self.asking[s.index]),
+            u8::from(d.slot.is_some_and(|s| self.asking[s.index])),
             d.slot.is_some(),
             number(d.locked_round),
             value(d.locked_id),

@@ -149,6 +149,7 @@ fn value(height: u32) -> BlockValue {
             version: 1,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
+            fat_pointer_history_root: [0; 32],
             headers: vec![],
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),

@@ -6,10 +6,11 @@ use zebra_chain::block::{self, Height};
 
 use crate::service::finalized_state::{
     disk_db::DiskWriteBatch,
+    disk_format::RawBytes,
     disk_format::bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
     disk_format::fin::{FinKey, FinMarker},
     zebra_db::ZebraDb,
-    TypedColumnFamily,
+    FromDisk, IntoDisk, TypedColumnFamily,
 };
 
 /// The name of the decided TFC by BFT height column family.
@@ -37,6 +38,25 @@ pub type BftFatPointerByHeightCf<'cf> = TypedColumnFamily<'cf, BftHeight, Stored
 /// row's key and value types.
 pub type CrosslinkBftDroppedCf<'cf> = TypedColumnFamily<'cf, FinKey, FinMarker>;
 
+/// Keys 1 and 2 hold one parked TFC and its certificate. They are outside the
+/// decided chain, so peers cannot fetch them as an applied decision. Key 0
+/// remains the permanent stop record on existing databases.
+#[derive(Clone, Copy, Debug)]
+struct BftPendingKey<const N: u8>;
+
+impl<const N: u8> IntoDisk for BftPendingKey<N> {
+    type Bytes = [u8; 1];
+
+    fn as_bytes(&self) -> Self::Bytes { [N] }
+}
+
+impl<const N: u8> FromDisk for BftPendingKey<N> {
+    fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
+        assert_eq!(bytes.as_ref(), [N]);
+        Self
+    }
+}
+
 /// One decided BFT height as the database holds it: its block and its certificate.
 pub struct StoredDecision {
     pub block: TFC,
@@ -56,6 +76,16 @@ impl ZebraDb {
 
     fn crosslink_bft_dropped_cf(&self) -> CrosslinkBftDroppedCf<'_> {
         CrosslinkBftDroppedCf::new(&self.db, CROSSLINK_BFT_DROPPED)
+            .expect("column family was created when database was created")
+    }
+
+    fn pending_block_cf(&self) -> TypedColumnFamily<'_, BftPendingKey<1>, StoredTFC> {
+        TypedColumnFamily::new(&self.db, CROSSLINK_BFT_DROPPED)
+            .expect("column family was created when database was created")
+    }
+
+    fn pending_pointer_cf(&self) -> TypedColumnFamily<'_, BftPendingKey<2>, StoredFatPointer> {
+        TypedColumnFamily::new(&self.db, CROSSLINK_BFT_DROPPED)
             .expect("column family was created when database was created")
     }
 
@@ -85,33 +115,62 @@ impl ZebraDb {
             .collect()
     }
 
-    /// The decided BFT chain, ascending from height 0. Stops at the first gap: a crash before
-    /// a row lands leaves a short chain, which resumes by re-deciding that height rather than by
-    /// loading past the hole. A row is written before its snapshot is durable (the snapshot can
-    /// still be only in the non-finalized state), so a loaded row may name a snapshot this state
-    /// does not hold; `restore` resumes BFT below the first such row.
+    /// Contiguous, structurally paired decisions for export. Never skip a gap
+    /// or decode both entire columns before checking the first pair.
     pub fn bft_chain(&self) -> Vec<StoredDecision> {
-        let blocks = self.tfc_by_height_cf().zs_items_in_range_ordered(..);
-        let fat_pointers = self.bft_fat_pointer_by_height_cf().zs_items_in_range_ordered(..);
-
-        let mut chain = Vec::with_capacity(blocks.len());
-        for (i, (height, block)) in blocks.into_iter().enumerate() {
-            if BftHeight64::from(height) != BftHeight64::from_index(i) {
-                break;
-            }
-            let Some(fat_pointer) = fat_pointers.get(&height) else { break; };
-            chain.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0.clone() });
-        }
-        chain
+        (0..=u32::MAX).map_while(|h| self.bft_decision(BftHeight(h))).collect()
     }
 
-    /// The decided height `height`, or `None` if its block or fat pointer is missing. Read alone,
-    /// so a caller walking the chain holds one decision at a time rather than all of them (see
-    /// [`Self::bft_chain`], which reads every row at once).
+    // Use a fallible decoder for the two historical columns. A damaged value must
+    // not panic the sync thread before it can request a verified replacement.
+    fn decision_bytes(&self, column: &str) -> TypedColumnFamily<'_, BftHeight, RawBytes> {
+        TypedColumnFamily::new(&self.db, column).expect("decision columns exist")
+    }
+
+    fn stored_tfc(&self, height: BftHeight) -> Option<(TFC, usize)> {
+        let bytes = self.decision_bytes(BFT_BLOCK_BY_HEIGHT).zs_get(&height)?;
+        let block = TFC::zcash_deserialize(bytes.raw_bytes().as_slice()).ok()?;
+        (block.height == height && !block.headers.is_empty()
+            && &block.zcash_serialize_to_vec().ok()? == bytes.raw_bytes()).then_some((block, bytes.raw_bytes().len()))
+    }
+
+    fn stored_pointer(&self, height: BftHeight) -> Option<(FatPointerToTFC, usize)> {
+        let bytes = self.decision_bytes(BFT_FAT_POINTER_BY_HEIGHT).zs_get(&height)?;
+        let pointer = FatPointerToTFC::try_from_bytes(bytes.raw_bytes())?;
+        let vote = pointer.get_vote_template();
+        (vote.typ && vote.height == BftHeight64::from(height)).then_some((pointer, bytes.raw_bytes().len()))
+    }
+
+    /// Distinguish a clean end from a torn pair, unreadable value or hole below later rows.
+    pub(crate) fn bft_history_from(&self, height: BftHeight) -> bool {
+        [BFT_BLOCK_BY_HEIGHT, BFT_FAT_POINTER_BY_HEIGHT].into_iter()
+            .any(|column| self.decision_bytes(column).zs_next_key_value_from(&height).is_some())
+    }
+
+    /// A peer can supply the missing certificate or body, but cannot choose a
+    /// different history. Also require continuity with a readable successor.
+    pub(crate) fn bft_repair_matches(&self, height: BftHeight, hash: TFCHash) -> bool {
+        let successor = height.0.checked_add(1).and_then(|n| self.stored_tfc(BftHeight(n)))
+            .map(|(block, _)| block.previous_block_hash());
+        let expected = self.stored_tfc(height).map(|(block, _)| block.blake3_hash())
+            .or(successor)
+            .or_else(|| self.stored_pointer(height).map(|(p, _)| p.points_at_block_hash()));
+        expected == Some(hash) && successor.is_none_or(|parent| parent == hash)
+    }
+
+    /// Read a complete, structurally linked pair. A recovery caller must also
+    /// check [`Self::bft_history_from`] before treating `None` as the tip.
     pub fn bft_decision(&self, height: BftHeight) -> Option<StoredDecision> {
-        let block = self.tfc_by_height_cf().zs_get(&height)?;
-        let fat_pointer = self.bft_fat_pointer_by_height_cf().zs_get(&height)?;
-        Some(StoredDecision { block: block.0, fat_pointer: fat_pointer.0 })
+        self.stored_pair(height).map(|(pair, _)| pair)
+    }
+
+    // Both columns use the network encoding. Reuse their checked lengths
+    // when limiting replies rather than serializing the whole answer again.
+    fn stored_pair(&self, height: BftHeight) -> Option<(StoredDecision, usize)> {
+        let (block, block_bytes) = self.stored_tfc(height)?;
+        let (fat_pointer, pointer_bytes) = self.stored_pointer(height)?;
+        (fat_pointer.points_at_block_hash() == block.blake3_hash())
+            .then_some((StoredDecision { block, fat_pointer }, block_bytes + pointer_bytes))
     }
 
     /// Up to `count` decided heights from `from` on, ascending, stopping at the first gap like
@@ -119,31 +178,15 @@ impl ZebraDb {
     /// further once the decisions read reach `byte_budget` (the last one may cross it), so a
     /// request costs what its answer can carry, not `count` reads.
     pub fn bft_decisions(&self, from: BftHeight, count: u32, byte_budget: usize) -> Vec<StoredDecision> {
-        /// Counts the bytes a serializer writes, without keeping them.
-        struct ByteCount(usize);
-        impl std::io::Write for ByteCount {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0 += buf.len();
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let (blocks, fat_pointers) = (self.tfc_by_height_cf(), self.bft_fat_pointer_by_height_cf());
         let mut decisions = Vec::new();
         let mut bytes = 0usize;
-        for height in (from.0..from.0.saturating_add(count)).map(BftHeight) {
+        for height in (from.0..=u32::MAX).take(count as usize).map(BftHeight) {
             if bytes >= byte_budget {
                 break;
             }
-            let (Some(block), Some(fat_pointer)) = (blocks.zs_get(&height), fat_pointers.zs_get(&height)) else { break };
-            let mut size = ByteCount(0);
-            block.0.zcash_serialize(&mut size).expect("counting bytes cannot fail");
-            fat_pointer.0.zcash_serialize(&mut size).expect("counting bytes cannot fail");
-            bytes += size.0;
-            decisions.push(StoredDecision { block: block.0, fat_pointer: fat_pointer.0 });
+            let Some((pair, size)) = self.stored_pair(height) else { break };
+            bytes = bytes.saturating_add(size);
+            decisions.push(pair);
         }
         decisions
     }
@@ -159,6 +202,12 @@ impl ZebraDb {
         let _ = self.bft_fat_pointer_by_height_cf()
             .with_batch_for_writing(&mut batch)
             .zs_insert(&height, &StoredFatPointer(fat_pointer.clone()));
+        // Only the exact parked TFC may clear its warning. Clearing it and
+        // storing the decision are one durable transition.
+        if self.bft_pending().is_some_and(|id| id == (height, block.blake3_hash())) {
+            let _ = self.pending_block_cf().with_batch_for_writing(&mut batch).zs_delete(&BftPendingKey);
+            let _ = self.pending_pointer_cf().with_batch_for_writing(&mut batch).zs_delete(&BftPendingKey);
+        }
         // Persist the decision and certificate together before publishing the decided tip.
         self.db.write_synced(batch)
     }
@@ -168,6 +217,36 @@ impl ZebraDb {
     /// BFT (Rule B4 of the Trailing Finality ZIP).
     pub fn crosslink_bft_dropped(&self) -> Option<(Height, block::Hash)> {
         self.crosslink_bft_dropped_cf().zs_get(&FinKey).map(|m| (m.height, m.hash))
+    }
+
+    /// The exact unresolved certified TFC, recorded before it is parked in
+    /// memory. Recovery pauses BFT output until that TFC is stored.
+    pub fn bft_pending(&self) -> Option<(BftHeight, TFCHash)> {
+        self.pending_block_cf().zs_get(&BftPendingKey)
+            .map(|stored| (stored.0.height, stored.0.blake3_hash()))
+    }
+
+    /// Restore the original decision so the sync loop can retry validation and
+    /// request its missing snapshot without starting a signer to rediscover it.
+    pub fn bft_pending_decision(&self) -> Option<StoredDecision> {
+        let block = self.pending_block_cf().zs_get(&BftPendingKey)?.0;
+        let fat_pointer = self.pending_pointer_cf().zs_get(&BftPendingKey)
+            .expect("the parked TFC and certificate were written together").0;
+        assert_eq!(fat_pointer.points_at_block_hash(), block.blake3_hash(),
+            "the saved parked certificate must name the saved TFC");
+        Some(StoredDecision { block, fat_pointer })
+    }
+
+    /// Sync a parked decision before its missing branch can establish a conflict.
+    pub fn write_bft_pending(&self, block: &TFC, pointer: &FatPointerToTFC) -> Result<(), rocksdb::Error> {
+        let mut batch = DiskWriteBatch::new();
+        let _ = self.pending_block_cf()
+            .with_batch_for_writing(&mut batch)
+            .zs_insert(&BftPendingKey, &StoredTFC(block.clone()));
+        let _ = self.pending_pointer_cf()
+            .with_batch_for_writing(&mut batch)
+            .zs_insert(&BftPendingKey, &StoredFatPointer(pointer.clone()));
+        self.db.write_synced(batch)
     }
 
     /// Record that BFT was dropped because following Π_bft needs `hash` at `height`, a block

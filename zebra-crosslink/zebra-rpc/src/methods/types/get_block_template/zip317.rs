@@ -205,7 +205,7 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
 /// reservation, which cannot see the fat pointer.
 fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
-    // the solution and the fat pointer has a fixed size, and `Solution::for_proposal` is at
+    // the solution has a fixed size, and `Solution::for_proposal` is at
     // least as large as any solution a miner can find.
     let header = block::Header {
         version: ZCASH_BLOCK_VERSION + 2,
@@ -219,7 +219,6 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
         difficulty_threshold: CompactDifficulty(0),
         nonce: [0; 32].into(),
         solution: Solution::for_proposal(),
-        fat_pointer_to_tfc: fat_pointer.clone(),
     };
 
     let header_bytes = header
@@ -229,7 +228,7 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction
     // count never occupies more than three bytes.
-    header_bytes + 3
+    header_bytes + fat_pointer.to_bytes().len() + 3
 }
 
 /// Returns a fee-weighted index and the total weight of `transactions`.

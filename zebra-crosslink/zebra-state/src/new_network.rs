@@ -2420,8 +2420,9 @@ pub fn sync(
         });
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
+    let lifetime = block_writer.begin_finality_trace();
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
-    block_writer.start_fork_trace();
+    block_writer.start_fork_trace(lifetime);
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
 
@@ -2709,7 +2710,10 @@ pub fn sync(
             }
             // Heights past u32 cannot be stored, so nothing is there to send.
             let Ok(from_height) = zcash_primitives::bft::BftHeight::try_from(zcash_primitives::bft::BftHeight64(from)) else { continue };
-            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
+            // During recovery, never serve a corrupt row or its unverified successors.
+            let available = bft::decided_len().saturating_sub(from);
+            let count = u64::from(count).min(available) as u32;
+            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
             if decisions.is_empty() {
                 continue;
             }
@@ -4293,8 +4297,8 @@ pub fn sync(
                     Ok(cheap.clone())
                 } else {
                     let res = (verify_fns.check_header)(&block_arc.header, &network, block::Height(height), zebra_debug_time::now(), check_pow)
-                        .map_err(|err| ("header", err))
-                        .and_then(|()| (verify_fns.check_body)(&block_arc, &network, block::Height(height)).map_err(|err| ("body", err)))
+                        .map_err(|err| ("header", err, false))
+                        .and_then(|()| (verify_fns.check_body)(&block_arc, &network, block::Height(height)).map_err(|err| ("body", err, false)))
                         // Only the commitment binds the fat pointer to the proof of work, so
                         // check it before the gate and transaction verification (#303). Without
                         // this, a valid block with a swapped pointer costs a full verification.
@@ -4303,7 +4307,11 @@ pub fn sync(
                                 .block_commitment_is_valid_for_parent(&block_arc)
                                 .map(|()| cheap)
                                 // Debug, to match the text a commit failure reports.
-                                .map_err(|err| ("commitment", BlockVerifyError { msg: format!("{err:?}"), misbehavior_score: 0 }))
+                                .map_err(|err| {
+                                    let defer = matches!(err, crate::ValidateContextError::InvalidBlockCommitment(
+                                        block::CommitmentError::UnavailablePointerHistory));
+                                    ("commitment", BlockVerifyError { msg: format!("{err:?}"), misbehavior_score: 0 }, defer)
+                                })
                         });
                     if let Ok(cheap) = &res {
                         fate.cheap_checks = Some(cheap.clone());
@@ -4311,14 +4319,12 @@ pub fn sync(
                     res
                 };
                 match cheap_result {
-                    Err((phase, err)) => Err((phase, err, false)),
+                    Err(outcome) => Err(outcome),
                     Ok(cheap) => {
                         // Hold unresolved pointers for retry. Only a permanent rejection
                         // drops the block and its descendants.
-                        let child_fat_pointer = block_arc.header.fat_pointer_to_tfc.clone();
-                        let parent_fat_pointer = read_state
-                            .any_chain_block_header(parent_hash.into())
-                            .map(|hdr| hdr.fat_pointer_to_tfc.clone());
+                        let child_fat_pointer = block_arc.fat_pointer_to_tfc.clone();
+                        let parent_fat_pointer = read_state.any_chain_citation(parent_hash);
 
                         // Signatures dominate the Display form and never matter for "why is this
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
@@ -4331,9 +4337,9 @@ pub fn sync(
                             let msg = format!("child fp {} / parent fp {} not resolvable yet", fp_brief(&child_fat_pointer), fp_brief(parent_fp));
                             (bft::admit_fat_pointer(&bft::bft_chain().read().unwrap(), &crosslink_params, &read_state, parent_hash, parent_fp, &child_fat_pointer, block::Height(height)), msg)
                         } else {
-                            // known_block() saw the parent but any_chain_block_header() did not;
+                            // known_block() saw the parent but its citation is unavailable;
                             // the two views disagreeing is itself worth seeing in the log.
-                            (None, format!("parent header {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
+                            (None, format!("parent citation {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
                         };
 
                         network_trace::ancestry::record(|| {

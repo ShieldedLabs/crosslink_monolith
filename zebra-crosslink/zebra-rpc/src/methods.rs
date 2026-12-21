@@ -60,7 +60,7 @@ use tracing::Instrument;
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
 use zcash_primitives::transaction::RosterMember;
-use zcash_primitives::bft::{BlockHeight64, FatPointerToTFC, FinalizerAddress, PubKeyID, ScanInfo};
+use zcash_primitives::bft::{FatPointerToTFC, FinalizerAddress, PubKeyID, ScanInfo};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed, NonNegative},
@@ -2267,10 +2267,10 @@ where
         let ret = self
             .read_state
             .clone()
-            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64(u64::MAX)))
+            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(None))
             .await;
-        if let Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fat_pointer)) = ret {
-            Some(fat_pointer)
+        if let Ok(ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, .. }) = ret {
+            Some(pointer)
         } else {
             tracing::error!(?ret, "Bad tfl service return.");
             None
@@ -3592,18 +3592,14 @@ where
                     // ancestor-extending template carries a real pointer, so a null here produces
                     // a block that can never be committed. The miner would re-mine that same
                     // template forever and the chain would deadlock at that height.
-                    let fat_pointer = {
-                        let ret = self
-                            .read_state
-                            .clone()
-                            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(
-                                BlockHeight64::from(next_height),
-                            ))
-                            .await;
-                        match ret {
-                            Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
-                            _ => zcash_primitives::bft::FatPointerToTFC::null(),
-                        }
+                    let (fat_pointer, history_root) = match self.read_state.clone()
+                        .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(Some((
+                            chain_info.tip_height, chain_info.tip_hash,
+                        ))))
+                        .await.map_misc_error()?
+                    {
+                        ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (pointer, history_root),
+                        _ => unreachable!("unmatched template citation response"),
                     };
 
                     // Upstream returns this empty provisional block on EVERY tip change. That is a
@@ -3647,7 +3643,8 @@ where
                         vec![],
                         submit_old,
                         fat_pointer,
-                    )
+                        history_root,
+                    ).map_misc_error()?
                     .into())
                 }
 
@@ -3686,16 +3683,14 @@ where
         // transactions cannot use.
         let height = chain_info.tip_height.next().map_misc_error()?;
 
-        let fat_pointer = {
-            let ret = self
-                .read_state
-                .clone()
-                .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64::from(height)))
-                .await;
-            match ret {
-                Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
-                _ => zcash_primitives::bft::FatPointerToTFC::null(),
-            }
+        let (fat_pointer, history_root) = match self.read_state.clone()
+            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(Some((
+                chain_info.tip_height, chain_info.tip_hash,
+            ))))
+            .await.map_misc_error()?
+        {
+            ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (pointer, history_root),
+            _ => unreachable!("unmatched template citation response"),
         };
 
         // Randomly select some mempool transactions.
@@ -3777,7 +3772,8 @@ where
             mempool_txs,
             submit_old,
             fat_pointer,
-        )
+            history_root,
+        ).map_misc_error()?
         .into())
     }
 

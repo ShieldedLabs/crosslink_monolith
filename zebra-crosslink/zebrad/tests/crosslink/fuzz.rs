@@ -1344,7 +1344,7 @@ fn bft_fuzz_grow_pow(f: &mut BftFuzz, c: &mut Choices) {
 }
 
 fn bft_fuzz_step(f: &mut BftFuzz, c: &mut Choices) {
-    use zebra_state::new_network::bft::TFC_VERSION_LATEST as LATEST;
+    use zebra_state::new_network::bft::TFC_VERSION_SLASHFORKS as LATEST;
 
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
     // Strict Linearity puts the snapshot above the parent's, or at it on the genesis TFC.

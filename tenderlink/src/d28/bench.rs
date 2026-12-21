@@ -446,7 +446,6 @@ fn header(height: u32, index: usize) -> BlockHeaderData {
         bits: 0,
         nonce: tag,
         solution: vec![],
-        fat_pointer_to_tfc: FatPointerToBftBlock::null(),
     }
 }
 fn payload_size(headers: usize) -> io::Result<u64> {
@@ -460,6 +459,7 @@ fn mock_body(height: u32, parent: FatPointerToBftBlock, headers: usize) -> io::R
             version: 2,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
+            fat_pointer_history_root: [0; 32],
             headers: (0..headers).map(|i| header(height, i)).collect(),
             slashforks: vec![],
             do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),

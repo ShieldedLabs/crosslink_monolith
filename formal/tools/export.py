@@ -2,6 +2,7 @@
 
 import argparse
 from functools import cache
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import subprocess
@@ -127,6 +128,26 @@ def attach_explainers(entries, sources, explainers):
             info["next"] = dict(id=target, title=rows[target][0]["title"])
 
 
+def review_links(entries):
+    """Keep design dependencies separate from the executable ZIP rerun graph."""
+    rows = {r["id"]: r for p in entries.values() for r in [p, *p.get("obligations", [])]}
+    graph = TopologicalSorter()
+    for key, row in rows.items():
+        refs = []
+        for field in ("prerequisites", "review_with"):
+            targets = row.get(field, [])
+            if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+                raise ValueError(f"{key} invalid {field}")
+            refs.extend(targets)
+        if key in refs or len(set(refs)) != len(refs) or not set(refs) <= rows.keys():
+            raise ValueError(f"{key} invalid review links: {refs}")
+        graph.add(key, *row.get("prerequisites", []))
+    graph.prepare()  # Reject cycles in prerequisites. Related checks may refer to each other.
+    for key, row in rows.items():
+        for target in row.get("prerequisites", []):
+            rows[target].setdefault("required_by", []).append(key)
+
+
 def catalogue(report=None, all_reports=False):
     head = verify.version("git", "rev-parse", "HEAD")
     sources = Sources(head)
@@ -169,6 +190,7 @@ def catalogue(report=None, all_reports=False):
             ids.add(key)
         if not all(item.get(k) for k in ("id", "category", "title", "origin", "requirement")):
             raise ValueError(f"Incomplete entry {item.get('id')}")
+    review_links(entries)
     guides = tomllib.loads((verify.ROOT / "formal/explainers.toml").read_text(encoding="utf-8"))
     attach_explainers(entries, sources, guides)
     return dict(head=head, entries=list(entries.values()), order=order)

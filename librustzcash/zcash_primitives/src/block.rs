@@ -113,19 +113,8 @@ impl BlockHash {
 
     pub fn from_header_data(data: &BlockHeaderData) -> Self {
         let mut hash_writer = sha256d_writer::Writer::default();
-        // The hash leaves out the fat pointer, which the block commitment binds (#417).
-        BlockHeader::write_data_without_fat_pointer(data, &mut hash_writer)
-            .expect("Sha256dWriter is infallible");
-        let res = BlockHash(hash_writer.finish());
-
-        { // check against prev method @Temporary
-            let mut raw = vec![];
-            BlockHeader::write_data_without_fat_pointer(data, &mut raw).unwrap();
-            let check = BlockHash(Sha256::digest(Sha256::digest(&raw)).into());
-            debug_assert_eq!(check, res);
-        }
-
-        res
+        BlockHeader::write_data(data, &mut hash_writer).expect("Sha256dWriter is infallible");
+        BlockHash(hash_writer.finish())
     }
 }
 
@@ -144,6 +133,15 @@ impl Deref for BlockHeader {
     }
 }
 
+/// Interpret the block version consistently with Zebra, including bit-reversed versions.
+pub fn logical_block_version(version: u32) -> u32 {
+    if version & 0xffff_0000 != 0 {
+        version.reverse_bits()
+    } else {
+        version
+    }
+}
+
 /// The information contained in a Zcash block header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockHeaderData {
@@ -155,10 +153,14 @@ pub struct BlockHeaderData {
     pub bits: u32,
     pub nonce: [u8; 32],
     pub solution: Vec<u8>,
-    pub fat_pointer_to_tfc: bft::FatPointerToTFC,
 }
 
 impl BlockHeaderData {
+    /// Crosslink's block body starts with a citation from logical version 5.
+    pub fn has_crosslink_body(&self) -> bool {
+        logical_block_version(self.version as u32) >= 5
+    }
+
     pub fn freeze(self) -> io::Result<BlockHeader> {
         Ok(BlockHeader::from_data(self))
     }
@@ -179,16 +181,8 @@ impl BlockHeader {
         self.hash
     }
 
-    pub fn read_data<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
-        Self::read_data_with(reader, true)
-    }
-
-    /// Reads what [`Self::write_data_without_fat_pointer`] wrote; the fat pointer comes back null.
-    pub fn read_data_without_fat_pointer<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
-        Self::read_data_with(reader, false)
-    }
-
-    fn read_data_with<R: Read>(mut reader: R, with_fat_pointer: bool) -> io::Result<BlockHeaderData> {
+    /// Reads one bare Zcash header, stopping after the Equihash solution.
+    pub fn read_data<R: Read>(mut reader: R) -> io::Result<BlockHeaderData> {
         let version = reader.read_i32_le()?;
 
         let mut prev_block = BlockHash([0; 32]);
@@ -208,12 +202,6 @@ impl BlockHeader {
 
         let solution = Vector::read(&mut reader, |r| r.read_u8())?;
 
-        let fat_pointer_to_tfc = if with_fat_pointer {
-            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
-        } else {
-            bft::FatPointerToTFC::null()
-        };
-
         Ok(BlockHeaderData {
             version,
             prev_block,
@@ -223,12 +211,11 @@ impl BlockHeader {
             bits,
             nonce,
             solution,
-            fat_pointer_to_tfc,
         })
     }
 
-    /// Writes the header without its fat pointer: the bytes a standard Equihash miner hashes.
-    pub fn write_data_without_fat_pointer<W: Write>(
+    /// Writes exactly the bytes hashed by the miner.
+    pub fn write_data<W: Write>(
         data: &BlockHeaderData,
         mut writer: W,
     ) -> io::Result<()> {
@@ -240,13 +227,6 @@ impl BlockHeader {
         writer.write_u32_le(data.bits)?;
         writer.write_all(&data.nonce)?;
         Vector::write(&mut writer, &data.solution, |w, b| w.write_u8(*b))?; // TODO: is this different from writer.write_a
-
-        Ok(())
-    }
-
-    pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
-        Self::write_data_without_fat_pointer(data, &mut writer)?;
-        data.fat_pointer_to_tfc.zcash_serialize(writer)?;
 
         Ok(())
     }
@@ -264,6 +244,7 @@ impl BlockHeader {
 #[derive(Debug)]
 pub struct Block {
     header: BlockHeader,
+    fat_pointer_to_tfc: bft::FatPointerToTFC,
     vtx: NonEmpty<Transaction>,
     claimed_height: BlockHeight,
 }
@@ -274,6 +255,11 @@ impl Block {
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
         let header = BlockHeader::read(&mut reader)?;
+        let fat_pointer_to_tfc = if header.has_crosslink_body() {
+            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
+        } else {
+            bft::FatPointerToTFC::null()
+        };
 
         // Instead of using `Vector::read`, we manually read the length, so we can then
         // individually read the coinbase transaction before the rest.
@@ -376,6 +362,7 @@ impl Block {
 
         Ok(Self {
             header,
+            fat_pointer_to_tfc,
             vtx,
             claimed_height,
         })
@@ -384,6 +371,9 @@ impl Block {
     /// Writes the block to the given writer.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.header.write(&mut writer)?;
+        if self.header.has_crosslink_body() {
+            self.fat_pointer_to_tfc.zcash_serialize(&mut writer)?;
+        }
         Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
         Ok(())
     }
@@ -401,12 +391,18 @@ impl Block {
     ) -> Self {
         Block {
             header,
+            fat_pointer_to_tfc: bft::FatPointerToTFC::null(),
             vtx,
             claimed_height,
         }
     }
 
-    /// Breaks this block into its component parts for further processing.
+    /// Returns the citation carried by this block. Pre-Crosslink blocks have a null pointer.
+    pub fn fat_pointer_to_tfc(&self) -> &bft::FatPointerToTFC {
+        &self.fat_pointer_to_tfc
+    }
+
+    /// Returns the header and transactions, discarding the Crosslink citation.
     pub fn into_parts(self) -> (BlockHeader, NonEmpty<Transaction>) {
         (self.header, self.vtx)
     }

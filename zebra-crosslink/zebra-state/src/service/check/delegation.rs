@@ -108,7 +108,9 @@ struct InBlockBonds {
 pub(crate) fn chain_finalized_height(chain: Option<&Chain>, finalized_state: &ZebraDb) -> Option<zebra_chain::block::Height> {
     let sigma = finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma;
     let bft = crate::new_network::bft::bft_chain().read().unwrap();
-    crate::new_network::fin::chain_candidate(&bft, chain, finalized_state, sigma).map(|(height, _)| height)
+    crate::new_network::fin::chain_candidate(
+        &bft, chain, finalized_state, sigma, network_trace::citation::Lookup::Withdrawal,
+    ).map(|(height, _)| height)
 }
 
 /// The current txid of `bond`, which `chain` holds if it is given and the finalized state
@@ -365,14 +367,6 @@ impl InBlockBonds {
                     )));
                 }
                 let finalizer = staking_action.target_finalizer_pk();
-                if non_finalized_chain.terminated_finalizers.contains(&finalizer)
-                    || finalized_state.is_terminated_finalizer(&finalizer)
-                {
-                    return Err(ValidateContextError::InvalidDelegationBond(format!(
-                        "finalizer {} was terminated and cannot convert its reward bank",
-                        finalizer
-                    )));
-                }
                 let bank = self.banks.entry(finalizer).or_insert_with(|| {
                     // The chain's banks are seeded from the finalized state, so the
                     // chain alone is authoritative for a fork; only a chain that is
@@ -1046,9 +1040,8 @@ mod tests {
     }
 
     /// A slashfork's activation empties each slashed finalizer's reward bank along with burning
-    /// the bonds on it (#297). Afterwards the finalizer has no stake, and its bank can't be
-    /// converted into a fresh bond outside the burn set. Another finalizer's bank is untouched,
-    /// and the value stays in the pools.
+    /// the bonds on it (#297). The burn leaves pool totals unchanged. Later commission
+    /// funds a conversion under the ordinary balance rules.
     #[test]
     fn slash_activation_empties_the_slashed_finalizers_bank() {
         use crate::service::finalized_state::zebra_db::delegation::aggregate_stakes;
@@ -1096,20 +1089,21 @@ mod tests {
 
         // The bank is zero, not missing, so the finalized balance can't show through it.
         assert_eq!(chain.finalizer_rewards.get(&SLASHED), Some(&0));
-        chain.finalizer_rewards.insert(SLASHED, 200);
-        assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
-        chain.finalizer_rewards.insert(SLASHED, 0);
         assert_eq!(chain.finalizer_rewards.get(&OTHER), Some(&500));
         assert_eq!(stakes(&chain), vec![(OTHER, 500)]);
         assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
         assert_eq!(invalid_in_order(&[convert(OTHER)], height, &chain, &finalized_state.db), Vec::<usize>::new());
-        // A finalizer with no bank still needs a termination marker. New commission
-        // after activation cannot make its conversion valid.
+        assert_eq!(chain.chain_value_pools.finalizer_rewards_amount(), Amount::<zebra_chain::amount::NonNegative>::try_from(2000u64).unwrap());
+
+        // Only the new credit is available, regardless of the prior balance.
         const EMPTY: PubKeyID = PubKeyID([9; 32]);
         let empty_burn = chain.apply_slash_burns(&finalized_state.db, &[EMPTY], Height(1));
-        assert_eq!(empty_burn.banks, vec![(EMPTY, 0)]);
-        chain.finalizer_rewards.insert(EMPTY, 100);
-        assert_eq!(invalid_in_order(&[convert(EMPTY)], height, &chain, &finalized_state.db), vec![0]);
-        assert_eq!(chain.chain_value_pools.finalizer_rewards_amount(), Amount::<zebra_chain::amount::NonNegative>::try_from(2000u64).unwrap());
+        assert!(empty_burn.banks.is_empty());
+        for key in [SLASHED, EMPTY] {
+            chain.finalizer_rewards.insert(key, 99);
+            assert_eq!(invalid_in_order(&[convert(key)], height, &chain, &finalized_state.db), vec![0]);
+            chain.finalizer_rewards.insert(key, 100);
+            assert!(invalid_in_order(&[convert(key)], height, &chain, &finalized_state.db).is_empty());
+        }
     }
 }

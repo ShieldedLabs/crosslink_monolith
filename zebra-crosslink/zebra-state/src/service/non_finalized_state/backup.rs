@@ -10,7 +10,7 @@ use std::{
 use hex::ToHex;
 use zebra_chain::{
     amount::Amount,
-    block::{self, Block, Height},
+    block::{self, fat_pointer_history::Leaf, Block, Height},
     serialization::{ZcashDeserializeInto, ZcashSerialize},
 };
 
@@ -20,7 +20,7 @@ use crate::{
 };
 
 #[cfg(not(test))]
-use crate::service::write::validate_and_commit_non_finalized;
+use crate::service::write::validate_and_commit_with_leaf;
 
 /// The minimum duration that Zebra will wait between updates to the non-finalized state backup cache.
 pub(crate) const MIN_DURATION_BETWEEN_BACKUP_UPDATES: Duration = Duration::from_secs(5);
@@ -40,26 +40,26 @@ pub(super) fn restore_backup(
     backup_dir_path: &Path,
     finalized_state: &ZebraDb,
 ) -> NonFinalizedState {
-    let mut store: BTreeMap<Height, Vec<SemanticallyVerifiedBlock>> = BTreeMap::new();
+    let mut store = BTreeMap::<Height, Vec<_>>::new();
 
-    for block in read_non_finalized_blocks_from_backup(backup_dir_path, finalized_state) {
-        store.entry(block.height).or_default().push(block);
+    for (block, leaf) in read_non_finalized_blocks_from_backup(backup_dir_path, finalized_state) {
+        store.entry(block.height).or_default().push((block, leaf));
     }
 
     for (height, blocks) in store {
-        for block in blocks {
+        for (block, leaf) in blocks {
             #[cfg(test)]
             let commit_result = if non_finalized_state
                 .any_chain_contains(&block.block.header.previous_block_hash)
             {
-                non_finalized_state.commit_block(block, finalized_state)
+                non_finalized_state.commit_block_with_leaf(block, finalized_state, leaf)
             } else {
-                non_finalized_state.commit_new_chain(block, finalized_state)
+                non_finalized_state.commit_new_chain_with_leaf(block, finalized_state, leaf)
             };
 
             #[cfg(not(test))]
             let commit_result =
-                validate_and_commit_non_finalized(finalized_state, &mut non_finalized_state, block);
+                validate_and_commit_with_leaf(finalized_state, &mut non_finalized_state, block, leaf);
 
             // Re-computes the block hash in case the hash from the filename is wrong.
             if let Err(commit_error) = commit_result {
@@ -234,6 +234,9 @@ struct NonFinalizedBlockBackup {
     /// nothing while every other node had already paid it -- a stake divergence between nodes
     /// that were agreeing a moment earlier, and, through the roster, a BFT liveness failure.
     pos_payout: bool,
+    /// Non-null active citation, checked before this block entered the cache.
+    /// The roster index is reconstructed from these PoW snapshots at startup.
+    leaf: Option<Leaf>,
 }
 
 impl From<&ContextuallyVerifiedBlock> for NonFinalizedBlockBackup {
@@ -242,6 +245,7 @@ impl From<&ContextuallyVerifiedBlock> for NonFinalizedBlockBackup {
             block: cv_block.block.clone(),
             deferred_pool_balance_change: cv_block.chain_value_pool_change.deferred_amount(),
             pos_payout: cv_block.pos_payout,
+            leaf: cv_block.pointer_history.as_ref().and_then(|tree| tree.last().cloned()),
         }
     }
 }
@@ -257,9 +261,16 @@ impl NonFinalizedBlockBackup {
         let deferred_pool_balance_change_bytes =
             self.deferred_pool_balance_change.as_bytes().to_vec();
 
-        let pos_payout_bytes = vec![u8::from(self.pos_payout)];
-
-        [deferred_pool_balance_change_bytes, pos_payout_bytes, block_bytes].concat()
+        // The existing 0/1 prefix stays byte-identical for older and null citations.
+        // Bit 1 adds a bitmap plus the digest of the exact pointer including signer keys.
+        let mut bytes = deferred_pool_balance_change_bytes;
+        bytes.push(u8::from(self.pos_payout) | (u8::from(self.leaf.is_some()) << 1));
+        if let Some(leaf) = &self.leaf {
+            bytes.extend_from_slice(&leaf.bitmap());
+            bytes.extend_from_slice(&block::fat_pointer_commitment(&self.block.fat_pointer_to_tfc));
+        }
+        bytes.extend_from_slice(&block_bytes);
+        bytes
     }
 
     /// Constructs a new [`NonFinalizedBlockBackup`] from a vector of bytes.
@@ -274,24 +285,41 @@ impl NonFinalizedBlockBackup {
 
         // A file written before `pos_payout` was added has block bytes where this byte is, so it
         // fails to deserialize below and the block is simply re-downloaded.
-        let (pos_payout_bytes, block_bytes) = rest.split_at_checked(1).ok_or(io::Error::new(
-            ErrorKind::InvalidInput,
-            "input is too short",
-        ))?;
+        let invalid = || io::Error::new(ErrorKind::InvalidData, "invalid cached block or citation");
+        let (&flags, rest) = rest.split_first().ok_or_else(invalid)?;
+        if flags & !3 != 0 {
+            return Err(invalid());
+        }
+        let (witness, mut block_bytes) = rest
+            .split_at_checked(if flags & 2 == 0 { 0 } else { 64 })
+            .ok_or_else(invalid)?;
+        let block: Block = (&mut block_bytes)
+            .zcash_deserialize_into()
+            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+        if !block_bytes.is_empty() {
+            return Err(invalid());
+        }
+        let leaf = if witness.is_empty() {
+            None
+        } else {
+            let pointer = &block.fat_pointer_to_tfc;
+            if witness[32..] != block::fat_pointer_commitment(pointer) {
+                return Err(invalid());
+            }
+            let bitmap = witness[..32].try_into().map_err(|_| invalid())?;
+            Some(Leaf::from_cached_bitmap(pointer, bitmap).ok_or_else(invalid)?)
+        };
 
         Ok(Self {
-            block: Arc::new(
-                block_bytes
-                    .zcash_deserialize_into()
-                    .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?,
-            ),
+            block: Arc::new(block),
+            leaf,
             deferred_pool_balance_change: Amount::from_bytes(
                 deferred_pool_balance_change_bytes
                     .try_into()
                     .expect("slice from `split_at_checked()` should fit in [u8; 8]"),
             )
             .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?,
-            pos_payout: pos_payout_bytes[0] != 0,
+            pos_payout: flags & 1 != 0,
         })
     }
 }
@@ -329,7 +357,7 @@ fn write_backup_bytes(backup_dir_path: &Path, name: &str, bytes: &[u8]) -> io::R
 fn read_non_finalized_blocks_from_backup<'a>(
     backup_dir_path: &Path,
     finalized_state: &'a ZebraDb,
-) -> impl Iterator<Item = SemanticallyVerifiedBlock> + 'a {
+) -> impl Iterator<Item = (SemanticallyVerifiedBlock, Option<Leaf>)> + 'a {
     list_backup_dir_entries(backup_dir_path)
         // It's okay to leave the file here, the backup task will delete it as long as
         // the block is not added to the non-finalized state.
@@ -347,6 +375,7 @@ fn read_non_finalized_blocks_from_backup<'a>(
                     block,
                     deferred_pool_balance_change: _,
                     pos_payout,
+                    leaf,
                 }) if block.coinbase_height().is_some() => {
                     let mut block = SemanticallyVerifiedBlock::from(block);
                     // The gate does not run on restore, so the verdict comes from the backup.
@@ -358,7 +387,7 @@ fn read_non_finalized_blocks_from_backup<'a>(
                             "wrong block hash in file name"
                         );
                     }
-                    Some(block)
+                    Some((block, leaf))
                 }
                 Ok(block) => {
                     tracing::warn!(

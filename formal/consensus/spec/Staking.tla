@@ -25,7 +25,8 @@ WithdrawalAllowed(parent, cited, sigma, unbonded) ==
 \* with valid addresses, value balance and amount bounds. Calendar and
 \* upgrade heights are chain parameters. The replay also covers old rules.
 \* Amounts need only preserve order, equality, zero and membership in the
-\* powers of ten. terminated means this finalizer has already been slashed.
+\* powers of ten. A burn affects the available balance once. Commission
+\* credited at the end of that block can fund a later conversion.
 StakingDay(p, n) == n % p.period < p.window
 
 \* G5. A spend names the current transaction even when it was created
@@ -34,14 +35,14 @@ NamesCurrentTx(p, n, bond, action) ==
     IF n < p.txids THEN action.spends = "-"
     ELSE bond.state # "Missing" /\ action.spends = bond.tx
 
-ValidAction(p, n, bond, bank, terminated, a, pastUnbond) ==
+ValidAction(p, n, bond, bank, a, pastUnbond) ==
     /\ n >= p.staking
     /\ CASE a.kind = "Create" ->
                 /\ bond.state = "Missing"
                 /\ StakingDay(p, n)
                 /\ n < p.split \/ a.powerOfTen
          [] a.kind = "Convert" ->
-                /\ bond.state = "Missing" /\ ~terminated
+                /\ bond.state = "Missing"
                 /\ 0 < a.amount /\ a.amount <= bank
          [] a.kind = "Retarget" ->
                 /\ NamesCurrentTx(p, n, bond, a)

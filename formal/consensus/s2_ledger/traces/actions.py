@@ -41,7 +41,6 @@ def observation(ledger, b, a, bond, bank):
                   tx=current_tx(ledger, path, b, bond), target=bond.target if bond else "-",
                   created=bond.created if bond else 0,
                   unbonded=int(bond.status[1:]) if bond and bond.status.startswith("U") else 0),
-        terminated=any(h <= b.height and key == a.target for h, key in p.burns),
         action=dict(kind=a.kind, amount=rank(a.amount), source=a.source, spends=a.spends,
                     powerOfTen=a.amount in {10**i for i in range(20)}),
         accepted=a.accepted,
@@ -95,7 +94,7 @@ def burn_row(ledger, b, parent, targets):
     for key in sorted(parent.banks.keys() | b.before.banks.keys() | targets):
         x, y = parent.banks.get(key, 0), b.before.banks.get(key, 0)
         rank = sorted({0, x, y}).index
-        banks.append(dict(terminated=key in targets, before=rank(x), after=rank(y)))
+        banks.append(dict(targeted=key in targets, before=rank(x), after=rank(y)))
     rank = sorted(set(parent.pools + b.before.pools)).index
     return dict(height=b.height, calendar=dict(period=p.period, window=p.window),
                 bonds=bonds, banks=banks, before=list(map(rank, parent.pools)),

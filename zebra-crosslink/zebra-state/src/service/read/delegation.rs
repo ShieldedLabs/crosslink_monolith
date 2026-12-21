@@ -27,7 +27,6 @@ pub fn delegation_bond(
 ) -> Option<(DelegationBond, BondStatus)> {
     // Check non-finalized state first
     if let Some(chain) = non_finalized_state {
-        use crate::service::non_finalized_state::BondStatusInChain;
 
         if let Some((bond, status)) = chain.delegation_bonds.get(bond_key) {
             return Some((*bond, BondStatus::from(*status)));
@@ -283,7 +282,6 @@ pub fn bc_tip_roster(
 
 fn fat_pointer_signers(block: &zebra_chain::block::Block) -> Vec<PubKeyID> {
     block
-        .header
         .fat_pointer_to_tfc
         .signatures
         .iter()

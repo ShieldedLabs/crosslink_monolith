@@ -25,10 +25,15 @@ def history(text, *, require_decision=True):
     if not text.endswith("\n"):
         raise ValueError("truncated participation trace")
     paths, deposits, citations = {}, {}, {}
+    admitted = set()
     rows = []
     config = None
     boot = False
     outputs = []
+    decisions = set()
+    write_error = "-"
+    failure_at = 0
+    needs = set()
     for n, line in enumerate(text.splitlines(), 1):
         # These events share the writer's append order. Restoration may
         # close output before the writer has even produced its Boot row.
@@ -38,51 +43,122 @@ def history(text, *, require_decision=True):
                 raise ValueError(f"invalid BFT output at {n}")
             outputs.append(output)
             continue
+        if line.startswith("StopWriteFailed "):
+            target = line.removeprefix("StopWriteFailed ")
+            if (write_error != "-" or "Stop" not in outputs or target not in paths
+                    or not config or config.startswith("BftFinality 1 ")):
+                raise ValueError(f"invalid stop write failure at {n}")
+            write_error = target
+            failure_at = len(outputs)
+            continue
         if line.startswith("BftFinality "):
-            if boot or not re.fullmatch(r"BftFinality [12] [0-9]+ [0-9]+", line):
+            if boot or not re.fullmatch(r"BftFinality [1234] [0-9]+ [0-9]+", line):
                 raise ValueError(f"invalid header at {n}")
             if config and config != line:
                 raise ValueError("network parameters changed")
+            if line.startswith("BftFinality 4 ") and outputs:
+                # Since v4 the header precedes restore. An old process can
+                # exit after its last output without another writer row.
+                if not rows or (write_error != "-" and len(outputs) != failure_at):
+                    raise ValueError(f"output outside a live process at {n}")
+                if write_error == "-":
+                    rows[-1]["outputs"].extend(outputs)
+                    outputs = []
             config, boot = line, True
+            admitted.clear()
             limit, sigma = map(int, line.split()[2:])
             continue
         inputs, state = line.split(" | ")
         event, *args = inputs.split()
         if (not config or boot != (event == "Boot")
-                or len(args) != {"Boot": 0, "Commit": 4, "Decision": 0,
+                or len(args) != {"Boot": 0, "Commit": 4, "Decision": 0, "Replay": 1,
                                  "Need": 1, "Conflict": 1, "Proposal": 2}.get(event)):
             raise ValueError(f"unexpected event at {n}")
         boot = False
-        best, fin, snapshot, held, aggregate, bonds, queued, stopped, task, record = state.split()
+        fields = state.split()
+        if len(fields) != (12 if config.startswith(("BftFinality 3 ", "BftFinality 4 ")) else 10):
+            raise ValueError(f"wrong BFT state fields at {n}")
+        if len(fields) == 12:
+            best, fin, snapshot, held, aggregate, bonds, queued, stopped, suspended, task, record, pending = fields
+        else:
+            best, fin, snapshot, held, aggregate, bonds, queued, stopped, task, record = fields
+            suspended, pending = "false", "-"
         if not rows:
             if snapshot != "-" or record != "-":
                 raise ValueError("start tracing before the first decision")
             paths[best], deposits[best], citations[best] = [best], [], "-"
         if event == "Commit":
             child, parent, cited, created = args
-            if parent not in paths or child in paths or not re.fullmatch(HASH, child):
+            if parent not in paths or child in admitted or not re.fullmatch(HASH, child):
                 raise ValueError(f"unknown parent or repeated admission at {n}")
-            paths[child] = paths[parent] + [child]
+            admitted.add(child)
             additions = locations(created)
             if any(int(a.split(":")[0]) != len(paths[parent]) for a in additions):
                 raise ValueError(f"wrong bond height at {n}")
-            deposits[child] = deposits[parent] + additions
-            citations[child] = cited
+            # A restart can lose non-finalized PoW blocks. Reacquiring an
+            # identical block cannot change its path, bonds or citation.
+            observed = paths[parent] + [child], deposits[parent] + additions, cited
+            if child in paths and observed != (paths[child], deposits[child], citations[child]):
+                raise ValueError(f"changed PoW block on replay at {n}")
+            paths[child], deposits[child], citations[child] = observed
             if cited != "-" and cited not in paths[child]:
                 raise ValueError(f"invalid citation at {n}")
         if (not re.fullmatch(HASH, best) or best not in paths
                 or any(h != "-" and h not in paths for h in (fin, snapshot, record))
+                or (pending != "-" and not re.fullmatch(HASH, pending))
                 or (event in ("Need", "Conflict") and not re.fullmatch(HASH, args[0]))):
             raise ValueError(f"unknown or malformed block at {n}")
         if event == "Proposal" and any(h != "-" and not re.fullmatch(HASH, h) for h in args):
             raise ValueError(f"malformed proposal at {n}")
         previous = rows[-1] if rows else None
+        # Keep the established conflict independently of the stop flag, the
+        # restored snapshot and the outcome of the database write.
+        prior = previous["record"] if previous else "-"
+        failed = previous["failed"] if previous else "-"
+        if failed != "-":
+            prior = failed
+            # A failed sync can leave a visible write that a crash loses.
+            # Seeing it in the reopened database resolves that uncertainty.
+            if event == "Boot" and record != "-":
+                failed = "-"
+        if event == "Need":
+            needs.add(args[0])
+        if write_error != "-":
+            if event == "Boot":
+                # The failed writer aborted before emitting a Commit/Conflict.
+                # Split the two lifetimes at the error, even if the next
+                # process closed its output before appending its header.
+                aborted, outputs = outputs[:failure_at], outputs[failure_at:]
+                if (not previous or aborted.count("Stop") != 1 or aborted[-1] != "Stop"
+                        or write_error not in needs | {previous["snapshot"]}
+                        or prior not in ("-", write_error)):
+                    raise ValueError(f"invalid interrupted stop at {n}")
+                prior = write_error
+                failed = "-" if record != "-" else write_error
+            elif event in ("Commit", "Conflict") and prior == "-":
+                # Legacy captures continued to run after the failed write.
+                failed = write_error
+            else:
+                raise ValueError(f"unexpected stop write failure at {n}")
+            write_error = "-"
+        elif event in ("Commit", "Conflict") and record != "-" and previous and previous["suspended"]:
+            failed = "-"
         if event == "Proposal" and (best != previous["best"][-1] or fin != previous["fin"]):
             raise ValueError(f"proposal changed the selected tip or fin at {n}")
         if event == "Decision" and snapshot == "-":
             raise ValueError(f"missing decision snapshot at {n}")
-        if previous and event != "Decision" and previous["snapshot"] != snapshot:
+        # A held boot may reconstruct a prefix of the recorded decisions.
+        # A later replay must name the actual TFC the writer was waiting for.
+        prefix = (event == "Boot" and (failed != "-" or (boolean(suspended) and pending != "-"))
+                  and (snapshot == "-" or snapshot in decisions))
+        if event == "Replay" and (not previous or not previous["suspended"]
+                                  or previous["pending"] == "-" or previous["pending"] != args[0]
+                                  or snapshot not in decisions):
+            raise ValueError(f"replay without a matching stored decision at {n}")
+        if previous and event not in ("Decision", "Replay") and previous["snapshot"] != snapshot and not prefix:
             raise ValueError(f"snapshot changed without a decision at {n}")
+        if event == "Decision":
+            decisions.add(snapshot)
         confirmed = args[0] if event == "Conflict" else "-"
         if confirmed != "-" and confirmed not in paths:
             raise ValueError(f"no observed path to conflict at {n}")
@@ -92,13 +168,15 @@ def history(text, *, require_decision=True):
                          path=paths.get(snapshot, []), fin=fin, held=boolean(held),
                          aggregate=boolean(aggregate), required=deposits.get(snapshot, []),
                          bonds=locations(bonds), missing=event == "Need", queued=boolean(queued),
-                         stopped=boolean(stopped), best=paths[best], confirmed=paths.get(confirmed, []),
-                         limit=limit, sigma=sigma, prior=previous["record"] if previous else "-",
-                         record=record, task=boolean(task), decided=event == "Decision",
+                         stopped=boolean(stopped), suspended=boolean(suspended),
+                         wasSuspended=bool(previous and previous["suspended"]),
+                         best=paths[best], confirmed=paths.get(confirmed, []),
+                         limit=limit, sigma=sigma, prior=prior, failed=failed,
+                         record=record, pending=pending, task=boolean(task), decided=event == "Decision",
                          before=previous["fin"] if previous else fin, commit=event == "Commit",
                          oldTip=previous["best"][-1] if previous else best, cited=citations[best]))
         outputs = []
-    if boot or not rows or (require_decision and not any(r["path"] for r in rows)):
+    if boot or write_error != "-" or not rows or (require_decision and not decisions):
         raise ValueError("incomplete history or no decision")
     # Catch a late send even when no writer transition follows it.
     rows[-1]["outputs"].extend(outputs)
@@ -108,7 +186,7 @@ def history(text, *, require_decision=True):
 def participation_rows(text, rule):
     rows = history(text)
     if rule == "B4" and "BftFinality 1 " in text:
-        raise ValueError("B4 requires a version 2 trace with signing and handoff observations")
+        raise ValueError("B4 requires a version 2 or 3 trace with signing and handoff observations")
     evidence = "path confirmed limit prior"
     if rule == "L1":
         updates = [dict(sequence=r["sequence"], oldTip=r["oldTip"], chain=r["best"],
@@ -125,7 +203,7 @@ def participation_rows(text, rule):
         "R1": "best path cited sigma fin offered",
         "B2": "fin path",
         "B3": evidence + " best held aggregate required bonds missing queued",
-        "B4": evidence + " best record stopped task decided before fin boot outputs",
+        "B4": evidence + " best failed record pending stopped suspended wasSuspended task decided before fin boot outputs",
     }[rule].split()
     return [{k: row[k] for k in ["sequence", *fields]} for row in rows]
 

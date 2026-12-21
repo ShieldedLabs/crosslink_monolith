@@ -4264,6 +4264,7 @@ mod tests {
             version: 0,
             height: BftHeight(1),
             previous_block_fat_ptr: FatPointerToTFC::null(),
+            fat_pointer_history_root: [0; 32],
             headers: Vec::new(),
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),

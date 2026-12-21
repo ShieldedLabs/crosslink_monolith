@@ -431,6 +431,15 @@ impl NonFinalizedState {
         prepared: SemanticallyVerifiedBlock,
         finalized_state: &ZebraDb,
     ) -> Result<(), ValidateContextError> {
+        self.commit_block_with_leaf(prepared, finalized_state, None)
+    }
+
+    pub(super) fn commit_block_with_leaf(
+        &mut self,
+        prepared: SemanticallyVerifiedBlock,
+        finalized_state: &ZebraDb,
+        cached_leaf: Option<block::fat_pointer_history::Leaf>,
+    ) -> Result<(), ValidateContextError> {
         let parent_hash = prepared.block.header.previous_block_hash;
         let (height, hash) = (prepared.height, prepared.hash);
 
@@ -438,7 +447,7 @@ impl NonFinalizedState {
 
         // If the block is invalid, return the error,
         // and drop the cloned parent Arc, or newly created chain fork.
-        let modified_chain = self.validate_and_commit(parent_chain, prepared, finalized_state)?;
+        let modified_chain = self.validate_and_commit(parent_chain, prepared, finalized_state, cached_leaf)?;
 
         // If the block is valid:
         // - add the new chain fork or updated chain to the set of recent chains
@@ -462,6 +471,15 @@ impl NonFinalizedState {
         prepared: SemanticallyVerifiedBlock,
         finalized_state: &ZebraDb,
     ) -> Result<(), ValidateContextError> {
+        self.commit_new_chain_with_leaf(prepared, finalized_state, None)
+    }
+
+    pub(super) fn commit_new_chain_with_leaf(
+        &mut self,
+        prepared: SemanticallyVerifiedBlock,
+        finalized_state: &ZebraDb,
+        cached_leaf: Option<block::fat_pointer_history::Leaf>,
+    ) -> Result<(), ValidateContextError> {
         let finalized_tip_height = finalized_state.finalized_tip_height();
 
         // TODO: fix tests that don't initialize the finalized state
@@ -483,7 +501,7 @@ impl NonFinalizedState {
         let (height, hash) = (prepared.height, prepared.hash);
 
         // If the block is invalid, return the error, and drop the newly created chain fork
-        let chain = self.validate_and_commit(Arc::new(chain), prepared, finalized_state)?;
+        let chain = self.validate_and_commit(Arc::new(chain), prepared, finalized_state, cached_leaf)?;
 
         // If the block is valid, add the new chain fork to the set of recent chains.
         self.insert(chain);
@@ -507,6 +525,7 @@ impl NonFinalizedState {
         mut new_chain: Arc<Chain>,
         prepared: SemanticallyVerifiedBlock,
         finalized_state: &ZebraDb,
+        cached_leaf: Option<block::fat_pointer_history::Leaf>,
     ) -> Result<Arc<Chain>, ValidateContextError> {
         let height = prepared.height;
 
@@ -573,7 +592,7 @@ impl NonFinalizedState {
         );
 
         // Quick check that doesn't read from disk
-        let contextual = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
+        let mut contextual = ContextuallyVerifiedBlock::with_block_and_spent_utxos(
             prepared.clone(),
             spent_utxos.clone(),
             calculate_deferred_pool_balance_change(prepared.height, &self.network),
@@ -587,6 +606,22 @@ impl NonFinalizedState {
                 spent_utxo_count: spent_utxos.len(),
             }
         })?;
+
+        if block::fat_pointer_history::active(&self.network, height) {
+            let chain;
+            let source = match cached_leaf {
+                Some(leaf) => check::PointerSource::Backup(leaf),
+                None => {
+                    chain = crate::new_network::bft::bft_chain().read().unwrap();
+                    check::PointerSource::Live(&chain)
+                }
+            };
+            contextual.pointer_history = check::pow_history(
+                &self.network, finalized_state, new_chain.tip_block(),
+                prepared.block.header.previous_block_hash, height, &prepared.block.fat_pointer_to_tfc,
+                source,
+            )?;
+        }
 
         let mut chain =
             Self::validate_and_update_parallel(new_chain, contextual, sprout_final_treestates)?;
@@ -617,6 +652,7 @@ impl NonFinalizedState {
         let block = contextual.block.clone();
         let network = new_chain.network();
         let history_tree = new_chain.history_block_commitment_tree();
+        let pointer_history = contextual.pointer_history.clone();
 
         let block2 = contextual.block.clone();
         let height = contextual.height;
@@ -628,6 +664,7 @@ impl NonFinalizedState {
                     block,
                     &network,
                     &history_tree,
+                    pointer_history.as_deref(),
                 ));
             });
 

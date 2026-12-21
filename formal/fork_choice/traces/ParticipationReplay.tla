@@ -22,5 +22,6 @@ ObservedB3 ==
 ObservedB4 ==
     LET r == Rows[row]
     IN /\ StopsAtLimit(r.best, r, r.record, r.stopped, r.task, r.decided, r.before, r.fin)
-       /\ NoOutputAfterStop(r.best, r, r.boot, r.outputs)
+       /\ RecoveryStop(r, r.record, r.boot)
+       /\ NoOutputAfterStop(r.best, r, r.stopped, r.boot, r.outputs)
 ==========================================================================

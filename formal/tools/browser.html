@@ -99,6 +99,7 @@ var sub{font-style:normal}
 <script>
 const {head, entries, order} = /*CATALOGUE*/;
 const rules = new Map(entries.filter(p=>p.impact).map(p=>[p.impact.id, p]));
+const properties = new Map(entries.flatMap(p=>[p, ...(p.obligations || [])]).map(p=>[p.id,p]));
 const $ = selector => document.querySelector(selector);
 const query = $('#query'), origin = $('#origin'), nav = $('nav'), article = $('article');
 function add(parent, tag, text, cls) {
@@ -333,8 +334,23 @@ function selectedObligation(p) {
   const obligations = p.obligations || [];
   if (location.hash) return obligations.find(o=>o.id===location.hash.slice(1));
   const term = query.value.trim().toUpperCase();
+  if (origin.value && p.origin!==origin.value)
+    return obligations.find(o=>o.origin===origin.value && matches(o));
   if (!term || exactMatch(p,term)) return;
   return obligations.find(o=>exactMatch(o,term)) || obligations.find(o=>o.explainer && matches(o));
+}
+function reviewLinks(p) {
+  if (!(p.prerequisites || p.required_by || p.review_with)) return;
+  const box = section(article, 'Design dependencies and related checks', true);
+  const body = tableBody(box, ['Relation', 'Property']);
+  for (const [field, label] of [['prerequisites','Requires'], ['required_by','Required by'],
+                                ['review_with','Review alongside']]) {
+    for (const id of p[field] || []) {
+      const row = add(body, 'tr');
+      add(row, 'td', label);
+      add(add(row, 'td'), 'a', id+' · '+properties.get(id).title).href = '#'+id;
+    }
+  }
 }
 function show(p) {
   article.replaceChildren();
@@ -345,9 +361,10 @@ function show(p) {
     add(article,'a',p.id+' · '+p.title,'meta').href = '#'+p.id;
     add(article,'h1',obligation.title);
     const coverage = obligation.predicate ? 'Checked' : 'Open';
-    add(article,'small',[obligation.id,'Supporting obligation',coverage,p.origin].join(' · '));
+    add(article,'small',[obligation.id,'Supporting obligation',coverage,obligation.origin || p.origin].join(' · '));
     prose(add(article,'p','','intro'),obligation.requirement);
     explain(obligation.explainer);
+    reviewLinks(obligation);
     return;
   }
   const status = p.human_review ? 'Integrated' : 'Candidate';
@@ -362,6 +379,7 @@ function show(p) {
   if (p.human_review) evidence(article,p);
   prose(add(article,'p','','intro'),p.requirement);
   explain(p.explainer);
+  reviewLinks(p);
   if (p.obligations?.length) {
     add(article,'h2','Supporting obligations');
     const headings = ['ID','Name','Requirement'];
@@ -462,11 +480,15 @@ function selectedByHash(p) {
   const id = location.hash.slice(1);
   return p.id === id || p.aliases?.includes(id) || p.obligations?.some(o=>o.id===id);
 }
+function visibleProperty(p) {
+  if (!origin.value || p.origin===origin.value) return matches(p);
+  return p.obligations?.some(o=>o.origin===origin.value && matches(o));
+}
 function refresh() {
   graphResize?.disconnect();
   const groups = new Map();
   const term = query.value.trim().toUpperCase();
-  const visible = entries.filter(p=>(!origin.value || p.origin===origin.value) && matches(p));
+  const visible = entries.filter(visibleProperty);
   const exact = visible.find(p=>exactMatch(p,term) || p.obligations?.some(o=>exactMatch(o,term)));
   for (const p of visible) {
     const group = p.category;
@@ -482,12 +504,12 @@ function refresh() {
   for (const [name, items] of groups) {
     add(nav,'strong',name);
     for (const p of items) {
-      const child = term && selectedObligation(p);
+      const child = (term || origin.value) && selectedObligation(p);
       const shown = child?.explainer && matches(child) ? child : p;
       const link = add(nav,'a',shown.title);
       link.href = '#'+shown.id;
       if (p.human_review && (shown===p || shown.predicate)) add(link,'span','Integrated','tag');
-      add(link,'small',(p.rule ? p.rule.id+' · ' : '')+shown.id+' · '+p.origin);
+      add(link,'small',(p.rule ? p.rule.id+' · ' : '')+shown.id+' · '+(shown.origin || p.origin));
       if (selected===p) link.setAttribute('aria-current','page');
     }
   }
@@ -495,7 +517,8 @@ function refresh() {
   nav.scrollTop = previousScroll;
   nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
 }
-for (const label of [...new Set(entries.map(p=>p.origin))].sort()) add(origin,'option',label);
+for (const label of [...new Set([...properties.values()].map(p=>p.origin).filter(Boolean))].sort())
+  add(origin,'option',label);
 $('footer').textContent = 'Source commit · '+head.slice(0,10);
 query.oninput = origin.onchange = () => {
   if (location.hash) history.replaceState(null,'',location.href.split('#')[0]);
@@ -507,7 +530,7 @@ $('.home').onclick = () => {
 };
 window.onhashchange = () => {
   const target = entries.find(selectedByHash);
-  if (target && (!matches(target) || (origin.value && target.origin!==origin.value))) {
+  if (target && !visibleProperty(target)) {
     query.value = origin.value = '';
   }
   refresh();

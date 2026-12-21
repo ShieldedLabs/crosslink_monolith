@@ -156,6 +156,12 @@ impl Version {
                 170_169
             }
             (Mainnet, FeaturenetUpgrade5) => 170_169,
+            (Testnet(params), FeaturenetUpgrade6)
+                if params.is_default_testnet() || params.is_regtest() =>
+            {
+                170_170
+            }
+            (Mainnet, FeaturenetUpgrade6) => 170_170,
             (Testnet(params), Nu7) if params.is_default_testnet() || params.is_regtest() => 170_170,
             (Mainnet, Nu7) => 170_180,
 
@@ -166,6 +172,7 @@ impl Version {
             (Testnet(_), FeaturenetUpgrade2) => 170_166,
             (Testnet(_), FeaturenetUpgrade3) => 170_167,
             (Testnet(_), FeaturenetUpgrade4) => 170_168,
+            (Testnet(_), FeaturenetUpgrade5) => 170_169,
             // It should be fine to reject peers with earlier network protocol versions on custom testnets for now.
             (Testnet(_), _) => CURRENT_NETWORK_PROTOCOL_VERSION.0,
 
@@ -375,7 +382,7 @@ mod test {
     }
 
     #[test]
-    fn custom_testnet_keeps_older_peers_until_featurenet_upgrade_5() {
+    fn custom_testnet_keeps_older_peers_until_each_history_upgrade() {
         let _init_guard = zebra_test::init();
 
         let activation = 100;
@@ -389,6 +396,7 @@ mod test {
                 featurenet_upgrade_3: Some(activation - 40),
                 featurenet_upgrade_4: Some(activation - 20),
                 featurenet_upgrade_5: Some(activation),
+                featurenet_upgrade_6: Some(activation + 10),
                 ..Default::default()
             })
             .expect("activation heights are in order")
@@ -401,6 +409,10 @@ mod test {
         );
         assert_eq!(
             Version::min_remote_for_height(&network, block::Height(activation)),
+            Version(170_169)
+        );
+        assert_eq!(
+            Version::min_remote_for_height(&network, block::Height(activation + 10)),
             CURRENT_NETWORK_PROTOCOL_VERSION
         );
     }
@@ -415,7 +427,7 @@ mod test {
             matches!(
                 highest_network_upgrade,
                 Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2
-                    | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | Nu7
+                    | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 | Nu7
             ),
             "expected coverage of all network upgrades: \
             add the new network upgrade to the list in this test"
@@ -438,6 +450,7 @@ mod test {
             FeaturenetUpgrade3,
             FeaturenetUpgrade4,
             FeaturenetUpgrade5,
+            FeaturenetUpgrade6,
             Nu7,
         ] {
             let height = network_upgrade.activation_height(network);

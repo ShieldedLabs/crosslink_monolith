@@ -115,6 +115,7 @@ impl ContextuallyVerifiedBlock {
             spent_outputs: new_outputs,
             transaction_hashes,
             chain_value_pool_change: ValueBalance::zero(),
+            pointer_history: None,
             pos_payout,
         }
     }

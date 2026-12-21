@@ -252,14 +252,16 @@ pub struct TFC {
     pub height: BftHeight,
     /// Hash of the previous TFC.
     pub previous_block_fat_ptr: FatPointerToTFC,
+    /// Version 3 appends the BFT certificate root through the predecessor.
+    /// Earlier versions omit it and use zero internally.
+    pub fat_pointer_history_root: [u8; 32],
     /// The PoW Headers
     ///
     /// Exactly σ headers, deepest first: the confirmations built on top of the snapshot
     /// (see [snapshot_block_hash](TFC::snapshot_block_hash)). The snapshot is not among
     /// them; it is `headers[0]`'s parent, named by hash.
     ///
-    /// A carried header is serialized without its fat pointer, so the field is null on every
-    /// TFC that was read or built with [TFC::new], and is never hashed or signed.
+    /// Carried headers end at the Equihash solution, as on the PoW chain.
     // @Zooko: PoPoW?
     pub headers: Vec<BcBlockHeader>,
     /// The user-led slashfork rules activated by this block, in canonical schedule
@@ -301,9 +303,7 @@ impl TFC {
         writer.write_u32::<LittleEndian>(0)?;
         writer.write_u32::<LittleEndian>(self.headers.len().try_into().unwrap())?;
         for header in &self.headers {
-            // A carried header leaves out its fat pointer (#540): its hash does too, so the
-            // bytes here are all that the header's proof of work and linkage need.
-            BcBlockHeaderWrap::write_data_without_fat_pointer(header, &mut writer)?;
+            BcBlockHeaderWrap::write_data(header, &mut writer)?;
         }
         // Version 2 tail. Earlier versions end here, so their serialization (and
         // hence hash and signatures) is unchanged.
@@ -316,6 +316,12 @@ impl TFC {
         } else {
             assert!(self.slashforks.is_empty());
             assert!(self.do_not_include_until_bc_height == BlockHeight64(0));
+        }
+        if self.version >= 3 {
+            writer.write_all(&self.fat_pointer_history_root)?;
+        } else if self.fat_pointer_history_root != [0; 32] {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                "a legacy TFC cannot carry a history root"));
         }
         Ok(())
     }
@@ -353,7 +359,7 @@ impl TFC {
         }
         let mut array = Vec::new();
         for _ in 0..header_count {
-            array.push(BcBlockHeaderWrap::read_data_without_fat_pointer(&mut reader)?);
+            array.push(BcBlockHeaderWrap::read_data(&mut reader)?);
         }
 
         // Version 2 tail; see zcash_serialize. Earlier versions default to NIL.
@@ -369,10 +375,15 @@ impl TFC {
             (Vec::new(), BlockHeight64(0))
         };
 
+        let mut fat_pointer_history_root = [0; 32];
+        if version >= 3 {
+            reader.read_exact(&mut fat_pointer_history_root)?;
+        }
         Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
+            fat_pointer_history_root,
             headers: array,
             slashforks,
             do_not_include_until_bc_height,
@@ -435,14 +446,11 @@ impl TFC {
             return Err(InvalidTFC::IncorrectConfirmationDepth { expected, actual });
         }
         assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
-        let mut headers = headers;
-        for header in &mut headers {
-            header.fat_pointer_to_tfc = FatPointerToTFC::null();
-        }
         Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
+            fat_pointer_history_root: [0; 32],
             headers,
             slashforks,
             do_not_include_until_bc_height,
@@ -1160,7 +1168,7 @@ impl FinalizerAddress {
 /// cap from, so this is a fixed allocation bound, as `MAX_BLOCK_BYTES` is for blocks: a length
 /// read off the wire is checked against it before anything is reserved. That a fat pointer has
 /// no more signatures than its network's active roster is a consensus rule, checked where the
-/// network is known (the PoW header check, and BFT validation).
+/// network is known (the PoW body check and BFT validation).
 pub const FAT_POINTER_SIGNATURES_MAX: usize = 256;
 
 /// Domain prefix of the message a finalizer signs to release reward-bank value into a

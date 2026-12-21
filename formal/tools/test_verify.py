@@ -119,7 +119,8 @@ class FinalityTests(unittest.TestCase):
             ("P-066", {"RestoredCheckpoint"}),
             ("P-067", {"ValidatedImages"}),
             ("P-068", {"TerminalErrors"}),
-            ("P-072", {"AllocationResults", "RetainedReferences"}),
+            ("P-072", {"AllocationResults", "LiveAllocations", "RetainedReferences"}),
+            ("SYNC-S001", {"ObservedRecovery"}),
         ]:
             writer = props[key]["correspondence"]["writer"]
             self.assertEqual({c["invariant"] for c in writer["claims"]}, names)

@@ -1,4 +1,4 @@
-//! A fresh, single-process trace. A failed observation cannot fail a node operation.
+//! A failed observation cannot fail a node operation.
 
 use std::fs::File;
 use std::io::Write;
@@ -8,10 +8,19 @@ pub(crate) struct Lines(Option<Mutex<File>>);
 
 impl Lines {
     pub(crate) fn open(key: &str, header: &str) -> Self {
+        Self::open_with(key, header, std::fs::OpenOptions::new().write(true).create_new(true))
+    }
+
+    /// A capture with one header per process, in restart order.
+    pub(crate) fn append(key: &str, header: &str) -> Self {
+        Self::open_with(key, header, std::fs::OpenOptions::new().append(true).create(true))
+    }
+
+    fn open_with(key: &str, header: &str, options: &std::fs::OpenOptions) -> Self {
         let Some(path) = std::env::var_os(key) else {
             return Self(None);
         };
-        match File::create_new(path).and_then(|mut file| {
+        match options.open(path).and_then(|mut file| {
             writeln!(file, "{header}")?;
             Ok(file)
         }) {

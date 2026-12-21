@@ -1101,16 +1101,12 @@ fn deterministic_mixed_evidence_trace() {
         }
     }
     assert!(e.is_active());
-    // Captured from the unoptimised e36a3ac70 core; includes every state/effect
-    // snapshot, not just the final decision or current vote rows. Re-captured
-    // for #521: a body received without an answer (every third step here) no
-    // longer waits for the propose timeout as Indeterminate did. It holds the
-    // propose step's vote for its in-flight host check, and since this trace
-    // never answers, the check lapses at its second periodic tick and the body
-    // is "no" (nil prevote) from then on, so the trace changes.
+    // Every third step withholds the host answer. Only the Rule 6 deadlines
+    // can time it out. All 128 state/effect digests match the e47278a4 core
+    // with just the two-tick expiry disabled.
     assert_eq!(
         digest.finalize().to_hex().as_str(),
-        "0343bc4319c9922da28a23b001639db0b3f010a638565cdd14c8bfa3126fb928"
+        "3ab90a2e060960f3928cfca1f9b5853e9a95294d5e3aa95c6c6bd59221ebb11c"
     );
 }
 

@@ -132,13 +132,74 @@ where
     Ok(())
 }
 
+/// Backups are replayed before the roster index exists. The cached bitmap
+/// is local to one previously admitted block and never enters live validation.
+pub(super) enum PointerSource<'a> {
+    Live(&'a crate::new_network::bft::BftChain),
+    Backup(block::fat_pointer_history::Leaf),
+}
+
+/// Advance only the candidate's own prefix. Missing local evidence must be
+/// retried. A known bad order, vote template or signer subset is permanent.
+pub(super) fn pow_history(
+    network: &Network,
+    db: &crate::service::finalized_state::ZebraDb,
+    parent: Option<&crate::request::ContextuallyVerifiedBlock>,
+    parent_hash: block::Hash,
+    height: block::Height,
+    pointer: &block::FatPointerToTFC,
+    source: PointerSource<'_>,
+) -> Result<Option<Arc<block::fat_pointer_history::History>>, CommitmentError> {
+    use block::fat_pointer_history::{active, History, Layer};
+    use CommitmentError::{InvalidPointerHistory, UnavailablePointerHistory};
+    if !active(network, height) {
+        return Ok(None);
+    }
+    let mut history = if height.previous().is_ok_and(|prev| active(network, prev)) {
+        match parent {
+            Some(block) if block.hash == parent_hash => block.pointer_history.clone(),
+            Some(_) => None,
+            None => db.pow_history_for_tip(parent_hash),
+        }.ok_or(UnavailablePointerHistory)?
+    } else {
+        Arc::new(History::new(Layer::Pow))
+    };
+    let leaf = if *pointer == block::FatPointerToTFC::null() {
+        None
+    } else {
+        Some(match source {
+            PointerSource::Live(bft) => {
+                if !bft.hash_to_height.contains_key(&pointer.points_at_block_hash()) {
+                    return Err(UnavailablePointerHistory);
+                }
+                bft.history_leaf(pointer).ok_or(InvalidPointerHistory)?
+            }
+            PointerSource::Backup(leaf) => {
+                // The TFC that was present at admission must still be the stored
+                // decision at that height. Its certificate may be a different quorum.
+                let row = db.bft_decision(zcash_primitives::bft::BftHeight(leaf.height()))
+                    .ok_or(UnavailablePointerHistory)?;
+                if row.block.blake3_hash() != pointer.points_at_block_hash() {
+                    return Err(InvalidPointerHistory);
+                }
+                leaf
+            }
+        })
+    };
+    if history.last() != leaf.as_ref() {
+        Arc::make_mut(&mut history).extend(leaf).map_err(|_| InvalidPointerHistory)?;
+    }
+    Ok(Some(history))
+}
+
 /// Check that `block` is contextually valid for `network`, using
 /// the `history_tree` up to and including the previous block.
-#[tracing::instrument(skip(block, history_tree))]
+#[tracing::instrument(skip(block, history_tree, pointer_history))]
 pub(crate) fn block_commitment_is_valid_for_chain_history(
     block: Arc<Block>,
     network: &Network,
     history_tree: &HistoryTree,
+    pointer_history: Option<&block::fat_pointer_history::History>,
 ) -> Result<(), ValidateContextError> {
     let commitment = block.commitment(network)?;
 
@@ -150,7 +211,7 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
         block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
     );
     if pointer_cannot_be_bound
-        && block.header.fat_pointer_to_tfc != block::FatPointerToTFC::null()
+        && block.fat_pointer_to_tfc != block::FatPointerToTFC::null()
     {
         return Err(ValidateContextError::InvalidBlockCommitment(
             CommitmentError::FatPointerWithoutCommitment,
@@ -228,10 +289,28 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
                 height,
                 &history_tree_root,
                 &auth_data_root,
-                &block.header.fat_pointer_to_tfc,
-            );
+                &block.fat_pointer_to_tfc,
+                pointer_history.map(|tree| tree.root()),
+            )?;
 
             if actual_hash_block_commitments == hash_block_commitments {
+                if let Some(tree) = pointer_history {
+                    network_trace::citation::history(|| {
+                        use crate::new_network::fin::{trace_certificate, trace_history};
+                        format!(
+                            "PoW {} {} {} {} {} {} {} {}",
+                            height.0, block.hash(), block.header.previous_block_hash,
+                            trace_certificate(&block.fat_pointer_to_tfc), trace_history(Some(tree)),
+                            hex::encode(<[u8; 32]>::from(history_tree_root)),
+                            hex::encode(<[u8; 32]>::from(auth_data_root)),
+                            hex::encode(block.header.commitment_bytes.0),
+                        )
+                    });
+                }
+                network_trace::citation::record(|| {
+                    let pointer = crate::new_network::fin::pointer_id(&block.fat_pointer_to_tfc);
+                    format!("Bound {} {} {} {pointer}", height.0, block.hash(), block.header.previous_block_hash)
+                });
                 Ok(())
             } else {
                 Err(ValidateContextError::InvalidBlockCommitment(

@@ -41,6 +41,33 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("====", statement["code"])
         self.assertIn("WeightedPacketJump", export.render(data))
 
+    def test_review_groups_preserve_ids_and_sources(self):
+        entries = {p["id"]: p for p in export.catalogue()["entries"]}
+        for key, ids in {"P-069": [74], "P-076": [77, 105], "P-078": [79, 80],
+                         "P-090": [99], "P-091": [106], "P-093": [94]}.items():
+            expected = [f"P-{i:03}" for i in ids]
+            self.assertTrue(entries.keys().isdisjoint(expected))
+            self.assertEqual([o["id"] for o in entries[key]["obligations"]], expected)
+        for name, alias in [("NET-L001", "P-103"), ("NET-S002", "P-104")]:
+            self.assertIn(alias, entries[name]["aliases"])
+            self.assertNotIn("human_review", entries[name])
+        self.assertIn("transport.rs", [s["title"] for s in entries["P-076"]["links"]])
+        self.assertEqual(entries["P-081"]["prerequisites"], [f"P-08{i}" for i in range(2, 6)])
+        self.assertIn("P-081", entries["P-085"]["required_by"])
+        self.assertNotIn("P-081", entries["TL-L001"]["impact"]["rerun"])
+        fairness = entries["P-091"]["obligations"][0]
+        self.assertIn("NET-L001", fairness["required_by"])
+
+    def test_review_links(self):
+        for targets in (["missing"], ["A"], ["B", "B"], "B"):
+            with self.assertRaises(ValueError):
+                export.review_links({"A": dict(id="A", prerequisites=targets), "B": dict(id="B")})
+        with self.assertRaises(ValueError):
+            export.review_links({"A": dict(id="A", prerequisites=["B"]),
+                                 "B": dict(id="B", prerequisites=["A"])})
+        export.review_links({"A": dict(id="A", review_with=["B"]),
+                             "B": dict(id="B", review_with=["A"])})
+
     def test_signing_obligations(self):
         entries = {p["id"]: p for p in export.catalogue()["entries"]}
         signer = entries["P-026"]
@@ -68,6 +95,9 @@ class BrowserTests(unittest.TestCase):
             compile(info["python"], key, "exec")
         for key in ("P-059", "P-065"):
             self.assertNotIn("operator", rows[key]["explainer"])
+        for key, row in rows.items():
+            if code := row.get("explainer", {}).get("python"):
+                compile(code, key, "exec")
         guides = ["P-026", *(f"P-{i:03}" for i in range(59, 69))]
         for key, successor in zip(guides, guides[1:]):
             self.assertEqual(rows[key]["explainer"]["next"]["id"], successor)

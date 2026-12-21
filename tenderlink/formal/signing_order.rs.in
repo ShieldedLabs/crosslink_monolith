@@ -15,6 +15,12 @@ type Result<T> = std::result::Result<T, Error>;
 /* EXTRACT:STEP */
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Vote { content: VoteContent } // signature bytes deliberately not modeled
+struct Header;
+mod observe {
+    use super::*;
+    pub fn signing_call(_: &Descriptor, _: VoteContent) {}
+    pub fn signed_vote(_: &str, _: &Vote) {}
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Descriptor {
     height: u64,
@@ -89,6 +95,9 @@ impl Store<'_> {
     fn descriptor(&self) -> Option<&Descriptor> { Some(&self.d) }
     fn config(&self) -> Option<&Config> { Some(&self.c) }
     fn own(&self, k: VoteKind) -> Option<&Vote> { self.own[k.index()].as_ref() }
+    fn publish_proposal(&mut self, _: &Descriptor, _: Header) -> Result<()> {
+        unreachable!("a vote commit cannot publish a proposal")
+    }
     fn write_descriptor(&mut self, d: &Descriptor) -> Result<()> {
         let a = self.c.audit;
         a.last_write.set(a.event());
@@ -155,10 +164,12 @@ impl Engine<'_> {
     fn observe_before(&self, _: &Descriptor) -> Option<Descriptor> { None }
     fn observe_change(&self, _: &Descriptor) {}
     fn observe_signed(&self, _: &Vote) {}
+    fn observe_retention(&self, _: &str, _: Option<usize>) {}
     /* EXTRACT:CHECK */
     /* EXTRACT:CHECKPOINT */
     /* EXTRACT:PUBLICATION */
     /* EXTRACT:COMMIT */
+    /* EXTRACT:COMMIT_WITH_HEADER */
     /* EXTRACT:FINISH */
     /* EXTRACT:CURRENT */
     /* EXTRACT:OWN_CURRENT */

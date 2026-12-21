@@ -21,6 +21,11 @@ fn list(items: impl Iterator<Item = String>) -> String {
 /// O1. Record the chain after any burns and the staking transactions before
 /// the validator sees them. Its first rejection can leave an unchecked suffix.
 pub(super) fn begin(block: &SemanticallyVerifiedBlock, chain: &Chain, schedule: &SlashForkSchedule) {
+    network_trace::citation::record(|| {
+        let header = &block.block.header;
+        let pointer = crate::new_network::fin::pointer_id(&block.block.fat_pointer_to_tfc);
+        format!("Stake {} {} {} {pointer}", block.height.0, block.hash, header.previous_block_hash)
+    });
     record(|| {
         let h = block.height.0;
         let mut row = String::new();
@@ -40,7 +45,7 @@ pub(super) fn begin(block: &SemanticallyVerifiedBlock, chain: &Chain, schedule: 
             .filter(|(_, (tx, _))| tx.staking_action().is_some())
             .map(|(index, (_, hash))| format!("{index}:{}", TxId::from(*hash))));
         let header = &block.block.header;
-        let pointer = &header.fat_pointer_to_tfc;
+        let pointer = &block.block.fat_pointer_to_tfc;
         let cited = if *pointer == FatPointerToTFC::null() { "-".into() } else { hex::encode(pointer.points_at_block_hash().0) };
         format!("{row}Begin {} {} {h} {cited} {actions} {}", block.hash, header.previous_block_hash, balances(chain))
     });

@@ -1,6 +1,4 @@
 use super::*;
-/// Bound the wait for a lost first answer even before the voting deadline.
-const ASKING_TICKS: u8 = 2;
 
 impl<S: Storage> Engine<S> {
     pub(super) fn group_valid(&self, g: Group<'_>) -> bool {
@@ -232,7 +230,7 @@ impl<S: Storage> Engine<S> {
         {
             return Err(Error::Invalid);
         }
-        if let Some(p) = f.proposal {
+        let verified = if let Some(p) = f.proposal {
             if p.header.content.height != self.d().height || !p.header.verify(self.c()) {
                 return Err(Error::Invalid);
             }
@@ -247,12 +245,20 @@ impl<S: Storage> Engine<S> {
                     return Err(Error::Invalid);
                 }
             }
-        } else if checked.is_some() {
-            return Err(Error::Invalid);
-        }
+            Some(VerifiedProposal {
+                config: self.c().hash,
+                proposal: p,
+            })
+        } else {
+            if checked.is_some() {
+                return Err(Error::Invalid);
+            }
+            None
+        };
         self.index_frame(f);
         if f.message == Message::Dec {
-            if let Some(p) = f.proposal {
+            if let Some(verified) = verified {
+                let p = verified.proposal;
                 for (index, g) in f.groups.iter().enumerate() {
                     if g.kind
                         == (CertKind::Decision {
@@ -262,7 +268,7 @@ impl<S: Storage> Engine<S> {
                         && self.group_ok[index]
                     {
                         if self.d().step != Step::Decided {
-                            self.pin(p, *g, status)?;
+                            self.pin(verified, *g, status)?;
                             self.drive(sink)?;
                         }
                         return Ok(());
@@ -314,7 +320,8 @@ impl<S: Storage> Engine<S> {
         if let Some(tally) = tally {
             self.finish_tally(tally);
         }
-        if let Some(p) = f.proposal {
+        if let Some(verified) = verified {
+            let p = verified.proposal;
             if p.header.content.round == self.d().round {
                 let id = p.header.content.id;
                 let replace = self.d().slot.is_none_or(|old| {
@@ -344,7 +351,7 @@ impl<S: Storage> Engine<S> {
                         d.slot = None;
                         d.justified = false;
                         self.commit(d)?;
-                        let s = self.install(p, status)?;
+                        let s = self.install(verified, status, BodyAllocation::Current)?;
                         let mut d = self.d().clone();
                         d.slot = Some(s);
                         d.justified = false;
@@ -354,7 +361,7 @@ impl<S: Storage> Engine<S> {
                         // still in flight; the stored status is Invalid already.
                         if status == Some(Status::Invalid) {
                             if let Some(slot) = self.d().slot {
-                                self.asking[slot.index] = 0;
+                                self.asking[slot.index] = false;
                             }
                         }
                         self.resolve_id(id, status)?;
@@ -462,8 +469,14 @@ impl<S: Storage> Engine<S> {
     }
     /// `status: None` means no answer came with the body: it is stored as
     /// Invalid ("no") and marked `asking` until the host check started for it
-    /// answers (or the second periodic tick).
-    fn install(&mut self, p: Proposal<'_>, status: Option<Status>) -> Result<SlotRef> {
+    /// answers or the body is retired.
+    fn install(
+        &mut self,
+        verified: VerifiedProposal<'_>,
+        status: Option<Status>,
+        site: BodyAllocation,
+    ) -> Result<SlotRef> {
+        let p = verified.proposal;
         let identity = p.header.identity(self.c());
         for i in 0..3 {
             if self.slot_referenced(i) && self.store.header(i) == Some(p.header) {
@@ -474,12 +487,12 @@ impl<S: Storage> Engine<S> {
                 });
             }
         }
-        let index = self.slot_free()?;
-        self.store.write_body(index, p.body)?;
-        self.store.write_header(index, *p.header)?;
+        let index = self.slot_free(site)?;
+        self.store.write_received(index, verified)?;
+        self.observe_retention("Install", Some(index));
         let mut d = self.d().clone();
         d.statuses[index] = status.unwrap_or(Status::Invalid);
-        self.asking[index] = if status.is_none() { ASKING_TICKS } else { 0 };
+        self.asking[index] = status.is_none();
         d.body_generations[index] = d.next_generation;
         d.next_generation = d.next_generation.checked_add(1).ok_or(Error::Exhausted)?;
         self.commit(d)?;
@@ -488,12 +501,17 @@ impl<S: Storage> Engine<S> {
             header: identity,
         })
     }
-    fn pin(&mut self, p: Proposal<'_>, g: Group<'_>, status: Option<Status>) -> Result<()> {
+    fn pin(
+        &mut self,
+        verified: VerifiedProposal<'_>,
+        g: Group<'_>,
+        status: Option<Status>,
+    ) -> Result<()> {
         if self.d().pending.is_some() {
-            self.resolve_id(p.header.content.id, status)?;
+            self.resolve_id(verified.proposal.header.content.id, status)?;
             return Ok(());
         }
-        let slot = self.install(p, status)?;
+        let slot = self.install(verified, status, BodyAllocation::Decision)?;
         let region = self.stage_selected(g.kind, Selection::Group(g))?;
         let mut d = self.d().clone();
         d.pending = Some(Certified {
@@ -518,7 +536,7 @@ impl<S: Storage> Engine<S> {
         {
             if self.proposal(s).header.content.id == id && d.statuses[s.index] != Status::Valid {
                 d.statuses[s.index] = Status::Valid;
-                self.asking[s.index] = 0;
+                self.asking[s.index] = false;
                 changed = true;
             }
         }
@@ -558,7 +576,7 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Invalid);
         }
         // This is the answer the propose step votes on (drive below).
-        self.asking[found.index] = 0;
+        self.asking[found.index] = false;
         if old != status {
             let mut d = self.d().clone();
             d.statuses[found.index] = status;
@@ -700,7 +718,7 @@ impl<S: Storage> Engine<S> {
                 }
                 let choice = self.d().slot.and_then(|s| {
                     let p = self.proposal(s).header.content;
-                    if self.asking[s.index] != 0 {
+                    if self.asking[s.index] {
                         // The host check this body's install started is in
                         // flight; its answer casts the vote (validity below).
                         return None;
@@ -842,17 +860,6 @@ impl<S: Storage> Engine<S> {
             self.emit_replay(VoteKind::Prevote, sink)?;
             self.emit_replay(VoteKind::Precommit, sink)?;
         }
-        // Backstop: a host check still unanswered at its second tick (a full
-        // rho period after the install) no longer holds the vote. The body
-        // counts as the "no" it is stored as and the propose step prevotes nil;
-        // the check itself stays outstanding and may still pass (lines 36/49).
-        let mut lapsed = false;
-        for a in &mut self.asking {
-            if *a != 0 {
-                *a -= 1;
-                lapsed |= *a == 0;
-            }
-        }
         for (i, s) in [self.d().slot, self.d().pending.map(|p| p.proposal)]
             .into_iter()
             .enumerate()
@@ -866,9 +873,6 @@ impl<S: Storage> Engine<S> {
                     sink.retry(self.body_tag(s), self.proposal(s));
                 }
             }
-        }
-        if lapsed {
-            self.drive(sink)?;
         }
         Ok(())
     }
@@ -905,14 +909,6 @@ impl<S: Storage> Engine<S> {
                 }
             }
             let grid = self.d().grid_remaining;
-            // An outstanding `asking` mark lapses after ASKING_TICKS rho ticks,
-            // and its lapse can cast the propose-step prevote: a deadline too.
-            // Stop at each tick until no mark is left (at most ASKING_TICKS
-            // splits). grid == 0 replays its pending tick and then runs one
-            // full rho period, so the interval always advances.
-            if self.asking.iter().any(|&a| a != 0) {
-                delta = delta.min(if grid == 0 { self.c().rho } else { grid });
-            }
             let crossed = delta >= grid;
             let remainder = if crossed {
                 (delta - grid) % self.c().rho
@@ -1033,6 +1029,17 @@ impl<S: Storage> Engine<S> {
             return Err(Error::Corrupt);
         }
         self.validate_descriptor()?;
+        // Check each physical pair once, even when no live role names it
+        // or several roles share the same exact proposal.
+        for i in 0..3 {
+            if self
+                .store
+                .header(i)
+                .is_some_and(|h| !matches_body(&self.store, i, h))
+            {
+                return Err(Error::Corrupt);
+            }
+        }
         observe::signing_image("Restore", &self.store);
         for s in [
             self.d().slot,
@@ -1046,12 +1053,7 @@ impl<S: Storage> Engine<S> {
                 return Err(Error::Corrupt);
             }
             let h = self.store.header(s.index).ok_or(Error::Corrupt)?;
-            if h.identity(self.c()) != s.header
-                || h.content.height != self.d().height
-                || !h.verify(self.c())
-                || self.store.body(s.index).len() > self.c().max_body
-                || self.c().body_id(self.store.body(s.index)) != h.content.id
-            {
+            if h.identity(self.c()) != s.header {
                 return Err(Error::Corrupt);
             }
         }
@@ -1085,12 +1087,13 @@ impl<S: Storage> Engine<S> {
             }
         }
         if let Some(vc) = self.d().vc {
-            if self.d().valid_round.is_none()
+            let h = self.proposal(vc.proposal).header.content;
+            if self.d().valid_round != Some(h.round)
                 || self.d().statuses[vc.proposal.index] != Status::Valid
                 || self.group(vc.certificate).kind
                     != (CertKind::Polka {
-                        round: self.d().valid_round.unwrap(),
-                        id: self.proposal(vc.proposal).header.content.id,
+                        round: h.round,
+                        id: h.id,
                     })
             {
                 return Err(Error::Corrupt);
@@ -1109,7 +1112,7 @@ impl<S: Storage> Engine<S> {
                 return Err(Error::Corrupt);
             }
         }
-        self.observe_retention("Restore");
+        self.observe_retention("Restore", None);
         self.clear_volatile();
         self.clear_rx();
         if self.d().step == Step::Decided {

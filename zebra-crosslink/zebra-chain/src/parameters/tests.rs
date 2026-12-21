@@ -286,6 +286,8 @@ const NETWORK_UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     #[cfg(any(test, feature = "zebra-test"))]
     FeaturenetUpgrade5,
     #[cfg(any(test, feature = "zebra-test"))]
+    FeaturenetUpgrade6,
+    #[cfg(any(test, feature = "zebra-test"))]
     Nu7,
 ];
 
@@ -343,6 +345,18 @@ fn featurenet_upgrade_4_branch_id_round_trips() {
         ConsensusBranchId::from_hex(hex_branch_id).expect("hex branch ID parses"),
         branch_id
     );
+}
+
+/// Check the wallet and Zebra branch IDs agree and no activation is scheduled.
+#[test]
+fn featurenet_upgrade_6_branch_id_round_trips() {
+    let id = FeaturenetUpgrade6.branch_id().expect("Crosslink branch ID");
+    assert_eq!(u32::from(id).to_be_bytes(), *b"FNU6");
+    let wallet = zcash_protocol::consensus::BranchId::try_from(id).unwrap();
+    assert_eq!(wallet, zcash_protocol::consensus::BranchId::FeaturenetUpgrade6);
+    assert_eq!(NetworkUpgrade::try_from(u32::from(wallet)), Ok(FeaturenetUpgrade6));
+    assert_eq!(FeaturenetUpgrade6.activation_height(&Network::Mainnet), None);
+    assert_eq!(FeaturenetUpgrade6.activation_height(&Network::new_default_testnet()), None);
 }
 
 /// FeaturenetUpgrade5's branch ID is `FNU5` and round-trips through Zebra and zcash_protocol.
@@ -484,7 +498,7 @@ fn minimum_difficulty_exemption_follows_start_height_and_featurenet_upgrade_2() 
     }
 
     // Stock Testnet parameters with FeaturenetUpgrade2 moved above every other upgrade and above
-    // the start height, and FeaturenetUpgrade3 to FeaturenetUpgrade5, which must follow it,
+    // the start height, and FeaturenetUpgrade3 to FeaturenetUpgrade6, which must follow it,
     // unscheduled, so the exemption holds from the start height up to the upgrade.
     let mut heights = testnet::ConfiguredActivationHeights::from(stock_params.activation_heights());
     let last_scheduled = stock_params.activation_heights().keys().last().expect("Testnet has upgrades").0;
@@ -493,6 +507,7 @@ fn minimum_difficulty_exemption_follows_start_height_and_featurenet_upgrade_2() 
     heights.featurenet_upgrade_3 = None;
     heights.featurenet_upgrade_4 = None;
     heights.featurenet_upgrade_5 = None;
+    heights.featurenet_upgrade_6 = None;
     let upgraded = testnet::Parameters::build()
         .with_activation_heights(heights)
         .expect("valid activation heights")

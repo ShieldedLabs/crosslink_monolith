@@ -109,6 +109,8 @@ def actions():
     rows, burns = [], []
     for name in SCENES:
         checks, activations = ledger_rows(capture(name))
+        if name == BURN:
+            check_conversion(capture(name), checks)
         rows.extend(checks)
         burns.extend(activations)
     check_burns(burns)
@@ -122,14 +124,25 @@ def actions():
 
     fault("Fresh bond unbonds", "Unbond", lambda r: r["height"] == r["bond"]["created"])
     fault("Conversion overdraw", "Convert", lambda r: r["action"]["amount"] > r["bank"])
-    fault("Convert a terminated finalizer's later credit", "Convert",
-          lambda r: r["terminated"] and not r["accepted"] and r["bond"]["state"] == "Missing"
-          and 0 < r["action"]["amount"] <= r["bank"])
     fault("Ignore previous retarget", "Retarget", lambda r: r["action"]["spends"] != r["bond"]["tx"])
     fault("Ignore source", "Retarget", lambda r: r["action"]["source"] != r["bond"]["target"]
           and r["action"]["spends"] == r["bond"]["tx"])
     fault("Double withdrawal", "Withdraw", lambda r: r["bond"]["state"] == "Withdrawn")
     fault("Charge a new delay after retarget", "Unbond", lambda r: r["accepted"])
+
+
+def check_conversion(ledger, checks):
+    """Retry one signed conversion on the two sides of the commission credit."""
+    early, later = (a for b in ledger.blocks.values() for a in b.actions if a.kind == "Convert")
+    if ((early.height, early.target) not in ledger.rules.burns or early.tx != later.tx
+            or early.target != later.target or later.height != early.height + 1
+            or ledger.blocks[later.parent].parent != early.parent):
+        raise ValueError("missing conversion retry across slash activation")
+    before, after = (r for r in checks if r["action"]["kind"] == "Convert")
+    if before["bank"] or not 0 < after["action"]["amount"] <= after["bank"]:
+        raise ValueError("expected an empty lockbox followed by a sufficient credit")
+    replay("Actions", [dict(before, accepted=True)], "Spend before commission", fault=True)
+    replay("Actions", [dict(after, accepted=False)], "Forbid a later credit", fault=True)
 
 
 def check_burns(rows):
@@ -147,7 +160,7 @@ def check_burns(rows):
         b, = [b for b in r["bonds"] if condition(b)]
         changed = dict(b, after="B" if b["after"] == "A" else b["before"])
         replay("Burn", [dict(r, bonds=[changed])], label, fault=True)
-    bank, = [f for f in r["banks"] if f["terminated"] and f["before"]]
+    bank, = [f for f in r["banks"] if f["targeted"] and f["before"]]
     replay("Burn", [dict(r, banks=[dict(bank, after=bank["before"])])], "Keep lockbox", fault=True)
     replay("Burn", [dict(r, after=[0, 0, 0])], "Move burned balances out of pools", fault=True)
 

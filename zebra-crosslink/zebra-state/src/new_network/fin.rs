@@ -10,6 +10,7 @@
 
 use std::sync::RwLock;
 
+use network_trace::citation::{self, Lookup};
 use network_trace::fin::{observe, Event};
 use network_trace::wallet;
 use zcash_primitives::bft::{BftHeight, FatPointerToTFC};
@@ -208,7 +209,42 @@ pub fn candidate(
 ) -> Option<(Height, Hash)> {
     let best_chain = non_finalized_state.best_chain()?;
     best_chain.tip_block()?;
-    chain_candidate(chain, Some(best_chain), db, sigma)
+    chain_candidate(chain, Some(best_chain), db, sigma, Lookup::Finality)
+}
+
+/// A trace identity includes the vote template, ordered signers and signatures.
+/// The same TFC may have distinct certificates. Only an explicit null is "-".
+pub(crate) fn pointer_id(pointer: &FatPointerToTFC) -> String {
+    if *pointer == FatPointerToTFC::null() {
+        return "-".to_owned();
+    }
+    let vote = pointer.get_vote_template();
+    let digest = zebra_chain::block::fat_pointer_commitment(pointer);
+    format!("{}:{}:{}:{}", pointer.points_at_block_hash(), vote.height.0, vote.round, hex::encode(digest))
+}
+
+/// The pointer as seen independently of its leaf encoding. Replay joins the
+/// fingerprint sequence to the voted roster, then constructs the bitmap itself.
+pub(crate) fn trace_certificate(pointer: &FatPointerToTFC) -> String {
+    use zebra_chain::block::{fat_pointer_signatures_digest, fat_pointer_signers_digest};
+    if *pointer == FatPointerToTFC::null() {
+        return "- - - -".to_owned();
+    }
+    let keys: Vec<_> = pointer.signatures.iter().map(|sig| sig.pub_key).collect();
+    let signers = if keys.is_empty() {
+        "-".to_owned()
+    } else {
+        keys.iter().map(|key| blake3::hash(&key.0).to_hex().to_string()).collect::<Vec<_>>().join(",")
+    };
+    format!("{} {} {} {signers}", pointer_id(pointer), hex::encode(fat_pointer_signers_digest(&keys)),
+            hex::encode(fat_pointer_signatures_digest(pointer)))
+}
+
+/// The frontier actually used. Pre-activation and an empty active tree differ.
+pub(crate) fn trace_history(tree: Option<&zebra_chain::block::fat_pointer_history::History>) -> String {
+    let Some(tree) = tree else { return "- - -".to_owned() };
+    let leaf = tree.last().map_or_else(|| "-".to_owned(), |leaf| hex::encode(leaf.bytes()));
+    format!("{} {leaf} {}", tree.count(), hex::encode(tree.root()))
 }
 
 /// `candidate(H) = lca(snapshot(LF(H)), prune_σ(H))` for `H` the tip of `chain`, or the finalized
@@ -230,29 +266,43 @@ pub(crate) fn chain_candidate(
     chain: Option<&Chain>,
     db: &ZebraDb,
     sigma: u64,
+    lookup: Lookup,
 ) -> Option<(Height, Hash)> {
-    let (tip_height, header) = match chain.and_then(Chain::tip_block) {
-        Some(tip) => (tip.height, tip.block.header.clone()),
+    let stored;
+    let (tip_height, tip_hash, prefix) = match chain.and_then(Chain::tip_block) {
+        Some(tip) => (tip.height, tip.hash, Some((&*tip.block.header, &tip.block.fat_pointer_to_tfc))),
         None => {
-            let (height, _) = db.tip()?;
-            (height, db.block_header(height.into())?)
+            let (height, hash) = db.tip()?;
+            stored = db.block_prefix(hash.into());
+            (height, hash, stored.as_ref().map(|(h, p)| (&**h, p)))
         }
     };
 
-    let snapshot_hash = cited_snapshot(bft, db, &header.fat_pointer_to_tfc)?;
-    let snapshot_height = chain
-        .and_then(|chain| chain.height_by_hash(snapshot_hash))
-        .or_else(|| db.height(snapshot_hash))?;
-    let sigma_height = Height(tip_height.0.saturating_sub(sigma as u32));
-
-    if snapshot_height <= sigma_height {
-        Some((snapshot_height, snapshot_hash))
-    } else {
-        let hash = chain
-            .and_then(|chain| chain.hash_by_height(sigma_height))
-            .or_else(|| db.hash(sigma_height))?;
-        Some((sigma_height, hash))
-    }
+    let pointer = prefix.map(|(_, p)| p);
+    let snapshot = pointer.and_then(|p| cited_snapshot(bft, db, p));
+    let candidate = snapshot.and_then(|snapshot_hash| {
+        let snapshot_height = chain
+            .and_then(|chain| chain.height_by_hash(snapshot_hash))
+            .or_else(|| db.height(snapshot_hash))?;
+        let sigma_height = Height(tip_height.0.saturating_sub(sigma as u32));
+        if snapshot_height <= sigma_height {
+            Some((snapshot_height, snapshot_hash))
+        } else {
+            let hash = chain
+                .and_then(|chain| chain.hash_by_height(sigma_height))
+                .or_else(|| db.hash(sigma_height))?;
+            Some((sigma_height, hash))
+        }
+    });
+    citation::record(|| {
+        let owner = prefix.map_or_else(|| "?".into(), |(h, _)| h.hash().to_string());
+        let cited = pointer.map_or_else(|| "?".into(), pointer_id);
+        let absent = if cited == "-" { "-" } else { "?" };
+        let raw = snapshot.map_or_else(|| absent.into(), |hash| hash.to_string());
+        let result = candidate.map_or_else(|| absent.into(), |(h, id)| format!("{}:{id}", h.0));
+        format!("{lookup:?} {} {tip_hash} {owner} {cited} {raw} {sigma} {result}", tip_height.0)
+    });
+    candidate
 }
 
 /// Resolve the raw TFC snapshot before applying confirmation depth or the local marker.

@@ -111,9 +111,9 @@ only arithmetic in reward replay to fit real balances and products into TLC. Pyt
 proposed quotients and residual payments. TLC verifies the division bounds, recipients,
 credits and pool totals. Before FeaturenetUpgrade1 it checks issuance and conservation only.
 The harness supplies a typed slash schedule on a short calendar to exercise burns while
-regtest still pays rewards. A terminated key receives a later commission but cannot convert
-it ([BB5 and LC5](https://github.com/ShieldedLabs/crosslink_monolith/issues/297)). This
-scenario starts at genesis. Upgrading an existing database needs separate coverage.
+regtest still pays rewards. The activation block burns the prior lockbox balance before
+transactions. The same signed conversion fails in that block and succeeds in the next,
+after a new bond earns commission. The replay checks both balances and the resulting bond.
 
 ## Tenderlink voting (candidates)
 
@@ -576,7 +576,8 @@ three replies independently against the node test.
 ### Replay B2–B4, L1 and R1
 
 Use a fresh absolute `BFT_FINALITY_TRACE` path from genesis through all restarts of one
-database. B4 needs version 2. R1 needs proposal rows.
+database. B4 needs version 2 or later, and interrupted recovery needs version 3.
+R1 needs proposal rows.
 The [writer][participation-probe] records startup, admissions, decisions, missing
 blocks, confirmed conflicts and proposal responses. Capture small test histories. Each observation can enumerate
 the branch's bonds. The [adapter](traces/participation.py) rebuilds paths from admissions
@@ -607,8 +608,19 @@ An active interval can contain signatures and handoffs. The first conflict must 
 the writer's header. Replay includes trailing events after the last writer observation.
 The signing scenario checks that both vote phases actually produce observations.
 `Handoff` covers any nonempty BFT batch, including status and evidence. It records the
-offer, without claiming acceptance or delivery. A complete capture and successful storage
-of the stop record are assumptions.
+offer, without claiming acceptance or delivery.
+
+On a database error, `StopWriteFailed <hash>` follows the stop. A visible write can still
+be absent after a crash. Replay remembers the conflict across restarts in either case and
+checks that participation stays closed and `fin` stays fixed. A complete capture starting
+before the first decision is required. Previously successful writes must survive.
+An unconfirmed stop write terminates the process before the irreversible PoW commit.
+On reopening, a durable record keeps the node stopped permanently. A parked certificate,
+an unreplayed decision or a conflict at the last reversible depth holds participation and
+`fin` during recovery. A temporary hold still permits fetching missing data. It is distinct
+from an established conflict. Version 3 reports the hold and the unresolved decision.
+The usual node scenarios exercise successful writes. Separate crash tests inject failures
+before and after writing the marker, preserving all earlier durable decisions.
 
 ## Scope of the fork choice model
 

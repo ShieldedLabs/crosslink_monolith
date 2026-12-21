@@ -18,9 +18,13 @@ NODE = {
     "bft_node_given_another_value_decides_what_the_rest_precommitted": {"Decision"},
 }
 ENGINE = (
-    "full_body_pool_stops_before_writing",
     "paused_proposal_cannot_lend_its_slot_to_an_old_decision",
     "recovery_rejects_an_unpublished_slot_shared_with_a_decision",
+    "replacement_drops_the_previous_header_before_any_new_signature",
+    "reproposal_cannot_replace_the_certified_round_with_an_identical_body",
+    "legacy_slot_cleanup_preserves_the_reservation_and_delayed_decision",
+    "restart_after_signing_reuses_the_saved_signature",
+    "legacy_live_conflicts_are_never_repaired",
     "same_id_different_header_pending_never_aliases",
     "exact_alias_fresh_valid_dec_resolves_retained_bottom",
     "lone_heavy_self_insertion_decides",
@@ -48,6 +52,16 @@ def image(fields):
     # Intern exact 32-byte IDs. TLC needs equality only. The header's block
     # ID and the hash of the actual bytes come from different storage reads.
     ids = {}
+    times = {}
+
+    def time(s):
+        # Only equality is relevant. Preserve the entire u64 domain while
+        # keeping ordinary round zero distinct from an absent round in TLC.
+        if s == "-":
+            return 0
+        if not re.fullmatch(r"0|[1-9][0-9]{0,19}", s) or int(s) >= 2**64:
+            raise ValueError(f"bad height or round: {s}")
+        return times.setdefault(s, len(times) + 1)
 
     def digest(s):
         if not re.fullmatch(r"[0-9a-f]{64}", s):
@@ -61,50 +75,64 @@ def image(fields):
         return number(index) + 1, digest(expected)
 
     def body(s):
-        header, value, actual = s.split(":")
-        if header == value == "-":
-            return dict(header=0, value=0, body=digest(actual))
-        return dict(header=digest(header), value=digest(value), body=digest(actual))
+        header, value, actual, height, rnd, signed = s.split(":")
+        def optional(v):
+            return 0 if v == "-" else digest(v)
+        return dict(header=optional(header), value=optional(value), body=optional(actual),
+                    height=time(height), round=time(rnd), signed=flag(signed))
 
     def region(s):
         if s == "-":
-            return dict(digest=0, recomputed=0, count=0, rows=0, kind="Empty", value=0)
-        stored, actual, count, rows, kind, value = s.split(":")
+            return dict(digest=0, recomputed=0, count=0, rows=0, kind="Empty", value=0,
+                        round=0, verified=False)
+        stored, actual, count, rows, kind, value, rnd, verified = s.split(":")
         if kind not in ("Entry", "Polka", "Decision", "Row"):
             raise ValueError("bad certificate kind")
         return dict(digest=digest(stored), recomputed=digest(actual), count=number(count),
-                    rows=number(rows), kind=kind, value=0 if value == "-" else digest(value))
+                    rows=number(rows), kind=kind, value=0 if value == "-" else digest(value),
+                    round=time(rnd), verified=flag(verified))
 
-    if len(fields) != 15:
+    if len(fields) != 19:
         raise ValueError("incomplete retention image")
     current, valid, pending, entry, polka, decision, intent = map(reference, fields[:7])
     if bool(valid[0]) != bool(polka[0]) or bool(pending[0]) != bool(decision[0]):
         raise ValueError("incomplete certified proposal")
-    proposals = [dict(slot=i, header=h) for i, h in (current, valid, pending) if i]
+    roles = [(current, "Current"), (valid, "Polka"), (pending, "Decision")]
+    proposals = [dict(slot=i, header=h, kind=k) for (i, h), k in roles if i]
     proofs = [(entry, "Entry", 0), (polka, "Polka", valid[0]), (decision, "Decision", pending[0])]
-    return dict(proposals=proposals, bodies=list(map(body, fields[8:11])),
+    height, rnd, vr = map(time, fields[8:11])
+    if not height or not rnd or bool(valid[0]) != bool(vr):
+        raise ValueError("missing height, round or valid proposal")
+    return dict(height=height, round=rnd, validRound=vr, written=position(fields[11]),
+                proposals=proposals, bodies=list(map(body, fields[12:15])),
                 intent=dict(slot=intent[0], value=intent[1], published=flag(fields[7])),
                 certificates=[dict(slot=i, digest=h, kind=k, proposal=p)
-                              for (i, h), k, p in proofs if i], regions=list(map(region, fields[11:])))
+                              for (i, h), k, p in proofs if i], regions=list(map(region, fields[15:])))
 
 
 def parse(text):
     lines = text.splitlines()
-    if len(lines) < 2 or lines[0] != "Retention 1" or not text.endswith("\n"):
+    if len(lines) < 2 or lines[0] != "Retention 3" or not text.endswith("\n"):
         raise ValueError("empty or incomplete retention trace")
     rows = []
     for index, line in enumerate(lines[1:]):
         seq, event, *fields = line.split()
         if number(seq) != index:
             raise ValueError("missing, repeated or reordered observation")
-        if event in ("Commit", "Restore"):
+        if event in ("Commit", "Restore", "Write", "Copy", "Install"):
             row = image(fields)
+            writing = event in ("Write", "Copy", "Install")
+            if row["written"] > 3 or bool(row["written"]) != writing:
+                raise ValueError("missing or unexpected proposal write position")
         elif event in ("Body", "Certificate"):
+            site = fields.pop(0) if event == "Body" else "Certificate"
+            if event == "Body" and site not in ("Candidate", "Current", "Decision", "Fixture"):
+                raise ValueError("unknown allocation site")
             a, b, c, *extra, result = fields
             intent, published = extra if event == "Body" else ("-", "false")
             if event == "Certificate" and extra:
                 raise ValueError("extra certificate fields")
-            row = dict(roles=list(map(position, (a, b, c))), intent=position(intent),
+            row = dict(site=site, roles=list(map(position, (a, b, c))), intent=position(intent),
                        published=flag(published), result=position(result))
         else:
             raise ValueError(f"unknown event: {event}")
@@ -126,6 +154,8 @@ def nodes():
     for name, required in NODE.items():
         rows = parse(scene(name, "RETENTION_TRACE")["RETENTION_TRACE"])
         events = {r["event"] for r in rows}
+        if any(r.get("site") == "Fixture" for r in rows):
+            raise ValueError("synthetic allocation in a node trace")
         proofs = {c["kind"] for r in rows for c in r.get("certificates", [])}
         if not {"Body", "Certificate", "Commit"} <= events or not required <= proofs:
             raise ValueError(f"{name}: missing allocations or certificates")
@@ -153,12 +183,14 @@ def controls(matrix, rows):
                     and r["intent"] and r["intent"] not in r["roles"])
     replay([dict(reserved, result=reserved["intent"])], "Overwrite intent", "AllocationResults")
 
-    # Recreate the stale-header bug. A delayed decision sees the old header
-    # left behind when a paused proposal replaced the bytes in its slot.
+    # The reserved position must be headerless even if the old proposal
+    # had identical bytes. Reinsert that header *before* aliasing any role.
     recoveries = {}
     for r in rows:
         if r["event"] == "Restore" and r["intent"]["slot"] and not r["intent"]["published"]:
-            decision = next(c for c in r["certificates"] if c["kind"] == "Decision")
+            decision = next((c for c in r["certificates"] if c["kind"] == "Decision"), None)
+            if decision is None:
+                continue
             same = r["intent"]["value"] == r["bodies"][decision["proposal"]-1]["body"]
             recoveries[same] = r, decision
     if len(recoveries) != 2:
@@ -166,9 +198,13 @@ def controls(matrix, rows):
     for same, (restored, pending) in recoveries.items():
         wrong = deepcopy(restored)
         staged = wrong["intent"]["slot"]
-        ref = next(r for r in wrong["proposals"] if r["slot"] == pending["proposal"])
-        if wrong["bodies"][staged - 1]["header"] != ref["header"]:
-            raise ValueError("expected the previous header in the reserved slot")
+        reserved_body = wrong["bodies"][staged-1]
+        if reserved_body["header"] or not reserved_body["body"]:
+            raise ValueError("expected a body alone while signing is paused")
+        old = wrong["bodies"][pending["proposal"]-1]
+        reserved_body.update(old, body=reserved_body["body"])
+        replay([wrong], f"Old header in reservation (same bytes={same})", "RetainedReferences")
+        ref = next(r for r in wrong["proposals"] if r["kind"] == "Decision")
         ref["slot"] = staged
         next(c for c in wrong["certificates"] if c["kind"] == "Decision")["proposal"] = staged
         label = "Overlap with identical bytes" if same else "Reuse stale header"
@@ -182,12 +218,40 @@ def controls(matrix, rows):
 
     restored, pending = recoveries[False]
     staged, live = restored["intent"]["slot"], pending["proposal"]
-    for field, index, key in [("bodies", live-1, "header"),
-                              ("bodies", staged-1, "body"), ("regions", pending["slot"]-1, "rows"),
+    for field, index, key in [("bodies", live-1, "header"), ("bodies", staged-1, "body"),
+                              ("regions", pending["slot"]-1, "rows"),
+                              ("regions", pending["slot"]-1, "round"),
                               ("regions", pending["slot"]-1, "recomputed")]:
         wrong = deepcopy(restored)
         wrong[field][index][key] += 1
         replay([wrong], f"Changed {field}[{index}].{key}", "RetainedReferences")
+
+    # A retired pair has no reference or certificate to catch a mismatch.
+    retired = next(r for r in rows if r["event"] == "Commit" and not r["proposals"]
+                   and not r["intent"]["slot"] and any(b["header"] for b in r["bodies"]))
+    for field in ("body", "height", "signed"):
+        wrong = deepcopy(retired)
+        unused = next(b for b in wrong["bodies"] if b["header"])
+        unused[field] = False if field == "signed" else unused[field] + 1
+        replay([wrong], f"Unused slot with changed {field}", "RetainedReferences")
+
+    # A matching header left after copy would form a valid pair by itself.
+    # The write boundary must nevertheless show a body without a header.
+    copied = deepcopy(next(r for r in rows if r["event"] == "Copy"))
+    old = next(p for p in copied["proposals"] if p["kind"] == "Polka")
+    copied["bodies"][copied["written"]-1] = copied["bodies"][old["slot"]-1].copy()
+    replay([copied], "Copy kept the previous round's header", "RetainedReferences")
+
+    both = deepcopy(next(r for r in rows if r["event"] == "Commit" and r["validRound"]
+                         and r["validRound"] != r["round"]
+                         and {p["kind"] for p in r["proposals"]} == {"Current", "Polka"}))
+    old = next(p for p in both["proposals"] if p["kind"] == "Polka")
+    current = next(p for p in both["proposals"] if p["kind"] == "Current")
+    if both["bodies"][current["slot"]-1]["body"] != both["bodies"][old["slot"]-1]["body"]:
+        raise ValueError("expected an identical block re-proposed in a later round")
+    old.update(slot=current["slot"], header=current["header"])
+    next(c for c in both["certificates"] if c["kind"] == "Polka")["proposal"] = current["slot"]
+    replay([both], "Same block with a different certified round", "RetainedReferences")
 
 
 def engines():
@@ -196,8 +260,17 @@ def engines():
     allocations(matrix)
     replay(matrix, "Tenderlink allocation cases")
     rows = parse(engine_capture(ENGINE, "RETENTION_TRACE")["RETENTION_TRACE"])
-    if not any(r["event"] == "Body" and not r["result"] for r in rows):
-        raise ValueError("missing exhaustion at the proposal API")
+    if not {"Write", "Copy", "Install", "Commit", "Restore"} <= {r["event"] for r in rows}:
+        raise ValueError("missing proposal write, publication or recovery observation")
+    sites = {r["site"] for r in rows if r["event"] == "Body"}
+    if not {"Candidate", "Current", "Decision"} <= sites:
+        raise ValueError("missing a live allocation site")
+    artificial = parse(engine_capture(["full_body_pool_stops_before_writing"],
+                                      "RETENTION_TRACE")["RETENTION_TRACE"])
+    exhausted = [r for r in artificial if r.get("site") == "Candidate" and not r["result"]]
+    if len(exhausted) != 1:
+        raise ValueError("missing forced exhaustion at the proposal API")
+    replay(exhausted, "Synthetic full pool violates the honest caller guard", "LiveAllocations")
     if not any(len({p["slot"] for p in r["proposals"]}) < len(r["proposals"])
                for r in rows if r.get("proposals")):
         raise ValueError("missing shared proposal")

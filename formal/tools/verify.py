@@ -50,6 +50,21 @@ SIGNING = {
 }
 TENDERLINK = {
     **SIGNING,
+    "FC-S021": (
+        ("fast", "Bounded PoW and BFT history rules", "--model-only"),
+        ("medium", "Active node histories, forks, restart and templates", "--node-only"),
+        ("extensive", "Root, signature digest and header mutations", "--controls-only"),
+    ),
+    "FC-S020": (
+        ("fast", "Citation lookup on sibling blocks and a repeated run", "--model-only"),
+        ("medium", "Exact citations across reorgs, restart, staking and wallet reads", "--node-only"),
+        ("extensive", "Unavailable inputs, substitutions and two independent root calculations", "--controls-only"),
+    ),
+    "SYNC-S001": (
+        ("fast", "Partial and complete replay with and without a B4 stop", "--model-only"),
+        ("medium", "Decision repair, reuse and rejection on disk", "--storage-only"),
+        ("extensive", "Four node restart scenarios and six faults", "--node-only"),
+    ),
     "P-072": (
         ("fast", "Slot assignments and delayed decisions", "--model-only"),
         ("medium", "Four Zebra allocation and reference replays", "--node-only"),
@@ -118,7 +133,7 @@ def node_binary():
 
 
 def needs_cargo(tier, property_id):
-    if property_id in SIGNING or property_id in ("P-066", "P-067"):
+    if property_id in SIGNING or property_id in ("P-066", "P-067", "SYNC-S001"):
         return tier != "fast"
     if property_id in TENDERLINK:
         return any(tier in ("all", t) and flag in ("--engine-only", "--node-only", "--lean-only", "--imports-only")
@@ -192,7 +207,7 @@ def prerequisites(tier, property_id="NET-S001"):
     # rustup can select a different toolchain in the Zebra workspace.
     probe(["cargo", "--version"], ZEBRA)
     probe(["rustc", "--version"], ZEBRA)
-    if property_id in ("P-066", "P-067"):
+    if property_id in ("P-066", "P-067") or (property_id == "SYNC-S001" and tier == "medium"):
         return errors
     if property_id in TENDERLINK:
         probe(["cargo", "--version"], ROOT / "tenderlink")
@@ -579,7 +594,8 @@ def execute(tier, property_id="NET-S001"):
         for level, label, flag in TENDERLINK[property_id]:
             if tier in (level, "all"):
                 run(level.capitalize(), label,
-                    PYTHON + [ROOT / prop["directory"] / "check.py", *select, flag])
+                    PYTHON + [ROOT / prop["directory"] /
+                              ("history_verify.py" if property_id == "FC-S021" else "check.py"), *select, flag])
     elif property_id in FORK_RULES:
         rule = FORK_RULES[property_id]
         directory = ROOT / prop["directory"]
@@ -613,6 +629,12 @@ def execute(tier, property_id="NET-S001"):
                           out / "recorder-mutations"])
         if rule == "L1":
             run_participation_checks(directory, run, out, rows, tier, rule)
+        if rule == "F2":
+            boundary = directory / "traces/depth.py"
+            if tier in ("fast", "all"):
+                run("Fast", "Separate rollback depth from B4 evidence", PYTHON + [boundary, "--model"])
+            if tier in ("medium", "all"):
+                run("Medium", "Check 99 and 100 replacements with shared fin", PYTHON + [boundary, "--node"])
         if rule in ("F1", "F2", "L1", "L4") and tier in ("medium", "all"):
             captures = run_writer_checks(directory, run, out, rows, paired=rule == "L4")
             traces = directory / "traces"
@@ -658,7 +680,7 @@ def run_fork_choice(prop, run, out):
                      "R1": "Check proposal and prefix bounds across both branch switches",
                      "B2": "Check preservation over all bounded prefix steps",
                      "B3": "Check retention and missing-block requests on competing chains",
-                     "B4": "Check both stop paths, the exact boundary, restart and continued PoW",
+                     "B4": "Check both stop paths, write failures, restart and continued PoW",
                      "B1": "Check the newest snapshot through decisions and restarts",
                      "Decision": "Check decision independence on both branches",
                      "L3": "Check L3 through activation and reorganization"}.get(
@@ -701,6 +723,9 @@ def run_fork_choice(prop, run, out):
         "Continue": "Detect continuing after an irreversible conflict",
         "Task": "Detect a surviving Tenderlink task",
         "LostRecord": "Detect a forgotten stop at restart",
+        "LosePending": "Detect losing the pending-decision warning at restart",
+        "IgnoreEdge": "Detect signing at the last reversible fork after a failed stop",
+        "Reopen": "Detect restarting BFT after a failed stop write",
         "Resume": "Detect accepting another decision after restart",
         "Thaw": "Detect advancing fin after the stop",
         "OldSnapshot": "Detect carrying forward an older snapshot after BFT stops",
@@ -899,7 +924,12 @@ def run_participation_checks(directory, run, out, rows, tier, rule):
     if rule == "B4":
         run("Medium", "Tenderlink signing, recovery and queued handoff at B4",
             cargo("test", "--lib", "d28::runtime::tests::b4_stop", cwd=ROOT / "tenderlink"),
-            ROOT / "tenderlink", require="3 passed")
+            ROOT / "tenderlink", require="4 passed")
+        for test in ("pending_decision_warning_survives_reopen_until_decision_is_stored",
+                     "host_pending_recovery_pauses_until_the_exact_decision_is_stored",
+                     "host_integration_sources_wait_for_aggregate_and_retry"):
+            run("Medium", test, cargo("test", "-p", "zebra-state", "--lib",
+                "new_network::bft::tests::" + test, "--", "--exact"), require="1 passed")
     binary = cargo("test", "-p", "zebrad", "--test", "crosslink")
     for scene, name in (
         ("reorg", "crosslink_reorg_below_decided_snapshot"),

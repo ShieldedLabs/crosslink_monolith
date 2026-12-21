@@ -468,10 +468,6 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
         bits: 0,
         nonce: [0; 32],
         solution: vec![],
-        fat_pointer_to_tfc: zcash_primitives::bft::FatPointerToTFC {
-            vote_for_block_without_finalizer_public_key: [0; 76 - 32],
-            signatures: vec![],
-        },
     }
     .freeze()
     .unwrap();

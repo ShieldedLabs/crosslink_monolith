@@ -130,42 +130,39 @@ proptest! {
         }
     }
 
-    /// The header bytes before the fat pointer are a standard Zcash header, what a standard
-    /// Equihash miner hashes, and the block hash is their `sha256d` at every version. A swapped
-    /// pointer therefore keeps the hash, and the wallet's hash agrees with the node's.
+    /// Header-only decoding must never consume a following citation.
     #[test]
     fn block_hash_omits_the_fat_pointer(
-        header in any::<Header>(),
-        version in prop_oneof![Just(4u32), 5u32..0x1_0000],
+        mut header in any::<Header>(),
+        version in prop_oneof![Just(4u32), 5u32..0x1_0000, Just(6u32.reverse_bits())],
         pointer in any_fat_pointer(),
-        other_pointer in any_fat_pointer(),
     ) {
         let _init_guard = zebra_test::init();
 
-        let mut header = header;
         header.version = version;
-        header.fat_pointer_to_tfc = pointer;
-        let mut swapped = header.clone();
-        swapped.fat_pointer_to_tfc = other_pointer;
-
-        let mut prefix = Vec::new();
-        header.zcash_serialize_without_fat_pointer(&mut prefix)?;
         let bytes = header.zcash_serialize_to_vec()?;
-        prop_assert_eq!(prefix.len(), Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE);
-        prop_assert!(bytes.starts_with(&prefix));
-        prop_assert_eq!(bytes.len() == prefix.len(), version == 4);
-
+        prop_assert_eq!(bytes.len(), Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE);
         let mut writer = sha256d::Writer::default();
-        writer.write_all(&prefix)?;
+        writer.write_all(&bytes)?;
         prop_assert_eq!(header.hash(), Hash(writer.finish()));
-        prop_assert_eq!(header.hash(), swapped.hash());
 
-        // A version 4 header is written without a pointer, which the wallet's reader requires.
-        if version != 4 {
-            let wallet_header = zcash_primitives::block::BlockHeader::read(&bytes[..])
-                .expect("the wallet reads a header the node wrote");
-            prop_assert_eq!(wallet_header.hash().0, header.hash().0);
+        let mut prefix = bytes.clone();
+        if header.logical_version() >= 5 {
+            pointer.zcash_serialize(&mut prefix)?;
+            prop_assert!(Block::zcash_deserialize_prefix(&bytes[..]).is_err());
         }
+        let mut reader = &prefix[..];
+        let wallet = zcash_primitives::block::BlockHeader::read(&mut reader)?;
+        prop_assert_eq!(wallet.hash().0, header.hash().0);
+        prop_assert_eq!(reader, &prefix[bytes.len()..]);
+        let mut reader = &prefix[..];
+        let read_back: Header = (&mut reader).zcash_deserialize_into()?;
+        prop_assert_eq!(read_back.hash(), header.hash());
+        prop_assert_eq!(reader, &prefix[bytes.len()..]);
+        let (stored, stored_pointer) = Block::zcash_deserialize_prefix(&prefix[..])?;
+        prop_assert_eq!(stored.as_ref(), &header);
+        let expected = if header.logical_version() >= 5 { pointer } else { FatPointerToTFC::null() };
+        prop_assert_eq!(stored_pointer, expected);
     }
 
     /// From FeaturenetUpgrade5 a non-null pointer's commitment is a two-level tree: ZIP 244's
@@ -207,7 +204,8 @@ proptest! {
                 &ChainHistoryMmrRootHash::from(history),
                 &merkle::AuthDataRoot::from(auth),
                 pointer,
-            ))
+                None,
+            ).unwrap())
         };
 
         let serialized = pointer.to_bytes();
@@ -226,14 +224,16 @@ proptest! {
 
         let mut header = header;
         header.version = 5;
-        header.fat_pointer_to_tfc = pointer.clone();
         header.commitment_bytes = expected.into();
-        let read_back: Header = header.zcash_serialize_to_vec()?.zcash_deserialize_into()?;
-        prop_assert_eq!(&read_back, &header);
+        let mut prefix = header.zcash_serialize_to_vec()?;
+        pointer.zcash_serialize(&mut prefix)?;
+        let (read_back, citation) = Block::zcash_deserialize_prefix(&prefix[..])?;
+        prop_assert_eq!(read_back.as_ref(), &header);
+        prop_assert_eq!(&citation, &pointer);
         match read_back.commitment(&network, Height(height)) {
             Ok(Commitment::ChainHistoryBlockTxAuthCommitment(actual)) => {
                 prop_assert_eq!(<[u8; 32]>::from(actual), expected);
-                prop_assert_eq!(commitment(history, auth, &read_back.fat_pointer_to_tfc), expected);
+                prop_assert_eq!(commitment(history, auth, &citation), expected);
             }
             other => prop_assert!(
                 NetworkUpgrade::Heartwood.activation_height(&network) == Some(Height(height)),
@@ -242,8 +242,8 @@ proptest! {
                 other,
             ),
         }
-        if uses_bft_info_commitment(&network, Height(height), &read_back.fat_pointer_to_tfc) {
-            let received = &read_back.fat_pointer_to_tfc;
+        if uses_bft_info_commitment(&network, Height(height), &citation) {
+            let received = &citation;
             let bft_info = received.vote_for_block_without_finalizer_public_key;
             let signers: Vec<PubKeyID> = received.signatures.iter().map(|s| s.pub_key).collect();
             let signatures_digest = fat_pointer_signatures_digest(received);

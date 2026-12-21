@@ -50,13 +50,22 @@ pub(crate) fn validate_and_commit_non_finalized(
     non_finalized_state: &mut NonFinalizedState,
     prepared: SemanticallyVerifiedBlock,
 ) -> Result<(), ValidateContextError> {
+    validate_and_commit_with_leaf(finalized_state, non_finalized_state, prepared, None)
+}
+
+pub(super) fn validate_and_commit_with_leaf(
+    finalized_state: &ZebraDb,
+    non_finalized_state: &mut NonFinalizedState,
+    prepared: SemanticallyVerifiedBlock,
+    cached_leaf: Option<zebra_chain::block::fat_pointer_history::Leaf>,
+) -> Result<(), ValidateContextError> {
     check::initial_contextual_validity(finalized_state, non_finalized_state, &prepared)?;
     let parent_hash = prepared.block.header.previous_block_hash;
 
     if finalized_state.finalized_tip_hash() == parent_hash {
-        non_finalized_state.commit_new_chain(prepared, finalized_state)?;
+        non_finalized_state.commit_new_chain_with_leaf(prepared, finalized_state, cached_leaf)?;
     } else {
-        non_finalized_state.commit_block(prepared, finalized_state)?;
+        non_finalized_state.commit_block_with_leaf(prepared, finalized_state, cached_leaf)?;
     }
 
     Ok(())
@@ -167,14 +176,31 @@ impl WriteBlockWorkerTask {
         }
     }
 
-    /// Begin after both the block state and the local finality marker have been restored.
-    pub(crate) fn start_fork_trace(&mut self) {
+    /// Separate output from the preceding process before restore can emit
+    /// a stop or launch a task. Keep writer observations disabled until Boot.
+    pub(crate) fn begin_finality_trace(&self) -> Option<FinalityTrace> {
         let sigma = self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma;
-        match FinalityTrace::from_env(MAX_BLOCK_REORG_HEIGHT, sigma) {
-            Ok(capture) => self.finality_trace = capture,
-            Err(error) => tracing::error!(%error, "cannot start BFT finality trace"),
-        }
+        FinalityTrace::from_env(MAX_BLOCK_REORG_HEIGHT, sigma).unwrap_or_else(|error| {
+            tracing::error!(%error, "cannot start BFT finality trace");
+            None
+        })
+    }
+
+    /// Begin after both the block state and the local finality marker have been restored.
+    pub(crate) fn start_fork_trace(&mut self, lifetime: Option<FinalityTrace>) {
+        self.finality_trace = lifetime;
         self.trace_finality(Event::Boot);
+        network_trace::citation::record(|| {
+            let db = &self.finalized_state.db;
+            let tip = self.non_finalized_state.best_tip_block()
+                .map(|b| (b.height, b.hash, Some((b.block.header.clone(), b.block.fat_pointer_to_tfc.clone()))))
+                .or_else(|| db.tip().map(|(h, id)| (h, id, db.block_prefix(id.into()))));
+            let Some((height, id, prefix)) = tip else { return "Boot empty".into() };
+            let (owner, pointer) = prefix.map_or_else(|| ("?".into(), "?".into()), |(header, fp)| {
+                (header.hash().to_string(), fin::pointer_id(&fp))
+            });
+            format!("Boot {} {id} {owner} {pointer}", height.0)
+        });
         match network_trace::fork::ForkTrace::from_env() {
             Ok(capture) => self.fork_trace = capture,
             Err(error) => tracing::error!(%error, "cannot start fork trace"),
@@ -219,8 +245,10 @@ impl WriteBlockWorkerTask {
         let state = State {
             best, fin: fin::fin().map(|(_, hash)| hash), snapshot, held, aggregate, bonds, queued,
             dropped: bft::bft_is_dropped(),
+            suspended: bft::bft_is_suspended(),
             task: bft::has_tenderlink_task(),
             record: db.crosslink_bft_dropped().map(|(_, hash)| hash),
+            pending: bft::unresolved_decision(db).map(|hash| block::Hash(hash.0)),
         };
         if let Err(error) = trace.observe(event, state) {
             tracing::error!(%error, "BFT finality trace stopped");
@@ -328,30 +356,7 @@ impl WriteBlockWorkerTask {
     /// decision sits on one of those, the best chain has run the full reorg depth past its fork
     /// from that decision, and the node can no longer switch to it (Rule B4 of the Trailing Finality ZIP).
     fn crosslink_drop_bft_if_commit_conflicts(&self) {
-        if crate::new_network::bft::bft_is_dropped() {
-            return;
-        }
-        let Some(snapshot) = crate::new_network::bft::bft_chain()
-            .read()
-            .unwrap()
-            .bft_final_snapshot()
-        else {
-            return;
-        };
-
-        let decided_hash = snapshot.hash;
-        let decided_height = snapshot.height.expect("live decisions have a snapshot height");
-        // A decided block that is already committed cannot be dropped by a later commit.
-        if self.finalized_state.db.height(decided_hash).is_some() {
-            return;
-        }
-
-        let Some(best_chain) = self.non_finalized_state.best_chain() else {
-            return;
-        };
-        let root_hash = best_chain.non_finalized_root_hash();
-
-        if self.non_finalized_state.commit_would_drop(decided_hash, root_hash) {
+        if let Some((decided_height, decided_hash, root_hash)) = self.crosslink_commit_conflict() {
             crate::new_network::bft::drop_bft(
                 format!(
                     "This node's best chain forks below the block decided at height {} ({decided_hash}) and has reached the reorg depth, so committing {root_hash} leaves that block behind.",
@@ -361,6 +366,30 @@ impl WriteBlockWorkerTask {
                 &self.finalized_state.db,
             );
         }
+    }
+
+    /// A crash just before the depth commit can leave the last reversible
+    /// fork intact. Wait for the next selection before starting a signer.
+    /// This test does not permanently drop BFT at exactly the limit.
+    pub(crate) fn crosslink_at_commit_boundary(&self) -> bool {
+        self.non_finalized_state.best_chain_len() == Some(MAX_BLOCK_REORG_HEIGHT)
+            && self.crosslink_commit_conflict().is_some()
+    }
+
+    fn crosslink_commit_conflict(&self) -> Option<(block::Height, block::Hash, block::Hash)> {
+        if crate::new_network::bft::bft_is_dropped() {
+            return None;
+        }
+        let snapshot = crate::new_network::bft::bft_chain().read().unwrap().bft_final_snapshot()?;
+        let decided_hash = snapshot.hash;
+        let decided_height = snapshot.height.expect("live decisions have a snapshot height");
+        // A decided block that is already committed cannot be dropped by a later commit.
+        if self.finalized_state.db.height(decided_hash).is_some() {
+            return None;
+        }
+        let root_hash = self.non_finalized_state.best_chain()?.non_finalized_root_hash();
+        self.non_finalized_state.commit_would_drop(decided_hash, root_hash)
+            .then_some((decided_height, decided_hash, root_hash))
     }
 
     /// Older databases can already be past activation without a stored marker.
@@ -405,8 +434,12 @@ impl WriteBlockWorkerTask {
     /// commit: a decision names a snapshot that may sit on a chain this node is not following,
     /// and only the chain the node actually selected can move its own finalized marker.
     fn crosslink_update_fin(&mut self, best_height: block::Height) {
+        crate::new_network::bft::resume_if_reconstructed(self);
         // Rule B4 freezes local finality even if a later PoW block cites an older decision.
-        if crate::new_network::bft::bft_is_dropped() || !self.ensure_initial_fin(best_height) {
+        if crate::new_network::bft::bft_is_dropped()
+            || crate::new_network::bft::bft_is_suspended()
+            || !self.ensure_initial_fin(best_height)
+        {
             return;
         }
         let sigma = self
@@ -527,10 +560,11 @@ impl WriteBlockWorkerTask {
         &mut self,
         queued_child: SemanticallyVerifiedBlock,
     ) -> Result<(), ValidateContextError> {
-        // Keep the input header only when tracing. A losing block can be pruned during commit.
-        let trace_header = self.fork_trace.as_ref().map(|_| queued_child.block.header.clone());
+        // Keep the input block only when tracing. A losing block can be pruned during commit.
+        let trace_input = (self.fork_trace.is_some() || network_trace::citation::enabled())
+            .then(|| queued_child.block.clone());
         let citation = network_trace::ancestry::enabled().then(||
-            crate::new_network::bft::trace_pointer(&queued_child.block.header.fat_pointer_to_tfc)
+            crate::new_network::bft::trace_pointer(&queued_child.block.fat_pointer_to_tfc)
         );
         let trace_block = self.finality_trace.as_ref().map(|_| queued_child.block.clone());
         let wallet_txs = network_trace::wallet::enabled().then(|| queued_child.transaction_hashes.clone());
@@ -610,10 +644,14 @@ impl WriteBlockWorkerTask {
 
         // One writer owns both observations. Include losing commits and retain
         // the selected tip identity even when finalization moved it into the DB.
-        if let Some(header) = trace_header {
+        if let Some(input_block) = trace_input {
             use network_trace::fork::{Admission, Block, Snapshot};
             use zcash_primitives::bft::FatPointerToTFC;
-            let pointer = &header.fat_pointer_to_tfc;
+            let pointer = &input_block.fat_pointer_to_tfc;
+            network_trace::citation::record(|| {
+                let id = fin::pointer_id(pointer);
+                format!("Commit {child_height} {child_hash} {parent_hash} {id} {}", tip_block.hash)
+            });
             let snapshot = if *pointer == FatPointerToTFC::null() {
                 Snapshot::Null
             } else {
@@ -624,7 +662,7 @@ impl WriteBlockWorkerTask {
             let input = Admission {
                 child: Block(child_height, child_hash),
                 parent: parent_hash,
-                work: header.difficulty_threshold.to_work().map_or(0, |w| w.as_u128()),
+                work: input_block.header.difficulty_threshold.to_work().map_or(0, |w| w.as_u128()),
                 limit: MAX_BLOCK_REORG_HEIGHT,
                 sigma: self.finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma,
                 snapshot,
@@ -637,7 +675,7 @@ impl WriteBlockWorkerTask {
             let cited = fin::cited_snapshot(
                 &crate::new_network::bft::bft_chain().read().unwrap(),
                 &self.finalized_state.db,
-                &block.header.fat_pointer_to_tfc,
+                &block.fat_pointer_to_tfc,
             );
             let created = block.transactions.iter().enumerate().filter_map(|(index, tx)| {
                 (tx.staking_action()?.kind() == StakingActionKind::CreateNewDelegationBond)

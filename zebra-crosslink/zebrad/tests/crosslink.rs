@@ -728,11 +728,11 @@ fn fat_pointer_binding_scene(tf: &mut TF, network: Network) -> (Arc<Block>, Vec<
 
     gen.next_block(&miner);
     let honest = point_tip_at_bft(&mut gen, &bft1.0.fat_ptr);
-    assert_ne!(honest.header.fat_pointer_to_tfc, FatPointerToTFC::null());
+    assert_ne!(honest.fat_pointer_to_tfc, FatPointerToTFC::null());
 
     let with_pointer = |pointer: FatPointerToTFC| {
         Arc::new(Block {
-            header: Arc::new(BlockHeader { fat_pointer_to_tfc: pointer, ..*honest.header }),
+            fat_pointer_to_tfc: pointer,
             ..honest.as_ref().clone()
         })
     };
@@ -753,7 +753,7 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_from_featurenet
     let (honest, tampered) = fat_pointer_binding_scene(&mut tf, network);
 
     for block in &tampered {
-        assert_ne!(block.header.fat_pointer_to_tfc, honest.header.fat_pointer_to_tfc);
+        assert_ne!(block.fat_pointer_to_tfc, honest.fat_pointer_to_tfc);
         assert_eq!(block.hash(), honest.hash());
         tf.push_instr_load_pow(block, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
@@ -784,10 +784,10 @@ fn crosslink_fat_pointer_changed_after_the_commitment_is_refused_before_transact
     let (mut tf, network) = fat_pointer_binding_node(Some(FAT_POINTER_BINDING_UPGRADE));
     let (honest, mut copies) = fat_pointer_binding_scene(&mut tf, network);
 
-    let mut unknown = copies[0].header.fat_pointer_to_tfc.clone();
+    let mut unknown = copies[0].fat_pointer_to_tfc.clone();
     unknown.vote_for_block_without_finalizer_public_key[0] ^= 1;
     copies.push(Arc::new(Block {
-        header: Arc::new(BlockHeader { fat_pointer_to_tfc: unknown, ..*honest.header }),
+        fat_pointer_to_tfc: unknown,
         ..honest.as_ref().clone()
     }));
 
@@ -844,7 +844,7 @@ fn crosslink_fat_pointer_changed_after_the_commitment_keeps_the_block_hash() {
     let (honest, copies) = fat_pointer_binding_scene(&mut tf, network);
 
     for copy in &copies {
-        assert_ne!(copy.header.fat_pointer_to_tfc, honest.header.fat_pointer_to_tfc);
+        assert_ne!(copy.fat_pointer_to_tfc, honest.fat_pointer_to_tfc);
         assert_eq!(copy.hash(), honest.hash());
         tf.push_instr_recv_pow(copy, 0, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason(EARLY_COMMITMENT_REFUSAL, 0);
@@ -894,7 +894,7 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
         "0cc64ef3866c0f766dec059d29d3f9d52a2095174a0d8bb98bbe2dd9c652fd21",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded);
-    assert!(pow[6..].iter().all(|b| b.header.fat_pointer_to_tfc != FatPointerToTFC::null()));
+    assert!(pow[6..].iter().all(|b| b.fat_pointer_to_tfc != FatPointerToTFC::null()));
 }
 
 /// KAT K12: the bytes of a signed, staked scene under FeaturenetUpgrade2, pinned end to end so
@@ -1017,7 +1017,7 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
     // The citing block's pointer digest, and the hashBlockCommitments that binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
-    let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.header.fat_pointer_to_tfc);
+    let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer_to_tfc);
     assert_eq!(hex(&digest), "5818454823cedb129059cd7f34d20ab90b61f612fe4a7ea9e65f7fd8ec99be80");
     assert_eq!(hex(&honest.header.commitment_bytes.0), "74ac93a1c150cc38c8c47cb593a9c861ae1f700875fb50d855bfaff8a4bee940");
 
@@ -1073,7 +1073,7 @@ fn crosslink_template_and_validator_agree_on_a_fat_pointer_from_featurenet_upgra
     assert!(zebra_chain::block::uses_bft_info_commitment(
         &network,
         BlockHeight(activation),
-        &honest.header.fat_pointer_to_tfc,
+        &honest.fat_pointer_to_tfc,
     ));
 
     tf.push_instr_load_pow(&honest, 0);
@@ -1883,6 +1883,7 @@ fn pos_from_headers(
         version: 1,
         height: BftHeight(bft_height),
         previous_block_fat_ptr: parent_fat_ptr,
+        fat_pointer_history_root: [0; 32],
         headers: pow_blocks
             .iter()
             .map(|b| zebrad::crosslink::bc_hdr_to_lrz(b.header.as_ref()))
@@ -2031,7 +2032,7 @@ fn crosslink_reject_pos_block_above_the_latest_version() {
 /// accepted, so the raise is the only thing wrong with it.
 #[test]
 fn crosslink_reject_pos_block_that_raises_do_not_include_without_a_slashfork() {
-    use zebra_state::new_network::bft::TFC_VERSION_LATEST as LATEST;
+    use zebra_state::new_network::bft::TFC_VERSION_SLASHFORKS as LATEST;
 
     set_test_name(function_name!());
     let mut tf = TF::new(&HARNESS_PARAMETERS);
@@ -2078,7 +2079,7 @@ fn crosslink_configured_slashfork_reaches_bft_control() {
 
 fn configured_slashfork_scene(configured: bool) {
     use zebra_chain::parameters::SlashForkConfig;
-    use zebra_state::new_network::bft::{namespace_for_bft_height, TFC_VERSION_LATEST as LATEST};
+    use zebra_state::new_network::bft::{namespace_for_bft_height, TFC_VERSION_SLASHFORKS as LATEST};
 
     // A finalizer no scene bonds, so the rule changes no roster, in bytes that read the same in
     // either key order.
@@ -2170,9 +2171,9 @@ fn crosslink_reject_fat_pointer_below_bootstrap_activation() {
     // Height 5 points at that TFC, far below the prototype's activation height.
     pow.push(gen.next_block(&miner_addr));
     gen.tip = Arc::new(Block {
+        fat_pointer_to_tfc,
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
             ..*gen.tip.header
         }),
         ..gen.tip.as_ref().clone()
@@ -2219,9 +2220,9 @@ fn crosslink_test_pow_to_pos_link() {
 
     pow.push(gen.next_block(&miner_addr));
     gen.tip = Arc::new(Block {
+        fat_pointer_to_tfc: fat_pointer_to_tfc.clone(),
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc: fat_pointer_to_tfc.clone(),
             ..*gen.tip.header
         }),
         ..gen.tip.as_ref().clone()
@@ -2230,9 +2231,9 @@ fn crosslink_test_pow_to_pos_link() {
 
     pow.push(gen.next_block(&miner_addr));
     gen.tip = Arc::new(Block {
+        fat_pointer_to_tfc,
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
             ..*gen.tip.header
         }),
         ..gen.tip.as_ref().clone()
@@ -2605,9 +2606,9 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
     }
     genb.next_block(&miner_addr2);
     genb.tip = Arc::new(Block {
+        fat_pointer_to_tfc,
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
             ..*genb.tip.header
         }),
         ..genb.tip.as_ref().clone()
@@ -2849,9 +2850,9 @@ fn crosslink_reject_pow_block_citing_a_snapshot_off_its_own_chain() {
     // above that snapshot, so only Last Final Snapshot can refuse it.
     gen.next_block(&miner_addr);
     gen.tip = Arc::new(Block {
+        fat_pointer_to_tfc,
         header: Arc::new(BlockHeader {
             version: 5,
-            fat_pointer_to_tfc,
             ..*gen.tip.header
         }),
         ..gen.tip.as_ref().clone()
@@ -3107,9 +3108,10 @@ impl BlockGen {
         let merkle_root: merkle::Root = transactions.iter().collect();
         let fat_pointer_to_tfc = FatPointerToTFC::null();
         let commitment_bytes =
-            BlockGen::commitment_bytes(network, height, history_tree, &transactions, &fat_pointer_to_tfc);
+            BlockGen::commitment_bytes(network, height, history_tree, &transactions, &fat_pointer_to_tfc, None);
 
         Arc::new(Block {
+            fat_pointer_to_tfc,
             header: Arc::new(BlockHeader {
                 version: 6,
                 previous_block_hash,
@@ -3119,7 +3121,6 @@ impl BlockGen {
                 difficulty_threshold,
                 nonce: HexDebug([0; 32]),
                 solution: work::equihash::Solution::Regtest([0; 36]),
-                fat_pointer_to_tfc,
             }),
 
             transactions,
@@ -3132,14 +3133,22 @@ impl BlockGen {
     /// activation block carries the reserved all-zero commitment, Heartwood/Canopy carry the raw
     /// history MMR root, and NU5 onward carries the ZIP-244 hashBlockCommitments, which also
     /// commits to the auth data of every transaction and, from FeaturenetUpgrade2, to the pointer
-    /// (from FeaturenetUpgrade5, beside ZIP 244's commitment).
+    /// (from FeaturenetUpgrade5, beside ZIP 244's commitment, then via a branch history).
     fn commitment_bytes(
         network: &Network,
         height: BlockHeight,
         history_tree: &HistoryTree,
         transactions: &[Arc<Transaction>],
         fat_pointer: &FatPointerToTFC,
+        history_root: Option<[u8; 32]>,
     ) -> [u8; 32] {
+        use zebra_chain::block::fat_pointer_history::{active, History, Layer};
+        // A newly generated block starts with a null citation. Once there is a citation on
+        // this branch the caller must stamp the block with its pointer and actual history.
+        let history_root = history_root.or_else(|| {
+            (active(network, height) && fat_pointer == &FatPointerToTFC::null())
+                .then(|| History::new(Layer::Pow).root())
+        });
         if NetworkUpgrade::Heartwood.activation_height(network) == Some(height) {
             return [0u8; 32];
         }
@@ -3157,7 +3166,9 @@ impl BlockGen {
                         .expect("history tree is non-empty after the Heartwood activation block"),
                     &auth_data_root,
                     fat_pointer,
+                    history_root,
                 )
+                .expect("generator supplied the history for this upgrade")
                 .bytes_in_serialized_order()
             }
         }
@@ -3177,7 +3188,8 @@ impl BlockGen {
             height,
             &self.history_tree,
             &block.transactions,
-            &header.fat_pointer_to_tfc,
+            &block.fat_pointer_to_tfc,
+            None,
         ));
         block.header = Arc::new(header);
         Arc::new(block)
@@ -4719,15 +4731,19 @@ fn diagram_scene_path(name: &str) -> PathBuf {
 /// changes it only from FeaturenetUpgrade2, where it binds the pointer. The block hash does
 /// change, which is why this has to happen before the next block is generated from this one.
 fn point_tip_at_bft(gen: &mut BlockGen, fat_ptr: &FatPointerToTFC) -> Arc<Block> {
+    point_tip_with_history(gen, fat_ptr, None)
+}
+
+fn point_tip_with_history(gen: &mut BlockGen, fat_ptr: &FatPointerToTFC, root: Option<[u8; 32]>) -> Arc<Block> {
     let height = gen.tip.coinbase_height().expect("generated blocks have a height");
     // The generator pushes a block into its history tree only when it builds the next one, so the
     // tree still ends at the tip's parent, which is what the tip's commitment covers.
     let commitment_bytes =
-        BlockGen::commitment_bytes(&gen.network, height, &gen.history_tree, &gen.tip.transactions, fat_ptr);
+        BlockGen::commitment_bytes(&gen.network, height, &gen.history_tree, &gen.tip.transactions, fat_ptr, root);
     gen.tip = Arc::new(Block {
+        fat_pointer_to_tfc: fat_ptr.clone(),
         header: Arc::new(BlockHeader {
             commitment_bytes: HexDebug(commitment_bytes),
-            fat_pointer_to_tfc: fat_ptr.clone(),
             ..*gen.tip.header
         }),
         ..gen.tip.as_ref().clone()
@@ -5805,9 +5821,14 @@ fn crosslink_staking_burns_precede_actions() {
     until(&mut tf, &mut gen, activation);
     tf.push_instr_expect_finalizer_bank(bad.pub_key.0, 0, SHOULD_FAIL);
     tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[leave(b"active")]), "burned");
-    let draw = convert_reward(upgrade, b"terminated", b"draw", 1);
-    tf.push_instr_load_pow_rejected(&gen.clone().next_block_with_txs(&miner, &[draw]), "was terminated");
+    // The old balance burned before the first transaction. A new bond's
+    // commission arrives after every transaction in the activation block.
     let new = staking_tx_create_bond_funded(upgrade, b"new", bad, 100_000_000, &key, last);
+    let draw = convert_reward(upgrade, b"terminated", b"draw", 1);
+    tf.push_instr_load_pow_rejected(
+        &gen.clone().next_block_with_txs(&miner, &[new.clone(), draw.clone()]),
+        "reward bank 0 cannot cover conversion",
+    );
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[new]), 0);
     for seed in seeds {
         let status = if seed == b"edge" { TF_BOND_ACTIVE } else { TF_BOND_BURNED };
@@ -5816,10 +5837,10 @@ fn crosslink_staking_burns_precede_actions() {
     tf.push_instr_expect_bond(test_finalizer_key(b"new").1.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     tf.push_instr_expect_finalizer_bank(bad.pub_key.0, 0, SHOULD_FAIL);
     tf.push_instr_expect_staking_replay_matches(0);
-    // BB5 / LC5. Even after a new bond replenishes its bank, this finalizer
-    // is still terminated and must not convert its commission.
-    let post = convert_reward(upgrade, b"terminated", b"post-burn", 1);
-    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[post]), SHOULD_FAIL);
+    // The very same signed conversion can spend the credit in the next block.
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &[draw]), 0);
+    tf.push_instr_expect_bond(test_finalizer_key(b"draw").1.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
+    tf.push_instr_expect_staking_replay_matches(0);
     *zebrad::crosslink::TEST_INSTR_BYTES.lock().unwrap() = tf.write_to_bytes();
     start_with_slashfork(Some(zebra_chain::parameters::SlashForkConfig {
         pow_activation_height: BlockHeight64(u64::from(activation)),
@@ -7887,12 +7908,297 @@ fn crosslink_fat_pointer_certificates_are_hash_only_below_featurenet_upgrade_2()
     fat_pointer_certificates_across_featurenet_upgrade_2(None);
 }
 
-/// From FeaturenetUpgrade2 the block commitment binds the whole certificate and not only the BFT
-/// block it names. Nine of twelve seats is a strict quorum, so one decided vote has many valid
-/// certificates: any nine or more of its signatures, in roster order. Without the binding a miner
-/// who has one Equihash solve re-rolls the block hash for free by re-choosing which of those
-/// signatures the block carries, since the pointer is header bytes outside the commitment. The
-/// node decides BFT height 1 through its own engine on nine precommits; the honest PoW block
+/// A fork can preserve fin and still exceed Zebra's rollback limit (#79).
+/// No BFT decision here depends on either arm, so neither case triggers B4.
+#[test]
+fn crosslink_pow_reorg_limit_is_independent_of_bft_conflict() {
+    set_test_name(function_name!());
+    let mut tf = TF::new(&HARNESS_PARAMETERS);
+    let (mut best, miner, pow) = bonded_pow_chain_for(&mut tf, 148 - BONDED_SHIFT);
+    let mut pointer = FatPointerToTFC::null();
+    let snapshot = 100 - (1 + BONDED_SHIFT);
+    let mut height = 0;
+    let genesis = next_signed_pos(&mut height, &mut pointer, &pow[snapshot + 1..=snapshot + 3]);
+    push_decided_pos(&mut tf, &genesis, 0);
+    let extend = |branch: &mut BlockGen, address: &Address| {
+        branch.next_block(address);
+        point_tip_at_bft(branch, &pointer)
+    };
+    tf.push_instr_load_pow(&extend(&mut best, &miner), 0); // 149, common to all branches
+    let mut early = best.clone();
+    let mut late = best.clone();
+    tf.push_instr_load_pow(&extend(&mut best, &miner), 0); // 150, common to the two eligible branches
+    let mut eligible = best.clone();
+    tf.push_instr_load_pow(&extend(&mut best, &miner), 0);
+    let other = diagram_fork_miner();
+    tf.push_instr_load_pow(&extend(&mut early, &other), 0); // accepted while within the limit
+    for _ in 152..=249 {
+        tf.push_instr_load_pow(&extend(&mut best, &miner), 0);
+    }
+    // Now a switch at 149 would require replacing 100 blocks. Try a
+    // previously known fork and a branch discovered only at this point.
+    tf.push_instr_load_pow(&extend(&mut early, &other), SHOULD_DEFER); // missing parent
+    let third = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([3; 20]));
+    tf.push_instr_load_pow(&extend(&mut late, &third), SHOULD_FAIL); // already committed this height
+    tf.push_instr_expect_rejection_reason("OrphanedBlock", 0);
+    tf.push_instr_expect_pow_tip(&best.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[snapshot].hash()), 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    for _ in 151..=250 {
+        tf.push_instr_load_pow(&extend(&mut eligible, &other), 0);
+    }
+    tf.push_instr_expect_pow_tip(&eligible.tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&pow[snapshot].hash()), 0);
+    tf.push_instr_expect_bft_dropped(false, None, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// Siblings point at the same TFC through two valid, different quorums.
+/// B wins by work and is finalized. TFC 2 carries A's certificate for TFC 1.
+/// Each chain must keep its own exact certificate across restart.
+#[test]
+fn crosslink_distinct_citations_for_the_same_tfc_across_reorg_and_restart() {
+    set_test_name(function_name!());
+    distinct_citations_scene(false);
+}
+
+#[test]
+fn crosslink_pointer_histories_across_reorg_and_restart() {
+    set_test_name(function_name!());
+    distinct_citations_scene(true);
+}
+
+fn distinct_citations_scene(upgrade: bool) {
+    use zebra_chain::block::fat_pointer_history::{History, Layer, Leaf};
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    let params = &TWELVE_SEATS_PARAMETERS;
+    // Genesis snapshots 20, TFC 1 snapshots 40. TFC 2 is the first that must commit
+    // to a predecessor. On PoW the two siblings both skip the unsigned genesis.
+    let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(15),
+        featurenet_upgrade_6: upgrade.then_some(30),
+        ..Default::default()
+    });
+    let network = test_network(params, &node_config);
+    let mut tf = TF::new_with_node_config(params, &node_config);
+    let mut scene = twelve_seats_scene(&mut tf, network, &[((1, 0), false)]);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    let keys = scene.seeds(10);
+    let keys: Vec<_> = keys.iter().map(|k| k.as_bytes()).collect();
+    let namespace = |h| zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(h), true);
+    let first = scene.height_1_proposal(40);
+    let a = signed_fat_pointer(&first, 1, 0, &keys[..9], &namespace(1));
+    let b = signed_fat_pointer(&first, 1, 0, &keys[1..], &namespace(1));
+    assert_ne!(a.signatures, b.signatures);
+    push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
+        block: first, fat_ptr: a.clone(),
+    }), 0);
+
+    let miner = scene.miner.clone();
+    scene.gen.next_block(&miner);
+    let roster = bft_roster_order(&scene.member_pub_keys);
+    let leaf = |pointer| Leaf::from_pointer(pointer, roster.iter().copied().map(PubKeyID)).unwrap();
+    let mut pow = History::new(Layer::Pow);
+    let mut sibling = pow.clone();
+    sibling.extend(Some(leaf(&a))).unwrap();
+    pow.extend(Some(leaf(&b))).unwrap();
+    assert_ne!(pow.root(), sibling.root());
+    let left = point_tip_with_history(&mut scene.gen.clone(), &a, upgrade.then(|| sibling.root()));
+    let right = point_tip_with_history(&mut scene.gen, &b, upgrade.then(|| pow.root()));
+    assert_eq!(left.header.previous_block_hash, right.header.previous_block_hash);
+    assert_ne!(left.hash(), right.hash());
+    if upgrade {
+        // Keep the hash, swap only the certificate. Both quorums are valid.
+        let swapped = Arc::new(Block { fat_pointer_to_tfc: b.clone(), ..left.as_ref().clone() });
+        tf.push_instr_load_pow(&swapped, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+    }
+    tf.push_instr_load_pow(&left, 0);
+    tf.push_instr_expect_pow_tip(&left.hash(), 0);
+    tf.push_instr_load_pow(&right, 0);
+
+    let mut tail = Vec::new();
+    for _ in 0..params.bc_confirmation_depth_sigma {
+        scene.gen.next_block(&miner);
+        if upgrade && tail.is_empty() {
+            // This would be a perfectly valid root on A, but the parent is B.
+            let switched = point_tip_with_history(&mut scene.gen.clone(), &a, Some(sibling.root()));
+            tf.push_instr_load_pow(&switched, SHOULD_FAIL);
+        }
+        let child = point_tip_with_history(&mut scene.gen, &b, upgrade.then(|| pow.root()));
+        tf.push_instr_load_pow(&child, 0);
+        tail.push(child);
+    }
+    let mut second = bft_proposal(params, 2, a.clone(), 0, &tail);
+    if upgrade {
+        let mut bft = History::new(Layer::Bft);
+        bft.extend(Some(leaf(&a))).unwrap();
+        let mut wrong = History::new(Layer::Bft);
+        wrong.extend(Some(leaf(&b))).unwrap();
+        let legacy = second.clone();
+        second.version = 3;
+        second.fat_pointer_history_root = bft.root();
+        // Correctly signed but wrong era, branch, or layer.
+        for block in [
+            legacy,
+            TFC { fat_pointer_history_root: wrong.root(), ..second.clone() },
+            TFC { fat_pointer_history_root: sibling.root(), ..second.clone() },
+        ] {
+            let fat_ptr = signed_fat_pointer(&block, 2, 0, &keys[..9], &namespace(2));
+            push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
+                block, fat_ptr,
+            }), SHOULD_FAIL);
+            tf.push_instr_expect_pos_chain_length(2, 0);
+        }
+    }
+    let cert = signed_fat_pointer(&second, 2, 0, &keys[..9], &namespace(2));
+    push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
+        block: second, fat_ptr: cert.clone(),
+    }), 0);
+    scene.gen.next_block(&miner);
+    pow.extend(Some(leaf(&cert))).unwrap();
+    let tip = point_tip_with_history(&mut scene.gen, &cert, upgrade.then(|| pow.root()));
+    tf.push_instr_load_pow(&tip, 0);
+    tf.push_instr_expect_finalized_tip(Some(&right.hash()), 0);
+    tf.push_instr_restart(false);
+    tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    tf.push_instr_expect_finalized_tip(Some(&right.hash()), 0);
+    tf.push_instr_expect_pos_chain_length(3, 0);
+    if upgrade {
+        tf.push_instr_mine_from_template_into(1, 0);
+        tf.push_instr_expect_pow_tip_slot(1, 0);
+    }
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The proposer must use v3 when its parent snapshots the
+/// activation height. BFT records both predecessors. PoW cites 0 then 2.
+#[test]
+fn crosslink_pointer_histories_genesis_proposal_and_skip() {
+    use zebra_chain::block::fat_pointer_history::{History, Layer, Leaf};
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    set_test_name(function_name!());
+    let params = &TWELVE_SEATS_PARAMETERS;
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(15),
+        featurenet_upgrade_6: Some(20),
+        ..Default::default()
+    });
+    let mut tf = TF::new_with_node_config(params, &config);
+    let mut scene = twelve_seats_scene(&mut tf, test_network(params, &config), &[((1, 0), false)]);
+    let roster = bft_roster_order(&scene.member_pub_keys);
+    let leaf = |pointer| Leaf::from_pointer(pointer, roster.iter().copied().map(PubKeyID)).unwrap();
+    let seeds = scene.seeds(9);
+    let keys: Vec<_> = seeds.iter().map(|key| key.as_bytes()).collect();
+    let namespace = |h| zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(h), true);
+
+    let mut first = scene.height_1_proposal(60);
+    let genesis = first.previous_block_fat_ptr.clone();
+    let mut bft = History::new(Layer::Bft);
+    bft.extend(Some(leaf(&genesis))).unwrap();
+    first.version = 3;
+    first.fat_pointer_history_root = bft.root();
+    let id = bft_value_id(&bft_proposal_value(&first));
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_bft_recv_proposal(u16::try_from(scene.proposer(1, 0)).unwrap(), 1, 0, -1, 0, &bft_proposal_value(&first), 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_bft_sent(0, 1, 0, Some(&id), 0);
+    for &k in &scene.finalizers[..9] {
+        tf.push_instr_bft_recv_vote(k, TF_BFT_PRECOMMIT, 1, 0, &id, 0);
+    }
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    tf.push_instr_expect_pos_chain_length(2, 0);
+
+    let a = signed_fat_pointer(&first, 1, 0, &keys, &namespace(1));
+    bft.extend(Some(leaf(&a))).unwrap();
+    let mut second = bft_proposal(params, 2, a.clone(), 0, &scene.tail_above(80));
+    second.version = 3;
+    second.fat_pointer_history_root = bft.root();
+    let b = signed_fat_pointer(&second, 2, 2, &keys, &namespace(2));
+    push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
+        block: second, fat_ptr: b.clone(),
+    }), 0);
+    tf.push_instr_expect_pos_chain_length(3, 0);
+
+    let mut pow = History::new(Layer::Pow);
+    pow.extend(Some(leaf(&genesis))).unwrap();
+    scene.gen.next_block(&scene.miner);
+    tf.push_instr_load_pow(&point_tip_with_history(&mut scene.gen, &genesis, Some(pow.root())), 0);
+    scene.gen.next_block(&scene.miner);
+    let mut backfilled = pow.clone();
+    backfilled.extend(Some(leaf(&a))).unwrap();
+    backfilled.extend(Some(leaf(&b))).unwrap();
+    let wrong = point_tip_with_history(&mut scene.gen.clone(), &b, Some(backfilled.root()));
+    tf.push_instr_load_pow(&wrong, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+    pow.extend(Some(leaf(&b))).unwrap();
+    let tip = point_tip_with_history(&mut scene.gen, &b, Some(pow.root()));
+    tf.push_instr_load_pow(&tip, 0);
+    tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    tf.push_instr_restart(false);
+    tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    tf.push_instr_expect_pos_chain_length(3, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// Activation does not erase the requirement to repeat the parent's signer set.
+/// The first active block appends the carried citation, the next one repeats.
+#[test]
+fn crosslink_pointer_histories_repeat_at_activation() {
+    use zebra_chain::block::fat_pointer_history::{History, Layer, Leaf};
+    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+
+    set_test_name(function_name!());
+    let params = &TWELVE_SEATS_PARAMETERS;
+    let config = node_config_with_activation_heights(ConfiguredActivationHeights {
+        featurenet_upgrade_2: Some(15),
+        featurenet_upgrade_5: Some(122),
+        featurenet_upgrade_6: Some(123),
+        ..Default::default()
+    });
+    let mut tf = TF::new_with_node_config(params, &config);
+    let mut scene = twelve_seats_scene(&mut tf, test_network(params, &config), &[((1, 0), false)]);
+    let first = scene.height_1_proposal(40);
+    let seeds = scene.seeds(10);
+    let keys: Vec<_> = seeds.iter().map(|key| key.as_bytes()).collect();
+    let namespace = zebra_state::new_network::bft::namespace_for_bft_height(&[], BftHeight64(1), true);
+    let a = signed_fat_pointer(&first, 1, 0, &keys[..9], &namespace);
+    let b = signed_fat_pointer(&first, 1, 0, &keys[1..], &namespace);
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    push_decided_pos(&mut tf, &TFCAndFatPointerToItWrap(TFCAndFatPointerToIt {
+        block: first, fat_ptr: a.clone(),
+    }), 0);
+    let roster = bft_roster_order(&scene.member_pub_keys);
+    let root = |pointer| {
+        let mut pow = History::new(Layer::Pow);
+        pow.extend(Some(Leaf::from_pointer(pointer, roster.iter().copied().map(PubKeyID)).unwrap())).unwrap();
+        pow.root()
+    };
+    scene.gen.next_block(&scene.miner);
+    tf.push_instr_load_pow(&point_tip_at_bft(&mut scene.gen, &a), 0);
+    scene.gen.next_block(&scene.miner);
+    let switched = point_tip_with_history(&mut scene.gen.clone(), &b, Some(root(&b)));
+    tf.push_instr_load_pow(&switched, SHOULD_FAIL);
+    let missing = point_tip_with_history(&mut scene.gen.clone(), &a, Some(History::new(Layer::Pow).root()));
+    tf.push_instr_load_pow(&missing, SHOULD_FAIL);
+    tf.push_instr_expect_rejection_reason("InvalidChainHistoryBlockTxAuthCommitment", 0);
+    let active = point_tip_with_history(&mut scene.gen, &a, Some(root(&a)));
+    tf.push_instr_load_pow(&active, 0);
+    tf.push_instr_expect_pow_tip(&active.hash(), 0);
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// From FeaturenetUpgrade2 the block commitment binds the whole certificate.
+/// Nine of twelve seats is a strict quorum, so several signer sets can certify
+/// the same TFC. Swapping a pointer leaves the block hash unchanged (#417).
+/// Validation must still detect a different certificate under the old commitment.
+/// The node decides BFT height 1 through its own engine on nine precommits. The PoW block
 /// carries the nine-signer certificate, and two copies keep its header, hence its commitment, but
 /// carry a certificate over the same vote from another valid signer set: the nine after the first
 /// signer, and all ten. Each copy is a strict quorum in roster order under the right namespace, so
@@ -7936,7 +8242,7 @@ fn fat_pointer_binding_on_a_roster_across_featurenet_upgrade_2(upgrade: Option<u
     let honest_block = point_tip_at_bft(&mut scene.gen, &honest);
     let with_pointer = |pointer: FatPointerToTFC| {
         Arc::new(Block {
-            header: Arc::new(BlockHeader { fat_pointer_to_tfc: pointer, ..*honest_block.header }),
+            fat_pointer_to_tfc: pointer,
             ..honest_block.as_ref().clone()
         })
     };
