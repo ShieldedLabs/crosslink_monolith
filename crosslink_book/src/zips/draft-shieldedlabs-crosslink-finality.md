@@ -724,16 +724,18 @@ of the following 64 bytes.
 
 - ZIP 244's block commitments for the block, computed as for a block with a null fat pointer.
 - The fat pointer commitment: the BLAKE2b-256 hash, personalized with a 16-byte string, of the 44
-  bytes of the fixed part of the fat pointer followed by the signature digest.
-- The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the encoding
-  of the signature count and the signatures.
+  bytes of the fixed part of the fat pointer, the signer digest and the signature digest.
+- The signer digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the 2-byte
+  signer count followed by each signer identifier in pointer order.
+- The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the
+  signatures alone in pointer order.
 
 TODO: The three 16-byte personalization strings of the block commitments field.
 
 A verifier of ZIP 221 [^zip-0221] or ZIP 244 [^zip-0244] data therefore needs only the fat pointer
 commitment beside what it reads from those ZIPs. The fat pointer commitment opens with the fixed
-part, so a light client that wants the TFC hash, height and round needs the signature digest and not
-the signatures.
+part, so a light client that wants the TFC hash, height and round needs the signer and signature
+digests, without the signers or signatures.
 
 ### Block hashes
 
