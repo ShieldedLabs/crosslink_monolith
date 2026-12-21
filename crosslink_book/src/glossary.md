@@ -53,7 +53,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Extension rule.** The TFC a proof-of-work block's fat pointer names is at least as late in the BFT chain as the one its parent names. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
-**Fat pointer.** The field of a proof-of-work block header that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
+**Fat pointer.** The part of a proof-of-work block, outside its header, that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
 
 **Final Agreement.** An assumption about the BFT protocol: any two decided TFCs that honest nodes have held lie on one chain. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 

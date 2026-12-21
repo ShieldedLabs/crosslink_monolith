@@ -2383,14 +2383,6 @@ impl EngineFuzz {
 /// other bytes.
 static ENGINE_RECITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Whether engine inputs restart the node just after a decision (`EngineFuzz::restart`). Off: in
-/// every such input the node, back on the same height in round 0, neither prevoted nor precommitted
-/// the next proposal it was sent (the first campaign, seeds 80000011, 80000093, 80000217 and others
-/// in 80000000..80004000, failing "BFT sent: the node has not sent kind 0"), and some showed a
-/// synthetic finalizer's identity hello ack failing to read after the restart. Whether the restarted
-/// engine or the harness's synthetic links are at fault is not known yet.
-const ENGINE_RESTARTS: bool = false;
-
 fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let node_proposes_round_0 = c.below(2) == 0;
@@ -2439,7 +2431,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
                 let height = f.height;
                 f.decide(c);
                 // Some restart just after a decision, the node having voted in it.
-                if ENGINE_RESTARTS && f.height > height && c.unusual(16) {
+                if f.height > height && c.unusual(16) {
                     f.restart(c);
                 }
             }

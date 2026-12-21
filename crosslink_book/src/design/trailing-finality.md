@@ -8,7 +8,7 @@ the proof-of-work chain, hence the name.
 
 The two chains refer to each other. A TFC carries the $\sigma$ proof-of-work headers above its
 snapshot, so it commits to work that has already happened. A proof-of-work block names the newest
-TFC it knows through a fat pointer in its header, so the work that follows a decision commits to
+TFC it knows through a fat pointer its header commits to, so the work that follows a decision commits to
 it. From the two chains each node derives a best chain and a local finality: the block it treats as
 final, which it never rolls back and never abandons for a chain that excludes it.
 
