@@ -22,11 +22,12 @@
 #
 # It checks that every decision each node logs, and every PoW block from activation to the tip,
 # carries a quorum of hybrid signatures; that node 3 co-signs with the new key only once a decided
-# BFT block carries the certificate's block, never before; that each peer verifies node 3's
-# co-signatures and strips none (and shows how many votes it refused for lacking one); that node 3 signs as the new version from the first roster whose snapshot holds its
+# BFT block carries the certificate's block, never before; that each peer strips none of node 3's
+# co-signatures and refuses no vote or proposal for lacking one, and verifies some if node 3 made
+# any; that node 3 signs as the new version from the first roster whose snapshot holds its
 # certificate; and that after the switch each node decides 10 heights at no worse than twice its
 # own time a height before the rotation, each peer verifying node 3's votes under the new key at
-# every height it decides.
+# every height it decides but as many as its worst other voter missed there, plus one.
 #
 # Each mode's run is in $OUT_DIR/pq4-<mode>/ (OUT_DIR defaults to out/; OUT names one run's
 # directory outright) and ends with a `measured:` block: real milliseconds per BFT height; per
@@ -300,16 +301,22 @@ check_pq() {
     [ -z "$early" ] || fail "node$n co-signed before its newest hot key moved to the certificate's (BFT height $(echo "$early" | field height))"
   done
   # What proves the co-signatures is each peer verifying them under the published key; a peer
-  # strips any it cannot check, and none should be left to strip.
+  # strips any it cannot check, and none should be left to strip, nor any vote or proposal refused
+  # for lacking one. Node ROTATE co-signs only at heights it votes at between its newest key
+  # moving and its roster naming that key, and there may be none: then there is nothing to verify.
+  made=$(pq_lines $ROTATE | tail -1 | field cosignatures); made=${made:-0}
   verified=0; stripped=0
   for n in $NODES; do
     [ "$n" = "$ROTATE" ] && continue
     last=$(pq_lines $n | tail -1)
     c=$(echo "$last" | field cosignatures_verified); s=$(echo "$last" | field cosignatures_stripped)
-    say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped, $(echo "$last" | field votes_refused) votes and $(echo "$last" | field proposals_refused) proposals refused for lacking one"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
-    [ "${c:-0}" -gt 0 ] || fail "node$n verified no co-signature of node$ROTATE's v$ROT_V key"
+    rv=$(echo "$last" | field votes_refused); rp=$(echo "$last" | field proposals_refused)
+    say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped, ${rv:-0} votes and ${rp:-0} proposals refused for lacking one"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
+    [ "$made" = 0 ] || [ "${c:-0}" -gt 0 ] || fail "node$n verified none of node$ROTATE's $made co-signatures with its v$ROT_V key"
     [ "${s:-0}" = 0 ] || fail "node$n stripped ${s} of node$ROTATE's co-signatures"
+    [ "${rv:-0}" = 0 ] && [ "${rp:-0}" = 0 ] || fail "node$n refused ${rv:-0} votes and ${rp:-0} proposals for lacking a co-signature"
   done
+  [ "$made" != 0 ] || say "  node$ROTATE made no co-signature (it voted at no height between its newest moving and its roster naming v$ROT_V), so none is required verified"
 
   #-- decisions go on at pace after the switch, and node ROTATE's v1 signatures are in them
   for n in $NODES; do
@@ -326,20 +333,32 @@ check_pq() {
     say "node$n after the switch: $post ms a height over BFT heights $ha..$hb (before: ${PRE_MS[$n]})"
     [ "$post" -le $(( 2 * PRE_MS[n] )) ] || fail "node$n took $post ms a height after the switch, over twice its ${PRE_MS[$n]} before"
   done
-  # Each peer verifies node ROTATE's votes, signed with the new version, at every height it
+  # Each peer verifies node ROTATE's votes, signed with the new version, at the heights it
   # decides after the switch: verified_voters names whose votes a node verified at the
-  # certificate's height. That does not hang on which precommits arrive first, as a certificate's
+  # certificate's height. That does not hang on which precommits make the certificate, as its
   # signers do (it keeps the first quorum its decider gathered, 3 of the 4, and in Outlined node
   # 3's is often last for many heights running): node ROTATE's Enter vote, sent to all as it
-  # enters the height, is enough. The certificates' share of node ROTATE is shown, not held.
+  # enters the height, is enough. A peer can still decide a height on three precommits before any
+  # vote of the fourth voter arrives (about 1 height in 10 per voter on a loaded Mac), so node
+  # ROTATE may miss no more heights on a peer than the worst of that peer's other voters, plus
+  # one. The certificates' share of node ROTATE is shown, not held.
   for n in $NODES; do
     [ "$n" = "$ROTATE" ] && continue
     after=$(pq_lines $n | awk -v s="$SWITCH" '{ if (match($0, / height=[0-9]+/) && substr($0, RSTART + 8, RLENGTH - 8) + 0 > s + 1) print }')
     total=$(echo "$after" | grep -c .)
     missing=$(echo "$after" | grep -vE "verified_voters=\"?[^ ]*${ID[$ROTATE]}:$ROT_V([,\" ]|$)" | field height | tr '\n' ' ')
-    say "node$n verified node$ROTATE's v$ROT_V votes at $((total - $(echo "$missing" | wc -w))) of its $total decided heights after BFT height $((SWITCH + 1))"
-    [ "$total" -gt 0 ] && [ -z "${missing// }" ] \
-      || fail "node$n has no verified v$ROT_V vote of node$ROTATE at BFT heights: ${missing:-(none decided)}"
+    missed=$(echo "$missing" | wc -w | tr -d ' ')
+    worst=0; others=""
+    for v in $NODES; do
+      { [ "$v" = "$ROTATE" ] || [ "$v" = "$n" ]; } && continue
+      m=$(echo "$after" | grep -cvE "verified_voters=\"?[^ ]*${ID[$v]}:[0-9]+([,\" ]|$)")
+      [ "$m" -gt "$worst" ] && worst=$m
+      others+="${others:+, }node$v $m"
+    done
+    say "node$n verified node$ROTATE's v$ROT_V votes at $((total - missed)) of its $total decided heights after BFT height $((SWITCH + 1)) (missed at: ${missing:-none}; other voters missed: $others)"
+    [ "$total" -gt 0 ] || { fail "node$n decided no height after BFT height $((SWITCH + 1))"; continue; }
+    [ "$missed" -le $((worst + 1)) ] \
+      || fail "node$n has no verified v$ROT_V vote of node$ROTATE at $missed BFT heights ($missing), more than its worst other voter's $worst plus one"
   done
   signed_by() { grep -c "signer_ids=\"\{0,1\}[^ ]*${ID[$ROTATE]}"; }
   before=$(pq_lines 0 | sed -n "${STEADY[0]},${PRE[0]}p")
