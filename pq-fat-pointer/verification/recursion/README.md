@@ -4,6 +4,8 @@
 
 **Scope.** One `CLB3MR03` parent over an ordered list of two to eight flat proofs. A two-child example can bundle two different 1,024-signer votes. Each vote has its own bitmap, roster and strict stake threshold. The caller supplies the statements and profile and obtains the authoritative roster from the chain. A parent carries no pooled quorum or finality claim. Another parent cannot be a child in this format. The flat review and the retired zkDSL recursion prototype have separate scopes.
 
+**Design update.** REC-01 through REC-07 are agreed. The target includes every child roster explicitly and rejects references. The v3 reader and tests documented here still support both encodings. REC-08 through REC-14 are separate technical reviews. No declaration is approved by a design decision.
+
 **Current result.** Before the parent equations are compressed, requiring every modeled tree and row equation is equivalent to direct checking of each child's modeled openings in order, with the same supplied batch values. This holds for arbitrary adaptive continuations in the model. There is an executable, independent reader of the outer certificate. The compressed proof body remains opaque to that reader. For a placement of the rows described below, Lean derives the tree checks from the BLAKE3 equations and the 18 columns of each call. **End-to-end recursive soundness, aggregate unforgeability, perfect completeness and production verifier correspondence are open.**
 
 ## What the relay can demonstrate

@@ -1,6 +1,6 @@
 # BLINCS-128 certificate verification
 
-**Recursive verification has started.** The [recursive circuit review](recursion/REVIEW.md) covers one v3 parent over two to eight flat proofs. REC-01 through REC-05 are agreed. REC-06 favors explicit rosters. REC-07 remains open. The [proof map](recursion/README.md) links the checked statements and lists the open premises. The existing flat decisions and evidence below retain their original scope.
+**Recursive verification has started.** The [recursive circuit review](recursion/REVIEW.md) covers one v3 parent over two to eight flat proofs. REC-01 through REC-07 are agreed. The target requires explicit rosters with no references. The existing v3 evidence covers both forms. Technical review starts at REC-08. The [proof map](recursion/README.md) links the checked statements and lists the open premises. The existing flat decisions and evidence below retain their original scope.
 
 ## Flat certificate verification
 

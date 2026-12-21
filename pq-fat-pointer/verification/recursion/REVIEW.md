@@ -1,6 +1,6 @@
 # Recursive BLINCS proofs · Human review
 
-**REC-01 through REC-05 are agreed. REC-06 has an explicit-roster direction. REC-07 and all seven technical questions remain pending.** No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
+**The seven design decisions are agreed. Seven technical questions remain pending.** Start with REC-08. No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
 
 A relay can combine two public flat proofs without ever receiving a signature. The parent verifier receives the ordered public statements and the parent bytes. It checks part of each child directly. The parent circuit must cover **every** opening and row check left out of that direct check.
 
@@ -15,8 +15,8 @@ The links below open the corresponding declarations from the official Lean build
 | [REC-03](declarations.txt#L79) | **Agreed.** A relay can use public children. Preserve honest attribution at every position. Extraction is optional. |
 | [REC-04](declarations.txt#L179) | **Agreed.** Anyone may forward a parent. Always verify and require no provenance or child proofs. |
 | [REC-05](declarations.txt#L297) | **Agreed.** Retain perfect completeness, including grinding and capacity limits. |
-| [REC-06](declarations.txt#L321) | **Direction.** Include every roster explicitly. The version and migration rule are open. |
-| [REC-07](declarations.txt#L351) | Carry forward the separate classical and quantum goals and the two-verifier requirement. |
+| [REC-06](declarations.txt#L321) | **Agreed.** Include every roster explicitly. Reject references. Version and migration remain open. |
+| [REC-07](declarations.txt#L351) | **Agreed.** Carry forward the separate classical and quantum goals and the two-verifier requirement. |
 
 ### REC-01 · What does a parent certify? · Agreed
 
@@ -52,17 +52,17 @@ Should we retain perfect completeness for every supported merge of honest childr
 
 **Agreed.** For every supported merge of compatible honestly generated children, generation must succeed and the resulting parent must verify. Include finite 17-bit grinding, circuit capacity, proof size, serialization and arithmetic failures. A failure on supported inputs is a failed obligation. This proof remains open. Distinguish correctness of merging already available proofs from the ability to generate those children. Require evidence that the byte and circuit limits fit every advertised profile. If that fails, bring the actual restriction back for decision.
 
-### REC-06 · What does each child carry? · Explicit-roster direction
+### REC-06 · What does each child carry? · Agreed
 
 Include every roster in full, even when identical. Require its own statement and commitment check. The proposed reader would reject references and avoid reconstruction. Versioning, wire details and deployment are undecided. The [three-child test](README.md#checking-both-roster-encodings) describes current v3 behavior, where the writer prefers reuse and the reader accepts both encodings.
 
 At most seven rosters can be elided, each with at most 1,024 rows of 52 bytes. That adds at most 372,736 roster bytes (364 KiB) before any change to headers or the parent body. The [existing frame bound](RecFrame.lean#L202) allows a separate 1 MiB for each full child reduction and another 1 MiB for the parent body. A single 1 MiB cap on the entire wire would be a different requirement. Prove the new encoding fits and repeat the transcript and end-to-end checks before migration.
 
-### REC-07 · Which security and implementation claims are required? · Pending
+### REC-07 · Which security and implementation claims are required? · Agreed
 
 Should the parent inherit the [flat classical and quantum targets](../profiles/SUITES.md#agreed-security-requirements) and require both an independent Lean verifier and a corresponding portable Rust verifier?
 
-**Recommend yes.** Account for the parent, all children, prior proofs and adaptive reuse together. Keep the budget and assumptions explicit. The long-term 160-bit system target is a goal. The executable BLINCS-128 profile has no certified security level. Require correspondence on malformed inputs as well as valid ones. Keep the security argument, kernel proofs, Charon/Aeneas translation, native tests and accelerated code audits separate. No zero-knowledge claim.
+**Agreed.** Require perfect completeness, classical and quantum security and aggregate unforgeability. Account for the parent, all children, prior proofs and repeated, adaptive use together. Require both an independent Lean verifier and a corresponding portable Rust verifier, with separate verification of accelerated paths. Keep the budget and assumptions explicit. The long-term 160-bit system target is a goal. The executable BLINCS-128 profile has no certified security level. Require correspondence on malformed inputs as well as valid ones. Keep the security argument, kernel proofs, Charon/Aeneas translation, native tests and accelerated code audits separate. No zero-knowledge claim.
 
 ## Examples to test the proposed decisions
 
@@ -73,7 +73,7 @@ Should the parent inherit the [flat classical and quantum targets](../profiles/S
 | An aggregator repeats A in both positions. | The proof can certify two occurrences of A. It contributes no additional stake or distinct vote. |
 | A relay downloads two full child proofs, then creates a new parent. | Verify the parent and protect honest attribution at both positions. Prior publication changes neither requirement. |
 | A party forwards an earlier parent with no evidence of its origin. | Verify as usual. Provenance and receipts are unnecessary. |
-| The repeated roster is encoded differently. | The proposed profile should reject references even when the roster matches. Existing v3 permits them. |
+| The repeated roster is encoded differently. | The agreed profile rejects references even when the roster matches. Existing v3 permits them. |
 | A verifier receives only parent bytes and public statements. | It should verify the parent. It has no obligation to reconstruct the child proofs or signatures. |
 
 ## Technical audit queue
@@ -82,7 +82,7 @@ Each item needs a reviewer to check that the formal statement says what the impl
 
 | ID | Question for review | Where to start | Status |
 | --- | --- | --- | --- |
-| [REC-08](declarations.txt#L367) | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
+| [REC-08](declarations.txt#L367) | Are the version, profile, arity, ordered statements, raw record lengths, flags, prefixes and scalar slots bound before the parent commitment? Is the entire proof consumed? For the agreed successor, also require explicit rosters and reject references. | [Frame, seed and verifier](../../engine/src/flat/recursion.rs) | Pending |
 | [REC-09](declarations.txt#L400) | Does the native child walk emit one obligation per level, using the same challenges, roots, sampled positions and public continuation as standalone verification? Can a deferred check ever count as acceptance on its own? | [WHIR patch](../../engine/blake3-whir.patch) | Pending |
 | [REC-10](declarations.txt#L420) | Does the sparse tree retain every sampled position, enforce the correct left or right input at each depth, use the correct BLAKE3 keys and flags, and constrain all omitted or partial zero words? | [Tree builder](../../engine/src/flat/recursion/tree.rs), [Rust control words](host/declarations.txt) and [physical placement](RecPlaced.lean) | Pending |
 | [REC-11](declarations.txt#L586) | Do the row equations use the exact words hashed for the same child and level? Does a repeated query keep every coefficient and every final equality? | [Row split](../../formal/MergeAuth.lean) and [physical projection](RecPlaced.lean) | Pending |
