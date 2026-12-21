@@ -1,6 +1,6 @@
 # M3-08 · When a relay forwards a certificate
 
-**Historical extraction study, flat proofs only.** The [revised SEC-02](../../profiles/SUITES.md) requires aggregate unforgeability. Extraction is now optional, including for flat proofs. The remainder documents the earlier `issuedOnly` proof route in both adversary models. Its copy rule never excuses false attribution. [REC-04](../../recursion/REVIEW.md) is still open. The [nine M3 requirements](../REVIEW.md) are agreed. Their declaration audits and protocol adoption remain open.
+**Historical extraction study, flat proofs only.** The [revised SEC-02](../../profiles/SUITES.md) requires aggregate unforgeability. Extraction is now optional, including for flat proofs. The remainder documents the earlier `issuedOnly` proof route in both adversary models. Its copy rule never excuses false attribution. [REC-04](../../recursion/REVIEW.md) permits forwarding without receipts. The [nine M3 requirements](../REVIEW.md) are agreed. Their declaration audits and protocol adoption remain open.
 
 Alice proves a vote with 1,024 signatures. Bob receives just the public statement and proof. He forwards them unchanged. **Bob and the verifier need neither the signatures nor an issuance log.** If the security experiment independently established Alice's earlier honest issuance, it need not extract an opening again from Bob's submission.
 

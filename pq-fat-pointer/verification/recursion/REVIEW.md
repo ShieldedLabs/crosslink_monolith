@@ -1,6 +1,6 @@
 # Recursive BLINCS proofs · Human review
 
-**REC-01 through REC-03 are agreed. REC-04 through REC-07 and all seven technical questions remain pending.** Start with REC-04. No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
+**REC-01 through REC-05 are agreed. REC-06 has an explicit-roster direction. REC-07 and all seven technical questions remain pending.** No declaration has been signed off. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
 
 A relay can combine two public flat proofs without ever receiving a signature. The parent verifier receives the ordered public statements and the parent bytes. It checks part of each child directly. The parent circuit must cover **every** opening and row check left out of that direct check.
 
@@ -13,9 +13,9 @@ The links below open the corresponding declarations from the official Lean build
 | [REC-01](declarations.txt#L29) | **Agreed.** Each position certifies a separate valid vote and strict quorum. |
 | [REC-02](declarations.txt#L50) | **Agreed.** Verify one layer of two to eight flat children with compatible dimensions. |
 | [REC-03](declarations.txt#L79) | **Agreed.** A relay can use public children. Preserve honest attribution at every position. Extraction is optional. |
-| [REC-04](declarations.txt#L179) | **Pending.** If a proof uses prior issuance, should credit be limited to exact bytes at the same layer? |
-| [REC-05](declarations.txt#L297) | Retain perfect completeness, including grinding and capacity limits. |
-| [REC-06](declarations.txt#L321) | Allow either explicit repetition or a reference to the first roster. Bind the actual encoding. |
+| [REC-04](declarations.txt#L179) | **Agreed.** Anyone may forward a parent. Always verify and require no provenance or child proofs. |
+| [REC-05](declarations.txt#L297) | **Agreed.** Retain perfect completeness, including grinding and capacity limits. |
+| [REC-06](declarations.txt#L321) | **Direction.** Include every roster explicitly. The version and migration rule are open. |
 | [REC-07](declarations.txt#L351) | Carry forward the separate classical and quantum goals and the two-verifier requirement. |
 
 ### REC-01 · What does a parent certify? · Agreed
@@ -38,25 +38,25 @@ A relay needs only the ordered public flat proofs and statements. Nobody needs t
 
 **What we have proved.** Given one set of satisfying private openings in order, [the Lean serializer](RecRelay.lean) rebuilds the corresponding files. It checks the number of jobs and openings and uses each child’s own prefix. Proving acceptance by the deployed verifier still requires [`Packed.NativeBridge`](RecPacked.lean) and the native schedule and size properties. This conditional reconstruction neither proves aggregate unforgeability nor obliges a relay to disclose openings.
 
-### REC-04 · When may a previous proof be credited? · Pending
+### REC-04 · Who can forward a parent? · Agreed
 
-If a security argument reuses evidence about an earlier issuance, should credit for a previously issued parent require the exact configuration, ordered statements **and** proof bytes, with independent evidence of earlier honest issuance?
+Anyone can forward a parent using its proof and ordered public statements. No provenance, issuance history, child proofs or signatures are required. Always verify normally. A new parent must meet the same security guarantees regardless of whether any child was previously published.
 
-**Recommend yes.** Always run the verifier. A different parent built from published children is a new parent. An exact previously issued child can receive credit only at the child boundary. A re-encoding, a reordered list, or an unknown origin receives no automatic credit. The verifier has no history input.
+Any issuance records are private to a security argument that uses them. This decision creates no independent extraction or receipt requirement. It does not adopt a particular internal credit rule.
 
 **Optional proof route.** These conditions only apply if the argument uses this extraction strategy. They impose no retention rule or independent knowledge requirement. In [the candidate accounting rule](RecCredit.lean), `without_result` still requires verification even if a parent is an exact copy. `children_only` says that no number of child receipts justifies skipping parent extraction. `new_child` requires a valid roster and signatures for the child at that position if there is no exact earlier receipt for it. Establishing the origin of those receipts and providing the extraction procedure are separate tasks. This proposed rule does not change v3 verification.
 
-### REC-05 · What counts as an honest failure? · Pending
+### REC-05 · What counts as an honest failure? · Agreed
 
 Should we retain perfect completeness for every supported merge of honest children, including finite grinding, serialization, and trace limits?
 
-**Recommend yes.** Keep the 17-bit grinding checks. A failure on supported inputs is a failed obligation. Distinguish correctness of merging already available proofs from the ability to generate those children. Require evidence that the byte and circuit limits fit every advertised profile. If that fails, bring the actual restriction back for decision.
+**Agreed.** For every supported merge of compatible honestly generated children, generation must succeed and the resulting parent must verify. Include finite 17-bit grinding, circuit capacity, proof size, serialization and arithmetic failures. A failure on supported inputs is a failed obligation. This proof remains open. Distinguish correctness of merging already available proofs from the ability to generate those children. Require evidence that the byte and circuit limits fit every advertised profile. If that fails, bring the actual restriction back for decision.
 
-### REC-06 · How much freedom should the encoding allow? · Pending
+### REC-06 · What does each child carry? · Explicit-roster direction
 
-If the second roster is identical to the first, should the verifier accept both explicitly repeating it and reusing the first roster?
+Include every roster in full, even when identical. Require its own statement and commitment check. The proposed reader would reject references and avoid reconstruction. Versioning, wire details and deployment are undecided. The [three-child test](README.md#checking-both-roster-encodings) describes current v3 behavior, where the writer prefers reuse and the reader accepts both encodings.
 
-**Recommend yes for v3.** The writer prefers reuse. Require one interpretation of each accepted byte string, compare lengths, reconstruct the exact first roster and recheck it against the child statement. Bind the original flag and transmitted bytes into the parent transcript. The two encodings are different submissions for REC-04. Requiring a unique representation of every semantic claim would change the acceptance policy. In a [three-child test](README.md#checking-both-roster-encodings), the unchanged Rust verifier accepted both encodings and the Lean reader restored the same children.
+At most seven rosters can be elided, each with at most 1,024 rows of 52 bytes. That adds at most 372,736 roster bytes (364 KiB) before any change to headers or the parent body. The [existing frame bound](RecFrame.lean#L202) allows a separate 1 MiB for each full child reduction and another 1 MiB for the parent body. A single 1 MiB cap on the entire wire would be a different requirement. Prove the new encoding fits and repeat the transcript and end-to-end checks before migration.
 
 ### REC-07 · Which security and implementation claims are required? · Pending
 
@@ -71,9 +71,9 @@ Should the parent inherit the [flat classical and quantum targets](../profiles/S
 | A and B certify different heights and each has a strict quorum. | The merge checks A and B separately. Consensus decides which heights it wants. |
 | A has 80% stake and B has exactly two thirds. | Reject. A cannot compensate for B. |
 | An aggregator repeats A in both positions. | The proof can certify two occurrences of A. It contributes no additional stake or distinct vote. |
-| A relay downloads two full child proofs, then creates a new parent. | Verify the parent and protect honest attribution at both positions. The proposed receipt rule would treat the parent as new. |
-| A party copies an earlier parent and can demonstrate its honest issuance. | Verify as usual. REC-04 asks whether the security experiment may reuse evidence of that issuance. |
-| The repeated roster is encoded differently. | A valid new proof may verify. Prior credit for the old encoding does not carry over. |
+| A relay downloads two full child proofs, then creates a new parent. | Verify the parent and protect honest attribution at both positions. Prior publication changes neither requirement. |
+| A party forwards an earlier parent with no evidence of its origin. | Verify as usual. Provenance and receipts are unnecessary. |
+| The repeated roster is encoded differently. | The proposed profile should reject references even when the roster matches. Existing v3 permits them. |
 | A verifier receives only parent bytes and public statements. | It should verify the parent. It has no obligation to reconstruct the child proofs or signatures. |
 
 ## Technical audit queue
