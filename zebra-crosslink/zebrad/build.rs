@@ -65,6 +65,8 @@ fn main() {
 
     emitter.emit().expect("base emit should succeed");
 
+    emit_blincs_source();
+
     #[cfg(feature = "lightwalletd-grpc-tests")]
     tonic_prost_build::configure()
         .build_client(true)
@@ -74,6 +76,24 @@ fn main() {
             &["tests/common/lightwalletd/proto"],
         )
         .expect("Failed to generate lightwalletd gRPC files");
+}
+
+/// Sets `CROSSLINK_BLINCS_SOURCE` to the version and source of the `blincs` signer the
+/// workspace's lockfile resolves (its git revision), or "unknown" where there is no lockfile, as
+/// in a packaged crate. `crosslink::test_format::test_certify` names its kept certificates by it,
+/// so a test run with another signer signs them again rather than taking another signer's bytes.
+fn emit_blincs_source() {
+    let lockfile = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lockfile.display());
+    let source = std::fs::read_to_string(&lockfile)
+        .ok()
+        .and_then(|lock| {
+            let stanza = lock.split("[[package]]").find(|stanza| stanza.lines().any(|line| line.trim() == "name = \"blincs\""))?;
+            let fields: Vec<&str> = stanza.lines().map(str::trim).filter(|line| line.starts_with("version =") || line.starts_with("source =")).collect();
+            Some(fields.join(" "))
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    println!("cargo:rustc-env=CROSSLINK_BLINCS_SOURCE={source}");
 }
 
 // Explorer, pinned shortcuts and the taskbar read RT_GROUP_ICON out of the binary; the

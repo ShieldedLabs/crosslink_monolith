@@ -183,16 +183,21 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
             && held.intent_commitment == keys.cold_identity.intent_commitment
             && held.check(&keys.chain_id).is_ok()
     };
-    // Kept on disk too, by everything the certificate signs: nextest runs each test in a process
-    // of its own, and a fixture's first signature with given randomness builds BLINCS's
-    // small-cache signer (about a second), so each test signed its fixtures again. A kept
-    // certificate is taken only if it certifies this key and its cold signature verifies.
+    // Kept on disk too, by everything the certificate signs and by how it is signed: nextest runs
+    // each test in a process of its own, and a fixture's first signature with given randomness
+    // builds BLINCS's small-cache signer (about a second), so each test signed its fixtures again.
+    // A kept certificate is taken only if it certifies this key and its cold signature verifies;
+    // any signature verifies, so the file's name also holds the randomness and the `blincs`
+    // signer the lockfile resolves (`CROSSLINK_BLINCS_SOURCE`, from the build script), and a
+    // change to either signs again instead of taking bytes a clean machine would not make.
     let path = {
         let mut material = cold_key.to_bytes();
         material.extend_from_slice(&key.0);
         material.extend_from_slice(&key.1);
         material.extend_from_slice(&key_version.to_le_bytes());
         material.extend_from_slice(&key.3);
+        material.extend_from_slice(&TEST_COLD_SIGNATURE_RANDOMNESS);
+        material.extend_from_slice(env!("CROSSLINK_BLINCS_SOURCE").as_bytes());
         let mut name = [0u8; 32];
         zcash_primitives::bft::scheme::derive("Crosslink test certificate file", &material, &mut name);
         std::env::temp_dir().join("crosslink-test-certificates").join(format!("{}.cert", hex::encode(name)))
