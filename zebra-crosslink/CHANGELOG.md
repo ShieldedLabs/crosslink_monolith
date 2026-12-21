@@ -219,8 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   Staking actions in JSON carry an address as 96 hex characters, `K` then `r`.
   `getfinalizerrewardbalance` takes a zfinv2 address, refused as an invalid parameter unless its
   checksum, network, version, length and work stamp on the chain check, or a finalizer's identity.
-  `get_tfl_roster_zec` is deprecated in favour of `get_tfl_roster_zats`. Signer keys in fat
-  pointers and conflicting-quorum evidence stay raw keys
+  `get_tfl_roster_zec` is deprecated in favour of `get_tfl_roster_zats`. Signers in
+  conflicting-quorum evidence stay raw identities
   ([#310](https://github.com/ShieldedLabs/crosslink_monolith/issues/310)).
 - `import-chain` counts an instruction that does not parse among those that did not do what the
   file expects. It was skipped, and the summary could still say `all as the file expects`

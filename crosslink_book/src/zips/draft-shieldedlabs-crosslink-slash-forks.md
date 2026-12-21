@@ -29,7 +29,8 @@ Finality [^crosslink-finality].
 
 The terms "trailing finality certificate (TFC)", "BFT height", "snapshot", "fat pointer", "cold key"
 and "slash fork activation height" in this ZIP are to be interpreted as defined in Crosslink:
-Trailing Finality [^crosslink-finality]. A finalizer key is a cold key.
+Trailing Finality [^crosslink-finality]. A finalizer key is a finalizer's identity, which is derived
+from its cold key.
 
 The terms "round", "quorum" and "round entry vote" in this ZIP are to be interpreted as defined in
 Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint].
@@ -119,8 +120,8 @@ being needed.
 
 # Privacy Implications
 
-- A slash fork rule names finalizers by their public identities, which are already public, and
-  carries the finalizer addresses that they published. It reveals nothing about delegators.
+- A slash fork rule names finalizers by their identities, which are already public. It reveals
+  nothing about delegators.
 - The set of burned bonds is public, since every bond's target is part of chain state, and a
   retarget names the finalizer it leaves. A burn does not link a bond to its holder: a bond is
   controlled by its own key, as specified under bond keys in Crosslink: Staking
@@ -150,8 +151,6 @@ being needed.
 - A slash fork has few degrees of freedom: an activation height, a BFT height, and a set of
   finalizers.
 - Burning is of whole bonds and whole lockbox balances only.
-- A rule cannot name a key that no finalizer minted an address for, so that a mistyped key cannot
-  burn the bonds of an unrelated finalizer.
 
 
 # Non-requirements
@@ -192,7 +191,7 @@ A slash fork rule is a triple $r = (A, \beta, F)$.
 - $A ⦂ \mathbb{N}$ is its activation height, a proof-of-work height.
 - $\beta ⦂ \mathbb{N} \cup \{\infty\}$ is its BFT height, or $\infty$ for a rule that acts on the
   proof-of-work chain only.
-- $F$ is its set of terminated finalizers, each given by a finalizer address.
+- $F$ is its set of terminated finalizers, each given by its finalizer key.
 
 A rule is in force on the BFT chain from BFT height $\beta$, and on the proof-of-work chain from
 proof-of-work height $A$.
@@ -202,19 +201,17 @@ valid only if all of the following hold.
 
 - **SF1.** For every $i$, $A_i > 0$ and $A_i$ is a multiple of $P$.
 - **SF2.** For every $i$, $F_i$ is non-empty, has at most $\mathsf{MAX\_TERMINATED}$ members, and no
-  two of its addresses hold the same finalizer key, whatever their signatures.
+  two of its members are the same finalizer key.
 - **SF3.** $A_1 < A_2 < \cdots < A_n$.
 - **SF4.** For $i < j$ with $\beta_i \ne \infty$ and $\beta_j \ne \infty$, $\beta_i \le \beta_j$.
-- **SF5.** For every $i$, the addresses of $F_i$ are ordered by ascending finalizer key, the keys
-  compared as byte strings, first byte first.
-- **SF6.** Every address in every $F_i$ satisfies the finalizer address rules of Crosslink: Staking
-  [^crosslink-staking-finalizers]: its signature verifies and its key is not a small-order point.
-- **SF7.** For every BFT height $h ⦂ \mathbb{N}$, at most 255 rules have $\beta_i = h$.
+- **SF5.** For every $i$, the keys of $F_i$ are in ascending order, compared as byte strings, first
+  byte first.
+- **SF6.** For every BFT height $h ⦂ \mathbb{N}$, at most 255 rules have $\beta_i = h$.
 
 The order of SF3 is the canonical order.
 
 The rules of a set are an unordered collection: two configurations that list the same rules in
-different orders are the same set, and a node puts the rules and the addresses of each rule into the
+different orders are the same set, and a node puts the rules and the keys of each rule into the
 order of SF3 and SF5 before it uses them. Two rules are equal when every field is equal. A node
 whose slash fork set is not valid MUST refuse to start.
 
@@ -226,15 +223,12 @@ are little-endian.
 | Activation height | 8 | unsigned integer | $A$. |
 | BFT height | 8 | unsigned integer | $\beta$, or $2^{64} - 1$ for $\infty$. |
 | Terminated finalizer count | 4 | unsigned integer | $\lvert F \rvert$, from 1 to $\mathsf{MAX\_TERMINATED}$. |
-| Terminated finalizers | 96 each | finalizer address | Each address as 32 bytes of finalizer key followed by 64 bytes of signature, in the order of SF5. |
+| Terminated finalizers | 32 each | finalizer key | Each finalizer key, in the order of SF5. |
 
-A decoder MUST refuse a count above $\mathsf{MAX\_TERMINATED}$ before it reads the addresses. A
-finalizer address in a rule is the address of Crosslink: Staking [^crosslink-staking-finalizers],
-which the finalizer signed to consent to act as one, so the node verifies the signature of every
-address it reads. The key in the address is the finalizer's public identity, as specified under
-finalizer keys and signatures in Crosslink: Trailing Finality
-[^crosslink-finality-finalizer-keys-and-signatures]. An operator writes a finalizer in a
-configuration as the text form of its finalizer address.
+A decoder MUST refuse a count above $\mathsf{MAX\_TERMINATED}$ before it reads the keys. A
+finalizer key is the finalizer's identity, as specified under finalizer keys and signatures in
+Crosslink: Trailing Finality [^crosslink-finality-finalizer-keys-and-signatures]. An operator writes
+a finalizer in a configuration as its identity in hex.
 
 TODO: What are the size and form of a finalizer address in a rule under post-quantum finalizer identities, and, if signatures by a cold key are randomised or stateful, should the encoding that the vote namespace and a TFC commit to hold the key alone, so that two valid addresses of one finalizer name the same rule?
 
@@ -260,8 +254,7 @@ proof-of-work-only rule can lie between rules that are in it.
 - **VN1.** $\nu(h)$ is $0^{32}$ if $I(h)$ is empty.
 - **VN2.** Otherwise $\nu(h)$ is the unkeyed BLAKE3 hash [^BLAKE3], 32 bytes, of the encodings of
   the rules of $I(h)$ in canonical order, concatenated with no separator and no count.
-- **VN3.** The signed bytes of a prevote or a precommit at height $h$ are followed by $\nu(h)$ if
-  $\nu(h) \ne 0^{32}$, and are signed alone otherwise.
+- **VN3.** The signed bytes of a prevote or a precommit at height $h$ are followed by $\nu(h)$.
 - **VN4.** A proposal and a round entry vote at height $h$ hold $\nu(h)$ as a field of the bytes
   that are hashed and signed, as specified under messages in Crosslink: Bounded Tendermint
   [^crosslink-bounded-tendermint-messages], and they hold $0^{32}$ when $\nu(h) = 0^{32}$.
@@ -282,9 +275,8 @@ encoding of $r_1$, and $\nu(12)$ is that of the encoding of $r_1$ followed by th
 
 A signature binds the namespace by its hash, so a vote under one slash fork set is a vote under
 another only with a collision in BLAKE3. Within one height the three kinds of signed message cannot
-be mistaken for each other whichever namespace they carry: a vote is 76 bytes, or 108 with a
-namespace, and a proposal and a round entry vote are each signed as a 32-byte digest with a tag of
-their own. The signed bytes under post-quantum hot keys are as specified under votes in Crosslink:
+be mistaken for each other whichever namespace they carry: each is signed under a context string of
+its own. The signed bytes under post-quantum hot keys are as specified under votes in Crosslink:
 Bounded Tendermint [^crosslink-bounded-tendermint-votes].
 
 ## Slash forks in trailing finality certificates
@@ -579,12 +571,6 @@ height and a list of finalizers has few enough choices that users can converge o
 whole bonds and whole lockbox balances: a fraction is a parameter on which users would disagree, so
 the choice reduces to which finalizers to terminate, and when.
 
-A bare key can be mistyped into the key of a finalizer that did nothing wrong, and the burn would
-then fall on its delegators. An address carries the finalizer's own signature, so a rule can name
-only a key that a finalizer minted an address for, as a bond can be delegated only to such a key.
-The signatures ride in the rule that the TFC and the namespace commit to, so every node checks the
-same addresses.
-
 ### The threat as the incentive
 
 A burn is the fallback. The intended dynamic is that misbehaviour is obvious early, honest
@@ -672,7 +658,7 @@ freely could make every later TFC unusable by proof-of-work.
 The remaining checks of a valid set follow from this. SF3 allows no two rules at one activation
 height, whatever their other parts. SF4 skips proof-of-work-only rules, so one of them between two
 rules with BFT heights does not hide a decrease between those two, and it allows several rules to
-share one BFT height. SF7 is the limit of the one-byte rule count of a TFC.
+share one BFT height. SF6 is the limit of the one-byte rule count of a TFC.
 
 
 # Deployment
@@ -684,7 +670,7 @@ starts with no slash fork rule in force, and the rules of this ZIP are part of C
 activation. Software may include rules that users have already adopted, so that a node started later
 follows the same chain without restating them. A TFC version that Crosslink: Trailing Finality
 assigns [^crosslink-finality-encoding-of-a-trailing-finality-certificate] carries the encoding of a
-rule with finalizer addresses.
+rule with finalizer keys.
 
 TODO: Name the network upgrade and its ZIP.
 
@@ -748,8 +734,6 @@ TODO: Does a spring clean fall within the norm for emergency user-led hard forks
 [^crosslink-staking-bond-states]: [Draft ZIP: Crosslink: Staking, section "Bond states"](draft-shieldedlabs-crosslink-staking.md#bond-states)
 
 [^crosslink-staking-finalizer-lockboxes]: [Draft ZIP: Crosslink: Staking, section "Finalizer lockboxes"](draft-shieldedlabs-crosslink-staking.md#finalizer-lockboxes)
-
-[^crosslink-staking-finalizers]: [Draft ZIP: Crosslink: Staking, section "Finalizers"](draft-shieldedlabs-crosslink-staking.md#finalizers)
 
 [^crosslink-staking-staking-days]: [Draft ZIP: Crosslink: Staking, section "Staking days"](draft-shieldedlabs-crosslink-staking.md#staking-days)
 

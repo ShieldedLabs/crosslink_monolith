@@ -238,14 +238,15 @@ all zero is invalid. Its signed bytes are:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Finalizer key | 32 | Ed25519 public key | The hot key of the signer. |
+| Finalizer identity | 32 | bytes | The identity of the signer. |
 | Value hash | 32 | bytes | The value voted for, or 32 zero bytes for nil. |
 | BFT height | 8 | unsigned integer | $h$. |
 | Round and kind | 4 | unsigned integer | Bits 0 to 30: the round. Bit 31: 1 for a precommit, 0 for a prevote. |
 
-The signature is an Ed25519 signature over these 76 bytes followed by the 32 bytes of the vote
-namespace of $h$, or over the 76 bytes alone if the namespace is all zero. Prevotes and precommits
-differ only in the kind bit, so a precommit certificate counts only votes with that bit set.
+The signature is a hot signature by the signer's hot key, under the context string
+`Crosslink/D28/vote/v1`, over these 76 bytes followed by the 32 bytes of the vote namespace of $h$.
+Prevotes and precommits differ only in the kind bit, so a precommit certificate counts only votes
+with that bit set.
 
 TODO: The signed bytes of a vote under the post-quantum hot keys, a hybrid of Ed25519 and ML-DSA-44; see the finalizer keys and signatures of Crosslink: Trailing Finality [^crosslink-finality-finalizer-keys-and-signatures].
 
@@ -255,7 +256,8 @@ A proposal carries $h$, the round, the value (a canonical TFC of height $h$, of 
 $\mathsf{MAX\_PROPOSAL\_SIZE} ⦂ \mathbb{N}$ bytes, whose TFC hash is the value hash), the valid
 round $v < $ round or none, the proposer's roster position and a signature by the proposer's hot
 key. A proposal with a valid round is accompanied by the prevote certificate for the value in that
-round. The signature is Ed25519 over the 32-byte BLAKE3 hash of these fields in order:
+round. The signature is a hot signature, under the context string `Crosslink/D28/proposal/v1`, over
+the 32-byte BLAKE3 hash of these fields in order:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
@@ -273,7 +275,8 @@ round. The signature is Ed25519 over the 32-byte BLAKE3 hash of these fields in 
 The namespace is bound inside the hashed bytes, so no namespace is appended to the signature.
 
 The round commitment is the BLAKE3 hash of, in order: a tag; the vote namespace; for each roster
-member in roster order, its hot key (32 bytes) and voting power (8 bytes);
+member in roster order, its identity (32 bytes), its hot key with its scheme tag, its key version
+(8 bytes) and its voting power (8 bytes);
 $\mathsf{MAX\_PROPOSAL\_SIZE}$, the retransmission period, then the propose, prevote and precommit
 timeouts and the propose, prevote and precommit increments (each 8 bytes, the periods in
 milliseconds). Because the commitment is signed into proposals and round entry votes, every
@@ -296,8 +299,8 @@ TODO: The proposal's signed bytes under the post-quantum hot keys.
 
 ### Round entry votes
 
-A finalizer that starts a round, round 0 included, signs a round entry vote. It is an Ed25519
-signature, with no namespace appended, directly over these 133 bytes:
+A finalizer that starts a round, round 0 included, signs a round entry vote. It is a hot signature,
+under the context string `Crosslink/D28/enter/v1`, with no namespace appended, over these 133 bytes:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
@@ -325,7 +328,7 @@ little-endian. An optional field is a presence byte, 0 or 1, then the value, all
 absent. A receiver refuses a record with a presence byte other than 0 or 1, a nonzero absent value,
 an unknown tag, a count over its bound, or trailing bytes, and acts on no part of it.
 
-A *vote record* (118 bytes) carries a round entry vote, prevote or precommit, with its signature:
+A *vote record* carries a round entry vote, prevote or precommit, with its signatures:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
@@ -334,10 +337,12 @@ A *vote record* (118 bytes) carries a round entry vote, prevote or precommit, wi
 | Kind | 1 | unsigned integer | 0 round entry, 1 prevote, 2 precommit. |
 | Value hash | 33 | optional hash | The value; absent for nil and for a round entry vote. |
 | Signer position | 4 | unsigned integer | The signer's roster position. |
-| Signature | 64 | bytes | As above for the kind. |
+| Signature | $1 + n$ | tagged signature | As above for the kind: a scheme tag, then the $n$-byte signature of that scheme. |
+| Co-signature | 1, or 9 and $1 + n$ | optional key version and tagged signature | The version of a newer hot key of the signer and that key's signature over the same bytes, under the signature's context string followed by `/cosign`. |
 
-A *header record* (125 bytes) carries a proposal without its value: BFT height (8), round (8), valid
-round (optional, 9), value hash (32), proposer position (4) and signature (64).
+A *header record* carries a proposal without its value: BFT height (8), round (8), valid round
+(optional, 9), value hash (32), proposer position (4), then its signature and co-signature as in a
+vote record.
 
 A *certificate descriptor* (42 bytes) says what a group of vote records proves: a kind byte (1), a
 round (8), a value hash (32) and a vote kind byte (1). Kind 0 is a prevote certificate for the value
@@ -352,10 +357,10 @@ A *frame* (tag 0xB2) carries BFT messages:
 | Tag, version | 2 | bytes | 0xB2, 1. |
 | Request | 9 | optional integer | The sequence of the status that asked for this frame, if any. |
 | Message | 1 | unsigned integer | 0 ordinary, 1 decision. |
-| Vote | 1 or 119 | optional vote record | The vote the frame is about. |
-| Proposal | 1, or 134 and the value | optional header record, length (8), value bytes | A proposal with its whole value. |
+| Vote | 1, or 1 and a vote record | optional vote record | The vote the frame is about. |
+| Proposal | 1, or 1, a header record, 8 and the value | optional header record, length (8), value bytes | A proposal with its whole value. |
 | Group count | 8 | unsigned integer | At most $n + 1$. |
-| Groups | each 50 and 118 per vote | descriptor, vote count (8), vote records | Distinct signers, each vote matching the descriptor; at most $n + 1$ votes in the frame, the vote included. |
+| Groups | each 50 and its vote records | descriptor, vote count (8), vote records | Distinct signers, each vote matching the descriptor; at most $n + 1$ votes in the frame, the vote included. |
 
 A decision frame holds a proposal and one precommit certificate for its value in its round. A node
 SHOULD send a vote with the evidence that justifies it: a precommit for a value, with the proposal
@@ -541,12 +546,14 @@ $K_i$:
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
 | Tag, version | 2 | bytes | 0xB0, 1. |
-| Finalizer key | 32 | Ed25519 public key | The hot key of the sender. |
-| Signature | 64 | Ed25519 signature | By that key over the 32-byte BLAKE3 key derivation, under a context string, of the connection's 64-byte handshake hash (the transport of Crosslink: Network Protocol [^crosslink-networking-transport]). |
+| Finalizer identity | 32 | bytes | The identity of the sender. |
+| Hot key | $1 + n$ | tagged public key | The sender's hot key: a scheme tag, then the $n$-byte public key of that scheme. |
+| Signature | $1 + n$ | tagged signature | By that key, under the context string `Crosslink/D28/hello/v1`, over the 32-byte BLAKE3 key derivation, under a context string, of the connection's 64-byte handshake hash (the transport of Crosslink: Network Protocol [^crosslink-networking-transport]) followed by the identity. |
 
-A receiver ignores a hello whose signature does not verify, whose key is its own, or whose key is
-not a member of the voting roster, and ignores every BFT message from a connection that has not sent
-an acceptable hello. It accepts one connection per roster key and ignores a second. A finalizer
+A receiver ignores a hello whose signature does not verify, whose identity is its own, or whose
+identity and hot key are not those of a member of the voting roster, and ignores every BFT message
+from a connection that has not sent an acceptable hello. It accepts one connection per roster member
+and ignores a second. A finalizer
 sends its hello on each new connection and again from time to time. It sends BFT messages to proved
 roster peers, SHOULD hold connections to as many roster members as it can, and counts a vote
 whenever its signature verifies, whichever peer sent it. A finalizer that wants its address hidden

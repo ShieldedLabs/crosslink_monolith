@@ -39,7 +39,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
 
-**Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs key rotations only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs hot-key certificates only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
 **Confirmation depth ($\sigma$).** The number of proof-of-work headers a trailing finality certificate carries above its snapshot. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `bc_confirmation_depth_sigma`.
 
@@ -75,9 +75,9 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Hot-key certificate.** A cold key's signed statement that a hot key of a given version is its finalizer's, published as a staking action. Each must raise the version in force, and rosters name the new key from the first snapshot at or after the block that publishes it. Defined in [Trailing Finality § Hot keys](zips/draft-shieldedlabs-crosslink-finality.md#hot-keys). Code: `HotKeyCertificate`, `PublishHotKey`.
 
-**Key number.** The sequence number of a key rotation, exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Key rotation.** The replacement of a finalizer's hot key by a hot-key certificate of a higher key version, in force in the first roster whose snapshot holds the certificate. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
-**Key rotation.** A message signed by a finalizer's cold key that replaces its hot key; carried in a TFC, in force from the next BFT height, numbered exactly one more than the last. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
+**Key version.** The version a hot-key certificate gives its hot key; it must be greater than the version in force, and versions may skip. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures). Code: `key_version`.
 
 **Last Final Snapshot rule.** The snapshot of the certificate a proof-of-work block's fat pointer names is an ancestor of that block. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 

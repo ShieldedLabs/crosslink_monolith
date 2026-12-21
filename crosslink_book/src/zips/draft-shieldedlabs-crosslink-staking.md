@@ -28,7 +28,7 @@ The term "Crosslink test network" in this ZIP is to be interpreted as defined in
 Finality. [^crosslink-finality]
 
 The terms "trailing finality certificate (TFC)", "BFT height", "snapshot", "fat pointer", "local
-finality", "BFT-final snapshot", "cold key", "hot key", "key rotation" and "activation stages"
+finality", "BFT-final snapshot", "cold key", "hot key", "hot-key certificate", "key version" and "activation stages"
 ($h_0$, $h_1$ and $h_2$) in this ZIP are to be interpreted as defined in Crosslink: Trailing
 Finality. [^crosslink-finality]
 
@@ -419,7 +419,7 @@ TODO: Is the account's bond secret derived from the seed and account number by a
 ## Staking actions
 
 A transaction carries at most one staking action, and a coinbase transaction carries none. There are
-five kinds. The bond's current transaction is the transaction that created the bond or last acted on
+six kinds. The bond's current transaction is the transaction that created the bond or last acted on
 it.
 
 A staking action $a$ in the transaction $T$ of the block at height $n$ is judged in the state
@@ -437,7 +437,7 @@ amount of money of Zcash.
 General rules, for every staking action $a$ with bond key $k$:
 
 - **G1.** $n \ge h_0$, specified in the activation stages [^crosslink-finality-activation-stages].
-  This holds for all five kinds.
+  This holds for all six kinds.
 - **G2.** $T$ is of the Crosslink transaction version and is not a coinbase transaction.
 - **G3.** $k$ is a valid bond key and $\mathsf{SIG}(a)$.
 - **G4.** $\mathsf{FA}(x)$ for every finalizer address $x$ in $a$.
@@ -567,6 +567,25 @@ lockbox and is now counted in a bond.
 
 A retarget does not reset the staking action delay.
 
+### Publish hot key
+
+The action carries a hot-key certificate (finalizer keys and signatures
+[^crosslink-finality-finalizer-keys-and-signatures]) and names no bond: it has no bond key and no
+bond signature, and any transaction may carry it. The certificate names the identity derived from
+the network's genesis block hash, the hash of its cold key and its intent commitment.
+
+Rules, in addition to G1, G2, G8 and G9:
+
+- **PK1.** The certificate names the network's genesis block, the Ed25519 part of its hot key is a
+  valid point not of small order, and its cold signature verifies under its cold key.
+- **PK2.** Its key version is greater than that of the hot key in force for its identity in
+  $\Sigma$, if there is one.
+- **PK3.** There is no staking day condition.
+
+Effects: the certificate's hot key and key version are in force for its identity from this block
+on. The voting roster of a BFT height whose snapshot is this block or a descendant of it names that
+hot key, until a later certificate replaces it.
+
 ### Transaction encoding
 
 A staking action is carried in a transaction of the Crosslink transaction version. Its encoding is
@@ -585,7 +604,7 @@ little-endian.
 
 | Bytes | Name | Type | Meaning |
 |---|---|---|---|
-| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert lockbox balance. 6: unbond. 7: withdraw. 8: retarget. |
+| 1 | action kind | byte | 0: no staking action, and nothing follows. 1: create. 5: convert lockbox balance. 6: unbond. 7: withdraw. 8: retarget. 9: publish hot key. |
 | varies | action body | | The body of the kind below. |
 
 The kinds 6, 7 and 8 are the kinds that act on an existing bond: each ends with the 32-byte
@@ -644,6 +663,18 @@ Retarget (kind 8):
 | 48 | from finalizer address | byte[48] | The bond's current target. |
 | 48 | to finalizer address | byte[48] | The new target. |
 | 32 | current transaction | byte[32] | The identifier of the bond's current transaction. |
+
+Publish hot key (kind 9), the certificate:
+
+| Bytes | Name | Type | Meaning |
+|---|---|---|---|
+| 1 | format | byte | 1. |
+| 32 | chain | byte[32] | The hash of the network's genesis block. |
+| 8 | key version | u64 | The hot key's version. |
+| 1 + n | hot key | tagged public key | A scheme tag, then the $n$-byte hot public key of that scheme. |
+| 1 + n | cold key | tagged public key | A scheme tag, then the $n$-byte cold public key of that scheme. |
+| 32 | intent commitment | byte[32] | The commitment to the finalizer's intent secret. |
+| 1 + n | cold signature | tagged signature | A scheme tag, then the $n$-byte signature of that scheme by the cold key, under the context string `Crosslink/hot-key-cert/v1`, over every byte of the certificate before it. |
 
 A transaction of any other kind byte, including 2, 3 and 4, is invalid.
 
