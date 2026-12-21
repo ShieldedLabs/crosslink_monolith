@@ -16,7 +16,7 @@ use zebra_chain::{
 use super::{
     bft::{BftConflictKey, BftHeight, StoredTFC, StoredFatPointer},
     fin::{FinKey, FinMarker},
-    AggregatedStakes, BondKey, BondStatus, DelegationBond, FromDisk, IntoDisk,
+    AggregatedStakes, BondKey, BondStatus, DelegationBond, FromDisk, IntoDisk, SnapshotHotKey,
     TransactionLocation,
 };
 
@@ -157,15 +157,20 @@ fn kat_bond_status() {
 fn kat_aggregated_stakes() {
     assert_disk_kat(AggregatedStakes(Vec::new(), Vec::new()), "00000000");
     assert_disk_kat(AggregatedStakes(vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506)], Vec::new()), "0000000122222222222222222222222222222222222222222222222222222222222222220000010203040506");
-    // With a hot key, a section follows: its count, then the finalizer, the key's length, its
-    // version (big-endian) and its tagged bytes.
+    // With a hot key, a section follows: its count, then each finalizer, its entry's length and
+    // the entry. A seated finalizer's entry is its key's version (big-endian) and tagged bytes (an
+    // Ed25519 key here, to keep the row short: the format takes any tagged key); an unseated one's
+    // is the version alone.
     let hot_key = zcash_primitives::bft::hot_key::PublishedHotKey {
         key_version: 3,
         hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519([0x33; 32]),
     };
     assert_disk_kat(
-        AggregatedStakes(vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506)], vec![(PubKeyID([0x22; 32]), hot_key.clone())]),
-        "000000012222222222222222222222222222222222222222222222222222222222222222000001020304050600000001222222222222222222222222222222222222222222222222222222222222222200290000000000000003013333333333333333333333333333333333333333333333333333333333333333",
+        AggregatedStakes(
+            vec![(PubKeyID([0x22; 32]), 0x0102_0304_0506), (PubKeyID([0x44; 32]), 7)],
+            vec![(PubKeyID([0x22; 32]), SnapshotHotKey::Seated(hot_key.clone())), (PubKeyID([0x44; 32]), SnapshotHotKey::Unseated { key_version: 5 })],
+        ),
+        "00000002222222222222222222222222222222222222222222222222222222222222222200000102030405064444444444444444444444444444444444444444444444444444444444444444000000000000000700000002222222222222222222222222222222222222222222222222222222222222222200290000000000000003013333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400080000000000000005",
     );
     assert_disk_kat(hot_key, "0000000000000003013333333333333333333333333333333333333333333333333333333333333333");
 }

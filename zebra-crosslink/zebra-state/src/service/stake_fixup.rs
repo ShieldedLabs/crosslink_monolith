@@ -20,7 +20,7 @@ use crate::{
     constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
     service::{
         finalized_state::{
-            disk_format::AggregatedStakes, zebra_db::delegation::snapshot_hot_keys, ZebraDb,
+            disk_format::AggregatedStakes, zebra_db::delegation::{possibly_terminated_at, snapshot_hot_keys}, ZebraDb,
             STATE_COLUMN_FAMILIES_IN_CODE,
         },
         non_finalized_state::BondStatusInChain,
@@ -203,7 +203,12 @@ pub fn fixup_aggregated_stakes(
         }
         let mut computed: Vec<(PubKeyID, u64)> = stakes_by_finalizer.into_iter().collect();
         computed.sort();
-        let computed_hot_keys = snapshot_hot_keys(&computed, |finalizer| replay.hot_keys.get(finalizer).cloned());
+        let computed_hot_keys = snapshot_hot_keys(
+            &computed,
+            |finalizer| replay.hot_keys.get(finalizer).cloned(),
+            network.crosslink_parameters().active_roster_max_n,
+            &possibly_terminated_at(&config.slashfork_schedule, height),
+        );
 
         match db.aggregated_snapshot(&hash) {
             Some(AggregatedStakes(mut stored, stored_hot_keys)) => {

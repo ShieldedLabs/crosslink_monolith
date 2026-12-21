@@ -2419,7 +2419,9 @@ fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<Vec<(PubKeyID
         Some(chain) => chain.aggregated_snapshot_at(top),
         None => block_writer.finalized_state.db.aggregated_snapshot(&top),
     };
-    aggregate.map(|AggregatedStakes(_, hot_keys)| hot_keys)
+    aggregate.map(|AggregatedStakes(_, hot_keys)| {
+        hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.seated()?.clone()))).collect()
+    })
 }
 
 /// Assumption, kept where this node decides a height itself (it validated the proposal, so it
@@ -2486,10 +2488,19 @@ fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Optio
         .or_else(|| block_writer.finalized_state.db.height(snapshot))
 }
 
+/// Assumption, kept by configuring a slash fork before the PoW blocks whose snapshots its rosters
+/// read: a snapshot row was written under the slash fork schedule that rosters built from it run
+/// under. A row keeps the key of one more finalizer for each that a slash fork configured then may
+/// leave out (`snapshot_hot_keys`), so a roster seats only finalizers whose key the row keeps. A
+/// rule configured after the row was written can leave a seat to a finalizer whose row holds its
+/// key's version alone, which then has no seat.
+const ASSUME_SNAPSHOT_SCHEDULE_UNCHANGED: () = ();
+
 /// Resolve both facts from the same held chain, or from the finalized database. Only the sync
 /// thread writes either, so the result stays coherent through decision application. A cached
 /// `ReadState` advertising the hash is not sufficient authority for constructing a next roster.
 fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Result<SnapshotRoster, Refusal> {
+    let () = ASSUME_SNAPSHOT_SCHEDULE_UNCHANGED;
     let (height, stakes) = if let Some(chain) = block_writer.non_finalized_state
         .find_chain(|chain| chain.contains_block_hash(snapshot))
     {
@@ -2508,7 +2519,9 @@ fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Resul
                 voting_power,
                 txids: Vec::new(),
                 finalizer_address: None,
-                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).map(|(_, hot_key)| hot_key.clone()),
+                // A finalizer the snapshot does not seat has its key's version alone there, and no
+                // seat in any roster built from it (`ASSUME_SNAPSHOT_SCHEDULE_UNCHANGED`).
+                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).and_then(|(_, hot_key)| hot_key.seated().cloned()),
             })
             .collect(),
     })
@@ -4097,6 +4110,14 @@ mod tests {
             .collect()
     }
 
+    /// [`published_hot_keys`] as a snapshot row holds them, every identity seated.
+    fn seated_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, crate::service::finalized_state::disk_format::SnapshotHotKey)> {
+        published_hot_keys(stakes)
+            .into_iter()
+            .map(|(identity, published)| (identity, crate::service::finalized_state::disk_format::SnapshotHotKey::Seated(published)))
+            .collect()
+    }
+
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
     fn snapshot_test_writer(height: Option<Height>, stakes: Option<Vec<(PubKeyID, u64)>>) -> WriteBlockWorkerTask {
         use crate::service::{chain_tip::ChainTipSender, finalized_state::TypedColumnFamily, non_finalized_state::NonFinalizedState};
@@ -4109,7 +4130,7 @@ mod tests {
         }
         if let Some(stakes) = stakes {
             state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
-                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), published_hot_keys(&stakes))).write_batch().unwrap();
+                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), seated_hot_keys(&stakes))).write_batch().unwrap();
         }
         let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
         let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
@@ -4324,7 +4345,7 @@ mod tests {
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
             match stakes {
-                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), published_hot_keys(&stakes))).write_batch(),
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), seated_hot_keys(&stakes))).write_batch(),
                 None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
             }.unwrap();
         }

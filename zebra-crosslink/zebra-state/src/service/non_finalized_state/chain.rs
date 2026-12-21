@@ -66,6 +66,10 @@ pub struct Chain {
     /// The configured network for this chain.
     network: Network,
 
+    /// The slash forks configured for this chain, whose terminations a roster snapshot keeps
+    /// spare seats for ([`snapshot_hot_keys`](crate::service::finalized_state::zebra_db::delegation::snapshot_hot_keys)).
+    pub(crate) slashfork_schedule: Arc<zebra_chain::parameters::slashfork::SlashForkSchedule>,
+
     /// The internal state of this chain.
     inner: ChainInner,
 
@@ -448,6 +452,7 @@ impl Chain {
 
         let mut chain = Self {
             network: network.clone(),
+            slashfork_schedule: Default::default(),
             inner,
             last_fork_height: None,
         };
@@ -2325,9 +2330,12 @@ impl Chain {
                 .map(|(bond, _)| (bond.target_finalizer, u64::from(bond.amount))),
             self.finalizer_rewards.iter().map(|(finalizer, bank)| (*finalizer, *bank)),
         );
-        let hot_keys = crate::service::finalized_state::zebra_db::delegation::snapshot_hot_keys(&stakes, |finalizer| {
-            self.hot_keys.get(finalizer).cloned()
-        });
+        let hot_keys = crate::service::finalized_state::zebra_db::delegation::snapshot_hot_keys(
+            &stakes,
+            |finalizer| self.hot_keys.get(finalizer).cloned(),
+            self.network.crosslink_parameters().active_roster_max_n,
+            &crate::service::finalized_state::zebra_db::delegation::possibly_terminated_at(&self.slashfork_schedule, height),
+        );
         self.aggregated_stakes.push(disk_format::AggregatedStakes(stakes, hot_keys));
         Ok(())
     }

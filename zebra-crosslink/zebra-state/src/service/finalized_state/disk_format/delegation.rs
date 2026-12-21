@@ -331,22 +331,69 @@ impl FromDisk for FinalizerAddress {
     }
 }
 
-/// Aggregated stakes by finalizer, stored per finalized block hash, and the hot key each staked
-/// finalizer that has published one has in force at that block.
+/// Aggregated stakes by finalizer, stored per finalized block hash, and the hot key in force at
+/// that block of each staked finalizer that has published one: the key itself for a finalizer the
+/// snapshot seats, its version alone for any other ([`SnapshotHotKey`]).
 ///
 /// This captures the bond aggregation at the moment a block is finalized,
 /// preserving information that would otherwise be lost as bond state changes. A roster is built
 /// from one of these alone, so the hot keys it names are those of its snapshot block: a new hot
 /// key takes effect at the first roster snapshot at or after the block that published it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>, pub Vec<(PubKeyID, PublishedHotKey)>);
+pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>, pub Vec<(PubKeyID, SnapshotHotKey)>);
+
+/// A staked finalizer's hot key in a snapshot. The snapshot seats the first
+/// `active_roster_max_n` finalizers with a usable hot key (`hot_key::hot_key_is_usable`), by stake
+/// and then identity, both descending, as a roster orders them; it holds the key of each seated
+/// one, and the version alone of every other, so a snapshot holds at most `active_roster_max_n`
+/// keys however many finalizers are staked.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotHotKey {
+    /// A seated finalizer's key and version: what its roster entry names.
+    Seated(PublishedHotKey),
+    /// The version of the key a finalizer the snapshot does not seat has in force.
+    Unseated { key_version: u64 },
+}
+
+impl SnapshotHotKey {
+    pub fn key_version(&self) -> u64 {
+        match self {
+            SnapshotHotKey::Seated(published) => published.key_version,
+            SnapshotHotKey::Unseated { key_version } => *key_version,
+        }
+    }
+
+    /// The key, for a seated finalizer.
+    pub fn seated(&self) -> Option<&PublishedHotKey> {
+        match self {
+            SnapshotHotKey::Seated(published) => Some(published),
+            SnapshotHotKey::Unseated { .. } => None,
+        }
+    }
+
+    /// A seated finalizer's [`PublishedHotKey`] bytes; an unseated one's version alone (u64
+    /// big-endian), which no key's bytes are as short as.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            SnapshotHotKey::Seated(published) => published.to_bytes(),
+            SnapshotHotKey::Unseated { key_version } => key_version.to_be_bytes().to_vec(),
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<SnapshotHotKey> {
+        match <[u8; 8]>::try_from(bytes) {
+            Ok(version) => Some(SnapshotHotKey::Unseated { key_version: u64::from_be_bytes(version) }),
+            Err(_) => PublishedHotKey::from_bytes(bytes).map(SnapshotHotKey::Seated),
+        }
+    }
+}
 
 impl IntoDisk for AggregatedStakes {
     type Bytes = Vec<u8>;
 
     /// The stakes: a u32 count, then each finalizer and its stake. Then, only when some finalizer
-    /// has a hot key, a u32 count and each finalizer with its [`PublishedHotKey`]'s length (u16)
-    /// and bytes. A row with no hot key is the format from before hot keys, byte for byte.
+    /// has a hot key, a u32 count and each finalizer with its [`SnapshotHotKey`]'s length (u16)
+    /// and bytes.
     fn as_bytes(&self) -> Self::Bytes {
         let mut bytes = Vec::with_capacity(4 + self.0.len() * 40);
         bytes.extend_from_slice(&(self.0.len() as u32).to_be_bytes());
@@ -397,7 +444,7 @@ impl FromDisk for AggregatedStakes {
                 let finalizer = PubKeyID(rest[..32].try_into().unwrap());
                 let len = u16::from_be_bytes(rest[32..34].try_into().unwrap()) as usize;
                 assert!(rest.len() >= 34 + len, "AggregatedStakes hot key is truncated");
-                let hot_key = PublishedHotKey::from_bytes(&rest[34..34 + len]).expect("a stored hot key is valid");
+                let hot_key = SnapshotHotKey::from_bytes(&rest[34..34 + len]).expect("a stored hot key is valid");
                 hot_keys.push((finalizer, hot_key));
                 rest = &rest[34 + len..];
             }

@@ -468,7 +468,7 @@ impl NonFinalizedState {
         #[cfg(test)]
         let finalized_tip_height = finalized_tip_height.unwrap_or(zebra_chain::block::Height(0));
 
-        let chain = Chain::new(
+        let mut chain = Chain::new(
             &self.network,
             finalized_tip_height,
             finalized_state.note_commitment_trees_for_tip(),
@@ -478,6 +478,7 @@ impl NonFinalizedState {
             finalized_state.all_finalizer_rewards(),
             finalized_state.all_finalizer_hot_keys(),
         );
+        chain.slashfork_schedule = self.slashfork_schedule.clone();
 
         let (height, hash) = (prepared.height, prepared.hash);
 

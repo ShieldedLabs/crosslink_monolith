@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 33;
+const DATABASE_FORMAT_VERSION: u64 = 34;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,10 @@ const DATABASE_FORMAT_VERSION: u64 = 33;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 34.0.0: an `aggregated_stakes_by_hash` row's hot-key section holds the key of each finalizer
+///   its snapshot seats and only the version of every other one with a key (an 8-byte entry). No
+///   compatibility code: a 33.x database is not opened or converted, and the node starts a new one
+///   under `v34`, so it resyncs.
 /// - 33.0.0: post-quantum finalizer keys. Finalizer addresses are 48-byte zfinv2 addresses, in
 ///   stored staking actions and in the `finalizer_address_by_key` rows; a stored block's
 ///   certificate is a signer bitmap and tagged signatures. No compatibility code: a 32.x database
