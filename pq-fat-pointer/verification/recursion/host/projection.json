@@ -1,0 +1,38 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "Geometry",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "geometry_rs": "53902e0d10c0437a234f0d32df29d9b83d18c21fed5f2562ebd435c12d8e0f93",
+  "hash_rs": "bf1b6674a856ef176610b938d85848db8004dbe8219fd780eb0e5238a1c8aa60",
+  "model": "9c1e188c66677c4df693eb237ba30f244aee8c399a84161f0681c3a359771766",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "geometry",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "geometry.rs"
+  ],
+  "scope": "Complete flags function and selected tree expressions only",
+  "tree_rs": "d4d41801499e9757647fa91ae696f8a4fc404376f47907a39b81b6f5c8d3b4af"
+}

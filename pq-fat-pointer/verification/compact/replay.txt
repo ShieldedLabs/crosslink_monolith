@@ -1,0 +1,19 @@
+Compact v4 checkpoint, 2026-12-21, x86-64 Linux
+Legacy format only. Does not cover 56-byte rows or the native verifier backend.
+Rust 1.99.1 for the native differential tests.
+rustc 1.100.0-nightly 923c95cdf5ba65cea505aa2ea829f578e1506ed8 for translation.
+Charon 454586e9b770231e66d2062993e632dfc06463e2
+Aeneas 5a392f4b80a4d0d05abc240eb2a7fa70622a9a35
+Combined src/lib.rs SHA-256 b28defd9e3f762af9f4d03dea11d297b79c4bade5aa14f76534481f7cba24f8
+Complete RustRoster.lean SHA-256 04abc54380c90e9399b63c91c6099121c2f29c7d31820b855e065b03b63a2f01
+RustCompact.lean SHA-256 556d5b1d077c4a5727c1e98c877bd11e78abc46869e141fb8b42b6028c1e6cef
+Lean 4.35.0, eb6cafb7290e8bd5f2937522d8d804f58f02bafc.
+Leap 4.35-0.10 development build and declaration check passed.
+An independent stock Lean build passed. No local Leap artifacts in the official build.
+leanchecker --fresh -v CompactAudit passed with exit code 0.
+20 modules, 1332 declarations including generated helpers, 374 in the new modules.
+Transitive axioms limited to propext, Classical.choice and Quot.sound.
+Mixed extracted driver with Lean cryptographic primitives, 42 decisions including one full s1 proof.
+Eight native cases, 416 decisions, all eight public event tapes matched the earlier SHA-256 values.
+Includes two different 1024-signer certificates and a 3-of-1024 sparse fixture.
+These tests do not establish a theorem about the native cryptographic implementation.

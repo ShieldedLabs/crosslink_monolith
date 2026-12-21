@@ -1,0 +1,248 @@
+//! Portable v5 verifier. No allocations, FFI or hidden I/O in this driver.
+//! Call verify_for with independently supplied chain data. Kernel provides
+//! the three cryptographic routines whose correspondence is tracked separately.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+fn u16_at(bytes: &[u8], offset: usize) -> usize {
+    bytes[offset] as usize + 256 * bytes[offset + 1] as usize
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> usize {
+    u16_at(bytes, offset) + 65_536 * u16_at(bytes, offset + 2)
+}
+
+fn stake(proof: &[u8], i: usize) -> u128 {
+    let offset = 56 * i + 48;
+    u32_at(proof, offset) as u128 + 4_294_967_296 * u32_at(proof, offset + 4) as u128
+}
+
+fn nonzero_height(statement: &[u8]) -> bool {
+    let mut j = 0;
+    while j < 8 {
+        if statement[64 + j] != 0 {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+fn selected(statement: &[u8], i: usize) -> bool {
+    (statement[78 + i / 8] >> (i % 8)) & 1 == 1
+}
+
+fn clean_tail(statement: &[u8], mut i: usize) -> bool {
+    while i < 1024 {
+        if selected(statement, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn same_key(proof: &[u8], i: usize, j: usize) -> bool {
+    let mut k = 0;
+    while k < 48 {
+        if proof[56 * i + k] != proof[56 * j + k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+fn fresh_key(proof: &[u8], i: usize) -> bool {
+    let mut j = 0;
+    while j < i {
+        if same_key(proof, i, j) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+fn valid_rows(proof: &[u8], n: usize) -> bool {
+    let mut i = 0;
+    while i < n {
+        if stake(proof, i) == 0 || !fresh_key(proof, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn tally(statement: &[u8], proof: &[u8], n: usize) -> (u128, u128, usize) {
+    let mut total = 0;
+    let mut signed = 0;
+    let mut count = 0;
+    let mut i = 0;
+    while i < n {
+        let weight = stake(proof, i);
+        total += weight;
+        if selected(statement, i) {
+            signed += weight;
+            count += 1;
+        }
+        i += 1;
+    }
+    (total, signed, count)
+}
+
+/// Return zero on rejection. On success return the byte offset immediately
+/// after the roster and one 80-byte hint slot per selected position.
+/// The caller still has to authenticate that data and check the proof body.
+pub fn prefix_len(statement: &[u8], proof: &[u8]) -> usize {
+    if statement.len() != 238 || proof.len() > 1_048_576 {
+        return 0;
+    }
+    if !nonzero_height(statement) || statement[75] < 128 {
+        return 0;
+    }
+    let n = u16_at(statement, 76);
+    if n == 0 || n > 1024 || proof.len() < 56 * n {
+        return 0;
+    }
+    if !clean_tail(statement, n) || !valid_rows(proof, n) {
+        return 0;
+    }
+    let (total, signed, count) = tally(statement, proof, n);
+    if 3 * signed <= 2 * total {
+        return 0;
+    }
+    let used = 56 * n + 80 * count;
+    if used > proof.len() {
+        return 0;
+    }
+    used
+}
+
+/// The borrowed roster bytes, the reserved hints and the untouched proof body.
+/// Admission authorises no vote. The caller still needs all three slices.
+pub type Admitted<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+/// Return three adjacent subslices on success. Reject without producing a
+/// partial result. No allocation or copy of the proof is needed.
+pub fn admit<'p>(statement: &[u8], proof: &'p [u8]) -> Option<Admitted<'p>> {
+    let used = prefix_len(statement, proof);
+    if used == 0 {
+        return None;
+    }
+    let (prefix, body) = proof.split_at(used);
+    let (roster, hints) = prefix.split_at(56 * u16_at(statement, 76));
+    Some((roster, hints, body))
+}
+
+fn supported(version: usize, profile: usize, parameters: &[u8]) -> bool {
+    version == 5 && profile == 1 && parameters.len() == 4 && u32_at(parameters, 0) == 257
+}
+
+/// Check the two lengths before inspecting either input.
+fn dimensions(statement_len: usize, proof_len: usize) -> bool {
+    statement_len == 238 && proof_len <= 1_048_576 && proof_len >= 12
+}
+
+/// Check the eight marker bytes and the exact little-endian payload length.
+fn payload(proof: &[u8]) -> Option<&[u8]> {
+    if proof.len() < 12
+        || u32_at(proof, 0) != 0x0550_4643
+        || u32_at(proof, 4) != 257
+        || u32_at(proof, 8) != proof.len() - 12
+    {
+        return None;
+    }
+    let (_, data) = proof.split_at(12);
+    Some(data)
+}
+
+/// Compare the entire commitment field at the end of the public statement.
+fn matches_root(statement: &[u8], root: &[u8; 32]) -> bool {
+    let mut i = 0;
+    while i < 32 {
+        if statement[206 + i] != root[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// All cryptographic work has the same public inputs as the decision.
+/// The transcript reader must authenticate openings and consume both ends.
+/// The equation checker must exhaust the resulting event stream.
+pub trait Kernel {
+    type Tape;
+
+    fn root(rows: &[u8]) -> [u8; 32];
+    fn read(statement: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Self::Tape>;
+    fn equations(statement: &[u8], rows: &[u8], hints: &[u8], events: Self::Tape) -> bool;
+}
+
+/// Verify only the supplied statement. Prefer verify_for at the node boundary. All borrowed parts originate from this proof.
+pub fn verify<K: Kernel>(
+    version: usize,
+    profile: usize,
+    parameters: &[u8],
+    statement: &[u8],
+    proof: &[u8],
+) -> bool {
+    if !dimensions(statement.len(), proof.len()) || !supported(version, profile, parameters) {
+        return false;
+    }
+    let Some(data) = payload(proof) else {
+        return false;
+    };
+    let Some((rows, hints, tail)) = admit(statement, data) else {
+        return false;
+    };
+    if !matches_root(statement, &K::root(rows)) {
+        return false;
+    }
+    let Some(events) = K::read(statement, rows, hints, tail) else {
+        return false;
+    };
+    K::equations(statement, rows, hints, events)
+}
+
+fn match_range(expected: &[u8], statement: &[u8], mut i: usize, stop: usize) -> bool {
+    while i < stop {
+        if expected[i] != statement[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Both arguments must have the 238-byte public layout. Compare all fields
+/// supplied by the chain. If the chain does not specify a signer set, ignore
+/// just the 128 bytes reserved for it in the expected context.
+pub fn matches_expected(expected: &[u8], pin: bool, statement: &[u8]) -> bool {
+    if expected.len() != 238 || statement.len() != 238 {
+        return false;
+    }
+    if pin {
+        return match_range(expected, statement, 0, 238);
+    }
+    match_range(expected, statement, 0, 78) && match_range(expected, statement, 206, 238)
+}
+
+/// The trusted caller supplies the expected vote, roster and bitmap policy.
+/// A successful comparison by itself never authorizes a vote.
+pub fn verify_for<K: Kernel>(
+    version: usize,
+    profile: usize,
+    parameters: &[u8],
+    expected: &[u8],
+    pin: bool,
+    statement: &[u8],
+    proof: &[u8],
+) -> bool {
+    dimensions(statement.len(), proof.len())
+        && matches_expected(expected, pin, statement)
+        && verify::<K>(version, profile, parameters, statement, proof)
+}

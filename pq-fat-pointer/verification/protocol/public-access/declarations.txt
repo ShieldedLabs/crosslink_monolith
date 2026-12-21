@@ -1,0 +1,212 @@
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatComposition checked 9 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatPublicView checked 37 declarations
+FlatAccessMachine checked 148 declarations
+FlatAccessProof checked 27 declarations
+FlatAccessCosts checked 20 declarations
+FlatSingleRead checked 31 declarations
+FlatAccess.read_iff (s : FlatSpec.Statement) (data : FlatSpec.Bytes) (v : FlatAccess.View s) :
+  FlatAccess.readView s data = some v ↔ FlatAccess.Layout data v
+FlatAccess.inspect_iff (r : FlatContract.Request) (o : FlatAccess.Observation) :
+  FlatAccess.inspect r = some o ↔ FlatAccess.Matches r o
+FlatAccess.unique (r : FlatContract.Request) {x y : FlatAccess.Observation} (hx : FlatAccess.Matches r x)
+  (hy : FlatAccess.Matches r y) : x = y
+FlatAccess.accepted_iff (r : FlatContract.Request) :
+  FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg r ↔
+    ∃ o, FlatAccess.inspect r = some o ∧ FlatAccess.Pass o
+FlatAccess.accepted_view {r : FlatContract.Request}
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg r) :
+  ∃! o, FlatAccess.Matches r o ∧ FlatAccess.Pass o
+FlatAccess.faithful_iff (r : FlatContract.Request) (v : Option FlatAccess.Observation) :
+  FlatAccess.Faithful r v ↔ FlatAccess.inspect r = v
+FlatAccess.walk_bound {m : FlatContract.Model} (L : FlatAccess.Local m) (e : L.Code) (oracle : FlatAccess.Server)
+  (n : ℕ) (state : L.State) (last : Option FlatAccess.Response) (x : FlatAccess.Outcome)
+  (seen : x ∈ (FlatAccess.walk L e oracle n state last).support) :
+  x.calls ≤ n ∧ 1 + x.calls + FlatAccess.width x.answer ≤ x.spent.steps ∧ (x.calls = n → x.answer = none)
+FlatAccess.run_bound {m : FlatContract.Model} (L : FlatAccess.Local m) (e : L.Code) (oracle : FlatAccess.Server)
+  {x : FlatAccess.Outcome} (seen : x ∈ (FlatAccess.run L e oracle).support) :
+  x.calls ≤ L.fuel e ∧
+    (L.boot e).2.steps + 1 + x.calls + FlatAccess.width x.answer ≤ x.spent.steps ∧
+      (x.calls = L.fuel e → x.answer = none)
+FlatAccess.compile_server {r : FlatContract.Request} {v : Option FlatAccess.Observation}
+  (ok : FlatAccess.Faithful r v) : FlatAccess.fromBytes r = FlatAccess.service r v
+FlatAccess.compile_exact {m : FlatContract.Model} (L : FlatAccess.Local m) (e : L.Code) {r : FlatContract.Request}
+  {v : Option FlatAccess.Observation} (ok : FlatAccess.Faithful r v) :
+  FlatAccess.run L e (FlatAccess.fromBytes r) = FlatAccess.run L e (FlatAccess.service r v)
+FlatAccess.external_paid {m : FlatContract.Model} (L : FlatAccess.Local m) (e : FlatAccess.Program L)
+  {r : FlatContract.Request} {v : Option FlatAccess.Observation} (ok : FlatAccess.Faithful r v) {x : FlatAccess.Outcome}
+  (seen : x ∈ (FlatAccess.run L e.code (FlatAccess.service r v)).support) : x.spent.fits (e.limit r)
+FlatAccess.same_joint {m : FlatContract.Model} {P : FlatAccess.Inputs} (L : FlatAccess.Local m) (fee : FlatAccess.Setup)
+  (a : Unit) (e : FlatAccess.Program L) (t : FlatAccess.Ticket P) :
+  (FlatAccess.recorded L fee P).joint a e t = (FlatRelay.prior P (FlatAccess.compiled L fee)).joint a e t.input
+FlatAccess.recording_iff {m : FlatContract.Model} {P : FlatAccess.Inputs} (L : FlatAccess.Local m)
+  (fee : FlatAccess.Setup) {B : FlatContract.Budget m} {ε δ : ENNReal} :
+  FlatContract.KnowledgeSoundness (FlatAccess.recorded L fee P) B FlatContract.ReplayRule.strict ε δ ↔
+    FlatContract.KnowledgeSoundness (FlatRelay.prior P (FlatAccess.compiled L fee)) B FlatContract.ReplayRule.strict ε δ
+FlatAccess.public_necessary {m : FlatContract.Model} {P : FlatAccess.Inputs} (L : FlatAccess.Local m)
+  (fee : FlatAccess.Setup) {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (strong : FlatContract.KnowledgeSoundness (FlatAccess.recorded L fee P) B FlatContract.ReplayRule.strict ε δ) :
+  FlatRelay.PublicOpening P (FlatAccess.compiled L fee) B ε
+FlatAccess.issued_necessary {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup)
+  {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (strong :
+    FlatContract.KnowledgeSoundness
+      (FlatAccess.recorded L fee (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg)) B
+      FlatContract.ReplayRule.strict ε δ) :
+  ∃ e,
+    ∀ (r : FlatContract.Request),
+      FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg r →
+        (FlatRelay.bill r).fits B.adversary →
+          (FlatRelay.plus (FlatRelay.bill r) (FlatRelay.plus (fee r) (e.limit r))).fits B.extractor ∧
+            (PMF.map FlatAccess.Outcome.answer (FlatAccess.run L e.code (FlatAccess.fromBytes r))).toOuterMeasure
+                {a | ¬FlatRelay.ValidReply r.statement a} ≤
+              ε
+FlatAccess.v4_iff {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup) {B : FlatContract.Budget m}
+  {ε δ : ENNReal} (copies : (FlatRelay.copyCost 1048814).fits B.adversary)
+  (complete : FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0) (lt : ε + δ < 1) :
+  FlatContract.KnowledgeSoundness
+      (FlatAccess.recorded L fee (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg)) B
+      FlatContract.ReplayRule.strict ε δ ↔
+    FlatRelay.PublicOpening (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg) (FlatAccess.compiled L fee) B
+      ε
+FlatAccess.account_setup {m : FlatContract.Model} {P : FlatAccess.Inputs} (L : FlatAccess.Local m)
+  (fee : FlatAccess.Setup) {B B' : FlatContract.Budget m} {ε δ : ENNReal} {reserve : FlatContract.Cost}
+  (same : B'.adversary = B.adversary)
+  (charge : ∀ (r : FlatContract.Request), P.allowed r → (FlatRelay.bill r).fits B.adversary → (fee r).fits reserve)
+  (room : (FlatRelay.plus B.extractor reserve).fits B'.extractor)
+  (strong :
+    FlatContract.KnowledgeSoundness (FlatAccess.recorded L (fun x => FlatAccess.ticks 0) P) B
+      FlatContract.ReplayRule.strict ε δ) :
+  FlatRelay.PublicOpening P (FlatAccess.compiled L fee) B' ε
+FlatAccess.statement_of_reply {a b : FlatSpec.Bytes} {reply : FlatRelay.Reply} (x : FlatRelay.ValidReply a reply)
+  (y : FlatRelay.ValidReply b reply) : a = b
+FlatAccess.before_read {m : FlatContract.Model} (L : FlatAccess.Local m) (e : L.Code) (a b : FlatAccess.Server)
+  (event : FlatRelay.Reply → Prop) :
+  (FlatAccess.run L e a).toOuterMeasure {x | x.calls = 0 ∧ event x.answer} =
+    (FlatAccess.run L e b).toOuterMeasure {x | x.calls = 0 ∧ event x.answer}
+FlatAccess.read_or_fail {m : FlatContract.Model} (L : FlatAccess.Local m) {ε η : ENNReal} {r t : FlatContract.Request}
+  (e : L.Code) (distinct : r.statement ≠ t.statement)
+  (left :
+    (PMF.map FlatAccess.Outcome.answer (FlatAccess.run L e (FlatAccess.fromBytes r))).toOuterMeasure
+        {a | ¬FlatRelay.ValidReply r.statement a} ≤
+      ε)
+  (right :
+    (PMF.map FlatAccess.Outcome.answer (FlatAccess.run L e (FlatAccess.fromBytes t))).toOuterMeasure
+        {a | ¬FlatRelay.ValidReply t.statement a} ≤
+      η) :
+  (FlatAccess.run L e (FlatAccess.fromBytes r)).toOuterMeasure
+      {x | ¬FlatRelay.ValidReply r.statement x.answer ∨ x.calls = 0} ≤
+    ε + η
+FlatAccess.success_path {m : FlatContract.Model} (L : FlatAccess.Local m) {r : FlatContract.Request} (e : L.Code)
+  (bound :
+    (FlatAccess.run L e (FlatAccess.fromBytes r)).toOuterMeasure
+        {x | ¬FlatRelay.ValidReply r.statement x.answer ∨ x.calls = 0} <
+      1) :
+  ∃ x ∈ (FlatAccess.run L e (FlatAccess.fromBytes r)).support,
+    FlatRelay.ValidReply r.statement x.answer ∧ 1 ≤ x.calls ∧ x.calls < L.fuel e
+FlatAccess.full_frame {r : FlatContract.Request} (full : FlatAccess.Full r)
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg r) : 135180 ≤ List.length r.proof
+FlatAccess.full_width {r : FlatContract.Request} (full : FlatAccess.Full r) {x : FlatRelay.Reply}
+  (ok : FlatRelay.ValidReply r.statement x) : FlatAccess.width x = 6886614
+FlatAccess.short_reply {r : FlatContract.Request} (full : FlatAccess.Full r) (size : FlatRelay.FitsPrior r)
+  {x : FlatRelay.Reply} (short : FlatAccess.width x ≤ List.length r.statement + List.length r.proof) :
+  ¬FlatRelay.ValidReply r.statement x
+FlatAccess.full_cost {m : FlatContract.Model} (L : FlatAccess.Local m) {r : FlatContract.Request}
+  (e : FlatAccess.Program L) (fee : FlatAccess.Setup) (cap : FlatContract.Cost) (full : FlatAccess.Full r)
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg r)
+  (paid : (FlatRelay.plus (FlatRelay.bill r) (FlatRelay.plus (fee r) (e.limit r))).fits cap)
+  (bound :
+    (FlatAccess.run L e.code (FlatAccess.fromBytes r)).toOuterMeasure
+        {x | ¬FlatRelay.ValidReply r.statement x.answer ∨ x.calls = 0} <
+      1) :
+  2 ≤ L.fuel e.code ∧
+    6886855 + List.length r.proof + (L.boot e.code).2.steps + (fee r).steps ≤ cap.steps ∧
+      7022035 + (L.boot e.code).2.steps + (fee r).steps ≤ cap.steps
+FlatAccess.issued_pair {m : FlatContract.Model} (L : FlatAccess.Local m) {ε δ : ENNReal} {B : FlatContract.Budget m}
+  (fee : FlatAccess.Setup)
+  (strong :
+    FlatContract.KnowledgeSoundness
+      (FlatAccess.recorded L fee (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg)) B
+      FlatContract.ReplayRule.strict ε δ)
+  (copies : (FlatRelay.copyCost 1048814).fits B.adversary)
+  (different :
+    ∃ a b,
+      FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg a ∧
+        FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg b ∧ a.statement ≠ b.statement)
+  (small : ε + ε < 1) :
+  ∃ e,
+    ∀ (r : FlatContract.Request),
+      FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg r →
+        (FlatAccess.run L e.code (FlatAccess.fromBytes r)).toOuterMeasure
+              {x | ¬FlatRelay.ValidReply r.statement x.answer ∨ x.calls = 0} ≤
+            ε + ε ∧
+          (FlatAccess.Full r →
+            2 ≤ L.fuel e.code ∧
+              6886855 + List.length r.proof + (L.boot e.code).2.steps + (fee r).steps ≤ B.extractor.steps ∧
+                7022035 + (L.boot e.code).2.steps + (fee r).steps ≤ B.extractor.steps)
+FlatAccess.full_pair (complete : FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0) :
+  ∃ a b,
+    FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg a ∧
+      FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg b ∧
+        a.statement ≠ b.statement ∧ FlatAccess.Full a ∧ FlatAccess.Full b
+FlatAccess.joint_floor {m : FlatContract.Model} (L : FlatAccess.Local m) {ε δ : ENNReal} {B : FlatContract.Budget m}
+  (fee : FlatAccess.Setup)
+  (strong :
+    FlatContract.KnowledgeSoundness
+      (FlatAccess.recorded L fee (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg)) B
+      FlatContract.ReplayRule.strict ε δ)
+  (copies : (FlatRelay.copyCost 1048814).fits B.adversary)
+  (complete : FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0) (small : ε + ε < 1) :
+  7022035 ≤ B.extractor.steps
+FlatAccess.single_law {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup) (e : L.Code)
+  (r : FlatContract.Request) (external : FlatAccess.Server)
+  (read : external FlatAccess.Query.forward = FlatAccess.Response.bytes r) :
+  FlatAccess.run (FlatAccess.single L fee) e external =
+    PMF.map (FlatAccess.returned (fee r)) (FlatAccess.run L e (FlatAccess.fromBytes r))
+FlatAccess.returned_cost {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup) (e : L.Code)
+  (r : FlatContract.Request) {x : FlatAccess.Outcome}
+  (seen : x ∈ (FlatAccess.run L e (FlatAccess.fromBytes r)).support) :
+  (FlatAccess.returned (fee r) x).spent = FlatRelay.plus (FlatAccess.ticks 1) (FlatRelay.plus (fee r) x.spent)
+FlatAccess.single_path {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup) (e : L.Code)
+  (r : FlatContract.Request) (external : FlatAccess.Server)
+  (read : external FlatAccess.Query.forward = FlatAccess.Response.bytes r) {y : FlatAccess.Outcome}
+  (seen : y ∈ (FlatAccess.run (FlatAccess.single L fee) e external).support) :
+  y.calls = 1 ∧
+    ∃ x ∈ (FlatAccess.run L e (FlatAccess.fromBytes r)).support,
+      y.answer = x.answer ∧ y.spent = FlatRelay.plus (FlatAccess.ticks 1) (FlatRelay.plus (fee r) x.spent)
+FlatAccess.single_answers {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup) (e : L.Code)
+  (r : FlatContract.Request) (external : FlatAccess.Server)
+  (read : external FlatAccess.Query.forward = FlatAccess.Response.bytes r) :
+  PMF.map FlatAccess.Outcome.answer (FlatAccess.run (FlatAccess.single L fee) e external) =
+    PMF.map FlatAccess.Outcome.answer (FlatAccess.run L e (FlatAccess.fromBytes r))
+FlatAccess.once_paid {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup)
+  (e : FlatAccess.Program L) (r : FlatContract.Request) {y : FlatAccess.Outcome}
+  (seen : y ∈ (FlatAccess.run (FlatAccess.single L fee) e.code (FlatAccess.raw r)).support) :
+  y.calls = 1 ∧ y.spent.fits ((FlatAccess.once L fee).cost e r)
+FlatAccess.one_read {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup) {P : FlatAccess.Inputs}
+  {B B' : FlatContract.Budget m} {ε δ : ENNReal} {reserve : FlatContract.Cost} (same : B'.adversary = B.adversary)
+  (charge : ∀ (r : FlatContract.Request), P.allowed r → (FlatRelay.bill r).fits B.adversary → (fee r).fits reserve)
+  (room : (FlatRelay.plus B.extractor (FlatRelay.plus (FlatAccess.ticks 1) reserve)).fits B'.extractor)
+  (strong :
+    FlatContract.KnowledgeSoundness (FlatAccess.recorded L (fun x => FlatAccess.ticks 0) P) B
+      FlatContract.ReplayRule.strict ε δ) :
+  FlatRelay.PublicOpening P (FlatAccess.once L fee) B' ε
+FlatAccess.all_pairs {m : FlatContract.Model} (L : FlatAccess.Local m) (fee : FlatAccess.Setup)
+  {B B' : FlatContract.Budget m} {ε δ : ENNReal} {E : FlatContract.Experiment m FlatProtocol.candidate FlatProtocol.cfg}
+  {reserve : FlatContract.Cost} (same : B'.adversary = B.adversary)
+  (charge :
+    ∀ (r : FlatContract.Request), FlatRelay.FitsPrior r → (FlatRelay.bill r).fits B.adversary → (fee r).fits reserve)
+  (room : (FlatRelay.plus B.extractor (FlatRelay.plus (FlatAccess.ticks 1) reserve)).fits B'.extractor)
+  (strong :
+    FlatContract.KnowledgeSoundness
+      (FlatAccess.recorded L (fun x => FlatAccess.ticks 0)
+        (FlatRelay.arbitraryPrior FlatProtocol.candidate FlatProtocol.cfg))
+      B FlatContract.ReplayRule.strict ε δ)
+  (live : FlatContract.Live E B') (copies : (FlatRelay.copyCost 1048814).fits B'.adversary)
+  (post : FlatRelay.CanPostprocess E B' (FlatAccess.once L fee)) :
+  FlatContract.KnowledgeSoundness E B' FlatContract.ReplayRule.strict ε 0

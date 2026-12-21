@@ -1,0 +1,59 @@
+id,title,member,signature,admission,extracted,trust_signature,trust_identity
+APP-01,Vote and public-key binding,meaning,meaning,,,1,1
+APP-02,Ordered roster commitment,meaning,,,,0,1
+APP-03,Unique keys and strict stake quorum,meaning,,proof,,0,1
+APP-04,What a valid fat pointer means,meaning,meaning,,,1,1
+APP-05,Valid examples at every supported size,meaning,meaning,,,1,0
+APP-06,Signed examples at the quorum boundary,meaning,meaning,,,1,0
+APP-07,When equal roots fix the same ordered members,meaning,meaning,,,0,1
+APP-08,Intersection of two strict quorums,meaning,meaning,,,1,1
+APP-09,Which signing events count,meaning,,,,1,1
+APP-10,Which signer selections can ever reach quorum?,meaning,meaning,,,1,1
+APP-11,Public fields and caller checks,meaning,meaning,,,1,1
+APP-12,One ordered roster in two encodings,meaning,meaning,proof,,1,1
+ENC-01,Public binary encoding,meaning,,meaning,,0,0
+ENC-02,Admission and the offset after the hints,meaning,meaning,meaning,meaning,0,0
+ENC-03,From signed files to a valid vote,meaning,meaning,,,1,0
+HASH-01,BLAKE3 application calls,,,,,0,0
+HASH-02,Every requested block and carry is fixed,,,,,0,0
+HASH-03,All 561 calls for one signature,meaning,meaning,,,1,0
+HASH-04,From all disclosed rows to a valid fat pointer,meaning,meaning,,,1,0
+HASH-05,A separate BLAKE3 specification,,,,,0,0
+HASH-06,From carry gates to the direct rounds,,,,,0,0
+HASH-07,From byte strings to BLAKE3 windows,,,,,0,0
+HASH-08,All hash calls of a disclosed vote,meaning,meaning,,,1,0
+IMP-01,One decision from two independent paths,meaning,meaning,meaning,meaning,0,0
+IMP-02,Independent Lean roster checker,,,meaning,,0,0
+IMP-03,Direct witness checking,meaning,meaning,,,1,0
+IMP-04,Complete Lean and production Rust verifiers,meaning,meaning,,,0,0
+IMP-05,Returning the three borrowed regions,meaning,,meaning,meaning,0,0
+IMP-06,Using the extracted roster in a disclosed comparison,meaning,meaning,proof,meaning,1,1
+PRO-01,Complete proof parsing and acceptance,meaning,meaning,,,0,0
+SEC-01,Honest generation and completeness,meaning,meaning,,,1,0
+SEC-02,Knowledge of all selected signatures,meaning,meaning,,,1,0
+SEC-03,Classical computational soundness,meaning,meaning,,,1,0
+SEC-04,Quantum computational soundness,meaning,meaning,,,1,0
+SEC-05,Binding to one public statement,meaning,meaning,,,0,0
+SEC-06,From a certificate to an authorised vote,meaning,meaning,,,1,1
+SEC-07,If the submitter chooses the bitmap,meaning,meaning,,,1,1
+SEC-08,When signing continues during the experiment,meaning,meaning,,,1,1
+SEC-09,A BLINCS message and a vote are different objects,meaning,meaning,,,1,1
+SIG-01,Signature fields and domains,,meaning,,,1,0
+SIG-02,Raw signature verification,meaning,meaning,,,1,0
+SIG-03,Honest signature correctness,,meaning,,,1,0
+SIG-04,The 64 WOTS-MT chain lengths,,meaning,,,1,0
+THR-01,What follows from extraction,meaning,meaning,,,0,0
+THR-02,Transfer to implementations,meaning,meaning,,,0,0
+THR-03,Conditional accounting for unauthorised delivery,meaning,meaning,,,1,1
+THR-04,Stake with recorded endorsements,meaning,meaning,,,1,1
+THR-05,The same goals for Lean and Rust,meaning,meaning,,,1,0
+THR-06,Endorsements with a submitted bitmap,meaning,meaning,,,1,1
+THR-07,Lifetime use and the cost of an overrun,meaning,meaning,,,1,1
+THR-08,One honest proof for both verifiers,meaning,meaning,,,1,0
+THR-09,Accounting for prior signing inputs,meaning,meaning,,,1,1
+THR-10,What strict extraction requires on copies,meaning,meaning,,,1,0
+THR-11,The opening for a caller’s actual decision,meaning,meaning,,,1,1
+THR-12,One recorded key across two observations,meaning,,,,1,1
+THR-13,Transferring claims between experiments,meaning,meaning,,,0,0
+TRUST-01,Extraction and machine assumptions,,,meaning,meaning,0,0
+TRUST-02,What a security experiment must model,meaning,meaning,,,1,0

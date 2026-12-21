@@ -2158,6 +2158,7 @@ fn crosslink_reject_fat_pointer_below_bootstrap_activation() {
     let bft = next_pos(pos_h, fat_ptr, &pow[1..4], &[]);
 
     let fat_pointer_to_tfc = FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key: bft.0.fat_ptr.vote_for_block_without_finalizer_public_key,
         signatures: bft
             .0
@@ -2204,6 +2205,7 @@ fn crosslink_test_pow_to_pos_link() {
     push_decided_pos(&mut tf, &bft, 0);
 
     let fat_pointer_to_tfc = FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key: bft
             .0.fat_ptr
             .vote_for_block_without_finalizer_public_key,
@@ -2582,6 +2584,7 @@ fn crosslink_pow_follows_the_heaviest_chain_until_fin_moves_to_the_decided_branc
     tf.push_instr_expect_pow_chain_length(20 + BONDED_SHIFT, 0);
 
     let fat_pointer_to_tfc = FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key: bft
             .0
             .fat_ptr
@@ -2830,6 +2833,7 @@ fn crosslink_reject_pow_block_citing_a_snapshot_off_its_own_chain() {
     tf.push_instr_expect_pos_chain_length(4, 0);
 
     let fat_pointer_to_tfc = FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key: bft
             .0
             .fat_ptr
@@ -4452,7 +4456,7 @@ fn certificate_over(template: [u8; 44], finalizer_seeds: &[&[u8]], vote_namespac
             FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(key.sign(&signed)) }
         })
         .collect();
-    FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
+    FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures, zk: None }
 }
 
 /// A fat pointer signed by these helpers verifies as the node verifies one, under the namespace it
@@ -6239,17 +6243,15 @@ fn bft_rounds_scene(tf: &mut TF, node_proposes: &[bool]) -> BftRoundsScene {
 /// As `bft_rounds_scene`, generating the same blocks up to BFT activation but loading those
 /// above the bonds only up to `last_loaded`. The rest are in `pow` for the scenario to load.
 fn bft_rounds_scene_loading_to(tf: &mut TF, node_proposes: &[bool], last_loaded: u32) -> BftRoundsScene {
-    bft_rounds_with_params(tf, node_proposes, last_loaded, &BFT_ROUNDS_PARAMETERS)
+    bft_rounds_scene_with(tf, BFT_ROUNDS_PARAMETERS, node_proposes, last_loaded)
 }
 
-fn bft_rounds_with_params(
-    tf: &mut TF,
-    node_proposes: &[bool],
-    last_loaded: u32,
-    params: &zcash_primitives::bft::ZcashCrosslinkParameters,
-) -> BftRoundsScene {
+/// As `bft_rounds_scene_loading_to`, with the same bootstrap and a configurable roster cap.
+/// All four members bond even when fewer than four seats are available.
+fn bft_rounds_scene_with(tf: &mut TF, params: zcash_primitives::bft::ZcashCrosslinkParameters, node_proposes: &[bool], last_loaded: u32) -> BftRoundsScene {
     const STAKE: u64 = 100_000_000;
-    let network = regtest_network(params);
+    assert_eq!(params.bootstrap, BFT_ROUNDS_PARAMETERS.bootstrap);
+    let network = regtest_network(&params);
     let key = TestKey::new(b"crosslink test miner");
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
@@ -6299,7 +6301,7 @@ fn bft_rounds_with_params(
     let member_pub_keys: Vec<([u8; 32], u64)> = std::iter::once((node.1 .0, node_stake))
         .chain(finalizers.iter().map(|&k| (pub_keys[usize::from(k)], STAKE)))
         .collect();
-    BftRoundsScene { finalizers, node_stake, total_stake: node_stake + 3 * STAKE, member_pub_keys, active_roster_max_n: params.active_roster_max_n, pow, gen, miner }
+    BftRoundsScene { finalizers, node_stake, total_stake: node_stake + 3 * STAKE, member_pub_keys, active_roster_max_n: params.active_roster_max_n, params, pow, gen, miner }
 }
 
 /// What `bft_rounds_scene` built.
@@ -6311,6 +6313,7 @@ struct BftRoundsScene {
     member_pub_keys: Vec<([u8; 32], u64)>,
     /// The roster cap the scene's network runs.
     active_roster_max_n: usize,
+    params: zcash_primitives::bft::ZcashCrosslinkParameters,
     /// The blocks loaded after the bonds, which include every height above the roster height.
     pow: Vec<Arc<Block>>,
     /// At the last block loaded, for scenarios that extend the chain.
@@ -6338,20 +6341,20 @@ impl BftRoundsScene {
 
     /// The BFT genesis the node decides at activation: version 2, finalizing the roster height.
     fn genesis(&self) -> TFC {
-        let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else { unreachable!() };
-        bft_proposal(&BFT_ROUNDS_PARAMETERS, 0, FatPointerToTFC::null(), 0, &self.tail_above(roster_height))
+        let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = self.params.bootstrap else { unreachable!() };
+        bft_proposal(&self.params, 0, FatPointerToTFC::null(), 0, &self.tail_above(roster_height))
     }
 
     /// The sigma blocks above `snapshot`: the headers of a TFC finalizing it.
     fn tail_above(&self, snapshot: u32) -> Vec<Arc<Block>> {
-        let sigma = BFT_ROUNDS_PARAMETERS.bc_confirmation_depth_sigma as u32;
+        let sigma = self.params.bc_confirmation_depth_sigma as u32;
         (snapshot + 1..=snapshot + sigma).map(|h| self.pow_at(h).clone()).collect()
     }
 
     /// A valid height-1 proposal, on the genesis, finalizing `snapshot`.
     fn height_1_proposal(&self, snapshot: u32) -> TFC {
         let parent = FatPointerToTFC::from_parts(self.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
-        bft_proposal(&BFT_ROUNDS_PARAMETERS, 1, parent, 0, &self.tail_above(snapshot))
+        bft_proposal(&self.params, 1, parent, 0, &self.tail_above(snapshot))
     }
 }
 
@@ -6365,7 +6368,7 @@ fn crosslink_voting_roster_frozen_while_pow_advances() {
         ..BFT_ROUNDS_PARAMETERS
     };
     let mut tf = TF::new(&params);
-    let mut scene = bft_rounds_with_params(&mut tf, &[], 111, &params);
+    let mut scene = bft_rounds_scene_with(&mut tf, params, &[], 111);
     tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
     tf.push_instr_expect_bft_step(1, 0, None, 0);
 
@@ -6487,6 +6490,395 @@ fn fresh_node_behind_its_peers_scene(lapse_millis: u64) -> Vec<u8> {
     tf.write_to_bytes()
 }
 
+/// BFT_ROUNDS_PARAMETERS with four seats, the circuit's seat count for hash-based certificates.
+const ZKP_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
+    active_roster_max_n: 4,
+    ..BFT_ROUNDS_PARAMETERS
+};
+
+/// What the peer in `zkp_sync_scene` serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZkpSync {
+    /// Every certificate with its signatures.
+    Signatures,
+    /// A proof of every certificate below the tip, then those certificates without signatures.
+    Proof,
+    /// As `Proof`, with the proof sent only after the node has met the certificates.
+    ProofLate,
+    /// As `Proof`, with one byte of the proof changed.
+    TamperedProof,
+    /// As `Proof`, with one of the leaves the proof message lists changed.
+    TamperedLeaf,
+    /// The certificates below the tip without signatures, and no proof.
+    NoProof,
+}
+
+/// A fresh node fetching decided heights whose certificates are hash-based (`zebra_state::new_network::zkp`)
+/// reaches the same decided chain from certificates with their signatures as from a proof and
+/// certificates without them.
+#[test]
+fn crosslink_zkp_fresh_node_syncs_hash_based_certificates_with_their_signatures() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::Signatures));
+}
+
+/// As crosslink_zkp_fresh_node_syncs_hash_based_certificates_with_their_signatures, with a proof
+/// standing in for every signature below the tip.
+#[test]
+fn crosslink_zkp_fresh_node_syncs_certificates_without_signatures_under_a_proof() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::Proof));
+}
+
+/// Certificates without signatures met before their proof wait, undetermined, and are taken once
+/// the proof arrives.
+#[test]
+fn crosslink_zkp_fresh_node_takes_certificates_when_their_proof_comes_later() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::ProofLate));
+}
+
+/// A changed proof is refused, so the certificates it would have covered are not taken.
+#[test]
+fn crosslink_zkp_fresh_node_refuses_a_tampered_proof() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::TamperedProof));
+}
+
+/// A proof message whose leaves are not the ones proven is refused.
+#[test]
+fn crosslink_zkp_fresh_node_refuses_a_proof_with_a_changed_leaf() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::TamperedLeaf));
+}
+
+/// Certificates without signatures and without a proof are not taken.
+#[test]
+fn crosslink_zkp_fresh_node_refuses_certificates_without_signatures_or_proof() {
+    set_test_name(function_name!());
+    test_bytes(zkp_sync_scene_bytes(ZkpSync::NoProof));
+}
+
+/// The voting roster the scene's node holds for every height: its four members by stake and then
+/// key, both descending, under the nil namespace.
+fn zkp_voting_roster(scene: &BftRoundsScene) -> zebra_state::new_network::bft::VotingRoster {
+    let mut members = scene.member_pub_keys.clone();
+    members.sort_by_key(|&(key, stake)| std::cmp::Reverse((stake, key)));
+    let mut cumulative_stake = 0;
+    let roster = members
+        .into_iter()
+        .map(|(key, stake)| {
+            let member = tenderlink::SortedRosterMember { pub_key: zcash_primitives::bft::PubKeyID(key), stake, cumulative_stake };
+            cumulative_stake += stake;
+            member
+        })
+        .collect();
+    zebra_state::new_network::bft::VotingRoster { roster, vote_namespace: VoteNamespace::NIL, strict_quorum: true }
+}
+
+/// `zkp_sync_scene` on a rayon pool of its own. Signing and proving use rayon, and the node refuses
+/// to start if rayon's global pool was built before it.
+fn zkp_sync_scene_bytes(mode: ZkpSync) -> Vec<u8> {
+    rayon::ThreadPoolBuilder::new().build().expect("a rayon pool").install(|| zkp_sync_scene(mode))
+}
+
+/// The scene of fresh_node_behind_its_peers_scene's control, with hash-based certificates made by
+/// the three synthetic finalizers and served as `mode` says.
+fn zkp_sync_scene(mode: ZkpSync) -> Vec<u8> {
+    use zebra_state::new_network::{bft_sync, zkp};
+    const DECIDED: u64 = 4;
+    const BEFORE_ACTIVATION: u32 = 100;
+    const PEER: u64 = 7;
+    let seats = ZKP_PARAMETERS.active_roster_max_n;
+    let mut tf = TF::new(&ZKP_PARAMETERS);
+    let scene = bft_rounds_scene_with(&mut tf, ZKP_PARAMETERS, &[false], BEFORE_ACTIVATION);
+    assert!(3 * (scene.total_stake - scene.node_stake) > 2 * scene.total_stake, "the synthetic finalizers decide without the node");
+
+    let voting = zkp_voting_roster(&scene);
+    let node_pub_key = scene.member_pub_keys[0].0;
+    let signers: Vec<usize> = (0..voting.roster.len()).filter(|&j| voting.roster[j].pub_key.0 != node_pub_key).collect();
+    let proving = !matches!(mode, ZkpSync::Signatures | ZkpSync::NoProof);
+    let stripped_below = if mode == ZkpSync::Signatures { 0 } else { DECIDED };
+
+    let mut prover = zkp::Prover::new(zkp::Tree::Tfc, seats);
+    let mut parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
+    let mut decided: Vec<SceneDecision> = Vec::new();
+    for height in 1..=DECIDED {
+        let snapshot = 21 + u32::try_from(height - 1).expect("a small height");
+        let block = bft_proposal(&scene.params, height as u32, parent.clone(), 0, &scene.tail_above(snapshot));
+        let template = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(height), 0, &[]).vote_for_block_without_finalizer_public_key;
+        let full = zkp::sign_certificate(template, &voting, &signers, seats);
+        if proving && height < DECIDED {
+            let started = std::time::Instant::now();
+            prover.prove(&zkp::step_witness(&full, &voting, seats).expect("a signed certificate has a witness")).expect("the step proves");
+            println!("zkp: proved BFT height {height} in {:?}", started.elapsed());
+        }
+        let sent = if height < stripped_below { full.stripped() } else { full };
+        // Stripping changes no hash: certificates commit to the bitmap and `R` alone.
+        assert_eq!(block.blake3_hash(), bft_proposal(&scene.params, height as u32, parent.stripped(), 0, &scene.tail_above(snapshot)).blake3_hash());
+        parent = sent.clone();
+        decided.push((height, block, sent));
+    }
+
+    let proof = proving.then(|| {
+        let started = std::time::Instant::now();
+        let mut packet = prover.proof_packet().expect("the proof compresses");
+        println!("zkp: compressed in {:?}; proof message {} bytes", started.elapsed(), packet.len());
+        // Type, tree, leaf count, seats, then the proof's length.
+        let proof_len = u32::from_le_bytes(packet[12..16].try_into().unwrap()) as usize;
+        match mode {
+            ZkpSync::TamperedProof => packet[16 + proof_len / 2] ^= 0x10,
+            ZkpSync::TamperedLeaf => {
+                let last_leaf = packet.len() - 32;
+                packet[last_leaf] ^= 1;
+            }
+            _ => {}
+        }
+        packet
+    });
+
+    tf.push_instr_advance_time(1, 0);
+    if let (Some(proof), false) = (&proof, mode == ZkpSync::ProofLate) {
+        tf.push_instr_recv_stp_packet(proof, PEER, 0);
+    }
+    tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(DECIDED + 1), PEER, 0);
+    let answer = bft_sync::bft_decisions_packet(decided.iter().map(|(height, block, fat_ptr)| (*height, block, fat_ptr)));
+    println!("zkp: {mode:?}: decisions message {} bytes", answer.len());
+    tf.push_instr_recv_stp_packet(&answer, PEER, 0);
+    tf.push_instr_expect_pos_chain_length(0, 0);
+    tf.push_instr_advance_time(1_000, 0);
+    for block in scene.pow.iter().filter(|block| block.coinbase_height().is_some_and(|h| h.0 > BEFORE_ACTIVATION)) {
+        tf.push_instr_load_pow(block, 0);
+    }
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if mode == ZkpSync::ProofLate {
+        // Held, not refused: the proof then lets every height through.
+        tf.push_instr_expect_pos_chain_length(1, 0);
+        tf.push_instr_recv_stp_packet(proof.as_ref().unwrap(), PEER, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    }
+    if matches!(mode, ZkpSync::Signatures | ZkpSync::Proof | ZkpSync::ProofLate) {
+        tf.push_instr_expect_pos_chain_length(DECIDED as usize + 1, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_step(DECIDED + 1, 0, None, 0);
+    } else {
+        // The genesis alone: the first fetched height has no certificate this node can take.
+        tf.push_instr_expect_pos_chain_length(1, 0);
+    }
+
+    tf.write_to_bytes()
+}
+
+/// What the peer in `zkp_epoch_scene` serves: every certificate with an Epoch aggregate proof in
+/// place of its signatures, with at most one defect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EpochSync {
+    Aggregate,
+    /// Height 1's aggregate with one byte changed.
+    ProofByte,
+    /// Height 1 carrying a valid aggregate of the same block's certificate at height 2.
+    OtherHeight,
+    /// Height 1's `r_b` changed.
+    RootB,
+    /// Height 1's bitmap changed to another minimal quorum.
+    Bitmap,
+    /// Height 1 proven against a roster with the node's stake changed.
+    RosterStake,
+    /// Height 1 proven against a roster with the node's BLINCS key changed.
+    RosterKey,
+    /// Height 1's certificate with both its signatures and an aggregate.
+    Both,
+    /// Valid aggregates, and a node whose circuit file is missing.
+    CircuitAbsent,
+}
+
+/// A fresh node fetching decided heights whose certificates carry an Epoch aggregate proof of
+/// their BLINCS signatures in place of signatures reaches the same decided chain and tenderlink
+/// height as crosslink_zkp_fresh_node_syncs_hash_based_certificates_with_their_signatures.
+#[test]
+fn crosslink_zkp_fresh_node_syncs_certificates_under_epoch_aggregates() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::Aggregate));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_a_changed_proof_byte() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::ProofByte));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_another_heights_aggregate() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::OtherHeight));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_a_changed_blincs_root() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::RootB));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_a_changed_bitmap() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::Bitmap));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_an_aggregate_over_another_stake() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::RosterStake));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_an_aggregate_over_another_key() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::RosterKey));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_signatures_and_aggregate_together() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::Both));
+}
+
+#[test]
+fn crosslink_zkp_epoch_refuses_aggregates_without_the_circuit_file() {
+    set_test_name(function_name!());
+    test_bytes(zkp_epoch_scene_bytes(EpochSync::CircuitAbsent));
+}
+
+/// The exported Epoch quorum circuit: the path `CROSSLINK_ZKP_EPOCH_CIRCUIT` names, else the one
+/// `crosslink_zkp_epoch/export.sh` writes. Panics when there is none.
+fn epoch_circuit_path() -> String {
+    use zebra_state::new_network::zkp;
+    let path = std::env::var(zkp::EPOCH_CIRCUIT_VAR)
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../crosslink_zkp_epoch/circuits/quorum.iwk").to_string());
+    assert!(
+        std::path::Path::new(&path).is_file(),
+        "no Epoch circuit at {path}: run crosslink_zkp_epoch/export.sh (crosslink_zkp/EPOCH_PORT.md, Setup) or set {}",
+        zkp::EPOCH_CIRCUIT_VAR
+    );
+    path
+}
+
+/// `zkp_epoch_scene` on a rayon pool of its own, with the node's circuit file set as `mode` says.
+fn zkp_epoch_scene_bytes(mode: EpochSync) -> Vec<u8> {
+    use zebra_state::new_network::zkp;
+    let path = epoch_circuit_path();
+    let node_path = if mode == EpochSync::CircuitAbsent { format!("{path}.absent") } else { path.clone() };
+    std::env::set_var(zkp::EPOCH_CIRCUIT_VAR, node_path);
+    // Loading the circuit uses rayon too.
+    rayon::ThreadPoolBuilder::new().build().expect("a rayon pool").install(|| {
+        let started = std::time::Instant::now();
+        let circuit = zkp::epoch::Circuit::quorum(&path).expect("the Epoch circuit loads");
+        println!("zkp: loaded the Epoch circuit in {:?}", started.elapsed());
+        zkp_epoch_scene(mode, &circuit)
+    })
+}
+
+/// zkp_sync_scene's scene, every certificate served with an Epoch aggregate in place of its
+/// signatures, with the defect `mode` names.
+fn zkp_epoch_scene(mode: EpochSync, circuit: &zebra_state::new_network::zkp::epoch::Circuit) -> Vec<u8> {
+    use zebra_state::new_network::{bft_sync, zkp};
+    const DECIDED: u64 = 4;
+    const BEFORE_ACTIVATION: u32 = 100;
+    const PEER: u64 = 7;
+    let seats = ZKP_PARAMETERS.active_roster_max_n;
+    let mut tf = TF::new(&ZKP_PARAMETERS);
+    let scene = bft_rounds_scene_with(&mut tf, ZKP_PARAMETERS, &[false], BEFORE_ACTIVATION);
+
+    let voting = zkp_voting_roster(&scene);
+    let node_pub_key = scene.member_pub_keys[0].0;
+    let node_seat = voting.roster.iter().position(|m| m.pub_key.0 == node_pub_key).expect("the node is a member");
+    let signers: Vec<usize> = (0..voting.roster.len()).filter(|&j| j != node_seat).collect();
+
+    let mut parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, &[]);
+    let mut decided: Vec<SceneDecision> = Vec::new();
+    for height in 1..=DECIDED {
+        let snapshot = 21 + u32::try_from(height - 1).expect("a small height");
+        let block = bft_proposal(&scene.params, height as u32, parent.clone(), 0, &scene.tail_above(snapshot));
+        let template = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(height), 0, &[]).vote_for_block_without_finalizer_public_key;
+        let full = zkp::sign_certificate(template, &voting, &signers, seats);
+        let mut roster = zkp::epoch_roster(&voting).expect("four seats");
+        if height == 1 {
+            match mode {
+                EpochSync::RosterStake => {
+                    // Lowering a non-signer's stake keeps the quorum the prover checks.
+                    assert!(roster[node_seat].stake > 1);
+                    roster[node_seat].stake -= 1;
+                }
+                EpochSync::RosterKey => roster[node_seat].pk[47] ^= 1,
+                _ => {}
+            }
+        }
+        let started = std::time::Instant::now();
+        let mut sent = zkp::aggregate_certificate_under(circuit, &full, &voting, &roster).expect("the aggregate proves");
+        let zk = sent.zk.as_ref().unwrap();
+        println!(
+            "zkp: aggregated BFT height {height} in {:?}: aggregate {} bytes; certificate {} bytes with signatures, {} with the aggregate",
+            started.elapsed(),
+            zk.aggregate.as_ref().unwrap().len(),
+            full.to_bytes().len(),
+            sent.to_bytes().len(),
+        );
+        let zk = sent.zk.as_mut().unwrap();
+        match (mode, height) {
+            (EpochSync::ProofByte, 1) => {
+                let proof = zk.aggregate.as_mut().unwrap();
+                let i = proof.len() / 2;
+                proof[i] ^= 0x10;
+            }
+            (EpochSync::OtherHeight, 1) => {
+                // A valid aggregate of the same block's certificate at height 2.
+                let mut other = template;
+                other[32..40].copy_from_slice(&2u64.to_le_bytes());
+                let signed = zkp::sign_certificate(other, &voting, &signers, seats);
+                let proven = zkp::aggregate_certificate(circuit, &signed, &voting).expect("the aggregate proves");
+                zk.aggregate = proven.zk.unwrap().aggregate;
+            }
+            (EpochSync::RootB, 1) => zk.r_b[0] ^= 1,
+            (EpochSync::Bitmap, 1) => {
+                let other = (1..1u16 << seats)
+                    .find(|&b| b != zk.bitmap && zkp::quorum(b, &voting).is_some())
+                    .expect("another minimal quorum in this scene");
+                zk.bitmap = other;
+            }
+            (EpochSync::Both, 1) => zk.entries = full.zk.as_ref().unwrap().entries.clone(),
+            _ => {}
+        }
+        parent = sent.clone();
+        decided.push((height, block, sent));
+    }
+
+    tf.push_instr_advance_time(1, 0);
+    tf.push_instr_recv_stp_packet(&bft_sync::bft_status_packet(DECIDED + 1), PEER, 0);
+    let answer = bft_sync::bft_decisions_packet(decided.iter().map(|(height, block, fat_ptr)| (*height, block, fat_ptr)));
+    println!("zkp: {mode:?}: decisions message {} bytes", answer.len());
+    // A certificate with both signatures and an aggregate does not parse, so the node drops the
+    // peer that sent it.
+    tf.push_instr_recv_stp_packet(&answer, PEER, if mode == EpochSync::Both { SHOULD_FAIL } else { 0 });
+    tf.push_instr_expect_pos_chain_length(0, 0);
+    tf.push_instr_advance_time(1_000, 0);
+    for block in scene.pow.iter().filter(|block| block.coinbase_height().is_some_and(|h| h.0 > BEFORE_ACTIVATION)) {
+        tf.push_instr_load_pow(block, 0);
+    }
+
+    tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+    if mode == EpochSync::Aggregate {
+        tf.push_instr_expect_pos_chain_length(DECIDED as usize + 1, 0);
+        tf.push_instr_advance_time(BFT_TICK_MILLIS, 0);
+        tf.push_instr_expect_bft_step(DECIDED + 1, 0, None, 0);
+    } else {
+        // The genesis alone: height 1's certificate is refused.
+        tf.push_instr_expect_pos_chain_length(1, 0);
+    }
+
+    tf.write_to_bytes()
+}
+
 /// A decided BFT height as a scene builds it: the height, the block and its certificate.
 type SceneDecision = (u64, TFC, FatPointerToTFC);
 
@@ -6509,7 +6901,7 @@ fn bft_rounds_decisions(scene: &BftRoundsScene, first_snapshot: u32, n: u64) -> 
     let mut decided = Vec::new();
     for height in 1..=n {
         let snapshot = first_snapshot + u32::try_from(height - 1).expect("a small height");
-        let block = bft_proposal(&BFT_ROUNDS_PARAMETERS, height as u32, parent.clone(), 0, &scene.tail_above(snapshot));
+        let block = bft_proposal(&scene.params, height as u32, parent.clone(), 0, &scene.tail_above(snapshot));
         let fat_ptr = scene_certificate(scene, &block, height);
         parent = fat_ptr.clone();
         decided.push((height, block, fat_ptr));

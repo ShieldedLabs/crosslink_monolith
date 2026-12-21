@@ -1,0 +1,273 @@
+Admission checked 21 declarations
+ApplicationHash checked 32 declarations
+ApplicationTrace checked 67 declarations
+Blake3 checked 61 declarations
+Blake3Agreement checked 62 declarations
+Blake3Application checked 37 declarations
+Blake3Chunk checked 87 declarations
+CompactAgreement checked 26 declarations
+CompactCaller checked 44 declarations
+CompactDriver checked 27 declarations
+CompactFrame checked 14 declarations
+CompactKernels checked 55 declarations
+CompactLengths checked 65 declarations
+CompactPortable checked 50 declarations
+CompactReference checked 60 declarations
+CompactRoot checked 35 declarations
+Compression checked 241 declarations
+DisclosedVote checked 35 declarations
+FatPointer checked 121 declarations
+FlatApplication checked 53 declarations
+FlatAuthority checked 29 declarations
+FlatBitmap checked 20 declarations
+FlatContract checked 88 declarations
+FlatEndorsement checked 57 declarations
+FlatExecution checked 40 declarations
+FlatExistence checked 54 declarations
+FlatGames checked 155 declarations
+FlatGoals checked 43 declarations
+FlatMasks checked 17 declarations
+FlatPayload checked 27 declarations
+FlatProtocol checked 530 declarations
+FlatPublic checked 51 declarations
+FlatPublicView checked 37 declarations
+FlatRefinement checked 60 declarations
+FlatRelay checked 25 declarations
+FlatRoster checked 101 declarations
+FlatRosterComparison checked 26 declarations
+FlatStatement checked 116 declarations
+FlatTrace checked 17 declarations
+FlatWitness checked 20 declarations
+HashTranscript checked 141 declarations
+Pilot checked 95 declarations
+Pilot.Header checked 37 declarations
+Pilot.Read checked 74 declarations
+Pilot.Rows checked 63 declarations
+Pilot.Tally checked 27 declarations
+PilotBridge checked 60 declarations
+PilotDecoded checked 12 declarations
+RosterCommitment checked 44 declarations
+RosterConformance checked 61 declarations
+RosterEncoding checked 35 declarations
+RosterReference checked 26 declarations
+RosterSpec checked 23 declarations
+RustRoster checked 109 declarations
+SignatureChains checked 97 declarations
+SignatureCorrectness checked 20 declarations
+SignatureEncoding checked 73 declarations
+SignatureLayout checked 214 declarations
+SignatureSigning checked 35 declarations
+SignatureSpec checked 101 declarations
+SignatureTrace checked 85 declarations
+SignatureTree checked 56 declarations
+SignedQuorum checked 20 declarations
+Unrank checked 59 declarations
+WideChecks checked 11 declarations
+WitnessEncoding checked 62 declarations
+Wots checked 55 declarations
+Compact.unframe_iff (p data : FlatSpec.Bytes) : unframe p = some data ↔ ∃ b, p = FlatProtocol.encode b ∧ data = ↑b.snd
+Compact.after_iff (st : FlatSpec.Bytes) (b : FlatProtocol.Body)
+  (size : List.length (FlatProtocol.encode b) ≤ FlatProtocol.cap) :
+  afterFrame st ↑b.snd = true ↔ ∃ s, st = s.encode ∧ FlatContract.Eligible s ∧ FlatProtocol.checks s b
+Compact.verify_iff (emit : FlatProtocol.Emit) (c : FlatContract.Config) (req : FlatContract.Request) :
+  verify c req = true ↔ FlatContract.Accepts (FlatProtocol.system emit) c req
+Compact.reference_refines (n : ℕ) : FlatContract.Refines FlatProtocol.candidate n reference
+Compact.Portable.word (b : Aeneas.Std.Slice Aeneas.Std.U8) (i : Aeneas.Std.Usize) (ok : ↑i + 4 ≤ (↑b).length) :
+  Aeneas.Std.WP.spec (RustRoster.u32_at b i) fun x => ↑x = RosterSpec.read (RustPilot.bytes b) (↑i) 4
+Compact.Portable.supported (v f : Aeneas.Std.Usize) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.supported v f p) fun b => b = configOK (config v f p)
+Compact.Portable.payload (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.payload p) fun d => Option.map RustPilot.bytes d = unframe (RustPilot.bytes p)
+Compact.Portable.compare_root (s : Aeneas.Std.Slice Aeneas.Std.U8) (r : Root) (n : (↑s).length = 238) :
+  Aeneas.Std.WP.spec (RustRoster.matches_root s r) fun b => b = true ↔ List.drop 206 (RustPilot.bytes s) = rootBytes r
+structure Compact.Portable.Input : Type
+number of parameters: 0
+fields:
+  Compact.Portable.Input.st : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.Input.rows : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.Input.hints : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.Input.tail : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.Input.s : FlatSpec.Statement
+  Compact.Portable.Input.r : FlatSpec.Roster self.s
+  Compact.Portable.Input.statement : RustPilot.bytes self.st = self.s.encode
+  Compact.Portable.Input.roster : RustPilot.bytes self.rows = FlatSpec.rosterBytes self.r
+  Compact.Portable.Input.admissible : FlatSpec.Admissible self.s self.r
+  Compact.Portable.Input.count : (RustPilot.bytes self.hints).length = 80 * self.s.signers.card
+  Compact.Portable.Input.size : (RustPilot.bytes self.rows ++ RustPilot.bytes self.hints ++
+            RustPilot.bytes self.tail).length +
+        12 ≤
+      FlatProtocol.cap
+constructor:
+  Compact.Portable.Input.mk (st rows hints tail : Aeneas.Std.Slice Aeneas.Std.U8) (s : FlatSpec.Statement)
+    (r : FlatSpec.Roster s) (statement : RustPilot.bytes st = s.encode)
+    (roster : RustPilot.bytes rows = FlatSpec.rosterBytes r) (admissible : FlatSpec.Admissible s r)
+    (count : (RustPilot.bytes hints).length = 80 * s.signers.card)
+    (size : (RustPilot.bytes rows ++ RustPilot.bytes hints ++ RustPilot.bytes tail).length + 12 ≤ FlatProtocol.cap) :
+    Input
+structure Compact.Portable.Laws {K T : Type} (k : RustRoster.Kernel K T) (rel : T → List FlatProtocol.Event → Prop) :
+  Prop
+number of parameters: 4
+fields:
+  Compact.Portable.Laws.digest : ∀ (i : Input),
+      Aeneas.Std.WP.spec (k.root i.rows) fun d => rootBytes d = ↑(FlatSpec.rosterDigest i.r)
+  Compact.Portable.Laws.reader : ∀ (i : Input),
+      FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+        Aeneas.Std.WP.spec (k.read i.st i.rows i.hints i.tail) fun out => Reads rel out i.events
+  Compact.Portable.Laws.algebra : ∀ (i : Input),
+      FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+        ∀ (t : T) (es : List FlatProtocol.Event),
+          i.events = some es →
+            rel t es →
+              Aeneas.Std.WP.spec (k.equations i.st i.rows i.hints t) fun b =>
+                b = equations i.s i.r (RustPilot.bytes i.hints) es
+constructor:
+  Compact.Portable.Laws.mk {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+    (digest : ∀ (i : Input), Aeneas.Std.WP.spec (k.root i.rows) fun d => rootBytes d = ↑(FlatSpec.rosterDigest i.r))
+    (reader :
+      ∀ (i : Input),
+        FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+          Aeneas.Std.WP.spec (k.read i.st i.rows i.hints i.tail) fun out => Reads rel out i.events)
+    (algebra :
+      ∀ (i : Input),
+        FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+          ∀ (t : T) (es : List FlatProtocol.Event),
+            i.events = some es →
+              rel t es →
+                Aeneas.Std.WP.spec (k.equations i.st i.rows i.hints t) fun b =>
+                  b = equations i.s i.r (RustPilot.bytes i.hints) es) :
+    Laws k rel
+Compact.Portable.lean_laws : Laws leanKernel Eq
+Compact.Portable.complete_spec {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  (laws : Laws k rel) (i : Input) :
+  Aeneas.Std.WP.spec (complete k i.st i.rows i.hints i.tail) fun b =>
+    b = finish (RustPilot.bytes i.st) (RustPilot.bytes i.rows) (RustPilot.bytes i.hints) (RustPilot.bytes i.tail)
+Compact.Portable.driver {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  (laws : Laws k rel) (v f : Aeneas.Std.Usize) (params st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.verify k v f params st proof) fun b =>
+    b = verify (config v f params) { statement := RustPilot.bytes st, proof := RustPilot.bytes proof }
+Compact.Portable.lengths_reject {K T : Type} (backend : RustRoster.Kernel K T) (v f : Aeneas.Std.Usize)
+  (params st proof : Aeneas.Std.Slice Aeneas.Std.U8)
+  (bad : (↑st).length ≠ 238 ∨ FlatProtocol.cap < (↑proof).length ∨ (↑proof).length < 12) :
+  RustRoster.verify backend v f params st proof = Aeneas.Std.Result.ok false
+Compact.Portable.reference_kernel (v f : Aeneas.Std.Usize) (params st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.verify leanKernel v f params st proof) fun b =>
+    b = true ↔
+      FlatContract.Accepts FlatProtocol.candidate (config v f params)
+        { statement := RustPilot.bytes st, proof := RustPilot.bytes proof }
+Compact.Portable.agreement {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  (laws : Laws k rel) (c : FlatContract.Config) (r : FlatContract.Request) : run k c r = reference c r
+Compact.Portable.portable_refines {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  (laws : Laws k rel) (n : ℕ) : FlatContract.Refines FlatProtocol.candidate n (run k)
+Compact.Portable.mixed_refines : FlatContract.Refines FlatProtocol.candidate FlatContract.slice64 (run leanKernel)
+Compact.Portable.mixed_agreement (c : FlatContract.Config) (r : FlatContract.Request) :
+  run leanKernel c r = reference c r
+Compact.Portable.Gate.instrumentation {K T : Type} (k : RustRoster.Kernel K T) (v f : Aeneas.Std.Usize)
+  (params st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+  RustRoster.verify k v f params st proof =
+    if (Gate.evaluate (↑st).length (↑proof).length Gate.program).1 = true then Gate.passed k v f params st proof
+    else Aeneas.Std.Result.ok false
+Compact.Portable.Gate.reject (later : FlatContract.Config → FlatContract.Request → FlatContract.Resources) :
+  FlatContract.RejectsEarly FlatProtocol.candidate FlatContract.slice64 16 5 (Gate.cost later)
+Compact.Portable.Gate.goals {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  (laws : Laws k rel) (later : FlatContract.Config → FlatContract.Request → FlatContract.Resources) :
+  FlatContract.VerifierGoals FlatProtocol.candidate reference (run k) (Gate.cost later) 16 5
+'Compact.reference_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.mixed_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Gate.goals' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Wide.marker_bytes : FlatProtocol.marker = [67, 70, 80, 5, 1, 1, 0, 0]
+Compact.Wide.roster_row (m : FlatSpec.Member) : ↑(FlatSpec.memberWire m) = ↑m.key ++ FlatSpec.littleEndian 8 ↑m.stake
+Compact.Wide.sums {s : FlatSpec.Statement} {r : FlatSpec.Roster s} (h : FlatSpec.Admissible s r) :
+  FlatSpec.signedStake r ≤ FlatSpec.totalStake r ∧
+    FlatSpec.totalStake r < 2 ^ 74 ∧
+      2 * FlatSpec.totalStake r < 2 ^ 76 ∧ 3 * FlatSpec.signedStake r < 2 ^ 76 ∧ 3 * FlatSpec.signedStake r < 2 ^ 128
+Compact.Wide.region (n k : ℕ) (lo : 1 ≤ k) (hi : k ≤ n) (cap : n ≤ 1024) :
+  136 ≤ 56 * n + 80 * k ∧ 56 * n + 80 * k ≤ 139264 ∧ 12 + 56 * n + 80 * k < 1048576
+Compact.Wide.estimate_full :
+  FlatProtocol.estimate 1024 1024 = 537212 ∧ FlatProtocol.estimate 1024 1024 ≤ FlatProtocol.cap
+Compact.Wide.explicit_rosters (n children : ℕ) (len : n ≤ 1024) (arity : children ≤ 8) :
+  (children - 1) * (56 * n) ≤ 401408
+RustPilot.stake_spec (p : Aeneas.Std.Slice Aeneas.Std.U8) (i : Aeneas.Std.Usize) (hi : ↑i < 1024)
+  (hp : 56 * ↑i + 56 ≤ (↑p).length) :
+  Aeneas.Std.WP.spec (RustRoster.stake p i) fun r => ↑r = Pilot.stake (RustPilot.bytes p) ↑i
+RustPilot.tally_spec (s p : Aeneas.Std.Slice Aeneas.Std.U8) (n : Aeneas.Std.Usize) (hs : (↑s).length = 238)
+  (hn : ↑n ≤ 1024) (hp : 56 * ↑n ≤ (↑p).length) :
+  Aeneas.Std.WP.spec (RustRoster.tally s p n)
+    (Aeneas.Std.WP.uncurry' fun x =>
+      Aeneas.Std.WP.uncurry' fun y z =>
+        ↑x = Pilot.total (RustPilot.bytes p) ↑n ∧
+          ↑y = Pilot.signed (RustPilot.bytes s) (RustPilot.bytes p) ↑n ∧ ↑z = Pilot.count (RustPilot.bytes s) ↑n)
+Admission.admit_typed (s p : List UInt8) (hs : s.length ≤ Aeneas.Std.Usize.max) (hp : p.length ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustRoster.admit (RustPilot.asSlice s hs) (RustPilot.asSlice p hp)) fun out =>
+    (out = none ↔ ¬∃ used, RosterSpec.Admits s p used) ∧
+      ∀ (rows hints body : FlatSpec.Bytes),
+        RustPilot.readParts out = some (rows, hints, body) ↔
+          ∃ st r,
+            s = st.encode ∧
+              rows = FlatSpec.rosterBytes r ∧
+                FlatSpec.Admissible st r ∧
+                  List.length hints = 80 * st.signers.card ∧ p = rows ++ hints ++ body ∧ p.length ≤ 1048576
+FlatSpec.Disclosed.check_iff (st data : FlatSpec.Bytes) :
+  FlatSpec.Disclosed.check st data = true ↔
+    ∃ t w, st = t.encode ∧ data = (FlatSpec.Disclosed.batch t).encode w ∧ FlatSpec.ValidFatPointer t w
+FlatSpec.Disclosed.unique_iff (st data : FlatSpec.Bytes) :
+  FlatSpec.Disclosed.check st data = true ↔
+    ∃! x,
+      st = x.fst.encode ∧ data = (FlatSpec.Disclosed.batch x.fst).encode x.snd ∧ FlatSpec.ValidFatPointer x.fst x.snd
+FlatSpec.Disclosed.batch_length (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (ok : FlatSpec.ValidFatPointer s w) :
+  List.length ((FlatSpec.Disclosed.batch s).encode w) = 214 + 65 * ↑s.seats + 6664 * s.signers.card
+FlatSpec.Disclosed.batch_max (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (ok : FlatSpec.ValidFatPointer s w) :
+  List.length ((FlatSpec.Disclosed.batch s).encode w) ≤ 6890710
+FlatSpec.Disclosed.full_nonempty :
+  ∃ st data, List.length st = 238 ∧ List.length data = 6890710 ∧ FlatSpec.Disclosed.check st data = true
+Blake3Agreement.gates (b : FatPointer.Blake3.Block) (cs : List FatPointer.Blake3.Word)
+  (out : FatPointer.Blake3.Digest) :
+  (cs.length = 336 ∧ ∀ w ∈ FatPointer.Blake3.wires b cs out, w.holds) ↔
+    cs = FatPointer.Blake3.carries b ∧
+      out = Blake3Chunk.compress b.key b.message b.control[0] b.control[1] b.control[2] b.control[3]
+Blake3Agreement.indexed_stream (cv : FatPointer.Blake3.Digest) (mode : FatPointer.Blake3.Word) (first : Bool)
+  (bs : List UInt8) (counter : ℕ) :
+  Blake3Agreement.indexed cv mode first bs counter = Blake3Chunk.stream cv mode first bs counter
+Blake3Application.flat (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (rs : List HashTranscript.Row) :
+  (FlatTrace.program s w).Checks rs true ↔
+    rs = List.map HashTranscript.Call.fill (Blake3Application.run (FlatTrace.program s w)).1 ∧
+      FlatSpec.ValidFatPointer s w
+SignatureTrace.cost (id : SignatureSpec.Bytes 32) (key : SignatureSpec.Bytes 48) (sig : SignatureSpec.Signature) :
+  (SignatureTrace.program id key sig).cost = 561
+FlatTrace.unique_iff (s : FlatSpec.Statement) (w : FlatSpec.Witness s) :
+  (∃! rs, (FlatTrace.program s w).Checks rs true) ↔ FlatSpec.ValidFatPointer s w
+Compact.Portable.CallerCheck.compare (a b : Aeneas.Std.Slice Aeneas.Std.U8) (pin : Bool) :
+  Aeneas.Std.WP.spec (RustRoster.matches_expected a pin b) fun yes =>
+    yes = true ↔ CallerCheck.Pinned (RustPilot.bytes a) pin (RustPilot.bytes b)
+Compact.Portable.CallerCheck.fields_iff (a s : FlatSpec.Statement) (pin : Bool) :
+  CallerCheck.Pinned a.encode pin s.encode ↔ (CallerCheck.view a pin).Matches s
+Compact.Portable.CallerCheck.verify_for {K T : Type} {k : RustRoster.Kernel K T}
+  {rel : T → List FlatProtocol.Event → Prop} (laws : Laws k rel) (v f : Aeneas.Std.Usize)
+  (params a : Aeneas.Std.Slice Aeneas.Std.U8) (pin : Bool) (st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.verify_for k v f params a pin st proof) fun yes =>
+    yes = true ↔
+      CallerCheck.Intended (RustPilot.bytes a) pin (config v f params)
+        { statement := RustPilot.bytes st, proof := RustPilot.bytes proof }
+Compact.Portable.CallerCheck.mixed (v f : Aeneas.Std.Usize) (params a : Aeneas.Std.Slice Aeneas.Std.U8) (pin : Bool)
+  (st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.verify_for leanKernel v f params a pin st proof) fun yes =>
+    yes = true ↔
+      CallerCheck.Intended (RustPilot.bytes a) pin (config v f params)
+        { statement := RustPilot.bytes st, proof := RustPilot.bytes proof }
+FlatProtocol.pinned_admission {ctx : FlatContract.Caller} {c : FlatContract.Config} {r : FlatContract.Request}
+  (ok : FlatProtocol.Delivered ctx c r) :
+  ∃ s,
+    r.statement = s.encode ∧
+      ctx.Matches s ∧
+        FlatContract.Eligible s ∧
+          ∃! rows,
+            List.take (56 * ↑s.seats) (List.drop 12 r.proof) = FlatSpec.rosterBytes rows ∧
+              FlatSpec.rosterDigest rows = ctx.rosterRoot ∧ FlatSpec.Admissible s rows
+FlatProtocol.candidate_perfect_iff :
+  FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0 ↔
+    ∀ (s : FlatSpec.Statement) (w : FlatSpec.Witness s),
+      FlatSpec.ValidFatPointer s w →
+        ∃ b,
+          FlatProtocol.make FlatProtocol.Honest.emit FlatProtocol.cfg s w = some b ∧
+            12 + ↑b.fst ≤ FlatProtocol.cap ∧ FlatProtocol.checks s b
+'Compact.Portable.CallerCheck.mixed' depends on axioms: [propext, Classical.choice, Quot.sound]
+'FlatTrace.unique_iff' depends on axioms: [propext, Classical.choice, Quot.sound]

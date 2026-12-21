@@ -30,6 +30,7 @@ fn reserves_header_and_transaction_count_bytes() {
 
     // Each signature adds a 32-byte key and a 64-byte signature.
     let signed = FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key: [0; 44],
         signatures: vec![
             FatPointerSignature {

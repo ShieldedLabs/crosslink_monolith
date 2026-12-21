@@ -1,0 +1,23 @@
+kind=3 children=0 cycles=2151141 committed=72810496 bytes=328072 prove_s=2.5927 verify_ms=14.351
+kind=3 children=0 cycles=2151126 committed=72810496 bytes=325864 prove_s=2.6393 verify_ms=18.078
+kind=3 children=0 cycles=2151159 committed=72810496 bytes=326824 prove_s=2.6166 verify_ms=16.392
+kind=3 children=0 cycles=2151199 committed=72810496 bytes=327848 prove_s=2.5481 verify_ms=16.556
+kind=3 children=4 cycles=918698 committed=32833536 bytes=351216 prove_s=1.1698 verify_ms=22.147
+kind=3 children=0 cycles=2151165 committed=72810496 bytes=327272 prove_s=2.4868 verify_ms=17.846
+kind=3 children=0 cycles=2151180 committed=72810496 bytes=327816 prove_s=2.5157 verify_ms=14.985
+kind=3 children=0 cycles=2151113 committed=72810496 bytes=327496 prove_s=2.4792 verify_ms=17.659
+kind=3 children=0 cycles=2151169 committed=72810496 bytes=326792 prove_s=2.4972 verify_ms=14.679
+kind=3 children=4 cycles=918652 committed=32833536 bytes=352240 prove_s=1.0932 verify_ms=21.438
+kind=3 children=0 cycles=2151143 committed=72810496 bytes=328360 prove_s=2.4909 verify_ms=18.842
+kind=3 children=0 cycles=2151146 committed=72810496 bytes=328008 prove_s=2.5200 verify_ms=16.494
+kind=3 children=0 cycles=2151161 committed=72810496 bytes=328424 prove_s=2.5584 verify_ms=17.868
+kind=3 children=0 cycles=2151164 committed=72810496 bytes=328776 prove_s=2.4849 verify_ms=17.617
+kind=3 children=4 cycles=918362 committed=32833536 bytes=352112 prove_s=1.1370 verify_ms=26.302
+kind=3 children=0 cycles=2151194 committed=72810496 bytes=327976 prove_s=2.5028 verify_ms=18.125
+kind=3 children=0 cycles=2151166 committed=72810496 bytes=326408 prove_s=2.5908 verify_ms=15.623
+kind=3 children=0 cycles=2151205 committed=72810496 bytes=326888 prove_s=2.4879 verify_ms=16.392
+kind=3 children=0 cycles=2151197 committed=72810496 bytes=326984 prove_s=2.5733 verify_ms=17.983
+kind=3 children=4 cycles=918722 committed=32833536 bytes=350296 prove_s=1.0950 verify_ms=21.657
+kind=3 children=4 cycles=958984 committed=32997376 bytes=351488 prove_s=1.0642 verify_ms=19.806
+votes=1024 leaf=64 fan=4 bytes=351488 elapsed_s=46.6888 cold_s=47.0729 verify_ms=18.155
+Maximum resident set size (kbytes): 4148688

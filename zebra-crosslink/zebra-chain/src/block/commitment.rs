@@ -414,14 +414,26 @@ pub fn fat_pointer_signers_digest(signers: &[block::PubKeyID]) -> [u8; 32] {
     state.finalize().as_bytes().try_into().expect("32 byte array")
 }
 
-/// `S`: BLAKE2b-256 of the 64-byte signatures alone, in pointer order. `K` fixes their count.
+/// `S` hashes the 64-byte Ed25519 signatures in pointer order. `K` fixes their count.
+///
+/// A hash-based certificate has no explicit public keys, so `K` hashes an empty signer list.
+/// Its `S` binds the form tag, signer bitmap and both seat roots. The signatures and aggregate
+/// proof can be stripped without changing the commitment.
 pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let mut state = blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrSig")
         .to_state();
-    for signature in &fat_pointer.signatures {
-        state.update(&signature.vote_signature);
+    if fat_pointer.zk.is_some() {
+        let mut bytes = Vec::new();
+        fat_pointer
+            .write_committed(&mut bytes)
+            .expect("serialization into a vec can't fail");
+        state.update(&bytes[BFT_INFO_SIZE..]);
+    } else {
+        for signature in &fat_pointer.signatures {
+            state.update(&signature.vote_signature);
+        }
     }
     state.finalize().as_bytes().try_into().expect("32 byte array")
 }

@@ -1,0 +1,77 @@
+module
+public import Pilot
+/-!
+# Checking an alternative evaluation of the roster reader
+
+The array stores a single snapshot of the model's input bytes. This is
+a test adapter only. It is eager and has no production resource claim.
+Both complete Aeneas results are equal to the generated model, including
+every failure and all regions, with no input-validity hypothesis.
+-/
+
+@[expose] public section
+open Aeneas Aeneas.Std Result ControlFlow Error
+set_option maxHeartbeats 1000000
+set_option maxRecDepth 2048
+namespace LookupView
+
+structure Input where
+  slice : Slice U8
+  read : Usize → Result U8
+
+def original (s : Slice U8) : Input := ⟨s, s.index_usize⟩
+
+@[noinline] def readAt (a : Array U8) (i : Usize) : Result U8 :=
+  match a[i.val]? with
+  | none => fail .arrayOutOfBounds
+  | some x => ok x
+
+@[noinline] def cached (s : Slice U8) : Input :=
+  ⟨s, readAt s.val.toArray⟩
+
+theorem cached_eq (s : Slice U8) : cached s = original s := by
+  unfold cached original
+  congr 1
+  funext i
+  simp only [readAt, List.getElem?_toArray, Slice.index_usize, Slice.getElem?_Usize_eq]
+  cases s.val[i.val]? <;> rfl
+
+-- Lift RustRoster here.
+
+theorem prefix_eq (s p : Slice U8) :
+    prefix_len (cached s) (cached p) = RustRoster.prefix_len s p := by
+  rw [cached_eq, cached_eq]
+  with_unfolding_all rfl
+
+theorem admission_eq (s p : Slice U8) :
+    admit (cached s) (cached p) = RustRoster.admit s p := by
+  rw [cached_eq, cached_eq]
+  with_unfolding_all rfl
+
+open RustPilot
+
+def offset (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    Option Nat :=
+  match Aeneas.Std.Result.match (prefix_len (cached (packedSlice s hs)) (cached (packedSlice p hp))) with
+  | .ok r => some r.val
+  | _ => none
+
+def regions (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    Option (Option (List UInt8 × List UInt8 × List UInt8)) :=
+  match Aeneas.Std.Result.match (admit (cached (packedSlice s hs)) (cached (packedSlice p hp))) with
+  | .ok result => some (readParts result)
+  | _ => none
+
+theorem offset_eq (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    offset s p hs hp = RustPilot.execute s p hs hp := by
+  unfold offset
+  rw [prefix_eq]
+  rfl
+
+theorem regions_eq (s p : List UInt8) (hs : s.length ≤ Usize.max) (hp : p.length ≤ Usize.max) :
+    regions s p hs hp = RustPilot.executeParts s p hs hp := by
+  unfold regions
+  rw [admission_eq]
+  rfl
+
+end LookupView

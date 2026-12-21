@@ -1,0 +1,40 @@
+diff --git a/crates/prover/pcs/src/ntt/encode.rs b/crates/prover/pcs/src/ntt/encode.rs
+index fb054e0..efcee39 100644
+--- a/crates/prover/pcs/src/ntt/encode.rs
++++ b/crates/prover/pcs/src/ntt/encode.rs
+@@ -10,6 +10,19 @@ use super::source::{Lanes, Source};
+ use super::twiddles::AdditiveNttF64;
+ use super::window::Window;
+
++// The gathered pass writes disjoint stripes of the same huge pages from
++// many workers. Touch one word per 2 MiB region in parallel first, so
++// workers don't all fault on the same page. The encoder still writes
++// every word, even if the kernel uses smaller pages.
++fn touch_codeword(data: &mut [std::mem::MaybeUninit<F64>]) {
++    const PAGE_WORDS: usize = (2 << 20) / size_of::<F64>();
++    if cfg!(all(target_arch = "x86_64", target_os = "linux")) && data.len() >= 2 * PAGE_WORDS {
++        parallel::chunks_mut(data, PAGE_WORDS, |_, page| {
++            page[0].write(F64(0));
++        });
++    }
++}
++
+ /// Receives a finished block of codeword rows, as `(first_row, rows)`.
+ ///
+ /// - It is called from pool tasks.
+@@ -106,6 +119,7 @@ impl AdditiveNttF64 {
+         // SAFETY: the fill writes every element before it reads any.
+         let data = unsafe {
+             primitives::filled_vec((held * msg_rows) * num_ntts, |data| {
++                touch_codeword(data);
+                 for first in (0..1usize << log_inv_rate).step_by(held).rev() {
+                     let src = Source::Lanes(Lanes { words: msg, n_lanes });
+                     let mut win = Window::uninit(data, num_ntts, first * msg_rows);
+@@ -145,6 +159,7 @@ impl AdditiveNttF64 {
+         // SAFETY: the fill writes every element before it reads any.
+         let data = unsafe {
+             primitives::filled_vec(msg.len() << log_inv_rate, |data| {
++                touch_codeword(data);
+                 let mut win = Window::uninit(data, num_ntts, 0);
+                 done = Some(self.transform(&mut win, log_inv_rate, Source::Rows(msg), Some(on_rows), defer_deep));
+             })

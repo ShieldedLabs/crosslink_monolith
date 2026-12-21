@@ -1,0 +1,2 @@
+statistic,runs,signatures,calls,words,bytes,prep_s,commit_s,hash_s,links_s,open_s,prove_s,self_check_ms,wall_s,peak_rss_kib,independent_verify_ms,verify_process_ms
+median,24,1024,574464,113246208,445472,0.12085,0.53885,0.6944,0.0966,0.2681,1.738,5.2475,1.7727385,4549364,7.531,10.3245

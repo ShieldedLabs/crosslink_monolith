@@ -1,0 +1,34 @@
+kind=2 children=0 cycles=969352 committed=27156480 bytes=330016 prove_s=0.8540 verify_ms=15.796
+seats=1 proof_bytes=330016 elapsed_s=0.9166 cold_s=1.3427
+	Command being timed: "target/release/crosslink-lean packed prove /tmp/pq-1.batch /tmp/pack1.proof"
+	Maximum resident set size (kbytes): 1584496
+	Exit status: 0
+verified bytes=330016 verify_ms=13.370 cold_s=0.4308
+kind=2 children=0 cycles=1954476 committed=54050816 bytes=343864 prove_s=1.6886 verify_ms=15.786
+seats=2 proof_bytes=343864 elapsed_s=1.7860 cold_s=2.1814
+	Command being timed: "target/release/crosslink-lean packed prove /tmp/pq-2.batch /tmp/pack2.proof"
+	Maximum resident set size (kbytes): 3013148
+	Exit status: 0
+verified bytes=343864 verify_ms=14.970 cold_s=0.4223
+kind=2 children=0 cycles=1954173 committed=54050816 bytes=344824 prove_s=1.6107 verify_ms=16.201
+kind=2 children=0 cycles=1954187 committed=54050816 bytes=344984 prove_s=1.6290 verify_ms=14.078
+kind=2 children=2 cycles=510801 committed=18513920 bytes=301800 prove_s=0.6848 verify_ms=18.425
+seats=4 proof_bytes=301800 elapsed_s=4.1157 cold_s=4.5467
+	Command being timed: "target/release/crosslink-lean packed prove /tmp/pq-4.batch /tmp/pack4.proof"
+	Maximum resident set size (kbytes): 3079640
+	Exit status: 0
+verified bytes=301800 verify_ms=18.478 cold_s=0.4415
+kind=2 children=0 cycles=1954173 committed=54050816 bytes=343736 prove_s=1.7094 verify_ms=15.546
+kind=2 children=0 cycles=1954187 committed=54050816 bytes=343672 prove_s=1.6274 verify_ms=16.038
+kind=2 children=0 cycles=1954111 committed=54050816 bytes=344088 prove_s=1.5971 verify_ms=24.439
+kind=2 children=0 cycles=1954024 committed=54050816 bytes=344120 prove_s=1.6704 verify_ms=16.357
+kind=2 children=0 cycles=1954108 committed=54050816 bytes=344056 prove_s=1.6416 verify_ms=26.041
+kind=2 children=0 cycles=1954050 committed=54050816 bytes=343608 prove_s=1.6844 verify_ms=17.017
+kind=2 children=0 cycles=1954095 committed=54050816 bytes=344344 prove_s=1.6629 verify_ms=17.854
+kind=2 children=0 cycles=1954102 committed=54050816 bytes=344312 prove_s=1.6788 verify_ms=24.907
+kind=2 children=8 cycles=2088418 committed=73269248 bytes=327280 prove_s=2.8666 verify_ms=27.354
+seats=16 proof_bytes=327280 elapsed_s=16.8519 cold_s=17.2818
+	Command being timed: "target/release/crosslink-lean packed prove /tmp/pq-16.batch /tmp/pack16.proof"
+	Maximum resident set size (kbytes): 4238692
+	Exit status: 0
+verified bytes=327280 verify_ms=19.232 cold_s=0.4264

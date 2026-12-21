@@ -1,0 +1,27 @@
+Darwin arm64
+RUST_MIN_STACK=8388608
+ProductName:		macOS
+ProductVersion:		26.3
+BuildVersion:		25D125
+hw.ncpu: 6
+hw.memsize: 30064771072
+machdep.cpu.brand_string: Apple M4 Pro (Virtual)
+hw.optional.arm.FEAT_SHA3: 1
+vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: aarch64-apple-darwin
+release: 1.100.1
+LLVM version: 23.1.5
+331494b89747e0797bcfd2144cd4b0f41675d7a3
+20828aa5f359adddbe6da12763da295d8669e517
+34714f33554f7794f603847a4ee15522dafe9f9a79aab9c2914ea5e88ef34e75  reference
+407bcf4f5ba862202bd74eb78e1f42bc865665d72d4a7c648f67c39749b71ff4  blake3
+signatures=1024 calls=574464 words=113246208 bytes=445680 blake3_lanes=4 prep_s=0.0553 commit_s=0.4154 hash_s=0.7754 links_s=0.0180 open_s=0.2861 prove_s=1.5502 verify_ms=4.939
+cold_s=1.5598
+signatures=1024 calls=574464 words=113246208 bytes=445264 blake3_lanes=4 prep_s=0.0544 commit_s=0.4067 hash_s=0.7781 links_s=0.0178 open_s=0.2860 prove_s=1.5431 verify_ms=5.185
+cold_s=1.5526
+vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)

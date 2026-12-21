@@ -1,0 +1,4 @@
+# Only human reviewers designated by the project owner belong here.
+# An empty history means every review is pending.
+reviewers = []
+decisions = []

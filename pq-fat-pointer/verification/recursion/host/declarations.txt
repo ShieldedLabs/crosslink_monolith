@@ -1,0 +1,61 @@
+RecLayout checked 20 declarations
+Geometry checked 24 declarations
+HostProof checked 69 declarations
+"REC-10  Control words in the translated Rust projection"
+def RecursiveV3.Layout.flags : Bool → Bool → ℕ :=
+fun first last => (if first = true then 17 else 16) + if last = true then 10 else 0
+def RecursiveV3.Layout.control : ℕ → ℕ → ℕ → ℕ → Bool × Bool × ℕ :=
+fun i leaves stride omitted =>
+  if i < leaves then
+    have j := i % stride;
+    (j == 0, j + 1 == stride, Layout.flags (j + omitted == 0) (j + 1 == stride))
+  else (true, true, Layout.flags true true)
+RecursiveV3.Layout.shape {width used : ℕ} (w : width = 48 ∨ width = 64) (lo : 0 < used) (hi : used ≤ width) :
+  0 < Layout.blocks width used ∧
+    Layout.blocks width used ≤ 8 ∧
+      Layout.blocks width used + Layout.skip width used = width / 8 ∧
+        8 * Layout.blocks width used = Layout.leading width used + used
+RecursiveV3.Host.flags (first last : Bool) :
+  Aeneas.Std.WP.spec (Geometry.flags first last) fun t => ↑t = Layout.flags first last
+RecursiveV3.Host.build (width used : Aeneas.Std.Usize) (w : ↑width = 48 ∨ ↑width = 64) (lo : 0 < ↑used)
+  (hi : ↑used ≤ ↑width) :
+  Aeneas.Std.WP.spec (Geometry.build width used) fun a =>
+    ↑a.1 = Layout.skip ↑width ↑used ∧ ↑a.2 = Layout.blocks ↑width ↑used
+RecursiveV3.Host.shape (width used skip : Aeneas.Std.Usize) (w : ↑width = 48 ∨ ↑width = 64) (lo : 0 < ↑used)
+  (hi : ↑used ≤ ↑width) (h : ↑skip = Layout.skip ↑width ↑used) :
+  Aeneas.Std.WP.spec (Geometry.shape width used skip) fun a =>
+    ↑a.1 = Layout.blocks ↑width ↑used ∧ ↑a.2 = Layout.leading ↑width ↑used
+RecursiveV3.Host.control (i leaves blocks skip : Aeneas.Std.Usize) (lo : 0 < ↑blocks) (hi : ↑blocks ≤ 8) :
+  Aeneas.Std.WP.spec (Geometry.control i leaves blocks skip) fun a =>
+    (a.1, a.2.1, ↑a.2.2) = Layout.control ↑i ↑leaves ↑blocks ↑skip
+RecursiveV3.Host.witness (width j : Aeneas.Std.Usize) (block : ↑j < ↑width / 8) :
+  Aeneas.Std.WP.spec (Geometry.witness width j) fun t => ↑t = Layout.leafTag ↑width ↑j
+RecursiveV3.Host.same_tag (width used skip blocks i leaves j : Aeneas.Std.Usize) (w : ↑width = 48 ∨ ↑width = 64)
+  (lo : 0 < ↑used) (hi : ↑used ≤ ↑width) (sk : ↑skip = Layout.skip ↑width ↑used)
+  (stride : ↑blocks = Layout.blocks ↑width ↑used) (leaf : ↑i < ↑leaves) (logical : ↑j = ↑i % ↑blocks + ↑skip) :
+  Aeneas.Std.WP.spec
+    (do
+      let t ← Geometry.control i leaves blocks skip
+      let u ← Geometry.witness width j
+      Aeneas.Std.Result.ok (t.2.2, u))
+    fun p => p.1 = p.2
+RecursiveV3.Host.sibling (side j : Aeneas.Std.Usize) (s : ↑side < 2) (word : ↑j < 4) :
+  Aeneas.Std.WP.spec (Geometry.sibling side j) fun k => ↑k = Layout.sibling ↑side ↑j ∧ 4 ≤ ↑k ∧ ↑k < 12
+"REC-11  Projection addresses"
+def RecursiveV3.Layout.cell : ℕ → ℕ → ℕ × ℕ :=
+fun first j => (first + j / 8, 4 + j % 8)
+RecursiveV3.Host.projection (first j : Aeneas.Std.Usize) (offset : ↑first < 2 ^ 18) (word : ↑j < 64) :
+  Aeneas.Std.WP.spec (Geometry.projection first j) fun a => (↑a.1, ↑a.2) = Layout.cell ↑first ↑j
+RecursiveV3.Layout.location {j stride : ℕ} (first : ℕ) (hj : j < 8 * stride) :
+  first ≤ (Layout.cell first j).1 ∧
+    (Layout.cell first j).1 < first + stride ∧
+      4 ≤ (Layout.cell first j).2 ∧
+        (Layout.cell first j).2 < 12 ∧ 8 * ((Layout.cell first j).1 - first) + ((Layout.cell first j).2 - 4) = j
+RecursiveV3.Layout.distinct (first a b : ℕ) (h : Layout.cell first a = Layout.cell first b) : a = b
+"REC-14  Aeneas arithmetic scope"
+'RecursiveV3.Host.flags' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Host.same_tag' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Host.build' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Host.shape' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Host.sibling' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Host.projection' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -1,0 +1,37 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "Launch",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "launch_rs": "6d2eb31043906671d63600b1307f4aae83247c82c59c122eebb978b179e69ba7",
+  "lib_rs": "1ea7537eb35128ecd61bcc6a0e495fb60ee266f55be64dabff861f4aa9a99d9c",
+  "model": "24b45f7f2c1b644d2075079a98dd42c8e79166cf81c55e7e0488446f7ec9b72c",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "launch",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "launch.rs"
+  ],
+  "scope": "Numeric projection only, no Metal execution"
+}

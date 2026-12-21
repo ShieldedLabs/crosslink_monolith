@@ -1,0 +1,63 @@
+M7 · Single-chain model and two projected call sites · 21 December 2026
+Flat proving only. Human review pending. No Apple device was used.
+leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.100.0-nightly (495c385d0 2026-09-16)
+rustc 1.100.0-nightly (923c95cdf 2026-09-16)
+Aeneas nightly-2026.11.09-5a392f4, Charon 454586e9b770231e66d2062993e632dfc06463e2
+Projection evidence SHA-256 dc0f61c635a2f72aeac7389dca3740b75726297aa3911b428990d7a184144c65
+
+Scope
+The pinned Metal source is printed from a fixed grammar. Trust the
+interpretation of its loop and memory operations. The host proof covers
+a numeric projection only. The compiler, ABI, actual buffers, dispatch,
+completion, fallback and the other eight kernels require separate work.
+
+Development and compatibility
+Leap checked the model, translated functions, audit and test adapter.
+A concurrent scratch conversion failed to load Init. Retrying in the
+single prepared workspace with the pinned dependencies worked. The
+printer uses transparent number formatting and checks text line by
+line to bound kernel reduction. Development and stock reports agreed
+after removing Leap build messages and source-location prefixes.
+No Leap artifacts went into either official run.
+
+Official Lean
+Two empty workspaces. Each rebuilt the eight audited modules from
+source with Lake restoration disabled and used leanchecker --fresh
+over the import closure. Only third-party dependencies were shared.
+Both complete reports and reconstructed shader files matched byte
+for byte. Axiom checks include generated declarations and the reference.
+Blake3Chunk checked 87 declarations
+MetalProgram checked 112 declarations
+MetalSource checked 27 declarations
+MetalCompression checked 150 declarations
+MetalChain checked 39 declarations
+MetalGrid checked 61 declarations
+Launch checked 74 declarations
+MetalHost checked 56 declarations
+'MetalChain.source_exact' depends on axioms: [propext]
+'MetalChain.keyed_eq' depends on axioms: [propext, Quot.sound]
+'MetalChain.Grid.thread_keyed' depends on axioms: [propext, Quot.sound]
+'MetalChain.Host.leaves_agree' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MetalChain.Host.parents_agree' depends on axioms: [propext, Classical.choice, Quot.sound]
+replaying MetalAudit with --fresh
+Both fresh kernel replays exited 0.
+
+Re-extraction and CPU agreement
+The two Charon/Aeneas runs returned the same projected model and evidence.
+All 100 allowed (row block count, prefix block count) combinations had
+three sample rows each. One additional parent call had three rows.
+The 303 Rust outputs matched both fresh Lean runs, including parameters,
+grid size, offsets, chaining values and digests. The test double checked
+505 command traces across 101 dispatches and five device widths.
+The trace tests do not use Metal or exercise the production fallback.
+
+Evidence digests
+dc7323dfa81905916850dac686fbb30dff14779d2f4fce63e060bb18c3d96117  source.sha256
+ddb7a8754947635da4f9606d68a2ecff1519c5d030fb18fe2b57b3d2db7c7fc4  inputs.sha256
+dc0f61c635a2f72aeac7389dca3740b75726297aa3911b428990d7a184144c65  projection.json
+fc6f89a9a52b82c48d12a201dc93286d45e7874af02a817b39a6c2778b484503  declarations.txt
+3c54a3d2d53e30a7466d902ba7add3e1204a1bb4deb04857736727cd9e331e24  rust.tsv
+9693e45c70a4b25a6e4a2e006df58517533e8ee7e3b776b87934ff7e9e39fbb7  blake3.metal

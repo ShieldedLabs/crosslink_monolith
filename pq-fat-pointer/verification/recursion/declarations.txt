@@ -1,0 +1,959 @@
+MergeAuth checked 140 declarations
+Wiring checked 168 declarations
+LinkSumcheck checked 27 declarations
+LinkSecurity checked 6 declarations
+RecFrame checked 117 declarations
+RecReference checked 85 declarations
+RecSchedule checked 54 declarations
+RecSparse checked 59 declarations
+RecCircuit checked 157 declarations
+RecWalk checked 131 declarations
+RecContract checked 47 declarations
+RecCapacity checked 41 declarations
+RecBundle checked 16 declarations
+RecLayout checked 20 declarations
+RecWires checked 25 declarations
+RecTokens checked 40 declarations
+RecOpenings checked 51 declarations
+RecSuffix checked 31 declarations
+RecPacked checked 46 declarations
+RecSegments checked 91 declarations
+RecBatching checked 15 declarations
+RecLinks checked 31 declarations
+RecSoundness checked 12 declarations
+RecDestinations checked 110 declarations
+RecRelay checked 25 declarations
+RecCredit checked 90 declarations
+RecPhysical checked 56 declarations
+RecPlaced checked 76 declarations
+"REC-01  Meaning at each index"
+structure FlatSpec.ValidFatPointer (s : FlatSpec.Statement) (w : FlatSpec.Witness s) : Prop
+number of parameters: 2
+fields:
+  FlatSpec.ValidFatPointer.admission : FlatSpec.Admissible s w.roster
+  FlatSpec.ValidFatPointer.commitment : FlatSpec.rosterDigest w.roster = s.rosterRoot
+  FlatSpec.ValidFatPointer.signatures : ∀ (i : Fin ↑s.seats), FlatSpec.SignatureAt s w i
+constructor:
+  FlatSpec.ValidFatPointer.mk {s : FlatSpec.Statement} {w : FlatSpec.Witness s}
+    (admission : FlatSpec.Admissible s w.roster) (commitment : FlatSpec.rosterDigest w.roster = s.rosterRoot)
+    (signatures : ∀ (i : Fin ↑s.seats), FlatSpec.SignatureAt s w i) : FlatSpec.ValidFatPointer s w
+def FlatSpec.TrueStatement : FlatSpec.Statement → Prop :=
+fun s => ∃ w, FlatSpec.ValidFatPointer s w
+RecursiveV3.quorum_at {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} (accept : Accepted m rate ss wire)
+  (exactBody :
+    ∀ (e : Envelope) (jobs : List (Obligation K)),
+      Schedule.parse rate ss wire = some e →
+        Reduce m rate ss e.parts jobs → m.verifyBody (input rate ss wire e jobs) e.body → Realized m jobs)
+  (valid : ∀ s ∈ ss, ∀ (p : RecursiveV3.Part), Own m rate s p → FlatSpec.TrueStatement s) (i : Fin ss.length) :
+  ∃ w, FlatSpec.ValidFatPointer (ss.get i) w ∧ 2 * FlatSpec.totalStake w.roster < 3 * FlatSpec.signedStake w.roster
+"REC-02  Which inputs"
+def RecursiveV3.Supported : ℕ → ℕ → Prop :=
+fun rate arity => 1 ≤ rate ∧ rate ≤ 4 ∧ 2 ≤ arity ∧ arity ≤ 8
+def RecursiveV3.Schedule.stack : ℕ → Schedule.Stack :=
+fun signers =>
+  have active := signers * 561;
+  have blockLog := max 10 (Schedule.logCeil active - 4);
+  have width := 2 ^ blockLog;
+  have strips := 3 * ((active + width - 1) / width);
+  have high := Schedule.logCeil strips;
+  { mu := blockLog + 6 + high, lanes := strips * 2 ^ (6 - high) }
+def RecursiveV3.Schedule.plan : ℕ → List FlatSpec.Statement → Option ℕ :=
+fun rate ss =>
+  have mu := (Option.map (fun s => (Schedule.dimension s).mu) ss.head?).getD 0;
+  if
+      (1 ≤ rate ∧ rate ≤ 4 ∧ 2 ≤ ss.length ∧ ss.length ≤ 8) ∧
+        (16 ≤ mu ∧ mu ≤ 30) ∧
+          (ss.all fun s => FlatContract.screen s && decide ((Schedule.dimension s).mu = mu)) = true then
+    some mu
+  else none
+RecursiveV3.Schedule.plan_iff (rate : ℕ) (ss : List FlatSpec.Statement) (mu : ℕ) :
+  Schedule.plan rate ss = some mu ↔
+    Supported rate ss.length ∧
+      Schedule.Allowed rate mu ∧ ∀ s ∈ ss, FlatContract.screen s = true ∧ (Schedule.dimension s).mu = mu
+RecursiveV3.Schedule.public_checks {rate : ℕ} {ss : List FlatSpec.Statement} {wire : FlatSpec.Bytes} {e : Envelope}
+  (h : Schedule.parse rate ss wire = some e) :
+  Supported rate ss.length ∧
+    (∀ s ∈ ss, FlatContract.ValidHeader s ∧ s.signers.Nonempty) ∧
+      e.parts.length = ss.length ∧ List.length wire ≤ 9438192
+"REC-03  Mathematical witnesses and the missing byte bridge"
+structure RecursiveV3.Model (K : Type) [Field K] : Type
+number of parameters: 2
+fields:
+  RecursiveV3.Model.basis : Circuit.Basis K
+  RecursiveV3.Model.scalar : K ≃ FlatSpec.Octets 24
+  RecursiveV3.Model.replay : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Walk K
+  RecursiveV3.Model.verifyBody : Input K → FlatSpec.Bytes → Prop
+  RecursiveV3.Model.proveBody : Input K → List Circuit.Witness → Option FlatSpec.Bytes
+constructor:
+  RecursiveV3.Model.mk {K : Type} [Field K] (basis : Circuit.Basis K) (scalar : K ≃ FlatSpec.Octets 24)
+    (replay : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Walk K) (verifyBody : Input K → FlatSpec.Bytes → Prop)
+    (proveBody : Input K → List Circuit.Witness → Option FlatSpec.Bytes) : Model K
+def RecursiveV3.Own : {K : Type} → [inst : Field K] → Model K → ℕ → FlatSpec.Statement → RecursiveV3.Part → Prop :=
+fun {K} [Field K] m rate s p =>
+  have walk := m.replay rate s p.reduction;
+  ∃ ws, standalone m.basis walk ws ∧ p.scalars = cells m.scalar (collect m.basis walk ws)
+def RecursiveV3.CanSerialize : {K : Type} →
+  [inst : Field K] →
+    Model K → ℕ → (ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) → List FlatSpec.Statement → FlatSpec.Bytes → Prop :=
+fun {K} [Field K] m rate flat ss wire =>
+  ∀ (e : Envelope),
+    Schedule.parse rate ss wire = some e →
+      ∀ s ∈ ss,
+        ∀ p ∈ e.parts,
+          Own m rate s p → ∃ tail, List.length (p.reduction ++ tail) ≤ cap ∧ flat rate s (p.reduction ++ tail)
+def RecursiveV3.Packed.NativeBridge : {K : Type} →
+  [inst : Field K] → Model K → ℕ → (ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) → List FlatSpec.Statement → Prop :=
+fun {K} [Field K] m rate flat ss =>
+  ∀ s ∈ ss,
+    ∀ (pre : FlatSpec.Bytes) (vs : List K) (jobs : List (Obligation K)) (ws : List Circuit.Witness),
+      defer (m.replay rate s pre) vs = some jobs →
+        List.Forall₂ (Enforce m.basis) jobs ws →
+          standalone m.basis (m.replay rate s pre) ws →
+            Tokens.read (Suffix.widths jobs) (pre ++ Suffix.encode jobs ws) = some (Suffix.chunks jobs ws, pre) →
+              List.length (pre ++ Suffix.encode jobs ws) ≤ cap → flat rate s (pre ++ Suffix.encode jobs ws)
+RecursiveV3.Packed.serialize {K : Type} [Field K] (m : Model K) {rate dim : ℕ} {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop)
+  (profile : Schedule.plan rate ss = some dim) (read : Packed.Reads m rate ss) (dims : Follows m rate dim ss)
+  (native : Packed.NativeBridge m rate flat ss) : CanSerialize m rate flat ss wire
+RecursiveV3.ordered_children {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop)
+  (body :
+    ∀ (e : Envelope) (jobs : List (Obligation K)),
+      Schedule.parse rate ss wire = some e →
+        Reduce m rate ss e.parts jobs → m.verifyBody (input rate ss wire e jobs) e.body → Realized m jobs)
+  (serialize : CanSerialize m rate flat ss wire) (accept : Accepted m rate ss wire) :
+  ∃ e,
+    Schedule.parse rate ss wire = some e ∧
+      List.Forall₂
+        (fun s p =>
+          Own m rate s p ∧ ∃ tail, List.length (p.reduction ++ tail) ≤ cap ∧ flat rate s (p.reduction ++ tail))
+        ss e.parts
+def RecursiveV3.Relay.width : RecursiveV3.Part → ℕ :=
+fun p => List.length p.scalars / 24 + 1
+def RecursiveV3.Relay.rebuild : {K : Type} →
+  List RecursiveV3.Part → List (Obligation K) → List Circuit.Witness → Option (List Relay.File) :=
+fun {K} x x_1 x_2 =>
+  List.brecOn (motive := fun x => List (Obligation K) → List Circuit.Witness → Option (List Relay.File)) x
+    Relay.rebuild._f x_1 x_2
+RecursiveV3.Relay.consumes {K : Type} (ps : List RecursiveV3.Part) (js : List (Obligation K))
+  (ws : List Circuit.Witness) :
+  (Relay.rebuild ps js ws).isSome = true ↔
+    js.length = (List.map Relay.width ps).sum ∧ ws.length = (List.map Relay.width ps).sum
+def RecursiveV3.Relay.Rebuilt : {K : Type} → [inst : Field K] → Model K → ℕ → FlatSpec.Statement → Relay.File → Prop :=
+fun {K} [Field K] m rate s f =>
+  ∃ vs jobs ws,
+    f.1.scalars = cells m.scalar vs ∧
+      defer (m.replay rate s f.1.reduction) vs = some jobs ∧
+        List.Forall₂ (Enforce m.basis) jobs ws ∧
+          standalone m.basis (m.replay rate s f.1.reduction) ws ∧
+            f.2 = f.1.reduction ++ Suffix.encode jobs ws ∧
+              Tokens.read (Suffix.widths jobs) f.2 = some (Suffix.chunks jobs ws, f.1.reduction)
+RecursiveV3.Relay.ordered {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {jobs : List (Obligation K)} {ws : List Circuit.Witness} (red : Reduce m rate ss ps jobs)
+  (ok : List.Forall₂ (Enforce m.basis) jobs ws) :
+  ∃ fs, Relay.rebuild ps jobs ws = some fs ∧ List.map Prod.fst fs = ps ∧ List.Forall₂ (Relay.Rebuilt m rate) ss fs
+RecursiveV3.Relay.accepted {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement} {dim : ℕ}
+  {s : FlatSpec.Statement} {f : Relay.File} (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop)
+  (profile : Schedule.plan rate ss = some dim) (hs : s ∈ ss) (read : Packed.Reads m rate ss)
+  (dims : Follows m rate dim ss) (bridge : Packed.NativeBridge m rate flat ss) (built : Relay.Rebuilt m rate s f) :
+  List.length f.2 ≤ 665496 ∧ flat rate s f.2
+def RecursiveV3.Relay.Matched : {K : Type} →
+  [inst : Field K] →
+    Model K →
+      ℕ →
+        (ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) →
+          List FlatSpec.Statement → FlatSpec.Bytes → List Relay.File → Prop :=
+fun {K} [Field K] m rate flat ss wire fs =>
+  ∃ e,
+    Schedule.parse rate ss wire = some e ∧
+      List.map Prod.fst fs = e.parts ∧
+        List.Forall₂ (fun s f => Relay.Rebuilt m rate s f ∧ List.length f.2 ≤ 665496 ∧ flat rate s f.2) ss fs
+RecursiveV3.Relay.from_openings {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {e : Envelope} {wire : FlatSpec.Bytes} {dim : ℕ} {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (profile : Schedule.plan rate ss = some dim)
+  (read : Packed.Reads m rate ss) (dims : Follows m rate dim ss) (bridge : Packed.NativeBridge m rate flat ss)
+  (frame : Schedule.parse rate ss wire = some e) (red : Reduce m rate ss e.parts jobs)
+  (ok : List.Forall₂ (Enforce m.basis) jobs ws) :
+  ∃ fs, Relay.rebuild e.parts jobs ws = some fs ∧ Relay.Matched m rate flat ss wire fs
+"REC-04  Candidate prior issuance rule and pre-hash binding"
+inductive RecursiveV3.Credit.Receipt : Type
+number of parameters: 0
+constructors:
+RecursiveV3.Credit.Receipt.parent : FlatContract.Config → List FlatSpec.Bytes → FlatSpec.Bytes → Credit.Receipt
+RecursiveV3.Credit.Receipt.child : FlatContract.Config → FlatSpec.Bytes → FlatSpec.Bytes → Credit.Receipt
+inductive RecursiveV3.Credit.Event : Type
+number of parameters: 0
+constructors:
+RecursiveV3.Credit.Event.issued : Credit.Receipt → Credit.Event
+RecursiveV3.Credit.Event.observed : Credit.Receipt → Credit.Event
+RecursiveV3.Credit.Event.failed : Credit.Event
+def RecursiveV3.Credit.earlier : List Credit.Event → Credit.Receipt → Prop :=
+fun prior r => Credit.Event.issued r ∈ prior
+structure RecursiveV3.Credit.Honest {K : Type} [Field K] (m : Model K) (c : FlatContract.Config)
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (prior : List Credit.Event) : Prop
+number of parameters: 6
+fields:
+  RecursiveV3.Credit.Honest.parent : ∀ (ss : List FlatSpec.Statement) (wire : FlatSpec.Bytes),
+      Credit.earlier prior (Credit.Receipt.parent c (List.map FlatSpec.Statement.encode ss) wire) →
+        (∃ ps, Generated m c.profile ss ps wire) ∧ ∀ s ∈ ss, FlatSpec.TrueStatement s
+  RecursiveV3.Credit.Honest.child : ∀ (s : FlatSpec.Statement) (wire : FlatSpec.Bytes),
+      Credit.earlier prior (Credit.Receipt.child c s.encode wire) → flat c.profile s wire ∧ FlatSpec.TrueStatement s
+constructor:
+  RecursiveV3.Credit.Honest.mk {K : Type} [Field K] {m : Model K} {c : FlatContract.Config}
+    {flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop} {prior : List Credit.Event}
+    (parent :
+      ∀ (ss : List FlatSpec.Statement) (wire : FlatSpec.Bytes),
+        Credit.earlier prior (Credit.Receipt.parent c (List.map FlatSpec.Statement.encode ss) wire) →
+          (∃ ps, Generated m c.profile ss ps wire) ∧ ∀ s ∈ ss, FlatSpec.TrueStatement s)
+    (child :
+      ∀ (s : FlatSpec.Statement) (wire : FlatSpec.Bytes),
+        Credit.earlier prior (Credit.Receipt.child c s.encode wire) →
+          flat c.profile s wire ∧ FlatSpec.TrueStatement s) :
+    Credit.Honest m c flat prior
+structure RecursiveV3.Credit.Result (ss : List FlatSpec.Statement) : Type
+number of parameters: 1
+fields:
+  RecursiveV3.Credit.Result.files : List Relay.File
+  RecursiveV3.Credit.Result.answers : (i : Fin ss.length) → Option (FlatSpec.Witness (ss.get i))
+constructor:
+  RecursiveV3.Credit.Result.mk {ss : List FlatSpec.Statement} (files : List Relay.File)
+    (answers : (i : Fin ss.length) → Option (FlatSpec.Witness (ss.get i))) : Credit.Result ss
+def RecursiveV3.Credit.Answer : FlatContract.Config →
+  List Credit.Event → (s : FlatSpec.Statement) → FlatSpec.Bytes → Option (FlatSpec.Witness s) → Prop :=
+fun c prior s proof a =>
+  Credit.earlier prior (Credit.Receipt.child c s.encode proof) ∨ ∃ w, a = some w ∧ FlatSpec.ValidFatPointer s w
+def RecursiveV3.Credit.Children : {K : Type} →
+  [inst : Field K] →
+    Model K →
+      FlatContract.Config →
+        (ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) →
+          List Credit.Event → (ss : List FlatSpec.Statement) → FlatSpec.Bytes → Credit.Result ss → Prop :=
+fun {K} [Field K] m c flat prior ss wire x =>
+  Relay.Matched m c.profile flat ss wire x.files ∧
+    ∀ (i : Fin ss.length), ∃ f, x.files[↑i]? = some f ∧ Credit.Answer c prior (ss.get i) f.2 (x.answers i)
+def RecursiveV3.Credit.Covered : {K : Type} →
+  [inst : Field K] →
+    Model K →
+      FlatContract.Config →
+        (ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) →
+          List Credit.Event → (ss : List FlatSpec.Statement) → FlatSpec.Bytes → Option (Credit.Result ss) → Prop :=
+fun {K} [Field K] m c flat prior ss wire out =>
+  Accepted m c.profile ss wire ∧
+    (Credit.earlier prior (Credit.Receipt.parent c (List.map FlatSpec.Statement.encode ss) wire) ∨
+      ∃ x, out = some x ∧ Credit.Children m c flat prior ss wire x)
+RecursiveV3.Credit.no_credit (prior : List Credit.Event) (r t : Credit.Receipt) :
+  Credit.earlier (prior ++ [Credit.Event.observed t, Credit.Event.failed]) r ↔ Credit.earlier prior r
+RecursiveV3.Credit.parent_match (c d : FlatContract.Config) (ss ts : List FlatSpec.Statement) (u v : FlatSpec.Bytes) :
+  Credit.earlier [Credit.Event.issued (Credit.Receipt.parent c (List.map FlatSpec.Statement.encode ss) u)]
+      (Credit.Receipt.parent d (List.map FlatSpec.Statement.encode ts) v) ↔
+    c = d ∧ ss = ts ∧ u = v
+RecursiveV3.Credit.child_match (c d : FlatContract.Config) (s t : FlatSpec.Statement) (u v : FlatSpec.Bytes) :
+  Credit.earlier [Credit.Event.issued (Credit.Receipt.child c s.encode u)] (Credit.Receipt.child d t.encode v) ↔
+    c = d ∧ s = t ∧ u = v
+RecursiveV3.Credit.children_only (xs : List (FlatContract.Config × FlatSpec.Bytes × FlatSpec.Bytes))
+  (c : FlatContract.Config) (ss : List FlatSpec.Bytes) (wire : FlatSpec.Bytes) :
+  ¬Credit.earlier (List.map (fun x => Credit.Event.issued (Credit.Receipt.child x.1 x.2.1 x.2.2)) xs)
+      (Credit.Receipt.parent c ss wire)
+RecursiveV3.Credit.without_result {K : Type} [Field K] (m : Model K) (c : FlatContract.Config)
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (prior : List Credit.Event) (ss : List FlatSpec.Statement)
+  (wire : FlatSpec.Bytes) :
+  Credit.Covered m c flat prior ss wire none ↔
+    Accepted m c.profile ss wire ∧
+      Credit.earlier prior (Credit.Receipt.parent c (List.map FlatSpec.Statement.encode ss) wire)
+RecursiveV3.Credit.new_parent {K : Type} [Field K] (m : Model K) (c : FlatContract.Config)
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (prior : List Credit.Event) {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} {out : Option (Credit.Result ss)} (covered : Credit.Covered m c flat prior ss wire out)
+  (fresh : ¬Credit.earlier prior (Credit.Receipt.parent c (List.map FlatSpec.Statement.encode ss) wire)) :
+  ∃ x, out = some x ∧ Credit.Children m c flat prior ss wire x
+RecursiveV3.Credit.new_child {K : Type} [Field K] (m : Model K) (c : FlatContract.Config)
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (prior : List Credit.Event) {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} {x : Credit.Result ss} (done : Credit.Children m c flat prior ss wire x) (i : Fin ss.length)
+  (f : Relay.File) (atIndex : x.files[↑i]? = some f)
+  (fresh : ¬Credit.earlier prior (Credit.Receipt.child c (ss.get i).encode f.2)) :
+  ∃ w, x.answers i = some w ∧ FlatSpec.ValidFatPointer (ss.get i) w
+RecursiveV3.Credit.quorum {K : Type} [Field K] (m : Model K) (c : FlatContract.Config)
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (prior : List Credit.Event) {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} {out : Option (Credit.Result ss)} (valid : Credit.Honest m c flat prior)
+  (done : Credit.Covered m c flat prior ss wire out) (i : Fin ss.length) :
+  ∃ w, FlatSpec.ValidFatPointer (ss.get i) w ∧ 2 * FlatSpec.totalStake w.roster < 3 * FlatSpec.signedStake w.roster
+def RecursiveV3.seedBytes : ℕ → List FlatSpec.Statement → FlatSpec.Bytes → FlatSpec.Bytes :=
+fun rate statements records =>
+  UInt8.ofNat rate ::
+    UInt8.ofNat statements.length ::
+      (List.flatMap (fun s => FlatSpec.littleEndian 8 (List.length s.encode) ++ s.encode) statements ++
+        (FlatSpec.littleEndian 8 (List.length records) ++ records))
+RecursiveV3.Schedule.binds {p q : ℕ} {a b : List FlatSpec.Statement} {u v : FlatSpec.Bytes} {e f : Envelope}
+  (pa : Schedule.parse p a u = some e) (pb : Schedule.parse q b v = some f)
+  (h :
+    seedBytes p a (List.take (List.length u - List.length e.body) u) =
+      seedBytes q b (List.take (List.length v - List.length f.body) v)) :
+  p = q ∧ a = b ∧ e.records = f.records ∧ e.parts = f.parts
+RecursiveV3.unique_input {K : Type} [Field K] (m : Model K) {p q : ℕ} {a b : List FlatSpec.Statement}
+  {u v : FlatSpec.Bytes} {e f : Envelope} {xs ys : List (Obligation K)} (pa : Schedule.parse p a u = some e)
+  (pb : Schedule.parse q b v = some f) (ra : Reduce m p a e.parts xs) (rb : Reduce m q b f.parts ys)
+  (h : (input p a u e xs).preimage = (input q b v f ys).preimage) :
+  p = q ∧ a = b ∧ e.records = f.records ∧ e.parts = f.parts ∧ xs = ys
+"REC-05  Honest assembly with an explicit generation obligation"
+def RecursiveV3.Generated : {K : Type} →
+  [inst : Field K] → Model K → ℕ → List FlatSpec.Statement → List RecursiveV3.Part → FlatSpec.Bytes → Prop :=
+fun {K} [Field K] m rate ss ps wire =>
+  ∃ mu jobs ws body,
+    Schedule.plan rate ss = some mu ∧
+      Ready (Schedule.slots mu) (sizes ss) ps ∧
+        Reduce m rate ss ps jobs ∧
+          List.Forall₂ (Enforce m.basis) jobs ws ∧
+            (1 ≤ Capacity.active jobs ∧ Capacity.active jobs ≤ 2 ^ 18) ∧
+              m.proveBody (writeInput rate ss ps jobs) ws = some body ∧
+                List.length body ≤ cap ∧ wire = write (sizes ss) ps body
+RecursiveV3.assemble {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {mu : ℕ} (profile : Schedule.plan rate ss = some mu) (dims : Follows m rate mu ss)
+  (ready : Ready (Schedule.slots mu) (sizes ss) ps) (children : List.Forall₂ (Own m rate) ss ps)
+  (build :
+    ∀ (jobs : List (Obligation K)) (ws : List Circuit.Witness),
+      Reduce m rate ss ps jobs →
+        List.Forall₂ (Enforce m.basis) jobs ws →
+          1 ≤ Capacity.active jobs ∧ Capacity.active jobs ≤ 2 ^ 18 →
+            ∃ body,
+              m.proveBody (writeInput rate ss ps jobs) ws = some body ∧
+                List.length body ≤ cap ∧ m.verifyBody (writeInput rate ss ps jobs) body) :
+  ∃ wire, Generated m rate ss ps wire ∧ Accepted m rate ss wire
+"REC-06  Roster compression"
+def RecursiveV3.Represents : Option FlatSpec.Bytes → ℕ → Record → RecursiveV3.Part → Prop :=
+fun first size r p =>
+  p.scalars = r.scalars ∧
+    size ≤ List.length p.reduction ∧
+      List.length p.reduction ≤ cap ∧
+        if r.reuse = true then ∃ base, first = some base ∧ List.length base = size ∧ p.reduction = base ++ r.payload
+        else p.reduction = r.payload
+inductive RecursiveV3.Restores : Option FlatSpec.Bytes → List ℕ → List Record → List RecursiveV3.Part → Prop
+number of parameters: 0
+constructors:
+RecursiveV3.Restores.nil : ∀ (first : Option FlatSpec.Bytes), Restores first [] [] []
+RecursiveV3.Restores.cons : ∀ {first : Option FlatSpec.Bytes} {size : ℕ} {ns : List ℕ} {r : Record} {rs : List Record}
+  {p : RecursiveV3.Part} {ps : List RecursiveV3.Part},
+  Represents first size r p →
+    Restores (some (firstAfter first size p)) ns rs ps → Restores first (size :: ns) (r :: rs) (p :: ps)
+def RecursiveV3.chooseRecord : Option FlatSpec.Bytes → ℕ → RecursiveV3.Part → Record :=
+fun first size p =>
+  match first with
+  | some base =>
+    if List.length base = size ∧ List.take size p.reduction = base then
+      { reuse := true, payload := List.drop size p.reduction, scalars := p.scalars }
+    else { reuse := false, payload := p.reduction, scalars := p.scalars }
+  | none => { reuse := false, payload := p.reduction, scalars := p.scalars }
+RecursiveV3.framed_write {slots : ℕ} {ns : List ℕ} {ps : List RecursiveV3.Part} {body : FlatSpec.Bytes}
+  (h : Ready slots ns ps) (ok : List.length body ≤ cap) :
+  Framed slots ns (write ns ps body) { records := writeRecords none ns ps, parts := ps, body := body }
+RecursiveV3.Reader.roundtrip {slots : ℕ} {ns : List ℕ} {ps : List RecursiveV3.Part} {body : FlatSpec.Bytes}
+  (h : Ready slots ns ps) (ok : List.length body ≤ cap) :
+  Reader.read slots ns (write ns ps body) = some { records := writeRecords none ns ps, parts := ps, body := body }
+"REC-07  Local failure alternatives, no probability bound"
+def RecursiveV3.Accepted : {K : Type} →
+  [inst : Field K] → Model K → ℕ → List FlatSpec.Statement → FlatSpec.Bytes → Prop :=
+fun {K} [Field K] m rate ss wire =>
+  ∃ e jobs,
+    Schedule.parse rate ss wire = some e ∧
+      Reduce m rate ss e.parts jobs ∧
+        (1 ≤ Capacity.active jobs ∧ Capacity.active jobs ≤ 2 ^ 18) ∧ m.verifyBody (input rate ss wire e jobs) e.body
+RecursiveV3.failure {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement} {wire : FlatSpec.Bytes}
+  (accept : Accepted m rate ss wire) (bad : ∃ i, ¬FlatSpec.TrueStatement (ss.get i)) :
+  ∃ e jobs,
+    Schedule.parse rate ss wire = some e ∧
+      Reduce m rate ss e.parts jobs ∧
+        m.verifyBody (input rate ss wire e jobs) e.body ∧
+          (¬Realized m jobs ∨
+            ∃ i j, ↑i = ↑j ∧ Own m rate (ss.get i) (e.parts.get j) ∧ ¬FlatSpec.TrueStatement (ss.get i))
+"REC-08  The parser and the complete envelope"
+def RecursiveV3.Framed : ℕ → List ℕ → FlatSpec.Bytes → Envelope → Prop :=
+fun slots ns wire e =>
+  e.records.length = ns.length ∧
+    (∀ r ∈ e.records, Record.Fits slots r) ∧
+      Restores none ns e.records e.parts ∧ List.length e.body ≤ cap ∧ wire = recordsWire e.records ++ e.body
+def RecursiveV3.Reader.read : ℕ → List ℕ → FlatSpec.Bytes → Option Envelope :=
+fun slots ns bs => do
+  let __x ← Reader.cut 8 bs
+  match __x with
+    | (header, data) =>
+      if header = tag then do
+        let __x ← Reader.readRecords slots ns.length data
+        match __x with
+          | (records, tail) =>
+            if List.length tail ≤ cap then do
+              let parts ← Reader.restore none ns records
+              pure { records := records, parts := parts, body := tail }
+            else none
+      else none
+RecursiveV3.Reader.read_iff (slots : ℕ) (ns : List ℕ) (bs : FlatSpec.Bytes) (e : Envelope) :
+  Reader.read slots ns bs = some e ↔ Framed slots ns bs e
+RecursiveV3.Reader.unique {slots : ℕ} {ns : List ℕ} {bs : FlatSpec.Bytes} {a b : Envelope} (ha : Framed slots ns bs a)
+  (hb : Framed slots ns bs b) : a = b
+RecursiveV3.Reader.rejected (slots : ℕ) (ns : List ℕ) (bs : FlatSpec.Bytes) :
+  Reader.read slots ns bs = none ↔ ¬∃ e, Framed slots ns bs e
+RecursiveV3.Reader.raw_prefix {slots : ℕ} {ns : List ℕ} {bs : FlatSpec.Bytes} {e : Envelope}
+  (h : Reader.read slots ns bs = some e) : List.take (List.length bs - List.length e.body) bs = recordsWire e.records
+RecursiveV3.seed_injective {p q : ℕ} {a b : List FlatSpec.Statement} {u v : FlatSpec.Bytes} (ha : Supported p a.length)
+  (hb : Supported q b.length) (h : seedBytes p a u = seedBytes q b v) : p = q ∧ a = b ∧ u = v
+RecursiveV3.cells_unique {K : Type} (enc : K ≃ FlatSpec.Octets 24) : Function.Injective (cells enc)
+RecursiveV3.cell_count {K : Type} (enc : K ≃ FlatSpec.Octets 24) (vs : List K) :
+  List.length (cells enc vs) = 24 * vs.length
+"REC-09  Native handoff"
+inductive RecursiveV3.Walk : Type → Type
+number of parameters: 1
+constructors:
+RecursiveV3.Walk.reject : {K : Type} → Walk K
+RecursiveV3.Walk.last : {K : Type} → (q : Circuit.Query K) → (Circuit.Index q → K) → Bool → Walk K
+RecursiveV3.Walk.step : {K : Type} → Circuit.Query K → RecursiveV3.Message K → (K → Walk K) → Walk K
+def RecursiveV3.Message.advance : {K : Type} → [Field K] → RecursiveV3.Message K → K → K :=
+fun {K} [Field K] m value => m.foldedClaim + m.lambda * m.outside + m.lambda * m.lambda * value
+def RecursiveV3.standalone : {K : Type} → [inst : Field K] → Circuit.Basis K → Walk K → List Circuit.Witness → Prop :=
+fun {K} [Field K] b x x_1 => Walk.brecOn (motive := fun x => List Circuit.Witness → Prop) x (standalone._f b) x_1
+def RecursiveV3.defer : {K : Type} → [Field K] → Walk K → List K → Option (List (Obligation K)) :=
+fun {K} [Field K] x x_1 => Walk.brecOn (motive := fun x => List K → Option (List (Obligation K))) x defer._f x_1
+def RecursiveV3.Discharged : {K : Type} →
+  [inst : Field K] → Circuit.Basis K → Walk K → List K → List Circuit.Witness → Prop :=
+fun {K} [Field K] b walk vs ws => ∃ jobs, defer walk vs = some jobs ∧ List.Forall₂ (Enforce b) jobs ws
+RecursiveV3.job_count {K : Type} [Field K] {walk : Walk K} {vs : List K} {jobs : List (Obligation K)}
+  (h : defer walk vs = some jobs) : jobs.length = vs.length + 1
+RecursiveV3.discharge_iff {K : Type} [Field K] (b : Circuit.Basis K) (walk : Walk K) (vs : List K)
+  (ws : List Circuit.Witness) : Discharged b walk vs ws ↔ standalone b walk ws ∧ vs = collect b walk ws
+"REC-10  Shared Merkle paths, domain keys and left padding"
+def RecursiveV3.Sparse.source : List ℕ → Sparse.Values → Sparse.Values → ℕ → FatPointer.Blake3.Digest :=
+fun qs values omitted i => if i ∈ qs then values i else omitted i
+def RecursiveV3.Sparse.Wired : Sparse.Advice → FatPointer.Blake3.Digest → ℕ → List ℕ → Sparse.Values → Prop :=
+fun missing root x x_1 x_2 =>
+  Nat.brecOn (motive := fun x => List ℕ → Sparse.Values → Prop) x (Sparse.Wired._f missing root) x_1 x_2
+RecursiveV3.Sparse.keys_differ : Sparse.leafKey ≠ Sparse.nodeKey
+RecursiveV3.Sparse.wired_iff (missing : Sparse.Advice) (root : FatPointer.Blake3.Digest) (d : ℕ) (qs : List ℕ)
+  (v : Sparse.Values) : Sparse.Wired missing root d qs v ↔ Sparse.Inside d qs ∧ Sparse.computed missing d qs v = root
+RecursiveV3.Sparse.each_path {missing : Sparse.Advice} {root : FatPointer.Blake3.Digest} {d : ℕ} {qs : List ℕ}
+  {v : Sparse.Values} (h : Sparse.Wired missing root d qs v) {i : ℕ} (hi : i ∈ qs) :
+  i < 2 ^ d ∧
+    (Sparse.siblings missing d qs v i).length = d ∧
+      FatPointer.MergeAuth.Path Sparse.nodeKey i (v i) (Sparse.siblings missing d qs v i) root
+def RecursiveV3.Circuit.WiredLeaf : {K : Type} → Circuit.Query K → Circuit.Row → FatPointer.Blake3.Digest → Prop :=
+fun {K} q r out =>
+  Circuit.Partial q r ∧
+    FatPointer.MergeAuth.Linked
+      (FatPointer.MergeAuth.prefixCV Sparse.leafKey true (List.replicate q.skip Circuit.zeroBlock))
+      (decide (q.skip = 0)) r.active out
+RecursiveV3.Circuit.padding_iff {K : Type} (q : Circuit.Query K) (r : Circuit.Row) :
+  Circuit.Partial q r ↔ Circuit.Full q r
+RecursiveV3.Circuit.leaf_iff {K : Type} (q : Circuit.Query K) (r : Circuit.Row) (out : FatPointer.Blake3.Digest) :
+  Circuit.WiredLeaf q r out ↔ Circuit.Full q r ∧ Circuit.hash q r = out
+RecursiveV3.Circuit.gates_iff {K : Type} (q : Circuit.Query K) (w : Circuit.Witness) :
+  Circuit.Gates q w ↔ Circuit.Direct q w
+RecursiveV3.Circuit.opening_at {K : Type} {q : Circuit.Query K} {w : Circuit.Witness} (g : Circuit.Gates q w)
+  (i : Fin q.positions.length) :
+  have pos := q.positions.get i;
+  have leaves := fun j => Circuit.hash q (w.rows j);
+  have path := Sparse.siblings w.missing q.depth q.positions leaves pos;
+  Circuit.Full q (w.rows pos) ∧
+    pos < 2 ^ q.depth ∧ path.length = q.depth ∧ FatPointer.MergeAuth.Path Sparse.nodeKey pos (leaves pos) path q.root
+RecursiveV3.Addresses.dimensions {K : Type} {q : Circuit.Query K} {r : Circuit.Row} (h : Circuit.Full q r) :
+  q.skip = Layout.skip (8 * q.kind.blocks) q.used ∧
+    q.partial = Layout.leading (8 * q.kind.blocks) q.used ∧ r.active.length = Layout.blocks (8 * q.kind.blocks) q.used
+RecursiveV3.Addresses.block_tag (cv : FatPointer.Blake3.Digest) (first last : Bool) (m : FatPointer.MergeAuth.Message) :
+  BitVec.toNat (FatPointer.MergeAuth.block cv first last m).control[3] = Layout.flags first last
+RecursiveV3.Addresses.tag {K : Type} {q : Circuit.Query K} {r : Circuit.Row} (ok : q.Shape) (h : Circuit.Full q r)
+  {i n : ℕ} (leaf : i < n) (cv : FatPointer.Blake3.Digest) (m : FatPointer.MergeAuth.Message) :
+  have j := i % r.active.length + q.skip;
+  (Layout.control i n r.active.length q.skip).2.2 =
+    BitVec.toNat (FatPointer.MergeAuth.block cv (j == 0) (j + 1 == q.kind.blocks) m).control[3]
+RecursiveV3.Addresses.halves (l r : FatPointer.Blake3.Digest) (side j : ℕ) (s : side < 2) (k : j < 4) :
+  have msg := l ++ r;
+  have cv := if side = 0 then l else r;
+  have offset := 2 * (Layout.sibling side j - 4);
+  msg[offset]? = cv[2 * j]? ∧ msg[offset + 1]? = cv[2 * j + 1]?
+def RecursiveV3.Physical.cell : FatPointer.Blake3.Block → FatPointer.Blake3.Digest → FatPointer.Wiring.Col → ℕ :=
+fun input out c =>
+  if ↑c < 4 then Physical.pair input.key ↑c
+  else
+    if ↑c < 12 then Physical.pair input.message (↑c - 4)
+    else if ↑c < 14 then Physical.pair input.control (↑c - 12) else Physical.pair out (↑c - 14)
+def RecursiveV3.Physical.Faithful : {K : Type} → [inst : Field K] → Circuit.Basis K → Prop :=
+fun {K} [Field K] b => ∀ (x y : ℕ), x < 2 ^ 64 → y < 2 ^ 64 → b.embed x = b.embed y → x = y
+def RecursiveV3.Physical.Enabled : Physical.Call → Prop :=
+fun x => x.carries.length = 336 ∧ ∀ w ∈ FatPointer.Blake3.wires x.input x.carries x.result, w.holds
+structure RecursiveV3.Physical.Valid {K : Type} [Field K] {n : ℕ} (b : Circuit.Basis K) (t : Fin n → Physical.Call)
+  (r : Fin n → Destinations.Rule K n) : Prop
+number of parameters: 6
+fields:
+  RecursiveV3.Physical.Valid.faithful : Physical.Faithful b
+  RecursiveV3.Physical.Valid.gates : ∀ (i : Fin n), Physical.Enabled (t i)
+  RecursiveV3.Physical.Valid.links : Destinations.Holds r (Physical.trace b t)
+constructor:
+  RecursiveV3.Physical.Valid.mk {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+    {r : Fin n → Destinations.Rule K n} (faithful : Physical.Faithful b) (gates : ∀ (i : Fin n), Physical.Enabled (t i))
+    (links : Destinations.Holds r (Physical.trace b t)) : Physical.Valid b t r
+def RecursiveV3.Physical.Located : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} → Circuit.Basis K → (Fin n → Destinations.Rule K n) → Fin n → Destinations.Kind K n → Bool → Bool → Prop :=
+fun {K} [Field K] {n} b r i kind first last =>
+  (r i).kind = kind ∧ (r i).control = b.embed (64 + 2 ^ 32 * Layout.flags first last)
+RecursiveV3.Physical.compression {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {i : Fin n} {kind : Destinations.Kind K n}
+  {first last : Bool} (atRow : Physical.Located b r i kind first last) (d : FatPointer.Blake3.Digest)
+  (h :
+    ∀ (j : FatPointer.Wiring.Lane),
+      Destinations.value (Physical.trace b t) (Destinations.cv kind j) = Physical.packed b d j) :
+  FatPointer.Blake3.valid (FatPointer.MergeAuth.block d first last (t i).input.message) (t i).carries (t i).result
+inductive RecursiveV3.Physical.Run : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) →
+          (Fin n → Destinations.Rule K n) → Destinations.Kind K n → Bool → List Physical.Msg → Fin n → Prop
+number of parameters: 6
+constructors:
+RecursiveV3.Physical.Run.last : ∀ {K : Type} [inst : Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {i : Fin n} {k : Destinations.Kind K n} {start : Bool},
+  Physical.Located b r i k start true → Physical.Run b t r k start [(t i).input.message] i
+RecursiveV3.Physical.Run.step : ∀ {K : Type} [inst : Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {i : Fin n} {k : Destinations.Kind K n} {start : Bool} {xs : List Physical.Msg}
+  {last : Fin n},
+  ↑i + xs.length = ↑last →
+    Physical.Located b r i k start false →
+      Physical.Run b t r (Destinations.Kind.next i) false xs last →
+        Physical.Run b t r k start ((t i).input.message :: xs) last
+def RecursiveV3.Physical.Leaf : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) → (Fin n → Destinations.Rule K n) → Circuit.Query K → Circuit.Row → Fin n → Prop :=
+fun {K} [Field K] {n} b t r q row last =>
+  q.skip + row.active.length = q.kind.blocks ∧
+    Physical.Run b t r
+      (Destinations.Kind.first
+        (Physical.packed b
+          (FatPointer.MergeAuth.prefixCV Sparse.leafKey true (List.replicate q.skip Circuit.zeroBlock)))
+        (Physical.lead q))
+      (decide (q.skip = 0)) row.active last
+RecursiveV3.Physical.zeros {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {i : Fin n} {key : FatPointer.Wiring.Lane → K}
+  {leading : Fin 8} {first last : Bool}
+  (loc : Physical.Located b r i (Destinations.Kind.first key leading) first last) :
+  List.take (↑leading) (Circuit.words (t i).input.message) = List.replicate (↑leading) 0
+RecursiveV3.Physical.leaf {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {q : Circuit.Query K} {row : Circuit.Row}
+  {last : Fin n} (h : Physical.Leaf b t r q row last) : Circuit.WiredLeaf q row (t last).result
+def RecursiveV3.Physical.Reads : {n : ℕ} →
+  (Fin n → Physical.Call) → Fin n → ℕ → FatPointer.Blake3.Digest → Option (Fin n) → Prop :=
+fun {n} t i offset d x =>
+  match x with
+  | none => ∀ (j : FatPointer.Wiring.Lane), Physical.pair (t i).input.message (offset + ↑j) = Physical.pair d ↑j
+  | some a => d = (t a).result
+RecursiveV3.Physical.branch {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {i : Fin n} {l r' : Option (Fin n)}
+  {x y : FatPointer.Blake3.Digest}
+  (loc : Physical.Located b r i (Destinations.Kind.node (Physical.packed b Sparse.nodeKey) l r') true true)
+  (left : Physical.Reads t i 0 x l) (right : Physical.Reads t i 4 y r') :
+  FatPointer.MergeAuth.Linked Sparse.nodeKey true [x ++ y] (t i).result
+def RecursiveV3.Physical.route : {n : ℕ} → List ℕ → Physical.Sites n → ℕ → Option (Fin n) :=
+fun {n} qs rows j => if j ∈ qs then some (rows j) else none
+def RecursiveV3.Physical.Uncovered : {n : ℕ} →
+  (Fin n → Physical.Call) → Fin n → ℕ → List ℕ → Sparse.Values → ℕ → Prop :=
+fun {n} t i offset qs missing j => j ∉ qs → Physical.Reads t i offset (missing j) none
+def RecursiveV3.Physical.Tree : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) →
+          (Fin n → Destinations.Rule K n) →
+            Sparse.Advice → FatPointer.Blake3.Digest → ℕ → List ℕ → Physical.Sites n → Prop :=
+fun {K} [Field K] {n} b t r missing expected x x_1 x_2 =>
+  Nat.brecOn (motive := fun x => List ℕ → Physical.Sites n → Prop) x (Physical.Tree._f b t r missing expected) x_1 x_2
+def RecursiveV3.Physical.Placed : {K : Type} →
+  [inst : Field K] →
+    {n : ℕ} →
+      Circuit.Basis K →
+        (Fin n → Physical.Call) → (Fin n → Destinations.Rule K n) → Obligation K → Circuit.Witness → Prop :=
+fun {K} [Field K] {n} b t r job w =>
+  have q := Capacity.query job;
+  q.Shape ∧
+    Sparse.Inside q.depth q.positions ∧
+      ∃ rows,
+        (∀ i ∈ q.positions, Physical.Leaf b t r q (w.rows i) (rows i)) ∧
+          Physical.Tree b t r w.missing q.root q.depth q.positions rows
+RecursiveV3.Physical.wired {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {missing : Sparse.Advice}
+  {expected : FatPointer.Blake3.Digest} {d : ℕ} {qs : List ℕ} {rows : Physical.Sites n} (inside : Sparse.Inside d qs)
+  (placed : Physical.Tree b t r missing expected d qs rows) :
+  Sparse.Wired missing expected d qs (Physical.values t rows)
+RecursiveV3.Physical.auth {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (ok : Physical.Valid b t r) {job : Obligation K} {w : Circuit.Witness}
+  (placed : Physical.Placed b t r job w) : Links.Auth job w
+"REC-11  Same message words in both equations"
+structure RecursiveV3.Circuit.Basis (K : Type) [Field K] : Type
+number of parameters: 2
+fields:
+  RecursiveV3.Circuit.Basis.embed : ℕ → K
+  RecursiveV3.Circuit.Basis.zero : self.embed 0 = 0
+  RecursiveV3.Circuit.Basis.u : K
+  RecursiveV3.Circuit.Basis.v : K
+constructor:
+  RecursiveV3.Circuit.Basis.mk {K : Type} [Field K] (embed : ℕ → K) (zero : embed 0 = 0) (u v : K) : Circuit.Basis K
+def RecursiveV3.Circuit.directValue : {K : Type} →
+  [inst : Field K] → Circuit.Basis K → Circuit.Query K → Circuit.Row → K :=
+fun {K} [Field K] b q r =>
+  have xs := List.map b.embed (List.flatMap Circuit.words (Circuit.image q r));
+  match q.kind with
+  | Circuit.Kind.initial => FatPointer.MergeAuth.foldRow q.alphas xs.reverse
+  | Circuit.Kind.subsequent =>
+    FatPointer.MergeAuth.foldRow q.alphas (List.map (FatPointer.MergeAuth.unpack b.u b.v) (Circuit.triples xs))
+def RecursiveV3.Circuit.projection : {K : Type} →
+  [inst : Field K] → Circuit.Basis K → Circuit.Query K → Circuit.Row → K :=
+fun {K} [Field K] b q r =>
+  FatPointer.MergeAuth.dot (List.drop (8 * q.skip) (Circuit.coefficients b q))
+    (List.map b.embed (List.flatMap Circuit.words r.active))
+def RecursiveV3.Circuit.accumulated : {K : Type} →
+  [inst : Field K] → Circuit.Basis K → (q : Circuit.Query K) → Circuit.Witness → (Circuit.Index q → K) → K :=
+fun {K} [Field K] b q w coeff =>
+  ∑ j ∈ q.positions.toFinset, (∑ i, if q.positions.get i = j then coeff i else 0) * Circuit.projection b q (w.rows j)
+RecursiveV3.Circuit.no_truncation {K : Type} [Field K] {q : Circuit.Query K} {r : Circuit.Row} (b : Circuit.Basis K)
+  (shape : q.Shape) (full : Circuit.Full q r) :
+  (List.drop (8 * q.skip) (Circuit.coefficients b q)).length =
+    (List.map b.embed (List.flatMap Circuit.words r.active)).length
+RecursiveV3.Circuit.projected {K : Type} [Field K] {q : Circuit.Query K} {r : Circuit.Row} (b : Circuit.Basis K)
+  (shape : q.Shape) (full : Circuit.Full q r) : Circuit.projection b q r = Circuit.directValue b q r
+RecursiveV3.Circuit.batched_iff {K : Type} [Field K] (b : Circuit.Basis K) (q : Circuit.Query K) (w : Circuit.Witness)
+  (coeff : Circuit.Index q → K) (supplied : K) :
+  Circuit.Gates q w ∧ Circuit.accumulated b q w coeff = supplied ↔
+    Circuit.Direct q w ∧ ∑ i, coeff i * Circuit.folded b q w i = supplied
+RecursiveV3.Circuit.individual_iff {K : Type} [Field K] (b : Circuit.Basis K) (q : Circuit.Query K)
+  (w : Circuit.Witness) (expected : Circuit.Index q → K) :
+  Circuit.Gates q w ∧ Circuit.individual b q w expected ↔
+    Circuit.Direct q w ∧ ∀ (i : Circuit.Index q), Circuit.folded b q w i = expected i
+RecursiveV3.Addresses.projection_cell {K : Type} [Field K] {q : Circuit.Query K} {r : Circuit.Row} (b : Circuit.Basis K)
+  (ok : q.Shape) (h : Circuit.Full q r) (first j : ℕ)
+  (live : j < (List.drop (8 * q.skip) (Circuit.coefficients b q)).length) :
+  have a := Layout.cell first j;
+  first ≤ a.1 ∧
+    a.1 < first + r.active.length ∧
+      4 ≤ a.2 ∧
+        a.2 < 12 ∧
+          Option.map b.embed (Addresses.readWord r.active first a) =
+            (List.map b.embed (List.flatMap Circuit.words r.active))[j]?
+RecursiveV3.Physical.row_at {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {k : Destinations.Kind K n} {start : Bool} {xs : List Physical.Msg} {last : Fin n}
+  (run : Physical.Run b t r k start xs last) (j : ℕ) (hj : j < xs.length) :
+  ∃ i, ↑i = ↑last + 1 - xs.length + j ∧ xs[j] = (t i).input.message
+RecursiveV3.Physical.read_word {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {q : Circuit.Query K} {row : Circuit.Row} {last : Fin n}
+  (h : Physical.Leaf b t r q row last) (j : ℕ) (hj : j < 8 * row.active.length) :
+  ∃ i,
+    ↑i = Physical.firstRow row last + j / 8 ∧
+      (List.map b.embed (List.flatMap Circuit.words row.active))[j]? = some (Physical.trace b t i ⟨4 + j % 8, ⋯⟩)
+def RecursiveV3.Physical.load : {K : Type} →
+  [inst : Field K] → {n : ℕ} → Circuit.Basis K → (Fin n → Physical.Call) → ℕ → ℕ → K :=
+fun {K} [Field K] {n} b t first j =>
+  if h : first + j / 8 < n then Physical.trace b t ⟨first + j / 8, h⟩ ⟨4 + j % 8, ⋯⟩ else 0
+RecursiveV3.Physical.projection {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {q : Circuit.Query K} {row : Circuit.Row} {last : Fin n}
+  (ok : Physical.Valid b t r) (shape : q.Shape) (h : Physical.Leaf b t r q row last) :
+  have coeff := List.drop (8 * q.skip) (Circuit.coefficients b q);
+  have first := Physical.firstRow row last;
+  (∀ j < coeff.length, first + j / 8 < n) ∧
+    FatPointer.MergeAuth.dot coeff (List.map (Physical.load b t first) (List.range coeff.length)) =
+      Circuit.projection b q row
+def RecursiveV3.Links.differences : {K : Type} →
+  [inst : Field K] → Circuit.Basis K → Obligation K → Circuit.Witness → List K :=
+fun {K} [Field K] b j w =>
+  match j with
+  | Obligation.batch q l v => [Circuit.accumulated b q w (powers q l) - v]
+  | Obligation.finalRows q expected =>
+    List.ofFn fun i => Circuit.projection b q (w.rows (q.positions.get i)) - expected i
+RecursiveV3.Links.length {K : Type} [Field K] (b : Circuit.Basis K) (jobs : List (Obligation K))
+  (ws : List Circuit.Witness) (aligned : jobs.length = ws.length) :
+  (Links.errors b jobs ws).length = (List.map Segments.terms jobs).sum
+RecursiveV3.Links.all {K : Type} [Field K] (b : Circuit.Basis K) (jobs : List (Obligation K))
+  (ws : List Circuit.Witness) :
+  List.Forall₂ (Enforce b) jobs ws ↔ List.Forall₂ Links.Auth jobs ws ∧ ∀ x ∈ Links.errors b jobs ws, x = 0
+"REC-12  Ordered forest and conditional interactive check"
+inductive RecursiveV3.Reduce : {K : Type} →
+  [inst : Field K] → Model K → ℕ → List FlatSpec.Statement → List RecursiveV3.Part → List (Obligation K) → Prop
+number of parameters: 4
+constructors:
+RecursiveV3.Reduce.nil : ∀ {K : Type} [inst : Field K] {m : Model K} {rate : ℕ}, Reduce m rate [] [] []
+RecursiveV3.Reduce.cons : ∀ {K : Type} [inst : Field K] {m : Model K} {rate : ℕ} {s : FlatSpec.Statement}
+  {ss : List FlatSpec.Statement} {p : RecursiveV3.Part} {ps : List RecursiveV3.Part} {vs : List K}
+  {jobs rest : List (Obligation K)},
+  p.scalars = cells m.scalar vs →
+    defer (m.replay rate s p.reduction) vs = some jobs →
+      Reduce m rate ss ps rest → Reduce m rate (s :: ss) (p :: ps) (jobs ++ rest)
+def RecursiveV3.Realized : {K : Type} → [inst : Field K] → Model K → List (Obligation K) → Prop :=
+fun {K} [Field K] m jobs => ∃ ws, List.Forall₂ (Enforce m.basis) jobs ws
+RecursiveV3.reduce_unique {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {xs ys : List (Obligation K)} (a : Reduce m rate ss ps xs) (b : Reduce m rate ss ps ys) :
+  xs = ys
+RecursiveV3.recover {K : Type} [Field K] (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {jobs : List (Obligation K)} (h : Reduce m rate ss ps jobs) (ok : Realized m jobs) :
+  List.Forall₂ (Own m rate) ss ps
+RecursiveV3.forest_iff {K : Type} [Field K] (m : Model K) (rate : ℕ) (ss : List FlatSpec.Statement)
+  (ps : List RecursiveV3.Part) : (∃ jobs, Reduce m rate ss ps jobs ∧ Realized m jobs) ↔ List.Forall₂ (Own m rate) ss ps
+RecursiveV3.segments {K : Type} [Field K] (m : Model K) (rate : ℕ) {mu : ℕ} {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {jobs : List (Obligation K)} (h : Reduce m rate ss ps jobs) (ok : Follows m rate mu ss) :
+  ∃ cs, cs.length = ss.length ∧ cs.flatten = jobs ∧ ∀ child ∈ cs, Capacity.Scheduled rate mu child
+def RecursiveV3.Segments.emit : Segments.Size → List Segments.Size → List Segments.Span :=
+fun x x_1 => List.brecOn (motive := fun x => Segments.Size → List Segments.Span) x_1 Segments.emit._f x
+RecursiveV3.Segments.disjoint (base : Segments.Size) (xs : List Segments.Size) :
+  List.Pairwise Segments.Before (Segments.emit base xs)
+RecursiveV3.Segments.coverage (base : Segments.Size) (xs : List Segments.Size) (i : ℕ) :
+  ((∃ a ∈ Segments.emit base xs, a.start.rows ≤ i ∧ i < a.stop.rows) ↔
+      base.rows ≤ i ∧ i < base.rows + (Segments.sum xs).rows) ∧
+    ((∃ a ∈ Segments.emit base xs, a.start.checks ≤ i ∧ i < a.stop.checks) ↔
+      base.checks ≤ i ∧ i < base.checks + (Segments.sum xs).checks)
+RecursiveV3.Segments.alloc {K : Type} (jobs : List (Obligation K)) :
+  List.map Segments.Span.len (Segments.blocks jobs) = List.map Segments.size jobs ∧
+    List.Pairwise Segments.Before (Segments.blocks jobs) ∧
+      ∀ a ∈ Segments.blocks jobs,
+        a.stop.rows ≤ Capacity.active jobs ∧
+          Packed.callLog (Capacity.active jobs) + 18 + a.stop.checks ≤ Segments.randoms jobs
+def RecursiveV3.Links.Represents : {K : Type} →
+  {n : ℕ} →
+    (Fin n → FatPointer.Wiring.Col → K) →
+      List (FatPointer.Wiring.Wire K n) → List (Obligation K) → List Circuit.Witness → Prop :=
+fun {K} {n} trace xs jobs ws =>
+  jobs.length = ws.length ∧
+    FatPointer.Wiring.Distinct xs ∧ (FatPointer.Wiring.Satisfies xs trace → List.Forall₂ Links.Auth jobs ws)
+RecursiveV3.Links.direct {K : Type} [Field K] {n : ℕ} (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  {trace : Fin n → FatPointer.Wiring.Col → K} {xs : List (FatPointer.Wiring.Wire K n)} (red : Reduce m rate ss ps jobs)
+  (layout : Links.Represents trace xs jobs ws) (ok : Batching.Correct trace xs (Links.errors m.basis jobs ws).get) :
+  List.Forall₂ (Own m rate) ss ps
+def RecursiveV3.Batching.residual : {K : Type} →
+  [Field K] →
+    {k n d : ℕ} →
+      (Fin n → FatPointer.Wiring.Col → K) →
+        List (FatPointer.Wiring.Wire K n) → (Fin k → K) → (Fin (d + 18) → K) → (Fin k → K) → K :=
+fun {K} [Field K] {k n d} trace xs err z u => FatPointer.Wiring.aggregate z xs trace + Batching.linear u err
+RecursiveV3.Batching.affine {K : Type} [Field K] {k : ℕ} [DecidableEq K] [Fintype K] (base : K) (err : Fin k → K)
+  (i : Fin k) (bad : err i ≠ 0) :
+  (∑ u, if base + Batching.linear u err = 0 then 1 else 0) * Fintype.card K ≤ Fintype.card K ^ k
+RecursiveV3.Batching.count {K : Type} [Field K] {k n d : ℕ} [DecidableEq K] [Fintype K] (two : ∀ (a : K), a + a = 0)
+  (trace : Fin n → FatPointer.Wiring.Col → K) (xs : List (FatPointer.Wiring.Wire K n)) (err : Fin k → K)
+  (unique : FatPointer.Wiring.Distinct xs) (enough : n ≤ 2 ^ d) (bad : ¬Batching.Correct trace xs err) :
+  Batching.zeros d trace xs err * Fintype.card K ≤ (d + 1) * Fintype.card K ^ (d + 18) * Fintype.card K ^ k
+def RecursiveV3.Interactive.accepted : {K : Type} →
+  [Field K] →
+    [DecidableEq K] →
+      [Fintype K] →
+        {n k d : ℕ} →
+          (Fin n → FatPointer.Wiring.Col → K) →
+            List (FatPointer.Wiring.Wire K n) →
+              (Fin k → K) → Interactive.Family K d k K → Interactive.Strategy K d k → Interactive.Strategy K d k → ℕ :=
+fun {K} [Field K] [DecidableEq K] [Fintype K] {n k d} trace xs err s honest sent =>
+  ∑ z,
+    ∑ u, FatPointer.LinkSumcheck.paths (honest z u) (sent z u) d [] (s z u) (s z u + Batching.residual trace xs err z u)
+def RecursiveV3.Interactive.transcripts : ℕ → ℕ → ℕ → ℕ :=
+fun q d k => q ^ (d + 18) * q ^ k * q ^ d
+RecursiveV3.Interactive.honest {K : Type} [Field K] [DecidableEq K] [Fintype K] {n k d : ℕ} (two : ∀ (a : K), a + a = 0)
+  (trace : Fin n → FatPointer.Wiring.Col → K) (xs : List (FatPointer.Wiring.Wire K n)) (err : Fin k → K)
+  (valid : Batching.Correct trace xs err) (s : Interactive.Family K d k K) (h : Interactive.Strategy K d k) :
+  Interactive.accepted trace xs err s h h = Interactive.transcripts (Fintype.card K) d k
+RecursiveV3.Interactive.count {K : Type} [Field K] [DecidableEq K] [Fintype K] {n k d : ℕ} (two : ∀ (a : K), a + a = 0)
+  (trace : Fin n → FatPointer.Wiring.Col → K) (xs : List (FatPointer.Wiring.Wire K n)) (err : Fin k → K)
+  (unique : FatPointer.Wiring.Distinct xs) (enough : n ≤ 2 ^ d) (bad : ¬Batching.Correct trace xs err)
+  (s : Interactive.Family K d k K) (h p : Interactive.Strategy K d k) :
+  Interactive.accepted trace xs err s h p * Fintype.card K ≤ (3 * d + 1) * Interactive.transcripts (Fintype.card K) d k
+RecursiveV3.Interactive.forest {K : Type} [Field K] [DecidableEq K] [Fintype K] (two : ∀ (a : K), a + a = 0)
+  (card : Fintype.card K = 2 ^ 192) (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement} {ps : List RecursiveV3.Part}
+  {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  (trace : Fin (Capacity.active jobs) → FatPointer.Wiring.Col → K)
+  (xs : List (FatPointer.Wiring.Wire K (Capacity.active jobs))) (red : Reduce m rate ss ps jobs)
+  (layout : Links.Represents trace xs jobs ws) (cap : Capacity.active jobs ≤ 2 ^ 18)
+  (bad : ¬List.Forall₂ (Own m rate) ss ps)
+  (s : Interactive.Family K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length K)
+  (h p : Interactive.Strategy K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length) :
+  Interactive.accepted trace xs (Links.errors m.basis jobs ws).get s h p * 2 ^ 192 ≤
+    55 *
+      Interactive.transcripts (Fintype.card K) (Packed.callLog (Capacity.active jobs))
+        (List.map Segments.terms jobs).sum
+inductive RecursiveV3.Destinations.Kind : Type → ℕ → Type
+number of parameters: 2
+constructors:
+RecursiveV3.Destinations.Kind.first : {K : Type} →
+  {n : ℕ} → (FatPointer.Wiring.Lane → K) → Fin 8 → Destinations.Kind K n
+RecursiveV3.Destinations.Kind.next : {K : Type} → {n : ℕ} → Fin n → Destinations.Kind K n
+RecursiveV3.Destinations.Kind.node : {K : Type} →
+  {n : ℕ} → (FatPointer.Wiring.Lane → K) → Option (Fin n) → Option (Fin n) → Destinations.Kind K n
+def RecursiveV3.Destinations.atColumn : {K : Type} →
+  {n : ℕ} → [Zero K] → Destinations.Rule K n → FatPointer.Wiring.Col → Option (Destinations.Source K n) :=
+fun {K} {n} [Zero K] a c =>
+  if h : ↑c < 4 then some (Destinations.cv a.kind ⟨↑c, h⟩)
+  else
+    if h_1 : ↑c < 12 then Destinations.message a.kind ⟨↑c - 4, ⋯⟩
+    else
+      if ↑c = 12 then some (Destinations.Source.fixed 0)
+      else
+        if ↑c = 13 then some (Destinations.Source.fixed a.control)
+        else Option.map (fun root => Destinations.Source.fixed (root ⟨↑c - 14, ⋯⟩)) a.root
+def RecursiveV3.Destinations.Holds : {K : Type} →
+  {n : ℕ} → [Zero K] → (Fin n → Destinations.Rule K n) → (Fin n → FatPointer.Wiring.Col → K) → Prop :=
+fun {K} {n} [Zero K] rules t =>
+  ∀ (i : Fin n) (c : FatPointer.Wiring.Col) (src : Destinations.Source K n),
+    Destinations.atColumn (rules i) c = some src → t i c = Destinations.value t src
+RecursiveV3.Destinations.distinct {K : Type} {n : ℕ} [Zero K] (rules : Fin n → Destinations.Rule K n) :
+  FatPointer.Wiring.Distinct (Destinations.wires rules)
+RecursiveV3.Destinations.satisfies_iff {K : Type} {n : ℕ} [Zero K] (rules : Fin n → Destinations.Rule K n)
+  (t : Fin n → FatPointer.Wiring.Col → K) :
+  FatPointer.Wiring.Satisfies (Destinations.wires rules) t ↔ Destinations.Holds rules t
+RecursiveV3.Destinations.card {K : Type} [Field K] [Fintype K] (m : Model K) : Fintype.card K = 2 ^ 192
+RecursiveV3.Destinations.local_bound {K : Type} [Field K] [DecidableEq K] [Fintype K] (two : ∀ (a : K), a + a = 0)
+  (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement} {ps : List RecursiveV3.Part} {jobs : List (Obligation K)}
+  {ws : List Circuit.Witness} (trace : Fin (Capacity.active jobs) → FatPointer.Wiring.Col → K)
+  (rules : Fin (Capacity.active jobs) → Destinations.Rule K (Capacity.active jobs)) (red : Reduce m rate ss ps jobs)
+  (aligned : jobs.length = ws.length) (binding : Destinations.Holds rules trace → List.Forall₂ Links.Auth jobs ws)
+  (cap : Capacity.active jobs ≤ 2 ^ 18) (bad : ¬List.Forall₂ (Own m rate) ss ps)
+  (s : Interactive.Family K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length K)
+  (h p : Interactive.Strategy K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length) :
+  Interactive.accepted trace (Destinations.wires rules) (Links.errors m.basis jobs ws).get s h p * 2 ^ 192 ≤
+    55 *
+      Interactive.transcripts (Fintype.card K) (Packed.callLog (Capacity.active jobs))
+        (List.map Segments.terms jobs).sum
+RecursiveV3.Physical.represents {K : Type} [Field K] {n : ℕ} {b : Circuit.Basis K} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  (faithful : Physical.Faithful b) (gates : ∀ (i : Fin n), Physical.Enabled (t i))
+  (placed : List.Forall₂ (Physical.Placed b t r) jobs ws) :
+  Links.Represents (Physical.trace b t) (Destinations.wires r) jobs ws
+RecursiveV3.Physical.complete {K : Type} [Field K] {n : ℕ} {t : Fin n → Physical.Call}
+  {r : Fin n → Destinations.Rule K n} (m : Model K) {rate dim : ℕ} {ss : List FlatSpec.Statement}
+  {wire : FlatSpec.Bytes} {e : Envelope} {jobs : List (Obligation K)} {ws : List Circuit.Witness}
+  (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop) (profile : Schedule.plan rate ss = some dim)
+  (read : Packed.Reads m rate ss) (dims : Follows m rate dim ss) (bridge : Packed.NativeBridge m rate flat ss)
+  (frame : Schedule.parse rate ss wire = some e) (red : Reduce m rate ss e.parts jobs)
+  (faithful : Physical.Faithful m.basis) (gates : ∀ (i : Fin n), Physical.Enabled (t i))
+  (placed : List.Forall₂ (Physical.Placed m.basis t r) jobs ws)
+  (checked : Batching.Correct (Physical.trace m.basis t) (Destinations.wires r) (Links.errors m.basis jobs ws).get) :
+  ∃ fs, Relay.rebuild e.parts jobs ws = some fs ∧ Relay.Matched m rate flat ss wire fs
+RecursiveV3.Physical.local_bound {K : Type} [Field K] [DecidableEq K] [Fintype K] (two : ∀ (a : K), a + a = 0)
+  (m : Model K) (rate : ℕ) {ss : List FlatSpec.Statement} {ps : List RecursiveV3.Part} {jobs : List (Obligation K)}
+  {ws : List Circuit.Witness} (calls : Fin (Capacity.active jobs) → Physical.Call)
+  (rules : Fin (Capacity.active jobs) → Destinations.Rule K (Capacity.active jobs)) (red : Reduce m rate ss ps jobs)
+  (faithful : Physical.Faithful m.basis) (gates : ∀ (i : Fin (Capacity.active jobs)), Physical.Enabled (calls i))
+  (placed : List.Forall₂ (Physical.Placed m.basis calls rules) jobs ws) (cap : Capacity.active jobs ≤ 2 ^ 18)
+  (bad : ¬List.Forall₂ (Own m rate) ss ps)
+  (s : Interactive.Family K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length K)
+  (h p : Interactive.Strategy K (Packed.callLog (Capacity.active jobs)) (Links.errors m.basis jobs ws).length) :
+  Interactive.accepted (Physical.trace m.basis calls) (Destinations.wires rules) (Links.errors m.basis jobs ws).get s h
+        p *
+      2 ^ 192 ≤
+    55 *
+      Interactive.transcripts (Fintype.card K) (Packed.callLog (Capacity.active jobs))
+        (List.map Segments.terms jobs).sum
+"REC-13  Rebuilding standalone openings and size limits"
+def RecursiveV3.Capacity.Scheduled : {K : Type} → ℕ → ℕ → List (Obligation K) → Prop :=
+fun {K} rate mu jobs =>
+  Capacity.requests jobs = Schedule.counts rate mu ∧
+    ∀ (i : Fin jobs.length),
+      have q := Capacity.query (jobs.get i);
+      q.Shape ∧
+        q.depth = Schedule.depth rate mu ↑i ∧ q.kind = if ↑i = 0 then Circuit.Kind.initial else Circuit.Kind.subsequent
+def RecursiveV3.Follows : {K : Type} → [inst : Field K] → Model K → ℕ → ℕ → List FlatSpec.Statement → Prop :=
+fun {K} [Field K] m rate mu ss =>
+  ∀ s ∈ ss,
+    ∀ (pre : FlatSpec.Bytes) (vs : List K) (jobs : List (Obligation K)),
+      defer (m.replay rate s pre) vs = some jobs → Capacity.Scheduled rate mu jobs
+RecursiveV3.Schedule.ladder {rate mu : ℕ} (h : Schedule.Allowed rate mu) : Schedule.FitsTable rate mu
+RecursiveV3.frame_limit {slots : ℕ} {ns : List ℕ} {bs : FlatSpec.Bytes} {e : Envelope} (h : Framed slots ns bs e)
+  (small : slots ≤ 5) (arity : ns.length ≤ 8) : List.length (recordsWire e.records) ≤ 8389616 ∧ List.length bs ≤ 9438192
+RecursiveV3.Capacity.child_bound {K : Type} {rate mu : ℕ} {jobs : List (Obligation K)} (h : Schedule.Allowed rate mu)
+  (scheduled : Capacity.Scheduled rate mu jobs) :
+  0 < Capacity.active jobs ∧ Capacity.active jobs ≤ 13284 ∧ Capacity.pathBudget jobs ≤ 519552
+RecursiveV3.Capacity.child_fits {K : Type} {rate mu : ℕ} {jobs : List (Obligation K)} (h : Schedule.Allowed rate mu)
+  (scheduled : Capacity.Scheduled rate mu jobs) (pre paths : FlatSpec.Bytes) (short : List.length pre ≤ 529024)
+  (bytes : List.length paths ≤ Capacity.pathBudget jobs) : List.length (pre ++ paths) ≤ cap
+RecursiveV3.Capacity.forest_bound {K : Type} {rate mu : ℕ} (h : Schedule.Allowed rate mu)
+  (children : List (List (Obligation K))) (lo : 2 ≤ children.length) (hi : children.length ≤ 8)
+  (scheduled : ∀ jobs ∈ children, Capacity.Scheduled rate mu jobs) :
+  1 ≤ Capacity.active children.flatten ∧
+    Capacity.active children.flatten ≤ 106272 ∧ Capacity.active children.flatten ≤ 2 ^ 18
+RecursiveV3.fits {K : Type} [Field K] (m : Model K) (rate : ℕ) {mu : ℕ} {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {jobs : List (Obligation K)} (h : Reduce m rate ss ps jobs)
+  (hp : Schedule.plan rate ss = some mu) (ok : Follows m rate mu ss) :
+  1 ≤ Capacity.active jobs ∧ Capacity.active jobs ≤ 2 ^ 18
+def RecursiveV3.Tokens.pack : List FlatSpec.Bytes → FlatSpec.Bytes :=
+fun xs => xs.reverse.flatten
+RecursiveV3.Tokens.read_iff (ns : List ℕ) (bs : FlatSpec.Bytes) (xs : List FlatSpec.Bytes) (pre : FlatSpec.Bytes) :
+  Tokens.read ns bs = some (xs, pre) ↔ List.map List.length xs = ns ∧ bs = pre ++ Tokens.pack xs
+RecursiveV3.Tokens.unique {ns : List ℕ} {bs : FlatSpec.Bytes} {xs ys : List FlatSpec.Bytes} {a b : FlatSpec.Bytes}
+  (x : List.map List.length xs = ns) (y : List.map List.length ys = ns) (p : bs = a ++ Tokens.pack xs)
+  (q : bs = b ++ Tokens.pack ys) : xs = ys ∧ a = b
+RecursiveV3.Openings.ordered (qs : List ℕ) : List.Pairwise (fun x1 x2 => x1 < x2) (Openings.order qs)
+RecursiveV3.Openings.holes_mem {qs : List ℕ} {i : ℕ} : i ∈ Openings.holes qs ↔ i / 2 ∈ Sparse.parents qs ∧ i ∉ qs
+RecursiveV3.Openings.holes_ordered (qs : List ℕ) : List.Pairwise (fun x1 x2 => x1 < x2) (Openings.holes qs)
+RecursiveV3.Openings.row_roundtrip {K : Type} {q : Circuit.Query K} {r : Circuit.Row} (shape : q.Shape)
+  (full : Circuit.Full q r) :
+  Openings.restoreRow q (Openings.rowBytes q r) = some (List.flatMap Circuit.words (Circuit.image q r))
+RecursiveV3.Openings.row_unique {K : Type} {q : Circuit.Query K} {x y : Circuit.Row} (shape : q.Shape)
+  (a : Circuit.Full q x) (b : Circuit.Full q y) (e : Openings.rowBytes q x = Openings.rowBytes q y) : x = y
+RecursiveV3.Openings.digest_roundtrip (d : FatPointer.Blake3.Digest) :
+  Tokens.unpack 4 8 (Openings.digestBytes d) = some (List.map BitVec.toNat (Vector.toList d))
+def RecursiveV3.Suffix.sides : ℕ → List ℕ → List (ℕ × ℕ) :=
+fun x x_1 => Nat.brecOn (motive := fun x => List ℕ → List (ℕ × ℕ)) x Suffix.sides._f x_1
+def RecursiveV3.Suffix.data : {K : Type} → Circuit.Query K → Circuit.Witness → List FlatSpec.Bytes :=
+fun {K} q w =>
+  List.map (fun p => Openings.rowBytes q (w.rows p)) (Openings.order q.positions) ++
+    List.map (fun a => Openings.digestBytes (w.missing a.1 a.2)) (Suffix.sides q.depth q.positions)
+def RecursiveV3.Suffix.encode : {K : Type} → List (Obligation K) → List Circuit.Witness → FlatSpec.Bytes :=
+fun {K} jobs ws => Tokens.pack (Suffix.chunks jobs ws)
+RecursiveV3.Suffix.rebuild {K : Type} [Field K] {b : Circuit.Basis K} {jobs : List (Obligation K)}
+  {ws : List Circuit.Witness} (ok : List.Forall₂ (Enforce b) jobs ws) (pre : FlatSpec.Bytes) :
+  Tokens.read (Suffix.widths jobs) (pre ++ Suffix.encode jobs ws) = some (Suffix.chunks jobs ws, pre) ∧
+    List.length (Suffix.encode jobs ws) ≤ Capacity.pathBudget jobs
+def RecursiveV3.Packed.front : ℕ → ℕ :=
+fun calls =>
+  have m := Packed.mu calls;
+  32 * (Schedule.slots m + 1) + 24 * (Packed.beforeWhir calls + Packed.whirScalars m)
+def RecursiveV3.Packed.childBytes : ℕ → ℕ → ℕ :=
+fun seats signers => 52 * seats + 80 * signers + Packed.front (561 * signers)
+def RecursiveV3.Packed.Reads : {K : Type} → [inst : Field K] → Model K → ℕ → List FlatSpec.Statement → Prop :=
+fun {K} [Field K] m rate ss =>
+  ∀ s ∈ ss,
+    ∀ (pre : FlatSpec.Bytes) (vs : List K) (jobs : List (Obligation K)),
+      defer (m.replay rate s pre) vs = some jobs → List.length pre = Packed.childBytes (↑s.seats) (Schedule.count s)
+RecursiveV3.Packed.front_bound {calls : ℕ} (size : calls ≤ 2 ^ 20) : Packed.front calls ≤ 10776
+RecursiveV3.Packed.child_bound {s : FlatSpec.Statement} (screen : FlatContract.screen s = true) :
+  Packed.childBytes (↑s.seats) (Schedule.count s) ≤ 145944
+RecursiveV3.Packed.full_example : Packed.childBytes 1024 1024 = 145504
+RecursiveV3.Packed.complete {K : Type} [Field K] (m : Model K) {rate dim : ℕ} {ss : List FlatSpec.Statement}
+  (s : FlatSpec.Statement) (p : RecursiveV3.Part) (profile : Schedule.plan rate ss = some dim) (mem : s ∈ ss)
+  (read : Packed.Reads m rate ss) (dims : Follows m rate dim ss) (direct : Own m rate s p) :
+  ∃ vs jobs ws,
+    p.scalars = cells m.scalar vs ∧
+      defer (m.replay rate s p.reduction) vs = some jobs ∧
+        List.Forall₂ (Enforce m.basis) jobs ws ∧
+          standalone m.basis (m.replay rate s p.reduction) ws ∧
+            Tokens.read (Suffix.widths jobs) (p.reduction ++ Suffix.encode jobs ws) =
+                some (Suffix.chunks jobs ws, p.reduction) ∧
+              List.length (p.reduction ++ Suffix.encode jobs ws) ≤ 665496 ∧
+                List.length (p.reduction ++ Suffix.encode jobs ws) ≤ cap
+RecursiveV3.Packed.body_bound {K : Type} {rate calls : ℕ} {jobs : List (Obligation K)} (size : calls ≤ 2 ^ 18)
+  (h : Schedule.Allowed rate (Packed.mu calls)) (dims : Capacity.Scheduled rate (Packed.mu calls) jobs) :
+  Packed.front calls + Capacity.pathBudget jobs ≤ 530328
+"REC-14  Kernel dependencies"
+'RecursiveV3.Schedule.binds' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Circuit.opening_at' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.discharge_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.forest_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Capacity.forest_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.ordered_children' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Relay.ordered' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Relay.from_openings' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Credit.without_result' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Credit.quorum' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.quorum_at' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Addresses.projection_cell' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Suffix.rebuild' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Packed.complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Packed.serialize' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Segments.alloc' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Interactive.forest' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Destinations.local_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.compression' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.projection' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.auth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Physical.local_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.assemble' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.failure' depends on axioms: [propext, Classical.choice, Quot.sound]

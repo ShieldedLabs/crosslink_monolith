@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Build against a pinned checkout without changing Cargo's shared git cache.
+set -euo pipefail
+cd "$(dirname "$0")"
+rev=029b584a0d74aa62dd1868b7aabda2a5ed406f16
+if [[ ! -d upstream/.git ]]; then
+    if [[ -e upstream ]]; then
+        echo "Existing upstream directory is not a leanVM checkout" >&2
+        exit 1
+    fi
+    git init --quiet upstream
+    git -C upstream fetch --depth=1 "${LEANVM_SOURCE:-https://github.com/leanEthereum/leanVM.git}" "$rev"
+    git -C upstream checkout --quiet --detach FETCH_HEAD
+fi
+if [[ $(git -C upstream rev-parse HEAD) != "$rev" ]]; then
+    echo "Unexpected leanVM revision in engine/upstream" >&2
+    exit 1
+fi
+patch_applied() {
+    git -C upstream apply --reverse --check "../$1" 2>/dev/null
+}
+
+apply_once() {
+    if ! patch_applied "$1"; then
+        git -C upstream apply --check "../$1"
+        git -C upstream apply "../$1"
+    fi
+}
+
+# In each pair the second patch changes context in the first. Check
+# the second first so both fresh and previously patched trees work.
+if ! patch_applied host-clmul.patch && ! patch_applied blake3-whir.patch; then
+    if ! patch_applied flat.patch; then
+        apply_once leanvm.patch
+        apply_once flat.patch
+    fi
+    apply_once recursion.patch
+fi
+if ! patch_applied x86-whir.patch && ! patch_applied arm-whir.patch; then
+    apply_once whir.patch
+    apply_once arm-whir.patch
+fi
+# The GPU patch changes context in the codeword initialization and lane patches.
+if ! patch_applied gpu-merkle.patch; then
+    apply_once whir-prefault.patch
+    apply_once whir-lanes.patch
+fi
+for patch in x86-whir.patch vm-pages.patch arm-bitfold.patch arm-keccak.patch; do
+    apply_once "$patch"
+done
+# Also accepts an existing checkout with the mixed-hash patches.
+if ! patch_applied host-clmul.patch; then
+    apply_once blake3-whir.patch
+    apply_once host-clmul.patch
+fi
+# The GPU hasher reads the kept codeword, so it goes after the BLAKE3 patch.
+apply_once gpu-merkle.patch

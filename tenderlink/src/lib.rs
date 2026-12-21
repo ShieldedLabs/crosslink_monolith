@@ -418,6 +418,7 @@ pub fn round_data_to_fat_pointer(round_data: &RoundData, roster: &[SortedRosterM
     }
 
     FatPointerToTFC {
+        zk: None,
         vote_for_block_without_finalizer_public_key,
         signatures: round_data.msg_val_sigs
             .iter()
@@ -460,6 +461,9 @@ pub enum TMStatusReason {
     ValidatorUnreachable,
     /// This node cannot derive the bootstrap genesis from its own chain yet.
     GenesisNotDerivable,
+    /// A certificate the block carries has no signatures, and no proof this node holds covers it
+    /// yet; the host asks peers for proofs.
+    NeedsProof,
 }
 impl TMStatusReason {
     /// Whether a `Fail` with this reason may become `Pass` for the same proposal later on this node.

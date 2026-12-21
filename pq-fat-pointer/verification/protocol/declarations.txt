@@ -1,0 +1,134 @@
+FlatProtocol checked 530 declarations
+FlatProtocol.roundtrip (b : FlatProtocol.Body) : FlatProtocol.parse (FlatProtocol.encode b) = some (b, [])
+FlatProtocol.exact_parse {bs rest : FlatSpec.Bytes} {b : FlatProtocol.Body}
+  (h : FlatProtocol.parse bs = some (b, rest)) : bs = FlatProtocol.encode b ∧ rest = []
+FlatProtocol.frame_size (b : FlatProtocol.Body) : List.length (FlatProtocol.encode b) = 12 + ↑b.fst
+FlatProtocol.no_suffix (b : FlatProtocol.Body) {extra : FlatSpec.Bytes} (hne : extra ≠ []) :
+  FlatProtocol.parse (FlatProtocol.encode b ++ extra) = none
+FlatProtocol.call_count (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (h : FlatSpec.ValidFatPointer s w) :
+  (FlatProtocol.calls s w).length = 561 * s.signers.card
+FlatProtocol.accepts (emit : FlatProtocol.Emit) (c : FlatContract.Config) (r : FlatContract.Request) :
+  FlatContract.Accepts (FlatProtocol.system emit) c r ↔
+    c = FlatProtocol.cfg ∧
+      List.length r.proof ≤ FlatProtocol.cap ∧
+        ∃ s b,
+          r.statement = s.encode ∧ FlatContract.Eligible s ∧ r.proof = FlatProtocol.encode b ∧ FlatProtocol.checks s b
+FlatProtocol.independent (f g : FlatProtocol.Emit) (c : FlatContract.Config) (r : FlatContract.Request) :
+  FlatContract.Accepts (FlatProtocol.system f) c r ↔ FlatContract.Accepts (FlatProtocol.system g) c r
+FlatProtocol.candidate_format : FlatContract.Format FlatProtocol.candidate
+FlatProtocol.candidate_perfect_iff :
+  FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0 ↔
+    ∀ (s : FlatSpec.Statement) (w : FlatSpec.Witness s),
+      FlatSpec.ValidFatPointer s w →
+        ∃ b,
+          FlatProtocol.make FlatProtocol.Honest.emit FlatProtocol.cfg s w = some b ∧
+            12 + ↑b.fst ≤ FlatProtocol.cap ∧ FlatProtocol.checks s b
+FlatProtocol.Profile.tag_injective : Function.Injective FlatProtocol.Profile.tag
+FlatProtocol.Profile.config_injective : Function.Injective FlatProtocol.Profile.config
+FlatProtocol.Hash.domainInput_eq (p q : FlatProtocol.Profile) :
+  FlatProtocol.Hash.domainInput p.tag = FlatProtocol.Hash.domainInput q.tag ↔ p.config = q.config
+FlatProtocol.accepted_profile {c : FlatContract.Config} {r : FlatContract.Request}
+  (ok : FlatContract.Accepts FlatProtocol.candidate c r) :
+  c = FlatProtocol.cfg ∧
+    List.take 8 r.proof = FlatProtocol.marker ∧
+      (∀ (p : FlatProtocol.Profile),
+          FlatProtocol.Hash.domainInput (List.take 8 r.proof) = FlatProtocol.Hash.domainInput p.tag ↔ c = p.config) ∧
+        ∃ s rows hs tail events,
+          r.statement = s.encode ∧
+            List.drop 12 r.proof = FlatSpec.rosterBytes rows ++ hs ++ tail ∧
+              FlatProtocol.replay s.signers.card
+                    (FlatProtocol.Hash.initFor (List.take 8 r.proof) (r.statement ++ (FlatSpec.rosterBytes rows ++ hs)))
+                    tail =
+                  some events ∧
+                StateT.run
+                    (FlatProtocol.Algebra.equations FlatProtocol.Algebra.tables (FlatProtocol.shape s.signers.card) s
+                      rows hs)
+                    events =
+                  some ((), [])
+FlatProtocol.pinned_admission {ctx : FlatContract.Caller} {c : FlatContract.Config} {r : FlatContract.Request}
+  (ok : FlatProtocol.Delivered ctx c r) :
+  ∃ s,
+    r.statement = s.encode ∧
+      ctx.Matches s ∧
+        FlatContract.Eligible s ∧
+          ∃! rows,
+            List.take (52 * ↑s.seats) (List.drop 12 r.proof) = FlatSpec.rosterBytes rows ∧
+              FlatSpec.rosterDigest rows = ctx.rosterRoot ∧ FlatSpec.Admissible s rows
+FlatProtocol.calls_ordered (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (ok : FlatSpec.ValidFatPointer s w) :
+  FlatProtocol.calls s w =
+    List.flatMap (fun i => (FlatTrace.slot s w s.vote.identity i).calls)
+      (List.filter (fun i => s.selected ↑i) (List.finRange ↑s.seats))
+FlatProtocol.selected_block (s : FlatSpec.Statement) (w : FlatSpec.Witness s) (ok : FlatSpec.ValidFatPointer s w)
+  (i : Fin ↑s.seats) (selected : s.selected ↑i = true) :
+  ∃ σ,
+    w.signatureAt i = some σ ∧
+      FlatSpec.Signed s.vote (w.roster i).key σ ∧
+        (FlatTrace.slot s w s.vote.identity i).calls =
+            (SignatureTrace.program s.vote.identity (w.roster i).key σ).calls ∧
+          (FlatTrace.slot s w s.vote.identity i).calls.length = 561
+FlatProtocol.row_width (c : HashTranscript.Call) : List.length (FlatProtocol.Honest.rowBits c) = 372 * 32
+FlatProtocol.trace_padding (c : HashTranscript.Call) :
+  List.length (FlatProtocol.Honest.traceRow c) = 16384 ∧
+    List.drop (372 * 32) (FlatProtocol.Honest.traceRow c) = List.replicate 4480 0
+FlatProtocol.unused_stack_bit (cs : List HashTranscript.Call) (stride i j : ℕ) (outside : cs.length ≤ i / 64 % stride) :
+  FlatProtocol.Honest.stackBit (List.map FlatProtocol.Honest.traceRow cs) stride i j = 0
+FlatProtocol.stride_covers (k : ℕ) : 561 * k ≤ (FlatProtocol.shape k).groups * 2 ^ (FlatProtocol.shape k).blockLog
+FlatProtocol.unique_replay (s : FlatSpec.Statement) (b : FlatProtocol.Body) {r₁ r₂ : FlatSpec.Roster s}
+  {h₁ h₂ t₁ t₂ : FlatSpec.Bytes} {e₁ e₂ : List FlatProtocol.Event} (l₁ : List.length h₁ = 80 * s.signers.card)
+  (l₂ : List.length h₂ = 80 * s.signers.card) (p₁ : ↑b.snd = FlatSpec.rosterBytes r₁ ++ h₁ ++ t₁)
+  (p₂ : ↑b.snd = FlatSpec.rosterBytes r₂ ++ h₂ ++ t₂)
+  (run₁ : FlatProtocol.transcript s.signers.card (s.encode ++ (FlatSpec.rosterBytes r₁ ++ h₁)) t₁ = some e₁)
+  (run₂ : FlatProtocol.transcript s.signers.card (s.encode ++ (FlatSpec.rosterBytes r₂ ++ h₂)) t₂ = some e₂) :
+  r₁ = r₂ ∧ h₁ = h₂ ∧ t₁ = t₂ ∧ e₁ = e₂
+FlatProtocol.read_front_token (c : FlatProtocol.Cursor) (bs : FlatSpec.Bytes) :
+  StateT.run (FlatProtocol.takeFront (List.length bs))
+      { front := bs ++ c.front, back := c.back, sponge := c.sponge, events := c.events, ground := c.ground } =
+    some (bs, c)
+FlatProtocol.read_back_token (c : FlatProtocol.Cursor) (bs : FlatSpec.Bytes) :
+  StateT.run (FlatProtocol.takeBack (List.length bs))
+      { front := c.front, back := List.reverse bs ++ c.back, sponge := c.sponge, events := c.events,
+        ground := c.ground } =
+    some (bs, c)
+FlatProtocol.root_roundtrip (s : FlatProtocol.Sponge) (bs : FlatSpec.Bytes) (size : List.length bs = 32)
+  (before after back : FlatSpec.Bytes) (es : List FlatProtocol.Event) :
+  ∃ t,
+    StateT.run (FlatProtocol.Honest.sendRoot bs) { sponge := s, front := before, back := back } =
+        some ((), { sponge := t, front := before ++ bs, back := back }) ∧
+      StateT.run FlatProtocol.readRoot { front := bs ++ after, back := back, sponge := s, events := es } =
+        some (bs, { front := after, back := back, sponge := t, events := FlatProtocol.Event.digest bs :: es })
+FlatProtocol.scalar_roundtrip (s : FlatProtocol.Sponge) (x : FlatProtocol.Scalar) (size : x < 2 ^ 192)
+  (before after back : FlatSpec.Bytes) (es : List FlatProtocol.Event) :
+  have bs := FlatSpec.littleEndian 24 x;
+  have t := FlatProtocol.absorb s bs;
+  StateT.run (FlatProtocol.Honest.scalar x) { sponge := s, front := before, back := back } =
+      some ((), { sponge := t, front := before ++ bs, back := back }) ∧
+    StateT.run FlatProtocol.readScalar { front := bs ++ after, back := back, sponge := s, events := es } =
+      some ((), { front := after, back := back, sponge := t, events := FlatProtocol.Event.value x :: es })
+FlatProtocol.challenge_roundtrip (s : FlatProtocol.Sponge) (before after back : FlatSpec.Bytes)
+  (es : List FlatProtocol.Event) :
+  ∃ x t,
+    StateT.run FlatProtocol.Honest.coin { sponge := s, front := before, back := back } =
+        some (x, { sponge := t, front := before, back := back }) ∧
+      StateT.run FlatProtocol.challenge { front := after, back := back, sponge := s, events := es } =
+        some (x, { front := after, back := back, sponge := t, events := FlatProtocol.Event.challenge x :: es })
+FlatProtocol.cached_challenge (c : FlatProtocol.Cursor) (x : FlatProtocol.Scalar) :
+  StateT.run FlatProtocol.challenge
+      { front := c.front, back := c.back, sponge := c.sponge, events := c.events, ground := some x } =
+    some
+      (x,
+        { front := c.front, back := c.back, sponge := c.sponge, events := FlatProtocol.Event.challenge x :: c.events })
+FlatProtocol.Honest.nonce_failure (s : FlatProtocol.Sponge) :
+  FlatProtocol.Honest.nonce s = none ↔ ∀ n < 2 ^ 64, FlatProtocol.Honest.hit s n = false
+FlatProtocol.Honest.nonce_least {s : FlatProtocol.Sponge} {n : ℕ} (h : FlatProtocol.Honest.nonce s = some n) :
+  n < 2 ^ 64 ∧ FlatProtocol.Honest.hit s n = true ∧ ∀ i < n, FlatProtocol.Honest.hit s i = false
+FlatProtocol.nonce_read {n : ℕ} (h : n < 2 ^ 64) :
+  FlatProtocol.low 24 (FlatSpec.littleEndian 24 n) = n ∧ FlatProtocol.low 8 (FlatSpec.littleEndian 24 n) = n
+FlatProtocol.nonce_roundtrip (c : FlatProtocol.Cursor) {n : ℕ} (hit : FlatProtocol.Honest.nonce c.sponge = some n) :
+  have step := FlatProtocol.Honest.nonceStep c.sponge n;
+  StateT.run FlatProtocol.grind
+      { front := FlatSpec.littleEndian 24 n ++ c.front, back := c.back, sponge := c.sponge, events := c.events,
+        ground := c.ground } =
+    some
+      ((),
+        { front := c.front, back := c.back, sponge := step.2.2, events := FlatProtocol.Event.nonce n :: c.events,
+          ground := some step.1 })

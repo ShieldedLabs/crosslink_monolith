@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Check only newly built project artifacts. External pinned packages are shared.
+set -euo pipefail
+here=$(realpath "$(dirname "$0")")
+mode=official
+if [[ ${1:-} == --leap ]]; then
+    mode=leap
+    shift
+fi
+if [[ $# != 1 || $1 != /* || $1 == *:* ]]; then
+    echo "usage: bash kernel.sh [--leap] NEW_ABSOLUTE_DIRECTORY" >&2
+    exit 2
+fi
+mkdir -- "$1"
+work=$(realpath "$1")
+unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
+export ELAN_TOOLCHAIN
+ELAN_TOOLCHAIN=$(<"$here/../../../formal/lean-toolchain")
+export LEAN_NUM_THREADS=5 RUST_MIN_STACK=8388608 LAKE_ARTIFACT_CACHE=false
+export LAKE_CACHE_DIR="$work/cache"
+ulimit -c 0
+python3 "$here/translate.py" "$work/extraction"
+python3 "$here/workspace.py" "$work/formal"
+cd "$work/formal"
+sha256sum *.lean Pilot/*.lean lakefile.toml lake-manifest.json modules.txt lean-toolchain > "$work/model.sha256"
+if [[ $mode == leap ]]; then
+    leap build --offline -j5 WideChecks | tee "$work/build.log"
+    exec leap --offline lean WideAudit.lean
+fi
+
+bin=$(dirname "$(elan which lean)")
+export PATH="$bin:$PATH"
+"$bin/lean" --version
+test ! -e .lake/build
+"$bin/lake" --no-cache build WideChecks | tee "$work/build.log"
+"$bin/lake" env printenv LEAN_PATH > lean.path
+export LEAN_PATH
+# Put the actual olean roots first. The source directory also contains Pilot/.
+LEAN_PATH="$(cat lean.path):$PWD"
+if [[ $LEAN_PATH == *"/.lake/leap/"* || -e .lake/leap ]]; then
+    echo "unexpected Leap artifacts" >&2
+    exit 1
+fi
+while IFS= read -r mod; do
+    test -s ".lake/build/lib/lean/${mod//./\/}.olean"
+done < modules.txt
+"$bin/lean" -t0 -o WideAudit.olean WideAudit.lean | tee "$work/audit.log"
+"$bin/leanchecker" --fresh -v WideAudit 2>&1 | tee "$work/replay.log"
+grep -Fxq 'replaying WideAudit with --fresh' "$work/replay.log"
+sha256sum --quiet -c "$work/model.sha256"
+echo "Fresh stock Lean v5 check and replay completed."

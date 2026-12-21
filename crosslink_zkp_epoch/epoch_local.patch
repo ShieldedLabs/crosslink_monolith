@@ -1,0 +1,555 @@
+diff --git a/src/composition/recovery.rs b/src/composition/recovery.rs
+index 37bbf4c..f88bfa1 100644
+--- a/src/composition/recovery.rs
++++ b/src/composition/recovery.rs
+@@ -139,6 +139,12 @@ impl RecoveryCircuit {
+         )
+     }
+ 
++    /// A kernel other than Recovery, of the same dimensions. The caller pins its digest.
++    pub fn compile_kernel(kernel: KernelCircuit) -> Result<Self, String> {
++        let digest = blake3::Hash::from_bytes(*kernel.digest()).to_hex();
++        Self::compile_pinned(kernel, digest.as_str())
++    }
++
+     fn compile_pinned(kernel: KernelCircuit, expected: &str) -> Result<Self, String> {
+         let masks = outer::MaskSchedule::build();
+         let digest = *kernel.digest();
+diff --git a/src/field/gf128.rs b/src/field/gf128.rs
+index 96703e0..8114fb9 100644
+--- a/src/field/gf128.rs
++++ b/src/field/gf128.rs
+@@ -42,17 +42,219 @@ pub fn clmul64(a: u64, b: u64) -> u128 {
+     }
+     #[cfg(not(target_arch = "aarch64"))]
+     {
+-        clmul64_portable(a, b)
++        clmul64_hw(a, b)
+     }
+ }
+ 
++// x86-64 multiplies carry-less with PCLMULQDQ. A build with the target feature (target-cpu=native)
++// uses it inline everywhere. A build without it, as zebrad's is, asks the CPU at run time; then
++// each field operation below checks once and runs whole inside a function compiled for the
++// feature, so an F128 product costs one call, not one call for each of its seven carry-less
++// products. Elsewhere the portable loop is used.
++
++#[cfg(target_arch = "x86_64")]
++#[target_feature(enable = "pclmulqdq")]
++#[inline]
++unsafe fn clmul64_x86(a: u64, b: u64) -> u128 {
++    use std::arch::x86_64::*;
++    unsafe {
++        let r = _mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(a as i64), _mm_cvtsi64_si128(b as i64));
++        std::mem::transmute::<__m128i, u128>(r)
++    }
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++#[inline(always)]
++fn has_clmul() -> bool {
++    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
++    {
++        true
++    }
++    #[cfg(all(target_arch = "x86_64", not(target_feature = "pclmulqdq")))]
++    {
++        std::arch::is_x86_feature_detected!("pclmulqdq")
++    }
++    #[cfg(not(target_arch = "x86_64"))]
++    {
++        false
++    }
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++#[inline(always)]
++fn clm<const HW: bool>(a: u64, b: u64) -> u128 {
++    #[cfg(target_arch = "x86_64")]
++    if HW {
++        return unsafe { clmul64_x86(a, b) };
++    }
++    clmul64_portable(a, b)
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++macro_rules! clmul_dispatch {
++    ($name:ident($($a:ident: $t:ty),*) -> $r:ty = $imp:ident) => {
++        #[inline(always)]
++        pub(super) fn $name($($a: $t),*) -> $r {
++            #[cfg(target_arch = "x86_64")]
++            {
++                #[target_feature(enable = "pclmulqdq")]
++                #[inline]
++                unsafe fn fast($($a: $t),*) -> $r {
++                    $imp::<true>($($a),*)
++                }
++                if has_clmul() {
++                    return unsafe { fast($($a),*) };
++                }
++            }
++            $imp::<false>($($a),*)
++        }
++    };
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++mod hw {
++    use super::*;
++
++    #[inline(always)]
++    fn clmul_imp<const HW: bool>(a: u64, b: u64) -> u128 {
++        clm::<HW>(a, b)
++    }
++
++    #[inline(always)]
++    fn reduce_imp<const HW: bool>(u: u128) -> u64 {
++        let lo = u as u64;
++        let hi = (u >> 64) as u64;
++        let r1 = clm::<HW>(hi, MONBIJOU_POLY);
++        let r2 = clm::<HW>((r1 >> 64) as u64, MONBIJOU_POLY) as u64;
++        lo ^ (r1 as u64) ^ r2
++    }
++
++    #[inline(always)]
++    fn gf64_mul_imp<const HW: bool>(a: u64, b: u64) -> u64 {
++        reduce_imp::<HW>(clm::<HW>(a, b))
++    }
++
++    #[inline(always)]
++    fn mac_imp<const HW: bool>(acc: UnredAcc, a: F128, b: F128) -> UnredAcc {
++        UnredAcc {
++            p00: acc.p00 ^ clm::<HW>(a.lo, b.lo),
++            p11: acc.p11 ^ clm::<HW>(a.hi, b.hi),
++            pmid: acc.pmid ^ clm::<HW>(a.lo ^ a.hi, b.lo ^ b.hi),
++        }
++    }
++
++    #[inline(always)]
++    fn mac_fixed_imp<const HW: bool>(acc: UnredAcc, w_lo: u64, w_hi: u64, w_fold: u64, x_lo: u64, x_hi: u64) -> UnredAcc {
++        UnredAcc {
++            p00: acc.p00 ^ clm::<HW>(w_lo, x_lo),
++            pmid: acc.pmid ^ clm::<HW>(w_fold, x_lo ^ x_hi),
++            p11: acc.p11 ^ clm::<HW>(w_hi, x_hi),
++        }
++    }
++
++    #[inline(always)]
++    fn acc_reduce_imp<const HW: bool>(acc: UnredAcc) -> F128 {
++        let p_mid = acc.pmid ^ acc.p00 ^ acc.p11;
++        let p11_lo = acc.p11 as u64;
++        let p11_hi = (acc.p11 >> 64) as u64;
++        let xp11_lo = p11_lo << 1;
++        let xp11_hi = (p11_hi << 1) | (p11_lo >> 63);
++        let xp11_top = p11_hi >> 63;
++        let lo_unred = acc.p00 ^ acc.p11;
++        let mut hi_unred = p_mid ^ ((xp11_lo as u128) | ((xp11_hi as u128) << 64));
++        if xp11_top != 0 {
++            hi_unred ^= 0x1bu128 << 64;
++        }
++        F128 {
++            lo: reduce_imp::<HW>(lo_unred),
++            hi: reduce_imp::<HW>(hi_unred),
++        }
++    }
++
++    #[inline(always)]
++    fn mul_imp<const HW: bool>(a: F128, b: F128) -> F128 {
++        acc_reduce_imp::<HW>(mac_imp::<HW>(UnredAcc::default(), a, b))
++    }
++
++    #[inline(always)]
++    fn mul_unred_imp<const HW: bool>(t: u64, x: F128) -> UnredGf64 {
++        UnredGf64 {
++            lo: clm::<HW>(x.lo, t),
++            hi: clm::<HW>(x.hi, t),
++        }
++    }
++
++    #[inline(always)]
++    fn reduce_gf64_imp<const HW: bool>(prod: UnredGf64) -> F128 {
++        F128 {
++            lo: reduce_imp::<HW>(prod.lo),
++            hi: reduce_imp::<HW>(prod.hi),
++        }
++    }
++
++    #[inline(always)]
++    fn mul_gf64_imp<const HW: bool>(x: F128, t: u64) -> F128 {
++        reduce_gf64_imp::<HW>(mul_unred_imp::<HW>(t, x))
++    }
++
++    #[inline(always)]
++    fn dot_imp<const HW: bool>(x: &[F128], y: &[F128]) -> F128 {
++        let mut acc = UnredAcc::default();
++        let mut i = 0;
++        while i < x.len() {
++            acc = mac_imp::<HW>(acc, x[i], y[i]);
++            i += 1;
++        }
++        acc_reduce_imp::<HW>(acc)
++    }
++
++    clmul_dispatch!(clmul64_hw(a: u64, b: u64) -> u128 = clmul_imp);
++    clmul_dispatch!(reduce_hw(u: u128) -> u64 = reduce_imp);
++    clmul_dispatch!(gf64_mul_hw(a: u64, b: u64) -> u64 = gf64_mul_imp);
++    clmul_dispatch!(mac_hw(acc: UnredAcc, a: F128, b: F128) -> UnredAcc = mac_imp);
++    clmul_dispatch!(mac_fixed_hw(acc: UnredAcc, w_lo: u64, w_hi: u64, w_fold: u64, x_lo: u64, x_hi: u64) -> UnredAcc = mac_fixed_imp);
++    clmul_dispatch!(acc_reduce_hw(acc: UnredAcc) -> F128 = acc_reduce_imp);
++    clmul_dispatch!(mul_hw(a: F128, b: F128) -> F128 = mul_imp);
++    clmul_dispatch!(mul_unred_hw(t: u64, x: F128) -> UnredGf64 = mul_unred_imp);
++    clmul_dispatch!(reduce_gf64_hw(prod: UnredGf64) -> F128 = reduce_gf64_imp);
++    clmul_dispatch!(mul_gf64_hw(x: F128, t: u64) -> F128 = mul_gf64_imp);
++    clmul_dispatch!(dot_hw(x: &[F128], y: &[F128]) -> F128 = dot_imp);
++}
++#[cfg(not(target_arch = "aarch64"))]
++use hw::*;
++
++/// Runs `f` inside a function compiled for PCLMULQDQ when the CPU has it, so the field operations
++/// inlined into a hot loop become instructions instead of calls.
++#[inline(always)]
++pub(crate) fn with_clmul<R>(f: impl FnOnce() -> R) -> R {
++    #[cfg(all(target_arch = "x86_64", not(target_feature = "pclmulqdq")))]
++    {
++        #[target_feature(enable = "pclmulqdq")]
++        #[inline]
++        unsafe fn fast<R>(f: impl FnOnce() -> R) -> R {
++            f()
++        }
++        if has_clmul() {
++            return unsafe { fast(f) };
++        }
++    }
++    f()
++}
++
+ #[inline(always)]
+ pub fn reduce_monbijou_u128(u: u128) -> u64 {
+-    let lo = u as u64;
+-    let hi = (u >> 64) as u64;
+-    let r1 = clmul64(hi, MONBIJOU_POLY);
+-    let r2 = clmul64((r1 >> 64) as u64, MONBIJOU_POLY) as u64;
+-    lo ^ (r1 as u64) ^ r2
++    #[cfg(not(target_arch = "aarch64"))]
++    {
++        reduce_hw(u)
++    }
++    #[cfg(target_arch = "aarch64")]
++    {
++        let lo = u as u64;
++        let hi = (u >> 64) as u64;
++        let r1 = clmul64(hi, MONBIJOU_POLY);
++        let r2 = clmul64((r1 >> 64) as u64, MONBIJOU_POLY) as u64;
++        lo ^ (r1 as u64) ^ r2
++    }
+ }
+ 
+ /// Multiply by the polynomial generator, folding bit 63 modulo X^64 + 0x1b.
+@@ -63,7 +265,14 @@ fn mul_x(a: u64) -> u64 {
+ 
+ #[inline(always)]
+ pub fn gf64_mul(a: u64, b: u64) -> u64 {
+-    reduce_monbijou_u128(clmul64(a, b))
++    #[cfg(not(target_arch = "aarch64"))]
++    {
++        gf64_mul_hw(a, b)
++    }
++    #[cfg(target_arch = "aarch64")]
++    {
++        reduce_monbijou_u128(clmul64(a, b))
++    }
+ }
+ 
+ #[inline]
+@@ -284,9 +493,7 @@ impl F128 {
+         }
+         #[cfg(not(target_arch = "aarch64"))]
+         {
+-            let mut acc = UnredAcc::default();
+-            acc.mac(self, rhs);
+-            acc.reduce()
++            mul_hw(self, rhs)
+         }
+     }
+ 
+@@ -300,9 +507,16 @@ impl F128 {
+     /// Multiply `self` in `GF(2^128)` by a `GF(2^64)` subfield element `t` (`2` data `PMULL`s + `ParTBL` reduce).
+     #[inline(always)]
+     pub fn mul_gf64(self, t: u64) -> Self {
+-        let red = Gf64Reducer::new();
+-        let pt = PrecompGf64::new(t);
+-        red.reduce(pt.mul_unred(self))
++        #[cfg(not(target_arch = "aarch64"))]
++        {
++            mul_gf64_hw(self, t)
++        }
++        #[cfg(target_arch = "aarch64")]
++        {
++            let red = Gf64Reducer::new();
++            let pt = PrecompGf64::new(t);
++            red.reduce(pt.mul_unred(self))
++        }
+     }
+ 
+     #[inline(always)]
+@@ -438,10 +652,7 @@ impl PrecompGf64 {
+         }
+         #[cfg(not(target_arch = "aarch64"))]
+         {
+-            UnredGf64 {
+-                lo: clmul64(x.lo, self.t),
+-                hi: clmul64(x.hi, self.t),
+-            }
++            mul_unred_hw(self.t, x)
+         }
+     }
+ }
+@@ -498,10 +709,7 @@ impl Gf64Reducer {
+         }
+         #[cfg(not(target_arch = "aarch64"))]
+         {
+-            F128 {
+-                lo: reduce_monbijou_u128(prod.lo),
+-                hi: reduce_monbijou_u128(prod.hi),
+-            }
++            reduce_gf64_hw(prod)
+         }
+     }
+ 
+@@ -647,9 +855,7 @@ impl UnredAcc {
+         }
+         #[cfg(not(target_arch = "aarch64"))]
+         {
+-            self.p00 ^= clmul64(a.lo, b.lo);
+-            self.p11 ^= clmul64(a.hi, b.hi);
+-            self.pmid ^= clmul64(a.lo ^ a.hi, b.lo ^ b.hi);
++            *self = mac_hw(*self, a, b);
+         }
+     }
+ 
+@@ -667,9 +873,7 @@ impl UnredAcc {
+         }
+         #[cfg(not(target_arch = "aarch64"))]
+         {
+-            self.p00 ^= clmul64(w_lo, x_lo);
+-            self.pmid ^= clmul64(w_fold, x_lo ^ x_hi);
+-            self.p11 ^= clmul64(w_hi, x_hi);
++            *self = mac_fixed_hw(*self, w_lo, w_hi, w_fold, x_lo, x_hi);
+         }
+     }
+ 
+@@ -714,22 +918,7 @@ impl UnredAcc {
+         }
+         #[cfg(not(target_arch = "aarch64"))]
+         {
+-            let _ = reduce_monbijou_u128;
+-            let p_mid = self.pmid ^ self.p00 ^ self.p11;
+-            let p11_lo = self.p11 as u64;
+-            let p11_hi = (self.p11 >> 64) as u64;
+-            let xp11_lo = p11_lo << 1;
+-            let xp11_hi = (p11_hi << 1) | (p11_lo >> 63);
+-            let xp11_top = p11_hi >> 63;
+-            let lo_unred = self.p00 ^ self.p11;
+-            let mut hi_unred = p_mid ^ ((xp11_lo as u128) | ((xp11_hi as u128) << 64));
+-            if xp11_top != 0 {
+-                hi_unred ^= 0x1bu128 << 64;
+-            }
+-            F128 {
+-                lo: reduce_monbijou_u128(lo_unred),
+-                hi: reduce_monbijou_u128(hi_unred),
+-            }
++            acc_reduce_hw(self)
+         }
+     }
+ }
+@@ -738,13 +927,20 @@ impl UnredAcc {
+ #[inline]
+ pub(crate) fn dot(x: &[F128], y: &[F128]) -> F128 {
+     assert_eq!(x.len(), y.len());
+-    let mut acc = UnredAcc::default();
+-    let mut i = 0;
+-    while i < x.len() {
+-        acc.mac(x[i], y[i]);
+-        i += 1;
++    #[cfg(not(target_arch = "aarch64"))]
++    {
++        dot_hw(x, y)
++    }
++    #[cfg(target_arch = "aarch64")]
++    {
++        let mut acc = UnredAcc::default();
++        let mut i = 0;
++        while i < x.len() {
++            acc.mac(x[i], y[i]);
++            i += 1;
++        }
++        acc.reduce()
+     }
+-    acc.reduce()
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/outer/encoder/butterfly.rs b/src/outer/encoder/butterfly.rs
+index e207856..03c9494 100644
+--- a/src/outer/encoder/butterfly.rs
++++ b/src/outer/encoder/butterfly.rs
+@@ -5,7 +5,7 @@ use super::{
+ };
+ use crate::{
+     F128,
+-    field::{Gf64Reducer, PrecompGf64, gf64_mul},
++    field::{Gf64Reducer, PrecompGf64, gf64_mul, gf128::with_clmul},
+ };
+ // Fuse the upper two layers before reducing each output.
+ pub(super) fn contract(d: &Domain, msg: &[F128], width: usize, pos: usize, buf: &mut [F128]) {
+@@ -29,9 +29,11 @@ pub(super) fn contract(d: &Domain, msg: &[F128], width: usize, pos: usize, buf:
+             .add(b.mul_unred(m2[i]))
+             .add(c.mul_unred(m3[i]))
+     };
+-    for i in 0..len {
+-        buf[i] = red.xor_reduce(m0[i], message(i));
+-    }
++    with_clmul(|| {
++        for i in 0..len {
++            buf[i] = red.xor_reduce(m0[i], message(i));
++        }
++    })
+ }
+ 
+ #[inline]
+diff --git a/src/outer/encoder/kernel.rs b/src/outer/encoder/kernel.rs
+index 2551138..352a20c 100644
+--- a/src/outer/encoder/kernel.rs
++++ b/src/outer/encoder/kernel.rs
+@@ -1,16 +1,18 @@
+ //! Fused subfield butterflies for Reed–Solomon.
+-use crate::field::{F128, Gf64Reducer, PrecompGf64};
++use crate::field::{F128, Gf64Reducer, PrecompGf64, gf128::with_clmul};
+ 
+ /// Single-layer butterfly: `top[i] ^= twiddle * bottom[i]; bottom[i] ^= top[i];` (`twiddle in GF(2^64)`).
+ #[inline]
+ pub fn butterfly(top: &mut [F128], bottom: &mut [F128], twiddle: u64) {
+     assert_eq!(top.len(), bottom.len());
+-    let pt = PrecompGf64::new(twiddle);
+-    let red = Gf64Reducer::new();
+-    for (x, y) in top.iter_mut().zip(bottom) {
+-        *x = red.xor_reduce(*x, pt.mul_unred(*y));
+-        *y = y.xor(*x);
+-    }
++    with_clmul(|| {
++        let pt = PrecompGf64::new(twiddle);
++        let red = Gf64Reducer::new();
++        for (x, y) in top.iter_mut().zip(bottom) {
++            *x = red.xor_reduce(*x, pt.mul_unred(*y));
++            *y = y.xor(*x);
++        }
++    })
+ }
+ 
+ /// Fused in-place 2-layer (Radix-4) butterfly on `(r0, r1, r2, r3)` with `GF(2^64)` twiddles `(tp, ta, tb)`.
+@@ -28,7 +30,19 @@ pub fn two_layers_butterfly(
+     assert_eq!(r1.len(), len);
+     assert_eq!(r2.len(), len);
+     assert_eq!(r3.len(), len);
++    with_clmul(|| two_layers_butterfly_loop(r0, r1, r2, r3, tp, ta, tb))
++}
+ 
++#[inline(always)]
++fn two_layers_butterfly_loop(
++    r0: &mut [F128],
++    r1: &mut [F128],
++    r2: &mut [F128],
++    r3: &mut [F128],
++    tp: u64,
++    ta: u64,
++    tb: u64,
++) {
+     let red = Gf64Reducer::new();
+     let [p, a, b] = [tp, ta, tb].map(PrecompGf64::new);
+     // Share p*x2 across both outputs, reducing once for each sum.
+diff --git a/src/sumcheck/kernel.rs b/src/sumcheck/kernel.rs
+index abbd5ef..1afbb5d 100644
+--- a/src/sumcheck/kernel.rs
++++ b/src/sumcheck/kernel.rs
+@@ -4,7 +4,7 @@ use rayon::prelude::*;
+ 
+ use super::fold_pair;
+ 
+-use crate::field::{F128, PrecompR, UnredAcc};
++use crate::field::{F128, PrecompR, UnredAcc, gf128::with_clmul};
+ 
+ /// Unscaled subcube evaluations `(v_eval, g2)` for one `EQ`-factored quadratic sumcheck round:
+ /// - `g2 = \sum_k EQ(y_rest, k) * (a_{2k} ^ a_{2k+1}) * (b_{2k} ^ b_{2k+1})` (evaluation at `\infty`),
+@@ -24,19 +24,21 @@ pub fn sum_linear_pairs(word: &[F128], weights: &[F128], parallel: bool) -> [F12
+     let pairs = word.len() >> 1;
+ 
+     let eval_chunk = |w_sub: &[F128], l_sub: &[F128]| -> (F128, F128, F128) {
+-        let mut acc0 = UnredAcc::default();
+-        let mut acc1 = UnredAcc::default();
+-        let mut acc_inf = UnredAcc::default();
+-        for k in 0..(w_sub.len() >> 1) {
+-            let w0 = w_sub[2 * k];
+-            let w1 = w_sub[2 * k + 1];
+-            let l0 = l_sub[2 * k];
+-            let l1 = l_sub[2 * k + 1];
+-            acc0.mac(w0, l0);
+-            acc1.mac(w1, l1);
+-            acc_inf.mac(w0.xor(w1), l0.xor(l1));
+-        }
+-        (acc0.reduce(), acc1.reduce(), acc_inf.reduce())
++        with_clmul(|| {
++            let mut acc0 = UnredAcc::default();
++            let mut acc1 = UnredAcc::default();
++            let mut acc_inf = UnredAcc::default();
++            for k in 0..(w_sub.len() >> 1) {
++                let w0 = w_sub[2 * k];
++                let w1 = w_sub[2 * k + 1];
++                let l0 = l_sub[2 * k];
++                let l1 = l_sub[2 * k + 1];
++                acc0.mac(w0, l0);
++                acc1.mac(w1, l1);
++                acc_inf.mac(w0.xor(w1), l0.xor(l1));
++            }
++            (acc0.reduce(), acc1.reduce(), acc_inf.reduce())
++        })
+     };
+ 
+     let (v0, v1, p2) = if parallel && pairs >= 4096 && rayon::current_num_threads() > 1 {
+@@ -57,11 +59,13 @@ pub fn sum_linear_pairs(word: &[F128], weights: &[F128], parallel: bool) -> [F12
+ // path and each Rayon chunk use the same loop and precomputed challenge.
+ #[inline(always)]
+ fn fold_into_chunk(src: &[F128], dst: &mut [F128], pre: &PrecompR) {
+-    let mut i = 0;
+-    while i < dst.len() {
+-        dst[i] = fold_pair(src[2 * i], src[2 * i + 1], pre);
+-        i += 1;
+-    }
++    with_clmul(|| {
++        let mut i = 0;
++        while i < dst.len() {
++            dst[i] = fold_pair(src[2 * i], src[2 * i + 1], pre);
++            i += 1;
++        }
++    })
+ }
+ 
+ /// Standalone single-layer fold `dst[k] = src[2k] ^ r * (src[2k] ^ src[2k + 1])`.
+@@ -90,11 +94,13 @@ pub fn fold_layer_in_place(values: &mut Vec<F128>, r: F128, parallel: bool) {
+ // Increasing indices preserve the unread suffix starting at 2*i.
+ #[inline(always)]
+ fn fold_tile(tile: &mut [F128], pre: &PrecompR) {
+-    let mut i = 0;
+-    while i < tile.len() / 2 {
+-        tile[i] = fold_pair(tile[2 * i], tile[2 * i + 1], pre);
+-        i += 1;
+-    }
++    with_clmul(|| {
++        let mut i = 0;
++        while i < tile.len() / 2 {
++            tile[i] = fold_pair(tile[2 * i], tile[2 * i + 1], pre);
++            i += 1;
++        }
++    })
+ }
+ 
+ pub fn fold_layer_prefix(values: &mut [F128], r: F128, parallel: bool) {

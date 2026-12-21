@@ -1,0 +1,11 @@
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+FlatProtocol checked 530 declarations
+FlatFeasibility checked 41 declarations
+replaying FeasibilityAudit with --fresh
+All 13 Lean query-count rows matched the two Rust calculations.
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+Compared the caller, signed batch and proof roster on 12 inputs (3 matches, 9 rejections).
+Raw witnesses. Lean and Rust agree on 45 decisions (5 accepted, 40 rejected).
+Raw decisions include 12 malformed layouts rejected in Lean and Rust.
+The disclosed Lean plan matched direct verification on 28 decoded small witnesses.
