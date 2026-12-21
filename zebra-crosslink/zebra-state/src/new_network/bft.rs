@@ -4735,6 +4735,82 @@ mod tests {
         });
     }
 
+    /// A non-finalized chain holds the hot keys of the identities it stakes alone, so a fork block
+    /// that bonds an identity whose key only the finalized state holds brings that key in: the
+    /// chain's snapshot row for the block is the one the finalized writer writes for it once it is
+    /// finalized.
+    #[test]
+    fn a_fork_block_bonding_a_keyed_unstaked_identity_has_the_row_the_finalized_writer_writes() {
+        use crate::{arbitrary::Prepare, service::{finalized_state::disk_format::SnapshotHotKey, non_finalized_state::NonFinalizedState}};
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, identity::grind_intent_secret, scheme::{Scheme, SecretKey}, BondKey, BondSalt, BondSignature, FinalizerAddress};
+        use zcash_primitives::transaction::StakingAction;
+        use zebra_chain::transaction::{LockTime, Transaction};
+
+        let _init = zebra_test::init();
+        let network = host_network(BftBootstrap::Supplied);
+        let mut finalized = crate::service::finalized_state::FinalizedState::new(&crate::Config::ephemeral(), &network,
+            #[cfg(feature = "elasticsearch")] false).unwrap();
+        let mut trees = None;
+        for height in 0..=2 {
+            let block = crate::CheckpointVerifiedBlock::from(host_pow_block(height));
+            trees = Some(finalized.commit_finalized_direct(block.into(), trees.take(), "test").unwrap().1);
+        }
+
+        // An identity with a hot key in the finalized state and no stake.
+        let chain_id = network.genesis_hash().0;
+        let cold_key_hash = [0x81; 32];
+        let (_, intent_secret) = grind_intent_secret(&[0x80; 32], &chain_id, &cold_key_hash);
+        let address = FinalizerAddress { cold_key_hash, intent_secret };
+        let identity = address.identity(&chain_id);
+        let published = PublishedHotKey { key_version: 1, hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x82; 32], 0).unwrap().public_key() };
+        finalized.db.finalizer_hot_key_by_id_cf().new_batch_for_writing().zs_insert(&identity, &published).write_batch().unwrap();
+
+        // Two forks from the finalized tip: block 3, and block 3 with a bond to the identity, funded
+        // by block 1's mature coinbase.
+        let coinbase = &host_pow_block(1).transactions[0];
+        let (index, funding) = coinbase.outputs().iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
+        assert!(u64::from(funding.value) >= 1000);
+        let bond = Arc::new(Transaction::VCrosslink {
+            network_upgrade: zebra_chain::parameters::NetworkUpgrade::Nu6_3,
+            lock_time: LockTime::unlocked(),
+            expiry_height: Height(0),
+            inputs: vec![zebra_chain::transparent::Input::PrevOut {
+                outpoint: zebra_chain::transparent::OutPoint { hash: coinbase.hash(), index: u32::try_from(index).unwrap() },
+                unlock_script: zebra_chain::transparent::Script::new(&[]),
+                sequence: u32::MAX,
+            }],
+            outputs: Vec::new(),
+            sapling_shielded_data: None,
+            orchard_shielded_data: None,
+            ironwood_shielded_data: None,
+            staking_action: Some(StakingAction::CreateNewDelegationBond {
+                amount_zats: 1000, unique_pubkey: BondKey([0x83; 32]), bond_salt: BondSalt([0; 32]), target_finalizer: address, signature: BondSignature::NIL,
+            }),
+        });
+        let mut staking = zebra_chain::block::Block::clone(&host_pow_block(3));
+        staking.transactions.push(bond);
+        let root = staking.transactions.iter().map(|tx| tx.hash()).collect();
+        Arc::make_mut(&mut staking.header).merkle_root = root;
+        let staking = Arc::new(staking);
+        let mut non_finalized = NonFinalizedState::new(&network, Default::default());
+        non_finalized.commit_new_chain(host_pow_block(3).prepare(), &finalized.db).unwrap();
+        non_finalized.commit_new_chain(staking.clone().prepare(), &finalized.db).unwrap();
+
+        let chain = non_finalized.find_chain(|chain| chain.contains_block_hash(staking.hash())).unwrap();
+        let sorted = |AggregatedStakes(mut stakes, hot_keys): AggregatedStakes| {
+            stakes.sort();
+            AggregatedStakes(stakes, hot_keys)
+        };
+        let held = sorted(chain.aggregated_snapshot_at(staking.hash()).unwrap());
+        assert!(held.0.iter().any(|(staked, _)| *staked == identity), "the fork stakes the identity: {held:?}");
+        assert_eq!(held.1, [(identity, SnapshotHotKey::Kept(published))], "the fork's row keeps its key");
+
+        assert!(non_finalized.crosslink_finalize(staking.hash()).is_some());
+        let finalizable = non_finalized.finalize();
+        assert_eq!(finalized.commit_finalized_direct(finalizable, trees, "test").unwrap().0, staking.hash());
+        assert_eq!(finalized.db.aggregated_snapshot(&staking.hash()).map(sorted), Some(held));
+    }
+
     #[test]
     fn host_integration_stale_read_cannot_supply_writer_aggregate() {
         isolated_host_test("host_integration_stale_read_cannot_supply_writer_aggregate", || {
