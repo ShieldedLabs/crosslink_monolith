@@ -802,6 +802,10 @@ pub fn cold_salt_path_for_seed(seed: &std::path::Path) -> std::path::PathBuf {
     seed.with_file_name(COLD_SALT_FILE_NAME)
 }
 
+/// How far above the hot-key version in force a node prepares a certificate
+/// ([`NodeFinalizerKeys::prepare_hot_key_certificate`]); node policy, not consensus.
+pub const HOT_KEY_VERSION_STEP_MAX: u64 = 1024;
+
 /// A node's finalizer keys on one chain, from its secret (PoC shortcut S5: the cold key lives on
 /// the node). The secret's cold seed gives the BLINCS cold key and, on the chain, the intent
 /// secret and so the identity (`zcash_primitives::bft::identity`); its hot keys derive from the
@@ -882,9 +886,26 @@ impl NodeFinalizerKeys {
     }
 
     /// The request for the certificate of this node's hot key of `key_version` on its chain,
-    /// for the cold key's custody to sign, wherever it is kept.
+    /// for the cold key's custody to sign, wherever it is kept. Refused unless `key_version` is
+    /// above the version the decided chain carries for this identity (any, while it carries none)
+    /// and at most [`HOT_KEY_VERSION_STEP_MAX`] above it (0 while none): versions only rise, so a
+    /// control client naming one far above, `u64::MAX` at worst, would leave the identity no
+    /// version to rotate to.
     pub fn prepare_hot_key_certificate(&self, key_version: u64) -> Result<zcash_primitives::bft::cold_sign::ColdSignRequest, String> {
         use zcash_primitives::bft::{cold_sign::{ColdSignRequest, ColdSigner}, hot_key::UnsignedHotKeyCertificate};
+        let in_force = self.hot_keys.published();
+        if in_force.is_some_and(|in_force| key_version <= in_force)
+            || key_version > in_force.unwrap_or(0).saturating_add(HOT_KEY_VERSION_STEP_MAX)
+        {
+            return Err(match in_force {
+                Some(in_force) => format!(
+                    "version {key_version} is refused: version {in_force} is in force, and the node certifies only a version above it, at most {HOT_KEY_VERSION_STEP_MAX} above"
+                ),
+                None => format!(
+                    "version {key_version} is refused: no version is in force, and the node certifies only a version from 0 to {HOT_KEY_VERSION_STEP_MAX}"
+                ),
+            });
+        }
         let hot_key = self.hot_keys.public_key(key_version).ok_or_else(|| format!("no hot key of version {key_version}"))?;
         Ok(ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
             chain_id: self.chain_id,
@@ -4138,6 +4159,27 @@ mod tests {
         let refused = keys.sign_own_cold_request(&foreign).unwrap_err();
         assert!(refused.contains("signs only a request the node prepares"), "{refused}");
         assert!(keys.cold_signer.sign_request(&foreign).is_ok(), "the custody itself checks only the key and identity");
+    }
+
+    /// A node prepares a certificate only for a version above the one its decided chain carries,
+    /// at most `HOT_KEY_VERSION_STEP_MAX` above (from 0 while it carries none), whoever asks.
+    #[test]
+    fn node_prepares_only_versions_just_above_the_one_in_force() {
+        use zcash_primitives::bft::scheme::Scheme;
+        const SECRET: [u8; 32] = [0x38; 32];
+        const CHAIN: [u8; 32] = [0x39; 32];
+        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), Scheme::Ed25519, None);
+        let prepares = |version: u64| keys.prepare_hot_key_certificate(version).is_ok();
+        assert!(prepares(0) && prepares(HOT_KEY_VERSION_STEP_MAX));
+        assert!(!prepares(HOT_KEY_VERSION_STEP_MAX + 1) && !prepares(u64::MAX));
+
+        let three = keys.hot_keys.public_key(3).unwrap();
+        keys.hot_keys.follow_published(Some((3, &three)));
+        assert!(!prepares(0) && !prepares(3), "at or below the version in force");
+        assert!(prepares(4) && prepares(3 + HOT_KEY_VERSION_STEP_MAX));
+        assert!(!prepares(4 + HOT_KEY_VERSION_STEP_MAX) && !prepares(u64::MAX));
+        let refused = keys.prepare_hot_key_certificate(3).unwrap_err();
+        assert!(refused.contains("version 3 is in force"), "{refused}");
     }
 
     #[test]

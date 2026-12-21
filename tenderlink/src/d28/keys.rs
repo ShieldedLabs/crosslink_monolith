@@ -350,6 +350,9 @@ struct Inner {
     /// The version these keys hold before any certificate: what `newest` falls back to.
     base: u64,
     newest: AtomicU64,
+    /// One more than the version the decided chain last carried for this identity; zero while
+    /// it carries none.
+    published: AtomicU64,
     signed: AtomicU64,
     signing_nanos: AtomicU64,
     /// The version the last signature made as a roster member was made with, and how many
@@ -382,6 +385,7 @@ impl HotKeys {
             keys: Mutex::new(vec![(key_version, Arc::new(key), public)]),
             base: key_version,
             newest: AtomicU64::new(key_version),
+            published: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
@@ -401,6 +405,7 @@ impl HotKeys {
             keys: Mutex::new(Vec::new()),
             base: newest,
             newest: AtomicU64::new(newest),
+            published: AtomicU64::new(0),
             signed: AtomicU64::new(0),
             signing_nanos: AtomicU64::new(0),
             signed_as_version: AtomicU64::new(0),
@@ -433,12 +438,19 @@ impl HotKeys {
     /// every node at the height holds, as each sets its [`KeyWatch`] from the same decided chain.
     /// Returns the version before, when it changed.
     pub fn follow_published(&self, published: Option<(u64, &PublicKey)>) -> Option<u64> {
+        self.0.published.store(published.map_or(0, |(version, _)| version.saturating_add(1)), Ordering::Release);
         let version = match published {
             Some((version, key)) if self.public_key(version).as_ref() == Some(key) => version,
             _ => self.0.base,
         };
         let before = self.0.newest.swap(version, Ordering::AcqRel);
         (before != version).then_some(before)
+    }
+
+    /// The version the decided chain carries for this identity, as [`HotKeys::follow_published`]
+    /// was last told, whether or not these keys derive its key; None while it carries none.
+    pub fn published(&self) -> Option<u64> {
+        self.0.published.load(Ordering::Acquire).checked_sub(1)
     }
 
     /// How many signatures these keys have made.
