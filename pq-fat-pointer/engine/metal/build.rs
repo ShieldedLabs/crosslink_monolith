@@ -6,6 +6,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=src/blake3.metal");
     println!("cargo:rerun-if-changed=src/sumcheck.metal");
+    println!("cargo:rerun-if-changed=src/ntt.metal");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let metallib = out.join("crosslink.metallib");
     let _ = fs::remove_file(&metallib);
@@ -16,6 +17,7 @@ fn main() {
     let text = [
         fs::read_to_string("src/blake3.metal").unwrap(),
         fs::read_to_string("src/sumcheck.metal").unwrap(),
+        fs::read_to_string("src/ntt.metal").unwrap(),
     ]
     .concat();
     fs::write(&source, text).unwrap();

@@ -1228,6 +1228,34 @@ fn check_all_planes(
     eprintln!("check: {bad} planes with differing sums, {bad_rows} planes with differing pairs");
 }
 
+// Round 7's dense rows on the GPU, into `rows` (registered memory, as the shared gate
+// storage is): true when it did, false when the CPU builds them.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn gpu_dense_rows(trace: Option<Strips<'_>>, active: usize, eq: &[F], rows: &mut [F]) -> bool {
+    if !crosslink_metal::sumcheck::dense_wanted(rayon::current_num_threads()) || eq.len() != 128 {
+        return false;
+    }
+    let Some((strips, stride)) = trace else { return false };
+    let (tables, ones) = dense_tables(eq);
+    let words = primitives::cast_slice_mut::<F, u64>(rows);
+    crosslink_metal::sumcheck::dense_rows(strips.as_flattened(), stride, active, &tables, &ones, words).is_some()
+}
+
+// The byte tables of eq (`tables[k * 256 + byte]` sums eq[8k..8k+8] over the byte's bits)
+// and the prefix sums `ones[n]`, as limbs for the GPU.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn dense_tables(eq: &[F]) -> (Vec<[u64; 3]>, Vec<[u64; 3]>) {
+    let tables = (0..eq.len() / 8)
+        .flat_map(|k| {
+            (0..256usize).map(move |byte| {
+                (0..8).filter(|i| (byte >> i) & 1 == 1).fold(F::ZERO, |a, i| a + eq[8 * k + i]).to_limbs()
+            })
+        })
+        .collect();
+    let ones = (0..=eq.len()).map(|n| eq[..n].iter().copied().sum::<F>().to_limbs()).collect();
+    (tables, ones)
+}
+
 pub(super) fn prove_inner(
     mut challenge: impl FnMut(&[F]) -> F,
     read: impl Fn(usize, usize) -> u64 + Sync,
@@ -1359,14 +1387,22 @@ pub(super) fn prove_inner(
     let mut rows = BlockRows::default();
     if let Some(log) = block_log {
         let mut local = Vec::new();
-        let mut dense = row_slices(
-            primitives::cast_slice_mut(storage),
-            &mut local,
-            active.div_ceil(1 << dense_log),
-            USED_BITS + 1,
-        );
+        let eq = eq_table_serial(&reduction.point);
+        let row_count = active.div_ceil(1 << dense_log);
+        // A GPU builds the rows in the shared gate storage when the pool is small.
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let gpu_rows = !storage.is_empty()
+            && dense_log == 7
+            && gpu_dense_rows(trace, active, &eq, &mut primitives::cast_slice_mut::<_, F>(storage)[..row_count * (USED_BITS + 1)]);
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        let gpu_rows = false;
+        let mut dense = row_slices(primitives::cast_slice_mut(storage), &mut local, row_count, USED_BITS + 1);
         // Overwrite every coordinate, including the partial row's IV selector.
-        let build = dense_row_builder(&read, active, eq_table_serial(&reduction.point));
+        let build: Box<dyn Fn(usize, &mut [F]) + Sync + '_> = if gpu_rows {
+            Box::new(|_, _| {})
+        } else {
+            dense_row_builder(&read, active, eq)
+        };
         let mut previous = None;
         for i in dense_log..call_log {
             let d = dense_step(
@@ -1968,6 +2004,28 @@ mod gpu_tests {
                 .filter(|&(group, entry, k)| ge.groups()[group][entry][k] != ce.groups()[group][entry][k])
                 .collect();
             assert!(bad.is_empty(), "plane {p}: nibble tables differ at (group, entry, term) {bad:?}");
+        }
+
+        // The GPU's dense rows of round 7 are the CPU builder's, with a partial last row.
+        {
+            let active = STRIDE - 5;
+            let point: Vec<F> = (0..7).map(|_| F::new(random(), random(), random())).collect();
+            let eq = eq_table_serial(&point);
+            let row_count = active.div_ceil(128);
+            let width = USED_BITS + 1;
+            let mut gpu_rows = SharedBuffer::zeroed(row_count * width * 3).unwrap();
+            let (tables, ones) = dense_tables(&eq);
+            crosslink_metal::sumcheck::dense_rows(trace.as_slice(), STRIDE, active, &tables, &ones, gpu_rows.as_mut_slice())
+                .expect("the GPU builds rows in shared memory");
+            let build = dense_row_builder(&read, active, eq);
+            let mut row = vec![F::ZERO; width];
+            for r in 0..row_count {
+                build(r, &mut row);
+                let got = &gpu_rows.as_slice()[r * width * 3..][..width * 3];
+                if let Some(c) = (0..width).find(|&c| F::from_limbs([got[3 * c], got[3 * c + 1], got[3 * c + 2]]) != row[c]) {
+                    panic!("dense row {r} differs first at coordinate {c}: gpu {:x?} cpu {:x?}", &got[3 * c..3 * c + 3], row[c].to_limbs());
+                }
+            }
         }
 
         // The CPU's planes from a later first plane, as behind the GPU, are the same planes.

@@ -343,3 +343,55 @@ kernel void reduce_sums(const device uint* partial [[buffer(0)]],
     const device uint* src = partial + (plane * 4 * KEY_BITS) * 6;
     out[tid] = src[i] ^ src[KEY_BITS * 6 + i] ^ src[2 * KEY_BITS * 6 + i] ^ src[3 * KEY_BITS * 6 + i];
 }
+
+// --- Kernel 4: the dense rows of round 7. -----------------------------------
+//
+// Row r covers calls 128r..128r+128, planes 2r and 2r+1 of `bits`. Coordinate c of the
+// row is the sum of eq weights of the calls with bit c set: sixteen lookups in the byte
+// tables of eq (`tables[k][byte]` sums eq[8k..8k+8] over the byte's bits, 192-bit words
+// as three ulongs), as BitFold does on the CPU. Word USED_BITS of the row is the sum of
+// eq over the row's active calls, `ones[n]`.
+struct DenseParams {
+    uint rows;
+    uint active;
+};
+
+kernel void dense_rows(const device ulong* bits [[buffer(0)]],
+                       const device ulong* tables [[buffer(1)]],
+                       const device ulong* ones [[buffer(2)]],
+                       device ulong* out [[buffer(3)]],
+                       constant DenseParams& p [[buffer(4)]],
+                       uint t [[thread_position_in_grid]]) {
+    if (t >= p.rows * USED_BITS) return;
+    const uint r = t / USED_BITS;
+    const uint c = t - r * USED_BITS;
+    const ulong lo = bits[(2 * r) * USED_BITS + c];
+    const ulong hi = bits[(2 * r + 1) * USED_BITS + c];
+    ulong s0 = 0, s1 = 0, s2 = 0;
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < 8; k++) {
+        uint i = (k * 256 + (uint)((lo >> (8 * k)) & 255ul)) * 3;
+        s0 ^= tables[i];
+        s1 ^= tables[i + 1];
+        s2 ^= tables[i + 2];
+    }
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < 8; k++) {
+        uint i = ((8 + k) * 256 + (uint)((hi >> (8 * k)) & 255ul)) * 3;
+        s0 ^= tables[i];
+        s1 ^= tables[i + 1];
+        s2 ^= tables[i + 2];
+    }
+    device ulong* o = out + (ulong)r * (USED_BITS + 1) * 3 + c * 3;
+    o[0] = s0;
+    o[1] = s1;
+    o[2] = s2;
+    if (c == 0) {
+        uint done = min(p.active, 128u * r);
+        uint n = min(128u, p.active - done);
+        device ulong* e = out + (ulong)r * (USED_BITS + 1) * 3 + USED_BITS * 3;
+        e[0] = ones[3 * n];
+        e[1] = ones[3 * n + 1];
+        e[2] = ones[3 * n + 2];
+    }
+}

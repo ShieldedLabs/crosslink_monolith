@@ -98,6 +98,78 @@ struct PlaneParams {
     write_pairs: u32,
 }
 
+#[repr(C)]
+struct DenseParams {
+    rows: u32,
+    active: u32,
+}
+
+/// Pool sizes up to which the dense rows go to the GPU by default.
+const DENSE_DEFAULT_THREADS: usize = 4;
+
+/// Whether round 7's dense rows go to the GPU: `CROSSLINK_GPU_DENSE=1` or `=0` decides;
+/// otherwise pools of up to [`DENSE_DEFAULT_THREADS`] threads do.
+pub fn dense_wanted(threads: usize) -> bool {
+    match std::env::var("CROSSLINK_GPU_DENSE").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => threads <= DENSE_DEFAULT_THREADS,
+    }
+}
+
+/// The dense rows of round 7 of the BLAKE3 call sumcheck: row r, for calls `128r..`, holds
+/// at coordinate c the sum of the eq weights of its calls with bit c set, and at
+/// `USED_BITS` the sum over its active calls. `strips` is the committed trace as in
+/// [`first_rounds`]; `tables[k * 256 + byte]` sums eq[8k..8k+8] over the byte's bits and
+/// `ones[n]` sums eq[..n], both as three little-endian words; `rows` is the
+/// `ceil(active / 128)` rows of `USED_BITS + 1` such words, in registered memory. None
+/// without a GPU or when either slice is not registered.
+pub fn dense_rows(strips: &[u64], stride: usize, active: usize, tables: &[[u64; 3]], ones: &[[u64; 3]], rows: &mut [u64]) -> Option<()> {
+    let ctx = context()?;
+    let kernels = ctx.sumcheck()?;
+    assert_eq!(tables.len(), 16 * 256, "sixteen byte tables");
+    assert_eq!(ones.len(), 129, "a sum for every active count");
+    let row_count = active.div_ceil(128);
+    assert_eq!(rows.len(), row_count * (USED_BITS + 1) * 3, "whole rows");
+    let planes = 2 * row_count;
+    assert!(planes * 64 <= stride && strips.len() >= 3 * stride * 64, "the rows' planes fit the strips");
+    let (trace, trace_offset) = ctx.locate(bytes(strips))?;
+    let (out, out_offset) = ctx.locate(bytes(rows))?;
+    let trace_mode = std::env::var_os("CROSSLINK_GPU_TRACE").is_some();
+    let t0 = std::time::Instant::now();
+    let bits = ctx.device.new_buffer((planes * USED_BITS * 8) as u64, MTLResourceOptions::StorageModePrivate);
+    let shared = |data: &[u8]| ctx.device.new_buffer_with_data(data.as_ptr().cast(), data.len() as u64, MTLResourceOptions::StorageModeShared);
+    let tables_buffer = shared(bytes(tables.as_flattened()));
+    let ones_buffer = shared(bytes(ones.as_flattened()));
+    let plane_params = PlaneParams { planes: planes as u32, active: (planes * 64) as u32, stride: stride as u32, pass: 0, write_pairs: 0 };
+    let plane_buffer = ctx.device.new_buffer_with_data((&plane_params as *const PlaneParams).cast(), size_of::<PlaneParams>() as u64, MTLResourceOptions::StorageModeShared);
+    let dense_params = DenseParams { rows: row_count as u32, active: active as u32 };
+    let dense_buffer = ctx.device.new_buffer_with_data((&dense_params as *const DenseParams).cast(), size_of::<DenseParams>() as u64, MTLResourceOptions::StorageModeShared);
+    let command = ctx.queue.new_command_buffer();
+    let encoder = command.new_compute_command_encoder();
+    encoder.set_compute_pipeline_state(&kernels.transpose);
+    encoder.set_buffer(0, Some(&trace), trace_offset as u64);
+    encoder.set_buffer(1, Some(&bits), 0);
+    encoder.set_buffer(2, Some(&plane_buffer), 0);
+    encoder.dispatch_thread_groups(MTLSize::new(planes as u64, 1, 1), MTLSize::new(64, 1, 1));
+    encoder.end_encoding();
+    let encoder = command.new_compute_command_encoder();
+    encoder.set_compute_pipeline_state(&kernels.dense);
+    encoder.set_buffer(0, Some(&bits), 0);
+    encoder.set_buffer(1, Some(&tables_buffer), 0);
+    encoder.set_buffer(2, Some(&ones_buffer), 0);
+    encoder.set_buffer(3, Some(&out), out_offset as u64);
+    encoder.set_buffer(4, Some(&dense_buffer), 0);
+    encoder.dispatch_threads(MTLSize::new((row_count * USED_BITS) as u64, 1, 1), MTLSize::new(256, 1, 1));
+    encoder.end_encoding();
+    command.commit();
+    command.wait_until_completed();
+    if trace_mode {
+        eprintln!("gpu dense rows: {row_count} rows in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
+    }
+    Some(())
+}
+
 /// Whether a GPU can run the first rounds on this trace: it and the pairs are registered.
 pub fn first_rounds_available(strips: &[u64], pairs: &[[u64; 2]]) -> bool {
     // The experiment is opt-in, so here Metal may start.
