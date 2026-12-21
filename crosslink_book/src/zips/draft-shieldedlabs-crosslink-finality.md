@@ -479,10 +479,11 @@ A finalizer puts a hot key in force with a hot-key certificate, which consists o
 The certificate names the finalizer's identity by its cold key and intent commitment, so it
 authorizes itself. It is published as a staking action in a proof-of-work transaction (the publish
 hot key action [^crosslink-staking-publish-hot-key]), and is valid only if its cold signature is
-valid, it names the network's genesis block, and its key version is greater than the version of the
-finalizer's hot key in force, if any. Versions may skip. The genesis block hash is signed so that a
-certificate made on one network is not valid on another, and the signature covers every field so
-that an old signed hot key cannot be attached to a new key version. A finalizer with no certificate
+valid, it names the network's genesis block, its key version is greater than the version of the
+finalizer's hot key in force, if any, and an active bond is delegated to the finalizer. Versions
+may skip. The genesis block hash is signed so that a certificate made on one network is not valid
+on another, and the signature covers every field so that an old signed hot key cannot be attached
+to a new key version. A finalizer with no certificate
 has no hot key in force.
 
 A key rotation publishes a certificate of a higher key version. The certificate's hot key is in force

@@ -481,6 +481,12 @@ pub enum ValidateContextError {
         in_force: u64,
     },
 
+    #[error("hot-key certificate for {identity} is refused: no active bond targets that identity")]
+    #[non_exhaustive]
+    UnbondedHotKeyCertificate {
+        identity: zcash_primitives::bft::PubKeyID,
+    },
+
     #[error("finalizer reward conversion is not authorized by finalizer {finalizer}: {reason}")]
     #[non_exhaustive]
     UnauthorizedRewardConversion {

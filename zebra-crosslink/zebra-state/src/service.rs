@@ -1030,7 +1030,8 @@ impl Service<Request> for StateService {
             | Request::BondInfoForBlock { .. }
             | Request::FinalizerRewardBalance(_)
             | Request::FinalizerRewardBalances
-            | Request::PublishedHotKey(_) => {
+            | Request::PublishedHotKey(_)
+            | Request::IdentityBondedForBlock { .. } => {
                 // Redirect the request to the concurrent ReadStateService
                 let read_service = self.read_service.clone();
 
@@ -1703,6 +1704,12 @@ impl Service<ReadRequest> for ReadStateService {
                 let chain = state.latest_best_chain();
                 Ok(ReadResponse::PublishedHotKey(check::published_hot_key(&identity, chain.as_deref(), &state.db)))
             }
+
+            // The chain the block extends carries every bond the finalized state holds; an empty
+            // state has none.
+            ReadRequest::IdentityBondedForBlock { identity, height } => Ok(ReadResponse::IdentityBonded(
+                state.chain_for_block_at(height).is_some_and(|chain| check::delegation::has_active_bond(&identity, &chain)),
+            )),
 
             // Snapshot first: the helper then reads the database, and a block committed between
             // the two would otherwise be in neither (see `read::delegation::finalizer_addresses`).

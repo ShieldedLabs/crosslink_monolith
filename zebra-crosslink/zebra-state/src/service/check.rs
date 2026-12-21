@@ -32,7 +32,7 @@ pub(crate) mod difficulty;
 pub(crate) mod nullifier;
 pub(crate) mod utxo;
 
-pub use delegation::{check_hot_key_version, check_reward_conversion_authorized, published_hot_key};
+pub use delegation::{check_hot_key_bonded, check_hot_key_version, check_reward_conversion_authorized, published_hot_key};
 pub use utxo::transparent_coinbase_spend;
 
 #[cfg(test)]

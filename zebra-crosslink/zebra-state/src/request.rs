@@ -1098,6 +1098,17 @@ pub enum Request {
     ///
     /// Returns [`Response::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
+
+    /// Whether an active bond targets an identity as a block at `height` on the best chain would
+    /// see it: a certificate for it must have one (`check::check_hot_key_bonded`).
+    ///
+    /// Returns [`Response::IdentityBonded`].
+    IdentityBondedForBlock {
+        /// The identity.
+        identity: PubKeyID,
+        /// The height of the block.
+        height: block::Height,
+    },
 }
 
 impl Request {
@@ -1131,6 +1142,7 @@ impl Request {
             Request::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             Request::FinalizerRewardBalances => "finalizer_reward_balances",
             Request::PublishedHotKey(_) => "published_hot_key",
+            Request::IdentityBondedForBlock { .. } => "identity_bonded_for_block",
         }
     }
 
@@ -1671,6 +1683,17 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
 
+    /// Whether an active bond targets an identity as a block at `height` on the best chain would
+    /// see it: a certificate for it must have one (`check::check_hot_key_bonded`).
+    ///
+    /// Returns [`ReadResponse::IdentityBonded`].
+    IdentityBondedForBlock {
+        /// The identity.
+        identity: PubKeyID,
+        /// The height of the block.
+        height: block::Height,
+    },
+
     /// The finalizer address the chain has revealed for each identity, in the order given:
     /// `None` for an identity no committed staking action (finalized, or in a retained
     /// non-finalized block) has named by an address whose stamp passes. An identity is never
@@ -1790,6 +1813,7 @@ impl ReadRequest {
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
             ReadRequest::PublishedHotKey(_) => "published_hot_key",
+            ReadRequest::IdentityBondedForBlock { .. } => "identity_bonded_for_block",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
@@ -1863,6 +1887,7 @@ impl TryFrom<Request> for ReadRequest {
             Request::FinalizerRewardBalance(finalizer) => Ok(ReadRequest::FinalizerRewardBalance(finalizer)),
             Request::FinalizerRewardBalances => Ok(ReadRequest::FinalizerRewardBalances),
             Request::PublishedHotKey(identity) => Ok(ReadRequest::PublishedHotKey(identity)),
+            Request::IdentityBondedForBlock { identity, height } => Ok(ReadRequest::IdentityBondedForBlock { identity, height }),
         }
     }
 }

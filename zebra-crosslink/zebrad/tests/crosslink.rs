@@ -7771,6 +7771,18 @@ fn with_fixture_certificates(
     out
 }
 
+/// Loads blocks mined to `key` until one of its coinbase outputs matures, then a block bonding it
+/// to the fixture finalizer named `seed`: an identity publishes a hot key only while an active bond
+/// targets it. The finalizer is not a registered fixture, so no certificate follows the bond.
+/// Returns the PoW chain's length after that block.
+fn bond_to_fixture(tf: &mut TF, gen: &mut BlockGen, key: &TestKey, seed: &[u8]) -> usize {
+    let input = matured_coinbases(tf, gen, key, 1).pop().expect("one input matured");
+    let target = zebrad::crosslink::test_format::test_finalizer_address(seed);
+    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), &[b"bond to ", seed].concat(), target, 100_000_000, key, input);
+    tf.push_instr_load_pow(&gen.next_block_with_txs(&key.address(), &[bond]), 0);
+    gen.tip.coinbase_height().expect("generated blocks have a height").0 as usize + 1
+}
+
 /// A transaction carrying `certificate` alone: a hot-key certificate authorizes itself, so it needs
 /// no input, output or bond signature, and moves no value.
 fn hot_key_tx(upgrade: NetworkUpgrade, certificate: zcash_primitives::bft::hot_key::HotKeyCertificate) -> Arc<Transaction> {
@@ -7804,25 +7816,31 @@ enum HotKeyDefect {
     WrongIntentCommitment,
     /// It names another chain's genesis block.
     WrongChain,
+    /// It is a sound certificate for an identity no bond targets.
+    NoBond,
 }
 
-/// A PoW block publishes a certificate for an identity's hot key of version 2, its first (a first
-/// certificate may be of any version). A second block publishes another
-/// certificate for the identity, with `defect`, and is refused for it; the control's second
-/// certificate is a sound version 3, and is accepted.
+/// A bond targets an identity, then a PoW block publishes a certificate for its hot key of version
+/// 2, its first (a first certificate may be of any version). A second block publishes another
+/// certificate for the identity, with `defect`, and is refused for it (`NoBond`'s is for another
+/// identity, which no bond targets); the control's second certificate is a sound version 3, and is
+/// accepted.
 fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: bool) {
     set_test_name(name);
     const SEED: &[u8] = b"hot-key finalizer";
+    const UNBONDED_SEED: &[u8] = b"unbonded hot-key finalizer";
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let network = regtest_network(&HARNESS_PARAMETERS);
     let chain_id = network.genesis_hash().0;
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let key = TestKey::new(b"crosslink test miner");
+    let miner_addr = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     tf.push_instr_load_pow(&gen.tip, 0);
+    let bonded = bond_to_fixture(&mut tf, &mut gen, &key, SEED);
 
     let first = fixture_hot_key_certificate(SEED, chain_id, 2);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), first)]), 0);
-    tf.push_instr_expect_pow_chain_length(3, 0);
+    tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
 
     let second = if control {
         fixture_hot_key_certificate(SEED, chain_id, 3)
@@ -7840,23 +7858,26 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
                 certificate
             }
             HotKeyDefect::WrongChain => fixture_hot_key_certificate(SEED, [0xee; 32], 3),
+            HotKeyDefect::NoBond => fixture_hot_key_certificate(UNBONDED_SEED, chain_id, 3),
         }
     };
     let block = gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), second)]);
     if control {
         tf.push_instr_load_pow(&block, 0);
-        tf.push_instr_expect_pow_chain_length(4, 0);
+        tf.push_instr_expect_pow_chain_length(bonded + 2, 0);
     } else {
         tf.push_instr_load_pow(&block, SHOULD_FAIL);
+        let unbonded = format!("UnbondedHotKeyCertificate {{ identity: {:?} }}", zebrad::crosslink::test_format::test_finalizer_identity(UNBONDED_SEED));
         tf.push_instr_expect_rejection_reason(
             match defect {
                 HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{64d6}, key_version: 1, in_force: 2 }",
                 HotKeyDefect::BadColdSignature | HotKeyDefect::WrongIntentCommitment => "its cold signature does not verify",
                 HotKeyDefect::WrongChain => "it names another chain",
+                HotKeyDefect::NoBond => &unbonded,
             },
             0,
         );
-        tf.push_instr_expect_pow_chain_length(3, 0);
+        tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
     }
     tf.push_instr_expect_node_alive(0);
 
@@ -7958,7 +7979,17 @@ fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
     hot_key_certificate_scene(function_name!(), HotKeyDefect::WrongChain, true);
 }
 
-/// A finalizer's node prepares the request for its hot key of version 2
+#[test]
+fn crosslink_hot_key_certificate_for_an_identity_no_bond_targets_is_refused() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::NoBond, false);
+}
+
+#[test]
+fn crosslink_hot_key_certificate_for_an_identity_no_bond_targets_is_refused_control() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::NoBond, true);
+}
+
+/// A finalizer, which a bond targets, has its node prepare the request for its hot key of version 2
 /// (`NodeFinalizerKeys::prepare_hot_key_certificate`); a custody holding only the cold seed signs
 /// it, as the offline signer does; the node completes it (`submit_cold_signed`), and a PoW block
 /// publishes the certificate, which is accepted: the control. In the other scene the custody
@@ -7972,9 +8003,11 @@ fn cold_sign_request_scene(name: &'static str, control: bool) {
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let network = regtest_network(&HARNESS_PARAMETERS);
     let chain_id = network.genesis_hash().0;
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let key = TestKey::new(b"crosslink test miner");
+    let miner_addr = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     tf.push_instr_load_pow(&gen.tip, 0);
+    let bonded = bond_to_fixture(&mut tf, &mut gen, &key, SEED);
 
     let keys = test_finalizer_keys_on(SEED, chain_id);
     let custody = SeedColdSigner::new(
@@ -7997,11 +8030,11 @@ fn cold_sign_request_scene(name: &'static str, control: bool) {
     let block = gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), certificate)]);
     if control {
         tf.push_instr_load_pow(&block, 0);
-        tf.push_instr_expect_pow_chain_length(3, 0);
+        tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
     } else {
         tf.push_instr_load_pow(&block, SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason("its cold signature does not verify", 0);
-        tf.push_instr_expect_pow_chain_length(2, 0);
+        tf.push_instr_expect_pow_chain_length(bonded, 0);
     }
     tf.push_instr_expect_node_alive(0);
 
@@ -8221,41 +8254,43 @@ fn crosslink_hot_key_takes_effect_at_the_next_roster_snapshot_control() {
     hot_key_rotation_scene(function_name!(), true);
 }
 
-/// A reorg reverts a certificate: the main chain's block 2 publishes version 2, then a longer fork
-/// from block 1 that carries none becomes the best chain, so no version is in force again and a
-/// version-1 certificate on the fork is taken. The control publishes the same version-1
-/// certificate on the main chain, over version 2, and it is refused.
+/// A reorg reverts a certificate: below the fork a bond targets the identity; the main chain's next
+/// block publishes version 2, then a longer fork that carries none becomes the best chain, so no
+/// version is in force again and a version-1 certificate on the fork is taken. The control
+/// publishes the same version-1 certificate on the main chain, over version 2, and it is refused.
 fn hot_key_reorg_scene(name: &'static str, reorg: bool) {
     set_test_name(name);
     const SEED: &[u8] = b"hot-key finalizer";
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let network = regtest_network(&HARNESS_PARAMETERS);
     let chain_id = network.genesis_hash().0;
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let key = TestKey::new(b"crosslink test miner");
+    let miner_addr = key.address();
     let other_miner = zcash_keys::address::Address::Transparent(
         zcash_transparent::address::TransparentAddress::PublicKeyHash([1u8; 20]),
     );
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     tf.push_instr_load_pow(&gen.tip, 0);
+    let bonded = bond_to_fixture(&mut tf, &mut gen, &key, SEED);
     let mut fork = gen.clone();
 
     let published = fixture_hot_key_certificate(SEED, chain_id, 2);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), published)]), 0);
-    tf.push_instr_expect_pow_chain_length(3, 0);
+    tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
 
     let lower = fixture_hot_key_certificate(SEED, chain_id, 1);
     if reorg {
         for _ in 0..2 {
             tf.push_instr_load_pow(&fork.next_block(&other_miner), 0);
         }
-        tf.push_instr_expect_pow_chain_length(4, 0);
+        tf.push_instr_expect_pow_chain_length(bonded + 2, 0);
         tf.push_instr_expect_pow_tip(&fork.tip.hash(), 0);
         tf.push_instr_load_pow(&fork.next_block_with_txs(&other_miner, &[hot_key_tx(fork.next_upgrade(), lower)]), 0);
-        tf.push_instr_expect_pow_chain_length(5, 0);
+        tf.push_instr_expect_pow_chain_length(bonded + 3, 0);
     } else {
         tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), lower)]), SHOULD_FAIL);
         tf.push_instr_expect_rejection_reason("StaleHotKeyCertificate", 0);
-        tf.push_instr_expect_pow_chain_length(3, 0);
+        tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
     }
     tf.push_instr_expect_node_alive(0);
 
@@ -8292,9 +8327,9 @@ fn hot_key_tx_funded(
     signed_tx(upgrade, Some(key), &[input], change(fee), Some((b"unused", &publish)), 0)
 }
 
-/// An identity's version-2 certificate is mined. Anyone may wrap that certificate in a
-/// transaction of their own and send it to the mempool, which refuses it, as its block would be:
-/// version 2 is in force. The identity's version-4 certificate is then taken, and mined from the
+/// A bond targets an identity, and its version-2 certificate is mined. Anyone may wrap that
+/// certificate in a transaction of their own and send it to the mempool, which refuses it, as its
+/// block would be: version 2 is in force. The identity's version-4 certificate is then taken, and mined from the
 /// template. In the control the first certificate is a fresh version 3, which the mempool takes
 /// and the version-4 one replaces. Either way the stale or older certificate cannot keep the
 /// identity's newest out (before, both stayed in until they expired, refusing the newer one).
@@ -8308,6 +8343,7 @@ fn hot_key_mempool_scene(name: &'static str, control: bool) {
     let miner = key.address();
     let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner);
     tf.push_instr_load_pow(&gen.tip, 0);
+    bond_to_fixture(&mut tf, &mut gen, &key, SEED);
     let inputs = matured_coinbases(&mut tf, &mut gen, &key, 2);
 
     let mined = fixture_hot_key_certificate(SEED, chain_id, 2);
