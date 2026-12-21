@@ -1,4 +1,8 @@
-# BLINCS-128 flat certificate verification
+# BLINCS-128 certificate verification
+
+**Recursive verification has started.** The [recursive circuit review](recursion/REVIEW.md) covers one v3 parent over two to eight flat proofs. Start with REC-01 through REC-05. The existing flat decisions and evidence below retain their original scope.
+
+## Flat certificate verification
 
 **M3 protocol review · Flat proofs only · Recursion excluded**
 
