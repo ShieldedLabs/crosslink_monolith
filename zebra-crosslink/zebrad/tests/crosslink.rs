@@ -964,8 +964,8 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 /// - a PoW block citing height 1's certificate, so its hash covers the certificate's digest.
 ///
 /// Every input is fixed: BlockGen's timestamps and regtest solutions, the test keys' seeds, and
-/// deterministic signatures (RFC 6979 ECDSA for the transparent input, ed25519 for the bond and
-/// the votes). The values were recorded on dev at 368949a5 with the 256-bit test identities, and
+/// deterministic signatures (RFC 6979 ECDSA for the transparent input, ed25519 for the bond,
+/// deterministic hybrid Ed25519 and ML-DSA-44 for the votes). The values were recorded on dev at 368949a5 with the 256-bit test identities, and
 /// again when an identity became the hash of its cold key and the bond block began to carry the
 /// finalizer's hot-key certificate, when a certificate came to name its signers by a bitmap, and
 /// when that bitmap became a fixed 16 bytes with no length before it (the digest checked with
@@ -974,7 +974,8 @@ fn crosslink_block_hashes_without_featurenet_upgrade_2_are_unchanged() {
 /// carry a BLINCS cold key's signature (made with fixed randomness, so it repeats) and the
 /// identity to derive from the chain and the intent secret, and when the bond came to name its
 /// finalizer by the 48-byte address `K ‖ r` (each time the digest checked with hashlib, the rest
-/// recorded from the code). The node then loads the scene, so the pinned bytes are also bytes the node accepts.
+/// recorded from the code), and when hot keys became hybrid (all recorded from the code). The node
+/// then loads the scene, so the pinned bytes are also bytes the node accepts.
 #[test]
 fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
     use zebra_chain::parameters::{testnet::ConfiguredActivationHeights, SlashForkConfig};
@@ -1044,45 +1045,55 @@ fn crosslink_kat_signed_featurenet_upgrade_2_scene() {
 
     let hex = |bytes: &[u8]| hex::encode(bytes);
     // The block mining the bond, at height 3; every block below it is pinned through its hash.
-    assert_eq!(bond_block_hash.to_string(), "428f606ac8ccc1b8f6b8b774e0f2f2a512b523128ed02753be0d99a3ea65e744");
+    assert_eq!(bond_block_hash.to_string(), "33586f8a4c9df88dc53a96348e2f24d101f551edd2e38971eba7601b8521edca");
     // Heights 4 to 10; the last is the block citing BFT height 1.
     let recorded_pow = [
-        "534eea661e033ab1df7541b9e8c28114e62e5c541c01bb9e2d1d081bedadd073",
-        "9668c21ae719581a2becb02ec1705a618fd3ebe672493376911a2cb157486e87",
-        "799427be4b22a6ff63a7aa07373a702f9662ebca81706820b73aacea447e9a74",
-        "0b2cce578ee1be2193cb80f63fba3b4d885a5807ebb354592624c55d91b653fb",
-        "1753164e60ebe1be8dade7774810389cd49c385046c547943e982c87e162c34c",
-        "7dd5f2404944a8843e60035c749009937934db1f3779d2f3495ed2e09e941c7b",
-        "78f50a5ba29475e1deb16d03c3fb6005e9d818b11b8fa99dacd1b4fa7cee8d8c",
+        "4c6e05cead405dd338ceb275e47d761cf6fcd0f6a4ca012f048fb51fcffa9853",
+        "e58a2040fb9c08adb5f56f57738cc931e00e0d843d764d8ff2231ab1e6e72fce",
+        "5ce9994a390a4f44e7ecefd9a1a6e729fe2f1848dbfdbef9ae7ab13a09cb0056",
+        "9c8229b46157a6857a2e047d20c188a6c2036ce8bfa7cd2406fc3ce70f6d2b3f",
+        "9e95e3a6b392546a0ef832e337df7740ef2ffdff6e22df0eebc8215ee753f80e",
+        "40b4ecdb097ee1add75585361c19774919a88533aac0e59107d2b86fbf4c2cf4",
+        "85950e2d7f2c29977c69337b8f444c0c6fd2f1c288e0cb8783b1454fa195ed81",
     ];
     assert_eq!(pow.iter().map(|b| b.hash().to_string()).collect::<Vec<_>>(), recorded_pow);
     // The TFCs' blake3 hashes, heights 0 to 2.
     let recorded_bft = [
-        "c0bd32b46d993a431f5a61f261f9bab4bff76a6d67dabfde997f94ba41dc737b",
-        "a5cd128ca2f62279b8c1d2118aad2beb35b99eadef6fc9190f2aca95d7c2c803",
-        "c814eee003d2b18392841ad0c0a28477df0b4b9be791a53483e2cc1447e84d74",
+        "dc4837d94b3d576ab59121c85847063bae296bfd59f0183895cbdccb3ec4db1e",
+        "3909e13a34b8991802fd3ae8db2d2e42be3325e13cffbbd08fac52264ff8b9ac",
+        "284bcd5ab49681a8353aacfc9449dd685cbd910bb875b4864e4d1df6da43fe38",
     ];
     assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.block.blake3_hash().0)), recorded_bft);
     // The namespaces: height 1's is the FeaturenetUpgrade2 branch id alone (the slashfork's
     // certificate height is above it), height 2's the slashfork and then the branch id.
     assert_eq!(hex(&namespace_1.0), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
     assert_eq!(hex(&namespace_2.0), "4cecc02efa30501f4de097d2e2b734226672c320be3b8869d7f149efc3d6edaa");
-    // The fat pointers whole: the vote template (hash, height, round with the commit bit), then
-    // the certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
-    // signature.
+    // The fat pointers: the vote template (hash, height, round with the commit bit), then the
+    // certificate: the 16-byte signer bitmap (all zero for the genesis's; position 0) and the
+    // signature, whose scheme tag (3, the hybrid) is the last byte shown. A hybrid signature is
+    // 2,485 bytes, so each pointer is pinned whole by the BLAKE3 hash of its bytes.
     let recorded_fat_pointers = [
-        "c0bd32b46d993a431f5a61f261f9bab4bff76a6d67dabfde997f94ba41dc737b00000000000000000000008000000000000000000000000000000000",
-        "a5cd128ca2f62279b8c1d2118aad2beb35b99eadef6fc9190f2aca95d7c2c8030100000000000000000000800100000000000000000000000000000001d146c1096c482b25e21963b0334d14055ad3bc925a0578a35470899c8177b15cf1b8439beaedd8403088effca74d0c2ddada4fede7db45bdc3f763cae8b4e505",
-        "c814eee003d2b18392841ad0c0a28477df0b4b9be791a53483e2cc1447e84d7402000000000000000000008001000000000000000000000000000000015e2a80d031ca1cb52d26ef7cbb674d117f2b2e5ab16dd5d8fc03aab1d17a5124b04cfb05506660d315700246bc2944c7b7f3627b0fe8c936a509b0e3b9da6e0e",
+        ("dc4837d94b3d576ab59121c85847063bae296bfd59f0183895cbdccb3ec4db1e00000000000000000000008000000000000000000000000000000000",
+            "00e5ebf0510606b6eb2f26364a4cb9de622b7c131763865fa3274d1b6f083d1d"),
+        ("3909e13a34b8991802fd3ae8db2d2e42be3325e13cffbbd08fac52264ff8b9ac0100000000000000000000800100000000000000000000000000000003",
+            "a66bf39f3fd7e1a1c750bd0a832953cbfca2a985d650af4c76c500b4495ffc94"),
+        ("284bcd5ab49681a8353aacfc9449dd685cbd910bb875b4864e4d1df6da43fe380200000000000000000000800100000000000000000000000000000003",
+            "a140dbdbf1d0e8531675677dfe07c4ad022472c0f2ecb341bf1529397d2e9b31"),
     ];
-    assert_eq!([&bft0, &bft1, &bft2].map(|bft| hex(&bft.0.fat_ptr.to_bytes())), recorded_fat_pointers);
+    assert_eq!(
+        [&bft0, &bft1, &bft2].map(|bft| {
+            let bytes = bft.0.fat_ptr.to_bytes();
+            (hex(&bytes[..bytes.len().min(61)]), hex(&zcash_primitives::bft::scheme::hash(&bytes)))
+        }),
+        recorded_fat_pointers.map(|(head, hash)| (head.to_string(), hash.to_string())),
+    );
     // The citing block's pointer digest (BLAKE2b-256, personalized "ZcashCLFatPtrHsh", over
     // height 1's pointer above: checked with Python's hashlib), and the hashBlockCommitments that
     // binds it.
     let height = honest.coinbase_height().expect("generated blocks have a height");
     let digest = zebra_chain::block::fat_pointer_digest_at(&network, height, &honest.fat_pointer());
-    assert_eq!(hex(&digest), "5577613d790645fbba50fa3200f2fe2425001e06b1e2c3f49329c0912e9188cf");
-    assert_eq!(hex(&honest.header.commitment_bytes.0), "b0872111fb298d94b86d678d36caca9de0975151b2b0ec6e597a6dd334a94c04");
+    assert_eq!(hex(&digest), "f04db7088ab26101481e2cb7e28d7d300665e1781692bd3cdd4ed96874f71ee8");
+    assert_eq!(hex(&honest.header.commitment_bytes.0), "7fc0ff98c34d59b67a79254372d3ce4f58ac81109a8e67ccd747f82d21d0de61");
 
     tf.push_instr_load_pos(&bft0, 0);
     tf.push_instr_load_pos(&bft1, 0);
@@ -5543,7 +5554,10 @@ fn crosslink_payout_changes_rule_at_featurenet_upgrade_1() {
     let mut model = PayoutModel { bonds: Vec::new(), banks: Default::default(), active_roster_max_n: HARNESS_PARAMETERS.active_roster_max_n };
     let mut bonds = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
-        let finalizer = fixture_finalizer(format!("payout-finalizer-{index}").as_bytes());
+        // Not a registered fixture, so no hot-key certificate follows its bond: the payout rules
+        // read no hot key, and thirteen certificates would pass the 100,000 bytes a block here
+        // may be.
+        let finalizer = zebrad::crosslink::test_format::test_finalizer_address(format!("payout-finalizer-{index}").as_bytes());
         let amount = if index + 1 == FINALIZERS { 10_000_000 } else { 100_000_000 };
         let bond = staking_tx_create_bond_funded(
             gen.next_upgrade(),
@@ -6910,17 +6924,22 @@ fn twelve_seats_scene(tf: &mut TF, network: Network, node_proposes: &[((u64, u32
     let addresses = std::iter::once(node_finalizer())
         .chain(finalizers.iter().map(|&k| fixture_finalizer(synthetic_finalizer_seed(k.into()).as_bytes())));
     let inputs = matured_coinbases(tf, &mut gen, &key, 12);
-    let bonds: Vec<Arc<Transaction>> = inputs
-        .into_iter()
-        .zip(addresses)
-        .enumerate()
-        .map(|(i, (input, finalizer))| {
-            staking_tx_create_bond_funded(gen.next_upgrade(), format!("twelve-seats-bond-{i}").as_bytes(), finalizer, SEAT_STAKE, &key, input)
-        })
-        .collect();
+    let bonds: Vec<_> = inputs.into_iter().zip(addresses).collect();
     let height = |gen: &BlockGen| gen.tip.coinbase_height().expect("generated blocks have a height").0;
-    assert!(height(&gen) < 20, "the bonds land by the roster height");
-    tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
+    assert!(height(&gen) < 19, "the bonds land by the roster height");
+    // In two blocks: each bond is followed by its hot-key certificate, about 8 KB, and twelve of
+    // them pass the 100,000 bytes a block below FeaturenetUpgrade3 may be.
+    for (half, bonds) in bonds.chunks(6).enumerate() {
+        let bonds: Vec<Arc<Transaction>> = bonds
+            .iter()
+            .enumerate()
+            .map(|(i, (input, finalizer))| {
+                let i = 6 * half + i;
+                staking_tx_create_bond_funded(gen.next_upgrade(), format!("twelve-seats-bond-{i}").as_bytes(), *finalizer, SEAT_STAKE, &key, input.clone())
+            })
+            .collect();
+        tf.push_instr_load_pow(&gen.next_block_with_txs(&miner, &bonds), 0);
+    }
     let mut pow = Vec::new();
     while height(&gen) < 121 {
         let block = gen.next_block(&miner);
