@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 34;
+const DATABASE_FORMAT_VERSION: u64 = 35;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,12 @@ const DATABASE_FORMAT_VERSION: u64 = 34;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 35.0.0: an `aggregated_stakes_by_hash` row keeps the key of the first
+///   `2 * active_roster_max_n` finalizers with a usable key in roster order, whatever slash forks
+///   the node is configured with, and only the version of every other one with a key. The bytes
+///   are laid out as in 34.0.0, but a 34.x row may hold different keys for the same block. No
+///   compatibility code: a 34.x database is not opened or converted, and the node starts a new one
+///   under `v35`, so it resyncs.
 /// - 34.0.0: an `aggregated_stakes_by_hash` row's hot-key section holds the key of each finalizer
 ///   its snapshot seats and only the version of every other one with a key (an 8-byte entry). No
 ///   compatibility code: a 33.x database is not opened or converted, and the node starts a new one

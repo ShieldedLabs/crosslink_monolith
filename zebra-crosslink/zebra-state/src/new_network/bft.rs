@@ -2422,7 +2422,7 @@ fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<(u64, Vec<(Pu
         None => block_writer.finalized_state.db.aggregated_snapshot(&top),
     };
     aggregate.map(|AggregatedStakes(_, hot_keys)| {
-        (from_height, hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.seated()?.clone()))).collect())
+        (from_height, hot_keys.into_iter().filter_map(|(identity, hot_key)| Some((identity, hot_key.kept()?.clone()))).collect())
     })
 }
 
@@ -2491,19 +2491,19 @@ fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Optio
         .or_else(|| block_writer.finalized_state.db.height(snapshot))
 }
 
-/// Assumption, kept by configuring a slash fork before the PoW blocks whose snapshots its rosters
-/// read: a snapshot row was written under the slash fork schedule that rosters built from it run
-/// under. A row keeps the key of one more finalizer for each that a slash fork configured then may
-/// leave out (`snapshot_hot_keys`), so a roster seats only finalizers whose key the row keeps. A
-/// rule configured after the row was written can leave a seat to a finalizer whose row holds its
-/// key's version alone, which then has no seat.
-const ASSUME_SNAPSHOT_SCHEDULE_UNCHANGED: () = ();
+/// Assumption: the slash forks in force for a roster leave out at most `active_roster_max_n` of
+/// the `2 * active_roster_max_n` finalizers whose key a snapshot row keeps (`snapshot_hot_keys`).
+/// The row is the same on every node, whatever slash forks it is configured with, and a roster
+/// built from it then seats only finalizers whose key it keeps, so it is exact. Slash forks that
+/// leave out more can leave a seat to a finalizer whose row holds its key's version alone, which
+/// then has no seat, and the roster is short of the one the full keys would give.
+const ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER: () = ();
 
 /// Resolve both facts from the same held chain, or from the finalized database. Only the sync
 /// thread writes either, so the result stays coherent through decision application. A cached
 /// `ReadState` advertising the hash is not sufficient authority for constructing a next roster.
 fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Result<SnapshotRoster, Refusal> {
-    let () = ASSUME_SNAPSHOT_SCHEDULE_UNCHANGED;
+    let () = ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER;
     let (height, stakes) = if let Some(chain) = block_writer.non_finalized_state
         .find_chain(|chain| chain.contains_block_hash(snapshot))
     {
@@ -2522,9 +2522,9 @@ fn snapshot_roster(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Resul
                 voting_power,
                 txids: Vec::new(),
                 finalizer_address: None,
-                // A finalizer the snapshot does not seat has its key's version alone there, and no
-                // seat in any roster built from it (`ASSUME_SNAPSHOT_SCHEDULE_UNCHANGED`).
-                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).and_then(|(_, hot_key)| hot_key.seated().cloned()),
+                // A finalizer whose key the snapshot does not keep has its key's version alone there, and
+                // no seat in any roster built from it (`ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER`).
+                hot_key: hot_keys.iter().find(|(finalizer, _)| *finalizer == pub_key).and_then(|(_, hot_key)| hot_key.kept().cloned()),
             })
             .collect(),
     })
@@ -4113,11 +4113,11 @@ mod tests {
             .collect()
     }
 
-    /// [`published_hot_keys`] as a snapshot row holds them, every identity seated.
-    fn seated_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, crate::service::finalized_state::disk_format::SnapshotHotKey)> {
+    /// [`published_hot_keys`] as a snapshot row holds them, every key kept.
+    fn kept_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, crate::service::finalized_state::disk_format::SnapshotHotKey)> {
         published_hot_keys(stakes)
             .into_iter()
-            .map(|(identity, published)| (identity, crate::service::finalized_state::disk_format::SnapshotHotKey::Seated(published)))
+            .map(|(identity, published)| (identity, crate::service::finalized_state::disk_format::SnapshotHotKey::Kept(published)))
             .collect()
     }
 
@@ -4133,7 +4133,7 @@ mod tests {
         }
         if let Some(stakes) = stakes {
             state.db.aggregated_stakes_by_hash_cf().new_batch_for_writing()
-                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), seated_hot_keys(&stakes))).write_batch().unwrap();
+                .zs_insert(&hash(1), &AggregatedStakes(stakes.clone(), kept_hot_keys(&stakes))).write_batch().unwrap();
         }
         let non_finalized = NonFinalizedState::new(&Network::Mainnet, Default::default());
         let (sender, _) = tokio::sync::watch::channel(non_finalized.clone());
@@ -4348,7 +4348,7 @@ mod tests {
             let hash = host_pow_block(height).hash();
             let cf = self.writer.finalized_state.db.aggregated_stakes_by_hash_cf();
             match stakes {
-                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), seated_hot_keys(&stakes))).write_batch(),
+                Some(stakes) => cf.new_batch_for_writing().zs_insert(&hash, &AggregatedStakes(stakes.clone(), kept_hot_keys(&stakes))).write_batch(),
                 None => cf.new_batch_for_writing().zs_delete(&hash).write_batch(),
             }.unwrap();
         }

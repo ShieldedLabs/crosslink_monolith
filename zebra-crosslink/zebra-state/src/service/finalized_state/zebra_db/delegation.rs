@@ -273,58 +273,38 @@ pub(crate) fn aggregate_stakes(
     stakes_by_finalizer.into_iter().collect()
 }
 
-/// The finalizers a slash fork of `schedule` may leave out of a roster built from the snapshot at
-/// `height`: those of every rule whose activation height is above it, as
-/// `terminated_finalizers_at` leaves a rule's finalizers out until its activation height is
-/// finalized, at the BFT heights from the rule's certificate height on.
-pub(crate) fn possibly_terminated_at(schedule: &zebra_chain::parameters::slashfork::SlashForkSchedule, height: Height) -> HashSet<PubKeyID> {
-    schedule
-        .rules()
-        .iter()
-        .filter(|rule| rule.pow_activation_height > zcash_primitives::bft::BlockHeight64::from(height))
-        .flat_map(|rule| rule.terminated_finalizers.iter().copied())
-        .collect()
-}
-
 /// The hot key each finalizer in `stakes` has in force, by `hot_key_of`, in finalizer order: the
 /// hot-key part of a snapshot. Both sides of the finalized tip build it here, as they build the
 /// stakes with [`aggregate_stakes`].
 ///
 /// Finalizers with a usable key rank by stake and then identity, both descending (the roster's
-/// order, `tenderlink_roster_for`). The first `active_roster_max_n` of them, and one more for each
-/// of them in `possibly_terminated` ([`possibly_terminated_at`] the snapshot's height), are seated
-/// and keep their key; every other keeps its key's version alone ([`SnapshotHotKey`]). Whatever
-/// slash fork leaves some of `possibly_terminated` out, a roster built from the snapshot then
-/// seats only finalizers whose key it keeps, so the roster is the one the keys of every staked
-/// finalizer would give.
+/// order, `tenderlink_roster_for`). The first `2 * active_roster_max_n` of them keep their key;
+/// every other keyed one keeps its key's version alone ([`SnapshotHotKey`]). The row depends on
+/// the chain alone, never on a node's slash fork schedule, so every node writes the same row for a
+/// block. A roster built from it seats only finalizers whose key it keeps, and so is the one the
+/// keys of every staked finalizer would give, while slash forks leave out at most
+/// `active_roster_max_n` of those first `2 * active_roster_max_n`.
 pub(crate) fn snapshot_hot_keys(
     stakes: &[(PubKeyID, u64)],
     hot_key_of: impl Fn(&PubKeyID) -> Option<PublishedHotKey>,
     active_roster_max_n: usize,
-    possibly_terminated: &HashSet<PubKeyID>,
 ) -> Vec<(PubKeyID, SnapshotHotKey)> {
     let mut keyed: Vec<(PubKeyID, u64, PublishedHotKey)> = stakes
         .iter()
         .filter_map(|&(finalizer, stake)| Some((finalizer, stake, hot_key_of(&finalizer)?)))
         .collect();
-    // Usable keys first, each part by stake and then identity, both descending: the seats go to
+    // Usable keys first, each part by stake and then identity, both descending: the kept keys are
     // the first of them.
     keyed.sort_by_key(|(finalizer, stake, published)| {
         std::cmp::Reverse((zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key), *stake, *finalizer))
     });
-    let seats = active_roster_max_n
-        + keyed
-            .iter()
-            .filter(|(finalizer, _, published)| {
-                possibly_terminated.contains(finalizer) && zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key)
-            })
-            .count();
+    let kept = 2 * active_roster_max_n;
     let mut hot_keys: Vec<(PubKeyID, SnapshotHotKey)> = keyed
         .into_iter()
         .enumerate()
         .map(|(rank, (finalizer, _, published))| {
-            let seated = rank < seats && zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key);
-            let hot_key = if seated { SnapshotHotKey::Seated(published) } else { SnapshotHotKey::Unseated { key_version: published.key_version } };
+            let seated = rank < kept && zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key);
+            let hot_key = if seated { SnapshotHotKey::Kept(published) } else { SnapshotHotKey::VersionOnly { key_version: published.key_version } };
             (finalizer, hot_key)
         })
         .collect();
@@ -560,7 +540,6 @@ impl DiskWriteBatch {
         &mut self,
         db: &ZebraDb,
         hash: block::Hash,
-        height: Height,
         overlay: &BondBatchOverlay,
     ) {
         let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
@@ -625,7 +604,6 @@ impl DiskWriteBatch {
             &aggregated,
             |finalizer| overlay.hot_keys.get(finalizer).cloned().or_else(|| db.finalizer_hot_key(finalizer)),
             db.network().crosslink_parameters().active_roster_max_n,
-            &possibly_terminated_at(&db.config.slashfork_schedule, height),
         );
         let cf = db.db.cf_handle(AGGREGATED_STAKES_BY_HASH).unwrap();
         self.zs_insert(&cf, hash, AggregatedStakes(aggregated, hot_keys));
@@ -830,50 +808,35 @@ mod finalizer_address_tests {
         .expect("opening an ephemeral database should succeed")
     }
 
-    /// A snapshot keeps the keys of the finalizers a roster would seat and the version alone of
-    /// every other keyed one: built from those rows, the roster is the one the full keys give,
-    /// cut to the cap.
+    /// A snapshot keeps the keys of the first twice the roster cap of finalizers with a usable
+    /// key, in roster order, and the version alone of every other keyed one.
     #[test]
-    fn a_snapshot_keeps_only_seated_finalizers_keys() {
-        use std::collections::HashSet;
-        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{Scheme, SecretKey}};
-        use zcash_primitives::transaction::RosterMember;
+    fn a_snapshot_keeps_the_keys_of_twice_the_roster() {
+        use zcash_primitives::bft::{hot_key::PublishedHotKey, scheme::{PublicKey, Scheme, SecretKey}};
         use super::snapshot_hot_keys;
         let hot = |k: u8| PublishedHotKey { key_version: u64::from(k), hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[k; 32], 0).unwrap().public_key() };
-        // Stakes 50 down to 10 for identities 1 to 5; 6 ties 4's stake with a higher identity, and
-        // 7 has the most stake and no key.
-        let stakes: Vec<(PubKeyID, u64)> =
-            [(1, 50), (2, 40), (3, 30), (4, 20), (5, 10), (6, 20), (7, 90)].into_iter().map(|(k, stake)| (PubKeyID([k; 32]), stake)).collect();
-        let hot_key_of = |finalizer: &PubKeyID| (finalizer.0[0] != 7).then(|| hot(finalizer.0[0]));
-        let rows = snapshot_hot_keys(&stakes, hot_key_of, 4, &HashSet::new());
-        let seated: Vec<u8> = rows.iter().filter(|(_, hot_key)| hot_key.seated().is_some()).map(|(finalizer, _)| finalizer.0[0]).collect();
-        assert_eq!(seated, [1, 2, 3, 6], "the four with the most stake and a key, 6 above 4 on the tie");
-        assert_eq!(rows.len(), 6, "every keyed finalizer has a row, the keyless none");
+        // Stakes 50 down to 10 for identities 1 to 5; 6 ties 4's stake with a higher identity; 7
+        // has the most stake and no key, and 8 the next most and a key no roster takes.
+        let stakes: Vec<(PubKeyID, u64)> = [(1, 50), (2, 40), (3, 30), (4, 20), (5, 10), (6, 20), (7, 90), (8, 80)]
+            .into_iter()
+            .map(|(k, stake)| (PubKeyID([k; 32]), stake))
+            .collect();
+        let hot_key_of = |finalizer: &PubKeyID| match finalizer.0[0] {
+            7 => None,
+            8 => Some(PublishedHotKey { key_version: 8, hot_key: PublicKey::Ed25519([8; 32]) }),
+            k => Some(hot(k)),
+        };
+        let rows = snapshot_hot_keys(&stakes, hot_key_of, 2);
+        let kept: Vec<u8> = rows.iter().filter(|(_, hot_key)| hot_key.kept().is_some()).map(|(finalizer, _)| finalizer.0[0]).collect();
+        assert_eq!(kept, [1, 2, 3, 6], "the four with the most stake and a usable key, 6 above 4 on the tie");
+        assert_eq!(rows.len(), 7, "every keyed finalizer has a row, the keyless none");
         for (finalizer, hot_key) in &rows {
             assert_eq!(hot_key.key_version(), u64::from(finalizer.0[0]));
-            if let Some(published) = hot_key.seated() {
+            if let Some(published) = hot_key.kept() {
                 assert_eq!(*published, hot(finalizer.0[0]));
             }
         }
         assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0), "in finalizer order");
-
-        let members = |hot_key: &dyn Fn(&PubKeyID) -> Option<PublishedHotKey>| -> Vec<RosterMember> {
-            stakes.iter().map(|&(pub_key, voting_power)| RosterMember { pub_key, voting_power, hot_key: hot_key(&pub_key), ..Default::default() }).collect()
-        };
-        let from_rows = crate::new_network::bft::tenderlink_roster_for(
-            &members(&|finalizer| rows.iter().find(|(held, _)| held == finalizer).and_then(|(_, hot_key)| hot_key.seated().cloned())),
-            &HashSet::new(),
-        );
-        let from_keys = crate::new_network::bft::tenderlink_roster_for(&members(&hot_key_of), &HashSet::new());
-        let seats = |roster: &[tenderlink::SortedRosterMember]| -> Vec<_> {
-            roster.iter().map(|m| (m.pub_key, m.stake, m.cumulative_stake, m.key_version, m.hot_key.clone())).collect()
-        };
-        assert_eq!(seats(&from_rows), seats(&from_keys[..4]));
-
-        // A slash fork may leave 2 out: 4 keeps its key, the seat 2 would leave to it.
-        let rows = snapshot_hot_keys(&stakes, hot_key_of, 4, &HashSet::from([PubKeyID([2; 32]), PubKeyID([7; 32])]));
-        let seated: Vec<u8> = rows.iter().filter(|(_, hot_key)| hot_key.seated().is_some()).map(|(finalizer, _)| finalizer.0[0]).collect();
-        assert_eq!(seated, [1, 2, 3, 4, 6], "one more seat for each keyed finalizer a slash fork may leave out");
     }
 
     /// The finalized state keeps each identity's newest certificate alone: one replacing it in a

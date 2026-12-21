@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
-- The state database format is 34.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
+- The state database format is 35.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
   stored block's certificate is a signer bitmap and tagged signatures, and a roster snapshot row
-  holds the hot keys of the finalizers it seats and the key versions of the others. A 33.x or
-  older database is not opened or converted; the node starts a new one and resyncs.
+  holds the hot keys of the first twice the roster size of finalizers with a usable key, in roster
+  order and whatever slash forks the node is configured with, and the key versions of the others.
+  A 34.x or older database is not opened or converted; the node starts a new one and resyncs.
 - D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
   finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
   moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two

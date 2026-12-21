@@ -478,7 +478,6 @@ impl NonFinalizedState {
             finalized_state.all_finalizer_rewards(),
             std::iter::empty(),
         );
-        chain.slashfork_schedule = self.slashfork_schedule.clone();
         // The keys of the staked identities alone, which its snapshot rows name; a block that
         // stakes another identity brings its key in (`validate_and_commit`).
         let staked = chain.staked_identities();

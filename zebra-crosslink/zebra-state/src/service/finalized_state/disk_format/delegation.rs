@@ -332,8 +332,8 @@ impl FromDisk for FinalizerAddress {
 }
 
 /// Aggregated stakes by finalizer, stored per finalized block hash, and the hot key in force at
-/// that block of each staked finalizer that has published one: the key itself for a finalizer the
-/// snapshot seats, its version alone for any other ([`SnapshotHotKey`]).
+/// that block of each staked finalizer that has published one: the key itself for a finalizer whose
+/// key the snapshot keeps, its version alone for any other ([`SnapshotHotKey`]).
 ///
 /// This captures the bond aggregation at the moment a block is finalized,
 /// preserving information that would otherwise be lost as bond state changes. A roster is built
@@ -342,48 +342,48 @@ impl FromDisk for FinalizerAddress {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AggregatedStakes(pub Vec<(PubKeyID, u64)>, pub Vec<(PubKeyID, SnapshotHotKey)>);
 
-/// A staked finalizer's hot key in a snapshot. The snapshot seats the first
-/// `active_roster_max_n` finalizers with a usable hot key (`hot_key::hot_key_is_usable`), by stake
-/// and then identity, both descending, as a roster orders them; it holds the key of each seated
-/// one, and the version alone of every other, so a snapshot holds at most `active_roster_max_n`
-/// keys however many finalizers are staked.
+/// A staked finalizer's hot key in a snapshot. The snapshot keeps the key of the first
+/// `2 * active_roster_max_n` finalizers with a usable hot key (`hot_key::hot_key_is_usable`), by
+/// stake and then identity, both descending, as a roster orders them, and the version alone of
+/// every other, so a snapshot holds at most `2 * active_roster_max_n` keys however many finalizers
+/// are staked.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SnapshotHotKey {
-    /// A seated finalizer's key and version: what its roster entry names.
-    Seated(PublishedHotKey),
-    /// The version of the key a finalizer the snapshot does not seat has in force.
-    Unseated { key_version: u64 },
+    /// A kept finalizer's key and version: what its roster entry names.
+    Kept(PublishedHotKey),
+    /// The version of the key a finalizer whose key the snapshot does not keep has in force.
+    VersionOnly { key_version: u64 },
 }
 
 impl SnapshotHotKey {
     pub fn key_version(&self) -> u64 {
         match self {
-            SnapshotHotKey::Seated(published) => published.key_version,
-            SnapshotHotKey::Unseated { key_version } => *key_version,
+            SnapshotHotKey::Kept(published) => published.key_version,
+            SnapshotHotKey::VersionOnly { key_version } => *key_version,
         }
     }
 
-    /// The key, for a seated finalizer.
-    pub fn seated(&self) -> Option<&PublishedHotKey> {
+    /// The key, for a finalizer whose key the snapshot keeps.
+    pub fn kept(&self) -> Option<&PublishedHotKey> {
         match self {
-            SnapshotHotKey::Seated(published) => Some(published),
-            SnapshotHotKey::Unseated { .. } => None,
+            SnapshotHotKey::Kept(published) => Some(published),
+            SnapshotHotKey::VersionOnly { .. } => None,
         }
     }
 
-    /// A seated finalizer's [`PublishedHotKey`] bytes; an unseated one's version alone (u64
+    /// A kept key's [`PublishedHotKey`] bytes; any other's version alone (u64
     /// big-endian), which no key's bytes are as short as.
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
-            SnapshotHotKey::Seated(published) => published.to_bytes(),
-            SnapshotHotKey::Unseated { key_version } => key_version.to_be_bytes().to_vec(),
+            SnapshotHotKey::Kept(published) => published.to_bytes(),
+            SnapshotHotKey::VersionOnly { key_version } => key_version.to_be_bytes().to_vec(),
         }
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<SnapshotHotKey> {
         match <[u8; 8]>::try_from(bytes) {
-            Ok(version) => Some(SnapshotHotKey::Unseated { key_version: u64::from_be_bytes(version) }),
-            Err(_) => PublishedHotKey::from_bytes(bytes).map(SnapshotHotKey::Seated),
+            Ok(version) => Some(SnapshotHotKey::VersionOnly { key_version: u64::from_be_bytes(version) }),
+            Err(_) => PublishedHotKey::from_bytes(bytes).map(SnapshotHotKey::Kept),
         }
     }
 }
