@@ -1492,7 +1492,8 @@ where
     /// stamp on this chain), or its identity in byte-reversed hex. Anything else is an invalid
     /// parameter.
     fn parse_finalizer_param(&self, finalizer: &str, param: &str) -> Result<PubKeyID> {
-        if !finalizer.starts_with("zfin") {
+        // Bech32 text may be all upper case, and hex never starts with a `z`.
+        if !finalizer.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("zfin")) {
             return parse_reversed_hex_key(finalizer, param);
         }
         let chain_id = self.network.genesis_hash().0;

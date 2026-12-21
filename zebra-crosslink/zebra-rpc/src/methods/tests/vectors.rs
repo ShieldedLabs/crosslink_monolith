@@ -3800,6 +3800,8 @@ async fn rpc_getfinalizerrewardbalance_takes_a_checked_finalizer_address() {
     // The address, and the reversed-hex identity, reach the state as the identity.
     assert_eq!(balance_of(text.clone(), identity, 42).await.unwrap(), 42);
     assert_eq!(balance_of(identity.to_string(), identity, 43).await.unwrap(), 43);
+    // Bech32 allows the whole text in upper case; it is the same address.
+    assert_eq!(balance_of(text.to_ascii_uppercase(), identity, 44).await.unwrap(), 44);
 
     let mut typo = text.clone().into_bytes();
     typo[20] = if typo[20] == b'q' { b'p' } else { b'q' };
