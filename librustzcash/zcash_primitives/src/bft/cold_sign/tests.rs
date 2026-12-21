@@ -140,12 +140,17 @@ fn a_request_with_an_unknown_format_or_kind_or_an_oversized_to_sign_is_refused()
     assert_eq!(ColdSignRequest::from_bytes(&long), None);
 }
 
-/// The summary names what the signature covers: the identity, the version, the hot key's
-/// fingerprint and the digest.
+/// The summary names what the signature covers: the network, the identity, the version, the hot
+/// key's fingerprint and the digest.
 #[test]
 fn a_summary_names_the_identity_version_hot_key_and_request() {
     let request = ColdSignRequest::hot_key_certificate(unsigned(7));
     let summary = request.summary();
+    assert!(summary.contains("chain     an unknown network, "), "{summary}");
+    let mut on_regtest = unsigned(7);
+    on_regtest.chain_id = hex::decode("27e30134d620e9fe61f719938320bab63e7e72c91b5e23025676f90ed8119f02").unwrap().try_into().unwrap();
+    let regtest = ColdSignRequest::hot_key_certificate(on_regtest).summary();
+    assert!(regtest.contains("chain     regtest, 27e30134"), "{regtest}");
     assert!(summary.contains(&std::format!("{}", PubKeyID(request.identity))), "{summary}");
     assert!(summary.contains("version   7"), "{summary}");
     assert!(summary.contains(&hex::encode(hot_key_fingerprint(&hot(7)))), "{summary}");

@@ -363,6 +363,9 @@ struct Inner {
     cosigned: AtomicU64,
     /// One more than the version `warn_unheld` last warned of; zero before any.
     unheld_warned: AtomicU64,
+    /// One more than the published version `follow_published` last warned it does not derive;
+    /// zero before any.
+    underived_warned: AtomicU64,
     /// What the runtime signing with these keys knows of other identities' hot keys.
     watch: KeyWatch,
 }
@@ -393,6 +396,7 @@ impl HotKeys {
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
             unheld_warned: AtomicU64::new(0),
+            underived_warned: AtomicU64::new(0),
             watch: KeyWatch::default(),
         }))
     }
@@ -413,6 +417,7 @@ impl HotKeys {
             signed_as_version: AtomicU64::new(0),
             cosigned: AtomicU64::new(0),
             unheld_warned: AtomicU64::new(0),
+            underived_warned: AtomicU64::new(0),
             watch: KeyWatch::default(),
         }))
     }
@@ -443,7 +448,20 @@ impl HotKeys {
         self.0.published.store(published.map_or(0, |(version, _)| version.saturating_add(1)), Ordering::Release);
         let version = match published {
             Some((version, key)) if self.public_key(version).as_ref() == Some(key) => version,
-            _ => self.0.base,
+            Some((version, key)) => {
+                let warned = version.wrapping_add(1);
+                if self.0.underived_warned.swap(warned, Ordering::Relaxed) != warned {
+                    tracing::warn!(
+                        key_version = version,
+                        published = ?key.scheme(),
+                        base = self.0.base,
+                        "the decided chain carries a hot key for this node's identity that these keys do not derive: \
+                         the node votes with no co-signature by it, so peers refuse its old-key votes",
+                    );
+                }
+                self.0.base
+            }
+            None => self.0.base,
         };
         let before = self.0.newest.swap(version, Ordering::AcqRel);
         (before != version).then_some(before)
