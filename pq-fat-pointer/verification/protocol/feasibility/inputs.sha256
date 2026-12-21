@@ -1,0 +1,3 @@
+afb0b89ef6f36c3a683048caaa6b83a18581d94f35fb26f6b8b47d47311c778f  upstream/crates/verifier/src/lib.rs
+7d18f57d8c88f39317cd07e4fcac988be2baeab9fcf88b25be32dbfef8581710  upstream/crates/verifier/src/layout.rs
+5de8871f67f6105e135f0744c0a70e14a0169736047c6d931f25da49dc2a108f  upstream/crates/verifier/tests/whir_table/search.rs

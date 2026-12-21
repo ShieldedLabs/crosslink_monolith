@@ -1,10 +1,12 @@
 # M3 · A proposed flat BLINCS-128 protocol
 
-**Design review in progress. Flat proofs only. Recursion is excluded.** The M2 design was accepted on 2026-12-20. Its [58 human review questions](../register/README.md) remain pending. This packet proposes a mathematical protocol for review. It changes no deployed proof bytes, implementation or verification policy.
+**Protocol adoption pending. Flat proofs only. Recursion is excluded.** The M2 design was accepted on 2026-12-20. Its [58 human review questions](../register/README.md) remain pending. This packet proposes a mathematical protocol for review. It changes no deployed proof bytes, implementation or verification policy.
 
 **All nine requirements agreed, 2026-12-21.** The [design record](REVIEW.md) distinguishes each requirement from the evidence and open proofs. The candidate uses a 12-byte envelope and binds the caller-pinned version, signature suite and security profile into Fiat–Shamir. It requires fresh v4 certificates. Resolve the completeness and extraction questions below before proceeding to the independent verifier at M4. Return protocol changes for review.
 
 Start with [the nine review questions](REVIEW.md), the [elaborated theorems](declarations.txt) and the [Lean source](FlatProtocol.lean). The candidate instantiates [the same M2 contract](../../formal/FlatContract.lean#L63-L89) for both future implementations. The formal decision takes a statement and certificate. Only the mathematical prover receives signatures.
+
+Read the [feasibility study](feasibility/README.md) for the kernel-checked sampling and size results, the strict extraction obligation on forwarded proofs and the proposed next decision.
 
 ## Two issues to settle before adoption
 
@@ -75,6 +77,6 @@ Let `n` be the roster size and `k` the number of selected positions.
 * Work in the binary polynomial basis with `X^64 + X^4 + X^3 + X + 1`, then `Y^3 + Y + 1`. Use XOR for addition. [Honest.reduce](FlatProtocol.lean#L969-L991) interpolates each quadratic at 0, 1 and X. In the initial call reduction the prover sends all three coefficients. The verifier checks the equality-weighted relation. Other rounds send the constant and quadratic coefficients and reconstruct the linear coefficient from the running claim.
 * Reduce the 11,008 compression gates and then their linear wiring. The verifier [evaluates the linear map](FlatProtocol.lean#L617-L687) on a weighted row, including the active-call scaling of its constant. Reduce the strip coordinates and the separate [public BLINCS wiring](FlatProtocol.lean#L689-L808). The latter folds high coordinates first. Check all copy and literal contributions, and reject repeated destinations.
 * Use [ring switching](FlatProtocol.lean#L525-L535) and batch the stack claims with the initial out-of-domain claim. Commit each successive folded table in [the prescribed basis](FlatProtocol.lean#L537-L601). Authenticate all queried rows. Check the final rows against the residual polynomial and the last sumcheck claim against the accumulated weights. The generator sends openings in reverse token order. [Honest.opening](FlatProtocol.lean#L1105-L1130) spells out the folds, additional claims and terminal messages.
-* At 1,024 signers the shape has 574,464 calls, 9 groups, 54 populated lanes and 27 variables. The five query counts are 225, 56, 32, 23 and 18. The computed maximum size estimate over every `k` from 1 to 1,024 at the maximal roster size is **533,116 bytes**. It charges a separate path for every query. The estimate is tested by enumeration. A theorem connecting it to all encoder outputs remains open.
+* At 1,024 signers the shape has 574,464 calls, 9 groups, 54 populated lanes and 27 variables. The five query counts are 225, 56, 32, 23 and 18. The computed maximum size estimate over every `k` from 1 to 1,024 at the maximal roster size is **533,116 bytes**. It charges a separate path for every query. The [feasibility study](feasibility/README.md) proves the maximum of this formula in Lean. A theorem connecting it to all encoder outputs remains open.
 
 See [evidence and reproduction](EVIDENCE.md). No compact-proof security theorem, independent M4 verifier, full Charon/Aeneas extraction or accelerated-path equivalence is claimed.
