@@ -379,9 +379,12 @@ TODO: The tags, version and context strings of the status, the frame and the hel
 
 $\mathsf{valid}(v)$ is validity as defined by the validity of trailing finality certificates
 [^crosslink-finality-validity-of-trailing-finality-certificates]:
-the same question for every validator. For a finalizer a value is valid, invalid, or not yet determinable because it lacks a block the question needs; $\mathsf{valid}(v)$ holds only in the first case. A finding of valid or of invalid
-is final. Not yet determinable is not: the finalizer judges the value again, at its own pace, until it is determined. So a value can pass from not yet determinable to valid or to invalid, and never from valid to anything else.
-A finalizer that cannot accept a proposal now, because it is invalid or not yet determinable, prevotes nil at once, without waiting for the propose timer, and may still lock on, adopt or decide the value if it is later found valid.
+the same question for every validator. A finalizer's finding is valid or invalid; a value that
+needs a block the finalizer lacks is invalid for now. Only a finding of valid is final. A finding of
+invalid is not: the finalizer asks again, at its own pace, until the round ends. So a value can pass
+from invalid to valid, and never from valid to anything else.
+A finalizer that finds a proposal invalid prevotes nil at once, without waiting for the propose
+timer, and may still lock on, adopt or decide the value if it is later found valid.
 
 $\mathsf{votes}(v)$ is the voting rule for trailing finality certificates
 [^crosslink-finality-voting-on-trailing-finality-certificates]. It depends on the finalizer's own
@@ -479,16 +482,15 @@ resend is the identical bytes, never a new signature.
 
 A finalizer decides $v$ at height $h$ when it holds a proposal of some round $\rho$ with value $v$,
 $\mathsf{valid}(v)$, and a precommit certificate for $v$ in round $\rho$: from precommits it counts
-in round $\rho$, or from a decision message. It does not ask $\mathsf{votes}$. If $v$ is not yet
-determinable when the certificate completes, the finalizer judges it again until it is determined
-and decides on the first finding of valid; an earlier answer that was not valid never stops a
-decision. The TFC for $h$ is $v$. The finalizer then signs nothing at $h$, clears its lock and valid
+in round $\rho$, or from a decision message. It does not ask $\mathsf{votes}$. If $v$ is invalid
+when the certificate completes, the finalizer asks again and decides on the first finding of
+valid; an earlier finding of invalid never stops a decision. The TFC for $h$ is $v$. The finalizer then signs nothing at $h$, clears its lock and valid
 value, and starts $h + 1$.
 
 A node that took no part decides from a decision message: the proposal is accepted as in
 [Proposals](#proposals) (of any round), the precommits are signed under the namespace of $h$ by
-distinct roster members whose power is a quorum, and $v$ is valid; if $v$ is not yet determinable
-the node waits and takes no position.
+distinct roster members whose power is a quorum, and $v$ is valid; while $v$ is invalid the node
+asks again and takes no position.
 
 The fat pointer of the TFC is built from the precommit certificate: the TFC hash, $h$, $\rho$ and
 the certificate's signatures in roster order, each naming its signer; see the fat pointer
