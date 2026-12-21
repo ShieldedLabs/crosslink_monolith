@@ -936,6 +936,7 @@ pub mod scheme;
 pub mod identity;
 pub mod address;
 pub mod hot_key;
+pub mod cold_sign;
 
 pub use address::{AddressError, FinalizerAddress};
 

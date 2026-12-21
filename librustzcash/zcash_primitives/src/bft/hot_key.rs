@@ -43,6 +43,19 @@ pub struct HotKeyCertificate {
     pub cold_signature: ColdSignature,
 }
 
+/// A hot-key certificate before its cold signature: what any custody of the cold key is asked to
+/// sign ([`UnsignedHotKeyCertificate::bytes_to_sign`], under [`CONTEXT`]) and what that signature
+/// completes ([`UnsignedHotKeyCertificate::assemble`]). Its bytes are the certificate's up to the
+/// cold signature, which are also the bytes signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsignedHotKeyCertificate {
+    pub chain_id: [u8; 32],
+    pub key_version: u64,
+    pub hot_key: PublicKey,
+    pub cold_key: ColdPublicKey,
+    pub intent_commitment: [u8; 32],
+}
+
 /// The hot key a roster names for an identity, and its version: what a certificate leaves in
 /// force once it is published.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -84,20 +97,65 @@ fn read_tagged<R: Read>(mut reader: R, len_of: fn(u8) -> Option<usize>, what: &s
     Ok(bytes)
 }
 
+impl UnsignedHotKeyCertificate {
+    /// The bytes the cold key signs, under [`CONTEXT`]: `FORMAT`, `chain_id` (32), `key_version`
+    /// (u64 LE), `hot_key` (tagged), `cold_key` (tagged), `intent_commitment` (32).
+    pub fn bytes_to_sign(&self) -> Vec<u8> {
+        let (hot, cold) = (self.hot_key.to_bytes(), self.cold_key.to_bytes());
+        let mut bytes = Vec::with_capacity(1 + 32 + 8 + hot.len() + cold.len() + 32);
+        bytes.push(FORMAT);
+        bytes.extend_from_slice(&self.chain_id);
+        bytes.extend_from_slice(&self.key_version.to_le_bytes());
+        bytes.extend_from_slice(&hot);
+        bytes.extend_from_slice(&cold);
+        bytes.extend_from_slice(&self.intent_commitment);
+        bytes
+    }
+
+    /// The identity the certificate will speak for: [`identity_of`] its chain, its cold key's
+    /// hash and its intent commitment.
+    pub fn identity(&self) -> [u8; 32] {
+        identity_of(&self.chain_id, &cold_key_hash(&self.cold_key), &self.intent_commitment)
+    }
+
+    /// The certificate these parts and `cold_signature` make. It checks nothing:
+    /// [`HotKeyCertificate::check`] says whether the signature is the cold key's.
+    pub fn assemble(self, cold_signature: ColdSignature) -> HotKeyCertificate {
+        let UnsignedHotKeyCertificate { chain_id, key_version, hot_key, cold_key, intent_commitment } = self;
+        HotKeyCertificate { chain_id, key_version, hot_key, cold_key, intent_commitment, cold_signature }
+    }
+
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        writer.write_all(&self.bytes_to_sign())
+    }
+
+    /// Reads the parts' bytes ([`UnsignedHotKeyCertificate::bytes_to_sign`]). Structural only.
+    pub fn read<R: Read>(mut reader: R) -> io::Result<UnsignedHotKeyCertificate> {
+        let mut format = [0u8; 1];
+        reader.read_exact(&mut format)?;
+        if format[0] != FORMAT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, std::format!("unknown hot-key certificate format {}", format[0])));
+        }
+        let mut chain_id = [0u8; 32];
+        let mut key_version = [0u8; 8];
+        reader.read_exact(&mut chain_id)?;
+        reader.read_exact(&mut key_version)?;
+        let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, std::format!("invalid {what} in a hot-key certificate"));
+        let hot_key = PublicKey::from_bytes(&read_tagged(&mut reader, Scheme::tagged_public_key_len, "hot key")?).ok_or_else(|| invalid("hot key"))?;
+        let cold_key = ColdPublicKey::from_bytes(&read_tagged(&mut reader, ColdPublicKey::tagged_len, "cold key")?).ok_or_else(|| invalid("cold key"))?;
+        let mut intent_commitment = [0u8; 32];
+        reader.read_exact(&mut intent_commitment)?;
+        Ok(UnsignedHotKeyCertificate { chain_id, key_version: u64::from_le_bytes(key_version), hot_key, cold_key, intent_commitment })
+    }
+}
+
 impl HotKeyCertificate {
     /// The bytes the cold key signs, under [`CONTEXT`], to certify `hot_key` as version
     /// `key_version` on the chain `chain_id` for the identity of `cold_key` and
-    /// `intent_commitment`.
+    /// `intent_commitment` ([`UnsignedHotKeyCertificate::bytes_to_sign`]).
     pub fn bytes_to_sign(chain_id: &[u8; 32], key_version: u64, hot_key: &PublicKey, cold_key: &ColdPublicKey, intent_commitment: &[u8; 32]) -> Vec<u8> {
-        let (hot, cold) = (hot_key.to_bytes(), cold_key.to_bytes());
-        let mut bytes = Vec::with_capacity(1 + 32 + 8 + hot.len() + cold.len() + 32);
-        bytes.push(FORMAT);
-        bytes.extend_from_slice(chain_id);
-        bytes.extend_from_slice(&key_version.to_le_bytes());
-        bytes.extend_from_slice(&hot);
-        bytes.extend_from_slice(&cold);
-        bytes.extend_from_slice(intent_commitment);
-        bytes
+        UnsignedHotKeyCertificate { chain_id: *chain_id, key_version, hot_key: hot_key.clone(), cold_key: *cold_key, intent_commitment: *intent_commitment }
+            .bytes_to_sign()
     }
 
     /// The certificate `cold` signs for its identity's `hot_key` of `key_version`, with its salt
@@ -111,14 +169,25 @@ impl HotKeyCertificate {
         intent_commitment: [u8; 32],
         salt: &std::path::Path,
     ) -> Result<HotKeyCertificate, scheme::Error> {
-        let cold_key = cold.public_key();
-        let cold_signature = cold.sign(salt, CONTEXT, &Self::bytes_to_sign(&chain_id, key_version, &hot_key, &cold_key, &intent_commitment))?;
-        Ok(HotKeyCertificate { chain_id, key_version, hot_key, cold_key, intent_commitment, cold_signature })
+        let unsigned = UnsignedHotKeyCertificate { chain_id, key_version, hot_key, cold_key: cold.public_key(), intent_commitment };
+        let cold_signature = cold.sign(salt, CONTEXT, &unsigned.bytes_to_sign())?;
+        Ok(unsigned.assemble(cold_signature))
+    }
+
+    /// The certificate without its cold signature.
+    pub fn unsigned(&self) -> UnsignedHotKeyCertificate {
+        UnsignedHotKeyCertificate {
+            chain_id: self.chain_id,
+            key_version: self.key_version,
+            hot_key: self.hot_key.clone(),
+            cold_key: self.cold_key,
+            intent_commitment: self.intent_commitment,
+        }
     }
 
     /// The bytes the cold signature covers.
     pub fn signed_bytes(&self) -> Vec<u8> {
-        Self::bytes_to_sign(&self.chain_id, self.key_version, &self.hot_key, &self.cold_key, &self.intent_commitment)
+        self.unsigned().bytes_to_sign()
     }
 
     /// The identity the certificate speaks for: [`identity_of`] its chain, its cold key's hash
@@ -141,23 +210,10 @@ impl HotKeyCertificate {
     /// Reads a certificate's bytes. Structural only: [`HotKeyCertificate::check`] says whether
     /// it is one a chain accepts.
     pub fn read<R: Read>(mut reader: R) -> io::Result<HotKeyCertificate> {
-        let mut format = [0u8; 1];
-        reader.read_exact(&mut format)?;
-        if format[0] != FORMAT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, std::format!("unknown hot-key certificate format {}", format[0])));
-        }
-        let mut chain_id = [0u8; 32];
-        let mut key_version = [0u8; 8];
-        reader.read_exact(&mut chain_id)?;
-        reader.read_exact(&mut key_version)?;
-        let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, std::format!("invalid {what} in a hot-key certificate"));
-        let hot_key = PublicKey::from_bytes(&read_tagged(&mut reader, Scheme::tagged_public_key_len, "hot key")?).ok_or_else(|| invalid("hot key"))?;
-        let cold_key = ColdPublicKey::from_bytes(&read_tagged(&mut reader, ColdPublicKey::tagged_len, "cold key")?).ok_or_else(|| invalid("cold key"))?;
-        let mut intent_commitment = [0u8; 32];
-        reader.read_exact(&mut intent_commitment)?;
+        let unsigned = UnsignedHotKeyCertificate::read(&mut reader)?;
         let cold_signature = ColdSignature::from_bytes(&read_tagged(&mut reader, ColdSignature::tagged_len, "cold signature")?)
-            .ok_or_else(|| invalid("cold signature"))?;
-        Ok(HotKeyCertificate { chain_id, key_version: u64::from_le_bytes(key_version), hot_key, cold_key, intent_commitment, cold_signature })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid cold signature in a hot-key certificate"))?;
+        Ok(unsigned.assemble(cold_signature))
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<HotKeyCertificate> {

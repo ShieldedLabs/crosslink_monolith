@@ -28,6 +28,9 @@ workspace.
 - `block::Block::{certificate, fat_pointer_to_tfc}`
 - `bft::address::{AddressError, finalizer_address_prefix}`, with `AddressError` re-exported as
   `bft::AddressError`.
+- `bft::hot_key::{UnsignedHotKeyCertificate, HotKeyCertificate::unsigned}`
+- `bft::cold_sign`: cold-key sign requests and responses and the `ColdSigner` trait
+  (`SeedColdSigner` behind `cold-signing`).
 
 ### Fixed
 - `bft::ScanInfo` omits the viewing key from debug output without changing serialization.
