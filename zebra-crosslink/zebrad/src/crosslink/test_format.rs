@@ -3099,7 +3099,25 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
-    let checked = format!("{} bonds and {} banks over {} blocks", replay.delegation_bonds.len(), replayed_banks.len(), blocks.len());
+    // The hot keys in force, which the stake repair tool fills snapshot rows from.
+    for (identity, replayed) in &replay.hot_keys {
+        let node = internal_handle.call.read_state_service.published_hot_key(identity);
+        if node.as_ref() != Some(replayed) {
+            differences.push(format!(
+                "hot key of {identity}: replay has version {}, node has {:?}",
+                replayed.key_version,
+                node.map(|key| key.key_version)
+            ));
+        }
+    }
+
+    let checked = format!(
+        "{} bonds, {} banks and {} hot keys over {} blocks",
+        replay.delegation_bonds.len(),
+        replayed_banks.len(),
+        replay.hot_keys.len(),
+        blocks.len()
+    );
     if differences.is_empty() {
         (true, format!("staking replay matches the node: {checked}"))
     } else {

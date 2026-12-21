@@ -811,7 +811,7 @@ impl ReadStateService {
     }
 
     /// The hot key `identity` last published on the best chain.
-    pub(crate) fn published_hot_key(&self, identity: &zcash_primitives::bft::PubKeyID) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
+    pub fn published_hot_key(&self, identity: &zcash_primitives::bft::PubKeyID) -> Option<zcash_primitives::bft::hot_key::PublishedHotKey> {
         check::published_hot_key(identity, self.latest_best_chain().as_deref(), &self.db)
     }
 

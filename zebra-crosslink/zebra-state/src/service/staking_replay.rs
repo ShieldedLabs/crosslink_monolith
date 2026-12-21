@@ -50,6 +50,8 @@ pub struct StakingReplay {
     pub delegation_bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)>,
     /// Each finalizer's commission bank, a virtual bond on that finalizer.
     pub finalizer_rewards: HashMap<PubKeyID, u64>,
+    /// Each identity's hot key in force: what its newest published certificate names.
+    pub hot_keys: HashMap<PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey>,
     /// `(activation, terminated finalizers)` for every slashfork rule that slashes.
     slash_rules: Vec<(Height, BTreeSet<PubKeyID>)>,
     /// The network's slash analysis window, in blocks.
@@ -83,7 +85,7 @@ impl StakingReplay {
                 (activation, rule.terminated_finalizers.iter().copied().collect())
             })
             .collect();
-        Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
+        Self { delegation_bonds: HashMap::new(), finalizer_rewards: HashMap::new(), hot_keys: HashMap::new(), slash_rules, slash_analysis_window, chain_id }
     }
 
     /// Applies one block: any slashfork slash burns activating at `height`, then its staking
@@ -140,6 +142,14 @@ impl StakingReplay {
         pools.set_staking_bonded_amount(Amount::try_from(MAX_MONEY).expect("constant is in range"));
         // Retargets are recorded only so a reorg can revert them, and a replay never reverts.
         let mut retargets = vec![HashMap::new()];
+
+        // As the commit paths do: a certificate takes effect only above the version in force.
+        if let Some(certificate) = staking_action.hot_key_certificate() {
+            let identity = PubKeyID(certificate.identity());
+            if zcash_primitives::bft::hot_key::supersedes(certificate.key_version, self.hot_keys.get(&identity).map(|key| key.key_version)) {
+                self.hot_keys.insert(identity, certificate.published());
+            }
+        }
 
         update_chain_tip_with_delegation_bond(
             &mut pools,

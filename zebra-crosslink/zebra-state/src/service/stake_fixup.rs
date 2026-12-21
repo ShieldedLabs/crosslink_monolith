@@ -19,7 +19,10 @@ use zcash_primitives::bft::{BlockHeight64, PubKeyID};
 use crate::{
     constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
     service::{
-        finalized_state::{disk_format::AggregatedStakes, ZebraDb, STATE_COLUMN_FAMILIES_IN_CODE},
+        finalized_state::{
+            disk_format::AggregatedStakes, zebra_db::delegation::snapshot_hot_keys, ZebraDb,
+            STATE_COLUMN_FAMILIES_IN_CODE,
+        },
         non_finalized_state::BondStatusInChain,
         staking_replay::StakingReplay,
     },
@@ -200,29 +203,30 @@ pub fn fixup_aggregated_stakes(
         }
         let mut computed: Vec<(PubKeyID, u64)> = stakes_by_finalizer.into_iter().collect();
         computed.sort();
+        let computed_hot_keys = snapshot_hot_keys(&computed, |finalizer| replay.hot_keys.get(finalizer).cloned());
 
-        match db.aggregated_stakes(&hash) {
-            Some(mut stored) => {
+        match db.aggregated_snapshot(&hash) {
+            Some(AggregatedStakes(mut stored, stored_hot_keys)) => {
                 stored.sort();
-                if stored != computed {
+                if stored != computed || stored_hot_keys != computed_hot_keys {
                     mismatches += 1;
                     // Once the replay diverges it usually stays diverged, so
                     // printing every row would flood the terminal for the rest
                     // of the chain.
                     if mismatches <= 5 {
                         println!(
-                            "replay mismatch at height {h}: stored {} replayed {}",
+                            "replay mismatch at height {h}: stored {} with {} hot keys, replayed {} with {}",
                             format_stakes(&stored),
+                            stored_hot_keys.len(),
                             format_stakes(&computed),
+                            computed_hot_keys.len(),
                         );
                     } else if mismatches == 6 {
                         println!("further mismatches elided; the total is reported at the end");
                     }
                 }
             }
-            // The replay follows bonds and banks only, not hot-key certificates (PoC): a filled
-            // row names no hot key.
-            None => fills.push((height, hash, AggregatedStakes(computed, Vec::new()))),
+            None => fills.push((height, hash, AggregatedStakes(computed, computed_hot_keys))),
         }
 
         if h % 10_000 == 0 && h != 0 {
