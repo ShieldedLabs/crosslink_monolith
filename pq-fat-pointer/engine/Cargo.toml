@@ -11,6 +11,7 @@ host-products = ["verifier/host-clmul"]
 vm-prototype = []
 
 [dependencies]
+compact = { package = "crosslink-compact", path = "compact" }
 proof-hash = { package = "crosslink-proof-hash", path = "proof-hash" }
 crosslink-lean = { path = "../lean" }
 native-blake3 = { path = "../native-blake3" }

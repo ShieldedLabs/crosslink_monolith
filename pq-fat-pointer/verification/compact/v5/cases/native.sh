@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Generate from eight pre-signed and digest-pinned legacy batches only.
+# Keep the actual v5 verifier on an entirely separate public invocation.
+set -euo pipefail
+here=$(realpath "$(dirname "$0")")
+top=$(realpath "$here/../../../..")
+if [[ $# != 2 || $1 != /* || $1 == *:* ]]; then
+    echo "usage: bash native.sh NEW_ABSOLUTE_DIRECTORY OLD_FIXTURES" >&2
+    exit 2
+fi
+old=$(realpath -e "$2")
+mkdir -- "$1"
+work=$(realpath "$1")
+cd "$old"
+grep -hE '  [[:alnum:]]+\.batch$' "$top/engine/measurements/blake3/full.sha256" \
+    "$top/verification/protocol/"{small,v4}.sha256 | sha256sum -c -
+mkdir -p "$work/source/pq-fat-pointer" "$work/source/crosslink_zkp_epoch/src" "$work/output"
+cp "$top/../crosslink_zkp_epoch/src/blincs.rs" "$work/source/crosslink_zkp_epoch/src/"
+cd "$top"
+git ls-files -z -- engine blincs lean native-blake3 statement formal |
+    tar -cf - --null -T - | tar -xf - -C "$work/source/pq-fat-pointer"
+cd "$work/source/pq-fat-pointer/engine"
+if [[ -d "$top/engine/upstream/.git" ]]; then
+    export LEANVM_SOURCE="file://$top/engine/upstream"
+fi
+bash setup.sh
+(cd upstream && sha256sum --quiet -c "$top/verification/recursion/upstream.sha256")
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+export CARGO_TARGET_DIR="$work/target" CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=5
+export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+export RAYON_NUM_THREADS=8 CROSSLINK_NO_GPU=1
+rustc --version
+cargo build --locked --release --offline --example compact_v5
+cargo test --locked --release --offline --test compact_v5 -- --test-threads=1
+exe="$work/target/release/examples/compact_v5"
+cd "$work/output"
+ulimit -c 0
+ulimit -v 8388608
+for stem in s1 s2 s8 s32 s256 sparse h10 h11; do
+    "$exe" widen-fixture "$old/$stem.batch" "$stem.witness"
+    "$exe" prove "$stem.witness" "$stem.public" "$stem.v5"
+    "$exe" verify "$stem.public" "$stem.v5"
+done
+for n in 2 8; do
+    p=()
+    ss=()
+    for ((i=1;i<=n;i++)); do
+        stem="h1$((i%2))"
+        p+=("$stem.public" "$stem.v5")
+        ss+=("$stem.public")
+    done
+    "$exe" merge "full$n.rec5" "${p[@]}"
+    "$exe" verify-merge "full$n.rec5" "${ss[@]}"
+done
+sha256sum -c "$here/certificates.sha256"
+python3 -B "$here/envelope.py"

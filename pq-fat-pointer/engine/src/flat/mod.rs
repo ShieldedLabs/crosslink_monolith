@@ -29,6 +29,7 @@ pub fn low_memory() -> u8 {
 #[doc(hidden)]
 pub use packing::wire_values;
 pub mod recursion;
+pub mod v5;
 mod wiring;
 
 use anyhow::{Result, ensure};

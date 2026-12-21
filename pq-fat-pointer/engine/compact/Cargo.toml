@@ -1,0 +1,12 @@
+[package]
+name = "crosslink-compact"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# The extracted module and its formal proofs use this fixed name.
+[lib]
+name = "rust_roster"
+
+[profile.release]
+overflow-checks = true

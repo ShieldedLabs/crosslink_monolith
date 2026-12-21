@@ -1,0 +1,243 @@
+//! The test vectors contain real signatures. Only the stake width changes.
+use crosslink_engine::flat::{
+    recursion::{MergePlan, v5 as merge},
+    v5,
+};
+use pq_statement::compact::{self as wire, Batch, Seat};
+use pq_statement::{Context, PRECOMMIT, Vote};
+
+#[global_allocator]
+static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
+
+fn pair() -> Batch {
+    let raw = include_bytes!("../../lean/tests/vectors/pair.batch");
+    let mut batch = Batch::from(bincode::deserialize::<pq_statement::Batch>(raw).unwrap());
+    for row in &mut batch.rows {
+        row.stake *= 0x1_0000_0001;
+    }
+    batch
+}
+fn synthetic(n: usize) -> Batch {
+    let mut rows = Vec::new();
+    let mut bitmap = [0u32; 32];
+    for i in 0..n {
+        let mut key = vec![7; 48];
+        key[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        bitmap[i / 32] |= 1 << (i % 32);
+        rows.push(Seat {
+            key,
+            stake: u64::MAX,
+            signature: Some(vec![0; 6656]),
+        });
+    }
+    Batch {
+        context: Context {
+            seats: n as u16,
+            bitmap,
+            vote: Vote {
+                namespace: [1; 32],
+                tfc_hash: [2; 32],
+                height: 10,
+                round: PRECOMMIT,
+            },
+        },
+        rows,
+    }
+}
+#[test]
+fn wide_stakes_strict_quorum_and_exact_slices() {
+    let mut b = synthetic(3);
+    b.rows[2].signature = None;
+    b.context.bitmap[0] = 3;
+    let mut public = wire::encode(&pq_statement::Statement {
+        context: b.context.clone(),
+        roster: [0; 32],
+    });
+    let mut payload = Vec::new();
+    for row in &b.rows {
+        payload.extend(row.member().unwrap().wire());
+    }
+    payload.extend([33; 160]);
+    payload.extend([9, 10, 11]);
+    assert!(b.statement().is_err());
+    assert_eq!(compact::prefix_len(&public, &payload), 0);
+    b.rows[2].stake -= 1;
+    payload[2 * wire::ROW + 48] -= 1;
+    public = wire::encode(&b.statement().unwrap());
+    let (rows, hints, rest) = compact::admit(&public, &payload).unwrap();
+    assert_eq!(rows.len(), 168);
+    assert_eq!(hints, &[33; 160]);
+    assert_eq!(rest, &[9, 10, 11]);
+    assert_eq!([rows, hints, rest].concat(), payload);
+    for n in 0..328 {
+        assert!(compact::admit(&public, &payload[..n]).is_none());
+    }
+    assert!(compact::admit(&public, &payload[..328]).is_some());
+    let mut duplicate = payload.clone();
+    duplicate.copy_within(0..48, 112);
+    assert!(compact::admit(&public, &duplicate).is_none());
+    let mut zero = payload;
+    zero[48..56].fill(0);
+    assert!(compact::admit(&public, &zero).is_none());
+}
+#[test]
+fn capacity_and_full_u64_max_without_signature_authority() {
+    let b = synthetic(1024);
+    let st = wire::encode(&b.statement().unwrap());
+    let mut data = Vec::new();
+    for row in &b.rows {
+        data.extend(row.member().unwrap().wire());
+    }
+    data.extend(vec![0; 80 * 1024]);
+    assert_eq!(data.len(), 139264);
+    assert_eq!(compact::prefix_len(&st, &data), 139264);
+    assert!(b.check().is_err());
+    let raw = bincode::serialize(&b).unwrap();
+    assert_eq!(raw.len(), 6_890_710);
+    assert_eq!(Batch::parse(&raw).unwrap(), b);
+    data.resize(1 << 20, 0);
+    assert!(compact::admit(&st, &data).is_some());
+    data.push(0);
+    assert!(compact::admit(&st, &data).is_none());
+}
+
+#[test]
+fn strict_witness_codec_and_validation() {
+    let b = pair();
+    let st = b.check().unwrap();
+    let raw = bincode::serialize(&b).unwrap();
+    assert_eq!(Batch::parse(&raw).unwrap(), b);
+    assert_eq!(
+        wire::encode(&st).as_slice(),
+        bincode::serialize(&st).unwrap()
+    );
+    for i in [
+        0,
+        205,
+        206,
+        213,
+        214,
+        221,
+        222,
+        269,
+        277,
+        278,
+        279,
+        286,
+        287,
+        raw.len() - 1,
+    ] {
+        assert!(Batch::parse(&raw[..i]).is_err());
+    }
+    for i in [206, 213, 214, 221, 278, 279, 286] {
+        let mut x = raw.clone();
+        x[i] ^= 0xff;
+        assert!(Batch::parse(&x).is_err());
+    }
+    let mut sig = b.clone();
+    sig.rows
+        .iter_mut()
+        .find_map(|r| r.signature.as_mut())
+        .unwrap()[0] ^= 1;
+    assert!(sig.check().is_err());
+    assert!(v5::prove(&sig, None).is_err());
+    let mut longer = raw;
+    longer.push(1);
+    assert!(Batch::parse(&longer).is_err());
+}
+
+#[test]
+fn flat_and_parent_consume_the_exact_submitted_bytes() {
+    let first = pair();
+    let mut second = first.clone();
+    second.rows[0].stake += 100;
+    let (a, p) = v5::prove(&first, None).unwrap();
+    let (b, q) = v5::prove(&second, None).unwrap();
+    let (aw, bw) = (wire::encode(&a), wire::encode(&b));
+    assert_ne!(a.roster, b.roster);
+    assert!(v5::verify_for(&aw, true, &aw, &p));
+    assert!(!v5::verify_for(&bw, false, &aw, &p));
+    let mut expected = aw;
+    expected[78..206].fill(0);
+    assert!(v5::verify_for(&expected, false, &aw, &p));
+    assert!(!v5::verify_for(&expected, true, &aw, &p));
+    for i in (0..12).chain([12, 60, 67, 124, 203, p.len() / 2, p.len() - 1]) {
+        let mut bad = p.clone();
+        bad[i] ^= 1;
+        assert!(!v5::verify(&aw, &bad));
+    }
+    for i in [0, 32, 64, 75, 76, 78, 205, 206, 237] {
+        let mut other = aw;
+        other[i] ^= 1;
+        assert!(!v5::verify(&other, &p));
+    }
+    let statements = [a.clone(), b.clone(), a.clone()];
+    let plan = merge::Plan::new(&statements).unwrap();
+    let mut suffix = p.clone();
+    suffix.push(0);
+    assert!(!v5::verify(&aw, &suffix));
+    assert!(plan.prove(&statements, &[&p, &q, &suffix]).is_err());
+    let parent = plan.prove(&statements, &[&p, &q, &p]).unwrap();
+    let pins = [
+        (aw.as_slice(), true),
+        (bw.as_slice(), true),
+        (aw.as_slice(), true),
+    ];
+    plan.verify_for(&pins, &statements, &parent).unwrap();
+    assert!(plan.verify_for(&pins[..2], &statements, &parent).is_err());
+    assert!(
+        plan.verify_for(&[pins[0]; 3], &statements, &parent)
+            .is_err()
+    );
+    assert!(
+        plan.verify(&[b.clone(), a.clone(), a.clone()], &parent)
+            .is_err()
+    );
+    assert!(
+        MergePlan::new(&statements, 1)
+            .unwrap()
+            .verify(&statements, &parent)
+            .is_err()
+    );
+    assert!(merge::Plan::new(&[a.clone()]).is_err());
+    assert!(merge::Plan::new(&vec![a.clone(); 9]).is_err());
+    let mut old = parent.clone();
+    old[7] = b'3';
+    assert!(plan.verify(&statements, &old).is_err());
+    let mut start = merge::HEADER;
+    for packet in [&p, &q, &p] {
+        let len = u32::from_le_bytes(parent[start..start + 4].try_into().unwrap()) as usize;
+        let body = start + 4;
+        assert_eq!(&parent[body..body + len], &packet[12..12 + len]);
+        for off in [
+            start,
+            start + 3,
+            body,
+            body + 55,
+            body + len - 1,
+            body + len,
+        ] {
+            let mut changed = parent.clone();
+            changed[off] ^= 1;
+            assert!(plan.verify(&statements, &changed).is_err());
+        }
+        let mut flag = parent.clone();
+        flag.insert(start, 1);
+        assert!(plan.verify(&statements, &flag).is_err());
+        // Two signatures have two non-final rounds.
+        start = body + len + 2 * 24;
+    }
+    assert!(parent.len() - start <= 1 << 20);
+    for i in (0..merge::HEADER).chain([start, parent.len() - 1]) {
+        let mut changed = parent.clone();
+        changed[i] ^= 1;
+        assert!(plan.verify(&statements, &changed).is_err());
+    }
+    assert!(
+        plan.verify(&statements, &parent[..parent.len() - 1])
+            .is_err()
+    );
+    let mut extra = parent;
+    extra.push(0);
+    assert!(plan.verify(&statements, &extra).is_err());
+}

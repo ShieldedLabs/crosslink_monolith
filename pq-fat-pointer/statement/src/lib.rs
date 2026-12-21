@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub mod compact;
+
 pub type Hash = [u8; 32];
 pub type Image = [u32; 8];
 pub const MAX: u16 = 1024;

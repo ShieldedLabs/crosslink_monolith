@@ -3,6 +3,7 @@
 //! The parent proves the child Merkle paths and their row equations using
 //! the same standard BLAKE3 circuit and WHIR backend as a flat vote.
 mod tree;
+pub mod v5;
 
 use super::{Call, Circuit, MAX_BYTES, Opening, prove_stack, reduce, reduce_stack, witness_with};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -45,13 +46,24 @@ struct Child {
 // With supplied batches, only the public reduction runs. The caller MUST
 // then verify a proof of all the returned trees against the parent seed.
 fn child(rate: usize, s: &Statement, proof: &[u8], supplied: Option<&[E]>) -> Result<Child> {
+    finish_child(rate, proof, supplied, reduce(s, proof, rate)?)
+}
+
+// The version-specific reader has checked the roster, hints and public
+// reduction. Both formats use the same WHIR and authentication equations.
+fn finish_child(
+    rate: usize,
+    proof: &[u8],
+    supplied: Option<&[E]>,
+    opening: Opening<'_, impl Fn(&[E]) -> E>,
+) -> Result<Child> {
     let Opening {
         mut transcript,
         shape,
         root,
         target,
         basis,
-    } = reduce(s, proof, rate)?;
+    } = opening;
     let requests = verifier::reduce_whir_for_merge(
         &mut transcript,
         shape.mu,
@@ -232,6 +244,18 @@ impl MergePlan {
             trees.extend(child.trees);
             traces.extend(child.traces);
         }
+        self.assemble(statements, cert, trees, traces, domain(self.rate), start)
+    }
+
+    fn assemble(
+        &self,
+        statements: &[Statement],
+        mut cert: Vec<u8>,
+        trees: Vec<Tree>,
+        traces: Vec<Vec<Call>>,
+        iv: Digest,
+        start: Instant,
+    ) -> Result<Vec<u8>> {
         let seed = seed(self.rate, statements, &cert)?;
         let ctx = forest(trees)?;
         // Index the original calls in forest order. Moving the calls into
@@ -249,7 +273,7 @@ impl MergePlan {
         let prep = start.elapsed();
         let (c, h, w, end) = prove_stack(
             &ctx,
-            domain(self.rate),
+            iv,
             seed,
             self.rate,
             stack,
