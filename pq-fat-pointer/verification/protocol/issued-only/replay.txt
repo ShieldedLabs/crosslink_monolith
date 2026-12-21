@@ -1,0 +1,102 @@
+M3-08 · Exact earlier honest issuance · 21 December 2026
+Flat only. Recursion excluded. Protocol adoption and human review pending.
+leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+Development
+Leap built the nine new modules and checked IssuedCases and IssuedAudit.
+Removing only Leap's build output and source-location prefixes yielded
+the same declaration text as stock Lean. The initial dependency conversion
+exhausted temporary space. Reusing matching development dependencies
+resolved that. A separate inventory test found the wrong standard library
+when Leap was first on PATH. It passed with the stock bin directory first.
+No change to a proof was required for toolchain compatibility.
+
+Official Lean
+Three independent stock builds from source in empty project directories.
+Only external package dependencies were shared. Lake artifact restoration
+was disabled. No Leap artifacts or Leap build paths entered any run.
+The complete audit reports compared byte for byte. The axiom check covered
+1,608 declarations in 24 modules, including 293 in the nine new modules.
+Allowed transitive axioms were propext, Classical.choice and Quot.sound.
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatPublicView checked 37 declarations
+FlatService checked 56 declarations
+FlatSchedule checked 154 declarations
+FlatCopies checked 4 declarations
+FlatSimulation checked 45 declarations
+FlatMessages checked 140 declarations
+FlatAccountability checked 18 declarations
+FlatComparison checked 12 declarations
+FlatRosterComparison checked 26 declarations
+FlatPrior checked 73 declarations
+FlatIssuedGoals checked 41 declarations
+FlatIssuedRecord checked 6 declarations
+FlatIssuedAuthority checked 30 declarations
+FlatIssuedTransfer checked 4 declarations
+FlatIssuedExample checked 58 declarations
+FlatIssuedPolicy checked 63 declarations
+FlatIssuedLifetime checked 3 declarations
+FlatIssuedExecution checked 15 declarations
+57 named outputs from #print and #check. Declaration counts include helpers.
+replaying IssuedAudit with --fresh
+All three fresh kernel replays exited 0.
+
+Native flat checks
+Engine source 6d25581da3c41b43c1e8a5defb49fd030744cca2
+Initial engine source cf9f830c9110540a3202bc23ab87dff849c54a69
+leanVM base 029b584a0d74aa62dd1868b7aabda2a5ed406f16, patched in scratch.
+Two builds from the initial source and a clean Git archive of the updated
+source each generated eight signed batches, public statements, v3 proofs,
+proposed v4 proofs and transcript vectors. All 40 files matched across
+the three builds and against the pinned digests. On both revisions,
+another build using existing fixtures also reproduced the v4 proofs
+and vectors.
+Rust checked both proof formats. Native generation and comparison used
+an 8 GiB per-process address-space limit. These are Linux x86-64 checks.
+No Apple GPU code was exercised. The Lean inputs did not change.
+
+Extraction duty
+Each fixture supplied only a public statement and proposed v4 certificate
+to the Lean and Rust adapters. Earlier events and verifier flags in these
+tests are synthetic. No signed input is used to classify the obligation.
+Eight fixtures with 28 histories each. Both adapters agreed in all 224 cases.
+32 prior, 176 extract, 16 reject. Both 1,024-signer fixtures were covered.
+No general extractor, real-world origin or security estimate follows.
+
+Separate signed application check
+Eight Rust roster tests passed.
+Compared the caller, signed batch and proof roster on 13 inputs (4 matches, 9 rejections).
+Raw witnesses. Lean and Rust agree on 61 decisions (14 accepted, 47 rejected).
+Raw decisions include 12 malformed layouts rejected in Lean and Rust.
+The disclosed Lean plan matched direct verification on 28 decoded small witnesses.
+Checked 14 sparse vote cases (7 accepted, 7 rejected).
+Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.
+
+Additional roster pilot regression, separate from check.sh
+cargo 1.100.0-nightly (495c385d0 2026-09-16)
+rustc 1.100.0-nightly (923c95cdf 2026-09-16)
+Aeneas nightly-2026.11.09-5a392f4, Charon 454586e9b770231e66d2062993e632dfc06463e2
+Extraction evidence SHA-256 db9cc8a2e5458dbc3d93d5e560b0eca8db28edbe3278cdb657374e14c7503d2a
+replaying RustAudit with --fresh
+Passed the Rust roster extraction, official Lean build, axiom audit and replay.
+Extracted Aeneas model returned 312 normal results (134 exact offsets, 178 rejections).
+Reconstructed all three regions byte for byte on 145 Rust and Lean inputs, including 134 direct model results.
+Roster admission only. Lean and Rust agree on 328 decisions (145 exact offsets, 183 rejections).
+The pilot covers the roster prefix. It does not verify a compact certificate.
+
+Evidence digests
+849da7300f05de163afcd5957463ff368c33abb4105ef0bab812f98b6c52b84a  source.sha256
+f3ec2af629f4afef597beed58ec2fc7557e791b4c543bc4dd23de64f2df67c19  inputs.sha256
+9f2b4aa55310a16cd963a31f6503ccdf61da40c68f98bebd455a161ae9091e64  engine.sha256
+40c01246127f6db9f5378ab453fe9bfdd248f0b9245c33645f8a73c1f0dd14a8  declarations.txt
+9784c5941d68b105ef2cc6d233bd5a1c55f5c5e325ebf3a3bd6a89c630d2f207  cases.tsv
+db9e8b6ba985ae895682ef3be059d7b7abcf31a6f7ad79152020d7a9752b670a  vote.tsv
+e90abfb48d0a2568c828d56626f08609640eac3568797b149a2829c7c95deed1  rosters.json
+8eb703068e858efd288a424cade603dea82ede973b0e330093de5d898d124af0  admission.tsv

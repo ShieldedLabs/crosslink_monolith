@@ -1,5 +1,7 @@
 # M3-08 · What can the extractor see?
 
+> **Earlier M3 study.** The owner later approved [`issuedOnly` for M3-08](../issued-only/README.md). The discussion of strict extraction below records the earlier requirement. The 17-bit grinding step remains in place.
+
 **Keep strict extraction, including exact copies. The general proof remains open.** This study concerns one flat BLINCS-128 certificate. Recursion is excluded. No node acquires a logging duty and no proof, verifier or protocol parameter changes.
 
 Alice collects 1,024 signatures, makes a proof and sends it to Bob. Bob forwards the public statement and proof. Neither Bob nor the receiving verifier needs the signatures. The [security experiment](../../../formal/FlatGames.lean#L177-L199) has a different job. When the verifier accepts, the experiment must also be able to produce a valid roster and a valid signature for every marked position, subject to its stated error and resource bounds. Any valid opening for those exact statement bytes suffices.

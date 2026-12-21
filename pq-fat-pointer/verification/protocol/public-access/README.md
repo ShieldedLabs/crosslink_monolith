@@ -1,5 +1,7 @@
 # M3-08 · What if we replay the verifier?
 
+> **Earlier M3 study.** The owner later approved [`issuedOnly` for M3-08](../issued-only/README.md). The discussion of strict extraction below records the earlier requirement. The 17-bit grinding step remains in place.
+
 **Strict extraction is still open. Flat proofs only. Recursion is excluded.** This study leaves the protocol, grinding, verifier and validator requirements unchanged.
 
 Alice aggregates 1,024 signatures. Bob starts with the resulting statement and proof and forwards them unchanged. Can the security argument gain anything by giving its extractor a recording of the verification?

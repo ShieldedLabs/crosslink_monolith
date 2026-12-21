@@ -1,0 +1,573 @@
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatPublicView checked 37 declarations
+FlatService checked 56 declarations
+FlatSchedule checked 154 declarations
+FlatCopies checked 4 declarations
+FlatSimulation checked 45 declarations
+FlatMessages checked 140 declarations
+FlatAccountability checked 18 declarations
+FlatComparison checked 12 declarations
+FlatRosterComparison checked 26 declarations
+FlatPrior checked 73 declarations
+FlatIssuedGoals checked 41 declarations
+FlatIssuedRecord checked 6 declarations
+FlatIssuedAuthority checked 30 declarations
+FlatIssuedTransfer checked 4 declarations
+FlatIssuedExample checked 58 declarations
+FlatIssuedPolicy checked 63 declarations
+FlatIssuedLifetime checked 3 declarations
+FlatIssuedExecution checked 15 declarations
+structure FlatIssued.Profile (m : FlatContract.Model) (S : FlatContract.System) (c : FlatContract.Config) : Type 1
+number of parameters: 3
+fields:
+  FlatIssued.Profile.claim : FlatContract.Claim m S c
+  FlatIssued.Profile.setup : FlatIssued.Setup self.claim.experiment
+constructor:
+  FlatIssued.Profile.mk {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+    (claim : FlatContract.Claim m S c) (setup : FlatIssued.Setup claim.experiment) : FlatIssued.Profile m S c
+structure FlatIssued.Setup {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  (E : FlatContract.Experiment m S c) : Type 1
+number of parameters: 4
+fields:
+  FlatIssued.Setup.Seed : Type
+  FlatIssued.Setup.client : FlatOrigin.Client m
+  FlatIssued.Setup.code : self.Seed → self.client.Code
+  FlatIssued.Setup.initial : self.Seed → self.client.Aux
+  FlatIssued.Setup.steps : self.Seed → ℕ
+  FlatIssued.Setup.attach : self.Seed → List FlatOrigin.Public → List FlatIssued.Receipt → PMF E.Auxiliary
+constructor:
+  FlatIssued.Setup.mk {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+    {E : FlatContract.Experiment m S c} (Seed : Type) (client : FlatOrigin.Client m) (code : Seed → client.Code)
+    (initial : Seed → client.Aux) (steps : Seed → ℕ)
+    (attach : Seed → List FlatOrigin.Public → List FlatIssued.Receipt → PMF E.Auxiliary) : FlatIssued.Setup E
+structure FlatIssued.Setup.Faithful {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) : Prop
+number of parameters: 5
+fields:
+  FlatIssued.Setup.Faithful.covers : ∀ (z : E.Auxiliary), ∃ i es, (es, z) ∈ (p.draw i).support
+  FlatIssued.Setup.Faithful.earlier : ∀ (i : p.Seed) (es : List FlatOrigin.Event) (z : E.Auxiliary),
+      (es, z) ∈ (p.draw i).support → ∀ q ∈ E.history z, FlatIssued.listed (FlatIssued.receipts c es) c q = true
+constructor:
+  FlatIssued.Setup.Faithful.mk {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+    {E : FlatContract.Experiment m S c} {p : FlatIssued.Setup E}
+    (covers : ∀ (z : E.Auxiliary), ∃ i es, (es, z) ∈ (p.draw i).support)
+    (earlier :
+      ∀ (i : p.Seed) (es : List FlatOrigin.Event) (z : E.Auxiliary),
+        (es, z) ∈ (p.draw i).support → ∀ q ∈ E.history z, FlatIssued.listed (FlatIssued.receipts c es) c q = true) :
+    p.Faithful
+structure FlatIssued.Secure {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  (p : FlatIssued.Profile m S c) : Prop
+number of parameters: 4
+fields:
+  FlatIssued.Secure.provenance : p.setup.Faithful
+  FlatIssued.Secure.sound : FlatContract.ComputationalSoundness p.claim.experiment p.claim.budget p.claim.soundness
+  FlatIssued.Secure.bound : FlatContract.StatementBinding p.claim.experiment p.claim.budget p.claim.binding
+  FlatIssued.Secure.knowledge : FlatContract.KnowledgeSoundness p.claim.experiment p.claim.budget
+      FlatContract.ReplayRule.issuedOnly p.claim.extraction p.claim.distribution
+constructor:
+  FlatIssued.Secure.mk {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+    {p : FlatIssued.Profile m S c} (provenance : p.setup.Faithful)
+    (sound : FlatContract.ComputationalSoundness p.claim.experiment p.claim.budget p.claim.soundness)
+    (bound : FlatContract.StatementBinding p.claim.experiment p.claim.budget p.claim.binding)
+    (knowledge :
+      FlatContract.KnowledgeSoundness p.claim.experiment p.claim.budget FlatContract.ReplayRule.issuedOnly
+        p.claim.extraction p.claim.distribution) :
+    FlatIssued.Secure p
+structure FlatIssued.ProtocolGoals (S : FlatContract.System)
+  (classic : (cfg : FlatContract.Config) → FlatIssued.Profile FlatContract.Model.classical S cfg)
+  (quantum : (cfg : FlatContract.Config) → FlatIssued.Profile FlatContract.Model.quantum S cfg) : Prop
+number of parameters: 3
+fields:
+  FlatIssued.ProtocolGoals.format : FlatContract.Format S
+  FlatIssued.ProtocolGoals.complete : ∀ (cfg : FlatContract.Config), S.enabled cfg → FlatContract.Complete S cfg 0
+  FlatIssued.ProtocolGoals.classical : ∀ (cfg : FlatContract.Config), S.enabled cfg → FlatIssued.Secure (classic cfg)
+  FlatIssued.ProtocolGoals.postQuantum : ∀ (cfg : FlatContract.Config), S.enabled cfg → FlatIssued.Secure (quantum cfg)
+constructor:
+  FlatIssued.ProtocolGoals.mk {S : FlatContract.System}
+    {classic : (cfg : FlatContract.Config) → FlatIssued.Profile FlatContract.Model.classical S cfg}
+    {quantum : (cfg : FlatContract.Config) → FlatIssued.Profile FlatContract.Model.quantum S cfg}
+    (format : FlatContract.Format S)
+    (complete : ∀ (cfg : FlatContract.Config), S.enabled cfg → FlatContract.Complete S cfg 0)
+    (classical : ∀ (cfg : FlatContract.Config), S.enabled cfg → FlatIssued.Secure (classic cfg))
+    (postQuantum : ∀ (cfg : FlatContract.Config), S.enabled cfg → FlatIssued.Secure (quantum cfg)) :
+    FlatIssued.ProtocolGoals S classic quantum
+def FlatIssued.CandidateGoals : FlatIssued.Profile FlatContract.Model.classical FlatProtocol.candidate
+    FlatProtocol.cfg →
+  FlatIssued.Profile FlatContract.Model.quantum FlatProtocol.candidate FlatProtocol.cfg → Prop :=
+fun classic quantum =>
+  FlatContract.Format FlatProtocol.candidate ∧
+    FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0 ∧
+      FlatIssued.Secure classic ∧ FlatIssued.Secure quantum
+def FlatIssued.Setup.Used : {m : FlatContract.Model} →
+  {S : FlatContract.System} →
+    {c : FlatContract.Config} →
+      {E : FlatContract.Experiment m S c} →
+        FlatIssued.Setup E →
+          E.Auxiliary → FlatContract.Request → (s : FlatSpec.Statement) → FlatSpec.Witness s → Prop :=
+fun {m} {S} {c} {E} p z q s w =>
+  ∃ i es b,
+    (es, z) ∈ (p.draw i).support ∧
+      FlatOrigin.Event.call FlatOrigin.Route.managed b (some q) ∈ es ∧ b.opening = some { statement := s, witness := w }
+def FlatIssued.Setup.EarlierRoster : {m : FlatContract.Model} →
+  {S : FlatContract.System} →
+    {c : FlatContract.Config} →
+      {E : FlatContract.Experiment m S c} →
+        FlatIssued.Setup E → E.Auxiliary → FlatContract.MessageRecord → FlatContract.Request → Prop :=
+fun {m} {S} {c} {E} p z r q =>
+  FlatContract.Prior E FlatContract.ReplayRule.issuedOnly z q ∧
+    ∃ mask,
+      have base := r.record.withBitmap mask;
+      q.statement = base.expected.encode ∧
+        ∃ w,
+          p.Used z q base.expected w ∧
+            FlatSpec.ValidFatPointer base.expected w ∧
+              FlatSpec.rosterDigest w.roster = FlatSpec.rosterDigest base.members ∧ w.roster ≠ base.members
+def FlatIssued.Setup.EarlierSignature : {m : FlatContract.Model} →
+  {S : FlatContract.System} →
+    {c : FlatContract.Config} →
+      {E : FlatContract.Experiment m S c} →
+        FlatIssued.Setup E → E.Auxiliary → FlatContract.MessageRecord → FlatContract.Request → Prop :=
+fun {m} {S} {c} {E} p z r q =>
+  FlatContract.Prior E FlatContract.ReplayRule.issuedOnly z q ∧
+    ∃ mask,
+      have base := r.record.withBitmap mask;
+      q.statement = base.expected.encode ∧
+        ∃ w,
+          p.Used z q base.expected w ∧
+            FlatSpec.ValidFatPointer base.expected w ∧
+              w.roster = base.members ∧
+                ∃ j ∈ base.expected.signers,
+                  have k := (base.members j).key;
+                  k ∉ base.compromised ∧
+                    FlatContract.SigningAction.vote k base.expected.vote ∉ r.initial ∧
+                      ∃ σ, w.signatureAt j = some σ ∧ FlatSpec.Signed base.expected.vote k σ
+structure FlatIssued.Errors : Type
+number of parameters: 0
+fields:
+  FlatIssued.Errors.earlierRoster : ENNReal
+  FlatIssued.Errors.earlierSignature : ENNReal
+  FlatIssued.Errors.roster : ENNReal
+  FlatIssued.Errors.messages : FlatContract.MessageErrors
+constructor:
+  FlatIssued.Errors.mk (earlierRoster earlierSignature roster : ENNReal) (messages : FlatContract.MessageErrors) :
+    FlatIssued.Errors
+structure FlatIssued.Authorisation {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  (p : FlatIssued.Profile m S c) (log : FlatContract.MessageLog p.claim.experiment)
+  (record : p.claim.experiment.Auxiliary → FlatContract.MessageRecord) (b : FlatIssued.Errors) : Prop
+number of parameters: 7
+fields:
+  FlatIssued.Authorisation.provenance : p.setup.Faithful
+  FlatIssued.Authorisation.live : FlatContract.Live p.claim.experiment p.claim.budget
+  FlatIssued.Authorisation.nontrivial : b.earlier + b.fresh p < 1
+  FlatIssued.Authorisation.prior : ∀ (a : p.claim.experiment.Program) (z : p.claim.experiment.Auxiliary),
+      FlatContract.InScope p.claim.experiment p.claim.budget a z →
+        (log.run a z).toOuterMeasure {x | p.setup.EarlierRoster z (record z) x.submission.request} ≤ b.earlierRoster ∧
+          (log.run a z).toOuterMeasure {x | p.setup.EarlierSignature z (record z) x.submission.request} ≤
+            b.earlierSignature
+  FlatIssued.Authorisation.extract : ∀ (a : p.claim.experiment.Program),
+      (∃ z, FlatContract.InScope p.claim.experiment p.claim.budget a z) →
+        ∃ e,
+          ∀ (z : p.claim.experiment.Auxiliary),
+            FlatContract.InScope p.claim.experiment p.claim.budget a z →
+              (p.claim.experiment.jointCost a e z).fits p.claim.budget.extractor ∧
+                FlatContract.MessageClose (log.run a z) (log.joint a e z) p.claim.distribution ∧
+                  (p.claim.experiment.joint a e z).toOuterMeasure
+                        {x | FlatContract.ExtractionFailure p.claim.experiment FlatContract.ReplayRule.issuedOnly z x} ≤
+                      p.claim.extraction ∧
+                    (log.joint a e z).toOuterMeasure
+                          {x | FlatContract.LoggedJoint.RosterException (record z).record x.erase S c} ≤
+                        b.roster ∧
+                      FlatContract.MessageJoint.Bounded (record z) S c (log.joint a e z) b.messages
+constructor:
+  FlatIssued.Authorisation.mk {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+    {p : FlatIssued.Profile m S c} {log : FlatContract.MessageLog p.claim.experiment}
+    {record : p.claim.experiment.Auxiliary → FlatContract.MessageRecord} {b : FlatIssued.Errors}
+    (provenance : p.setup.Faithful) (live : FlatContract.Live p.claim.experiment p.claim.budget)
+    (nontrivial : b.earlier + b.fresh p < 1)
+    (prior :
+      ∀ (a : p.claim.experiment.Program) (z : p.claim.experiment.Auxiliary),
+        FlatContract.InScope p.claim.experiment p.claim.budget a z →
+          (log.run a z).toOuterMeasure {x | p.setup.EarlierRoster z (record z) x.submission.request} ≤ b.earlierRoster ∧
+            (log.run a z).toOuterMeasure {x | p.setup.EarlierSignature z (record z) x.submission.request} ≤
+              b.earlierSignature)
+    (extract :
+      ∀ (a : p.claim.experiment.Program),
+        (∃ z, FlatContract.InScope p.claim.experiment p.claim.budget a z) →
+          ∃ e,
+            ∀ (z : p.claim.experiment.Auxiliary),
+              FlatContract.InScope p.claim.experiment p.claim.budget a z →
+                (p.claim.experiment.jointCost a e z).fits p.claim.budget.extractor ∧
+                  FlatContract.MessageClose (log.run a z) (log.joint a e z) p.claim.distribution ∧
+                    (p.claim.experiment.joint a e z).toOuterMeasure
+                          {x |
+                            FlatContract.ExtractionFailure p.claim.experiment FlatContract.ReplayRule.issuedOnly z x} ≤
+                        p.claim.extraction ∧
+                      (log.joint a e z).toOuterMeasure
+                            {x | FlatContract.LoggedJoint.RosterException (record z).record x.erase S c} ≤
+                          b.roster ∧
+                        FlatContract.MessageJoint.Bounded (record z) S c (log.joint a e z) b.messages) :
+    FlatIssued.Authorisation p log record b
+def FlatIssued.Preserves : {m : FlatContract.Model} →
+  {S : FlatContract.System} →
+    {c : FlatContract.Config} →
+      {actual proved : FlatIssued.Profile m S c} →
+        {out joint : ENNReal} → FlatContract.Simulation actual.claim proved.claim out joint → Prop :=
+fun {m} {S} {c} {actual proved} {out joint} h =>
+  ∀ (a : actual.claim.experiment.Program) (z : actual.claim.experiment.Auxiliary),
+    FlatContract.InScope actual.claim.experiment actual.claim.budget a z →
+      ∀ q ∈ proved.claim.experiment.history (h.input a z), q ∈ actual.claim.experiment.history z
+def FlatIssued.duty : Bool → List FlatIssued.Receipt → FlatContract.Config → FlatContract.Request → FlatIssued.Duty :=
+fun accepted rs c q =>
+  if accepted = true then if FlatIssued.listed rs c q = true then FlatIssued.Duty.prior else FlatIssued.Duty.extract
+  else FlatIssued.Duty.reject
+FlatIssued.listed_iff (rs : List FlatIssued.Receipt) (c : FlatContract.Config) (q : FlatContract.Request) :
+  FlatIssued.listed rs c q = true ↔ { config := c, pair := q } ∈ rs
+FlatIssued.receipt_iff (c d : FlatContract.Config) (es : List FlatOrigin.Event) (q : FlatContract.Request) :
+  FlatIssued.listed (FlatIssued.receipts c es) d q = true ↔
+    c = d ∧ ∃ b, FlatOrigin.Event.call FlatOrigin.Route.managed b (some q) ∈ es
+FlatIssued.unchanged (c : FlatContract.Config) (es later : List FlatOrigin.Event) (x : FlatContract.Submission) :
+  FlatIssued.receipts c (List.take es.length (es ++ FlatOrigin.Event.send x :: later)) = FlatIssued.receipts c es
+FlatIssued.no_credit (c : FlatContract.Config) (es : List FlatOrigin.Event) (b : FlatOrigin.Input)
+  (q : FlatContract.Request) (x : FlatContract.Submission) :
+  FlatIssued.receipts c
+      (es ++
+        [FlatOrigin.Event.imported q, FlatOrigin.Event.send x, FlatOrigin.Event.send x,
+          FlatOrigin.Event.call FlatOrigin.Route.outside b (some q),
+          FlatOrigin.Event.call FlatOrigin.Route.managed b none]) =
+    FlatIssued.receipts c es
+FlatIssued.Setup.first {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) {α : Type} (i : p.Seed) (f : E.Auxiliary → PMF α) :
+  PMF.map Prod.fst (p.thenRun i f) = p.draw i
+FlatIssued.Setup.original {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) (i : p.Seed) : PMF.map Prod.fst (p.draw i) = p.before i
+FlatIssued.Setup.calls {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) (i : p.Seed) {es : List FlatOrigin.Event}
+  {z : E.Auxiliary} (ran : (es, z) ∈ (p.draw i).support) : es.length = p.steps i ∧ ∀ v ∈ es, FlatOrigin.Real S c v
+FlatIssued.Setup.origin {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) (h : p.Faithful) (i : p.Seed)
+  {es : List FlatOrigin.Event} {z : E.Auxiliary} (ran : (es, z) ∈ (p.draw i).support) {q : FlatContract.Request}
+  (used : FlatContract.Prior E FlatContract.ReplayRule.issuedOnly z q) :
+  FlatContract.Accepts S c q ∧
+    ∃ b s w,
+      FlatOrigin.Event.call FlatOrigin.Route.managed b (some q) ∈ es ∧
+        b.statement = s.encode ∧
+          b.batch = (FlatSpec.Disclosed.batch s).encode w ∧
+            FlatSpec.ValidFatPointer s w ∧
+              q.statement = b.statement ∧ some q.proof ∈ (FlatContract.proveBytes S c s w).support
+FlatIssued.Setup.required {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) (h : p.Faithful) (i : p.Seed)
+  {es : List FlatOrigin.Event} {z : E.Auxiliary} (ran : (es, z) ∈ (p.draw i).support) (x : FlatContract.Joint)
+  (absent : FlatIssued.listed (FlatIssued.receipts c es) c x.publicOutput.request = false) :
+  FlatContract.ExtractionFailure E FlatContract.ReplayRule.issuedOnly z x ↔
+    FlatContract.ExtractionFailure E FlatContract.ReplayRule.strict z x
+FlatIssued.candidate_iff
+  (classic : (cfg : FlatContract.Config) → FlatIssued.Profile FlatContract.Model.classical FlatProtocol.candidate cfg)
+  (quantum : (cfg : FlatContract.Config) → FlatIssued.Profile FlatContract.Model.quantum FlatProtocol.candidate cfg) :
+  FlatIssued.ProtocolGoals FlatProtocol.candidate classic quantum ↔
+    FlatIssued.CandidateGoals (classic FlatProtocol.cfg) (quantum FlatProtocol.cfg)
+FlatIssued.of_strict {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {p : FlatIssued.Profile m S c} (history : p.setup.Faithful) (old : FlatContract.Secure p.claim) : FlatIssued.Secure p
+FlatIssued.failure_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (z : E.Auxiliary) (x : FlatContract.Joint) :
+  FlatContract.ExtractionFailure E FlatContract.ReplayRule.issuedOnly z x ↔
+    FlatContract.ExtractionFailure E FlatContract.ReplayRule.strict z x ∧ x.publicOutput.request ∉ E.history z
+FlatIssued.without_opening {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (z : E.Auxiliary) (x : FlatContract.Joint)
+  (ok : FlatContract.Accepts S c x.publicOutput.request)
+  (missing : ¬FlatContract.Opens x.publicOutput.request.statement x.opening) :
+  ¬FlatContract.ExtractionFailure E FlatContract.ReplayRule.issuedOnly z x ↔ x.publicOutput.request ∈ E.history z
+FlatIssued.exact_bytes {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (z : E.Auxiliary) (q : FlatContract.Request) :
+  FlatContract.Prior E FlatContract.ReplayRule.issuedOnly z q ↔
+    ∃ r ∈ E.history z, r.statement = q.statement ∧ r.proof = q.proof
+FlatIssued.empty_history {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (none : ∀ (z : E.Auxiliary), E.history z = []) :
+  FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.issuedOnly ε δ ↔
+    FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict ε δ
+FlatIssued.events {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (h : FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.issuedOnly ε δ) (a : E.Program)
+  (active : ∃ z, FlatContract.InScope E B a z) :
+  ∃ e,
+    ∀ (z : E.Auxiliary),
+      FlatContract.InScope E B a z →
+        (E.jointCost a e z).fits B.extractor ∧
+          FlatContract.Close (E.run a z) (PMF.map FlatContract.Joint.publicOutput (E.joint a e z)) δ ∧
+            ∀ (event : Set FlatContract.Submission),
+              (∀ x ∈ event, FlatContract.Accepts S c x.request ∧ x.request ∉ E.history z) →
+                (E.run a z).toOuterMeasure event ≤
+                  (E.joint a e z).toOuterMeasure {x | FlatContract.OpenedIn event x} + ε + δ
+FlatIssued.frequent {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {ε δ : ENNReal}
+  (h : FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.issuedOnly ε δ) (a : E.Program)
+  (active : ∃ z, FlatContract.InScope E B a z) :
+  ∃ e,
+    ∀ (z : E.Auxiliary),
+      FlatContract.InScope E B a z →
+        (E.jointCost a e z).fits B.extractor ∧
+          ∀ (q : FlatContract.Request),
+            FlatContract.Accepts S c q →
+              q ∉ E.history z →
+                ε + δ < (E.run a z).toOuterMeasure {x | x.request = q} →
+                  ∃ x ∈ (E.joint a e z).support, x.publicOutput.request = q ∧ FlatContract.Opens q.statement x.opening
+FlatIssued.v4_truth {m : FlatContract.Model} {p : FlatIssued.Profile m FlatProtocol.candidate FlatProtocol.cfg}
+  (h : FlatIssued.Secure p) (covered : FlatRelay.CoversPairs p.claim.experiment p.claim.budget)
+  (q : FlatContract.Request) :
+  FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg q →
+    ∃ raw, FlatSpec.Disclosed.check q.statement raw = true
+FlatIssued.Setup.used {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} (p : FlatIssued.Setup E) (h : p.Faithful) {z : E.Auxiliary}
+  {q : FlatContract.Request} {s : FlatSpec.Statement}
+  (prior : FlatContract.Prior E FlatContract.ReplayRule.issuedOnly z q) (st : q.statement = s.encode) :
+  ∃ w, p.Used z q s w ∧ FlatSpec.ValidFatPointer s w
+FlatIssued.Setup.preserve {r : FlatContract.MessageRecord} {x : FlatContract.MessageOutput} {mask : FlatSpec.Octets 128}
+  (st : x.submission.request.statement = (r.record.withBitmap mask).expected.encode)
+  (admitted : FlatSpec.Admissible (r.record.withBitmap mask).expected r.record.members)
+  (signed :
+    ∀ j ∈ (r.record.withBitmap mask).expected.signers,
+      (r.record.members j).key ∉ r.record.compromised →
+        FlatContract.SigningAction.vote (r.record.members j).key r.record.expected.vote ∈ r.initial)
+  (cap : r.record.BoundedCompromise) (safe : FlatContract.MessageOutput.Safe r x) :
+  FlatContract.MessageOutput.Attested r x
+FlatIssued.Setup.account {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {lean rust : FlatContract.Verifier}
+  {observed : FlatContract.Config → FlatContract.Request → FlatContract.Resources} {scratch steps : ℕ}
+  (p : FlatIssued.Setup E) (h : p.Faithful) (format : FlatContract.Format S)
+  (correct : FlatContract.VerifierGoals S lean rust observed scratch steps) {z : E.Auxiliary}
+  {r : FlatContract.MessageRecord} {x : FlatContract.MessageOutput}
+  (prior : FlatContract.Prior E FlatContract.ReplayRule.issuedOnly z x.submission.request)
+  (cap : r.record.BoundedCompromise) (accepted : FlatContract.MessageOutput.AtCaller r lean rust c x)
+  (safe : FlatContract.MessageOutput.Safe r x) :
+  FlatContract.Execution.Accepted lean c x.submission.request ∧
+    FlatContract.Execution.Accepted rust c x.submission.request ∧
+      (FlatContract.MessageOutput.Attested r x ∨
+        p.EarlierRoster z r x.submission.request ∨ p.EarlierSignature z r x.submission.request)
+FlatIssued.Authorisation.knowledge {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {p : FlatIssued.Profile m S c} {log : FlatContract.MessageLog p.claim.experiment}
+  {record : p.claim.experiment.Auxiliary → FlatContract.MessageRecord} {b : FlatIssued.Errors}
+  (h : FlatIssued.Authorisation p log record b) :
+  FlatContract.KnowledgeSoundness p.claim.experiment p.claim.budget FlatContract.ReplayRule.issuedOnly
+    p.claim.extraction p.claim.distribution
+FlatIssued.Authorisation.secure {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {p : FlatIssued.Profile m S c} {log : FlatContract.MessageLog p.claim.experiment}
+  {record : p.claim.experiment.Auxiliary → FlatContract.MessageRecord} {b : FlatIssued.Errors}
+  (h : FlatIssued.Authorisation p log record b)
+  (sound : FlatContract.ComputationalSoundness p.claim.experiment p.claim.budget p.claim.soundness)
+  (bound : FlatContract.StatementBinding p.claim.experiment p.claim.budget p.claim.binding) : FlatIssued.Secure p
+FlatIssued.Authorisation.fresh {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {lean rust : FlatContract.Verifier} {observed : FlatContract.Config → FlatContract.Request → FlatContract.Resources}
+  {scratch steps : ℕ} {p : FlatIssued.Profile m S c} {log : FlatContract.MessageLog p.claim.experiment}
+  {record : p.claim.experiment.Auxiliary → FlatContract.MessageRecord} {b : FlatIssued.Errors}
+  (h : FlatIssued.Authorisation p log record b) (format : FlatContract.Format S)
+  (correct : FlatContract.VerifierGoals S lean rust observed scratch steps) (a : p.claim.experiment.Program)
+  (z : p.claim.experiment.Auxiliary) (scope : FlatContract.InScope p.claim.experiment p.claim.budget a z)
+  (cap : (record z).record.BoundedCompromise) :
+  (log.run a z).toOuterMeasure
+      {x |
+        FlatContract.MessageOutput.Unattested (record z) lean rust c x ∧
+          FlatContract.MessageOutput.Safe (record z) x ∧ x.submission.request ∉ p.claim.experiment.history z} ≤
+    b.fresh p
+FlatIssued.Authorisation.unattested {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {lean rust : FlatContract.Verifier} {observed : FlatContract.Config → FlatContract.Request → FlatContract.Resources}
+  {scratch steps : ℕ} {p : FlatIssued.Profile m S c} {log : FlatContract.MessageLog p.claim.experiment}
+  {record : p.claim.experiment.Auxiliary → FlatContract.MessageRecord} {b : FlatIssued.Errors}
+  (h : FlatIssued.Authorisation p log record b) (format : FlatContract.Format S)
+  (correct : FlatContract.VerifierGoals S lean rust observed scratch steps) (a : p.claim.experiment.Program)
+  (z : p.claim.experiment.Auxiliary) (scope : FlatContract.InScope p.claim.experiment p.claim.budget a z)
+  (cap : (record z).record.BoundedCompromise)
+  (reserve : (record z).record.Reserved p.claim.budget.adversary.signingQueries) :
+  (log.run a z).toOuterMeasure {x | FlatContract.MessageOutput.Unattested (record z) lean rust c x} ≤
+    b.earlier + b.fresh p
+FlatIssued.transfer {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {actual proved : FlatIssued.Profile m S c} {out joint : ENNReal}
+  (h : FlatContract.Simulation actual.claim proved.claim out joint)
+  (fit : FlatContract.Simulation.Allocation actual.claim proved.claim out joint) (hist : FlatIssued.Preserves h)
+  (origin : actual.setup.Faithful) (certified : FlatIssued.Secure proved) : FlatIssued.Secure actual
+FlatIssued.pair {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {p t : FlatIssued.Profile m S c} {L : FlatContract.MessageLog p.claim.experiment}
+  {M : FlatContract.MessageLog t.claim.experiment} {r : p.claim.experiment.Auxiliary → FlatContract.MessageRecord}
+  {s : t.claim.experiment.Auxiliary → FlatContract.MessageRecord} {left right : FlatIssued.Errors}
+  {lean rust : FlatContract.Verifier} {observed : FlatContract.Config → FlatContract.Request → FlatContract.Resources}
+  {scratch steps : ℕ} (format : FlatContract.Format S)
+  (correct : FlatContract.VerifierGoals S lean rust observed scratch steps) (hp : FlatIssued.Authorisation p L r left)
+  (ht : FlatIssued.Authorisation t M s right) {a : p.claim.experiment.Program} {z : p.claim.experiment.Auxiliary}
+  {b : t.claim.experiment.Program} {w : t.claim.experiment.Auxiliary}
+  (live : FlatContract.InScope p.claim.experiment p.claim.budget a z)
+  (ready : FlatContract.InScope t.claim.experiment t.claim.budget b w) (same : (r z).Comparable (s w))
+  (cp : (r z).record.BoundedCompromise) (ct : (s w).record.BoundedCompromise)
+  (rp : (r z).record.Reserved p.claim.budget.adversary.signingQueries)
+  (rt : (s w).record.Reserved t.claim.budget.adversary.signingQueries)
+  (law : PMF (FlatContract.MessageOutput × FlatContract.MessageOutput)) (first : PMF.map Prod.fst law = L.run a z)
+  (second : PMF.map Prod.snd law = M.run b w) :
+  law.toOuterMeasure
+      {xy |
+        FlatContract.MessageOutput.AtCaller (r z) lean rust c xy.1 ∧
+          FlatContract.MessageOutput.AtCaller (s w) lean rust c xy.2 ∧
+            ¬FlatContract.MessageOutput.Common (r z) (s w) xy.1 xy.2} ≤
+    left.earlier + left.fresh p + (right.earlier + right.fresh t)
+FlatIssued.Example.draw (m : FlatContract.Model) (s : FlatIssued.Example.Success) (path : FlatIssued.Example.Path)
+  (cost joint : FlatContract.Cost) (i : (FlatIssued.Example.setup m s path cost joint).Seed) :
+  (FlatIssued.Example.setup m s path cost joint).draw i = PMF.pure ([FlatIssued.Example.event s path], ())
+FlatIssued.Example.faithful (m : FlatContract.Model) (s : FlatIssued.Example.Success) (path : FlatIssued.Example.Path)
+  (cost joint : FlatContract.Cost) : (FlatIssued.Example.setup m s path cost joint).Faithful
+FlatIssued.Example.public_same (m : FlatContract.Model) (s : FlatIssued.Example.Success)
+  (path : FlatIssued.Example.Path) (cost joint : FlatContract.Cost)
+  (i : (FlatIssued.Example.setup m s path cost joint).Seed) :
+  PMF.map (List.map FlatOrigin.publicEvent) ((FlatIssued.Example.setup m s path cost joint).before i) =
+      PMF.pure [FlatOrigin.Public.received (some s.output)] ∧
+    (FlatIssued.Example.relay m s path cost joint).run () () = PMF.pure { request := s.output, alternative := [] }
+FlatIssued.Example.rule (m : FlatContract.Model) (s : FlatIssued.Example.Success) (path : FlatIssued.Example.Path)
+  (cost joint : FlatContract.Cost) (B : FlatContract.Budget m) (fits : cost.fits B.adversary)
+  (paid : joint.fits B.extractor) {ε δ : ENNReal} (small : ε + δ < 1) (policy : FlatContract.ReplayRule) :
+  FlatContract.KnowledgeSoundness (FlatIssued.Example.relay m s path cost joint) B policy ε δ ↔
+    policy = FlatContract.ReplayRule.issuedOnly ∧ path = FlatIssued.Example.Path.service
+FlatIssued.redaction (c : FlatContract.Config) (es : List FlatOrigin.Event) :
+  List.filterMap FlatIssued.keep (List.map (FlatIssued.redact c) es) = FlatIssued.receipts c es
+FlatIssued.rejected (rs : List FlatIssued.Receipt) (c : FlatContract.Config) (q : FlatContract.Request) :
+  FlatIssued.duty false rs c q = FlatIssued.Duty.reject
+FlatIssued.match_iff (accepted : Bool) (rs : List FlatIssued.Receipt) (c : FlatContract.Config)
+  (q : FlatContract.Request) :
+  FlatIssued.duty accepted rs c q = FlatIssued.Duty.prior ↔
+    accepted = true ∧ ∃ a ∈ rs, a.config = c ∧ a.pair.statement = q.statement ∧ a.pair.proof = q.proof
+FlatIssued.decision {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  (E : FlatContract.Experiment m S c) (z : E.Auxiliary) (x : FlatContract.Joint) (rs : List FlatIssued.Receipt)
+  (accepted : Bool) (same : ∀ (q : FlatContract.Request), { config := c, pair := q } ∈ rs ↔ q ∈ E.history z)
+  (correct : accepted = true ↔ FlatContract.Accepts S c x.publicOutput.request) :
+  FlatContract.ExtractionFailure E FlatContract.ReplayRule.issuedOnly z x ↔
+    FlatIssued.duty accepted rs c x.publicOutput.request = FlatIssued.Duty.extract ∧
+      ¬FlatContract.Opens x.publicOutput.request.statement x.opening
+FlatIssued.prefix_iff (c : FlatContract.Config) (es later : List FlatOrigin.Event) (x : FlatContract.Submission) :
+  FlatIssued.duty true
+        (List.filterMap FlatIssued.keep
+          (List.map (FlatIssued.redact c) (List.take es.length (es ++ FlatOrigin.Event.send x :: later))))
+        c x.request =
+      FlatIssued.Duty.prior ↔
+    ∃ b, FlatOrigin.Event.call FlatOrigin.Route.managed b (some x.request) ∈ es
+def FlatIssued.Unexplained : {m : FlatContract.Model} →
+  {S : FlatContract.System} →
+    {c : FlatContract.Config} →
+      (p : FlatIssued.Profile m S c) →
+        (List FlatOrigin.Event × p.claim.experiment.Auxiliary) × FlatContract.Joint → Prop :=
+fun {m} {S} {c} p t =>
+  have q := t.2.publicOutput.request;
+  FlatContract.Accepts S c q ∧
+    ¬FlatContract.Opens q.statement t.2.opening ∧
+      ¬(q ∈ p.claim.experiment.history t.1.2 ∧
+          ∃ b,
+            FlatOrigin.Event.call FlatOrigin.Route.managed b (some q) ∈ t.1.1 ∧
+              b.valid = true ∧ q.statement = b.statement ∧ some q ∈ (FlatOrigin.issue S c b).support)
+FlatIssued.composed {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {p : FlatIssued.Profile m S c} (h : FlatIssued.Secure p) (a : p.claim.experiment.Program)
+  (active : ∃ z, FlatContract.InScope p.claim.experiment p.claim.budget a z) :
+  ∃ e,
+    (∀ (z : p.claim.experiment.Auxiliary),
+        FlatContract.InScope p.claim.experiment p.claim.budget a z →
+          (p.claim.experiment.jointCost a e z).fits p.claim.budget.extractor ∧
+            FlatContract.Close (p.claim.experiment.run a z)
+              (PMF.map FlatContract.Joint.publicOutput (p.claim.experiment.joint a e z)) p.claim.distribution) ∧
+      ∀ (i : p.setup.Seed),
+        (∀ t ∈ (p.setup.draw i).support, FlatContract.InScope p.claim.experiment p.claim.budget a t.2) →
+          (p.setup.thenRun i (p.claim.experiment.joint a e)).toOuterMeasure {t | FlatIssued.Unexplained p t} ≤
+            p.claim.extraction
+FlatIssued.lifetime {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {p : FlatIssued.Profile m S c} {log : FlatContract.MessageLog p.claim.experiment}
+  {r : p.claim.experiment.Auxiliary → FlatContract.MessageRecord} {b : FlatIssued.Errors}
+  {lean rust : FlatContract.Verifier} {observed : FlatContract.Config → FlatContract.Request → FlatContract.Resources}
+  {scratch steps n : ℕ} (h : FlatIssued.Authorisation p log r b) (format : FlatContract.Format S)
+  (correct : FlatContract.VerifierGoals S lean rust observed scratch steps) (z : p.claim.experiment.Auxiliary)
+  (a : Fin n → p.claim.experiment.Program)
+  (scope : ∀ (i : Fin n), FlatContract.InScope p.claim.experiment p.claim.budget (a i) z)
+  (cap : (r z).record.BoundedCompromise) (reserve : (r z).record.Reserved p.claim.budget.adversary.signingQueries)
+  (law : PMF (Fin n → FlatContract.MessageOutput))
+  (marginal : ∀ (i : Fin n), PMF.map (fun xs => xs i) law = log.run (a i) z) (pairs : Finset FlatContract.Request)
+  (covered : ∀ q ∈ p.claim.experiment.history z, q ∈ pairs) (risk : FlatContract.Request → ENNReal)
+  (earlier :
+    ∀ q ∈ pairs,
+      law.toOuterMeasure
+          {xs |
+            (∃ i, (xs i).submission.request = q) ∧
+              (p.setup.EarlierRoster z (r z) q ∨ p.setup.EarlierSignature z (r z) q)} ≤
+        risk q) :
+  law.toOuterMeasure {xs | ∃ i, FlatContract.MessageOutput.Unattested (r z) lean rust c (xs i)} ≤
+    ∑ q ∈ pairs, risk q + ∑ x, b.fresh p
+structure FlatIssued.MachineGoals {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  (run : FlatContract.Verifier) (p : FlatIssued.Profile m S c) : Prop
+number of parameters: 5
+fields:
+  FlatIssued.MachineGoals.provenance : p.setup.Faithful
+  FlatIssued.MachineGoals.live : FlatContract.Live p.claim.experiment p.claim.budget
+  FlatIssued.MachineGoals.errors : p.claim.soundness < 1 ∧
+      p.claim.binding < 1 ∧ p.claim.extraction + p.claim.distribution < 1
+  FlatIssued.MachineGoals.sound : ∀ (a : p.claim.experiment.Program) (z : p.claim.experiment.Auxiliary),
+      FlatContract.InScope p.claim.experiment p.claim.budget a z →
+        (p.claim.experiment.run a z).toOuterMeasure {x | FlatContract.Execution.FalseVote run c x} ≤ p.claim.soundness
+  FlatIssued.MachineGoals.bound : ∀ (a : p.claim.experiment.Program) (z : p.claim.experiment.Auxiliary),
+      FlatContract.InScope p.claim.experiment p.claim.budget a z →
+        (p.claim.experiment.run a z).toOuterMeasure {x | FlatContract.Execution.Unbound run c x} ≤ p.claim.binding
+  FlatIssued.MachineGoals.knowledge : ∀ (a : p.claim.experiment.Program),
+      (∃ z, FlatContract.InScope p.claim.experiment p.claim.budget a z) →
+        ∃ e,
+          ∀ (z : p.claim.experiment.Auxiliary),
+            FlatContract.InScope p.claim.experiment p.claim.budget a z →
+              (p.claim.experiment.jointCost a e z).fits p.claim.budget.extractor ∧
+                FlatContract.Close (p.claim.experiment.run a z)
+                    (PMF.map FlatContract.Joint.publicOutput (p.claim.experiment.joint a e z)) p.claim.distribution ∧
+                  (p.claim.experiment.joint a e z).toOuterMeasure {x | FlatIssued.Missing run p.claim.experiment z x} ≤
+                    p.claim.extraction
+constructor:
+  FlatIssued.MachineGoals.mk {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+    {run : FlatContract.Verifier} {p : FlatIssued.Profile m S c} (provenance : p.setup.Faithful)
+    (live : FlatContract.Live p.claim.experiment p.claim.budget)
+    (errors : p.claim.soundness < 1 ∧ p.claim.binding < 1 ∧ p.claim.extraction + p.claim.distribution < 1)
+    (sound :
+      ∀ (a : p.claim.experiment.Program) (z : p.claim.experiment.Auxiliary),
+        FlatContract.InScope p.claim.experiment p.claim.budget a z →
+          (p.claim.experiment.run a z).toOuterMeasure {x | FlatContract.Execution.FalseVote run c x} ≤
+            p.claim.soundness)
+    (bound :
+      ∀ (a : p.claim.experiment.Program) (z : p.claim.experiment.Auxiliary),
+        FlatContract.InScope p.claim.experiment p.claim.budget a z →
+          (p.claim.experiment.run a z).toOuterMeasure {x | FlatContract.Execution.Unbound run c x} ≤ p.claim.binding)
+    (knowledge :
+      ∀ (a : p.claim.experiment.Program),
+        (∃ z, FlatContract.InScope p.claim.experiment p.claim.budget a z) →
+          ∃ e,
+            ∀ (z : p.claim.experiment.Auxiliary),
+              FlatContract.InScope p.claim.experiment p.claim.budget a z →
+                (p.claim.experiment.jointCost a e z).fits p.claim.budget.extractor ∧
+                  FlatContract.Close (p.claim.experiment.run a z)
+                      (PMF.map FlatContract.Joint.publicOutput (p.claim.experiment.joint a e z)) p.claim.distribution ∧
+                    (p.claim.experiment.joint a e z).toOuterMeasure
+                        {x | FlatIssued.Missing run p.claim.experiment z x} ≤
+                      p.claim.extraction) :
+    FlatIssued.MachineGoals run p
+FlatIssued.missing_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {run : FlatContract.Verifier} (format : FlatContract.Format S)
+  (implementation : FlatContract.Refines S FlatContract.slice64 run) (E : FlatContract.Experiment m S c)
+  (z : E.Auxiliary) (x : FlatContract.Joint) :
+  FlatIssued.Missing run E z x ↔ FlatContract.ExtractionFailure E FlatContract.ReplayRule.issuedOnly z x
+FlatIssued.machine_duty {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {run : FlatContract.Verifier} (format : FlatContract.Format S)
+  (implementation : FlatContract.Refines S FlatContract.slice64 run) (E : FlatContract.Experiment m S c)
+  (z : E.Auxiliary) (x : FlatContract.Joint) (rs : List FlatIssued.Receipt) (accepted : Bool)
+  (same : ∀ (q : FlatContract.Request), { config := c, pair := q } ∈ rs ↔ q ∈ E.history z)
+  (correct : accepted = true ↔ FlatContract.Execution.Accepted run c x.publicOutput.request) :
+  FlatIssued.Missing run E z x ↔
+    FlatIssued.duty accepted rs c x.publicOutput.request = FlatIssued.Duty.extract ∧
+      ¬FlatContract.Execution.Returned x.publicOutput.request.statement x.opening
+FlatIssued.goals_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {run : FlatContract.Verifier} (format : FlatContract.Format S)
+  (implementation : FlatContract.Refines S FlatContract.slice64 run) (p : FlatIssued.Profile m S c) :
+  FlatIssued.MachineGoals run p ↔ FlatIssued.Secure p
+FlatIssued.same_goals {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {lean rust : FlatContract.Verifier} {obs : FlatContract.Config → FlatContract.Request → FlatContract.Resources}
+  {scratch steps : ℕ} (format : FlatContract.Format S)
+  (correct : FlatContract.VerifierGoals S lean rust obs scratch steps) (p : FlatIssued.Profile m S c) :
+  (FlatContract.Execution.CompleteOn lean S c 0 ↔ FlatContract.Execution.CompleteOn rust S c 0) ∧
+    (FlatIssued.MachineGoals lean p ↔ FlatIssued.MachineGoals rust p)

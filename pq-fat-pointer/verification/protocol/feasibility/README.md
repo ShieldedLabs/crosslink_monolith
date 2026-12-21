@@ -1,5 +1,7 @@
 # Can the flat protocol meet the agreed requirements?
 
+> **Earlier M3 study.** The owner later approved [`issuedOnly` for M3-08](../issued-only/README.md). The discussion of strict extraction below records the earlier requirement. The 17-bit grinding step remains in place.
+
 The [M3 decisions](../REVIEW.md) require a certificate for every valid input and knowledge of a valid opening even for forwarded proofs. This study isolates two obligations. The running engine, wire format, verifier and accepted contract remain unchanged. Recursion is excluded.
 
 ## M3-07 · Will the honest prover always finish successfully?

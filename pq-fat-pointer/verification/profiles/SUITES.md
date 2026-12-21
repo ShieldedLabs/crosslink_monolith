@@ -4,9 +4,11 @@
 
 The number describes a goal. No classical or quantum security level has been certified. The two models still need separate resource budgets, error bounds and supporting arguments. This decision neither assigns an error to a Lean goal nor authorises a particular proof protocol. The [M2 register](../register/README.md) retains all 58 pending human reviews.
 
-**M2 design accepted on 2026-12-20.** This authorises the [M3 protocol proposal](../protocol/README.md) for flat proofs. Perfect completeness and strict extraction, including copied certificates, remain requirements. The human audit queue and protocol approval are separate decisions.
+**M2 design accepted on 2026-12-20.** This authorised the [M3 protocol proposal](../protocol/README.md) for flat proofs. The [M3-08 decision of 2026-12-21](../protocol/issued-only/README.md) revises the requirement for exact copies. Perfect completeness remains required. Human audits and protocol adoption remain separate decisions.
 
 ## Agreed security requirements
+
+**SEC-02 · Extraction on accepted certificates.** Use [`issuedOnly`](../protocol/issued-only/FlatIssuedGoals.lean#L25-L64). One extractor per program must handle every in-scope auxiliary input, with explicit costs and errors. Require an opening for the exact submitted statement, including every selected signature and the ordered roster. Only a byte-for-byte match of both public buffers to an independently established earlier honest issuance in the same system and configuration is exempt. Receivers, relays and validators need no original signatures or issuance records. Truth and statement binding still apply to all certificates. The frozen M2 register records the original strict target.
 
 **SEC-03 and SEC-04 · Classical and quantum soundness.** Cover the lifetime of the system, including adaptive choices based on prior certificates and repeated submissions. Require a separate argument for each adversary model. The [current experiment](../../formal/FlatGames.lean#L127-L146) records a public output. A lifetime claim still needs a model of the full history and a bound on any failure across attempts, including the resource assumptions and time horizon. The 160-bit planning target alone specifies none of these bounds.
 

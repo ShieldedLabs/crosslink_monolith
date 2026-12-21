@@ -1,5 +1,7 @@
 # M3-08 · What could the extractor actually see?
 
+> **Earlier M3 study.** The owner later approved [`issuedOnly` for M3-08](../issued-only/README.md). The discussion of strict extraction below records the earlier requirement. The 17-bit grinding step remains in place.
+
 **Flat proofs only. Recursion is excluded. Strict extraction remains open.** This study changes no protocol, validator duties, deployed code or security assumption. It retains the 17-bit grinding check and the agreed requirement for copies.
 
 Alice proves a vote. Bob receives only the statement and proof and forwards them unchanged. The [strict experiment](../../../formal/FlatGames.lean#L74-L126) still requires a program, the extractor, to produce a valid signed batch for the exact statement. Bob and the verifier never need that batch.
