@@ -1,6 +1,6 @@
 # Recursive BLINCS proofs · Human review
 
-**Start with REC-01 through REC-05.** Reply with an ID and your decision, or ask for a walkthrough. Every recommendation below is provisional. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review.
+**Start with REC-01 through REC-05.** Reply with an ID and your decision, or ask for a walkthrough. Every recommendation below is provisional. The implementation under review is the [v3 BLAKE3 merge](../../engine/MERGE.md) on `zkpsigs`. This queue is separate from the [58 flat audits](../register/README.md) and the [M3 flat protocol decisions](../protocol/REVIEW.md). Nothing here signs off an earlier review. See the [proof status and open assumptions](README.md).
 
 A relay can combine two public flat proofs without ever receiving a signature. The parent verifier receives the ordered public statements and the parent bytes. It checks part of each child directly. The parent circuit must cover **every** opening and row check left out of that direct check.
 
@@ -50,7 +50,7 @@ Should the parent inherit the flat classical and quantum targets and require bot
 
 ## Technical audit queue
 
-Each item needs a reviewer to check that the formal statement says what the implementation and protocol require. A successful Lean check cannot make that decision. The evidence index will link the exact declarations as they become available.
+Each item needs a reviewer to check that the formal statement says what the implementation and protocol require. A successful Lean check cannot make that decision. The [evidence index](README.md) maps the [exact Lean declarations](declarations.txt) to these questions. Read the assumptions alongside the result.
 
 | ID | Question for review | Where to start | Status |
 | --- | --- | --- | --- |
