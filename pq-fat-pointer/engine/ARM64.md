@@ -174,13 +174,15 @@ trades time for two of them; every tier writes the same proof bytes.
 | --- | ---: | ---: | --- |
 | 0 | 4.36 GiB | 0.58 s | Everything stored and faulted in ahead. |
 | 1 | 2.65 GiB | 0.74 s | No whole level-0 codeword: the encode runs half the cosets at a time into a half-size buffer, the CPU hashes the leaves as blocks finish, and the opening rebuilds the rows its queries need from the stack, 512 MiB of sub-blocks at a time. Freed pages go back to the kernel between stages. |
-| 2 | 2.30 GiB | 1.17 s | The gate pairs are recomputed from the trace for each round that reads them (rounds 4 to 8), the dense rows start at 512 calls instead of 128 (0.3 GiB instead of 1.3), and the opening rebuilds 128 MiB at a time. |
+| 2 | 2.07 GiB | 1.23 s | The gate pairs are recomputed from the trace for each round that reads them (rounds 4 to 8), the dense rows start at 512 calls instead of 128 (0.3 GiB instead of 1.3), the extension levels keep no codeword either (their messages go lane-major through the same encode, a few cosets at a time, and their openings rebuild rows from the 50 MB message), and the rebuilds take 128 MiB at a time. |
 
 Measured on the height-10 batch with `CROSSLINK_STAGE_RUSAGE=1`, which
 now prints the resident size after each stage. Tier 1's peak is the
-sumcheck (stack plus gate pairs); tier 2's is the opening (stack, the
-level-1 codeword and a rebuild batch), so the two remaining buffers,
-the stack and the extension codewords, set its floor. What did not help:
+sumcheck (stack plus gate pairs); tier 2's is the level-0 commit, the
+stack plus one coset of the codeword (0.94 GB), which at rate 1/2 is the
+smallest part the encode runs. Tier 0 is unchanged by the tiers: 0.561 s
+against 0.569 s for the build before them in six interleaved pairs, three
+wins each way. What did not help:
 recomputing the gate pairs while keeping the dense rows at 128 calls
 (the rows then need their own 1.3 GiB at round 7, and the peak does not
 move), and the rebuild without a batch bound (every queried 16 MiB

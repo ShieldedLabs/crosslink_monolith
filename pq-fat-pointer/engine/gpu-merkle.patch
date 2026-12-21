@@ -204,7 +204,7 @@ index 9f22a8a..daade91 100644
  ///
  /// Opening a leaf group takes its rows again: the levels below `cut` are recomputed from them.
 diff --git a/crates/prover/pcs/src/ntt/encode.rs b/crates/prover/pcs/src/ntt/encode.rs
-index efcee39..bc8be78 100644
+index efcee39..4fd7a74 100644
 --- a/crates/prover/pcs/src/ntt/encode.rs
 +++ b/crates/prover/pcs/src/ntt/encode.rs
 @@ -9,6 +9,7 @@ use super::plan::Plan;
@@ -237,7 +237,20 @@ index efcee39..bc8be78 100644
      /// No buffer: each row is recomputed from the message of this many lane-major lanes.
      Nothing(Plan, usize),
  }
-@@ -118,7 +119,7 @@ impl AdditiveNttF64 {
+@@ -113,12 +114,18 @@ impl AdditiveNttF64 {
+         let log_d = log2_strict_usize(msg_rows) + log_inv_rate;
+         let by_halves = keep == Keep::Nothing && Plan::new(log_d, num_ntts, log_inv_rate).rebuilds_from_lanes();
+         let defer_deep = keep != Keep::Whole;
+-        // The cosets one pass holds: half of them when the opening rebuilds the rows.
+-        let held = (1usize << log_inv_rate) >> usize::from(by_halves);
++        // The cosets one pass holds: half of them when the opening rebuilds the rows, and
++        // an eighth asked for less memory still; every part reads the message again.
++        let split_log = match (by_halves, crate::whir::low_memory()) {
++            (false, _) => 0,
++            (true, 0 | 1) => 1,
++            (true, _) => log_inv_rate.min(3),
++        };
++        let held = (1usize << log_inv_rate) >> split_log;
          let mut done = None;
          // SAFETY: the fill writes every element before it reads any.
          let data = unsafe {
@@ -246,7 +259,7 @@ index efcee39..bc8be78 100644
                  touch_codeword(data);
                  for first in (0..1usize << log_inv_rate).step_by(held).rev() {
                      let src = Source::Lanes(Lanes { words: msg, n_lanes });
-@@ -153,12 +154,12 @@ impl AdditiveNttF64 {
+@@ -153,12 +160,12 @@ impl AdditiveNttF64 {
          let plan = Plan::new(log_d, num_ntts, log_inv_rate);
          if defer_deep && plan.deep_start == plan.start && plan.fuses_rows() {
              DeepPass::new(&plan, Some(on_rows), true).with_message(self, None, msg);
@@ -551,7 +564,7 @@ index 4b3ec25..1537551 100644
                      format!("lane_vars={lane_vars}, lanes={lanes_count}, qkeccak_vars={qkeccak_vars}, offset={offset}");
                  // The reference: the stack and the weight coefficient by coefficient, lanes interleaved, the stack's
 diff --git a/crates/prover/pcs/src/whir.rs b/crates/prover/pcs/src/whir.rs
-index 1042bec..28bc8f5 100644
+index 1042bec..5300296 100644
 --- a/crates/prover/pcs/src/whir.rs
 +++ b/crates/prover/pcs/src/whir.rs
 @@ -23,14 +23,14 @@
@@ -659,7 +672,25 @@ index 1042bec..28bc8f5 100644
      let root = merkle_tree.root();
  
      (
-@@ -232,9 +252,11 @@ pub(crate) fn ligero_commit_ext(
+@@ -180,6 +200,8 @@ fn commit_keeping(message: &[F64], log_n: usize, log_inv_rate: usize, max_keep:
+ pub(crate) struct LigeroWitness {
+     ntt: AdditiveNttF64,
+     codeword: Codeword,
++    /// The lane-major message, when no codeword was kept: what the rows are rebuilt from.
++    lanes: Words,
+     pub tree: merkle::CutTree,
+     pub block_len: usize,
+     pub num_interleaved: usize,
+@@ -188,7 +210,7 @@ pub(crate) struct LigeroWitness {
+ impl LigeroWitness {
+     /// The rows at the sorted `positions`, back to back, each as the K words its Merkle leaf is hashed from.
+     fn opened_words(&self, positions: &[usize]) -> Vec<F64> {
+-        self.ntt.rows(&self.codeword, &[], positions)
++        self.ntt.rows(&self.codeword, &self.lanes, positions)
+     }
+ 
+     /// The rows at `queries`, in order and back to back, and their opening.
+@@ -232,9 +254,17 @@ pub(crate) fn ligero_commit_ext(
      let log_block_len = log_msg_cols + log_inv_rate;
      assert_eq!(poly.len(), num_interleaved * msg_cols);
  
@@ -669,18 +700,46 @@ index 1042bec..28bc8f5 100644
      let row_words = 3 * num_interleaved;
 -    let builder = merkle::MerkleBuilder::new(block_len, row_words, row_words, row_words);
 +    let defer_deep = primitives::REBUILD_OVER_STORE;
-+    let builder = merkle::Builder::new(block_len, row_words, row_words, row_words, !defer_deep);
++    // Asked for less memory, keep no codeword: the message goes lane-major through the
++    // encode that runs a few cosets at a time and hands the rows to the hasher, and
++    // the opening rebuilds its rows from that message. The codeword, so the proof, is
++    // the same: lane `t` of the lane-major encode is message block `row_words - 1 - t`.
++    let lean = low_memory() >= 2;
++    let builder = merkle::Builder::new(block_len, row_words, row_words, row_words, !defer_deep && !lean);
++    let mut lanes = Words::default();
      let codeword = tracing::info_span!(
          "NTT",
          kind = "extension encode",
-@@ -243,10 +265,13 @@ pub(crate) fn ligero_commit_ext(
+@@ -243,14 +273,39 @@ pub(crate) fn ligero_commit_ext(
      )
      .in_scope(|| {
          let on_rows = |row, rows: &[F64]| builder.absorb(row, rows);
 -        let defer_deep = primitives::REBUILD_OVER_STORE;
-         ntt.encode_interleaved_with(words(poly), row_words, log_inv_rate, defer_deep, &on_rows)
+-        ntt.encode_interleaved_with(words(poly), row_words, log_inv_rate, defer_deep, &on_rows)
++        if lean {
++            let msg = words(poly);
++            // SAFETY: every block of every lane is written.
++            lanes = unsafe {
++                Words::try_filled_with(row_words * msg_cols, false, |out| {
++                    parallel::chunks_mut(out, msg_cols, |block, part| {
++                        let t = row_words - 1 - block;
++                        for (r, slot) in part.iter_mut().enumerate() {
++                            slot.write(msg[r * row_words + t]);
++                        }
++                    });
++                    Ok::<(), ()>(())
++                })
++            }
++            .expect("an infallible fill");
++            ntt.encode_lane_major(&lanes, row_words, row_words, log_inv_rate, Keep::Nothing, &on_rows)
++        } else {
++            ntt.encode_interleaved_with(words(poly), row_words, log_inv_rate, defer_deep, &on_rows)
++        }
      });
 -    let tree = tracing::info_span!("Merkle").in_scope(|| builder.finish());
++    if !matches!(codeword, Codeword::Nothing(..)) {
++        lanes = Words::default();
++    }
 +    let kept = match &codeword {
 +        Codeword::Whole(data, _) => Some(&data[..]),
 +        _ => None,
@@ -689,7 +748,12 @@ index 1042bec..28bc8f5 100644
  
      LigeroWitness {
          ntt,
-@@ -653,7 +678,7 @@ fn fold_rounds(
+         codeword,
++        lanes,
+         tree,
+         block_len,
+         num_interleaved,
+@@ -653,7 +708,7 @@ fn fold_rounds(
  pub(crate) fn recursive_prover_with_prepared_basis(
      config: &WhirConfig,
      log_n: usize,
@@ -698,7 +762,7 @@ index 1042bec..28bc8f5 100644
      b_initial: InitialBasis,
      target: F192,
      prover_data: ProverData,
-@@ -888,7 +913,7 @@ pub(crate) mod tests {
+@@ -888,7 +943,7 @@ pub(crate) mod tests {
                  let prove = |msg: &[F64]| {
                      let (cm, pd) = commit(msg, log_n, pc.log_inv_rates[0]);
                      let mut ps = fiat_shamir_prover::ProverState::from_label(b"whir-test");
@@ -707,7 +771,7 @@ index 1042bec..28bc8f5 100644
                      (cm.root, ps.sample())
                  };
                  assert_eq!(prove(&witness[..used]), prove(&witness), "n_lanes = {n_lanes}");
-@@ -927,7 +952,7 @@ pub(crate) mod tests {
+@@ -927,7 +982,7 @@ pub(crate) mod tests {
                  let (cm, pd) = commit_keeping(&witness, log_n, pc.log_inv_rates[0], max_keep);
                  assert_eq!(matches!(pd.codeword, Codeword::Nothing(..)), max_keep == 0);
                  let mut ps = fiat_shamir_prover::ProverState::from_label(b"whir-test");
