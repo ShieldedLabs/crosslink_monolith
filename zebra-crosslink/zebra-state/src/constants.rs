@@ -58,7 +58,7 @@ pub const STATE_DATABASE_KIND: &str = "state";
 ///
 /// Instead of using this constant directly, use [`constants::state_database_format_version_in_code()`]
 /// or [`config::database_format_version_on_disk()`] to get the full semantic format version.
-const DATABASE_FORMAT_VERSION: u64 = 32;
+const DATABASE_FORMAT_VERSION: u64 = 33;
 
 /// The database format minor version, incremented each time the on-disk database format has a
 /// significant data format change.
@@ -69,6 +69,10 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 33.0.0: post-quantum finalizer keys. Finalizer addresses are 48-byte zfinv2 addresses, in
+///   stored staking actions and in the `finalizer_address_by_key` rows; a stored block's
+///   certificate is a signer bitmap and tagged signatures. No compatibility code: a 32.x database
+///   is not opened or converted, and the node starts a new one under `v33`, so it resyncs.
 /// - 32.3.0: Adds the `finalizer_hot_key_certificate_by_id_version` column family: every hot-key
 ///   certificate a finalized block carried that came into force, by identity and version, so an
 ///   exported equivocation bundle can carry the certificates of the keys that signed it. Created
@@ -115,7 +119,7 @@ const DATABASE_FORMAT_VERSION: u64 = 32;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 3;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 0;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

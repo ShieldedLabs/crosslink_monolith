@@ -840,8 +840,11 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let config = Config { cache_dir: temp.path().to_owned(), ..Config::default() };
+        // The database a first start on this format moves and upgrades, when the format in code
+        // is a reusable major upgrade; otherwise the current format's own.
         let current = state_database_format_version_in_code().major;
-        let path = config.db_path(STATE_DATABASE_KIND, current - 1, &network);
+        let major = crate::service::finalized_state::disk_format::upgrade::previous_reusable_major().unwrap_or(current);
+        let path = config.db_path(STATE_DATABASE_KIND, major, &network);
         fs::create_dir_all(&path).unwrap();
         let old_db = rocksdb::DB::open_default(path).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())

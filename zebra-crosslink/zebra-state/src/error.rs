@@ -96,23 +96,6 @@ pub enum StateInitError {
          delete it; set `ephemeral = false`, or do not request a read-only state"
     )]
     ReadOnlyEphemeralConflict,
-
-    /// The state cache indexes finalizer addresses of another length than this build writes:
-    /// a cache from an older format of the chain's data (zfinv1's addresses), which is not
-    /// converted.
-    #[error(
-        "cannot open state at {path:?}: its finalizer address index holds {len}-byte addresses, \
-         not the {expected} bytes this build writes, so it is a state cache from an older format. \
-         Hint: start a new chain directory: move or delete this cache directory"
-    )]
-    OlderFinalizerAddressFormat {
-        /// The database that was opened.
-        path: PathBuf,
-        /// The length of the first indexed address.
-        len: usize,
-        /// The length this build writes.
-        expected: usize,
-    },
 }
 
 /// An error describing why a block could not be queued to be committed to the state.

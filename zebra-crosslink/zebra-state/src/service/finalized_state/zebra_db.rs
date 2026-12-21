@@ -183,17 +183,6 @@ impl ZebraDb {
             db: disk_db,
         };
 
-        // A cache from before zfinv2 indexes longer addresses, which the index's reads would
-        // panic on; it is refused here, with its cause, and not converted.
-        let expected = zcash_primitives::bft::FinalizerAddress::BYTES;
-        if let Some(len) = db.first_finalizer_address_disk_len().filter(|&len| len != expected) {
-            return Err(StateInitError::OlderFinalizerAddressFormat {
-                path: db.path().to_path_buf(),
-                len,
-                expected,
-            });
-        }
-
         let zero_location_utxos =
             db.address_utxo_locations(AddressLocation::from_usize(Height(0), 0, 0));
         if !zero_location_utxos.is_empty() {

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Breaking Changes
 
+- The state database format is 33.0.0: finalizer addresses are 48-byte zfinv2 addresses, and a
+  stored block's certificate is a signer bitmap and tagged signatures. A 32.x database is not
+  opened or converted; the node starts a new one and resyncs.
 - D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
   finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
   moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
@@ -101,9 +104,6 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - lightwalletd's `GetLightdInfo` names a Regtest chain `regtest`, as lightwalletd names zcashd's,
   not `test`. The wallet takes the network from it and writes and reads finalizer addresses in
   the node's text form (`zfinregtest1` on Regtest).
-- A state cache whose finalizer address index holds addresses of another length (zfinv1's) is
-  refused at open with an error naming it a cache from an older format, instead of a panic. It is
-  not converted: start a new chain directory.
 - Zebra and Crosslink write structured logfmt diagnostics, one event per line. Console
   logs still go to stdout by default, and `tracing.log_file` selects a file. Terminals
   show severity in colour. Pipes and configured log files use plain logfmt by default. During sync,

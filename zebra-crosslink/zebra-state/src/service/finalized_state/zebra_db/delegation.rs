@@ -8,8 +8,8 @@ use zebra_chain::{amount::{Amount, NonNegative}, block, block::Height};
 use crate::{
     request::FinalizedBlock,
     service::finalized_state::{
-        disk_db::{DiskDb, DiskWriteBatch, ReadDisk, WriteDisk},
-        disk_format::{AggregatedStakes, RawBytes, BondKey, BondStatus, DelegationBond, HotKeyVersion, TransactionLocation},
+        disk_db::{DiskDb, DiskWriteBatch, WriteDisk},
+        disk_format::{AggregatedStakes, BondKey, BondStatus, DelegationBond, HotKeyVersion, TransactionLocation},
         zebra_db::ZebraDb,
         TypedColumnFamily,
     },
@@ -143,19 +143,6 @@ impl ZebraDb {
     /// derived from the identity alone.
     pub fn finalizer_address(&self, finalizer: &PubKeyID) -> Option<FinalizerAddress> {
         self.finalizer_address_by_key_cf().zs_get(finalizer)
-    }
-
-    /// The length of the first indexed finalizer address, read without decoding it, so that
-    /// opening a cache from an older format refuses with an error instead of panicking at the
-    /// first read of the index. `None` when nothing is indexed.
-    pub(crate) fn first_finalizer_address_disk_len(&self) -> Option<usize> {
-        let cf = self
-            .db
-            .cf_handle(FINALIZER_ADDRESS_BY_KEY)
-            .expect("column family was created when database was created");
-        self.db
-            .zs_first_key_value::<_, RawBytes, RawBytes>(&cf)
-            .map(|(_, address)| address.raw_bytes().len())
     }
 
     /// Every indexed finalizer address, in identity order. Used by format checks and tests.
@@ -838,35 +825,5 @@ mod finalizer_address_tests {
 
         // An identity (Convert's `this_finalizer`) is never turned into an address.
         assert!(db.all_finalizer_addresses().is_empty());
-    }
-
-    /// A cache whose index holds zfinv1's longer addresses is refused at open with an error
-    /// naming the cause, instead of panicking at the index's first read.
-    #[test]
-    fn opening_a_cache_with_older_finalizer_addresses_is_refused() {
-        use crate::{service::finalized_state::{disk_db::WriteDisk, disk_format::RawBytes}, StateInitError};
-
-        let _init_guard = zebra_test::init();
-        let cache_dir = tempfile::tempdir().expect("a temporary cache directory");
-        let config = Config { cache_dir: cache_dir.path().to_path_buf(), ephemeral: false, ..Config::default() };
-        let open = || FinalizedState::new(&config, &Network::Mainnet, #[cfg(feature = "elasticsearch")] false);
-
-        // Written as an older build left it: this build's format checks, which read the index,
-        // never ran over it.
-        {
-            let state = FinalizedState::new_with_debug(&config, &Network::Mainnet, true, #[cfg(feature = "elasticsearch")] false, false)
-                .expect("a new cache opens");
-            let db = &state.db;
-            let cf = db.db.cf_handle(super::FINALIZER_ADDRESS_BY_KEY).unwrap();
-            let mut batch = DiskWriteBatch::new();
-            batch.zs_insert(&cf, RawBytes::new_raw_bytes(vec![1; 32]), RawBytes::new_raw_bytes(vec![2; 96]));
-            db.write_batch(batch).unwrap();
-        }
-
-        match open() {
-            Err(StateInitError::OlderFinalizerAddressFormat { len: 96, expected: 48, .. }) => {}
-            Err(other) => panic!("expected OlderFinalizerAddressFormat, got: {other:?}"),
-            Ok(_) => panic!("a cache of 96-byte addresses opened"),
-        }
     }
 }
