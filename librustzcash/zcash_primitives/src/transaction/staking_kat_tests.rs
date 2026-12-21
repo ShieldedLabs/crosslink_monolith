@@ -24,8 +24,8 @@ fn finalizer(seed: u8) -> FinalizerAddress {
 /// One action per wire tag, 1 through 8, in tag order.
 fn actions() -> [StakingAction; 8] {
     let a = finalizer(7);
-    // An Ed25519 hot key keeps the action short; the signature's scheme is the key's.
-    let hot_a = scheme::SecretKey::derive(scheme::Scheme::Ed25519, &[7; 32], 0).unwrap();
+    // A hybrid hot key, the only scheme a hot key may be; it signs deterministically.
+    let hot_a = scheme::SecretKey::derive(scheme::Scheme::MlDsa44Ed25519, &[7; 32], 0).unwrap();
     let b = finalizer(8);
     let unbond = |spends| StakingAction::BeginDelegationUnbonding { unique_pubkey: BOND_KEY, signature: BOND_SIG, spends };
     let withdraw = |spends| StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey: BOND_KEY, signature: BOND_SIG, spends };
@@ -72,8 +72,8 @@ fn kat_staking_action_tree_hashes() {
             "f61b41294033e557842eca9ba2737d36ed9a6e5bfa008d688bb85b778f342160"),
         (4, 193, "ed13c6000e5c20192659a87a316cd86eaf4534c5d3ae1345d7d786ba3e65b3b1",
             "bd8610e5b4b366191087a959804a6f68d55bbcc541f9b17d91175c21f45da328"),
-        (5, 234, "ea846c1d2de43c7b455bdfabb2673fd42bc43febba83e687a69b35c2e864cc3c",
-            "2e04d369f9d6bc63388cd451189a9b9e8e0f2776131c448aaf4d53c4eee5f945"),
+        (5, 2654, "ef3f96757f73fbe2a5dc13a91ccd45193e78832f1ea43b3defbb3598e2f8922e",
+            "ada6a246cf7e2c81e84c9b2396b93cfc2d5d7837e7c694650377b03200c51b01"),
         (6, 129, "afcb31fc5abafac50d50827d586939aba8db24d6eb519a3d24e48afc394106f2",
             "58f88f87565abfada8f1e19df00acf4cc3c464b8856d0bd5848f996a3f4ab114"),
         (7, 137, "c7e7d6c5b4895f513ea2dbac62b804bdd3f8af0ace1ab4cad066b429e2926a74",
@@ -99,7 +99,7 @@ fn kat_staking_action_tree_hashes() {
 #[test]
 fn kat_publish_hot_key_tree_hash() {
     use crate::bft::{hot_key::HotKeyCertificate, scheme::{ColdPublicKey, ColdSignature, Scheme, SecretKey}};
-    let hot = SecretKey::derive(Scheme::Ed25519, &[0x22; 32], 1).expect("an Ed25519 key derives").public_key();
+    let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x22; 32], 1).expect("a hybrid key derives").public_key();
     let certificate = HotKeyCertificate {
         chain_id: [0x23; 32],
         key_version: 1,
@@ -113,8 +113,8 @@ fn kat_publish_hot_key_tree_hash() {
     StakingAction::write(&Some(action.clone()), &mut wire).expect("writing to a Vec never fails");
     assert_eq!(action.wire_tag(), PUBLISH_HOT_KEY_TAG);
     assert_eq!(wire[0], 9);
-    assert_eq!(wire.len(), 1 + 6812);
-    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "380514919342834f198d4841bc7b42641a365ecb016936160be5e19a23dc6426");
+    assert_eq!(wire.len(), 1 + 8124);
+    assert_eq!(hex::encode(action.tree_hash().as_bytes()), "cba7e6b74c7822975f00f9c37175803c6ec9e9b55933f9f56c5654a1957ac586");
     assert_eq!(action.unsigned().tree_hash(), action.tree_hash());
     assert_eq!(StakingAction::read(&wire[..]).expect("parses"), Some(action.clone()));
     assert!(!action.is_bond_signed());
@@ -168,6 +168,9 @@ fn kat_v5_transaction_digests() {
     assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), "9edc2e145c212cb4c335df9630586bb32fd76b359b385549552492607d8df17a");
 }
 
+/// Stands in [`kat_staking_json`]'s table for the conversion's JSON, which is pinned apart.
+const CONVERSION_JSON_PINNED_BELOW: &str = "pinned below";
+
 // K11: the JSON of staking actions and roster members, which RPC clients and the GUI read.
 #[test]
 fn kat_staking_json() {
@@ -176,11 +179,19 @@ fn kat_staking_json() {
         r#"{"BeginDelegationUnbonding":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":null}}"#,
         r#"{"WithdrawDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":null}}"#,
         r#"{"RetargetDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":null}}"#,
-        r#"{"ConvertFinalizerRewardToDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"finalizer_signature":[1,165,28,18,0,83,243,95,17,244,233,159,136,79,54,31,233,65,230,220,229,108,53,163,162,179,166,106,32,95,50,212,190,81,157,157,241,167,104,217,98,130,46,169,58,117,138,191,229,50,94,73,133,60,122,7,55,30,104,90,142,222,183,121,15]}}"#,
+        CONVERSION_JSON_PINNED_BELOW,
         r#"{"BeginDelegationUnbonding":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
         r#"{"WithdrawDelegationBond":{"amount_zats":1000000,"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
         r#"{"RetargetDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"from_finalizer":"070707070707070707070707070707070707070707070707070707070707070787878787878787878787878787878787","to_finalizer":"080808080808080808080808080808080808080808080808080808080808080888888888888888888888888888888888","spends":"1414141414141414141414141414141414141414141414141414141414141414"}}"#,
     ]) {
+        if expected == CONVERSION_JSON_PINNED_BELOW {
+            // Its hybrid signature is 2,485 bytes, written as a JSON array: pinned by its fields
+            // up to the signature, then by the BLAKE3 hash of the whole.
+            let json = json(action);
+            assert!(json.starts_with(r#"{"ConvertFinalizerRewardToDelegationBond":{"unique_pubkey":"1111111111111111111111111111111111111111111111111111111111111111","signature":[19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19],"bond_salt":"1212121212121212121212121212121212121212121212121212121212121212","this_finalizer":"49a2b1a729c0bd34f67b485e0b59058f802ae0b96a0591c49bd781dfa6f8f4d8","amount_zats":123456789,"finalizer_signature":[3,"#), "{json}");
+            assert_eq!(hex::encode(crate::bft::scheme::hash(json.as_bytes())), "45ee53e2b00df9cd2763a0c06cd56ebc3d3ff21194ff5b3dbe8f965cfc156cc7");
+            continue;
+        }
         assert_eq!(json(action), expected);
     }
 

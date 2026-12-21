@@ -1029,7 +1029,7 @@ mod tests {
         zcash_primitives::bft::cold_sign::ColdSignRequest::hot_key_certificate(UnsignedHotKeyCertificate {
             chain_id: [1; 32],
             key_version: version,
-            hot_key: SecretKey::derive(Scheme::Ed25519, &[2; 32], 0).unwrap().public_key(),
+            hot_key: SecretKey::derive(Scheme::MlDsa44Ed25519, &[2; 32], 0).unwrap().public_key(),
             cold_key: ColdPublicKey::Blincs([n; BLINCS_PUBLIC_KEY_BYTES]),
             intent_commitment: [3; 32],
         })

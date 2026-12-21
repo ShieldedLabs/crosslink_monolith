@@ -4162,7 +4162,7 @@ fn vote_signature_over(template: [u8; 44], seed: &[u8], vote_namespace: &VoteNam
     signed.extend_from_slice(&vote_namespace.0);
     let signature = zebrad::crosslink::test_format::test_finalizer_hot_key(seed)
         .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
-        .expect("Ed25519 signs");
+        .expect("a hybrid key signs");
     (&signature).into()
 }
 
@@ -7768,7 +7768,7 @@ fn hot_key_tx(upgrade: NetworkUpgrade, certificate: zcash_primitives::bft::hot_k
     })
 }
 
-/// The certificate the cold key of the fixture finalizer named `seed` signs for its Ed25519 hot
+/// The certificate the cold key of the fixture finalizer named `seed` signs for its hot
 /// key of `key_version` on the chain `chain_id`.
 fn fixture_hot_key_certificate(seed: &[u8], chain_id: [u8; 32], key_version: u64) -> zcash_primitives::bft::hot_key::HotKeyCertificate {
     zebrad::crosslink::test_format::test_certify(&zebrad::crosslink::test_format::test_finalizer_keys_on(seed, chain_id), key_version)
@@ -8003,8 +8003,8 @@ fn crosslink_hot_key_certificate_signed_for_another_cold_sign_request_is_refused
 /// `test_finalizer_keys` hot keys do.
 fn fixture_hot_secret(seed: &[u8], key_version: u32) -> zcash_primitives::bft::scheme::SecretKey {
     let hot_seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&zebrad::crosslink::test_format::test_finalizer_secret(seed));
-    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::scheme::Scheme::Ed25519, &hot_seed, key_version)
-        .expect("an Ed25519 key derives from any seed")
+    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &hot_seed, key_version)
+        .expect("a hybrid key derives from any seed")
 }
 
 /// A reward conversion is authorized by the hot key its finalizer last published. A fixture
@@ -8052,7 +8052,7 @@ fn reward_conversion_scene(name: &'static str, control: bool) {
                     &unique_pubkey,
                     AMOUNT,
                 )
-                .expect("an Ed25519 hot key signs"),
+                .expect("a hybrid hot key signs"),
             }
         };
         let change = |fee: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>| {
@@ -8628,7 +8628,7 @@ fn strict_identity_scene(name: &'static str, fourth_certifies: bool) {
     tf.push_instr_load_pow(&gen.tip, 0);
 
     let colds: Vec<ColdSecretKey> = (0..4u8).map(|i| ColdSecretKey::from_cold_seed(&[0x80 + i; 32])).collect();
-    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
+    let hots: Vec<SecretKey> = (0..4u8).map(|i| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x90 + i; 32], 0).unwrap()).collect();
     let cold_identities: Vec<ColdIdentity> =
         colds.iter().zip(0..4u8).map(|(cold, i)| ColdIdentity::derive(&[0x80 + i; 32], &chain_id, &cold.public_key())).collect();
     let identities: Vec<[u8; 32]> = cold_identities.iter().map(|identity| identity.identity).collect();

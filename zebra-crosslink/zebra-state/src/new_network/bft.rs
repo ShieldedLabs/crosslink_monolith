@@ -817,30 +817,28 @@ pub struct NodeFinalizerKeys {
 }
 
 impl NodeFinalizerKeys {
-    /// The keys a node derives from `secret` on the chain `chain_id`, its hot keys of the node's
-    /// scheme ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`]), its cold key's salt
-    /// state in the file `cold_salt`.
+    /// The keys a node derives from `secret` on the chain `chain_id`, its cold key's salt state
+    /// in the file `cold_salt` ([`NodeFinalizerKeys::from_secret_counted`] with no counter).
     pub fn from_secret(secret: &[u8; 32], chain_id: [u8; 32], cold_salt: std::path::PathBuf) -> NodeFinalizerKeys {
-        NodeFinalizerKeys::from_secret_as(secret, chain_id, cold_salt, zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, None)
+        NodeFinalizerKeys::from_secret_counted(secret, chain_id, cold_salt, None)
     }
 
-    /// The keys derived from `secret` on the chain `chain_id` with hot keys of `hot_scheme`: the
-    /// cold key, the identity and hot keys from version 0. The identity grinds the intent secret
+    /// The keys derived from `secret` on the chain `chain_id`: the cold key, the identity and hot
+    /// keys of the hybrid scheme ([`zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME`], the
+    /// only one a certificate may name) from version 0. The identity grinds the intent secret
     /// (about a fifth of a second), unless `intent_counter` is the counter an earlier grind found
-    /// and its candidate passes the stamp (`ColdIdentity::from_intent_counter`). Tests derive
-    /// Ed25519 hot keys for synthetic finalizers this way, with counters kept from earlier runs.
-    pub fn from_secret_as(
+    /// and its candidate passes the stamp (`ColdIdentity::from_intent_counter`).
+    pub fn from_secret_counted(
         secret: &[u8; 32],
         chain_id: [u8; 32],
         cold_salt: std::path::PathBuf,
-        hot_scheme: zcash_primitives::bft::scheme::Scheme,
         intent_counter: Option<u64>,
     ) -> NodeFinalizerKeys {
         let cold_key = zcash_primitives::bft::scheme::ColdSecretKey::from_cold_seed(&zcash_primitives::bft::hot_key::node_cold_seed(secret));
-        NodeFinalizerKeys::from_cold_key(secret, cold_key, chain_id, cold_salt, hot_scheme, intent_counter)
+        NodeFinalizerKeys::from_cold_key(secret, cold_key, chain_id, cold_salt, intent_counter)
     }
 
-    /// [`NodeFinalizerKeys::from_secret_as`] with the cold key `secret` derives (from
+    /// [`NodeFinalizerKeys::from_secret_counted`] with the cold key `secret` derives (from
     /// `zcash_primitives::bft::hot_key::node_cold_seed`) given, so a test can make it without its
     /// signing cache (`ColdSecretKey::from_cold_seed_and_public_key`).
     pub fn from_cold_key(
@@ -848,7 +846,6 @@ impl NodeFinalizerKeys {
         cold_key: zcash_primitives::bft::scheme::ColdSecretKey,
         chain_id: [u8; 32],
         cold_salt: std::path::PathBuf,
-        hot_scheme: zcash_primitives::bft::scheme::Scheme,
         intent_counter: Option<u64>,
     ) -> NodeFinalizerKeys {
         use zcash_primitives::bft::{cold_sign::SeedColdSigner, hot_key, identity::ColdIdentity};
@@ -866,7 +863,7 @@ impl NodeFinalizerKeys {
         let cold_signer = SeedColdSigner::with_key(cold_seed, cold_key, cold_salt);
         assert!(cold_signer.knows_identity(chain_id, cold_identity), "the identity was derived from this cold seed");
         NodeFinalizerKeys {
-            hot_keys: tenderlink::d28::HotKeys::derived(cold_identity.identity, hot_scheme, hot_key::node_hot_key_seed(secret), 0),
+            hot_keys: tenderlink::d28::HotKeys::derived(cold_identity.identity, hot_key::NODE_HOT_KEY_SCHEME, hot_key::node_hot_key_seed(secret), 0),
             cold_signer: Arc::new(cold_signer),
             cold_identity,
             chain_id,
@@ -1205,8 +1202,9 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
 /// `terminated` (terminated by a user-led slashfork; see [`terminated_finalizers_at`]). Pass an
 /// empty set to build the roster unfiltered.
 ///
-/// Each member signs with the hot key its snapshot names. A member with none has no seat (D7):
-/// nothing it signed could verify.
+/// Each member signs with the hot key its snapshot names. A member with none, or with one that no
+/// certificate may name (`hot_key_is_usable`: a hybrid key alone), has no seat (D7): nothing it
+/// signed could verify, or it would sign with a key the chain refuses.
 pub fn tenderlink_roster_for(
     vals: &[RosterMember],
     terminated: &HashSet<PubKeyID>,
@@ -1214,7 +1212,7 @@ pub fn tenderlink_roster_for(
     let mut ret: Vec<SortedRosterMember> = vals
         .iter()
         .filter_map(|v| {
-            let published = v.hot_key.as_ref()?;
+            let published = v.hot_key.as_ref().filter(|published| zcash_primitives::bft::hot_key::hot_key_is_usable(&published.hot_key))?;
             Some(SortedRosterMember {
                 hot_key: published.hot_key.clone(),
                 key_version: published.key_version,
@@ -3941,9 +3939,15 @@ fn recency_status_from(bft_state: &TMState, bft_key_address_map: &BftAddressMap)
 mod tests {
     use super::*;
 
-    // Neutral fixture only: these tests never open storage, connect, or sign a vote.
-    fn test_signing_key() -> ed25519_zebra::SigningKey {
-        ed25519_zebra::SigningKey::from([19; 32])
+    /// The hybrid hot key the test node signs with.
+    fn test_signing_key() -> zcash_primitives::bft::scheme::SecretKey {
+        test_hot_key(19)
+    }
+
+    /// A hybrid hot key derived from `seed`'s byte repeated, as a test finalizer's only key.
+    fn test_hot_key(seed: u8) -> zcash_primitives::bft::scheme::SecretKey {
+        zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[seed; 32], 0)
+            .expect("hybrid keys derive from any seed")
     }
 
     fn test_bft_launch() -> BftLaunch {
@@ -3955,7 +3959,7 @@ mod tests {
         BftLaunch {
             max_bft_addresses: 0,
             payload_mode: Default::default(),
-            hot_keys: tenderlink::d28::HotKeys::from(test_signing_key()),
+            hot_keys: tenderlink::d28::HotKeys::single(test_signing_key()),
             public_address: "127.0.0.1:0".to_owned(),
             network: None,
             image_path,
@@ -4074,14 +4078,20 @@ mod tests {
 
     /// The hot key of each identity in `stakes`, at version 0, as a snapshot names it: the test
     /// signing key's for its identity (`identity_of_key`), which signs these tests' votes, and for
-    /// any other identity an Ed25519 key of the identity's own bytes, which no test signs with.
+    /// any other identity a hybrid key derived from the identity's own bytes, which no test signs
+    /// with.
     fn published_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> {
         let signer = test_signing_key();
         stakes
             .iter()
             .map(|&(identity, _)| {
-                let key_bytes = if identity == identity_of_key(&signer) { ed25519_zebra::VerificationKeyBytes::from(&signer).into() } else { identity.0 };
-                let hot_key = zcash_primitives::bft::scheme::PublicKey::Ed25519(key_bytes);
+                let hot_key = if identity == identity_of_key(&signer) {
+                    signer.public_key()
+                } else {
+                    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &identity.0, 0)
+                        .expect("hybrid keys derive from any seed")
+                        .public_key()
+                };
                 (identity, zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key })
             })
             .collect()
@@ -4125,11 +4135,10 @@ mod tests {
         std::env::temp_dir().join("zebra-state-test-blincs.salt")
     }
 
-    /// A node's keys certify its hot keys, hybrid as a node's are and Ed25519 as tests' synthetic
-    /// finalizers' are: the identity is the chain's identity of a BLINCS cold key and intent
-    /// secret derived from the same secret. Each certificate passes the checks consensus makes,
-    /// speaks for that identity and names the key D28 signs with for a roster entry of that
-    /// version; it becomes the newest only once published, not when signed.
+    /// A node's keys certify its hot keys, which are hybrid: the identity is the chain's identity
+    /// of a BLINCS cold key and intent secret derived from the same secret. Each certificate passes
+    /// the checks consensus makes, speaks for that identity and names the key D28 signs with for a
+    /// roster entry of that version; it becomes the newest only once published, not when signed.
     /// The node's own cold key signs only requests the node prepares: a well-formed request for
     /// the node's identity naming a hot key it does not hold is refused, though a custody holding
     /// the cold seed, asked by its owner, would sign it.
@@ -4141,12 +4150,12 @@ mod tests {
         };
         const SECRET: [u8; 32] = [0x35; 32];
         const CHAIN: [u8; 32] = [0x36; 32];
-        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), Scheme::Ed25519, None);
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
         let own = keys.prepare_hot_key_certificate(4).unwrap();
         assert!(keys.sign_own_cold_request(&own).is_ok());
 
         let ColdSignKind::HotKeyCertificate(mut foreign) = own.kind.clone();
-        foreign.hot_key = SecretKey::derive(Scheme::Ed25519, &[0x37; 32], 4).unwrap().public_key();
+        foreign.hot_key = SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x37; 32], 4).unwrap().public_key();
         let foreign = ColdSignRequest::hot_key_certificate(foreign);
         assert_eq!(foreign.check(), Ok(()));
         let refused = keys.sign_own_cold_request(&foreign).unwrap_err();
@@ -4158,10 +4167,9 @@ mod tests {
     /// at most `HOT_KEY_VERSION_STEP_MAX` above (from 0 while it carries none), whoever asks.
     #[test]
     fn node_prepares_only_versions_just_above_the_one_in_force() {
-        use zcash_primitives::bft::scheme::Scheme;
         const SECRET: [u8; 32] = [0x38; 32];
         const CHAIN: [u8; 32] = [0x39; 32];
-        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), Scheme::Ed25519, None);
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
         let prepares = |version: u64| keys.prepare_hot_key_certificate(version).is_ok();
         assert!(prepares(0) && prepares(HOT_KEY_VERSION_STEP_MAX));
         assert!(!prepares(HOT_KEY_VERSION_STEP_MAX + 1) && !prepares(u64::MAX));
@@ -4181,13 +4189,14 @@ mod tests {
         const SECRET: [u8; 32] = [0x31; 32];
         const CHAIN: [u8; 32] = [0x32; 32];
         assert_eq!(hot_key::NODE_HOT_KEY_SCHEME, Scheme::MlDsa44Ed25519);
-        for scheme in [Scheme::MlDsa44Ed25519, Scheme::Ed25519] {
-            let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), scheme, None);
+        let scheme = hot_key::NODE_HOT_KEY_SCHEME;
+        {
+            let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
             let derived = identity::ColdIdentity::derive(&hot_key::node_cold_seed(&SECRET), &CHAIN, &keys.cold_signer.key().public_key());
             assert_eq!((keys.cold_identity, keys.identity()), (derived, PubKeyID(derived.identity)), "{scheme:?}");
             // A kept counter gives the same keys; a wrong one is ground again.
             for counter in [derived.intent_counter, derived.intent_counter + 1] {
-                let kept = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), scheme, Some(counter));
+                let kept = NodeFinalizerKeys::from_secret_counted(&SECRET, CHAIN, test_cold_salt(), Some(counter));
                 assert_eq!(kept.cold_identity, derived, "{scheme:?}, counter {counter}");
             }
             for version in [0, 1] {
@@ -4211,10 +4220,10 @@ mod tests {
             }
         }
         // The identity is the cold key's, never one named after a hot key.
-        let keys = NodeFinalizerKeys::from_secret_as(&SECRET, CHAIN, test_cold_salt(), Scheme::Ed25519, None);
+        let keys = NodeFinalizerKeys::from_secret(&SECRET, CHAIN, test_cold_salt());
         assert!(!keys.hot_keys.signs_as(&tenderlink::d28::Member::single(keys.hot_keys.public_key(0).unwrap(), 1)));
         // Another chain, another identity.
-        let other = NodeFinalizerKeys::from_secret_as(&SECRET, [0x33; 32], test_cold_salt(), Scheme::Ed25519, None);
+        let other = NodeFinalizerKeys::from_secret(&SECRET, [0x33; 32], test_cold_salt());
         assert_ne!(other.identity(), keys.identity());
     }
 
@@ -4334,7 +4343,7 @@ mod tests {
             if height > 0 {
                 let voting = self.runner.rules.next_voting_roster(&BFT_CHAIN.read().unwrap());
                 let key = test_signing_key();
-                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, &[key.clone()], &[0], &voting.vote_namespace);
+                pointer = certificate(pointer.vote_for_block_without_finalizer_public_key, std::slice::from_ref(&key), &[0], &voting.vote_namespace);
                 assert!(certificate_is_valid(&pointer, BftHeight64(u64::from(height)), &voting));
             }
             (block, pointer)
@@ -4784,7 +4793,7 @@ mod tests {
         let member = |k: u8, stake: u64| RosterMember {
             pub_key: PubKeyID([k; 32]),
             voting_power: stake,
-            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519([k; 32]) }),
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
             ..Default::default()
         };
         let final_at = |height: u32| Some((Height(height), Hash([height as u8; 32])));
@@ -4886,15 +4895,14 @@ mod tests {
 
     /// The identity of a test finalizer whose only key is `key`, named after it
     /// (`tenderlink::d28::single_key_identity`).
-    fn identity_of_key(key: &ed25519_zebra::SigningKey) -> PubKeyID {
-        let public = zcash_primitives::bft::scheme::PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into());
-        PubKeyID(tenderlink::d28::single_key_identity(&public))
+    fn identity_of_key(key: &zcash_primitives::bft::scheme::SecretKey) -> PubKeyID {
+        PubKeyID(tenderlink::d28::single_key_identity(&key.public_key()))
     }
 
     /// The stake of a test finalizer whose only key is `key`, with that key published as its
     /// version 0.
-    fn keyed_stake(key: &ed25519_zebra::SigningKey, voting_power: u64) -> RosterMember {
-        let hot_key = zcash_primitives::bft::scheme::PublicKey::Ed25519(ed25519_zebra::VerificationKeyBytes::from(key).into());
+    fn keyed_stake(key: &zcash_primitives::bft::scheme::SecretKey, voting_power: u64) -> RosterMember {
+        let hot_key = key.public_key();
         RosterMember {
             pub_key: identity_of_key(key),
             voting_power,
@@ -4904,32 +4912,38 @@ mod tests {
     }
 
     /// Four finalizers of equal stake, in roster order, with their keys.
-    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
-        let keys: Vec<ed25519_zebra::SigningKey> = (0..4).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
+    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<zcash_primitives::bft::scheme::SecretKey>, VotingRoster) {
+        let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..4).map(|i| test_hot_key(i + 1)).collect();
         let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 10)).collect();
         let roster = tenderlink_roster_for(&stakes, &HashSet::new());
-        let keys = roster
+        (in_roster_order(keys, &roster), VotingRoster { roster, vote_namespace, strict_quorum })
+    }
+
+    /// `keys`, each its finalizer's only key, in the order `roster` seats their finalizers.
+    fn in_roster_order(keys: Vec<zcash_primitives::bft::scheme::SecretKey>, roster: &[SortedRosterMember]) -> Vec<zcash_primitives::bft::scheme::SecretKey> {
+        let mut keys: Vec<Option<zcash_primitives::bft::scheme::SecretKey>> = keys.into_iter().map(Some).collect();
+        roster
             .iter()
-            .map(|member| keys.iter().find(|key| identity_of_key(key) == member.pub_key).unwrap().clone())
-            .collect();
-        (keys, VotingRoster { roster, vote_namespace, strict_quorum })
+            .map(|member| {
+                let i = keys.iter().position(|key| key.as_ref().is_some_and(|key| identity_of_key(key) == member.pub_key)).unwrap();
+                keys[i].take().unwrap()
+            })
+            .collect()
     }
 
     /// The signature `key`'s finalizer makes over the 44-byte `template` under `namespace`.
-    fn signature_over(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], key: &ed25519_zebra::SigningKey, namespace: &VoteNamespace) -> zcash_primitives::bft::scheme::TaggedSignature {
+    fn signature_over(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], key: &zcash_primitives::bft::scheme::SecretKey, namespace: &VoteNamespace) -> zcash_primitives::bft::scheme::TaggedSignature {
         let mut signed = identity_of_key(key).0.to_vec();
         signed.extend_from_slice(&template);
         signed.extend_from_slice(&namespace.0);
-        let signature = zcash_primitives::bft::scheme::SecretKey::Ed25519(key.clone())
-            .sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed)
-            .unwrap();
+        let signature = key.sign(zcash_primitives::bft::VOTE_SIGNATURE_CONTEXT, &signed).unwrap();
         (&signature).into()
     }
 
     /// A certificate over the 44-byte `template`, signed under `namespace` by `signers`: strictly
     /// increasing indices into `keys`, which are in roster order, so each is its signer's roster
     /// position.
-    fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[ed25519_zebra::SigningKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
+    fn certificate(template: [u8; zcash_primitives::bft::BFT_INFO_SIZE], keys: &[zcash_primitives::bft::scheme::SecretKey], signers: &[usize], namespace: &VoteNamespace) -> FatPointerToTFC {
         let signed = signers.iter().map(|&i| (i, signature_over(template, &keys[i], namespace)));
         FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, certificate: Certificate::from_signers(signed).unwrap() }
     }
@@ -4953,7 +4967,7 @@ mod tests {
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2, 3], &namespace), BftHeight64(5), &voting));
 
         // A fifth signer, at position 4 of a four-member roster: a bit past the roster's end.
-        let stranger = ed25519_zebra::SigningKey::from([9; 32]);
+        let stranger = test_hot_key(9);
         let mut past_the_roster = certificate(good, &keys, &[0, 1, 2], &namespace);
         let mut signed: Vec<_> = past_the_roster.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
         let mut at_the_last_bit = past_the_roster.clone();
@@ -4995,13 +5009,10 @@ mod tests {
     /// 2f+1 and the strict quorum differ at seven of twelve, the deployed shape.
     #[test]
     fn certificate_is_valid_counts_by_the_heights_quorum() {
-        let keys: Vec<ed25519_zebra::SigningKey> = (0..12).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
+        let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..12).map(|i| test_hot_key(i + 1)).collect();
         let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, 1)).collect();
         let roster = tenderlink_roster_for(&stakes, &HashSet::new());
-        let keys: Vec<ed25519_zebra::SigningKey> = roster
-            .iter()
-            .map(|member| keys.iter().find(|key| identity_of_key(key) == member.pub_key).unwrap().clone())
-            .collect();
+        let keys = in_roster_order(keys, &roster);
         let good = template(3, 0x8000_0000);
         for (strict_quorum, signers, valid) in [(false, 7, true), (true, 7, false), (true, 8, false), (true, 9, true)] {
             let namespace = namespace_for_bft_height(&[], BftHeight64(3), strict_quorum);

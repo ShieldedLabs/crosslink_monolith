@@ -212,13 +212,12 @@ pub fn test_certify(keys: &zebra_state::new_network::bft::NodeFinalizerKeys, key
     certificate
 }
 
-/// The keys `secret` derives on the chain `chain_id`, with hot keys of `hot_scheme`, kept for each
-/// once derived: deriving an identity grinds its intent secret (about a fifth of a second) and
+/// The keys `secret` derives on the chain `chain_id`, kept for each once derived: deriving an identity grinds its intent secret (about a fifth of a second) and
 /// generates a cold key ([test_cold_key]), and tests ask for a fixture's identity many times.
-fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32], hot_scheme: zcash_primitives::bft::scheme::Scheme) -> zebra_state::new_network::bft::NodeFinalizerKeys {
-    type Key = ([u8; 32], [u8; 32], zcash_primitives::bft::scheme::Scheme);
+fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
+    type Key = ([u8; 32], [u8; 32]);
     static KEYS: Mutex<Vec<(Key, zebra_state::new_network::bft::NodeFinalizerKeys)>> = Mutex::new(Vec::new());
-    let key = (*secret, chain_id, hot_scheme);
+    let key = (*secret, chain_id);
     if let Some((_, held)) = KEYS.lock().unwrap().iter().find(|(held, _)| *held == key) {
         return held.clone();
     }
@@ -230,7 +229,6 @@ fn cached_finalizer_keys(secret: &[u8; 32], chain_id: [u8; 32], hot_scheme: zcas
         test_cold_key(&zcash_primitives::bft::hot_key::node_cold_seed(secret)),
         chain_id,
         salt,
-        hot_scheme,
         fixture_intent_counter(secret, chain_id),
     );
     let mut keys = KEYS.lock().unwrap();
@@ -376,15 +374,15 @@ pub fn kept_fixture_secrets() -> Vec<[u8; 32]> {
 }
 
 /// The finalizer keys of the test fixture named `seed` on [test_chain_id]: derived from
-/// [test_finalizer_secret] as a node derives its own, with Ed25519 hot keys, so version 0 is the
-/// hot key it signs with once [test_finalizer_certificate] is published.
+/// [test_finalizer_secret] as a node derives its own, so version 0 is the hot key it signs with
+/// once [test_finalizer_certificate] is published.
 pub fn test_finalizer_keys(seed: &[u8]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
     test_finalizer_keys_on(seed, test_chain_id())
 }
 
 /// [test_finalizer_keys] on the chain `chain_id`, where the fixture has another identity.
 pub fn test_finalizer_keys_on(seed: &[u8], chain_id: [u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
-    cached_finalizer_keys(&test_finalizer_secret(seed), chain_id, zcash_primitives::bft::scheme::Scheme::Ed25519)
+    cached_finalizer_keys(&test_finalizer_secret(seed), chain_id)
 }
 
 /// The identity of the test fixture named `seed`.
@@ -407,14 +405,14 @@ pub fn test_finalizer_certificate(seed: &[u8]) -> zcash_primitives::bft::hot_key
 /// The test fixture named `seed`'s version-0 hot key, which signs its votes.
 pub fn test_finalizer_hot_key(seed: &[u8]) -> zcash_primitives::bft::scheme::SecretKey {
     let seed = zcash_primitives::bft::hot_key::node_hot_key_seed(&test_finalizer_secret(seed));
-    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::scheme::Scheme::Ed25519, &seed, 0)
-        .expect("Ed25519 keys derive from any seed")
+    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &seed, 0)
+        .expect("hybrid keys derive from any seed")
 }
 
 /// The keys a node derives from `secret` on [test_chain_id] (`NodeFinalizerKeys::from_secret`),
 /// kept once derived: the harness asks for the node's identity at every vote it records.
 pub fn test_node_finalizer_keys(secret: &[u8; 32]) -> zebra_state::new_network::bft::NodeFinalizerKeys {
-    cached_finalizer_keys(secret, test_chain_id(), zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME)
+    cached_finalizer_keys(secret, test_chain_id())
 }
 
 /// The id tenderlink gives a proposal of `value`.
@@ -426,14 +424,20 @@ pub fn bft_value_id(value: &[u8]) -> [u8; 32] {
 /// the identities a certificate's signer bitmap names by position. For writing a scenario that
 /// has to know the roster before the node runs.
 pub fn bft_roster(members: &[([u8; 32], u64)], active_roster_max_n: usize) -> Vec<PubKeyID> {
-    // The order follows from stakes and identities alone, so each member's hot key here is a
-    // stand-in: a roster seats only members that name one.
+    // The order follows from stakes and identities alone, so every member names one stand-in hot
+    // key: a roster seats only members that name a usable one.
+    static STAND_IN: std::sync::OnceLock<zcash_primitives::bft::scheme::PublicKey> = std::sync::OnceLock::new();
+    let stand_in = STAND_IN.get_or_init(|| {
+        zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
+            .expect("hybrid keys derive from any seed")
+            .public_key()
+    });
     let members: Vec<zcash_primitives::transaction::RosterMember> = members
         .iter()
         .map(|&(pub_key, voting_power)| zcash_primitives::transaction::RosterMember {
             pub_key: PubKeyID(pub_key),
             voting_power,
-            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519(pub_key) }),
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: stand_in.clone() }),
             ..Default::default()
         })
         .collect();

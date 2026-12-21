@@ -735,11 +735,10 @@ impl StartCmd {
             // identity grinds its intent secret, unless the config names a counter that passes.
             let bft_key_secret = config.state.bft_key_secret().unwrap_or(global_seed);
             let chain_id = config.network.network.genesis_hash().0;
-            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_as(
+            let finalizer_keys = zebra_state::new_network::bft::NodeFinalizerKeys::from_secret_counted(
                 &bft_key_secret,
                 chain_id,
                 zebra_state::new_network::bft::cold_salt_path_for_seed(&crate::seed::path(&config)?),
-                zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME,
                 config.state.explicit_bft_intent_counter,
             );
             let _ = node_hot_keys.set(finalizer_keys.hot_keys.clone());

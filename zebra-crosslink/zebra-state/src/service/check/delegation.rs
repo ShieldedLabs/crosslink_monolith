@@ -1145,7 +1145,7 @@ mod tests {
             std::iter::empty(),
         );
         // Each finalizer's current hot key authorizes its conversions.
-        let hot = |finalizer: PubKeyID| SecretKey::derive(Scheme::Ed25519, &finalizer.0, 0).unwrap();
+        let hot = |finalizer: PubKeyID| SecretKey::derive(Scheme::MlDsa44Ed25519, &finalizer.0, 0).unwrap();
         for finalizer in [SLASHED, OTHER] {
             chain.hot_keys.insert(finalizer, PublishedHotKey { key_version: 0, hot_key: hot(finalizer).public_key() });
         }

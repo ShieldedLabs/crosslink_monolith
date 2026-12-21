@@ -165,13 +165,14 @@ fn kat_namespace_pair() {
 /// build exactly this order. A terminated finalizer drops out without reordering the rest.
 #[test]
 fn kat_tenderlink_roster_order() {
+    // The order follows from stakes and identities alone, so every member names one hot key.
+    let hot_key = zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[0; 32], 0)
+        .expect("hybrid keys derive from any seed")
+        .public_key();
     let member = |key: u8, stake: u64| RosterMember {
         pub_key: PubKeyID([key; 32]),
         voting_power: stake,
-        hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey {
-            key_version: 0,
-            hot_key: zcash_primitives::bft::scheme::PublicKey::Ed25519([key; 32]),
-        }),
+        hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: hot_key.clone() }),
         ..Default::default()
     };
     // Learned in an order unlike the sorted one, with ties at 200 and at 100.

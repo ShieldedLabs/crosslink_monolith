@@ -8,7 +8,10 @@
 //!
 //! Hot keys ([`PublicKey`], [`SecretKey`], [`Signature`]) sign BFT messages and are Ed25519 or the
 //! hybrid of Ed25519 and ML-DSA-44; cold keys ([`ColdPublicKey`], [`ColdSignature`]) certify hot
-//! keys and are BLINCS. The two share one tag space, and neither parses as the other.
+//! keys and are BLINCS. The two share one tag space, and neither parses as the other. A chain's
+//! hot keys are hybrid alone (`hot_key::hot_key_is_usable`): Ed25519 by itself serves D28 as an
+//! engine, which takes the keys its host gives it, in its tests and benches, and the legacy
+//! engine's certificates.
 //!
 //! Every signature binds a context, as FIPS 204 and FIPS 205 do, so that one key's signatures for
 //! one purpose are never signatures for another. For Ed25519 and BLINCS the bytes signed are

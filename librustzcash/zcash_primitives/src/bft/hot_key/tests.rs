@@ -19,7 +19,7 @@ fn cold_identity() -> &'static ColdIdentity {
 }
 
 fn hot(version: u32) -> PublicKey {
-    SecretKey::derive(Scheme::Ed25519, &[4; 32], version).unwrap().public_key()
+    SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], version).unwrap().public_key()
 }
 
 fn sign(chain_id: [u8; 32], version: u64, hot_key: PublicKey, commitment: [u8; 32]) -> HotKeyCertificate {
@@ -35,7 +35,7 @@ fn certificate() -> HotKeyCertificate {
 fn a_certificate_reads_back_and_checks() {
     let certificate = certificate();
     let bytes = certificate.to_bytes();
-    assert_eq!(bytes.len(), 1 + 32 + 8 + 33 + 49 + 32 + 6657);
+    assert_eq!(bytes.len(), 1 + 32 + 8 + (1 + HYBRID_PUBLIC_KEY_BYTES) + 49 + 32 + 6657);
     assert_eq!(HotKeyCertificate::from_bytes(&bytes), Some(certificate.clone()));
     assert_eq!(certificate.check(&CHAIN), Ok(()));
     assert_eq!(certificate.check(&[8; 32]), Err(CertificateError::WrongChain));
@@ -91,17 +91,20 @@ fn each_signed_field_is_bound() {
     assert_eq!(swapped.check(&CHAIN), Err(CertificateError::BadColdSignature));
 }
 
+/// An Ed25519 hot key is refused however sound the key: only the hybrid is a hot key, whatever
+/// else the scheme can verify.
 #[test]
-fn an_unusable_hot_key_is_refused() {
-    // The identity point is small order: anyone can sign for it.
-    let mut identity_point = [0u8; 32];
-    identity_point[0] = 1;
-    let small = sign(CHAIN, 1, PublicKey::Ed25519(identity_point), cold_identity().intent_commitment);
-    assert_eq!(small.check(&CHAIN), Err(CertificateError::UnusableHotKey));
+fn an_ed25519_hot_key_is_refused() {
+    let ed25519 = SecretKey::derive(Scheme::Ed25519, &[4; 32], 1).unwrap().public_key();
+    let certificate = sign(CHAIN, 1, ed25519.clone(), cold_identity().intent_commitment);
+    assert_eq!(HotKeyCertificate::from_bytes(&certificate.to_bytes()), Some(certificate.clone()), "it parses");
+    assert_eq!(certificate.check(&CHAIN), Err(CertificateError::UnusableHotKey));
+    assert!(!hot_key_is_usable(&ed25519));
+    assert!(hot_key_is_usable(&hot(1)));
 }
 
-/// A hybrid hot key is certified like any other, and its Ed25519 half is held to the rule an
-/// Ed25519 hot key is: the identity point, small order, is refused.
+/// A hybrid hot key is certified, and its Ed25519 half must be a usable key: the identity point,
+/// small order, is refused.
 #[test]
 fn a_hybrid_hot_key_is_certified_and_its_ed25519_half_must_be_usable() {
     let hot = SecretKey::derive(Scheme::MlDsa44Ed25519, &[4; 32], 1).unwrap().public_key();
@@ -120,7 +123,7 @@ fn a_hybrid_hot_key_is_certified_and_its_ed25519_half_must_be_usable() {
 }
 
 /// The hot and cold fields each read only their own schemes: a BLINCS key where the hot key
-/// goes, or an Ed25519 key where the cold key goes, does not parse.
+/// goes, or a hybrid key where the cold key goes, does not parse.
 #[test]
 fn hot_and_cold_fields_take_only_their_schemes() {
     let certificate = certificate();
@@ -139,7 +142,7 @@ fn hot_and_cold_fields_take_only_their_schemes() {
     };
     assert_eq!(rest(&hot_bytes, &cold_bytes), certificate.to_bytes());
     assert_eq!(HotKeyCertificate::from_bytes(&rest(&cold_bytes, &cold_bytes)), None, "a BLINCS hot key");
-    assert_eq!(HotKeyCertificate::from_bytes(&rest(&hot_bytes, &hot_bytes)), None, "an Ed25519 cold key");
+    assert_eq!(HotKeyCertificate::from_bytes(&rest(&hot_bytes, &hot_bytes)), None, "a hybrid cold key");
 }
 
 #[test]
@@ -158,15 +161,23 @@ fn a_published_key_reads_back() {
 #[test]
 fn signed_bytes_are_pinned() {
     let certificate = certificate();
+    // The format, chain and version, then the tagged hybrid hot key (1,345 bytes, pinned by its
+    // BLAKE3 hash), then the tagged cold key and the intent commitment.
+    let signed = certificate.signed_bytes();
+    let (head, rest) = signed.split_at(1 + 32 + 8);
+    let (hot_key, tail) = rest.split_at(1 + HYBRID_PUBLIC_KEY_BYTES);
+    assert_eq!(hex::encode(head), "0109090909090909090909090909090909090909090909090909090909090909090200000000000000");
+    assert_eq!(hot_key[0], Scheme::MlDsa44Ed25519 as u8);
+    assert_eq!(hex::encode(crate::bft::scheme::hash(hot_key)), "babd86e26cd44e2f596147fabd5b50a4c54b297a4b441a05180544b267eab523");
     assert_eq!(
-        hex::encode(certificate.signed_bytes()),
-        "010909090909090909090909090909090909090909090909090909090909090909020000000000000001c4d6166b8e2e58f1e04a826016bf1bf9d13812c8c8b9c0223c28f8b2f826fd5904b79770193fb4c444a4794a8ff1ed3268ef69952fb20a5144c019a8c4e176b939aa0d6f9619649d8559633eed868913efdc6fe39570544f6ae81f143858578a5efd9850fcdc87a6b9242644affe435887"
+        hex::encode(tail),
+        "04b79770193fb4c444a4794a8ff1ed3268ef69952fb20a5144c019a8c4e176b939aa0d6f9619649d8559633eed868913efdc6fe39570544f6ae81f143858578a5efd9850fcdc87a6b9242644affe435887"
     );
     assert_eq!(hex::encode(certificate.identity()), "e7e10ba297201c6411216aae69516ff090fab87a11162ad450cefdb6f6781c2e");
     // With given randomness the cold signature repeats, so the whole certificate is pinned (by
-    // its BLAKE3 hash: it is 6,812 bytes).
+    // its BLAKE3 hash: it is 8,124 bytes).
     let cold_signature = cold().sign_with_randomness(&[0x7c; 32], CONTEXT, &certificate.signed_bytes()).unwrap();
     let pinned = HotKeyCertificate { cold_signature, ..certificate };
     assert_eq!(pinned.check(&CHAIN), Ok(()));
-    assert_eq!(hex::encode(crate::bft::scheme::hash(&pinned.to_bytes())), "6b39caf9e7c7264072f05d7a6e5f19cf9c9dfa9424c37e2d0d0c43dcca075fb4");
+    assert_eq!(hex::encode(crate::bft::scheme::hash(&pinned.to_bytes())), "1c3037c069beee15473fdae2a62e6c9cd8b6d594a5d0415b6d61f9887f3b9ed2");
 }

@@ -71,7 +71,8 @@ pub enum CertificateError {
     WrongChain,
     /// The cold key did not sign it.
     BadColdSignature,
-    /// No signature can verify under its hot key, or anyone can make one that does.
+    /// Its hot key is no hybrid key, or no signature can verify under it, or anyone can make
+    /// one that does.
     UnusableHotKey,
 }
 
@@ -256,11 +257,16 @@ pub fn supersedes(key_version: u64, in_force: Option<u64>) -> bool {
     in_force.is_none_or(|in_force| key_version > in_force)
 }
 
-/// Whether a roster may name `key`: its Ed25519 part (the whole of an Ed25519 key, a hybrid
-/// key's Ed25519 half) must decode and must not be small order, or no vote could verify under
-/// it, or anyone could make that part's signature. Any bytes are an ML-DSA-44 key.
+/// Whether a roster may name `key`: it must be a hybrid of Ed25519 and ML-DSA-44
+/// ([`NODE_HOT_KEY_SCHEME`]), and its Ed25519 half must decode and must not be small order, or no
+/// vote could verify under it, or anyone could make that half's signature. Any bytes are an
+/// ML-DSA-44 key. A key of any other scheme, Ed25519 alone included, is refused: it gives no
+/// post-quantum security.
 pub fn hot_key_is_usable(key: &PublicKey) -> bool {
-    let ed25519 = key.ed25519_part();
+    let PublicKey::MlDsa44Ed25519(key) = key else {
+        return false;
+    };
+    let ed25519 = key.ed25519();
     ed25519_zebra::VerificationKey::try_from(ed25519).is_ok() && !PubKeyID(ed25519).is_small_order()
 }
 
@@ -340,7 +346,8 @@ pub const HOT_SEED_CONTEXT: &str = "Crosslink hot seed v1";
 /// The BLAKE3 key-derivation context of [`node_cold_seed`].
 pub const COLD_SEED_CONTEXT: &str = "Crosslink cold seed v1";
 
-/// The scheme of a node's hot keys: the hybrid of Ed25519 and ML-DSA-44.
+/// The scheme of a node's hot keys: the hybrid of Ed25519 and ML-DSA-44, the only scheme a
+/// certificate may name ([`hot_key_is_usable`]).
 pub const NODE_HOT_KEY_SCHEME: Scheme = Scheme::MlDsa44Ed25519;
 
 /// A node's cold seed, from its secret (PoC shortcut S5: the cold key lives on the node, not
