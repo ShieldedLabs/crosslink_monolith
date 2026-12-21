@@ -23,9 +23,9 @@
 # It checks that every decision each node logs, and every PoW block from activation to the tip,
 # carries a quorum of hybrid signatures; that node 3 co-signs with the new key only once a decided
 # BFT block carries the certificate's block, never before; that each peer strips none of node 3's
-# co-signatures and refuses no vote or proposal for lacking one, and verifies some if node 3 made
-# any; that node 3 signs as the new version from the first roster whose snapshot holds its
-# certificate; and that after the switch each node decides 10 heights at no worse than twice its
+# co-signatures and refuses no vote or proposal for lacking one, and verifies some if its own
+# engine decided a height at which node 3 co-signed; that node 3 signs as the new version from the
+# first roster whose snapshot holds its certificate; and that after the switch each node decides 10 heights at no worse than twice its
 # own time a height before the rotation, each peer verifying node 3's votes under the new key at
 # every height it decides but as many as its worst other voter missed there, plus one.
 #
@@ -305,15 +305,30 @@ check_pq() {
   # strips any it cannot check, and none should be left to strip, nor any vote or proposal refused
   # for lacking one. Node ROTATE co-signs only at heights it votes at between its newest key
   # moving and its roster naming that key, and there may be none: then there is nothing to verify.
+  # Those heights are few, and a peer that lags through all of them decides each from a fetched
+  # decision rather than its own engine, logs no bft.pq_stats line for it, and may verify none of
+  # its votes; so only a peer whose engine decided one of them must have verified a co-signature.
   made=$(pq_lines $ROTATE | tail -1 | field cosignatures); made=${made:-0}
-  verified=0; stripped=0
+  # The heights at whose decision node ROTATE's count of co-signatures made grew.
+  COSIGNED=$(pq_lines $ROTATE | awk '
+    function num(key) { return match($0, " " key "=[0-9]+") ? substr($0, RSTART + length(key) + 2, RLENGTH - length(key) - 2) + 0 : -1 }
+    { c = num("cosignatures"); if (c > prev) printf "%d ", num("height"); if (c >= 0) prev = c }'); COSIGNED=${COSIGNED% }
+  [ "$made" = 0 ] || say "node$ROTATE co-signed at BFT heights ${COSIGNED:-?}"
+  verified=0; stripped=0; EXEMPT=""
   for n in $NODES; do
     [ "$n" = "$ROTATE" ] && continue
     last=$(pq_lines $n | tail -1)
     c=$(echo "$last" | field cosignatures_verified); s=$(echo "$last" | field cosignatures_stripped)
     rv=$(echo "$last" | field votes_refused); rp=$(echo "$last" | field proposals_refused)
     say "node$n: ${c:-0} co-signatures verified, ${s:-0} stripped, ${rv:-0} votes and ${rp:-0} proposals refused for lacking one"; verified=$((verified + ${c:-0})); stripped=$((stripped + ${s:-0}))
-    [ "$made" = 0 ] || [ "${c:-0}" -gt 0 ] || fail "node$n verified none of node$ROTATE's $made co-signatures with its v$ROT_V key"
+    own=""
+    for h in $COSIGNED; do pq_lines $n | grep -q " height=$h " && own+="${own:+ }$h"; done
+    if [ "$made" != 0 ] && [ -z "$own" ]; then
+      say "  node$n is exempt from verifying one: its engine decided none of BFT heights $COSIGNED (no bft.pq_stats line at them)"
+      EXEMPT+="${EXEMPT:+, }node$n"
+    fi
+    [ "$made" = 0 ] || [ -z "$own" ] || [ "${c:-0}" -gt 0 ] \
+      || fail "node$n verified none of node$ROTATE's $made co-signatures with its v$ROT_V key, though its engine decided BFT heights $own, at which node$ROTATE co-signed"
     [ "${s:-0}" = 0 ] || fail "node$n stripped ${s} of node$ROTATE's co-signatures"
     [ "${rv:-0}" = 0 ] && [ "${rp:-0}" = 0 ] || fail "node$n refused ${rv:-0} votes and ${rp:-0} proposals for lacking a co-signature"
   done
@@ -402,7 +417,7 @@ check_pq() {
     echo "  node$n: received $recv B/s, offered $sent B/s ($votes bare votes, $hellos hellos) over $span s; ${s:-0} signatures, $(( ${us:-0} / (${s:-0} > 0 ? ${s:-0} : 1) )) us each; ${ERR[$n]} ERROR lines"
   done
   [ -n "$CERT_BLOCK" ] && { set -- $CERT_BLOCK; echo "  PoW block $1: $6 B, of which certificate section $5 B ($2 hybrid signatures)"; }
-  echo "  rotation: certificate at PoW $ROT_H, node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by ${SWITCH:-?} (snapshot PoW ${SNAP_H:-?}), co-signatures made $(pq_lines $ROTATE | tail -1 | field cosignatures), verified elsewhere $verified, stripped elsewhere $stripped"
+  echo "  rotation: certificate at PoW $ROT_H, node$ROTATE co-signs from BFT height ${COSIGN_FROM:-?}, signs as v$ROT_V by ${SWITCH:-?} (snapshot PoW ${SNAP_H:-?}), co-signatures made $(pq_lines $ROTATE | tail -1 | field cosignatures), verified elsewhere $verified, stripped elsewhere $stripped${EXEMPT:+, exempt from verifying: $EXEMPT}"
   [ -n "$STALL" ] && echo "  relay stall: $STALL"
 
   # Exit 0 on PASS, 1 on FAILED, 3 on STALL: every check passed, but only after a relay stall.
