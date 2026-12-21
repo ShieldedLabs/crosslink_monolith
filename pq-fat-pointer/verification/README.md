@@ -35,7 +35,7 @@ The [pinned baseline](baseline.toml) preserves the source, measurement profile, 
 
 The [M3-08 study of uncredited copies](protocol/issued-only/README.md#copies-of-unknown-origin) proves a conditional result. If the same program can receive each input without a credited history within budget, and the full joint output distribution is unchanged for every extractor, the overall guarantee is equivalent to strict extraction. The [Lean statement](protocol/issued-only/FlatIssuedInbox.lean#L21-L48) does not establish these assumptions for production.
 
-The [M7 Metal plan](METAL.md) tracks future correspondence of Apple GPU kernels and Rust dispatch with the flat prover’s reference computations. No Metal proof is complete. Hardware execution, CPU fallback and formal evidence are separate.
+The [M7 Metal plan](METAL.md) tracks nine Apple GPU kernels. The [first pilot](metal/README.md) proves that a model of one BLAKE3 dispatch and a numeric projection of its Rust caller agree with the keyed hash reference under explicit conditions. The complete GPU path and fallback remain open. [Seven review groups](metal/README.md#audit-queue) keep these assumptions separate from the original verifier audits.
 
 The published M2 evidence pins an earlier leanVM patch stack. The newer Metal integration on `zkpsigs` changes that stack, so the historical replay rejects the development checkout. To reproduce M2, run the instructions below in a separate clean worktree at the [release commit](https://github.com/ShieldedLabs/crosslink_monolith/tree/c3c4fbdbac238bd60250e15542541b31ed23af4a/pq-fat-pointer/verification). From the repository root, run
 

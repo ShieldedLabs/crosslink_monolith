@@ -1,12 +1,19 @@
 # M7 · Apple Metal correspondence
 
-**Planned. Flat proving only. Recursion excluded.** No kernel or dispatch proof is complete. Start with the BLAKE3 path once its exact portable reference and buffer interface are fixed. The work can proceed one primitive at a time while the independent verifier remains the priority.
+**Future milestone with one pilot. Flat proving only. Recursion excluded.** The [single-dispatch study](metal/README.md) covers the arithmetic and indexing of a fixed model of `chain` and a numeric projection of two Rust call sites. The [seven review groups](metal/README.md#audit-queue) link the Lean statements to their assumptions. No complete Metal execution path has been proved.
+
+| Evidence | Status |
+| --- | --- |
+| [BLAKE3 model](metal/declarations.txt#L9-L62) | Lean checks the printed shader against the pinned file. The model gives the reference digest and unique output indices under its size and layout conditions. The mapping from fixed text to semantics awaits review. |
+| [Rust numeric arguments](metal/declarations.txt#L63-L136) | Charon and Aeneas translate a [projection](metal/launch.rs). The resulting proofs cover the arguments for one leaf batch or parent level. They assume the caller supplies the required input contents, key state, bounds and layout. |
+| [CPU comparisons](metal/replay.txt) | The digest and parameter comparisons and the recorded calls use CPU code and test doubles. They exercise neither hardware execution nor production fallback. |
+| Apple execution and fallback | Keep hardware traces and CPU control runs as empirical evidence on their measured revision. Caller coverage, FFI, completion, fallback, the other eight entry points and end-to-end correspondence remain open. |
 
 ## Intended claim
 
 For each supported input and configuration, prove that every permitted schedule of the Metal implementation returns the same live output words as the reference computation, respects the memory contract and preserves unrelated state. A CPU fallback must produce the reference result from intact inputs. An explicit error must prevent use of partial output. Account separately for progress and resource assumptions. For a deterministic prover, equality at the transcript boundary must ultimately give identical proof bytes.
 
-An entry in this plan is a proof target. Each target needs a named Lean statement, human review, a source fingerprint and a replay record before it can contribute to the implementation claim. Keep the scope of a source theorem separate from assumptions about compiled code and the execution platform.
+Each target needs a named Lean statement, human review, a source fingerprint and a replay record before it can contribute to the implementation claim. Keep the scope of a source theorem separate from assumptions about compiled code and the execution platform.
 
 ## Source inventory
 
