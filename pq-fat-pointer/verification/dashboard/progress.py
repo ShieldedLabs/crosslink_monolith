@@ -15,7 +15,12 @@ HERE = Path(__file__).resolve().parent
 V = HERE.parent
 DECISION_REV = "030984a6e4af58c0378c66618de7de673843c15e"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
+RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 PINS = {
+    "protocol/relay/README.md": "39c6d1beea1be5e59a41585619160d1bfe98eecfd367c95d5f8e9b8321f04e08",
+    "protocol/relay/source.sha256": "37a80de09269c5efa5d13144d11bf3a27c02cc9f16d0fa3fd44e474ceb66da05",
+    "protocol/relay/replay.txt": "db527d9fc29bd4c99ce9aed40400658d5b294be105c78bde7ede6870f227d109",
+    "protocol/relay/cases.txt": "e972409815d657fb16a89ebf97fa5a15f029b039875165ec8065d88abe7e3d5a",
     "protocol/FlatProtocol.lean": "28ac68fb3b0a7f4f3bc1de00050f0e2b61f933f44217c20bf30398289492e344",
     "protocol/REVIEW.md": "96a140b2ed71938ac552452b256d71d71369f0c25c83e7dc679ea5b4bc4b8ce0",
     "profiles/SUITES.md": "15d358063f3c7530fc7a0142e7c666481b375a741a968c8f7c9a8240013c1300",
@@ -155,7 +160,8 @@ def records(report: dict, data: dict) -> dict:
             "remaining": LINK.sub(r"\1", remaining),
             "sources": {"evidence": lean_links(evidence), "remaining": lean_links(remaining)},
         }
-    return {"revision": DECISION_REV, "study": STUDY_REV, "agreed": agreed,
+    return {"revision": DECISION_REV, "study": STUDY_REV, "relay": RELAY_REV,
+            "agreed": agreed,
             "protocol": rules, "notes": NOTES,
             "requirements": graph(packets, data)}
 

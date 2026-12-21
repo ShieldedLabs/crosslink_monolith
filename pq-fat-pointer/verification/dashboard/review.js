@@ -52,6 +52,7 @@ const read = async path => {
 };
 const designPath = file => host+"/blob/"+progress.revision+"/pq-fat-pointer/verification/"+file;
 const studyPath = () => host+"/tree/"+progress.study+"/pq-fat-pointer/verification/protocol/feasibility";
+const relayPath = () => host+"/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay";
 let disconnectGraph;
 let report, progress, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
 const paths = new Map();
@@ -918,11 +919,13 @@ function evidence() {
       ${link("question","SEC-04","quantum soundness")}, ${link("question","SEC-02","knowledge extraction")} and
       ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
     <h2>M3 · Compact protocol</h2>
-    <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the proposed protocol and the feasibility study from a fresh build.
-      The axiom check covered 530 protocol definitions and theorems and 41 in the study. Neither count measures end-to-end security.</p>
-    <p>${link("rules","M3-07","Honest generation")} and ${link("rules","M3-08","extraction on copies")} still need full arguments.
-      The <a href="${designPath("protocol/REVIEW.md")}">decision record</a> and
-      <a href="${studyPath()}">feasibility study</a> link to Lean source, statements and reproducible checks.</p>
+    <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the
+      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and two supporting studies from fresh builds.
+      The axiom checks covered 530 protocol declarations, 41 in the <a href="${studyPath()}">feasibility study</a>
+      and 302 in the <a href="${relayPath()}">relay study</a>.</p>
+    <p>${link("rules","M3-07","Honest generation")} still needs a proof that every honest nonce search succeeds.
+      ${link("rules","M3-08","Strict extraction")} still needs an argument for certificates that were already public.
+      The studies leave both security questions open.</p>
     <h2>M2 · Official kernel replay</h2>${tagValues(table)}
     <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
     <p>Past modules remain visible for context. Historical and recursive results are excluded from flat coverage. A declaration count cannot measure security.</p>
@@ -1094,7 +1097,7 @@ async function copy(event) {
 }
 async function start() {
   [report,progress] = await Promise.all([payload("register"),payload("progress")]);
-  if (![progress.revision,progress.study].every(s=>/^[0-9a-f]{40}$/.test(s))
+  if (![progress.revision,progress.study,progress.relay].every(s=>/^[0-9a-f]{40}$/.test(s))
       || Object.keys(progress.requirements).length!==Object.keys(report.packets).length
       || Object.keys(report.packets).some(k=>!Array.isArray(progress.requirements[k])))
     throw Error("Incomplete dependency record.");

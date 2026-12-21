@@ -102,13 +102,12 @@ function dependencyMap(key, mode) {
           <a href="#rules/M3-07"><b>M3-07 · Completeness</b><span>Can the honest prover always produce a certificate?</span></a>
           <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>What must the extractor recover when a relay forwards a proof?</span></a>
         </div>
-        <p><a href="${studyPath()}">Read the Lean feasibility study</a></p>
+        <p><a href="${studyPath()}">Feasibility study</a> · <a href="${relayPath()}">Relay study</a></p>
         <p class="muted">The proposed protocol awaits adoption. Recursion is excluded.</p>`;
     }
     const id = selected, r = rules[id];
     const row = (title,links)=>h`<div class="link-row"><b>${title}</b><div>
       ${links.length ? links.map(x=>h`<a class="node-link" href="${route("rules",x)}" data-jump="${x}" title="${label(x)}">${x}</a>`) : "None"}</div></div>`;
-    const study = id==="M3-07" || id==="M3-08";
     const related = Object.keys(progress.protocol).filter(k=>progress.protocol[k].related.includes(id));
     return h`<div class="inspection" data-selection="${id}">
       <p class="overline">${id}</p><h2>${r.title}</h2>
@@ -121,10 +120,22 @@ function dependencyMap(key, mode) {
         ${related.length>0 && h`<p>Related requirements · ${joinWords(related.map(x=>link("rules",x)))}</p>`}` :
         h`<p class="rule-decision">${r.decision}</p>
         <h3>Evidence</h3><p>${references(r,"evidence")}</p>
-        ${study && h`<p>${id==="M3-07"
-          ? "Lean also proves direct sampling always returns the requested indices. The proposed size formula peaks at 591,140 bytes."
-          : "Lean proves what strict extraction implies for a forwarding program. A concrete extractor remains open."}
-          <a href="${studyPath()}">Feasibility study</a></p>`}
+        ${id==="M3-07" && h`<p>Keep 17-bit grinding. Lean identifies when the search fails.
+          The direct sampling prototype is deferred. <a href="${studyPath()}">Feasibility study</a></p>`}
+        ${id==="M3-08" && h`<h3>When Bob forwards Alice’s proof</h3>
+          <p>The security argument needs a program called an extractor. It must produce a valid roster and
+            a valid signature for each selected signer.</p>
+          <p><strong>Visible proving request.</strong> If the extractor can see Alice’s signed batch, Lean shows it can
+            check and save it for exact copies. We must account for that work and storage.</p>
+          <p><strong>Only public bytes.</strong> If the extractor starts with just the statement and proof,
+            it can read the roster. How to recover valid signatures remains open.</p>
+          <details class="relay-test"><summary>What the 1,024-signer test showed</summary>
+            <p>Lean read the roster from the proposed proof and used separately supplied signatures to reproduce
+              the signed batch byte for byte on two full votes. Bob and the verifier need no signatures.</p>
+            <p>Lean and Rust also agreed on 152 checks across eight examples, including changed bytes,
+              missing records and repeated copies.</p>
+          </details>
+          <p><a href="${relayPath()}">Read the relay study and Lean statements</a></p>`}
         <h3>Still to prove</h3><p>${references(r,"remaining")}</p>
         <p><a href="${designPath("protocol/REVIEW.md")+"#L"+r.line}">Full decision record ↗</a></p>
         <p>Related questions · ${joinWords(r.related.map(x=>link("question",x)))}</p>`}

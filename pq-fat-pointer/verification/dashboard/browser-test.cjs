@@ -134,6 +134,21 @@ const server = http.createServer((req,res) => {
             assert.ok(text.includes(value),"missing "+id+" review evidence");
           assert.ok((await page.locator('.inspection a[href*="protocol/REVIEW.md"]').getAttribute("href"))
               .endsWith("REVIEW.md#L"+entry.line));
+          if (id==="M3-07") {
+            assert.ok(text.includes("Keep 17-bit grinding"));
+            assert.ok(text.includes("prototype is deferred"));
+          }
+          if (id==="M3-08") {
+            for (const phrase of ["a program called an extractor","Visible proving request","Only public bytes","remains open"])
+              assert.ok(text.includes(phrase));
+            assert.equal(await page.locator('.inspection a[href$="protocol/relay"]').getAttribute("href"),
+              "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay");
+            const example=page.locator(".relay-test");
+            await example.locator("summary").click();
+            assert.match(await example.innerText(),/separately supplied signatures/);
+            assert.match(await example.innerText(),/152 checks across eight examples/);
+            await example.locator("summary").click();
+          }
         } else {
           const q=reg.packets[id];
           assert.equal(await page.locator(".inspection code").textContent(),q.roots[0]);
@@ -504,6 +519,7 @@ const server = http.createServer((req,res) => {
         ["#overview",".map","overview"],
         ["#rules",".protocol-map","requirements"],
         ["#rules/M3-07",".inspection","sampling"],
+        ["#rules/M3-08",".inspection","relay"],
         ["#rules/lean",".lean-map","dependency"],
         ["#rules/SEC-02/direct",".inspection","direct"],
         ["#decision",".decisions","decision"],

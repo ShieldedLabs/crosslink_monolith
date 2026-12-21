@@ -100,6 +100,17 @@ class DesignRecord(unittest.TestCase):
             self.assertTrue(r["decision"] and r["evidence"] and r["remaining"])
             self.assertTrue(r["sources"]["evidence"])
 
+    def test_relay_evidence_has_its_own_pinned_revision(self):
+        result = progress.records(self.report, self.data)
+        self.assertRegex(result["relay"], r"^[0-9a-f]{40}$")
+        self.assertNotIn(result["relay"], [result["study"], result["revision"]])
+        for name in ("README.md", "source.sha256", "replay.txt", "cases.txt"):
+            path = "protocol/relay/" + name
+            self.assertIn(path, progress.PINS)
+            with patch.dict(progress.PINS, {path: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    progress.records(self.report, self.data)
+
     def test_changed_decision_fails_closed(self):
         with patch.dict(progress.PINS, {"protocol/REVIEW.md": "0" * 64}):
             with self.assertRaisesRegex(ValueError, "pinned"):
