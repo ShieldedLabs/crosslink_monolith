@@ -54,6 +54,15 @@ const designPath = file => host+"/blob/"+progress.revision+"/pq-fat-pointer/veri
 const studyPath = () => host+"/tree/"+progress.study+"/pq-fat-pointer/verification/protocol/feasibility";
 const relayPath = () => host+"/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay";
 const accessPath = () => host+"/tree/"+progress.access+"/pq-fat-pointer/verification/protocol/public-access";
+const issuedPath = () => host+"/tree/"+progress.revision+"/pq-fat-pointer/verification/protocol/issued-only";
+function issuedNote(id) {
+  const update=progress.issued.updates[id];
+  if (!update) return "";
+  const [message,path]=update;
+  return h`<div class="issued-note"><strong>M3-08 · Current rule</strong>${message}<br>
+    <a href="${host}/blob/${progress.revision}/pq-fat-pointer/${path}">Updated Lean statement</a> ·
+    ${link("issued",id,"Read in this browser")} · ${link("rules","M3-08","Try a copy")}</div>`;
+}
 const issuancePath = () => host+"/tree/"+progress.issuance+"/pq-fat-pointer/verification/protocol/issuance";
 let disconnectGraph;
 let report, progress, items, names, byName, chunks, indexReady, position, edges, separation, decisions, pairs;
@@ -219,7 +228,7 @@ function overview() {
     <div class="map">
       <div class="map-title">Which claims hold?</div>
       ${[
-        ["SEC-02","Compact proof","Knowledge of all required signatures"],
+        ["SEC-02","Compact proof","Signature knowledge and forwarded proofs"],
         ["IMP-04","Production verifier","Agreement on acceptance and rejection"],
         ["HASH-04","Disclosed witness","Ordered BLAKE3 calls and vote validity"],
         ["IMP-01","Roster admission","Independent Lean and extracted Rust"]
@@ -246,19 +255,68 @@ function overview() {
   <div class="section-heading"><div><p class="overline">Check the record</p><h2>Explore the evidence</h2></div></div>
   <div class="resources"><a href="#declarations"><b>Lean declarations</b><span>Search ${format(report.summary.distinct)} names, including internal helpers and historical modules.</span></a>
     <a href="#evidence"><b>Kernel replay and tests</b><span>Inspect the exact scope, dependencies, fixtures and remaining assumptions.</span></a>
-    <a href="manual/"><b>Technical manual</b><span>Follow the byte layout, signing equations, trust boundaries and review questions.</span></a></div>`;
+    <a href="manual/"><b>M2 technical manual</b><span>Read the original byte layout, signing equations and review questions.</span></a></div>`;
 }
 
 const questionsByDecision = codes=>codes.map(id=>h`<a href="${route("question",id)}">
   <b>${id}</b><span>${report.packets[id].title}</span>${state(report.packets[id])}</a>`);
 const offlineDownload = ()=>h`<a class="offline" download="blincs-review-${report.source.slice(0,10)}.zip"
-  href="review-${reviewRef||registerDigest}.zip">Download all worksheets (ZIP)</a>`;
+  href="review-${reviewRef||registerDigest}.zip">Download original M2 worksheets (ZIP)</a>`;
+
+function issuedGuide(key) {
+  const id=key || "M3-08";
+  const {guide,printedHash}=progress.issued;
+  if (!Object.hasOwn(guide,id)) throw Error("Unknown M3-08 reading group.");
+  const selected=guide[id];
+  const groups=Object.entries(guide);
+  const count=groups.reduce((sum,[,g])=>sum+g.items.length,0);
+  const directory="protocol/issued-only/";
+  const output=designPath(directory+"declarations.txt");
+  const lineRange=row=>"#L"+row.line+"-L"+(row.line+row.text.split("\n").length-1);
+  const roles={theorem:"Theorem statement",structure:"Structure",def:"Definition"};
+  return h`<section class="detail issued-guide" data-group="${id}">
+    <div class="trail">${link("rules","M3-08","M3-08")}<span>/</span>Lean review</div>
+    <h1>Forwarded certificates</h1>
+    <p>${count} statements printed by Lean for the revised extraction rule. The kernel checked
+      the proofs under their stated assumptions. A general extractor and security bounds remain open.</p>
+    <div class="issued-layout">
+      <nav class="reading-groups" aria-label="Statements by topic">
+        ${groups.map(([key,topic])=>h`<a href="${route("issued",key)}" ${key===id?h`aria-current="page"`:""}>
+          <span>${topic.title}</span><small>${topic.items.length}</small></a>`)}
+      </nav>
+      <article class="issued-topic">
+        <div class="graph-pills"><span class="qid">${id}</span>${chip("pending","Human audit pending")}</div>
+        <h2>${selected.question}</h2>
+        <p>${selected.detail}</p>
+        <p class="issued-return">${id==="M3-08"?link("rules",id,"Try a forwarded certificate"):
+           link("question",id,"Original M2 question")} ·
+           <a href="${issuedPath()}#human-review">Review instructions</a></p>
+        ${selected.items.map((row,i)=>h`<details class="printed" ${i===0?"open":""}>
+          <summary>${mono(row.name)}</summary>
+          <div><a href="${output+lineRange(row)}">Lean output · line ${row.line}</a>
+          ${codeBlock(roles[row.kind],row.text)}</div>
+        </details>`)}
+      </article>
+    </div>
+    <div class="note">
+      <h3>What this page covers</h3>
+      <p>These groups supplement the ${link("questions",null,"original M2 register")}.
+        They leave its 58 audit records unchanged. Each theorem includes its assumptions.
+        Definitions and structures state requirements. They give no security guarantee by themselves.</p>
+      <p>${link("declarations",null,"M2 Lean browser")} ·
+         <a href="${designPath(directory+"IssuedAudit.lean")}">Lean audit script</a> ·
+         <a href="${output}">All printed statements</a> ·
+         <a href="${designPath(directory+"replay.txt")}">Replay record</a></p>
+      <p>Output SHA-256 <code class="printed-digest">${printedHash}</code></p>
+    </div>
+  </section>`;
+}
 
 function decisionPage() {
   const text = advice=>advice.split("\u0060").map((s,i)=>i%2 ? mono(s) : s);
   return h`<section class="detail brief">
     ${heading("M2 · Application and security contract","Design decisions",
-      "All eight decisions were agreed on 20 December 2026. The nine protocol requirements were agreed on 21 December. Formal proofs and human audits remain separate.")}
+      "The eight decisions were agreed on 20 December 2026. On 21 December the owner agreed the nine protocol requirements and revised the rule for forwarded certificates. Formal proofs and human audits remain separate.")}
     <p><a href="${designPath("profiles/SUITES.md")}">Accepted scope</a> · ${link("rules",null,"Protocol requirements and dependencies")}</p>
     <p>The ${decisions.length} decisions below cover every open goal. Begin with the primary questions.
       Expand the supporting questions for related definitions and proofs. The list covers all ${items.length} questions once.</p>
@@ -268,6 +326,8 @@ function decisionPage() {
       ${decisions.map((d,i)=>h`<li>
         <h2>${d.question}</h2>
         <p>${chip("agreed","Agreed")} ${text(progress.agreed[i])}</p>
+        ${d.codes.includes("SEC-02") && h`<p>${link("rules","M3-08","Try a forwarded certificate")} ·
+          ${link("issued","M3-08","Read the Lean statements")} · <a href="${issuedPath()}">Revised goals on GitHub</a></p>`}
         <div>${questionsByDecision(d.codes)}
         ${d.support.length>0 && h`<details><summary>Supporting questions (${d.support.length})</summary>
           ${questionsByDecision(d.support)}</details>`}</div>
@@ -535,8 +595,9 @@ function listPage(kind) {
     heading("M2 · Review register","Review questions",
       h`Open goals appear first. The ${link("decision",null,"design decisions")} are agreed. A pending audit means a reviewer still needs to check the Lean statement and its assumptions.`,
       link("rules","lean","Dependency graph","alt-button")) :
-    heading("Declaration browser","Lean declarations",
-      "Inspect the exact statement, dependencies and source of any declaration. Historical entries are excluded from flat verification.");
+    heading("M2 · Declaration browser","Lean declarations",
+      "Search the original M2 statements, dependencies and sources. The revised rule for forwarded certificates has a separate Lean guide.",
+      link("issued","M3-08","M3-08 statements","alt-button"));
   const extra = cases ? [dropdown("scope","Check",caseGroups,model.scope),
       dropdown("result","Result",outcomes,model.result),dropdown("trace","Evidence",{
         screen:"Screen rejected", later:"Rejected later", direct:"Aeneas ran", skipped:"Aeneas omitted",
@@ -653,7 +714,7 @@ function evidenceFor(p) {
     ${p.human === "stale" && h`<p class="warning">The meaning or assumptions have changed since review.</p>`}
     <p class="subtle">A human review covers the wording and assumptions of a claim. It cannot close an open goal.</p>
     <a class="worksheet" href="worksheets/${registerDigest}/${p.id}.txt"
-       download="BLINCS-${p.id}-${report.source.slice(0,10)}.txt">Download review worksheet</a>
+       download="BLINCS-${p.id}-${report.source.slice(0,10)}.txt">Download M2 worksheet</a>
   </div>`;
 }
 function reviewHistory(p) {
@@ -684,8 +745,13 @@ async function question(id) {
         ${progress.notes[id] && h`<div class="agreed-scope"><h3>Agreed requirement</h3><p>${progress.notes[id]}</p>
           <p><a href="${designPath("profiles/SUITES.md")}">Accepted scope</a>
           ${related.length>0 && h` · ${joinWords(related.map(q=>link("rules",q)))}`}</p></div>`}
-        <p>${p.meaning}</p>
-        <div class="note"><h3>${progress.notes[id] ? "Original M2 scope and limits" : "Scope and limits"}</h3><p>${p.limit}</p></div>
+        ${issuedNote(id)}
+        ${progress.issued.updates[id] ? h`<details class="prior-scope">
+          <summary>Original M2 statement and limits</summary>
+          <p>The historical register uses the strict rule. The current M3-08 decision is shown above.</p>
+          <p>${p.meaning}</p><p>${p.limit}</p>
+        </details>` : h`<p>${p.meaning}</p>
+        <div class="note"><h3>${progress.notes[id] ? "Original M2 scope and limits" : "Scope and limits"}</h3><p>${p.limit}</p></div>`}
         ${pairedLinks(pairs.filter(pair=>pair.questions.includes(id)))}
       </div>
       ${evidenceFor(p)}
@@ -694,7 +760,7 @@ async function question(id) {
       <div><h2>What does this question depend on?</h2>
         <p>${format(p.roots.length)} named declarations · ${format(p.semanticCount-p.roots.length)} type and definition dependencies · ${format(p.evidenceCount-p.semanticCount)} proof-only dependencies</p>
       </div>${link("rules",id,"View graph","alt-button")}${link("scope",id,"Trace dependencies","button")}</div>
-    <h2>Primary Lean declaration</h2>${await statement(row)}
+    <h2>${progress.issued.updates[id] ? "Original M2 Lean declaration" : "Primary Lean declaration"}</h2>${await statement(row)}
     ${p.roots.length>1 && h`<h2>Related declarations</h2>${constants(p.roots.slice(1))}`}
     <h2>Assumptions to review</h2>${boundaries(["foundation",...p.trust])}
     <h2>Review record</h2>
@@ -922,11 +988,17 @@ function evidence() {
       ${link("question","IMP-04","production verifier correspondence")} before relying on a compact proof.</p></div>
     <h2>M3 · Compact protocol</h2>
     <p>${link("rules",null,"All nine protocol requirements")} are agreed. The official Lean kernel replayed the
-      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and four supporting studies from fresh builds.
+      <a href="${designPath("protocol/REVIEW.md")}">proposed protocol</a> and five supporting studies from fresh builds.
       The axiom checks covered 530 protocol declarations, 41 in the <a href="${studyPath()}">feasibility study</a>,
       302 in the <a href="${relayPath()}">relay study</a>, 263 in the
-      <a href="${accessPath()}">verifier replay study</a> and 513 in the
-      <a href="${issuancePath()}">proving request study</a>.</p>
+      <a href="${accessPath()}">verifier replay study</a>, 513 in the
+      <a href="${issuancePath()}">proving request study</a> and ${progress.issued.declarations} in the
+      <a href="${issuedPath()}">issuedOnly study</a>.</p>
+    <p>${link("issued","M3-08","Inspect the revised Lean statements")} or
+      ${link("rules","M3-08","try the current rule")}. Lean and Rust agreed on ${progress.issued.total} extraction decisions
+      across eight public pairs using simulated histories and acceptance flags. These tests check
+      when extraction is required. The experiment needs independent evidence of an earlier honest issuance.
+      The verifier always checks the certificate and needs no such record.</p>
     <p>Eight pairs of Rust runs produced identical public proofs whether the experiment kept a signed input
       or saw only the public result. With two earlier signed requests covering 896 signers each,
       Lean and Rust reconstructed one 1,024-signer batch. The requests shared 768 signers.
@@ -935,7 +1007,7 @@ function evidence() {
       across eight proofs. Both rejected 128 framing changes. This comparison covers the public transcript.
       Rust also checked the proof equations.</p>
     <p>${link("rules","M3-07","Honest generation")} still needs a proof that every honest nonce search succeeds.
-      ${link("rules","M3-08","Strict extraction")} still needs an argument for certificates that were already public.
+      ${link("rules","M3-08","Extraction")} remains open for new accepted pairs and copies of unknown origin.
       The studies leave both security questions open.</p>
     <h2>M2 · Official kernel replay</h2>${tagValues(table)}
     <p>The two Lean projects share one decoded predicate. Audit totals include each project’s local declarations. The searchable inventory counts each name once and also includes types, constructors, recursors and generated helpers.</p>
@@ -1020,7 +1092,7 @@ async function render() {
   disconnectGraph=undefined;
   const [type, part, context] = location.hash.slice(1).split("/");
   const kind = type || "overview";
-  const active = {question:"questions",scope:"questions",lean:"declarations",examples:"evidence",case:"evidence",compare:"evidence",decision:"questions"}[kind] || kind;
+  const active = {issued:"declarations",question:"questions",scope:"questions",lean:"declarations",examples:"evidence",case:"evidence",compare:"evidence",decision:"questions"}[kind] || kind;
   for (const a of document.querySelectorAll("#sections a")) {
     if (a.hash === "#" + active) a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
@@ -1037,6 +1109,9 @@ async function render() {
       diagram=dependencyMap(key,context);
       result=diagram.page;
       pageTitle="Dependency graph";
+    } else if (kind==="issued") {
+      result=issuedGuide(key);
+      pageTitle="M3-08 · Forwarded certificates";
     } else if (kind==="decision") {
       await getIndex();
       result=decisionPage();
@@ -1109,6 +1184,7 @@ async function copy(event) {
 async function start() {
   [report,progress] = await Promise.all([payload("register"),payload("progress")]);
   if (![progress.revision,progress.study,progress.relay,progress.access,progress.issuance].every(s=>/^[0-9a-f]{40}$/.test(s))
+      || !progress.issued?.guide || !progress.issued.printedHash || !progress.issued.cases || !progress.issued.updates || !progress.issued.declarations
       || Object.keys(progress.requirements).length!==Object.keys(report.packets).length
       || Object.keys(report.packets).some(k=>!Array.isArray(progress.requirements[k])))
     throw Error("Incomplete dependency record.");

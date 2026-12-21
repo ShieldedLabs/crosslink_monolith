@@ -14,32 +14,37 @@ from . import brief, checksums
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "030984a6e4af58c0378c66618de7de673843c15e"
+DECISION_REV = "facc18bc4cac522a6689dfea64f72f51eba23a05"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
-    "protocol/issuance/README.md": "1a468c47f1675250214ad7dcc94798f245cf0ef29e23783034f54be8963ba8bf",
+    "protocol/issued-only/README.md": "4ffa3ea135d96d04ce68089177badb239586a0b5a2de6f107c28c3eb4474182d",
+    "protocol/issued-only/source.sha256": "849da7300f05de163afcd5957463ff368c33abb4105ef0bab812f98b6c52b84a",
+    "protocol/issued-only/replay.txt": "3210a1ce477212dad3cabc859dca242b52fdff2f1f16d7aa9c4fe534b1e30199",
+    "protocol/issued-only/cases.tsv": "9784c5941d68b105ef2cc6d233bd5a1c55f5c5e325ebf3a3bd6a89c630d2f207",
+    "protocol/issued-only/declarations.txt": "40c01246127f6db9f5378ab453fe9bfdd248f0b9245c33645f8a73c1f0dd14a8",
+    "protocol/issuance/README.md": "342e40e989c3c0e9d431e0f8637217eb1948962742c085a37f4083cdaa9d1fd0",
     "protocol/issuance/source.sha256": "e46e21d1c09188571c72d73c7242213a91450a3429c98f49c66d3be6b558cde2",
     "protocol/issuance/replay.txt": "0a4da738879679df4c1219190d09b22873a8d81ae8f5c8a4feb5fff7f4248618",
     "protocol/issuance/pairs.tsv": "e28d3ca56d2e6d8ba44aae940bd5524ba3f056788ecd45f359368c0677216b42",
     "protocol/issuance/joins.tsv": "6c5f9c98572d30a4994a2ce2d92585296fde5d3684b5c8982b8efa0fed3b1436",
     "protocol/issuance/splits.sha256": "a3bc6b250bb6b4a0409b8c033ff9cd71f1a171aceb65cf8d90d2d9d1ebbcdba8",
     "protocol/issuance/declarations.txt": "ac9c315cfad9e87cf65b5aefdac24f2d91218d323bdf8c6c0b5fa9b4d5d76cab",
-    "protocol/public-access/README.md": "a6bfddf4aa0c9a62aa5aca63e2802b643cd333c7f697b5e008ddf49536a3f152",
+    "protocol/public-access/README.md": "19a5586966619b5ba42e62668173c9cf8bc1869919aaee95328d7939352980d0",
     "protocol/public-access/source.sha256": "a82b856babc338b9a1b717676c27f100c64d40811dd97594306b3054fb8a2491",
     "protocol/public-access/replay.txt": "2cc92802831a93bb37340f09b44c4435b280df4af5a48545c6875cbf45ea95d6",
     "protocol/public-access/events.tsv": "7f0ccf5794e8f979371c5217689530cb425421490255f020dcee17d3c618792a",
     "protocol/public-access/declarations.txt": "c55e27de3712c3bc467366fd56aa060dee0f7b15fb425cc42a8f83976b856ebd",
-    "protocol/relay/README.md": "39c6d1beea1be5e59a41585619160d1bfe98eecfd367c95d5f8e9b8321f04e08",
+    "protocol/relay/README.md": "8986e4bdcbdc7dbc438d086d7b7f7428215b9f2e177b8caa1127cee971edf5ac",
     "protocol/relay/source.sha256": "37a80de09269c5efa5d13144d11bf3a27c02cc9f16d0fa3fd44e474ceb66da05",
     "protocol/relay/replay.txt": "db527d9fc29bd4c99ce9aed40400658d5b294be105c78bde7ede6870f227d109",
     "protocol/relay/cases.txt": "e972409815d657fb16a89ebf97fa5a15f029b039875165ec8065d88abe7e3d5a",
     "protocol/FlatProtocol.lean": "28ac68fb3b0a7f4f3bc1de00050f0e2b61f933f44217c20bf30398289492e344",
-    "protocol/REVIEW.md": "96a140b2ed71938ac552452b256d71d71369f0c25c83e7dc679ea5b4bc4b8ce0",
-    "profiles/SUITES.md": "15d358063f3c7530fc7a0142e7c666481b375a741a968c8f7c9a8240013c1300",
-    "protocol/feasibility/README.md": "a43cd8f0aa9b0cd5c332e5c71dcd0956eff40deeabcdf9c2365fa9633b24e5f3",
+    "protocol/REVIEW.md": "b10d931d0b16781b140c77c611ae0f16eaec6ca306fe0120226146b4f01092a3",
+    "profiles/SUITES.md": "f0ec838001a90e30fa4b88bdb17965bb6a6f9a91a67646d6c5372461189bab56",
+    "protocol/feasibility/README.md": "ad4f9bc28f72886507b93713db80b7a40d81c67cacd46a82fdb5e1a15ebf9fc9",
     "protocol/feasibility/source.sha256": "0a2de735ad90ec280f44a2f61c32bc37e26002742d187828d00584aa01fd4880",
 }
 # These are *review* prerequisites. The second graph comes directly from Lean.
@@ -51,7 +56,9 @@ ORDER = [
     ("Constraints", [3], ["APP-04", "HASH-06", "HASH-07", "SEC-09"]),
     ("Commitment checks", [4, 5], ["SEC-03", "SEC-04", "SEC-05"]),
     ("Completeness", [4, 5, 6], ["SEC-01", "THR-08"]),
-    ("Soundness and extraction", [2, 5, 6], ["SEC-02", "SEC-03", "SEC-04", "THR-10", "TRUST-02"]),
+    ("Soundness and extraction", [2, 5, 6],
+     ["SEC-02", "SEC-03", "SEC-04", "THR-03", "THR-05", "THR-07", "THR-10", "THR-11",
+      "THR-12", "THR-13", "TRUST-02"]),
     ("Verifier agreement", [1, 4, 6], ["IMP-04", "THR-05", "TRUST-01"]),
 ]
 
@@ -59,7 +66,7 @@ ORDER = [
 # keyed by a primary question so a reordered brief cannot change the decision.
 CLARIFICATIONS = {
     "SEC-07": "The aggregator may choose the bitmap, including after receiving more signatures. Verify exactly that subset. Count each in-range position once. The proof must cover the actual choice.",
-    "SEC-02": "Keep strict extraction even when a relay forwards a certificate unchanged. The verifier and the relay need no original signatures. The extraction argument remains open.",
+    "SEC-02": "M3-08 now uses issuedOnly. An exact earlier honest issuance under the same configuration needs no new extraction. Require a full opening on every other accepted pair. Relays and verifiers need no signatures or issuance log.",
     "SEC-08": "Allow signing requests until submission. Check each selected signature against the exact vote and its own full verification key. Signing logs, key usage policies and signer intent belong to external analysis.",
     "SEC-01": "Require perfect completeness, including successful generation. Cover soundness, knowledge and statement binding for both classical and quantum adversaries over the system’s lifetime. The chain supplies the authoritative roster. Compromise and finality are outside proof verification.",
 }
@@ -68,7 +75,7 @@ CLARIFICATIONS = {
 # decisions recorded in profiles/SUITES.md, independently of formal status.
 NOTES = {
     "SEC-01": "Perfect completeness. Every valid input must produce an accepted certificate. The finite nonce search still needs a guarantee.",
-    "SEC-02": "Require extraction of a valid roster and all selected signatures, including for copied certificates. A receiver needs only the public inputs and certificate.",
+    "SEC-02": "Require a valid roster and all selected signatures for any accepted pair outside the independently established history. Match both the statement and proof byte for byte under the same configuration. A public copy of unknown origin still requires extraction.",
     "SEC-03": "Account for classical programs, their prior information, queries and repeated attempts across the system’s lifetime.",
     "SEC-04": "Cover quantum adversaries separately. They can evaluate public hashes in superposition. Proof submissions and real signing requests remain classical.",
     "SEC-05": "Bind one proof to the exact public statement, including the signer bitmap. The caller fixes the permitted configuration.",
@@ -129,7 +136,7 @@ def lean_links(text: str) -> list[list[str]]:
     links = []
     for label, target in LINK.findall(text):
         name, _, lines = target.partition("#")
-        if not re.fullmatch(r"(?:\.\./\.\./formal/)?[A-Za-z0-9]+\.lean", name):
+        if not re.fullmatch(r"(?:\.\./\.\./formal/|issued-only/)?[A-Za-z0-9]+\.lean", name):
             raise ValueError("Expected local Lean reference " + name)
         path = (V / "protocol" / name).resolve()
         n = len(path.read_text().splitlines())
@@ -154,6 +161,163 @@ def coverage(path: Path) -> dict[str, int]:
             or sizes["a"] * 8 != n * 7 or sizes["a"] + sizes["b"] - sizes["overlap"] != n):
         raise ValueError("Inconsistent coverage example")
     return sizes
+
+
+# Current M3 implications beside the immutable M2 declaration packets.
+# Each link is checked just like the entries in the main design record.
+UPDATES = {
+    "SEC-02": ("The experiment must establish the earlier honest call independently of submission.",
+               "FlatPrior.lean#L83-L152"),
+    "THR-03": ("Prior copies carry separate risks for an incorrect roster or missing vote action.",
+               "FlatIssuedRecord.lean#L43-L128"),
+    "THR-05": ("Under total correspondence, both verifiers inherit the revised extraction duty. "
+               "Neither verifier receives a history.", "FlatIssuedExecution.lean#L44-L101"),
+    "THR-07": ("Charging an earlier pair once requires a bound covering every use of it.",
+               "FlatIssuedLifetime.lean#L71-L119"),
+    "THR-10": ("This theorem assumes the original strict goal. The current rule exempts only an "
+               "independently established earlier honest issuance of the exact pair.",
+               "FlatIssuedExample.lean#L105-L155"),
+    "THR-11": ("Fresh submissions require an opening. An earlier pair needs evidence about "
+               "the original call and its signing history.", "FlatIssuedAuthority.lean#L85-L144"),
+    "THR-12": ("Both observations now include the risks from prior issuances.",
+               "FlatIssuedTransfer.lean#L72-L101"),
+    "THR-13": ("Any exemption used by a simulation must already be justified in the actual history.",
+               "FlatIssuedTransfer.lean#L20-L70"),
+}
+
+
+# Group the complete output of the current Lean review script. Each heading
+# below is a reading aid. It does not create or approve an M2 audit packet.
+READING = {
+    "M3-08": ("Current goal", "Which obligations change when someone forwards a certificate?",
+              "Only the duty to supply a new witness changes. Perfect completeness, truth of the "
+              "statement and binding still cover every certificate in both adversary models.",
+              "Secure ProtocolGoals CandidateGoals Profile candidate_iff of_strict v4_truth "
+              "duty failure_iff without_opening exact_bytes empty_history"),
+    "SEC-02": ("Earlier issuance", "What establishes that an honest prover issued this exact pair?",
+               "The experiment fixes the earlier calls before submission. Each credited statement and "
+               "proof must come from a successful call with its own valid input.",
+               "Setup.Faithful Setup.origin Setup Setup.first Setup.original Setup.calls Setup.required "
+               "listed_iff receipt_iff unchanged no_credit"),
+    "THR-10": ("Copies", "Can identical bytes have different histories?",
+               "An honest call, a private call and an inbox copy can all give Bob the same bytes. "
+               "Inspect which of these histories the experiment can independently establish.",
+               "Example.rule Example.public_same Example.draw Example.faithful "
+               "redaction rejected match_iff decision prefix_iff"),
+    "THR-03": ("Prior risks", "Who accounts for the roster and signatures on an earlier issuance?",
+               "Check the original input against the authoritative roster and the earlier signing "
+               "record. Crediting the pair leaves both obligations in place.",
+               "Setup.account Setup.Used Setup.used Setup.EarlierRoster Setup.EarlierSignature "
+               "Setup.preserve Errors"),
+    "THR-11": ("Submission", "What does acceptance tell the caller about this vote?",
+               "Trace the conditions for recovering an opening on the actual accepted submission. "
+               "Check the separate assumptions needed to infer which keys signed.",
+               "events frequent Authorisation Authorisation.knowledge Authorisation.secure "
+               "Authorisation.fresh Authorisation.unattested"),
+    "THR-07": ("Repeated use", "What happens when an earlier proof is forwarded many times?",
+               "A bound charged once for a prior pair must cover every use of it. Each other "
+               "submission carries a separate charge, even when submissions are correlated.",
+               "lifetime composed Unexplained"),
+    "THR-12": ("Two votes", "What follows from two separately accepted votes?",
+               "Both votes need the same authoritative roster and a joint bound on compromised keys. "
+               "This statement concerns two observations of flat proofs.",
+               "pair"),
+    "THR-13": ("Simulation", "Can a simulation credit a pair absent from the actual history?",
+               "Check the direction of history inclusion. A simulated exemption must already be "
+               "justified in the experiment that the result will cover.",
+               "Preserves transfer"),
+    "THR-05": ("Verifier agreement", "Do the Lean and Rust verifiers have the same obligations?",
+               "Both implementations must agree with the specified verifier on all inputs. "
+               "That premise remains open. Neither verifier takes an issuance log.",
+               "same_goals MachineGoals goals_iff missing_iff machine_duty"),
+}
+
+
+def issued_statements(study: Path) -> dict:
+    """Pair each official print/check with its exact text in the pinned output."""
+    script = (study / "IssuedAudit.lean").read_text()
+    commands = re.findall(r"^#(print|check) FlatIssued[.]([.\w]+)$", script, re.M)
+    report = (study / "declarations.txt").read_text()
+    headers = list(re.finditer(r"^(?:(structure|def) )?FlatIssued[.]([.\w]+)(?=\s)", report, re.M))
+    if commands != [("print" if h[1] else "check", h[2]) for h in headers]:
+        raise ValueError("Lean review script and printed statements differ")
+    index = {}
+    for i, start in enumerate(headers):
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(report)
+        name = start[2]
+        if name in index:
+            raise ValueError("Duplicate Lean review statement")
+        line = 1 + report.count("\n", 0, start.start())
+        text = report[start.start():end].removesuffix("\n")
+        index[name] = {"name": name, "kind": start[1] or "theorem", "line": line, "text": text}
+    order = [key for _, _, _, names in READING.values() for key in names.split()]
+    if len(order) != len(index) or set(order) != index.keys() or READING.keys() != UPDATES.keys() | {"M3-08"}:
+        raise ValueError("Check the coverage of the M3-08 statement guide")
+    return {code: {"title": title, "question": question, "detail": detail,
+                   "items": [index[key] for key in names.split()]}
+            for code, (title, question, detail, names) in READING.items()}
+
+
+def issued_cases(path: Path) -> dict:
+    """Read the independently compared decisions. Never infer a verdict from a label."""
+    fixtures = {"s1", "s2", "s8", "s32", "s256", "sparse", "h10", "h11"}
+    earlier = {"exact", "duplicate", "earlier", "miss-then-hit"}
+    rejected = {"rejected-exact", "rejected-absent"}
+    fresh = {"absent", "import", "private", "submission", "failed", "future", "version",
+             "profile", "suite", "parameters", "vote", "seats", "bitmap", "root",
+             "short-statement", "long-statement", "proof-first", "proof-middle", "proof-last",
+             "short-proof", "long-proof", "split-across-records"}
+    per_fixture = {name: {} for name in fixtures}
+    with path.open() as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        if reader.fieldnames != ["fixture", "case", "duty"]:
+            raise ValueError("Unexpected extraction table")
+        for row in reader:
+            name, case, duty = row["fixture"], row["case"], row["duty"]
+            if (None in row or name not in fixtures or case in per_fixture[name]
+                    or case not in earlier | rejected | fresh):
+                raise ValueError("Unknown or duplicate extraction case")
+            per_fixture[name][case] = duty
+    for results in per_fixture.values():
+        for group, duty in [(earlier, "prior"), (rejected, "reject"), (fresh, "extract")]:
+            if {k for k, v in results.items() if v == duty} != group:
+                raise ValueError("Missing or inconsistent extraction decision")
+    return {"total": sum(len(r) for r in per_fixture.values()), "cases": per_fixture["h10"]}
+
+
+def issued_review(root: Path) -> dict:
+    """Verify all statement sources and the public routing table before rendering."""
+    study = root / "protocol/issued-only"
+    manifest = (study / "source.sha256").read_text().splitlines()
+    seen = set()
+    for line in manifest:
+        match = re.fullmatch(r"([a-f0-9]{64})  ([A-Za-z0-9_-]+[.][A-Za-z0-9]+)", line)
+        if not match or match[2] in seen:
+            raise ValueError("Invalid issuedOnly source list")
+        path = study / match[2]
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != match[1]:
+            raise ValueError("Check issuedOnly source " + match[2])
+        seen.add(match[2])
+    modules = {f.stem for f in study.glob("Flat*.lean")}
+    counts = {}
+    for line in (study / "declarations.txt").read_text().splitlines():
+        head = re.fullmatch(r"(Flat[A-Za-z]+) checked ([1-9][0-9]*) declarations", line)
+        if head and head[1] in modules:
+            if head[1] in counts:
+                raise ValueError("Duplicate issuedOnly module")
+            counts[head[1]] = int(head[2])
+    if (not modules or counts.keys() != modules
+            or not {name + ".lean" for name in modules} <= seen):
+        raise ValueError("Unaccounted issuedOnly module")
+    result = issued_cases(study / "cases.tsv")
+    result["declarations"] = sum(counts.values())
+    result["guide"] = issued_statements(study)
+    result["printedHash"] = PINS["protocol/issued-only/declarations.txt"]
+    result["updates"] = {
+        code: [note, lean_links(f"[source](issued-only/{path})")[0][1]]
+        for code, (note, path) in UPDATES.items()
+    }
+    return result
 
 
 def records(report: dict, data: dict) -> dict:
@@ -190,7 +354,11 @@ def records(report: dict, data: dict) -> dict:
             "remaining": LINK.sub(r"\1", remaining),
             "sources": {"evidence": lean_links(evidence), "remaining": lean_links(remaining)},
         }
-    return {"revision": DECISION_REV, "study": STUDY_REV, "relay": RELAY_REV,
+    issued = issued_review(V)
+    if ("issuedOnly" not in rules["M3-08"]["decision"] or "issuedOnly" not in suites
+            or not UPDATES.keys() <= packets.keys()):
+        raise ValueError("Check the M3-08 update")
+    return {"revision": DECISION_REV, "issued": issued, "study": STUDY_REV, "relay": RELAY_REV,
             "access": ACCESS_REV, "issuance": ISSUANCE_REV,
             "coverage": coverage(V / "protocol/issuance/joins.tsv"), "agreed": agreed,
             "protocol": rules, "notes": NOTES,

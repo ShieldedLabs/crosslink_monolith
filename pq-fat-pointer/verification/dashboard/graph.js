@@ -83,11 +83,56 @@ function dependencyMap(key, mode) {
     return [...parts,text];
   }
 
+  // Keep the submitted fixture fixed. The alternatives concern the earlier
+  // history, except for the explicit test of a negative verifier result.
+  const samples = [
+    ["exact","Exact honest issuance","The experiment recorded this exact statement and proof before submission."],
+    ["import","Only an inbox copy","A public copy alone gives no evidence of who produced it."],
+    ["private","Private call only","The same bytes can be made privately. This experiment has no independent record of that issuance."],
+    ["future","Issued later","The experiment must fix its history before this submission."],
+    ["failed","Failed generation","A request that produced no certificate cannot excuse a copy."],
+    ["proof-last","Different proof","The statement matches, but a single changed proof byte breaks the match."],
+    ["vote","Different vote","The vote belongs to the exact statement that was signed."],
+    ["bitmap","Different bitmap","The bitmap fixes which signatures the proof covers."],
+    ["seats","Different roster size","The roster length belongs to the public statement."],
+    ["root","Different roster root","The statement commits to a particular ordered roster."],
+    ["profile","Different profile","The system and complete caller configuration must match."],
+    ["split-across-records","Two partial matches","The two byte strings must match together in a single earlier record."],
+    ["rejected-exact","Forced rejection","This test supplies a rejection. Even an exact earlier issuance cannot override it."],
+  ];
+
+  function replayExample() {
+    return h`<div class="duty-test">
+      <h3>When Bob forwards Alice’s proof</h3>
+      <p>Assume the verifier accepted Bob’s proof. Vary the earlier record, or try a rejection in the last test.</p>
+      <label for="duty-case">What does the experiment know?</label>
+      <select id="duty-case">${samples.map(([id,name])=>h`<option value="${id}">${name}</option>`)}</select>
+      <output for="duty-case" aria-live="polite" aria-atomic="true"></output>
+      <p class="duty-source"><a href="${designPath("protocol/issued-only/cases.tsv")}">${progress.issued.total} Lean and Rust test cases</a></p>
+    </div>`;
+  }
+
+  function enableReplay(detail) {
+    const select=detail.querySelector("#duty-case");
+    if (!select) return;
+    const output=detail.querySelector(".duty-test output");
+    const labels={prior:"No new extraction",extract:"Full extraction required",reject:"Certificate rejected"};
+    function update() {
+      const [key,,explanation]=samples[select.selectedIndex];
+      const answer=progress.issued.cases[key];
+      if (!Object.hasOwn(labels,answer)) throw Error("Missing M3-08 test result.");
+      output.dataset.duty=answer;
+      put(output,h`<strong>${labels[answer]}</strong> ${explanation}`);
+    }
+    select.addEventListener("change",update);
+    update();
+  }
+
   function coverageExample() {
     const {a,b,overlap,union} = progress.coverage;
     return h`<details class="issuance-test">
       <summary>Can two earlier requests cover all ${format(union)} signers?</summary>
-      <p>The vote and the ordered list of keys and stakes match exactly.
+      <p>For a new proof, an extractor may have access to earlier signed batches. Here the vote and ordered roster match exactly.
         A and B share ${format(overlap)} signers. The target selects everyone.</p>
       <fieldset>
         <legend>Which signed inputs did the experiment see?</legend>
@@ -147,10 +192,10 @@ function dependencyMap(key, mode) {
         <h3>Two questions before implementation</h3>
         <div class="gate-list">
           <a href="#rules/M3-07"><b>M3-07 · Completeness</b><span>Can the honest prover always produce a certificate?</span></a>
-          <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>What must the extractor recover when a relay forwards a proof?</span></a>
+          <a href="#rules/M3-08"><b>M3-08 · Extraction</b><span>Which forwarded certificates need a new opening?</span></a>
         </div>
         <p><a href="${studyPath()}">Feasibility study</a> · <a href="${relayPath()}">Relay study</a> ·
-          <a href="${accessPath()}">Verifier replay</a> · <a href="${issuancePath()}">Proving requests</a></p>
+          <a href="${accessPath()}">Verifier replay</a> · <a href="${issuancePath()}">Proving requests</a> · <a href="${issuedPath()}">Current rule</a></p>
         <p class="muted">The proposed protocol awaits adoption. Recursion is excluded.</p>`;
     }
     const id = selected, r = rules[id];
@@ -163,22 +208,22 @@ function dependencyMap(key, mode) {
           chip(r.human,"Audit · "+states[r.human])] :
         [chip("agreed","Agreed"),chip("open","Proof work open"),chip("pending","Audit pending")]}</div>
       ${lean ? h`<p>${progress.notes[id] || r.question}</p>
+        ${issuedNote(id)}
         <p>Primary declaration · ${declLink(r.roots[0])}</p>
         <p>${link("question",id,"Open "+id,"button")} ${link("scope",id,"Trace dependencies","alt-button")}</p>
         ${related.length>0 && h`<p>Related requirements · ${joinWords(related.map(x=>link("rules",x)))}</p>`}` :
         h`<p class="rule-decision">${r.decision}</p>
+        ${id==="M3-08" && h`${replayExample()}
+          <p>Bob and the verifier need no signatures or issuance log. In the security argument,
+            a program called an extractor must supply a valid roster and every selected signature
+            when the exception does not apply. This is a requirement on the security argument.
+            It does not promise that Bob can recover the signatures from the proof.</p>`}
         <h3>Evidence</h3><p>${references(r,"evidence")}</p>
         ${id==="M3-07" && h`<p>Keep 17-bit grinding. Lean identifies when the search fails.
           The direct sampling prototype is deferred. <a href="${studyPath()}">Feasibility study</a></p>`}
-        ${id==="M3-08" && h`<h3>When Bob forwards Alice’s proof</h3>
-          <p>The security argument needs a program called an extractor. It must produce a valid roster and
-            a valid signature for each selected signer.</p>
-          <p><strong>Visible proving request.</strong> If the experiment runs the service Alice uses, it can
-            check and save her signed input. It can reuse that batch for the same statement or combine
-            earlier batches that cover every selected key. Checking and storage count toward its budget.</p>
-          <p><strong>Only public bytes.</strong> Alice can make the identical proof privately. If the
-            experiment starts when Bob forwards it, this recorder has no signed input. A general way
-            to produce the signatures remains open. Bob and the verifier need no signatures.</p>
+        ${id==="M3-08" && h`<p>${link("issued","M3-08","Read the Lean statements")} · <a href="${issuedPath()}">Assumptions</a></p>
+          <p>The experiment must account for roster and signing risks on the original issuance.
+            A general extractor for new proofs and copies of unknown origin remains open.</p>
           ${coverageExample()}
           <details class="view-test"><summary>Would a verifier log help?</summary>
             <p>A log can save computation. Lean proves that one read of the public bytes is enough to
@@ -268,6 +313,7 @@ function dependencyMap(key, mode) {
       nodes = new Map([...canvas.querySelectorAll(".rule-node")].map(b=>[b.dataset.id,b]));
       layout = rows.map(row=>row.map(id=>nodes.get(id)));
       put(detail,inspector());
+      enableReplay(detail);
       enableCoverage(detail);
       connect();
       const target = nodes.get(selected);

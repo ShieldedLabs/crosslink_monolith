@@ -139,10 +139,32 @@ const server = http.createServer((req,res) => {
             assert.ok(text.includes("prototype is deferred"));
           }
           if (id==="M3-08") {
-            for (const phrase of ["a program called an extractor","Visible proving request","Only public bytes","remains open"])
+            for (const phrase of ["a program called an extractor","no signatures or issuance log","remains open"])
               assert.ok(text.includes(phrase));
             assert.equal(await page.locator('.inspection a[href$="protocol/relay"]').getAttribute("href"),
               "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.relay+"/pq-fat-pointer/verification/protocol/relay");
+            const demo=page.locator(".duty-test");
+            const sample=demo.locator("#duty-case");
+            const answer=demo.locator("output");
+            assert.equal(await sample.inputValue(),"exact");
+            assert.equal(await answer.getAttribute("data-duty"),"prior");
+            assert.equal(await answer.getAttribute("aria-live"),"polite");
+            assert.equal(await demo.locator("a").getAttribute("href"),
+              "https://github.com/ShieldedLabs/crosslink_monolith/blob/"+progress.revision+
+              "/pq-fat-pointer/verification/protocol/issued-only/cases.tsv");
+            const choices=["exact","import","private","future","failed","proof-last","vote","bitmap",
+                           "seats","root","profile","split-across-records","rejected-exact"];
+            assert.deepEqual(await sample.locator("option").evaluateAll(xs=>xs.map(x=>x.value)),choices);
+            const labels={prior:"No new extraction",extract:"Full extraction required",reject:"Certificate rejected"};
+            for (const key of choices) {
+              await sample.selectOption(key);
+              const duty=key==="exact"?"prior":key==="rejected-exact"?"reject":"extract";
+              assert.equal(progress.issued.cases[key],duty);
+              assert.equal(await answer.getAttribute("data-duty"),duty);
+              assert.equal(await answer.locator("strong").textContent(),labels[duty]);
+              await width("M3-08 "+key);
+            }
+            await sample.selectOption("exact");
             const exampleInputs=page.locator(".issuance-test");
             await exampleInputs.locator("summary").click();
             const sourceA=exampleInputs.locator("#receipt-a");
@@ -189,6 +211,7 @@ const server = http.createServer((req,res) => {
         } else {
           const q=reg.packets[id];
           assert.equal(await page.locator(".inspection code").textContent(),q.roots[0]);
+          assert.equal(await page.locator(".inspection .issued-note").count(),progress.issued.updates[id]?1:0);
           assert.equal(await page.locator(".inspection .button").getAttribute("href"),"#question/"+id);
           assert.equal(await page.locator(".inspection .badge.agreed").count(),progress.notes[id]?1:0);
           assert.equal(await page.locator(".inspection .badge."+q.formal).count(),1);
@@ -205,6 +228,35 @@ const server = http.createServer((req,res) => {
       assert.equal(await direct.isDisabled(),true);
       assert.ok(page.url().endsWith(view));
     }
+    // Every current statement on the site must be the exact stock Lean output.
+    await show("#rules/M3-08",".inspection");
+    await page.locator('.inspection a[href="#issued/M3-08"]').click();
+    const printedNames=new Set();
+    for (const [key,group] of Object.entries(progress.issued.guide)) {
+      if (key!=="M3-08") await page.locator('.reading-groups a[href="#issued/'+key+'"]').click();
+      const panel=page.locator('.issued-guide[data-group="'+key+'"]');
+      await panel.waitFor();
+      assert.equal(await panel.locator(".reading-groups [aria-current]").count(),1);
+      assert.equal(await panel.locator(".printed-digest").textContent(),progress.issued.printedHash);
+      assert.equal(await panel.locator(".issued-topic h2").textContent(),group.question);
+      assert.equal(await panel.locator(".badge.pending").count(),1);
+      const values=await panel.locator(".printed").evaluateAll(rows=>rows.map(r=>({
+        name:r.querySelector("summary code").textContent,text:r.querySelector("pre code").textContent,
+        hash:r.querySelector("a").hash,open:r.open
+      })));
+      assert.deepEqual(values,group.items.map(({name,text,line},i)=>
+        ({name,text,hash:"#L"+line+"-L"+(line+text.split("\n").length-1),open:i===0})));
+      for (const item of group.items) {
+        assert.ok(!printedNames.has(item.name));
+        printedNames.add(item.name);
+      }
+      await panel.locator(".printed summary").last().click();
+      await width("M3-08 statements "+key);
+    }
+    assert.equal(printedNames.size,57);
+    await page.locator('.issued-guide a[href="#declarations"]').click();
+    await page.locator('.page-heading a[href="#issued/M3-08"]').click();
+    await page.locator('.issued-guide[data-group="M3-08"]').waitFor();
     await show("#rules/M3-07/direct",".inspection");
     await page.locator('[data-jump="M3-06"]').click();
     assert.ok(page.url().endsWith("#rules/M3-06/direct"));
@@ -222,7 +274,9 @@ const server = http.createServer((req,res) => {
     await page.locator(".actions .button").click();
     await page.waitForSelector(".decisions");
     assert.equal(await page.locator(".decisions .badge.agreed").count(),8);
-    const links=await page.locator(".decisions li a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
+    assert.equal(await page.locator('.decisions a[href="#rules/M3-08"]').count(),1);
+    assert.equal(await page.locator('.decisions a[href$="protocol/issued-only"]').count(),1);
+    const links=await page.locator(".decisions li>div a").evaluateAll(rows=>rows.map(a=>a.hash.split("/").pop()));
     const agenda = JSON.parse(fs.readFileSync(path.join(folder,"names.json"))).decisions;
     assert.deepEqual(links,agenda.flatMap(d=>d.codes.concat(d.support)));
     assert.deepEqual([...links].sort(),[...questions].sort());
@@ -339,6 +393,22 @@ const server = http.createServer((req,res) => {
       assert.equal((await page.textContent(".expression h3")).trim(),claim.roots[0]);
       assert.equal(await page.locator(".definitions dt").count(),claim.trust.length+1);
       assert.ok((await page.locator(".kind-line .source").getAttribute("href")).includes(reg.source));
+      const update=progress.issued.updates[key];
+      assert.equal(await page.locator(".prior-scope").count(),update?1:0);
+      if (update) {
+        const [note,source]=update;
+        const box=page.locator(".principal .issued-note");
+        assert.ok((await box.innerText()).includes(note));
+        assert.equal(await box.locator("a").first().getAttribute("href"),
+          "https://github.com/ShieldedLabs/crosslink_monolith/blob/"+progress.revision+"/pq-fat-pointer/"+source);
+        assert.equal(await box.locator("a").nth(1).getAttribute("href"),"#issued/"+key);
+        assert.equal(await box.locator("a").last().getAttribute("href"),"#rules/M3-08");
+        const original=page.locator(".prior-scope");
+        assert.equal(await original.evaluate(el=>el.open),false);
+        await original.locator("summary").click();
+        assert.ok((await original.textContent()).includes(claim.limit));
+        await original.locator("summary").click();
+      }
       const resource = "worksheets/"+registerHash+"/"+key+".txt";
       assert.equal(await page.locator(".worksheet").getAttribute("href"),resource);
       const sheet=await page.evaluate(async relative=>(await fetch(relative)).text(),resource);
@@ -474,6 +544,10 @@ const server = http.createServer((req,res) => {
     assert.ok(page.url().endsWith("#question/IMP-05"));
     await show("#evidence",".independence");
     assert.match(await page.locator("main").innerText(),/513 in the\s+proving request study/);
+    assert.match(await page.locator("main").innerText(),/293 in the\s+issuedOnly study/);
+    assert.match(await page.locator("main").innerText(),/224 extraction decisions/);
+    assert.equal(await page.locator('main a[href$="protocol/issued-only"]').getAttribute("href"),
+      "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.revision+"/pq-fat-pointer/verification/protocol/issued-only");
     assert.equal(await page.locator('main a[href$="protocol/issuance"]').getAttribute("href"),
       "https://github.com/ShieldedLabs/crosslink_monolith/tree/"+progress.issuance+"/pq-fat-pointer/verification/protocol/issuance");
     const changes=page.locator(".review-changes");
@@ -560,6 +634,7 @@ const server = http.createServer((req,res) => {
         ["#rules",".protocol-map","requirements"],
         ["#rules/M3-07",".inspection","sampling"],
         ["#rules/M3-08",".inspection","relay"],
+        ["#issued/SEC-02",".issued-guide","issued"],
         ["#rules/lean",".lean-map","dependency"],
         ["#rules/SEC-02/direct",".inspection","direct"],
         ["#decision",".decisions","decision"],
@@ -578,6 +653,13 @@ const server = http.createServer((req,res) => {
       ]) {
         await show(route,sel);
         if (label==="relay") {
+          for (const key of ["exact","import","rejected-exact","split-across-records"]) {
+            await page.selectOption("#duty-case",key);
+            await width("M3-08 "+key+" at "+n);
+            if (snaps && key==="import" && (n===1380 || n===390 || n===320))
+              await page.locator(".duty-test").screenshot({path:path.join(snaps,"forwarded-"+n+".png")});
+          }
+          await page.selectOption("#duty-case","exact");
           await page.locator(".issuance-test summary").click();
           await page.locator(".issuance-test output").waitFor();
           await width("M3-08 controls "+n);

@@ -5,6 +5,7 @@ from copy import deepcopy
 import csv
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,7 +69,10 @@ class Dependencies(unittest.TestCase):
     def test_link_check(self):
         self.assertEqual(progress.lean_links("[goal](../../formal/FlatGoals.lean#L53-L65)"),
                          [["goal", "formal/FlatGoals.lean#L53-L65"]])
-        for bad in ("https://invalid.test", "../../formal/FlatGoals.lean#L21-L19",
+        self.assertEqual(progress.lean_links("[goal](issued-only/FlatIssuedGoals.lean#L25-L64)"),
+                         [["goal", "verification/protocol/issued-only/FlatIssuedGoals.lean#L25-L64"]])
+        for bad in ("issued-only/../FlatProtocol.lean", "issued-only/FlatPrior.lean#L100000",
+                    "https://invalid.test", "../../formal/FlatGoals.lean#L21-L19",
                     "../FlatGoals.lean", "FlatProtocol.lean#L0", "FlatProtocol.lean#L99999"):
             with self.assertRaises(ValueError):
                 progress.lean_links("[invalid](" + bad + ")")
@@ -100,6 +104,98 @@ class DesignRecord(unittest.TestCase):
         for r in result["protocol"].values():
             self.assertTrue(r["decision"] and r["evidence"] and r["remaining"])
             self.assertTrue(r["sources"]["evidence"])
+
+    def test_issued_only_decision_and_origins(self):
+        data = progress.records(self.report, self.data)
+        group = data["issued"]
+        self.assertEqual(group["total"], 224)
+        self.assertEqual(group["declarations"], 293)
+        self.assertEqual(len(group["cases"]), 28)
+        self.assertEqual({key for key, duty in group["cases"].items() if duty == "prior"},
+                         {"exact", "duplicate", "earlier", "miss-then-hit"})
+        for case in ("import", "private", "submission", "future", "failed", "proof-last",
+                     "bitmap", "split-across-records"):
+            self.assertEqual(group["cases"][case], "extract")
+        self.assertEqual(group["cases"]["rejected-exact"], "reject")
+        rule = data["protocol"]["M3-08"]
+        self.assertIn("issuedOnly", rule["decision"])
+        self.assertIn("issuedOnly", " ".join(data["agreed"]))
+        self.assertEqual(set(group["updates"]), {"SEC-02", "THR-03", "THR-05", "THR-07",
+                                                  "THR-10", "THR-11", "THR-12", "THR-13"})
+        for key, (note, source) in group["updates"].items():
+            self.assertIn(key, rule["related"])
+            self.assertTrue(note)
+            self.assertRegex(source, r"^verification/protocol/issued-only/Flat[A-Za-z]+[.]lean#L\d+-L\d+$")
+            self.assertEqual(self.report["packets"][key]["human"], "pending")
+        for name in ("README.md", "source.sha256", "replay.txt", "cases.tsv", "declarations.txt"):
+            path = "protocol/issued-only/" + name
+            self.assertIn(path, progress.PINS)
+            with patch.dict(progress.PINS, {path: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    progress.records(self.report, self.data)
+
+    def test_issued_statements_match_every_lean_print_and_source_line(self):
+        study = progress.V / "protocol/issued-only"
+        review = progress.issued_review(progress.V)
+        groups = review["guide"]
+        self.assertEqual(set(groups), set(progress.UPDATES) | {"M3-08"})
+        lines = (study / "declarations.txt").read_text().splitlines()
+        all_items = [item for g in groups.values() for item in g["items"]]
+        self.assertEqual(len(all_items), 57)
+        rows = sorted(all_items, key=lambda row: row["line"])
+        self.assertEqual([row["name"] for row in rows],
+                         [line.split("FlatIssued.", 1)[1] for line in
+                          (study / "IssuedAudit.lean").read_text().splitlines()
+                          if line.startswith(("#print ", "#check "))])
+        start = rows[0]["line"] - 1
+        for row in rows:
+            self.assertEqual(row["line"], start + 1)
+            self.assertIn(row["kind"], {"def", "theorem", "structure"})
+            body = row["text"].splitlines()
+            self.assertEqual(body, lines[start:start + len(body)])
+            start += len(body)
+        self.assertEqual(start, len(lines))
+        self.assertEqual(review["printedHash"], progress.PINS["protocol/issued-only/declarations.txt"])
+        with patch.dict(progress.READING, {"M3-08": ("", "", "", "Setup.origin")}):
+            with self.assertRaisesRegex(ValueError, "coverage"):
+                progress.issued_statements(study)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            script = (study / "IssuedAudit.lean").read_text()
+            (path / "IssuedAudit.lean").write_text(script.replace("#print FlatIssued.Secure",
+                                                                 "#check FlatIssued.Secure"))
+            (path / "declarations.txt").write_text("\n".join(lines) + "\n")
+            with self.assertRaisesRegex(ValueError, "differ"):
+                progress.issued_statements(path)
+
+    def test_issued_rejects_unmeasured_or_incorrect_outcomes(self):
+        rows = (progress.V / "protocol/issued-only/cases.tsv").read_text().splitlines()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "cases.tsv"
+            for wrong in (rows[:-1], rows + [rows[1]], rows + ["h12\texact\tprior"],
+                          ["fixture\tcase\tother"] + rows[1:],
+                          [r.replace("h11\timport\textract", "h11\timport\tprior") for r in rows],
+                          [r.replace("s1\trejected-exact\treject", "s1\trejected-exact\tprior")
+                           for r in rows]):
+                path.write_text("\n".join(wrong) + "\n")
+                with self.assertRaises(ValueError):
+                    progress.issued_cases(path)
+
+    def test_issued_checks_lean_and_rejects_untracked_modules(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            study = root / "protocol/issued-only"
+            shutil.copytree(progress.V / "protocol/issued-only", study)
+            progress.issued_review(root)
+            added = study / "FlatOther.lean"
+            added.write_text("")
+            with self.assertRaisesRegex(ValueError, "Unaccounted"):
+                progress.issued_review(root)
+            added.unlink()
+            goal = study / "FlatIssuedGoals.lean"
+            goal.write_bytes(goal.read_bytes() + b"\n")
+            with self.assertRaisesRegex(ValueError, "source FlatIssuedGoals"):
+                progress.issued_review(root)
 
     def test_relay_evidence_has_its_own_pinned_revision(self):
         result = progress.records(self.report, self.data)
