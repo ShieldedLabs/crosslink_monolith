@@ -13,3 +13,13 @@ In the future, we would like to receive thorough reviews by bug-hunting teams, b
 # crosslink_monolith
 
 A subtree'd monorepo for all crosslink code/dependencies
+
+## Faster Linux development builds
+
+Run `nix develop` at the repository root, then use Cargo as usual in
+`zebra-crosslink`. Native debug builds and tests use local `ccache` for C++
+dependencies such as RocksDB. The first build populates the cache. Later
+builds can reuse it even after `cargo clean`.
+
+Run `ccache -s` to check hits or `CCACHE_DISABLE=1 cargo build` to bypass
+the cache. Release builds and `nix build` keep their existing compiler setup.
