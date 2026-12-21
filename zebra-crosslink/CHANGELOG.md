@@ -65,7 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 - `explicit_bft_intent_counter` in `[state]`, for development beside `explicit_bft_key_secret`:
   the intent counter an earlier grind found for the finalizer's secret on the chain. The node
-  takes it when its candidate passes the stamp, and grinds otherwise or when it is unset.
+  takes it when its candidate passes the stamp, and grinds otherwise or when it is unset, and
+  logs which counter it took (`finalizer.intent_counter`). The identity depends on the counter,
+  so changing or removing it can change the finalizer's identity and address.
 
 - Crosslink's peer traffic can be capped with `network_max_upload_bytes_per_second` and
   `network_max_download_bytes_per_second` in `[state]` (0, the default, means no cap). Over the

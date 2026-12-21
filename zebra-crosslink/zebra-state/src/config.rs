@@ -244,7 +244,13 @@ pub struct Config {
 
     /// Development only: the intent counter an earlier grind found for the secret the finalizer
     /// key derives from, on this chain. Used when its candidate passes the stamp; otherwise, and
-    /// when unset, the node grinds the intent secret (under a second).
+    /// when unset, the node grinds the intent secret (under a second). The node logs which
+    /// counter it took (`finalizer.intent_counter`).
+    ///
+    /// The finalizer's identity, and so its address, depends on the counter. A counter other
+    /// than the first that passes (one copied from another secret or chain that happens to pass)
+    /// gives an identity a grind from the seed never finds again, so changing or removing this
+    /// option changes the identity, and stake bonded to the old address is orphaned there.
     pub explicit_bft_intent_counter: Option<u64>,
 
     /// How BFT sends a proposal's body: "inline" in its frame, "outlined" as a header that peers

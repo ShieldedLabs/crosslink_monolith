@@ -857,9 +857,16 @@ impl NodeFinalizerKeys {
     ) -> NodeFinalizerKeys {
         use zcash_primitives::bft::{hot_key, identity::ColdIdentity};
         let cold_seed = hot_key::node_cold_seed(secret);
-        let cold_identity = intent_counter
-            .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter))
-            .unwrap_or_else(|| ColdIdentity::derive(&cold_seed, &chain_id, &cold_key.public_key()));
+        let taken = intent_counter
+            .and_then(|counter| ColdIdentity::from_intent_counter(&cold_seed, &chain_id, &cold_key.public_key(), counter));
+        let cold_identity = taken.unwrap_or_else(|| ColdIdentity::derive(&cold_seed, &chain_id, &cold_key.public_key()));
+        // The identity hangs on the counter, so the operator sees which one the node took.
+        match (intent_counter, taken.is_some()) {
+            (Some(configured), true) => tracing::info!(name: "finalizer.intent_counter", configured, taken = true, counter = cold_identity.intent_counter),
+            (Some(configured), false) => tracing::warn!(name: "finalizer.intent_counter", configured, taken = false, counter = cold_identity.intent_counter,
+                "the configured intent counter's candidate fails the stamp on this chain, so the node ground its own"),
+            (None, _) => tracing::info!(name: "finalizer.intent_counter", taken = false, counter = cold_identity.intent_counter),
+        }
         NodeFinalizerKeys {
             hot_keys: tenderlink::d28::HotKeys::derived(cold_identity.identity, hot_scheme, hot_key::node_hot_key_seed(secret), 0),
             cold_key: Arc::new(cold_key),
