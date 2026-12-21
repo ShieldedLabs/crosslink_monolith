@@ -106,6 +106,11 @@ class FinalityTests(unittest.TestCase):
         self.assertIn(self.assumptions["IncumbentOnTie"], f2["assumptions"])
         self.assertEqual(set(f2["human_review"]["lines"]), {"Contains", "BestChain"})
 
+    def test_generated_reports_are_ignored(self):
+        reports = {f"formal/reports/{key}.json" for key in verify.registry()}
+        ignored = verify.version("git", "check-ignore", "--", *sorted(reports))
+        self.assertEqual(reports, set(ignored.splitlines()))
+
     def test_signing_suites(self):
         props = verify.registry()
         for key, names in [("P-026", {"AuthorizedCalls", "ConsistentSignatures", "RecoveredImage",
