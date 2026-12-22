@@ -824,9 +824,19 @@ A memory bound alone leaves this question open."""
 
 [NET-R002]
 explanation = """
-The node can have many connections yet hear just one view of the chain. State how
-many peers can be hostile and how an independent source stays discoverable. Then
-check whether that source can still connect and supply useful data."""
+At startup, try a reachable honest configured seed. Keep discovering peers during
+normal operation and increase discovery when the peer set shrinks or becomes less
+diverse. After a disconnect, even an independent source that finds a reachable
+honest peer needs a free pending slot and a free outbound slot. Reserve both for
+several distinct seeds, rotate among them and retain room to try new peers without
+evicting healthy ones.
+
+Record where peers came from and keep a bounded set of successful identities and
+addresses across restarts. Authenticate them again and expire stale entries.
+Keep separate minimum budgets for ordinary peers and authenticated finalizers.
+Report connectivity, diversity, seed reachability and freshness with sync status.
+These are design decisions. The recovery model still needs to establish progress
+under eventual honest reachability. The chance of eclipse is a separate question."""
 
 [P-092]
 explanation = """
@@ -939,32 +949,40 @@ establishes sufficiency and leaves the protocol window unchanged."""
 [P-117]
 next = "P-118"
 explanation = """
-The proposed response lets a wallet identify the transaction, its containing
-block if any, the selected tip and the local finality marker together with
-status and depth. Today a caller may need a separate header lookup for depth."""
+The wallet needs the queried item, its containing block if any, status, depth,
+the selected tip and the local finality marker. The ZIP leaves API design to
+the implementation. A unified Zebra RPC is preferred. Today a caller may
+need a separate header lookup for depth."""
 
 [P-118]
 next = "P-119"
 explanation = """
 A transaction is in block A5. During a request the node switches to B5 and
 finalizes B5. Combining the old lookup with the new marker can falsely finalize
-the transaction. Read both block identities and all derived fields from one view."""
+the transaction. All returned fields must match one state during the request,
+including identities, confirmations and status."""
 
 [P-119]
 next = "P-120"
 explanation = """
-Many confirmations can accumulate during a BFT stall. A wallet must wait for the
-node's final status. Showing confirmation depth separately helps users see that
-PoW is still progressing."""
+Many confirmations can accumulate during a BFT stall. Show that depth separately.
+Label local finality from the node's status. A light wallet can independently
+verify TFC certification and report it separately from the node's local status."""
 python = '''
-def permitted_final_label(node_status, wallet_says_final):
-    return not wallet_says_final or node_status == "Final"
+def wallet_labels(confirmations, node_status, independently_verified_tfc):
+    return {
+        "confirmations": confirmations,
+        "node_reports_final": node_status == "Final",
+        "tfc_certified": independently_verified_tfc,
+    }
 '''
 
 [P-120]
 explanation = """
-The proposed policy hides finality during initial synchronization and retains
-the release checkpoint safeguard. Once those conditions hold, a stalled node can
-still show established finality alongside its sync and freshness indicators.
-The draft and current TLA+ gate instead use the age of fin to suppress reporting.
-The recency threshold remains open."""
+Open the initial gate once best contains the release checkpoint, fin reaches
+it, the sync service is ready and the PoW tip is fresh. Remember readiness
+across restarts. Revalidate after restore, corruption recovery or a checkpoint
+change, and reset it on database deletion. After opening the gate, show
+established and newly verified finality during stalls, disconnection and
+catch-up with sync and freshness indicators. The current draft and TLA+ model
+use the timestamp of fin. The exact PoW freshness threshold remains open."""
