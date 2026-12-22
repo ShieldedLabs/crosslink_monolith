@@ -14,6 +14,8 @@ public import MerkleRebuild
 public import NativeClimb
 public import NativeWalk
 public import NativeBack
+public import NativeFirst
+public import NativeLeafHash
 public import RelayTape
 public import Blake3Application
 public import FlatPublicView

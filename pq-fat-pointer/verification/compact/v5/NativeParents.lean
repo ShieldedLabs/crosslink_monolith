@@ -1,5 +1,6 @@
 module
 public import MerkleParents
+public import NativeParentHash
 
 /-! The translated parent reduction with the independent hash model.
     Native correspondence of the external BLAKE3 call is still separate. -/
@@ -12,7 +13,7 @@ set_option maxHeartbeats 1400000
 theorem parent_digest (a b : hash.Digest) :
     merkle.hash_pair a.to_slice b.to_slice ⦃ out =>
       bytes out.to_slice = parentHash (bytes a.to_slice ++ bytes b.to_slice) ⦄ := by
-  simp [merkle.hash_pair,parentHash,spec_ok,bytes,Array.val_to_slice,Array.from_val,Function.comp_def]
+  exact parent_wire _ _ (by simp) (by simp)
 
 private theorem parent_loop (paired : Slice Entry) (parents : Table) (i : Usize)
     (ps : List Branch) (remain : nodes (paired.val.drop i.val) = ps.flatMap entries)

@@ -1,14 +1,14 @@
 {
   "handwritten": {
-    "RustNonce/FunsExternal.lean": "058c96b601492028c9b42b6cf02a8800b5c06964dca748d28147fb9f1bf0affd",
-    "RustNonce/TypesExternal.lean": "82fc3c957854456f2bf77b9336832da1c0fd725876cf66834e284c3b075b5951"
+    "RustNonce/FunsExternal.lean": "ad9de47dc415e221198ab7ff4aa0c937bc5f5bfa2703ae9842e651546bbf6421",
+    "RustNonce/TypesExternal.lean": "9e8e69e60e45795ca137bacbdbf8fc71a00303d06aca2b90a484dec530f37c1f"
   },
   "model": {
-    "RustNonce/Funs.lean": "cd538cfa6fb6de1da7ca4dc409fa25cb57a18825514baf2a15f8bed5efded9d4",
-    "RustNonce/Types.lean": "0747b90c9e3b4b1abaff5b639746d36c971d82059122441d07aec8c76e39570c"
+    "RustNonce/Funs.lean": "d4a5a7d6dc4beed620640ec96b4c101f201f7ca718457cc3b391254c276d97cf",
+    "RustNonce/Types.lean": "52ddb5346902d7d1e07007c848170f3b8b7fd5a40880d73ef5ee88abb4621f02"
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "45e93b3ca3f6b1c59ef57de01015096a3b52e556955f334b7288d763aead000c",
+  "projector_sha256": "e905a016d6df9900990a2bcfcfe4c8e40e266cdd3e69dbfadac06f5e7405dde0",
   "scope": "Pinned verifier transcript items with explicit compact and proof_hash contracts",
   "translation": {
     "aeneas": [
@@ -29,8 +29,8 @@
       "--preset=aeneas",
       "--start-from",
       "crate::transcript",
-      "--opaque",
-      "crate::merkle::hash_pair",
+      "--start-from",
+      "crate::merkle::hash_leaf",
       "--opaque",
       "crate::proof_hash",
       "--opaque",
@@ -46,9 +46,9 @@
     ],
     "inputs": {
       "compact.rs": {
-        "full": "b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e",
+        "full": "cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578",
         "path": "compact/src/lib.rs",
-        "projection": "a3a94c11ae7f2805a574ec70d7b3e3ebf2f58aa2783e100bc8cf9997c49c563b",
+        "projection": "b53ed011dfe2ccd6404fa99e344660fd2c8e5b75f35cbff53cdb9d904dcb573e",
         "retained": [
           [
             8,
@@ -71,11 +71,11 @@
       "field.rs": {
         "full": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
         "path": "upstream/crates/verifier/src/field.rs",
-        "projection": "132b18a0809aac4ead3a720eaaf5f1970e4dd4f27935e50bc534c447036e0a22",
+        "projection": "3409002ca58e8fb9fe13b2517117c8e58f811ffbf201d00b4c48fa447a2e1ea3",
         "retained": [
           [
             75,
-            80
+            87
           ],
           [
             112,
@@ -142,24 +142,24 @@
         ]
       },
       "merkle.rs": {
-        "full": "dbceaf976d885451ff1f3e05330c258249dcd972c47b6e3bc6365ea573f3a5d9",
+        "full": "1fa758beca5c421e249d81b6f8b9f53109cf2c5828cf7a3190ea6b97ebf96dc9",
         "path": "upstream/crates/verifier/src/merkle.rs",
-        "projection": "14ac5e2a658438cb3a3074b53049e55bf071938d37947cd07fc5688f3af12704",
+        "projection": "62387119de132b45627f02766d7e153fd7c00059013e1b8f4b3ae427e80d7b92",
         "retained": [
           [
             3,
             4
           ],
           [
-            20,
-            27
+            6,
+            48
           ]
         ]
       },
       "proof_hash.rs": {
         "full": "f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc",
         "path": "proof-hash/src/lib.rs",
-        "projection": "beea16bed3734a8c004eb6e85fa050929da53a32c96e09bfa49718484413e19f",
+        "projection": "90153e078e4a237c981f0234e5101adfa2cf281f40a7051cf04fd5cf6e6492b6",
         "retained": [
           [
             9,
@@ -192,43 +192,47 @@
         ]
       },
       "transcript.rs": {
-        "full": "bfa23cdbacf707c9991e6c39c96083a11166a2d42714de1085978ebc2aef17e7",
+        "full": "21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809",
         "path": "upstream/crates/verifier/src/transcript.rs",
-        "projection": "2d5429f0909a0bf31a631bdf0dcb1d324409a707056327eb8d31a1a0c57a2ba5",
+        "projection": "85d285e2efb7f355320f5e39106ad3bb6bb3b8660b5d5c302815cb87ce5cc78b",
         "retained": [
           [
             10,
-            11
+            12
           ],
           [
             14,
             17
           ],
           [
-            23,
-            55
+            22,
+            25
           ],
           [
-            64,
-            187
+            38,
+            69
           ],
           [
-            189,
-            213
+            78,
+            201
           ],
           [
-            259,
-            397
+            203,
+            247
+          ],
+          [
+            271,
+            451
           ]
         ]
       }
     },
-    "llbc": "a3ed12159e9d64528fe5c9bf81c55299e7d513d6f3fdd234382d1ee8e24678cb",
+    "llbc": "e7585344d4faad3257e410aaa1f0d87058769126a13680867251d56cef02ffe0",
     "raw": {
-      "Funs.lean": "9bc85c1bb5766f0ea8eb2b419f279a39f113fff9e9b22a694a49961b39fb5a59",
-      "FunsExternal_Template.lean": "ab20ef79b99b5776b6eb9e23939a571cd715251e25f027a084026574249e2a62",
-      "Types.lean": "74dee63922413c7db98df913af75900e9c937bfc8efa0454a1ec299627ce8342",
-      "TypesExternal_Template.lean": "87821f74ee4c0ce2a1a1b39406da4ccee439e732399907f557678bc34cd87985"
+      "Funs.lean": "d1ea708490d31bc3281f34308a0a5dc73034ae1382e42f722e22eb5297cdc03b",
+      "FunsExternal_Template.lean": "60aedf4338ff1fbf3a376e01fe1a495312b7b5cd3af8964d16dc6ebccf4dfedf",
+      "Types.lean": "e41297bedd8b77d2d049fed1e0e605df21ef05d8950fb376856f49529aeb752d",
+      "TypesExternal_Template.lean": "429cb076cbd59df40e7c962abfd47b9d0e1eedcbc1a8a805f2651afd5cad3c3e"
     },
     "rust": [
       "--crate-type",

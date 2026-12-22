@@ -1272,3 +1272,13 @@ open Compact Compact.Portable
 #print axioms NativeBack.aligned
 #print axioms NativeBack.crossed
 #print axioms NativeBack.short_rejected
+
+#eval "Native first pass with portable hash calls"
+#check TapeSponge.v5_iv
+#check ReaderMerkle.parent_wire
+#check ReaderLeaves.native_leaf
+#check ReaderOpening.first_checked
+#print axioms TapeSponge.v5_iv
+#print axioms ReaderMerkle.parent_wire
+#print axioms ReaderLeaves.native_leaf
+#print axioms ReaderOpening.first_checked

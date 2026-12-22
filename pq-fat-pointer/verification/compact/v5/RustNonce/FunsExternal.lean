@@ -85,10 +85,19 @@ def proof_hash.Transcript.squeeze (t : proof_hash.Transcript) :
   let p := Compact.Portable.rootBytes out
   ok (Array.make 4#usize [word p, word (p.drop 8), word (p.drop 16), word (p.drop 24)], t')
 
-/-- Model for the opaque production parent hash. Native BLAKE3
-    correspondence for this operation is a separate obligation. -/
-def merkle.hash_pair (left right : Slice U8) : Result hash.Digest :=
-  let out := Hash.hash "WHIR/node" (RustPilot.bytes left ++ RustPilot.bytes right)
+def compact.whir_parent := RustRoster.whir_parent
+
+def compact.verifier_tape_init := RustRoster.verifier_tape_init
+def compact.verifier_slot := RustRoster.verifier_slot
+def compact.verifier_tape_absorb := RustRoster.verifier_tape_absorb
+def compact.verifier_tape_squeeze := RustRoster.verifier_tape_squeeze
+def compact.verifier_words := RustRoster.verifier_words
+
+def compact.whir_leaf := RustRoster.whir_leaf
+
+-- The exact v5 leaf width makes this generic fallback unreachable.
+def proof_hash.leaf (input : Slice U8) : Result hash.Digest :=
+  let out := Hash.hash "WHIR/leaf" (RustPilot.bytes input)
   ok (Array.from (out.map (fun b => (⟨b.toBitVec⟩ : U8)))
     (by simp [out,Hash.hash,Blake3Chunk.write]))
 

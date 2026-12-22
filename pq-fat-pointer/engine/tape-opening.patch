@@ -1,0 +1,155 @@
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -223,12 +223,10 @@
+         row_words: usize,
+         leaf_words: usize,
+     ) -> Result<Vec<Vec<K>>, VerifierError> {
+-        let mut positions = queries.to_vec();
+-        positions.sort_unstable();
+-        positions.dedup();
++        let positions = Self::merkle_positions(queries);
+         let leaves = self.merkle_leaves(positions, row_words, leaf_words)?;
+         // Level by level, ascending, every node the paths climb through beside its sibling, read where no path gives it.
+-        let nodes: Vec<(u64, Digest)> = leaves.iter().map(|(q, leaf)| (*q, hash_leaf(leaf))).collect();
++        let nodes = Self::merkle_nodes(&leaves);
+         let (nodes, levels) = self.merkle_climb(nodes, height)?;
+         Self::merkle_root(self.checked, &nodes, root)?;
+         Ok(self.merkle_paths(queries, &leaves, &levels))
+@@ -387,6 +385,48 @@
+             i += 1;
+         }
+         require(i == nodes.len(), VerifierError::MerkleRootMismatch)
++    }
++
++    /// Lower bound on the sorted distinct positions seen so far.
++    fn merkle_rank(positions: &[u64], query: u64) -> usize {
++        let mut lo = 0;
++        let mut hi = positions.len();
++        while lo < hi {
++            let mid = lo + (hi - lo) / 2;
++            if positions[mid] < query {
++                lo = mid + 1;
++            } else {
++                hi = mid;
++            }
++        }
++        lo
++    }
++
++    fn merkle_positions(queries: &[u64]) -> Vec<u64> {
++        let mut positions = Vec::with_capacity(queries.len());
++        let mut i = 0;
++        while i < queries.len() {
++            let query = queries[i];
++            let rank = Self::merkle_rank(&positions, query);
++            if rank == positions.len() {
++                positions.push(query);
++            } else if positions[rank] != query {
++                positions.insert(rank, query);
++            }
++            i += 1;
++        }
++        positions
++    }
++
++    fn merkle_nodes(leaves: &[(u64, Vec<K>)]) -> Vec<(u64, Digest)> {
++        let mut nodes = Vec::with_capacity(leaves.len());
++        let mut i = 0;
++        while i < leaves.len() {
++            let (position, leaf) = &leaves[i];
++            nodes.push((*position, hash_leaf(leaf)));
++            i += 1;
++        }
++        nodes
+     }
+
+     /// The cursors meet, nothing of the proof left unread: what the walk read.
+@@ -625,6 +665,87 @@
+             sparse.fill(9);
+             compare(&sparse, 25, 48, checked);
+             compare(&[u64::MAX, 0, 1 << 63, u64::MAX], 64, 0, checked);
++        }
++    }
++}
++
++#[cfg(test)]
++mod merkle_open_tests {
++    use super::*;
++
++    impl Transcript<'_> {
++        // Original implementation retained as the differential oracle.
++        fn previous(
++            &mut self,
++            root: Digest,
++            height: usize,
++            queries: &[u64],
++            row_words: usize,
++            leaf_words: usize,
++        ) -> Result<Vec<Vec<K>>, VerifierError> {
++            let mut positions = queries.to_vec();
++            positions.sort_unstable();
++            positions.dedup();
++            let leaves = self.merkle_leaves(positions, row_words, leaf_words)?;
++            // Level by level, ascending, every node the paths climb through beside its sibling, read where no path gives it.
++            let nodes: Vec<(u64, Digest)> = leaves.iter().map(|(q, leaf)| (*q, hash_leaf(leaf))).collect();
++            let (nodes, levels) = self.merkle_climb(nodes, height)?;
++            Self::merkle_root(self.checked, &nodes, root)?;
++            Ok(self.merkle_paths(queries, &leaves, &levels))
++        }
++    }
++
++    fn compare(bytes: &[u8], depth: usize, queries: &[u64], words: usize, width: usize, checked: bool) {
++        let (iv, input, root) = (Digest([7; 32]), Digest([14; 32]), Digest([29; 32]));
++        let mut actual = Transcript::new(bytes, iv, input, checked);
++        let mut oracle = Transcript::new(bytes, iv, input, checked);
++        for t in [&mut actual, &mut oracle] {
++            t.next_scalar().unwrap();
++            t.sibling().unwrap();
++            t.read.openings.push(Vec::new());
++        }
++        let got = actual.merkle(root, depth, queries, words, width);
++        let expected = oracle.previous(root, depth, queries, words, width);
++        assert_eq!(got, expected);
++        assert_eq!(actual.read, oracle.read);
++        assert_eq!(actual.proof, oracle.proof);
++        assert_eq!(actual.path_bytes(), oracle.path_bytes());
++        assert_eq!(actual.checked(), oracle.checked());
++        assert_eq!(actual.sample(), oracle.sample());
++    }
++
++    #[test]
++    fn indexed_opening_agrees_with_iterator() {
++        let bytes: Vec<u8> = (0..(56 + (512 + 25 * 32) * 226))
++            .map(|j| (j * 149 + (j >> 9)) as u8)
++            .collect();
++        for checked in [false, true] {
++            for mask in 0..256u64 {
++                let mut qs: Vec<_> = (0..8u64).rev().filter(|q| mask >> q & 1 != 0).collect();
++                qs.extend_from_within(..);
++                for amount in [0, 15, 16, 31, 32, 63, 64, 127, 128, 257, 512] {
++                    compare(&bytes[..56 + amount], 3, &qs, 2, 3, checked);
++                }
++            }
++            let keys: Vec<_> = (0..226u64).rev().map(|q| q * 37 + q % 3).collect();
++            compare(&bytes, 25, &keys, 48, 64, checked);
++            compare(&bytes, 25, &[17; 226], 48, 48, checked);
++        }
++    }
++
++    #[test]
++    fn binary_insertion_matches_sort_dedup() {
++        let choices = [u64::MAX, 0, 3, 1 << 63, 2];
++        for mut code in 0..5usize.pow(6) {
++            let queries = std::array::from_fn::<_, 6, _>(|_| {
++                let q = choices[code % choices.len()];
++                code /= choices.len();
++                q
++            });
++            let mut sorted = queries.to_vec();
++            sorted.sort_unstable();
++            sorted.dedup();
++            assert_eq!(Transcript::merkle_positions(&queries), sorted);
+         }
+     }
+ }

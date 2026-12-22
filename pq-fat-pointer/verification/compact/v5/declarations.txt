@@ -86,16 +86,41 @@ MerkleTape checked 38 declarations
 MerkleVisit checked 22 declarations
 MerkleWindow checked 18 declarations
 MerkleWords checked 24 declarations
+NativeAuthenticated checked 11 declarations
 NativeBack checked 20 declarations
 NativeClimb checked 45 declarations
+NativeCollection checked 37 declarations
+NativeCommit checked 4 declarations
+NativeDeliver checked 3 declarations
+NativeDistinct checked 23 declarations
+NativeDomain checked 25 declarations
+NativeFirst checked 2 declarations
 NativeHandoff checked 64 declarations
+NativeInsert checked 10 declarations
+NativeJourney checked 3 declarations
+NativeLeafBytes checked 5 declarations
+NativeLeafHash checked 52 declarations
+NativeLeafNodes checked 6 declarations
+NativeOpen checked 19 declarations
 NativeOpening checked 19 declarations
+NativeOutcome checked 10 declarations
 NativeOuter checked 33 declarations
-NativeParents checked 34 declarations
+NativeParentHash checked 10 declarations
+NativeParents checked 32 declarations
 NativePhase checked 47 declarations
 NativePositions checked 48 declarations
+NativeRank checked 9 declarations
+NativeReference checked 15 declarations
 NativeSchedule checked 24 declarations
+NativeSorted checked 7 declarations
+NativeStorage checked 14 declarations
+NativeSuffix checked 23 declarations
+NativeTapeHash checked 10 declarations
+NativeTapeLink checked 14 declarations
+NativeTapeWords checked 28 declarations
 NativeWalk checked 56 declarations
+NativeWidth checked 4 declarations
+NativeXof checked 17 declarations
 NonceQueries checked 3 declarations
 OuterPlan checked 42 declarations
 OuterRoute checked 29 declarations
@@ -141,12 +166,12 @@ ReaderNonce checked 27 declarations
 ReaderNonceGrind checked 34 declarations
 ReaderNonceMask checked 19 declarations
 ReaderNonceMix checked 23 declarations
-ReaderNonceSteps checked 48 declarations
+ReaderNonceSteps checked 52 declarations
 ReaderNonceWindow checked 24 declarations
 ReaderPositions checked 42 declarations
 ReaderSamples checked 44 declarations
 ReaderScalars checked 41 declarations
-ReaderTranscript checked 30 declarations
+ReaderTranscript checked 31 declarations
 ReaderWhirConfig checked 93 declarations
 RelayTape checked 40 declarations
 ReplayBinding checked 22 declarations
@@ -163,14 +188,14 @@ RustDecode checked 43 declarations
 RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
-RustNonce.Funs checked 161 declarations
-RustNonce.FunsExternal checked 54 declarations
+RustNonce.Funs checked 198 declarations
+RustNonce.FunsExternal checked 61 declarations
 RustNonce.Types checked 173 declarations
-RustNonce.TypesExternal checked 14 declarations
+RustNonce.TypesExternal checked 15 declarations
 RustOuter checked 32 declarations
 RustPaths checked 104 declarations
 RustPhase checked 26 declarations
-RustRoster checked 360 declarations
+RustRoster checked 403 declarations
 RustWhirConfig.Funs checked 26 declarations
 RustWhirConfig.FunsExternal checked 1 declarations
 RustWhirConfig.Types checked 108 declarations
@@ -188,6 +213,7 @@ SignatureSpec checked 101 declarations
 SignatureTrace checked 85 declarations
 SignatureTree checked 56 declarations
 SignedQuorum checked 20 declarations
+SmallXof checked 13 declarations
 StandardBlock checked 67 declarations
 StandardChunk checked 59 declarations
 StandardMix checked 53 declarations
@@ -3798,9 +3824,10 @@ fun self nonce =>
   have b := Aeneas.Std.core.option.Option.is_none self.ground;
   do
   Aeneas.Std.massert (b = true)
-  let t ←
-    self.state.absorb (Aeneas.Std.Array.make 3#usize [nonce.c0, nonce.c1, nonce.c2] ⋯) RustNonce.transcript.DS_POW_NONCE
-  let (a, t1) ← t.squeeze
+  let slot ← RustNonce.compact.verifier_slot nonce.c0 nonce.c1 nonce.c2 RustNonce.transcript.DS_POW_NONCE
+  let tb ← RustNonce.compact.verifier_tape_absorb self.state slot
+  let (raw, tb1) ← RustNonce.compact.verifier_tape_squeeze tb
+  let a ← RustNonce.compact.verifier_words raw
   let a1 ← a.index_usize 0#usize
   let b1 ← a.index_usize 1#usize
   let c ← a.index_usize 2#usize
@@ -3808,7 +3835,7 @@ fun self nonce =>
   let i ← Aeneas.Std.lift (a1 ^^^ d)
   let i1 ← Aeneas.Std.lift (b1 ^^^ d)
   let e ← RustNonce.field.E.new i i1 c
-  Aeneas.Std.Result.ok (d, { state := t1, ground := some e })
+  Aeneas.Std.Result.ok (d, { state := tb1, ground := some e })
 def RustNonce.transcript.Transcript.next : RustNonce.transcript.Transcript →
   Aeneas.Std.Result
     (Aeneas.Std.core.result.Result RustNonce.field.E RustNonce.TranscriptVerifierError ×
@@ -4087,8 +4114,8 @@ fun iv seed => do
 def RustNonce.transcript.Sponge.new : RustNonce.hash.Digest →
   RustNonce.hash.Digest → Aeneas.Std.Result RustNonce.transcript.Sponge :=
 fun fiat_shamir_iv public_input => do
-  let t ← RustNonce.proof_hash.Transcript.new fiat_shamir_iv public_input
-  Aeneas.Std.Result.ok { state := t, ground := none }
+  let tb ← RustNonce.compact.verifier_tape_init fiat_shamir_iv public_input
+  Aeneas.Std.Result.ok { state := tb, ground := none }
 def RustNonce.transcript.Transcript.new : Aeneas.Std.Slice Aeneas.Std.U8 →
   RustNonce.hash.Digest → RustNonce.hash.Digest → Bool → Aeneas.Std.Result RustNonce.transcript.Transcript :=
 fun proof fiat_shamir_iv public_input checked => do
@@ -5484,7 +5511,7 @@ Order.fix
       let leaf1 ← leaf.push i1
       f leaf1 rest
     else Aeneas.Std.Result.ok leaf)
-  RustNonce.transcript.Transcript.merkle_words_loop._proof_3
+  RustNonce.transcript.Transcript.merkle_words_loop._proof_1
 def RustNonce.transcript.Transcript.merkle_leaves : RustNonce.transcript.Transcript →
   Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 →
     Aeneas.Std.Usize →
@@ -6208,3 +6235,25 @@ Compact.Portable.NativeBack.short_rejected {E : Type} {tail : FlatSpec.Bytes} {l
 'Compact.Portable.NativeBack.aligned' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.NativeBack.crossed' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.NativeBack.short_rejected' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native first pass with portable hash calls"
+Compact.Portable.TapeSponge.v5_iv :
+  Aeneas.Std.WP.spec RustRoster.v5_initial_domain fun iv => rootBytes iv = FlatProtocol.Hash.domain FlatProtocol.marker
+Compact.Portable.ReaderMerkle.parent_wire (left right : Aeneas.Std.Slice Aeneas.Std.U8) (l : (↑left).length = 32)
+  (r : (↑right).length = 32) :
+  Aeneas.Std.WP.spec (RustNonce.merkle.hash_pair left right) fun out =>
+    RustPilot.bytes (Aeneas.Std.Array.to_slice out) =
+      MerkleFrontier.parentHash (RustPilot.bytes left ++ RustPilot.bytes right)
+Compact.Portable.ReaderLeaves.native_leaf (src : Aeneas.Std.Slice RustNonce.field.K) (size : (↑src).length ≤ 128) :
+  Aeneas.Std.WP.spec (RustNonce.merkle.hash_leaf src) fun out =>
+    RustPilot.bytes (Aeneas.Std.Array.to_slice out) =
+      FlatProtocol.Hash.hash "WHIR/leaf" (MerkleFrontier.encodeWords (List.map (fun k => ↑k) ↑src))
+Compact.Portable.ReaderOpening.first_checked {E : Type} (error : RustNonce.TranscriptVerifierError → E)
+  (geometry : RustGeometry.PositionError → E) (bad : E) (n : Aeneas.Std.Usize) (seed : Root)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (NativeSchedule.replay n seed p) fun es =>
+    Aeneas.Std.WP.spec (ReaderOpening.first error geometry bad n seed p) fun out =>
+      Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes p)) out es
+'Compact.Portable.TapeSponge.v5_iv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderMerkle.parent_wire' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderLeaves.native_leaf' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderOpening.first_checked' depends on axioms: [propext, Classical.choice, Quot.sound]

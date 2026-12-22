@@ -1,3 +1,30 @@
+Native hash and authenticated first-pass openings
+Base c221c522 plus this checkpoint.
+
+Fresh stock Lean 4.35.0 rebuilt and replayed WideAudit with
+leanchecker --fresh. The stock audit matches the Leap audit across
+236 modules and 11,201 declarations. The standalone Leap overlay
+encountered an Aeneas import worker error. The integrated Leap workspace
+completed and the official check used a clean stock build.
+
+The extracted v5 hash adapters and Merkle opening checks refine the
+independent first-pass reader. The standard BLAKE3 primitive semantics
+are explicit in the extraction model. Production caller and second-pass
+equation correspondence remain separate.
+
+Ten native transcript tests and 22 flat v5 controller tests passed.
+Native Rust verified and reproduced the pinned flat and recursive
+artifacts. The combined multi-backend agreement suite was still running
+when this record was prepared.
+
+SHA-256
+f2cb695abdfebd2388850cb80792c0f317c1d8a0bfb74299fc632f1bae89c0d7  declarations.txt
+cd524479651456e814218c3c799ff48a6e0361128e57b7f3ab4a8e2a0e14d43b  first37-stock/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  first37-stock/replay.log
+dd4b7310a1cf8df4c92e2876e78eb70f5c06d76f23d1ac596a0ec31e57dd0c0c  first37-agree/native/transcript.log
+380dfeda8355a3de0e9507c78849a5f3c18d024e20c85596e83c46c5667bf46e  first37-agree/native/controllers.log
+02e528283e9ad42092f2da4481b8e7a7f7f39907c0a97f8d197b8ec1958e7d27  first37-agree/native.log
+
 Native first-pass control
 Base 442cf98d plus this checkpoint.
 

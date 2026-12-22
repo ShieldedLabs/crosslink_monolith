@@ -68,26 +68,30 @@ if ! patch_applied apple-projection.patch; then
 fi
 # Each transcript patch changes its predecessor's method context. Check
 # the newest first to accept fresh, cursor-only and scalar-only trees.
-if ! patch_applied tape-climb.patch; then
-    if ! patch_applied tape-paths.patch; then
-        if ! patch_applied tape-leaves.patch && ! patch_applied tape-merkle.patch && ! patch_applied tape-digest.patch; then
-            if ! patch_applied tape-scalar.patch; then
-                apply_once tape-cursor.patch
-                apply_once tape-scalar.patch
+if ! patch_applied tape-portable-hash.patch; then
+    if ! patch_applied tape-opening.patch && ! patch_applied tape-climb.patch; then
+        if ! patch_applied tape-paths.patch; then
+            if ! patch_applied tape-leaves.patch && ! patch_applied tape-merkle.patch && ! patch_applied tape-digest.patch; then
+                if ! patch_applied tape-scalar.patch; then
+                    apply_once tape-cursor.patch
+                    apply_once tape-scalar.patch
+                fi
+                apply_once tape-digest.patch
             fi
-            apply_once tape-digest.patch
-        fi
 
-        # The level helper replaces the inner loop modified by tape-digest.patch.
-        apply_once tape-bulk.patch
-        if ! patch_applied tape-leaves.patch; then
-            apply_once tape-merkle.patch
+            # The level helper replaces the inner loop modified by tape-digest.patch.
+            apply_once tape-bulk.patch
+            if ! patch_applied tape-leaves.patch; then
+                apply_once tape-merkle.patch
+            fi
+            apply_once tape-samples.patch
+            apply_once tape-leaves.patch
+            apply_once tape-paths.patch
         fi
-        apply_once tape-samples.patch
-        apply_once tape-leaves.patch
-        apply_once tape-paths.patch
+        apply_once tape-climb.patch
     fi
-    apply_once tape-climb.patch
+    apply_once tape-opening.patch
+    apply_once tape-portable-hash.patch
 fi
 
 # Keep 48 full lanes and one extra lane for large tier-zero Intel parents.

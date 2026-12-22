@@ -1,6 +1,7 @@
 module
 public import ReaderNonceMask
 public import PhysicalChecks
+public import NativeTapeLink
 
 /-! Exact operational lemmas for the projected verifier callbacks. -/
 @[expose] public section
@@ -59,16 +60,18 @@ theorem sample_fresh (t : T) (h : t.sponge.ground = none) (r : Root) (b : Buffer
   simp [transcript.Transcript.sample,transcript.Sponge.sample,h,
     core.option.Option.take,RustNonce.core.option.Option.unwrap_or_else,
     transcript.Sponge.sample.closure.Insts.CoreOpsFunctionFnOnceTupleE.call_once,
-    proof_hash.Transcript.squeeze,squeeze,bind_ok,
+    compact.verifier_tape_squeeze,RustRoster.verifier_tape_squeeze,native_step_eq,squeeze,bind_ok,
+    compact.verifier_words,words_eq,
     slot_4_0,slot_4_1,slot_4_2,slot_4_3,field.E.new,lift,mixed,withSponge]
 
 theorem observe (s : S) (x : E) (b : Buffer) (fresh : s.ground = none)
     (absorb : RustRoster.tape_absorb portable s.state
         (TapeBufferReader.encode (limbs x) 1) = ok b) :
     transcript.Sponge.observe s x = ok ⟨b,none⟩ := by
-  simp [transcript.Sponge.observe,fresh,transcript.DS_OBSERVE]
-  simp [proof_hash.Transcript.absorb,slot_3_0,slot_3_1,slot_3_2]
-  exact congrArg (fun q => do let t ← q; ok (⟨t,none⟩ : S)) absorb |>.trans (bind_ok _ _)
+  change RustRoster.tape_absorb portable s.state (TapeBufferReader.encode (x.c0,x.c1,x.c2) 1) = ok b at absorb
+  simp [transcript.Sponge.observe,fresh,transcript.DS_OBSERVE,compact.verifier_slot,slot_eq,
+    compact.verifier_tape_absorb,RustRoster.verifier_tape_absorb,native_step_eq,
+    core.option.Option.is_none,limbs,absorb]
 
 theorem observe_nonce (s : S) (x : E) (a b : Buffer) (r : Root) (fresh : s.ground = none)
     (absorb : RustRoster.tape_absorb portable s.state
@@ -76,12 +79,12 @@ theorem observe_nonce (s : S) (x : E) (a b : Buffer) (r : Root) (fresh : s.groun
     (squeeze : RustRoster.tape_squeeze portable a = ok (r,b)) :
     transcript.Sponge.absorb_nonce s x =
       ok (RustNonce.word ((rootBytes r).drop 24),⟨b,some (mixed (rootBytes r))⟩) := by
-  have slot : proof_hash.Transcript.absorb s.state
-      (Array.make 3#usize [x.c0,x.c1,x.c2]) 4#u64 = ok a := by
-    simp [proof_hash.Transcript.absorb,slot_3_0,slot_3_1,slot_3_2]
-    exact absorb
-  simp [transcript.Sponge.absorb_nonce,fresh,transcript.DS_POW_NONCE,slot,
-    proof_hash.Transcript.squeeze,squeeze,bind_ok,
+  change RustRoster.tape_absorb portable s.state (TapeBufferReader.encode (x.c0,x.c1,x.c2) 4) = ok a at absorb
+  simp [transcript.Sponge.absorb_nonce,fresh,transcript.DS_POW_NONCE,
+    compact.verifier_slot,slot_eq,compact.verifier_tape_absorb,RustRoster.verifier_tape_absorb,
+    native_step_eq,limbs,absorb,
+    compact.verifier_tape_squeeze,RustRoster.verifier_tape_squeeze,squeeze,bind_ok,
+    compact.verifier_words,words_eq,
     slot_4_0,slot_4_1,slot_4_2,slot_4_3,field.E.new,lift,core.option.Option.is_none,
     Option.isNone_none, massert_True,eq_self]
   rfl

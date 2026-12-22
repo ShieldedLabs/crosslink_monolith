@@ -274,3 +274,18 @@ the native front and back storage to the independent reader, including a
 physical read that crosses the front budget. The theorem takes the initial
 transcript and the Merkle opening operation as parameters. The second pass
 and the production caller need separate correspondence proofs.
+
+## Native hash and authenticated openings
+
+[The native leaf proof](NativeLeafHash.lean) checks little-endian serialization
+and BLAKE3 output for every supported leaf length. [Parent hashing](NativeParentHash.lean)
+uses the same BLAKE3 model on the ordered digest pair. [The opening
+theorem](NativeAuthenticated.lean) composes the wire reads, root check and
+preservation of repeated query occurrences.
+
+[Transcript hashing](NativeTapeHash.lean) and [the v5 domain](NativeDomain.lean)
+link the production Rust BLAKE3 calls to the independent transcript model.
+[The first-pass composition](NativeFirst.lean) uses those results with the
+native Merkle opening proof. Its entry point is the Lean composition of the
+extracted controllers. The production Rust caller and the second pass still
+need correspondence.
