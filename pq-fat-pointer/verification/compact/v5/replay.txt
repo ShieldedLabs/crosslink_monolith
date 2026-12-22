@@ -14,10 +14,12 @@ equation correspondence remain separate.
 
 Ten native transcript tests and 22 flat v5 controller tests passed.
 Native Rust verified and reproduced the pinned flat and recursive
-artifacts. The combined multi-backend agreement suite was still running
-when this record was prepared.
+artifacts. The independent Lean verifier, four translated backends and
+native Rust agreed on all 42 decisions. All eight complete storage records
+matched the independent reconstruction.
 
 SHA-256
+0f7ed6a1d92b897bcc5fe2c64211c33083b6488f0225bb167873ed5eaf151ddd  first37-agree/agreement.log
 f2cb695abdfebd2388850cb80792c0f317c1d8a0bfb74299fc632f1bae89c0d7  declarations.txt
 cd524479651456e814218c3c799ff48a6e0361128e57b7f3ab4a8e2a0e14d43b  first37-stock/model.sha256
 edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  first37-stock/replay.log
