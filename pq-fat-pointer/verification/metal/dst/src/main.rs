@@ -67,6 +67,7 @@ pub fn shrink(mut v: Vec<u32>, test: &dyn Fn(&[u32]) -> bool) -> Vec<u32> {
 
 fn host_name(h: Host) -> &'static str {
     match h {
+        Host::Recover => "recover",
         Host::AsWritten => "as-written",
         Host::StatusChecked => "assume-status-checked",
         Host::FailureIsError => "assume-failure-is-error",
@@ -107,12 +108,14 @@ fn main() {
     if has("--failure-is-error") {
         host = Host::FailureIsError;
     }
+    if has("--recover") { host = Host::Recover; }
     let mut steps: usize = value("--steps").map_or(64, |v| v.parse().unwrap());
     if let Some(file) = value("--replay") {
         let text = std::fs::read_to_string(&file).unwrap();
         let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap().to_string();
         let path = path_named(&field("path"));
         let host = match field("host").as_str() {
+            "recover" => Host::Recover,
             "as-written" => Host::AsWritten,
             "assume-status-checked" => Host::StatusChecked,
             _ => Host::FailureIsError,
@@ -329,8 +332,19 @@ mod tests {
     }
 
     #[test]
+    fn checked_recovery_preserves_all_invariants() {
+        for &(path, _) in PATHS.iter() {
+            for seed in 0..2048 {
+                let r = execute(path, Host::Recover, Choices::seeded(seed), 64);
+                assert!(r.violations.is_empty() && !r.tainted, "{path:?} {seed}: {:?}", r.trace);
+                assert!(matches!(r.outcome, Outcome::Gpu | Outcome::Fallback), "{path:?} {seed}: {:?}", r.trace);
+            }
+        }
+    }
+
+    #[test]
     fn the_corrected_hosts_detect_a_failed_command() {
-        for host in [Host::StatusChecked, Host::FailureIsError] {
+        for host in [Host::StatusChecked, Host::FailureIsError, Host::Recover] {
             let mut s = Sim::new(Choices::replay(&[1]), host, 64);
             let (a, b) = (s.alloc("in", 1), s.alloc("out", 1));
             s.cpu_write((a, 0, 1), "test");

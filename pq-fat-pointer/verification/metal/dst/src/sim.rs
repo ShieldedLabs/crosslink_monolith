@@ -132,6 +132,8 @@ pub enum Host {
     /// HYPOTHETICAL, not existing code: as above, but a detected failure is an error for
     /// the whole proof; no fallback runs after a dispatch was committed.
     FailureIsError,
+    /// Checked buffers and completions, rebuild affected outputs from immutable inputs.
+    Recover,
 }
 
 pub struct Sim {

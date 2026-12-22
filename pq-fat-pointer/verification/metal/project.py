@@ -35,14 +35,14 @@ def render(lib: Path) -> str:
     output_offset = part(245, "encoder.set_buffer(1, Some(output), ", ");")
     threads = part(250, "MTLSize::new(", ", 1, 1),")
     params = textwrap.indent(take(226, 230), " " * 8)
-    leaves = part(326, "let command = ", "(")
-    args = textwrap.indent(take(327, 334), " " * 12)
-    parent = " ".join(take(372, 373).split())
+    leaves = part(342, "let command = ", "(")
+    args = textwrap.indent(take(343, 350), " " * 12)
+    parent = " ".join(take(392, 393).removeprefix("let command = ").removesuffix("?;").split())
     return f"""// Generated numeric observation of crosslink-metal's chain dispatches.
 #![allow(dead_code)]
 {take(24, 32)}
 
-{take(152, 157)}
+{take(155, 160)}
 
 type Buffer = u64;
 struct Context;
@@ -64,7 +64,7 @@ pub struct CommandBuffer {{
 }}
 
 impl Context {{
-{textwrap.indent(take(215, 225), " " * 4)}
+{textwrap.indent(take(215, 225).replace("Option<CommandBuffer>", "CommandBuffer"), " " * 4)}
 {params}
         CommandBuffer {{
             input: *input,

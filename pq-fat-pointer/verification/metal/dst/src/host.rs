@@ -40,7 +40,7 @@ fn sum_kernels(s: &mut Sim) -> bool {
 fn detected(s: &Sim) -> Ret {
     match s.host {
         Host::AsWritten => unreachable!("the code as written detects nothing"),
-        Host::StatusChecked => Ret::None,
+        Host::StatusChecked | Host::Recover => Ret::None,
         Host::FailureIsError => Ret::Error,
     }
 }
@@ -66,6 +66,7 @@ struct Tree {
     last: Option<usize>,
     own: Vec<usize>,
     deferred: bool,
+    failed: bool,
     blocks: usize,
 }
 
@@ -73,7 +74,7 @@ struct Tree {
 fn tree_new(s: &mut Sim, blocks: usize) -> Option<Tree> {
     let a = s.new_buffer("level digests", blocks, Cell::Uninit)?;
     let b = s.new_buffer("parent scratch", blocks, Cell::Uninit)?;
-    Some(Tree { d: [a, b], last: None, own: Vec::new(), deferred: false, blocks })
+    Some(Tree { d: [a, b], last: None, own: Vec::new(), deferred: false, failed: false, blocks })
 }
 
 /// `GpuBuilder::absorb` (merkle.rs) over `Tree::leaves` (lib.rs:298-309) and
@@ -83,6 +84,11 @@ fn absorb(s: &mut Sim, t: &mut Tree, c: usize, i: usize) {
         return;
     }
     if s.locate(c) {
+        if s.host == Host::Recover && s.ch.rarely(24) {
+            // A parameter upload failed. Earlier commands still need draining.
+            t.failed = true;
+            return;
+        }
         let id = s.commit(vec![enc("chain leaves", vec![(c, i, i + 1)], vec![(t.d[0], i, i + 1)])]);
         t.last = Some(id);
         t.own.push(id);
@@ -93,6 +99,11 @@ fn absorb(s: &mut Sim, t: &mut Tree, c: usize, i: usize) {
 
 /// `GpuBuilder::finish` (merkle.rs) and `Tree::levels` (lib.rs:342-386).
 fn finish(s: &mut Sim, mut t: Tree, c: usize) -> Outcome {
+    let retry = |s: &mut Sim| {
+        if s.host != Host::Recover { return Outcome::HostError; }
+        s.fallback_read((c, 0, t.blocks), "CPU tree from kept codeword");
+        Outcome::Fallback
+    };
     if t.deferred {
         if s.locate(c) {
             let id = s.commit(vec![enc("chain leaves", vec![(c, 0, t.blocks)], vec![(t.d[0], 0, t.blocks)])]);
@@ -101,7 +112,10 @@ fn finish(s: &mut Sim, mut t: Tree, c: usize) -> Outcome {
         } else {
             // `leaves_copied`: lib.rs:312-323, a staging copy made at the call.
             s.cpu_read((c, 0, t.blocks), "leaves_copied");
-            let Some(copy) = s.new_buffer("leaf copy", 1, Cell::Cpu) else { return Outcome::HostError };
+            let Some(copy) = s.new_buffer("leaf copy", 1, Cell::Cpu) else {
+                if let Some(last) = t.last { s.wait(last, &t.own); }
+                return retry(s);
+            };
             let id = s.commit(vec![enc("chain leaves", vec![(copy, 0, 1)], vec![(t.d[0], 0, t.blocks)])]);
             t.last = Some(id);
             t.own.push(id);
@@ -110,9 +124,10 @@ fn finish(s: &mut Sim, mut t: Tree, c: usize) -> Outcome {
     // lib.rs:345-347: wait for the last leaf dispatch; no status is read.
     if let Some(last) = t.last {
         if s.wait(last, &t.own) {
-            return Outcome::HostError;
+            return retry(s);
         }
     }
+    if t.failed { return retry(s); }
     let levels = s.ch.choose(3);
     for level in 0..=levels {
         // lib.rs:362-368: the kept level is read from the buffer's contents.
@@ -121,9 +136,10 @@ fn finish(s: &mut Sim, mut t: Tree, c: usize) -> Outcome {
             break;
         }
         // lib.rs:372-375: one parent level, waited on, no status read.
+        if s.host == Host::Recover && s.ch.rarely(24) { return retry(s); }
         let id = s.commit(vec![enc("chain parents", vec![(t.d[0], 0, t.blocks)], vec![(t.d[1], 0, t.blocks)])]);
         if s.wait(id, &[id]) {
-            return Outcome::HostError;
+            return retry(s);
         }
         t.d.swap(0, 1);
     }
@@ -199,7 +215,7 @@ fn encode(s: &mut Sim, msg: usize, lane_major: bool) -> (usize, Outcome) {
     let Some(mut tree) = (if context(s) { tree_new(s, cells) } else { None }) else {
         s.cpu_read((msg, 0, msg_cells), "the CPU encode");
         s.cpu_write((c, 0, cells), "the CPU encode");
-        return (c, if s.host != Host::AsWritten && s.device == Some(true) { Outcome::HostError } else { Outcome::Fallback });
+        return (c, if !matches!(s.host, Host::AsWritten | Host::Recover) && s.device == Some(true) { Outcome::HostError } else { Outcome::Fallback });
     };
     let mut outcome = Outcome::Gpu;
     if !gpu {
@@ -224,6 +240,10 @@ fn encode(s: &mut Sim, msg: usize, lane_major: bool) -> (usize, Outcome) {
         match encode_in_place(s, c, start, log_d) {
             Ret::Some => {}
             Ret::None => {
+                if s.host == Host::Recover && (!lane_major || transpose(s, msg, c) != Ret::Some) {
+                    s.fallback_read((msg, 0, msg_cells), "restore from the immutable message");
+                    s.cpu_write((c, 0, 1), "refill block zero");
+                }
                 // `self.transform(.., Source::InPlace, ..)`: finishes from block 0.
                 s.fallback_read((c, 0, 1), "the in-place CPU transform");
                 s.cpu_write((c, 0, cells), "the in-place CPU transform");
@@ -237,8 +257,10 @@ fn encode(s: &mut Sim, msg: usize, lane_major: bool) -> (usize, Outcome) {
             s.sched();
         }
     }
-    if finish(s, tree, c) == Outcome::HostError {
-        return (c, Outcome::HostError);
+    match finish(s, tree, c) {
+        Outcome::HostError => return (c, Outcome::HostError),
+        Outcome::Fallback => outcome = Outcome::Fallback,
+        _ => {}
     }
     // The opening later reads the queried rows of the kept codeword.
     s.cpu_read((c, 0, cells), "the opening");
@@ -273,6 +295,11 @@ fn first_rounds(s: &mut Sim, t: usize, st: usize, share: bool) -> Outcome {
         outcome = gpu_first_rounds(s, t, st, gpu_count);
     }
     s.join();
+    if s.host == Host::Recover && outcome == Outcome::Abort {
+        s.fallback_read((t, 0, gpu_count), "rebuild GPU prefix from trace");
+        s.cpu_write((st, 0, gpu_count), "overwrite all GPU pairs");
+        outcome = Outcome::Fallback;
+    }
     if outcome == Outcome::Abort || outcome == Outcome::HostError {
         return outcome;
     }
@@ -296,11 +323,15 @@ fn gpu_first_rounds(s: &mut Sim, t: usize, st: usize, g: usize) -> Outcome {
     // sumcheck.rs:275-287: with CROSSLINK_GPU_TRACE each step is waited on.
     let traced = s.ch.choose(2) == 1;
     let a = s.commit(vec![enc("transpose", vec![(t, 0, g), (params, 0, 1)], vec![(bits, 0, g)])]);
-    if traced {
+    if s.host == Host::Recover {
+        if s.wait(a, &[a]) { return lost(s); }
+    } else if traced {
         s.wait(a, &[]);
     }
     let b = s.commit(vec![enc("histograms", vec![(bits, 0, g), (weights, 0, 1)], vec![(st, 0, g), (partial, 0, g)])]);
-    if traced {
+    if s.host == Host::Recover {
+        if s.wait(b, &[b]) { return lost(s); }
+    } else if traced {
         s.wait(b, &[]);
     }
     let c = s.commit(vec![enc("reduce_sums", vec![(partial, 0, g)], vec![(out, 0, g)])]);
@@ -399,7 +430,13 @@ pub fn run(s: &mut Sim, path: Path) -> Outcome {
                 drop_words(s, c);
                 return Outcome::Fallback;
             }
-            let Some(mut tree) = tree_new(s, 4) else { return Outcome::HostError };
+            let Some(mut tree) = tree_new(s, 4) else {
+                if s.host != Host::Recover { return Outcome::HostError; }
+                s.cpu_write((c, 0, 4), "CPU encode");
+                s.cpu_read((c, 0, 4), "CPU tree");
+                drop_words(s, c);
+                return Outcome::Fallback;
+            };
             for i in (0..4).rev() {
                 s.cpu_write((c, i, i + 1), "the CPU encode");
                 absorb(s, &mut tree, c, i);

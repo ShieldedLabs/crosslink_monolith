@@ -30,7 +30,15 @@ Machine: MacBook Pro `Mac16,6`, Apple M4 Max, 40 GPU cores, Metal 4, 128 GB, mac
 
 **Default proofs exercise one kernel.** At the default sixteen threads a 1,024-signature proof dispatches `chain` only, and an 8-signature proof dispatches nothing, because its buffers are below the registration threshold. The other eight kernels run at four threads or fewer, or when `CROSSLINK_GPU_NTT=1`, `CROSSLINK_GPU_PLANES` and `CROSSLINK_GPU_DENSE=1` ask. A passing default run is no evidence about them.
 
-## What is open at the host boundary
+## Follow-up on host recovery
+
+The [recovery change](dst/README.md#checked-recovery) addresses items 1–4
+below. Its evidence comes from CPU tests, simulated failures, and a conditional
+Lean proof. The physical Mac results above predate this change. Rerun the
+hardware suite on the changed host before extending those claims. The
+size checks and device memory limits in items 5–6 remain separate.
+
+## Host findings at e4003a047
 
 These were found by the simulation and by the proofs' hypotheses, confirmed by reading the source, and left as they are. None is a wrong accepted proof: `prove_with` verifies every flat proof before returning it, so corrupted GPU output gives a refused proof or a crash. That containment rests on the proof system's soundness, which nothing here establishes.
 

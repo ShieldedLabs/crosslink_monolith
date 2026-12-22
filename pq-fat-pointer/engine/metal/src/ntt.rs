@@ -48,8 +48,8 @@ pub fn evals_len(log_d: usize) -> usize {
 }
 
 /// Encode `data`, `2^log_d` rows of `num_ntts` words whose first `2^(log_d - start)` rows hold
-/// the message, in place: the GPU's work, or None without a GPU or when `data` is not in
-/// registered memory. `evals` is the twiddle table's rows end to end ([`reference::evals`]).
+/// the message, in place. On None the GPU may have overwritten even block zero.
+/// Restore the message before a CPU retry. `evals` is the twiddle table's rows end to end ([`reference::evals`]).
 pub fn encode_in_place(data: &mut [u64], num_ntts: usize, log_d: usize, start: usize, evals: &[u64]) -> Option<()> {
     assert_eq!(data.len(), num_ntts << log_d, "whole rows");
     assert!(start <= log_d && log_d <= 32, "layers {start}..{log_d}");
@@ -59,11 +59,11 @@ pub fn encode_in_place(data: &mut [u64], num_ntts: usize, log_d: usize, start: u
     let (buffer, offset) = ctx.locate(bytes(data))?;
     let trace = std::env::var_os("CROSSLINK_GPU_TRACE").is_some();
     let t0 = std::time::Instant::now();
-    let evals_buffer = ctx.device.new_buffer_with_data(
+    let evals_buffer = unsafe { crate::checked::copy(&ctx.device,
         evals.as_ptr().cast(),
         (evals.len() * 8) as u64,
         MTLResourceOptions::StorageModeShared,
-    );
+    ) }?;
     let command = ctx.queue.new_command_buffer();
     if start > 0 {
         let block_bytes = ((num_ntts << (log_d - start)) * 8) as u64;
@@ -90,11 +90,11 @@ pub fn encode_in_place(data: &mut [u64], num_ntts: usize, log_d: usize, start: u
             tgs_per_block: tgs_per_block as u32,
             tg_threads: tg_threads as u32,
         };
-        let param = ctx.device.new_buffer_with_data(
+        let param = unsafe { crate::checked::copy(&ctx.device,
             (&p as *const NttParams).cast(),
             size_of::<NttParams>() as u64,
             MTLResourceOptions::StorageModeShared,
-        );
+        ) }?;
         let encoder = command.new_compute_command_encoder();
         encoder.set_compute_pipeline_state(&kernels.pass[layers - 1]);
         encoder.set_buffer(0, Some(&buffer), offset as u64);
@@ -109,7 +109,7 @@ pub fn encode_in_place(data: &mut [u64], num_ntts: usize, log_d: usize, start: u
         layer += layers;
     }
     command.commit();
-    command.wait_until_completed();
+    crate::checked::completed(command)?;
     drop(params);
     if trace {
         eprintln!(
@@ -131,7 +131,7 @@ struct TransposeParams {
 /// rows of `row_words` words into `out`, lane `t` of a row being block `row_words - 1 - t`
 /// and the first `row_words - n_lanes` lanes zero, as `transpose_lane_major` in
 /// `pcs/src/ntt/stage.rs` does. None without a GPU, when either slice is not registered,
-/// or when a row is too wide for the tile.
+/// on oversized rows or on failure. On None discard all of `out`.
 pub fn transpose_lane_major(msg: &[u64], out: &mut [u64], n_lanes: usize, row_words: usize, log_rows: usize) -> Option<()> {
     let rows = 1usize << log_rows;
     assert!(0 < n_lanes && n_lanes <= row_words, "a row holds its lanes");
@@ -150,11 +150,11 @@ pub fn transpose_lane_major(msg: &[u64], out: &mut [u64], n_lanes: usize, row_wo
         row_words: row_words as u32,
         pad: (row_words - n_lanes) as u32,
     };
-    let params = ctx.device.new_buffer_with_data(
+    let params = unsafe { crate::checked::copy(&ctx.device,
         (&p as *const TransposeParams).cast(),
         size_of::<TransposeParams>() as u64,
         MTLResourceOptions::StorageModeShared,
-    );
+    ) }?;
     let command = ctx.queue.new_command_buffer();
     let encoder = command.new_compute_command_encoder();
     encoder.set_compute_pipeline_state(&kernels.transpose);
@@ -164,7 +164,7 @@ pub fn transpose_lane_major(msg: &[u64], out: &mut [u64], n_lanes: usize, row_wo
     encoder.dispatch_thread_groups(MTLSize::new((rows / 32) as u64, 1, 1), MTLSize::new(256, 1, 1));
     encoder.end_encoding();
     command.commit();
-    command.wait_until_completed();
+    crate::checked::completed(command)?;
     if std::env::var_os("CROSSLINK_GPU_TRACE").is_some() {
         eprintln!("gpu transpose: {n_lanes} lanes of 2^{log_rows} words in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
     }

@@ -61,9 +61,7 @@ impl SharedBuffer {
     /// slices of it can be handed to the kernels.
     pub fn zeroed(words: usize) -> Option<Self> {
         let ctx = context()?;
-        let buffer = ctx
-            .device
-            .new_buffer((words * 8).max(8) as u64, MTLResourceOptions::StorageModeShared);
+        let buffer = crate::checked::allocate(&ctx.device, (words * 8).max(8) as u64, MTLResourceOptions::StorageModeShared)?;
         // Callers overwrite every word they read; no fill.
         let out = Self { buffer, words };
         ctx.register_buffer(out.buffer.clone(), out.buffer.contents().cast(), words * 8);
@@ -123,7 +121,7 @@ pub fn dense_wanted(threads: usize) -> bool {
 /// [`first_rounds`]; `tables[k * 256 + byte]` sums eq[8k..8k+8] over the byte's bits and
 /// `ones[n]` sums eq[..n], both as three little-endian words; `rows` is the
 /// `ceil(active / 128)` rows of `USED_BITS + 1` such words, in registered memory. None
-/// without a GPU or when either slice is not registered.
+/// on refusal or failure. Rebuild all rows before reading them on that path.
 pub fn dense_rows(strips: &[u64], stride: usize, active: usize, tables: &[[u64; 3]], ones: &[[u64; 3]], rows: &mut [u64]) -> Option<()> {
     let ctx = context()?;
     let kernels = ctx.sumcheck()?;
@@ -137,14 +135,14 @@ pub fn dense_rows(strips: &[u64], stride: usize, active: usize, tables: &[[u64; 
     let (out, out_offset) = ctx.locate(bytes(rows))?;
     let trace_mode = std::env::var_os("CROSSLINK_GPU_TRACE").is_some();
     let t0 = std::time::Instant::now();
-    let bits = ctx.device.new_buffer((planes * USED_BITS * 8) as u64, MTLResourceOptions::StorageModePrivate);
-    let shared = |data: &[u8]| ctx.device.new_buffer_with_data(data.as_ptr().cast(), data.len() as u64, MTLResourceOptions::StorageModeShared);
-    let tables_buffer = shared(bytes(tables.as_flattened()));
-    let ones_buffer = shared(bytes(ones.as_flattened()));
+    let bits = crate::checked::allocate(&ctx.device, (planes * USED_BITS * 8) as u64, MTLResourceOptions::StorageModePrivate)?;
+    let shared = |data: &[u8]| unsafe { crate::checked::copy(&ctx.device, data.as_ptr().cast(), data.len() as u64, MTLResourceOptions::StorageModeShared) };
+    let tables_buffer = shared(bytes(tables.as_flattened()))?;
+    let ones_buffer = shared(bytes(ones.as_flattened()))?;
     let plane_params = PlaneParams { planes: planes as u32, active: (planes * 64) as u32, stride: stride as u32, pass: 0, write_pairs: 0 };
-    let plane_buffer = ctx.device.new_buffer_with_data((&plane_params as *const PlaneParams).cast(), size_of::<PlaneParams>() as u64, MTLResourceOptions::StorageModeShared);
+    let plane_buffer = unsafe { crate::checked::copy(&ctx.device, (&plane_params as *const PlaneParams).cast(), size_of::<PlaneParams>() as u64, MTLResourceOptions::StorageModeShared) }?;
     let dense_params = DenseParams { rows: row_count as u32, active: active as u32 };
-    let dense_buffer = ctx.device.new_buffer_with_data((&dense_params as *const DenseParams).cast(), size_of::<DenseParams>() as u64, MTLResourceOptions::StorageModeShared);
+    let dense_buffer = unsafe { crate::checked::copy(&ctx.device, (&dense_params as *const DenseParams).cast(), size_of::<DenseParams>() as u64, MTLResourceOptions::StorageModeShared) }?;
     let command = ctx.queue.new_command_buffer();
     let encoder = command.new_compute_command_encoder();
     encoder.set_compute_pipeline_state(&kernels.transpose);
@@ -163,7 +161,7 @@ pub fn dense_rows(strips: &[u64], stride: usize, active: usize, tables: &[[u64; 
     encoder.dispatch_threads(MTLSize::new((row_count * USED_BITS) as u64, 1, 1), MTLSize::new(256, 1, 1));
     encoder.end_encoding();
     command.commit();
-    command.wait_until_completed();
+    crate::checked::completed(command)?;
     if trace_mode {
         eprintln!("gpu dense rows: {row_count} rows in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
     }
@@ -194,7 +192,7 @@ fn bytes(words: &[u64]) -> &[u8] {
 /// gate weight of each of the [`CARRY_BITS`] gates as three little-endian words. The gate
 /// pairs of every plane are written to `pairs`, [`CARRY_BITS`] pairs per plane, which must
 /// also lie in registered memory, such as a [`SharedBuffer`]. Returns None without a GPU
-/// or when either slice is not registered.
+/// or on failure. On None discard all GPU pairs and recompute from the trace.
 pub fn first_rounds(
     strips: &[u64],
     stride: usize,
@@ -222,7 +220,7 @@ pub fn first_rounds(
         active,
         stride,
     };
-    Some(trace_param.run(weights))
+    trace_param.run(weights)
 }
 
 struct TraceParams {
@@ -238,27 +236,27 @@ struct TraceParams {
 }
 
 impl TraceParams {
-    fn run(&self, weights: &[[u64; 3]]) -> Vec<[[u64; 3]; SUMS]> {
+    fn run(&self, weights: &[[u64; 3]]) -> Option<Vec<[[u64; 3]; SUMS]>> {
         let ctx = self.ctx;
         let trace = std::env::var_os("CROSSLINK_GPU_TRACE").is_some();
         let t0 = std::time::Instant::now();
-        let bits = ctx.device.new_buffer(
+        let bits = crate::checked::allocate(&ctx.device,
             (self.planes * USED_BITS * 8) as u64,
             MTLResourceOptions::StorageModePrivate,
-        );
-        let weight_buffer = ctx.device.new_buffer_with_data(
+        )?;
+        let weight_buffer = unsafe { crate::checked::copy(&ctx.device,
             weights.as_ptr().cast(),
             (weights.len() * 24) as u64,
             MTLResourceOptions::StorageModeShared,
-        );
-        let partial = ctx.device.new_buffer(
+        ) }?;
+        let partial = crate::checked::allocate(&ctx.device,
             (self.planes * 4 * KEY_BITS * 24) as u64,
             MTLResourceOptions::StorageModePrivate,
-        );
-        let out = ctx.device.new_buffer(
+        )?;
+        let out = crate::checked::allocate(&ctx.device,
             (self.planes * SUMS * 24) as u64,
             MTLResourceOptions::StorageModeShared,
-        );
+        )?;
         let p = PlaneParams {
             planes: self.planes as u32,
             active: self.active as u32,
@@ -266,12 +264,12 @@ impl TraceParams {
             pass: 0,
             write_pairs: 1,
         };
-        let params = ctx.device.new_buffer_with_data(
+        let params = unsafe { crate::checked::copy(&ctx.device,
             (&p as *const PlaneParams).cast(),
             size_of::<PlaneParams>() as u64,
             MTLResourceOptions::StorageModeShared,
-        );
-        // In trace mode each dispatch is timed on its own.
+        ) }?;
+        // Check each producer before submitting a consumer of its output.
         let step = |name: &str, encode: &dyn Fn(&ComputeCommandEncoderRef)| {
             let t = std::time::Instant::now();
             let command = ctx.queue.new_command_buffer();
@@ -279,11 +277,11 @@ impl TraceParams {
             encode(encoder);
             encoder.end_encoding();
             command.commit();
+            crate::checked::completed(command)?;
             if trace {
-                command.wait_until_completed();
                 eprintln!("gpu   {name}: {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
             }
-            command.to_owned()
+            Some(())
         };
         step("transpose", &|encoder| {
             encoder.set_compute_pipeline_state(&self.kernels.transpose);
@@ -294,7 +292,7 @@ impl TraceParams {
                 MTLSize::new(self.planes as u64, 1, 1),
                 MTLSize::new(64, 1, 1),
             );
-        });
+        })?;
         step("sums", &|encoder| {
             encoder.set_compute_pipeline_state(&self.kernels.histograms);
             encoder.set_buffer(0, Some(&bits), 0);
@@ -306,16 +304,15 @@ impl TraceParams {
                 MTLSize::new(self.planes as u64, 1, 1),
                 MTLSize::new(128, 1, 1),
             );
-        });
-        let last = step("reduce", &|encoder| {
+        })?;
+        step("reduce", &|encoder| {
             encoder.set_compute_pipeline_state(&self.kernels.reduce);
             encoder.set_buffer(0, Some(&partial), 0);
             encoder.set_buffer(1, Some(&out), 0);
             encoder.set_buffer(2, Some(&params), 0);
             let total = (self.planes * SUMS * 6) as u64;
             encoder.dispatch_threads(MTLSize::new(total, 1, 1), MTLSize::new(256, 1, 1));
-        });
-        last.wait_until_completed();
+        })?;
         if trace {
             eprintln!(
                 "gpu first rounds: {} planes in {:.2} ms",
@@ -327,6 +324,6 @@ impl TraceParams {
         let sums = unsafe {
             std::slice::from_raw_parts(out.contents().cast::<[[u64; 3]; SUMS]>(), self.planes)
         };
-        sums.to_vec()
+        Some(sums.to_vec())
     }
 }

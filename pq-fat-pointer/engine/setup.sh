@@ -86,3 +86,6 @@ apply_once tape-leaves.patch
 
 # Keep 48 full lanes and one extra lane for large tier-zero Intel parents.
 apply_once intel-parent-lanes.patch
+
+# Retry only from the immutable message or retained codeword.
+apply_once metal-recovery.patch

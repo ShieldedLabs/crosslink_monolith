@@ -2,7 +2,36 @@
 
 **A model, run on a CPU. No shader, driver or device is exercised, and no production file is changed.** `dst` transcribes the host side of the nine kernels' dispatches (which buffers each command reads and writes, what is waited on, what is checked, what falls back) and explores schedules and failures from a seed. It reports where the host **as written** breaks an invariant, shrinks each failing schedule and replays it. Source lines are at `dev` `e4003a047`.
 
-## Findings
+## Checked recovery
+
+Run `bash check-recovery.sh /tmp/metal-recovery-new` with a new directory. The
+historical default (`as-written`) reproduces the original findings at e4003a047.
+Use `--recover` for the revised host policy. [Results](recovery.tsv) cover
+100,000 seeds for each of six paths. No invariant failed in 600,000 schedules.
+The outcome column describes the overall path and may include a mixture of CPU
+and GPU stages. Failure injection rates have no predictive meaning for devices.
+
+* The host checks nullable buffer results before constructing owning Rust
+  objects. Shared buffers require a usable contents pointer. Registration
+  failures leave the CPU path available.
+* The tree drains every submitted leaf command, accumulates all failures, and
+  checks parent levels before using them. The model uses a serial queue wait
+  plus a scan of all statuses. Failure rebuilds the tree from the kept codeword.
+* The NTT refill reads the original message, including after partial in-place
+  writes. A declined transpose is redone on CPU. Sumcheck checks each command
+  before submitting its consumer. A failed prefix is rebuilt from the trace
+  after both workers have joined. Dense rows are rebuilt in full.
+
+[Recovery.lean](Recovery.lean) proves that the failure scan accepts exactly
+when allocation and every completion succeeded. For any number of dependent
+stages, successful outputs agree with CPU evaluation provided each valid
+stage does. Retrying from a restored original also agrees, independently of
+the damaged buffer. This assumes restoration, trustworthy status reports and
+correct successful kernels. The model abstracts away lifetimes and timing.
+Correspondence to the Rust implementation, Objective-C ABI and driver remains
+open for review. The simulator and CPU dispatch tests provide separate evidence.
+
+## Original findings at e4003a047
 
 Under the model, with failures injected, 1,800,000 schedules gave ([results.txt](results.txt)):
 

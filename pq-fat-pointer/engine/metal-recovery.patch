@@ -1,0 +1,92 @@
+diff --git a/crates/prover/pcs/src/merkle.rs b/crates/prover/pcs/src/merkle.rs
+index c883e36..5fef8a0 100644
+--- a/crates/prover/pcs/src/merkle.rs
++++ b/crates/prover/pcs/src/merkle.rs
+@@ -323,6 +323,8 @@ pub(crate) fn gpu_hashes(num_leaves: usize, row_words: usize, data_words: usize,
+ /// values [`MerkleBuilder`] computes.
+ pub(crate) struct GpuBuilder {
+     tree: Mutex<crosslink_metal::Tree>,
++    data_words: usize,
++    leaf_words: usize,
+     num_leaves: usize,
+     row_words: usize,
+     cut: usize,
+@@ -332,7 +334,7 @@ pub(crate) struct GpuBuilder {
+ }
+
+ impl GpuBuilder {
+-    pub(crate) fn new(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize) -> Self {
++    pub(crate) fn new(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize) -> Option<Self> {
+         let LeafHasher::Direct { row_bytes, state } = LeafHasher::new(8 * row_words, 8 * data_words, 8 * leaf_words)
+         else {
+             unreachable!("gpu_hashes accepted a direct leaf image")
+@@ -342,14 +344,16 @@ impl GpuBuilder {
+             cv: state.chaining_value(),
+             start: state.starts_chunk(),
+         };
+-        let tree = crosslink_metal::tree(leaf, num_leaves).expect("the GPU was available when the shape was accepted");
+-        Self {
++        let tree = crosslink_metal::tree(leaf, num_leaves)?;
++        Some(Self {
++            data_words,
++            leaf_words,
+             tree: Mutex::new(tree),
+             num_leaves,
+             row_words,
+             cut: if num_leaves >= CUT_FROM { CUT } else { 0 },
+             deferred: AtomicBool::new(false),
+-        }
++        })
+     }
+
+     /// Hash the leaves `first_leaf ..` of the rows in `rows` on the GPU, asynchronously, when
+@@ -375,7 +379,12 @@ impl GpuBuilder {
+                 tree.leaves_copied(0, rows);
+             }
+         }
+-        let lower = tree.levels(proof_hash::words(&proof_hash::NODE), cut);
++        let Some(lower) = tree.levels(proof_hash::words(&proof_hash::NODE), cut) else {
++            // Discard every GPU level. The retained codeword is read-only.
++            let cpu = MerkleBuilder::new(num_leaves, self.row_words, self.data_words, self.leaf_words);
++            cpu.absorb(0, codeword);
++            return cpu.finish();
++        };
+         // Levels `cut` and up, in the flat layout, the GPU's levels first.
+         let total = ((2 * num_leaves) >> cut) - 1;
+         let mut nodes: Vec<Hash> = Vec::with_capacity(total);
+@@ -410,8 +419,10 @@ pub(crate) enum Builder {
+
+ impl Builder {
+     pub(crate) fn new(num_leaves: usize, row_words: usize, data_words: usize, leaf_words: usize, whole: bool) -> Self {
+-        if whole && gpu_hashes(num_leaves, row_words, data_words, leaf_words) {
+-            Self::Gpu(GpuBuilder::new(num_leaves, row_words, data_words, leaf_words))
++        if whole && gpu_hashes(num_leaves, row_words, data_words, leaf_words)
++            && let Some(tree) = GpuBuilder::new(num_leaves, row_words, data_words, leaf_words)
++        {
++            Self::Gpu(tree)
+         } else {
+             Self::Cpu(MerkleBuilder::new(num_leaves, row_words, data_words, leaf_words))
+         }
+diff --git a/crates/prover/pcs/src/ntt/encode.rs b/crates/prover/pcs/src/ntt/encode.rs
+index d209f5b..cc4ee53 100644
+--- a/crates/prover/pcs/src/ntt/encode.rs
++++ b/crates/prover/pcs/src/ntt/encode.rs
+@@ -346,7 +346,7 @@ impl AdditiveNttF64 {
+         num_ntts: usize,
+         log_d: usize,
+         start: usize,
+-        fill: impl FnOnce(&mut [std::mem::MaybeUninit<F64>]),
++        fill: impl Fn(&mut [std::mem::MaybeUninit<F64>]),
+         on_rows: &RowSink<'_>,
+     ) -> Option<Codeword> {
+         let words = num_ntts << log_d;
+@@ -368,6 +368,9 @@ impl AdditiveNttF64 {
+                 // buffer covers them, and nothing reads the unwritten ones.
+                 let raw = unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<u64>(), data.len()) };
+                 if crosslink_metal::ntt::encode_in_place(raw, num_ntts, log_d, start, evals).is_none() {
++                    // Even block zero may have been modified before the failure.
++                    // Rebuild from the immutable message before Source::InPlace.
++                    fill(&mut data[..num_ntts << (log_d - start)]);
+                     let mut win = Window::uninit(data, num_ntts, 0);
+                     self.transform(&mut win, start, Source::InPlace, Some(on_rows), false);
+                     handed = true;
