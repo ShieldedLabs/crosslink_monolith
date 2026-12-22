@@ -16,7 +16,7 @@ Most specific choices in the Design part follow from one of these five aims.
 
 Crosslink has two chains, and each refers to the other.
 
-- The proof-of-work chain is Zcash's, with one new part in each block, the fat pointer, outside the header. It names a trailing finality certificate (TFC) by hash and carries the finalizer signatures that decided it.
+- The proof-of-work chain is Zcash's, with one new part in each block, the fat pointer. It names a trailing finality certificate (TFC) by hash and carries the finalizer signatures that decided it.
 - The BFT chain is a sequence of TFCs, one for each BFT height. A TFC names its parent TFC, carries a fixed number of proof-of-work headers, and finalizes the block just below them, its snapshot. Those headers are evidence that the snapshot already lies under that many blocks of work.
 
 All ledger state, bonds and rosters included, lives on the proof-of-work chain, and every economic effect is computed from what that chain can see through the fat pointer. See [Trailing Finality](../design/trailing-finality.md).
