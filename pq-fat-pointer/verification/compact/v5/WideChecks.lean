@@ -1,6 +1,11 @@
 module
 public import WhirReplay
 public import WhirFold
+public import WhirStructural
+public import WhirEntry
+public import WhirFinal
+public import NativeOutcomes
+public import NativeEquations
 public import NativeCaller
 
 public import FullParent

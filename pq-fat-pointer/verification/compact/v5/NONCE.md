@@ -346,3 +346,18 @@ The following boundaries need source review.
 
 The caller result does not establish allocator or compiler behavior,
 the compiled binary, or the equation pass.
+
+## Native flat constructor and checked WHIR rows
+
+[The instance projection](instance.py) retains the native statement encoder,
+path construction and compact verification constructor. The constructor model
+preserves the statement transcript seed and the selected roster order.
+[The equation-pass projection](equations.py) connects the actual adapter
+methods to their translated callees, including the first/second observation
+binding decision. The full result still depends on the second-pass law.
+
+[WHIR capture](WhirEntry.lean) connects the exact authenticated first-pass
+event list to the ordered WHIR proof sections, including repeated positions,
+physical exhaustion and rejection. [The final row checks](WhirFinal.lean)
+connect the extracted arithmetic to the reference equations. The deferred
+basis and induced-weight evaluations are discharged separately.

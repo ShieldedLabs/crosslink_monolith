@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the checked standalone WHIR controller, row folding and batching loops."""
+"""Regenerate the checked standalone WHIR controller, folding, batching and final checks."""
 import argparse
 import json
 import os
@@ -19,8 +19,8 @@ from extract import check_backend, digest, output, require, run, verify_tools  #
 PINS = {
     "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
     "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
-    "whir/checked_host.rs": "f9df6b0e2112ca1dcc9d918fb699a74174969352461892360f8a531f2dab6e68",
-    "whir/checked_fold.rs": "0fa72521425a66d7e5cb82464f2c4d352db7d8fbcb367eede8411d35ae391783",
+    "whir/checked_host.rs": "b98959465ac06e6b72134efff0fab03e20835a317b7d3ba7dbc0d8f1c8e26096",
+    "whir/checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
     "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1",
     "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
 }
@@ -90,7 +90,7 @@ def check(work, emit):
     models = [f"{ns}/{kind}.lean" for _, ns in stages for kind in ("Types", "Funs")]
     links = [f"{ns}/{kind}External.lean" for _, ns in stages[1:] for kind in ("Types", "Funs")]
     evidence = {
-        "scope": "Checked standalone WHIR generic controller, query weights, row folds and batch",
+        "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch and residual checks",
         "sources": PINS,
         "projector_sha256": digest(__file__),
         "profile_sha256": digest(RUST / "extraction.toml"),

@@ -29,7 +29,7 @@ def assemble(out):
 
     # Keep only local modules in the import closure. In particular the v4
     # RustCompact suffix and old sample vectors are never built for v5.
-    nested = ("RustWhirLookup", "RustWhirConfig", "RustNonce", "RustChecked", "RustCheckedRows", "RustCheckedFold", "RustWalk", "RustAdapters")
+    nested = ("RustWhirLookup", "RustWhirConfig", "RustNonce", "RustChecked", "RustCheckedRows", "RustCheckedFold", "RustWalk", "RustAdapters", "RustInstance", "RustEquations")
     for name in nested:
         (out / name).mkdir()
         for path in sorted((HERE / name).glob("*.lean")):

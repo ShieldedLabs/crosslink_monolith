@@ -135,11 +135,10 @@ structure Batching (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
     ∃ b, r.batch (v.folds == 6) ys xs ws = ok b ∧
       scalar b = poly (answers q v (m.point xs)) q.mix
 
-/-- Host obligations for the application-specific row ordering, the
-    two delayed closure bodies, and the final residual comparison. -/
-structure Equations (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
-    (g : Shape) (first : Log) (basis : Weight) : Prop extends Batching r m g where
-  field : WhirArithmetic.Field r
+/-- The host's delayed closures and the final basis lookup.
+    No completed field or row operation appears in this premise. -/
+structure Glue (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
+    (g : Shape) (first : Log) (basis : Weight) : Prop where
   pushOOD : ∀ s point ds es t (start : Usize) z, At m first s point ds es →
     ds.length < 12 → start.val = point.length → point.length + (m.point z).length = g.mu →
     ∃ u t', r.glue_ood s t start z = ok t' ∧
@@ -153,12 +152,6 @@ structure Equations (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
       (∀ p, ValidPoint g.mu p → scalar (u p) =
         poly (q.indices.map (column (normalizers v.remaining) · (p.drop start.val))) q.mix) ∧
       At m first t' point (ds ++ [(t,u)]) es
-  checkRows : ∀ (n : Usize) residual xs qs ys (a : Close) (v : FlatProtocol.Level),
-    v ∈ levels g → v.final = true → n.val = v.remaining → m.point residual = a.residual →
-    (m.point residual).length = 2^v.remaining → (m.point xs).length = v.folds →
-    m.indices qs = a.q.indices → m.opened v ys a.q →
-    r.check_rows (v.folds == 6) n residual xs qs ys =
-      ok (if matchesRows a v (m.point xs) then .Ok () else .Err m.badRows)
   full : ∀ s point ds tail, At m first s point ds [] →
     point.length + (m.point tail).length = g.mu →
     ∃ p, r.full_point s tail = ok p ∧ m.point p = point ++ m.point tail ∧
@@ -167,6 +160,18 @@ structure Equations (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
     Lookup r s p ds (m.point p)
   initial : ∀ s point ds p, At m first s point ds [] → ValidPoint g.mu (m.point p) →
     ∃ b, r.basis s p 6#usize = ok b ∧ scalar b = basis ((m.point p).drop 6 ++ (m.point p).take 6)
+
+/-- Generic arithmetic contracts. WhirFold.equations proves the new
+    concrete driver satisfies these from just the delayed-closure inputs. -/
+structure Equations (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
+    (g : Shape) (first : Log) (basis : Weight) : Prop extends Batching r m g, Glue r m g first basis where
+  field : WhirArithmetic.Field r
+  checkRows : ∀ (n : Usize) residual xs qs ys (a : Close) (v : FlatProtocol.Level),
+    v ∈ levels g → v.final = true → n.val = v.remaining → m.point residual = a.residual →
+    (m.point residual).length = 2^v.remaining → (m.point xs).length = v.folds →
+    m.indices qs = a.q.indices → m.opened v ys a.q →
+    r.check_rows (v.folds == 6) n residual xs qs ys =
+      ok (if matchesRows a v (m.point xs) then .Ok () else .Err m.badRows)
   eval : ∀ residual tail, (m.point residual).length = 2^(m.point tail).length →
     (m.point tail).length ≤ 5 →
     ∃ b, r.eval residual tail = ok (.Ok b) ∧ scalar b = mle (m.point residual) (m.point tail)

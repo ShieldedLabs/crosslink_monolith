@@ -2,7 +2,7 @@
   "model": {
     "RustChecked/Funs.lean": "b3c7dc4649a36a64fefcff6e1b2dc3b9487228496240a34dee545a81cf347f9c",
     "RustChecked/Types.lean": "5d1e085c0627f343dc3ad6acbe65a08f50a3702c382632cefe4d4d7f41f272f5",
-    "RustCheckedFold/Funs.lean": "2af6839415671d746effe6be8303718ebc9d83e35b10946a71d32504f5333402",
+    "RustCheckedFold/Funs.lean": "92bfeea128a8e01a9902b87c31b3edf998c5b1554034a730f144c4677c466c5b",
     "RustCheckedFold/Types.lean": "36bd00b76f028e826dbcc70e462dcec47f7f9284f314c3e52d64dd8a4e5bda16",
     "RustCheckedRows/Funs.lean": "b8ea6ce519a71b76db824b82f65bcbcc2fb2505c35313d6240944fd8757c21f0",
     "RustCheckedRows/Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661"
@@ -78,14 +78,14 @@
         "crate::field::K"
       ],
       "inputs": {
-        "checked_fold.rs": "0fa72521425a66d7e5cb82464f2c4d352db7d8fbcb367eede8411d35ae391783",
+        "checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
         "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
         "lib.rs": "05c556e0c8cd50f7f4747f9947c7d48a53edad6f2e76cc26a86b843ced37446b"
       },
-      "llbc": "28264862b959e98e0dd2394ed515e5fb4ac045e2c21d4ce13c29009aae7352ab",
+      "llbc": "13508965ca2b1035d2f52af3045a98baab6ace254330d792a841c0de0908eaf3",
       "raw": {
-        "Funs.lean": "2af6839415671d746effe6be8303718ebc9d83e35b10946a71d32504f5333402",
-        "FunsExternal_Template.lean": "5a957fd897ee39b8b8628bfe4562b381504b2901519a713b4332a95ca37f9ba5",
+        "Funs.lean": "92bfeea128a8e01a9902b87c31b3edf998c5b1554034a730f144c4677c466c5b",
+        "FunsExternal_Template.lean": "6edaf2fd15ee6fc75cd1728e99230d388ad25324f14485d896042cc0f8d2699d",
         "Types.lean": "36bd00b76f028e826dbcc70e462dcec47f7f9284f314c3e52d64dd8a4e5bda16",
         "TypesExternal_Template.lean": "48f52dfe9c3d49d15d9bb4811016968aab716734aee91fa30e299ff6c9760b24"
       },
@@ -157,20 +157,20 @@
     }
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "4a010a6cde3fc86ce40bfd200d7d0729ca46f5f25ea1516f99adade3c8ab33c0",
+  "projector_sha256": "6be9c9282ae36c3fd11e86e13da707e902d1123f52b77d26f8bf50eb920b9bf2",
   "reviewed_bridges": {
-    "RustCheckedFold/FunsExternal.lean": "f8f4c1017d4933c0d7dbb2dfc7a93e0eadfd990d59e8508e710cc4a0e40ecf84",
+    "RustCheckedFold/FunsExternal.lean": "9a6001905815744b85ed698a90107c1c73c6efe4e9bfcadcc7351d329fe50bb3",
     "RustCheckedFold/TypesExternal.lean": "fa8411a99ef46875e97859d5d7f1742cac4f496708048fb70c6b8448d1b0843e",
     "RustCheckedRows/FunsExternal.lean": "a4d8c5a6738171973e52b38f49712ab4c6a0fe2c345e0674e7ae108470f9c9d3",
     "RustCheckedRows/TypesExternal.lean": "9693bf3bd55789bfd407348ba9866cf710ffe91d90b3c66d5b3a913677394da8"
   },
-  "scope": "Checked standalone WHIR generic controller, query weights, row folds and batch",
+  "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch and residual checks",
   "sources": {
     "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
     "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
     "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
-    "whir/checked_fold.rs": "0fa72521425a66d7e5cb82464f2c4d352db7d8fbcb367eede8411d35ae391783",
-    "whir/checked_host.rs": "f9df6b0e2112ca1dcc9d918fb699a74174969352461892360f8a531f2dab6e68",
+    "whir/checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
+    "whir/checked_host.rs": "b98959465ac06e6b72134efff0fab03e20835a317b7d3ba7dbc0d8f1c8e26096",
     "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1"
   }
 }

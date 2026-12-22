@@ -1379,3 +1379,114 @@ open Compact Compact.Portable
 #print axioms NativeAdapters.intro_reader
 #print axioms NativeAdapters.phase_reader
 #print axioms NativeAdapters.outer_reader
+-- Structural correspondence of the complete pass to the equation suffix.
+#print WhirTape.Delta
+#check WhirTape.rounds_two
+#check WhirTape.parse_draws
+#check WhirTape.parse_values
+#check WhirTape.parse_layer
+#check WhirTape.clean_body
+#check WhirTape.picked
+#check WhirTape.answered
+#print WhirTape.Observed
+#print WhirTape.Authorized
+#check WhirTape.capture
+#check WhirTape.Capture.events
+#check WhirTape.advance
+#check WhirTape.close
+#check WhirTape.suffix
+#print WhirTape.Starts
+#check WhirTape.split
+#print WhirTape.Plan
+#print WhirTape.Observes
+#check WhirTape.first
+#check WhirTape.reject_iff
+#print WhirTape.image
+#check WhirTape.checked
+-- Complete checked v5 final-row decision and pure host equations.
+#check WhirFold.reduce
+#check WhirFold.eval_size
+#check WhirFold.eval_ok
+#check WhirFold.inverse
+#check WhirFold.root_at
+#check WhirFold.norms
+#check WhirFold.factor_order
+#check WhirFold.table_index
+#check WhirFold.doubled
+#check WhirFold.monomials
+#check WhirFold.expected_spec
+#check WhirFold.expected
+#check WhirFold.mismatch
+#check WhirFold.check
+#print WhirHost.Glue
+#print WhirFold.driver
+#check WhirFold.equations
+
+#eval "Decoded statement, v5 context and concrete native constructor"
+#print RustInstance.v5.decode_statement
+#print RustInstance.statement.Context.check
+#print RustInstance.statement.derive
+#print RustInstance.v5.instance
+#print NativeInstance.Matches
+#check NativeInstance.dimensions
+#check NativeInstance.decode_fields
+#check NativeInstance.decode_eq
+#check NativeInstance.decode_encoded
+#check NativeInstance.top_clear
+#check NativeInstance.context
+#check NativeInstance.le16
+#check NativeInstance.le32
+#check NativeInstance.identity
+#check NativeInstance.words_key
+#check NativeInstance.bitmap_loop
+#check NativeInstance.encode
+#check NativeInstance.paths
+#check NativeInstance.wire
+#check NativeInstance.key
+#check NativeInstance.admitted
+#check NativeInstance.unique
+#check NativeInstance.exact_ctx
+#check NativeInstance.build
+#print axioms NativeInstance.dimensions
+#print axioms NativeInstance.decode_fields
+#print axioms NativeInstance.decode_eq
+#print axioms NativeInstance.decode_encoded
+#print axioms NativeInstance.top_clear
+#print axioms NativeInstance.context
+#print axioms NativeInstance.le16
+#print axioms NativeInstance.le32
+#print axioms NativeInstance.identity
+#print axioms NativeInstance.words_key
+#print axioms NativeInstance.bitmap_loop
+#print axioms NativeInstance.encode
+#print axioms NativeInstance.paths
+#print axioms NativeInstance.wire
+#print axioms NativeInstance.key
+#print axioms NativeInstance.admitted
+#print axioms NativeInstance.unique
+#print axioms NativeInstance.exact_ctx
+#print axioms NativeInstance.build
+
+#eval "Native solver and equation call with one open reduction callback"
+#print RustEquations.SecondPass
+#print RustEquations.v5.Solver.Insts.Rust_equationsV5BindingReplayReadStatementInstance.solve
+#print RustEquations.v5.Native.Insts.Rust_equationsKernelTapeRead.equations
+#print NativeEquations.ops
+#print NativeEquations.SecondLaw
+#check NativeEquations.solve_eq
+#check NativeEquations.equations_eq
+#check NativeEquations.read_eq
+#check NativeEquations.read_exact
+#check NativeEquations.contracts
+#check NativeEquations.laws
+#check NativeEquations.agreement
+#print axioms NativeEquations.solve_eq
+#print axioms NativeEquations.equations_eq
+#print axioms NativeEquations.read_eq
+#print axioms NativeEquations.read_exact
+#print axioms NativeEquations.contracts
+#print axioms NativeEquations.laws
+#print axioms NativeEquations.agreement
+
+#check Compact.Portable.NativeCaller.read_none_iff
+#check Compact.Portable.NativeCaller.read_some_iff

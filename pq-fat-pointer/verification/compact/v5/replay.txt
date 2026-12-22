@@ -819,3 +819,13 @@ f3bac50175721110e3aeea13b6bf2548bc316d545ec8e0211e9e1bced430bb49  engine/compact
 093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  cases/mixed.tsv
 32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  cases/certificates.sha256
 170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
+
+Constructor, equations adapter and checked WHIR rows
+324 modules and 13,628 declarations checked without Leap.
+replaying WideAudit with --fresh
+The checked native build accepted all eight pinned flat proofs under 8 GiB.
+Current extraction models matched the replayed Lean source files byte for byte.
+42cb5ca7ec76b6f32d956dc5e86c20d808d5f2a96458ecfba474219fa504395c  whir41c-stock/model.sha256
+f114a48815666b697118644fcb15e35b7ad15f33fb96e6a17190904c5082de89  whir41c-stock/audit.log
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir41c-stock/replay.log
+56adf790ba617af113872c5c1e3708641d67c58a57536e4525485d5763ed6572  whir46-native.log
