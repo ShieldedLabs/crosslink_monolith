@@ -1550,7 +1550,9 @@ and an absent marker. Replay compares 450 actual block-status responses with the
 ancestry of the marker recorded by the writer."""
 limitation = """
 The recorded run is one node history. Concurrent reads need a coherent marker and
-selected-chain snapshot. The model includes a faulty mixed-snapshot policy."""
+selected-chain snapshot. The model includes a faulty mixed-snapshot policy. A Rust
+regression checks transaction lookups when finalized storage grows past a cached chain
+tip. This covers the stale-tip arithmetic boundary, not arbitrary concurrent reads."""
 
 [property.rule]
 id = "S1"
@@ -1604,6 +1606,7 @@ inspect = ["Status replay#status_rows", "Status replay#status_contract",
 "Replay tests" = "formal/fork_choice/traces/test_status.py"
 "Reader" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
 "Read service" = "zebra-crosslink/zebra-state/src/service.rs"
+"Transaction snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Status probe" = "zebra-crosslink/network-trace/src/status.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 

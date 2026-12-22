@@ -781,6 +781,11 @@ def run_status_checks(directory, run, out, rows, tier):
             PYTHON + ["-m", "unittest", "-v", "test_status"], traces, require="OK")
     if tier not in ("medium", "all"):
         return
+    regression = ("service::finalized_state::zebra_db::block::tests::"
+                  "transaction_read_ignores_blocks_above_its_chain_snapshot")
+    run("Medium", "Transaction lookup while storage passes the sampled tip",
+        cargo("test", "-p", "zebra-state", "--lib", regression, "--", "--exact"),
+        require=f"test {regression} ... ok")
     trace, status = out / "status.trace", out / "status.reads"
     name = "crosslink_test_basic_finality"
     if run("Medium", name,
