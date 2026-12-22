@@ -36,7 +36,7 @@ def outValue (msg : Nat → W) (rows rowWords pad tg i : Nat) : W :=
   tile msg rows rowWords pad tg ((i % rowWords) * 32 + i / rowWords)
 
 /-- The slot phase two reads was written in phase one (given the barrier): it is below
-`row_words * 32`, the range of the first loop, and inside the 128 * 32 tile exactly when
+`row_words * 32`, the range of the first loop, and inside the 128 * 32 tile when
 the host's check `row_words <= 128` holds. -/
 theorem tile_slot {rowWords i : Nat} (hi : i < rowWords * 32) :
     (i % rowWords) * 32 + i / rowWords < rowWords * 32 ∧

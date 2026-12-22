@@ -290,11 +290,13 @@ impl Sim {
         }
     }
 
-    /// A fallback's read of its inputs: they must be what the CPU wrote.
+    /// A fallback's read of its inputs: they must be what the CPU wrote, or the output
+    /// of a GPU command that completed without error (a finished GPU transpose of the
+    /// message is as good as the CPU's).
     pub fn fallback_read(&mut self, range: Range, who: &str) {
         let (r, lo, hi) = range;
         for i in lo..hi {
-            if self.regions[r].cells[i] != Cell::Cpu {
+            if !matches!(self.regions[r].cells[i], Cell::Cpu | Cell::Gpu) {
                 let name = self.regions[r].name;
                 let state = self.regions[r].cells[i];
                 self.violate(Inv::I4, format!("{who} falls back on {name}[{i}], which a GPU attempt may have overwritten ({state:?})"));

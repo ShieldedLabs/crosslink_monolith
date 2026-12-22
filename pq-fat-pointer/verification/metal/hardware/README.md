@@ -86,14 +86,14 @@ the CPU path. No other diagnostic was printed by either layer for any kernel.
 ### Full proofs
 
 [`proofs.sh`](proofs.sh) proves one batch with `CROSSLINK_NO_GPU=1` and again
-under four GPU configurations, and judges every run by itself: exit status, a
+under four GPU configurations, and records for every run, and now fails on any bad row: exit status, a
 proof written by that run, `cmp` with the CPU proof, `flat verify` of both in
 separate processes, and the kernels that run's own `CROSSLINK_GPU_TRACE`
 reports.
 
 * **124 comparisons, all byte-identical and all verified**: 100 at 1,024 signatures (25 heights), 12 at 256 and 12 at 128 (3 heights each), under 1, 2 and 4 pool threads with the default gates and under 16 threads with `CROSSLINK_GPU_NTT=1 CROSSLINK_GPU_PLANES=0.5 CROSSLINK_GPU_DENSE=1`.
 * **16 more with `CROSSLINK_GPU_CHECK=1`** (8 at 1,024, 4 at 256, 4 at 128), also identical and verified.
-* **Every one of those runs traced all six host calls**: `gpu leaves:`, `gpu parents:`, `gpu ntt:`, `gpu transpose:`, `gpu first rounds:` and `gpu dense rows:`. Which NTT pass widths that covers follows from the traced layer ranges: at 1,024 signatures the encodes have 21, 17, 13, 9 and 5 layers and at 256 they have 19, 15 and 11, so all three pass kernels ran; at 128 they have 18 and 14, so `ntt_pass1` did not run in those twelve proofs.
+* **Every one of those runs traced all six host calls**: `gpu leaves:`, `gpu parents:`, `gpu ntt:`, `gpu transpose:`, `gpu first rounds:` and `gpu dense rows:`. Which NTT pass widths that covers follows from the layer ranges in the first height's traces (kept by the script in its work directory, not committed; later heights have the same shapes): at 1,024 signatures the encodes have 21, 17, 13, 9 and 5 layers and at 256 they have 19, 15 and 11, so all three pass kernels ran; at 128 they have 18 and 14, so `ntt_pass1` did not run in those twelve proofs.
 
 Per-run rows: [`results/proofs.tsv`](results/proofs.tsv) and, with
 `CROSSLINK_GPU_CHECK=1`, [`results/proofs-check.tsv`](results/proofs-check.tsv).

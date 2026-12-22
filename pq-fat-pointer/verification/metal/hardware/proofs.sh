@@ -12,6 +12,8 @@
 set -u
 engine=$1 fixture=$2 work=$3 out=$4 n=$5 first=$6 heights=$7 check=${8:-}
 mkdir -p "$work"
+if [ -s "$out" ]; then echo "refusing to append to an existing $out" >&2; exit 2; fi
+bad=0
 [ -s "$out" ] || printf 'signatures\theight\tconfig\tprove_exit\tproof_bytes\tsame_as_cpu\tverify_gpu\tverify_cpu\tgpu_leaves\tgpu_parents\tgpu_ntt\tgpu_transpose\tgpu_first_rounds\tgpu_dense_rows\tplane_check\n' > "$out"
 count() { grep -c "^$1" "$2" 2>/dev/null || true; }
 h=$first
@@ -50,9 +52,19 @@ while [ "$h" -lt $((first + heights)) ]; do
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$h" "$config" "$pe" "$bytes" "$same" "$vgpu" "$vcpu" \
       "$(count 'gpu leaves:' "$p.trace")" "$(count 'gpu parents:' "$p.trace")" "$(count 'gpu ntt:' "$p.trace")" \
       "$(count 'gpu transpose:' "$p.trace")" "$(count 'gpu first rounds: [0-9]' "$p.trace")" "$(count 'gpu dense rows:' "$p.trace")" "$pc" >> "$out"
+    l=$(count 'gpu leaves:' "$p.trace"); pa=$(count 'gpu parents:' "$p.trace"); nt=$(count 'gpu ntt:' "$p.trace")
+    tr=$(count 'gpu transpose:' "$p.trace"); fr=$(count 'gpu first rounds: [0-9]' "$p.trace"); dr=$(count 'gpu dense rows:' "$p.trace")
+    if [ "$pe" -ne 0 ] || [ "$same" != yes ] || [ "$vgpu" != ok ] || [ "$vcpu" != ok ] ||
+       [ "$l" -eq 0 ] || [ "$pa" -eq 0 ] || [ "$nt" -eq 0 ] || [ "$tr" -eq 0 ] || [ "$fr" -eq 0 ] || [ "$dr" -eq 0 ]; then
+      echo "bad row: n=$n h=$h $config" >&2; bad=$((bad + 1))
+    fi
+    if [ -n "$check" ]; then
+      case "$pc" in "0 planes with differing sums, 0 planes with differing pairs;") ;; *) echo "plane check: n=$n h=$h $config: $pc" >&2; bad=$((bad + 1));; esac
+    fi
     # Keep the traces of the first height only; proofs are large.
     rm -f "$p"; [ "$h" -ne "$first" ] && rm -f "$p.trace"
   done
   rm -f "$f.batch" "$f.cpu"
   h=$((h + 1))
 done
+if [ "$bad" -gt 0 ]; then echo "$bad bad rows" >&2; exit 1; fi

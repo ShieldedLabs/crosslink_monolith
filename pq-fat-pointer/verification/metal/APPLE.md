@@ -6,13 +6,13 @@ Machine: MacBook Pro `Mac16,6`, Apple M4 Max, 40 GPU cores, Metal 4, 128 GB, mac
 
 | Folder | Kind of evidence | Result |
 | --- | --- | --- |
-| [hardware](hardware/README.md) | The real kernels on the real device against scalar references written from the definitions | No disagreement. Over 10,000 executed and matched cases per kernel, 2,830 of 2,830 injected one-bit corruptions caught, no diagnostics under Metal API validation or shader validation, 124 full proofs byte for byte the CPU proof with every run's trace showing the kernels dispatched |
+| [hardware](hardware/README.md) | The real kernels on the real device against scalar references written from the definitions | No disagreement. Over 10,000 executed and matched cases per kernel, 2,830 of 2,830 injected one-bit corruptions caught ([mutate.txt](hardware/results/mutate.txt)), no diagnostics under Metal API validation or shader validation (each layer alone for the NTT family), 124 full proofs byte for byte the CPU proof with every run's trace showing the kernels dispatched |
 | [ntt](ntt/README.md) | Lean proofs about a model of `ntt_pass1`, `ntt_pass2`, `ntt_pass3` and `ntt_transpose`, and index facts for `dense_rows` and the partial sums | Checked by stock Lean 4.35.0 and `leanchecker --fresh` with core Lean only. Axioms `propext`, `Classical.choice`, `Quot.sound`. Eight executable cases equal the Rust scalar reference |
-| [dst](dst/README.md) | A seeded simulation of the host's dispatch, memory and failure handling as written, portable and GPU-free | 1,800,000 schedules. Two invariants fail for the host as written, on every path. Minimal schedules are checked in |
+| [dst](dst/README.md) | A seeded simulation of the host's dispatch, memory and failure handling as written, portable and GPU-free | 1,800,000 schedules. Two invariants fail for the host as written, on every path. Shrunk schedules are checked in |
 
 ## Per kernel
 
-"Executed" means the public host function returned a result from the device and every compared word matched. Counts are from the plain run with seed 20261222; the validated runs are listed in the hardware readme.
+"Executed" means the public host function returned a result from the device and every compared word matched. Counts are from the plain run with seed 20261222 plus the one production-shape case each from `plain-large.tsv`; the validated runs are listed in the hardware readme.
 
 | Kernel | Executed and matched | Host refused | Declined to the CPU | Mismatch | Lean model | Simulated host path |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
@@ -34,7 +34,7 @@ Machine: MacBook Pro `Mac16,6`, Apple M4 Max, 40 GPU cores, Metal 4, 128 GB, mac
 
 These were found by the simulation and by the proofs' hypotheses, confirmed by reading the source, and left as they are. None is a wrong accepted proof: `prove_with` verifies every flat proof before returning it, so corrupted GPU output gives a refused proof or a crash. That containment rests on the proof system's soundness, which nothing here establishes.
 
-1. **No host function reads a command buffer's status.** `Tree::levels`, `encode_in_place`, `transpose_lane_major`, `first_rounds` and `dense_rows` wait for completion and then use or report the output. A failed command is reported as success and no fallback runs. [Minimal schedules](dst/counterexamples/), for example `tree-as-written-I3.txt`.
+1. **No host function reads a command buffer's status.** `Tree::levels`, `encode_in_place`, `transpose_lane_major`, `first_rounds` and `dense_rows` wait for completion and then use or report the output. A failed command is reported as success and no fallback runs. [Shrunk schedules](dst/counterexamples/), for example `tree-as-written-I3.txt`.
 2. **Buffer allocations are unchecked.** `metal` 0.33 returns the buffer without a nil check and no caller checks. [Schedules](dst/counterexamples/) ending in `I6`.
 3. **Returning the CPU fallback after a failed NTT would not be enough by itself.** The in-place passes may already have overwritten block 0, which the fallback reads. A corrected host must refill block 0 or treat the failure as an error. This is about a hypothetical host and is recorded so the fix is not half made.
 4. **A pipeline that fails to build after the availability probe panics.** `first_rounds_available` checks the device and the registrations, and the caller treats a later `None` as a bug.
@@ -43,4 +43,4 @@ These were found by the simulation and by the proofs' hypotheses, confirmed by r
 
 ## What none of this covers
 
-The correspondence between shader text and the Lean model is a human review boundary for the NTT model, pinned by a digest and line references, with no printer as `chain` has. Metal's compiler, driver, barrier and grid semantics are assumed. No other device, operating system or compiler ran. No concurrent calls into the Metal crate from several threads were made. No Metal error path was exercised on hardware. The recursive parent dispatches no Metal kernel; mixed CPU and GPU children are in the [recursive regression run](../recursion/apple/README.md).
+The correspondence between shader text and the Lean model is a human review boundary for the NTT model, pinned by a digest and line references, with no printer as `chain` has. Metal's compiler, driver, barrier and grid semantics are assumed. No other device, operating system or compiler ran. No concurrent calls into the Metal crate from several threads were made. No Metal error path was exercised on hardware. The merge prover was traced once on two 1,024-signer children: no Metal trace line at the default thread count, three lines with a pool of one thread (an availability probe for the first rounds and one `chain` leaf batch with its parent levels), and the same parent bytes both times. That is one observation, not coverage. Mixed CPU and GPU children are in the [recursive regression run](../recursion/apple/README.md).

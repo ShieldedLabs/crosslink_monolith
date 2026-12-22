@@ -56,7 +56,7 @@ fn main() {
     let batch = Batch { context, rows };
     std::fs::write(&args[5], bincode::serialize(&batch).unwrap()).unwrap();
     // `statement` checks the layout only. A batch without a strict quorum still has a
-    // statement; refusing it is the prover's and the verifier's job, which the run checks.
+    // statement; refusing it is the prover's and the verifier's job; the run checks the prover's refusal.
     match batch.statement() {
         Ok(s) => std::fs::write(&args[6], bincode::serialize(&s).unwrap()).unwrap(),
         Err(e) => {

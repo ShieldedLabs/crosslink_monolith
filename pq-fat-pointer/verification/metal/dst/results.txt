@@ -2,39 +2,50 @@ metal-dst results, dev e4003a047, rustc 1.100.1 (20ddd0171 2026-11-25), Darwin a
 Command per block: dst --seeds 0..100000 [--assume-status-checked | --failure-is-error] --out counterexamples
 Columns I1..I6 count runs by their FIRST violation. 'clean' runs have none.
 Failure rates are the simulator's (1 in 16 commands, 1 in 24 allocations and setups), not the hardware's.
-
 host model: as-written; seeds 0..100000; steps 64
 path	runs	gpu	fallback	host-error	abort	clean	I1	I2	I3	I4	I5	I6	self-verify-would-refuse
 tree	100000	95874	4126	0	0	70253	0	0	23300	0	0	6447	29747
   I3: minimal schedule of 5 choices: [0, 0, 0, 0, 1]
+  saved counterexamples/tree-as-written-I3.txt
   I6: minimal schedule of 3 choices: [0, 0, 1]
+  saved counterexamples/tree-as-written-I6.txt
 ntt	100000	60250	39750	0	0	67869	0	0	20369	0	0	11762	32131
   I3: minimal schedule of 10 choices: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/ntt-as-written-I3.txt
   I6: minimal schedule of 6 choices: [0, 0, 0, 0, 0, 1]
+  saved counterexamples/ntt-as-written-I6.txt
 transpose	100000	67394	32606	0	0	93066	0	0	4109	0	0	2825	6934
   I3: minimal schedule of 7 choices: [0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/transpose-as-written-I3.txt
   I6: minimal schedule of 6 choices: [0, 0, 0, 0, 0, 1]
+  saved counterexamples/transpose-as-written-I6.txt
 first_rounds	100000	60004	37326	0	2670	77926	0	0	8225	0	0	13849	22074
   I3: minimal schedule of 13 choices: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/first_rounds-as-written-I3.txt
   I6: minimal schedule of 4 choices: [0, 0, 0, 1]
+  saved counterexamples/first_rounds-as-written-I6.txt
 dense	100000	45257	52202	0	2541	72679	0	0	9920	0	0	17401	27321
   I3: minimal schedule of 13 choices: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/dense-as-written-I3.txt
   I6: minimal schedule of 4 choices: [0, 0, 0, 1]
+  saved counterexamples/dense-as-written-I6.txt
 flat	100000	88111	9284	0	2605	34473	0	0	35804	0	0	29723	65527
   I3: minimal schedule of 14 choices: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/flat-as-written-I3.txt
   I6: minimal schedule of 12 choices: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-
+  saved counterexamples/flat-as-written-I6.txt
 host model: assume-status-checked; seeds 0..100000; steps 64
 path	runs	gpu	fallback	host-error	abort	clean	I1	I2	I3	I4	I5	I6	self-verify-would-refuse
 tree	100000	65090	4126	30784	0	100000	0	0	0	0	0	0	0
 ntt	100000	36319	37047	26634	0	97248	0	0	0	2752	0	0	2752
   I4: minimal schedule of 12 choices: [0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/ntt-assume-status-checked-I4.txt
 transpose	100000	60460	39540	0	0	100000	0	0	0	0	0	0	0
 first_rounds	100000	38399	39873	0	21728	100000	0	0	0	0	0	0	0
 dense	100000	23824	54316	0	21860	100000	0	0	0	0	0	0	0
-flat	100000	34060	8601	41578	15761	92530	0	0	0	7470	0	0	7470
-  I4: minimal schedule of 16 choices: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-
+flat	100000	34060	8601	41578	15761	95830	0	0	0	4170	0	0	4170
+  I4: minimal schedule of 15 choices: [0, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+  saved counterexamples/flat-assume-status-checked-I4.txt
 host model: assume-failure-is-error; seeds 0..100000; steps 64
 path	runs	gpu	fallback	host-error	abort	clean	I1	I2	I3	I4	I5	I6	self-verify-would-refuse
 tree	100000	65090	4126	30784	0	100000	0	0	0	0	0	0	0
@@ -43,5 +54,3 @@ transpose	100000	60460	32606	6934	0	100000	0	0	0	0	0	0	0
 first_rounds	100000	38399	39873	19152	2576	100000	0	0	0	0	0	0	0
 dense	100000	23824	49328	24404	2444	100000	0	0	0	0	0	0	0
 flat	100000	25487	7143	65806	1564	100000	0	0	0	0	0	0	0
-
-Total runs: 1,800,000 (6 paths, 3 host models, 100,000 seeds each).
