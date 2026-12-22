@@ -1,6 +1,7 @@
 //! A layered reduction for the packed BLAKE3 circuit. The first sumcheck
 //! has already folded the call dimension. Reduce the parallel carry gates,
 //! then the linear wiring back to a single 64-slice ring opening.
+use crate::checked_eq::eq_table_checked;
 use fiat_shamir_prover::ProverState;
 use lean_vm_core::cpu::{from_scalar, to_scalar};
 use native_blake3::engine::{Reduction, TRIPLES, Triple, transpose, wires};
@@ -87,8 +88,19 @@ fn xof_weights(beta: F) -> [F; 4] {
 }
 
 fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F, xof: bool) -> (Vec<F>, F) {
+    wiring_with(r, gates, memory, beta, xof, eq_table_serial)
+}
+
+fn wiring_with(
+    r: &Reduction,
+    gates: &[F],
+    memory: &[F],
+    beta: F,
+    xof: bool,
+    table: impl Fn(&[F]) -> Vec<F>,
+) -> (Vec<F>, F) {
     let b2 = beta * beta;
-    let weights: Vec<_> = eq_table_serial(gates)
+    let weights: Vec<_> = table(gates)
         .into_iter()
         .zip(r.weights())
         .map(|(eq, &rho)| {
@@ -105,7 +117,7 @@ fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F, xof: bool) -> (Vec<
         .as_chunks_mut::<128>()
         .0
         .iter_mut()
-        .zip(eq_table_serial(memory))
+        .zip(table(memory))
     {
         let mut base = w * b2 * beta;
         for limb in pair.as_chunks_mut::<64>().0 {
@@ -217,7 +229,7 @@ pub(super) fn verify_outputs(
         }
     }
     let beta = from_scalar(t.sample());
-    let (linear, constant) = wiring(r, &gates, &mem, beta, xof);
+    let (linear, constant) = wiring_with(r, &gates, &mem, beta, xof, eq_table_checked);
     let mut claim =
         active * constant + x + beta * (y + beta * (z + beta * (limbs[0] + beta * limbs[1])));
     if xof {
@@ -236,7 +248,7 @@ pub(super) fn verify_outputs(
         .as_chunks::<LANES>()
         .0
         .iter()
-        .zip(eq_table_serial(&point))
+        .zip(eq_table_checked(&point))
     {
         let dot = block
             .iter()
