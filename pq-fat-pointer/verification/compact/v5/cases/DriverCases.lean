@@ -1,11 +1,11 @@
-import PhysicalKernel
+import CompositeKernel
 
 open Compact FlatSpec FlatContract FlatProtocol
 
 def answer (method : String) : Verifier :=
   if method = "mixed" then Portable.run Portable.leanKernel
   else if method = "scheduled" then Portable.run Portable.TapeSchedule.kernel
-  else if method = "physical" then Portable.run Portable.PhysicalKernel.kernel
+  else if method = "physical" then Portable.run Portable.CompositeKernel.kernel
   else reference
 
 /-- Export the exact inputs to the Rust test harness. The test transport

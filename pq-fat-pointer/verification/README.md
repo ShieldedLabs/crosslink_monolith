@@ -1,6 +1,10 @@
 # BLINCS-128 certificate verification
 
-**Recursive verification has started.** The [recursive circuit review](recursion/REVIEW.md) covers one v3 parent over two to eight flat proofs. The requirements for REC-01 through REC-14 are agreed. The target requires explicit rosters with no references. The existing v3 evidence covers both forms. Declaration audits REC-08 through REC-14 remain open. The [proof map](recursion/README.md) links the checked statements and lists the open premises. The existing flat decisions and evidence below retain their original scope.
+The current target is [one full parent over exactly two flat v5 proofs](recursion/full/README.md). A recipient checks the parent against the two ordered public statements and the expected configuration. The relay supplies each explicit roster as private input to that computation. The recipient needs no child proof, roster, hint or raw signature. Repetition never adds stake to a different vote.
+
+The [v5 correspondence map](compact/v5/FULL.md) links the independent verifier, extracted Rust controllers and two-child relation. The [circuit review queue](recursion/full/REVIEW.md) separates checked models from remaining implementation and security obligations. REC-01 through REC-14 record agreement on requirements. The two-child scope supersedes the earlier two-to-eight-child goal. General fan-in and deeper trees are deferred. Technical declaration review and the seven [Metal questions](metal/README.md#audit-queue) remain open.
+
+The [v3 proof map](recursion/README.md) and [earlier review](recursion/REVIEW.md) cover a partial WHIR merge with public reductions. The flat results below keep their original scope.
 
 ## Flat certificate verification
 

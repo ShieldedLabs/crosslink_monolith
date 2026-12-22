@@ -29,7 +29,14 @@ cmp "$project/TapeBufferReader.lean" "$here/../TapeBufferReader.lean"
 cmp "$project/PhysicalTape.lean" "$here/../PhysicalTape.lean"
 cmp "$project/PhysicalChecks.lean" "$here/../PhysicalChecks.lean"
 cmp "$project/PhysicalRoute.lean" "$here/../PhysicalRoute.lean"
-cmp "$project/PhysicalKernel.lean" "$here/../PhysicalKernel.lean"
+for source in PhysicalKernel RustGeometry RustLevel ReaderGeometry ReaderLevel PositionBits \
+    ReaderPositions PositionRoute GeometryKernel RustIntro IntroPlan IntroRoute LevelPlan \
+    RustPhase PhasePlan PhaseRoute PhaseAdapter Controller CompositeKernel RelayTape; do
+    cmp "$project/$source.lean" "$here/../$source.lean"
+done
+for k in geometry level intro phase; do
+    cmp "$project/Rust${k^}.lean" "$official/controllers/$k/Rust${k^}.lean"
+done
 cmp "$official/audit.log" "$here/../declarations.txt"
 cd "$project"
 sha256sum --quiet -c "$official/model.sha256"

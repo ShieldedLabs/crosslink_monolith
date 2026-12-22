@@ -352,3 +352,228 @@ open Compact Compact.Portable
 #print axioms PhysicalKernel.replay_exact
 #print axioms PhysicalKernel.kernel_agreement
 #print axioms PhysicalKernel.kernel_refines
+
+#eval "Translated v5 signer geometry and the physical backend"
+#print FlatProtocol.shape
+#print RustGeometry.shape
+#print ReaderGeometry.unpack
+#print ReaderGeometry.expected
+#check ReaderGeometry.ceil_log
+#check ReaderGeometry.shift
+#check ReaderGeometry.bounds
+#check ReaderGeometry.shape_exact
+#print GeometryKernel.replayMachine
+#check GeometryKernel.replayMachine_eq
+#check GeometryKernel.replayMachine_exact
+#print axioms ReaderGeometry.shape_exact
+#print axioms GeometryKernel.replayMachine_exact
+#print GeometryKernel.kernel
+#check GeometryKernel.kernel_eq
+#check GeometryKernel.kernel_laws
+#check GeometryKernel.kernel_agreement
+#check GeometryKernel.kernel_refines
+#print axioms GeometryKernel.kernel_agreement
+#print axioms GeometryKernel.kernel_refines
+
+#eval "Little-endian sampled indices and the physical query route"
+#print RustGeometry.window
+#print RustGeometry.position
+#print PositionBits.field
+#check PositionBits.bit
+#check PositionBits.fits
+#check PositionBits.truncate
+#check PositionBits.split_low
+#check PositionBits.first
+#check PositionBits.second
+#check PositionBits.third
+#check PositionBits.append_prefix
+#check PositionBits.draw_count
+#print PositionBits.bounded
+#print PositionBits.full
+#check PositionBits.bounded_eq
+#print ReaderPositions.expected
+#check ReaderPositions.window
+#check ReaderPositions.position
+#print ReaderPositions.limbs
+#check ReaderPositions.challenge
+#check ReaderPositions.bytes_exact
+#check PositionRoute.level_bounds
+#check PositionRoute.draw_limit
+#print PositionRoute.one
+#print PositionRoute.positions
+#check PositionRoute.one_eq
+#check PositionRoute.read_eq
+#check PositionRoute.positions_eq
+#check PositionRoute.positions_exact
+#check PositionRoute.query_eq
+#check PositionRoute.query_exact
+#check PositionRoute.post_eq
+#check PositionRoute.phases_eq
+#check PositionRoute.route_eq
+#check PositionRoute.route_exact
+#print axioms PositionBits.bounded_eq
+#print axioms ReaderPositions.position
+#print axioms ReaderPositions.bytes_exact
+#print axioms PositionRoute.level_bounds
+#print axioms PositionRoute.draw_limit
+#print axioms PositionRoute.positions_eq
+#print axioms PositionRoute.positions_exact
+#print axioms PositionRoute.route_exact
+
+#eval "Translated v5 WHIR level arithmetic and exact padded widths"
+#print FlatProtocol.queries
+#print FlatProtocol.levels
+#print RustLevel.schedule
+#print ReaderLevel.unpack
+#print ReaderLevel.admissible
+#print ReaderLevel.expected
+#check ReaderLevel.schedule_exact
+#check ReaderLevel.query_bounds
+#check ReaderLevel.schedule_indexed
+#check ReaderLevel.signer_bounds
+#check ReaderLevel.schedule_signer
+#print axioms ReaderLevel.schedule_exact
+#print axioms ReaderLevel.query_bounds
+#print axioms ReaderLevel.schedule_indexed
+#print axioms ReaderLevel.schedule_signer
+#check ReaderLevel.level_bounds
+#print axioms ReaderLevel.level_bounds
+
+#eval "Ordered schedules and padding for the entire query table"
+#print LevelPlan.Entry
+#print LevelPlan.Entry.view
+#print LevelPlan.one
+#print LevelPlan.build
+#print LevelPlan.expected
+#check LevelPlan.one_exact
+#check LevelPlan.build_exact
+#check LevelPlan.ordered
+#check LevelPlan.indexed
+#check LevelPlan.signer
+#print axioms LevelPlan.one_exact
+#print axioms LevelPlan.signer
+
+#eval "Translated v5 transcript prelude and physical adapter"
+#print RustIntro.Reader
+#print RustIntro.run
+#print IntroPlan.plan
+#print IntroPlan.follow
+#check IntroPlan.draw_eq
+#check IntroPlan.rounds_eq
+#check IntroPlan.run_eq
+#check IntroPlan.follow_append
+#check IntroPlan.run_error
+#check IntroPlan.complete_counts
+#print IntroRoute.one
+#print IntroRoute.batch
+#print IntroRoute.adapter
+#check IntroRoute.one_eq
+#check IntroRoute.batch_eq
+#check IntroRoute.sample_eq
+#check IntroRoute.values_eq
+#check IntroRoute.draws_eq
+#check IntroRoute.rounds_eq
+#check IntroRoute.follow_eq
+#check IntroRoute.invoke_eq
+#print IntroRoute.Fits
+#check IntroRoute.shape_fits
+#check IntroRoute.body_eq
+#print IntroRoute.guarded
+#check IntroRoute.guarded_of_fits
+#check IntroRoute.guarded_eq
+#check IntroRoute.route_eq
+#check IntroRoute.route_exact
+#print axioms IntroPlan.run_eq
+#print axioms IntroPlan.run_error
+#print axioms IntroPlan.complete_counts
+#print axioms IntroRoute.invoke_eq
+#print axioms IntroRoute.guarded_eq
+#print axioms IntroRoute.route_exact
+
+#eval "One translated WHIR phase and the exact next root"
+#print RustPhase.Reader
+#print RustPhase.opening
+#print RustPhase.run
+#print PhasePlan.chain
+#check PhasePlan.first_error
+#print PhasePlan.opening
+#check PhasePlan.opening_eq
+#print PhasePlan.phase
+#check PhasePlan.run_eq
+#print PhasePlan.Matches
+#check PhasePlan.of_unpack
+#check PhasePlan.of_index
+#check PhasePlan.indexed
+#print PhaseRoute.checked
+#print PhaseRoute.Laws
+#check PhaseRoute.opening_exact
+#print PhaseRoute.invoke
+#print PhaseRoute.step
+#check PhaseRoute.invoke_eq
+#check PhaseRoute.continue_eq
+#check PhaseRoute.physical_eq
+#print PhaseAdapter.reply
+#check PhaseAdapter.reply_eq
+#check PhaseAdapter.padded
+#print PhaseAdapter.adapter
+#check PhaseAdapter.laws
+#check PhaseAdapter.invoke_eq
+#check PhaseAdapter.continue_eq
+#check PhaseAdapter.continue_exact
+#print axioms PhasePlan.run_eq
+#print axioms PhasePlan.indexed
+#print axioms PhaseRoute.invoke_eq
+#print axioms PhaseRoute.continue_eq
+#print axioms PhaseRoute.physical_eq
+#print axioms PhaseAdapter.laws
+#print axioms PhaseAdapter.continue_exact
+
+#eval "Driver composition with translated geometry, prefix, levels and query positions"
+#print Controller.phases
+#check Controller.phases_eq
+#check Controller.row
+#print Controller.route
+#check Controller.route_eq
+#print Controller.replay
+#check Controller.replay_eq
+#check Controller.replay_exact
+#print Controller.kernel
+#check Controller.kernel_eq
+#print CompositeKernel.kernel
+#check CompositeKernel.kernel_eq
+#check CompositeKernel.replay_eq
+#check CompositeKernel.replay_exact
+#check CompositeKernel.kernel_laws
+#check CompositeKernel.kernel_agreement
+#check CompositeKernel.kernel_refines
+#print axioms Controller.phases_eq
+#print axioms Controller.route_eq
+#print axioms Controller.replay_exact
+#print axioms CompositeKernel.replay_exact
+#print axioms CompositeKernel.kernel_agreement
+#print axioms CompositeKernel.kernel_refines
+
+#eval "A parent claim from two admitted inputs with no external transcript"
+#print Pair.Relay.replay
+#print Pair.Relay.accepts
+#print Pair.Relay.opening
+#print Pair.Relay.bound
+#check Pair.Relay.replay_exact
+#check Pair.Relay.events
+#check Pair.Relay.opened_iff
+#check Pair.Relay.accepts_iff
+#check Pair.Relay.unique
+#check Pair.Relay.exact_events
+#check Pair.Relay.materialize
+#check Pair.Relay.bound_iff
+#check Pair.Relay.child
+#check Pair.Relay.normalized
+#check Pair.Relay.claim
+#check Pair.Relay.pinned
+#check Pair.Relay.translated
+#print axioms Pair.Relay.replay_exact
+#print axioms Pair.Relay.exact_events
+#print axioms Pair.Relay.child
+#print axioms Pair.Relay.claim
+#print axioms Pair.Relay.pinned
+#print axioms Pair.Relay.translated

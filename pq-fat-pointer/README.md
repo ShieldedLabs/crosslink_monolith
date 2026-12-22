@@ -1,13 +1,29 @@
 # Experimental Crosslink fat pointers
 
-> **Flat verification · M3 · Recursion excluded.**
-> Explore the [dependency graph](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules),
-> [nine agreed requirements](verification/protocol/REVIEW.md) and
-> [feasibility study](verification/protocol/feasibility/README.md).
-> The [replay results](verification/RESULTS.md) cover disclosed votes
-> and an extracted Rust roster checker. Compact proof security and
-> production verifier correspondence remain open.
-> [Reproduce the checks](verification/README.md#reproduce-the-published-release-in-one-command).
+The active experiment is [full 2-to-1 recursion](verification/recursion/full/README.md).
+A relay checks two [v5 flat certificates](verification/compact/v5/README.md)
+and proves both complete verifications. Each child must satisfy its own
+strict stake quorum. The recipient supplies the expected configuration,
+two ordered 238-byte statements and one parent proof. The roster, hints,
+child proofs and raw signatures stay out of the recipient interface.
+A parent cannot be another parent's child in this experiment.
+
+* [Intel parent measurements](measurements/2026-12-22-full-pair/MEMORY.md#published-intel-parent-medians)
+  and [flat and Apple results](measurements/2026-12-22-v5/README.md) record
+  the exact build and inputs for each workload.
+* [The Lean relation](verification/compact/v5/FULL.md) and
+  [circuit review](verification/recursion/full/REVIEW.md) distinguish
+  checked properties from the remaining native and circuit obligations.
+  The [dependency graph](https://blincs-prover-notes.charmingblueberry4096.chatgpt.site/verification/#rules)
+  separates human decisions, declaration review and machine checks.
+  This research code is unaudited. End-to-end security and complete
+  correspondence with the optimized verifier remain open.
+* The [frozen M3 feasibility study](verification/protocol/feasibility/README.md)
+  covers flat certificates only. See the [replay instructions](verification/README.md#reproduce-the-published-release-in-one-command)
+  for that evidence and [the v5 checks](verification/compact/v5/README.md#reproduction)
+  for the current overlay.
+
+## Default v3 command line
 
 The [default Rust engine](engine/README.md) proves a BLINCS-128 quorum
 on one vote, or merges several proven votes into one certificate. It uses
@@ -19,11 +35,13 @@ for timing, memory, proof sizes and reproducible inputs on Linux and macOS.
 * [Flat](engine/FLAT.md) takes up to 1,024 signatures and emits one
   non-recursive proof.
 * [Merge](engine/MERGE.md) checks two to eight flat proofs and emits
-  one recursive certificate. Two full votes represent 2,048 signatures.
+  one partial WHIR merge. Its recipient still checks public child reductions.
+  Two full votes represent 2,048 signatures.
   Each vote must pass its own quorum. A parent accepts only flat children.
 
-Pin the vote, seat count, ordered roster commitment, signer bitmap and
-proof profile from consensus. Verification checks distinct roster keys
+Pin the vote, seat count, ordered roster commitment and proof profile
+from consensus. Require the exact proof-bound bitmap and check a
+caller-supplied bitmap when the context fixes one. Verification checks distinct roster keys
 and signed stake strictly above two thirds. Proofs reveal roster and
 path data. This is an unaudited research prototype with [partial formal
 verification](formal/SECURITY.md) and no zero-knowledge requirement.

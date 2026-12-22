@@ -1,7 +1,8 @@
 module
 
 public import FullParent
-public import PhysicalKernel
+public import CompositeKernel
+public import RelayTape
 public import Blake3Application
 public import FlatPublicView
 

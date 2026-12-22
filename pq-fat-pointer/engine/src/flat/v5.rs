@@ -7,7 +7,17 @@ use compact::Kernel;
 use pq_statement::compact::{self as wire, ROW};
 use verifier::Read;
 
+mod geometry;
+mod intro;
+#[cfg(test)]
+mod intro_tests;
+mod level;
+#[cfg(test)]
+mod level_tests;
 mod ood;
+mod phase;
+
+const _: () = assert!(geometry::CALLS_PER_SIGNER == CALLS);
 
 pub const MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
 pub const HEADER: usize = 12;
@@ -224,89 +234,96 @@ pub(super) fn read_equations(ctx: &Instance, tail: &[u8]) -> Result<Read> {
     )?;
     Ok(transcript.finish()?)
 }
-fn draw(t: &mut Transcript<'_>, n: usize) {
-    for _ in 0..n {
-        t.sample();
+
+use intro::{draw, rounds};
+
+impl intro::Reader for Transcript<'_> {
+    type Error = verifier::VerifierError;
+
+    fn sample_one(&mut self) {
+        self.sample();
+    }
+
+    fn values(&mut self, count: usize) -> std::result::Result<(), Self::Error> {
+        self.next_scalars(count).map(|_| ())
     }
 }
 
-fn rounds(t: &mut Transcript<'_>, n: usize, width: usize) -> Result<()> {
-    for _ in 0..n {
-        t.next_scalars(width)?;
-        t.sample();
-    }
-    Ok(())
-}
-
-// Read little-endian position bits one at a time. Retain repeated queries.
-fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Vec<u64> {
+// Sample once per batch. Preserve order, including repeated positions.
+fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Result<Vec<u64>> {
+    ensure!((1..=64).contains(&depth), "position depth");
+    let batch = 192 / depth;
     let mut qs = Vec::with_capacity(count);
-    while qs.len() < count {
-        let x = t.sample().to_bytes();
-        for j in 0..(192 / depth).min(count - qs.len()) {
-            let mut q = 0u64;
-            for k in 0..depth {
-                let i = j * depth + k;
-                q |= u64::from(x[i / 8] >> (i % 8) & 1) << k;
-            }
+    for _ in 0..count.div_ceil(batch) {
+        let x = t.sample();
+        for j in 0..batch.min(count - qs.len()) {
+            let q = geometry::position((x.c0, x.c1, x.c2), depth, j)
+                .ok_or_else(|| anyhow::anyhow!("position index"))?;
             qs.push(q);
         }
     }
-    qs
+    Ok(qs)
+}
+
+// Keep the actual callback errors and the original transcript. The phase
+// controller owns the query vector only until merkle authenticates it.
+impl phase::Reader for Transcript<'_> {
+    type Error = anyhow::Error;
+    type Root = Digest;
+    type Indices = Vec<u64>;
+
+    fn rounds(&mut self, count: usize, width: usize) -> Result<()> {
+        rounds(self, count, width)?;
+        Ok(())
+    }
+
+    fn values(&mut self, count: usize) -> Result<()> {
+        intro::Reader::values(self, count)?;
+        Ok(())
+    }
+
+    fn block(&mut self, remaining: usize) -> Result<Digest> {
+        Ok(ood::read(self, remaining)?)
+    }
+
+    fn nonce(&mut self, bits: u32) -> Result<()> {
+        self.grind_check(bits)?;
+        Ok(())
+    }
+
+    fn positions(&mut self, depth: usize, count: usize) -> Result<Vec<u64>> {
+        positions(self, depth, count)
+    }
+
+    fn draw_one(&mut self) {
+        draw(self, 1);
+    }
+
+    fn open(
+        &mut self,
+        root: Digest,
+        depth: usize,
+        positions: Vec<u64>,
+        words: usize,
+        padded: usize,
+    ) -> Result<()> {
+        self.merkle(root, depth, &positions, words, padded)?;
+        Ok(())
+    }
 }
 
 fn walk(n: usize, seed: Digest, tail: &[u8]) -> Result<Read> {
-    ensure!((1..=1024).contains(&n), "signers");
-    let log = ((CALLS * n - 1).ilog2() as usize + 1).max(10);
-    let block = (log - 4).max(10);
-    let groups = (CALLS * n).div_ceil(1 << block);
-    let high = (3 * groups - 1).ilog2() as usize + 1;
-    let mu = block + 6 + high;
-    let lanes = 3 * groups * (1 << (6 - high));
+    let (log, _block, groups, high, mu, lanes) =
+        geometry::shape(n).ok_or_else(|| anyhow::anyhow!("signers"))?;
     let counts = verifier::whir_queries(mu, RATE).ok_or_else(|| anyhow::anyhow!("shape"))?;
     let mut t = Transcript::new(tail, iv(), seed, true);
     let mut root = ood::read(&mut t, mu)?;
-    draw(&mut t, 1 + log);
-    rounds(&mut t, log, 3)?;
-    rounds(&mut t, 14, 2)?;
-    t.next_scalars(3)?;
-    draw(&mut t, 4);
-    t.next_scalars(2)?;
-    draw(&mut t, 1);
-    rounds(&mut t, 8, 2)?;
-    t.next_scalars(64)?;
-    draw(&mut t, 64);
-    rounds(&mut t, high, 2)?;
-    t.next_scalars(64)?;
-    draw(&mut t, 18 + log);
-    rounds(&mut t, log, 2)?;
-    t.next_scalars(32)?;
-    draw(&mut t, 5);
-    t.next_scalars(groups)?;
-    draw(&mut t, 17);
+    intro::run(&mut t, log, high, groups)?;
     for (i, &count) in counts.iter().enumerate() {
-        let folds = if i == 0 { 6 } else { 4 };
-        let remaining = mu - (6 + i * 4);
-        let depth = remaining + 1 + 3 * i;
-        let words = if i == 0 { lanes } else { 48 };
-        let last = i + 1 == counts.len();
-        rounds(&mut t, folds, 2)?;
-        let next = if last {
-            t.next_scalars(1 << remaining)?;
-            None
-        } else {
-            Some(ood::read(&mut t, remaining)?)
-        };
-        t.grind_check(17)?;
-        let qs = positions(&mut t, depth, count);
-        if !last {
-            draw(&mut t, 1);
-        }
-        t.merkle(root, depth, &qs, words, if i == 0 { 64 } else { words })?;
-        if let Some(d) = next {
-            root = d;
-        } else {
-            rounds(&mut t, remaining, 2)?;
+        let schedule = level::schedule(mu, lanes, i, counts.len(), count)
+            .ok_or_else(|| anyhow::anyhow!("level"))?;
+        if let Some(next) = phase::run(&mut t, root, schedule, count)? {
+            root = next;
         }
     }
     Ok(t.finish()?)

@@ -1,0 +1,36 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "RustIntro",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "intro_rs": "870ce64f799d0a347c8fd8c5501d3f61b229b761693bd11696718e47f7e72885",
+  "model": "8307cfc6c9f3979a2c85c399e0098338a7ef6c1291cea8173e8882ac20385230",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "rust_intro",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "rust_intro.rs"
+  ],
+  "scope": "Complete v5/intro.rs module with cfg(test) disabled, excluding the caller"
+}

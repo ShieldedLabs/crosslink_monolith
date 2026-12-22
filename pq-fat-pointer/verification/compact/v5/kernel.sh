@@ -20,6 +20,7 @@ export LEAN_NUM_THREADS=5 RUST_MIN_STACK=8388608 LAKE_ARTIFACT_CACHE=false
 export LAKE_CACHE_DIR="$work/cache"
 ulimit -c 0
 python3 "$here/translate.py" "$work/extraction"
+python3 "$here/controllers.py" "$work/controllers"
 python3 "$here/workspace.py" "$work/formal"
 cd "$work/formal"
 sha256sum *.lean Pilot/*.lean lakefile.toml lake-manifest.json modules.txt lean-toolchain > "$work/model.sha256"
@@ -44,6 +45,10 @@ fi
 while IFS= read -r mod; do
     test -s ".lake/build/lib/lean/${mod//./\/}.olean"
 done < modules.txt
+# Generate the native table fixture from Lean and compare every query row.
+"$bin/lean" --run "$here/LevelRows.lean" > "$work/level-rows.txt"
+sed -n '/^const QUERY_ROWS:/,/^\];$/p' "$here/../../../engine/src/flat/v5/level_tests.rs" |
+    sed '1d;$d' | diff -u "$work/level-rows.txt" -
 "$bin/lean" -t0 -o WideAudit.olean WideAudit.lean | tee "$work/audit.log"
 "$bin/leanchecker" --fresh -v WideAudit 2>&1 | tee "$work/replay.log"
 grep -Fxq 'replaying WideAudit with --fresh' "$work/replay.log"

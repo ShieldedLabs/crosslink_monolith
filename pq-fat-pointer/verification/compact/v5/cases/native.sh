@@ -34,6 +34,10 @@ cp "$here/ood.rs" examples/compact_ood.rs
 cargo build --locked --release --offline --example compact_v5 --example compact_decisions --example compact_ood
 "$work/target/release/examples/compact_ood" > "$work/ood.bin"
 cargo test --locked --release --offline --test compact_v5 -- --test-threads=1
+cargo test --locked --release --offline --lib flat::v5:: -- --include-ignored --test-threads=1 |
+    tee "$work/controllers.log"
+grep -Fq 'upstream_rate_one_matches_all_levels_and_signer_shapes ... ok' "$work/controllers.log"
+grep -Fq 'native_prelude_every_byte ... ok' "$work/controllers.log"
 exe="$work/target/release/examples/compact_v5"
 cd "$work/output"
 ulimit -c 0

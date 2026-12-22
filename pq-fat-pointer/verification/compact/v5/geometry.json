@@ -1,0 +1,36 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "RustGeometry",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "geometry_rs": "b551095b31363b948fc6f413bd38c37324c7c939778be31a767fe80fa28b186d",
+  "model": "1217a0873a6adb79dc1e229bfee89eb16c7c8abacb02e5995af589d50ce9d404",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "rust_geometry",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "rust_geometry.rs"
+  ],
+  "scope": "Complete v5/geometry.rs module with cfg(test) disabled, excluding the caller"
+}

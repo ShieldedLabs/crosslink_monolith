@@ -1,3 +1,64 @@
+Translated reader controllers and two witness replays · 22 December 2026 UTC
+Base fe44225e79fd5e8833fcb22de522ac1c39134e20 plus this checkpoint.
+
+A clean stock Lean 4.35.0 build and leanchecker --fresh checked WideAudit
+and its import closure. All 108 local modules and 6,958 declarations
+matched the normalized Leap development audit. The fresh project had no
+Leap artifacts or precompiled project modules. Pinned dependency packages
+were shared. The axiom allowlist contained only propext, Classical.choice
+and Quot.sound. Charon and Aeneas regenerated all four standalone control
+modules and the compact driver. Every model and manifest matched.
+
+The proofs cover the signer dimensions, bit indexing, round calculations,
+prefix and one phase at a time with physical Lean callbacks. The replay
+claim binds the two independent decisions to the ordered statements.
+The wrapper, count table, outer loops, optimized callbacks and equation
+execution still have separate obligations at this checkpoint. No parent
+circuit correspondence, security result or technical review is inferred.
+
+Rust checked 11 v5 tests including all 425,496 prefix cuts across 57 shapes,
+10 compact tests, all 864 transport records and 21 opening observations.
+All 26 regenerated fixture files matched their pins. Each of the four Lean
+evaluation paths and the native Rust process agreed on the same 42 inputs,
+one valid single-signer certificate and 41 rejections. All exported requests
+matched the preceding test corpus byte for byte. Only the physical driver
+test used the separately replayed linear constructor. The stock audit
+used unmodified generated code. The earlier two long-running unaccelerated
+diagnostics at 89506341 do not contribute to these results.
+
+SHA-256
+f08edf26c204219d424a6826658072ee2b5093fce70e285bc3696a0a6d4af49e  engine/src/flat/v5.rs
+b551095b31363b948fc6f413bd38c37324c7c939778be31a767fe80fa28b186d  engine/src/flat/v5/geometry.rs
+870ce64f799d0a347c8fd8c5501d3f61b229b761693bd11696718e47f7e72885  engine/src/flat/v5/intro.rs
+2624c1686b467f6cf07697f826729e344bba5b16a761939d828175bd99c2df07  engine/src/flat/v5/intro_tests.rs
+c699edf6e9e331da11c9dea639753fbc53bfbbd664172a41e3315055731f47a8  engine/src/flat/v5/level.rs
+de90150d5dc087563382cc6202400c71e8ebe3ff726c555714b2f84812f67fce  engine/src/flat/v5/level_tests.rs
+7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1  engine/src/flat/v5/ood.rs
+ee3c6211773cf8bf5f30bf69cff06cc1c24c827644e11eac2033652512b79fe2  engine/src/flat/v5/phase.rs
+f8269ac461be67f1aee1ac9d8c62c7bd764cba027239aa2df68ddbb852814904  controllers.py
+bab7950c59bfb2a37e09fd17dfc632c676d72c2494de90c34904c1e013a6fded  geometry.json
+d31d0c84e9d22fa91e7b89dfc328d98dacc61c1c8536a37cb943b9ba0d5a5f81  level.json
+cd122a562895385b591a3e1c1a309f70e80ca7615d095c39179a3694e4486c2d  intro.json
+243caf65930dd57439850a65809ab6377a1abe4e5a8200ea974728b82bd59e73  phase.json
+5f7d9536419d03bc3978947efdb56f87a8c5ac1f4ced8b904df630228439db47  kernel.sh
+1c3a9ee53884131249a11aa17b544ef739f71bf12f9b147597ef296ce23c1d61  cases/tape.sh
+a02bf6651e22eb195c4abf58120e217d6a7c2f38b3bedb448b724df8a514f279  cases/native.sh
+7504a6e7fee01a7544739ec9f8c832dc053f284680b863e0c003d8b1ad19d2fe  cases/DriverCases.lean
+ecf7ad1f2317d14051658feec6b23c5f564905506b96d84b2c3c0228a424ce07  check.sh
+8b5936a911eb2a4632db7ac6828b33ee8c1fd798210f6b8d2d9e31f62cf32e3c  declarations.txt
+5399f5b1959e22c98fdb0ce9c010b293736b9d0aeac55e6fac887b5b9e570a64  RelayTape.lean
+6e83961e16033213a9882b7e456b665ea2d4687ca25f09bbb6dffd958231f86a  CompositeKernel.lean
+99ea1865d90475eec9ac57aad314b900b6c92cd28caac7f82e95addc307c24d2  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+a9dc31dc8e9fbfe28cbe6e9d75bc0eceec91c088cc44f43f2a1e6407f5e46d53  linear/evidence.sha256
+fabafce6f6486f0855c0a6cd11b65b93c146825a863d119e3d672a8b169fe7d1  linear/replay.log
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  ood.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  physical.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  verification/compact/v5/cases/certificates.sha256
+
 Complete physical transcript · 22 December 2026 UTC
 Base 121e82fdca7980152678327228fd3d73813dfbe6 plus this checkpoint.
 
