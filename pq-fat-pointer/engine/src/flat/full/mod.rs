@@ -25,8 +25,8 @@ use transcript::Reader;
 
 /// Experimental parent revision, flat version, suite, log inverse rate, arity.
 /// There is no alternate child profile or legacy dispatch in this decoder.
-pub const PROFILE: [u8; 12] = *b"CLBFULL6\x05\x01\x01\x02";
-pub const LIMIT: usize = 1 << 20;
+pub const PROFILE: [u8; 12] = compact::FULL_PROFILE;
+pub const LIMIT: usize = compact::FULL_LIMIT;
 
 struct Advice<'p> {
     prefix: &'p [u8],
@@ -155,25 +155,27 @@ pub fn prove(public: [&[u8]; 2], children: [&[u8]; 2]) -> Result<Vec<u8>> {
     Ok([PROFILE.as_slice(), body.as_slice()].concat())
 }
 
+struct NativeParent;
+
+impl compact::ParentKernel for NativeParent {
+    fn verify(first: &[u8], second: &[u8], body: &[u8]) -> bool {
+        let public = [first, second];
+        let Ok(statements) = statements(public) else {
+            return false;
+        };
+        let pair = Pair {
+            statements,
+            advice: None,
+        };
+        let (iv, seed) = parameters(public);
+        proof::verify(&pair, iv, seed, body).is_ok()
+    }
+}
+
 /// Verify against an externally pinned profile and ordered public statements.
 /// Only the parent WHIR transcript is present. No child data is parsed here.
 pub fn verify(profile: &[u8], public: [&[u8]; 2], packet: &[u8]) -> bool {
-    if profile != PROFILE
-        || packet.len() > LIMIT
-        || packet.len() <= PROFILE.len()
-        || !packet.starts_with(&PROFILE)
-    {
-        return false;
-    }
-    let Ok(statements) = statements(public) else {
-        return false;
-    };
-    let pair = Pair {
-        statements,
-        advice: None,
-    };
-    let (iv, seed) = parameters(public);
-    proof::verify(&pair, iv, seed, &packet[PROFILE.len()..]).is_ok()
+    compact::verify_parent::<NativeParent>(profile, public[0], public[1], packet)
 }
 
 /// Pin each vote and chain roster independently. Bitmap policy is per vote.
@@ -184,8 +186,16 @@ pub fn verify_for(
     public: [&[u8]; 2],
     packet: &[u8],
 ) -> bool {
-    (0..2).all(|i| compact::matches_expected(expected[i], pin[i], public[i]))
-        && verify(profile, public, packet)
+    compact::verify_parent_for::<NativeParent>(
+        profile,
+        expected[0],
+        pin[0],
+        expected[1],
+        pin[1],
+        public[0],
+        public[1],
+        packet,
+    )
 }
 
 #[cfg(test)]

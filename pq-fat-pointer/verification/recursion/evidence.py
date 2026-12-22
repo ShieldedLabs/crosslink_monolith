@@ -130,7 +130,7 @@ def main() -> None:
     args = parser.parse_args()
     check_index()
     check_manifest(ROOT, "inputs.sha256", inputs(), args.write)
-    local = {str(f.relative_to(HERE)) for folder in (HERE, HERE / "host")
+    local = {str(f.relative_to(HERE)) for folder in (HERE, HERE / "host", HERE / "full")
              for f in folder.iterdir() if f.is_file() and
              f.suffix in {".rs", ".lean", ".py", ".sh", ".json", ".txt", ".sha256"}
              and f.name not in {"source.sha256", "replay.txt"}}

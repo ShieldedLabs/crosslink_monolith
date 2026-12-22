@@ -32,6 +32,7 @@ rustc --version
 cargo --version
 cargo build --locked --release --offline --example full_pair
 cargo test --locked --release --offline -p native-blake3 --lib upper_half
+cargo test --locked --release --offline --test parent_frame
 cargo test --locked --release --offline --lib gkr::tests -- --test-threads=1
 CROSSLINK_FULL_FIXTURES="$cases" cargo test --locked --release --offline --lib flat::full:: \
     -- --include-ignored --test-threads=1 --nocapture

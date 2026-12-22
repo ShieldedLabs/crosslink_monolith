@@ -1,9 +1,10 @@
 import CompactAgreement
+import RosterTree
 
 open Compact FlatSpec FlatContract FlatProtocol
 
 def answer (method : String) : Verifier :=
-  if method = "mixed" then Portable.run Portable.leanKernel else reference
+  if method = "mixed" then Portable.run Portable.Tree.interpreted else reference
 
 def check (method labelText : String) (c : Config) (st p : Bytes) (expected : Bool) : IO Unit := do
   let result := (answer method) c ⟨st, p⟩

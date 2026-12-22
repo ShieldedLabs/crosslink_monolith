@@ -259,3 +259,50 @@ fn flat_and_parent_consume_the_exact_submitted_bytes() {
     extra.push(0);
     assert!(plan.verify(&statements, &extra).is_err());
 }
+
+#[test]
+fn translated_roster_tree_agrees_with_independent_member_tree() {
+    use compact::Kernel;
+    use wire::Member;
+    let members = (0..1024u64)
+        .map(|i| {
+            // Differ only in the last eight key bytes, including across
+            // sibling boundaries. Exercise both halves of the stake.
+            let mut key = [0x45; 48];
+            key[40..].copy_from_slice(&(i * 111).to_le_bytes());
+            let stake = match i % 4 {
+                0 => 1,
+                1 => 1u64 << 32,
+                2 => u64::MAX,
+                _ => (i + 1) * 0x1_0000_0001,
+            };
+            Member { key, stake }
+        })
+        .collect::<Vec<_>>();
+    let mut rows = members.iter().flat_map(|m| m.wire()).collect::<Vec<_>>();
+    let digest = v5::Native::root;
+    for count in [
+        1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+        511, 512, 513, 768, 1001, 1023, 1024,
+    ] {
+        assert_eq!(
+            digest(&rows[..count * wire::ROW]),
+            wire::roster_digest(&members[..count]).unwrap(),
+            "roster length {count}",
+        );
+    }
+    for offset in [0, 1, 48, 55, 57, rows.len() - 1] {
+        assert_eq!(digest(&rows[..offset]), [0; 32]);
+    }
+    let mut oversized = rows.clone();
+    let mut extra = members[0];
+    extra.key[0] ^= 1;
+    oversized.extend_from_slice(&extra.wire());
+    assert_eq!(digest(&oversized), [0; 32]);
+    let last = rows.len() - wire::ROW;
+    rows.copy_within(..48, last);
+    assert_eq!(digest(&rows), [0; 32]);
+    rows[last..].copy_from_slice(&members[1023].wire());
+    rows[last + 48..].fill(0);
+    assert_eq!(digest(&rows), [0; 32]);
+}

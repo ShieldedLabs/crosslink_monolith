@@ -505,4 +505,170 @@ def check_children
     verify KernelInst version profile parameters second_statement second_child
   else ok false
 
+/-- [rust_roster::FULL_PROFILE]
+    Source: 'src/lib.rs', lines 268:0-268:64
+    Visibility: public -/
+@[global_simps, irreducible]
+def FULL_PROFILE : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    67#u8, 76#u8, 66#u8, 70#u8, 85#u8, 76#u8, 76#u8, 54#u8, 5#u8, 1#u8, 1#u8,
+    2#u8
+    ]
+
+/-- [rust_roster::FULL_LIMIT]
+    Source: 'src/lib.rs', lines 269:0-269:40
+    Visibility: public -/
+@[global_simps, irreducible] def FULL_LIMIT : Std.Usize := 1048576#usize
+
+/-- Trait declaration: [rust_roster::ParentKernel]
+    Source: 'src/lib.rs', lines 274:0-276:1
+    Visibility: public -/
+structure ParentKernel (Self : Type _) where
+  verify : Slice Std.U8 → Slice Std.U8 → Slice Std.U8 → Result Bool
+
+/-- [rust_roster::parent_payload]:
+    Source: 'src/lib.rs', lines 278:0-289:1 -/
+def parent_payload
+  (expected_profile : Slice Std.U8) (packet : Slice Std.U8) :
+  Result (Option (Slice Std.U8))
+  := do
+  let i := Slice.len expected_profile
+  if i != 12#usize
+  then ok none
+  else
+    let i1 := Slice.len packet
+    if i1 <= 12#usize
+    then ok none
+    else
+      let i2 := Slice.len packet
+      if i2 > FULL_LIMIT
+      then ok none
+      else
+        let s ← lift (Array.to_slice FULL_PROFILE)
+        let b ← match_range expected_profile s 0#usize 12#usize
+        if b
+        then
+          let b1 ← match_range expected_profile packet 0#usize 12#usize
+          if b1
+          then
+            let (_, body) ← core.slice.Slice.split_at packet 12#usize
+            ok (some body)
+          else ok none
+        else ok none
+
+/-- [rust_roster::verify_parent]:
+    Source: 'src/lib.rs', lines 291:0-304:1
+    Visibility: public -/
+def verify_parent
+  {K : Type _} (ParentKernelInst : ParentKernel K) (profile : Slice Std.U8)
+  (first : Slice Std.U8) (second : Slice Std.U8) (packet : Slice Std.U8) :
+  Result Bool
+  := do
+  let i := Slice.len first
+  if i != 238#usize
+  then ok false
+  else
+    let i1 := Slice.len second
+    if i1 != 238#usize
+    then ok false
+    else
+      let o ← parent_payload profile packet
+      match o with
+      | none => ok false
+      | some body => ParentKernelInst.verify first second body
+
+/-- [rust_roster::verify_parent_for]:
+    Source: 'src/lib.rs', lines 308:0-321:1
+    Visibility: public -/
+def verify_parent_for
+  {K : Type _} (ParentKernelInst : ParentKernel K) (profile : Slice Std.U8)
+  (expected_first : Slice Std.U8) (pin_first : Bool)
+  (expected_second : Slice Std.U8) (pin_second : Bool) (first : Slice Std.U8)
+  (second : Slice Std.U8) (packet : Slice Std.U8) :
+  Result Bool
+  := do
+  let b ← matches_expected expected_first pin_first first
+  if b
+  then
+    let b1 ← matches_expected expected_second pin_second second
+    if b1
+    then verify_parent ParentKernelInst profile first second packet
+    else ok false
+  else ok false
+
+/-- Trait declaration: [rust_roster::RosterHash]
+    Source: 'src/lib.rs', lines 325:0-328:1
+    Visibility: public -/
+structure RosterHash (Self : Type _) where
+  leaf : Slice Std.U8 → Result (Array Std.U8 32#usize)
+  node : Array Std.U8 32#usize → Array Std.U8 32#usize → Result (Array
+    Std.U8 32#usize)
+
+/-- [rust_roster::width]: loop 0:
+    Source: 'src/lib.rs', lines 332:4-334:5 -/
+@[rust_loop]
+def width_loop (n : Std.Usize) (width1 : Std.Usize) : Result Std.Usize := do
+  if width1 < n
+  then let width2 ← width1 * 2#usize
+       width_loop n width2
+  else ok width1
+partial_fixpoint
+
+/-- [rust_roster::width]:
+    Source: 'src/lib.rs', lines 330:0-336:1 -/
+@[reducible]
+def width (n : Std.Usize) : Result Std.Usize := do
+  width_loop n 1#usize
+
+/-- [rust_roster::subtree]:
+    Source: 'src/lib.rs', lines 338:0-352:1 -/
+def subtree
+  {H : Type _} (RosterHashInst : RosterHash H) (rows : Slice Std.U8)
+  (start : Std.Usize) (width1 : Std.Usize) :
+  Result (Array Std.U8 32#usize)
+  := do
+  if width1 = 1#usize
+  then
+    let pos ← 56#usize * start
+    let i := Slice.len rows
+    if pos >= i
+    then ok (Array.repeat 32#usize 0#u8)
+    else
+      let (_, rest) ← core.slice.Slice.split_at rows pos
+      let (row, _) ← core.slice.Slice.split_at rest 56#usize
+      RosterHashInst.leaf row
+  else
+    let half ← width1 / 2#usize
+    let left ← subtree RosterHashInst rows start half
+    let i ← start + half
+    let right ← subtree RosterHashInst rows i half
+    RosterHashInst.node left right
+partial_fixpoint
+
+/-- [rust_roster::roster_root]:
+    Source: 'src/lib.rs', lines 357:0-363:1
+    Visibility: public -/
+def roster_root
+  {H : Type _} (RosterHashInst : RosterHash H) (rows : Slice Std.U8) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let i := Slice.len rows
+  let n ← i / 56#usize
+  if n = 0#usize
+  then ok (Array.repeat 32#usize 0#u8)
+  else
+    if n > 1024#usize
+    then ok (Array.repeat 32#usize 0#u8)
+    else
+      let i1 ← n * 56#usize
+      let i2 := Slice.len rows
+      if i1 != i2
+      then ok (Array.repeat 32#usize 0#u8)
+      else
+        let b ← valid_rows rows n
+        if b
+        then let i3 ← width n
+             subtree RosterHashInst rows 0#usize i3
+        else ok (Array.repeat 32#usize 0#u8)
+
 end RustRoster

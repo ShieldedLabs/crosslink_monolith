@@ -100,3 +100,35 @@ open Compact Compact.Portable
 #check Compact.Pair.mixed
 #print axioms Compact.Pair.claim_iff
 #print axioms Compact.Pair.mixed
+
+#print Compact.Parent.profile
+#print Compact.Parent.Accepts
+#print Compact.Parent.Law
+#check Compact.Parent.marker_exact
+#check Compact.Parent.marker_bound
+#check Compact.Parent.payload_iff
+#check Compact.Parent.check_iff
+#check Compact.Parent.translated_payload
+#check Compact.Parent.translated
+#check Compact.Parent.translated_for
+#check Compact.Parent.withBody_law
+#check Compact.Parent.mixed
+#check Compact.Parent.pinned_children
+#check Compact.Parent.lengths
+#print axioms Compact.Parent.translated_for
+#print axioms Compact.Parent.pinned_children
+
+#print Compact.Portable.Tree.HashLaws
+#check Compact.Portable.Tree.width
+#check Compact.Portable.Tree.individual
+#check Compact.Portable.Tree.admitted_rows
+#check Compact.Portable.Tree.subtree
+#check Compact.Portable.Tree.digest
+#check Compact.Portable.Tree.laws
+#check Compact.Portable.Tree.reference_laws
+#check Compact.Portable.Tree.interpreted_laws
+#check Compact.Portable.Tree.mixed
+#check Compact.Portable.Tree.children
+#print axioms Compact.Portable.Tree.digest
+#print axioms Compact.Portable.Tree.children
+#print axioms Compact.Portable.Tree.mixed

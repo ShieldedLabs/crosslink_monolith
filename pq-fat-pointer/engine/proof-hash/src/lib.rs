@@ -29,6 +29,18 @@ pub fn hash(key: &Hash, data: &[u8]) -> Hash {
     *blake3::keyed_hash(key, data).as_bytes()
 }
 
+/// Single-block roster primitives used by the portable v5 tree walk.
+pub fn roster_leaf(row: &[u8; 56]) -> Hash {
+    blake3::derive_key("crosslink_zkp_epoch 2026-12-18 roster leaf v1", row)
+}
+
+pub fn roster_node(left: &Hash, right: &Hash) -> Hash {
+    blake3::derive_key(
+        "crosslink_zkp_epoch 2026-12-18 roster node v1",
+        [*left, *right].as_flattened(),
+    )
+}
+
 pub fn label(data: &[u8]) -> Hash {
     hash(&LABEL, data)
 }

@@ -16,12 +16,25 @@ The parent proves the complete v5 verifier twice. A relay receives two public fl
 
 | Statement | What to review |
 | --- | --- |
-| [`Child`, `Relation` and `Claim`](declarations.txt#L289) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
+| [`Child`, `Relation` and `Claim`](declarations.txt#L291) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
 | `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
 | `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
 | `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on three backend laws. The Lean backend meets those laws. Native Rust still needs its own proof. |
 
-Read the [complete statements](declarations.txt#L275) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+Read the [complete statements](declarations.txt#L277) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+
+## Recipient checks
+
+[FullParent.lean](FullParent.lean) checks the actual [portable parent interface](../../../engine/compact/src/lib.rs) translated by Charon and Aeneas. The [native verifier](../../../engine/src/flat/full/mod.rs) supplies the cryptographic body callback. The independent Lean envelope accepts exactly two 238-byte statements, the expected `CLBFULL6` profile and a nonempty body within the 1 MiB total limit. The child packets never cross this interface.
+
+| Declarations | What is checked |
+| --- | --- |
+| [`profile`, `Accepts`, `Law`](declarations.txt#L350) | The marker, complete suffix, size bounds and the precise remaining body premise. |
+| `translated_payload`, `translated` | Every representable input either fails framing or passes the entire body with the statements in the original order. Only the body contract can establish cryptographic acceptance and exact internal consumption. |
+| `translated_for`, `pinned_children` | Each expected context and optional bitmap restriction is enforced independently. If the two-child claim holds, each child then meets its own standalone caller policy. This conditional theorem does not derive the claim from the parent body. |
+| `lengths` | Every accepted parent supplies exactly 476 bytes of public statements, in addition to its bounded packet. |
+
+[Framing tests](../../../engine/tests/parent_frame.rs) check the marker, length boundaries and both signer policies. A test backend panics if invalid framing reaches it. The [full integration run](../../recursion/full/check.sh) checks the native implementation separately against three expected parent files, including two independently signed 1,024-signer votes.
 
 ## Evidence boundaries
 

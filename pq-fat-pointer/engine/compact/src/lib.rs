@@ -262,3 +262,102 @@ pub fn check_children<K: Kernel>(
     verify::<K>(version, profile, parameters, first_statement, first_child)
         && verify::<K>(version, profile, parameters, second_statement, second_child)
 }
+
+/// Experimental full-recursion envelope. The expected profile is supplied
+/// independently at the recipient. It binds exactly two ordered v5 statements.
+pub const FULL_PROFILE: [u8; 12] = *b"CLBFULL6\x05\x01\x01\x02";
+pub const FULL_LIMIT: usize = 1_048_576;
+
+/// The body verifier receives no child packets, reductions, or raw witnesses.
+/// It must check both statements, bind their order under FULL_PROFILE and
+/// consume the complete parent transcript.
+pub trait ParentKernel {
+    fn verify(first: &[u8], second: &[u8], body: &[u8]) -> bool;
+}
+
+fn parent_payload<'p>(expected_profile: &[u8], packet: &'p [u8]) -> Option<&'p [u8]> {
+    if expected_profile.len() != 12
+        || packet.len() <= 12
+        || packet.len() > FULL_LIMIT
+        || !match_range(expected_profile, &FULL_PROFILE, 0, 12)
+        || !match_range(expected_profile, packet, 0, 12)
+    {
+        return None;
+    }
+    let (_, body) = packet.split_at(12);
+    Some(body)
+}
+
+pub fn verify_parent<K: ParentKernel>(
+    profile: &[u8],
+    first: &[u8],
+    second: &[u8],
+    packet: &[u8],
+) -> bool {
+    if first.len() != 238 || second.len() != 238 {
+        return false;
+    }
+    let Some(body) = parent_payload(profile, packet) else {
+        return false;
+    };
+    K::verify(first, second, body)
+}
+
+/// The two expected contexts and their signer policies are independent.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_parent_for<K: ParentKernel>(
+    profile: &[u8],
+    expected_first: &[u8],
+    pin_first: bool,
+    expected_second: &[u8],
+    pin_second: bool,
+    first: &[u8],
+    second: &[u8],
+    packet: &[u8],
+) -> bool {
+    matches_expected(expected_first, pin_first, first)
+        && matches_expected(expected_second, pin_second, second)
+        && verify_parent::<K>(profile, first, second, packet)
+}
+
+/// Single-block roster operations. The leaf receives exactly one complete
+/// 56-byte row. Node inputs are two ordered, 32-byte digests.
+pub trait RosterHash {
+    fn leaf(row: &[u8]) -> [u8; 32];
+    fn node(left: [u8; 32], right: [u8; 32]) -> [u8; 32];
+}
+
+fn width(n: usize) -> usize {
+    let mut width = 1;
+    while width < n {
+        width *= 2;
+    }
+    width
+}
+
+fn subtree<H: RosterHash>(rows: &[u8], start: usize, width: usize) -> [u8; 32] {
+    if width == 1 {
+        let pos = 56 * start;
+        if pos >= rows.len() {
+            return [0; 32];
+        }
+        let (_, rest) = rows.split_at(pos);
+        let (row, _) = rest.split_at(56);
+        return H::leaf(row);
+    }
+    let half = width / 2;
+    let left = subtree::<H>(rows, start, half);
+    let right = subtree::<H>(rows, start + half, half);
+    H::node(left, right)
+}
+
+/// Hash the exact roster bytes in seat order. Extend the bottom level to
+/// a power of two with zero digests. A padded internal node is still hashed.
+/// The native entry point returns zero for invalid standalone calls.
+pub fn roster_root<H: RosterHash>(rows: &[u8]) -> [u8; 32] {
+    let n = rows.len() / 56;
+    if n == 0 || n > 1024 || n * 56 != rows.len() || !valid_rows(rows, n) {
+        return [0; 32];
+    }
+    subtree::<H>(rows, 0, width(n))
+}
