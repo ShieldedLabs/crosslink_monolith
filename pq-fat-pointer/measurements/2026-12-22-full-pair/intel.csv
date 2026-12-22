@@ -1,2 +1,2 @@
 hardware,runs,median_prove_s,median_prove_wall_s,median_verify_s,median_verify_wall_s,median_prove_peak_kib,median_verify_peak_kib,parent_bytes,public_bytes
-Intel Core i7-13700HX,12,1.5348135,1.685837856,0.282833,0.2874570055,3231072.0,197242.0,309580,476
+Intel Core i7-13700HX,12,0.96344,1.0576245975,0.2620465,0.2667017125,2838720.0,178622.0,309580,476
