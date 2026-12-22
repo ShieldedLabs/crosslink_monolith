@@ -261,12 +261,6 @@ pub struct Config {
     /// built-in (mainnet) assumed past.
     pub disable_shipped_slashforks: bool,
 
-    /// Regtest only: run the background prover that extends the recursive proofs of the TFC and
-    /// PoW certificate trees (`new_network/zkp_prover.rs`), with Nova's public parameters cached in
-    /// this directory. The first start without a cached file builds it, which takes minutes.
-    /// Unset: no prover.
-    pub zkp_prover_params: Option<PathBuf>,
-
     /// Slashfork rules for this network. Not read from the config file; built from `slashforks`
     /// and `disable_shipped_slashforks` by the caller.
     #[serde(skip)]
@@ -455,7 +449,6 @@ impl Default for Config {
             bft_payload_mode: "inline".to_string(),
             slashforks: Vec::new(),
             disable_shipped_slashforks: false,
-            zkp_prover_params: None,
             slashfork_schedule: Default::default(),
         }
     }

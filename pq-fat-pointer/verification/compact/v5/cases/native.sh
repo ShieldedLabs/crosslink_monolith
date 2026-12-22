@@ -14,8 +14,7 @@ work=$(realpath "$1")
 cd "$old"
 grep -hE '  [[:alnum:]]+\.batch$' "$top/engine/measurements/blake3/full.sha256" \
     "$top/verification/protocol/"{small,v4}.sha256 | sha256sum -c -
-mkdir -p "$work/source/pq-fat-pointer" "$work/source/crosslink_zkp_epoch/src" "$work/output"
-cp "$top/../crosslink_zkp_epoch/src/blincs.rs" "$work/source/crosslink_zkp_epoch/src/"
+mkdir -p "$work/source/pq-fat-pointer" "$work/output"
 cd "$top"
 git ls-files -z -- engine blincs lean native-blake3 statement formal |
     tar -cf - --null -T - | tar -xf - -C "$work/source/pq-fat-pointer"

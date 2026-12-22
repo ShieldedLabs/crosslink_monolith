@@ -10,8 +10,7 @@ if [[ $# != 1 || $1 != /* || $1 == *:* ]]; then
 fi
 mkdir -- "$1"
 work=$(realpath "$1")
-mkdir -p "$work/src" "$work/crosslink_zkp_epoch/src"
-cp "$root/../crosslink_zkp_epoch/src/blincs.rs" "$work/crosslink_zkp_epoch/src/"
+mkdir -p "$work/src"
 cd "$root"
 git ls-files -z -- engine blincs lean native-blake3 statement formal |
     tar -cf - --null -T - | tar -xf - -C "$work/src"

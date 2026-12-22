@@ -13,8 +13,7 @@ cases=$(realpath -e "$2")
 (cd "$cases" && sha256sum --quiet -c "$top/verification/compact/v5/cases/certificates.sha256")
 mkdir -- "$1"
 work=$(realpath "$1")
-mkdir -p "$work/source/pq-fat-pointer" "$work/source/crosslink_zkp_epoch/src" "$work/recipient"
-cp "$top/../crosslink_zkp_epoch/src/blincs.rs" "$work/source/crosslink_zkp_epoch/src/"
+mkdir -p "$work/source/pq-fat-pointer" "$work/recipient"
 cd "$top"
 git ls-files -z -- engine blincs lean native-blake3 statement formal |
     tar -cf - --null -T - | tar -xf - -C "$work/source/pq-fat-pointer"

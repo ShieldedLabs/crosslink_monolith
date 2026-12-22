@@ -17,7 +17,7 @@ ENGINE = (
     "form_b_waits_then_late_polka_updates_valid_without_second_precommit",
     "valid_answer_prevotes_the_value_at_once",
     "propose_timeout_prevotes_nil_before_the_first_answer",
-    "a_lost_check_lapses_to_no_within_two_ticks",
+    "an_unanswered_check_waits_past_two_ticks_until_rule_6",
     "no_is_reasked_then_valid_locks_and_decides",
     "earlier_no_does_not_block_a_pending_decision",
     "reproposal_checks_prior_round_against_the_lock",

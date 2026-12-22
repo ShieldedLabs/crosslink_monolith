@@ -287,19 +287,7 @@ pub type BftBlock = TFC;
 impl TFC {
 // impl ZcashSerialize for TFC {
     #[allow(clippy::unwrap_in_result)]
-    pub fn zcash_serialize<W: std::io::Write>(&self, writer: W) -> Result<(), std::io::Error> {
-        self.write_parts(writer, false)
-    }
-
-    /// The bytes the block's hash covers: its serialization, with the parent's certificate in
-    /// committed form ([FatPointerToTFC::write_committed]), so dropping the signatures a proof
-    /// covers never changes a TFC's id.
-    pub fn write_committed<W: std::io::Write>(&self, writer: W) -> Result<(), std::io::Error> {
-        self.write_parts(writer, true)
-    }
-
-    #[allow(clippy::unwrap_in_result)]
-    fn write_parts<W: std::io::Write>(&self, mut writer: W, committed: bool) -> Result<(), std::io::Error> {
+    pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u32::<LittleEndian>(self.version)?;
         // v1 (and earlier) serialized `height` is 1-based, while the canonical
         // in-memory `height` is 0-based (the chain index). Re-add the +1 for
@@ -308,11 +296,7 @@ impl TFC {
         // serializes the corrected 0-based height directly.
         let serialized_height = if self.version < 2 { self.height.0 + 1 } else { self.height.0 };
         writer.write_u32::<LittleEndian>(serialized_height)?;
-        if committed {
-            self.previous_block_fat_ptr.write_committed(&mut writer)?;
-        } else {
-            self.previous_block_fat_ptr.zcash_serialize(&mut writer)?;
-        }
+        self.previous_block_fat_ptr.zcash_serialize(&mut writer)?;
         // The former `finalization_candidate_height` field was always 0 and has been
         // removed. Keep its 4-byte slot, written as zero, so v1 block bytes — and thus
         // hashes and finalizer signatures — are byte-for-byte identical to before.
@@ -490,7 +474,7 @@ impl<'a> From<&'a TFC> for TFCHash {
     fn from(block: &'a TFC) -> Self {
         let mut hasher = HashKeys::default().value_id.hasher();
         block
-            .write_committed(&mut hasher)
+            .zcash_serialize(&mut hasher)
             .expect("a BLAKE3 hasher accepts every write, so serializing into it cannot fail");
         Self(hasher.finalize().into())
     }
@@ -1299,56 +1283,12 @@ impl FatPointerSignature {
     }
 }
 
-/// Bytes of one hash-based precommit signature in a [ZkCertificate]: the toy Winternitz signature
-/// of `crosslink_zkp`, which the recursive Nova proof checks.
-pub const ZK_SIGNATURE_BYTES: usize = 1668;
-/// Bytes of one BLINCS-128 precommit signature in a [ZkCertificate], which an Epoch aggregate
-/// proof checks.
-pub const ZK_BLINCS_SIGNATURE_BYTES: usize = 6656;
-/// Most bytes of aggregate proof a [ZkCertificate] may carry.
-pub const ZK_AGGREGATE_BYTES_MAX: usize = 1 << 18;
-/// Most seats a [ZkCertificate]'s bitmap can name.
-pub const ZK_SEATS_MAX: usize = 16;
-
-const ZK_FORM: u16 = 0x8000;
-const ZK_WITH_SIGNATURES: u16 = 0x4000;
-const ZK_WITH_AGGREGATE: u16 = 0x2000;
-
-/// One signer of a [ZkCertificate]: its seat in the voting roster and its two signatures of the
-/// same precommit.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct ZkEntry {
-    pub index: u16,
-    /// [ZK_SIGNATURE_BYTES] of Winternitz signature.
-    pub signature: Vec<u8>,
-    /// [ZK_BLINCS_SIGNATURE_BYTES] of BLINCS signature.
-    pub blincs: Vec<u8>,
-}
-
-/// A certificate a proof can stand in for. `bitmap` has one bit a roster seat that signed. `r` is
-/// the Merkle root over the seats' Winternitz signatures and `r_b` the root over their BLINCS
-/// signatures, a signed seat's leaf being its signature's hash and any other leaf zero. The block
-/// hashes that commit to the certificate cover `bitmap`, `r` and `r_b` and never what proves them,
-/// so a certificate travels in one of three forms with the same hash: with its signatures
-/// (`entries`), with an Epoch aggregate proof of the BLINCS signatures (`aggregate`), or with
-/// neither, under a recursive proof a node holds. Both together is malformed.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct ZkCertificate {
-    pub bitmap: u16,
-    pub r: [u8; 32],
-    pub r_b: [u8; 32],
-    pub entries: Option<Vec<ZkEntry>>,
-    pub aggregate: Option<Vec<u8>>,
-}
-
 /// A bundle of signed votes for a block
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct FatPointerToTFC {
     #[serde(with = "serde_big_array::BigArray")]
     pub vote_for_block_without_finalizer_public_key: [u8; 76 - 32],
     pub signatures: Vec<FatPointerSignature>,
-    /// The hash-based form of the certificate. When present, `signatures` is empty.
-    pub zk: Option<ZkCertificate>,
 }
 
 /// The name [FatPointerToTFC] had before TFCs were named.
@@ -1385,40 +1325,12 @@ impl std::fmt::Display for FatPointerToTFC {
 impl FatPointerToTFC {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
-        self.zcash_serialize(&mut buf).expect("writing to a Vec cannot fail");
+        buf.extend_from_slice(&self.vote_for_block_without_finalizer_public_key);
+        buf.extend_from_slice(&(self.signatures.len() as u16).to_le_bytes());
+        for s in &self.signatures {
+            buf.extend_from_slice(&s.to_bytes());
+        }
         buf
-    }
-
-    /// The bytes block hashes commit to. For a hash-based certificate that is everything but its
-    /// signatures or aggregate proof, so every form of it hashes the same; an ed25519 certificate
-    /// is committed whole, as before.
-    pub fn write_committed<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
-        match &self.zk {
-            Some(zk) => {
-                writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
-                writer.write_u16::<LittleEndian>(ZK_FORM)?;
-                writer.write_u16::<LittleEndian>(zk.bitmap)?;
-                writer.write_all(&zk.r)?;
-                writer.write_all(&zk.r_b)
-            }
-            None => self.zcash_serialize(writer),
-        }
-    }
-
-    /// This certificate without the signatures or aggregate a recursive proof stands in for.
-    /// Every hash stays the same.
-    pub fn stripped(&self) -> Self {
-        let mut out = self.clone();
-        if let Some(zk) = &mut out.zk {
-            zk.entries = None;
-            zk.aggregate = None;
-        }
-        out
-    }
-
-    /// Whether this is a hash-based certificate with neither signatures nor an aggregate proof.
-    pub fn is_stripped(&self) -> bool {
-        self.zk.as_ref().is_some_and(|zk| zk.entries.is_none() && zk.aggregate.is_none())
     }
 
     /// Decodes exactly one fat pointer, returning `None` for truncated input, trailing
@@ -1439,7 +1351,6 @@ impl FatPointerToTFC {
         Self {
             vote_for_block_without_finalizer_public_key,
             signatures: signatures.to_vec(),
-            zk: None,
         }
     }
 
@@ -1447,7 +1358,6 @@ impl FatPointerToTFC {
         Self {
             vote_for_block_without_finalizer_public_key: [0_u8; 76 - 32],
             signatures: Vec::new(),
-            zk: None,
         }
     }
 
@@ -1478,11 +1388,6 @@ impl FatPointerToTFC {
         // Only precommits certify a block. Prevotes for it sign the same bytes with the
         // precommit bit of the round clear, and would otherwise pass as a certificate.
         if !self.get_vote_template().typ {
-            return false;
-        }
-        // A hash-based certificate is checked against its roster in zebra-state, which knows the
-        // seats; it has no ed25519 signatures to verify here.
-        if self.zk.is_some() {
             return false;
         }
         let mut batch = ed25519_zebra::batch::Verifier::new();
@@ -1516,37 +1421,6 @@ impl FatPointerToTFC {
 // impl ZcashSerialize for FatPointerToTFC {
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.vote_for_block_without_finalizer_public_key)?;
-        // A hash-based certificate sets the top bit of the count word, which an ed25519 count
-        // never reaches (FAT_POINTER_SIGNATURES_MAX), the next bit when its signatures follow, and
-        // the one after when an aggregate proof follows. Both together is written as it stands
-        // and refused on reading.
-        if let Some(zk) = &self.zk {
-            assert!(self.signatures.is_empty(), "a hash-based certificate carries no ed25519 signatures");
-            let mut word = ZK_FORM;
-            if let Some(entries) = &zk.entries {
-                word |= ZK_WITH_SIGNATURES | u16::try_from(entries.len()).expect("at most ZK_SEATS_MAX entries");
-            }
-            if zk.aggregate.is_some() {
-                word |= ZK_WITH_AGGREGATE;
-            }
-            writer.write_u16::<LittleEndian>(word)?;
-            writer.write_u16::<LittleEndian>(zk.bitmap)?;
-            writer.write_all(&zk.r)?;
-            writer.write_all(&zk.r_b)?;
-            for entry in zk.entries.iter().flatten() {
-                assert_eq!(entry.signature.len(), ZK_SIGNATURE_BYTES);
-                assert_eq!(entry.blincs.len(), ZK_BLINCS_SIGNATURE_BYTES);
-                writer.write_u16::<LittleEndian>(entry.index)?;
-                writer.write_all(&entry.signature)?;
-                writer.write_all(&entry.blincs)?;
-            }
-            if let Some(aggregate) = &zk.aggregate {
-                assert!(aggregate.len() <= ZK_AGGREGATE_BYTES_MAX);
-                writer.write_u32::<LittleEndian>(aggregate.len() as u32)?;
-                writer.write_all(aggregate)?;
-            }
-            return Ok(());
-        }
         writer.write_u16::<LittleEndian>(self.signatures.len() as u16)?;
         for signature in &self.signatures {
             writer.write_all(&signature.to_bytes())?;
@@ -1561,53 +1435,6 @@ impl FatPointerToTFC {
         reader.read_exact(&mut vote_for_block_without_finalizer_public_key)?;
 
         let len = reader.read_u16::<LittleEndian>()?;
-        if len & ZK_FORM != 0 {
-            let refuse = |why: &'static str| std::io::Error::new(std::io::ErrorKind::Other, why);
-            let with_signatures = len & ZK_WITH_SIGNATURES != 0;
-            let with_aggregate = len & ZK_WITH_AGGREGATE != 0;
-            let n = usize::from(len & !(ZK_FORM | ZK_WITH_SIGNATURES | ZK_WITH_AGGREGATE));
-            if n > ZK_SEATS_MAX || (!with_signatures && n != 0) {
-                return Err(refuse("hash-based certificate count word out of range"));
-            }
-            if with_signatures && with_aggregate {
-                return Err(refuse("hash-based certificate with both signatures and an aggregate proof"));
-            }
-            let bitmap = reader.read_u16::<LittleEndian>()?;
-            let mut r = [0u8; 32];
-            reader.read_exact(&mut r)?;
-            let mut r_b = [0u8; 32];
-            reader.read_exact(&mut r_b)?;
-            let entries = if with_signatures {
-                let mut entries = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let index = reader.read_u16::<LittleEndian>()?;
-                    let mut signature = vec![0u8; ZK_SIGNATURE_BYTES];
-                    reader.read_exact(&mut signature)?;
-                    let mut blincs = vec![0u8; ZK_BLINCS_SIGNATURE_BYTES];
-                    reader.read_exact(&mut blincs)?;
-                    entries.push(ZkEntry { index, signature, blincs });
-                }
-                Some(entries)
-            } else {
-                None
-            };
-            let aggregate = if with_aggregate {
-                let n = reader.read_u32::<LittleEndian>()? as usize;
-                if n > ZK_AGGREGATE_BYTES_MAX {
-                    return Err(refuse("hash-based certificate aggregate proof too long"));
-                }
-                let mut aggregate = vec![0u8; n];
-                reader.read_exact(&mut aggregate)?;
-                Some(aggregate)
-            } else {
-                None
-            };
-            return Ok(FatPointerToTFC {
-                vote_for_block_without_finalizer_public_key,
-                signatures: Vec::new(),
-                zk: Some(ZkCertificate { bitmap, r, r_b, entries, aggregate }),
-            });
-        }
         // Checked before allocating: len comes off the wire, and unchecked it would reserve up to
         // 65535 * 96 bytes (~6 MiB). The network's own, smaller cap is a consensus rule checked
         // where the network is known; see FAT_POINTER_SIGNATURES_MAX.
@@ -1627,7 +1454,6 @@ impl FatPointerToTFC {
         Ok(FatPointerToTFC {
             vote_for_block_without_finalizer_public_key,
             signatures,
-            zk: None,
         })
     }
 // }
