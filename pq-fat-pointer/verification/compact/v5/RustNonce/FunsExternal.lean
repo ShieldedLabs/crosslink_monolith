@@ -39,7 +39,32 @@ def core.num.U64.checked_shl (x : U64) (n : U32) : Result (Option U64) :=
     some (UScalar.ofNatCore ((x.val <<< n.val) % 2^64) (Nat.mod_lt _ (by decide)))
     else none)
 
+/-- The only array iterator in this projection visits [low, high]. -/
+def Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+    {α : Type} {n : Usize} (a : Aeneas.Std.Array α n) : Result (core.array.iter.IntoIter α n) :=
+  ok ⟨a.val⟩
+
+def core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
+    {α : Type} {n : Usize} (i : core.array.iter.IntoIter α n) :
+    Result (Option α × core.array.iter.IntoIter α n) :=
+  match i.remaining with
+  | [] => ok (none,i)
+  | x :: xs => ok (some x,⟨xs⟩)
+
+def alloc.vec.Vec.Insts.CoreDefaultDefault.default (α : Type) : Result (alloc.vec.Vec α) :=
+  ok (alloc.vec.Vec.new α)
+
 def compact.tape_scalar := RustRoster.tape_scalar
+def compact.tape_root := RustRoster.tape_root
+def compact.tape_sibling := RustRoster.tape_sibling
+def compact.tape_back := RustRoster.tape_back
+
+/-- The initial 64-byte message is IV followed by public input. Keep only
+    the first half of the portable XOF, then reset the extracted buffer. -/
+def proof_hash.Transcript.new (iv seed : Root) : Result proof_hash.Transcript := do
+  let z ← TapeSponge.xof "FS/init" (by simp [TapeSponge.label]; decide +kernel)
+    (rootBytes iv ++ rootBytes seed) (by simp [rootBytes])
+  RustRoster.tape_buffer z.1
 
 /-- The production Step callback is modeled by the existing portable
     implementation. Its equivalence to native BLAKE3 remains an obligation. -/

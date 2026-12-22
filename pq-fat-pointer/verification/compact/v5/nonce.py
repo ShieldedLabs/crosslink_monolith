@@ -23,12 +23,17 @@ SOURCES = {
     "lib.rs": (
         SRC / "lib.rs",
         "afb0b89ef6f36c3a683048caaa6b83a18581d94f35fb26f6b8b47d47311c778f",
-        [(8, 8), (13, 13), (17, 17), (20, 20), (57, 87), (125, 127)],
+        [(8, 8), (13, 14), (17, 17), (20, 20), (57, 87), (125, 127)],
     ),
     "field.rs": (
         SRC / "field.rs",
         "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
         [(75, 76), (130, 135), (142, 142), (150, 152), (194, 194)],
+    ),
+    "hash.rs": (
+        SRC / "hash.rs",
+        "27962770eb7110ce1dbd61e00a9bc5fb1a4b397c3ec829220c63c03a09e13479",
+        [(98, 100)],
     ),
     "merkle.rs": (
         SRC / "merkle.rs",
@@ -38,33 +43,33 @@ SOURCES = {
     "compact.rs": (
         ENGINE / "compact/src/lib.rs",
         "b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e",
-        [(8, 14), (632, 638), (651, 675), (753, 757), (773, 816)],
+        [(8, 14), (632, 716), (753, 757), (773, 816)],
     ),
     "proof_hash.rs": (
         ENGINE / "proof-hash/src/lib.rs",
         "f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc",
-        [(194, 196), (208, 210), (221, 221), (223, 223), (231, 242), (259, 259)],
+        [(9, 18), (24, 25), (194, 196), (208, 210), (221, 221), (223, 242), (259, 259)],
     ),
     "transcript.rs": (
         SRC / "transcript.rs",
-        "895e32f3d63eebd4c1e09a6710030492e48e02695297ac11813fff760442e664",
-        [(14, 17), (23, 28), (36, 55), (65, 79), (92, 98), (129, 137), (151, 155),
-         (161, 175), (267, 267)],
+        "f8b2d3edcd1186d9c6ef005638aca5edd0794e5378ebb435649ba707aec44762",
+        [(11, 11), (14, 17), (23, 55), (64, 187), (189, 213), (291, 296)],
     ),
 }
 
 # These insertions occupy blanked lines. They cannot replace retained source.
-# Both extra modules are opaque. Step::output only lets rustc typecheck the
+# Both extra modules are opaque. Step::output and hash only let rustc typecheck the
 # projected crate. This crate must never be linked or executed.
 INSERT = {
     "lib.rs": {9: b"mod compact; mod proof_hash;"},
     "proof_hash.rs": {
         1: b"use crate::compact;",
+        28: b"pub fn hash(_: &Hash, _: &[u8]) -> Hash { unreachable!() }",
         211: b"    fn output(_: &[u8]) -> ([u8; 32], [u8; 32]) { unreachable!() }",
     },
     "transcript.rs": {
         10: b"use crate::field::E;",
-        11: b"use crate::merkle::MerklePath;",
+        9: b"use crate::merkle::MerklePath;",
         12: b"use crate::{compact,proof_hash};",
     },
 }
@@ -105,6 +110,12 @@ def translate(work: Path, profile: dict) -> dict:
             f"Unexpected projected dependency list: {inputs}")
     charon = [*flags["charon"], "--start-from", "crate::transcript",
               "--opaque", "crate::proof_hash", "--opaque", "crate::compact"]
+    # Keep Read::default and Read::eq. The remaining derives are
+    # unrelated to these methods and would pull formatting into this model.
+    for trait in ("core::clone::Clone", "core::fmt::Debug", "core::marker::StructuralPartialEq",
+                  "core::cmp::Eq"):
+        charon.extend(["--exclude", "crate::transcript::{impl " + trait +
+                       " for crate::transcript::Read}"])
     llbc = Path("rust_nonce.llbc")
     run("charon", "rustc", *charon, "--dest-file", llbc, "--", *rust)
     require(not json.loads(llbc.read_text())["has_errors"], "Incomplete Charon output")

@@ -38,6 +38,18 @@ cargo test --locked --release --offline --lib flat::v5:: -- --include-ignored --
     tee "$work/controllers.log"
 grep -Fq 'upstream_rate_one_matches_all_levels_and_signer_shapes ... ok' "$work/controllers.log"
 grep -Fq 'native_prelude_every_byte ... ok' "$work/controllers.log"
+# Run the original iterators against the extracted production loops on
+# boundary and truncated inputs. The upstream workspace has its own lock.
+(
+    cd upstream
+    cargo test --offline --release -p verifier --lib -- transcript:: --test-threads=1 |
+        tee "$work/transcript.log"
+)
+grep -Fq 'transcript::bulk_tests::next_scalars_agrees_with_collect ... ok' "$work/transcript.log"
+grep -Fq 'transcript::tests::samples_agree_with_collect_including_cached_challenge ... ok' "$work/transcript.log"
+grep -Fq 'transcript::merkle_level_tests::indexed_level_agrees_with_peekable ... ok' "$work/transcript.log"
+grep -Fq 'merkle_reads_the_opening_the_doc_gives ... ok' "$work/transcript.log"
+grep -Fq 'merkle_rejects_a_leaf_with_a_nonzero_left_out_word ... ok' "$work/transcript.log"
 exe="$work/target/release/examples/compact_v5"
 cd "$work/output"
 ulimit -c 0

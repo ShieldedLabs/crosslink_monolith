@@ -2,10 +2,51 @@
 
 This check projects the actual Rust bodies in the patched verifier's
 `transcript.rs` at their original line numbers. The projection adds no
-production code. It leaves the nonce search and protocol parameters untouched.
+production code. The separate `engine/tape-bulk.patch` and
+`engine/tape-samples.patch` replace two iterators with counted loops. The
+`engine/tape-merkle.patch` helper processes one sibling level.
+The proof format and nonce parameters remain unchanged.
 
 ## What to review
 
+* `ReaderTranscript.initial_window` checks the IV and public digest order,
+  the zero path-byte counter and empty read log, the requested mode, the
+  empty challenge cache and the initial front/back split for any shape.
+  `counters` checks the mode, path-byte and scalar-count accessors.
+* `ReaderTranscript.digest_window` checks the actual two-iteration array
+  loop in `next_digest`. A successful read consumes exactly 32 bytes and
+  appends two padded scalars in order. Each scalar is observed with tag 1.
+  The reference records one digest event. A short digest leaves the entire
+  transcript unchanged. The front needs room for 32 bytes or an empty back
+  region, and the scalar log needs room for two entries.
+* `ReaderTranscript.scalars_repeat` identifies the extracted `next_scalars`
+  with ordered repetitions of the extracted `next_scalar` for every count
+  and initial native state. It erases only the result vector representation.
+  The equality preserves the exact state returned with the first error.
+  `scalars_window` relates this to the independent `FlatProtocol.readScalars`
+  walk. On success the returned values match the appended log in order and
+  the reference events in reverse chronological order. On truncation the
+  reference fails, the native call returns `ProofExhausted` and the log
+  gains exactly one entry per complete 24-byte scalar. Every complete
+  eight-byte word is consumed, including those within the partial scalar.
+  The unread slice is exactly the final zero to seven bytes. Both paths
+  preserve mode, path count and openings. `scalars_fit` checks that
+  success requires at least 24 front bytes per requested scalar and
+  returns exactly the requested count. These last two lemmas require a represented window,
+  an empty challenge cache, an unread length fitting in `usize`, sufficient
+  front bytes or an empty back region, and `LogBound` on the incoming log.
+  `Started.logBound` establishes that reserve at initialization.
+* `ReaderTranscript.back_exact` and `sibling_exact` cover raw row and sibling
+  token acquisition from any bounded native window. Errors leave the entire
+  state unchanged. Success increments the path counter by exactly the token
+  length, preserves the sponge and read log, and maintains the length bound.
+  The `_window` forms use `BackBudget` to link to the reference `takeBack`.
+  Either the back region contains the complete token, or the entire unread
+  window is short. If a proposed split places part of a token in the front,
+  the raw single-slice primitive alone cannot enforce that split.
+* `ReaderTranscript.finish_window` returns the exact log when both regions
+  are empty and rejects trailing bytes even on unchecked replay. This is an
+  exhaustion check. Content checks remain the caller's responsibility.
 * `ReaderNonce.GrindExit` specifies the consumed and remaining bytes, scalar
   log, error, buffer and one-use cache. `grind_exact` establishes it for all
   machine bit counts and both values of `checked`. Zero bits return immediately.
@@ -19,13 +60,24 @@ production code. It leaves the nonce search and protocol parameters untouched.
   `mixed_exact` relates the four decoded words to `TapeBuffer.mix` for all
   byte strings. `sample_cached` consumes the cache with no squeeze and
   `sample_fresh` uses exactly one squeeze.
+* [`ReaderSamples.lean`](ReaderSamples.lean) covers bulk challenges.
+  `ReaderTranscript.samples_repeat` proves that the extracted loop calls
+  `sample` in order for each element, preserving its complete final state
+  and returning the ordered values. `samples_zero` returns an empty vector
+  and the initial transcript, including any cached challenge. Given a
+  `ReaderNonce.Window`, `samples_window` links the result to the independent
+  `FlatProtocol.draw` loop. A positive count consumes a pending challenge
+  first and leaves the cache empty. The returned challenge sequence appears
+  in reverse order at the head of the reference event history. The native
+  unread slice, entire scalar and opening log, path counter and mode remain
+  unchanged. No empty-cache or front-byte budget is needed for this call.
 * `checked17_reference`, `sample_reference` and `value_reference` connect
   the three projected native methods to the independent Lean walks via
   `PhysicalChecks.nonce`, `PhysicalTape.sample` and `PhysicalTape.value`.
   Normal scalar observations use tag 1. The independent walks discard state
   on rejection. Separate operational theorems retain the returned native
   state for review.
-* The `_window` lemmas handle a single unread slice containing both cursor
+* The `ReaderNonce` window lemmas handle a single unread slice containing both cursor
   regions. The front must hold 24 bytes or the back region must be empty.
   This includes every truncation in the front-only case. Sampling needs no
   front budget. The independent cursor stores the back region reversed.
@@ -39,13 +91,16 @@ prove the complete controller calls the methods in the required order.
 
 ## Preconditions and translation boundaries
 
-1. `nonce.py` checks the complete SHA-256 of six source files. It keeps
+1. `nonce.py` checks the complete SHA-256 of seven source files. It keeps
    selected line ranges byte for byte, inserts blank lines for other items,
-   adds imports for the isolated crate and supplies a non-executable
-   `Step::output` placeholder behind the opaque hash interface. Review
+   adds imports for the isolated crate and supplies non-executable
+   `Step::output` and `hash` placeholders behind the opaque hash interface.
+   The additional verifier hash module contributes only the Digest declaration.
+   The projector keeps `Read`'s default and equality derivations. It excludes
+   unrelated clone, formatting, marker and Eq derivations from translation. Review
    must confirm the projected imports, data declarations and removed
    unrelated items preserve the resolution and meaning of each selected
-   body. The placeholder must never be linked. The compiler target, Charon
+   body. The placeholders must never be linked. The compiler target, Charon
    and Aeneas are pinned by the repository's Rust extraction profile.
 2. The Aeneas discriminant macro uses the same top-level Lean instance
    name for the verifier error enum here and in the WHIR projection.
@@ -59,9 +114,15 @@ prove the complete controller calls the methods in the required order.
    translated closure. The scoped `FnOnce` interface retains that state and
    passes through the original state if the cache was populated. The mask
    closure has no captures. Review the models of those two option methods
-   and `u64::checked_shl` against the pinned standard library.
-3. `compact::tape_scalar` calls the existing extracted `RustRoster.tape_scalar`.
-   The hash transcript is represented by its sole `TapeBuffer` field.
+   and `u64::checked_shl` against the pinned standard library. Additional
+   adapters represent the empty vector default and by-value, front-first
+   fixed-array iteration. The only projected array loop visits two owned
+   triples of machine words, in low then high order. It does no mutation
+   of the input array.
+3. The scalar, root, back and sibling adapters reuse the existing
+   `RustRoster` translations directly. The hash transcript is represented
+   by its sole `TapeBuffer` field. Initialization uses the portable
+   `FS/init` XOF on the two digests, then `RustRoster.tape_buffer`.
    Its wrapper uses `TapeBufferReader.encode` for the three little-endian
    words and tag, `RustRoster.tape_absorb` and `RustRoster.tape_squeeze`
    with the existing portable XOF, and decodes the low 32-byte output as
@@ -73,52 +134,93 @@ prove the complete controller calls the methods in the required order.
    observations and enough space to append one scalar. System allocations
    must succeed. The zero-bit lemma and cached-sample lemma need no such
    premises. The physical event list is ghost state. The main verifier still
-   must establish the window budget, initial state and dataflow through the
-   callbacks. The reference nonce walk is tied to checked 17-bit verification.
+   must establish the caller's choice of IV and public input, the window
+   budgets and dataflow through the callbacks. The reference nonce walk is tied to checked 17-bit verification.
    Unchecked replay has its own exit theorem and confers no acceptance.
+
+5. The original `next_scalars` map/collect closure hit the Aeneas
+   mutable-borrow cycle diagnostic in `InterpBorrowsCore.ml:98`.
+   `engine/tape-bulk.patch` changes the actual Rust implementation to a
+   loop that propagates the first error and grows the vector incrementally.
+   No allocation is sized directly from the requested count. The projected
+   loop uses the existing Aeneas vector semantics. Its correspondence proof
+   concerns this loop. Differential tests compare it with the old closure,
+   without claiming a formal translation of the old closure.
+6. The original `samples` map/collect closure encountered the same Aeneas
+   diagnostic. `engine/tape-samples.patch` replaces this exact-length
+   iterator with a counted loop and `Vec::with_capacity(count)`. The
+   differential test compares it with the original closure across both
+   modes, zero to five prior scalar reads, a prior back read, an empty or
+   populated cache and 40 batch sizes from zero through 1,024. The Lean
+   proof applies to the extracted counted loop. The Aeneas model ignores
+   reserved capacity. Rust callers must request a vector that fits the
+   platform's allocation limits, and allocation must succeed. The theorem
+   for all machine counts in that model confers no guarantee that arbitrary
+   machine-sized allocations can succeed.
+
+## Native Merkle sibling loop
+
+The production helper `Transcript::merkle_level` expands one known frontier
+into ordered left/right digest pairs. It uses the next known digest when
+its index is the current index XOR 1 and calls `self.sibling()?` otherwise.
+The caller keeps the existing leaf reads, parent hash calls, root check
+and ordered path reconstruction. The proof format and transcript domains
+stay fixed.
+
+* `ReaderMerkle.level_scan` proves the translated loop equals the adjacent
+  scan in `MerkleFrontier`, consuming the actual translated sibling reader.
+  The result projection retains indices, digests, error and native state.
+  It assumes twice the incoming vector length fits usize, without assuming
+  sorted input, valid digests or success.
+* `ReaderMerkle.level_pull` relates the exact output and remaining bytes
+  to the back-only operation used by the path storage walk. It assumes the
+  native counter plus unread length also fits usize. Mode, sponge and Read
+  are unchanged. The sum of the path-byte counter and unread length stays
+  constant, including on truncation.
+* `ReaderMerkle.supported_parents` assumes a represented cursor, the
+  counter bound, at most 226 sorted distinct positions, and sufficient
+  back bytes for this level or an empty front. It proves the saved table
+  is sorted, covers every input and sibling, and gives exactly the
+  independent parent list and remaining cursor when reduced using the
+  independent hash. Truncation preserves the completed prefix of whole
+  sibling reads and returns ProofExhausted. `level_single_slice` handles
+  the physical unread bytes without imposing a front/back split.
+
+The original body produced Charon LLBC, then hit Aeneas's nested-loop
+return limitation. A direct helper split using the original iterator hit
+an internal iterator translation error. The indexed helper isolates this
+single loop and adds no external translation contracts. Its test compares
+against the old iterator on 7,638 cases covering both modes, all subsets
+of the first eight positions, a 226-node sparse level, every whole-digest boundary and the last byte before each boundary, and irregular high, duplicate and unsorted keys.
+
+Source correspondence for sorting, leaf decoding, the outer traversal,
+the hash implementation and the final binary searches and vector writes
+remains separate. The element counts concern logical vectors. Allocation,
+compiler and hardware behavior remain external.
 
 ## Reproduce from `pq-fat-pointer`
 
-Use the repository's prepared patched engine upstream, pinned Linux x86-64
-Rust extraction tools and Lean 4.35 dependencies. Both runs below check
-the generated Lean and metadata against the retained files. For an explicit
-new review, `--emit` writes only to the requested new directory.
+Use the pinned Linux x86-64 extraction tools and Lean dependencies.
+`kernel.sh` prepares the pinned upstream checkout, regenerates the
+translated methods, compares the complete files and builds a new project.
+Use separate directories for Leap development and stock replay.
 
 ```bash
 set -euo pipefail
 v=verification/compact/v5
 scratch=$(mktemp -d)
+bash engine/setup.sh
+cargo test --offline --manifest-path engine/upstream/Cargo.toml -p verifier --lib -- transcript:: --test-threads=1
 python3 -B "$v/nonce.py" "$scratch/first"
 python3 -B "$v/nonce.py" "$scratch/second"
 cmp "$scratch/first/projection/rust_nonce.llbc" "$scratch/second/projection/rust_nonce.llbc"
+bash "$v/kernel.sh" --leap "$scratch/dev"
+bash "$v/kernel.sh" "$scratch/official"
+cmp "$scratch/official/audit.log" "$v/declarations.txt"
 ```
 
-Use the v5 kernel script after registering the ten modules in the workspace.
-For a focused check independent of Leap, use a stock v5 build containing
-`PhysicalChecks`, `TapeBufferReader` and `TapeSchedule`. Its `lean.path` must
-contain only official Lean dependencies. All ten local modules are rebuilt
-from their Lean sources below and the transitive closure is checked by
-`leanchecker --fresh`.
-
-```bash
-bash "$v/kernel.sh" "$scratch/stock"
-stock="$scratch/stock/formal"
-dst="$scratch/focused"
-mkdir -p "$dst/RustNonce"
-cp "$v/RustNonce/"*.lean "$dst/RustNonce/"
-cp "$v"/ReaderNonce*.lean "$dst/"
-(
-    cd "$dst"
-    unset LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
-    export ELAN_TOOLCHAIN="$(cat "$stock/lean-toolchain")"
-    export LEAN_PATH="$dst:$(cat "$stock/lean.path")"
-    [[ $LEAN_PATH != *"/.lake/leap/"* ]]
-    bin=$(dirname "$(elan which lean)")
-    for m in RustNonce/{TypesExternal,Types,FunsExternal,Funs} \
-             ReaderNonceMix ReaderNonceMask ReaderNonceSteps ReaderNonceGrind \
-             ReaderNonce ReaderNonceWindow; do
-        "$bin/lean" -j1 -o "$m.olean" "$m.lean"
-    done
-    LEAN_NUM_THREADS=1 "$bin/leanchecker" --fresh -v ReaderNonceWindow
-)
-```
+The stock build checks the full `WideAudit` closure with
+`leanchecker --fresh`. Use [check.sh](check.sh) to include the differential
+tests, the independent Lean verifier and both native Rust passes.
+See [native observation records](FULL.md#native-observation-records) for the
+scope of the comparison and the open premises.

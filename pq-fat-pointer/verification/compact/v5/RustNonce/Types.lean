@@ -35,6 +35,12 @@ structure field.E where
   c1 : Std.U64
   c2 : Std.U64
 
+/-- [rust_nonce::hash::Digest]
+    Source: 'hash.rs', lines 100:0-100:32
+    Visibility: public -/
+@[reducible]
+def hash.Digest := Array Std.U8 32#usize
+
 /-- [rust_nonce::TranscriptVerifierError]
     Source: 'lib.rs', lines 59:0-87:1
     Visibility: public -/
@@ -105,7 +111,7 @@ structure transcript.Transcript where
   checked : Bool
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::grind_check::{closure}]
-    Source: 'transcript.rs', lines 171:63-171:76 -/
+    Source: 'transcript.rs', lines 183:63-183:76 -/
 @[reducible]
 def transcript.Transcript.grind_check.closure := Unit
 

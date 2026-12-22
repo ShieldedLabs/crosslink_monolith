@@ -874,3 +874,276 @@ open Compact Compact.Portable
 #print axioms ReaderNonce.sample_window
 #print axioms ReaderNonce.value_window
 #print axioms ReaderNonce.resume
+
+#eval "Native transcript construction, digest reads and both cursors"
+-- Native transcript construction, digest handling, back reads and exhaustion.
+#print RustNonce.alloc.vec.Vec.Insts.CoreDefaultDefault.default
+#print RustNonce.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+#print RustNonce.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
+#print RustNonce.proof_hash.Transcript.new
+#print RustNonce.transcript.Sponge.new
+#print RustNonce.transcript.Transcript.new
+#print RustNonce.transcript.Transcript.next_digest_loop
+#print RustNonce.transcript.Transcript.next_digest
+#print RustNonce.transcript.Transcript.back
+#print RustNonce.transcript.Transcript.sibling
+#print RustNonce.transcript.Transcript.finish
+#print ReaderTranscript.Started
+#print ReaderTranscript.Bounded
+#print ReaderTranscript.TwoFree
+#print ReaderTranscript.DigestExit
+#print ReaderTranscript.BackExit
+#print ReaderTranscript.BackBudget
+#print ReaderTranscript.BackWindow
+#check ReaderTranscript.start
+#check ReaderTranscript.initial_window
+#check ReaderTranscript.counters
+#check ReaderTranscript.digest_short
+#check ReaderTranscript.digest_full
+#check ReaderTranscript.digest_window
+#check ReaderTranscript.back_exact
+#check ReaderTranscript.sibling_exact
+#check ReaderTranscript.back_window
+#check ReaderTranscript.sibling_window
+#check ReaderTranscript.finish
+#check ReaderTranscript.finish_window
+#print axioms ReaderTranscript.initial_window
+#print axioms ReaderTranscript.digest_window
+#print axioms ReaderTranscript.back_window
+#print axioms ReaderTranscript.sibling_window
+#print axioms ReaderTranscript.finish_window
+
+#eval "Native bulk reads and exact truncation behavior"
+-- The bounded native loop delegates every element to next_scalar.
+#print RustNonce.transcript.Transcript.next_scalars
+#print RustNonce.transcript.Transcript.next_scalars_loop
+#print ReaderTranscript.repeatRead
+#print ReaderTranscript.listResult
+#print ReaderTranscript.eraseVec
+#print ReaderTranscript.LogBound
+#print ReaderTranscript.Logged
+#print ReaderTranscript.BatchExit
+#check ReaderTranscript.loop_repeat
+#check ReaderTranscript.scalars_repeat
+#check ReaderTranscript.Started.logBound
+#check ReaderTranscript.scalars_window
+#check ReaderTranscript.scalars_fit
+#print axioms ReaderTranscript.scalars_repeat
+#print axioms ReaderTranscript.scalars_window
+#print axioms ReaderTranscript.scalars_fit
+
+#eval "Sparse Merkle pairing and query occurrence order"
+#print MerkleFrontier.scan
+#print MerkleFrontier.indexed
+#check MerkleFrontier.indexed_scan
+#check MerkleFrontier.indexed_exact
+#print MerkleFrontier.orderPair
+#print MerkleFrontier.entries
+#check MerkleFrontier.entries_order
+#print MerkleFrontier.fill
+#print MerkleFrontier.stream
+#check MerkleFrontier.reference_eq
+#check MerkleFrontier.layer_eq
+#check MerkleFrontier.layer_exact
+#print MerkleFrontier.positions
+#print MerkleFrontier.Frontier
+#check MerkleFrontier.positions_strict
+#check MerkleFrontier.parent_mem
+#check MerkleFrontier.parent_strict
+#check MerkleFrontier.selected
+#check MerkleFrontier.next
+#check MerkleFrontier.root_guard
+#check MerkleFrontier.padded_exact
+#check MerkleFrontier.restore
+#check MerkleFrontier.restore_pick
+#check MerkleFrontier.stored
+#check MerkleFrontier.climb_eq
+#print axioms MerkleFrontier.layer_exact
+#print axioms MerkleFrontier.restore_pick
+#print axioms MerkleFrontier.climb_eq
+#print MerkleFrontier.fetch
+#print MerkleFrontier.opening
+#check MerkleFrontier.opening_eq
+#check MerkleFrontier.opening_exact
+
+#eval "Stored Merkle path reconstruction and checked opening"
+#print MerkleFrontier.Path
+#print MerkleFrontier.paths
+#print MerkleFrontier.siblings
+#check MerkleFrontier.order
+#check MerkleFrontier.path_at
+#check MerkleFrontier.images
+#print MerkleFrontier.Fills
+#print MerkleFrontier.History
+#check MerkleFrontier.covered
+#check MerkleFrontier.saved
+#check MerkleFrontier.recombine
+#print MerkleFrontier.climb
+#check MerkleFrontier.authentic
+#print MerkleFrontier.visit
+#check MerkleFrontier.projection_exact
+#check MerkleFrontier.accepted_continue
+#print MerkleFrontier.readPaths
+#print MerkleFrontier.answer
+#print MerkleFrontier.event
+#check MerkleFrontier.recovered
+#check MerkleFrontier.leafHashes
+#print MerkleFrontier.logged
+#check MerkleFrontier.logged_exact
+#print MerkleFrontier.ValidPaths
+#check MerkleFrontier.observed
+#check MerkleFrontier.sampled
+#check MerkleFrontier.sampled_open
+#print MerkleFrontier.phases
+#check MerkleFrontier.route_eq
+#check MerkleFrontier.route_exact
+#print axioms MerkleFrontier.observed
+#print axioms MerkleFrontier.logged_exact
+#print axioms MerkleFrontier.route_exact
+
+#eval "Merkle opening vector and element sizes"
+#print MerkleFrontier.SizedTrace
+#check MerkleFrontier.visit_sizes
+#check MerkleFrontier.leaf_bound
+#check MerkleFrontier.sibling_width
+#print MerkleFrontier.Material
+#print MerkleFrontier.Representable
+#check MerkleFrontier.representable
+#check MerkleFrontier.sampled_paths
+#print axioms MerkleFrontier.representable
+#print axioms MerkleFrontier.sampled_paths
+
+#eval "Exact equality and representation of the optimized Read vectors"
+#print RustNonce.merkle.MerklePath
+#print RustNonce.transcript.Read
+#print RustNonce.transcript.Read.Insts.CoreCmpPartialEqRead.eq
+#print RustNonce.merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath.eq
+#print ReadStore.Exact
+#check ReadStore.vectors
+#check ReadStore.limbs
+#check ReadStore.scalars
+#check ReadStore.hashes
+#check ReadStore.paths
+#check ReadStore.records
+#print ReadStore.Contents
+#print ReadStore.path
+#print ReadStore.opening
+#print ReadStore.view
+#check ReadStore.scalar_inj
+#check ReadStore.path_inj
+#check ReadStore.opening_inj
+#check ReadStore.view_inj
+#check ReadStore.comparison
+#print axioms ReadStore.comparison
+
+#eval "Recovering stored observations from the suffix and successful walk"
+#print ReadStore.wordsOf
+#print ReadStore.consumed
+#print ReadStore.width
+#print ReadStore.extract
+#print ReadStore.saved
+#print ReadStore.capture
+#print ReadStore.metadata
+#check ReadStore.saved_order
+#check ReadStore.observed
+#print axioms ReadStore.observed
+
+#eval "Combining the two passes given the remaining native callback obligations"
+#print ReadStore.represents
+#check ReadStore.unique
+#check ReadStore.consistent
+#print ReadStore.Passes
+#print ReadStore.ops
+#print ReadStore.Corresponds
+#check ReadStore.contracts
+#check ReadStore.agreement
+#check ReadStore.bound
+#check ReadStore.children
+#print axioms ReadStore.bound
+#print axioms ReadStore.children
+
+#eval "The observed scalar log after each successful front read"
+#print ReadStore.Tracks
+#print ReadStore.Reserve
+#check ReadStore.Reserve.log
+#check ReadStore.Reserve.two
+#check ReadStore.init
+#check ReadStore.digest_log
+#check ReadStore.batch_log
+#check ReadStore.sample_log
+#check ReadStore.nonce_log
+#print axioms ReadStore.init
+#print axioms ReadStore.digest_log
+#print axioms ReadStore.batch_log
+#print axioms ReadStore.sample_log
+#print axioms ReadStore.nonce_log
+
+#eval "Native Merkle level and physical sibling reads"
+#print RustNonce.transcript.Transcript.merkle_level
+#print RustNonce.transcript.Transcript.merkle_level_loop
+#print ReaderMerkle.node
+#print ReaderMerkle.replay
+#check ReaderMerkle.advanced
+#check ReaderMerkle.loop_scan
+#check ReaderMerkle.level_scan
+#print ReaderMerkle.needed
+#print ReaderMerkle.Budget
+#print ReaderMerkle.Progress
+#print ReaderMerkle.Exit
+#check ReaderMerkle.level_window
+#check ReaderMerkle.level_single_slice
+#print ReaderMerkle.reducePairs
+#check ReaderMerkle.reduced
+#check ReaderMerkle.parent_model
+#print ReaderMerkle.ParentExit
+#check ReaderMerkle.parents
+#check ReaderMerkle.digest_accounting
+#check ReaderMerkle.budget_max
+#check ReaderMerkle.supported_parents
+#print axioms ReaderMerkle.level_scan
+#print axioms ReaderMerkle.level_single_slice
+#print axioms ReaderMerkle.supported_parents
+#print ReaderMerkle.Kept
+#print ReaderMerkle.Pulled
+#check ReaderMerkle.level_pull
+#print axioms ReaderMerkle.level_pull
+
+#check ReadStore.capture_level
+#print axioms ReadStore.capture_level
+-- Native bulk challenge acquisition, including a pending grind output.
+#print RustNonce.transcript.Transcript.samples
+#print RustNonce.transcript.Transcript.samples_loop
+#print ReaderTranscript.sampleCalls
+#print ReaderTranscript.sampleList
+#print ReaderTranscript.SampleFrame
+#print ReaderTranscript.Samples
+#check ReaderTranscript.samples_repeat
+#check ReaderTranscript.samples_zero
+#check ReaderTranscript.samples_window
+#print axioms ReaderTranscript.samples_repeat
+#print axioms ReaderTranscript.samples_zero
+#print axioms ReaderTranscript.samples_window
+
+#eval "Concrete front reads with the native state"
+#print FrontReader.State
+#print FrontReader.Kept
+#check FrontReader.start
+#check FrontReader.sample
+#check FrontReader.root
+#check FrontReader.value
+#print axioms FrontReader.start
+#print axioms FrontReader.sample
+#print axioms FrontReader.root
+#print axioms FrontReader.value
+
+#eval "The complete commitment opening with the native transcript methods"
+#print FrontReader.openingReader
+#check FrontReader.draw_loop
+#print FrontReader.Exit
+#check FrontReader.read
+#check FrontReader.Exit.exact
+#print FrontReader.first
+#check FrontReader.first_exact
+#print axioms FrontReader.read
+#print axioms FrontReader.Exit.exact
+#print axioms FrontReader.first_exact

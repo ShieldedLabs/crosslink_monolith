@@ -64,4 +64,5 @@ done
     "$work/native/target/release/examples/compact_decisions" requests "$here/cases/mixed.tsv"
 ) > "$work/decisions.tsv"
 cmp "$work/decisions.tsv" "$work/mixed.tsv"
+bash "$here/cases/storage.sh" "$work/check" "$work/native" "$work/storage"
 echo 'V5 checks complete. Independent Lean, the translated Rust driver with four Lean backends and native Rust agree.'

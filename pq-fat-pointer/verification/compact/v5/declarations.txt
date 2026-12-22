@@ -41,6 +41,8 @@ FlatRosterComparison checked 26 declarations
 FlatStatement checked 116 declarations
 FlatTrace checked 17 declarations
 FlatWitness checked 20 declarations
+FrontOod checked 33 declarations
+FrontReader checked 26 declarations
 FullPair checked 71 declarations
 FullParent checked 58 declarations
 GeometryKernel checked 12 declarations
@@ -48,6 +50,27 @@ HashTranscript checked 141 declarations
 IntroPlan checked 97 declarations
 IntroRoute checked 107 declarations
 LevelPlan checked 36 declarations
+MerkleAnswers checked 31 declarations
+MerkleBounds checked 36 declarations
+MerkleFrontier checked 62 declarations
+MerkleHistory checked 29 declarations
+MerkleLevels checked 35 declarations
+MerkleLoop checked 18 declarations
+MerkleNative checked 58 declarations
+MerklePairs checked 46 declarations
+MerkleParents checked 33 declarations
+MerklePath checked 15 declarations
+MerklePaths checked 20 declarations
+MerklePull checked 25 declarations
+MerkleRoute checked 24 declarations
+MerkleRows checked 19 declarations
+MerkleSample checked 10 declarations
+MerkleShape checked 38 declarations
+MerkleSize checked 27 declarations
+MerkleStored checked 24 declarations
+MerkleTape checked 38 declarations
+MerkleVisit checked 22 declarations
+MerkleWindow checked 18 declarations
 NativeSchedule checked 24 declarations
 OuterPlan checked 42 declarations
 OuterRoute checked 29 declarations
@@ -76,7 +99,15 @@ PositionBits checked 44 declarations
 PositionLoop checked 62 declarations
 PositionMachine checked 30 declarations
 PositionRoute checked 67 declarations
+ReadBinding checked 29 declarations
+ReadCapture checked 42 declarations
+ReadCompare checked 24 declarations
+ReadLayout checked 29 declarations
+ReadLogs checked 40 declarations
+ReaderBack checked 45 declarations
+ReaderBatch checked 51 declarations
 ReaderDecode checked 88 declarations
+ReaderDigest checked 35 declarations
 ReaderGeometry checked 67 declarations
 ReaderLevel checked 65 declarations
 ReaderNonce checked 27 declarations
@@ -86,6 +117,9 @@ ReaderNonceMix checked 23 declarations
 ReaderNonceSteps checked 48 declarations
 ReaderNonceWindow checked 24 declarations
 ReaderPositions checked 42 declarations
+ReaderSamples checked 44 declarations
+ReaderScalars checked 41 declarations
+ReaderTranscript checked 30 declarations
 ReaderWhirConfig checked 93 declarations
 RelayTape checked 40 declarations
 ReplayBinding checked 22 declarations
@@ -100,10 +134,10 @@ RustDecode checked 43 declarations
 RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
-RustNonce.Funs checked 30 declarations
-RustNonce.FunsExternal checked 41 declarations
-RustNonce.Types checked 172 declarations
-RustNonce.TypesExternal checked 1 declarations
+RustNonce.Funs checked 90 declarations
+RustNonce.FunsExternal checked 52 declarations
+RustNonce.Types checked 173 declarations
+RustNonce.TypesExternal checked 14 declarations
 RustOuter checked 32 declarations
 RustPaths checked 104 declarations
 RustPhase checked 26 declarations
@@ -4003,3 +4037,1401 @@ Compact.Portable.ReaderNonce.resume {α : Type} {x : α} {t : ReaderNonce.T} {es
 'Compact.Portable.ReaderNonce.sample_window' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.ReaderNonce.value_window' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.ReaderNonce.resume' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native transcript construction, digest reads and both cursors"
+def RustNonce.alloc.vec.Vec.Insts.CoreDefaultDefault.default : (α : Type) →
+  Aeneas.Std.Result (Aeneas.Std.alloc.vec.Vec α) :=
+fun α => Aeneas.Std.Result.ok (Aeneas.Std.alloc.vec.Vec.new α)
+def RustNonce.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter : {α : Type} →
+  {n : Aeneas.Std.Usize} → Aeneas.Std.Array α n → Aeneas.Std.Result (RustNonce.core.array.iter.IntoIter α n) :=
+fun {α} {n} a => Aeneas.Std.Result.ok { remaining := ↑a }
+def RustNonce.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next : {α : Type} →
+  {n : Aeneas.Std.Usize} →
+    RustNonce.core.array.iter.IntoIter α n → Aeneas.Std.Result (Option α × RustNonce.core.array.iter.IntoIter α n) :=
+fun {α} {n} i =>
+  match i.remaining with
+  | [] => Aeneas.Std.Result.ok (none, i)
+  | x :: xs => Aeneas.Std.Result.ok (some x, { remaining := xs })
+def RustNonce.proof_hash.Transcript.new : Root → Root → Aeneas.Std.Result RustNonce.proof_hash.Transcript :=
+fun iv seed => do
+  let z ← TapeSponge.xof "FS/init" RustNonce.proof_hash.Transcript.new._proof_2 (rootBytes iv ++ rootBytes seed) ⋯
+  RustRoster.tape_buffer z.1
+def RustNonce.transcript.Sponge.new : RustNonce.hash.Digest →
+  RustNonce.hash.Digest → Aeneas.Std.Result RustNonce.transcript.Sponge :=
+fun fiat_shamir_iv public_input => do
+  let t ← RustNonce.proof_hash.Transcript.new fiat_shamir_iv public_input
+  Aeneas.Std.Result.ok { state := t, ground := none }
+def RustNonce.transcript.Transcript.new : Aeneas.Std.Slice Aeneas.Std.U8 →
+  RustNonce.hash.Digest → RustNonce.hash.Digest → Bool → Aeneas.Std.Result RustNonce.transcript.Transcript :=
+fun proof fiat_shamir_iv public_input checked => do
+  let s ← RustNonce.transcript.Sponge.new fiat_shamir_iv public_input
+  let r ← RustNonce.transcript.Read.Insts.CoreDefaultDefault.default
+  Aeneas.Std.Result.ok { proof := proof, sponge := s, path_bytes := 0#usize, read := r, checked := checked }
+@[irreducible] def RustNonce.transcript.Transcript.next_digest_loop : RustNonce.core.array.iter.IntoIter
+    (Aeneas.Std.U64 × Aeneas.Std.U64 × Aeneas.Std.U64) 2#usize →
+  RustNonce.transcript.Sponge →
+    RustNonce.transcript.Read → Aeneas.Std.Result (RustNonce.transcript.Sponge × RustNonce.transcript.Read) :=
+Order.fix
+  (fun f iter s r => do
+    let (o, iter1) ← RustNonce.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
+    match o with
+      | none => Aeneas.Std.Result.ok (s, r)
+      | some t =>
+        let (a, b, c) := t
+        do
+        let half ← RustNonce.field.E.new a b c
+        let v ← r.scalars.push half
+        let s1 ← s.observe half
+        f iter1 s1 { scalars := v, openings := r.openings })
+  RustNonce.transcript.Transcript.next_digest_loop._proof_1
+def RustNonce.transcript.Transcript.next_digest : RustNonce.transcript.Transcript →
+  Aeneas.Std.Result
+    (Aeneas.Std.core.result.Result RustNonce.hash.Digest RustNonce.TranscriptVerifierError ×
+      RustNonce.transcript.Transcript) :=
+fun self => do
+  let o ← RustNonce.compact.tape_root self.proof
+  let r ← Aeneas.Std.core.option.Option.ok_or o RustNonce.TranscriptVerifierError.ProofExhausted
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue t =>
+      let (bytes, (low, high), rest) := t
+      do
+      let iter ←
+        RustNonce.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+            (Aeneas.Std.Array.make 2#usize [low, high] ⋯)
+      let (s, r1) ← RustNonce.transcript.Transcript.next_digest_loop iter self.sponge self.read
+      Aeneas.Std.Result.ok
+          (Aeneas.Std.core.result.Result.Ok bytes,
+            { proof := rest, sponge := s, path_bytes := self.path_bytes, read := r1, checked := self.checked })
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+      let r1 ←
+        Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RustNonce.hash.Digest
+            (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+      Aeneas.Std.Result.ok (r1, self)
+def RustNonce.transcript.Transcript.back : RustNonce.transcript.Transcript →
+  Aeneas.Std.Usize →
+    Aeneas.Std.Result
+      (Aeneas.Std.core.result.Result (Aeneas.Std.Slice Aeneas.Std.U8) RustNonce.TranscriptVerifierError ×
+        RustNonce.transcript.Transcript) :=
+fun self n => do
+  let o ← RustNonce.compact.tape_back self.proof n
+  let r ← Aeneas.Std.core.option.Option.ok_or o RustNonce.TranscriptVerifierError.ProofExhausted
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue p =>
+      let (token, rest) := p
+      do
+      let i ← self.path_bytes + n
+      Aeneas.Std.Result.ok
+          (Aeneas.Std.core.result.Result.Ok token,
+            { proof := rest, sponge := self.sponge, path_bytes := i, read := self.read, checked := self.checked })
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+      let r1 ←
+        Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Aeneas.Std.Slice Aeneas.Std.U8) (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError)
+            residual
+      Aeneas.Std.Result.ok (r1, self)
+def RustNonce.transcript.Transcript.sibling : RustNonce.transcript.Transcript →
+  Aeneas.Std.Result
+    (Aeneas.Std.core.result.Result RustNonce.hash.Digest RustNonce.TranscriptVerifierError ×
+      RustNonce.transcript.Transcript) :=
+fun self => do
+  let o ← RustNonce.compact.tape_sibling self.proof
+  let r ← Aeneas.Std.core.option.Option.ok_or o RustNonce.TranscriptVerifierError.ProofExhausted
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue p =>
+      let (bytes, rest) := p
+      do
+      let s ← Aeneas.Std.lift bytes.to_slice
+      have i : Aeneas.Std.Usize := s.len
+      let i1 ← self.path_bytes + i
+      Aeneas.Std.Result.ok
+          (Aeneas.Std.core.result.Result.Ok bytes,
+            { proof := rest, sponge := self.sponge, path_bytes := i1, read := self.read, checked := self.checked })
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+      let r1 ←
+        Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RustNonce.hash.Digest
+            (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+      Aeneas.Std.Result.ok (r1, self)
+def RustNonce.transcript.Transcript.finish : RustNonce.transcript.Transcript →
+  Aeneas.Std.Result (Aeneas.Std.core.result.Result RustNonce.transcript.Read RustNonce.TranscriptVerifierError) :=
+fun self => do
+  let b ← Aeneas.Std.core.slice.Slice.is_empty self.proof
+  let r ← RustNonce.require b RustNonce.TranscriptVerifierError.ProofNotConsumed
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue a =>
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok self.read)
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual =>
+      Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RustNonce.transcript.Read
+        (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+def Compact.Portable.ReaderTranscript.Started : Aeneas.Std.Slice Aeneas.Std.U8 →
+  Root → Root → Bool → ReaderNonce.T → Prop :=
+fun p iv seed checked t =>
+  t.proof = p ∧
+    t.checked = checked ∧
+      t.path_bytes = 0#usize ∧
+        ↑t.read.scalars = [] ∧
+          ↑t.read.openings = [] ∧
+            t.sponge.ground = none ∧
+              TapeBuffer.Represents t.sponge.state
+                { chain := FlatProtocol.Hash.hash "FS/init" (rootBytes iv ++ rootBytes seed) }
+def Compact.Portable.ReaderTranscript.Bounded : ReaderNonce.T → Prop :=
+fun t => ↑t.path_bytes + (RustPilot.bytes t.proof).length ≤ Aeneas.Std.Usize.max
+def Compact.Portable.ReaderTranscript.TwoFree : ReaderNonce.T → Prop :=
+fun t => (↑t.read.scalars).length + 2 ≤ Aeneas.Std.Usize.max
+def Compact.Portable.ReaderTranscript.DigestExit : ReaderNonce.T →
+  FlatProtocol.Cursor → ReaderTranscript.Reply Root → Prop :=
+fun t c out =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err e =>
+    e = RustNonce.TranscriptVerifierError.ProofExhausted ∧ out.2 = t ∧ StateT.run FlatProtocol.readRoot c = none
+  | Aeneas.Std.core.result.Result.Ok d =>
+    have next := TapeOod.rootState c;
+    StateT.run FlatProtocol.readRoot c = some (RustPilot.bytes (Aeneas.Std.Array.to_slice d), next) ∧
+      ReaderNonce.Window out.2 next ∧
+        out.2.checked = t.checked ∧
+          out.2.path_bytes = t.path_bytes ∧
+            out.2.read.openings = t.read.openings ∧
+              out.2.sponge.ground = none ∧
+                (ReaderTranscript.Bounded t → ReaderTranscript.Bounded out.2) ∧
+                  ∃ lo hi,
+                    (TapeDigest.triple lo, TapeDigest.triple hi) =
+                        TapeDigest.halves (RustPilot.bytes (Aeneas.Std.Array.to_slice d)) ∧
+                      ↑out.2.read.scalars = ↑t.read.scalars ++ [ReaderNonce.fieldOf lo, ReaderNonce.fieldOf hi]
+def Compact.Portable.ReaderTranscript.BackExit : {α : Type} →
+  ReaderNonce.T → ℕ → (α → FlatSpec.Bytes) → ReaderTranscript.Reply α → Prop :=
+fun {α} t n decode out =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err e =>
+    e = RustNonce.TranscriptVerifierError.ProofExhausted ∧ out.2 = t ∧ (RustPilot.bytes t.proof).length < n
+  | Aeneas.Std.core.result.Result.Ok token =>
+    TapeCursor.cutBack (RustPilot.bytes t.proof) n = some (decode token, RustPilot.bytes out.2.proof) ∧
+      ↑out.2.path_bytes = ↑t.path_bytes + n ∧
+        ReaderTranscript.Bounded out.2 ∧ out.2.sponge = t.sponge ∧ out.2.read = t.read ∧ out.2.checked = t.checked
+def Compact.Portable.ReaderTranscript.BackBudget : FlatProtocol.Cursor → ℕ → Prop :=
+fun c n => n ≤ List.length c.back ∨ List.length c.front + List.length c.back < n
+def Compact.Portable.ReaderTranscript.BackWindow : {α : Type} →
+  ReaderNonce.T → FlatProtocol.Cursor → ℕ → (α → FlatSpec.Bytes) → ReaderTranscript.Reply α → Prop :=
+fun {α} t c n decode out =>
+  ReaderTranscript.BackExit t n decode out ∧
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err a => StateT.run (FlatProtocol.takeBack n) c = none
+    | Aeneas.Std.core.result.Result.Ok token =>
+      have next :=
+        { front := c.front, back := List.drop n c.back, sponge := c.sponge, events := c.events, ground := c.ground };
+      StateT.run (FlatProtocol.takeBack n) c = some (decode token, next) ∧ ReaderNonce.Window out.2 next
+Compact.Portable.ReaderTranscript.start (p : Aeneas.Std.Slice Aeneas.Std.U8) (iv seed : Root) (checked : Bool) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.new p iv seed checked) fun t =>
+    ReaderTranscript.Started p iv seed checked t
+Compact.Portable.ReaderTranscript.initial_window (g : FlatProtocol.Shape) (p : Aeneas.Std.Slice Aeneas.Std.U8)
+  (iv seed : Root) (checked : Bool) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.new p iv seed checked) fun t =>
+    ReaderTranscript.Started p iv seed checked t ∧
+      ReaderNonce.Window t (ReaderTranscript.initial g iv seed p) ∧
+        TapeSchedule.Ready (FlatProtocol.frontBytes g) (ReaderTranscript.initial g iv seed p) ∧
+          ReaderTranscript.Bounded t
+Compact.Portable.ReaderTranscript.counters (t : ReaderNonce.T) :
+  RustNonce.transcript.Transcript.impl.checked t = Aeneas.Std.Result.ok t.checked ∧
+    RustNonce.transcript.Transcript.impl.path_bytes t = Aeneas.Std.Result.ok t.path_bytes ∧
+      Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.scalars_read t) fun n => ↑n = (↑t.read.scalars).length
+Compact.Portable.ReaderTranscript.digest_short (t : ReaderNonce.T)
+  (read : RustRoster.tape_root t.proof = Aeneas.Std.Result.ok none) :
+  RustNonce.transcript.Transcript.next_digest t =
+    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.ProofExhausted, t)
+Compact.Portable.ReaderTranscript.digest_full (t : ReaderNonce.T) (fresh : t.sponge.ground = none)
+  (room : ReaderTranscript.TwoFree t) (d : Root) (lo hi : TapeDigest.Triple) (rest : Aeneas.Std.Slice Aeneas.Std.U8)
+  (read : RustRoster.tape_root t.proof = Aeneas.Std.Result.ok (some (d, (lo, hi), rest))) (a b : TapeBuffer.Buffer)
+  (first :
+    RustRoster.tape_absorb TapeBuffer.portable t.sponge.state (TapeBufferReader.encode lo 1) = Aeneas.Std.Result.ok a)
+  (last : RustRoster.tape_absorb TapeBuffer.portable a (TapeBufferReader.encode hi 1) = Aeneas.Std.Result.ok b) :
+  ∃ v,
+    ↑v = ↑t.read.scalars ++ [ReaderNonce.fieldOf lo, ReaderNonce.fieldOf hi] ∧
+      RustNonce.transcript.Transcript.next_digest t =
+        Aeneas.Std.Result.ok
+          (Aeneas.Std.core.result.Result.Ok d, ReaderNonce.withSponge (ReaderNonce.record t rest v) b none)
+Compact.Portable.ReaderTranscript.digest_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) (ready : TapeSchedule.Ready 32 c) (room : ReaderTranscript.TwoFree t) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_digest t) fun out => ReaderTranscript.DigestExit t c out
+Compact.Portable.ReaderTranscript.back_exact (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+  (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.back t n) fun out =>
+    ReaderTranscript.BackExit t (↑n) RustPilot.bytes out
+Compact.Portable.ReaderTranscript.sibling_exact (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.sibling t) fun out =>
+    ReaderTranscript.BackExit t 32 (fun d => RustPilot.bytes (Aeneas.Std.Array.to_slice d)) out
+Compact.Portable.ReaderTranscript.back_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (bound : ReaderTranscript.Bounded t) (n : Aeneas.Std.Usize) (budget : ReaderTranscript.BackBudget c ↑n) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.back t n) fun out =>
+    ReaderTranscript.BackWindow t c (↑n) RustPilot.bytes out
+Compact.Portable.ReaderTranscript.sibling_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) (bound : ReaderTranscript.Bounded t) (budget : ReaderTranscript.BackBudget c 32) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.sibling t) fun out =>
+    ReaderTranscript.BackWindow t c 32 (fun d => RustPilot.bytes (Aeneas.Std.Array.to_slice d)) out
+Compact.Portable.ReaderTranscript.finish (t : ReaderNonce.T) :
+  RustNonce.transcript.Transcript.finish t =
+    Aeneas.Std.Result.ok
+      (if (RustPilot.bytes t.proof).length = 0 then Aeneas.Std.core.result.Result.Ok t.read
+      else Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.ProofNotConsumed)
+Compact.Portable.ReaderTranscript.finish_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) :
+  RustNonce.transcript.Transcript.finish t =
+    Aeneas.Std.Result.ok
+      (if c.front = [] ∧ c.back = [] then Aeneas.Std.core.result.Result.Ok t.read
+      else Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.ProofNotConsumed)
+'Compact.Portable.ReaderTranscript.initial_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.digest_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.back_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.sibling_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.finish_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native bulk reads and exact truncation behavior"
+@[reducible] def RustNonce.transcript.Transcript.next_scalars : RustNonce.transcript.Transcript →
+  Aeneas.Std.Usize →
+    Aeneas.Std.Result
+      (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec RustNonce.field.E) RustNonce.TranscriptVerifierError ×
+        RustNonce.transcript.Transcript) :=
+fun self count => self.next_scalars_loop (Aeneas.Std.alloc.vec.Vec.new RustNonce.field.E) count
+@[irreducible] def RustNonce.transcript.Transcript.next_scalars_loop : RustNonce.transcript.Transcript →
+  Aeneas.Std.alloc.vec.Vec RustNonce.field.E →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Result
+        (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec RustNonce.field.E) RustNonce.TranscriptVerifierError ×
+          RustNonce.transcript.Transcript) :=
+Order.fix
+  (fun f self values remaining =>
+    if (remaining != 0#usize) = true then do
+      let (r, self1) ← self.next_scalar
+      let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+        | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val => do
+          let values1 ← values.push val
+          let remaining1 ← remaining - 1#usize
+          f self1 values1 remaining1
+        | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+          let r1 ←
+            Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                (Aeneas.Std.alloc.vec.Vec RustNonce.field.E)
+                (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+          Aeneas.Std.Result.ok (r1, self1)
+    else Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok values, self))
+  RustNonce.transcript.Transcript.next_scalars_loop._proof_1
+def Compact.Portable.ReaderTranscript.repeatRead : ℕ →
+  ReaderNonce.T → List ReaderNonce.E → Aeneas.Std.Result (ReaderTranscript.Reply (List ReaderNonce.E)) :=
+fun x x_1 x_2 =>
+  Nat.brecOn (motive := fun x =>
+    ReaderNonce.T → List ReaderNonce.E → Aeneas.Std.Result (ReaderTranscript.Reply (List ReaderNonce.E))) x
+    ReaderTranscript.repeatRead._f x_1 x_2
+def Compact.Portable.ReaderTranscript.listResult : ReaderTranscript.Reply (Aeneas.Std.alloc.vec.Vec ReaderNonce.E) →
+  ReaderTranscript.Reply (List ReaderNonce.E) :=
+fun out =>
+  match out with
+  | (Aeneas.Std.core.result.Result.Ok v, u) => (Aeneas.Std.core.result.Result.Ok ↑v, u)
+  | (Aeneas.Std.core.result.Result.Err e, u) => (Aeneas.Std.core.result.Result.Err e, u)
+def Compact.Portable.ReaderTranscript.eraseVec : Aeneas.Std.Result
+    (ReaderTranscript.Reply (Aeneas.Std.alloc.vec.Vec ReaderNonce.E)) →
+  Aeneas.Std.Result (ReaderTranscript.Reply (List ReaderNonce.E)) :=
+fun p => do
+  let out ← p
+  Aeneas.Std.Result.ok (ReaderTranscript.listResult out)
+def Compact.Portable.ReaderTranscript.LogBound : ReaderNonce.T → Prop :=
+fun t => (↑t.read.scalars).length + (RustPilot.bytes t.proof).length / 24 < Aeneas.Std.Usize.max
+structure Compact.Portable.ReaderTranscript.Logged (t u : ReaderNonce.T) (xs : List ReaderNonce.E) : Prop
+number of parameters: 3
+fields:
+  Compact.Portable.ReaderTranscript.Logged.entries : ↑u.read.scalars = ↑t.read.scalars ++ xs
+  Compact.Portable.ReaderTranscript.Logged.paths : u.read.openings = t.read.openings
+  Compact.Portable.ReaderTranscript.Logged.counter : u.path_bytes = t.path_bytes
+  Compact.Portable.ReaderTranscript.Logged.mode : u.checked = t.checked
+constructor:
+  Compact.Portable.ReaderTranscript.Logged.mk {t u : ReaderNonce.T} {xs : List ReaderNonce.E}
+    (entries : ↑u.read.scalars = ↑t.read.scalars ++ xs) (paths : u.read.openings = t.read.openings)
+    (counter : u.path_bytes = t.path_bytes) (mode : u.checked = t.checked) : ReaderTranscript.Logged t u xs
+def Compact.Portable.ReaderTranscript.BatchExit : ReaderNonce.T →
+  FlatProtocol.Cursor →
+    ℕ → List ReaderNonce.E → Option (Unit × FlatProtocol.Cursor) → ReaderTranscript.Reply (List ReaderNonce.E) → Prop :=
+fun t c n acc run out =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err e =>
+    e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+      run = none ∧
+        ∃ xs,
+          xs.length < n ∧
+            ReaderTranscript.Logged t out.2 xs ∧
+              xs.length = List.length c.front / 24 ∧
+                RustPilot.bytes out.2.proof = List.drop (8 * (List.length c.front / 8)) c.front
+  | Aeneas.Std.core.result.Result.Ok values =>
+    ∃ xs d,
+      xs.length = n ∧
+        values = acc ++ xs ∧
+          ReaderTranscript.Logged t out.2 xs ∧
+            run = some ((), d) ∧
+              ReaderNonce.Window out.2 d ∧
+                ReaderTranscript.LogBound out.2 ∧
+                  d.events = List.map (fun x => FlatProtocol.Event.value (ReaderNonce.scalar x)) xs.reverse ++ c.events
+Compact.Portable.ReaderTranscript.loop_repeat (n : ℕ) (t : ReaderNonce.T)
+  (values : Aeneas.Std.alloc.vec.Vec ReaderNonce.E) (remaining : Aeneas.Std.Usize) (count : ↑remaining = n)
+  (room : (↑values).length + n ≤ Aeneas.Std.Usize.max) :
+  ReaderTranscript.eraseVec (RustNonce.transcript.Transcript.next_scalars_loop t values remaining) =
+    ReaderTranscript.repeatRead n t ↑values
+Compact.Portable.ReaderTranscript.scalars_repeat (t : ReaderNonce.T) (n : Aeneas.Std.Usize) :
+  ReaderTranscript.eraseVec (RustNonce.transcript.Transcript.next_scalars t n) = ReaderTranscript.repeatRead (↑n) t []
+Compact.Portable.ReaderTranscript.Started.logBound {p : Aeneas.Std.Slice Aeneas.Std.U8} {iv seed : Root}
+  {checked : Bool} {t : ReaderNonce.T} (h : ReaderTranscript.Started p iv seed checked t) : ReaderTranscript.LogBound t
+Compact.Portable.ReaderTranscript.scalars_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) (cap : ReaderTranscript.LogBound t) (n : Aeneas.Std.Usize)
+  (ready : TapeSchedule.Ready (24 * ↑n) c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_scalars t n) fun out =>
+    ReaderTranscript.BatchExit t c ↑n [] (StateT.run (FlatProtocol.readScalars ↑n) c) (ReaderTranscript.listResult out)
+Compact.Portable.ReaderTranscript.scalars_fit (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (cap : ReaderTranscript.LogBound t) (n : Aeneas.Std.Usize) (ready : TapeSchedule.Ready (24 * ↑n) c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_scalars t n) fun out =>
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Ok values => 24 * ↑n ≤ List.length c.front ∧ (↑values).length = ↑n
+    | Aeneas.Std.core.result.Result.Err e =>
+      List.length c.front < 24 * ↑n ∧ e = RustNonce.TranscriptVerifierError.ProofExhausted
+'Compact.Portable.ReaderTranscript.scalars_repeat' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.scalars_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.scalars_fit' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Sparse Merkle pairing and query occurrence order"
+def Compact.Portable.MerkleFrontier.scan : List MerkleFrontier.Node → List MerkleFrontier.Request :=
+fun x => List.brecOn x MerkleFrontier.scan._f
+def Compact.Portable.MerkleFrontier.indexed : List MerkleFrontier.Node →
+  List (MerkleFrontier.Node × ℕ) → Option ℕ → List MerkleFrontier.Request :=
+fun all x x_1 =>
+  List.brecOn (motive := fun x => Option ℕ → List MerkleFrontier.Request) x (MerkleFrontier.indexed._f all) x_1
+Compact.Portable.MerkleFrontier.indexed_scan (all rest : List MerkleFrontier.Node) (j : ℕ) (prev : Option ℕ)
+  (suffix : List.drop j all = rest) (order : MerkleFrontier.Sorted rest) (fresh : ∀ a ∈ rest, prev ≠ some (a.1 / 2)) :
+  MerkleFrontier.indexed all (rest.zipIdx j) prev = MerkleFrontier.scan rest
+Compact.Portable.MerkleFrontier.indexed_exact (nodes : List MerkleFrontier.Node) (order : MerkleFrontier.Sorted nodes) :
+  MerkleFrontier.indexed nodes nodes.zipIdx none = MerkleFrontier.scan nodes
+def Compact.Portable.MerkleFrontier.orderPair : ℕ → FlatSpec.Bytes → FlatSpec.Bytes → MerkleFrontier.Branch :=
+fun i x y =>
+  if (i % 2 == 0) = true then { index := i / 2, left := x, right := y } else { index := i / 2, left := y, right := x }
+def Compact.Portable.MerkleFrontier.entries : MerkleFrontier.Branch → List MerkleFrontier.Node :=
+fun p => [(2 * p.index, p.left), (2 * p.index + 1, p.right)]
+Compact.Portable.MerkleFrontier.entries_order (i : ℕ) (x y : FlatSpec.Bytes) :
+  MerkleFrontier.entries (MerkleFrontier.orderPair i x y) =
+    if (i % 2 == 0) = true then [(i, x), (i ^^^ 1, y)] else [(i ^^^ 1, y), (i, x)]
+def Compact.Portable.MerkleFrontier.fill : {M : Type → Type} →
+  [Monad M] → M FlatSpec.Bytes → MerkleFrontier.Request → M MerkleFrontier.Branch :=
+fun {M} [Monad M] read request =>
+  have __do_jp := fun y => pure (MerkleFrontier.orderPair request.number request.value y);
+  match request.peer with
+  | some z => do
+    let y ← pure z
+    __do_jp y
+  | none => do
+    let y ← read
+    __do_jp y
+def Compact.Portable.MerkleFrontier.stream : {M : Type → Type} →
+  [Monad M] →
+    M FlatSpec.Bytes → (FlatSpec.Bytes → FlatSpec.Bytes) → List MerkleFrontier.Node → M (List MerkleFrontier.Node) :=
+fun {M} [Monad M] read hash nodes => do
+  let pairs ← List.mapM (MerkleFrontier.fill read) (MerkleFrontier.scan nodes)
+  pure (List.map (MerkleFrontier.compress hash) pairs)
+Compact.Portable.MerkleFrontier.reference_eq {M : Type → Type} [Monad M] [LawfulMonad M] (read : M FlatSpec.Bytes)
+  (hash : FlatSpec.Bytes → FlatSpec.Bytes) (all : List MerkleFrontier.Node) (xs : List (MerkleFrontier.Node × ℕ))
+  (prev : Option ℕ) (acc : List MerkleFrontier.Node) :
+  MerkleFrontier.reference read hash all xs prev acc = do
+    let pairs ← List.mapM (MerkleFrontier.fill read) (MerkleFrontier.indexed all xs prev)
+    pure (acc.reverse ++ List.map (MerkleFrontier.compress hash) pairs)
+Compact.Portable.MerkleFrontier.layer_eq (nodes : List MerkleFrontier.Node) (order : MerkleFrontier.Sorted nodes) :
+  MerkleFrontier.layer nodes = PhysicalChecks.parents nodes
+Compact.Portable.MerkleFrontier.layer_exact (nodes : List MerkleFrontier.Node) (order : MerkleFrontier.Sorted nodes) :
+  PhysicalTape.Sim (MerkleFrontier.layer nodes) (FlatProtocol.parents nodes)
+def Compact.Portable.MerkleFrontier.positions : List ℕ → List ℕ :=
+fun qs => (qs.mergeSort fun x1 x2 => decide (x1 ≤ x2)).eraseDups
+structure Compact.Portable.MerkleFrontier.Frontier (d : ℕ) (xs : List MerkleFrontier.Node) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.MerkleFrontier.Frontier.strict : MerkleFrontier.Sorted xs
+  Compact.Portable.MerkleFrontier.Frontier.nonempty : MerkleFrontier.indices xs ≠ []
+  Compact.Portable.MerkleFrontier.Frontier.inside : ∀ i ∈ MerkleFrontier.indices xs, i < 2 ^ d
+constructor:
+  Compact.Portable.MerkleFrontier.Frontier.mk {d : ℕ} {xs : List MerkleFrontier.Node}
+    (strict : MerkleFrontier.Sorted xs) (nonempty : MerkleFrontier.indices xs ≠ [])
+    (inside : ∀ i ∈ MerkleFrontier.indices xs, i < 2 ^ d) : MerkleFrontier.Frontier d xs
+Compact.Portable.MerkleFrontier.positions_strict (qs : List ℕ) :
+  List.Pairwise (fun x1 x2 => x1 < x2) (MerkleFrontier.positions qs)
+Compact.Portable.MerkleFrontier.parent_mem (xs : List MerkleFrontier.Node) (p : ℕ) :
+  p ∈ MerkleFrontier.parentKeys xs ↔ ∃ i ∈ MerkleFrontier.indices xs, i / 2 = p
+Compact.Portable.MerkleFrontier.parent_strict (xs : List MerkleFrontier.Node) (order : MerkleFrontier.Sorted xs) :
+  List.Pairwise (fun x1 x2 => x1 < x2) (MerkleFrontier.parentKeys xs)
+Compact.Portable.MerkleFrontier.selected {d : ℕ} {xs : List MerkleFrontier.Node} {qs : List ℕ}
+  (eq : MerkleFrontier.indices xs = MerkleFrontier.positions qs) (nonempty : qs ≠ []) (inside : ∀ i ∈ qs, i < 2 ^ d) :
+  MerkleFrontier.Frontier d xs
+Compact.Portable.MerkleFrontier.next {d : ℕ} {xs ys : List MerkleFrontier.Node} (h : MerkleFrontier.Frontier (d + 1) xs)
+  (eq : MerkleFrontier.indices ys = MerkleFrontier.parentKeys xs) : MerkleFrontier.Frontier d ys
+Compact.Portable.MerkleFrontier.root_guard {xs : List MerkleFrontier.Node} (h : MerkleFrontier.Frontier 0 xs)
+  (root : FlatSpec.Bytes) : (xs.all fun p => p.2 == root) = (xs == [(0, root)])
+Compact.Portable.MerkleFrontier.padded_exact (words width : ℕ) (wide : Bool) (row : FlatSpec.Bytes)
+  (size : List.length row = 8 * words) (padding : width = if wide = true then 64 else words) (fits : words ≤ width) :
+  (MerkleFrontier.leafWords words width row).length = width ∧
+    MerkleFrontier.encodeWords (MerkleFrontier.leafWords words width row) = MerkleFrontier.padded wide words row
+Compact.Portable.MerkleFrontier.restore (table : List MerkleFrontier.Node) (qs : List ℕ) (find : ℕ → FlatSpec.Bytes)
+  (keys : MerkleFrontier.indices table = MerkleFrontier.positions qs) (hit : ∀ i ∈ qs, (i, find i) ∈ table) :
+  List.mapM (fun i => List.lookup i table.reverse) qs = some (List.map find qs)
+Compact.Portable.MerkleFrontier.restore_pick (table : List MerkleFrontier.Node) (qs : List ℕ)
+  (keys : MerkleFrontier.indices table = MerkleFrontier.positions qs) :
+  List.mapM (fun i => List.lookup i table.reverse) qs = some (List.map (MerkleFrontier.pick table) qs)
+Compact.Portable.MerkleFrontier.stored (xs : List MerkleFrontier.Node) (pairs : List MerkleFrontier.Branch)
+  (strict : MerkleFrontier.Sorted xs)
+  (keys : List.map MerkleFrontier.Branch.index pairs = MerkleFrontier.parentKeys xs) :
+  MerkleFrontier.Sorted (List.flatMap MerkleFrontier.entries pairs) ∧
+    ∀ i ∈ MerkleFrontier.indices xs,
+      i ∈ MerkleFrontier.indices (List.flatMap MerkleFrontier.entries pairs) ∧
+        i ^^^ 1 ∈ MerkleFrontier.indices (List.flatMap MerkleFrontier.entries pairs)
+Compact.Portable.MerkleFrontier.climb_eq (root : FlatSpec.Bytes) (start d : ℕ) (xs : List MerkleFrontier.Node)
+  (h : MerkleFrontier.Frontier d xs) :
+  MerkleFrontier.checkedRoot root d xs = do
+    let top ← MerkleFrontier.climbed start d xs
+    pure (top == [(0, root)])
+'Compact.Portable.MerkleFrontier.layer_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.MerkleFrontier.restore_pick' depends on axioms: [propext, Quot.sound]
+'Compact.Portable.MerkleFrontier.climb_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+def Compact.Portable.MerkleFrontier.fetch : {M : Type → Type} →
+  [Monad M] → M FlatSpec.Bytes → List ℕ → M (List MerkleFrontier.Node) :=
+fun {M} [Monad M] read keys =>
+  List.mapM
+    (fun q => do
+      let __do_lift ← read
+      pure (q, __do_lift))
+    keys
+def Compact.Portable.MerkleFrontier.opening : FlatProtocol.Level →
+  FlatSpec.Bytes → Bool → List ℕ → PhysicalTape.Program Unit :=
+fun v root wide qs => do
+  let rows ← MerkleFrontier.fetch (PhysicalChecks.back (PhysicalChecks.row (8 * v.words))) (MerkleFrontier.positions qs)
+  let good ← MerkleFrontier.checkedRoot root v.depth (List.map (MerkleFrontier.image wide v.words) rows)
+  guard (good = true)
+  PhysicalChecks.record (FlatProtocol.Event.opening v qs (List.map (MerkleFrontier.pick rows) qs))
+Compact.Portable.MerkleFrontier.opening_eq (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (wide : Bool) (qs : List ℕ)
+  (nonempty : qs ≠ []) (inside : ∀ q ∈ qs, q < 2 ^ v.depth) :
+  MerkleFrontier.opening v root wide qs = PhysicalChecks.openRows v root wide qs
+Compact.Portable.MerkleFrontier.opening_exact (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (wide : Bool)
+  (qs : List ℕ) (nonempty : qs ≠ []) (inside : ∀ q ∈ qs, q < 2 ^ v.depth) :
+  PhysicalTape.Sim (MerkleFrontier.opening v root wide qs) (FlatProtocol.openRows v root wide qs)
+"Stored Merkle path reconstruction and checked opening"
+structure Compact.Portable.MerkleFrontier.Path : Type
+number of parameters: 0
+fields:
+  Compact.Portable.MerkleFrontier.Path.leafIndex : ℕ
+  Compact.Portable.MerkleFrontier.Path.leaf : List ℕ
+  Compact.Portable.MerkleFrontier.Path.siblings : List FlatSpec.Bytes
+constructor:
+  Compact.Portable.MerkleFrontier.Path.mk (leafIndex : ℕ) (leaf : List ℕ) (siblings : List FlatSpec.Bytes) :
+    MerkleFrontier.Path
+def Compact.Portable.MerkleFrontier.paths : ℕ →
+  ℕ → List MerkleFrontier.Node → List (List MerkleFrontier.Node) → List ℕ → List MerkleFrontier.Path :=
+fun words width rows levels qs =>
+  List.map
+    (fun q =>
+      { leafIndex := q, leaf := MerkleFrontier.leafWords words width (MerkleFrontier.pick rows q),
+        siblings := MerkleFrontier.siblings levels q })
+    qs
+def Compact.Portable.MerkleFrontier.siblings : List (List MerkleFrontier.Node) → ℕ → List FlatSpec.Bytes :=
+fun levels q =>
+  List.map
+    (fun x =>
+      match x with
+      | (nodes, h) => MerkleFrontier.pick nodes (q >>> h ^^^ 1))
+    levels.zipIdx
+Compact.Portable.MerkleFrontier.order (words width : ℕ) (rows : List MerkleFrontier.Node)
+  (levels : List (List MerkleFrontier.Node)) (qs : List ℕ) :
+  List.map MerkleFrontier.Path.leafIndex (MerkleFrontier.paths words width rows levels qs) = qs
+Compact.Portable.MerkleFrontier.path_at (words width : ℕ) (rows : List MerkleFrontier.Node)
+  (levels : List (List MerkleFrontier.Node)) (qs : List ℕ) (k : ℕ) (hk : k < qs.length) :
+  (MerkleFrontier.paths words width rows levels qs)[k] =
+    { leafIndex := qs[k], leaf := MerkleFrontier.leafWords words width (MerkleFrontier.pick rows qs[k]),
+      siblings := MerkleFrontier.siblings levels qs[k] }
+Compact.Portable.MerkleFrontier.images (words width : ℕ) (rows : List MerkleFrontier.Node)
+  (levels : List (List MerkleFrontier.Node)) (qs : List ℕ) (wide : Bool)
+  (padding : width = if wide = true then 64 else words) (fits : words ≤ width)
+  (keys : MerkleFrontier.indices rows = MerkleFrontier.positions qs) (size : ∀ a ∈ rows, List.length a.2 = 8 * words) :
+  List.map (fun p => MerkleFrontier.encodeWords p.leaf) (MerkleFrontier.paths words width rows levels qs) =
+    List.map (fun q => MerkleFrontier.padded wide words (MerkleFrontier.pick rows q)) qs
+def Compact.Portable.MerkleFrontier.Fills : MerkleFrontier.Request → MerkleFrontier.Branch → Prop :=
+fun r p => ∃ y, (r.peer = none ∨ r.peer = some y) ∧ p = MerkleFrontier.orderPair r.number r.value y
+inductive Compact.Portable.MerkleFrontier.History : (FlatSpec.Bytes → FlatSpec.Bytes) →
+  ℕ → List MerkleFrontier.Node → List MerkleFrontier.Node → List (List MerkleFrontier.Node) → Prop
+number of parameters: 1
+constructors:
+Compact.Portable.MerkleFrontier.History.root : ∀ {hash : FlatSpec.Bytes → FlatSpec.Bytes}
+  (xs : List MerkleFrontier.Node), MerkleFrontier.History hash 0 xs xs []
+Compact.Portable.MerkleFrontier.History.step : ∀ {hash : FlatSpec.Bytes → FlatSpec.Bytes} {d : ℕ}
+  {xs top : List MerkleFrontier.Node} {pairs : List MerkleFrontier.Branch} {levels : List (List MerkleFrontier.Node)},
+  List.Forall₂ MerkleFrontier.Fills (MerkleFrontier.scan xs) pairs →
+    MerkleFrontier.History hash d (List.map (MerkleFrontier.compress hash) pairs) top levels →
+      MerkleFrontier.History hash (d + 1) xs top (List.flatMap MerkleFrontier.entries pairs :: levels)
+Compact.Portable.MerkleFrontier.covered {hash : FlatSpec.Bytes → FlatSpec.Bytes} {d : ℕ}
+  {xs top : List MerkleFrontier.Node} {levels : List (List MerkleFrontier.Node)}
+  (h : MerkleFrontier.History hash d xs top levels) (start : MerkleFrontier.Frontier d xs) (q : ℕ)
+  (hq : q ∈ MerkleFrontier.indices xs) (k : ℕ) (hk : k < levels.length) :
+  MerkleFrontier.Sorted levels[k] ∧ q >>> k ^^^ 1 ∈ MerkleFrontier.indices levels[k]
+Compact.Portable.MerkleFrontier.saved (xs : List MerkleFrontier.Node) (pairs : List MerkleFrontier.Branch)
+  (filled : List.Forall₂ MerkleFrontier.Fills (MerkleFrontier.scan xs) pairs) (a : MerkleFrontier.Node) :
+  a ∈ xs → a ∈ List.flatMap MerkleFrontier.entries pairs
+Compact.Portable.MerkleFrontier.recombine (hash : FlatSpec.Bytes → FlatSpec.Bytes) (pairs : List MerkleFrontier.Branch)
+  (order : MerkleFrontier.Sorted (List.flatMap MerkleFrontier.entries pairs)) (q : ℕ) (x : FlatSpec.Bytes)
+  (here : (q, x) ∈ List.flatMap MerkleFrontier.entries pairs) :
+  MerkleFrontier.compress hash
+      (MerkleFrontier.orderPair q x (MerkleFrontier.pick (List.flatMap MerkleFrontier.entries pairs) (q ^^^ 1))) ∈
+    List.map (MerkleFrontier.compress hash) pairs
+def Compact.Portable.MerkleFrontier.climb : (FlatSpec.Bytes → FlatSpec.Bytes) →
+  ℕ → FlatSpec.Bytes → List FlatSpec.Bytes → FlatSpec.Bytes :=
+fun hash x x_1 x_2 =>
+  List.brecOn (motive := fun x => ℕ → FlatSpec.Bytes → FlatSpec.Bytes) x_2 (MerkleFrontier.climb._f hash) x x_1
+Compact.Portable.MerkleFrontier.authentic (d words width : ℕ) (wide : Bool) (rows : List MerkleFrontier.Node)
+  (levels : List (List MerkleFrontier.Node)) (qs : List ℕ) (root : FlatSpec.Bytes)
+  (padding : width = if wide = true then 64 else words) (fits : words ≤ width)
+  (size : ∀ a ∈ rows, List.length a.2 = 8 * words) (keys : MerkleFrontier.indices rows = MerkleFrontier.positions qs)
+  (nonempty : qs ≠ []) (inside : ∀ i ∈ qs, i < 2 ^ d)
+  (h :
+    MerkleFrontier.History MerkleFrontier.parentHash d (List.map (MerkleFrontier.image wide words) rows) [(0, root)]
+      levels)
+  (p : MerkleFrontier.Path) :
+  p ∈ MerkleFrontier.paths words width rows levels qs →
+    p.leafIndex < 2 ^ d ∧
+      p.leaf.length = width ∧
+        p.siblings.length = d ∧
+          MerkleFrontier.climb MerkleFrontier.parentHash p.leafIndex
+              (FlatProtocol.Hash.hash "WHIR/leaf" (MerkleFrontier.encodeWords p.leaf)) p.siblings =
+            root
+def Compact.Portable.MerkleFrontier.visit : {M : Type → Type} →
+  [Monad M] →
+    M FlatSpec.Bytes → (FlatSpec.Bytes → FlatSpec.Bytes) → ℕ → List MerkleFrontier.Node → M MerkleFrontier.Trace :=
+fun {M} [Monad M] read hash x x_1 =>
+  Nat.brecOn (motive := fun x => List MerkleFrontier.Node → M MerkleFrontier.Trace) x
+    (MerkleFrontier.visit._f read hash) x_1
+Compact.Portable.MerkleFrontier.projection_exact (root : FlatSpec.Bytes) (d : ℕ) (xs : List MerkleFrontier.Node)
+  (h : MerkleFrontier.Frontier d xs) :
+  (do
+      let __x ← MerkleFrontier.traverse d xs
+      match __x with
+        | (top, snd) => pure (top.all fun x => x.2 == root)) =
+    do
+    let top ← MerkleFrontier.climbed 0 d xs
+    pure (top == [(0, root)])
+Compact.Portable.MerkleFrontier.accepted_continue {A : Type} (root : FlatSpec.Bytes) (d : ℕ)
+  (xs : List MerkleFrontier.Node) (valid : MerkleFrontier.Frontier d xs)
+  (f g : List (List MerkleFrontier.Node) → PhysicalTape.Program A)
+  (same :
+    ∀ (levels : List (List MerkleFrontier.Node)),
+      MerkleFrontier.History MerkleFrontier.parentHash d xs [(0, root)] levels → f levels = g levels) :
+  (do
+      let __x ← MerkleFrontier.traverse d xs
+      match __x with
+        | (top, levels) => do
+          guard ((top.all fun x => x.2 == root) = true)
+          f levels) =
+    do
+    let __x ← MerkleFrontier.traverse d xs
+    match __x with
+      | (top, levels) => do
+        guard ((top.all fun x => x.2 == root) = true)
+        g levels
+def Compact.Portable.MerkleFrontier.readPaths : FlatProtocol.Level →
+  FlatSpec.Bytes → ℕ → List ℕ → PhysicalTape.Program (List MerkleFrontier.Path) :=
+fun v root width qs => do
+  let rows ← MerkleFrontier.fetch (PhysicalChecks.back (PhysicalChecks.row (8 * v.words))) (MerkleFrontier.positions qs)
+  let __x ← MerkleFrontier.traverse v.depth (List.map (MerkleFrontier.leafHash v.words width) rows)
+  match __x with
+    | (top, levels) => do
+      guard ((top.all fun x => x.2 == root) = true)
+      pure (MerkleFrontier.paths v.words width rows levels qs)
+def Compact.Portable.MerkleFrontier.answer : ℕ → ℕ → MerkleFrontier.Path → FlatSpec.Bytes :=
+fun words width p => MerkleFrontier.encodeWords (List.drop (width - words) p.leaf)
+def Compact.Portable.MerkleFrontier.event : FlatProtocol.Level → ℕ → List MerkleFrontier.Path → FlatProtocol.Event :=
+fun v width ps =>
+  FlatProtocol.Event.opening v (List.map MerkleFrontier.Path.leafIndex ps)
+    (List.map (MerkleFrontier.answer v.words width) ps)
+Compact.Portable.MerkleFrontier.recovered (words width : ℕ) (rows : List MerkleFrontier.Node)
+  (levels : List (List MerkleFrontier.Node)) (qs : List ℕ)
+  (keys : MerkleFrontier.indices rows = MerkleFrontier.positions qs) (size : ∀ a ∈ rows, List.length a.2 = 8 * words) :
+  List.map (MerkleFrontier.answer words width) (MerkleFrontier.paths words width rows levels qs) =
+    List.map (MerkleFrontier.pick rows) qs
+Compact.Portable.MerkleFrontier.leafHashes (wide : Bool) (words width : ℕ) (rows : List MerkleFrontier.Node)
+  (padding : width = if wide = true then 64 else words) (fits : words ≤ width)
+  (size : ∀ a ∈ rows, List.length a.2 = 8 * words) :
+  List.map (MerkleFrontier.leafHash words width) rows = List.map (MerkleFrontier.image wide words) rows
+def Compact.Portable.MerkleFrontier.logged : FlatProtocol.Level →
+  FlatSpec.Bytes → ℕ → List ℕ → PhysicalTape.Program Unit :=
+fun v root width qs => do
+  let ps ← MerkleFrontier.readPaths v root width qs
+  PhysicalChecks.record (MerkleFrontier.event v width ps)
+Compact.Portable.MerkleFrontier.logged_exact (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (wide : Bool) (width : ℕ)
+  (qs : List ℕ) (padding : width = if wide = true then 64 else v.words) (fits : v.words ≤ width) (nonempty : qs ≠ [])
+  (inside : ∀ q ∈ qs, q < 2 ^ v.depth) :
+  PhysicalTape.Sim (MerkleFrontier.logged v root width qs) (FlatProtocol.openRows v root wide qs)
+def Compact.Portable.MerkleFrontier.ValidPaths : FlatProtocol.Level →
+  FlatSpec.Bytes → ℕ → List ℕ → List MerkleFrontier.Path → Prop :=
+fun v root width qs ps =>
+  List.map MerkleFrontier.Path.leafIndex ps = qs ∧
+    ∀ p ∈ ps,
+      p.leafIndex < 2 ^ v.depth ∧
+        p.leaf.length = width ∧
+          p.siblings.length = v.depth ∧
+            List.take (width - v.words) p.leaf = List.replicate (width - v.words) 0 ∧
+              MerkleFrontier.climb MerkleFrontier.parentHash p.leafIndex
+                  (FlatProtocol.Hash.hash "WHIR/leaf" (MerkleFrontier.encodeWords p.leaf)) p.siblings =
+                root
+Compact.Portable.MerkleFrontier.observed (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (wide : Bool) (width : ℕ)
+  (qs : List ℕ) (padding : width = if wide = true then 64 else v.words) (fits : v.words ≤ width) (nonempty : qs ≠ [])
+  (inside : ∀ q ∈ qs, q < 2 ^ v.depth) (t u : PhysicalTape.State) (ps : List MerkleFrontier.Path)
+  (result : PhysicalTape.execute (MerkleFrontier.readPaths v root width qs) t = Aeneas.Std.Result.ok (some (ps, u))) :
+  MerkleFrontier.ValidPaths v root width qs ps
+Compact.Portable.MerkleFrontier.sampled {A : Type} (v : FlatProtocol.Level) (depth : 0 < v.depth ∧ v.depth ≤ 64)
+  (count : 0 < v.count) (f g : List ℕ → PhysicalTape.Program A)
+  (same : ∀ (qs : List ℕ), qs.length = v.count → qs ≠ [] → (∀ q ∈ qs, q < 2 ^ v.depth) → f qs = g qs) :
+  PositionRoute.query v >>= f = PositionRoute.query v >>= g
+Compact.Portable.MerkleFrontier.sampled_open (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (wide : Bool) (width : ℕ)
+  (delay : PhysicalTape.Program Unit) (depth : 0 < v.depth ∧ v.depth ≤ 64) (count : 0 < v.count)
+  (padding : width = if wide = true then 64 else v.words) (fits : v.words ≤ width) :
+  (do
+      let qs ← PositionRoute.query v
+      delay
+      MerkleFrontier.logged v root width qs) =
+    do
+    let qs ← PositionRoute.query v
+    delay
+    PhysicalChecks.openRows v root wide qs
+def Compact.Portable.MerkleFrontier.phases : List FlatProtocol.Level → FlatSpec.Bytes → PhysicalTape.Program Unit :=
+fun x x_1 => List.brecOn (motive := fun x => FlatSpec.Bytes → PhysicalTape.Program Unit) x MerkleFrontier.phases._f x_1
+Compact.Portable.MerkleFrontier.route_eq (g : FlatProtocol.Shape) (small : g.mu ≤ 30) (width : g.lanes ≤ 64) :
+  MerkleFrontier.route g = PhysicalRoute.route g
+Compact.Portable.MerkleFrontier.route_exact (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) :
+  PhysicalTape.Clean (MerkleFrontier.route (FlatProtocol.shape k)) (FlatProtocol.schedule (FlatProtocol.shape k))
+'Compact.Portable.MerkleFrontier.observed' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.MerkleFrontier.logged_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.MerkleFrontier.route_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Merkle opening vector and element sizes"
+structure Compact.Portable.MerkleFrontier.SizedTrace (cap : ℕ) (tr : MerkleFrontier.Trace) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.MerkleFrontier.SizedTrace.final_size : tr.1.length ≤ cap
+  Compact.Portable.MerkleFrontier.SizedTrace.final_digests : MerkleFrontier.Digests tr.1
+  Compact.Portable.MerkleFrontier.SizedTrace.levels : ∀ tbl ∈ tr.2, tbl.length ≤ 2 * cap ∧ MerkleFrontier.Digests tbl
+constructor:
+  Compact.Portable.MerkleFrontier.SizedTrace.mk {cap : ℕ} {tr : MerkleFrontier.Trace} (final_size : tr.1.length ≤ cap)
+    (final_digests : MerkleFrontier.Digests tr.1)
+    (levels : ∀ tbl ∈ tr.2, tbl.length ≤ 2 * cap ∧ MerkleFrontier.Digests tbl) : MerkleFrontier.SizedTrace cap tr
+Compact.Portable.MerkleFrontier.visit_sizes {A : Type} (d cap : ℕ) (xs : List MerkleFrontier.Node)
+  (full : MerkleFrontier.Digests xs) (small : xs.length ≤ cap) (f g : MerkleFrontier.Trace → PhysicalTape.Program A)
+  (same :
+    ∀ (tr : MerkleFrontier.Trace),
+      MerkleFrontier.History MerkleFrontier.parentHash d xs tr.1 tr.2 →
+        MerkleFrontier.SizedTrace cap tr → f tr = g tr) :
+  MerkleFrontier.traverse d xs >>= f = MerkleFrontier.traverse d xs >>= g
+Compact.Portable.MerkleFrontier.leaf_bound (words width : ℕ) (row : FlatSpec.Bytes) (w : ℕ) :
+  w ∈ MerkleFrontier.leafWords words width row → w < 2 ^ 64
+Compact.Portable.MerkleFrontier.sibling_width {cap d : ℕ} {xs top : List MerkleFrontier.Node}
+  {levels : List (List MerkleFrontier.Node)} (h : MerkleFrontier.History MerkleFrontier.parentHash d xs top levels)
+  (start : MerkleFrontier.Frontier d xs) (sizes : MerkleFrontier.SizedTrace cap (top, levels)) (q : ℕ)
+  (hq : q ∈ MerkleFrontier.indices xs) (digest : FlatSpec.Bytes) :
+  digest ∈ MerkleFrontier.siblings levels q → List.length digest = 32
+def Compact.Portable.MerkleFrontier.Material : FlatProtocol.Level →
+  FlatSpec.Bytes → ℕ → List ℕ → List MerkleFrontier.Path → Prop :=
+fun v root width qs ps =>
+  ∃ rows levels,
+    MerkleFrontier.indices rows = MerkleFrontier.positions qs ∧
+      (∀ a ∈ rows, List.length a.2 = 8 * v.words) ∧
+        MerkleFrontier.History MerkleFrontier.parentHash v.depth (List.map (MerkleFrontier.leafHash v.words width) rows)
+            [(0, root)] levels ∧
+          MerkleFrontier.SizedTrace qs.length ([(0, root)], levels) ∧
+            ps = MerkleFrontier.paths v.words width rows levels qs
+structure Compact.Portable.MerkleFrontier.Representable (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (width : ℕ)
+  (qs : List ℕ) (ps : List MerkleFrontier.Path) : Prop
+number of parameters: 5
+fields:
+  Compact.Portable.MerkleFrontier.Representable.valid : MerkleFrontier.ValidPaths v root width qs ps
+  Compact.Portable.MerkleFrontier.Representable.source : MerkleFrontier.Material v root width qs ps
+  Compact.Portable.MerkleFrontier.Representable.root_size : List.length root = 32
+  Compact.Portable.MerkleFrontier.Representable.count : ps.length = v.count
+  Compact.Portable.MerkleFrontier.Representable.limit : ps.length ≤ 226
+  Compact.Portable.MerkleFrontier.Representable.elements : ∀ p ∈ ps,
+      p.leafIndex < 2 ^ 64 ∧
+        p.leaf.length ≤ 64 ∧ p.siblings.length ≤ 25 ∧ (∀ w ∈ p.leaf, w < 2 ^ 64) ∧ ∀ b ∈ p.siblings, List.length b = 32
+  Compact.Portable.MerkleFrontier.Representable.tables : ∃ rows saved,
+      MerkleFrontier.indices rows = MerkleFrontier.positions qs ∧
+        rows.length ≤ 226 ∧
+          (∀ a ∈ rows, List.length a.2 ≤ 512) ∧
+            saved.length ≤ 25 ∧
+              (∀ table ∈ saved, table.length ≤ 452 ∧ MerkleFrontier.Digests table) ∧
+                ps = MerkleFrontier.paths v.words width rows saved qs
+constructor:
+  Compact.Portable.MerkleFrontier.Representable.mk {v : FlatProtocol.Level} {root : FlatSpec.Bytes} {width : ℕ}
+    {qs : List ℕ} {ps : List MerkleFrontier.Path} (valid : MerkleFrontier.ValidPaths v root width qs ps)
+    (source : MerkleFrontier.Material v root width qs ps) (root_size : List.length root = 32)
+    (count : ps.length = v.count) (limit : ps.length ≤ 226)
+    (elements :
+      ∀ p ∈ ps,
+        p.leafIndex < 2 ^ 64 ∧
+          p.leaf.length ≤ 64 ∧
+            p.siblings.length ≤ 25 ∧ (∀ w ∈ p.leaf, w < 2 ^ 64) ∧ ∀ b ∈ p.siblings, List.length b = 32)
+    (tables :
+      ∃ rows saved,
+        MerkleFrontier.indices rows = MerkleFrontier.positions qs ∧
+          rows.length ≤ 226 ∧
+            (∀ a ∈ rows, List.length a.2 ≤ 512) ∧
+              saved.length ≤ 25 ∧
+                (∀ table ∈ saved, table.length ≤ 452 ∧ MerkleFrontier.Digests table) ∧
+                  ps = MerkleFrontier.paths v.words width rows saved qs) :
+    MerkleFrontier.Representable v root width qs ps
+Compact.Portable.MerkleFrontier.representable (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (root : FlatSpec.Bytes) (wide : Bool) (width : ℕ)
+  (padding : width = if wide = true then 64 else v.words) (qs : List ℕ) (count : qs.length = v.count)
+  (inside : ∀ q ∈ qs, q < 2 ^ v.depth) (t u : PhysicalTape.State) (ps : List MerkleFrontier.Path)
+  (result : PhysicalTape.execute (MerkleFrontier.readPaths v root width qs) t = Aeneas.Std.Result.ok (some (ps, u))) :
+  MerkleFrontier.Representable v root width qs ps
+Compact.Portable.MerkleFrontier.sampled_paths {A : Type} (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (root : FlatSpec.Bytes) (wide : Bool) (width : ℕ)
+  (padding : width = if wide = true then 64 else v.words) (delay : PhysicalTape.Program Unit)
+  (f g : List ℕ → List MerkleFrontier.Path → PhysicalTape.Program A)
+  (same :
+    ∀ (qs : List ℕ) (ps : List MerkleFrontier.Path),
+      MerkleFrontier.Representable v root width qs ps → f qs ps = g qs ps) :
+  (do
+      let qs ← PositionRoute.query v
+      delay
+      let ps ← MerkleFrontier.readPaths v root width qs
+      f qs ps) =
+    do
+    let qs ← PositionRoute.query v
+    delay
+    let ps ← MerkleFrontier.readPaths v root width qs
+    g qs ps
+'Compact.Portable.MerkleFrontier.representable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.MerkleFrontier.sampled_paths' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Exact equality and representation of the optimized Read vectors"
+structure RustNonce.merkle.MerklePath : Type
+number of parameters: 0
+fields:
+  RustNonce.merkle.MerklePath.leaf_index : Aeneas.Std.U64
+  RustNonce.merkle.MerklePath.leaf : Aeneas.Std.alloc.vec.Vec RustNonce.field.K
+  RustNonce.merkle.MerklePath.siblings : Aeneas.Std.alloc.vec.Vec (Aeneas.Std.Array Aeneas.Std.U8 32#usize)
+constructor:
+  RustNonce.merkle.MerklePath.mk (leaf_index : Aeneas.Std.U64) (leaf : Aeneas.Std.alloc.vec.Vec RustNonce.field.K)
+    (siblings : Aeneas.Std.alloc.vec.Vec (Aeneas.Std.Array Aeneas.Std.U8 32#usize)) : RustNonce.merkle.MerklePath
+structure RustNonce.transcript.Read : Type
+number of parameters: 0
+fields:
+  RustNonce.transcript.Read.scalars : Aeneas.Std.alloc.vec.Vec RustNonce.field.E
+  RustNonce.transcript.Read.openings : Aeneas.Std.alloc.vec.Vec (Aeneas.Std.alloc.vec.Vec RustNonce.merkle.MerklePath)
+constructor:
+  RustNonce.transcript.Read.mk (scalars : Aeneas.Std.alloc.vec.Vec RustNonce.field.E)
+    (openings : Aeneas.Std.alloc.vec.Vec (Aeneas.Std.alloc.vec.Vec RustNonce.merkle.MerklePath)) :
+    RustNonce.transcript.Read
+def RustNonce.transcript.Read.Insts.CoreCmpPartialEqRead.eq : RustNonce.transcript.Read →
+  RustNonce.transcript.Read → Aeneas.Std.Result Bool :=
+fun self other => do
+  let b ←
+    Aeneas.Std.alloc.vec.partial_eq.PartialEqVec.eq RustNonce.field.E.Insts.CoreCmpPartialEqE self.scalars other.scalars
+  if b = true then
+      Aeneas.Std.alloc.vec.partial_eq.PartialEqVec.eq
+        (Aeneas.Std.core.cmp.PartialEqVec RustNonce.merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath) self.openings
+        other.openings
+    else Aeneas.Std.Result.ok false
+def RustNonce.merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath.eq : RustNonce.merkle.MerklePath →
+  RustNonce.merkle.MerklePath → Aeneas.Std.Result Bool :=
+fun self other =>
+  if self.leaf_index = other.leaf_index then do
+    let b ←
+      Aeneas.Std.alloc.vec.partial_eq.PartialEqVec.eq RustNonce.field.K.Insts.CoreCmpPartialEqK self.leaf other.leaf
+    if b = true then
+        Aeneas.Std.alloc.vec.partial_eq.PartialEqVec.eq
+          (RustNonce.Array.Insts.CoreCmpPartialEqArray 32#usize Aeneas.Std.core.cmp.PartialEqU8) self.siblings
+          other.siblings
+      else Aeneas.Std.Result.ok false
+  else Aeneas.Std.Result.ok false
+def Compact.Portable.ReadStore.Exact : {A : Type} → Aeneas.Std.core.cmp.PartialEq A A → Prop :=
+fun {A} inst => ∀ (x y : A), Aeneas.Std.WP.spec (inst.eq x y) fun b => b = true ↔ x = y
+Compact.Portable.ReadStore.vectors {A : Type} (inst : Aeneas.Std.core.cmp.PartialEq A A) (h : ReadStore.Exact inst) :
+  ReadStore.Exact (Aeneas.Std.core.cmp.PartialEqVec inst)
+Compact.Portable.ReadStore.limbs : ReadStore.Exact RustNonce.field.K.Insts.CoreCmpPartialEqK
+Compact.Portable.ReadStore.scalars : ReadStore.Exact RustNonce.field.E.Insts.CoreCmpPartialEqE
+Compact.Portable.ReadStore.hashes :
+  ReadStore.Exact (RustNonce.Array.Insts.CoreCmpPartialEqArray 32#usize Aeneas.Std.core.cmp.PartialEqU8)
+Compact.Portable.ReadStore.paths : ReadStore.Exact RustNonce.merkle.MerklePath.Insts.CoreCmpPartialEqMerklePath
+Compact.Portable.ReadStore.records : ReadStore.Exact RustNonce.transcript.Read.Insts.CoreCmpPartialEqRead
+structure Compact.Portable.ReadStore.Contents : Type
+number of parameters: 0
+fields:
+  Compact.Portable.ReadStore.Contents.scalars : List FlatProtocol.Scalar
+  Compact.Portable.ReadStore.Contents.openings : List (List MerkleFrontier.Path)
+constructor:
+  Compact.Portable.ReadStore.Contents.mk (scalars : List FlatProtocol.Scalar)
+    (openings : List (List MerkleFrontier.Path)) : ReadStore.Contents
+def Compact.Portable.ReadStore.path : ReadStore.Path → MerkleFrontier.Path :=
+fun p =>
+  { leafIndex := ↑p.leaf_index, leaf := List.map (fun x => ↑x) ↑p.leaf, siblings := List.map rootBytes ↑p.siblings }
+def Compact.Portable.ReadStore.opening : ReadStore.Vec ReadStore.Path → List MerkleFrontier.Path :=
+fun ps => List.map ReadStore.path ↑ps
+def Compact.Portable.ReadStore.view : ReadStore.Read → ReadStore.Contents :=
+fun r => { scalars := List.map ReaderNonce.scalar ↑r.scalars, openings := List.map ReadStore.opening ↑r.openings }
+Compact.Portable.ReadStore.scalar_inj : Function.Injective ReaderNonce.scalar
+Compact.Portable.ReadStore.path_inj : Function.Injective ReadStore.path
+Compact.Portable.ReadStore.opening_inj : Function.Injective ReadStore.opening
+Compact.Portable.ReadStore.view_inj : Function.Injective ReadStore.view
+Compact.Portable.ReadStore.comparison (x y : ReadStore.Read) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Read.Insts.CoreCmpPartialEqRead.eq x y) fun b =>
+    b = true ↔ ReadStore.view x = ReadStore.view y
+'Compact.Portable.ReadStore.comparison' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Recovering stored observations from the suffix and successful walk"
+def Compact.Portable.ReadStore.wordsOf : FlatProtocol.Event → List FlatProtocol.Scalar :=
+fun x =>
+  match x with
+  | FlatProtocol.Event.value x => [x]
+  | FlatProtocol.Event.nonce x => [x]
+  | FlatProtocol.Event.digest d =>
+    have h := TapeDigest.halves d;
+    [TapeScalar.pack h.1, TapeScalar.pack h.2]
+  | x => []
+def Compact.Portable.ReadStore.consumed : FlatProtocol.Event → ℕ :=
+fun x =>
+  match x with
+  | FlatProtocol.Event.value x => 24
+  | FlatProtocol.Event.nonce x => 24
+  | FlatProtocol.Event.digest bytes => 32
+  | x => 0
+def Compact.Portable.ReadStore.width : FlatProtocol.Level → ℕ :=
+fun v => if (!v.final && v.folds == 6) = true then 64 else v.words
+def Compact.Portable.ReadStore.extract : FlatProtocol.Level → List ℕ → ReadStore.Pull (List MerkleFrontier.Path) :=
+fun v qs => do
+  let rows ← MerkleFrontier.fetch (ReadStore.back (8 * v.words)) (MerkleFrontier.positions qs)
+  let __x ←
+    MerkleFrontier.visit (ReadStore.back 32) MerkleFrontier.parentHash v.depth
+        (List.map (MerkleFrontier.leafHash v.words (ReadStore.width v)) rows)
+  match __x with
+    | (fst, history) => pure (MerkleFrontier.paths v.words (ReadStore.width v) rows history qs)
+def Compact.Portable.ReadStore.saved : List FlatProtocol.Event → ReadStore.Pull (List (List MerkleFrontier.Path)) :=
+fun x => List.brecOn x ReadStore.saved._f
+def Compact.Portable.ReadStore.capture : ReadStore.Capture :=
+fun tail es => do
+  let __x ← StateT.run (ReadStore.saved es) tail
+  match __x with
+    | (openings, remaining) => do
+      guard ((List.length remaining == (List.map ReadStore.consumed es).sum) = true)
+      pure { scalars := List.flatMap ReadStore.wordsOf es, openings := openings }
+def Compact.Portable.ReadStore.metadata : FlatProtocol.Event → List (List ℕ) :=
+fun x =>
+  match x with
+  | FlatProtocol.Event.opening level qs rows => [qs]
+  | x => []
+Compact.Portable.ReadStore.saved_order (es : List FlatProtocol.Event) (tail : FlatSpec.Bytes)
+  (os : List (List MerkleFrontier.Path)) (left : FlatSpec.Bytes)
+  (seen : StateT.run (ReadStore.saved es) tail = some (os, left)) :
+  List.map (List.map MerkleFrontier.Path.leafIndex) os = List.flatMap ReadStore.metadata es
+Compact.Portable.ReadStore.observed {tail : FlatSpec.Bytes} {r : ReadStore.Read} {es : List FlatProtocol.Event}
+  (h : ReadStore.represents ReadStore.capture tail r es) :
+  List.map ReaderNonce.scalar ↑r.scalars = List.flatMap ReadStore.wordsOf es ∧
+    List.map (List.map MerkleFrontier.Path.leafIndex) (ReadStore.view r).openings = List.flatMap ReadStore.metadata es
+'Compact.Portable.ReadStore.observed' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Combining the two passes given the remaining native callback obligations"
+def Compact.Portable.ReadStore.represents : ReadStore.Capture → TapeRelation ReadStore.Read :=
+fun capture tail raw es => capture tail es = some (ReadStore.view raw)
+Compact.Portable.ReadStore.unique (capture : ReadStore.Capture) (tail : FlatSpec.Bytes) (es : List FlatProtocol.Event)
+  (x y : ReadStore.Read) (hx : ReadStore.represents capture tail x es) (hy : ReadStore.represents capture tail y es) :
+  x = y
+Compact.Portable.ReadStore.consistent (capture : ReadStore.Capture) (tail : FlatSpec.Bytes)
+  (es : List FlatProtocol.Event) (t : ReadStore.Read) (h : ReadStore.represents capture tail t es)
+  (x : Option ReadStore.Read) (b : Bool)
+  (mapped : Reads (ReadStore.represents capture tail) x (if b = true then some es else none)) : x = some t ↔ b = true
+structure Compact.Portable.ReadStore.Passes : Type
+number of parameters: 0
+fields:
+  Compact.Portable.ReadStore.Passes.first : Aeneas.Std.Usize →
+      Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option ReadStore.Read)
+  Compact.Portable.ReadStore.Passes.second : TwoPass.Inputs →
+      Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option ReadStore.Read)
+constructor:
+  Compact.Portable.ReadStore.Passes.mk
+    (first : Aeneas.Std.Usize → Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option ReadStore.Read))
+    (second : TwoPass.Inputs → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option ReadStore.Read)) :
+    ReadStore.Passes
+def Compact.Portable.ReadStore.ops : ReadStore.Passes →
+  RustBinding.Replay Unit ReadStore.Read RustDecode.Fields TwoPass.Inputs :=
+fun p =>
+  { corecmpPartialEqInst := RustNonce.transcript.Read.Insts.CoreCmpPartialEqRead, walk := p.first,
+    decode := RustDecode.statement, «instance» := TwoPass.parse, solve := p.second }
+structure Compact.Portable.ReadStore.Corresponds (p : ReadStore.Passes) (capture : ReadStore.Capture) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.ReadStore.Corresponds.first : ∀ (n : Aeneas.Std.Usize) (seed : Root)
+      (tail : Aeneas.Std.Slice Aeneas.Std.U8),
+      Aeneas.Std.WP.spec (NativeSchedule.replay n seed tail) fun es =>
+        Aeneas.Std.WP.spec (p.first n seed tail) fun out =>
+          Reads (ReadStore.represents capture (RustPilot.bytes tail)) out es
+  Compact.Portable.ReadStore.Corresponds.second : ∀ (i : Input),
+      FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+        Aeneas.Std.WP.spec (p.second (TwoPass.input i) i.tail) fun out =>
+          Reads (ReadStore.represents capture (RustPilot.bytes i.tail)) out (TwoPass.solve (TwoPass.input i) i.tail)
+constructor:
+  Compact.Portable.ReadStore.Corresponds.mk {p : ReadStore.Passes} {capture : ReadStore.Capture}
+    (first :
+      ∀ (n : Aeneas.Std.Usize) (seed : Root) (tail : Aeneas.Std.Slice Aeneas.Std.U8),
+        Aeneas.Std.WP.spec (NativeSchedule.replay n seed tail) fun es =>
+          Aeneas.Std.WP.spec (p.first n seed tail) fun out =>
+            Reads (ReadStore.represents capture (RustPilot.bytes tail)) out es)
+    (second :
+      ∀ (i : Input),
+        FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+          Aeneas.Std.WP.spec (p.second (TwoPass.input i) i.tail) fun out =>
+            Reads (ReadStore.represents capture (RustPilot.bytes i.tail)) out
+              (TwoPass.solve (TwoPass.input i) i.tail)) :
+    ReadStore.Corresponds p capture
+Compact.Portable.ReadStore.contracts {p : ReadStore.Passes} {capture : ReadStore.Capture}
+  (h : ReadStore.Corresponds p capture) : Binding.Contracts (ReadStore.ops p) (ReadStore.represents capture)
+Compact.Portable.ReadStore.agreement {p : ReadStore.Passes} {capture : ReadStore.Capture}
+  (h : ReadStore.Corresponds p capture) (c : FlatContract.Config) (r : FlatContract.Request) :
+  run (ReadStore.kernel p) c r = reference c r
+Compact.Portable.ReadStore.bound (p : ReadStore.Passes) (h : ReadStore.Corresponds p ReadStore.capture)
+  (c : FlatContract.Config) (r : FlatContract.Request) : run (ReadStore.kernel p) c r = reference c r
+Compact.Portable.ReadStore.children {p : ReadStore.Passes} {capture : ReadStore.Capture}
+  (h : ReadStore.Corresponds p capture) (v f : Aeneas.Std.Usize) (args s x t y : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.check_children (ReadStore.kernel p) v f args s x t y) fun yes =>
+    yes = true ↔
+      Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
+        { first := RustPilot.bytes x, second := RustPilot.bytes y }
+'Compact.Portable.ReadStore.bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReadStore.children' depends on axioms: [propext, Classical.choice, Quot.sound]
+"The observed scalar log after each successful front read"
+def Compact.Portable.ReadStore.Tracks : ReaderNonce.T → FlatProtocol.Cursor → Prop :=
+fun t c => (ReadStore.view t.read).scalars = List.flatMap ReadStore.wordsOf c.events.reverse
+def Compact.Portable.ReadStore.Reserve : ReaderNonce.T → Prop :=
+fun t => 16 * (↑t.read.scalars).length + (RustPilot.bytes t.proof).length ≤ Aeneas.Std.Usize.max
+Compact.Portable.ReadStore.Reserve.log {t : ReaderNonce.T} (h : ReadStore.Reserve t) : ReaderTranscript.LogBound t
+Compact.Portable.ReadStore.Reserve.two {t : ReaderNonce.T} (h : ReadStore.Reserve t) : ReaderTranscript.TwoFree t
+Compact.Portable.ReadStore.init (p : Aeneas.Std.Slice Aeneas.Std.U8) (iv seed : Root) (checked : Bool)
+  (g : FlatProtocol.Shape) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.new p iv seed checked) fun t =>
+    ReadStore.Reserve t ∧
+      ReadStore.Tracks t
+          (TapeOod.initial g (RustPilot.bytes p) (FlatProtocol.Hash.hash "FS/init" (rootBytes iv ++ rootBytes seed))) ∧
+        (ReadStore.view t.read).openings = []
+Compact.Portable.ReadStore.digest_log (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (ready : TapeSchedule.Ready 32 c) (cap : ReadStore.Reserve t) (h : ReadStore.Tracks t c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_digest t) fun out =>
+    ReaderTranscript.DigestExit t c out ∧
+      match out.1 with
+      | Aeneas.Std.core.result.Result.Err a => out.2 = t
+      | Aeneas.Std.core.result.Result.Ok a => ReadStore.Reserve out.2 ∧ ReadStore.Tracks out.2 (TapeOod.rootState c)
+Compact.Portable.ReadStore.batch_log (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (n : Aeneas.Std.Usize) (ready : TapeSchedule.Ready (24 * ↑n) c) (cap : ReadStore.Reserve t)
+  (h : ReadStore.Tracks t c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_scalars t n) fun out =>
+    ReaderTranscript.BatchExit t c ↑n [] (StateT.run (FlatProtocol.readScalars ↑n) c)
+        (ReaderTranscript.listResult out) ∧
+      match out.1 with
+      | Aeneas.Std.core.result.Result.Err a => True
+      | Aeneas.Std.core.result.Result.Ok a =>
+        ReadStore.Reserve out.2 ∧
+          ∀ (d : FlatProtocol.Cursor),
+            StateT.run (FlatProtocol.readScalars ↑n) c = some ((), d) → ReadStore.Tracks out.2 d
+Compact.Portable.ReadStore.sample_log (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (cap : ReadStore.Reserve t) (h : ReadStore.Tracks t c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.sample t) fun out =>
+    ∃ d,
+      StateT.run FlatProtocol.challenge c = some (ReaderNonce.scalar out.1, d) ∧
+        ReaderNonce.Window out.2 d ∧ out.2.read = t.read ∧ ReadStore.Reserve out.2 ∧ ReadStore.Tracks out.2 d
+Compact.Portable.ReadStore.nonce_log (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (ready : TapeSchedule.Ready 24 c) (cap : ReadStore.Reserve t) (h : ReadStore.Tracks t c)
+  (checked : t.checked = true) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.grind_check t 17#u32) fun out =>
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err a => StateT.run FlatProtocol.grind c = none
+    | Aeneas.Std.core.result.Result.Ok a =>
+      ∃ d,
+        StateT.run FlatProtocol.grind c = some ((), d) ∧
+          ReaderNonce.Window out.2 d ∧
+            out.2.read.openings = t.read.openings ∧ ReadStore.Reserve out.2 ∧ ReadStore.Tracks out.2 d
+'Compact.Portable.ReadStore.init' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReadStore.digest_log' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReadStore.batch_log' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReadStore.sample_log' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReadStore.nonce_log' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native Merkle level and physical sibling reads"
+def RustNonce.transcript.Transcript.merkle_level : RustNonce.transcript.Transcript →
+  Aeneas.Std.Slice (Aeneas.Std.U64 × RustNonce.hash.Digest) →
+    Aeneas.Std.Result
+      (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × RustNonce.hash.Digest))
+          RustNonce.TranscriptVerifierError ×
+        RustNonce.transcript.Transcript) :=
+fun self nodes =>
+  have i := nodes.len;
+  do
+  let i1 ← 2#usize * i
+  have level : Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × RustNonce.hash.Digest) :=
+    Aeneas.Std.alloc.vec.Vec.with_capacity (Aeneas.Std.U64 × RustNonce.hash.Digest) i1
+  self.merkle_level_loop nodes level 0#usize
+@[irreducible] def RustNonce.transcript.Transcript.merkle_level_loop : RustNonce.transcript.Transcript →
+  Aeneas.Std.Slice (Aeneas.Std.U64 × RustNonce.hash.Digest) →
+    Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × RustNonce.hash.Digest) →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Result
+          (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × RustNonce.hash.Digest))
+              RustNonce.TranscriptVerifierError ×
+            RustNonce.transcript.Transcript) :=
+fun self nodes => RustNonce.transcript.Transcript.merkle_level_loop.mutual nodes self
+def Compact.Portable.ReaderMerkle.node : ReaderMerkle.Entry → MerkleFrontier.Node :=
+fun e => (↑e.1, RustPilot.bytes (Aeneas.Std.Array.to_slice e.2))
+def Compact.Portable.ReaderMerkle.replay : List MerkleFrontier.Request →
+  ReaderNonce.T → List MerkleFrontier.Node → Aeneas.Std.Result (ReaderTranscript.Reply (List MerkleFrontier.Node)) :=
+fun x x_1 x_2 =>
+  List.brecOn (motive := fun x =>
+    ReaderNonce.T → List MerkleFrontier.Node → Aeneas.Std.Result (ReaderTranscript.Reply (List MerkleFrontier.Node))) x
+    ReaderMerkle.replay._f x_1 x_2
+Compact.Portable.ReaderMerkle.advanced (t : ReaderNonce.T) (src : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (level : ReaderMerkle.Table) (i : Aeneas.Std.Usize) (index : Aeneas.Std.U64) (value peer : RustNonce.hash.Digest)
+  (room : (↑level).length + 2 ≤ Aeneas.Std.Usize.max) :
+  ∃ w,
+    ReaderMerkle.advance t src level i index value peer = RustNonce.transcript.Transcript.merkle_level_loop t src w i ∧
+      ReaderMerkle.nodes ↑w =
+          ReaderMerkle.nodes ↑level ++
+            MerkleFrontier.entries
+              (MerkleFrontier.orderPair (↑index) (RustPilot.bytes (Aeneas.Std.Array.to_slice value))
+                (RustPilot.bytes (Aeneas.Std.Array.to_slice peer))) ∧
+        (↑w).length = (↑level).length + 2
+Compact.Portable.ReaderMerkle.loop_scan (src : Aeneas.Std.Slice ReaderMerkle.Entry) (i : Aeneas.Std.Usize)
+  (rest : List ReaderMerkle.Entry) (n : ℕ) (eq : List.drop ↑i ↑src = rest)
+  (room : n + 2 * rest.length ≤ Aeneas.Std.Usize.max) :
+  ReaderMerkle.Resume src i n (MerkleFrontier.scan (ReaderMerkle.nodes rest))
+Compact.Portable.ReaderMerkle.level_scan (t : ReaderNonce.T) (src : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (room : 2 * (↑src).length ≤ Aeneas.Std.Usize.max) :
+  ReaderMerkle.erase (RustNonce.transcript.Transcript.merkle_level t src) =
+    ReaderMerkle.replay (MerkleFrontier.scan (ReaderMerkle.nodes ↑src)) t []
+def Compact.Portable.ReaderMerkle.needed : List MerkleFrontier.Request → ℕ :=
+fun x => List.brecOn x ReaderMerkle.needed._f
+def Compact.Portable.ReaderMerkle.Budget : FlatProtocol.Cursor → List MerkleFrontier.Request → Prop :=
+fun c rs => ReaderMerkle.needed rs ≤ List.length c.back ∨ c.front = []
+structure Compact.Portable.ReaderMerkle.Progress (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (n : ℕ)
+  (u : ReaderNonce.T) : Prop
+number of parameters: 4
+fields:
+  Compact.Portable.ReaderMerkle.Progress.window : ReaderNonce.Window u (ReaderMerkle.afterBack c n)
+  Compact.Portable.ReaderMerkle.Progress.count : ↑u.path_bytes = ↑t.path_bytes + n
+  Compact.Portable.ReaderMerkle.Progress.bound : ReaderTranscript.Bounded u
+  Compact.Portable.ReaderMerkle.Progress.sponge : u.sponge = t.sponge
+  Compact.Portable.ReaderMerkle.Progress.log : u.read = t.read
+  Compact.Portable.ReaderMerkle.Progress.mode : u.checked = t.checked
+constructor:
+  Compact.Portable.ReaderMerkle.Progress.mk {t : ReaderNonce.T} {c : FlatProtocol.Cursor} {n : ℕ} {u : ReaderNonce.T}
+    (window : ReaderNonce.Window u (ReaderMerkle.afterBack c n)) (count : ↑u.path_bytes = ↑t.path_bytes + n)
+    (bound : ReaderTranscript.Bounded u) (sponge : u.sponge = t.sponge) (log : u.read = t.read)
+    (mode : u.checked = t.checked) : ReaderMerkle.Progress t c n u
+def Compact.Portable.ReaderMerkle.Exit : ReaderNonce.T →
+  FlatProtocol.Cursor →
+    List MerkleFrontier.Request → List MerkleFrontier.Node → ReaderTranscript.Reply (List MerkleFrontier.Node) → Prop :=
+fun t c rs acc out =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err e =>
+    e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+      List.length c.back < ReaderMerkle.needed rs ∧
+        StateT.run (ReaderMerkle.readPairs rs) c = none ∧
+          ReaderMerkle.Progress t c (32 * (List.length c.back / 32)) out.2
+  | Aeneas.Std.core.result.Result.Ok table =>
+    ReaderMerkle.needed rs ≤ List.length c.back ∧
+      ∃ pairs,
+        table = acc ++ List.flatMap MerkleFrontier.entries pairs ∧
+          StateT.run (ReaderMerkle.readPairs rs) c = some (pairs, ReaderMerkle.afterBack c (ReaderMerkle.needed rs)) ∧
+            ReaderMerkle.Progress t c (ReaderMerkle.needed rs) out.2
+Compact.Portable.ReaderMerkle.level_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (bound : ReaderTranscript.Bounded t) (src : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (room : 2 * (↑src).length ≤ Aeneas.Std.Usize.max)
+  (budget : ReaderMerkle.Budget c (MerkleFrontier.scan (ReaderMerkle.nodes ↑src))) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_level t src) fun out =>
+    ReaderMerkle.Exit t c (MerkleFrontier.scan (ReaderMerkle.nodes ↑src)) [] (ReaderMerkle.output out)
+Compact.Portable.ReaderMerkle.level_single_slice (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) (bound : ReaderTranscript.Bounded t) (src : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (room : 2 * (↑src).length ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_level t src) fun out =>
+    ReaderMerkle.Exit t (ReaderMerkle.allBack c) (MerkleFrontier.scan (ReaderMerkle.nodes ↑src)) []
+      (ReaderMerkle.output out)
+def Compact.Portable.ReaderMerkle.reducePairs : (FlatSpec.Bytes → FlatSpec.Bytes) →
+  List MerkleFrontier.Node → List MerkleFrontier.Node :=
+fun hash x => List.brecOn x (ReaderMerkle.reducePairs._f hash)
+Compact.Portable.ReaderMerkle.reduced (hash : FlatSpec.Bytes → FlatSpec.Bytes) (ps : List MerkleFrontier.Branch) :
+  ReaderMerkle.reducePairs hash (List.flatMap MerkleFrontier.entries ps) = List.map (MerkleFrontier.compress hash) ps ∧
+    (List.flatMap MerkleFrontier.entries ps).length = 2 * ps.length
+Compact.Portable.ReaderMerkle.parent_model (xs : List MerkleFrontier.Node) (order : MerkleFrontier.Sorted xs) :
+  FlatProtocol.parents xs = do
+    let ps ← ReaderMerkle.readPairs (MerkleFrontier.scan xs)
+    pure (List.map (MerkleFrontier.compress MerkleFrontier.parentHash) ps)
+def Compact.Portable.ReaderMerkle.ParentExit : ReaderNonce.T →
+  FlatProtocol.Cursor → List MerkleFrontier.Node → ReaderTranscript.Reply ReaderMerkle.Table → Prop :=
+fun t c xs out =>
+  have n := ReaderMerkle.needed (MerkleFrontier.scan xs);
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err e =>
+    e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+      List.length c.back < n ∧
+        StateT.run (FlatProtocol.parents xs) c = none ∧ ReaderMerkle.Progress t c (32 * (List.length c.back / 32)) out.2
+  | Aeneas.Std.core.result.Result.Ok table =>
+    have level := ReaderMerkle.nodes ↑table;
+    n ≤ List.length c.back ∧
+      (↑table).length = 2 * (MerkleFrontier.scan xs).length ∧
+        MerkleFrontier.Sorted level ∧
+          (∀ i ∈ MerkleFrontier.indices xs, i ∈ MerkleFrontier.indices level ∧ i ^^^ 1 ∈ MerkleFrontier.indices level) ∧
+            (∃ ps,
+                List.Forall₂ MerkleFrontier.Fills (MerkleFrontier.scan xs) ps ∧
+                  level = List.flatMap MerkleFrontier.entries ps) ∧
+              StateT.run (FlatProtocol.parents xs) c =
+                  some (ReaderMerkle.reducePairs MerkleFrontier.parentHash level, ReaderMerkle.afterBack c n) ∧
+                ReaderMerkle.Progress t c n out.2
+Compact.Portable.ReaderMerkle.parents (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (bound : ReaderTranscript.Bounded t) (src : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (room : 2 * (↑src).length ≤ Aeneas.Std.Usize.max) (order : MerkleFrontier.Sorted (ReaderMerkle.nodes ↑src))
+  (budget : ReaderMerkle.Budget c (MerkleFrontier.scan (ReaderMerkle.nodes ↑src))) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_level t src) fun out =>
+    ReaderMerkle.ParentExit t c (ReaderMerkle.nodes ↑src) out
+Compact.Portable.ReaderMerkle.digest_accounting (xs : List MerkleFrontier.Node) :
+  ReaderMerkle.needed (MerkleFrontier.scan xs) + 32 * xs.length = 64 * (MerkleFrontier.scan xs).length
+Compact.Portable.ReaderMerkle.budget_max (src : Aeneas.Std.Slice ReaderMerkle.Entry) :
+  ReaderMerkle.needed (MerkleFrontier.scan (ReaderMerkle.nodes ↑src)) ≤ 32 * (↑src).length
+Compact.Portable.ReaderMerkle.supported_parents (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) (bound : ReaderTranscript.Bounded t) (src : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (cap : (↑src).length ≤ 226) (order : MerkleFrontier.Sorted (ReaderMerkle.nodes ↑src))
+  (budget : ReaderMerkle.Budget c (MerkleFrontier.scan (ReaderMerkle.nodes ↑src))) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_level t src) fun out =>
+    ReaderMerkle.ParentExit t c (ReaderMerkle.nodes ↑src) out
+'Compact.Portable.ReaderMerkle.level_scan' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderMerkle.level_single_slice' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderMerkle.supported_parents' depends on axioms: [propext, Classical.choice, Quot.sound]
+structure Compact.Portable.ReaderMerkle.Kept (t u : ReaderNonce.T) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.ReaderMerkle.Kept.limit : ReaderTranscript.Bounded u
+  Compact.Portable.ReaderMerkle.Kept.accounted : ↑u.path_bytes + (RustPilot.bytes u.proof).length =
+      ↑t.path_bytes + (RustPilot.bytes t.proof).length
+  Compact.Portable.ReaderMerkle.Kept.sponge : u.sponge = t.sponge
+  Compact.Portable.ReaderMerkle.Kept.log : u.read = t.read
+  Compact.Portable.ReaderMerkle.Kept.mode : u.checked = t.checked
+constructor:
+  Compact.Portable.ReaderMerkle.Kept.mk {t u : ReaderNonce.T} (limit : ReaderTranscript.Bounded u)
+    (accounted : ↑u.path_bytes + (RustPilot.bytes u.proof).length = ↑t.path_bytes + (RustPilot.bytes t.proof).length)
+    (sponge : u.sponge = t.sponge) (log : u.read = t.read) (mode : u.checked = t.checked) : ReaderMerkle.Kept t u
+def Compact.Portable.ReaderMerkle.Pulled : ReaderNonce.T →
+  List MerkleFrontier.Node →
+    Option (List MerkleFrontier.Branch × FlatSpec.Bytes) → ReaderTranscript.Reply (List MerkleFrontier.Node) → Prop :=
+fun t acc result out =>
+  ReaderMerkle.Kept t out.2 ∧
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err e => e = RustNonce.TranscriptVerifierError.ProofExhausted ∧ result = none
+    | Aeneas.Std.core.result.Result.Ok table =>
+      ∃ ps, result = some (ps, RustPilot.bytes out.2.proof) ∧ table = acc ++ List.flatMap MerkleFrontier.entries ps
+Compact.Portable.ReaderMerkle.level_pull (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+  (src : Aeneas.Std.Slice ReaderMerkle.Entry) (room : 2 * (↑src).length ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_level t src) fun out =>
+    ReaderMerkle.Pulled t []
+      (StateT.run (ReaderMerkle.pull (MerkleFrontier.scan (ReaderMerkle.nodes ↑src))) (RustPilot.bytes t.proof))
+      (ReaderMerkle.output out)
+'Compact.Portable.ReaderMerkle.level_pull' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Portable.ReadStore.capture_level (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+  (src : Aeneas.Std.Slice ReaderMerkle.Entry) (room : 2 * (↑src).length ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_level t src) fun out =>
+    ReaderMerkle.Pulled t []
+      (StateT.run (List.mapM (MerkleFrontier.fill (ReadStore.back 32)) (MerkleFrontier.scan (ReaderMerkle.nodes ↑src)))
+        (RustPilot.bytes t.proof))
+      (ReaderMerkle.output out)
+'Compact.Portable.ReadStore.capture_level' depends on axioms: [propext, Classical.choice, Quot.sound]
+def RustNonce.transcript.Transcript.samples : RustNonce.transcript.Transcript →
+  Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.alloc.vec.Vec RustNonce.field.E × RustNonce.transcript.Transcript) :=
+fun self count =>
+  have values := Aeneas.Std.alloc.vec.Vec.with_capacity RustNonce.field.E count;
+  do
+  let (s, s1, i, r, b, values1) ← self.samples_loop values count
+  Aeneas.Std.Result.ok (values1, { proof := s, sponge := s1, path_bytes := i, read := r, checked := b })
+@[irreducible] def RustNonce.transcript.Transcript.samples_loop : RustNonce.transcript.Transcript →
+  Aeneas.Std.alloc.vec.Vec RustNonce.field.E →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Result
+        (Aeneas.Std.Slice Aeneas.Std.U8 ×
+          RustNonce.transcript.Sponge ×
+            Aeneas.Std.Usize × RustNonce.transcript.Read × Bool × Aeneas.Std.alloc.vec.Vec RustNonce.field.E) :=
+Order.fix
+  (fun f self values remaining =>
+    if (remaining != 0#usize) = true then do
+      let (e, self1) ← self.sample
+      let values1 ← values.push e
+      let remaining1 ← remaining - 1#usize
+      f self1 values1 remaining1
+    else Aeneas.Std.Result.ok (self.proof, self.sponge, self.path_bytes, self.read, self.checked, values))
+  RustNonce.transcript.Transcript.samples_loop._proof_1
+def Compact.Portable.ReaderTranscript.sampleCalls : ℕ →
+  ReaderNonce.T → List ReaderNonce.E → Aeneas.Std.Result (List ReaderNonce.E × ReaderNonce.T) :=
+fun x x_1 x_2 =>
+  Nat.brecOn (motive := fun x =>
+    ReaderNonce.T → List ReaderNonce.E → Aeneas.Std.Result (List ReaderNonce.E × ReaderNonce.T)) x
+    ReaderTranscript.sampleCalls._f x_1 x_2
+def Compact.Portable.ReaderTranscript.sampleList : Aeneas.Std.Result
+    (Aeneas.Std.alloc.vec.Vec ReaderNonce.E × ReaderNonce.T) →
+  Aeneas.Std.Result (List ReaderNonce.E × ReaderNonce.T) :=
+fun r => do
+  let (v, t) ← r
+  Aeneas.Std.Result.ok (↑v, t)
+structure Compact.Portable.ReaderTranscript.SampleFrame (t u : ReaderNonce.T) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.ReaderTranscript.SampleFrame.proof : u.proof = t.proof
+  Compact.Portable.ReaderTranscript.SampleFrame.read : u.read = t.read
+  Compact.Portable.ReaderTranscript.SampleFrame.paths : u.path_bytes = t.path_bytes
+  Compact.Portable.ReaderTranscript.SampleFrame.mode : u.checked = t.checked
+constructor:
+  Compact.Portable.ReaderTranscript.SampleFrame.mk {t u : ReaderNonce.T} (proof : u.proof = t.proof)
+    (read : u.read = t.read) (paths : u.path_bytes = t.path_bytes) (mode : u.checked = t.checked) :
+    ReaderTranscript.SampleFrame t u
+structure Compact.Portable.ReaderTranscript.Samples (n : ℕ) (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (xs : List ReaderNonce.E) (u : ReaderNonce.T) : Prop
+number of parameters: 5
+fields:
+  Compact.Portable.ReaderTranscript.Samples.length : xs.length = n
+  Compact.Portable.ReaderTranscript.Samples.kept : ReaderTranscript.SampleFrame t u
+  Compact.Portable.ReaderTranscript.Samples.window : ReaderNonce.Window u (TapeOod.draws n c)
+  Compact.Portable.ReaderTranscript.Samples.events : (TapeOod.draws n c).events =
+      List.map (fun x => FlatProtocol.Event.challenge (ReaderNonce.scalar x)) xs.reverse ++ c.events
+  Compact.Portable.ReaderTranscript.Samples.positive : n ≠ 0 →
+      u.sponge.ground = none ∧ ∀ (e : RustNonce.field.E), t.sponge.ground = some e → xs.head? = some e
+constructor:
+  Compact.Portable.ReaderTranscript.Samples.mk {n : ℕ} {t : ReaderNonce.T} {c : FlatProtocol.Cursor}
+    {xs : List ReaderNonce.E} {u : ReaderNonce.T} (length : xs.length = n) (kept : ReaderTranscript.SampleFrame t u)
+    (window : ReaderNonce.Window u (TapeOod.draws n c))
+    (events :
+      (TapeOod.draws n c).events =
+        List.map (fun x => FlatProtocol.Event.challenge (ReaderNonce.scalar x)) xs.reverse ++ c.events)
+    (positive :
+      n ≠ 0 → u.sponge.ground = none ∧ ∀ (e : RustNonce.field.E), t.sponge.ground = some e → xs.head? = some e) :
+    ReaderTranscript.Samples n t c xs u
+Compact.Portable.ReaderTranscript.samples_repeat (t : ReaderNonce.T) (n : Aeneas.Std.Usize) :
+  ReaderTranscript.sampleList (RustNonce.transcript.Transcript.samples t n) = ReaderTranscript.sampleCalls (↑n) t []
+Compact.Portable.ReaderTranscript.samples_zero (t : ReaderNonce.T) :
+  RustNonce.transcript.Transcript.samples t 0#usize =
+    Aeneas.Std.Result.ok (Aeneas.Std.alloc.vec.Vec.new ReaderNonce.E, t)
+Compact.Portable.ReaderTranscript.samples_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (w : ReaderNonce.Window t c) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.samples t n) fun out =>
+    ReaderTranscript.Samples (↑n) t c (↑out.1) out.2 ∧
+      StateT.run (FlatProtocol.draw ↑n) c = some ((), TapeOod.draws (↑n) c)
+'Compact.Portable.ReaderTranscript.samples_repeat' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.samples_zero' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderTranscript.samples_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Concrete front reads with the native state"
+structure Compact.Portable.FrontReader.State (t : ReaderNonce.T) (c : FlatProtocol.Cursor) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.FrontReader.State.window : ReaderNonce.Window t c
+  Compact.Portable.FrontReader.State.count : ReaderTranscript.Bounded t
+  Compact.Portable.FrontReader.State.reserve : ReadStore.Reserve t
+  Compact.Portable.FrontReader.State.tracks : ReadStore.Tracks t c
+constructor:
+  Compact.Portable.FrontReader.State.mk {t : ReaderNonce.T} {c : FlatProtocol.Cursor} (window : ReaderNonce.Window t c)
+    (count : ReaderTranscript.Bounded t) (reserve : ReadStore.Reserve t) (tracks : ReadStore.Tracks t c) :
+    FrontReader.State t c
+structure Compact.Portable.FrontReader.Kept (t u : ReaderNonce.T) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.FrontReader.Kept.openings : u.read.openings = t.read.openings
+  Compact.Portable.FrontReader.Kept.counter : u.path_bytes = t.path_bytes
+  Compact.Portable.FrontReader.Kept.mode : u.checked = t.checked
+constructor:
+  Compact.Portable.FrontReader.Kept.mk {t u : ReaderNonce.T} (openings : u.read.openings = t.read.openings)
+    (counter : u.path_bytes = t.path_bytes) (mode : u.checked = t.checked) : FrontReader.Kept t u
+Compact.Portable.FrontReader.start (g : FlatProtocol.Shape) (p : Aeneas.Std.Slice Aeneas.Std.U8) (iv seed : Root)
+  (mode : Bool) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.new p iv seed mode) fun t =>
+    FrontReader.State t (ReaderTranscript.initial g iv seed p) ∧
+      TapeSchedule.Ready (FlatProtocol.frontBytes g) (ReaderTranscript.initial g iv seed p) ∧
+        ↑t.read.openings = [] ∧ t.path_bytes = 0#usize ∧ t.checked = mode
+Compact.Portable.FrontReader.sample (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (s : FrontReader.State t c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.sample t) fun out =>
+    StateT.run FlatProtocol.challenge c = some (ReaderNonce.scalar out.1, TapeOod.advance c) ∧
+      FrontReader.State out.2 (TapeOod.advance c) ∧ FrontReader.Kept t out.2
+Compact.Portable.FrontReader.root (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (s : FrontReader.State t c)
+  (q : TapeSchedule.Ready 32 c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_digest t) fun out =>
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err e =>
+      e = RustNonce.TranscriptVerifierError.ProofExhausted ∧ out.2 = t ∧ List.length c.front < 32
+    | Aeneas.Std.core.result.Result.Ok d =>
+      32 ≤ List.length c.front ∧
+        RustPilot.bytes (Aeneas.Std.Array.to_slice d) = List.take 32 c.front ∧
+          FrontReader.State out.2 (TapeOod.rootState c) ∧ FrontReader.Kept t out.2
+Compact.Portable.FrontReader.value (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (s : FrontReader.State t c)
+  (q : TapeSchedule.Ready 24 c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_scalar t) fun out =>
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err e =>
+      e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+        List.length c.front < 24 ∧
+          ReaderTranscript.Logged t out.2 [] ∧
+            RustPilot.bytes out.2.proof = List.drop (8 * (List.length c.front / 8)) c.front
+    | Aeneas.Std.core.result.Result.Ok x =>
+      24 ≤ List.length c.front ∧
+        ReaderNonce.scalar x = FlatProtocol.low 24 (List.take 24 c.front) ∧
+          FrontReader.State out.2 (TapeOod.valueState c) ∧ FrontReader.Kept t out.2
+'Compact.Portable.FrontReader.start' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.FrontReader.sample' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.FrontReader.root' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.FrontReader.value' depends on axioms: [propext, Classical.choice, Quot.sound]
+"The complete commitment opening with the native transcript methods"
+def Compact.Portable.FrontReader.openingReader : RustRoster.OodReader ReaderNonce.T RustNonce.TranscriptVerifierError :=
+{ root := RustNonce.transcript.Transcript.next_digest,
+  draw := fun t => do
+    let (_, u) ← RustNonce.transcript.Transcript.sample t
+    Aeneas.Std.Result.ok u,
+  value := fun t => do
+    let (r, u) ← RustNonce.transcript.Transcript.next_scalar t
+    match r with
+      | Aeneas.Std.core.result.Result.Err e => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, u)
+      | Aeneas.Std.core.result.Result.Ok a => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), u) }
+Compact.Portable.FrontReader.draw_loop (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (s : FrontReader.State t c)
+  (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.read_ood_loop FrontReader.openingReader t n) fun u =>
+    FrontReader.State u (TapeOod.draws (↑n) c) ∧ FrontReader.Kept t u
+def Compact.Portable.FrontReader.Exit : ReaderNonce.T → FlatProtocol.Cursor → ℕ → ReaderTranscript.Reply Root → Prop :=
+fun t c n out =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err e =>
+    e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+      List.length c.front < 56 ∧
+        (List.length c.front < 32 ∧ out.2 = t ∨
+          32 ≤ List.length c.front ∧
+            ∃ v,
+              FrontReader.State v (FrontReader.mid n c) ∧
+                FrontReader.Kept t v ∧
+                  ReaderTranscript.Logged v out.2 [] ∧
+                    RustPilot.bytes out.2.proof =
+                      List.drop (8 * (List.length (FrontReader.mid n c).front / 8)) (FrontReader.mid n c).front)
+  | Aeneas.Std.core.result.Result.Ok digest =>
+    56 ≤ List.length c.front ∧
+      RustPilot.bytes (Aeneas.Std.Array.to_slice digest) = List.take 32 c.front ∧
+        FrontReader.State out.2 (TapeOod.valueState (FrontReader.mid n c)) ∧ FrontReader.Kept t out.2
+Compact.Portable.FrontReader.read (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (s : FrontReader.State t c)
+  (q : TapeSchedule.Ready 56 c) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.read_ood FrontReader.openingReader t n) fun out => FrontReader.Exit t c (↑n) out
+Compact.Portable.FrontReader.Exit.exact {t : ReaderNonce.T} {c : FlatProtocol.Cursor} {n : ℕ}
+  {out : ReaderTranscript.Reply Root} (ok : FrontReader.Exit t c n out) :
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err a => StateT.run (TapeOod.opening n) c = none
+  | Aeneas.Std.core.result.Result.Ok d =>
+    ∃ z,
+      StateT.run (TapeOod.opening n) c = some (RustPilot.bytes (Aeneas.Std.Array.to_slice d), z) ∧
+        FrontReader.State out.2 z ∧ FrontReader.Kept t out.2
+def Compact.Portable.FrontReader.first : Root →
+  Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Usize → Bool → Aeneas.Std.Result (ReaderTranscript.Reply Root) :=
+fun iv seed p n mode => do
+  let t ← RustNonce.transcript.Transcript.new p iv seed mode
+  RustRoster.read_ood FrontReader.openingReader t n
+Compact.Portable.FrontReader.first_exact (g : FlatProtocol.Shape) (iv seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8)
+  (n : Aeneas.Std.Usize) (mode : Bool) :
+  Aeneas.Std.WP.spec (FrontReader.first iv seed p n mode) fun out =>
+    have c := ReaderTranscript.initial g iv seed p;
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err e =>
+      e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+        (RustPilot.bytes p).length < 56 ∧ StateT.run (TapeOod.opening ↑n) c = none
+    | Aeneas.Std.core.result.Result.Ok d =>
+      56 ≤ (RustPilot.bytes p).length ∧
+        ∃ z,
+          StateT.run (TapeOod.opening ↑n) c = some (RustPilot.bytes (Aeneas.Std.Array.to_slice d), z) ∧
+            FrontReader.State out.2 z ∧ ↑out.2.read.openings = [] ∧ out.2.path_bytes = 0#usize ∧ out.2.checked = mode
+'Compact.Portable.FrontReader.read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.FrontReader.Exit.exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.FrontReader.first_exact' depends on axioms: [propext, Classical.choice, Quot.sound]

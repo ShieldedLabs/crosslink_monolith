@@ -20,10 +20,9 @@ export LEAN_NUM_THREADS=5 RUST_MIN_STACK=8388608 LAKE_ARTIFACT_CACHE=false
 export LAKE_CACHE_DIR="$work/cache"
 ulimit -c 0
 # The native table and transcript projections require the checked patch set.
-# Keep a pre-existing checkout untouched. Both extractors pin complete files.
-if [[ ! -d "$here/../../../engine/upstream/.git" ]]; then
-    bash "$here/../../../engine/setup.sh"
-fi
+# An older local checkout can still lack the projected loops. Setup only
+# applies the missing pinned patches and refuses a mismatched base.
+bash "$here/../../../engine/setup.sh"
 python3 "$here/translate.py" "$work/extraction"
 python3 "$here/controllers.py" "$work/controllers"
 python3 "$here/whir_config.py" "$work/whir"
