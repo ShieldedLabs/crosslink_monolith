@@ -213,6 +213,48 @@ impl Default for TransportLimits {
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
+/// A connection keeps its slot at least this long: time for a finalizer to prove its key with a
+/// hello, so newcomers cannot push it out first.
+const EVICTION_GRACE: Duration = Duration::from_secs(20);
+
+/// The /16 of an IPv4 address or the /32 of an IPv6 one: a crude stand-in for who runs the
+/// address. Many addresses inside one prefix are cheap, and addresses across many are not.
+pub fn address_prefix(ip: std::net::Ipv6Addr) -> u128 {
+    u128::from(ip) >> if ip.to_ipv4_mapped().is_some() { 16 } else { 96 }
+}
+
+/// The [`address_prefix`] whose peers share a limit on connection slots. `None` for loopback,
+/// private and link-local addresses, which nobody can hold from across the internet.
+pub fn address_group(ip: std::net::Ipv6Addr) -> Option<u128> {
+    let local = match ip.to_ipv4_mapped() {
+        Some(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        None => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    (!local).then(|| address_prefix(ip))
+}
+
+/// How many of `slots` the unprotected peers of one address group may hold.
+fn group_share(slots: usize) -> usize {
+    slots.div_ceil(8)
+}
+
+/// How many of `slots` are kept for finalizers over other peers. The rest stay open to everyone,
+/// so a hostile roster cannot cut a node off from the PoW network.
+fn finalizer_share(slots: usize) -> usize {
+    slots.div_ceil(2)
+}
+
+/// What a peer is to finality, in the order we give up connections: `Other` first.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PeerTier {
+    #[default]
+    Other,
+    /// Proved the key of a finalizer on the next roster.
+    NextRoster,
+    /// Proved the key of a finalizer on the current roster.
+    CurrentRoster,
+}
+
 /// A token bucket over message bytes, counted in byte-nanoseconds so refills are exact. It holds
 /// at most a quarter second of the rate, more than either loop's idle tick, so bulk held for the
 /// next service loses no throughput.
@@ -320,8 +362,12 @@ pub struct TransportStats {
     pub redials_skipped: u64,
     /// Dials of keys outside `SharedTransport::dial_only`, dropped.
     pub dials_not_allowed: u64,
-    /// Connections a peer opened past `max_inbound_connections`, closed at once.
+    /// Connections a peer opened that no slot could be found for, closed at once.
     pub inbound_refused: u64,
+    /// Connections closed to make room for another.
+    pub evicted: u64,
+    /// Dials not made because their address group already holds its share of outbound slots.
+    pub dials_past_group_share: u64,
 }
 
 #[derive(Default)]
@@ -348,6 +394,8 @@ struct PeerState {
     closing: bool,
     /// Opened by the peer, not dialled by us; counted against `max_inbound_connections`.
     inbound: bool,
+    /// Proved on this session. A new session starts as `Other`.
+    tier: PeerTier,
     /// STP is replacing this association; retain its admission/close intent, not its sends.
     /// Hidden until Connected or ConnectFailed; requests coalesce locally while STP owns progress.
     reconnecting: bool,
@@ -406,6 +454,11 @@ pub struct NetworkThreadHandle {
     limits: TransportLimits,
     peers: HashMap<ConnectionKey, PeerState>,
     connecting: HashMap<ConnectionKey, Instant>,
+    /// Peers the operator configured: outside the group shares, and never evicted.
+    configured: HashSet<ConnectionKey>,
+    /// Where finalizers last proved their keys. Dials to them have their own share of the
+    /// outbound slots.
+    finalizer_addresses: HashMap<ConnectionKey, PeerTier>,
     /// Connects not yet accepted by STP's control ring; each is also in `connecting`.
     pending_connects: VecDeque<STPAddress>,
     stats: TransportStats,
@@ -662,6 +715,11 @@ impl SharedTransport {
         lock(&self.0).dial_only = Some(keys);
     }
 
+    /// Exempt the operator's own `keys` from the address group shares and from eviction.
+    pub fn set_configured_peers(&self, keys: HashSet<ConnectionKey>) {
+        lock(&self.0).handle.configured = keys;
+    }
+
     /// Attach `consumer`. Attaching it again replaces the earlier handle, which from then on
     /// services nothing: a restarted tenderlink takes over from the one it replaces.
     pub fn attach(&self, consumer: Consumer) -> ConsumerHandle {
@@ -689,6 +747,9 @@ impl Drop for ConsumerHandle {
         let state = &mut hub.consumers[self.consumer as usize];
         if state.generation == self.generation {
             *state = ConsumerState { generation: state.generation, ..Default::default() };
+            if self.consumer == Consumer::Bft {
+                hub.handle.set_finalizers(&[], HashMap::new());
+            }
         }
     }
 }
@@ -718,6 +779,19 @@ impl ConsumerHandle {
         times.wait_max = times.wait_max.max(got - asked);
         times.hold_max = times.hold_max.max(got.elapsed());
         Some(pull)
+    }
+
+    /// Replace what the transport knows of finalizers: the sessions that proved a finalizer's key,
+    /// at most one for each key, and the addresses finalizers last proved theirs from.
+    pub fn set_finalizers(
+        &self,
+        proved: &[(ConnectionKey, [u8; 64], PeerTier)],
+        addresses: HashMap<ConnectionKey, PeerTier>,
+    ) {
+        let mut hub = lock(&self.hub);
+        if hub.consumers[self.consumer as usize].generation == self.generation {
+            hub.handle.set_finalizers(proved, addresses);
+        }
     }
 
     /// Each consumer's longest lock wait and hold in `service` since the last call, indexed by
@@ -967,6 +1041,8 @@ impl NetworkThreadHandle {
             limits,
             peers: HashMap::new(),
             connecting: HashMap::new(),
+            configured: HashSet::new(),
+            finalizer_addresses: HashMap::new(),
             pending_connects: VecDeque::new(),
             stats: TransportStats::default(),
             flush_cursor: 0,
@@ -1173,21 +1249,19 @@ impl NetworkThreadHandle {
                 // admission and inbound slot, even though STP now initiates the handshake.
                 let inbound = self.connecting.remove(&peer).is_none();
                 self.pending_connects.retain(|a| a.connection_key() != peer);
-                if inbound && !self.peers.contains_key(&peer) {
-                    let held = self.peers.values().filter(|s| s.inbound && !s.closing).count();
-                    if held >= self.limits.max_inbound_connections {
-                        self.stats.inbound_refused += 1;
-                        self.peers.insert(peer, PeerState {
-                            address,
-                            handshake_hash,
-                            connected_at: now,
-                            outboxes: Default::default(),
-                            closing: true,
-                            inbound,
-                            reconnecting: false,
-                        });
-                        return;
-                    }
+                if !self.peers.contains_key(&peer) && !self.make_room(peer, inbound, now) {
+                    self.stats.inbound_refused += u64::from(inbound);
+                    self.peers.insert(peer, PeerState {
+                        address,
+                        handshake_hash,
+                        connected_at: now,
+                        outboxes: Default::default(),
+                        closing: true,
+                        inbound,
+                        tier: PeerTier::Other,
+                        reconnecting: false,
+                    });
+                    return;
                 }
                 let state = self.peers.entry(peer).or_insert_with(|| PeerState {
                     address: address.clone(),
@@ -1196,6 +1270,7 @@ impl NetworkThreadHandle {
                     outboxes: Default::default(),
                     closing: false,
                     inbound,
+                    tier: PeerTier::Other,
                     reconnecting: false,
                 });
                 if state.handshake_hash != handshake_hash || state.reconnecting {
@@ -1203,6 +1278,7 @@ impl NetworkThreadHandle {
                     state.address = address;
                     state.handshake_hash = handshake_hash;
                     state.connected_at = now;
+                    state.tier = PeerTier::Other;
                     state.outboxes.iter_mut().for_each(Outbox::clear);
                     state.reconnecting = false;
                 }
@@ -1242,6 +1318,108 @@ impl NetworkThreadHandle {
         if let Some(trace) = &self.seed_trace {
             trace.session(&self.peers, |s| s.is_connected().then_some(&s.address));
         }
+    }
+
+    fn set_finalizers(
+        &mut self,
+        proved: &[(ConnectionKey, [u8; 64], PeerTier)],
+        addresses: HashMap<ConnectionKey, PeerTier>,
+    ) {
+        // Consumers cannot see a reconnecting session, so its absence from `proved` says nothing.
+        for state in self.peers.values_mut().filter(|s| !s.reconnecting) {
+            state.tier = PeerTier::Other;
+        }
+        for (peer, session, tier) in proved {
+            if let Some(state) = self.peers.get_mut(peer).filter(|s| s.handshake_hash == *session) {
+                state.tier = state.tier.max(*tier);
+            }
+        }
+        self.finalizer_addresses = addresses;
+    }
+
+    /// The sessions in one direction that keep their slots whoever else wants them: the operator's
+    /// peers, and finalizers up to their share, the current roster before the next and the
+    /// longest connected first.
+    fn protected(&self, inbound: bool) -> HashSet<ConnectionKey> {
+        let slots = if inbound { self.limits.max_inbound_connections } else { self.limits.max_outbound_connections };
+        let live = || self.peers.iter().filter(|(_, s)| s.inbound == inbound && !s.closing);
+        let mut finalizers: Vec<_> = live()
+            .filter(|(_, s)| s.tier > PeerTier::Other)
+            .map(|(key, s)| (std::cmp::Reverse(s.tier), s.connected_at, *key))
+            .collect();
+        finalizers.sort_unstable();
+        finalizers.truncate(finalizer_share(slots));
+        finalizers
+            .into_iter()
+            .map(|(_, _, key)| key)
+            .chain(live().map(|(key, _)| *key).filter(|key| self.configured.contains(key)))
+            .collect()
+    }
+
+    /// Whether `peer`'s fresh session may stay, closing another session if one has to go for it.
+    ///
+    /// The one to go is the newest in the address group with the most sessions, as in Bitcoin's
+    /// inbound eviction: an attacker displaces its own connections before those of peers that
+    /// were here first, and gets further only with more address groups. If every session in that
+    /// group is within the grace, `peer` is refused: taking one from a smaller group instead
+    /// would let a fast enough flood displace everyone.
+    fn make_room(&mut self, peer: ConnectionKey, inbound: bool, now: Instant) -> bool {
+        let slots = if inbound { self.limits.max_inbound_connections } else { self.limits.max_outbound_connections };
+        let configured = self.configured.contains(&peer);
+        let tier = self.finalizer_addresses.get(&peer).copied().unwrap_or_default();
+        let protected = self.protected(inbound);
+
+        let mut held = 0;
+        let mut group_sizes: HashMap<u128, usize> = HashMap::new();
+        for (key, _) in self.peers.iter().filter(|(_, s)| s.inbound == inbound && !s.closing) {
+            held += 1;
+            if let Some(group) = address_group(key.ip).filter(|_| !protected.contains(key)) {
+                *group_sizes.entry(group).or_default() += 1;
+            }
+        }
+        // `initiate` keeps our own dials within the group share.
+        let full_group = address_group(peer.ip).filter(|group| {
+            inbound
+                && !configured
+                && tier == PeerTier::Other
+                && group_sizes.get(group).is_some_and(|n| *n >= group_share(slots))
+        });
+        if full_group.is_none() && held < slots {
+            return true;
+        }
+
+        let candidates: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(key, s)| {
+                s.inbound == inbound
+                    && !s.closing
+                    && !protected.contains(key)
+                    && full_group.is_none_or(|group| address_group(key.ip) == Some(group))
+                    // An inbound peer has yet to prove what it is. One we dialled is worth what
+                    // we know of its address.
+                    && (inbound || configured || s.tier < tier)
+            })
+            .map(|(key, s)| {
+                let group_size = address_group(key.ip).map_or(1, |group| group_sizes[&group]);
+                ((s.tier, std::cmp::Reverse(group_size)), *key, s)
+            })
+            .collect();
+        let first_to_go = candidates.iter().map(|(rank, ..)| *rank).min();
+        let victim = candidates
+            .iter()
+            .filter(|(rank, _, s)| {
+                Some(*rank) == first_to_go
+                    && s.is_connected()
+                    && now.saturating_duration_since(s.connected_at) >= EVICTION_GRACE
+            })
+            .max_by_key(|(_, key, s)| (s.connected_at, *key))
+            .map(|(_, key, _)| *key);
+        let Some(victim) = victim else { return false };
+        tracing::debug!(name: "network.evicted", peer = ?victim, for_peer = ?peer, inbound);
+        self.close_now(victim);
+        self.stats.evicted += 1;
+        true
     }
 
     fn close_unwanted(&mut self, wanted: &[(STPAddress, [u8; 64])], now: Instant) {
@@ -1287,12 +1465,37 @@ impl NetworkThreadHandle {
         if self.peers.contains_key(&peer) || self.connecting.contains_key(&peer) {
             return;
         }
-        let outbound = self.peers.values().filter(|state| !state.inbound && !state.closing).count();
-        if self.connecting.len() >= self.limits.max_pending_connects
-            || outbound.saturating_add(self.connecting.len()) >= self.limits.max_outbound_connections
-        {
+        if self.connecting.len() >= self.limits.max_pending_connects {
             self.stats.connects_skipped += 1;
             return;
+        }
+        // Dials to finalizers may go past the total: `make_room` settles it once one connects,
+        // so an address that no longer answers costs no other peer its slot.
+        let slots = self.limits.max_outbound_connections;
+        let to_finalizer = self.finalizer_addresses.contains_key(&peer);
+        let live = || self.peers.iter().filter(|(_, s)| !s.inbound && !s.closing);
+        let (held, allowed) = if to_finalizer {
+            (live().filter(|(_, s)| s.tier > PeerTier::Other).count(), finalizer_share(slots))
+        } else {
+            (live().count(), slots)
+        };
+        let pending = self.connecting.keys().filter(|key| self.finalizer_addresses.contains_key(key) == to_finalizer);
+        if held.saturating_add(pending.count()) >= allowed {
+            self.stats.connects_skipped += 1;
+            return;
+        }
+        if let Some(group) = address_group(peer.ip).filter(|_| !to_finalizer && !self.configured.contains(&peer)) {
+            let protected = self.protected(false);
+            let in_group = live()
+                .map(|(key, _)| key)
+                .chain(self.connecting.keys().filter(|key| !self.finalizer_addresses.contains_key(key)))
+                .filter(|key| address_group(key.ip) == Some(group) && !protected.contains(key) && !self.configured.contains(key))
+                .count();
+            if in_group >= group_share(slots) {
+                self.stats.connects_skipped += 1;
+                self.stats.dials_past_group_share += 1;
+                return;
+            }
         }
         self.connecting.insert(peer, now);
         self.pending_connects.push_back(address);
@@ -1436,6 +1639,9 @@ pub mod simulation;
 
 #[cfg(test)]
 mod trace_contract;
+
+#[cfg(test)]
+mod eclipse_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2086,6 +2292,7 @@ mod tests {
                     outboxes: Default::default(),
                     closing: false,
                     inbound: false,
+                    tier: PeerTier::Other,
                     reconnecting: false,
                 },
             );
