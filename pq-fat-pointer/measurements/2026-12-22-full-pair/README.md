@@ -4,9 +4,19 @@ We measured [the experimental full parent](../../verification/recursion/full/REA
 
 | Device | Trials | Proving | Prover wall | Verification | Verifier wall | Prover peak RSS | Verifier peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intel Core i7-13700HX laptop | 10 | 2.365 s | 2.509 s | 320.9 ms | 327.2 ms | 3.49 GiB | 193.1 MiB |
 | Apple M4 Pro (CircleCI) | 8 | 0.904 s | 0.944 s | 143.8 ms | 149.5 ms | 3.52 GiB | 198.5 MiB |
 
 Each figure is a median over all trials for that build. We started separate processes for proving and verification. The wall clock includes startup, file access and exit. Verification ran separately after the prover exited. The measurements cover the two fixed inputs. They establish neither a worst-case bound nor end-to-end security.
+
+## Intel Core i7-13700HX
+
+The integrated revision [14d53c07](https://github.com/ShieldedLabs/crosslink_monolith/tree/14d53c071952c50c9a03c351a04b77b5f3757817/pq-fat-pointer) has the same full circuit source tree as the M4 build. This session used Linux 6.18.64 under KVM with 16 virtual CPUs, Rust 1.99.1 and the native CPU target. Both binaries used the [full check build](../../verification/recursion/full/check.sh) release flags, with LTO disabled and eight code generation units. The process limit was 8 GiB of address space, with twelve threads, memory tier 0, CPU proving and `_RJEM_MALLOC_CONF=retain:false,narenas:4`. No project compilation or Lean replay ran during this session.
+
+Ten pairs alternated reference-first and candidate-first. The candidate won eight pairs, with a median per-pair reduction of 11.05%. All ten candidate processes completed proving in under five seconds. Every proof matched the pinned digest. The reference verifier accepted each candidate, and the candidate verifier also checked each in a separate process. Each rejected the reversed order. See [Intel medians](intel.csv).
+
+* Candidate executable SHA-256 `3f14035c1a7669243719e79acc0cf63b1ceedd24fc9d45b5033e6e316fde46ec`.
+* Reference executable SHA-256 `8d18d339efd9b9eeceb912610432be61ed39c8dc066812ee0dfa7465171930f4`.
 
 ## Apple M4 Pro
 
@@ -22,7 +32,7 @@ Each parent had the exact [pinned digest](../../verification/recursion/full/pare
 
 ## Reproduction
 
-Build the reference and candidate in separate clean checkouts using `bash setup.sh` and `cargo build --locked --release --example full_pair` under `pq-fat-pointer/engine`. Use the [v5 native fixture generator](../../verification/compact/v5/cases/native.sh) to prepare the input directory. The [benchmark](../../verification/recursion/full/bench.py) accepts an optional reference executable for a two-build comparison.
+Build the reference and candidate in separate clean checkouts using `bash setup.sh` and `cargo build --locked --release --example full_pair` under `pq-fat-pointer/engine`. Use the [v5 native fixture generator](../../verification/compact/v5/cases/native.sh) to prepare the input directory. For the Intel build, export `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8` before calling Cargo and use `--runs 10 --threads 12` in the command below. The [benchmark](../../verification/recursion/full/bench.py) accepts an optional reference executable for a two-build comparison.
 
 ```bash
 python3 -B verification/recursion/full/bench.py /absolute/candidate/full_pair \
