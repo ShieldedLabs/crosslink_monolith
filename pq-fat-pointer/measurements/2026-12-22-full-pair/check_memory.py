@@ -3,6 +3,7 @@
 import csv
 from pathlib import Path
 import re
+from decimal import Decimal
 from math import isfinite
 from statistics import median
 
@@ -105,6 +106,47 @@ def check(stem):
     print(f"{stem} checked {len(tags)} comparisons and {len(actual)} observations")
 
 
+def published_medians():
+    """Rebuild both published rows using every timed profile pair."""
+    selected = [v for v in csv_rows("memory-candidates", "-runs")
+                if v["build"] == "candidate"
+                and v["change"] in {"Both with profile builds", "Confirmation profile builds"}]
+    require(len(selected) == 48, "expected both profile windows")
+    times = [k + "_s" for k in ("witness", "commit", "hash", "arithmetic", "linear", "opening")]
+    totals = ["prove_s", "prove_wall_s", "verify_s", "verify_wall_s",
+              "prove_peak_kib", "verify_peak_kib"]
+
+    def fmt(m):
+        return format(m.normalize(), "f")
+
+    def middle(key):
+        # The wall clock is sampled in nanoseconds. Drop float serialization noise.
+        if key.endswith("_wall_s"):
+            return median(Decimal(r[key]).quantize(Decimal("1e-9")) for r in selected)
+        return median(Decimal(row[key]) for row in selected)
+
+    remaining = [Decimal(x["prove_s"]) - sum(Decimal(x[t]) for t in times) for x in selected]
+    require(min(remaining) > 0, "nonpositive untimed work")
+    line = ["Intel Core i7-13700HX", str(len(selected))]
+    line += [fmt(middle(k)) for k in totals] + [selected[0]["proof_bytes"], selected[0]["public_bytes"]]
+    stages = [line[0] + " laptop", line[1]]
+    stages += [fmt(middle(k) * 1000) for k in times] + [fmt(median(remaining) * 1000)]
+    return {
+        "intel-split.csv": [["hardware", "runs"] + ["median_" + k for k in totals]
+                            + ["parent_bytes", "public_bytes"], line],
+        "intel-split-stages.csv": [["device", "runs"] + [k[:-2] + "_median_ms" for k in times]
+                                   + ["other_median_ms"], stages],
+    }
+
+
+def check_publication():
+    for name, expected in published_medians().items():
+        with (HERE / name).open(newline="") as f:
+            require(list(csv.reader(f)) == expected, f"published medians differ in {name}")
+    print("Checked both Intel full-parent summaries over all 48 profile runs")
+
+
 if __name__ == "__main__":
     for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates"]:
         check("memory-" + experiment)
+    check_publication()
