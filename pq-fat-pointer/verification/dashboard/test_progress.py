@@ -114,6 +114,7 @@ class DesignRecord(unittest.TestCase):
         self.assertEqual((current["cases"], current["accepted"]), (42, 1))
         printed = (progress.V / "compact/v5/declarations.txt").read_text().splitlines()
         for key, declaration in {"digest": "Standard.hash_laws", "pair": "Pair.Public",
+                                 "seed": "Standard.statement_hash",
                                  "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
             line = int(current["anchors"][key].removeprefix("L"))
             self.assertIn(declaration, printed[line - 1])

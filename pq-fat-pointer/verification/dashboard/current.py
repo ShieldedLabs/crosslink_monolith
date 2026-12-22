@@ -72,7 +72,7 @@ def current(packets: dict) -> dict:
     counts = re.findall(r"^([\w.]+) checked (\d+) declarations$",
                         (ROOT / "compact/v5/declarations.txt").read_text(), re.M)
     required = {"FullPair", "FullParent", "RosterTree", "RustRoster", "StandardMix",
-                "StandardBlock", "StandardRoster"}
+                "StandardBlock", "StandardRoster", "StandardParts", "StandardChunk", "StandardTree"}
     if not required <= dict(counts).keys() or len(dict(counts)) != len(counts):
         raise ValueError("Check the v5 module list")
     printed = (ROOT / "compact/v5/declarations.txt").read_text().splitlines()
@@ -81,6 +81,7 @@ def current(packets: dict) -> dict:
                          "parent": "def Compact.Parent.profile ",
                          "roster": "structure Compact.Portable.Tree.HashLaws ",
                          "digest": "Compact.Portable.Standard.hash_laws ",
+                         "seed": "Compact.Portable.Standard.statement_hash ",
                          "contracts": "structure Compact.Portable.Laws "}.items():
         index, = [n for n, line in enumerate(printed, 1) if line.startswith(prefix)]
         anchors[name] = f"L{index}"
