@@ -1,3 +1,44 @@
+Native opening reads · 22 December 2026 UTC
+Base 8088a1f080b0077333147ef68dbd67723f49824f plus this checkpoint.
+Both v5 opening sites call the Rust controller for the commitment,
+challenge loop and evaluation. The translated controller agrees with
+the reference first opening and preserves reference replay or rejection
+for 1 through 1,024 signers. Interior calls assume matching cursor and
+sponge state and enough front bytes or no back region. The actual Rust
+adapter, sponge, complete schedule, grinding and algebra remain separate
+correspondence obligations.
+
+A Leap development audit matched the stock Lean 4.35.0 audit. Charon
+and Aeneas regenerated RustRoster. Stock Lean rebuilt 81 local modules
+with no Leap artifacts, checked the dependencies of 5,553 declarations
+and replayed WideAudit with leanchecker --fresh. All 864 transport cases
+and 21 opening cases agreed. These include 27, 21, 17, 13 and 9 draws for
+the full-size shape. Independent Lean, translated Rust with the Lean
+backend and native Rust agreed on all 42 compact decisions, with one
+accepted certificate.
+
+Five tape tests, ten compact integration tests, 46 full-parent tests and
+11 partial v3 comparisons passed. All three full parents matched the pinned
+bytes. Separate recipients accepted the ordered statements and rejected
+reversals. These results confer no human audit sign-off.
+
+SHA-256
+47fb8a92851aaa0de38e2b08c15f4a1827291378bb498e64f3c1208b4dd5d90e  engine/compact/src/lib.rs
+7bf3d949f8283b8097709df23c6569f694c00df227108bc6e14c72464487ea66  engine/src/flat/v5.rs
+7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1  engine/src/flat/v5/ood.rs
+2e5825e4236ddea5904983634f7d90fe6c1a3d0199088b9d01d767b66810128a  verification/recursion/upstream-active.sha256
+4972267e3057c4c29711a43e23bb4a7f4e7a7d27a877369bd9bb641673f9b041  verification/compact/v5/TapeOod.lean
+e0d12beb279cc4477ea08015bef7151bc095a53d6271d3f015ea3d71c7ad399b  verification/compact/v5/RustRoster.lean
+7088d2f30be10a6e2d9b5091fc991b73c3a59f5800ccbea0a06291b3746d44a6  check/audit.log
+4d9e1cc5572c46e73e87524ddf02acee3611d7f484d85619f8b9441e965e0332  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+4ceb1a3f98b345ec8efeba69298c84517ca1e26d53b37710bbf7fd9edd60ab7a  check/extraction/evidence.json
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/lean.bin
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  native/ood.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+
 Native digest reads · 22 December 2026 UTC
 Base 25b3f333fbbee288562d4574659ba1ec5c8389ce plus this checkpoint.
 The native commitment and path readers use the translated 32-byte

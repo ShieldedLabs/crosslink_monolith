@@ -55,7 +55,7 @@ RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
-RustRoster checked 301 declarations
+RustRoster checked 324 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -73,6 +73,7 @@ StandardRoster checked 47 declarations
 StandardTree checked 68 declarations
 TapeCursor checked 102 declarations
 TapeDigest checked 43 declarations
+TapeOod checked 177 declarations
 TapeScalar checked 51 declarations
 Unrank checked 59 declarations
 WideChecks checked 11 declarations
@@ -687,3 +688,121 @@ Compact.Portable.TapeDigest.read_sibling (p : Aeneas.Std.Slice Aeneas.Std.U8) (c
 'Compact.Portable.TapeDigest.ordered_slots' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeDigest.read_root' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeDigest.read_sibling' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated commitment, challenge loop and out-of-domain value"
+def Compact.Portable.TapeOod.opening : ℕ → FlatProtocol.Walk FlatSpec.Bytes :=
+fun n => do
+  let d ← FlatProtocol.readRoot
+  FlatProtocol.draw n
+  FlatProtocol.readScalars 1
+  pure d
+structure Compact.Portable.TapeOod.Reader : Type
+number of parameters: 0
+fields:
+  Compact.Portable.TapeOod.Reader.tail : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.TapeOod.Reader.sponge : FlatProtocol.Sponge
+  Compact.Portable.TapeOod.Reader.events : List FlatProtocol.Event
+constructor:
+  Compact.Portable.TapeOod.Reader.mk (tail : Aeneas.Std.Slice Aeneas.Std.U8) (sponge : FlatProtocol.Sponge)
+    (events : List FlatProtocol.Event) : TapeOod.Reader
+def Compact.Portable.TapeOod.Reader.view : TapeOod.Reader → FlatProtocol.Cursor :=
+fun r => { front := RustPilot.bytes r.tail, back := [], sponge := r.sponge, events := r.events }
+def Compact.Portable.TapeOod.root : TapeOod.Reader → Aeneas.Std.Result (TapeOod.Reply TapeDigest.Digest) :=
+fun r => do
+  let out ← RustRoster.tape_root r.tail
+  match out with
+    | none => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err (), r)
+    | some (digest, (a, b), tail) =>
+      have lo := TapeDigest.slot (TapeDigest.triple a);
+      have hi := TapeDigest.slot (TapeDigest.triple b);
+      Aeneas.Std.Result.ok
+        (Aeneas.Std.core.result.Result.Ok digest,
+          { tail := tail, sponge := FlatProtocol.absorb (FlatProtocol.absorb r.sponge lo) hi,
+            events := FlatProtocol.Event.digest (RustPilot.bytes digest.to_slice) :: r.events })
+def Compact.Portable.TapeOod.sample : TapeOod.Reader → TapeOod.Reader :=
+fun r =>
+  have next := TapeOod.advance r.view;
+  { tail := r.tail, sponge := next.sponge, events := next.events }
+def Compact.Portable.TapeOod.value : TapeOod.Reader → Aeneas.Std.Result (TapeOod.Reply Unit) :=
+fun r => do
+  let (out, tail) ← RustRoster.tape_scalar r.tail
+  match out with
+    | none =>
+      Aeneas.Std.Result.ok
+        (Aeneas.Std.core.result.Result.Err (), { tail := tail, sponge := r.sponge, events := r.events })
+    | some words =>
+      have x := TapeDigest.triple words;
+      Aeneas.Std.Result.ok
+        (Aeneas.Std.core.result.Result.Ok (),
+          { tail := tail, sponge := FlatProtocol.absorb r.sponge (TapeDigest.slot x),
+            events := FlatProtocol.Event.value (TapeScalar.pack x) :: r.events })
+def Compact.Portable.TapeOod.adapter : RustRoster.OodReader TapeOod.Reader Unit :=
+{ root := TapeOod.root, draw := fun s => Aeneas.Std.Result.ok (TapeOod.sample s), value := TapeOod.value }
+def Compact.Portable.TapeOod.answer : TapeOod.Reply TapeDigest.Digest → Option FlatSpec.Bytes × FlatProtocol.Cursor :=
+fun result =>
+  (match result.1 with
+    | Aeneas.Std.core.result.Result.Ok d => some (RustPilot.bytes (Aeneas.Std.Array.to_slice d))
+    | Aeneas.Std.core.result.Result.Err a => none,
+    result.2.view)
+def Compact.Portable.TapeOod.frontier : ℕ → FlatProtocol.Cursor → Option FlatSpec.Bytes × FlatProtocol.Cursor :=
+fun n c =>
+  if 32 ≤ List.length c.front then
+    have mid := TapeOod.draws n (TapeOod.rootState c);
+    if 24 ≤ List.length mid.front then (some (List.take 32 c.front), TapeOod.valueState mid)
+    else
+      (none,
+        { front := List.drop (TapeScalar.shortUsed (List.length mid.front)) mid.front, back := mid.back,
+          sponge := mid.sponge, events := mid.events, ground := mid.ground })
+  else (none, c)
+def Compact.Portable.TapeOod.continueWith : FlatProtocol.Cursor →
+  (FlatSpec.Bytes → FlatProtocol.Walk Unit) → TapeOod.Reply TapeDigest.Digest → Option (Unit × FlatProtocol.Cursor) :=
+fun c rest out =>
+  (Option.map (fun r => (r.1, TapeOod.separate (List.length c.front - 56) r.2)) (TapeOod.outcome out)).bind fun r =>
+    StateT.run (rest r.1) r.2
+Compact.Portable.TapeOod.scalar_bytes (p : FlatSpec.Bytes) (size : 24 ≤ List.length p) :
+  TapeDigest.slot (TapeScalar.limbs p) = List.take 24 p
+Compact.Portable.TapeOod.draw_loop (s : TapeOod.Reader) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.read_ood_loop TapeOod.adapter s n) fun t => t.view = TapeOod.draws (↑n) s.view
+Compact.Portable.TapeOod.exact_read (s : TapeOod.Reader) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.read_ood TapeOod.adapter s n) fun out =>
+    TapeOod.answer out = TapeOod.frontier (↑n) s.view
+Compact.Portable.TapeOod.resume (s : TapeOod.Reader) (n : Aeneas.Std.Usize) (c : FlatProtocol.Cursor)
+  (window : s.view = TapeOod.joined c) (budget : 56 ≤ List.length c.front ∨ c.back = []) :
+  Aeneas.Std.WP.spec (RustRoster.read_ood TapeOod.adapter s n) fun out =>
+    Option.map (fun r => (r.1, TapeOod.separate (List.length c.front - 56) r.2)) (TapeOod.outcome out) =
+      StateT.run (TapeOod.opening ↑n) c
+Compact.Portable.TapeOod.initial_budget (g : FlatProtocol.Shape) (seed tail : FlatSpec.Bytes) :
+  56 ≤ List.length (TapeOod.initial g seed tail).front ∨ (TapeOod.initial g seed tail).back = []
+Compact.Portable.TapeOod.initial_read (g : FlatProtocol.Shape) (bound : g.mu ≤ 30) (seed : FlatSpec.Bytes)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  have c := TapeOod.initial g seed (RustPilot.bytes p);
+  Aeneas.Std.WP.spec (RustRoster.read_ood TapeOod.adapter (TapeOod.fresh seed p) (machine g.mu ⋯)) fun out =>
+    Option.map (fun r => (r.1, TapeOod.separate (List.length c.front - 56) r.2)) (TapeOod.outcome out) =
+        StateT.run (TapeOod.opening g.mu) c ∧
+      RustPilot.bytes out.2.tail =
+          List.drop
+            (if (RustPilot.bytes p).length < 32 then 0 else 32 + min 3 (((RustPilot.bytes p).length - 32) / 8) * 8)
+            (RustPilot.bytes p) ∧
+        ((TapeOod.answer out).1.isSome = true ↔ 56 ≤ (RustPilot.bytes p).length)
+Compact.Portable.TapeOod.schedule_prefix (g : FlatProtocol.Shape) (bound : g.mu ≤ 30) :
+  ∃ rest,
+    FlatProtocol.schedule g = TapeOod.opening g.mu >>= rest ∧
+      ∀ (seed : FlatSpec.Bytes) (p : Aeneas.Std.Slice Aeneas.Std.U8),
+        have c := TapeOod.initial g seed (RustPilot.bytes p);
+        Aeneas.Std.WP.spec (RustRoster.read_ood TapeOod.adapter (TapeOod.fresh seed p) (machine g.mu ⋯)) fun out =>
+          TapeOod.continueWith c rest out = StateT.run (FlatProtocol.schedule g) c
+Compact.Portable.TapeOod.shape_bounds (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) :
+  18 ≤ (FlatProtocol.shape k).mu ∧ (FlatProtocol.shape k).mu ≤ 30 ∧ (FlatProtocol.shape k).lanes ≤ 64
+Compact.Portable.TapeOod.replay_prefix (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) :
+  ∃ rest,
+    FlatProtocol.schedule (FlatProtocol.shape k) = TapeOod.opening (FlatProtocol.shape k).mu >>= rest ∧
+      ∀ (seed : FlatSpec.Bytes) (p : Aeneas.Std.Slice Aeneas.Std.U8),
+        Aeneas.Std.WP.spec
+          (RustRoster.read_ood TapeOod.adapter (TapeOod.fresh seed p) (machine (FlatProtocol.shape k).mu ⋯)) fun out =>
+          TapeOod.finish
+              (TapeOod.continueWith (TapeOod.initial (FlatProtocol.shape k) seed (RustPilot.bytes p)) rest out) =
+            FlatProtocol.replay k seed (RustPilot.bytes p)
+'Compact.Portable.TapeOod.exact_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeOod.resume' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeOod.initial_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeOod.shape_bounds' depends on axioms: [propext, Quot.sound]
+'Compact.Portable.TapeOod.replay_prefix' depends on axioms: [propext, Classical.choice, Quot.sound]

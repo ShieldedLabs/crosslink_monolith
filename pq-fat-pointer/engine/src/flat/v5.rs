@@ -7,6 +7,8 @@ use compact::Kernel;
 use pq_statement::compact::{self as wire, ROW};
 use verifier::Read;
 
+mod ood;
+
 pub const MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
 pub const HEADER: usize = 12;
 pub const RATE: usize = 1;
@@ -247,9 +249,7 @@ fn walk(n: usize, seed: Digest, tail: &[u8]) -> Result<Read> {
     let lanes = 3 * groups * (1 << (6 - high));
     let counts = verifier::whir_queries(mu, RATE).ok_or_else(|| anyhow::anyhow!("shape"))?;
     let mut t = Transcript::new(tail, iv(), seed, true);
-    let mut root = t.next_digest()?;
-    draw(&mut t, mu);
-    t.next_scalar()?;
+    let mut root = ood::read(&mut t, mu)?;
     draw(&mut t, 1 + log);
     rounds(&mut t, log, 3)?;
     rounds(&mut t, 14, 2)?;
@@ -279,10 +279,7 @@ fn walk(n: usize, seed: Digest, tail: &[u8]) -> Result<Read> {
             t.next_scalars(1 << remaining)?;
             None
         } else {
-            let d = t.next_digest()?;
-            draw(&mut t, remaining);
-            t.next_scalar()?;
-            Some(d)
+            Some(ood::read(&mut t, remaining)?)
         };
         t.grind_check(17)?;
         let qs = positions(&mut t, depth, count);

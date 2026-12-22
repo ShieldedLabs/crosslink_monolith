@@ -714,3 +714,31 @@ pub fn tape_sibling(proof: &[u8]) -> Option<([u8; 32], &[u8])> {
     };
     Some((tape_digest(bytes), rest))
 }
+
+/// Operations used by a commitment and its out-of-domain evaluation.
+/// A challenge draw changes the transcript but consumes no proof bytes.
+pub trait OodReader {
+    type Error;
+    fn root(&mut self) -> Result<[u8; 32], Self::Error>;
+    fn draw(&mut self);
+    fn value(&mut self) -> Result<(), Self::Error>;
+}
+
+/// The initial commitment and every nonfinal WHIR commitment use the
+/// same order. A short root suppresses all draws. A short value fails
+/// only after all the challenges have been drawn.
+#[inline]
+pub fn read_ood<R: OodReader>(reader: &mut R, mut challenges: usize) -> Result<[u8; 32], R::Error> {
+    let root = match reader.root() {
+        Ok(root) => root,
+        Err(error) => return Err(error),
+    };
+    while challenges > 0 {
+        reader.draw();
+        challenges -= 1;
+    }
+    match reader.value() {
+        Ok(()) => Ok(root),
+        Err(error) => Err(error),
+    }
+}

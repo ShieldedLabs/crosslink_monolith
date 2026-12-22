@@ -1366,4 +1366,49 @@ def tape_sibling
     let a ← tape_digest bytes
     ok (some (a, rest))
 
+/-- Trait declaration: [rust_roster::OodReader]
+    Source: 'src/lib.rs', lines 720:0-725:1
+    Visibility: public -/
+structure OodReader (Self : Type _) (Self_Error : Type _) where
+  root : Self → Result ((core.result.Result (Array Std.U8 32#usize)
+    Self_Error) × Self)
+  draw : Self → Result Self
+  value : Self → Result ((core.result.Result Unit Self_Error) × Self)
+
+/-- [rust_roster::read_ood]: loop 0:
+    Source: 'src/lib.rs', lines 736:4-739:5
+    Visibility: public -/
+@[rust_loop]
+def read_ood_loop
+  {R : Type _} {Clause0_Error : Type _} (OodReaderInst : OodReader R
+  Clause0_Error) (reader : R) (challenges : Std.Usize) :
+  Result R
+  := do
+  if challenges > 0#usize
+  then
+    let reader1 ← OodReaderInst.draw reader
+    let challenges1 ← challenges - 1#usize
+    read_ood_loop OodReaderInst reader1 challenges1
+  else ok reader
+partial_fixpoint
+
+/-- [rust_roster::read_ood]:
+    Source: 'src/lib.rs', lines 731:0-744:1
+    Visibility: public -/
+def read_ood
+  {R : Type _} {Clause0_Error : Type _} (OodReaderInst : OodReader R
+  Clause0_Error) (reader : R) (challenges : Std.Usize) :
+  Result ((core.result.Result (Array Std.U8 32#usize) Clause0_Error) × R)
+  := do
+  let (r, reader1) ← OodReaderInst.root reader
+  match r with
+  | core.result.Result.Ok _ =>
+    let reader2 ← read_ood_loop OodReaderInst reader1 challenges
+    let (r1, reader3) ← OodReaderInst.value reader2
+    match r1 with
+    | core.result.Result.Ok _ => ok (r, reader3)
+    | core.result.Result.Err error =>
+      ok (core.result.Result.Err error, reader3)
+  | core.result.Result.Err _ => ok (r, reader1)
+
 end RustRoster

@@ -71,6 +71,8 @@ buffer and hashes its leaves on the Apple GPU through the
 The [cursor](tape-cursor.patch), [scalar](tape-scalar.patch) and
 [digest](tape-digest.patch) patches route verification and replay through the
 [portable readers](compact/src/lib.rs).
+The [v5 adapter](src/flat/v5/ood.rs) uses the same extracted controller
+for the first commitment and every nonfinal WHIR commitment.
 See [proof transport](../verification/compact/v5/FULL.md#proof-transport) for the exact scope.
 [SME.md](SME.md) describes the first sumcheck rounds on the Arm matrix unit, and its kernel's Z3 proof.
 `--low-memory 1` or `2` trades time for memory (4.4, 2.7 or 2.1 GiB for 1,024 signatures); ARM64.md has the tables.

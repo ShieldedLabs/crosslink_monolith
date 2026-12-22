@@ -1,5 +1,5 @@
 14b0a888cd5c46663eb7fd575e522f63155822ac105bb84303b2dea751977934  ../compact/Cargo.toml
-39f659b0edb1e12b9ef0a5b8924d28840f148c9c5940c4b21cbd4f0be3b779c8  ../compact/src/lib.rs
+47fb8a92851aaa0de38e2b08c15f4a1827291378bb498e64f3c1208b4dd5d90e  ../compact/src/lib.rs
 13a53c40ca21bac1fa054864bf10b476930dd92d4e93da3b3c0ddf7ff1815b20  crates/verifier/Cargo.toml
 10c9c509c6a47100bc5bbaa935b80ba15e2d0f9973c68f1d0050e2e93bd61bf3  crates/verifier/src/bus.rs
 230c52f3a1304128f4d5e3360db9e062db0e827da44621192deed5fa7f9a3e3d  crates/verifier/src/bytecode.rs

@@ -30,7 +30,9 @@ export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
 export RAYON_NUM_THREADS=8 CROSSLINK_NO_GPU=1
 rustc --version
 cp "$here/decisions.rs" examples/compact_decisions.rs
-cargo build --locked --release --offline --example compact_v5 --example compact_decisions
+cp "$here/ood.rs" examples/compact_ood.rs
+cargo build --locked --release --offline --example compact_v5 --example compact_decisions --example compact_ood
+"$work/target/release/examples/compact_ood" > "$work/ood.bin"
 cargo test --locked --release --offline --test compact_v5 -- --test-threads=1
 exe="$work/target/release/examples/compact_v5"
 cd "$work/output"

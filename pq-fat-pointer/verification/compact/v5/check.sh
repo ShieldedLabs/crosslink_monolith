@@ -24,6 +24,8 @@ export ELAN_TOOLCHAIN LEAN_PATH
 ELAN_TOOLCHAIN=$(<lean-toolchain)
 LEAN_PATH=$(<lean.path)
 lean=$(elan which lean)
+"$lean" -s 1048576 --run "$here/cases/OodCases.lean" "$work/ood.bin"
+cmp "$work/native/ood.bin" "$work/ood.bin"
 mkdir requests
 "$lean" -s 1048576 --run "$here/cases/DriverCases.lean" compare "$work/native/output/s1" full \
     | tee "$work/mixed.tsv"

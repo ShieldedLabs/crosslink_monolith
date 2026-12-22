@@ -1,7 +1,7 @@
 module
 
 public import FullParent
-public import TapeDigest
+public import TapeOod
 public import Blake3Application
 public import FlatPublicView
 

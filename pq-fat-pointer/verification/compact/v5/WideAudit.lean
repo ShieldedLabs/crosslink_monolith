@@ -209,3 +209,29 @@ open Compact Compact.Portable
 #print axioms TapeDigest.ordered_slots
 #print axioms TapeDigest.read_root
 #print axioms TapeDigest.read_sibling
+
+#eval "Translated commitment, challenge loop and out-of-domain value"
+#print TapeOod.opening
+#print TapeOod.Reader
+#print TapeOod.Reader.view
+#print TapeOod.root
+#print TapeOod.sample
+#print TapeOod.value
+#print TapeOod.adapter
+#print TapeOod.answer
+#print TapeOod.frontier
+#print TapeOod.continueWith
+#check TapeOod.scalar_bytes
+#check TapeOod.draw_loop
+#check TapeOod.exact_read
+#check TapeOod.resume
+#check TapeOod.initial_budget
+#check TapeOod.initial_read
+#check TapeOod.schedule_prefix
+#check TapeOod.shape_bounds
+#check TapeOod.replay_prefix
+#print axioms TapeOod.exact_read
+#print axioms TapeOod.resume
+#print axioms TapeOod.initial_read
+#print axioms TapeOod.shape_bounds
+#print axioms TapeOod.replay_prefix

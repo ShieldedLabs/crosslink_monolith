@@ -107,3 +107,68 @@ fn digest_reads_match_both_ends_and_little_endian_halves() {
         }
     }
 }
+
+#[test]
+fn opening_propagates_errors_and_stops_at_the_failing_operation() {
+    use rust_roster::{OodReader, read_ood};
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Failure {
+        Root,
+        Value,
+    }
+
+    struct Recorder {
+        fail: Option<Failure>,
+        trace: Vec<u8>,
+    }
+
+    impl OodReader for Recorder {
+        type Error = Failure;
+
+        fn root(&mut self) -> Result<[u8; 32], Self::Error> {
+            self.trace.push(b'R');
+            if self.fail == Some(Failure::Root) {
+                Err(Failure::Root)
+            } else {
+                Ok([0xa7; 32])
+            }
+        }
+
+        fn draw(&mut self) {
+            self.trace.push(b'D');
+        }
+
+        fn value(&mut self) -> Result<(), Self::Error> {
+            self.trace.push(b'V');
+            if self.fail == Some(Failure::Value) {
+                Err(Failure::Value)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    for fail in [None, Some(Failure::Root), Some(Failure::Value)] {
+        for count in 0..=30 {
+            let mut reader = Recorder {
+                fail,
+                trace: Vec::new(),
+            };
+            let result = read_ood(&mut reader, count);
+            assert_eq!(result, fail.map_or(Ok([0xa7; 32]), Err));
+            let mut trace = vec![b'R'];
+            if fail != Some(Failure::Root) {
+                trace.extend(std::iter::repeat_n(b'D', count));
+                trace.push(b'V');
+            }
+            assert_eq!(reader.trace, trace);
+        }
+    }
+    let mut reader = Recorder {
+        fail: Some(Failure::Root),
+        trace: Vec::new(),
+    };
+    assert_eq!(read_ood(&mut reader, usize::MAX), Err(Failure::Root));
+    assert_eq!(reader.trace, b"R");
+}
