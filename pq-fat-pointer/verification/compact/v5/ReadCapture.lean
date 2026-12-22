@@ -4,6 +4,7 @@ import all Init.Control.Option
 public import ReadBinding
 public import MerkleRoute
 public import MerklePull
+public import MerkleLeafImage
 
 /-!
 Reconstruct the native Read contents from the complete suffix and the
@@ -33,6 +34,37 @@ def width (v : FlatProtocol.Level) :=
 abbrev Pull := StateT Bytes Option
 
 def back (n : Nat) : Pull Bytes := fun tail => TapeCursor.cutBack tail n
+
+open Aeneas Aeneas.Std WP RustPilot in
+theorem capture_leaves (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+    (src : ReaderLeaves.Keys) (w padded : Usize) (k : Nat) (lo : 1 ≤ k) (hi : k ≤ 1024)
+    (v : FlatProtocol.Level) (member : v ∈ levels (shape k)) (qs : List Nat)
+    (order : ReaderLeaves.keys src.val = MerkleFrontier.positions qs)
+    (count : w.val = v.words) (pad : padded.val = width v) :
+    RustNonce.transcript.Transcript.merkle_leaves t src w padded ⦃ out =>
+      let fetched := (MerkleFrontier.fetch (back (8*v.words))
+        (MerkleFrontier.positions qs)).run (bytes t.proof)
+      ReaderLeaves.Exit t v.words (width v) (!v.final && v.folds == 6) qs out ∧
+      match out.1 with
+      | .Err _ => fetched = none
+      | .Ok native => ∃ rows, fetched = some (rows,bytes out.2.proof) ∧
+          (ReaderLeaves.table native).map ReaderLeaves.imageOf =
+            rows.map (MerkleFrontier.leafHash v.words (width v)) ⦄ := by
+  apply spec_mono (ReaderLeaves.supported t bound src w padded k lo hi v member qs order count pad)
+  intro out h
+  rw [pad] at h
+  refine ⟨h,?_⟩
+  obtain ⟨_,_,_,result⟩ := h.1
+  cases status : out.1 with
+  | Err e =>
+    rw [status] at result
+    exact result.2.1
+  | Ok native =>
+    rw [status] at result
+    obtain ⟨_,rows,read,_,_,eq⟩ := result
+    refine ⟨rows,read,?_⟩
+    rw [eq,List.nil_append,List.map_map]
+    rfl
 
 open Aeneas Aeneas.Std WP RustPilot in
 theorem capture_level (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)

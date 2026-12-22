@@ -224,3 +224,18 @@ The stock build checks the full `WideAudit` closure with
 tests, the independent Lean verifier and both native Rust passes.
 See [native observation records](FULL.md#native-observation-records) for the
 scope of the comparison and the open premises.
+
+## Native Merkle leaf reader
+
+[The translated word loop](MerkleWords.lean) decodes complete
+little-endian words and preserves their order. [The leaf reader](MerkleLeaves.lean)
+covers the supported v5 geometries. Its postcondition accounts for rejected
+short reads, consumed bytes, padded words and the remaining unread slice.
+[The leaf image](MerkleLeafImage.lean) connects those words to the independent
+leaf hash. [The storage bridge](ReadCapture.lean) uses the same rows for the
+record of queries.
+
+The Rust differential test compares the indexed loop with the prior
+iterator in both transcript modes. It exercises incomplete tokens and
+the supported padding widths. Authentication path reconstruction and
+the final comparison with the commitment root have separate obligations.

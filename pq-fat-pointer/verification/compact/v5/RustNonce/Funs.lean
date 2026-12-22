@@ -32,6 +32,19 @@ def Array.Insts.CoreCmpPartialEqArray {T : Type _} {U : Type _} (N : Std.Usize)
   eq := core.array.equality.PartialEqArray.eq cmpPartialEqInst
 }
 
+/-- [rust_nonce::field::{impl core::clone::Clone for rust_nonce::field::K}::clone]:
+    Source: 'field.rs', lines 75:9-75:14
+    Visibility: public -/
+def field.K.Insts.CoreCloneClone.clone (self : field.K) : Result field.K := do
+  ok self
+
+/-- Trait implementation: [rust_nonce::field::{impl core::clone::Clone for rust_nonce::field::K}]
+    Source: 'field.rs', lines 75:9-75:14 -/
+@[reducible]
+def field.K.Insts.CoreCloneClone : core.clone.Clone field.K := {
+  clone := field.K.Insts.CoreCloneClone.clone
+}
+
 /-- [rust_nonce::field::{impl core::cmp::PartialEq<rust_nonce::field::K> for rust_nonce::field::K}::eq]:
     Source: 'field.rs', lines 75:38-75:47
     Visibility: public -/
@@ -45,6 +58,11 @@ def field.K.Insts.CoreCmpPartialEqK.eq
 def field.K.Insts.CoreCmpPartialEqK : core.cmp.PartialEq field.K field.K := {
   eq := field.K.Insts.CoreCmpPartialEqK.eq
 }
+
+/-- [rust_nonce::field::{rust_nonce::field::K}::ZERO]
+    Source: 'field.rs', lines 80:4-80:35
+    Visibility: public -/
+@[global_simps, irreducible] def field.K.ZERO : field.K := 0#u64
 
 /-- [rust_nonce::field::{impl core::cmp::PartialEq<rust_nonce::field::E> for rust_nonce::field::E}::eq]:
     Source: 'field.rs', lines 130:38-130:47
@@ -654,8 +672,93 @@ def transcript.Transcript.merkle_level
   let level := alloc.vec.Vec.with_capacity (Std.U64 × hash.Digest) i1
   transcript.Transcript.merkle_level_loop self nodes level 0#usize
 
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_words]: loop 0:
+    Source: 'transcript.rs', lines 288:8-294:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_words_loop
+  (leaf : alloc.vec.Vec field.K) (row : Slice Std.U8) :
+  Result (alloc.vec.Vec field.K)
+  := do
+  let i := Slice.len row
+  if i >= 8#usize
+  then
+    let (part, rest) ← core.slice.Slice.split_at row 8#usize
+    let word := Array.repeat 8#usize 0#u8
+    let (s, to_slice_mut_back) ← lift (Array.to_slice_mut word)
+    let s1 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s part
+    let word1 := to_slice_mut_back s1
+    let i1 ← lift (core.num.U64.from_le_bytes word1)
+    let leaf1 ← alloc.vec.Vec.push leaf i1
+    transcript.Transcript.merkle_words_loop leaf1 rest
+  else ok leaf
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_words]:
+    Source: 'transcript.rs', lines 287:4-295:5 -/
+@[reducible]
+def transcript.Transcript.merkle_words
+  (leaf : alloc.vec.Vec field.K) (row : Slice Std.U8) :
+  Result (alloc.vec.Vec field.K)
+  := do
+  transcript.Transcript.merkle_words_loop leaf row
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_leaves]: loop 0:
+    Source: 'transcript.rs', lines 305:8-316:5 -/
+@[rust_loop]
+def transcript.Transcript.merkle_leaves_loop
+  (self : transcript.Transcript) (positions : alloc.vec.Vec Std.U64)
+  (row_words : Std.Usize) (leaf_words : Std.Usize)
+  (leaves : alloc.vec.Vec (Std.U64 × (alloc.vec.Vec field.K))) (i : Std.Usize)
+  :
+  Result ((core.result.Result (alloc.vec.Vec (Std.U64 × (alloc.vec.Vec
+    field.K))) TranscriptVerifierError) × transcript.Transcript)
+  := do
+  let i1 := alloc.vec.Vec.len positions
+  if i < i1
+  then
+    let padding ← leaf_words - row_words
+    let bytes ← 8#usize * row_words
+    let leaf := alloc.vec.Vec.with_capacity field.K leaf_words
+    let leaf1 ←
+      alloc.vec.Vec.resize field.K.Insts.CoreCloneClone leaf padding
+        field.K.ZERO
+    let (r, self1) ← transcript.Transcript.back self bytes
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let leaf2 ← transcript.Transcript.merkle_words leaf1 val
+      let i2 ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U64)
+          positions i
+      let leaves1 ← alloc.vec.Vec.push leaves (i2, leaf2)
+      let i3 ← i + 1#usize
+      transcript.Transcript.merkle_leaves_loop self1 positions row_words
+        leaf_words leaves1 i3
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (alloc.vec.Vec (Std.U64 × (alloc.vec.Vec field.K)))
+          (core.convert.FromSame TranscriptVerifierError) residual
+      ok (r1, self1)
+  else ok (core.result.Result.Ok leaves, self)
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_leaves]:
+    Source: 'transcript.rs', lines 297:4-316:5 -/
+def transcript.Transcript.merkle_leaves
+  (self : transcript.Transcript) (positions : alloc.vec.Vec Std.U64)
+  (row_words : Std.Usize) (leaf_words : Std.Usize) :
+  Result ((core.result.Result (alloc.vec.Vec (Std.U64 × (alloc.vec.Vec
+    field.K))) TranscriptVerifierError) × transcript.Transcript)
+  := do
+  let i := alloc.vec.Vec.len positions
+  let leaves :=
+    alloc.vec.Vec.with_capacity (Std.U64 × (alloc.vec.Vec field.K)) i
+  transcript.Transcript.merkle_leaves_loop self positions row_words leaf_words
+    leaves 0#usize
+
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::finish]:
-    Source: 'transcript.rs', lines 292:4-295:5
+    Source: 'transcript.rs', lines 319:4-322:5
     Visibility: public -/
 def transcript.Transcript.finish
   (self : transcript.Transcript) :

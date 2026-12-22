@@ -1,3 +1,27 @@
+Native Merkle leaf reads
+Base 28db988aa3ef1c0b617dbcd4542b6202cb32e242 plus this checkpoint.
+
+A fresh stock Lean 4.35.0 build and leanchecker --fresh checked
+WideAudit and its import closure. The official audit matched the Leap
+development audit for 186 modules and 10,032 project declarations.
+Charon and Aeneas regenerated the projected native leaf methods.
+The checked leaf reader connects native word decoding, padding and
+remaining proof bytes to the independent leaf model. The complete
+authentication path controller and commitment-root check remain open.
+
+The native verifier passed the six transcript tests and reproduced the
+existing pinned certificates, including the 2-child and 8-child parents.
+The differential leaf test compares the indexed reader with the prior
+iterator in both transcript modes and exercises truncation and padding.
+
+SHA-256
+3627ae3d5b2b098137afeb3f1ae8018ee7e7a063723c817c78bdd3e8ca211e7d  declarations.txt
+dcbb52b76db411c784bfbef2fe56edcb3d6791d6edc8eb3564f6ec111d7bfa87  stock model manifest
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  stock replay log
+7216f211f6491a8833f08fd7731bf47b4973691b15e57d721c6648d54ae0b61e  native transcript tests
+32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  certificate pins
+46bad62328334afe9cd07f67256c93f75b915fa1f6bcf4732ae39ced9af0434d  native leaf patch
+
 Native transcript reads and stored records · 22 December 2026 UTC
 Base e4003a0474a064d54452417f7e736788880b5ca5 plus this checkpoint.
 

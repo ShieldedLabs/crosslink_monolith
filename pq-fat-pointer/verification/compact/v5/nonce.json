@@ -4,11 +4,11 @@
     "RustNonce/TypesExternal.lean": "82fc3c957854456f2bf77b9336832da1c0fd725876cf66834e284c3b075b5951"
   },
   "model": {
-    "RustNonce/Funs.lean": "da0854c40ba2969ed94d1d7e642043c8092fe91e03524e04fe41c79ecb3a9fb0",
+    "RustNonce/Funs.lean": "92f9dd780f85a602fa7395fa3f0fd1a21eca638aacff1a62979aeb6f28fc85e5",
     "RustNonce/Types.lean": "0747b90c9e3b4b1abaff5b639746d36c971d82059122441d07aec8c76e39570c"
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "2ce0d6b9cc6a76cb81041224c930554a09bfb4a12f5ccac72c0300f77e9cd1d9",
+  "projector_sha256": "8811171f9087dcf45c16a446df4c23645cf4f718ff7bc380dcaf4c29e54b69c6",
   "scope": "Pinned verifier transcript items with explicit compact and proof_hash contracts",
   "translation": {
     "aeneas": [
@@ -69,11 +69,15 @@
       "field.rs": {
         "full": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
         "path": "upstream/crates/verifier/src/field.rs",
-        "projection": "c4115364f160ee94b6f415e84667801ca9eed5d27ff6f648253cfd6d2bcd31f3",
+        "projection": "132b18a0809aac4ead3a720eaaf5f1970e4dd4f27935e50bc534c447036e0a22",
         "retained": [
           [
             75,
-            76
+            80
+          ],
+          [
+            112,
+            112
           ],
           [
             130,
@@ -186,12 +190,12 @@
         ]
       },
       "transcript.rs": {
-        "full": "f8b2d3edcd1186d9c6ef005638aca5edd0794e5378ebb435649ba707aec44762",
+        "full": "69b718e42c46f6a20ad373c4fb98cb081bff8c9b1a576d6c50ad2b1887ca001c",
         "path": "upstream/crates/verifier/src/transcript.rs",
-        "projection": "6a1b2a1ea8209eead61a8b5308413f0f5425bbe494d4793271bc1da739a0543c",
+        "projection": "178b9d570ba91534ba7e46425d82522366f0e5110ebfa697d924660ff9c141bd",
         "retained": [
           [
-            11,
+            10,
             11
           ],
           [
@@ -211,15 +215,15 @@
             213
           ],
           [
-            291,
-            296
+            285,
+            323
           ]
         ]
       }
     },
-    "llbc": "8aec4c5ed9fee8b2bb0a847406d955e30772572f967a5851e6d0fe3d0cbeec9c",
+    "llbc": "207b805614abce73c23afedc1110ab4277f3a5ea029a14aee3e0ed2a8821ef89",
     "raw": {
-      "Funs.lean": "39b68da08085c35f162e61e1e320bb3833a77a9827a5d9d66d5dfe9383d448f0",
+      "Funs.lean": "2dccbbf0753ef1de0632849bef53f73d3c4d9158d257d626ba65d5d4f5ad9bf0",
       "FunsExternal_Template.lean": "d4b726e8afc3faae932c4676f4d56eaa7157b5d31eace484343b62b2c0a31c8d",
       "Types.lean": "74dee63922413c7db98df913af75900e9c937bfc8efa0454a1ec299627ce8342",
       "TypesExternal_Template.lean": "87821f74ee4c0ce2a1a1b39406da4ccee439e732399907f557678bc34cd87985"

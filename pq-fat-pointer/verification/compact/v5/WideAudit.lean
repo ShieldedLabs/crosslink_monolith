@@ -1147,3 +1147,39 @@ open Compact Compact.Portable
 #print axioms FrontReader.read
 #print axioms FrontReader.Exit.exact
 #print axioms FrontReader.first_exact
+
+#eval "Native Merkle leaf rows, padding and suffix budget"
+#print RustNonce.transcript.Transcript.merkle_words
+#print RustNonce.transcript.Transcript.merkle_words_loop
+#print RustNonce.transcript.Transcript.merkle_leaves
+#print RustNonce.transcript.Transcript.merkle_leaves_loop
+#print LeafSchedule.consumed
+#check LeafSchedule.limit
+#check LeafSchedule.advance
+#check LeafSchedule.complete
+#check LeafSchedule.truncated
+#print ReaderLeaves.values
+#check ReaderLeaves.words
+#check ReaderLeaves.zeros
+#check ReaderLeaves.row
+#print ReaderLeaves.keys
+#print ReaderLeaves.table
+#print ReaderLeaves.decoded
+#print ReaderLeaves.pull
+#print ReaderLeaves.Collected
+#check ReaderLeaves.loop
+#check ReaderLeaves.leaves
+#print ReaderLeaves.wire
+#print ReaderLeaves.imageOf
+#print ReaderLeaves.padRow
+#check ReaderLeaves.wire_exact
+#check ReaderLeaves.responses
+#print ReaderLeaves.Exit
+#check ReaderLeaves.images
+#check ReaderLeaves.supported
+#print axioms ReaderLeaves.words
+#print axioms ReaderLeaves.leaves
+#print axioms ReaderLeaves.supported
+
+#check ReadStore.capture_leaves
+#print axioms ReadStore.capture_leaves

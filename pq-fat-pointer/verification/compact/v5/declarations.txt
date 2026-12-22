@@ -49,11 +49,15 @@ GeometryKernel checked 12 declarations
 HashTranscript checked 141 declarations
 IntroPlan checked 97 declarations
 IntroRoute checked 107 declarations
+LeafSchedule checked 9 declarations
 LevelPlan checked 36 declarations
 MerkleAnswers checked 31 declarations
 MerkleBounds checked 36 declarations
+MerkleFetch checked 23 declarations
 MerkleFrontier checked 62 declarations
 MerkleHistory checked 29 declarations
+MerkleLeafImage checked 14 declarations
+MerkleLeaves checked 16 declarations
 MerkleLevels checked 35 declarations
 MerkleLoop checked 18 declarations
 MerkleNative checked 58 declarations
@@ -71,6 +75,7 @@ MerkleStored checked 24 declarations
 MerkleTape checked 38 declarations
 MerkleVisit checked 22 declarations
 MerkleWindow checked 18 declarations
+MerkleWords checked 24 declarations
 NativeSchedule checked 24 declarations
 OuterPlan checked 42 declarations
 OuterRoute checked 29 declarations
@@ -100,7 +105,7 @@ PositionLoop checked 62 declarations
 PositionMachine checked 30 declarations
 PositionRoute checked 67 declarations
 ReadBinding checked 29 declarations
-ReadCapture checked 42 declarations
+ReadCapture checked 44 declarations
 ReadCompare checked 24 declarations
 ReadLayout checked 29 declarations
 ReadLogs checked 40 declarations
@@ -134,7 +139,7 @@ RustDecode checked 43 declarations
 RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
-RustNonce.Funs checked 90 declarations
+RustNonce.Funs checked 113 declarations
 RustNonce.FunsExternal checked 52 declarations
 RustNonce.Types checked 173 declarations
 RustNonce.TypesExternal checked 14 declarations
@@ -5435,3 +5440,192 @@ Compact.Portable.FrontReader.first_exact (g : FlatProtocol.Shape) (iv seed : Roo
 'Compact.Portable.FrontReader.read' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.FrontReader.Exit.exact' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.FrontReader.first_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native Merkle leaf rows, padding and suffix budget"
+@[reducible] def RustNonce.transcript.Transcript.merkle_words : Aeneas.Std.alloc.vec.Vec RustNonce.field.K →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Aeneas.Std.alloc.vec.Vec RustNonce.field.K) :=
+fun leaf row => RustNonce.transcript.Transcript.merkle_words_loop leaf row
+@[irreducible] def RustNonce.transcript.Transcript.merkle_words_loop : Aeneas.Std.alloc.vec.Vec RustNonce.field.K →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Aeneas.Std.alloc.vec.Vec RustNonce.field.K) :=
+Order.fix
+  (fun f leaf row =>
+    let i := row.len;
+    if i ≥ 8#usize then do
+      let (part, rest) ← Aeneas.Std.core.slice.Slice.split_at row 8#usize
+      let word : Aeneas.Std.Array (Aeneas.Std.UScalar Aeneas.Std.UScalarTy.U8) 8#usize :=
+        Aeneas.Std.Array.repeat 8#usize 0#u8
+      let (s, to_slice_mut_back) ← Aeneas.Std.lift word.to_slice_mut
+      let s1 ← Aeneas.Std.core.slice.Slice.copy_from_slice Aeneas.Std.core.marker.CopyU8 s part
+      let word1 : Aeneas.Std.Array (Aeneas.Std.UScalar Aeneas.Std.UScalarTy.U8) 8#usize := to_slice_mut_back s1
+      let i1 ← Aeneas.Std.lift (Aeneas.Std.core.num.U64.from_le_bytes word1)
+      let leaf1 ← leaf.push i1
+      f leaf1 rest
+    else Aeneas.Std.Result.ok leaf)
+  RustNonce.transcript.Transcript.merkle_words_loop._proof_3
+def RustNonce.transcript.Transcript.merkle_leaves : RustNonce.transcript.Transcript →
+  Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Result
+          (Aeneas.Std.core.result.Result
+              (Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × Aeneas.Std.alloc.vec.Vec RustNonce.field.K))
+              RustNonce.TranscriptVerifierError ×
+            RustNonce.transcript.Transcript) :=
+fun self positions row_words leaf_words =>
+  have i := positions.len;
+  have leaves := Aeneas.Std.alloc.vec.Vec.with_capacity (Aeneas.Std.U64 × Aeneas.Std.alloc.vec.Vec RustNonce.field.K) i;
+  self.merkle_leaves_loop positions row_words leaf_words leaves 0#usize
+@[irreducible] def RustNonce.transcript.Transcript.merkle_leaves_loop : RustNonce.transcript.Transcript →
+  Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Usize →
+        Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × Aeneas.Std.alloc.vec.Vec RustNonce.field.K) →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Result
+              (Aeneas.Std.core.result.Result
+                  (Aeneas.Std.alloc.vec.Vec (Aeneas.Std.U64 × Aeneas.Std.alloc.vec.Vec RustNonce.field.K))
+                  RustNonce.TranscriptVerifierError ×
+                RustNonce.transcript.Transcript) :=
+fun self positions row_words leaf_words =>
+  RustNonce.transcript.Transcript.merkle_leaves_loop.mutual positions row_words leaf_words self
+def Compact.Portable.LeafSchedule.consumed : ℕ → ℕ → ℕ → ℕ :=
+fun n stride count => min count (n / stride) * stride
+Compact.Portable.LeafSchedule.limit (n stride count : ℕ) : LeafSchedule.consumed n stride count ≤ n
+Compact.Portable.LeafSchedule.advance (n stride count : ℕ) (fits : stride ≤ n) :
+  LeafSchedule.consumed n stride (count + 1) = stride + LeafSchedule.consumed (n - stride) stride count
+Compact.Portable.LeafSchedule.complete (n stride count : ℕ) (fits : count * stride ≤ n) :
+  LeafSchedule.consumed n stride count = count * stride
+Compact.Portable.LeafSchedule.truncated (n stride count : ℕ) (shortage : n < count * stride) :
+  n - LeafSchedule.consumed n stride count = n % stride
+def Compact.Portable.ReaderLeaves.values : ReaderLeaves.Leaf → List ℕ :=
+fun leaf => List.map (fun k => ↑k) ↑leaf
+Compact.Portable.ReaderLeaves.words (leaf : ReaderLeaves.Leaf) (row : Aeneas.Std.Slice Aeneas.Std.U8)
+  (space : (↑leaf).length + (RustPilot.bytes row).length / 8 ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_words leaf row) fun out =>
+    ReaderLeaves.values out =
+      ReaderLeaves.values leaf ++ MerkleFrontier.unpack ((RustPilot.bytes row).length / 8) (RustPilot.bytes row)
+Compact.Portable.ReaderLeaves.zeros (width pad : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec
+    (Aeneas.Std.alloc.vec.Vec.resize RustNonce.field.K.Insts.CoreCloneClone
+      (Aeneas.Std.alloc.vec.Vec.with_capacity RustNonce.field.K width) pad RustNonce.field.K.ZERO)
+    fun leaf => ReaderLeaves.values leaf = List.replicate (↑pad) 0
+Compact.Portable.ReaderLeaves.row (leaf : ReaderLeaves.Leaf) (p : Aeneas.Std.Slice Aeneas.Std.U8)
+  (count width : Aeneas.Std.Usize) (fits : ↑count ≤ ↑width)
+  (padding : ReaderLeaves.values leaf = List.replicate (↑width - ↑count) 0)
+  (size : (RustPilot.bytes p).length = 8 * ↑count) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_words leaf p) fun out =>
+    ReaderLeaves.values out = MerkleFrontier.leafWords (↑count) (↑width) (RustPilot.bytes p)
+def Compact.Portable.ReaderLeaves.keys : List Aeneas.Std.U64 → List ℕ :=
+fun xs => List.map (fun k => ↑k) xs
+def Compact.Portable.ReaderLeaves.table : ReaderLeaves.Table → List ReaderLeaves.Answer :=
+fun v => List.map (fun p => (↑p.1, ReaderLeaves.values p.2)) ↑v
+def Compact.Portable.ReaderLeaves.decoded : ℕ → ℕ → MerkleFrontier.Node → ReaderLeaves.Answer :=
+fun w width x => (x.1, MerkleFrontier.leafWords w width x.2)
+def Compact.Portable.ReaderLeaves.pull : ℕ → List ℕ → ReaderMerkle.Pull (List MerkleFrontier.Node) :=
+fun w qs => MerkleFrontier.fetch (ReaderLeaves.back (8 * w)) qs
+def Compact.Portable.ReaderLeaves.Collected : ReaderNonce.T →
+  ℕ → ℕ → List ℕ → List ReaderLeaves.Answer → ReaderTranscript.Reply ReaderLeaves.Table → Prop :=
+fun t w width qs acc out =>
+  have n := (RustPilot.bytes t.proof).length;
+  have step := 8 * w;
+  have used := LeafSchedule.consumed n step qs.length;
+  ReaderMerkle.Kept t out.2 ∧
+    ↑out.2.path_bytes = ↑t.path_bytes + used ∧
+      RustPilot.bytes out.2.proof = List.take (n - used) (RustPilot.bytes t.proof) ∧
+        match out.1 with
+        | Aeneas.Std.core.result.Result.Err e =>
+          e = RustNonce.TranscriptVerifierError.ProofExhausted ∧
+            StateT.run (ReaderLeaves.pull w qs) (RustPilot.bytes t.proof) = none ∧ n < qs.length * step
+        | Aeneas.Std.core.result.Result.Ok v =>
+          qs.length * step ≤ n ∧
+            ∃ rows,
+              StateT.run (ReaderLeaves.pull w qs) (RustPilot.bytes t.proof) = some (rows, RustPilot.bytes out.2.proof) ∧
+                MerkleFrontier.indices rows = qs ∧
+                  (∀ r ∈ rows, List.length r.2 = step) ∧
+                    ReaderLeaves.table v = acc ++ List.map (ReaderLeaves.decoded w width) rows
+Compact.Portable.ReaderLeaves.loop (t : ReaderNonce.T) (src : ReaderLeaves.Keys) (w width i : Aeneas.Std.Usize)
+  (v : ReaderLeaves.Table) (rest : List Aeneas.Std.U64) (eq : List.drop ↑i ↑src = rest) (size : (↑v).length = ↑i)
+  (bound : ReaderTranscript.Bounded t) (fits : ↑w ≤ ↑width) (scale : 8 * ↑w ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_leaves_loop t src w width v i) fun out =>
+    ReaderLeaves.Collected t (↑w) (↑width) (ReaderLeaves.keys rest) (ReaderLeaves.table v) out
+Compact.Portable.ReaderLeaves.leaves (t : ReaderNonce.T) (src : ReaderLeaves.Keys) (w width : Aeneas.Std.Usize)
+  (bound : ReaderTranscript.Bounded t) (fits : ↑w ≤ ↑width) (scale : 8 * ↑w ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_leaves t src w width) fun out =>
+    ReaderLeaves.Collected t (↑w) (↑width) (ReaderLeaves.keys ↑src) [] out
+def Compact.Portable.ReaderLeaves.wire : ReaderLeaves.Answer → MerkleFrontier.Node :=
+fun a => (a.1, MerkleFrontier.encodeWords a.2)
+def Compact.Portable.ReaderLeaves.imageOf : ReaderLeaves.Answer → MerkleFrontier.Node :=
+fun a => (a.1, FlatProtocol.Hash.hash "WHIR/leaf" (ReaderLeaves.wire a).2)
+def Compact.Portable.ReaderLeaves.padRow : Bool → ℕ → MerkleFrontier.Node → MerkleFrontier.Node :=
+fun wide w r => (r.1, MerkleFrontier.padded wide w r.2)
+Compact.Portable.ReaderLeaves.wire_exact (w width : ℕ) (wide : Bool) (rows : List MerkleFrontier.Node)
+  (v : ReaderLeaves.Table) (fit : w ≤ width) (pad : width = if wide = true then 64 else w)
+  (sizes : ∀ r ∈ rows, List.length r.2 = 8 * w)
+  (eq : ReaderLeaves.table v = List.map (ReaderLeaves.decoded w width) rows) :
+  List.map ReaderLeaves.wire (ReaderLeaves.table v) = List.map (ReaderLeaves.padRow wide w) rows ∧
+    List.map ReaderLeaves.imageOf (ReaderLeaves.table v) = List.map (MerkleFrontier.image wide w) rows ∧
+      ∀ a ∈ ReaderLeaves.table v, a.2.length = width ∧ ∀ x ∈ a.2, x < 2 ^ 64
+Compact.Portable.ReaderLeaves.responses (w width : ℕ) (rows : List MerkleFrontier.Node) (v : ReaderLeaves.Table)
+  (qs : List ℕ) (order : MerkleFrontier.indices rows = MerkleFrontier.positions qs)
+  (sizes : ∀ r ∈ rows, List.length r.2 = 8 * w)
+  (eq : ReaderLeaves.table v = List.map (ReaderLeaves.decoded w width) rows) (q : ℕ) :
+  q ∈ qs →
+    ∃ words,
+      (q, words) ∈ ReaderLeaves.table v ∧
+        ∀ (leaf : List ℕ),
+          (q, leaf) ∈ ReaderLeaves.table v →
+            leaf = MerkleFrontier.leafWords w width (MerkleFrontier.pick rows q) ∧
+              MerkleFrontier.encodeWords (List.drop (width - w) leaf) = MerkleFrontier.pick rows q
+def Compact.Portable.ReaderLeaves.Exit : ReaderNonce.T →
+  ℕ → ℕ → Bool → List ℕ → ReaderTranscript.Reply ReaderLeaves.Table → Prop :=
+fun t w width wide qs out =>
+  ReaderLeaves.Collected t w width (MerkleFrontier.positions qs) [] out ∧
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err a =>
+      RustPilot.bytes out.2.proof = List.take ((RustPilot.bytes t.proof).length % (8 * w)) (RustPilot.bytes t.proof)
+    | Aeneas.Std.core.result.Result.Ok v =>
+      (↑v).length ≤ qs.length ∧
+        ∃ rows,
+          StateT.run (ReaderLeaves.pull w (MerkleFrontier.positions qs)) (RustPilot.bytes t.proof) =
+              some (rows, RustPilot.bytes out.2.proof) ∧
+            MerkleFrontier.indices rows = MerkleFrontier.positions qs ∧
+              List.map ReaderLeaves.wire (ReaderLeaves.table v) = List.map (ReaderLeaves.padRow wide w) rows ∧
+                List.map ReaderLeaves.imageOf (ReaderLeaves.table v) = List.map (MerkleFrontier.image wide w) rows ∧
+                  (∀ a ∈ ReaderLeaves.table v, a.2.length = width ∧ ∀ x ∈ a.2, x < 2 ^ 64) ∧
+                    ∀ q ∈ qs,
+                      ∃ words,
+                        (q, words) ∈ ReaderLeaves.table v ∧
+                          ∀ (leaf : List ℕ),
+                            (q, leaf) ∈ ReaderLeaves.table v →
+                              leaf = MerkleFrontier.leafWords w width (MerkleFrontier.pick rows q) ∧
+                                MerkleFrontier.encodeWords (List.drop (width - w) leaf) = MerkleFrontier.pick rows q
+Compact.Portable.ReaderLeaves.images (t : ReaderNonce.T) (w width : ℕ) (wide : Bool) (qs : List ℕ)
+  (out : ReaderTranscript.Reply ReaderLeaves.Table) (fit : w ≤ width) (pad : width = if wide = true then 64 else w)
+  (h : ReaderLeaves.Collected t w width (MerkleFrontier.positions qs) [] out) : ReaderLeaves.Exit t w width wide qs out
+Compact.Portable.ReaderLeaves.supported (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+  (src : ReaderLeaves.Keys) (w width : Aeneas.Std.Usize) (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (qs : List ℕ)
+  (order : ReaderLeaves.keys ↑src = MerkleFrontier.positions qs) (length : ↑w = v.words)
+  (pad : ↑width = if (!v.final && v.folds == 6) = true then 64 else v.words) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_leaves t src w width) fun out =>
+    ReaderLeaves.Exit t v.words (↑width) (!v.final && v.folds == 6) qs out
+'Compact.Portable.ReaderLeaves.words' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderLeaves.leaves' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderLeaves.supported' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Portable.ReadStore.capture_leaves (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+  (src : ReaderLeaves.Keys) (w padded : Aeneas.Std.Usize) (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (qs : List ℕ)
+  (order : ReaderLeaves.keys ↑src = MerkleFrontier.positions qs) (count : ↑w = v.words)
+  (pad : ↑padded = ReadStore.width v) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_leaves t src w padded) fun out =>
+    have fetched :=
+      StateT.run (MerkleFrontier.fetch (ReadStore.back (8 * v.words)) (MerkleFrontier.positions qs))
+        (RustPilot.bytes t.proof);
+    ReaderLeaves.Exit t v.words (ReadStore.width v) (!v.final && v.folds == 6) qs out ∧
+      match out.1 with
+      | Aeneas.Std.core.result.Result.Err a => fetched = none
+      | Aeneas.Std.core.result.Result.Ok native =>
+        ∃ rows,
+          fetched = some (rows, RustPilot.bytes out.2.proof) ∧
+            List.map ReaderLeaves.imageOf (ReaderLeaves.table native) =
+              List.map (MerkleFrontier.leafHash v.words (ReadStore.width v)) rows
+'Compact.Portable.ReadStore.capture_leaves' depends on axioms: [propext, Classical.choice, Quot.sound]

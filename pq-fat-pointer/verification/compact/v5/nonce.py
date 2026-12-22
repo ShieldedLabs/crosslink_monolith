@@ -28,7 +28,7 @@ SOURCES = {
     "field.rs": (
         SRC / "field.rs",
         "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
-        [(75, 76), (130, 135), (142, 142), (150, 152), (194, 194)],
+        [(75, 80), (112, 112), (130, 135), (142, 142), (150, 152), (194, 194)],
     ),
     "hash.rs": (
         SRC / "hash.rs",
@@ -52,8 +52,8 @@ SOURCES = {
     ),
     "transcript.rs": (
         SRC / "transcript.rs",
-        "f8b2d3edcd1186d9c6ef005638aca5edd0794e5378ebb435649ba707aec44762",
-        [(11, 11), (14, 17), (23, 55), (64, 187), (189, 213), (291, 296)],
+        "69b718e42c46f6a20ad373c4fb98cb081bff8c9b1a576d6c50ad2b1887ca001c",
+        [(10, 11), (14, 17), (23, 55), (64, 187), (189, 213), (285, 323)],
     ),
 }
 
@@ -68,7 +68,6 @@ INSERT = {
         211: b"    fn output(_: &[u8]) -> ([u8; 32], [u8; 32]) { unreachable!() }",
     },
     "transcript.rs": {
-        10: b"use crate::field::E;",
         9: b"use crate::merkle::MerklePath;",
         12: b"use crate::{compact,proof_hash};",
     },
