@@ -52,6 +52,11 @@ impl<'a> Weights<'a> {
 /// terms are accumulated separately. A span [i,j) is represented by two
 /// endpoints since addition and subtraction coincide in this field.
 struct Sums<'a> {
+    counters: Vec<(W<'a>, W<'a>)>,
+    diagonal: [Vec<(W<'a>, W<'a>)>; 4],
+    copied: [Vec<(W<'a>, W<'a>)>; 4],
+    path_copy: Vec<(W<'a>, W<'a>)>,
+    path_side: Vec<(W<'a>, W<'a>)>,
     fixed: [W<'a>; 18],
     own: [W<'a>; 19],
     pairs: [W<'a>; 4],
@@ -60,6 +65,11 @@ struct Sums<'a> {
 impl<'a> Sums<'a> {
     fn new(b: &'a Builder) -> Self {
         Self {
+            counters: Vec::with_capacity(CALLS),
+            diagonal: std::array::from_fn(|i| Vec::with_capacity(if i == 0 { 312 } else { 48 })),
+            copied: std::array::from_fn(|i| Vec::with_capacity(if i == 0 { 332 } else { 68 })),
+            path_copy: Vec::with_capacity(206),
+            path_side: Vec::with_capacity(206),
             fixed: [b.zero(); 18],
             own: [b.zero(); 19],
             pairs: [b.zero(); 4],
@@ -74,7 +84,19 @@ impl<'a> Sums<'a> {
         self.span(4 + 2 * slot, 2, own);
         self.pairs[slot] = self.pairs[slot] + source;
     }
-    fn terminal(self, b: &'a Builder, l: &Links<'a>) -> W<'a> {
+    fn terminal(mut self, b: &'a Builder, l: &Links<'a>) -> W<'a> {
+        self.fixed[12] = self.fixed[12] + b.products(&self.counters);
+        let side = b.products(&self.path_side);
+        let copy = b.products(&self.path_copy);
+        self.pair(0, side, copy);
+        self.pair(1, side, copy);
+        for i in 0..4 {
+            self.pair(
+                i,
+                b.products(&self.diagonal[i]),
+                b.products(&self.copied[i]),
+            );
+        }
         let mut diagonal = b.zero();
         let mut result = b.dot(&self.fixed, &l.columns) * l.multiplier;
         for j in 0..18 {
@@ -113,7 +135,7 @@ impl<'a> Schedule<'a, '_> {
         let first = 4 + len / 8;
         self.sums.span(first, 14 - first, self.d[i]);
         let tag = F::new(len as u64 | (27 << 32), 0, 0);
-        self.sums.fixed[12] = self.sums.fixed[12] + self.r[i] * counter;
+        self.sums.counters.push((self.r[i], counter));
         self.sums.fixed[13] = self.sums.fixed[13] + self.r[i].scale(tag);
         i
     }
@@ -133,10 +155,9 @@ impl<'a> Schedule<'a, '_> {
                 base + self.b.num(((j + 1) as u64) << power) + self.b.pack(&index[j + 1..]);
             let i = self.call(counter, 32);
             let cross = self.r[i] * self.e[prev];
-            let a = side * self.d[i];
-            let c = side * cross;
-            self.sums.pair(0, self.d[i] + a, cross + c);
-            self.sums.pair(1, a, c);
+            self.sums.pair(0, self.d[i], cross);
+            self.sums.path_side.push((side, self.d[i]));
+            self.sums.path_copy.push((side, cross));
             prev = i;
         }
         prev
@@ -147,8 +168,8 @@ impl<'a> Schedule<'a, '_> {
             for j in 0..n / 4 {
                 let i = self.call(base + self.b.num(((level as u64) << shift) | j as u64), 64);
                 for k in 0..4 {
-                    self.sums
-                        .pair(k, self.d[i], self.r[i] * self.e[nodes[4 * j + k]]);
+                    self.sums.span(4 + 2 * k, 2, self.d[i]);
+                    self.sums.copied[k].push((self.r[i], self.e[nodes[4 * j + k]]));
                 }
                 nodes[j] = i;
             }
@@ -177,8 +198,8 @@ impl<'a> Schedule<'a, '_> {
             let high = bits[7].choose(h0, h1);
             let source = high * b.eq_eval(&self.low, &bits[..7]);
             let dest = start + wots::STEPS + c / 4;
-            self.sums
-                .pair(c % 4, self.d[dest] * a, self.r[dest] * (source * a));
+            self.sums.diagonal[c % 4].push((self.d[dest], a));
+            self.sums.copied[c % 4].push((self.r[dest], source * a));
         }
     }
 
@@ -191,8 +212,8 @@ impl<'a> Schedule<'a, '_> {
                 // The first step consumes a signature node. Every other
                 // step copies the preceding output of the same chain.
                 let keep = self.b.one() + schedule.last[j - 1];
-                self.sums
-                    .pair(0, keep * self.d[i], keep * (self.r[i] * self.e[i - 1]));
+                self.sums.diagonal[0].push((keep, self.d[i]));
+                self.sums.copied[0].push((keep, self.r[i] * self.e[i - 1]));
             }
         }
         self.heads(start, &schedule);

@@ -116,11 +116,11 @@ fn read_rows(t: &mut Transcript<'_>, u: &[F]) -> Result<(Vec<F>, F)> {
     Ok((point, claim))
 }
 
-fn columns(q: &[F64], g: Group, eq: &[F]) -> Vec<F> {
-    let mut out = vec![F::ZERO; g.width()];
+fn columns(q: &[F64], out: &mut [F], eq: &[F]) {
+    let width = out.len();
     out.par_chunks_mut(256).enumerate().for_each(|(i, slice)| {
         let mut acc = [Acc::ZERO; 256];
-        for (r, &weight) in q.chunks_exact(g.width()).zip(eq) {
+        for (r, &weight) in q.chunks_exact(width).zip(eq) {
             for (dst, &v) in acc.iter_mut().zip(&r[256 * i..]) {
                 *dst ^= weight.mul_base_unreduced(v);
             }
@@ -129,12 +129,32 @@ fn columns(q: &[F64], g: Group, eq: &[F]) -> Vec<F> {
             *v = s.reduce();
         }
     });
-    out
+}
+
+fn placed(point: &[F], band: proof::Band) -> F {
+    let log = band.width.ilog2() as usize;
+    point[log..].iter().enumerate().fold(F::ONE, |v, (j, &x)| {
+        v * if (band.first >> (log + j)) & 1 == 1 {
+            x
+        } else {
+            F::ONE + x
+        }
+    })
+}
+
+fn open(band: proof::Band, p: &[F], r: &[F], value: F) -> pcs::StackClaim {
+    let mut low_point = p[..band.width.ilog2() as usize].to_vec();
+    low_point.extend_from_slice(r);
+    pcs::StackClaim::Point {
+        offset: band.offset,
+        low_point,
+        value,
+    }
 }
 
 // The row point is fixed before the gate reduction. The gate point fixes
 // the linear combination of committed columns. Only then can the prover
-// send its inner product and reduce it to one aligned point opening.
+// send its inner product and reduce it to the aligned column bands.
 pub(super) fn reduce(
     s: &mut Session<'_, '_>,
     index: usize,
@@ -150,7 +170,7 @@ pub(super) fn reduce(
         Session::Prepare => return Ok(()),
         Session::Write(ps, _, claims) => {
             let u = ps.sample_vec(log);
-            let rho = eq_table_serial(&ps.sample_vec(depth));
+            let rho = tape.selectors(eq_table_serial(&ps.sample_vec(depth)));
             let mut order = Vec::with_capacity(g.gates);
             for narrow in [false, true] {
                 order.extend(
@@ -161,8 +181,11 @@ pub(super) fn reduce(
             }
             let r = prove_rows(ps, rows, &u, &order);
             let eq = eq_table_serial(&r);
-            let q = &claims.q[claims.bases[index]..][..g.span()];
-            cols = columns(q, g, &eq);
+            cols.resize(g.width(), F::ZERO);
+            for &band in &claims.bands[index] {
+                let q = &claims.q[band.offset..][..band.span(g)];
+                columns(q, &mut cols[band.range()], &eq);
+            }
             let mut folded = vec![Acc::ZERO; g.ports];
             for (src, &e) in inputs.iter().zip(&eq) {
                 for (v, x) in folded.iter_mut().zip(src) {
@@ -183,7 +206,7 @@ pub(super) fn reduce(
         }
         Session::Read(t, _, _) => {
             let u = samples(t, log);
-            let rho = eq_table_serial(&samples(t, depth));
+            let rho = tape.selectors(eq_table_serial(&samples(t, depth)));
             let (r, claim) = read_rows(t, &u)?;
             let (p, claim) = gkr::read_layer(t, depth, claim)?;
             let [x, y, z] = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?].map(from_scalar);
@@ -199,7 +222,7 @@ pub(super) fn reduce(
     tape.transpose(&mut a, &rho, &eq_table_serial(&p), beta, F::ONE);
     let (ports, internal) = a.weights.split_at(g.ports);
     let eq = eq_table_serial(&r);
-    let (linear, mut low_point, value, mix, out, claims) = match s {
+    let (linear, mix, out) = match s {
         Session::Prepare => unreachable!(),
         Session::Write(ps, out, claims) => {
             let linear = cols
@@ -209,26 +232,43 @@ pub(super) fn reduce(
                 .reduce();
             ps.add_scalar(linear);
             let mut products = cols
-                .into_iter()
+                .iter()
+                .copied()
                 .zip(internal)
                 .map(|(y, &x)| Triple { x, y, z: F::ZERO })
                 .collect();
             let p = gkr::prove_layer::<1>(ps, &mut products);
-            let value = products[0].y;
-            ps.add_scalar(value);
-            (linear, p, value, ps.sample(), out, claims)
+            let mut sum = F::ZERO;
+            for &band in &claims.bands[index] {
+                let weights = eq_table_serial(&p[..band.width.ilog2() as usize]);
+                let v = cols[band.range()]
+                    .iter()
+                    .zip(weights)
+                    .fold(Acc::ZERO, |a, (&x, w)| a ^ x.mul_unreduced(w))
+                    .reduce();
+                ps.add_scalar(v);
+                sum += placed(&p, band) * v;
+                claims.points.push(open(band, &p, &r, v));
+            }
+            ensure!(sum == products[0].y, "misplaced signer columns");
+            (linear, ps.sample(), out)
         }
         Session::Read(t, out, claims) => {
             let linear = from_scalar(t.next_scalar()?);
             let (p, claim) = gkr::read_layer(t, g.width().ilog2() as usize, linear)?;
-            let value = from_scalar(t.next_scalar()?);
+            let mut value = F::ZERO;
+            for &band in &claims.bands[index] {
+                let v = from_scalar(t.next_scalar()?);
+                value += placed(&p, band) * v;
+                claims.points.push(open(band, &p, &r, v));
+            }
             let w = internal
                 .iter()
                 .zip(eq_table_serial(&p))
                 .fold(Acc::ZERO, |v, (&x, y)| v ^ x.mul_unreduced(y))
                 .reduce();
             ensure!(w * value == claim, "invalid signer columns");
-            (linear, p, value, from_scalar(t.sample()), out, claims)
+            (linear, from_scalar(t.sample()), out)
         }
     };
     let [x, y, z] = terminal;
@@ -240,12 +280,6 @@ pub(super) fn reduce(
             v.forward(out, w * k);
         }
     }
-    low_point.extend(r);
-    claims.points.push(pcs::StackClaim::Point {
-        offset: claims.bases[index],
-        low_point,
-        value,
-    });
     Ok(())
 }
 
@@ -318,8 +352,11 @@ mod tests {
                 };
                 let point = vec![F::new(42, 51, 172); n.next_power_of_two().ilog2() as usize];
                 let eq = eq_table_serial(&point);
-                let q: Vec<_> = (0..g.span()).map(|i| F64((7841 * i + 15) as u64)).collect();
-                let cols = columns(&q, g, &eq);
+                let q: Vec<_> = (0..g.width() * eq.len())
+                    .map(|i| F64((7841 * i + 15) as u64))
+                    .collect();
+                let mut cols = vec![F::ZERO; g.width()];
+                columns(&q, &mut cols, &eq);
                 for (j, &v) in cols.iter().enumerate() {
                     let want: F = eq
                         .iter()

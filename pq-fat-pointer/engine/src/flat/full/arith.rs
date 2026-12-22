@@ -43,13 +43,6 @@ impl Group {
     pub fn width(self) -> usize {
         self.words.next_power_of_two()
     }
-    pub fn span(self) -> usize {
-        if self.rows == 0 {
-            0
-        } else {
-            self.width() * self.rows.next_power_of_two()
-        }
-    }
 }
 
 #[derive(Default)]
@@ -109,6 +102,7 @@ pub(super) struct Tape {
     linear: Vec<Linear>,
     factors: Vec<F>,
     pub gates: Vec<[Id; 3]>,
+    dots: Vec<std::ops::Range<usize>>,
     pub rows: Vec<Triple>,
     pub products: rows::Products,
 }
@@ -135,6 +129,15 @@ impl Tape {
         }
     }
 
+    /// One selector per equation. All summands of a dot product
+    /// contribute to a single residual, in disjoint ranges.
+    pub fn selectors(&self, mut weights: Vec<F>) -> Vec<F> {
+        for entries in &self.dots {
+            let w = weights[entries.start];
+            weights[entries.clone()].fill(w);
+        }
+        weights
+    }
     pub fn base_gates(&self) -> impl Iterator<Item = bool> + '_ {
         self.gates.iter().map(|[a, b, _]| !a.wide() && !b.wide())
     }
@@ -374,13 +377,47 @@ impl Builder {
     }
     #[track_caller]
     pub fn gate(&self, a: W<'_>, b: W<'_>, c: W<'_>) {
+        self.term(a, b, c, true);
+    }
+
+    /// A full sum of products is one equation with one committed output.
+    /// A term in isolation need not have zero residual.
+    pub fn products<'a>(&'a self, pairs: &[(W<'a>, W<'a>)]) -> W<'a> {
+        assert!(matches!(self.mode, Mode::Verify | Mode::Row));
+        if pairs.is_empty() {
+            return self.zero();
+        }
+        let mut value = F::ZERO;
+        for &(x, y) in pairs {
+            value += x.v * y.v;
+        }
+        let result = self.element(value);
+        let first = self.state.borrow().data.size.gates;
+        for (i, &(x, y)) in pairs.iter().enumerate() {
+            self.term(x, y, if i == 0 { result } else { self.zero() }, false);
+        }
+        if self.mode == Mode::Verify {
+            self.state
+                .borrow_mut()
+                .tape
+                .dots
+                .push(first..first + pairs.len());
+        }
+        result
+    }
+
+    #[track_caller]
+    fn term(&self, a: W<'_>, b: W<'_>, c: W<'_>, single: bool) {
         let mut s = self.state.borrow_mut();
         for w in [a, b, c] {
             w.check(self, s.epoch);
         }
         let n = s.data.size.gates;
         s.data.size.gates += 1;
-        if matches!(self.mode, Mode::Witness | Mode::Row) && a.v * b.v != c.v && s.failure.is_none()
+        if single
+            && matches!(self.mode, Mode::Witness | Mode::Row)
+            && a.v * b.v != c.v
+            && s.failure.is_none()
         {
             s.failure = Some((n, Location::caller()));
         }
@@ -672,5 +709,39 @@ impl Builder {
             values.truncate(values.len() / 2);
         }
         values[0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grouped_products_get_exactly_one_distinct_selector_each() -> Result<()> {
+        let b = Builder::new(Mode::Verify);
+        let p = b.port(0, true, F::ZERO);
+        let q = b.port(1, false, F::ZERO);
+        let a = b.products(&[(p, q), (p + b.one(), q), (p, p)]);
+        let d = b.products(&[(q, q), (p, b.one())]);
+        a.equal(a);
+        d.equal(d);
+        let t = b.take()?;
+        let selectors = t.selectors((1..=8).map(|i| F::new(i, 0, 0)).collect());
+        assert_eq!(selectors, [1, 1, 1, 4, 4, 6, 7, 8].map(|x| F::new(x, 0, 0)));
+        let x = F::new(5, 8, 2);
+        let y = F::new(7, 0, 0);
+        let ax = y + x * x;
+        let dx = y * y + x;
+        let mut cols = [ax, dx].map(|v| v.to_limbs().map(|limb| F::new(limb, 0, 0)));
+        let residual = |table: &[F]| {
+            t.evaluate(&[x, y], table, F::ONE)
+                .into_iter()
+                .zip(&selectors)
+                .map(|(r, &w)| w * (r.x * r.y + r.z))
+                .sum::<F>()
+        };
+        assert_eq!(residual(cols.as_flattened()), F::ZERO);
+        cols[1][2] += F::ONE;
+        assert_ne!(residual(cols.as_flattened()), F::ZERO);
+        Ok(())
     }
 }

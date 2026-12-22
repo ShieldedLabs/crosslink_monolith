@@ -11,8 +11,25 @@ pub(super) trait Program {
     fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()>;
 }
 
+/// A power-of-two slice of columns from every signer in one child.
+/// Rows are contiguous within a band. The last band may have a zero tail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Band {
+    pub first: usize,
+    pub width: usize,
+    pub offset: usize,
+}
+impl Band {
+    pub fn span(self, g: arith::Group) -> usize {
+        self.width * g.rows.next_power_of_two()
+    }
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.first..self.first + self.width
+    }
+}
+
 pub(super) struct Claims<'q> {
-    pub bases: [usize; 2],
+    pub bands: &'q [Vec<Band>; 2],
     pub q: &'q [F64],
     pub points: Vec<pcs::StackClaim>,
     pub tables: Vec<arith::Cache>,
@@ -85,7 +102,7 @@ struct Layout {
     start: usize,
     top: usize,
     mu: usize,
-    bases: [usize; 2],
+    bands: [Vec<Band>; 2],
 }
 
 impl HashLayout for Layout {
@@ -105,22 +122,57 @@ impl Layout {
         );
         let start = 1usize << stack_shape(size.calls).mu;
         let span = (start + size.words).next_power_of_two();
-        let group = size.groups.map(|g| g.span());
-        // Descending powers of two ensure the alignment of each slice.
-        let mut ranges = [(0, span), (1, group[0]), (2, group[1])];
-        ranges.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
-        let mut offsets = [0; 3];
-        let mut end = 0;
-        for (i, len) in ranges {
-            offsets[i] = end;
-            end += len;
+        let mut bands = size.groups.map(|g| {
+            let mut out = Vec::new();
+            let mut first = 0;
+            while first < g.words {
+                let rem = g.words - first;
+                let width = if rem <= 1024 {
+                    rem.next_power_of_two()
+                } else {
+                    1 << rem.ilog2()
+                };
+                out.push(Band {
+                    first,
+                    width,
+                    offset: 0,
+                });
+                first += width;
+            }
+            out
+        });
+        let mut ranges = vec![(span, 2, 0)];
+        for i in 0..2 {
+            for (j, b) in bands[i].iter().enumerate() {
+                ranges.push((b.span(size.groups[i]), i, j));
+            }
         }
-        let [top, g0, g1] = offsets;
-        let used = if top + span == end {
-            top + start + size.words
-        } else {
-            end
-        };
+        // First fit, largest alignments first. Only the occupied part
+        // of the top block needs storage. Its linear weight vanishes on
+        // the tail, which may contain signer bands from either child.
+        ranges.sort_by_key(|&(n, i, _)| (std::cmp::Reverse(n), i));
+        let mut occupied: Vec<(usize, usize)> = Vec::new();
+        let mut top = 0;
+        for (align, i, j) in ranges {
+            let len = if i == 2 { start + size.words } else { align };
+            let mut offset = 0;
+            for &(base, end) in &occupied {
+                if offset + len <= base {
+                    break;
+                }
+                if offset < end {
+                    offset = end.next_multiple_of(align);
+                }
+            }
+            if i == 2 {
+                top = offset;
+            } else {
+                bands[i][j].offset = offset;
+            }
+            occupied.push((offset, offset + len));
+            occupied.sort_unstable();
+        }
+        let used = occupied.last().unwrap().1;
         let mu = used.next_power_of_two().ilog2() as usize;
         ensure!(mu <= verifier::MAX_STACKED_LOG, "stack limit");
         let n_lanes = used.div_ceil(1 << (mu - verifier::INITIAL_FOLDING_FACTOR));
@@ -130,7 +182,7 @@ impl Layout {
             start,
             top,
             mu: span.ilog2() as usize,
-            bases: [g0, g1],
+            bands,
         })
     }
 
@@ -280,10 +332,15 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     for (i, rows) in blocks.into_iter().enumerate() {
         let group = size.groups[i];
         ensure!(group.rows == rows.len(), "incomplete signer witness");
-        q[ctx.bases[i]..][..group.span()]
-            .par_chunks_mut(group.width())
-            .zip(rows.into_par_iter())
-            .for_each(|(dst, row)| dst[..group.words].copy_from_slice(&row));
+        for band in &ctx.bands[i] {
+            let end = (band.first + band.width).min(group.words);
+            q[band.offset..][..band.span(group)]
+                .par_chunks_mut(band.width)
+                .zip(rows.par_iter())
+                .for_each(|(dst, row)| {
+                    dst[..end - band.first].copy_from_slice(&row[band.first..end]);
+                });
+        }
     }
     if trace {
         eprintln!(
@@ -344,7 +401,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     );
     let b = Builder::new(Mode::Prove);
     let mut claims = Claims {
-        bases: ctx.bases,
+        bands: &ctx.bands,
         q: &q,
         tables,
         points: Vec::new(),
@@ -356,13 +413,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     }
     mark("arithmetic");
     let mut points = claims.points;
-    points.push(dot_claim(
-        &mut ps,
-        &q[ctx.top..][..ctx.start + size.words],
-        ctx.mu,
-        ctx.top,
-        a,
-    )?);
+    points.push(dot_claim(&mut ps, &q[ctx.top..], ctx.mu, ctx.top, a)?);
     if low_memory() > 0 {
         allocator::release();
     }
@@ -395,7 +446,7 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
     );
     let b = Builder::new(Mode::Verify);
     let mut claims = Claims {
-        bases: ctx.bases,
+        bands: &ctx.bands,
         q: &[],
         tables: Vec::new(),
         points: Vec::new(),
@@ -446,4 +497,54 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
         },
         v5::RATE,
     )
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn every_signer_band_is_aligned_disjoint_and_covers_its_columns() -> Result<()> {
+        let mut reused = false;
+        for count in 1..=1024 {
+            for other in [1, 17, 512, 1024] {
+                let mut size = Size {
+                    calls: 30194,
+                    words: 1978558,
+                    ..Default::default()
+                };
+                for (group, n) in size.groups.iter_mut().zip([count, other]) {
+                    group.rows = n;
+                    group.words = if n % 2 == 0 { 26023 } else { 25561 };
+                }
+                let ctx = Layout::new(size)?;
+                let bound = ctx.shape.committed_len();
+                assert_eq!(ctx.top % (1 << ctx.mu), 0);
+                assert!(ctx.top + (1 << ctx.mu) <= 1 << ctx.shape.mu);
+                let mut intervals = vec![(ctx.top, ctx.top + ctx.start + size.words)];
+                for (i, bands) in ctx.bands.iter().enumerate() {
+                    let g = size.groups[i];
+                    let mut column = 0;
+                    for &band in bands {
+                        let len = band.span(g);
+                        assert!(len.is_power_of_two());
+                        assert_eq!(band.offset % len, 0);
+                        assert_eq!(band.first, column);
+                        assert_eq!(column % band.width, 0);
+                        column += band.width;
+                        intervals.push((band.offset, band.offset + len));
+                        if band.offset > ctx.top && band.offset < ctx.top + (1 << ctx.mu) {
+                            reused = true;
+                        }
+                    }
+                    assert!((g.words..=g.width()).contains(&column));
+                }
+                intervals.sort_unstable();
+                assert!(intervals.windows(2).all(|w| w[0].1 <= w[1].0));
+                assert!(intervals.last().unwrap().1 <= bound);
+            }
+        }
+        assert!(reused);
+        Ok(())
+    }
 }
