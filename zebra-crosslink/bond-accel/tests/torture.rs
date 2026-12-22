@@ -348,17 +348,17 @@ fn models(policy: Policy) -> Vec<(Box<dyn Model>, bool)> {
 
 fn policies() -> Vec<Policy> {
     vec![
-        Policy::FU1,
-        Policy { bank_earns: BankEarns::Never, ..Policy::FU1 },
-        Policy { bank_earns: BankEarns::Always, ..Policy::FU1 },
-        Policy { roster_n: 1, ..Policy::FU1 },
-        Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 },
-        Policy::LEGACY,
-        Policy { participation: Participation::ForfeitNonSigners, ..Policy::FU1 },
-        Policy { rate_cap: Some((1, 100_000)), ..Policy::FU1 },
-        Policy { min_stake: Some(100_000_000), ..Policy::FU1 },
-        Policy { idle_bank_counts: false, ..Policy::FU1 },
-        Policy { roster_n: 64, ..Policy::FU1 },
+        Policy::NODE,
+        Policy { bank_earns: BankEarns::Never, ..Policy::NODE },
+        Policy { bank_earns: BankEarns::Always, ..Policy::NODE },
+        Policy { roster_n: 1, ..Policy::NODE },
+        Policy { participation: Participation::CommissionToSigners, ..Policy::NODE },
+        Policy::PER_BOND,
+        Policy { participation: Participation::ForfeitNonSigners, ..Policy::NODE },
+        Policy { rate_cap: Some((1, 100_000)), ..Policy::NODE },
+        Policy { min_stake: Some(100_000_000), ..Policy::NODE },
+        Policy { idle_bank_counts: false, ..Policy::NODE },
+        Policy { roster_n: 64, ..Policy::NODE },
     ]
 }
 
@@ -522,11 +522,11 @@ fn relied_on_models_stay_within_bounds() {
 /// zat, while the rescaled models stay within a zat in both.
 #[test]
 fn controls_fail_where_rescaling_matters() {
-    let never = Policy { bank_earns: BankEarns::Never, ..Policy::FU1 };
+    let never = Policy { bank_earns: BankEarns::Never, ..Policy::NODE };
     let cases: [(&str, Vec<Block>, Policy, f64); 3] = [
         ("ratchet", ratchet(400, BLOCK_POS, 1), never, 1e6),
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 1), never, 1e12),
-        ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::FU1, 1e3),
+        ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::NODE, 1e3),
     ];
     for (name, blocks, policy, control_loss) in cases {
         let blocks = for_policy(policy, &blocks);
@@ -551,7 +551,7 @@ fn controls_fail_where_rescaling_matters() {
 /// The index has no rescaling: the whole-supply ratchet overflows it, which it reports.
 #[test]
 fn index_reports_its_overflow() {
-    let policy = Policy { bank_earns: BankEarns::Never, ..Policy::FU1 };
+    let policy = Policy { bank_earns: BankEarns::Never, ..Policy::NODE };
     let blocks = ratchet(60, MAX_MONEY / 60, 1);
     let trace = trace(policy, &blocks, 1);
     let r = run(&mut Index::new(policy, Dust::Burn, 64), &blocks, &trace, policy.roster_n);
@@ -563,7 +563,7 @@ fn index_reports_its_overflow() {
 /// error against the exact reference stays under a zat.
 #[test]
 fn f1_never_overflows_within_the_issuance_bound() {
-    let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10 * 10_368), ..Policy::FU1 };
+    let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10 * 10_368), ..Policy::NODE };
     let mut blocks = vec![block(vec![Action::Create { bond: 0, amount: 1, finalizer: 0 }], BLOCK_POS)];
     blocks.extend((1..10 * 10_368).map(|_| block(Vec::new(), BLOCK_POS)));
     blocks.push(block(vec![Action::Create { bond: 1, amount: 1, finalizer: 1 }], MAX_MONEY - BLOCK_POS * 10 * 10_368));
@@ -580,7 +580,7 @@ fn f1_never_overflows_within_the_issuance_bound() {
 /// reports the overflow instead of wrapping.
 #[test]
 fn f1_reports_rewards_past_the_issuance_bound() {
-    let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10_368), ..Policy::FU1 };
+    let policy = Policy { bank_earns: BankEarns::Always, compound_period: Some(10_368), ..Policy::NODE };
     let mut m = F1::new(policy);
     m.create(0, 1, 0);
     for _ in 0..20 {
@@ -601,16 +601,16 @@ fn apply(m: &mut SharePool, block: &Block) {
 /// states again, with and without the kinetic tournament (which a rescale's undo rebuilds).
 #[test]
 fn undo_across_rescales_is_exact() {
-    let never = Policy { bank_earns: BankEarns::Never, ..Policy::FU1 };
+    let never = Policy { bank_earns: BankEarns::Never, ..Policy::NODE };
     // `(name, blocks, policy, banks, kinetic, rescales)`: the random mix rescales nowhere and
     // checks undo in general.
     let cases = [
         ("ratchet", ratchet(300, BLOCK_POS, 3), never, BankRep::Zats, false, true),
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 2), never, BankRep::Zats, false, true),
-        ("ratchet-retargets", ratchet_with_retargets(200), Policy::FU1, BankRep::RosterShares, true, true),
-        ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::FU1, BankRep::RosterShares, true, true),
-        ("random-ordinary-1", random_adversarial(1, 1500, BLOCK_POS), Policy::FU1, BankRep::RosterShares, true, false),
-        ("lifecycle-1", for_policy(Policy::FU1, &lifecycle(1, 1500)), Policy::FU1, BankRep::RosterShares, true, false),
+        ("ratchet-retargets", ratchet_with_retargets(200), Policy::NODE, BankRep::RosterShares, true, true),
+        ("whole-supply-to-one-zat", whole_supply_to_one_zat(), Policy::NODE, BankRep::RosterShares, true, true),
+        ("random-ordinary-1", random_adversarial(1, 1500, BLOCK_POS), Policy::NODE, BankRep::RosterShares, true, false),
+        ("lifecycle-1", for_policy(Policy::NODE, &lifecycle(1, 1500)), Policy::NODE, BankRep::RosterShares, true, false),
         ("lifecycle-2/never", for_policy(never, &lifecycle(2, 1500)), never, BankRep::Zats, false, false),
     ];
     let mut rng = ChaCha20Rng::seed_from_u64(5);
@@ -644,12 +644,12 @@ fn undo_across_rescales_is_exact() {
 /// finalizer's stake at every height equal what the live model reported at that height.
 #[test]
 fn history_across_rescales_matches_live_reads() {
-    let never = Policy { bank_earns: BankEarns::Never, ..Policy::FU1 };
+    let never = Policy { bank_earns: BankEarns::Never, ..Policy::NODE };
     let cases = [
         ("ratchet-whole-supply", ratchet(60, MAX_MONEY / 60, 2), never, BankRep::Zats, true),
-        ("ratchet-retargets", ratchet_with_retargets(200), Policy::FU1, BankRep::RosterShares, true),
-        ("random-ordinary-2", random_adversarial(2, 1500, BLOCK_POS), Policy::FU1, BankRep::RosterShares, false),
-        ("lifecycle-1", for_policy(Policy::FU1, &lifecycle(1, 1500)), Policy::FU1, BankRep::RosterShares, false),
+        ("ratchet-retargets", ratchet_with_retargets(200), Policy::NODE, BankRep::RosterShares, true),
+        ("random-ordinary-2", random_adversarial(2, 1500, BLOCK_POS), Policy::NODE, BankRep::RosterShares, false),
+        ("lifecycle-1", for_policy(Policy::NODE, &lifecycle(1, 1500)), Policy::NODE, BankRep::RosterShares, false),
     ];
     for (name, blocks, policy, banks, rescales) in cases {
         let mut m = pool(policy, banks, 32, 8, false);
@@ -745,7 +745,7 @@ fn torture_roster_debug() {
 /// bank's conversion is minted like a deposit and may read one zat short.
 #[test]
 fn whole_bank_conversion_reads_back_exactly() {
-    let policy = Policy { roster_n: 4, ..Policy::FU1 };
+    let policy = Policy { roster_n: 4, ..Policy::NODE };
     let mut m = SharePool::new(policy, Options::pencilled());
     let mut principal_in = 0u128;
     for i in 0..12u32 {
@@ -811,7 +811,7 @@ fn node_keys_match_u32_keys() {
         k
     };
     let (bk, fk) = (|id: u32| BondKey(key(1, id)), |id: u32| PubKeyID(key(2, id)));
-    let policy = Policy { roster_n: 6, ..Policy::FU1 };
+    let policy = Policy { roster_n: 6, ..Policy::NODE };
     let blocks = for_policy(policy, &lifecycle(3, 1500));
     let mut by_id = SharePool::new(policy, Options::pencilled());
     let mut by_key: SharePool<BondKey, PubKeyID> = SharePool::with_keys(policy, Options::pencilled());
@@ -864,7 +864,7 @@ fn node_keys_match_u32_keys() {
 /// member and index lookups agree with the roster that block was paid with.
 #[test]
 fn history_names_roster_members_by_index() {
-    let policy = Policy { roster_n: 6, ..Policy::FU1 };
+    let policy = Policy { roster_n: 6, ..Policy::NODE };
     let blocks = for_policy(policy, &lifecycle(4, 1500));
     let mut m = SharePool::new(policy, Options::pencilled());
     m.enable_journal();
@@ -893,7 +893,7 @@ fn history_names_roster_members_by_index() {
 /// them; and the inherent `pay` refuses id absences it would ignore.
 #[test]
 fn absences_by_roster_index_match_absences_by_id() {
-    let policy = Policy { participation: Participation::CommissionToSigners, roster_n: 6, ..Policy::FU1 };
+    let policy = Policy { participation: Participation::CommissionToSigners, roster_n: 6, ..Policy::NODE };
     let blocks = for_policy(policy, &lifecycle(5, 800));
     let mut by_id = SharePool::new(policy, Options::pencilled());
     let mut by_index = SharePool::new(policy, Options::pencilled());
@@ -935,7 +935,7 @@ fn same_block_unbond_then_burn_or_withdraw() {
         block(vec![Action::Unbond { bond: 0 }, Action::Burn { bond: 0 }, Action::Unbond { bond: 1 }, Action::Withdraw { bond: 1 }], BLOCK_POS),
         block(Vec::new(), BLOCK_POS),
     ];
-    let policy = Policy::FU1;
+    let policy = Policy::NODE;
     let trace = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 1);
     for (mut model, _) in models(policy) {
         let r = run(model.as_mut(), &blocks, &trace, policy.roster_n);
@@ -998,7 +998,7 @@ fn roster_index_variant_stays_within_bounds() {
 #[test]
 fn roster_index_undo_is_exact() {
     let mut rng = ChaCha20Rng::seed_from_u64(9);
-    for policy in [Policy::FU1, Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 }, Policy { bank_earns: BankEarns::Always, ..Policy::FU1 }] {
+    for policy in [Policy::NODE, Policy { participation: Participation::CommissionToSigners, ..Policy::NODE }, Policy { bank_earns: BankEarns::Always, ..Policy::NODE }] {
         let blocks = for_policy(policy, &lifecycle(6, 1200));
         let mut m = indexed(policy);
         m.enable_journal();
@@ -1037,10 +1037,10 @@ fn roster_index_undo_is_exact() {
 #[test]
 fn roster_index_history_matches_live_reads() {
     for (policy, blocks) in [
-        (Policy { roster_n: 6, ..Policy::FU1 }, for_policy(Policy { roster_n: 6, ..Policy::FU1 }, &lifecycle(7, 1200))),
+        (Policy { roster_n: 6, ..Policy::NODE }, for_policy(Policy { roster_n: 6, ..Policy::NODE }, &lifecycle(7, 1200))),
         // Rescales between a member's last write and the heights read.
-        (Policy::FU1, ratchet_with_resident(300)),
-        (Policy::FU1, whole_supply_to_one_zat()),
+        (Policy::NODE, ratchet_with_resident(300)),
+        (Policy::NODE, whole_supply_to_one_zat()),
     ] {
         history_matches_live(policy, &blocks);
     }
@@ -1094,7 +1094,7 @@ fn roster_index_comparison_lab() {
     use bond_accel::workload::Spec;
     for n in [12usize, 100] {
         for spec in Spec::presets(1.0) {
-            let policy = Policy { roster_n: n, ..Policy::FU1 };
+            let policy = Policy { roster_n: n, ..Policy::NODE };
             let blocks = spec.generate();
             let integer = trace_with(&mut Reference::new(policy).with_integer_stakes(), &blocks, 50);
             let exact = trace_with(&mut Reference::new(policy).with_integer_stakes().with_exact_weights(), &blocks, 50);
@@ -1154,10 +1154,10 @@ fn roster_index_rejoins_and_seats_like_the_rule() {
     trigger.push(block(vec![Action::Unbond { bond: 0 }], 0));
     trigger.extend((0..20).map(|_| block(Vec::new(), BLOCK_POS)));
     let cases = [
-        (Policy::FU1, trigger.clone()),
-        (Policy { roster_n: 20, ..Policy::FU1 }, trigger),
-        (Policy::FU1, lifecycle(8, 1500)),
-        (Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 }, lifecycle(9, 1500)),
+        (Policy::NODE, trigger.clone()),
+        (Policy { roster_n: 20, ..Policy::NODE }, trigger),
+        (Policy::NODE, lifecycle(8, 1500)),
+        (Policy { participation: Participation::CommissionToSigners, ..Policy::NODE }, lifecycle(9, 1500)),
     ];
     for (policy, blocks) in cases {
         let rule = || Reference::new(policy).with_integer_stakes().with_exact_weights();

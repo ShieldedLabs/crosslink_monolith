@@ -520,21 +520,11 @@ where
             let params = network.crosslink_parameters();
             let staking = params.staking;
             check_staking_day_window(&tx, height, &params)?;
-            check_staking_target_capability(&tx, height, &network)?;
+            check_staking_target_capability(&tx)?;
 
             tracing::trace!(?tx_id, "passed quick checks");
 
-            // FeaturenetUpgrade3 brings bond txids, and FeaturenetUpgrade4 the selected
-            // withdrawal finality rule.
-            let spends_bond_txids = NetworkUpgrade::FeaturenetUpgrade3
-                .activation_height(&network)
-                .is_some_and(|activation_height| height >= activation_height);
-            let withdrawal_finality = zcash_primitives::bft::WITHDRAWAL_FINALITY.filter(|_| {
-                NetworkUpgrade::FeaturenetUpgrade4
-                    .activation_height(&network)
-                    .is_some_and(|activation_height| height >= activation_height)
-            });
-            Self::check_mempool_staking_action_bond_state(&tx, height, staking, spends_bond_txids, withdrawal_finality, state.clone()).await?;
+            Self::check_mempool_staking_action_bond_state(&tx, height, staking, state.clone()).await?;
 
             // Mempool transactions are checked against the next median-time-past from state.
             Self::verify_mempool_lock_time(tx.as_ref(), height, state.clone()).await?;
@@ -660,8 +650,6 @@ where
         tx: &Transaction,
         height: block::Height,
         staking: StakingParameters,
-        spends_bond_txids: bool,
-        withdrawal_finality: Option<zcash_primitives::bft::WithdrawalFinality>,
         state: Timeout<ZS>,
     ) -> Result<(), TransactionError> {
         use zcash_primitives::transaction::StakingActionKind;
@@ -696,8 +684,8 @@ where
             0
         };
 
-        if staking_action.acts_on_existing_bond() {
-            check_staking_action_spends(bond_key, staking_action.spends(), spends_bond_txids, bond_info.as_ref())?;
+        if let Some(spends) = staking_action.spends() {
+            check_staking_action_spends(bond_key, spends, bond_info.as_ref())?;
         }
 
         check_staking_action_bond_state(
@@ -709,7 +697,7 @@ where
             bond_info,
             height,
             staking,
-            withdrawal_finality,
+            zcash_primitives::bft::WITHDRAWAL_FINALITY,
         )
     }
 
@@ -870,9 +858,8 @@ where
 /// mempool admits an action that spoils every block template carrying it: the mined block is
 /// rejected, and the action stays pending, so the next template carries it again.
 /// `finalizer_bank` is the target finalizer's reward bank at the tip, read only for a conversion.
-/// `withdrawal_finality`, given from FeaturenetUpgrade4 once a rule is selected, also holds a
-/// withdrawal until the chain `bond_info` was read from has finalized the height that rule
-/// requires.
+/// `withdrawal_finality` also holds a withdrawal until the chain `bond_info` was read from has
+/// finalized the height that rule requires.
 fn check_staking_action_bond_state(
     kind: zcash_primitives::transaction::StakingActionKind,
     bond_key: BondKey,
@@ -936,23 +923,20 @@ fn check_staking_action_bond_state(
     }
 }
 
-/// From FeaturenetUpgrade3 an action on an existing bond must spend the bond's current txid,
-/// so a replayed or stale action never enters the mempool; before it, the spending form is
-/// refused. Blocks get the same rule from contextual validation in the state. A missing bond is
-/// left to `check_staking_action_bond_state`, which reports it.
+/// An action on an existing bond must spend the bond's current txid, so a replayed or stale
+/// action never enters the mempool. Blocks get the same rule from contextual validation in the
+/// state. A missing bond is left to `check_staking_action_bond_state`, which reports it.
 fn check_staking_action_spends(
     bond_key: BondKey,
-    spends: Option<TxId>,
-    spends_bond_txids: bool,
+    spends: TxId,
     bond_info: Option<&zs::BondInfoResponse>,
 ) -> Result<(), TransactionError> {
-    let invalid = |reason: &str| Err(TransactionError::StakingActionBondStateInvalid { bond_key, reason: reason.to_string() });
-    match (spends_bond_txids, spends, bond_info) {
-        (false, None, _) => Ok(()),
-        (false, Some(_), _) => invalid("an action cannot spend a bond txid before FeaturenetUpgrade3"),
-        (true, None, _) => invalid("from FeaturenetUpgrade3 an action on a bond must spend its txid"),
-        (true, Some(spends), Some(info)) if spends != info.bond_txid => invalid("the action spends a stale bond txid"),
-        (true, Some(_), _) => Ok(()),
+    match bond_info {
+        Some(info) if spends != info.bond_txid => Err(TransactionError::StakingActionBondStateInvalid {
+            bond_key,
+            reason: "the action spends a stale bond txid".to_string(),
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -997,16 +981,16 @@ fn check_staking_withdrawal_finality(
 
 /// Checks that a staking action's target finalizer address, when it carries one,
 /// is a valid capability: the address embeds the finalizer key's signature over
-/// the standard message, and from FeaturenetUpgrade3 its key is not one anyone can sign for.
-/// Needs only the height, so it runs for mempool and block paths alike.
-fn check_staking_target_capability(tx: &Transaction, height: block::Height, network: &Network) -> Result<(), TransactionError> {
+/// the standard message, and its key is not one anyone can sign for. Needs only the
+/// transaction, so it runs for mempool and block paths alike.
+fn check_staking_target_capability(tx: &Transaction) -> Result<(), TransactionError> {
     if let Some(staking_action) = tx.staking_action() {
         // Retarget's claimed current target must be a valid capability too;
         // whether it matches the bond's actual target is a contextual check
         // in zebra-state (validate_delegation_bonds).
         for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
             if let Some(addr) = addr {
-                if !addr.verify_at(network, height.0) {
+                if !addr.verify() {
                     return Err(TransactionError::StakingActionInvalidFinalizerAddress {
                         pub_key: addr.pub_key,
                     });
@@ -1022,8 +1006,8 @@ fn check_staking_target_capability(tx: &Transaction, height: block::Height, netw
         if let zcash_primitives::transaction::StakingAction::ConvertFinalizerRewardToDelegationBond {
             unique_pubkey, this_finalizer, amount_zats, finalizer_signature, ..
         } = staking_action {
-            let ok = zcash_primitives::bft::verify_finalizer_reward_conversion_at(
-                network, height.0, *this_finalizer, unique_pubkey, *amount_zats, finalizer_signature);
+            let ok = zcash_primitives::bft::verify_finalizer_reward_conversion(
+                *this_finalizer, unique_pubkey, *amount_zats, finalizer_signature);
             if !ok {
                 return Err(TransactionError::StakingActionFinalizerAuthorizationInvalid {
                     finalizer: *this_finalizer,
@@ -1115,7 +1099,7 @@ pub fn check_block_transaction(
 
     // The target finalizer address must be a valid capability (its embedded
     // signature verifies); the state contextual check enforces the same rule on blocks.
-    check_staking_target_capability(tx, height, network)?;
+    check_staking_target_capability(&tx)?;
 
     check_structure_and_network_rules(tx, height, network)?;
 
@@ -1154,7 +1138,7 @@ fn check_structure_and_network_rules(
     let network_upgrade = NetworkUpgrade::current(network, height);
 
     check::has_inputs_and_outputs(tx)?;
-    check::staking_action_amount(tx, height, network)?;
+    check::staking_action_amount(tx)?;
     check::has_enough_orchard_flags(tx)?;
     // NU6.3 / Ironwood flag rules (no-ops for pre-v6 transactions).
     check::has_enough_ironwood_flags(tx)?;
@@ -1571,12 +1555,7 @@ fn verify_v4_transaction_network_upgrade(
         | NetworkUpgrade::Nu6
         | NetworkUpgrade::Nu6_1
         | NetworkUpgrade::Nu6_2
-        | NetworkUpgrade::Nu6_3
-        | NetworkUpgrade::FeaturenetUpgrade1
-        | NetworkUpgrade::FeaturenetUpgrade2
-        | NetworkUpgrade::FeaturenetUpgrade3
-        | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6 => Ok(()),
+        | NetworkUpgrade::Nu6_3 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
         NetworkUpgrade::ZFuture => Ok(()),
@@ -1615,11 +1594,6 @@ fn verify_v5_transaction_network_upgrade(
         | NetworkUpgrade::Nu6_1
         | NetworkUpgrade::Nu6_2
         | NetworkUpgrade::Nu6_3
-        | NetworkUpgrade::FeaturenetUpgrade1
-        | NetworkUpgrade::FeaturenetUpgrade2
-        | NetworkUpgrade::FeaturenetUpgrade3
-        | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
@@ -1648,11 +1622,6 @@ fn verify_v6_transaction_network_upgrade(
 ) -> Result<(), TransactionError> {
     match network_upgrade {
         NetworkUpgrade::Nu6_3
-        | NetworkUpgrade::FeaturenetUpgrade1
-        | NetworkUpgrade::FeaturenetUpgrade2
-        | NetworkUpgrade::FeaturenetUpgrade3
-        | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]

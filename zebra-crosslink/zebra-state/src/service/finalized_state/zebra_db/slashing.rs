@@ -177,7 +177,7 @@ mod tests {
             &mut bonds,
             &mut vec![HashMap::new()],
             &mut HashMap::new(),
-            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None },
+            &StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
             &transaction::Hash([0; 32]),
             loc(INSIDE),
         )

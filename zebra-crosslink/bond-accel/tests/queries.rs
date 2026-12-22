@@ -24,9 +24,9 @@ use rand_chacha::ChaCha20Rng;
 fn configs() -> Vec<(Policy, Options)> {
     let cis = |o: Options| Options { commission_in_shares: true, ..o };
     vec![
-        (Policy::FU1, Options { kinetic_idle: true, ..cis(Options::new(40, Dust::Burn, BankRep::RosterShares)) }),
-        (Policy::FU1, Options { kinetic_idle: true, total_frac_bits: 32, ..cis(Options::new(64, Dust::Burn, BankRep::RosterShares)) }),
-        (Policy { bank_earns: BankEarns::Always, ..Policy::FU1 }, cis(Options::new(40, Dust::Burn, BankRep::Shares))),
+        (Policy::NODE, Options { kinetic_idle: true, ..cis(Options::new(40, Dust::Burn, BankRep::RosterShares)) }),
+        (Policy::NODE, Options { kinetic_idle: true, total_frac_bits: 32, ..cis(Options::new(64, Dust::Burn, BankRep::RosterShares)) }),
+        (Policy { bank_earns: BankEarns::Always, ..Policy::NODE }, cis(Options::new(40, Dust::Burn, BankRep::Shares))),
     ]
 }
 
@@ -240,7 +240,7 @@ fn reorgs_and_two_views_stay_coherent() {
 fn history_size() {
     for spec in specs() {
         let blocks = spec.generate();
-        let mut m = fresh(Policy::FU1, Options { commission_in_shares: true, kinetic_idle: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) });
+        let mut m = fresh(Policy::NODE, Options { commission_in_shares: true, kinetic_idle: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) });
         for block in &blocks {
             apply(&mut m, block);
         }

@@ -222,7 +222,7 @@ fn cohort(nodes: usize, headers: usize, solution: usize, body_bytes: usize,
             if height == 1 {
                 assert_eq!(overhead, 71);
             } else {
-                let quorum = tenderlink::decision_threshold(nodes as u64, true);
+                let quorum = tenderlink::decision_threshold(nodes as u64);
                 assert!((71 + 96 * quorum..=71 + 96 * nodes as u64).contains(&overhead));
                 assert_eq!((overhead - 71) % 96, 0);
             }

@@ -186,7 +186,7 @@ impl DistributedConfig {
         // parent must fit even if the actual chain exports only a quorum.
         solution_lengths(&parent, self)?;
         if self.body_bytes > 0 {
-            let quorum = crate::decision_threshold(self.nodes as u64, true) as usize;
+            let quorum = crate::decision_threshold(self.nodes as u64) as usize;
             while parent.signatures.len() > quorum {
                 parent.signatures.pop();
                 solution_lengths(&parent, self)?;
@@ -289,7 +289,7 @@ fn body(
     let lengths = solution_lengths(&parent, c)?;
     let value = BlockValue(
         BftBlock {
-            version: 2,
+            version: 0,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             fat_pointer_history_root: [0; 32],
@@ -350,7 +350,7 @@ fn checked_body_payload(
     let block = BftBlock::zcash_deserialize(&mut bytes).ok()?;
     let lengths = solution_lengths(&block.previous_block_fat_ptr, c).ok()?;
     if !bytes.is_empty()
-        || block.version != 2
+        || block.version != 0
         || u64::from(block.height.0) != height
         || !block.slashforks.is_empty()
         || block.do_not_include_until_bc_height != zcash_primitives::bft::BlockHeight64(0)
@@ -625,7 +625,6 @@ impl LocalState {
             certificate: zcash_primitives::bft::FatPointerToTFC::from_parts(zcash_primitives::bft::TFCHash(self.id.0), zcash_primitives::bft::BftHeight64(self.committed), 0, &[]),
             next_roster: self.members.clone(),
             next_vote_namespace: zcash_primitives::bft::VoteNamespace(self.config.namespace()),
-            next_strict_quorum: true,
         }
     }
 }

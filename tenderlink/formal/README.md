@@ -451,12 +451,9 @@ existing namespace/key/value/height/round contract and does **not** add D28's
 entire configuration hash. The host must uniquely authorize each height's roster.
 
 The runtime checks same-height configuration consistency
-(`src/d28/runtime.rs:1749–1772`). The host selects strict versus legacy
-certificate rules by upgrade height in `strict_quorum_at`
-(`zebra-state/src/new_network/bft.rs:860–865` in `zebra-crosslink/`), whereas the
-D28 core always uses strict weighted quorum. This package does not establish
-that every sync/admission/legacy-upgrade path satisfies the same authorized
-configuration, threshold and parent-validity contract. Nor does it defend
+(`src/d28/runtime.rs:1749–1772`). This package does not establish
+that every sync/admission path satisfies the same authorized
+configuration and parent-validity contract. Nor does it defend
 against later compromise of retired keys. These are explicit deployment proof
 obligations, not a newly demonstrated implementation exploit.
 

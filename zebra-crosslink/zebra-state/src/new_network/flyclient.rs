@@ -355,31 +355,13 @@ pub fn epochs(network: &Network, tip_height: u32) -> Vec<Epoch> {
     out
 }
 
-/// The witness needed to open the history root in this block commitment.
-/// Only the certificate history root is needed after its activation.
-#[derive(Clone, Debug)]
-pub enum Opening {
-    Legacy(block::FatPointerToTFC),
-    History([u8; 32]),
-}
-
-impl Opening {
-    fn from_db(db: &ZebraDb, block: &Block, height: Height) -> Option<Self> {
-        if block::fat_pointer_history::active(&db.network(), height) {
-            Some(Self::History(db.pow_history_root(height)?))
-        } else {
-            Some(Self::Legacy(block.fat_pointer_to_tfc.clone()))
-        }
-    }
-}
-
 /// A peer's claim: its tip, and the roots of the trees below it.
 #[derive(Clone, Debug)]
 pub struct Tip {
     pub height: u32,
     pub header: Header,
-    /// Data outside the header needed to open its commitment.
-    pub opening: Opening,
+    /// The certificate history root the header's commitment covers.
+    pub history_root: [u8; 32],
     pub auth_data_root: [u8; 32],
     pub roots: Vec<Node>,
 }
@@ -400,8 +382,8 @@ impl Tip {
 pub struct Sample {
     pub height: u32,
     pub header: Header,
-    /// Data outside the header needed to open its commitment.
-    pub opening: Opening,
+    /// The certificate history root the header's commitment covers.
+    pub history_root: [u8; 32],
     pub auth_data_root: [u8; 32],
     pub leaf: Node,
     pub path: Vec<Node>,
@@ -431,7 +413,7 @@ pub fn tip_from_db(db: &ZebraDb, height: u32) -> Option<Tip> {
     Some(Tip {
         height,
         header: (*block.header).clone(),
-        opening: Opening::from_db(db, &block, Height(height))?,
+        history_root: db.pow_history_root(Height(height))?,
         auth_data_root: block.auth_data_root().into(),
         roots,
     })
@@ -455,7 +437,7 @@ pub fn samples_from_db(db: &ZebraDb, tip_hash: block::Hash, positions: &[u128]) 
         samples.push(Sample {
             height,
             header: (*block.header).clone(),
-            opening: Opening::from_db(db, &block, Height(height))?,
+            history_root: db.pow_history_root(Height(height))?,
             auth_data_root: block.auth_data_root().into(),
             leaf,
             path,
@@ -508,21 +490,16 @@ fn proof_of_work_is_valid(network: &Network, header: &Header) -> bool {
 
 /// Whether `header` commits to `root` as the history tree of the blocks before it; `None` is the
 /// first block of the first tree, which has nothing to commit to.
-fn commits_to(network: &Network, header: &Header, opening: &Opening, height: u32, auth_data_root: [u8; 32], root: Option<&Node>) -> bool {
+fn commits_to(network: &Network, header: &Header, history_root: &[u8; 32], height: u32, auth_data_root: [u8; 32], root: Option<&Node>) -> bool {
     use block::Commitment::*;
     let root = root.map(Node::hash);
     match header.commitment(network, Height(height)) {
         Ok(ChainHistoryActivationReserved) => root.is_none(),
         Ok(ChainHistoryRoot(actual)) => root == Some(actual.into()),
         Ok(ChainHistoryBlockTxAuthCommitment(actual)) => root.is_some_and(|root| {
-            let null = block::FatPointerToTFC::null();
-            let (pointer, history) = match opening {
-                Opening::Legacy(pointer) => (pointer, None),
-                Opening::History(root) => (&null, Some(*root)),
-            };
-            block::block_commitments_at(
-                network, Height(height), &root.into(), &auth_data_root.into(), pointer, history,
-            ).is_ok_and(|expected| actual == expected)
+            actual == block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
+                &root.into(), &auth_data_root.into(), &block::fat_pointer_history::crosslink(history_root),
+            )
         }),
         _ => false,
     }
@@ -538,7 +515,7 @@ pub fn tip_is_plausible(network: &Network, tip: &Tip) -> bool {
             root.v1().start_height == u64::from(epoch.start) && root.v1().end_height == u64::from(epoch.start + epoch.leaves - 1)
         })
         && proof_of_work_is_valid(network, &tip.header)
-        && commits_to(network, &tip.header, &tip.opening, tip.height, tip.auth_data_root, tip.roots.last())
+        && commits_to(network, &tip.header, &tip.history_root, tip.height, tip.auth_data_root, tip.roots.last())
 }
 
 /// The work offsets to ask a peer for. Offsets crowd toward the tip (FlyClient's distribution,
@@ -607,7 +584,7 @@ pub fn verify(network: &Network, tip: &Tip, positions: &[u128], samples: &[Sampl
             (0, _) => Some(&tip.roots[e - 1]),
             _ => path.prefix.as_ref(),
         };
-        if !commits_to(network, header, &sample.opening, sample.height, sample.auth_data_root, committed) {
+        if !commits_to(network, header, &sample.history_root, sample.height, sample.auth_data_root, committed) {
             return Err("sampled header does not commit to the blocks before it");
         }
         if k == 0 && e > 0 {
@@ -656,16 +633,11 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.array()?))
     }
-    fn prefix(&mut self, network: &Network, height: u32) -> Option<(Header, Opening)> {
+    fn prefix(&mut self) -> Option<(Header, [u8; 32])> {
         let len = self.u32()? as usize;
         let mut bytes = self.take(len)?;
-        if block::fat_pointer_history::active(network, Height(height)) {
-            let header = Header::zcash_deserialize(&mut bytes).ok()?;
-            Some((header, Opening::History(bytes.try_into().ok()?)))
-        } else {
-            let (header, citation) = Block::zcash_deserialize_prefix(&mut bytes).ok()?;
-            bytes.is_empty().then(|| ((*header).clone(), Opening::Legacy(citation)))
-        }
+        let header = Header::zcash_deserialize(&mut bytes).ok()?;
+        Some((header, bytes.try_into().ok()?))
     }
     fn node(&mut self, upgrade: NetworkUpgrade) -> Option<Node> {
         let len = usize::from(self.u16()?);
@@ -673,17 +645,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-// Keep existing proofs byte-compatible. The length frames both the bare header
-// and its witness, which used to be decoded as part of the header.
-fn write_prefix(out: &mut Vec<u8>, header: &Header, opening: &Opening) {
+// The length frames both the header and its certificate history root.
+fn write_prefix(out: &mut Vec<u8>, header: &Header, history_root: &[u8; 32]) {
     let mut bytes = header.zcash_serialize_to_vec().expect("writing to a Vec does not fail");
-    match opening {
-        Opening::History(root) => bytes.extend_from_slice(root),
-        Opening::Legacy(citation) if header.logical_version() >= 5 => {
-            citation.zcash_serialize(&mut bytes).expect("writing to a Vec does not fail");
-        }
-        Opening::Legacy(_) => {}
-    }
+    bytes.extend_from_slice(history_root);
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(&bytes);
 }
@@ -701,7 +666,7 @@ pub fn tip_packet(packet_type: u8, tip: Option<&Tip>) -> Vec<u8> {
         return out;
     };
     out.extend_from_slice(&tip.height.to_le_bytes());
-    write_prefix(&mut out, &tip.header, &tip.opening);
+    write_prefix(&mut out, &tip.header, &tip.history_root);
     out.extend_from_slice(&tip.auth_data_root);
     out.push(tip.roots.len() as u8);
     for root in &tip.roots {
@@ -717,14 +682,14 @@ pub fn read_tip(network: &Network, body: &[u8]) -> Option<Option<Tip>> {
     if height == 0 {
         return Some(None);
     }
-    let (header, opening) = r.prefix(network, height)?;
+    let (header, history_root) = r.prefix()?;
     let auth_data_root = r.array()?;
     let epochs = epochs(network, height);
     if usize::from(r.u8()?) != epochs.len() {
         return None;
     }
     let roots = epochs.iter().map(|epoch| r.node(epoch.upgrade)).collect::<Option<Vec<_>>>()?;
-    r.0.is_empty().then_some(Some(Tip { height, header, opening, auth_data_root, roots }))
+    r.0.is_empty().then_some(Some(Tip { height, header, history_root, auth_data_root, roots }))
 }
 
 pub fn proof_request_packet(packet_type: u8, tip_hash: block::Hash, positions: &[u128]) -> Vec<u8> {
@@ -754,7 +719,7 @@ pub fn proof_packet(packet_type: u8, tip_hash: block::Hash, samples: &[Sample]) 
     out.extend_from_slice(&(samples.len() as u16).to_le_bytes());
     for sample in samples {
         out.extend_from_slice(&sample.height.to_le_bytes());
-        write_prefix(&mut out, &sample.header, &sample.opening);
+        write_prefix(&mut out, &sample.header, &sample.history_root);
         out.extend_from_slice(&sample.auth_data_root);
         write_node(&mut out, &sample.leaf);
         out.push(sample.path.len() as u8);
@@ -775,12 +740,12 @@ pub fn read_proof(network: &Network, tip_height: u32, body: &[u8]) -> Option<(bl
     for _ in 0..count {
         let height = r.u32()?;
         let upgrade = epochs.iter().rev().find(|epoch| epoch.start <= height)?.upgrade;
-        let (header, opening) = r.prefix(network, height)?;
+        let (header, history_root) = r.prefix()?;
         let auth_data_root = r.array()?;
         let leaf = r.node(upgrade)?;
         let path_len = usize::from(r.u8()?);
         let path = (0..path_len).map(|_| r.node(upgrade)).collect::<Option<Vec<_>>>()?;
-        samples.push(Sample { height, header, opening, auth_data_root, leaf, path });
+        samples.push(Sample { height, header, history_root, auth_data_root, leaf, path });
     }
     r.0.is_empty().then_some((tip_hash, samples))
 }
@@ -1356,9 +1321,9 @@ mod tests {
         let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
         let leaf = Node::from_block(&network, first.clone(), roots).unwrap();
 
-        let tip = Tip { height: 903_001, header: (*second.header).clone(), opening: Opening::Legacy(second.fat_pointer_to_tfc.clone()), auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
+        let tip = Tip { height: 903_001, header: (*second.header).clone(), history_root: [0x77; 32], auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
         assert!(tip_is_plausible(&network, &tip));
-        let sample = Sample { height: 903_000, header: (*first.header).clone(), opening: Opening::Legacy(first.fat_pointer_to_tfc.clone()), auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
+        let sample = Sample { height: 903_000, header: (*first.header).clone(), history_root: [0x77; 32], auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
         assert_eq!(verify(&network, &tip, &[0], &[sample.clone()]), Ok(tip.work()));
 
         // A header whose proof of work no longer holds is refused, as the sample and as the tip.

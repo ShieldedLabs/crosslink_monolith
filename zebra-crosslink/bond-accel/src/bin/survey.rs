@@ -153,24 +153,24 @@ fn models(policy: Policy, set: &str) -> Vec<Box<dyn Model>> {
 }
 
 fn policies(which: &str) -> Vec<Policy> {
-    let always = Policy { bank_earns: BankEarns::Always, ..Policy::FU1 };
+    let always = Policy { bank_earns: BankEarns::Always, ..Policy::NODE };
     // About 1e-5 per block: far above any realistic staking rate, far below a lone dust bond's.
     let cap = Some((1, 100_000));
     let all = [
-        ("fu1", Policy::FU1),
+        ("node", Policy::NODE),
         ("banks-always", always),
-        ("equal", Policy { commission: Commission::RosterEqual, ..Policy::FU1 }),
-        ("legacy", Policy::LEGACY),
-        ("fu1-cap", Policy { rate_cap: cap, ..Policy::FU1 }),
+        ("equal", Policy { commission: Commission::RosterEqual, ..Policy::NODE }),
+        ("per-bond", Policy::PER_BOND),
+        ("node-cap", Policy { rate_cap: cap, ..Policy::NODE }),
         ("always-cap", Policy { rate_cap: cap, ..always }),
-        ("fu1-min", Policy { min_stake: Some(100_000_000), ..Policy::FU1 }),
-        ("fu1-idle-uncounted", Policy { idle_bank_counts: false, ..Policy::FU1 }),
+        ("node-min", Policy { min_stake: Some(100_000_000), ..Policy::NODE }),
+        ("node-idle-uncounted", Policy { idle_bank_counts: false, ..Policy::NODE }),
         ("always-period100", Policy { compound_period: Some(100), ..always }),
-        ("fu1-signers", Policy { participation: Participation::CommissionToSigners, ..Policy::FU1 }),
+        ("node-signers", Policy { participation: Participation::CommissionToSigners, ..Policy::NODE }),
         ("always-signers", Policy { participation: Participation::CommissionToSigners, ..always }),
-        ("fu1-forfeit", Policy { participation: Participation::ForfeitNonSigners, ..Policy::FU1 }),
-        ("legacy-signers", Policy { participation: Participation::CommissionToSigners, ..Policy::LEGACY }),
-        ("legacy-forfeit", Policy { participation: Participation::ForfeitNonSigners, ..Policy::LEGACY }),
+        ("node-forfeit", Policy { participation: Participation::ForfeitNonSigners, ..Policy::NODE }),
+        ("per-bond-signers", Policy { participation: Participation::CommissionToSigners, ..Policy::PER_BOND }),
+        ("per-bond-forfeit", Policy { participation: Participation::ForfeitNonSigners, ..Policy::PER_BOND }),
         ("always-period10", Policy { compound_period: Some(10), ..always }),
     ];
     all.into_iter().filter(|(n, _)| which == "all" || which.split(',').any(|w| w == *n)).map(|(_, p)| p).collect()
@@ -213,7 +213,7 @@ fn main() {
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let scale: f64 = arg("--scale").map_or(1.0, |s| s.parse().expect("--scale takes a number"));
     let only = arg("--only");
-    let which = arg("--policy").unwrap_or_else(|| "fu1,banks-always,equal,legacy".into());
+    let which = arg("--policy").unwrap_or_else(|| "node,banks-always,equal,per-bond".into());
     let check_every: u32 = arg("--check-every").map_or(50, |s| s.parse().expect("--check-every takes a number"));
     let set = arg("--set").unwrap_or_else(|| "base".into());
 

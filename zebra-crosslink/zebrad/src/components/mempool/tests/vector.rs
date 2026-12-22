@@ -97,12 +97,6 @@ fn stale_branch_id_at_max_nu6_3_height_has_no_mempool_score() {
             nu6_1: Some(9),
             nu6_2: Some(Height::MAX.0 - 1),
             nu6_3: Some(Height::MAX.0),
-            featurenet_upgrade_1: None,
-            featurenet_upgrade_2: None,
-            featurenet_upgrade_3: None,
-            featurenet_upgrade_4: None,
-            featurenet_upgrade_5: None,
-            featurenet_upgrade_6: None,
             nu7: None,
         })
         .expect("activation heights at Height::MAX are valid")
@@ -840,12 +834,6 @@ async fn mempool_reset_keeps_active_state_when_sync_status_falls_behind() -> Res
             nu6_1: Some(9),
             nu6_2: Some(10),
             nu6_3: Some(11),
-            featurenet_upgrade_1: None,
-            featurenet_upgrade_2: None,
-            featurenet_upgrade_3: None,
-            featurenet_upgrade_4: None,
-            featurenet_upgrade_5: None,
-            featurenet_upgrade_6: None,
             nu7: Some(12),
         })
         .expect("activation heights are valid")
@@ -2081,12 +2069,6 @@ fn testnet_resetting_at_block_1() -> Network {
             nu6_1: Some(9),
             nu6_2: Some(10),
             nu6_3: Some(11),
-            featurenet_upgrade_1: None,
-            featurenet_upgrade_2: None,
-            featurenet_upgrade_3: None,
-            featurenet_upgrade_4: None,
-            featurenet_upgrade_5: None,
-            featurenet_upgrade_6: None,
             nu7: Some(12),
         })
         .expect("activation heights are valid")
@@ -2798,12 +2780,6 @@ async fn transaction_verified_again_after_a_reset_keeps_out_conflicts() -> Resul
             nu6_1: Some(9),
             nu6_2: Some(10),
             nu6_3: Some(11),
-            featurenet_upgrade_1: None,
-            featurenet_upgrade_2: None,
-            featurenet_upgrade_3: None,
-            featurenet_upgrade_4: None,
-            featurenet_upgrade_5: None,
-            featurenet_upgrade_6: None,
             nu7: Some(12),
         })
         .expect("activation heights are valid")

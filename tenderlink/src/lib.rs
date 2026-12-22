@@ -179,20 +179,19 @@ impl std::fmt::Debug for ClosureToCheckVote {
 // Hands the host a decision this engine reached. The future resolves with the host's decided tip
 // once it has reached the decision's height: that height when the host stored the decision, or a
 // later one when the host had decided past it. The engine then moves to the height after the tip,
-// with the roster, 32-byte vote-namespacing domain separator (the cumulative hash of slashforks in
-// effect; `[0; 32]` when there are none) and quorum rule (see `decision_threshold`) it carries.
+// with the roster and 32-byte vote-namespacing domain separator (the cumulative hash of slashforks
+// in effect; `[0; 32]` when there are none) it carries.
 pub struct ClosureToPushDecidedBlock(pub Arc<dyn Fn(BlockValue, FatPointerToTFC)-> core::pin::Pin<Box<dyn Future<Output = HostTip> + Send>> + Send + Sync + 'static>);
 impl ClosureToPushDecidedBlock {
     /// A host that stores every decision it is handed and answers with its height as the tip,
     /// the next height voting with `next_roster`: for engines run without a node.
-    pub fn echo(next_roster: Vec<SortedRosterMember>, next_vote_namespace: VoteNamespace, next_strict_quorum: bool) -> Self {
+    pub fn echo(next_roster: Vec<SortedRosterMember>, next_vote_namespace: VoteNamespace) -> Self {
         Self(Arc::new(move |_, fat_pointer| {
             let tip = HostTip {
                 height: fat_pointer.get_vote_template().height,
                 certificate: fat_pointer,
                 next_roster: next_roster.clone(),
                 next_vote_namespace,
-                next_strict_quorum,
             };
             Box::pin(async move { tip })
         }))
@@ -221,8 +220,7 @@ impl std::fmt::Debug for ClosureToFetchDecidedRound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ClosureToFetchDecidedRound(..)") }
 }
 
-/// The host's newest decided height, and the roster, vote namespace and quorum rule of the height
-/// after it, as `ClosureToPushDecidedBlock` answers them. The host publishes it only once that
+/// The host's newest decided height, and the roster and vote namespace of the height after it, as `ClosureToPushDecidedBlock` answers them. The host publishes it only once that
 /// height's decision is stored, so it can read the round back (`ClosureToFetchDecidedRound`).
 #[derive(Clone, Debug)]
 pub struct HostTip {
@@ -232,7 +230,6 @@ pub struct HostTip {
     pub certificate: FatPointerToTFC,
     pub next_roster: Vec<SortedRosterMember>,
     pub next_vote_namespace: VoteNamespace,
-    pub next_strict_quorum: bool,
 }
 
 /// Given the engine's height, synchronously return the host's decided tip if it has reached that
@@ -534,9 +531,6 @@ pub struct RoundData {
     /// Mixed into all signed payloads at this height. Set from the per-height value supplied
     /// externally (copied from [`TMState::vote_namespace`] at creation, or from ingest data).
     pub vote_namespace: VoteNamespace,
-    /// Whether this height decides by the strict quorum rather than `2f+1` (see
-    /// [`decision_threshold`]). Supplied per height like `vote_namespace`.
-    pub strict_quorum: bool,
     /// The network's roster cap: only the first this-many of `roster` vote. Copied from
     /// [`TMState::active_roster_max_n`] at creation, or set by whoever builds ingest data. Zero
     /// in `EMPTY`, so a builder that forgets it gets a round nobody votes in, not a guess.
@@ -564,7 +558,6 @@ impl RoundData {
         active_timeout: None,
         timeout_triggered: [false;2],
         vote_namespace: VoteNamespace::NIL,
-        strict_quorum: false,
         active_roster_max_n: 0,
     };
 
@@ -620,7 +613,7 @@ impl RoundData {
     /// The decision quorum of the active roster's stake, as `bft_update` computes it.
     fn big_threshold(&self, roster: &[SortedRosterMember]) -> u64 {
         let total: u64 = roster[..active_roster_len(roster, self.active_roster_max_n)].iter().map(|m| m.stake).sum();
-        decision_threshold(total, self.strict_quorum)
+        decision_threshold(total)
     }
 
     /// Whether the proposal we hold has a quorum of precommits: it is decided, whether or not we
@@ -662,10 +655,8 @@ impl RoundData {
     /// Called when a precommit for `value_id` has just been stored. If `value_id` is not the proposal
     /// we hold and now has a quorum of precommits, it is decided, so it replaces ours: the votes
     /// stay, the bytes of ours go, and its bytes are taken as they arrive. Only one value can reach
-    /// a strict two-thirds quorum while less than a third of the stake is faulty, and a value that
-    /// has is never given up for another. Under `2f+1` that holds only when the stake is `3f+1`:
-    /// otherwise `f` equivocators can bring two values to `2f+1`, which is why the strict quorum
-    /// replaces it from FeaturenetUpgrade2.
+    /// a quorum while less than a third of the stake is faulty, and a value that has is never given
+    /// up for another.
     fn adopt_if_certified(&mut self, value_id: ValueId, roster: &[SortedRosterMember]) -> bool {
         if self.proposal_id == ValueId::NIL || self.proposal_id == value_id || self.proposal_is_certified(roster) {
             return false;
@@ -710,7 +701,6 @@ impl RoundData {
             active_timeout:       self.active_timeout.clone(),
             timeout_triggered:    self.timeout_triggered,
             vote_namespace:       self.vote_namespace, // current height's namespace
-            strict_quorum:        self.strict_quorum,
             active_roster_max_n:  self.active_roster_max_n,
             ..RoundData::EMPTY
         };
@@ -940,29 +930,19 @@ fn has_prevote_certificate(rounds_data: &[RoundData], height: BftHeight64, round
     if total_stake == 0 { return false; }
     let value_stake = rd.stake_voting_for(0, value_id);
 
-    decision_threshold(total_stake, rd.strict_quorum) <= value_stake
+    decision_threshold(total_stake) <= value_stake
 }
 
 /// The stake that decides a value out of `total_stake` active stake: the quorum every rule of the
-/// engine counts against. `2f+1` with `f = (n-1)/3` is the smallest stake above two thirds only
-/// when `n = 3f+1`; for `3f+2` and `3f+3` two quorums can share nothing but the `f` faulty
-/// members, who sign both values. The strict quorum, `floor(2n/3)+1`, is the smallest stake above
-/// two thirds for every `n`, so two quorums always share stake that is not faulty. Which applies
-/// is chosen per height by the caller: the strict quorum from FeaturenetUpgrade2. A roster small
-/// enough that `f` is 0 needs all of its stake either way; none at all gives 0.
-pub fn decision_threshold(total_stake: u64, strict_quorum: bool) -> u64 {
-    let f = TMState::f_from_n(total_stake.max(1));
-    if f == 0 {
-        total_stake
-    } else if strict_quorum {
-        // floor(2n/3) + 1, written so that 2n cannot overflow.
-        total_stake / 3 * 2 + total_stake % 3 * 2 / 3 + 1
-    } else {
-        2*f + 1
-    }
+/// engine counts against. `floor(2n/3)+1` is the smallest stake above two thirds for every `n`, so
+/// two quorums always share stake that is not faulty. `2f+1` with `f = (n-1)/3` is not above two
+/// thirds unless `n = 3f+1`: otherwise two quorums can share nothing but the `f` faulty members,
+/// who sign both values. No stake at all gives 0.
+pub fn decision_threshold(total_stake: u64) -> u64 {
+    if total_stake == 0 { return 0; }
+    // Written so that 2n cannot overflow.
+    total_stake / 3 * 2 + total_stake % 3 * 2 / 3 + 1
 }
-
-
 
 pub const RECENT_COMMIT_ROUND_CACHE_LIMIT: usize = 1024;
 const FETCHED_DECIDED_ROUND_MEMO_LIMIT: usize = 16;
@@ -985,9 +965,6 @@ pub struct TMState {
     pub vote_namespace: VoteNamespace,
     /// The network's roster cap: only the first this-many roster members vote.
     pub active_roster_max_n: usize,
-    /// Whether the current height decides by the strict quorum; supplied and copied as
-    /// [`vote_namespace`](Self::vote_namespace) is.
-    pub strict_quorum: bool,
     /// most recent "possible decision value" - successful proposal + prevote
     /// when valid_value was updated
     pub valid_value_round: (Option<BlockValue>, i64), // TODO
@@ -1061,7 +1038,6 @@ impl TMState {
             height: BftHeight64(0),
             vote_namespace: VoteNamespace::NIL,
             active_roster_max_n,
-            strict_quorum: false,
             valid_value_round: (None, -1), // TODO: is this actually protocol-relevant or just a cache?
             locked_value_round: (None, -1),
             own_msgs: Vec::new(),
@@ -1364,7 +1340,6 @@ impl TMState {
             msg_other_sigs: vec![[(ValueId::NIL, TMSig::NIL); 2]; roster_n],
             roster: roster.to_vec(),
             vote_namespace: self.vote_namespace,
-            strict_quorum: self.strict_quorum,
             active_roster_max_n: self.active_roster_max_n,
             ..RoundData::EMPTY
         });
@@ -1419,7 +1394,6 @@ impl TMState {
         // Vote namespacing: adopt the namespace for the new height (supplied alongside the new
         // roster by the host).
         self.vote_namespace = tip.next_vote_namespace;
-        self.strict_quorum = tip.next_strict_quorum;
         match own_round.filter(|round| {
             round.height == tip.height && round_data_to_fat_pointer(round, &round.roster) == tip.certificate
         }) {
@@ -1885,7 +1859,7 @@ impl TMState {
             big_threshold = total_active_stake;
             small_threshold = total_active_stake;
         } else {
-            big_threshold = decision_threshold(total_active_stake, self.strict_quorum);
+            big_threshold = decision_threshold(total_active_stake);
             small_threshold = f+1;
         }
 
@@ -2350,7 +2324,7 @@ async fn instance(
                 let mut ret = roster2.clone();
                 ret.truncate(3 + decisions.lock().unwrap().len() % 2);
                 // Sim/test has no slashforks → nil namespace (backwards-compatible no-op).
-                HostTip { height, certificate: fat_pointer, next_roster: ret, next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false }
+                HostTip { height, certificate: fat_pointer, next_roster: ret, next_vote_namespace: VoteNamespace::NIL }
             })
         })),
         ClosureToUpdatePeers(Arc::new(move |_all_peers| { Box::pin(async move {
@@ -2366,7 +2340,6 @@ async fn instance(
         Vec::new(),
         Vec::new(),
         VoteNamespace::NIL, // initial_vote_namespace: no slashforks in the sim
-        false,     // initial_strict_quorum
         None,      // signing_floor: nothing is imported
     ).await
 }
@@ -3616,8 +3589,6 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                          // Vote-namespacing domain separator for the startup height
                          // (one after the last ingested round, or 0 when none); `[0; 32]` when no slashforks are in effect.
                          initial_vote_namespace: VoteNamespace,
-                         // Whether the startup height decides by the strict quorum.
-                         initial_strict_quorum: bool,
                          // Up to this height, sign nothing where no WAL record is held: the last
                          // TFC of a chain prefix being imported (`TMState::signing_floor`).
                          signing_floor: Option<BftHeight64>,
@@ -3694,7 +3665,6 @@ pub async fn entry_point(my_root_private_key: SigningKey,
     bft_state.check_vote_closure = check_vote_closure;
 
     bft_state.vote_namespace = initial_vote_namespace;
-    bft_state.strict_quorum = initial_strict_quorum;
     bft_state.signing_floor = signing_floor;
     bft_state.start(&roster, ingest_startup_data, &wal_records, zebra_debug_time::instant_now()).await;
 
@@ -3958,7 +3928,7 @@ pub async fn entry_point(my_root_private_key: SigningKey,
                     for i in 0..active_roster_len(&roster, bft_state.active_roster_max_n) { total_active_stake += roster[i].stake; }
                     if total_active_stake > 0 {
                         let f = TMState::f_from_n(total_active_stake);
-                        let big_threshold = decision_threshold(total_active_stake, bft_state.strict_quorum);
+                        let big_threshold = decision_threshold(total_active_stake);
                         for rd in bft_state.rounds_data.iter().filter(|r| r.height == bft_state.height && r.counts.yes_precommits > 0) {
                             // Per-member vote fill, one char per active roster index:
                             // C yes-precommit (counts toward yc), o precommit for another value, n nil-precommit,
@@ -5048,7 +5018,7 @@ mod tests {
             key, pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL, false),
+            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5232,7 +5202,7 @@ mod tests {
             keys[me].clone(), roster[me].pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL, false),
+            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5405,7 +5375,7 @@ mod tests {
 
     #[test]
     fn line28_unequal_weights() {
-        // Total 8: f = 2, so the threshold is 5.
+        // Total 8, so the threshold is 6.
         let mut rounds = vec![line28_round(0, &[5, 1, 1, 1]), line28_round(1, &[5, 1, 1, 1])];
         line28_prevote(&mut rounds[1], &[1, 2, 3], LINE28_V);
         assert!(!has_prevote_certificate(&rounds, BftHeight64(0), 2, 1, LINE28_V));
@@ -5413,9 +5383,9 @@ mod tests {
         assert!( has_prevote_certificate(&rounds, BftHeight64(0), 2, 1, LINE28_V));
 
         let mut rounds = vec![line28_round(1, &[4, 1, 1, 1, 1])];
-        line28_prevote(&mut rounds[0], &[0], LINE28_V);
+        line28_prevote(&mut rounds[0], &[0, 1], LINE28_V);
         assert!(!has_prevote_certificate(&rounds, BftHeight64(0), 2, 1, LINE28_V));
-        line28_prevote(&mut rounds[0], &[1], LINE28_V);
+        line28_prevote(&mut rounds[0], &[2], LINE28_V);
         assert!( has_prevote_certificate(&rounds, BftHeight64(0), 2, 1, LINE28_V));
     }
 
@@ -5438,7 +5408,7 @@ mod tests {
         let mut rounds = vec![line28_round(1, &stakes)];
         rounds[0].msg_val_sigs.push([(LINE28_V, LINE28_SIG), (ValueId::NIL, TMSig::NIL)]);
         let active_stake = u64::try_from(ROSTER_MAX_N).expect("a roster cap fits in a u64");
-        let quorum = usize::try_from(decision_threshold(active_stake, rounds[0].strict_quorum)).expect("a quorum of seats fits in a usize");
+        let quorum = usize::try_from(decision_threshold(active_stake)).expect("a quorum of seats fits in a usize");
         let voters: Vec<usize> = (0..quorum - 1).collect();
         line28_prevote(&mut rounds[0], &voters, LINE28_V);
         assert!(!has_prevote_certificate(&rounds, BftHeight64(0), 2, 1, LINE28_V));
@@ -5456,7 +5426,7 @@ mod tests {
             keys[0].clone(), roster[0].pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { None }))),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL, false),
+            ClosureToPushDecidedBlock::echo(Vec::new(), VoteNamespace::NIL),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5510,7 +5480,7 @@ mod tests {
             keys[i].clone(), roster[i].pub_key, 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(move || { let value = proposes.clone(); Box::pin(async move { value }) })),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL, false),
+            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -5987,32 +5957,25 @@ mod tests {
         }
     }
 
-    // The strict quorum is above two thirds of the stake for every roster size, and is the least
-    // stake that is. 2f+1 is not, whenever the stake is not 3f+1.
+    // The quorum is the least stake above two thirds, whatever the stake.
     #[test]
-    fn strict_quorum_is_the_least_stake_above_two_thirds_and_2f_plus_1_is_not() {
-        for n in 1..=200u64 {
-            let strict = decision_threshold(n, true);
-            assert!(3 * strict > 2 * n, "n = {n}: {strict} is not above two thirds");
-            assert!(3 * (strict - 1) <= 2 * n, "n = {n}: {strict} is not the least stake above two thirds");
-            assert!(strict <= n, "n = {n}: {strict} is more than the whole stake");
-            if n % 3 == 1 {
-                assert_eq!(decision_threshold(n, false), strict, "n = {n} = 3f+1, where the two agree");
-            }
+    fn the_quorum_is_the_least_stake_above_two_thirds() {
+        let mut rng = rand::rng();
+        for n in (1..=200u64).chain((0..10_000).map(|_| rng.random_range(1..=u64::MAX))).chain([u64::MAX]) {
+            let quorum = u128::from(decision_threshold(n));
+            let twice = 2 * u128::from(n);
+            assert!(3 * quorum > twice, "n = {n}: {quorum} is not above two thirds");
+            assert!(3 * (quorum - 1) <= twice, "n = {n}: {quorum} is not the least stake above two thirds");
+            assert!(quorum <= u128::from(n), "n = {n}: {quorum} is more than the whole stake");
         }
-        for n in [5u64, 6, 8, 9, 11, 12] {
-            let old = decision_threshold(n, false);
-            assert!(3 * old <= 2 * n, "n = {n}: 2f+1 = {old} was expected to be at or below two thirds");
-        }
-        assert_eq!((decision_threshold(12, false), decision_threshold(12, true)), (7, 9), "the twelve equal seats");
-        assert_eq!(decision_threshold(u64::MAX, true), u64::MAX / 3 * 2 + 1, "no overflow");
-        assert_eq!(decision_threshold(0, true), 0);
+        assert_eq!(decision_threshold(12), 9, "the twelve equal seats");
+        assert_eq!(decision_threshold(0), 0);
     }
 
     // Five finalizers of equal stake. The round-0 proposer signs two values, A and B, and precommits
     // both; two of the others precommit A and two precommit B, each pair having seen only its own
     // value. Returns what the node holding A and the node holding B each decided, if anything.
-    fn equivocation_decisions(strict_quorum: bool) -> [Option<ValueId>; 2] {
+    fn equivocation_decisions() -> [Option<ValueId>; 2] {
         let keys: Vec<SigningKey> = (0..5).map(|i| SigningKey::from([i as u8 + 1; 32])).collect();
         let roster: Vec<SortedRosterMember> = keys.iter().enumerate().map(|(i, k)| SortedRosterMember {
             pub_key: PubKeyID(VerificationKeyBytes::from(k).into()), stake: 1, cumulative_stake: i as u64 + 1 }).collect();
@@ -6024,7 +5987,6 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         [(&value_a, [others[0], others[1]]), (&value_b, [others[2], others[3]])].map(|(value, side)| {
             let mut node = split_engine(&keys, &roster, side[0], None);
-            node.strict_quorum = strict_quorum;
             node.insert_round(0, 0, &roster);
             let id = value.id_from_value(&node.hash_keys);
             split_chunks(&mut node, &keys, &roster, proposer, value, id, None);
@@ -6034,19 +5996,12 @@ mod tests {
         })
     }
 
-    // With five equal stakes 2f+1 is 3, so one equivocating finalizer and two honest ones on each
-    // side certify both values: two nodes decide different blocks at one height. The strict quorum
-    // is 4, which no value reaches without an honest finalizer from the other side.
+    // With five equal stakes 2f+1 is 3, which one equivocating finalizer and two honest ones on each
+    // side reach for both values. The quorum is 4, which no value reaches without an honest finalizer
+    // from the other side.
     #[test]
-    fn one_equivocator_of_five_cannot_certify_two_values_under_the_strict_quorum() {
-        let [a, b] = equivocation_decisions(false);
-        assert!(a.is_some() && b.is_some() && a != b, "2f+1 lets both values be decided: {a:?} and {b:?}");
-
-        let decided = equivocation_decisions(true);
-        let mut values: Vec<ValueId> = decided.iter().flatten().copied().collect();
-        values.dedup();
-        assert!(values.len() <= 1, "the strict quorum certified two values: {decided:?}");
-        assert_eq!(decided, [None, None], "three of five is not a strict quorum");
+    fn one_equivocator_of_five_cannot_certify_two_values() {
+        assert_eq!(equivocation_decisions(), [None, None], "three of five is not a quorum");
     }
 
     // Two engines at the first height after the vote namespace flips, one upgraded and one not. Four
@@ -6061,10 +6016,9 @@ mod tests {
         let upgraded = [proposer, others[0]];
 
         // The height the engine reaches, and the precommit stake it counted at height 0.
-        let run = |namespace: VoteNamespace, strict_quorum: bool, signers: &[(VoteNamespace, usize)]| -> (u64, u64) {
+        let run = |namespace: VoteNamespace, signers: &[(VoteNamespace, usize)]| -> (u64, u64) {
             let mut node = split_engine(&keys, &roster, others[2], None);
             node.vote_namespace = namespace;
-            node.strict_quorum = strict_quorum;
             node.insert_round(0, 0, &roster);
             let id = value.id_from_value(&node.hash_keys);
             split_chunks(&mut node, &keys, &roster, proposer, &value, id, None);
@@ -6078,10 +6032,10 @@ mod tests {
             (node.height.0, round.map_or(0, |rd| rd.counts.precommits))
         };
         let mixed: Vec<(VoteNamespace, usize)> = (0..4).map(|i| (if upgraded.contains(&i) { new_namespace } else { old_namespace }, i)).collect();
-        assert_eq!(run(new_namespace, true, &mixed), (0, 2), "the upgraded engine counts only the upgraded finalizers");
-        assert_eq!(run(old_namespace, false, &mixed), (0, 2), "the old engine counts only the old finalizers");
+        assert_eq!(run(new_namespace, &mixed), (0, 2), "the upgraded engine counts only the upgraded finalizers");
+        assert_eq!(run(old_namespace, &mixed), (0, 2), "the old engine counts only the old finalizers");
         let all_upgraded: Vec<(VoteNamespace, usize)> = (0..4).map(|i| (new_namespace, i)).collect();
-        assert_eq!(run(new_namespace, true, &all_upgraded), (1, 4), "a quorum under its own namespace decides");
+        assert_eq!(run(new_namespace, &all_upgraded), (1, 4), "a quorum under its own namespace decides");
     }
 
     // Hands `to` the vote finalizer `i` signs for `value_id` at height 0, `round`.
@@ -6170,15 +6124,13 @@ mod tests {
                 SortedRosterMember { pub_key: PubKeyID(VerificationKeyBytes::from(&keys[i]).into()), stake: stakes[i], cumulative_stake }
             }).collect();
             let total: u64 = stakes.iter().sum();
-            let strict_quorum = rng.random_bool(0.5);
-            let threshold = if TMState::f_from_n(total) == 0 { total } else { decision_threshold(total, strict_quorum) };
+            let threshold = decision_threshold(total);
             let proposer = TMState::proposer_from_height_round(&HashKeys::default(), &roster, ROSTER_MAX_N, BftHeight64(0), 0).0.unwrap();
             let me = rng.random_range(0..n);
 
             let mut value = BlockValue(vec![0; rng.random_range(1..=3 * PROPOSAL_CHUNK_DATA_SIZE)]);
             rng.fill_bytes(&mut value.0);
             let mut node = split_engine(&keys, &roster, me, (me == proposer).then(|| value.clone()));
-            node.strict_quorum = strict_quorum;
             let vote_check = *[VoteCheck::Yes, VoteCheck::No, VoteCheck::Coin].choose(&mut rng).unwrap();
             // The coin, then how many times the host answered yes and no.
             let answers = Arc::new(Mutex::new((ChaCha20Rng::seed_from_u64(rng.next_u64()), 0usize, 0usize)));
@@ -6217,7 +6169,7 @@ mod tests {
             // The order that lost the precommit timeout: the precommits first, then the rest.
             if rng.random_bool(0.4) { events.sort_by_key(|e| !matches!(e, Event::Vote(_, true, _))); }
 
-            let case = format!("seed {seed}: {n} members with stakes {stakes:?}, node {me}, proposer {proposer}, strict quorum {strict_quorum}, vote check {vote_check:?}, events {events:?}");
+            let case = format!("seed {seed}: {n} members with stakes {stakes:?}, node {me}, proposer {proposer}, vote check {vote_check:?}, events {events:?}");
 
             let elapse = |node: &mut TMState| {
                 let current = (node.height, node.round);
@@ -6310,7 +6262,6 @@ mod tests {
         rd.height = live.height;
         rd.round = live.round;
         rd.vote_namespace = live.vote_namespace;
-        rd.strict_quorum = live.strict_quorum;
         rd
     }
 
@@ -6340,14 +6291,14 @@ mod tests {
     }
 
     // An engine for any key, on the roster or not: line 49 decides for observers too.
-    fn engine_with_key(key: &SigningKey, roster: &[SortedRosterMember], height: u64, namespace: VoteNamespace, strict_quorum: bool) -> TMState {
+    fn engine_with_key(key: &SigningKey, roster: &[SortedRosterMember], height: u64, namespace: VoteNamespace) -> TMState {
         let decided_roster = roster.to_vec();
         let proposes: Option<BlockValue> = None;
         let mut node = TMState::init(
             key.clone(), PubKeyID(VerificationKeyBytes::from(key).into()), 0, ROSTER_MAX_N,
             ClosureToProposeNewBlock(Arc::new(move || { let value = proposes.clone(); Box::pin(async move { value }) })),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL, false),
+            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
@@ -6355,7 +6306,6 @@ mod tests {
         );
         node.height = BftHeight64(height);
         node.vote_namespace = namespace;
-        node.strict_quorum = strict_quorum;
         node
     }
 
@@ -6375,7 +6325,7 @@ mod tests {
     // Late-round re-proposals exercise recovery of the signed valid round on a database read.
     fn recent_decisions(keys: &[SigningKey], roster: &[SortedRosterMember], limit: usize, count: u64) -> (TMState, Vec<RoundData>) {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let mut node = engine_with_key(&keys[0], roster, 0, VoteNamespace::NIL, false);
+        let mut node = engine_with_key(&keys[0], roster, 0, VoteNamespace::NIL);
         node.recent_commit_round_cache_limit = limit;
         let mut stored = Vec::new();
         for height in 0..count {
@@ -6433,14 +6383,14 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let mut engine_roster = roster.to_vec();
 
-        let behind = HostTip { height: BftHeight64(3), certificate: round_data_to_fat_pointer(&stored[3], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false };
+        let behind = HostTip { height: BftHeight64(3), certificate: round_data_to_fat_pointer(&stored[3], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL };
         node.read_tip_closure = ClosureToReadDecidedTip(Arc::new(move |_| Some(behind.clone())));
         rt.block_on(node.take_decided_tip(&mut engine_roster));
         assert_eq!((node.height, node.recent_commit_round_cache.len()), (BftHeight64(7), 7), "a tip below the engine moves nothing");
 
         // The host decided up to 6 the same way; its tip is 6, so the engine at 7 is level and
         // jumps to 7 again, keeping only 6's round.
-        let tip = HostTip { height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false };
+        let tip = HostTip { height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL };
         node.height = BftHeight64(6);
         node.read_tip_closure = ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.clone())));
         rt.block_on(node.take_decided_tip(&mut engine_roster));
@@ -6465,11 +6415,11 @@ mod tests {
         assert!(!round_data_to_fat_pointer(&rejected, &roster).validate_signatures(&accepted.vote_namespace));
 
         // An observer does not add its own votes while submitting the fault-injected round.
-        let mut node = engine_with_key(&SigningKey::from([99; 32]), &roster, accepted.height.0, accepted.vote_namespace, false);
+        let mut node = engine_with_key(&SigningKey::from([99; 32]), &roster, accepted.height.0, accepted.vote_namespace);
         node.rounds_data.push(rejected);
         let tip = HostTip {
             height: accepted.height, certificate: round_data_to_fat_pointer(&accepted, &roster), next_roster: roster.clone(),
-            next_vote_namespace: accepted.vote_namespace, next_strict_quorum: false,
+            next_vote_namespace: accepted.vote_namespace,
         };
         let namespace = accepted.vote_namespace;
         node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |_, candidate| {
@@ -6525,7 +6475,7 @@ mod tests {
         }));
         let mut engine_roster = roster.to_vec();
         let tip_at = |height: usize| HostTip {
-            height: BftHeight64(height as u64), certificate: round_data_to_fat_pointer(&stored[height], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false,
+            height: BftHeight64(height as u64), certificate: round_data_to_fat_pointer(&stored[height], &roster), next_roster: roster.to_vec(), next_vote_namespace: VoteNamespace::NIL,
         };
         let deciding = |node: &mut TMState, height: u64| {
             node.height = BftHeight64(height);
@@ -6558,7 +6508,7 @@ mod tests {
     fn recent_decided_round_startup_uses_the_last_height_of_a_nonzero_run() {
         let (keys, roster) = sim_finalizers(4);
         let (_, stored) = recent_decisions(&keys, &roster, 3, 7);
-        let mut node = engine_with_key(&keys[0], &roster, 0, VoteNamespace::NIL, false);
+        let mut node = engine_with_key(&keys[0], &roster, 0, VoteNamespace::NIL);
         node.recent_commit_round_cache_limit = 2;
         let startup = stored[2..].to_vec();
         node.height = startup_height(&startup);
@@ -6578,7 +6528,7 @@ mod tests {
     fn recent_decided_round_fetch_memo_bounds_reads_and_retries_misses() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (keys, roster) = sim_finalizers(4);
-        let mut node = engine_with_key(&keys[0], &roster, 100, VoteNamespace::NIL, false);
+        let mut node = engine_with_key(&keys[0], &roster, 100, VoteNamespace::NIL);
         let reads = Arc::new(AtomicUsize::new(0));
         let calls = reads.clone();
         node.fetch_decided_round_closure = ClosureToFetchDecidedRound(Arc::new(move |height| {
@@ -6625,7 +6575,7 @@ mod tests {
         let mut engine_roster = roster.to_vec();
         let tip = HostTip {
             height: BftHeight64(6), certificate: round_data_to_fat_pointer(&stored[6], &roster), next_roster: roster.to_vec(),
-            next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: false,
+            next_vote_namespace: VoteNamespace::NIL,
         };
         node.height = BftHeight64(6);
         node.enter_height_after(&mut engine_roster, &tip, Some(stored[6].clone()));
@@ -6649,7 +6599,7 @@ mod tests {
                 calls.fetch_add(1, Ordering::Relaxed);
                 if available { stored.get(height.index()).cloned() } else { None }
             }));
-            let mut behind = engine_with_key(&keys[1], &roster, 0, VoteNamespace::NIL, false);
+            let mut behind = engine_with_key(&keys[1], &roster, 0, VoteNamespace::NIL);
             rt.block_on(behind.start_round(&roster, zebra_debug_time::instant_now(), 0));
             let (mut ahead_peer, mut behind_peer) = (Peer::default(), Peer::default());
             for tick in 0..100 {
@@ -6720,7 +6670,6 @@ mod tests {
             let mut cases = Vec::new();
             for height in 0..decisions_n {
                 let namespace = if rng.random_bool(0.25) { VoteNamespace::NIL } else { let mut ns = [0u8; 32]; rng.fill_bytes(&mut ns); VoteNamespace(ns) };
-                let strict_quorum = rng.random_bool(0.5);
                 let round: u32 = if rng.random_bool(0.25) { 0 } else { rng.random_range(1..40) };
                 let valid_round: i64 = if round == 0 || rng.random_bool(0.25) { -1 } else { rng.random_range(0..round as i64) };
                 let mut value = BlockValue(vec![0; rng.random_range(1..=4 * PROPOSAL_CHUNK_DATA_SIZE)]);
@@ -6729,15 +6678,15 @@ mod tests {
 
                 let mut voters: Vec<usize> = (0..active_n).collect();
                 voters.shuffle(&mut rng);
-                let threshold = decision_threshold(stakes[..active_n].iter().sum(), strict_quorum);
+                let threshold = decision_threshold(stakes[..active_n].iter().sum());
                 let (mut needed, mut stake) = (0, 0);
                 while stake < threshold { stake += stakes[voters[needed]]; needed += 1; }
                 voters.truncate(rng.random_range(needed..=active_n));
 
                 let case = format!("seed {seed}: {n} members, node {me} decided height {height} in round {round} on a {}-byte proposal \
-                    citing valid round {valid_round}, precommits from {voters:?}, strict quorum {strict_quorum}", value.0.len());
+                    citing valid round {valid_round}, precommits from {voters:?}", value.0.len());
 
-                let mut decider = engine_with_key(&keys[me], &roster, height, namespace, strict_quorum);
+                let mut decider = engine_with_key(&keys[me], &roster, height, namespace);
                 decider.insert_round(0, 0, &roster);
                 let id = value.id_from_value(&decider.hash_keys);
                 for chunk_i in 0..value.chunks_n() {
@@ -6781,7 +6730,7 @@ mod tests {
             }
 
             // After a restart, from storage, as `entry_point` takes it in.
-            let mut restarted = engine_with_key(&keys[me], &roster, decisions_n, VoteNamespace::NIL, false);
+            let mut restarted = engine_with_key(&keys[me], &roster, decisions_n, VoteNamespace::NIL);
             restarted.ingest_decided_rounds(stored);
             for (height, (case, _, _, expected, _)) in cases.iter().enumerate() {
                 assert_eq!(restarted.recent_commit_round_cache[height].proposal_valid_round, *expected, "restored; {case}");
@@ -6791,7 +6740,7 @@ mod tests {
                 let behind_i = if me != n && rng.random_bool(0.25) { n } else { (me + rng.random_range(1..keys.len())) % keys.len() };
                 observers += (behind_i >= active_n) as usize;
                 let rd = &restarted.recent_commit_round_cache[height];
-                let mut behind = engine_with_key(&keys[behind_i], &roster, height as u64, rd.vote_namespace, rd.strict_quorum);
+                let mut behind = engine_with_key(&keys[behind_i], &roster, height as u64, rd.vote_namespace);
                 rt.block_on(behind.start_round(&roster, Instant::now(), 0));
                 serve_decided_round(rd, &roster, &mut behind);
                 let assembled = behind.rounds_data.iter().find(|r| (r.height, r.round) == (BftHeight64(height as u64), *round)).is_some_and(|r| r.has_full_proposal());
@@ -7211,7 +7160,7 @@ mod tests {
         let feature = case % 4;
         let n = rng.random_range(4..=7usize).min(ROSTER_MAX_N);
         let (keys, roster) = sim_finalizers(n);
-        let threshold = decision_threshold(n as u64, false) as usize;
+        let threshold = decision_threshold(n as u64) as usize;
         let cur: u32 = if feature == 1 { 3 } else { rng.random_range(0..=3) };
         let equivocator = (feature == 2).then(|| rng.random_range(0..n));
         let focus_signer = loop { let i = rng.random_range(0..n); if Some(i) != equivocator { break i; } };
@@ -7329,7 +7278,7 @@ mod tests {
             let mut rng = SimRng::seed_from_u64(!seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let n = rng.random_range(4..=7usize).min(ROSTER_MAX_N);
             let (keys, roster) = sim_finalizers(n);
-            let threshold = decision_threshold(n as u64, false) as usize;
+            let threshold = decision_threshold(n as u64) as usize;
             let round = rng.random_range(0..=3u32);
             let chunks_n = rng.random_range(1..=3);
             let (value_id, mut items) = sim_proposal(&mut rng, &keys, &roster, round, chunks_n);
@@ -7394,8 +7343,8 @@ mod tests {
     }
 
     /// An engine like `split_engine`'s whose proposals differ each time and take their sizes in
-    /// turn from `sizes`, counting the strict quorum or `2f+1` at every height.
-    fn sim_live_engine(keys: &[SigningKey], roster: &[SortedRosterMember], i: usize, sizes: Vec<usize>, strict_quorum: bool) -> TMState {
+    /// turn from `sizes`.
+    fn sim_live_engine(keys: &[SigningKey], roster: &[SortedRosterMember], i: usize, sizes: Vec<usize>) -> TMState {
         let proposals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let decided_roster = roster.to_vec();
         let mut node = TMState::init(
@@ -7406,19 +7355,17 @@ mod tests {
                 Box::pin(async move { Some(value) })
             })),
             ClosureToValidateProposedBlock(Arc::new(|_| Box::pin(async { (TMStatus::Pass, TMStatusReason::None) }))),
-            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL, strict_quorum),
+            ClosureToPushDecidedBlock::echo(decided_roster.clone(), VoteNamespace::NIL),
             ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),
             ClosureToAccessBft(Arc::new(|_, _| Box::pin(async {}))),
             ClosureToFetchDecidedRound(Arc::new(|_| None)),
             ClosureToWriteWal(Arc::new(|_, _| Box::pin(async { true }))),
         );
-        node.strict_quorum = strict_quorum;
         node
     }
 
     #[derive(Debug, Default)]
     struct LiveCoverage {
-        strict: usize,
         silent: usize,
         partial: usize,
         losses: usize,
@@ -7492,11 +7439,7 @@ mod tests {
         // At least four run in a partial mesh, so it always lacks a pair.
         let n = rng.random_range(if feature == 1 { 5 } else { 4 }..=7usize).min(ROSTER_MAX_N);
         let (keys, roster) = sim_finalizers(n);
-        // A partition with no quorum on either side needs the strict quorum: `2f+1` of five or six
-        // fits on both sides of some split.
-        let strict_quorum = feature == 4 || case % 2 == 1;
-        cov.strict += strict_quorum as usize;
-        let threshold = decision_threshold(n as u64, strict_quorum) as usize;
+        let threshold = decision_threshold(n as u64) as usize;
         let most_silent = (n - threshold).min(TMState::f_from_n(n as u64) as usize);
         let silent_n = rng.random_range(if case % 3 == 2 { 1 } else { 0 }..=most_silent);
         let mut order: Vec<usize> = (0..n).collect();
@@ -7510,7 +7453,7 @@ mod tests {
         let mut rosters = vec![roster.clone(); n];
         let nodes: Vec<TMState> = (0..n).map(|i| {
             let sizes = (0..4).map(|_| rng.random_range(1..=3 * PROPOSAL_CHUNK_DATA_SIZE)).collect();
-            let mut node = sim_live_engine(&keys, &roster, i, sizes, strict_quorum);
+            let mut node = sim_live_engine(&keys, &roster, i, sizes);
             if members.contains(&i) {
                 rt.block_on(node.start_round(&roster, zebra_debug_time::instant_now(), 0));
                 sim_timeouts(&mut node, &mut deadlines[i], 0);
@@ -7578,7 +7521,7 @@ mod tests {
         for case in 0..cases { gossip_live_case(seed, case, &mut cov); }
         eprintln!("gossip live coverage: {cov:?}");
         if cases >= 8 {
-            assert!(cov.strict > 0 && cov.strict < cases as usize && cov.silent > 0 && cov.partial > 0 && cov.losses > 0 && cov.cuts > 0 && cov.gated > 0 && cov.late_rounds > 0 && cov.undecided_at_gst > 0 &&
+            assert!(cov.silent > 0 && cov.partial > 0 && cov.losses > 0 && cov.cuts > 0 && cov.gated > 0 && cov.late_rounds > 0 && cov.undecided_at_gst > 0 &&
                 cov.flood_kept > 0 && cov.flood_refused > 0,
                 "a feature went unexercised: {cov:?}");
         }
@@ -7598,16 +7541,16 @@ mod tests {
 
     /// `sim_live_engine`'s engine, storing its WAL records in `store` (or nowhere when `keep_wal`
     /// is false) and logging its decisions there.
-    fn sim_restartable_engine(keys: &[SigningKey], roster: &[SortedRosterMember], i: usize, sizes: Vec<usize>, strict_quorum: bool,
+    fn sim_restartable_engine(keys: &[SigningKey], roster: &[SortedRosterMember], i: usize, sizes: Vec<usize>,
                               store: &Arc<Mutex<SimStore>>, keep_wal: bool) -> TMState {
-        let mut node = sim_live_engine(keys, roster, i, sizes, strict_quorum);
+        let mut node = sim_live_engine(keys, roster, i, sizes);
         let decided_roster = roster.to_vec();
         let decisions = Arc::clone(store);
         node.push_block_closure = ClosureToPushDecidedBlock(Arc::new(move |block, fat_pointer| {
             let height = u64::from_le_bytes(fat_pointer.vote_for_block_without_finalizer_public_key[32..40].try_into().unwrap());
             decisions.lock().unwrap().decided.push((height, block.id_from_value(&HashKeys::default())));
             let roster = decided_roster.clone();
-            Box::pin(async move { HostTip { height: BftHeight64(height), certificate: fat_pointer, next_roster: roster, next_vote_namespace: VoteNamespace::NIL, next_strict_quorum: strict_quorum } })
+            Box::pin(async move { HostTip { height: BftHeight64(height), certificate: fat_pointer, next_roster: roster, next_vote_namespace: VoteNamespace::NIL } })
         }));
         let records = Arc::clone(store);
         node.write_wal_closure = ClosureToWriteWal(Arc::new(move |height, record| {
@@ -7674,7 +7617,6 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct RestartCoverage {
-        strict: usize,
         crashes: usize,
         all_crashes: usize,
         quorum_crashes: usize,
@@ -7704,9 +7646,7 @@ mod tests {
         let mut rng = SimRng::seed_from_u64(seed ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x3E57A7);
         let n = rng.random_range(4..=7usize).min(ROSTER_MAX_N);
         let (keys, roster) = sim_finalizers(n);
-        let strict_quorum = case % 2 == 1;
-        cov.strict += strict_quorum as usize;
-        let threshold = decision_threshold(n as u64, strict_quorum) as usize;
+        let threshold = decision_threshold(n as u64) as usize;
         let members: Vec<usize> = (0..n).collect();
 
         // Any two quorums share `2 * threshold - n` finalizers, and safety needs one of them
@@ -7728,7 +7668,7 @@ mod tests {
         }
         let new_engine = |rng: &mut SimRng, i: usize| {
             let sizes = (0..4).map(|_| rng.random_range(1..=3 * PROPOSAL_CHUNK_DATA_SIZE)).collect();
-            sim_restartable_engine(&keys, &roster, i, sizes, strict_quorum, &stores[i], keep_wal && honest[i])
+            sim_restartable_engine(&keys, &roster, i, sizes, &stores[i], keep_wal && honest[i])
         };
         let nodes: Vec<TMState> = (0..n).map(|i| {
             let mut node = new_engine(&mut rng, i);
@@ -7879,7 +7819,7 @@ mod tests {
             // value, which a few cases may never bring about.
             let wal_features = !keep_wal || (cov.resumed_mid_height > 0 && cov.resumed_locked > 0 && cov.resumed_ahead > 0 &&
                                              cov.amnesiac_restarts > 0 && (cases < 32 || cov.amnesiac_double_votes > 0) && cov.unreadable_records > 0);
-            assert!(cov.strict > 0 && cov.strict < cases as usize && cov.crashes > 0 && cov.all_crashes > 0 && cov.quorum_crashes > 0 &&
+            assert!(cov.crashes > 0 && cov.all_crashes > 0 && cov.quorum_crashes > 0 &&
                     cov.lost_decisions > 0 && cov.late_rounds > 0 && cov.failed_writes > 0 && cov.votes_checked > 0 && wal_features,
                 "a feature went unexercised: {cov:?}");
         }
@@ -7894,7 +7834,7 @@ mod tests {
         let (keys, roster) = sim_finalizers(4);
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let store: Arc<Mutex<SimStore>> = Arc::default();
-        let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &store, true);
+        let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], &store, true);
         let records = vec![
             (BftHeight64(2), Wal::new(BftHeight64(2)).encode()),
             (BftHeight64(5), Wal::new(BftHeight64(5)).encode()),
@@ -7913,7 +7853,7 @@ mod tests {
 
         // Control: with no records at all, it signs at every height as before.
         let fresh: Arc<Mutex<SimStore>> = Arc::default();
-        let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &fresh, true);
+        let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], &fresh, true);
         rt.block_on(node.start(&roster, Vec::new(), &[], zebra_debug_time::instant_now()));
         assert!(signs_at(&mut node, 0) && signs_at(&mut node, 3));
     }
@@ -7933,7 +7873,7 @@ mod tests {
         let records = vec![(BftHeight64(2), Wal::new(BftHeight64(2)).encode())];
         for floor in [Some(BftHeight64(4)), None] {
             let store: Arc<Mutex<SimStore>> = Arc::default();
-            let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], false, &store, true);
+            let mut node = sim_restartable_engine(&keys, &roster, 0, vec![PROPOSAL_CHUNK_DATA_SIZE; 4], &store, true);
             node.signing_floor = floor;
             rt.block_on(node.start(&roster, Vec::new(), &records, zebra_debug_time::instant_now()));
             assert!(signs_at(&mut node, 2), "{floor:?}: a height it holds a record of resumes");

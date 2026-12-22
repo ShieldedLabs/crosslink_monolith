@@ -333,7 +333,7 @@ mod finalizer_address_tests {
             signature: BondSignature::NIL,
             from_finalizer,
             to_finalizer,
-            spends: None,
+            spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]),
         }
     }
 

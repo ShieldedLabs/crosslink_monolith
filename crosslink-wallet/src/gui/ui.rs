@@ -6315,8 +6315,8 @@ mod claim_lookup_tests {
         let f = wallet::bft::FinalizerAddress::create(&key);
         let (a, b) = (wallet::bft::BondKey([0xaa; 32]), wallet::bft::BondKey([0xbb; 32]));
         let stake    = |k, amount_zats, h| tx(StakingAction::CreateNewDelegationBond { amount_zats, unique_pubkey: k, bond_salt: wallet::bft::BondSalt([0; 32]), target_finalizer: f, signature: wallet::bft::BondSignature::NIL }, h);
-        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
-        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: None }, h);
+        let unstake  = |k, h| tx(StakingAction::BeginDelegationUnbonding { unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
+        let withdraw = |k, amount_zats, h| tx(StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey: k, signature: wallet::bft::BondSignature::NIL, spends: wallet::TxId::from_bytes([0; 32]) }, h);
 
         // Newest first, as the history shows it: bond A's whole life, then bond B's.
         let mut txs = vec![

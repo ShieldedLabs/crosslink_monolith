@@ -4,7 +4,7 @@ A Feature Net Upgrade (FNU) is a small network upgrade on the featurenet: a cons
 
 1. A human prompts an AI agent to add a new Feature Net Upgrade (FNU), naming the rule change it carries.
 2. The AI agent adds `FeaturenetUpgradeN` to both `NetworkUpgrade` enums: `librustzcash/components/zcash_protocol/src/consensus.rs` and `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
-3. The AI agent gives it a consensus branch ID, the ASCII bytes of `FNUN` (FNU5 is `0x464e5535`), the same in both files.
+3. The AI agent gives it a consensus branch ID, the ASCII bytes of `FNUN` (FNU1 is `0x464e5531`), the same in both files.
 4. The AI agent adds `TESTNET_FEATURENET_UPGRADE_N_HEIGHT`, set to `None`, and reads it into the testnet schedule and into `ConfiguredActivationHeights` (`zebra-chain/src/parameters/network/testnet.rs`), so a config file can set the height too.
 5. The AI agent raises `CURRENT_NETWORK_PROTOCOL_VERSION` by one (`zebra-network/src/constants.rs`) and makes it the minimum peer version from the upgrade's height (`zebra-network/src/protocol/external/types.rs`), so nodes drop peers that lack the upgrade once it activates.
 6. The AI agent adds the new variant to every `match` on network upgrades that the compiler then reports, giving it the previous FNU's behaviour: transaction versions, Orchard verifying keys, the history tree, the mempool, the wallet's transaction builder.

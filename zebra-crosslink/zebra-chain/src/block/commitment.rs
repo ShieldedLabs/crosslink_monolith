@@ -137,7 +137,7 @@ impl Commitment {
             // block. Match every post-Heartwood upgrade *at the Heartwood activation height* instead.
             //
             // See <https://zips.z.cash/zip-0221> and the [protocol specification §7.6](https://zips.z.cash/protocol/protocol.pdf).
-            (Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 | Nu7, activation_height)
+            (Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7, activation_height)
                 if height == activation_height
                     && Some(height) == Heartwood.activation_height(network) =>
             {
@@ -148,7 +148,7 @@ impl Commitment {
                 }
             }
             (Heartwood | Canopy, _) => Ok(ChainHistoryRoot(ChainHistoryMmrRootHash(bytes))),
-            (Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 | Nu7, _) => Ok(ChainHistoryBlockTxAuthCommitment(
+            (Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7, _) => Ok(ChainHistoryBlockTxAuthCommitment(
                 ChainHistoryBlockTxAuthCommitmentHash(bytes),
             )),
 
@@ -309,15 +309,15 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
     /// the *previous* block.
     /// `auth_data_root` is the root of the Merkle tree of authorizing data
     /// commmitments of each transaction in the *current* block.
-    /// `fat_pointer_digest` takes the place of ZIP 244's zero terminator; it is
-    /// [`fat_pointer_digest_at`] for this block, which is all zeroes wherever
-    /// upstream's rule applies.
+    /// `terminator` stands where ZIP 244 has 32 zero bytes: Crosslink's is
+    /// [`fat_pointer_history::crosslink`](block::fat_pointer_history::crosslink) of the block's
+    /// certificate history root.
     ///
     ///  [ZIP-244]: https://zips.z.cash/zip-0244#block-header-changes
     pub fn from_commitments(
         history_tree_root: &ChainHistoryMmrRootHash,
         auth_data_root: &AuthDataRoot,
-        fat_pointer_digest: &[u8; 32],
+        terminator: &[u8; 32],
     ) -> Self {
         // > The value of this hash [hashBlockCommitments] is the BLAKE2b-256 hash personalized
         // > by the string "ZcashBlockCommit" of the following elements:
@@ -330,69 +330,33 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
             .to_state()
             .update(&<[u8; 32]>::from(*history_tree_root)[..])
             .update(&<[u8; 32]>::from(*auth_data_root))
-            .update(fat_pointer_digest)
+            .update(terminator)
             .finalize()
             .as_bytes()
             .try_into()
             .expect("32 byte array");
         Self(hash_block_commitments)
     }
-
-    /// `hashBlockCommitments` of a block with a fat pointer: `H(zip_244 ‖ fat_pointer)`.
-    ///
-    /// `zip_244` is [`Self::from_commitments`] with ZIP 244's zero terminator, and `fat_pointer`
-    /// is [`fat_pointer_commitment`].
-    pub fn from_zip_244_and_fat_pointer(zip_244: &Self, fat_pointer: &[u8; 32]) -> Self {
-        let hash: [u8; 32] = blake2b_simd::Params::new()
-            .hash_length(32)
-            .personal(b"ZcashCLBlkCommit")
-            .to_state()
-            .update(&zip_244.0)
-            .update(fat_pointer)
-            .finalize()
-            .as_bytes()
-            .try_into()
-            .expect("32 byte array");
-        Self(hash)
-    }
 }
 
-/// Size of `bft_info`: BFT block hash, height and round.
-pub const BFT_INFO_SIZE: usize = 76 - 32;
-
-/// The fat pointer's half of `hashBlockCommitments`: `H(bft_info ‖ K ‖ S)`, with `K`
+/// `H(bft_info ‖ K ‖ S)`, with `bft_info` the BFT block hash, height and round, `K`
 /// [`fat_pointer_signers_digest`] and `S` [`fat_pointer_signatures_digest`].
 ///
-/// Who signed and what they signed are hashed apart, so a pointer stripped of its signatures,
-/// carrying `bft_info`, its signers and `S`, still opens this commitment through
-/// [`fat_pointer_commitment_from_parts`].
-pub fn fat_pointer_commitment(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
+/// A local name for one exact certificate, used by traces and the non-finalized backup. No
+/// consensus rule reads it.
+pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
     let signers: Vec<block::PubKeyID> = fat_pointer
         .signatures
         .iter()
         .map(|signature| signature.pub_key)
         .collect();
-    fat_pointer_commitment_from_parts(
-        &fat_pointer.vote_for_block_without_finalizer_public_key,
-        &signers,
-        &fat_pointer_signatures_digest(fat_pointer),
-    )
-}
-
-/// [`fat_pointer_commitment`] of a pointer stripped of its signatures: its `bft_info`, its
-/// signers in pointer order, and `S`.
-pub fn fat_pointer_commitment_from_parts(
-    bft_info: &[u8; BFT_INFO_SIZE],
-    signers: &[block::PubKeyID],
-    signatures_digest: &[u8; 32],
-) -> [u8; 32] {
     blake2b_simd::Params::new()
         .hash_length(32)
         .personal(b"ZcashCLFatPtrCmt")
         .to_state()
-        .update(bft_info)
-        .update(&fat_pointer_signers_digest(signers))
-        .update(signatures_digest)
+        .update(&fat_pointer.vote_for_block_without_finalizer_public_key)
+        .update(&fat_pointer_signers_digest(&signers))
+        .update(&fat_pointer_signatures_digest(fat_pointer))
         .finalize()
         .as_bytes()
         .try_into()
@@ -424,104 +388,6 @@ pub fn fat_pointer_signatures_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] 
         state.update(&signature.vote_signature);
     }
     state.finalize().as_bytes().try_into().expect("32 byte array")
-}
-
-/// Whether a block commits to its fat pointer beside ZIP 244's commitment, not inside it: from
-/// `FeaturenetUpgrade5`, non-null pointers only.
-pub fn uses_bft_info_commitment(
-    network: &Network,
-    height: block::Height,
-    fat_pointer: &FatPointerToTFC,
-) -> bool {
-    use zcash_protocol::consensus::Parameters;
-
-    network.is_nu_active(
-        zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade5,
-        height.0.into(),
-    ) && !block::fat_pointer_history::active(network, height)
-        && *fat_pointer != FatPointerToTFC::null()
-}
-
-/// Compute the commitment for the active upgrade. From FeaturenetUpgrade6
-/// the caller supplies the branch's already extended certificate root. Failing
-/// to supply it must never fall back to the previous commitment.
-pub fn block_commitments_at(
-    network: &Network,
-    height: block::Height,
-    history_tree_root: &ChainHistoryMmrRootHash,
-    auth_data_root: &AuthDataRoot,
-    fat_pointer: &FatPointerToTFC,
-    pointer_history_root: Option<[u8; 32]>,
-) -> Result<ChainHistoryBlockTxAuthCommitmentHash, CommitmentError> {
-    if block::fat_pointer_history::active(network, height) != pointer_history_root.is_some() {
-        return Err(CommitmentError::InvalidPointerHistory);
-    }
-    Ok(if let Some(root) = pointer_history_root {
-        ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
-            history_tree_root,
-            auth_data_root,
-            &block::fat_pointer_history::crosslink(&root),
-        )
-    } else if uses_bft_info_commitment(network, height, fat_pointer) {
-        let zip_244 = ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
-            history_tree_root,
-            auth_data_root,
-            &[0; 32],
-        );
-        ChainHistoryBlockTxAuthCommitmentHash::from_zip_244_and_fat_pointer(
-            &zip_244,
-            &fat_pointer_commitment(fat_pointer),
-        )
-    } else {
-        ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
-            history_tree_root,
-            auth_data_root,
-            &fat_pointer_digest_at(network, height, fat_pointer),
-        )
-    })
-}
-
-/// BLAKE2b-256 of the serialized fat pointer, or all zeroes for the null pointer.
-///
-/// The header serialization used for the block hash excludes the pointer (#417).
-/// From FeaturenetUpgrade2 until FeaturenetUpgrade5, `hashBlockCommitments`
-/// includes this digest in the Equihash input. Later non-null pointers use
-/// [`fat_pointer_commitment`]. A null pointer keeps ZIP 244's zero terminator.
-pub fn fat_pointer_digest(fat_pointer: &FatPointerToTFC) -> [u8; 32] {
-    if *fat_pointer == FatPointerToTFC::null() {
-        return [0; 32];
-    }
-    let mut bytes = Vec::new();
-    fat_pointer
-        .zcash_serialize(&mut bytes)
-        .expect("serialization into a vec can't fail");
-    blake2b_simd::Params::new()
-        .hash_length(32)
-        .personal(b"ZcashCLFatPtrHsh")
-        .hash(&bytes)
-        .as_bytes()
-        .try_into()
-        .expect("32 byte array")
-}
-
-/// The digest of `fat_pointer` that a block at `height` binds into `hashBlockCommitments`: from
-/// `FeaturenetUpgrade2` on, [`fat_pointer_digest`]; before it, ZIP 244's zero terminator whatever
-/// the pointer, so every earlier block keeps its commitment and its hash.
-pub fn fat_pointer_digest_at(
-    network: &Network,
-    height: block::Height,
-    fat_pointer: &FatPointerToTFC,
-) -> [u8; 32] {
-    use zcash_protocol::consensus::Parameters;
-
-    if network.is_nu_active(
-        zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade2,
-        height.0.into(),
-    ) {
-        fat_pointer_digest(fat_pointer)
-    } else {
-        [0; 32]
-    }
 }
 
 impl ToHex for &ChainHistoryBlockTxAuthCommitmentHash {

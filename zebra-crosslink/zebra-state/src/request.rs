@@ -356,7 +356,7 @@ pub struct Treestate {
     pub note_commitment_trees: NoteCommitmentTrees,
     /// History tree.
     pub history_tree: Arc<HistoryTree>,
-    /// PoW certificate history after this block, if the upgrade is active.
+    /// PoW certificate history after this block.
     pub(crate) pointer_history: Option<Arc<block::fat_pointer_history::History>>,
 }
 

@@ -4,7 +4,7 @@
 //! to `E`. O(roster + actions) per block, where [`crate::reference::Reference`] is O(bonds).
 //!
 //! It equals the brute-force reference whenever every earner earns at one rate in a block,
-//! which holds for the policies it accepts (not the legacy per-bond commission). Its own error
+//! which holds for the policies it accepts (not the per-bond commission). Its own error
 //! is one unit in `2^-FRAC_BITS` zats per operation. `tests/references.rs` checks it against the
 //! brute-force reference.
 
@@ -43,7 +43,7 @@ pub struct FastReference {
 
 impl FastReference {
     pub fn new(policy: Policy) -> Self {
-        assert!(policy.commission != Commission::PerBondToRosterTarget, "the legacy rule's rate depends on the bond's finalizer");
+        assert!(policy.commission != Commission::PerBondToRosterTarget, "the per-bond rule's rate depends on the bond's finalizer");
         assert!(policy.compound_period.is_none(), "the fast reference compounds every block");
         assert!(policy.participation != Participation::ForfeitNonSigners, "forfeiting makes a bond's rate depend on its finalizer");
         let () = ASSUME_UNIFORM_RATE_ACROSS_BONDS;

@@ -842,7 +842,7 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
 #[test]
 fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
     let block = BftBlock {
-        version: 1,
+        version: 0,
         height: zcash_primitives::bft::BftHeight(9),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         fat_pointer_history_root: [0; 32],

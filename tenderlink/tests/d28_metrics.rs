@@ -129,14 +129,13 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
                     certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster.clone(),
                     next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-                    next_strict_quorum: true,
                 };
                 let host = HostCallbacks {
                     propose: ClosureToProposeNewBlock(Arc::new(|| {
                         Box::pin(async {
                             Some(BlockValue(
                                 BftBlock {
-                                    version: 1,
+                                    version: 0,
                                     height: zcash_primitives::bft::BftHeight(1),
                                     previous_block_fat_ptr: FatPointerToBftBlock::null(),
                                     fat_pointer_history_root: [0; 32],

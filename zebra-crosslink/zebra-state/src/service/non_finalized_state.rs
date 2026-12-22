@@ -530,7 +530,7 @@ impl NonFinalizedState {
         let height = prepared.height;
 
         // Reads from disk
-        check::transactions_are_new_to_chain(&prepared, &self.network, &new_chain, finalized_state)?;
+        check::transactions_are_new_to_chain(&prepared, &new_chain, finalized_state)?;
 
         // Reads from disk
         //
@@ -607,7 +607,7 @@ impl NonFinalizedState {
             }
         })?;
 
-        if block::fat_pointer_history::active(&self.network, height) {
+        {
             let chain;
             let source = match cached_leaf {
                 Some(leaf) => check::PointerSource::Backup(leaf),
@@ -616,11 +616,10 @@ impl NonFinalizedState {
                     check::PointerSource::Live(&chain)
                 }
             };
-            contextual.pointer_history = check::pow_history(
-                &self.network, finalized_state, new_chain.tip_block(),
-                prepared.block.header.previous_block_hash, height, &prepared.block.fat_pointer_to_tfc,
-                source,
-            )?;
+            contextual.pointer_history = Some(check::pow_history(
+                finalized_state, new_chain.tip_block(), prepared.block.header.previous_block_hash,
+                &prepared.block.fat_pointer_to_tfc, source,
+            )?);
         }
 
         let mut chain =
@@ -652,7 +651,7 @@ impl NonFinalizedState {
         let block = contextual.block.clone();
         let network = new_chain.network();
         let history_tree = new_chain.history_block_commitment_tree();
-        let pointer_history = contextual.pointer_history.clone();
+        let pointer_history = contextual.pointer_history.clone().expect("the caller sets the block's certificate history");
 
         let block2 = contextual.block.clone();
         let height = contextual.height;
@@ -664,7 +663,7 @@ impl NonFinalizedState {
                     block,
                     &network,
                     &history_tree,
-                    pointer_history.as_deref(),
+                    &pointer_history,
                 ));
             });
 

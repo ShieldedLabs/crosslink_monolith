@@ -25,7 +25,7 @@ macro_rules! height_newtype_fmt {
 }
 
 /// A 0-based BFT height as a [TFC] and the decided-chain database hold it: u32, the width
-/// `TFC`'s serialized height (u32 LE, 1-based in v1 blocks) and the database key (u32
+/// `TFC`'s serialized height (u32 LE) and the database key (u32
 /// big-endian) have always had. Where a BFT height is carried as u64 it is a [BftHeight64].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -223,14 +223,10 @@ impl SlashForkConfig {
 /// ## Versioning
 ///
 /// The serialized form is consensus-critical (it is blake3-hashed, and that hash
-/// is the value finalizers sign — see [TFCHash] and [Vote]). New fields are
-/// therefore gated on [version]: `version >= 2` blocks serialize the [slashforks]
-/// and [do_not_include_until_bc_height] tail, while earlier versions serialize
-/// byte-for-byte as before, leaving their hashes and signatures unchanged.
+/// is the value finalizers sign — see [TFCHash] and [Vote]), so a new field takes a
+/// new [version].
 ///
 /// [version]: TFC::version
-/// [slashforks]: TFC::slashforks
-/// [do_not_include_until_bc_height]: TFC::do_not_include_until_bc_height
 ///
 /// ## Design Notes
 ///
@@ -252,8 +248,8 @@ pub struct TFC {
     pub height: BftHeight,
     /// Hash of the previous TFC.
     pub previous_block_fat_ptr: FatPointerToTFC,
-    /// Version 3 appends the BFT certificate root through the predecessor.
-    /// Earlier versions omit it and use zero internally.
+    /// The root of the BFT certificate history through the predecessor's certificate: the empty
+    /// tree's at genesis.
     pub fat_pointer_history_root: [u8; 32],
     /// The PoW Headers
     ///
@@ -267,16 +263,8 @@ pub struct TFC {
     /// The user-led slashfork rules activated by this block, in canonical schedule
     /// order (ascending `pow_activation_height`). Usually empty; multiple rules may
     /// share one BFT certificate height, so this is a list rather than an option.
-    ///
-    /// Serialized only in `version >= 2` blocks. For earlier versions this must
-    /// be empty: it is not serialized and so not covered by the block hash or
-    /// finalizer signatures.
     pub slashforks: Vec<SlashForkConfig>,
     /// BC height before which this TFC must not be included.
-    ///
-    /// Serialized only in `version >= 2` blocks. For earlier versions this must
-    /// be `0`: it is not serialized and so not covered by the block hash or
-    /// finalizer signatures.
     pub do_not_include_until_bc_height: BlockHeight64,
 }
 
@@ -289,40 +277,20 @@ impl TFC {
     #[allow(clippy::unwrap_in_result)]
     pub fn zcash_serialize<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_u32::<LittleEndian>(self.version)?;
-        // v1 (and earlier) serialized `height` is 1-based, while the canonical
-        // in-memory `height` is 0-based (the chain index). Re-add the +1 for
-        // version < 2 so the bytes — and therefore the block hash and finalizer
-        // signatures — are byte-for-byte identical to legacy v1 blocks. v2+
-        // serializes the corrected 0-based height directly.
-        let serialized_height = if self.version < 2 { self.height.0 + 1 } else { self.height.0 };
-        writer.write_u32::<LittleEndian>(serialized_height)?;
+        writer.write_u32::<LittleEndian>(self.height.0)?;
         self.previous_block_fat_ptr.zcash_serialize(&mut writer)?;
-        // The former `finalization_candidate_height` field was always 0 and has been
-        // removed. Keep its 4-byte slot, written as zero, so v1 block bytes — and thus
-        // hashes and finalizer signatures — are byte-for-byte identical to before.
+        // Reserved.
         writer.write_u32::<LittleEndian>(0)?;
         writer.write_u32::<LittleEndian>(self.headers.len().try_into().unwrap())?;
         for header in &self.headers {
             BcBlockHeaderWrap::write_data(header, &mut writer)?;
         }
-        // Version 2 tail. Earlier versions end here, so their serialization (and
-        // hence hash and signatures) is unchanged.
-        if self.version >= 2 {
-            writer.write_u8(u8::try_from(self.slashforks.len()).expect("at most 255 slashforks per TFC"))?;
-            for slashfork in &self.slashforks {
-                slashfork.zcash_serialize(&mut writer)?;
-            }
-            writer.write_u64::<LittleEndian>(self.do_not_include_until_bc_height.0)?;
-        } else {
-            assert!(self.slashforks.is_empty());
-            assert!(self.do_not_include_until_bc_height == BlockHeight64(0));
+        writer.write_u8(u8::try_from(self.slashforks.len()).expect("at most 255 slashforks per TFC"))?;
+        for slashfork in &self.slashforks {
+            slashfork.zcash_serialize(&mut writer)?;
         }
-        if self.version >= 3 {
-            writer.write_all(&self.fat_pointer_history_root)?;
-        } else if self.fat_pointer_history_root != [0; 32] {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
-                "a legacy TFC cannot carry a history root"));
-        }
+        writer.write_u64::<LittleEndian>(self.do_not_include_until_bc_height.0)?;
+        writer.write_all(&self.fat_pointer_history_root)?;
         Ok(())
     }
 // }
@@ -330,22 +298,9 @@ impl TFC {
 // impl ZcashDeserialize for TFC {
     pub fn zcash_deserialize<R: std::io::Read>(mut reader: R) -> Result<Self, std::io::Error> { // SerializationError> {
         let version = reader.read_u32::<LittleEndian>()?;
-        // See zcash_serialize: v1 stores a 1-based height; normalize it to the
-        // canonical 0-based in-memory height. v2+ already stores 0-based. The
-        // guard rejects a stored 0 (impossible for a real v1 block, where the
-        // serialized height is >= 1) rather than wrapping.
-        let raw_height = reader.read_u32::<LittleEndian>()?;
-        let height = BftHeight(if version < 2 {
-            raw_height.checked_sub(1).ok_or_else(|| std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "v1 TFC has a zero serialized height, which cannot be normalized",
-            ))?
-        } else {
-            raw_height
-        });
+        let height = BftHeight(reader.read_u32::<LittleEndian>()?);
         let previous_block_fat_ptr = FatPointerToTFC::zcash_deserialize(&mut reader)?;
-        // Consume and discard the former `finalization_candidate_height` slot (always 0);
-        // see zcash_serialize. The wire format is unchanged.
+        // Reserved.
         let _ = reader.read_u32::<LittleEndian>()?;
         let header_count = reader.read_u32::<LittleEndian>()?;
         if header_count > 2048 {
@@ -362,23 +317,15 @@ impl TFC {
             array.push(BcBlockHeaderWrap::read_data(&mut reader)?);
         }
 
-        // Version 2 tail; see zcash_serialize. Earlier versions default to NIL.
-        let (slashforks, do_not_include_until_bc_height) = if version >= 2 {
-            let slashfork_count = reader.read_u8()?;
-            let mut slashforks = Vec::with_capacity(slashfork_count as usize);
-            for _ in 0..slashfork_count {
-                slashforks.push(SlashForkConfig::zcash_deserialize(&mut reader)?);
-            }
-            let do_not_include_until_bc_height = BlockHeight64(reader.read_u64::<LittleEndian>()?);
-            (slashforks, do_not_include_until_bc_height)
-        } else {
-            (Vec::new(), BlockHeight64(0))
-        };
+        let slashfork_count = reader.read_u8()?;
+        let mut slashforks = Vec::with_capacity(slashfork_count as usize);
+        for _ in 0..slashfork_count {
+            slashforks.push(SlashForkConfig::zcash_deserialize(&mut reader)?);
+        }
+        let do_not_include_until_bc_height = BlockHeight64(reader.read_u64::<LittleEndian>()?);
 
         let mut fat_pointer_history_root = [0; 32];
-        if version >= 3 {
-            reader.read_exact(&mut fat_pointer_history_root)?;
-        }
+        reader.read_exact(&mut fat_pointer_history_root)?;
         Ok(TFC {
             version,
             height,
@@ -421,8 +368,7 @@ impl TFC {
     /// Builds a [TFC], checking only that it carries exactly
     /// [bc_confirmation_depth_sigma](ZcashCrosslinkParameters::bc_confirmation_depth_sigma) headers.
     ///
-    /// For `version < 2`, `slashforks` must be empty and `do_not_include_until_bc_height` must be
-    /// `0`, since those versions do not serialize them.
+    /// `fat_pointer_history_root` is left zero for the caller to set.
     ///
     /// The header order is not checked here, and deserialization checks nothing either: code that
     /// reads `headers[0]` as the deepest header is sound only for a block that the BFT validation
@@ -445,7 +391,6 @@ impl TFC {
         if actual != expected {
             return Err(InvalidTFC::IncorrectConfirmationDepth { expected, actual });
         }
-        assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
         Ok(TFC {
             version,
             height,
@@ -644,7 +589,7 @@ impl StakingParameters {
 }
 
 /// What the chain a withdrawal extends must have finalized before an unbonded bond can be
-/// withdrawn, from FeaturenetUpgrade3 (#287). Each asks that some block after the unbonding is
+/// withdrawn (#287). Each asks that some block after the unbonding is
 /// final, which shows BFT stayed live after it: a withdrawal waits while finality is stalled, so
 /// the stake stays slashable. See [`StakingParameters::withdrawal_required_finalized`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,8 +605,8 @@ pub enum WithdrawalFinality {
     NextStakingPeriod,
 }
 
-/// The withdrawal finality rule FeaturenetUpgrade4 applies: keep exactly one of these lines.
-/// `None` leaves the rule off, so withdrawals follow the older rules even after the upgrade.
+/// The withdrawal finality rule: keep exactly one of these lines. `None` leaves it off, so a
+/// withdrawal waits only for the staking calendar.
 /// B is the provisional choice (#287).
 // pub const WITHDRAWAL_FINALITY: Option<WithdrawalFinality> = None;
 pub const WITHDRAWAL_FINALITY: Option<WithdrawalFinality> = Some(WithdrawalFinality::PastUnbonding); // B
@@ -749,10 +694,8 @@ const _: () = assert!(
 /// payout(P)  iff  cert(P) != cert(parent(P))  and  height(P) - F <= σ + FINALITY_LIVENESS_ALLOWANCE
 /// ```
 ///
-/// Before FeaturenetUpgrade5 the fat-pointer check refuses any `P` below `F + σ + 1`, so
-/// `height(P) - F` is at least `σ + 1`: the σ carried headers plus the carrier itself. This
-/// allowance is the slack above that floor: at `3`, the gaps `σ + 1`, `σ + 2` and `σ + 3` pay,
-/// and a certificate carried any later than that does not.
+/// This allowance is the slack above the σ carried headers: at `3`, a certificate carried more
+/// than `σ + 3` blocks above the block it finalizes does not pay.
 ///
 /// So issuance tracks finality liveness: a stalled or lagging BFT layer mints nothing, and
 /// minting resumes only once certificates are both fresh and arriving.
@@ -931,12 +874,7 @@ impl PubKeyIDExt for PubKeyID {
     }
 }
 
-/// Whether consensus at `height` refuses a finalizer key anyone can sign for
-/// ([PubKeyIDExt::is_small_order]) as a stake target or a reward-conversion authorizer: from
-/// FeaturenetUpgrade3 on. Before it such a key passed like any other.
-pub fn small_order_finalizer_keys_refused_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32) -> bool {
-    params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, zcash_protocol::consensus::BlockHeight::from_u32(height))
-}
+
 /// Field serde, for `#[serde(with = "...")]`, for fields whose JSON is not their type's own:
 /// a typed field whose JSON predates its type, or bytes with no type to give them one.
 pub mod scheme;
@@ -965,31 +903,6 @@ pub mod serde_as {
         }
         pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TxId, D::Error> {
             deserialize_hex32(deserializer, true).map(TxId::from_bytes)
-        }
-    }
-
-    /// An optional [TxId] as [txid_reversed_hex] writes it, or null.
-    pub mod opt_txid_reversed_hex {
-        use super::*;
-        pub fn serialize<S: serde::Serializer>(txid: &Option<TxId>, serializer: S) -> Result<S::Ok, S::Error> {
-            match txid {
-                Some(txid) => serializer.serialize_some(&Hex(*txid)),
-                None => serializer.serialize_none(),
-            }
-        }
-        pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<TxId>, D::Error> {
-            Ok(<Option<Hex> as serde::Deserialize>::deserialize(deserializer)?.map(|hex| hex.0))
-        }
-        struct Hex(TxId);
-        impl serde::Serialize for Hex {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                txid_reversed_hex::serialize(&self.0, serializer)
-            }
-        }
-        impl<'de> serde::Deserialize<'de> for Hex {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                txid_reversed_hex::deserialize(deserializer).map(Hex)
-            }
         }
     }
 }
@@ -1079,18 +992,11 @@ impl FinalizerAddress {
         Self { pub_key, sig }
     }
 
-    /// Whether the signature verifies. A small-order key passes with a signature anyone can
-    /// make; consensus uses [FinalizerAddress::verify_at], which refuses those keys from
-    /// FeaturenetUpgrade3.
+    /// Whether the signature verifies under a key only its owner can sign for. Everyone can sign
+    /// for a small-order key, so stake pointed at one could be voted with, and its commission
+    /// converted, by anyone.
     pub fn verify(&self) -> bool {
-        self.sig.verify(self.pub_key, FINALIZER_ADDRESS_MSG).is_ok()
-    }
-
-    /// [FinalizerAddress::verify] as consensus applies it at `height`: from FeaturenetUpgrade3 an
-    /// address whose key is small order is refused too, since everyone can sign for that key, so
-    /// stake pointed at it could be voted with and its commission converted by anyone.
-    pub fn verify_at<P: zcash_protocol::consensus::Parameters>(&self, params: &P, height: u32) -> bool {
-        self.verify() && !(small_order_finalizer_keys_refused_at(params, height) && self.pub_key.is_small_order())
+        self.sig.verify(self.pub_key, FINALIZER_ADDRESS_MSG).is_ok() && !self.pub_key.is_small_order()
     }
 
     /// `zfinv1` + 128 base64url chars = 134 chars, always. The payload is 96 bytes:
@@ -1195,16 +1101,9 @@ pub fn sign_finalizer_reward_conversion(finalizer_key: &SigningKey, bond_key: &B
     TMSig(finalizer_key.sign(&finalizer_reward_conversion_msg(bond_key, amount_zats)).to_bytes())
 }
 
+/// A small-order finalizer key authorizes nothing, since anyone can make its signature.
 pub fn verify_finalizer_reward_conversion(finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
-    sig.verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok()
-}
-
-/// [verify_finalizer_reward_conversion] as consensus applies it at `height`: from
-/// FeaturenetUpgrade3 a finalizer key that is small order authorizes nothing, since anyone can
-/// make its signature.
-pub fn verify_finalizer_reward_conversion_at<P: zcash_protocol::consensus::Parameters>(params: &P, height: u32, finalizer: PubKeyID, bond_key: &BondKey, amount_zats: u64, sig: &TMSig) -> bool {
-    verify_finalizer_reward_conversion(finalizer, bond_key, amount_zats, sig)
-        && !(small_order_finalizer_keys_refused_at(params, height) && finalizer.is_small_order())
+    sig.verify(finalizer, &finalizer_reward_conversion_msg(bond_key, amount_zats)).is_ok() && !finalizer.is_small_order()
 }
 
 /// Generates a finalizer key from 8 x 32 = 256 bits of entropy.

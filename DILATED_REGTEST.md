@@ -136,7 +136,7 @@ The Python 3.11+ harness requires Linux `unshare` and `ip`, and refuses to fall 
 fresh rootless network namespace to the host network. It creates a new private output directory,
 prints its path, and preserves configs, boot logs, certificates, PoW-prefix checks and results.
 `--out` can name a **new** directory. It starts only local owned children, funds and bonds four
-finalizers, activates the existing strict chain-certificate gate, and checks post-restart progress.
+finalizers, and checks post-restart progress.
 `restart-signer.json` proves a survivor received a new certificate signed by the restarted member;
 `accepted-carrier.json` records an actual common PoW header carrying a retained post-restart BFT
 decision in the unchanged fat-pointer encoding. These are a shared BFT checkpoint and evidence of

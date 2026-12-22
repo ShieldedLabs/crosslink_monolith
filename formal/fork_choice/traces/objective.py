@@ -13,7 +13,7 @@ from s2_ledger.traces.ledger import Ledger
 from s2_roster.traces.roster import roster_rows
 
 ROSTER = ("roster_source_early_fin", "roster_source_late_fin")
-WITHDRAWAL = ("withdrawal_waits_for_finality_from_featurenet_upgrade_4_control",
+WITHDRAWAL = ("withdrawal_waits_for_finality_control",
               "withdrawal_uses_its_own_parent")
 CHANNELS = ("BFT_FINALITY_TRACE", "BFT_ROSTER_TRACE", "BFT_SNAPSHOT_TRACE", "STAKING_TRACE")
 

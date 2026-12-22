@@ -818,9 +818,7 @@ impl Storage {
                     .or_insert_with(|| {
                         EvictionList::new(MAX_EVICTION_MEMORY_ENTRIES, eviction_memory_time)
                     });
-                // Crosslink can mine one transaction id twice: before FeaturenetUpgrade2 a
-                // replayed staking transaction is valid in a later block. Its rejection is already
-                // remembered, and the list refuses a second entry for an id.
+                // The list refuses a second entry for an id.
                 if !rejected.contains_key(&tx_id.mined_id()) {
                     rejected.insert(tx_id.mined_id());
                 }

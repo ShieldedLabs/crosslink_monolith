@@ -10,9 +10,8 @@ Init == /\ n \in 9..12
 Next == UNCHANGED vars
 
 \* Day 10..11. Test the opening, closing, activation, both sides of the
-\* delay and the exact balance. Calendar, spend and finality rules are on.
-P == [period |-> 5, window |-> 2, delay |-> 3, staking |-> 10,
-      split |-> 10, txids |-> 10, finality |-> 10]
+\* delay and the exact balance.
+P == [period |-> 5, window |-> 2, delay |-> 3, staking |-> 10]
 Bond == [state |-> state, target |-> "A", tx |-> "T", value |-> 2,
          created |-> n - age, unbonded |-> n - age]
 Action(k) == [kind |-> k, amount |-> amount, powerOfTen |-> amount \in {1,10},

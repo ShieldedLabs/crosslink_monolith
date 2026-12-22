@@ -126,53 +126,9 @@ impl Version {
                 170_160
             }
             (Mainnet, Nu6_3) => 170_160,
-            (Testnet(params), FeaturenetUpgrade1)
-                if params.is_default_testnet() || params.is_regtest() =>
-            {
-                170_165
-            }
-            (Mainnet, FeaturenetUpgrade1) => 170_165,
-            (Testnet(params), FeaturenetUpgrade2)
-                if params.is_default_testnet() || params.is_regtest() =>
-            {
-                170_166
-            }
-            (Mainnet, FeaturenetUpgrade2) => 170_166,
-            (Testnet(params), FeaturenetUpgrade3)
-                if params.is_default_testnet() || params.is_regtest() =>
-            {
-                170_167
-            }
-            (Mainnet, FeaturenetUpgrade3) => 170_167,
-            (Testnet(params), FeaturenetUpgrade4)
-                if params.is_default_testnet() || params.is_regtest() =>
-            {
-                170_168
-            }
-            (Mainnet, FeaturenetUpgrade4) => 170_168,
-            (Testnet(params), FeaturenetUpgrade5)
-                if params.is_default_testnet() || params.is_regtest() =>
-            {
-                170_169
-            }
-            (Mainnet, FeaturenetUpgrade5) => 170_169,
-            (Testnet(params), FeaturenetUpgrade6)
-                if params.is_default_testnet() || params.is_regtest() =>
-            {
-                170_170
-            }
-            (Mainnet, FeaturenetUpgrade6) => 170_170,
             (Testnet(params), Nu7) if params.is_default_testnet() || params.is_regtest() => 170_170,
             (Mainnet, Nu7) => 170_180,
 
-            // The Crosslink testnet is a custom testnet. It keeps peers from before each featurenet
-            // upgrade until that upgrade activates, so nodes can be upgraded ahead of the fork.
-            (Testnet(_), upgrade) if upgrade < FeaturenetUpgrade1 => 170_160,
-            (Testnet(_), FeaturenetUpgrade1) => 170_165,
-            (Testnet(_), FeaturenetUpgrade2) => 170_166,
-            (Testnet(_), FeaturenetUpgrade3) => 170_167,
-            (Testnet(_), FeaturenetUpgrade4) => 170_168,
-            (Testnet(_), FeaturenetUpgrade5) => 170_169,
             // It should be fine to reject peers with earlier network protocol versions on custom testnets for now.
             (Testnet(_), _) => CURRENT_NETWORK_PROTOCOL_VERSION.0,
 
@@ -271,152 +227,6 @@ mod test {
         version_consistent(&Network::new_default_testnet())
     }
 
-    #[test]
-    fn custom_testnet_keeps_older_peers_until_featurenet_upgrade() {
-        let _init_guard = zebra_test::init();
-
-        let network = zebra_chain::parameters::testnet::Parameters::build()
-            .with_network_magic(zebra_chain::parameters::Magic([b'C', b'l', b'T', b'1']))
-            .expect("magic is not reserved")
-            .to_network()
-            .expect("parameters are valid");
-        let activation = FeaturenetUpgrade1
-            .activation_height(&network)
-            .expect("custom testnets schedule the featurenet upgrade by default");
-
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation.0 - 1)),
-            Version(170_160)
-        );
-        assert_eq!(
-            Version::min_remote_for_height(&network, activation),
-            Version(170_165)
-        );
-    }
-
-    #[test]
-    fn custom_testnet_keeps_older_peers_until_featurenet_upgrade_2() {
-        let _init_guard = zebra_test::init();
-
-        let activation = 100;
-        let network = zebra_chain::parameters::testnet::Parameters::build()
-            .with_network_magic(zebra_chain::parameters::Magic([b'C', b'l', b'T', b'1']))
-            .expect("magic is not reserved")
-            .with_activation_heights(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
-                nu6_3: Some(1),
-                featurenet_upgrade_1: Some(activation - 50),
-                featurenet_upgrade_2: Some(activation),
-                ..Default::default()
-            })
-            .expect("activation heights are in order")
-            .to_network()
-            .expect("parameters are valid");
-
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation - 1)),
-            Version(170_165)
-        );
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation)),
-            Version(170_166)
-        );
-    }
-
-    #[test]
-    fn custom_testnet_keeps_older_peers_until_featurenet_upgrade_3() {
-        let _init_guard = zebra_test::init();
-
-        let activation = 100;
-        let network = zebra_chain::parameters::testnet::Parameters::build()
-            .with_network_magic(zebra_chain::parameters::Magic([b'C', b'l', b'T', b'1']))
-            .expect("magic is not reserved")
-            .with_activation_heights(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
-                nu6_3: Some(1),
-                featurenet_upgrade_1: Some(activation - 50),
-                featurenet_upgrade_2: Some(activation - 25),
-                featurenet_upgrade_3: Some(activation),
-                ..Default::default()
-            })
-            .expect("activation heights are in order")
-            .to_network()
-            .expect("parameters are valid");
-
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation - 1)),
-            Version(170_166)
-        );
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation)),
-            Version(170_167)
-        );
-    }
-
-    #[test]
-    fn custom_testnet_keeps_older_peers_until_featurenet_upgrade_4() {
-        let _init_guard = zebra_test::init();
-
-        let activation = 100;
-        let network = zebra_chain::parameters::testnet::Parameters::build()
-            .with_network_magic(zebra_chain::parameters::Magic([b'C', b'l', b'T', b'1']))
-            .expect("magic is not reserved")
-            .with_activation_heights(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
-                nu6_3: Some(1),
-                featurenet_upgrade_1: Some(activation - 75),
-                featurenet_upgrade_2: Some(activation - 50),
-                featurenet_upgrade_3: Some(activation - 25),
-                featurenet_upgrade_4: Some(activation),
-                ..Default::default()
-            })
-            .expect("activation heights are in order")
-            .to_network()
-            .expect("parameters are valid");
-
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation - 1)),
-            Version(170_167)
-        );
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation)),
-            Version(170_168)
-        );
-    }
-
-    #[test]
-    fn custom_testnet_keeps_older_peers_until_each_history_upgrade() {
-        let _init_guard = zebra_test::init();
-
-        let activation = 100;
-        let network = zebra_chain::parameters::testnet::Parameters::build()
-            .with_network_magic(zebra_chain::parameters::Magic([b'C', b'l', b'T', b'1']))
-            .expect("magic is not reserved")
-            .with_activation_heights(zebra_chain::parameters::testnet::ConfiguredActivationHeights {
-                nu6_3: Some(1),
-                featurenet_upgrade_1: Some(activation - 80),
-                featurenet_upgrade_2: Some(activation - 60),
-                featurenet_upgrade_3: Some(activation - 40),
-                featurenet_upgrade_4: Some(activation - 20),
-                featurenet_upgrade_5: Some(activation),
-                featurenet_upgrade_6: Some(activation + 10),
-                ..Default::default()
-            })
-            .expect("activation heights are in order")
-            .to_network()
-            .expect("parameters are valid");
-
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation - 1)),
-            Version(170_168)
-        );
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation)),
-            Version(170_169)
-        );
-        assert_eq!(
-            Version::min_remote_for_height(&network, block::Height(activation + 10)),
-            CURRENT_NETWORK_PROTOCOL_VERSION
-        );
-    }
-
     /// Check that the min_specified_for_upgrade and min_specified_for_height functions
     /// are consistent for `network`.
     fn version_consistent(network: &Network) {
@@ -426,8 +236,7 @@ mod test {
         assert!(
             matches!(
                 highest_network_upgrade,
-                Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2
-                    | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 | Nu7
+                Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7
             ),
             "expected coverage of all network upgrades: \
             add the new network upgrade to the list in this test"
@@ -445,12 +254,6 @@ mod test {
             Nu6_1,
             Nu6_2,
             Nu6_3,
-            FeaturenetUpgrade1,
-            FeaturenetUpgrade2,
-            FeaturenetUpgrade3,
-            FeaturenetUpgrade4,
-            FeaturenetUpgrade5,
-            FeaturenetUpgrade6,
             Nu7,
         ] {
             let height = network_upgrade.activation_height(network);

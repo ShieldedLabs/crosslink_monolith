@@ -22,41 +22,40 @@ WithdrawalAllowed(parent, cited, sigma, unbonded) ==
 \*
 \* Use the bond and lockbox after burns and all earlier transactions of
 \* this block, before any rewards. Assume a well-formed, authorized action
-\* with valid addresses, value balance and amount bounds. Calendar and
-\* upgrade heights are chain parameters. The replay also covers old rules.
+\* with valid addresses, value balance and amount bounds. The
+\* calendar and the staking height are chain parameters.
 \* Amounts need only preserve order, equality, zero and membership in the
 \* powers of ten. A burn affects the available balance once. Commission
 \* credited at the end of that block can fund a later conversion.
 StakingDay(p, n) == n % p.period < p.window
 
 \* G5. A spend names the current transaction even when it was created
-\* earlier in this very block. The legacy format had no spend field.
-NamesCurrentTx(p, n, bond, action) ==
-    IF n < p.txids THEN action.spends = "-"
-    ELSE bond.state # "Missing" /\ action.spends = bond.tx
+\* earlier in this very block.
+NamesCurrentTx(bond, action) ==
+    bond.state # "Missing" /\ action.spends = bond.tx
 
 ValidAction(p, n, bond, bank, a, pastUnbond) ==
     /\ n >= p.staking
     /\ CASE a.kind = "Create" ->
                 /\ bond.state = "Missing"
                 /\ StakingDay(p, n)
-                /\ n < p.split \/ a.powerOfTen
+                /\ a.powerOfTen
          [] a.kind = "Convert" ->
                 /\ bond.state = "Missing"
                 /\ 0 < a.amount /\ a.amount <= bank
          [] a.kind = "Retarget" ->
-                /\ NamesCurrentTx(p, n, bond, a)
+                /\ NamesCurrentTx(bond, a)
                 /\ bond.state = "Active" /\ a.source = bond.target
          [] a.kind = "Unbond" ->
-                /\ NamesCurrentTx(p, n, bond, a)
+                /\ NamesCurrentTx(bond, a)
                 /\ bond.state = "Active" /\ StakingDay(p, n)
                 /\ n >= bond.created + p.delay
          [] a.kind = "Withdraw" ->
-                /\ NamesCurrentTx(p, n, bond, a)
+                /\ NamesCurrentTx(bond, a)
                 /\ bond.state = "Unbonding" /\ StakingDay(p, n)
                 /\ n >= bond.unbonded + p.delay
                 /\ a.amount = bond.value
-                /\ n < p.finality \/ pastUnbond
+                /\ pastUnbond
 
 \* G7 follows from the states above: an unbonding bond can only be
 \* withdrawn after the positive delay. A withdrawn key is never fresh.

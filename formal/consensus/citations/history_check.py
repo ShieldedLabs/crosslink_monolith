@@ -64,8 +64,7 @@ def check(rows):
                     raise ValueError("wrong BFT leaf")
                 if not bft_tree or bft_tree[-1] != leaf:
                     bft_tree.append(leaf)
-            if int(version) == 3 and (len(bft_tree) != int(count) or
-                                      root("BFT", bft_tree) != claimed or claimed != signed):
+            if len(bft_tree) != int(count) or root("BFT", bft_tree) != claimed or claimed != signed:
                 raise ValueError("wrong BFT root")
             checked += 1
         elif f[0] == "Restore":

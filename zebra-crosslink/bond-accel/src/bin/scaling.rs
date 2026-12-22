@@ -21,15 +21,15 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
-    let always = Policy { bank_earns: BankEarns::Always, ..Policy::FU1 };
+    let always = Policy { bank_earns: BankEarns::Always, ..Policy::NODE };
     vec![
-        ("eager (today, FU1)", Box::new(|| Box::new(Eager::new(Policy::FU1, Dust::ToBiggest)) as Box<dyn Model>)),
-        ("eager (legacy)", Box::new(|| Box::new(Eager::new(Policy::LEGACY, Dust::ToBiggest)) as Box<dyn Model>)),
-        ("share pool, banks as zats, scan", Box::new(|| Box::new(SharePool::new(Policy::FU1, Options::new(40, Dust::Burn, BankRep::Zats))) as Box<dyn Model>)),
+        ("eager (today, FU1)", Box::new(|| Box::new(Eager::new(Policy::NODE, Dust::ToBiggest)) as Box<dyn Model>)),
+        ("eager (per-bond rule)", Box::new(|| Box::new(Eager::new(Policy::PER_BOND, Dust::ToBiggest)) as Box<dyn Model>)),
+        ("share pool, banks as zats, scan", Box::new(|| Box::new(SharePool::new(Policy::NODE, Options::new(40, Dust::Burn, BankRep::Zats))) as Box<dyn Model>)),
         (
             "share pool, current rule (roster banks as shares)",
             Box::new(|| {
-                Box::new(SharePool::new(Policy::FU1, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }))
+                Box::new(SharePool::new(Policy::NODE, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) }))
                     as Box<dyn Model>
             }),
         ),
@@ -43,12 +43,12 @@ fn models() -> Vec<(&'static str, Box<dyn Fn() -> Box<dyn Model>>)> {
         (
             "share pool, idle banks uncounted",
             Box::new(|| {
-                let p = Policy { idle_bank_counts: false, ..Policy::FU1 };
+                let p = Policy { idle_bank_counts: false, ..Policy::NODE };
                 Box::new(SharePool::new(p, Options { commission_in_shares: true, ..Options::new(40, Dust::Burn, BankRep::RosterShares) })) as Box<dyn Model>
             }),
         ),
-        ("index q64", Box::new(|| Box::new(Index::new(Policy::FU1, Dust::Burn, 64)) as Box<dyn Model>)),
-        ("hybrid (legacy rule)", Box::new(|| Box::new(Hybrid::new(Policy::LEGACY, Dust::Burn, 40)) as Box<dyn Model>)),
+        ("index q64", Box::new(|| Box::new(Index::new(Policy::NODE, Dust::Burn, 64)) as Box<dyn Model>)),
+        ("hybrid (per-bond rule)", Box::new(|| Box::new(Hybrid::new(Policy::PER_BOND, Dust::Burn, 40)) as Box<dyn Model>)),
     ]
 }
 
@@ -109,7 +109,7 @@ fn run(model: &mut dyn Model, bonds: u32, finalizers: u32, seed: u64) -> Timing 
 
 /// The pencilled pool, or its roster-index variant, at roster size `n`.
 fn pencilled(n: usize, roster_index: bool) -> SharePool {
-    SharePool::new(Policy { roster_n: n, ..Policy::FU1 }, Options { roster_index, ..Options::pencilled() })
+    SharePool::new(Policy { roster_n: n, ..Policy::NODE }, Options { roster_index, ..Options::pencilled() })
 }
 
 /// Quiet blocks: the payout alone, `(µs per block, state writes per block, work per block)`.

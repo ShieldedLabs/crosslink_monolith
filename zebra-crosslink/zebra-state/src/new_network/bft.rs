@@ -30,8 +30,7 @@ use zcash_primitives::block::{
     BlockHash, BlockHeader as BcBlockHeaderWrap, BlockHeaderData as BcBlockHeader,
 };
 use zcash_primitives::transaction::RosterMember;
-use zcash_protocol::consensus::{BranchId, NetworkUpgrade, Parameters as _};
-use zebra_chain::block::fat_pointer_history::{self as fp_history, History, Layer, Leaf};
+use zebra_chain::block::fat_pointer_history::{History, Layer, Leaf};
 use zebra_chain::block::{Hash, Header, Height};
 use zebra_chain::parameters::Network;
 use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
@@ -44,10 +43,8 @@ use crate::service::finalized_state::ZebraDb;
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
-/// The last TFC version before certificate histories.
-pub const TFC_VERSION_SLASHFORKS: u32 = 2;
-/// The version that commits to predecessor certificates.
-pub const TFC_VERSION_LATEST: u32 = 3;
+/// The version of every TFC.
+pub const TFC_VERSION: u32 = 0;
 
 /// Pause fresh proposals and serialize the change with signing any proposal already in flight.
 pub fn pause_proposals(pause: bool) {
@@ -83,7 +80,7 @@ pub struct BftChain {
     /// and is never a valid pointer target.
     pub blocks: HeldBlocks,
     /// The frontier committed by the tip. Rebuilt from admitted TFCs on restart.
-    certificate_history: Option<History>,
+    certificate_history: History,
     /// Block hash -> 0-based height, for every decided height. Real blocks only; append-only, so
     /// entries are never invalidated. `blake3_hash()` re-serializes the whole block, so
     /// resolving a pointer by scanning costs ~150 MB of hashing at 9.5k blocks.
@@ -107,7 +104,7 @@ impl BftChain {
     pub fn new() -> Self {
         Self {
             blocks: HeldBlocks::new(),
-            certificate_history: None,
+            certificate_history: History::new(Layer::Bft),
             hash_to_height: HashMap::default(),
             tip: None,
             roster: Vec::new(),
@@ -129,27 +126,22 @@ impl BftChain {
 
     /// The root of a proposal is independent of the votes it will receive.
     /// Use the actual predecessor certificate carried by this proposal.
-    fn next_history(&self, network: &Network, parent: &FatPointerToTFC) -> Result<Option<History>, &'static str> {
-        let Some(tip) = &self.tip else { return Ok(None) };
-        let active = tip.final_snapshot.height.is_some_and(|h| fp_history::active(network, h));
-        if !active && self.certificate_history.is_none() {
-            return Ok(None);
-        }
+    /// Genesis has no predecessor, so its history is empty.
+    pub fn next_history(&self, parent: &FatPointerToTFC) -> Result<History, &'static str> {
+        let mut history = self.certificate_history.clone();
+        let Some(tip) = &self.tip else { return Ok(history) };
         if parent.points_at_block_hash() != tip.block_hash {
             return Err("predecessor certificate does not name the BFT tip");
         }
         let leaf = self.history_leaf(parent).ok_or("invalid predecessor signer bitmap or height")?;
-        let mut history = self.certificate_history.clone().unwrap_or_else(|| History::new(Layer::Bft));
         history.extend(Some(leaf)).map_err(|_| "invalid BFT history extension")?;
-        Ok(Some(history))
+        Ok(history)
     }
 
-    fn checked_history(&self, network: &Network, block: &TFC) -> Result<Option<History>, &'static str> {
-        let next = self.next_history(network, &block.previous_block_fat_ptr)?;
-        match &next {
-            None if block.version <= TFC_VERSION_SLASHFORKS && block.fat_pointer_history_root == [0; 32] => (),
-            Some(tree) if block.version == TFC_VERSION_LATEST && block.fat_pointer_history_root == tree.root() => (),
-            _ => return Err("wrong TFC version or predecessor history root"),
+    fn checked_history(&self, block: &TFC) -> Result<History, &'static str> {
+        let next = self.next_history(&block.previous_block_fat_ptr)?;
+        if block.version != TFC_VERSION || block.fat_pointer_history_root != next.root() {
+            return Err("wrong TFC version or predecessor history root");
         }
         Ok(next)
     }
@@ -210,13 +202,11 @@ pub struct VotingRoster {
     /// and the whole roster is as long as the bond set.
     pub roster: Vec<SortedRosterMember>,
     pub vote_namespace: VoteNamespace,
-    pub strict_quorum: bool,
 }
 
 impl PartialEq for VotingRoster {
     fn eq(&self, other: &Self) -> bool {
         self.vote_namespace == other.vote_namespace
-            && self.strict_quorum == other.strict_quorum
             && self.roster.len() == other.roster.len()
             && self.roster.iter().zip(&other.roster).all(|(a, b)| (a.pub_key, a.stake) == (b.pub_key, b.stake))
     }
@@ -609,7 +599,7 @@ fn note_decided_missing_pow_blocks(bft_state: &TMState) {
         if total_stake == 0 {
             continue;
         }
-        let threshold = tenderlink::decision_threshold(total_stake, round.strict_quorum);
+        let threshold = tenderlink::decision_threshold(total_stake);
         if round.counts.yes_precommits >= threshold {
             promote_requested_block(Hash(hash.0));
         }
@@ -960,17 +950,11 @@ pub fn terminated_finalizers_at(
 /// Vote-namespacing domain separator for a BFT height: a flat blake3 hash of the scheduled
 /// slashforks whose `bft_certificate_height <= bft_height` (inclusive of a slashfork at
 /// `bft_height` itself), concatenated in canonical schedule order. An empty set yields
-/// `[0; 32]` (nil), so the no-slashfork case is a backwards-compatible no-op in tenderlink's
-/// signing. The real `bft_certificate_height`s in the schedule are non-decreasing (several rules
+/// `[0; 32]` (nil), which tenderlink signs with no suffix. The real `bft_certificate_height`s in the schedule are non-decreasing (several rules
 /// may share one certificate height), but PoW-only rules (`SlashForkConfig::NEVER`) can come
 /// between them. The filter therefore selects a subsequence, not a prefix, and must not stop at
 /// the first rule that fails it.
-///
-/// At a height that decides by the strict quorum (`strict_quorum_at`) the FeaturenetUpgrade2
-/// branch ID follows the slashforks. A finalizer still deciding on `2f+1` and one deciding on the
-/// strict quorum then sign under different namespaces and neither counts the other's votes, so
-/// the switch is a clean fork rather than a network whose halves decide on different quorums.
-pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftHeight64, strict_quorum: bool) -> VoteNamespace {
+pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftHeight64) -> VoteNamespace {
     let mut hasher = blake3::Hasher::new();
     let mut any = false;
     for hf in slashforks.iter().filter(|hf| hf.bft_certificate_height <= bft_height) {
@@ -979,27 +963,12 @@ pub fn namespace_for_bft_height(slashforks: &[SlashForkConfig], bft_height: BftH
         hasher.update(&bytes);
         any = true;
     }
-    if strict_quorum {
-        hasher.update(&u32::from(BranchId::FeaturenetUpgrade2).to_le_bytes());
-        any = true;
-    }
     if any { VoteNamespace(hasher.finalize().into()) } else { VoteNamespace::NIL }
-}
-
-/// Whether the BFT height whose roster is the stake at the PoW block at `roster_snapshot_height`
-/// decides by the strict quorum and signs under FeaturenetUpgrade2's namespace. The roster for
-/// height `h` is the stake at the snapshot of block `h-1`, so every node answers this from
-/// decided chain data. Genesis has no roster snapshot: it is decided by construction.
-pub fn strict_quorum_at(network: &Network, roster_snapshot_height: Option<Height>) -> bool {
-    match roster_snapshot_height {
-        Some(height) => network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, height.0.into()),
-        None => false,
-    }
 }
 
 /// What votes at `bft_height`: tenderlink's roster built from `stakes`, the stake at the snapshot
 /// of the block below, which sits at `roster_snapshot_height` (`None` for genesis); and the
-/// voting roster, with the height's namespace and quorum rule, that its certificates are checked
+/// voting roster, with the height's namespace, that its certificates are checked
 /// against. The snapshot height is also the finalized watermark the slashfork terminations use.
 pub fn roster_for_bft_height(
     network: &Network,
@@ -1011,18 +980,16 @@ pub fn roster_for_bft_height(
     let watermark = roster_snapshot_height.map_or(BlockHeight64(0), BlockHeight64::from);
     let terminated = terminated_finalizers_at(slashforks, bft_height, watermark);
     let roster = tenderlink_roster_from_internal(stakes, &terminated);
-    let strict_quorum = strict_quorum_at(network, roster_snapshot_height);
     let voting = VotingRoster {
         roster: roster[..roster.len().min(network.crosslink_parameters().active_roster_max_n)].to_vec(),
-        vote_namespace: namespace_for_bft_height(slashforks, bft_height, strict_quorum),
-        strict_quorum,
+        vote_namespace: namespace_for_bft_height(slashforks, bft_height),
     };
     (roster, voting)
 }
 
 /// Whether `fat_pointer` is a certificate for the block it names at `bft_height`, decided by
 /// `voting`: a precommit template at that height, signed by distinct members of the active roster
-/// in roster order whose stake reaches the height's quorum, each signature valid under the
+/// in roster order whose stake reaches the quorum, each signature valid under the
 /// height's namespace. The nil roster decides only genesis, by construction, with no signatures
 /// at round 0.
 ///
@@ -1053,7 +1020,7 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
         signed_stake = signed_stake.saturating_add(active[next + offset].stake);
         next += offset + 1;
     }
-    if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
+    if signed_stake < tenderlink::decision_threshold(total_stake) {
         return false;
     }
     fat_pointer.validate_signatures(&voting.vote_namespace)
@@ -1144,7 +1111,6 @@ fn decided_round_data(
     round_data.height = bft_height;
     round_data.round = fat_pointer.get_vote_template().round as u32;
     round_data.vote_namespace = voting.vote_namespace;
-    round_data.strict_quorum = voting.strict_quorum;
     round_data.active_roster_max_n = active_roster_max_n;
     round_data
 }
@@ -1283,22 +1249,9 @@ pub fn admit_fat_pointer(
     // no longer decides it. The field stays so the gate can be re-enabled by uncommenting below.
     let pos_payout = true;
     if let Some(snapshot_hash) = snapshot_hash {
-        // Before FeaturenetUpgrade5, a certificate finalizing PoW height F may only be carried
-        // by a PoW block at F + sigma + 1 or above: the sigma carried headers F+1 ..= F+sigma,
-        // then the carrier. From FeaturenetUpgrade5 a block may carry a certificate of any
-        // depth, and the rules that read the snapshot never rely on that depth.
-        //
-        // PERMANENT once resolved, from immutable data: which PoW block a TFC finalizes is
-        // fixed by its bytes, that block's height is fixed by its own coinbase, and so is the
-        // height of the block carrying the pointer. An unresolved snapshot is not a failure --
-        // this node has simply not seen that PoW block yet -- so it defers, exactly as an
-        // unresolved BFT pointer does.
-        let snapshot_height = read_state.known_block(snapshot_hash)?.height;
-        let sigma = params.bc_confirmation_depth_sigma;
-        let gap = (pow_block_height.0 as u64).saturating_sub(snapshot_height.0 as u64);
-        if !read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, pow_block_height.0.into()) && gap < sigma + 1 {
-            return Some(CrosslinkVerdict::Reject);
-        }
+        // An unresolved snapshot is not a failure: this node has simply not seen that PoW block
+        // yet, so it defers, exactly as an unresolved BFT pointer does.
+        read_state.known_block(snapshot_hash)?;
 
         // The Last Final Snapshot rule: `snapshot(LF(H)) ⪯bc H` (Rule 4 of Validity of proof-of-work blocks in the Trailing Finality ZIP). Without it
         // a block could carry a certificate finalizing a block on another branch, and the
@@ -1318,8 +1271,7 @@ pub fn admit_fat_pointer(
         // // needs. A block pays only when it ADVANCES finality (its certificate is a different BFT
         // // block than its parent's -- compared by the cert's identity, the TFC hash, since
         // // two honest nodes can carry different signature sets for the same decision) and does so
-        // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`; before FeaturenetUpgrade5 the
-        // // check above puts `gap >= sigma + 1`, so the payable window is exactly those few heights).
+        // // PROMPTLY (`gap <= sigma + FINALITY_LIVENESS_ALLOWANCE`).
         // //
         // // Both facts are objective functions of committed chain data, so every node reaches the
         // // same answer for the same block. See `FINALITY_LIVENESS_ALLOWANCE`.
@@ -1347,16 +1299,14 @@ pub fn admit_fat_pointer(
         // }
     }
 
-    // From FeaturenetUpgrade2 the pointer is a certificate and not only a hash: the votes that
-    // decided the block, checked against the roster, namespace and quorum of its height.
-    // PERMANENT: those are fixed by the decided chain, and the pointer by the block. Checked
-    // after every deferral above, so a deferred block is not verified again on each retry.
+    // The pointer is a certificate, not only a hash: the votes that decided the block, checked
+    // against the roster and namespace of its height. PERMANENT: those are fixed by the decided
+    // chain, and the pointer by the block. Checked after every deferral above, so a deferred
+    // block is not verified again on each retry.
     if let Some(h) = child_index {
-        if read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, pow_block_height.0.into()) {
-            let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-            if !certificate_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
-                return Some(CrosslinkVerdict::Reject);
-            }
+        let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
+        if !certificate_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
+            return Some(CrosslinkVerdict::Reject);
         }
     }
 
@@ -1367,13 +1317,7 @@ pub fn admit_fat_pointer(
 /// best tip.
 ///
 /// Walks back from the tip to the highest TFC this PoW height may carry: one whose
-/// `do_not_include_until_bc_height` allows it, AND whose snapshot block is known here, AND, before
-/// FeaturenetUpgrade5, whose snapshot is deep enough to satisfy the depth rule admission
-/// enforces. The depth condition belongs here as much as in admission: admission rejects a
-/// violation PERMANENTLY, so handing the miner a too-new certificate produces a block that can
-/// never be committed and is re-mined forever. Being one PoW block behind the proposer is enough
-/// to reach that state -- this node can hold a decided TFC whose snapshot sits sigma below a tip
-/// it has not seen yet.
+/// `do_not_include_until_bc_height` allows it, AND whose snapshot block is known here.
 ///
 /// The miner's duty to name a TFC that satisfies the rules (Determinability in the Trailing Finality ZIP) adds the further condition: the cited block's
 /// snapshot has to lie on the chain the template extends, or Last Final Snapshot rejects the
@@ -1386,14 +1330,10 @@ pub fn admit_fat_pointer(
 /// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
-    params: &ZcashCrosslinkParameters,
     read_state: &ReadState,
     proposed_pow_height: BlockHeight64,
     parent_hash: Option<Hash>,
 ) -> Option<FatPointerToTFC> {
-    let sigma = params.bc_confirmation_depth_sigma;
-    let depth_required = !zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
-        .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height));
     let parent_pointer = match parent_hash {
         Some(hash) => read_state.any_chain_citation(hash)?,
         None => FatPointerToTFC::null(),
@@ -1403,11 +1343,6 @@ pub fn fat_pointer_for_template(
     } else {
         chain.hash_to_height.get(&parent_pointer.points_at_block_hash()).map(|h| h.index())
     };
-    // Admission checks certificates from FeaturenetUpgrade2 on. A pointer handed out for a block
-    // that is not the tip is the next block's previous-block pointer, which was checked only if
-    // that block was proposed after the upgrade; one that fails would be refused for good.
-    let certificates_checked = zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
-        .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, height));
     let mut suitable_one_based_height = None;
     // Only the held blocks are tried. When none of them suits, the template is for a chain far
     // from the BFT tip, and it keeps its parent's pointer, as below.
@@ -1421,8 +1356,7 @@ pub fn fat_pointer_for_template(
             continue;
         }
         let snapshot_hash = Hash(b.snapshot_block_hash().0);
-        let Some(known) = read_state.known_block(snapshot_hash) else { continue; };
-        if depth_required && known.height.0 as u64 + sigma + 1 > proposed_pow_height.0 {
+        if read_state.known_block(snapshot_hash).is_none() {
             continue;
         }
         let on_the_template_chain = match parent_hash {
@@ -1432,12 +1366,10 @@ pub fn fat_pointer_for_template(
             None => true,
         };
         if on_the_template_chain {
-            if certificates_checked {
-                let pointer = fat_pointer_to_block_at_height(chain, i as u64 + 1);
-                let voting = chain.voting_rosters.get(i).expect("voting_rosters is indexed like blocks");
-                if !pointer.is_some_and(|pointer| certificate_is_valid(&pointer, BftHeight64::from_index(i), voting)) {
-                    continue;
-                }
+            let pointer = fat_pointer_to_block_at_height(chain, i as u64 + 1);
+            let voting = chain.voting_rosters.get(i).expect("voting_rosters is indexed like blocks");
+            if !pointer.is_some_and(|pointer| certificate_is_valid(&pointer, BftHeight64::from_index(i), voting)) {
+                continue;
             }
             suitable_one_based_height = Some(i as u64 + 1);
             break;
@@ -1487,7 +1419,7 @@ enum Source {
     Fetched,
     /// Supplied from outside (the test format's `LoadPoS`, an import file).
     Imported {
-        /// Require a quorum certificate even before FeaturenetUpgrade2.
+        /// Require a roster with stake.
         require_certificate: bool,
     },
     /// Decided by this node's tenderlink.
@@ -1811,20 +1743,18 @@ impl BftRules {
             return fail;
         }
 
-        // From the first height under FeaturenetUpgrade2's rules, the previous-block pointer must
-        // be a certificate for the parent and not only its hash: once this block is decided, that
-        // pointer is what `fat_pointer_to_block_at_height` hands miners for the parent.
+        // The previous-block pointer must be a certificate for the parent and not only its hash:
+        // once this block is decided, that pointer is what `fat_pointer_to_block_at_height` hands
+        // miners for the parent.
         if let Some(parent_height) = bft_height.checked_sub(1) {
-            if self.next_voting_roster(chain).strict_quorum {
-                // The parent is a decided block, so its height indexes `blocks`.
-                let parent_voting = chain
-                    .voting_rosters
-                    .get(parent_height.index())
-                    .expect("voting_rosters is indexed like blocks, and the parent is decided");
-                if !certificate_is_valid(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
-                    tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
-                    return fail;
-                }
+            // The parent is a decided block, so its height indexes `blocks`.
+            let parent_voting = chain
+                .voting_rosters
+                .get(parent_height.index())
+                .expect("voting_rosters is indexed like blocks, and the parent is decided");
+            if !certificate_is_valid(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
+                tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
+                return fail;
             }
         }
 
@@ -1832,8 +1762,7 @@ impl BftRules {
         let parent_version = parent.map_or(0, |p| p.version);
         let parent_do_not_include = parent.map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
 
-        // Version must be monotonic non-decreasing along the chain. (All v1 blocks share
-        // version 1, so this holds trivially for existing history.)
+        // Version must be monotonic non-decreasing along the chain.
         if new_block.version < parent_version {
             tracing::warn!("TFC version {} is below its parent's version {}", new_block.version, parent_version);
             return fail;
@@ -1841,7 +1770,7 @@ impl BftRules {
 
         // Without this cap one proposer could get a block above the version honest nodes
         // propose decided, after which every honest proposal fails the check above.
-        if let Err(reason) = chain.checked_history(&self.network, new_block) {
+        if let Err(reason) = chain.checked_history(new_block) {
             tracing::warn!(reason, "invalid TFC certificate history");
             return fail;
         }
@@ -1905,8 +1834,7 @@ impl BftRules {
         // Without a scheduled slashfork, do_not_include_until_bc_height must equal the parent's,
         // as honest proposers set it. Allowing it only to rise would let one proposer raise it
         // to u64::MAX, after which no PoW block could point at BFT again and the next slashfork
-        // block would fail as a regression. (v1 blocks use the implicit value 0, so this holds
-        // for existing history.)
+        // block would fail as a regression.
         if scheduled_slashforks.is_empty() && new_block.do_not_include_until_bc_height != parent_do_not_include {
             tracing::warn!(
                 "TFC do_not_include_until_bc_height {} differs from its parent's {} with no slashfork scheduled",
@@ -1969,18 +1897,11 @@ impl BftRules {
             return needs_pow_block(new_final_hash);
         };
 
-        // From FeaturenetUpgrade2 each header must also carry the difficulty its position
-        // requires, read from the snapshot's own ancestry, so the check stays objective.
-        {
-            use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
-            if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, BlockHeight::from(snapshot.height.0)) {
-                if let Err(reason) =
-                    carried_headers_meet_required_difficulty(read_state, new_final_hash, snapshot.height, &new_block.headers)
-                {
-                    tracing::warn!("TFC fails Tail Confirmation: {reason}");
-                    return fail;
-                }
-            }
+        // Each header must also carry the difficulty its position requires, read from the
+        // snapshot's own ancestry, so the check stays objective.
+        if let Err(reason) = carried_headers_meet_required_difficulty(read_state, new_final_hash, snapshot.height, &new_block.headers) {
+            tracing::warn!("TFC fails Tail Confirmation: {reason}");
+            return fail;
         }
 
         // Strict Linearity (Trailing Finality ZIP): `snapshot(parent(B)) ≺bc snapshot(B)`. With BFT
@@ -2021,7 +1942,7 @@ impl BftRules {
     /// height (h1), which every node constructs identically from its own PoW chain instead of
     /// receiving.
     ///
-    /// It is shaped exactly as a proposer would shape it -- v2, the sigma confirmation headers
+    /// It is shaped exactly as a proposer would shape it -- the sigma confirmation headers
     /// above h1, any slashforks scheduled at BFT height 0 -- so `validate` accepts it unchanged.
     /// Its fat pointer names the block at height 0, round 0, and carries no signatures: the
     /// validator set for genesis is nil and the decision is valid by construction. BFT height 1
@@ -2050,8 +1971,8 @@ impl BftRules {
             .cloned()
             .collect();
         let do_not_include = scheduled_slashforks.last().map_or(BlockHeight64(0), |last| last.pow_activation_height);
-        let block = match TFC::new(params, TFC_VERSION_SLASHFORKS, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
-            Ok(block) => block,
+        let block = match TFC::new(params, TFC_VERSION, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
+            Ok(block) => TFC { fat_pointer_history_root: History::new(Layer::Bft).root(), ..block },
             Err(e) => {
                 tracing::error!("Unable to build the bootstrap genesis TFC: {:?}", e);
                 return None;
@@ -2152,7 +2073,6 @@ fn host_tip_of(tip: &DecidedTip) -> tenderlink::HostTip {
         certificate: tip.certificate.clone(),
         next_roster: tip.next_roster.clone(),
         next_vote_namespace: tip.next_voting.vote_namespace,
-        next_strict_quorum: tip.next_voting.strict_quorum,
     }
 }
 
@@ -2291,7 +2211,7 @@ fn apply_decision(
         format!(
             "BFT {} {block_hash} {snapshot} {} {} {} {}",
             height.0, held.version, super::fin::trace_certificate(&held.previous_block_fat_ptr),
-            super::fin::trace_history(chain.certificate_history.as_ref()),
+            super::fin::trace_history(&chain.certificate_history),
             hex::encode(held.fat_pointer_history_root),
         )
     });
@@ -2908,11 +2828,10 @@ impl BftRunner {
             .last()
             .filter(|b| !b.headers.is_empty())
             .map(|b| Hash(b.snapshot_block_hash().0));
-        // 0-based canonical height = the chain index this block will occupy. Serialization
-        // re-adds the legacy +1 for v1 blocks (see TFC::zcash_serialize).
+        // 0-based canonical height = the chain index this block will occupy.
         let bft_height = BftHeight64::from_index(chain.blocks.len());
         let fat_ptr = chain.fat_pointer_to_tip();
-        let history = chain.next_history(&self.rules.network, &fat_ptr).ok()?;
+        let history = chain.next_history(&fat_ptr).ok()?;
         // Parent (current tip) do_not_include, carried forward so the value never regresses.
         let parent_do_not_include = chain.blocks.last().map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
         drop(chain);
@@ -2986,17 +2905,9 @@ impl BftRunner {
             tracing::info!("not proposing: the headers above the candidate do not form a chain");
             return None;
         }
-        {
-            use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters as _};
-            let network = read_state.network();
-            if network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, BlockHeight::from(finality_candidate_height.0)) {
-                if let Err(reason) =
-                    carried_headers_meet_required_difficulty(read_state, candidate_hash, finality_candidate_height, &headers)
-                {
-                    tracing::info!("not proposing: the headers above the candidate fail Tail Confirmation: {reason}");
-                    return None;
-                }
-            }
+        if let Err(reason) = carried_headers_meet_required_difficulty(read_state, candidate_hash, finality_candidate_height, &headers) {
+            tracing::info!("not proposing: the headers above the candidate fail Tail Confirmation: {reason}");
+            return None;
         }
 
         // The user-led slashforks scheduled at this BFT height (several rules may share one
@@ -3016,19 +2927,12 @@ impl BftRunner {
         // governs); otherwise the parent's carries forward so it never regresses (both as
         // `validate` requires).
         let do_not_include = scheduled_slashforks.last().map_or(parent_do_not_include, |last| last.pow_activation_height);
-        // The parent snapshot selects the upgrade, independently of the local best tip.
-        let version = if history.is_some() { TFC_VERSION_LATEST } else { TFC_VERSION_SLASHFORKS };
         let Ok(block_height) = BftHeight::try_from(bft_height) else {
             tracing::warn!("Unable to create TFC to propose: BFT height {bft_height} does not fit a block's u32 height");
             return None;
         };
-        match TFC::new(params, version, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
-            Ok(mut block) => {
-                if let Some(history) = history {
-                    block.fat_pointer_history_root = history.root();
-                }
-                Some(block)
-            }
+        match TFC::new(params, TFC_VERSION, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
+            Ok(block) => Some(TFC { fat_pointer_history_root: history.root(), ..block }),
             Err(e) => {
                 tracing::warn!("Unable to create TFC to propose, Error={:?}", e);
                 None
@@ -3109,15 +3013,11 @@ impl BftRunner {
                     "a peer served",
                 ),
                 // Supplied from outside, for any height and answered at once. Linkage and headers are
-                // block rules here. A quorum is needed where the import asks for one or the roster
-                // decides by the strict quorum.
-                // One admitted on its certificate alone (`require_certificate`) has its roster's
-                // stake and its quorum checked.
+                // block rules here.
                 Source::Imported { require_certificate } => (
                     CHECK_GENESIS_NOT_FETCHED | CHECK_NEXT_HEIGHT | CHECK_CERTIFICATE_EARLY
                         | CHECK_ROSTER_STAKE * Admission::from(!require_certificate)
-                        | CHECK_SNAPSHOT_HELD | CHECK_LINKS_TO_TIP | CHECK_HEADERS
-                        | CHECK_QUORUM * Admission::from(!require_certificate && !voting.strict_quorum),
+                        | CHECK_SNAPSHOT_HELD | CHECK_LINKS_TO_TIP | CHECK_HEADERS,
                     CONFLICT_REFUSES,
                     "an import carried",
                 ),
@@ -3136,8 +3036,7 @@ impl BftRunner {
                     let () = ASSUME_REPLAY_ROWS_ARE_THIS_NODES;
                     (
                         CHECK_NAMES_BLOCK | CHECK_DECIDED_HEIGHT | CHECK_GENESIS_NOT_FETCHED | CHECK_ROSTER_STAKE
-                            | CHECK_FITS_ROSTER | CHECK_BLOCK_RULES
-                            | CHECK_QUORUM * Admission::from(!voting.strict_quorum) | CHECK_GENESIS_ROSTER,
+                            | CHECK_FITS_ROSTER | CHECK_BLOCK_RULES | CHECK_GENESIS_ROSTER,
                         MARK_MISSING_SNAPSHOT,
                         "this node stored",
                     )
@@ -3347,7 +3246,6 @@ impl BftRunner {
                         height = height.0,
                         %block_hash,
                         vote_namespace = %hex::encode(voting.vote_namespace),
-                        strict_quorum = voting.strict_quorum,
                         roster = ?voting.roster.iter().map(|member| (member.pub_key.to_string(), member.stake)).collect::<Vec<_>>(),
                         certificate = %hex::encode(fat_pointer.to_bytes()),
                         "crosslink: this node's tenderlink decision has invalid certificate signatures. \
@@ -3389,7 +3287,7 @@ impl BftRunner {
             }
             // Stored decisions bypass live block validation. Verify their exact
             // predecessor histories too, before writing, publishing or resuming.
-            let history = match BFT_CHAIN.read().unwrap().checked_history(&self.rules.network, block) {
+            let history = match BFT_CHAIN.read().unwrap().checked_history(block) {
                 Ok(history) => history,
                 Err(reason) => break 'admit Err(Refusal::refused(format!("BFT height {height}: {reason}"))),
             };
@@ -3609,8 +3507,8 @@ impl BftRunner {
             let voted = next_voting(&chain, &self.rules.network, slashforks);
             let block_hash = block.blake3_hash();
             // This path cannot sign. A missing snapshot must not fabricate
-            // a verified v3 frontier from the carried-forward fallback roster.
-            match chain.checked_history(&self.rules.network, &block) {
+            // a verified frontier from the carried-forward fallback roster.
+            match chain.checked_history(&block) {
                 Ok(history) => chain.certificate_history = history,
                 Err(reason) => {
                     tracing::warn!(reason, height = block.height.0,
@@ -3648,7 +3546,7 @@ impl BftRunner {
             );
             return false;
         }
-        self.spawn_tenderlink(tip.next_roster.clone(), ingest, tip.next_voting.vote_namespace, tip.next_voting.strict_quorum);
+        self.spawn_tenderlink(tip.next_roster.clone(), ingest, tip.next_voting.vote_namespace);
         true
     }
 
@@ -3712,14 +3610,14 @@ impl BftRunner {
             return;
         }
         let genesis_round = decided_round_data(&genesis, &fat_pointer, genesis_voting.roster.clone(), &genesis_voting, BftHeight64(0), self.rules.params.active_roster_max_n);
-        self.spawn_tenderlink(tip.next_roster.clone(), vec![genesis_round], tip.next_voting.vote_namespace, tip.next_voting.strict_quorum);
+        self.spawn_tenderlink(tip.next_roster.clone(), vec![genesis_round], tip.next_voting.vote_namespace);
     }
 
     /// Start tenderlink at the height after `ingest` with `roster`, and mark BFT active. Refuses
     /// an empty roster: BFT height 1's roster is fixed by the stakes at h1, so nothing would ever
     /// change. Dropping the launch on that path is what stops the caller retrying: genesis is
     /// already decided and stored, and `store_decision` refuses to store it twice.
-    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: VoteNamespace, _strict_quorum: bool) {
+    fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: VoteNamespace) {
         if bft_is_suspended() {
             self.spawn_deferred = true;
             publish_tenderlink_held(true);
@@ -3951,7 +3849,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
                         TFCHash(pending.id), pending_height, round, &signatures,
                     );
                     let voting = VotingRoster {
-                        roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace), strict_quorum: true,
+                        roster: active.to_vec(), vote_namespace: VoteNamespace(snapshot.namespace),
                     };
                     if certificate_is_valid(&certificate, pending_height, &voting) {
                         report_conflicting_quorum(pending_height, stored, &certificate, "D28 retains a decision quorum for");
@@ -4075,7 +3973,7 @@ mod tests {
             Some(SortedRosterMember { pub_key: PubKeyID(member.public_key), stake: member.weight,
                 cumulative_stake: *cumulative })
         }).collect();
-        let block = test_block(2);
+        let block = test_block(0);
         let body = block.zcash_serialize_to_vec().unwrap();
         let height = u64::from(block.height.0);
         for namespace in [[0; 32], [31; 32]] {
@@ -4094,22 +3992,17 @@ mod tests {
             let proposal = Proposal { header: &header, body: &body };
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
             let pointer = d28::chain::decision_fat_pointer(&config, height, proposal, certificate).unwrap();
-            let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace), strict_quorum: true };
-            assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
-            voting.strict_quorum = false;
+            let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace) };
             assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
             assert_eq!(pointer.signatures[0].vote_signature, votes[0].signature);
             assert_eq!(pointer.signatures[1].vote_signature, votes[1].signature);
             let mut unordered = pointer.clone();
             unordered.signatures.reverse();
             assert!(!certificate_is_valid(&unordered, BftHeight64(height), &voting));
-            // The old chain rule accepts 7/12; D28 deliberately insists on >2/3.
-            // This does not change either chain rule or the supplied namespace.
-            let mut legacy = pointer.clone();
-            legacy.signatures.truncate(1);
-            assert!(certificate_is_valid(&legacy, BftHeight64(height), &voting));
-            voting.strict_quorum = true;
-            assert!(!certificate_is_valid(&legacy, BftHeight64(height), &voting));
+            // Seven of twelve is more than half and less than two thirds.
+            let mut short = pointer.clone();
+            short.signatures.truncate(1);
+            assert!(!certificate_is_valid(&short, BftHeight64(height), &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
             assert!(d28::chain::decision_fat_pointer(&config, height, proposal, weak).is_err());
             voting.vote_namespace.0[0] ^= 1;
@@ -4132,7 +4025,7 @@ mod tests {
         for _ in 0..D28_HOST_REQUEST_LIMIT {
             let permit = budget.clone().try_acquire_owned().unwrap();
             let (reply, response) = tokio::sync::oneshot::channel();
-            let request = bounded_d28_request(BftRequest::Validate { block: test_block(2), reply }, permit);
+            let request = bounded_d28_request(BftRequest::Validate { block: test_block(0), reply }, permit);
             assert!(tx.send(request).is_ok());
             drop(response);
         }
@@ -4172,7 +4065,7 @@ mod tests {
         let _init = zebra_test::init();
         let temp = tempfile::tempdir().unwrap();
         let config = crate::Config { cache_dir: temp.path().to_owned(), ..crate::Config::default() };
-        let mut block = test_block(2);
+        let mut block = test_block(0);
         block.height = BftHeight(7);
         let id = block.blake3_hash();
         let open = || crate::service::finalized_state::FinalizedState::new(
@@ -4195,7 +4088,7 @@ mod tests {
             let parked = db.bft_pending_decision().unwrap();
             assert_eq!(parked.block, block);
             assert_eq!(parked.fat_pointer.points_at_block_hash(), id);
-            let mut other = test_block(3);
+            let mut other = test_block(1);
             other.height = BftHeight(7);
             let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, &[]);
             db.write_bft_decision(BftHeight(7), &other, &other_pointer).unwrap();
@@ -4273,7 +4166,7 @@ mod tests {
     /// The authoritative application boundary: resolve before mutating any part of the chain.
     fn apply_snapshot_fixture(chain: &mut BftChain, writer: &WriteBlockWorkerTask) -> Result<Arc<DecidedTip>, Refusal> {
         let snapshot = snapshot_roster(writer, hash(1))?;
-        let mut block = test_block(2);
+        let mut block = test_block(0);
         block.height = BftHeight(u32::try_from(chain.blocks.len()).unwrap());
         block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
         let block_hash = block.blake3_hash();
@@ -4397,10 +4290,12 @@ mod tests {
 
         fn block(&self, height: u32, snapshot: u32) -> TFC {
             let sigma = u32::try_from(self.runner.rules.params.bc_confirmation_depth_sigma).unwrap();
-            TFC::new(&self.runner.rules.params, TFC_VERSION_SLASHFORKS, BftHeight(height),
-                BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
+            let chain = BFT_CHAIN.read().unwrap();
+            let parent = chain.fat_pointer_to_tip();
+            let fat_pointer_history_root = chain.next_history(&parent).unwrap().root();
+            TFC { fat_pointer_history_root, ..TFC::new(&self.runner.rules.params, TFC_VERSION, BftHeight(height), parent,
                 (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),
-                Vec::new(), BlockHeight64(0)).unwrap()
+                Vec::new(), BlockHeight64(0)).unwrap() }
         }
 
         fn decision(&self, height: u32, snapshot: u32) -> (TFC, FatPointerToTFC) {
@@ -4895,7 +4790,7 @@ mod tests {
             fat_pointer_history_root: [0; 32],
             headers: vec![header; 3],
             slashforks: Vec::new(),
-            do_not_include_until_bc_height: if version >= 2 { BlockHeight64(11) } else { BlockHeight64(0) },
+            do_not_include_until_bc_height: BlockHeight64(11),
         }
     }
 
@@ -4931,13 +4826,11 @@ mod tests {
     /// gives, follows the roster rules. Restore takes stored decisions in through the same step
     /// (`Source::Stored`), so there is no separate derivation to drift; one once did (a finalizer
     /// jailed a certificate early at a slashfork boundary). The steps cover changed stakes, empty
-    /// stakes (the ghost roster carries the last forward), a watermark crossing FeaturenetUpgrade2
-    /// (the strict quorum starts), and a missing block (only the roster watermark carries forward).
+    /// stakes (the ghost roster carries the last forward), and a missing block (only the roster
+    /// watermark carries forward).
     #[test]
     fn deciding_a_chain_follows_the_roster_rules() {
-        let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters::from(
-            zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
-        ));
+        let network = Network::new_regtest(Default::default());
         let slashforks: &[SlashForkConfig] = &[];
         let member = |k: u8, stake: u64| RosterMember { pub_key: PubKeyID([k; 32]), voting_power: stake, txids: Vec::new(), finalizer_address: None };
         let final_at = |height: u32| Some(Height(height));
@@ -4951,7 +4844,7 @@ mod tests {
         let mut chain = BftChain::new();
         let mut previous = FatPointerToTFC::null();
         for (height, (stakes, snapshot_height)) in steps.into_iter().enumerate() {
-            let mut block = test_block(2);
+            let mut block = test_block(0);
             block.height = BftHeight(height as u32);
             block.previous_block_fat_ptr = previous;
             let hash = Hash([height as u8; 32]);
@@ -4972,9 +4865,6 @@ mod tests {
         let mut ghost = keys(&chain.voting_rosters[2]);
         ghost.sort();
         assert_eq!(ghost, vec![1, 2], "empty stakes at height 1's snapshot carry height 0's forward");
-        assert!(!chain.voting_rosters[2].strict_quorum, "watermark 45: before FeaturenetUpgrade2");
-        assert!(chain.voting_rosters[3].strict_quorum, "watermark 50: FeaturenetUpgrade2");
-        assert!(chain.voting_rosters[4].strict_quorum, "an unknown snapshot keeps watermark 50");
         assert_eq!(tip.roster_watermark, final_at(55));
         assert!(*tip.next_voting == *next_voting(&chain, &network, slashforks), "the tip holds the next height's roster");
     }
@@ -5023,7 +4913,7 @@ mod tests {
 
     #[test]
     fn only_the_canonical_encoding_of_a_tfc_is_accepted() {
-        for version in [1, 2] {
+        for version in [0, 1] {
             let block = test_block(version);
             let bytes = block.zcash_serialize_to_vec().unwrap();
             assert_eq!(tfc_from_canonical_bytes(&bytes), Some(block.clone()));
@@ -5042,7 +4932,7 @@ mod tests {
     }
 
     /// Four finalizers of equal stake, in roster order, with their keys.
-    fn four_finalizers(strict_quorum: bool, vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
+    fn four_finalizers(vote_namespace: VoteNamespace) -> (Vec<ed25519_zebra::SigningKey>, VotingRoster) {
         let keys: Vec<ed25519_zebra::SigningKey> = (0..4).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
         let stakes: Vec<RosterMember> = keys
             .iter()
@@ -5057,7 +4947,7 @@ mod tests {
             .iter()
             .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
             .collect();
-        (keys, VotingRoster { roster, vote_namespace, strict_quorum })
+        (keys, VotingRoster { roster, vote_namespace })
     }
 
     /// A certificate over the 44-byte `template`, signed by `signers` (indices into `keys`, in the
@@ -5085,13 +4975,12 @@ mod tests {
         template
     }
 
-    /// Every way a certificate can fail, each alone on an otherwise valid one, at a height that
-    /// decides by the strict quorum (three of four) and at one that decides by 2f+1 (also three
-    /// of four here, so the stake case differs only in namespace).
+    /// Every way a certificate can fail, each alone on an otherwise valid one, where the quorum is
+    /// three of four.
     #[test]
     fn certificate_is_valid_refuses_each_defect_alone() {
-        let namespace = namespace_for_bft_height(&[], BftHeight64(5), true);
-        let (keys, voting) = four_finalizers(true, namespace);
+        let namespace = VoteNamespace([31; 32]);
+        let (keys, voting) = four_finalizers(namespace);
         let good = template(5, 2 | 0x8000_0000);
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2], &namespace), BftHeight64(5), &voting));
         assert!(certificate_is_valid(&certificate(good, &keys, &[0, 1, 2, 3], &namespace), BftHeight64(5), &voting));
@@ -5114,7 +5003,7 @@ mod tests {
             ("the commit bit clear", certificate(template(5, 2), &keys, &[0, 1, 2], &namespace)),
             ("a bad signature", bad_signature),
             ("a round other than the one signed", other_round),
-            ("the old namespace", certificate(good, &keys, &[0, 1, 2], &VoteNamespace::NIL)),
+            ("another namespace", certificate(good, &keys, &[0, 1, 2], &VoteNamespace::NIL)),
         ];
         for (defect, fat_pointer) in cases {
             assert!(!certificate_is_valid(&fat_pointer, BftHeight64(5), &voting), "accepted a certificate with {defect}");
@@ -5122,7 +5011,7 @@ mod tests {
     }
 
     /// `names_parents_tfc_with_other_bytes` over random pairs of pointers on random rosters (one
-    /// to twelve members, random keys and stakes, either quorum rule): certificates over a few
+    /// to twelve members, random keys and stakes, with and without a namespace): certificates over a few
     /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
     /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
     /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
@@ -5144,8 +5033,7 @@ mod tests {
         let (mut identical, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair) = (0, 0, 0, 0, 0, 0);
 
         for _ in 0..200 {
-            let strict = rng.gen_bool(0.5);
-            let namespace = namespace_for_bft_height(&[], BftHeight64(1), strict);
+            let namespace = if rng.gen_bool(0.5) { VoteNamespace::NIL } else { VoteNamespace(rng.gen()) };
             let n = rng.gen_range(1..=12);
             let keys: Vec<ed25519_zebra::SigningKey> = (0..n).map(|_| ed25519_zebra::SigningKey::from(rng.gen::<[u8; 32]>())).collect();
             let key_id = |key: &ed25519_zebra::SigningKey| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(key));
@@ -5157,8 +5045,8 @@ mod tests {
             let keys: Vec<ed25519_zebra::SigningKey> =
                 roster.iter().map(|member| keys.iter().find(|&key| key_id(key) == member.pub_key.0).unwrap().clone()).collect();
             let total: u64 = roster.iter().map(|member| member.stake).sum();
-            let threshold = tenderlink::decision_threshold(total, strict);
-            let voting = VotingRoster { roster, vote_namespace: namespace, strict_quorum: strict };
+            let threshold = tenderlink::decision_threshold(total);
+            let voting = VotingRoster { roster, vote_namespace: namespace };
 
             // Roster-ordered signers with a quorum of stake when `quorum`, else any signers in
             // any order.
@@ -5244,9 +5132,9 @@ mod tests {
         );
     }
 
-    /// 2f+1 and the strict quorum differ at seven of twelve, the deployed shape.
+    /// The quorum is nine of twelve: more than two thirds, which eight of twelve only equals.
     #[test]
-    fn certificate_is_valid_counts_by_the_heights_quorum() {
+    fn certificate_is_valid_needs_more_than_two_thirds() {
         let keys: Vec<ed25519_zebra::SigningKey> = (0..12).map(|i| ed25519_zebra::SigningKey::from([i + 1; 32])).collect();
         let stakes: Vec<RosterMember> = keys
             .iter()
@@ -5258,14 +5146,13 @@ mod tests {
             .map(|member| keys.iter().find(|key| <[u8; 32]>::from(ed25519_zebra::VerificationKeyBytes::from(*key)) == member.pub_key.0).unwrap().clone())
             .collect();
         let good = template(3, 0x8000_0000);
-        for (strict_quorum, signers, valid) in [(false, 7, true), (true, 7, false), (true, 8, false), (true, 9, true)] {
-            let namespace = namespace_for_bft_height(&[], BftHeight64(3), strict_quorum);
-            let voting = VotingRoster { roster: roster.clone(), vote_namespace: namespace, strict_quorum };
+        for (signers, valid) in [(7, false), (8, false), (9, true)] {
+            let voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace::NIL };
             let signers: Vec<usize> = (0..signers).collect();
             assert_eq!(
-                certificate_is_valid(&certificate(good, &keys, &signers, &namespace), BftHeight64(3), &voting),
+                certificate_is_valid(&certificate(good, &keys, &signers, &VoteNamespace::NIL), BftHeight64(3), &voting),
                 valid,
-                "{} of 12 under the {} quorum", signers.len(), if strict_quorum { "strict" } else { "2f+1" },
+                "{} of 12", signers.len(),
             );
         }
     }
@@ -5290,7 +5177,7 @@ mod tests {
 
     #[test]
     fn vr5_empty_roster_accepts_only_genesis() {
-        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL };
         for height in [0, 1, 2] {
             let h = BftHeight64(height);
             let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, &[]);
@@ -5301,38 +5188,12 @@ mod tests {
     /// The nil roster decides only genesis: no signatures, round 0, commit bit set.
     #[test]
     fn certificate_is_valid_takes_only_an_empty_round_0_certificate_from_the_nil_roster() {
-        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL };
         let genesis = FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 0, &[]);
         assert!(certificate_is_valid(&genesis, BftHeight64(0), &nil));
         assert!(!certificate_is_valid(&FatPointerToTFC::from_parts(TFCHash([7; 32]), BftHeight64(0), 1, &[]), BftHeight64(0), &nil));
-        let (keys, _) = four_finalizers(false, VoteNamespace::NIL);
+        let (keys, _) = four_finalizers(VoteNamespace::NIL);
         assert!(!certificate_is_valid(&certificate(template(0, 0x8000_0000), &keys, &[0], &VoteNamespace::NIL), BftHeight64(0), &nil));
-    }
-
-    /// The rule switches on the height of the roster's snapshot, and with it the namespace: nil
-    /// below activation with no slashforks, the branch ID's from it on, and different from the
-    /// slashforks' own namespace when there are some.
-    #[test]
-    fn strict_quorum_and_its_namespace_start_at_the_roster_snapshot_on_featurenet_upgrade_2() {
-        let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters::from(
-            zebra_chain::parameters::testnet::ConfiguredActivationHeights { featurenet_upgrade_2: Some(50), ..Default::default() },
-        ));
-        assert!(!strict_quorum_at(&network, None));
-        assert!(!strict_quorum_at(&network, Some(Height(49))));
-        assert!(strict_quorum_at(&network, Some(Height(50))));
-        let default = Network::new_regtest(Default::default());
-        let default_height =
-            zcash_protocol::consensus::Parameters::activation_height(&default, NetworkUpgrade::FeaturenetUpgrade2)
-                .expect("Regtest schedules FeaturenetUpgrade2 by default");
-        assert!(!strict_quorum_at(&default, Some(Height(u32::from(default_height) - 1))));
-        assert!(strict_quorum_at(&default, Some(Height(u32::from(default_height)))));
-
-        assert_eq!(namespace_for_bft_height(&[], BftHeight64(7), false), VoteNamespace::NIL);
-        assert_ne!(namespace_for_bft_height(&[], BftHeight64(7), true), VoteNamespace::NIL);
-        let (_, below) = roster_for_bft_height(&network, &[], &[], BftHeight64(7), Some(Height(49)));
-        let (_, at) = roster_for_bft_height(&network, &[], &[], BftHeight64(7), Some(Height(50)));
-        assert_eq!((below.strict_quorum, below.vote_namespace), (false, VoteNamespace::NIL));
-        assert_eq!((at.strict_quorum, at.vote_namespace), (true, namespace_for_bft_height(&[], BftHeight64(7), true)));
     }
 
     #[test]
@@ -5520,9 +5381,7 @@ mod tests {
     fn carried_headers_must_carry_the_difficulty_their_position_requires() {
         use zebra_chain::work::difficulty::ParameterDifficulty as _;
 
-        // Default Testnet far below its minimum-difficulty start height, so ThresholdBits
-        // applies with no exemption. The history runs at the target spacing with nBits well
-        // below PoWLimit.
+        // The history runs at the target spacing with nBits well below PoWLimit.
         let network = Network::new_default_testnet();
         let snapshot_height = Height(1_000);
         let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(&network, snapshot_height).num_seconds();
@@ -5566,59 +5425,23 @@ mod tests {
         assert!(check(&[&early]).is_err());
     }
 
-    /// A carried header declaring PoWLimit more than six spacings after the snapshot, above the
-    /// minimum-difficulty start height: a legitimate minimum-difficulty header on stock Testnet
-    /// parameters with FeaturenetUpgrade2 moved above it, refused on parameters that switch the
-    /// exemption off and once FeaturenetUpgrade2 is active, as it is on stock Testnet itself.
+    /// ZIPs 205 and 208 exempt a Zcash Testnet block from the required difficulty after a gap of
+    /// six spacings. Crosslink has no such exemption, so a PoWLimit header past the gap is refused.
     #[test]
-    fn a_minimum_difficulty_carried_header_passes_only_where_the_exemption_holds() {
-        use zebra_chain::parameters::testnet::{self, ConfiguredActivationHeights};
+    fn a_carried_header_after_a_long_gap_still_needs_the_required_difficulty() {
         use zebra_chain::work::difficulty::ParameterDifficulty as _;
 
-        let stock = Network::new_default_testnet();
-        let Network::Testnet(stock_params) = &stock else {
-            unreachable!("the default testnet is a Testnet");
-        };
-        let mut heights = ConfiguredActivationHeights::from(stock_params.activation_heights());
-        let last_scheduled = stock_params.activation_heights().keys().last().expect("Testnet has upgrades").0;
-        let snapshot_height = Height(last_scheduled.max(400_000));
-        // FeaturenetUpgrade3 to FeaturenetUpgrade5 must follow FeaturenetUpgrade2, so they are
-        // unscheduled here.
-        heights.featurenet_upgrade_2 = Some(snapshot_height.0 + 2);
-        heights.featurenet_upgrade_3 = None;
-        heights.featurenet_upgrade_4 = None;
-        heights.featurenet_upgrade_5 = None;
-        let exempt = testnet::Parameters::build()
-            .with_activation_heights(heights)
-            .expect("valid activation heights")
-            .to_network()
-            .expect("valid parameters");
-        heights.featurenet_upgrade_2 = Some(snapshot_height.0);
-        let upgraded = testnet::Parameters::build()
-            .with_activation_heights(heights)
-            .expect("valid activation heights")
-            .to_network()
-            .expect("valid parameters");
-        let featurenet = testnet::Parameters::build()
-            .with_minimum_difficulty_start_height(None)
-            .to_network()
-            .expect("valid parameters");
-
-        let check = |network: &Network| {
-            let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(network, snapshot_height).num_seconds();
-            let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
-            let snapshot_time = 2_000_000_000;
-            let context: VecDeque<_> = (0..POW_ADJUSTMENT_BLOCK_SPAN)
-                .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is below 28"))))
-                .collect();
-            let gapped = header(block_id(1, snapshot_height.0), snapshot_time + spacing * 6 + 1, network.target_difficulty_limit().to_compact());
-            headers_meet_required_difficulty(network, snapshot_height, context, &[bc_hdr_to_lrz(&gapped)])
-        };
-
-        assert_eq!(check(&exempt), Ok(()));
-        for network in [&stock, &featurenet, &upgraded] {
-            let err = check(network).expect_err("no minimum-difficulty exemption applies");
-            assert!(err.contains("is not equal to the expected difficulty"), "{err}");
-        }
+        let network = Network::new_default_testnet();
+        let snapshot_height = Height(400_000);
+        let spacing = zebra_chain::parameters::NetworkUpgrade::target_spacing_for_height(&network, snapshot_height).num_seconds();
+        let history_bits = (network.target_difficulty_limit() / 1_000u64).to_compact();
+        let snapshot_time = 2_000_000_000;
+        let context: VecDeque<_> = (0..POW_ADJUSTMENT_BLOCK_SPAN)
+            .map(|depth| (history_bits, time(snapshot_time - spacing * i64::try_from(depth).expect("depth is below 28"))))
+            .collect();
+        let gapped = header(block_id(1, snapshot_height.0), snapshot_time + spacing * 6 + 1, network.target_difficulty_limit().to_compact());
+        let err = headers_meet_required_difficulty(&network, snapshot_height, context, &[bc_hdr_to_lrz(&gapped)])
+            .expect_err("a PoWLimit header where the chain requires more is refused");
+        assert!(err.contains("is not equal to the expected difficulty"), "{err}");
     }
 }

@@ -10,7 +10,7 @@ SPEC = HERE.parent / "spec" / "PointerHistory.tla"
 SCENES = (
     "pointer_histories_across_reorg_and_restart",
     "pointer_histories_genesis_proposal_and_skip",
-    "pointer_histories_repeat_at_activation",
+    "pointer_histories_repeat_the_parents_certificate",
 )
 
 def model():

@@ -11,13 +11,6 @@ use super::{fat_pointer_signatures_digest, FatPointerToTFC, PubKeyID};
 #[cfg(test)]
 mod tests;
 
-/// PoW uses the block height. BFT uses the preceding TFC's snapshot height,
-/// the same point in the decided chain that selects the voting roster.
-pub fn active(network: &crate::parameters::Network, height: super::Height) -> bool {
-    use zcash_protocol::consensus::{NetworkUpgrade, Parameters as _};
-    network.is_nu_active(NetworkUpgrade::FeaturenetUpgrade6, height.0.into())
-}
-
 /// A TFC has a 32-bit chain index. A branch can cite each index at most once.
 pub const DEPTH: usize = 32;
 type Digest = [u8; 32];
@@ -177,7 +170,7 @@ impl History {
     }
 
     /// Number of occupied leaves. This is not the last cited height plus one
-    /// when citations skip heights or the upgrade activated mid-chain.
+    /// when citations skip heights.
     pub fn count(&self) -> u64 {
         self.count
     }

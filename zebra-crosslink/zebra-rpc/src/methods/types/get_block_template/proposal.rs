@@ -217,11 +217,6 @@ pub fn proposal_block_from_template(
         | NetworkUpgrade::Nu6_1
         | NetworkUpgrade::Nu6_2
         | NetworkUpgrade::Nu6_3
-        | NetworkUpgrade::FeaturenetUpgrade1
-        | NetworkUpgrade::FeaturenetUpgrade2
-        | NetworkUpgrade::FeaturenetUpgrade3
-        | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6
         | NetworkUpgrade::Nu7 => block_commitments_hash.bytes_in_serialized_order(),
         #[cfg(zcash_unstable = "zfuture")]
         NetworkUpgrade::ZFuture => block_commitments_hash.bytes_in_serialized_order(),

@@ -442,7 +442,7 @@ pub enum ReadResponse {
     CrosslinkFatPointerToBftChainTip {
         /// The pointer carried outside the header.
         pointer: zcash_primitives::bft::FatPointerToTFC,
-        /// The root after including the citation, from the history upgrade.
+        /// The certificate history root after including the citation, for a request that names its parent.
         history_root: Option<[u8; 32]>,
     },
 
@@ -693,12 +693,11 @@ pub struct BondInfoResponse {
     pub last_action_height: block::Height,
     /// The finalizer the bond's stake currently points at.
     pub target_finalizer: zcash_primitives::bft::PubKeyID,
-    /// The bond txid an action on this bond must spend from FeaturenetUpgrade3: the txid of the
+    /// The bond txid an action on this bond must spend: the txid of the
     /// last action that spent the bond, or of the transaction that created it if none has.
     pub bond_txid: zcash_primitives::transaction::TxId,
     /// For an unbonding bond, the finalized height of the chain the answer was read from, which
-    /// a withdrawal must be far enough below from FeaturenetUpgrade3. `None` while that chain
-    /// finalizes nothing, and for a bond in any other status.
+    /// a withdrawal must be far enough below. `None` while that chain finalizes nothing, and for a bond in any other status.
     pub chain_finalized_height: Option<block::Height>,
 }
 

@@ -177,7 +177,7 @@ mod tests {
             solution: vec![7; 1344],
         };
         let block = TFC {
-            version: 2,
+            version: 0,
             // Heights fit u32 in these tests.
             height: BftHeight(height as u32),
             previous_block_fat_ptr: FatPointerToTFC::null(),
@@ -315,15 +315,15 @@ mod tests {
             .prop_map(|(pow_activation_height, bft_certificate_height, terminated_finalizers)| SlashForkConfig { pow_activation_height: BlockHeight64(pow_activation_height), bft_certificate_height: BftHeight64(bft_certificate_height), terminated_finalizers })
     }
 
-    /// A version 2 block (what this node proposes) with 1..`max_headers` headers.
+    /// A block with 1..`max_headers` headers.
     fn any_block(max_headers: usize) -> impl Strategy<Value = TFC> {
         (any::<u32>(), any_fat_pointer(), proptest::collection::vec(any_header(), 1..max_headers),
-         proptest::collection::vec(any_slashfork(), 0..3), any::<u64>(), proptest::option::of(bytes::<32>())).prop_map(
-            |(height, previous_block_fat_ptr, headers, slashforks, bound, history)| TFC {
-                version: if history.is_some() { 3 } else { 2 },
+         proptest::collection::vec(any_slashfork(), 0..3), any::<u64>(), bytes::<32>()).prop_map(
+            |(height, previous_block_fat_ptr, headers, slashforks, bound, fat_pointer_history_root)| TFC {
+                version: 0,
                 height: BftHeight(height),
                 previous_block_fat_ptr,
-                fat_pointer_history_root: history.unwrap_or_default(),
+                fat_pointer_history_root,
                 headers,
                 slashforks,
                 do_not_include_until_bc_height: BlockHeight64(bound),

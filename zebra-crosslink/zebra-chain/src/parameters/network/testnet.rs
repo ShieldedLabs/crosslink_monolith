@@ -9,7 +9,7 @@ use crate::{
         checkpoint::list::{CheckpointList, TESTNET_CHECKPOINT_LIST},
         constants::{magics, SLOW_START_INTERVAL, SLOW_START_SHIFT},
         network::error::ParametersBuilderError,
-        network_upgrade::{TESTNET_ACTIVATION_HEIGHTS, TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT},
+        network_upgrade::TESTNET_ACTIVATION_HEIGHTS,
         subsidy::{
             constants::mainnet,
             constants::testnet,
@@ -192,24 +192,6 @@ impl From<&BTreeMap<Height, NetworkUpgrade>> for ConfiguredActivationHeights {
                 NetworkUpgrade::Nu6_1 => &mut configured_activation_heights.nu6_1,
                 NetworkUpgrade::Nu6_2 => &mut configured_activation_heights.nu6_2,
                 NetworkUpgrade::Nu6_3 => &mut configured_activation_heights.nu6_3,
-                NetworkUpgrade::FeaturenetUpgrade1 => {
-                    &mut configured_activation_heights.featurenet_upgrade_1
-                }
-                NetworkUpgrade::FeaturenetUpgrade2 => {
-                    &mut configured_activation_heights.featurenet_upgrade_2
-                }
-                NetworkUpgrade::FeaturenetUpgrade3 => {
-                    &mut configured_activation_heights.featurenet_upgrade_3
-                }
-                NetworkUpgrade::FeaturenetUpgrade4 => {
-                    &mut configured_activation_heights.featurenet_upgrade_4
-                }
-                NetworkUpgrade::FeaturenetUpgrade5 => {
-                    &mut configured_activation_heights.featurenet_upgrade_5
-                }
-                NetworkUpgrade::FeaturenetUpgrade6 => {
-                    &mut configured_activation_heights.featurenet_upgrade_6
-                }
                 NetworkUpgrade::Nu7 => &mut configured_activation_heights.nu7,
                 #[cfg(zcash_unstable = "zfuture")]
                 NetworkUpgrade::ZFuture => &mut configured_activation_heights.zfuture,
@@ -393,24 +375,6 @@ pub struct ConfiguredActivationHeights {
     /// Activation height for `NU6.3` (Ironwood) network upgrade.
     #[serde(rename = "NU6.3")]
     pub nu6_3: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade1` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade1")]
-    pub featurenet_upgrade_1: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade2` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade2")]
-    pub featurenet_upgrade_2: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade3` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade3")]
-    pub featurenet_upgrade_3: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade4` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade4")]
-    pub featurenet_upgrade_4: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade5` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade5")]
-    pub featurenet_upgrade_5: Option<u32>,
-    /// Activation height for the `FeaturenetUpgrade6` network upgrade.
-    #[serde(rename = "FeaturenetUpgrade6")]
-    pub featurenet_upgrade_6: Option<u32>,
     /// Activation height for `NU7` network upgrade.
     #[serde(rename = "NU7")]
     pub nu7: Option<u32>,
@@ -436,12 +400,6 @@ impl ConfiguredActivationHeights {
             nu6_1,
             nu6_2,
             nu6_3,
-            featurenet_upgrade_1,
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            featurenet_upgrade_4,
-            featurenet_upgrade_5,
-            featurenet_upgrade_6,
             nu7,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
@@ -473,125 +431,10 @@ impl ConfiguredActivationHeights {
             nu6_1,
             nu6_2,
             nu6_3,
-            featurenet_upgrade_1,
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            featurenet_upgrade_4,
-            featurenet_upgrade_5,
-            featurenet_upgrade_6,
             nu7,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
         }
-        .with_default_featurenet_upgrade()
-    }
-
-    /// Schedules each featurenet upgrade at the height the wallet's hardcoded parameters name,
-    /// unless these heights name one already or leave it no room.
-    ///
-    /// A config file written before an upgrade existed lists every height but its own, and
-    /// without the default its node would never activate the upgrade. `FeaturenetUpgrade2` to
-    /// `FeaturenetUpgrade6` stay unscheduled until `TESTNET_FEATURENET_UPGRADE_2_HEIGHT` to
-    /// `TESTNET_FEATURENET_UPGRADE_6_HEIGHT` name a height.
-    pub fn with_default_featurenet_upgrade(mut self) -> Self {
-        use zcash_protocol::consensus::{
-            TESTNET_FEATURENET_UPGRADE_1_HEIGHT, TESTNET_FEATURENET_UPGRADE_2_HEIGHT,
-            TESTNET_FEATURENET_UPGRADE_3_HEIGHT, TESTNET_FEATURENET_UPGRADE_4_HEIGHT,
-            TESTNET_FEATURENET_UPGRADE_5_HEIGHT, TESTNET_FEATURENET_UPGRADE_6_HEIGHT,
-        };
-        let fits_between = |height: u32, before: Option<u32>, after: Option<u32>| {
-            before.is_some_and(|n| n < height) && after.map_or(true, |n| n > height)
-        };
-        let Self { nu6_3, nu7, .. } = self;
-
-        if self.featurenet_upgrade_1.is_none()
-            && fits_between(
-                TESTNET_FEATURENET_UPGRADE_1_HEIGHT,
-                nu6_3,
-                self.featurenet_upgrade_2
-                    .or(self.featurenet_upgrade_3)
-                    .or(self.featurenet_upgrade_4)
-                    .or(self.featurenet_upgrade_5)
-                    .or(self.featurenet_upgrade_6)
-                    .or(nu7),
-            )
-        {
-            self.featurenet_upgrade_1 = Some(TESTNET_FEATURENET_UPGRADE_1_HEIGHT);
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_2_HEIGHT {
-            if self.featurenet_upgrade_2.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_1.or(nu6_3),
-                    self.featurenet_upgrade_3
-                        .or(self.featurenet_upgrade_4)
-                        .or(self.featurenet_upgrade_5)
-                        .or(self.featurenet_upgrade_6)
-                        .or(nu7),
-                )
-            {
-                self.featurenet_upgrade_2 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_3_HEIGHT {
-            if self.featurenet_upgrade_3.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_2
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    self.featurenet_upgrade_4.or(self.featurenet_upgrade_5).or(self.featurenet_upgrade_6).or(nu7),
-                )
-            {
-                self.featurenet_upgrade_3 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_4_HEIGHT {
-            if self.featurenet_upgrade_4.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_3
-                        .or(self.featurenet_upgrade_2)
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    self.featurenet_upgrade_5.or(self.featurenet_upgrade_6).or(nu7),
-                )
-            {
-                self.featurenet_upgrade_4 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_5_HEIGHT {
-            if self.featurenet_upgrade_5.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_4
-                        .or(self.featurenet_upgrade_3)
-                        .or(self.featurenet_upgrade_2)
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    self.featurenet_upgrade_6.or(nu7),
-                )
-            {
-                self.featurenet_upgrade_5 = Some(height);
-            }
-        }
-        if let Some(height) = TESTNET_FEATURENET_UPGRADE_6_HEIGHT {
-            if self.featurenet_upgrade_6.is_none()
-                && fits_between(
-                    height,
-                    self.featurenet_upgrade_5
-                        .or(self.featurenet_upgrade_4)
-                        .or(self.featurenet_upgrade_3)
-                        .or(self.featurenet_upgrade_2)
-                        .or(self.featurenet_upgrade_1)
-                        .or(nu6_3),
-                    nu7,
-                )
-            {
-                self.featurenet_upgrade_6 = Some(height);
-            }
-        }
-        self
     }
 }
 
@@ -661,9 +504,6 @@ pub struct ParametersBuilder {
     checkpoints: Arc<CheckpointList>,
     /// Height at which the soft-fork to temporarily disable Orchard in transactions activates
     temporary_orchard_disabling_soft_fork_height: Option<Height>,
-    /// Height from which a block may declare the minimum difficulty after a long enough time gap
-    /// (ZIPs 205 and 208), or `None` if no block ever may
-    minimum_difficulty_start_height: Option<Height>,
     /// Crosslink consensus parameters for this network
     crosslink: ZcashCrosslinkParameters,
 }
@@ -702,7 +542,6 @@ impl Default for ParametersBuilder {
             temporary_orchard_disabling_soft_fork_height: Some(
                 super::TESTNET_TEMPORARY_ORCHARD_DISABLING_SOFT_FORK_HEIGHT,
             ),
-            minimum_difficulty_start_height: Some(TESTNET_MINIMUM_DIFFICULTY_START_HEIGHT),
             crosslink: PROTOTYPE_PARAMETERS,
         }
     }
@@ -786,12 +625,6 @@ impl ParametersBuilder {
             nu6_1,
             nu6_2,
             nu6_3,
-            featurenet_upgrade_1,
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            featurenet_upgrade_4,
-            featurenet_upgrade_5,
-            featurenet_upgrade_6,
             nu7,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
@@ -821,12 +654,6 @@ impl ParametersBuilder {
                 .chain(nu6_1.into_iter().map(|h| (h, Nu6_1)))
                 .chain(nu6_2.into_iter().map(|h| (h, Nu6_2)))
                 .chain(nu6_3.into_iter().map(|h| (h, Nu6_3)))
-                .chain(featurenet_upgrade_1.into_iter().map(|h| (h, FeaturenetUpgrade1)))
-                .chain(featurenet_upgrade_2.into_iter().map(|h| (h, FeaturenetUpgrade2)))
-                .chain(featurenet_upgrade_3.into_iter().map(|h| (h, FeaturenetUpgrade3)))
-                .chain(featurenet_upgrade_4.into_iter().map(|h| (h, FeaturenetUpgrade4)))
-                .chain(featurenet_upgrade_5.into_iter().map(|h| (h, FeaturenetUpgrade5)))
-                .chain(featurenet_upgrade_6.into_iter().map(|h| (h, FeaturenetUpgrade6)))
                 .chain(nu7.into_iter().map(|h| (h, Nu7)));
 
             #[cfg(zcash_unstable = "zfuture")]
@@ -1031,13 +858,6 @@ impl ParametersBuilder {
         self
     }
 
-    /// Sets the height from which a block may declare the minimum difficulty after a long enough
-    /// time gap, or `None` so that no block ever may.
-    pub fn with_minimum_difficulty_start_height(mut self, height: Option<Height>) -> Self {
-        self.minimum_difficulty_start_height = height;
-        self
-    }
-
     /// Sets the Crosslink consensus parameters to be used in the [`Parameters`] being built.
     pub fn with_crosslink_parameters(
         mut self,
@@ -1074,7 +894,6 @@ impl ParametersBuilder {
             lockbox_disbursements,
             checkpoints,
             temporary_orchard_disabling_soft_fork_height,
-            minimum_difficulty_start_height,
             crosslink,
         } = self;
         Parameters {
@@ -1093,7 +912,6 @@ impl ParametersBuilder {
             lockbox_disbursements,
             checkpoints,
             temporary_orchard_disabling_soft_fork_height,
-            minimum_difficulty_start_height,
             crosslink,
         }
     }
@@ -1142,7 +960,6 @@ impl ParametersBuilder {
             lockbox_disbursements,
             checkpoints: _,
             temporary_orchard_disabling_soft_fork_height: _,
-            minimum_difficulty_start_height,
             crosslink,
         } = Self::default();
 
@@ -1158,7 +975,6 @@ impl ParametersBuilder {
             && self.pre_blossom_halving_interval == pre_blossom_halving_interval
             && self.post_blossom_halving_interval == post_blossom_halving_interval
             && self.lockbox_disbursements == lockbox_disbursements
-            && self.minimum_difficulty_start_height == minimum_difficulty_start_height
             && self.crosslink == crosslink
     }
 }
@@ -1226,9 +1042,6 @@ pub struct Parameters {
     checkpoints: Arc<CheckpointList>,
     /// Height at which the soft-fork to temporarily disable Orchard in transactions activates
     temporary_orchard_disabling_soft_fork_height: Option<Height>,
-    /// Height from which a block may declare the minimum difficulty after a long enough time gap
-    /// (ZIPs 205 and 208), or `None` if no block ever may
-    minimum_difficulty_start_height: Option<Height>,
     /// Crosslink consensus parameters for this network
     crosslink: ZcashCrosslinkParameters,
 }
@@ -1325,7 +1138,6 @@ impl Parameters {
             lockbox_disbursements: _,
             checkpoints: _,
             temporary_orchard_disabling_soft_fork_height: _,
-            minimum_difficulty_start_height,
             // Configurable on Regtest: the test-format harness supplies BFT instead of bootstrapping it
             crosslink: _,
         } = Self::new_regtest(Default::default()).expect("default regtest parameters are valid");
@@ -1338,7 +1150,6 @@ impl Parameters {
             && self.disable_pow == disable_pow
             && self.pre_blossom_halving_interval == pre_blossom_halving_interval
             && self.post_blossom_halving_interval == post_blossom_halving_interval
-            && self.minimum_difficulty_start_height == minimum_difficulty_start_height
     }
 
     /// Returns the network name
@@ -1384,12 +1195,6 @@ impl Parameters {
     /// Returns true if proof-of-work validation should be disabled for this network
     pub fn disable_pow(&self) -> bool {
         self.disable_pow
-    }
-
-    /// Returns the height from which a block may declare the minimum difficulty after a long
-    /// enough time gap, or `None` if no block ever may
-    pub fn minimum_difficulty_start_height(&self) -> Option<Height> {
-        self.minimum_difficulty_start_height
     }
 
     /// Returns the Crosslink consensus parameters for this network

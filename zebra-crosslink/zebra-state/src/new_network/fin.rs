@@ -219,7 +219,7 @@ pub(crate) fn pointer_id(pointer: &FatPointerToTFC) -> String {
         return "-".to_owned();
     }
     let vote = pointer.get_vote_template();
-    let digest = zebra_chain::block::fat_pointer_commitment(pointer);
+    let digest = zebra_chain::block::fat_pointer_digest(pointer);
     format!("{}:{}:{}:{}", pointer.points_at_block_hash(), vote.height.0, vote.round, hex::encode(digest))
 }
 
@@ -240,9 +240,8 @@ pub(crate) fn trace_certificate(pointer: &FatPointerToTFC) -> String {
             hex::encode(fat_pointer_signatures_digest(pointer)))
 }
 
-/// The frontier actually used. Pre-activation and an empty active tree differ.
-pub(crate) fn trace_history(tree: Option<&zebra_chain::block::fat_pointer_history::History>) -> String {
-    let Some(tree) = tree else { return "- - -".to_owned() };
+/// The frontier actually used.
+pub(crate) fn trace_history(tree: &zebra_chain::block::fat_pointer_history::History) -> String {
     let leaf = tree.last().map_or_else(|| "-".to_owned(), |leaf| hex::encode(leaf.bytes()));
     format!("{} {leaf} {}", tree.count(), hex::encode(tree.root()))
 }

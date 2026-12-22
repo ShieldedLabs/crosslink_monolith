@@ -17,7 +17,7 @@ from s2_ledger.traces.ledger import Ledger
 from wallet.check import check_capture, contract
 import test_roots
 
-SIBLINGS = "distinct_citations_for_the_same_tfc_across_reorg_and_restart"
+SIBLINGS = "pointer_histories_across_reorg_and_restart"
 WALLET = "wallet_views_across_reorg"
 FORK = "withdrawal_uses_its_own_parent"
 DELAY = "bft_restart_losing_a_decided_snapshot_takes_the_stored_decision_in_once_it_is_back"

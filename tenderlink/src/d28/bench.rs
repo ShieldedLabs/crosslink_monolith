@@ -456,7 +456,7 @@ fn payload_size(headers: usize) -> io::Result<u64> {
 fn mock_body(height: u32, parent: FatPointerToBftBlock, headers: usize) -> io::Result<BlockValue> {
     Ok(BlockValue(
         BftBlock {
-            version: 2,
+            version: 0,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
             fat_pointer_history_root: [0; 32],
@@ -490,7 +490,7 @@ fn verify_pointer(
         last = Some(index);
         stake += members[index].stake;
     }
-    stake >= crate::decision_threshold(members.len() as u64, true)
+    stake >= crate::decision_threshold(members.len() as u64)
         && pointer.validate_signatures(&zcash_primitives::bft::VoteNamespace(*namespace))
 }
 fn validate_body(
@@ -508,7 +508,7 @@ fn validate_body(
         return false;
     };
     if !bytes.is_empty()
-        || block.version != 2
+        || block.version != 0
         || u64::from(block.height.0) != height
         || !block.slashforks.is_empty()
         || block.do_not_include_until_bc_height != zcash_primitives::bft::BlockHeight64(0)
@@ -1018,7 +1018,6 @@ impl Cohort {
             ),
             next_roster: self.members.clone(),
             next_vote_namespace: zcash_primitives::bft::VoteNamespace(self.config.namespace()),
-            next_strict_quorum: true,
         }
     }
     fn open_height(&mut self, start: f64) {

@@ -692,8 +692,6 @@ TODO: Link the reference implementation.
 
 TODO: Zebra Crosslink writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses (GitHub issue #440).
 
-TODO: The namespace hashes a marker of an upgrade of the quorum rule at heights after that upgrade, which is specific to the Crosslink test network.
-
 TODO: Post-quantum finalizer identities in a rule are not implemented.
 
 

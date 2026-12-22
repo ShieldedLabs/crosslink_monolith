@@ -2601,12 +2601,7 @@ impl ManualWallet {
         if !target_finalizer.verify() {
             return Err("Invalid finalizer address capability.".to_string());
         }
-        // Consensus takes a small-order key until FeaturenetUpgrade3, but anyone can sign for
-        // it: vote with the stake and convert its commission.
-        if target_finalizer.pub_key.is_small_order() {
-            return Err("The finalizer address uses an unsafe small-order key.".to_string());
-        }
-        // From FeaturenetUpgrade1 consensus only accepts new bonds of a power of 10 zats.
+        // Consensus only accepts new bonds of a power of 10 zats.
         if !zcash_primitives::transaction::is_power_of_10(exact_amount_to_send) {
             return Err(format!("Bond amount {exact_amount_to_send} zats must be a power of ten."));
         }
@@ -2652,7 +2647,7 @@ impl ManualWallet {
             staking_action: Some(StakingAction::BeginDelegationUnbonding {
                 unique_pubkey: bond_key,
                 signature: bft::BondSignature::NIL,
-                spends: self.bond_spends(&network, bond_key),
+                spends: self.bond_spends(bond_key)?,
             }),
             staking_signing_key: Some(signing_key),
         };
@@ -2678,18 +2673,13 @@ impl ManualWallet {
         target
     }
 
-    /// The bond txid this wallet's next action on `bond_key` must spend, or `None` before
-    /// FeaturenetUpgrade3, when actions carry none. The bond txid starts as the txid of the
-    /// transaction that created the bond, and each mined action that spends it moves it to that
+    /// The bond txid this wallet's next action on `bond_key` must spend. The bond txid starts as
+    /// the txid of the transaction that created the bond, and each mined action that spends it moves it to that
     /// action's txid. The search starts from the bond txid the node last reported, which covers
     /// actions other wallets mined, or else from this wallet's own mined create, and follows
     /// this wallet's own mined actions from there, which covers ones the node reported before.
-    /// It is `None` too when the wallet knows neither starting point.
-    pub fn bond_spends<P: Parameters>(&self, network: &P, bond_key: BondKey) -> Option<TxId> {
-        let next_h = LRZBlockHeight::from_u32(self.chain_tip_h.0 + 1);
-        if !network.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::FeaturenetUpgrade3, next_h) {
-            return None;
-        }
+    /// It is an error when the wallet knows neither starting point.
+    pub fn bond_spends(&self, bond_key: BondKey) -> Result<TxId, String> {
         let own_create = || {
             self.txs
                 .iter()
@@ -2697,7 +2687,8 @@ impl ManualWallet {
                 .find(|tx| tx.staking_action.as_ref().is_some_and(|action| action.bond_key() == bond_key && !action.acts_on_existing_bond()))
                 .map(|tx| tx.txid)
         };
-        let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)?;
+        let mut bond_txid = self.seen_bond_txids.get(&bond_key).copied().or_else(own_create)
+            .ok_or_else(|| format!("No mined transaction found that created bond {bond_key}."))?;
         'follow: loop {
             for tx in &self.txs {
                 if !(tx.is_on_bc() && tx.h.is_in_block()) { continue; }
@@ -2707,7 +2698,7 @@ impl ManualWallet {
                     continue 'follow;
                 }
             }
-            return Some(bond_txid);
+            return Ok(bond_txid);
         }
     }
 
@@ -2719,9 +2710,6 @@ impl ManualWallet {
         let tz = Timer::scope("begin_unbonding_using_ironwood");
         if !new_target.verify() {
             return Err("Invalid finalizer address capability.".to_string());
-        }
-        if new_target.pub_key.is_small_order() {
-            return Err("The finalizer address uses an unsafe small-order key.".to_string());
         }
         let signing_key = self.bond_signing_key(bond_key, src_usk.bond())?;
         let Some(from_finalizer) = self.current_bond_target_address(bond_key) else {
@@ -2735,7 +2723,7 @@ impl ManualWallet {
                 signature: bft::BondSignature::NIL,
                 from_finalizer,
                 to_finalizer: new_target,
-                spends: self.bond_spends(&network, bond_key),
+                spends: self.bond_spends(bond_key)?,
             }),
             staking_signing_key: Some(signing_key),
         };
@@ -2786,7 +2774,7 @@ impl ManualWallet {
                     amount_zats,
                     unique_pubkey: bond_key,
                     signature: bft::BondSignature::NIL,
-                    spends: self.bond_spends(&network, bond_key),
+                    spends: self.bond_spends(bond_key)?,
                 }),
                 staking_signing_key: Some(signing_key),
             };
@@ -7275,7 +7263,7 @@ mod tests {
         assert!(wallet.claim_bond_using_ironwood(TEST_NETWORK, &mut tx, &mut client, &usk, &tree, key).await.unwrap_err().contains("create action for bond"));
         let withdrawal = TxOptions {
             staking_action: Some(StakingAction::WithdrawDelegationBond {
-                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: None,
+                amount_zats: 50_000_000, unique_pubkey: key, signature: bft::BondSignature([0; 64]), spends: TxId::from_bytes([0; 32]),
             }),
             ..TxOptions::default()
         };
@@ -7337,7 +7325,7 @@ mod tests {
         // A claim spends none of our notes: its only proof of ownership is change we can open.
         let (fin, amount, salt) = bond.bond_terms().unwrap();
         let withdraw = StakingAction::WithdrawDelegationBond {
-            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: None,
+            amount_zats: amount, unique_pubkey: bond.unique_pubkey(), signature: bft::BondSignature::NIL, spends: bond_tx.txid(),
         };
         let mut claim = BuildPrep {
             block_h: 102, build_config, t_keys: TransparentSigningSet::new(), s_keys: vec![], o_keys: vec![],

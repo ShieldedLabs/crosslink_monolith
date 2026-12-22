@@ -109,7 +109,7 @@ inputs in `BFT_ROSTER_TRACE` and checks the actual WD5 candidate in isolated wit
 The model uses natural numbers. [Wide](../consensus/s2_ledger/traces/Wide.tla) replaces
 only arithmetic in reward replay to fit real balances and products into TLC. Python supplies
 proposed quotients and residual payments. TLC verifies the division bounds, recipients,
-credits and pool totals. Before FeaturenetUpgrade1 it checks issuance and conservation only.
+credits and pool totals.
 The harness supplies a typed slash schedule on a short calendar to exercise burns while
 regtest still pays rewards. The activation block burns the prior lockbox balance before
 transactions. The same signed conversion fails in that block and succeeds in the next,
@@ -130,7 +130,7 @@ resulting rows and both tallies before the next drive. Use a fresh file and pass
 `--replay`. Vote identities are local to one frame. Authentication, group admission,
 roster construction, decisions and subsequent timeouts lie outside this check.
 Powers share a common divisor that replay removes exactly. Replay refuses weights still
-too large for TLC. Legacy certificate thresholds need separate review.
+too large for TLC.
 
 ## Wallet views (WL1–WL4 candidates)
 

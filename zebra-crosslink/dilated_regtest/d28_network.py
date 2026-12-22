@@ -18,9 +18,7 @@ identity, ports and boot logs. Only node 0 mines (generate RPC). A headless
 crosslink-wallet with the built-in faucet, linked to node 0 over STP, funds four equal
 finalizers through its own wallet_* JSON-RPC (requestfaucetdonation,
 wallet_staking_action). Peers form a static
-full mesh. The short calendar and 90x clock come from node0.toml.in. Existing
-FeaturenetUpgrade2 rules activate at the roster snapshot (300), after wallet
-funding/bonding, so the first D28 height already uses the strict certificate gate.
+full mesh. The short calendar and 90x clock come from node0.toml.in.
 
 Default: all nodes make progress, then one finalizer restarts on the same state.
 --late-finalizer withholds the last node until the other three decide; its only
@@ -217,9 +215,6 @@ def render(template, root, index, args, peers):
             "initial_mainnet_peers": [], "initial_testnet_peers": [],
             "listen_addr": f"127.0.0.1:{p['p2p']}",
         },
-        # Keep wallet funding on its default transaction branch, then activate
-        # strict certificates at the first roster snapshot, before BFT starts.
-        "network.testnet_parameters.activation_heights": {"FeaturenetUpgrade2": ROSTER},
         "rpc": {"listen_addr": f"127.0.0.1:{p['rpc']}", "enable_cookie_auth": False,
                 "cookie_dir": str(node / "state")},
         "state": {"cache_dir": str(node / "state"), "ephemeral": False,
@@ -703,9 +698,6 @@ class Network:
             require(re.search(self.args.require_log, node.text()),
                     f"node{node.index} did not start the required D28 runtime")
             info = node.rpc("getblockchaininfo")
-            gate = info.get("upgrades", {}).get("46545532", {})
-            require(gate.get("status") == "active" and gate.get("activationheight") == ROSTER,
-                    f"node{node.index} has no active FeaturenetUpgrade2 certificate gate")
             dump(node.path / "blockchain-info.json", info)
             roster = node.rpc("get_tfl_roster_with_addresses")
             require(isinstance(roster, list) and len(roster) == self.args.nodes,
@@ -873,7 +865,6 @@ def selftest():
                 self.assertEqual(cfg["stp"]["listen_addr"], f"127.0.0.1:{p['wallet_stp']}")
                 self.assertEqual(cfg["lightwalletd"]["ready_port"], p["ready"])
                 self.assertNotIn("crosslink", cfg)
-                self.assertEqual(cfg["network"]["testnet_parameters"]["activation_heights"]["FeaturenetUpgrade2"], ROSTER)
                 self.assertGreater(ROSTER, STAKING + 65)
             with self.assertRaises(Failure):
                 render(template, Path("/NEW"), 0, args, ["[::1]:1:magic:key"])

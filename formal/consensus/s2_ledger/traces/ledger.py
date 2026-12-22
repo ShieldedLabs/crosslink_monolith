@@ -42,21 +42,17 @@ class Rules:
     cap: int
     staking: int
     issuance: int
-    split: int
-    txids: int
-    finality: int
     burns: tuple
 
     @classmethod
     def parse(cls, fields):
-        period, window, delay, cap, staking, issuance, *tail = fields
-        heights = [number(h) if h != "-" else 2**32 for h in tail[:-1]]
-        if len(heights) != 3:
-            raise ValueError("missing upgrade heights")
-        rules = cls(*map(number, (period, window, delay, cap, staking, issuance)), *heights,
-                    tuple((number(h, 64), identity(key)) for h, key in items(tail[-1])))
+        *numbers, burns = fields
+        if len(numbers) != 6:
+            raise ValueError("wrong number of staking parameters")
+        rules = cls(*map(number, numbers),
+                    tuple((number(h, 64), identity(key)) for h, key in items(burns)))
         if not (0 < rules.window <= rules.period and rules.window < rules.delay and rules.cap
-                and rules.staking <= rules.issuance and rules.split <= rules.txids <= rules.finality):
+                and rules.staking <= rules.issuance):
             raise ValueError("invalid staking parameters")
         return rules
 
@@ -244,7 +240,7 @@ class Ledger:
                 if len(matches) != 1 or a.accepted != (a.block in self.commits):
                     raise ValueError("unmatched unbond or withdrawal commit")
                 rows.append(dict(parent=path, cited=self.cited[a.parent], sigma=self.sigma,
-                                 unbonded=matches[0].height, active=a.height >= self.rules.finality,
+                                 unbonded=matches[0].height,
                                  read=a.candidate != "unread",
                                  candidate=[int(a.candidate)] if a.candidate.isdecimal() else [],
                                  accepted=a.accepted))

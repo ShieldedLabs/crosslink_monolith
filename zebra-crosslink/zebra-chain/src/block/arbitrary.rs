@@ -15,7 +15,10 @@ use crate::{
     work::{difficulty::CompactDifficulty, equihash},
 };
 
-use super::*;
+use super::{
+    fat_pointer_history::{History, Layer},
+    *,
+};
 
 /// The chain length for most zebra-chain proptests.
 ///
@@ -523,7 +526,10 @@ impl Block {
                                     ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                                         &history_tree_root,
                                         &auth_data_root,
-                                        &[0; 32],
+                                        // Every generated block cites nothing.
+                                        &fat_pointer_history::crosslink(
+                                            &History::new(Layer::Pow).root(),
+                                        ),
                                     );
                                 let block_header = Arc::make_mut(&mut block.header);
                                 block_header.commitment_bytes =

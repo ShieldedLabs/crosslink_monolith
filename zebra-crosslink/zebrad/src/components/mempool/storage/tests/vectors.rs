@@ -339,7 +339,7 @@ fn unbonding(bond_key: [u8; 32]) -> zcash_primitives::transaction::StakingAction
     zcash_primitives::transaction::StakingAction::BeginDelegationUnbonding {
         unique_pubkey: zcash_primitives::bft::BondKey(bond_key),
         signature: zcash_primitives::bft::BondSignature::NIL,
-        spends: None,
+        spends: zcash_primitives::transaction::TxId::from_bytes([0; 32]),
     }
 }
 

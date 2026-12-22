@@ -285,8 +285,8 @@ impl BlockTemplateResponse {
         #[cfg(test)] mempool_txs: Vec<(InBlockTxDependenciesDepth, VerifiedUnminedTx)>,
         submit_old: Option<bool>,
         fat_pointer_to_tfc: FatPointerToTFC,
-        history_root: Option<[u8; 32]>,
-    ) -> Result<Self, zebra_chain::block::CommitmentError> {
+        history_root: [u8; 32],
+    ) -> Self {
         // Determine the next block height.
         let height = chain_info
             .tip_height
@@ -362,9 +362,8 @@ impl BlockTemplateResponse {
             &coinbase_txn,
             chain_info.chain_history_root,
             &mempool_txs,
-            &fat_pointer_to_tfc,
             history_root,
-        )?;
+        );
 
         // Convert difficulty
         let target = chain_info
@@ -384,7 +383,7 @@ impl BlockTemplateResponse {
             "creating template ... "
         );
 
-        Ok(BlockTemplateResponse {
+        BlockTemplateResponse {
             capabilities,
 
             version: ZCASH_BLOCK_VERSION + 2,
@@ -424,7 +423,7 @@ impl BlockTemplateResponse {
             submit_old,
 
             fat_pointer_to_tfc,
-        })
+        }
     }
 }
 

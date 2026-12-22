@@ -89,8 +89,6 @@ pub async fn show_block_chain_progress(
         .expect("hard-coded checkpoint height is far below Height::MAX");
 
     let target_block_spacing = NetworkUpgrade::target_spacing_for_height(&network, Height::MAX);
-    let max_block_spacing =
-        NetworkUpgrade::minimum_difficulty_spacing_for_height(&network, Height::MAX);
 
     // We expect the state height to increase at least once in this interval.
     //
@@ -98,7 +96,7 @@ pub async fn show_block_chain_progress(
     //
     // TODO: remove the target_block_spacing multiplier,
     //       after fixing slow syncing near tip (#3375)
-    let min_state_block_interval = max_block_spacing.unwrap_or(target_block_spacing * 4) * 2;
+    let min_state_block_interval = target_block_spacing * 8;
 
     // Formatted strings for logging.
     let target_block_spacing = humantime_seconds(
@@ -106,12 +104,6 @@ pub async fn show_block_chain_progress(
             .to_std()
             .expect("constant fits in std::Duration"),
     );
-    let max_block_spacing = max_block_spacing
-        .map(|duration| {
-            humantime_seconds(duration.to_std().expect("constant fits in std::Duration"))
-        })
-        .unwrap_or_else(|| "None".to_string());
-
     // The last time we downloaded and verified at least one block.
     //
     // Initialized to the start time to simplify the code.

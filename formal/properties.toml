@@ -3617,7 +3617,7 @@ Compare each observation with the block commitment check. Match the selected tip
 reads and the parent on withdrawal reads. Check that the wallet observes that same writer."""
 inspect = ["Validation#block_commitment_is_valid_for_chain_history", "Consumer#pointer_id",
            "Join#readings", "Checks#siblings", "Checks#staking", "Checks#nodes",
-           "Workload#crosslink_distinct_citations_for_the_same_tfc_across_reorg_and_restart"]
+           "Workload#crosslink_pointer_histories_across_reorg_and_restart"]
 
 [[property.correspondence.writer.claims]]
 id = "FC-S020-C03"
@@ -3652,23 +3652,22 @@ category = "Safety"
 origin = "Crosslink issue #418"
 directory = "formal/consensus/citations"
 requirement = """
-Every active PoW block commits to the history of certificates actually cited on
+Every PoW block commits to the history of certificates actually cited on
 its own branch. A repeated citation preserves the history. A BFT decision commits
 to the exact predecessor certificate carried by that TFC, including its signer set.
 The two histories are independent and use separate Merkle node domains."""
 assumptions = [
-    "The stated upgrade activation height is explicitly configured on testnet.",
     "A non-null certificate passes the existing quorum and signature checks.",
     "An admitted backup record was durably written with its block bytes.",
 ]
 proof = """
 TLC checks branch-local append, repeat, skip and BFT predecessor order. Node scenes
 exercise valid alternative signer sets, a fork, restart, genesis, skipped TFC
-heights, the activation boundary and mining from a template. Independent Python
+heights, a repeated certificate and mining from a template. Independent Python
 rebuilds the padded 32-level trees and ZIP 244 outer hash from production traces.
 Mutation controls corrupt a root, a signature digest and the outer commitment."""
 limitation = """
-The upgrade has no public activation schedule. The bitmap is checked against
+The bitmap is checked against
 the ordered voting roster in Rust. The trace records signer fingerprints and
 digests but does not independently verify signatures. The post-quantum signature
 format and proof opening are pending protocol decisions."""

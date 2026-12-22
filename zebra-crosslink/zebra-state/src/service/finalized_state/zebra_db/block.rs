@@ -157,7 +157,7 @@ impl ZebraDb {
         let root = self.pow_history_root(self.height(parent)?)?;
         let tree = History::restore(Layer::Pow, frontier, root)?;
         network_trace::citation::history(|| {
-            let state = crate::new_network::fin::trace_history(Some(&tree));
+            let state = crate::new_network::fin::trace_history(&tree);
             format!("Restore {parent} {state}")
         });
         Some(Arc::new(tree))
@@ -835,5 +835,12 @@ impl DiskWriteBatch {
             self.zs_insert(&hash_by_tx_loc, transaction_location, transaction_hash);
             self.zs_insert(&tx_loc_by_hash, transaction_hash, transaction_location);
         }
+    }
+
+    /// Writes only `finalized`'s header and transactions, for tests that finalize the staking
+    /// state without the rest of a block's data.
+    #[cfg(test)]
+    pub(crate) fn insert_header_and_transactions(&mut self, zebra_db: &ZebraDb, finalized: &FinalizedBlock) {
+        self.prepare_block_header_and_transaction_data_batch(&zebra_db.db, finalized);
     }
 }

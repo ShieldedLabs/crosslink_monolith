@@ -55,6 +55,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Fat pointer.** The part of a proof-of-work block that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
 
+**Fat-pointer history.** The list of the fat pointers that the blocks of a proof-of-work branch carry, or that the TFCs of the BFT chain carry, committed to by the root of a Merkle tree. Defined in [Trailing Finality § Fat-pointer histories](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer-histories). Code: `History`, in `fat_pointer_history`.
+
 **Final Agreement.** An assumption about the BFT protocol: any two decided TFCs that honest nodes have held lie on one chain. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 
 **Finalization safety hazard.** The record a node makes when the candidate of its new best chain conflicts with its local finality, which can happen only if the assumptions of Assured Finality have failed. Defined in [Trailing Finality § Security properties](zips/draft-shieldedlabs-crosslink-finality.md#security-properties).

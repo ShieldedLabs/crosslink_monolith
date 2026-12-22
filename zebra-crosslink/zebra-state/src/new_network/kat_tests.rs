@@ -47,14 +47,14 @@ fn kat_fat_pointer() -> FatPointerToTFC {
     FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &signatures)
 }
 
-/// A version 2 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
+/// A version 0 TFC at height 10 citing [`kat_fat_pointer`], with one fixed PoW header and
 /// [`kat_slashfork`].
 fn kat_block() -> TFC {
     TFC {
-        version: 2,
+        version: 0,
         height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
-        fat_pointer_history_root: [0; 32],
+        fat_pointer_history_root: [0x77; 32],
         headers: vec![BcBlockHeader {
             version: 4,
             prev_block: BlockHash([0x01; 32]),
@@ -79,38 +79,20 @@ fn kat_slashfork_serialization() {
     assert_eq!(hex::encode(bytes), "00510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303");
 }
 
-/// (a) One slashfork in effect, lenient quorum: the namespace every finalizer signs under once
-/// the slashfork's certificate height is reached.
+/// One slashfork in effect: the namespace every finalizer signs under once the slashfork's
+/// certificate height is reached.
 #[test]
-fn kat_namespace_one_rule_lenient() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), false)), "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21");
+fn kat_namespace_one_rule() {
+    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5))), "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21");
 }
 
-/// (b) One slashfork in effect, strict quorum: the slashfork bytes then FeaturenetUpgrade2's
-/// branch ID.
+/// No slashforks: nil, which tenderlink signs with no suffix.
 #[test]
-fn kat_namespace_one_rule_strict() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), true)), "55021f0f72eb4165cb5606a88662025472087dbef91ac8bb1b5cae60b7b15a89");
+fn kat_namespace_no_rules_is_nil() {
+    assert_eq!(namespace_for_bft_height(&[], BftHeight64(5)).0, [0; 32]);
 }
 
-/// (c) No slashforks, strict quorum: the namespace of every FeaturenetUpgrade2 height without a
-/// slashfork, which is the branch ID alone.
-#[test]
-fn kat_namespace_no_rules_strict() {
-    assert_eq!(hex::encode(namespace_for_bft_height(&[], BftHeight64(5), true)), "9932d22c5895e73c1b19160ea0a0836fe967c8d7004342cb15cc501625a150a5");
-}
-
-/// (d) No slashforks, lenient quorum: nil, which tenderlink signs with no suffix, so the
-/// pre-slashfork network keeps its signatures.
-#[test]
-fn kat_namespace_no_rules_lenient_is_nil() {
-    assert_eq!(
-        hex::encode(namespace_for_bft_height(&[], BftHeight64(5), false)),
-        "0000000000000000000000000000000000000000000000000000000000000000"
-    );
-}
-
-/// (e) A PoW-only slashfork (`NEVER`) is excluded at any reachable height, alone or after a
+/// A PoW-only slashfork (`NEVER`) is excluded at any reachable height, alone or after a
 /// real one, so adding one to the schedule never moves a namespace.
 #[test]
 fn kat_namespace_never_rule_is_excluded() {
@@ -120,48 +102,19 @@ fn kat_namespace_never_rule_is_excluded() {
         terminated_finalizers: vec![PubKeyID([4; 32])],
     };
     assert_eq!(
-        hex::encode(namespace_for_bft_height(&[never.clone()], BftHeight64(1_000_000), false)),
+        hex::encode(namespace_for_bft_height(&[never.clone()], BftHeight64(1_000_000))),
         "0000000000000000000000000000000000000000000000000000000000000000"
     );
     assert_eq!(
-        namespace_for_bft_height(&[kat_slashfork(), never], BftHeight64(1_000_000), false),
-        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5), false)
+        namespace_for_bft_height(&[kat_slashfork(), never], BftHeight64(1_000_000)),
+        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(5))
     );
 }
 
-/// (f) Below its certificate height a slashfork is not in the namespace: lenient stays nil and
-/// strict is the branch ID alone, as with no slashforks.
+/// Below its certificate height a slashfork is not in the namespace: nil, as with no slashforks.
 #[test]
 fn kat_namespace_below_certificate_height() {
-    assert_eq!(
-        hex::encode(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4), false)),
-        "0000000000000000000000000000000000000000000000000000000000000000"
-    );
-    assert_eq!(
-        namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4), true),
-        namespace_for_bft_height(&[], BftHeight64(4), true)
-    );
-}
-
-/// The two namespaces a height has, (a) without and (b) with the strict quorum.
-#[test]
-fn kat_namespace_pair() {
-    let slashforks = [kat_slashfork()];
-    let namespaces = [false, true].map(|strict| namespace_for_bft_height(&slashforks, BftHeight64(5), strict));
-    assert_eq!(
-        namespaces,
-        [
-            namespace_for_bft_height(&slashforks, BftHeight64(5), false),
-            namespace_for_bft_height(&slashforks, BftHeight64(5), true),
-        ]
-    );
-    assert_eq!(
-        namespaces.map(hex::encode),
-        [
-            "ce18c1c67a30df1d98d3110e8e48e1ab9e67dd77e99fc65289c01b0997d2bc21",
-            "55021f0f72eb4165cb5606a88662025472087dbef91ac8bb1b5cae60b7b15a89",
-        ]
-    );
+    assert_eq!(namespace_for_bft_height(&[kat_slashfork()], BftHeight64(4)).0, [0; 32]);
 }
 
 /// Roster order: stake descending, ties by public key descending, with cumulative stake. Votes
@@ -228,8 +181,8 @@ fn kat_bft_decisions_packet_one() {
     let block = kat_block();
     let fat_pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(10), 0, &[]);
     let packet = bft_decisions_packet([(10, &block, &fat_pointer)]);
-    assert_eq!(hex::encode(&packet), "4201000a00000000000000cb010000020000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d2040000000000002e00000021b08013db6d5a70180f78d64267061d2dd52a9078f468d39b5a44a3a46c1dd20a00000000000000000000800000");
-    assert_eq!(hex::encode(block.blake3_hash().0), "21b08013db6d5a70180f78d64267061d2dd52a9078f468d39b5a44a3a46c1dd2");
+    assert_eq!(hex::encode(&packet), "4201000a00000000000000eb010000000000000a0000005a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0900000000000000020000800200ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c7e4c80648642b87cd2faf835db28626eaff5047b574d416e1fb22bd19b9297bb7a8ee764fa4fba0963dcf162ffa3904204919d1189f89d319cbc4c1d34bd160b1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93cac1b5eb59f37051761888666f417028fa560553dee2c63a36a18eaab28d7e6d132659483bf5b4976108dadfdacaa92ad1cbb772d0d684b70db192171884e6bd0400000000010000000400000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030300105e5fffff071f0404040404040404040404040404040404040404040404040404040404040404030505050100510000000000000500000000000000010000000303030303030303030303030303030303030303030303030303030303030303d20400000000000077777777777777777777777777777777777777777777777777777777777777772e0000007ec7ce51fd611ddda85b1afa915b4042c4686b4c7fc8f4e9cadf971f446c624c0a00000000000000000000800000");
+    assert_eq!(hex::encode(block.blake3_hash().0), "7ec7ce51fd611ddda85b1afa915b4042c4686b4c7fc8f4e9cadf971f446c624c");
     assert_eq!(
         read_bft_decisions(&packet[1..]),
         Some(vec![WireDecision { height: 10, block, fat_pointer }])

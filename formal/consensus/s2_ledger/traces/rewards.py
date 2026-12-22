@@ -61,7 +61,7 @@ def reward_row(b, rules):
     # its successor. Also bound all intermediate sums of position weights.
     wide(sum(x.value for x in before.bonds.values()) + sum(before.banks.values()))
     r = dict(subsidy=wide(b.subsidy), deductions=wide(b.deductions), issued=wide(b.issue),
-             miner=wide(b.miner), live=b.height >= rules.issuance, split=b.height >= rules.split)
+             miner=wide(b.miner), live=b.height >= rules.issuance)
     owners = {key: i for i, key in enumerate(before.banks, 1)}
     bonds = [dict(active=v.status == "A", owner=owners[v.target], old=v.value, new=after.bonds[k].value)
              for k, v in before.bonds.items()]
@@ -72,8 +72,7 @@ def reward_row(b, rules):
     r.update(cap=rules.cap, bonds=[dict(x, old=wide(x["old"]), new=wide(x["new"])) for x in bonds],
              banks=list(map(encode, banks)), before=list(map(wide, before.pools)),
              after=list(map(wide, after.pools)))
-    if r["split"]:
-        amounts = shares(bonds, banks, rules.cap, b.issue)
-        r.update(bondPool=wide(amounts["bondPool"]), finalizerPool=wide(amounts["finalizerPool"]),
-                 distribution=encode(amounts["distribution"]), commission=encode(amounts["commission"]))
+    amounts = shares(bonds, banks, rules.cap, b.issue)
+    r.update(bondPool=wide(amounts["bondPool"]), finalizerPool=wide(amounts["finalizerPool"]),
+             distribution=encode(amounts["distribution"]), commission=encode(amounts["commission"]))
     return r

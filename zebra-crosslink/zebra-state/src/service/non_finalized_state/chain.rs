@@ -2269,7 +2269,7 @@ impl Chain {
             let (bond_rewards, commissions) = if height.0 > 0 {
                 let reward = crate::service::pos_block_reward(height, &self.network);
                 network_trace::staking::record(|| format!("Issue {hash} {reward}"));
-                crate::service::update_bonds_with_pos_issuance(&self.network, height, reward, delegation_bonds, finalizer_rewards)
+                crate::service::update_bonds_with_pos_issuance(&self.network, reward, delegation_bonds, finalizer_rewards)
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -3170,8 +3170,8 @@ mod bond_status_tests {
             std::iter::empty(),
         );
 
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None };
-        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: None };
+        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([9; 32]) };
+        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: key, signature: BondSignature::NIL, spends: TxId::from_bytes([9; 32]) };
         let hash = transaction::Hash([0; 32]);
 
         chain.update_chain_tip_with_delegation_bond(&unbond, &hash, loc(200)).unwrap();
@@ -3234,8 +3234,7 @@ mod staking_pool_fuzz {
         finalized_blocks: u32,
         blocks_paying_bonds: u32,
         blocks_paying_banks: u32,
-        blocks_paying_before_featurenet_upgrade_1: u32,
-        accepted_spends_of_bond_txids: u32,
+        withdrawals_held_by_finality: u32,
     }
 
     /// A value up to `max`, with every bit length as likely as any other.
@@ -3324,8 +3323,6 @@ mod staking_pool_fuzz {
         chain: &'a Chain,
         db: &'a ZebraDb,
         finalizers: &'a [FinalizerAddress],
-        power_of_10: bool,
-        spending: bool,
         keys: Vec<BondKey>,
         active: Vec<BondKey>,
         unbonding: Vec<BondKey>,
@@ -3352,18 +3349,13 @@ mod staking_pool_fuzz {
             let limit = rng.gen_range(0..from.len());
             from[rng.gen_range(0..=limit)]
         };
-        let spends = |rng: &mut ChaCha20Rng, key: BondKey| -> Option<TxId> {
-            let current = if block.spending {
-                in_block_txids.get(&key).copied().or_else(|| {
-                    chain.delegation_bonds.get(&key).map(|(bond, _status)| check::delegation::bond_txid(bond, Some(chain), db))
-                })
-            } else {
-                None
-            };
-            match rng.gen_range(0..25) {
-                0 => Some(TxId::from_bytes(random_key(rng).0)),
-                1 => None,
-                _ => current,
+        let spends = |rng: &mut ChaCha20Rng, key: BondKey| -> TxId {
+            let current = in_block_txids.get(&key).copied().or_else(|| {
+                chain.delegation_bonds.get(&key).map(|(bond, _status)| check::delegation::bond_txid(bond, Some(chain), db))
+            });
+            match current {
+                Some(current) if !rng.gen_ratio(1, 25) => current,
+                _ => TxId::from_bytes(random_key(rng).0),
             }
         };
         let signature = BondSignature::NIL;
@@ -3371,7 +3363,7 @@ mod staking_pool_fuzz {
 
         match rng.gen_range(0..100) {
             0..=24 => {
-                let amount_zats = if block.power_of_10 && !rng.gen_ratio(1, 20) {
+                let amount_zats = if !rng.gen_ratio(1, 20) {
                     10u64.pow(rng.gen_range(0..=10))
                 } else {
                     log_uniform(rng, 10u64.pow(10))
@@ -3459,10 +3451,6 @@ mod staking_pool_fuzz {
         .expect("opening an ephemeral database should succeed");
         let db = &finalized_state.db;
 
-        let activation = |upgrade: NetworkUpgrade| upgrade.activation_height(&network).expect("Testnet schedules the upgrade").0;
-        let fnu1 = activation(NetworkUpgrade::FeaturenetUpgrade1);
-        let fnu3 = activation(NetworkUpgrade::FeaturenetUpgrade3);
-        let fnu4 = activation(NetworkUpgrade::FeaturenetUpgrade4);
         let pos_start = network.pos_issuance_start_height().expect("Testnet pays staking issuance").0;
         let delay = network.crosslink_parameters().staking.action_delay;
         let mut seen = Seen::default();
@@ -3473,20 +3461,7 @@ mod staking_pool_fuzz {
             let long = run < LONG_RUNS;
             let steps: u32 = if long { rng.gen_range(5 * delay..=5 * delay + 1_000) } else { rng.gen_range(10..=150) };
 
-            // Before FeaturenetUpgrade1, across it, between it and FeaturenetUpgrade3, across
-            // that, and from it on. A long run finalizes as it goes, so it stays below
-            // FeaturenetUpgrade3, where a bond's txid is read from blocks the test database
-            // does not hold.
-            let era = if long { [0, 2][run as usize % 2] } else { rng.gen_range(0..5) };
-            let start = match era {
-                0 if pos_start + 2 + steps < fnu1 => rng.gen_range(pos_start + 1..fnu1 - steps),
-                1 => fnu1 - rng.gen_range(1..=steps),
-                3 => fnu3 - rng.gen_range(1..=steps),
-                4 => rng.gen_range(fnu3..fnu4 - steps),
-                _ => rng.gen_range(fnu1..fnu3 - steps),
-            }
-            .max(1);
-            let can_finalize = start + steps < fnu3;
+            let start = rng.gen_range(pos_start + 1..pos_start + 1_000_000);
             let context = format!("seed {seed} run {run} start {start}");
 
             let finalizers: Vec<FinalizerAddress> = (0..rng.gen_range(1..=20))
@@ -3565,7 +3540,7 @@ mod staking_pool_fuzz {
                 let len = chain.blocks.len();
                 let op = rng.gen_range(0..100);
 
-                if can_finalize && len >= 2 && (op < 8 || len > 30) {
+                if len >= 2 && (op < 8 || len > 30) {
                     let (block, treestate, bond_rewards, commissions, burns, bank_burns, unbonding_amounts) = chain.pop_root();
                     let height = block.height;
                     let finalized = FinalizedBlock::from_contextually_verified(
@@ -3579,6 +3554,7 @@ mod staking_pool_fuzz {
                         unbonding_amounts,
                     );
                     let mut batch = DiskWriteBatch::new();
+                    batch.insert_header_and_transactions(db, &finalized);
                     batch
                         .prepare_chain_value_pools_batch(db, &finalized, HashMap::new(), finalized_pools)
                         .unwrap_or_else(|error| panic!("{context}: the finalized state refused the pools of {height:?}: {error:?}"));
@@ -3640,12 +3616,12 @@ mod staking_pool_fuzz {
                         chain: &chain,
                         db,
                         finalizers: &finalizers,
-                        power_of_10: height.0 >= fnu1,
-                        spending: height.0 >= fnu3,
                         keys: bonds_by_age(&chain, |_| true),
                         active: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Active)),
                         unbonding: bonds_by_age(&chain, |status| matches!(status, BondStatusInChain::Unbonding { .. })),
                     };
+                    let lag = if rng.gen_ratio(1, 5) { 2 * delay } else { 20 };
+                    let finalized_height = rng.gen_ratio(9, 10).then(|| Height(tip.saturating_sub(rng.gen_range(0..=lag))));
                     let mut in_block_txids: HashMap<BondKey, TxId> = HashMap::new();
                     let mut candidates = Vec::new();
                     let mut transactions = Vec::new();
@@ -3667,7 +3643,7 @@ mod staking_pool_fuzz {
                         let hash = transaction.hash();
                         candidates.push((action, hash));
                         transactions.push(transaction);
-                        invalid = check::delegation::invalid_staking_actions(&candidates, height, &chain, db);
+                        invalid = check::delegation::invalid_staking_actions_when_finalized(&candidates, height, finalized_height, &chain, db);
                         if !invalid.contains(&i) {
                             in_block_txids.insert(action.bond_key(), TxId::from(hash));
                         }
@@ -3676,10 +3652,18 @@ mod staking_pool_fuzz {
                     seen.rejected += invalid.len() as u32;
                     let mut accepted = Vec::new();
                     for (i, ((action, _hash), transaction)) in candidates.iter().zip(transactions).enumerate() {
+                        let key = action.bond_key();
+                        let held = match chain.delegation_bonds.get(&key) {
+                            Some((_, BondStatusInChain::Unbonding { unbonded_at })) if action.kind() == StakingActionKind::WithdrawDelegationBond => {
+                                finalized_height.is_none_or(|finalized| finalized <= unbonded_at.height)
+                            }
+                            _ => false,
+                        };
+                        seen.withdrawals_held_by_finality += held as u32;
                         if invalid.contains(&i) {
                             continue;
                         }
-                        let key = action.bond_key();
+                        assert!(!held, "{context}: {height:?} withdraws a bond whose unbonding is not final");
                         match action.kind() {
                             StakingActionKind::CreateNewDelegationBond => {
                                 created_in_run.insert(key);
@@ -3694,7 +3678,6 @@ mod staking_pool_fuzz {
                             StakingActionKind::ConvertFinalizerRewardToDelegationBond => seen.conversions += 1,
                             StakingActionKind::Null => {}
                         }
-                        seen.accepted_spends_of_bond_txids += action.spends().is_some() as u32;
                         accepted.push(transaction);
                     }
 
@@ -3716,7 +3699,6 @@ mod staking_pool_fuzz {
                     );
                     seen.blocks_paying_bonds += (paid_bonds > 0) as u32;
                     seen.blocks_paying_banks += (paid_banks > 0) as u32;
-                    seen.blocks_paying_before_featurenet_upgrade_1 += (paid_bonds + paid_banks > 0 && height.0 < fnu1) as u32;
 
                     undo.push(before);
                     pools_after.insert(height, chain.chain_value_pools);

@@ -304,7 +304,7 @@ fn body(headers: usize) -> Vec<u8> {
         solution: vec![0; (headers / 1500).saturating_sub(1) * 144],
     };
     BftBlock {
-        version: 2,
+        version: 0,
         height: zcash_primitives::bft::BftHeight(1),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
         fat_pointer_history_root: [0; 32],

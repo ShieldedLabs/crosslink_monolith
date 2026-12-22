@@ -3739,24 +3739,18 @@ async fn rpc_bond_and_reward_queries_take_keys_as_rpcs_print_them() {
 }
 
 /// `getfinalizerrewardbalance` takes a finalizer's `zfinv1` address, verified as consensus checks
-/// a stake target at the tip height, and asks the state for that address's key; the deprecated
-/// reversed-hex key still works. An address that does not decode, whose signature is not its
-/// key's, or whose key anyone can sign for (from FeaturenetUpgrade3) is an invalid parameter and
-/// reaches no state.
+/// a stake target, and asks the state for that address's key; the deprecated reversed-hex key
+/// still works. An address that does not decode, whose signature is not its key's, or whose key
+/// anyone can sign for is an invalid parameter and reaches no state.
 #[tokio::test(flavor = "multi_thread")]
 async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
     use zcash_primitives::bft::{finalizer_key_from_node_secret, FinalizerAddress, TMSig};
-    use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
     let _init_guard = zebra_test::init();
 
-    const FU3: u32 = 10;
-    let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-        featurenet_upgrade_3: Some(FU3),
-        ..Default::default()
-    }));
+    let network = Network::new_regtest(Default::default());
     let (latest_chain_tip, latest_chain_tip_sender) = MockChainTip::new();
-    latest_chain_tip_sender.send_best_tip_height(Height(FU3));
+    latest_chain_tip_sender.send_best_tip_height(Height(10));
 
     let mut mempool: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
     let state: MockService<_, _, _, BoxError> = MockService::build().for_unit_tests();
@@ -3782,13 +3776,15 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
 
     let honest = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
     let other = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
-    // The identity point's encoding, and the signature R = identity, s = 0, which verifies for it.
+    // The identity point's encoding, and the signature R = identity, s = 0, which plain Ed25519
+    // verification accepts for it.
     let mut identity = [0u8; 32];
     identity[0] = 1;
     let mut forged = [0u8; 64];
     forged[0] = 1;
     let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
-    assert!(small_order.verify() && zcash_primitives::bft::PubKeyIDExt::is_small_order(&small_order.pub_key));
+    assert!(zcash_primitives::bft::PubKeyIDExt::is_small_order(&small_order.pub_key));
+    assert!(!small_order.verify());
 
     let balance_of = {
         let (rpc, read_state) = (rpc.clone(), read_state.clone());
@@ -3820,16 +3816,6 @@ async fn rpc_getfinalizerrewardbalance_takes_a_verified_finalizer_address() {
         assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{bad:?}: {error:?}");
         assert!(error.message().contains("finalizer address"), "{bad:?}: {error:?}");
     }
-    read_state.expect_no_requests().await;
-
-    // A small-order key is refused from FeaturenetUpgrade3 only, checked at the next block's
-    // height as consensus checks a staking target: refused once the next block is FU3.
-    latest_chain_tip_sender.send_best_tip_height(Height(FU3 - 1));
-    let error = rpc.get_finalizer_reward_balance(small_order.encode()).await.unwrap_err();
-    assert_eq!(error.code(), ErrorCode::InvalidParams.code(), "{error:?}");
-    latest_chain_tip_sender.send_best_tip_height(Height(FU3 - 2));
-    assert_eq!(balance_of(small_order.encode(), small_order.pub_key, 5).await.unwrap(), 5);
-
     mempool.expect_no_requests().await;
     read_state.expect_no_requests().await;
 }

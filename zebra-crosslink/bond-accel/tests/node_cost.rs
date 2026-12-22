@@ -10,7 +10,7 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
-use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
+use zebra_chain::parameters::testnet::RegtestParameters;
 use zebra_chain::parameters::Network;
 use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
 
@@ -25,7 +25,6 @@ fn key(tag: u8, id: u32) -> [u8; 32] {
 #[ignore]
 fn node_payout_cost() {
     let network = Network::new_regtest(RegtestParameters {
-        activation_heights: ConfiguredActivationHeights { featurenet_upgrade_1: Some(1), ..Default::default() },
         crosslink: Some(zcash_primitives::bft::PROTOTYPE_PARAMETERS),
         ..Default::default()
     });
@@ -44,13 +43,13 @@ fn node_payout_cost() {
             map.insert(BondKey(key(1, b)), (bond, BondStatusInChain::Active));
         }
         let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
-        for h in 1..6 {
-            zebra_state::update_bonds_with_pos_issuance(&network, Height(h), 20_833_333, &mut map, &mut banks);
+        for _ in 0..5 {
+            zebra_state::update_bonds_with_pos_issuance(&network, 20_833_333, &mut map, &mut banks);
         }
         const BLOCKS: u32 = 20;
         let t = Instant::now();
-        for h in 6..6 + BLOCKS {
-            zebra_state::update_bonds_with_pos_issuance(&network, Height(h), 20_833_333, &mut map, &mut banks);
+        for _ in 0..BLOCKS {
+            zebra_state::update_bonds_with_pos_issuance(&network, 20_833_333, &mut map, &mut banks);
         }
         println!("| {bonds} | {finalizers} | {:.0} |", t.elapsed().as_secs_f64() * 1e6 / BLOCKS as f64);
     }

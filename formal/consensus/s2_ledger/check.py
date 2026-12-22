@@ -16,16 +16,15 @@ from traces.actions import ledger_rows, nonzero
 from traces.ledger import Ledger
 from traces.rewards import arithmetic, reward_row, wide
 
-BOUNDARY = "withdrawal_waits_for_finality_from_featurenet_upgrade_4"
-LEGACY = "withdrawal_needs_no_finality_before_featurenet_upgrade_4"
+BOUNDARY = "withdrawal_waits_for_finality"
 FORK = "withdrawal_uses_its_own_parent"
 BRANCH = "staking_actions_follow_their_branch"
 TERMINAL = "reject_action_on_a_bond_after_it_unbonds_or_withdraws_in_the_block"
 BURN = "staking_burns_precede_actions"
 TIES = "reward_remainders_follow_opposite_key_orders"
-UPGRADE = "payout_changes_rule_at_featurenet_upgrade_1"
+SPLIT = "payout_splits_the_issuance_over_the_roster"
 BOOTSTRAP = "voting_roster_frozen_while_pow_advances"
-SCENES = (BRANCH, TERMINAL, FORK, BURN, BOUNDARY, BOUNDARY + "_control", LEGACY, TIES, UPGRADE, BOOTSTRAP)
+SCENES = (BRANCH, TERMINAL, FORK, BURN, BOUNDARY, BOUNDARY + "_control", TIES, SPLIT, BOOTSTRAP)
 
 
 @cache
@@ -74,21 +73,18 @@ def withdrawals():
     if [x["candidate"] for x in rows] != [[], [u], [u + 1]]:
         raise ValueError("missing null, equality or strict boundary observation")
     early, = capture(BOUNDARY + "_control").withdrawals()
-    old, = capture(LEGACY).withdrawals()
-    if old["active"] or not all(r["active"] for r in [*rows, early]):
-        raise ValueError("expected observations on both sides of FeaturenetUpgrade4")
     ledger = capture(FORK)
     side, other = ledger.withdrawals()
     a, b = [a for block in ledger.blocks.values() for a in block.actions if a.kind == "Withdraw"]
     accepted = ledger.commits[a.block]
     last = list(ledger.commits.values())[-1]
-    if (a.tx != b.tx or not side["active"] or not other["active"]
+    if (a.tx != b.tx
             or ledger.blocks[b.block].pointer != ledger.blocks[a.parent].pointer
             or a.block in accepted["best"] or accepted["fin"] != "-"
             or b.parent != accepted["best"][-1] or a.block not in last["best"]
             or last["fin"] != side["cited"] or other["cited"] != "-"):
         raise ValueError("expected the same withdrawal on opposite sides of a reorg")
-    replay("Withdrawal", [*rows, early, old, side, other], "WD5 and pre-activation control")
+    replay("Withdrawal", [*rows, early, side, other], "WD5")
     for label, fault in (
         ("Null parent", dict(stalled, accepted=True)),
         ("Allow equality", dict(equal, accepted=True)),
@@ -178,7 +174,7 @@ def rewards():
             or early.blocks[k] != fork.blocks[k] or early.commits[k]["best"] == fork.commits[k]["best"]):
         raise ValueError("expected identical ledger results with different best and fin")
     rows = [row for name in SCENES for row in reward_rows(capture(name))]
-    replay("Rewards", rows, f"Every committed block ({sum(r['split'] for r in rows)} split payouts)")
+    replay("Rewards", rows, f"Every committed block ({len(rows)} payouts)")
 
     def fault(label, row):
         replay("Rewards", [row], label, fault=True)
@@ -204,10 +200,10 @@ def rewards():
     dropped = deepcopy(tie)
     dropped["distribution"]["base"][0] = wide(0)
     fault("Wrong quotient", dropped)
-    upgrade = reward_rows(capture(UPGRADE))[-1]
-    if len(upgrade["banks"]) <= upgrade["cap"] or not upgrade["split"]:
-        raise ValueError("no post-upgrade cutoff witness")
-    fault("Missing lockbox pool balance", dict(upgrade, after=[*upgrade["after"][:2], wide(0)]))
+    crowded = reward_rows(capture(SPLIT))[-1]
+    if len(crowded["banks"]) <= crowded["cap"]:
+        raise ValueError("no finalizer below the roster cutoff")
+    fault("Missing lockbox pool balance", dict(crowded, after=[*crowded["after"][:2], wide(0)]))
 
 
 def models():

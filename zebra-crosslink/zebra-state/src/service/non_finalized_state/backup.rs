@@ -261,13 +261,12 @@ impl NonFinalizedBlockBackup {
         let deferred_pool_balance_change_bytes =
             self.deferred_pool_balance_change.as_bytes().to_vec();
 
-        // The existing 0/1 prefix stays byte-identical for older and null citations.
-        // Bit 1 adds a bitmap plus the digest of the exact pointer including signer keys.
+        // Bit 1, set for a block with a citation, adds a bitmap plus the digest of the exact pointer including signer keys.
         let mut bytes = deferred_pool_balance_change_bytes;
         bytes.push(u8::from(self.pos_payout) | (u8::from(self.leaf.is_some()) << 1));
         if let Some(leaf) = &self.leaf {
             bytes.extend_from_slice(&leaf.bitmap());
-            bytes.extend_from_slice(&block::fat_pointer_commitment(&self.block.fat_pointer_to_tfc));
+            bytes.extend_from_slice(&block::fat_pointer_digest(&self.block.fat_pointer_to_tfc));
         }
         bytes.extend_from_slice(&block_bytes);
         bytes
@@ -303,7 +302,7 @@ impl NonFinalizedBlockBackup {
             None
         } else {
             let pointer = &block.fat_pointer_to_tfc;
-            if witness[32..] != block::fat_pointer_commitment(pointer) {
+            if witness[32..] != block::fat_pointer_digest(pointer) {
                 return Err(invalid());
             }
             let bitmap = witness[..32].try_into().map_err(|_| invalid())?;

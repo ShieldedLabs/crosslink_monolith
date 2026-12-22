@@ -122,7 +122,6 @@ fn host(config: &RuntimeConfig) -> HostCallbacks {
         certificate: zcash_primitives::bft::FatPointerToTFC::null(),
         next_roster: config.initial_roster.clone(),
         next_vote_namespace: zcash_primitives::bft::VoteNamespace(config.vote_namespace),
-        next_strict_quorum: true,
     };
     HostCallbacks {
         propose: ClosureToProposeNewBlock(Arc::new(|| Box::pin(pending()))),
@@ -149,7 +148,7 @@ fn seed_unanswered_proposal(config: &RuntimeConfig, disk: Disk) {
     engine.init(&c, 1, 0, &mut Quiet).unwrap();
     let body = BlockValue(
         BftBlock {
-            version: 1,
+            version: 0,
             height: zcash_primitives::bft::BftHeight(1),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             fat_pointer_history_root: [0; 32],

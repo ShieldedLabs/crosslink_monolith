@@ -95,31 +95,19 @@ fn adjusted_mempool_misbehavior_score(
     verification_height: Height,
     network: &Network,
 ) -> u32 {
+    let (old, new) = (NetworkUpgrade::Nu6_2, NetworkUpgrade::Nu6_3);
     let is_grace_mismatch = matches!(error, TransactionError::WrongConsensusBranchId)
-        && [
-            (NetworkUpgrade::Nu6_2, NetworkUpgrade::Nu6_3),
-            (NetworkUpgrade::Nu6_3, NetworkUpgrade::FeaturenetUpgrade1),
-            (NetworkUpgrade::FeaturenetUpgrade1, NetworkUpgrade::FeaturenetUpgrade2),
-            (NetworkUpgrade::FeaturenetUpgrade2, NetworkUpgrade::FeaturenetUpgrade3),
-            (NetworkUpgrade::FeaturenetUpgrade3, NetworkUpgrade::FeaturenetUpgrade4),
-            (NetworkUpgrade::FeaturenetUpgrade4, NetworkUpgrade::FeaturenetUpgrade5),
-            (NetworkUpgrade::FeaturenetUpgrade5, NetworkUpgrade::FeaturenetUpgrade6),
-        ]
-        .into_iter()
-        .any(|(old, new)| {
-            new.activation_height(network)
-                .is_some_and(|activation_height| {
-                    let expected_upgrade = NetworkUpgrade::current(network, verification_height);
-                    let height_offset = verification_height - activation_height;
+        && new.activation_height(network).is_some_and(|activation_height| {
+            let expected_upgrade = NetworkUpgrade::current(network, verification_height);
+            let height_offset = verification_height - activation_height;
 
-                    if transaction_upgrade == Some(old) && expected_upgrade == new {
-                        (0..BRANCH_ID_GRACE_PERIOD).contains(&height_offset)
-                    } else if transaction_upgrade == Some(new) && expected_upgrade == old {
-                        (-BRANCH_ID_GRACE_PERIOD..0).contains(&height_offset)
-                    } else {
-                        false
-                    }
-                })
+            if transaction_upgrade == Some(old) && expected_upgrade == new {
+                (0..BRANCH_ID_GRACE_PERIOD).contains(&height_offset)
+            } else if transaction_upgrade == Some(new) && expected_upgrade == old {
+                (-BRANCH_ID_GRACE_PERIOD..0).contains(&height_offset)
+            } else {
+                false
+            }
         });
 
     if is_grace_mismatch {

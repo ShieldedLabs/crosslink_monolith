@@ -297,9 +297,8 @@ pub trait Rpc {
     ///
     /// - `finalizer`: (string, required) The finalizer's `zfinv1` address, as a roster member's
     ///   `finalizer_address` or `wallet_staking_positions`' `finalizer_addresses` show it. The
-    ///   address must verify as consensus checks a stake target at the node's tip height: its
-    ///   signature must match its key, and from FeaturenetUpgrade3 its key must not be one anyone
-    ///   can sign for. An address that does not decode or verify is an invalid parameter.
+    ///   address must verify as consensus checks a stake target: its signature must match its
+    ///   key, and its key must not be one anyone can sign for. An address that does not decode or verify is an invalid parameter.
     ///
     ///   Deprecated, to be removed: the finalizer's 32-byte public key as 64 hex characters,
     ///   byte-reversed as every RPC prints a key (a roster member's `pub_key`, or a key
@@ -1547,10 +1546,10 @@ where
     }
 
     /// Reads an RPC parameter that names a finalizer: its `zfinv1` address, or (deprecated) its
-    /// public key in byte-reversed hex. An address must verify as consensus checks a stake target
-    /// at the tip height (height 0 before there is a tip): its signature matches its key, and from
-    /// FeaturenetUpgrade3 its key is not small order. Anything else is an invalid parameter.
-    fn parse_finalizer_param(&self, finalizer: &str, param: &str) -> Result<PubKeyID> {
+    /// public key in byte-reversed hex. An address must verify as consensus checks a stake target:
+    /// its signature matches its key, and its key is not small order. Anything else is an invalid
+    /// parameter.
+    fn parse_finalizer_param(finalizer: &str, param: &str) -> Result<PubKeyID> {
         if !finalizer.starts_with("zfin") {
             return parse_reversed_hex_key(finalizer, param);
         }
@@ -1561,14 +1560,7 @@ where
         })?;
         if !address.verify() {
             return Err(invalid(format!(
-                "finalizer address for {param} does not verify: its signature is not its key's"
-            )));
-        }
-        // Checked as consensus checks a staking target: at the next block's height.
-        let next_height = self.latest_chain_tip.best_tip_height().map_or(0, |height| height.0.saturating_add(1));
-        if !address.verify_at(&self.network, next_height) {
-            return Err(invalid(format!(
-                "finalizer address for {param} is refused at height {next_height}: its key is one anyone can sign for"
+                "finalizer address for {param} does not verify: its signature is not its key's, or its key is one anyone can sign for"
             )));
         }
         Ok(address.pub_key)
@@ -1868,7 +1860,7 @@ where
     }
 
     async fn get_finalizer_reward_balance(&self, finalizer: String) -> Result<u64> {
-        let finalizer = self.parse_finalizer_param(&finalizer, "finalizer")?;
+        let finalizer = Self::parse_finalizer_param(&finalizer, "finalizer")?;
 
         let response = self
             .read_state
@@ -3598,7 +3590,9 @@ where
                         ))))
                         .await.map_misc_error()?
                     {
-                        ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (pointer, history_root),
+                        ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (
+                            pointer, history_root.ok_or_misc_error("template citation has no history root")?,
+                        ),
                         _ => unreachable!("unmatched template citation response"),
                     };
 
@@ -3644,7 +3638,7 @@ where
                         submit_old,
                         fat_pointer,
                         history_root,
-                    ).map_misc_error()?
+                    )
                     .into())
                 }
 
@@ -3689,7 +3683,9 @@ where
             ))))
             .await.map_misc_error()?
         {
-            ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (pointer, history_root),
+            ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (
+                pointer, history_root.ok_or_misc_error("template citation has no history root")?,
+            ),
             _ => unreachable!("unmatched template citation response"),
         };
 
@@ -3773,7 +3769,7 @@ where
             submit_old,
             fat_pointer,
             history_root,
-        ).map_misc_error()?
+        )
         .into())
     }
 

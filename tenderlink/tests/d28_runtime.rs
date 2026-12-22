@@ -146,7 +146,7 @@ fn core_config(config: &RuntimeConfig) -> Config {
 fn value(height: u32) -> BlockValue {
     BlockValue(
         BftBlock {
-            version: 1,
+            version: 0,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             fat_pointer_history_root: [0; 32],
@@ -164,7 +164,6 @@ fn host(roster: Vec<SortedRosterMember>, pushed: Arc<AtomicUsize>) -> HostCallba
         certificate: zcash_primitives::bft::FatPointerToTFC::null(),
         next_roster: roster,
         next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-        next_strict_quorum: true,
     };
     HostCallbacks {
         propose: ClosureToProposeNewBlock(Arc::new(|| Box::pin(async { Some(value(1)) }))),
@@ -306,7 +305,6 @@ fn durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up() {
                 certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                 next_roster: roster(1),
                 next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-                next_strict_quorum: true,
             })
         }));
         callbacks.propose = ClosureToProposeNewBlock(Arc::new(|| Box::pin(pending())));
@@ -851,7 +849,6 @@ fn unrepresentable_chain_height_is_refused_without_signing() {
                         certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                         next_roster: roster(1),
                         next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-                        next_strict_quorum: true,
                     })
                 }));
             }
@@ -923,7 +920,6 @@ fn completed_acquisition_rechecks_host_tip_before_any_old_height_proposal_or_vot
                     certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster(1),
                     next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-                    next_strict_quorum: true,
                 })
             }));
             let height = host_height.clone();
@@ -984,7 +980,6 @@ fn completed_decision_is_published_before_host_acknowledgment_retires_height() {
                     certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster(1),
                     next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-                    next_strict_quorum: true,
                 }
             })
         }));
@@ -1028,7 +1023,6 @@ fn passive_fullnode_follows_host_and_resumes_after_roster_readdition() {
             certificate: zcash_primitives::bft::FatPointerToTFC::null(),
             next_roster: passive_roster.clone(),
             next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-            next_strict_quorum: true,
         }));
         let seen_height = Arc::new(AtomicU64::new(0));
         let proposed = Arc::new(AtomicUsize::new(0));

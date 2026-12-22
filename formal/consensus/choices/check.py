@@ -34,7 +34,7 @@ NODE = {
     "bft_nil_quorum_preserves_the_previous_proposal": {2, 4, 8},
     "bft_quorum_for_a_replacement_proposal": {3, 7},
     "bft_node_given_another_value_decides_what_the_rest_precommitted": {12},
-    "live_bft_quorum_is_strict_across_featurenet_upgrade_2": {12},
+    "live_bft_quorum_is_strict": {12},
 }
 
 

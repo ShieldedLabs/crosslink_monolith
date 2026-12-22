@@ -1291,8 +1291,7 @@ pub const HARNESS_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParameter
     bootstrap: BftBootstrap::Supplied,
     // Sigma is pinned here rather than inherited from `PROTOTYPE_PARAMETERS`. The
     // scenes in the test suite are hand-built at specific heights: a TFC carries exactly
-    // sigma headers, and, before FeaturenetUpgrade5, the PoW block that cites it has to sit at
-    // least sigma + 1 above the block that certificate finalizes. Inheriting sigma would
+    // sigma headers. Inheriting sigma would
     // silently invalidate every one of those scenes the moment the network parameter moved,
     // which is not what changing a network parameter should mean. The rules under test do not
     // depend on sigma's value; the live network's value is exercised on a testnet, not here.
@@ -1981,7 +1980,9 @@ pub(crate) async fn handle_instr(
                     let value = if flags & TF_BFT_ON_NODE_TIP != 0 {
                         match TFC::zcash_deserialize(&value[..]) {
                             Ok(mut block) => {
-                                block.previous_block_fat_ptr = zebra_state::new_network::bft::bft_chain().read().unwrap().fat_pointer_to_tip();
+                                let chain = zebra_state::new_network::bft::bft_chain().read().unwrap();
+                                block.previous_block_fat_ptr = chain.fat_pointer_to_tip();
+                                block.fat_pointer_history_root = chain.next_history(&block.previous_block_fat_ptr).expect("the tip's own certificate extends its history").root();
                                 block.zcash_serialize_to_vec().expect("a TFC serializes")
                             }
                             Err(_) => value,

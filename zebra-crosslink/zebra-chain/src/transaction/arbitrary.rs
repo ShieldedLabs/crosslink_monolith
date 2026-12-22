@@ -909,11 +909,6 @@ impl Arbitrary for Transaction {
 
             // V6 transactions are only valid from NU6.3; v4 and v5 remain valid alongside them.
             NetworkUpgrade::Nu6_3
-            | NetworkUpgrade::FeaturenetUpgrade1
-            | NetworkUpgrade::FeaturenetUpgrade2
-            | NetworkUpgrade::FeaturenetUpgrade3
-            | NetworkUpgrade::FeaturenetUpgrade4
-            | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6
             | NetworkUpgrade::Nu7 => prop_oneof![
                 Self::v4_strategy(ledger_state.clone()),
                 Self::v5_strategy(ledger_state.clone()),

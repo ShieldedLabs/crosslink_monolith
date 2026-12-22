@@ -9,8 +9,7 @@ use zebra_chain::{
     block::{
         self,
         merkle::{self, AuthDataRoot, AUTH_DIGEST_PLACEHOLDER},
-        ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, FatPointerToTFC,
-        Height,
+        ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, Height,
     },
     parameters::{Network, NetworkUpgrade},
     transaction::VerifiedUnminedTx,
@@ -45,8 +44,7 @@ pub struct DefaultRoots {
     pub(crate) auth_data_root: AuthDataRoot,
 
     /// The block commitment for the new block's header.
-    /// This hash covers `chain_history_root`, `auth_data_root`, `fat_pointer_digest` and
-    /// `fat_pointer_commitment`.
+    /// This hash covers `chain_history_root`, `auth_data_root` and `fat_pointer_digest`.
     ///
     /// `merkle_root` has its own field in the block header.
     #[serde(rename = "blockcommitmentshash")]
@@ -54,26 +52,18 @@ pub struct DefaultRoots {
     #[getter(copy)]
     pub(crate) block_commitments_hash: ChainHistoryBlockTxAuthCommitmentHash,
 
-    /// The value in ZIP 244's terminator slot, in display order: the fat pointer's digest from
-    /// `FeaturenetUpgrade2` until `FeaturenetUpgrade5`, then zero until the history upgrade, then the
-    /// Crosslink extension digest. Pools recomputing the
-    /// commitment need it.
+    /// The Crosslink extension digest, in display order. It stands where ZIP 244 has its zero
+    /// terminator, so pools recomputing the commitment need it.
     #[serde(rename = "fatpointerdigest")]
     #[serde(with = "hex")]
     #[getter(copy)]
     pub(crate) fat_pointer_digest: [u8; 32],
 
-    /// The fat pointer's half of the commitment, in display order, from `FeaturenetUpgrade5` for
-    /// a non-null pointer only. The commitment is then
-    /// `H(H(chainhistoryroot ‖ authdataroot ‖ fatpointerdigest) ‖ fatpointercommitment)`.
-    #[serde(rename = "fatpointercommitment", default, skip_serializing_if = "Option::is_none")]
-    #[new(default)]
-    pub(crate) fat_pointer_commitment: Option<String>,
-
     /// The branch-local root including the proposed citation, in display order.
-    #[serde(rename = "fatpointerhistoryroot", default, skip_serializing_if = "Option::is_none")]
-    #[new(default)]
-    pub(crate) fat_pointer_history_root: Option<String>,
+    #[serde(rename = "fatpointerhistoryroot")]
+    #[serde(with = "hex")]
+    #[getter(copy)]
+    pub(crate) fat_pointer_history_root: [u8; 32],
 }
 
 impl DefaultRoots {
@@ -84,9 +74,8 @@ impl DefaultRoots {
         coinbase: &TransactionTemplate<NegativeOrZero>,
         chain_history_root: Option<ChainHistoryMmrRootHash>,
         mempool_txs: &[VerifiedUnminedTx],
-        fat_pointer: &FatPointerToTFC,
-        history_root: Option<[u8; 32]>,
-    ) -> Result<Self, block::CommitmentError> {
+        history_root: [u8; 32],
+    ) -> Self {
         let chain_history_root = chain_history_root
             .or_else(|| {
                 (NetworkUpgrade::Heartwood.activation_height(net) == Some(height))
@@ -107,16 +96,13 @@ impl DefaultRoots {
             }))
             .collect();
 
-        let uses_bft_info = block::uses_bft_info_commitment(net, height, fat_pointer);
-        let fat_pointer_digest = if let Some(root) = history_root {
-            block::fat_pointer_history::crosslink(&root)
-        } else if uses_bft_info {
-            [0; 32]
-        } else {
-            block::fat_pointer_digest_at(net, height, fat_pointer)
+        let fat_pointer_digest = block::fat_pointer_history::crosslink(&history_root);
+        let display_order = |mut digest: [u8; 32]| {
+            digest.reverse();
+            digest
         };
 
-        Ok(Self {
+        Self {
             merkle_root: iter::once(coinbase.hash)
                 .chain(mempool_txs.iter().map(|tx| tx.transaction.id.mined_id()))
                 .collect(),
@@ -136,29 +122,14 @@ impl DefaultRoots {
             {
                 block::CHAIN_HISTORY_ACTIVATION_RESERVED.into()
             } else {
-                block::block_commitments_at(
-                    net,
-                    height,
+                ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                     &chain_history_root,
                     &auth_data_root,
-                    fat_pointer,
-                    history_root,
-                )?
+                    &fat_pointer_digest,
+                )
             },
-            fat_pointer_digest: {
-                let mut display_order = fat_pointer_digest;
-                display_order.reverse();
-                display_order
-            },
-            fat_pointer_commitment: uses_bft_info.then(|| {
-                let mut display_order = block::fat_pointer_commitment(fat_pointer);
-                display_order.reverse();
-                hex::encode(display_order)
-            }),
-            fat_pointer_history_root: history_root.map(|mut root| {
-                root.reverse();
-                hex::encode(root)
-            }),
-        })
+            fat_pointer_digest: display_order(fat_pointer_digest),
+            fat_pointer_history_root: display_order(history_root),
+        }
     }
 }

@@ -1102,6 +1102,7 @@ fn test_get_block_template_response() -> Result<(), Box<dyn std::error::Error>> 
         default_roots_auth_data_root.into(),
         default_roots_block_commitments_hash.into(),
         template.default_roots().fat_pointer_digest(),
+        template.default_roots().fat_pointer_history_root(),
     );
     let transactions = template
         .transactions()

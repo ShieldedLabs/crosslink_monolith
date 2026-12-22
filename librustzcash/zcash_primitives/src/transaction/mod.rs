@@ -24,7 +24,7 @@ use corez::io::{self, Read, Write};
 use ::transparent::bundle::{self as transparent, OutPoint, TxIn, TxOut};
 use zcash_encoding::{CompactSize, Vector};
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters},
+    consensus::{BlockHeight, BranchId},
     value::{BalanceError, ZatBalance, Zatoshis},
 };
 // `valid_in_branch` matches on every branch by bare name.
@@ -224,12 +224,7 @@ impl TxVersion {
             BranchId::Nu6 => TxVersion::V5,
             BranchId::Nu6_1 => TxVersion::V5,
             BranchId::Nu6_2 => TxVersion::V5,
-            BranchId::Nu6_3
-            | BranchId::FeaturenetUpgrade1
-            | BranchId::FeaturenetUpgrade2
-            | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4
-            | BranchId::FeaturenetUpgrade5 | BranchId::FeaturenetUpgrade6 => TxVersion::V6,
+            BranchId::Nu6_3 => TxVersion::V6,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => TxVersion::V6,
         }
@@ -246,30 +241,25 @@ impl TxVersion {
             TxVersion::VCrosslink => matches!(
                 consensus_branch_id,
                 Nu6_3
-                    | FeaturenetUpgrade1
-                    | FeaturenetUpgrade2
-                    | FeaturenetUpgrade3
-                    | FeaturenetUpgrade4
-                    | FeaturenetUpgrade5 | FeaturenetUpgrade6
             ),
             TxVersion::V4 => match consensus_branch_id {
                 Sprout | Overwinter => false,
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
-                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 => true,
+                Nu6_3 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 Nu7 => false, // ZIP 2003
             },
             TxVersion::V5 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
-                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 => true,
+                Nu6_3 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 Nu7 => true,
             },
             TxVersion::V6 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
                 | Nu6_1 | Nu6_2 => false,
-                Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 => true, // Ironwood / NU6.3
+                Nu6_3 => true, // Ironwood / NU6.3
                 #[cfg(zcash_unstable = "nu7")]
                 Nu7 => true, // ZIP 230 or ZIP 248, whichever is chosen for activation
             },
@@ -1410,9 +1400,9 @@ impl From<StakingActionKind> for u8 {
         match v {
             StakingActionKind::Null => 0,
             StakingActionKind::CreateNewDelegationBond => 1,
-            StakingActionKind::BeginDelegationUnbonding => 2,
-            StakingActionKind::WithdrawDelegationBond => 3,
-            StakingActionKind::RetargetDelegationBond => 4,
+            StakingActionKind::BeginDelegationUnbonding => 6,
+            StakingActionKind::WithdrawDelegationBond => 7,
+            StakingActionKind::RetargetDelegationBond => 8,
             StakingActionKind::ConvertFinalizerRewardToDelegationBond => 5,
         }
     }
@@ -1423,9 +1413,9 @@ impl TryFrom<u8> for StakingActionKind {
         match v {
             0 => Ok(StakingActionKind::Null),
             1 => Ok(StakingActionKind::CreateNewDelegationBond),
-            2 => Ok(StakingActionKind::BeginDelegationUnbonding),
-            3 => Ok(StakingActionKind::WithdrawDelegationBond),
-            4 => Ok(StakingActionKind::RetargetDelegationBond),
+            6 => Ok(StakingActionKind::BeginDelegationUnbonding),
+            7 => Ok(StakingActionKind::WithdrawDelegationBond),
+            8 => Ok(StakingActionKind::RetargetDelegationBond),
             5 => Ok(StakingActionKind::ConvertFinalizerRewardToDelegationBond),
             _ => Err(()),
         }
@@ -1580,9 +1570,9 @@ pub const STAKING_ACTION_DELAY: u32 = STAKING_DAY_WINDOW + 1;
 // prevents bond withdrawal until next finalization, and if the stated reason to slash
 // is that a BFT stall has occurred, then a much longer window is possible & warranted,
 // but it would require chasing BFT fat pointers. For now, this is the simple answer.
-// From FeaturenetUpgrade4, once a rule is selected, withdrawal also waits for finality (see
-// `bft::WITHDRAWAL_FINALITY`); every rule there only makes it later, so the
-// argument below still holds, and the window has not been lengthened to use it.
+// Withdrawal also waits for finality (see `bft::WITHDRAWAL_FINALITY`); every rule there only
+// makes it later, so the argument below still holds, and the window has not been lengthened
+// to use it.
 //
 // A slash activating at `A` burns every bond delegated to a slashed finalizer at the end
 // of any block in `[A - W, A)`, and burns it before block `A`'s staking actions. Config
@@ -1597,23 +1587,6 @@ pub const SLASH_ANALYSIS_WINDOW: u32 = 2 * STAKING_PERIOD - STAKING_DAY_WINDOW;
 /// Blake2b-256 personalization for the staking-action leaf of the transaction
 /// hash tree (also used by the txid/auth digests in `txid.rs`).
 pub const ZCASH_CROSSLINK_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxCrosslinkHash"; // ALT: "Stake"
-
-/// The wire tag of a [StakingAction::BeginDelegationUnbonding] that carries
-/// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
-pub const SPENDING_UNBOND_TAG: u8 = 6;
-/// The wire tag of a [StakingAction::WithdrawDelegationBond] that carries
-/// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
-pub const SPENDING_WITHDRAW_TAG: u8 = 7;
-/// The wire tag of a [StakingAction::RetargetDelegationBond] that carries
-/// [StakingAction::spends]. Its body is the old one followed by the 32-byte spent bond txid.
-pub const SPENDING_RETARGET_TAG: u8 = 8;
-
-fn write_spends<W: Write>(mut writer: W, spends: &Option<TxId>) -> io::Result<()> {
-    match spends {
-        Some(spends) => writer.write_all(spends.as_ref()),
-        None => Ok(()),
-    }
-}
 
 /// [StakingAction]'s JSON carries each 64-byte signature as a plain byte array, as it did before
 /// the signatures were typed.
@@ -1656,8 +1629,8 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
-        spends: Option<TxId>,
+        #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
+        spends: TxId,
     },
     WithdrawDelegationBond {
         amount_zats: u64,
@@ -1665,8 +1638,8 @@ pub enum StakingAction {
         #[serde(serialize_with = "staking_action_json::array64")]
         signature: BondSignature,
         /// See [StakingAction::spends].
-        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
-        spends: Option<TxId>,
+        #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
+        spends: TxId,
     },
     // Retarget names both endpoints, and consensus validates `from_finalizer`
     // against the bond's current target. With both ends in the transaction, the
@@ -1679,8 +1652,8 @@ pub enum StakingAction {
         from_finalizer: FinalizerAddress,
         to_finalizer: FinalizerAddress,
         /// See [StakingAction::spends].
-        #[serde(with = "crate::bft::serde_as::opt_txid_reversed_hex")]
-        spends: Option<TxId>,
+        #[serde(with = "crate::bft::serde_as::txid_reversed_hex")]
+        spends: TxId,
     },
     // Moves `amount_zats` out of `this_finalizer`'s reward bank into a brand new
     // bond keyed by `unique_pubkey` and targeting `this_finalizer`. Two parties
@@ -1763,16 +1736,13 @@ impl StakingAction {
         }
     }
 
-    /// Whether this action's amount is allowed in a block at `height`.
+    /// Whether this action's amount is allowed.
     ///
-    /// From [`NetworkUpgrade::FeaturenetUpgrade1`] on, a new bond (CreateNewDelegationBond) must carry a
-    /// power of 10 zats. Every other action is exempt: a conversion of a finalizer's reward
-    /// bank takes whatever the bank holds, and a withdrawal must equal the bond's balance,
-    /// which rewards have grown past the amount it was created with.
-    pub fn amount_is_valid_at<P: Parameters>(&self, params: &P, height: u32) -> bool {
-        if !params.is_nu_active(NetworkUpgrade::FeaturenetUpgrade1, BlockHeight::from_u32(height)) {
-            return true;
-        }
+    /// A new bond (CreateNewDelegationBond) must carry a power of 10 zats. Every other action is
+    /// exempt: a conversion of a finalizer's reward bank takes whatever the bank holds, and a
+    /// withdrawal must equal the bond's balance, which rewards have grown past the amount it was
+    /// created with.
+    pub fn amount_is_valid(&self) -> bool {
         match self {
             StakingAction::CreateNewDelegationBond { amount_zats, .. } => is_power_of_10(*amount_zats),
             _ => true,
@@ -1859,43 +1829,28 @@ impl StakingAction {
 
     /// The bond txid this action spends, for an action on an existing bond.
     ///
-    /// From [`NetworkUpgrade::FeaturenetUpgrade3`] a bond is a single unspent output: an
-    /// unbond, withdraw or retarget must name the bond's txid, and its own txid becomes the
-    /// bond's. The bond's txid is that of the last action that spent the bond, or of the
-    /// transaction that created it when no action has. Each bond txid can be spent once, so an
-    /// action can never be mined twice, as a Zcash spend can't. Before the upgrade the field
-    /// must be absent, and the action is carried under its old wire tag.
+    /// A bond is a single unspent output: an unbond, withdraw or retarget must name the bond's
+    /// txid, and its own txid becomes the bond's. The bond's txid is that of the last action that
+    /// spent the bond, or of the transaction that created it when no action has. Each bond txid
+    /// can be spent once, so an action can never be mined twice, as a Zcash spend can't.
     pub fn spends(&self) -> Option<TxId> {
         match self {
             StakingAction::BeginDelegationUnbonding { spends, .. }
             | StakingAction::WithdrawDelegationBond { spends, .. }
-            | StakingAction::RetargetDelegationBond { spends, .. } => *spends,
+            | StakingAction::RetargetDelegationBond { spends, .. } => Some(*spends),
             StakingAction::CreateNewDelegationBond { .. }
             | StakingAction::ConvertFinalizerRewardToDelegationBond { .. } => None,
         }
     }
 
-    /// Whether this action operates on an existing bond, and so must spend its txid from
-    /// [`NetworkUpgrade::FeaturenetUpgrade3`]. Create and Convert mint the bond instead.
+    /// Whether this action operates on an existing bond. Create and Convert mint the bond instead.
     pub fn acts_on_existing_bond(&self) -> bool {
-        matches!(
-            self,
-            StakingAction::BeginDelegationUnbonding { .. }
-                | StakingAction::WithdrawDelegationBond { .. }
-                | StakingAction::RetargetDelegationBond { .. }
-        )
+        self.spends().is_some()
     }
 
-    /// The wire tag: the kind's tag, or the spending form's tag when the action carries
-    /// [StakingAction::spends].
+    /// The wire tag: the kind's.
     pub fn wire_tag(&self) -> u8 {
-        match (self.kind(), self.spends()) {
-            (kind, None) => u8::from(kind),
-            (StakingActionKind::BeginDelegationUnbonding, Some(_)) => SPENDING_UNBOND_TAG,
-            (StakingActionKind::WithdrawDelegationBond, Some(_)) => SPENDING_WITHDRAW_TAG,
-            (StakingActionKind::RetargetDelegationBond, Some(_)) => SPENDING_RETARGET_TAG,
-            (kind, Some(_)) => unreachable!("{kind:?} carries no spent version"),
-        }
+        u8::from(self.kind())
     }
 
     /// Retarget's claimed current target. Consensus validates it two ways: the
@@ -1923,20 +1878,20 @@ impl StakingAction {
             StakingAction::BeginDelegationUnbonding { unique_pubkey, signature, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
                 writer.write_all(&signature.0)?;
-                write_spends(&mut writer, spends)
+                writer.write_all(spends.as_ref())
             }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
                 writer.write_all(&signature.0)?;
                 writer.write_u64_le(*amount_zats)?;
-                write_spends(&mut writer, spends)
+                writer.write_all(spends.as_ref())
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 writer.write_all(&unique_pubkey.0)?;
                 writer.write_all(&signature.0)?;
                 from_finalizer.write(&mut writer)?;
                 to_finalizer.write(&mut writer)?;
-                write_spends(&mut writer, spends)
+                writer.write_all(spends.as_ref())
             }
             StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
                 writer.write_all(&unique_pubkey.0)?;
@@ -1969,27 +1924,13 @@ impl StakingAction {
             return Ok(None);
         }
 
-        let (kind, is_spending) = match tag {
-            SPENDING_UNBOND_TAG => (StakingActionKind::BeginDelegationUnbonding, true),
-            SPENDING_WITHDRAW_TAG => (StakingActionKind::WithdrawDelegationBond, true),
-            SPENDING_RETARGET_TAG => (StakingActionKind::RetargetDelegationBond, true),
-            _ => match StakingActionKind::try_from(tag) {
-                Ok(kind) => (kind, false),
-                Err(()) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("unexpected staking action tag: {tag}"),
-                    ))
-                }
-            },
-        };
-        let read_spends = |reader: &mut R| -> io::Result<Option<TxId>> {
-            if !is_spending {
-                return Ok(None);
-            }
+        let kind = StakingActionKind::try_from(tag).map_err(|()| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("unexpected staking action tag: {tag}"))
+        })?;
+        let read_spends = |reader: &mut R| -> io::Result<TxId> {
             let mut spends = [0u8; 32];
             reader.read_exact(&mut spends)?;
-            Ok(Some(TxId::from_bytes(spends)))
+            Ok(TxId::from_bytes(spends))
         };
 
         let mut b32_0 = [0u8; 32];
@@ -2081,14 +2022,14 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("kind", &"BeginDelegationUnbonding");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
                 fmter.field("signature", &Shown(signature));
-                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
+                fmter.field("spends", &Shown(spends));
             }
             StakingAction::WithdrawDelegationBond { amount_zats, unique_pubkey, signature, spends } => {
                 fmter.field("kind", &"WithdrawDelegationBond");
                 fmter.field("unique_public_key", &Shown(unique_pubkey));
                 fmter.field("signature", &Shown(signature));
                 fmter.field("amount_zats", amount_zats);
-                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
+                fmter.field("spends", &Shown(spends));
             }
             StakingAction::RetargetDelegationBond { unique_pubkey, signature, from_finalizer, to_finalizer, spends } => {
                 fmter.field("kind", &"RetargetDelegationBond");
@@ -2096,7 +2037,7 @@ impl std::fmt::Display for StakingAction {
                 fmter.field("signature", &Shown(signature));
                 fmter.field("from_finalizer", &from_finalizer.encode());
                 fmter.field("to_finalizer", &to_finalizer.encode());
-                if let Some(spends) = spends { fmter.field("spends", &Shown(spends)); }
+                fmter.field("spends", &Shown(spends));
             }
             StakingAction::ConvertFinalizerRewardToDelegationBond { unique_pubkey, signature, bond_salt, this_finalizer, amount_zats, finalizer_signature } => {
                 fmter.field("kind", &"ConvertFinalizerRewardToDelegationBond");
@@ -2158,12 +2099,7 @@ pub mod testing {
             BranchId::Nu6 => Just(TxVersion::V5).boxed(),
             BranchId::Nu6_1 => Just(TxVersion::V5).boxed(),
             BranchId::Nu6_2 => Just(TxVersion::V5).boxed(),
-            BranchId::Nu6_3
-            | BranchId::FeaturenetUpgrade1
-            | BranchId::FeaturenetUpgrade2
-            | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4
-            | BranchId::FeaturenetUpgrade5 | BranchId::FeaturenetUpgrade6 => Just(TxVersion::V6).boxed(),
+            BranchId::Nu6_3 => Just(TxVersion::V6).boxed(),
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
             #[cfg(zcash_unstable = "zfuture")]

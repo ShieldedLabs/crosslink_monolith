@@ -116,6 +116,9 @@ pub(crate) struct FuzzGen {
     pub model_tip: (u32, BlockHash),
 }
 
+/// A transparent output and what the chain holds for it.
+type FuzzCoin = (zebra_chain::transparent::OutPoint, zebra_chain::transparent::Utxo);
+
 /// A spend the node took into its mempool.
 #[derive(Clone)]
 pub(crate) struct FuzzPending {
@@ -145,7 +148,7 @@ pub(crate) enum FuzzBondState {
 /// (height and block hash on `main`), and the index of the `fuzz_finalizer` it targets, which
 /// its last retarget, if any, set at `target_at`. A retarget does not move `at`, since the
 /// staking action delay counts from the bond's creation and its unbonding only. `bond_txid` is
-/// the bond txid its next action spends under FeaturenetUpgrade3: the txid of the create or
+/// the bond txid its next action spends: the txid of the create or
 /// of the last action that spent it, which also moved `at` or `target_at`.
 #[derive(Clone)]
 pub(crate) struct FuzzBond {
@@ -752,42 +755,11 @@ fn move_double_spend(g: &mut FuzzGen, c: &mut Choices) {
 /// The node restarts, by exiting or by aborting as a crash does, and comes back on its state with
 /// the same chain and an empty mempool. Sometimes it loses its newest blocks first, as a backup that
 /// had not caught up would, and is given them again.
-fn move_restart(g: &mut FuzzGen, c: &mut Choices, may_schedule_upgrade: bool) {
+fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
     let abort = c.below(2) == 0;
     // No deeper than a fork, so far above every finalized block, which no restart loses.
     let lost = if c.unusual(96) { 1 + c.below((g.height() as usize).min(FORK_DEPTH_MAX)) } else { 0 };
-    // Half of the restarts of an input that scheduled no upgrade come back on a release that
-    // schedules FeaturenetUpgrade2 a little above the tip, which the node must switch to at that
-    // height. The blocks and transactions built from here on are built for it.
-    if lost == 0 && may_schedule_upgrade && c.below(2) == 0 {
-        use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
-        // Above any rival too, so no block the node holds is at a height the new schedule changes.
-        let activation = g.height().max(g.rival_height) + 1 + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32;
-        let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
-            featurenet_upgrade_2: Some(activation),
-            ..Default::default()
-        });
-        g.tf.push_instr_restart_with_config(abort, &node_config);
-        g.network = test_network(&g.params, &node_config);
-        // A history tree keeps the network it was made on and starts a new tree at an upgrade by
-        // that network, so the trees are made again on the new one, block by block.
-        let mut history = HistoryTree::default();
-        for gen in &mut g.main {
-            gen.network = g.network.clone();
-            gen.history_tree = history.clone();
-            history
-                .push(
-                    &g.network,
-                    gen.tip.clone(),
-                    zebra_chain::primitives::zcash_history::BlockCommitmentTreeRoots {
-                        sapling: &gen.sapling_root,
-                        orchard: &gen.orchard_root,
-                        ironwood: &gen.ironwood_root,
-                    },
-                )
-                .expect("the generated chain's history pushes again on the new network");
-        }
-    } else if lost == 0 {
+    if lost == 0 {
         g.tf.push_instr_restart(abort);
     } else {
         // usize to u32: lost is at most the height, a u32.
@@ -821,7 +793,7 @@ const RETARGET_EXPIRY_FROM: u32 = 1_000_000;
 
 /// A retarget of the bond `bond_seed` names, from `fuzz_finalizer(from)` to `fuzz_finalizer(to)`,
 /// spending `spends`, for the next block of `main`. Each call makes a distinct transaction.
-fn fuzz_retarget(g: &mut FuzzGen, bond_seed: &[u8], from: usize, to: usize, spends: Option<TxId>) -> Arc<Transaction> {
+fn fuzz_retarget(g: &mut FuzzGen, bond_seed: &[u8], from: usize, to: usize, spends: TxId) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
     g.txs_made += 1;
@@ -833,7 +805,7 @@ fn fuzz_retarget(g: &mut FuzzGen, bond_seed: &[u8], from: usize, to: usize, spen
 }
 
 /// Mines `tx`, a valid staking action on bond `bond_i`, in the next block of `main`, and records
-/// what it did: the bond is in `state` and targets `target` after it.
+/// what it did: the bond is in `state` and targets `target` after it. `coin` is what a create spends.
 fn mine_staking(
     g: &mut FuzzGen,
     c: &mut Choices,
@@ -842,6 +814,7 @@ fn mine_staking(
     state: FuzzBondState,
     target: usize,
     retarget: Option<(usize, usize)>,
+    coin: Option<FuzzCoin>,
 ) {
     let h = g.height() + 1;
     let known = mine(g, c, &[tx.clone()]);
@@ -855,50 +828,44 @@ fn mine_staking(
         bond.at = at;
     }
     bond.known = known;
-    let action = tx.staking_action().expect("a staking transaction");
-    if !action.acts_on_existing_bond() || action.spends().is_some() {
-        bond.bond_txid = TxId::from(tx.hash());
-    }
+    bond.bond_txid = TxId::from(tx.hash());
+    g.mined_spends.extend(coin.map(|coin| FuzzMinedSpend { coin, height: at.0, block: at.1 }));
     g.mined_staking.push(FuzzMinedStaking { tx, bond_i, height: at.0, block: at.1, retarget });
 }
 
-/// Whether the next block of `main` is under FeaturenetUpgrade3, where an action on a bond must
-/// spend the bond's txid.
-fn spends_bond_txids(g: &FuzzGen) -> bool {
-    NetworkUpgrade::FeaturenetUpgrade3
-        .activation_height(&g.network)
-        .is_some_and(|activation_height| BlockHeight(g.height() + 1) >= activation_height)
-}
-
-/// Whether the next block of `main` still allows the fuzzer's unfunded zero-zat create. From
-/// FeaturenetUpgrade1 a create must bond a power of 10 zats, and an upgrade left unscheduled
-/// activates with the next one, so scheduling FeaturenetUpgrade3 alone also activates it.
-fn zero_create_allowed(g: &FuzzGen) -> bool {
-    NetworkUpgrade::FeaturenetUpgrade1
-        .activation_height(&g.network)
-        .map_or(true, |activation_height| BlockHeight(g.height() + 1) < activation_height)
-}
-
 /// The bond txid an action on `bond` in the next block spends, and whether that is the one the
-/// node requires: mostly the bond's txid under FeaturenetUpgrade3 and none before it, and
-/// sometimes the wrong one, for the refusal: none, the bond's key, which is never a bond txid, a
-/// made-up bond txid, or the right one too early.
-fn fuzz_spends(g: &FuzzGen, c: &mut Choices, bond: &FuzzBond) -> (Option<TxId>, bool) {
-    let required = spends_bond_txids(g).then_some(bond.bond_txid);
+/// node requires: mostly the bond's txid, and sometimes the wrong one, for the refusal: the bond's
+/// key, which is never a bond txid, or a made-up bond txid.
+fn fuzz_spends(c: &mut Choices, bond: &FuzzBond) -> (TxId, bool) {
     if !c.unusual(32) {
-        return (required, true);
+        return (bond.bond_txid, true);
     }
-    let wrong = match (required, c.below(3)) {
-        (Some(_), 0) => None,
-        (Some(_), 1) => Some(TxId::from_bytes(bond.key.0)),
-        (None, 0) => Some(bond.bond_txid),
-        _ => Some(TxId::from_bytes([0xee; 32])),
+    let wrong = match c.below(2) {
+        0 => TxId::from_bytes(bond.key.0),
+        _ => TxId::from_bytes([0xee; 32]),
     };
-    (wrong, wrong == required)
+    (wrong, wrong == bond.bond_txid)
+}
+
+/// A create of the bond `bond_seed` names, to `fuzz_finalizer(target)`, for the next block of
+/// `main`, paid for by its oldest free coin, which there must be, and that coin. The amount is a power
+/// of 10 the coin covers, or with `wrong_amount` one zat more, which no power of 10 is.
+fn fuzz_create(g: &FuzzGen, c: &mut Choices, bond_seed: &[u8], target: usize, wrong_amount: bool) -> (Arc<Transaction>, FuzzCoin) {
+    // Above any fee the create pays.
+    const FEE_MAX: u64 = 100_000;
+    let coin = free_coins(g, false).swap_remove(0);
+    let value = u64::from(coin.1.output.value);
+    let covered = (1..=8).take_while(|&exponent| 10u64.pow(exponent) + FEE_MAX < value).count();
+    assert!(covered > 0, "a coinbase output of {value} zats covers no bond");
+    // usize to u32: at most 8.
+    let amount = 10u64.pow(1 + c.below(covered) as u32) + u64::from(wrong_amount);
+    let input = (coin.0, coin.1.output.clone());
+    let tx = staking_tx_create_bond_funded(g.tip().next_upgrade(), bond_seed, fuzz_finalizer(target), amount, &g.key, input);
+    (tx, coin)
 }
 
 /// An unbond of the bond `bond_seed` names, spending `spends`.
-fn fuzz_unbond(g: &FuzzGen, bond_seed: &[u8], spends: Option<TxId>) -> Arc<Transaction> {
+fn fuzz_unbond(g: &FuzzGen, bond_seed: &[u8], spends: TxId) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
     signed_staking_tx(g.tip().next_upgrade(), bond_seed, 0, |unique_pubkey, signature| {
@@ -907,7 +874,7 @@ fn fuzz_unbond(g: &FuzzGen, bond_seed: &[u8], spends: Option<TxId>) -> Arc<Trans
 }
 
 /// A withdrawal of `amount_zats` from the bond `bond_seed` names, spending `spends`.
-fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: Option<TxId>) -> Arc<Transaction> {
+fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: TxId) -> Arc<Transaction> {
     use zcash_primitives::transaction::StakingAction;
 
     signed_staking_tx(g.tip().next_upgrade(), bond_seed, 0, |unique_pubkey, signature| {
@@ -919,10 +886,7 @@ fn fuzz_withdraw(g: &FuzzGen, bond_seed: &[u8], amount_zats: u64, spends: Option
 fn new_fuzz_bond(g: &mut FuzzGen) -> usize {
     g.txs_made += 1;
     let seed = format!("crosslink fuzz bond {}", g.txs_made).into_bytes();
-    let key = staking_tx_create_bond(g.tip().next_upgrade(), &seed, fuzz_finalizer(0), 0)
-        .staking_action()
-        .expect("a staking transaction")
-        .bond_key();
+    let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(&seed).1 .0);
     let none = (0, BlockHash([0; 32]));
     g.bonds.push(FuzzBond { seed, key, state: FuzzBondState::Absent, at: none, known: true, target: 0, target_at: none, bond_txid: TxId::from_bytes([0; 32]) });
     g.bonds.len() - 1
@@ -932,8 +896,10 @@ fn new_fuzz_bond(g: &mut FuzzGen) -> usize {
 /// made before, valid or not. Whether it is valid follows from the bond's state and the staking
 /// calendar, the rules the node applies: create, unbond and withdraw only on staking days, each at
 /// least `action_delay` after the bond's last one, and a retarget only from the bond's current
-/// target. Sometimes first mines up to the next height where that action could be valid, so
-/// valid actions are common rather than rare.
+/// target. Every withdrawal is refused: the inputs that stake run no BFT, so their chain finalizes
+/// nothing, and a withdrawal waits for finality (`crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned`
+/// has the ones that are taken). Mostly first mines up to the next height where the action could be
+/// valid, so valid actions are common rather than rare.
 fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     refresh_model(g);
     let staking = g.params.staking;
@@ -943,9 +909,10 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     let fitting = |g: &FuzzGen, action: usize| -> Vec<usize> {
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == needs(action)).collect()
     };
-    // Advancing a bond that exists is the ordinary choice: a whole life takes three actions, and
-    // staking is one move in nine. An active bond is retargeted some of the time instead.
-    let mut action = if !fitting(g, 2).is_empty() && !c.unusual(128) {
+    // Advancing a bond that exists is the ordinary choice: staking is one move in nine. An active
+    // bond is retargeted some of the time instead. A withdrawal is always refused here (see below),
+    // so it is a rare choice.
+    let mut action = if !fitting(g, 2).is_empty() && c.unusual(64) {
         2
     } else if !fitting(g, 1).is_empty() && !c.unusual(128) {
         if c.unusual(96) { 3 } else { 1 }
@@ -966,6 +933,9 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
 
     let is_staking_day = |h: u32| h % staking.period < staking.day_window;
     let bond = g.bonds[bond_i].clone();
+    if action == 0 {
+        fund(g);
+    }
     // A retarget is exempt from the calendar, so it has nothing to wait for.
     if action != 3 && !c.unusual(96) {
         let earliest = if bond.at.0 == 0 { 0 } else { bond.at.0 + staking.action_delay };
@@ -975,24 +945,26 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     }
 
     let h = g.height() + 1;
-    let upgrade = g.tip().next_upgrade();
-    let wrong_amount = action == 2 && c.unusual(32);
-    let (spends, spends_right) = fuzz_spends(g, c, &bond);
+    let (spends, spends_right) = fuzz_spends(c, &bond);
     let mut retarget = None;
+    let mut coin = None;
     let (tx, valid, after, target) = match action {
         0 => {
             let target = c.below(3);
+            let wrong_amount = c.unusual(32);
+            let (tx, spent) = fuzz_create(g, c, &bond.seed, target, wrong_amount);
+            coin = Some(spent);
             (
-                staking_tx_create_bond(upgrade, &bond.seed, fuzz_finalizer(target), 0),
-                bond.state == FuzzBondState::Absent && zero_create_allowed(g),
+                tx,
+                bond.state == FuzzBondState::Absent && !wrong_amount,
                 FuzzBondState::Active,
                 target,
             )
         }
         1 => (fuzz_unbond(g, &bond.seed, spends), bond.state == FuzzBondState::Active && spends_right, FuzzBondState::Unbonding, bond.target),
         2 => (
-            fuzz_withdraw(g, &bond.seed, u64::from(wrong_amount), spends),
-            bond.state == FuzzBondState::Unbonding && !wrong_amount && spends_right,
+            fuzz_withdraw(g, &bond.seed, 10u64.pow(1 + c.below(8) as u32), spends),
+            false,
             FuzzBondState::Withdrawn,
             bond.target,
         ),
@@ -1011,13 +983,6 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
     };
     let delay_met = bond.at.0 == 0 || h >= bond.at.0 + staking.action_delay;
     let valid = valid && (action == 3 || (delay_met && is_staking_day(h)));
-    // From FeaturenetUpgrade4 a withdrawal waits until the chain it extends has finalized past the
-    // unbonding (zcash_primitives::bft::WITHDRAWAL_FINALITY, #287). The fuzz inputs that stake
-    // run no BFT, so their chain finalizes nothing and every withdrawal there is refused.
-    let withdrawal_held = action == 2
-        && zcash_primitives::bft::WITHDRAWAL_FINALITY.is_some()
-        && NetworkUpgrade::FeaturenetUpgrade4.activation_height(&g.network).is_some_and(|activation| BlockHeight(h) >= activation);
-    let valid = valid && !withdrawal_held;
 
     if !bond.known {
         // The node may hold this bond in another state: the action may or may not apply. If it
@@ -1027,15 +992,17 @@ fn move_staking(g: &mut FuzzGen, c: &mut Choices) {
         g.tf.push_instr_expect_node_alive(0);
         g.tip_known = false;
         g.rival_height = g.rival_height.max(h);
+        g.unsure_coins.extend(coin.map(|coin| coin.0));
         return;
     }
     if valid {
-        mine_staking(g, c, bond_i, tx, after, target, retarget);
+        mine_staking(g, c, bond_i, tx, after, target, retarget, coin);
     } else {
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[tx]);
         refuse(g, c, &block);
         if !g.tip_known {
             g.bonds[bond_i].known = false;
+            g.unsure_coins.extend(coin.map(|coin| coin.0));
         }
     }
 
@@ -1089,7 +1056,7 @@ fn push_staking_totals(tf: &mut TF, network: &Network, slash_analysis_window: u3
 }
 
 /// The deepest a replayed transaction's first copy sits below the tip while it stays in the
-/// non-finalized chain, where a replay is refused under any network upgrade.
+/// non-finalized chain.
 const REPLAY_DEPTH_MAX: u32 = zebra_state::MAX_BLOCK_REORG_HEIGHT / 2;
 
 /// Blocks enough for what was mined before them to be finalized.
@@ -1113,8 +1080,7 @@ fn load_empty_blocks(g: &mut FuzzGen, n: u32) {
 }
 
 /// A staking action, empty blocks until it is finalized, then a replay. A bond is made first if
-/// none is active, while the network upgrade may still allow a zero-zat create, and is sometimes
-/// finalized first; then any activation the run would cross is passed before the action, since a
+/// none is active, and is sometimes finalized first; then any activation the run would cross is passed before the action, since a
 /// replay made under another upgrade is refused for that alone. Many actions are refused on
 /// purpose, so a few are tried until one is mined.
 fn move_finalize(g: &mut FuzzGen, c: &mut Choices) {
@@ -1122,8 +1088,8 @@ fn move_finalize(g: &mut FuzzGen, c: &mut Choices) {
     if !g.bonds.iter().any(|bond| bond.known && bond.state == FuzzBondState::Active) {
         move_staking(g, c);
     }
-    // Half the time the bonds are finalized before the action too, so under FeaturenetUpgrade3
-    // the node finds a bond's first version in the finalized state.
+    // Half the time the bonds are finalized before the action too, so the node finds a bond's
+    // first version in the finalized state.
     if c.unusual(128) {
         load_empty_blocks(g, FINALIZED_BETWEEN + c.below(8) as u32);
     }
@@ -1143,44 +1109,40 @@ fn move_finalize(g: &mut FuzzGen, c: &mut Choices) {
     move_replay(g, c);
 }
 
-/// Bonds made before FeaturenetUpgrade3 and acted on after it, so a bond's first action spends
-/// its create's txid. Ordinary moves seldom reach that before a run ends, since the fuzzer's
-/// zero-zat create is refused from the activation on. A bond is made on a staking day before
-/// the activation if none is active, then `main` grows past it, sometimes until the bond is
-/// finalized. Sometimes a retarget naming the bond's key comes first, which must be refused, and
-/// sometimes a heavier branch from below the first spend undoes it.
-fn move_cross_featurenet_upgrade_3(g: &mut FuzzGen, c: &mut Choices) {
+/// A bond's first action, which spends its create's txid. A bond is made if none is active, then
+/// `main` grows, sometimes until the bond is finalized. Sometimes a retarget naming the bond's key
+/// comes first, which must be refused, and sometimes a heavier branch from below the first spend
+/// undoes it.
+fn move_first_spend(g: &mut FuzzGen, c: &mut Choices) {
     refresh_model(g);
-    let ahead = NetworkUpgrade::FeaturenetUpgrade3.activation_height(&g.network).filter(|&h| BlockHeight(g.height() + 1) < h);
-    let Some(activation) = ahead else {
-        return move_staking(g, c);
-    };
     let staking = g.params.staking;
     let active_bonds = |g: &FuzzGen| -> Vec<usize> {
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == FuzzBondState::Active).collect()
     };
     if active_bonds(g).is_empty() {
+        fund(g);
         while (g.height() + 1) % staking.period >= staking.day_window {
             mine(g, c, &[]);
         }
-        if zero_create_allowed(g) && g.tip_known {
+        if g.tip_known {
             let bond_i = new_fuzz_bond(g);
             let target = c.below(3);
-            let create = staking_tx_create_bond(g.tip().next_upgrade(), &g.bonds[bond_i].seed, fuzz_finalizer(target), 0);
-            mine_staking(g, c, bond_i, create, FuzzBondState::Active, target, None);
+            let seed = g.bonds[bond_i].seed.clone();
+            let (create, coin) = fuzz_create(g, c, &seed, target, false);
+            mine_staking(g, c, bond_i, create, FuzzBondState::Active, target, None, Some(coin));
         }
     }
     let mut past = c.below(8) as u32;
     if c.unusual(128) {
         past += FINALIZED_BETWEEN;
     }
-    load_empty_blocks(g, (activation.0 - 1).saturating_sub(g.height()) + past);
+    load_empty_blocks(g, past);
     refresh_model(g);
 
     let active = active_bonds(g);
     if g.tip_known && !active.is_empty() && c.unusual(128) {
         let bond = g.bonds[active[c.below(active.len())]].clone();
-        let wrong = fuzz_retarget(g, &bond.seed, bond.target, (bond.target + 1 + c.below(2)) % 3, Some(TxId::from_bytes(bond.key.0)));
+        let wrong = fuzz_retarget(g, &bond.seed, bond.target, (bond.target + 1 + c.below(2)) % 3, TxId::from_bytes(bond.key.0));
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[wrong]);
         refuse(g, c, &block);
     }
@@ -1199,18 +1161,10 @@ fn move_cross_featurenet_upgrade_3(g: &mut FuzzGen, c: &mut Choices) {
     }
 }
 
-/// Whether the next block of `main` must refuse `tx` mined again after it was finalized: from
-/// FeaturenetUpgrade2 any repeat, and from FeaturenetUpgrade3 an action whose spent version is gone.
-fn refuses_finalized_repeat(g: &FuzzGen, tx: &Transaction) -> bool {
-    let active = |nu: NetworkUpgrade| nu.activation_height(&g.network).is_some_and(|h| BlockHeight(g.height() + 1) >= h);
-    active(NetworkUpgrade::FeaturenetUpgrade2)
-        || (active(NetworkUpgrade::FeaturenetUpgrade3) && tx.staking_action().and_then(|action| action.spends()).is_some())
-}
-
 /// A staking action mined on `main`, mined again in the next block. Most often a retarget whose
-/// bond is first moved back to the finalizer the retarget leaves, so the replay passes every
-/// staking rule and only its hash tells it apart. The node must refuse it while the first copy is
-/// not finalized; once it is, only where `refuses_finalized_repeat` says so.
+/// bond is first moved back to the finalizer the retarget leaves, so only the replay's hash and
+/// the bond txid it spends tell it apart. The node must refuse it, whether or not the first copy is
+/// finalized.
 fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
     refresh_model(g);
     // A finalized first copy under another network upgrade would be refused for that alone.
@@ -1237,9 +1191,8 @@ fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
         let (bond_i, (from, _)) = (g.mined_staking[i].bond_i, g.mined_staking[i].retarget.expect("a retarget"));
         let bond = g.bonds[bond_i].clone();
         if g.tip_known && bond.target != from && !c.unusual(32) {
-            let spends = spends_bond_txids(g).then_some(bond.bond_txid);
-            let back = fuzz_retarget(g, &bond.seed, bond.target, from, spends);
-            mine_staking(g, c, bond_i, back, FuzzBondState::Active, from, Some((bond.target, from)));
+            let back = fuzz_retarget(g, &bond.seed, bond.target, from, bond.bond_txid);
+            mine_staking(g, c, bond_i, back, FuzzBondState::Active, from, Some((bond.target, from)), None);
         }
         i
     } else {
@@ -1247,43 +1200,31 @@ fn move_replay(g: &mut FuzzGen, c: &mut Choices) {
     };
 
     let replay = g.mined_staking[i].clone();
-    let finalized = g.height() + 1 - replay.height > FINALIZED_BETWEEN;
     let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[replay.tx.clone()]);
-    if finalized && !refuses_finalized_repeat(g, &replay.tx) {
-        // The repeat is then as valid as its bond's state lets it be, which the model does not
-        // follow for an old action. Taken, it is a block at the next height that `main` lacks.
-        g.tf.push_instr_load_pow(&block, ANY_OUTCOME);
-        g.tf.push_instr_expect_node_alive(0);
-        g.tip_known = false;
-        g.rival_height = g.rival_height.max(g.height() + 1);
-        g.bonds[replay.bond_i].known = false;
-        return;
-    }
     refuse(g, c, &block);
     if !g.tip_known {
         g.bonds[replay.bond_i].known = false;
     }
 }
 
-/// Two retargets of one active bond in one block under FeaturenetUpgrade3, which single-action
-/// moves never make: mostly the second spends the first's txid, so the block is valid and leaves
+/// Two retargets of one active bond in one block, which single-action moves never make: mostly the second spends the first's txid, so the block is valid and leaves
 /// the bond at the second's version; sometimes it spends the version both started from, so the
 /// node must refuse the block.
 fn move_retarget_twice(g: &mut FuzzGen, c: &mut Choices) {
     refresh_model(g);
     let active: Vec<usize> =
         (0..g.bonds.len()).filter(|&i| g.bonds[i].known && g.bonds[i].state == FuzzBondState::Active).collect();
-    if !spends_bond_txids(g) || active.is_empty() || !g.tip_known {
+    if active.is_empty() || !g.tip_known {
         return move_staking(g, c);
     }
     let bond_i = active[c.below(active.len())];
     let bond = g.bonds[bond_i].clone();
     let mid = (bond.target + 1 + c.below(2)) % 3;
     let to = (mid + 1 + c.below(2)) % 3;
-    let first = fuzz_retarget(g, &bond.seed, bond.target, mid, Some(bond.bond_txid));
+    let first = fuzz_retarget(g, &bond.seed, bond.target, mid, bond.bond_txid);
     let chained = !c.unusual(8);
     let second_spends = if chained { TxId::from(first.hash()) } else { bond.bond_txid };
-    let second = fuzz_retarget(g, &bond.seed, mid, to, Some(second_spends));
+    let second = fuzz_retarget(g, &bond.seed, mid, to, second_spends);
 
     if !chained {
         let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[first, second]);
@@ -1315,10 +1256,9 @@ struct BftFuzz {
     miner: Address,
     /// `pow[i]` is the PoW block at height `i + 1 + BONDED_SHIFT`.
     pow: Vec<Arc<Block>>,
-    /// The decided chain's length, and its tip's certificate, version and first header's index.
+    /// The decided chain's length, and its tip's certificate and first header's index.
     decided: u32,
     tip_ptr: FatPointerToTFC,
-    tip_version: u32,
     tip_from: usize,
 }
 
@@ -1329,7 +1269,7 @@ fn bft_fuzz_block(parent: &FatPointerToTFC, height: u32, headers: &[Arc<Block>],
     block.version = version;
     block.do_not_include_until_bc_height = BlockHeight64(do_not_include);
     if height == 0 {
-        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 1, &[]));
+        return TFCAndFatPointerToItWrap(TFCAndFatPointerToIt::from_parts(block, BftHeight64(0), 0, &[]));
     }
     let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
     let fat_ptr = signed_fat_pointer(&block, u64::from(height), 1, &[seed.as_bytes()], &VoteNamespace::NIL);
@@ -1344,56 +1284,49 @@ fn bft_fuzz_grow_pow(f: &mut BftFuzz, c: &mut Choices) {
 }
 
 fn bft_fuzz_step(f: &mut BftFuzz, c: &mut Choices) {
-    use zebra_state::new_network::bft::TFC_VERSION_SLASHFORKS as LATEST;
-
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
     // Strict Linearity puts the snapshot above the parent's, or at it on the genesis TFC.
     let (lo, hi) = (if f.decided <= 1 { f.tip_from } else { f.tip_from + 1 }, f.pow.len() - sigma);
     let from = lo + c.below(hi - lo + 1);
     let headers = f.pow[from..from + sigma].to_vec();
-    let lowest_version = f.tip_version.max(1);
-    let version = lowest_version + c.below((LATEST - lowest_version + 1) as usize) as u32;
 
     if c.unusual(128) {
-        let above_latest = |c: &mut Choices| match c.below(3) {
-            0 => LATEST + 1,
+        let wrong_version = |c: &mut Choices| match c.below(3) {
+            0 => TFC_VERSION + 1,
             1 => u32::MAX,
-            _ => LATEST + 1 + c.below(1000) as u32,
+            _ => TFC_VERSION + 2 + c.below(1000) as u32,
         };
         let (parent, h) = (&f.tip_ptr, f.decided);
-        let bad = match c.below(6) {
-            5 if h > 1 => bft_fuzz_block(parent, h, &f.pow[f.tip_from..f.tip_from + sigma], version, 0),
-            1 if h > 0 => bft_fuzz_block(parent, h, &headers, c.below(f.tip_version as usize) as u32, 0),
+        let bad = match c.below(5) {
+            1 if h > 1 => bft_fuzz_block(parent, h, &f.pow[f.tip_from..f.tip_from + sigma], TFC_VERSION, 0),
             2 => {
                 let claimed = if h > 0 && c.unusual(128) { h - 1 } else { h + 1 + c.below(3) as u32 };
-                bft_fuzz_block(parent, claimed, &headers, version, 0)
+                bft_fuzz_block(parent, claimed, &headers, TFC_VERSION, 0)
             }
             3 if h > 0 && f.tip_from > 0 => {
                 let below = c.below(f.tip_from);
-                bft_fuzz_block(parent, h, &f.pow[below..below + sigma], version, 0)
+                bft_fuzz_block(parent, h, &f.pow[below..below + sigma], TFC_VERSION, 0)
             }
-            // No slashfork is scheduled, so the parent's value, 0, is the only one allowed. A v1
-            // block doesn't serialize the field, so only the latest version can carry a raise.
+            // No slashfork is scheduled, so the parent's value, 0, is the only one allowed.
             4 => {
                 let raised = match c.below(3) {
                     0 => 1,
                     1 => u64::MAX,
                     _ => 1 + c.below(1 << 20) as u64,
                 };
-                bft_fuzz_block(parent, h, &headers, LATEST, raised)
+                bft_fuzz_block(parent, h, &headers, TFC_VERSION, raised)
             }
-            _ => bft_fuzz_block(parent, h, &headers, above_latest(c), 0),
+            _ => bft_fuzz_block(parent, h, &headers, wrong_version(c), 0),
         };
         push_decided_pos(&mut f.tf, &bad, SHOULD_FAIL);
         f.tf.push_instr_expect_node_alive(0);
         f.tf.push_instr_expect_pos_chain_length(f.decided as usize, 0);
     }
 
-    let good = bft_fuzz_block(&f.tip_ptr, f.decided, &headers, version, 0);
+    let good = bft_fuzz_block(&f.tip_ptr, f.decided, &headers, TFC_VERSION, 0);
     push_decided_pos(&mut f.tf, &good, 0);
     f.decided += 1;
     f.tip_ptr = good.0.fat_ptr.clone();
-    f.tip_version = version;
     f.tip_from = from;
     f.tf.push_instr_expect_pos_chain_length(f.decided as usize, 0);
 }
@@ -1402,7 +1335,7 @@ fn generate_bft(c: &mut Choices) -> Vec<u8> {
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let (gen, miner, pow) = bonded_pow_chain_for(&mut tf, sigma + c.below(4));
-    let mut f = BftFuzz { tf, gen, miner, pow, decided: 0, tip_ptr: FatPointerToTFC::null(), tip_version: 0, tip_from: 0 };
+    let mut f = BftFuzz { tf, gen, miner, pow, decided: 0, tip_ptr: FatPointerToTFC::null(), tip_from: 0 };
     let steps = 2 + c.below(14);
     // An eighth restart the node once, which restores its decided chain from its state.
     let restart_at = c.unusual(32).then(|| c.below(steps));
@@ -1566,8 +1499,7 @@ impl EngineFuzz {
     }
 
     /// Whether the synthetic finalizers' stake on the roster of the engine's height falls short
-    /// of a quorum under both quorum rules (FeaturenetUpgrade2 picks the strict one), so the
-    /// height is decided only with the node's votes. Bonds and rewards can carry them past it.
+    /// of a quorum, so the height is decided only with the node's votes. Bonds and rewards can carry them past it.
     fn node_needed_for_quorum(&mut self) -> bool {
         let mut members = self.stakes_at(self.snapshot);
         members.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1575,15 +1507,15 @@ impl EngineFuzz {
         let total: u64 = members.iter().map(|&(_, stake)| stake).sum();
         let node = self.scene.member_pub_keys[0].0;
         let synthetic: u64 = members.iter().filter(|&&(key, _)| key != node).map(|&(_, stake)| stake).sum();
-        synthetic < decision_threshold(total, false).min(decision_threshold(total, true))
+        synthetic < decision_threshold(total)
     }
 
-    /// A synthetic finalizer without which the rest of the roster is still a quorum under both
-    /// quorum rules, so that what it signs cannot decide the height either way; `None` if none is.
+    /// A synthetic finalizer without which the rest of the roster is still a quorum, so that what it
+    /// signs cannot decide the height either way; `None` if none is.
     fn equivocator(&mut self, c: &mut Choices) -> Option<u16> {
         let members = self.stakes_at(self.snapshot);
         let total: u64 = members.iter().map(|&(_, stake)| stake).sum();
-        let threshold = decision_threshold(total, false).max(decision_threshold(total, true));
+        let threshold = decision_threshold(total);
         let k = self.scene.finalizers[c.below(self.scene.finalizers.len())];
         let key = synthetic_finalizer_pub_key(k.into());
         let stake: u64 = members.iter().filter(|&&(member, _)| member == key).map(|&(_, stake)| stake).sum();
@@ -1768,7 +1700,7 @@ impl EngineFuzz {
         let Some((block, height, round)) = self.decisions.iter().find(|(block, ..)| block.blake3_hash() == cited).cloned() else {
             return self.extend(c);
         };
-        let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
+        let seeds = seeds_in_seat_order(height as u32, &self.scene.finalizers);
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
         let resigned_at = |round: u32, mask: usize| {
             let signers: Vec<&[u8]> = seeds.iter().enumerate().filter(|&(i, _)| mask & 1 << i != 0).map(|(_, &seed)| seed).collect();
@@ -2098,6 +2030,8 @@ impl EngineFuzz {
         self.snapshot = snapshot;
         self.parent_known = false;
         self.height += 1;
+        let members = self.stakes_at(snapshot);
+        set_seats(self.height as u32, &members, self.scene.active_roster_max_n);
         self.round = 0;
         self.round_start_tip = self.tip_height();
         self.tf.push_instr_expect_bft_step(self.height, 0, None, 0);
@@ -2257,7 +2191,7 @@ impl EngineFuzz {
     /// The engine's height decided `block`, at the current round, finalizing `snapshot`: the
     /// engine moves to the next height, which the writer follows.
     fn decided(&mut self, block: &TFC, snapshot: u32) {
-        let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
+        let seeds = seeds_in_seat_order(self.height as u32, &self.scene.finalizers);
         let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
         self.parent = signed_fat_pointer(block, self.height, self.round, &seeds, &VoteNamespace::NIL);
         self.snapshot = snapshot;
@@ -2267,6 +2201,8 @@ impl EngineFuzz {
             self.decisions.push((block.clone(), self.height, self.round));
         }
         self.height += 1;
+        let members = self.stakes_at(snapshot);
+        set_seats(self.height as u32, &members, self.scene.active_roster_max_n);
         self.round = 0;
         self.round_start_tip = self.tip_height();
         self.tf.push_instr_expect_bft_step(self.height, 0, None, 0);
@@ -2465,12 +2401,12 @@ fn crosslink_fuzz_directed_the_engine_decides_each_height_whatever_order_its_mes
 /// naming bft1 with any other bytes is refused for good: the node's own certificate, a later round
 /// again, or a signature with a bit flipped. A child with the parent's bytes is taken, and so is
 /// the block the node mines from its own template, which must copy them. The draw picks the
-/// rounds, the children and their order, and whether FeaturenetUpgrade2 binds the pointer.
+/// rounds, the children and their order.
 #[test]
 fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_pointer_bytes() {
     set_test_name(function_name!());
     let mut c = directed_choices();
-    let (mut tf, network) = fat_pointer_binding_node((c.below(2) == 0).then_some(FAT_POINTER_BINDING_UPGRADE));
+    let (mut tf, network) = fat_pointer_binding_node();
     let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
     let mut gen = bonded_start(&mut tf, network);
     let mut pow = vec![gen.tip.clone()];
@@ -2553,11 +2489,6 @@ fn crosslink_fuzz_engine_inputs_offer_children_naming_the_parents_tfc_with_other
 
 type Move = fn(&mut FuzzGen, &mut Choices);
 
-/// The lowest height an input schedules FeaturenetUpgrade2 or FeaturenetUpgrade3 at, and the
-/// span above it it may pick from: a run's staking moves reach a few staking periods.
-const FUZZ_UTXO_UPGRADE_FROM: u32 = 4;
-const FUZZ_UTXO_UPGRADE_SPAN: usize = 60;
-
 /// The moves, most ordinary first: choice 0 picks extend.
 const MOVES: &[Move] = &[move_extend, move_fork, move_invalid_block, move_mangled_block, move_spend, move_mine_pending, move_double_spend, move_staking, move_replay, move_retarget_twice, move_malicious_peer];
 
@@ -2573,49 +2504,24 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
     }
     // The short staking calendar, so bonds can unbond and withdraw within one input.
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking: short_staking(&HARNESS_PARAMETERS), ..HARNESS_PARAMETERS };
-    // A third of the inputs bond under FeaturenetUpgrade3's spent versions and a third refuse
-    // finalized repeats under FeaturenetUpgrade2, from early in the run or after some bonds act
-    // without them.
-    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
-    let upgrades = c.below(3);
-    let node_config = match upgrades {
-        0 => String::new(),
-        1 => {
-            let featurenet_upgrade_3 = FUZZ_UTXO_UPGRADE_FROM + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32;
-            // Half of those also schedule FeaturenetUpgrade4: everything FeaturenetUpgrade3
-            // switches on must hold on past it, under the new branch ID, and withdrawals then wait
-            // for finality (see move_staking).
-            let featurenet_upgrade_4 = c.unusual(128).then(|| featurenet_upgrade_3 + 1 + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32);
-            node_config_with_activation_heights(ConfiguredActivationHeights {
-                featurenet_upgrade_3: Some(featurenet_upgrade_3),
-                featurenet_upgrade_4,
-                ..Default::default()
-            })
-        }
-        _ => node_config_with_activation_heights(ConfiguredActivationHeights {
-            featurenet_upgrade_2: Some(FUZZ_UTXO_UPGRADE_FROM + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32),
-            ..Default::default()
-        }),
-    };
-    let mut g = FuzzGen::new_with_node_config(&params, &node_config);
+    let mut g = FuzzGen::new(&params);
     let enabled: Vec<Move> = MOVES.iter().enumerate().filter(|(i, _)| *i == 0 || !c.unusual(64)).map(|(_, m)| *m).collect();
     let moves_n = 4 + c.below(28);
     // A quarter of the inputs replay an action after it is finalized.
     let finalize_at = c.unusual(64).then(|| c.below(moves_n));
-    // Three quarters of those that schedule FeaturenetUpgrade3 cross it early with bonds made
-    // before it, while the activation is still ahead.
-    let cross_at = (upgrades == 1 && c.unusual(192)).then(|| c.below(moves_n.min(4)));
+    // A quarter make a bond's first spend early, before other moves use the input up.
+    let first_spend_at = c.unusual(64).then(|| c.below(moves_n.min(4)));
     // An eighth restart the node once: a restarting input takes about twice as long.
     let restart_at = c.unusual(32).then(|| c.below(moves_n));
     for k in 0..moves_n {
-        if cross_at == Some(k) {
-            move_cross_featurenet_upgrade_3(&mut g, c);
+        if first_spend_at == Some(k) {
+            move_first_spend(&mut g, c);
         }
         if finalize_at == Some(k) {
             move_finalize(&mut g, c);
         }
         if restart_at == Some(k) {
-            move_restart(&mut g, c, upgrades == 0);
+            move_restart(&mut g, c);
         }
         let m = enabled[c.below(enabled.len())];
         m(&mut g, c);
@@ -3607,162 +3513,97 @@ fn crosslink_fuzz_directed_repeated_coinbase_does_not_condemn_the_real_block() {
 
 // # Directed: a mined transaction mined again
 //
-// A transaction with no spends has no nullifier or outpoint to stop it being mined twice. A
-// retarget is one: once its bond is moved back to the finalizer it left, it passes every staking
-// rule again, and only its hash shows it is a replay. Each scenario: a bond to finalizer 0,
-// retargeted to another, `blocks_between` empty blocks and a few more, retargeted back to 0, a
-// few more blocks, and the first retarget mined again.
+// A retarget has no nullifier or outpoint to stop it being mined twice. Once its bond is moved back
+// to the finalizer it left, only its hash and the bond txid it spends, which the retarget back
+// spent in turn, show it is a replay. Each scenario: a bond to finalizer 0, retargeted to another,
+// `blocks_between` empty blocks and a few more, retargeted back to 0, a few more blocks, and the
+// first retarget mined again.
 
-fn replayed_retarget(
-    featurenet_upgrade_2: Option<u32>,
-    featurenet_upgrade_3: Option<u32>,
-    blocks_between: u32,
-    refused: bool,
-) -> Vec<u8> {
-    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
-
-    let node_config = if featurenet_upgrade_2.is_some() || featurenet_upgrade_3.is_some() {
-        node_config_with_activation_heights(ConfiguredActivationHeights {
-            featurenet_upgrade_2,
-            featurenet_upgrade_3,
-            ..Default::default()
-        })
-    } else {
-        String::new()
-    };
-    let upgrade_height = featurenet_upgrade_2.max(featurenet_upgrade_3);
+fn replayed_retarget(blocks_between: u32) -> Vec<u8> {
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking: short_staking(&HARNESS_PARAMETERS), ..HARNESS_PARAMETERS };
     let mut c = directed_choices();
-    let mut g = FuzzGen::new_with_node_config(&params, &node_config);
+    let mut g = FuzzGen::new(&params);
     let staking = params.staking;
+    fund(&mut g);
     while (g.height() + 1) % staking.period >= staking.day_window {
         mine(&mut g, &mut c, &[]);
     }
     let seed = b"crosslink fuzz replayed retarget".to_vec();
-    let create = staking_tx_create_bond(g.tip().next_upgrade(), &seed, fuzz_finalizer(0), 0);
+    let (create, _) = fuzz_create(&g, &mut c, &seed, 0, false);
     let created = TxId::from(create.hash());
     assert!(mine(&mut g, &mut c, &[create]));
-    // The replay must carry the network upgrade of the height it is mined at, or it is refused for that.
-    while g.height() + 1 < upgrade_height.unwrap_or(0) {
-        mine(&mut g, &mut c, &[]);
-    }
 
-    // Under FeaturenetUpgrade3 the first retarget spends the bond's first txid, the create's
-    // txid, and the second spends the first's txid.
-    let away_spends = spends_bond_txids(&g).then_some(created);
     let to = 1 + c.below(2);
-    let away = fuzz_retarget(&mut g, &seed, 0, to, away_spends);
+    let away = fuzz_retarget(&mut g, &seed, 0, to, created);
     assert!(mine(&mut g, &mut c, &[away.clone()]));
     load_empty_blocks(&mut g, blocks_between + c.below(16) as u32);
     for _ in 0..c.below(8) {
         mine(&mut g, &mut c, &[]);
     }
-    let back_spends = spends_bond_txids(&g).then_some(TxId::from(away.hash()));
-    let back = fuzz_retarget(&mut g, &seed, to, 0, back_spends);
+    let back = fuzz_retarget(&mut g, &seed, to, 0, TxId::from(away.hash()));
     assert!(mine(&mut g, &mut c, &[back]));
     for _ in 0..c.below(4) {
         mine(&mut g, &mut c, &[]);
     }
 
-    if refused {
-        let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[away]);
-        refuse(&mut g, &mut c, &block);
-    } else {
-        assert!(mine(&mut g, &mut c, &[away]));
-    }
+    let block = g.tip().clone().next_block_with_txs(&g.miner.clone(), &[away]);
+    refuse(&mut g, &mut c, &block);
     move_extend(&mut g, &mut c);
     g.tf.push_instr_expect_node_alive(0);
     g.tf.write_to_bytes()
 }
 
-/// Issue #260: the first copy is in the non-finalized chain. The replay is refused there under
-/// any network upgrade, and the node keeps running.
+/// Issue #260: the first copy is in the non-finalized chain. The replay is refused, and the node
+/// keeps running.
 #[test]
 fn crosslink_fuzz_directed_replayed_retarget_is_refused() {
     set_test_name(function_name!());
-    test_bytes(replayed_retarget(None, None, 0, true));
+    test_bytes(replayed_retarget(0));
 }
 
-/// Under FeaturenetUpgrade3 the replay spends a bond version the retarget back already spent.
 #[test]
-fn crosslink_fuzz_directed_replayed_retarget_is_refused_under_featurenet_upgrade_3() {
+fn crosslink_fuzz_directed_replayed_finalized_retarget_is_refused() {
     set_test_name(function_name!());
-    test_bytes(replayed_retarget(None, Some(REPLAY_UPGRADE), 0, true));
-}
-
-/// Where the replay scenarios schedule FeaturenetUpgrade2 or FeaturenetUpgrade3: below the first
-/// retarget.
-const REPLAY_UPGRADE: u32 = 4;
-
-#[test]
-fn crosslink_fuzz_directed_replayed_finalized_retarget_is_refused_from_featurenet_upgrade_2() {
-    set_test_name(function_name!());
-    test_bytes(replayed_retarget(Some(REPLAY_UPGRADE), None, FINALIZED_BETWEEN, true));
-}
-
-/// Scheduling FeaturenetUpgrade3 alone activates FeaturenetUpgrade2 with it, so its duplicate
-/// check refuses the replay before the spent version it carries is looked at.
-#[test]
-fn crosslink_fuzz_directed_replayed_finalized_retarget_is_refused_from_featurenet_upgrade_3() {
-    set_test_name(function_name!());
-    test_bytes(replayed_retarget(None, Some(REPLAY_UPGRADE), FINALIZED_BETWEEN, true));
-}
-
-/// The control: without FeaturenetUpgrade2 or FeaturenetUpgrade3 a replay of a finalized
-/// transaction is valid, as it is on the deployed chain, so refusing it is those upgrades' rule.
-#[test]
-fn crosslink_fuzz_directed_replayed_finalized_retarget_is_accepted_without_featurenet_upgrade_2() {
-    set_test_name(function_name!());
-    test_bytes(replayed_retarget(None, None, FINALIZED_BETWEEN, false));
+    test_bytes(replayed_retarget(FINALIZED_BETWEEN));
 }
 
 // # Directed: a bond's first spend
 //
-// Under FeaturenetUpgrade3 a bond's first version is the txid of the transaction that created it,
-// never its key. The node finds that txid in the non-finalized chain or, once the create is
-// finalized, in the finalized state. Each scenario: a bond made before the upgrade to a random
-// finalizer, a random run of empty blocks that leaves the create in the non-finalized chain or
+// A bond's first version is the txid of the transaction that created it, never its key. The node
+// finds that txid in the non-finalized chain or, once the create is finalized, in the finalized
+// state. Each scenario: a bond made to a random finalizer, a random run of empty blocks that leaves the create in the non-finalized chain or
 // finalizes it, retargets spending the bond's key and sometimes other wrong versions, in random
 // order, each of which must be refused, then one spending the create's txid, which must be taken.
 // A heavier branch from a random height at or below that block then undoes it, so the bond is
 // back at its first version, and the same retarget or another one spending it is taken again.
 
 fn first_bond_spend(finalized: bool) -> Vec<u8> {
-    use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
-
-    let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
-        featurenet_upgrade_3: Some(REPLAY_UPGRADE),
-        ..Default::default()
-    });
     let params = zcash_primitives::bft::ZcashCrosslinkParameters { staking: short_staking(&HARNESS_PARAMETERS), ..HARNESS_PARAMETERS };
     let mut c = directed_choices();
-    let mut g = FuzzGen::new_with_node_config(&params, &node_config);
+    let mut g = FuzzGen::new(&params);
     let staking = params.staking;
+    fund(&mut g);
     while (g.height() + 1) % staking.period >= staking.day_window {
         mine(&mut g, &mut c, &[]);
     }
     let seed = b"crosslink fuzz first bond spend".to_vec();
     let from = c.below(3);
-    let create = staking_tx_create_bond(g.tip().next_upgrade(), &seed, fuzz_finalizer(from), 0);
+    let (create, _) = fuzz_create(&g, &mut c, &seed, from, false);
     let created = TxId::from(create.hash());
     let key = create.staking_action().expect("a staking transaction").bond_key();
     assert!(mine(&mut g, &mut c, &[create]));
     let created_at = g.height();
-    while g.height() + 1 < REPLAY_UPGRADE {
-        mine(&mut g, &mut c, &[]);
-    }
     let blocks_between = if finalized { FINALIZED_BETWEEN + c.below(16) as u32 } else { c.below(REPLAY_DEPTH_MAX as usize) as u32 };
     load_empty_blocks(&mut g, blocks_between);
-    assert!(spends_bond_txids(&g));
     g.tf.push_instr_expect_bond(key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
     g.tf.push_instr_expect_staking_replay_matches(0);
 
-    let mut wrongs = vec![Some(TxId::from_bytes(key.0))];
+    let mut wrongs = vec![TxId::from_bytes(key.0)];
     if c.unusual(128) {
-        wrongs.push(None);
+        wrongs.push(TxId::from_bytes([0; 32]));
     }
     if c.unusual(128) {
-        wrongs.push(Some(TxId::from_bytes([0xee; 32])));
+        wrongs.push(TxId::from_bytes([0xee; 32]));
     }
     for i in (1..wrongs.len()).rev() {
         wrongs.swap(i, c.below(i + 1));
@@ -3775,7 +3616,7 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
         refuse(&mut g, &mut c, &block);
     }
     let to = other(&mut c);
-    let right = fuzz_retarget(&mut g, &seed, from, to, Some(created));
+    let right = fuzz_retarget(&mut g, &seed, from, to, created);
     assert!(mine(&mut g, &mut c, &[right.clone()]));
     let spent_at = g.height();
     g.tf.push_instr_expect_bond(key.0, TF_BOND_ACTIVE, TEST_STAKE_IGNORED, 0);
@@ -3799,7 +3640,7 @@ fn first_bond_spend(finalized: bool) -> Vec<u8> {
     g.main = branch;
     g.expect_tip();
     g.tf.push_instr_expect_staking_replay_matches(0);
-    let again = if c.below(2) == 0 { right } else { fuzz_retarget(&mut g, &seed, from, other(&mut c), Some(created)) };
+    let again = if c.below(2) == 0 { right } else { fuzz_retarget(&mut g, &seed, from, other(&mut c), created) };
     assert!(mine(&mut g, &mut c, &[again]));
     g.tf.push_instr_expect_staking_replay_matches(0);
     for _ in 0..1 + c.below(3) {
@@ -3819,6 +3660,123 @@ fn crosslink_fuzz_directed_first_bond_spend_names_its_create() {
 fn crosslink_fuzz_directed_first_bond_spend_names_its_finalized_create() {
     set_test_name(function_name!());
     test_bytes(first_bond_spend(true));
+}
+
+// # Directed: withdrawals
+//
+// The staking moves above run no BFT, so none of their withdrawals can be taken. Here a chain
+// finalizes past its unbondings: up to six bonds of random amounts, to random finalizers, are made at
+// random heights of one staking day, unbond at random heights of the next, and once a block has
+// cited a TFC finalizing the last unbonding, withdraw in random order. Each withdraws exactly what a
+// replay of the chain says it holds, and mostly tries a random other amount first, which must be
+// refused.
+
+#[test]
+fn crosslink_fuzz_directed_withdrawals_pay_what_the_bond_earned() {
+    set_test_name(function_name!());
+    let params = withdrawal_parameters();
+    let (staking, sigma) = (params.staking, params.bc_confirmation_depth_sigma as u32);
+    let network = regtest_network(&params);
+    let mut c = directed_choices();
+    let mut tf = TF::new(&params);
+    let key = TestKey::new(b"crosslink test miner");
+    let miner = key.address();
+    let mut gen = bonded_start(&mut tf, network.clone());
+    // The chain from height 1: the blocks `bonded_start` loaded, then every one loaded here.
+    let mut chain: Vec<Arc<Block>> =
+        generated_blocks(&tf.write_to_bytes()).into_iter().map(|(_, _, block)| Arc::new(block)).collect();
+
+    // Every bond's heights are in a staking day: made in the first after the start, unbonded in the
+    // next, at which every bond is older than the action delay.
+    let n = 1 + c.below(6);
+    let days = |c: &mut Choices, day: u32| day * staking.period + c.below(staking.day_window as usize) as u32;
+    let bonds: Vec<(Vec<u8>, u32, u32)> =
+        (0..n).map(|i| (format!("crosslink fuzz withdrawn bond {i}").into_bytes(), days(&mut c, 1), days(&mut c, 2))).collect();
+    let last_unbond = bonds.iter().map(|bond| bond.2).max().expect("there is a bond");
+    let rule = zcash_primitives::bft::WITHDRAWAL_FINALITY.expect("a withdrawal finality rule is selected");
+    let required = bonds.iter().map(|bond| staking.withdrawal_required_finalized(rule, bond.2)).max().expect("there is a bond");
+    // An unbonding late in its day matures late in the next one, but still in it.
+    let withdraw_from = (3 * staking.period).max(required + sigma + 2).max(last_unbond + staking.action_delay);
+    let mut prior: Vec<Option<Arc<Transaction>>> = vec![None; n];
+    while gen.tip.coinbase_height().expect("generated blocks have a height").0 + 1 < withdraw_from - 1 {
+        let next_height = chain.len() as u32 + 1;
+        let upgrade = gen.next_upgrade();
+        let making: Vec<usize> = (0..n).filter(|&i| bonds[i].1 == next_height).collect();
+        let mut txs = Vec::new();
+        if !making.is_empty() {
+            let coins = gen.mature_coinbases_for(&key);
+            assert!(coins.len() >= making.len(), "a staking period matures a coinbase for each bond");
+            for (&i, coin) in making.iter().zip(coins) {
+                let amount = 10u64.pow(2 + c.below(7) as u32);
+                let create = staking_tx_create_bond_funded(upgrade, &bonds[i].0, fuzz_finalizer(c.below(3)), amount, &key, coin);
+                prior[i] = Some(create.clone());
+                txs.push(create);
+            }
+        }
+        for i in (0..n).filter(|&i| bonds[i].2 == next_height) {
+            let unbond = staking_tx_unbond(upgrade, &bonds[i].0, prior[i].as_ref().expect("made a day earlier"));
+            prior[i] = Some(unbond.clone());
+            txs.push(unbond);
+        }
+        chain.push(gen.next_block_with_txs(&miner, &txs));
+        tf.push_instr_load_pow(&gen.tip, 0);
+    }
+
+    let tail = &chain[required as usize..(required + sigma) as usize];
+    let decision = next_signed_pos_at_round(&mut 0, &mut FatPointerToTFC::null(), tail, 0);
+    push_decided_pos(&mut tf, &decision, 0);
+    gen.next_block(&miner);
+    chain.push(point_tip_at_bft(&mut gen, &decision.0.fat_ptr));
+    tf.push_instr_load_pow(&gen.tip, 0);
+
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        order.swap(i, c.below(i + 1));
+    }
+    while !order.is_empty() {
+        // An unbonding bond earns nothing, so what it holds does not depend on when it withdraws.
+        let mut replay = zebra_state::StakingReplay::new(&Default::default(), staking.slash_analysis_window());
+        for (i, block) in chain.iter().enumerate() {
+            let block_at = |at: zebra_chain::block::Height| chain[at.0 as usize - 1].clone();
+            replay
+                .apply_block(&network, zebra_chain::block::Height(i as u32 + 1), block, true, block_at)
+                .expect("the generated chain replays");
+        }
+        let holds = |i: usize| {
+            let key = BondKey(zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].0).1 .0);
+            u64::from(replay.delegation_bonds[&key].0.amount)
+        };
+        // At least enough at once that they all fit in the day.
+        let at_once = (n.div_ceil(2) + c.below(n)).min(order.len());
+        let now: Vec<usize> = order.drain(..at_once).collect();
+        let upgrade = gen.next_upgrade();
+        let withdraw = |i: usize, amount: u64| staking_tx_withdraw(upgrade, &bonds[i].0, amount, 0, prior[i].as_ref().expect("unbonded"));
+        if !c.unusual(64) {
+            let i = now[c.below(now.len())];
+            let right = holds(i);
+            let wrong = match c.below(5) {
+                0 => right + 1,
+                1 => right - 1,
+                2 => 0,
+                3 => u64::MAX,
+                _ => right + 1 + c.below(1 << 16) as u64,
+            };
+            let mut bad = gen.clone();
+            bad.next_block_with_txs(&miner, &[withdraw(i, wrong)]);
+            tf.push_instr_load_pow(&point_tip_at_bft(&mut bad, &decision.0.fat_ptr), SHOULD_FAIL);
+        }
+        let txs: Vec<_> = now.iter().map(|&i| withdraw(i, holds(i))).collect();
+        gen.next_block_with_txs(&miner, &txs);
+        chain.push(point_tip_at_bft(&mut gen, &decision.0.fat_ptr));
+        tf.push_instr_load_pow(&gen.tip, 0);
+        for i in now {
+            let key = zebrad::crosslink::test_format::test_finalizer_key(&bonds[i].0).1 .0;
+            tf.push_instr_expect_bond(key, TF_BOND_WITHDRAWN, TEST_STAKE_IGNORED, 0);
+        }
+    }
+    push_staking_totals(&mut tf, &network, staking.slash_analysis_window(), &chain);
+    tf.push_instr_expect_staking_replay_matches(0);
+    test_bytes(tf.write_to_bytes());
 }
 
 /// How often the generator emits each kind of instruction (LOAD_POW and SUBMIT_TX by doorway), with
@@ -3931,7 +3889,7 @@ fn crosslink_fuzz_generator_replays_finalized_transactions() {
     assert!(inputs >= 5, "only {inputs} inputs replay a finalized transaction in a block the node must refuse");
 }
 
-/// Under FeaturenetUpgrade3 a bond's first spend names the txid of its create. Some inputs mine one
+/// A bond's first spend names the txid of its create. Some inputs mine one
 /// in a block the node must take with the create still in the non-finalized chain, some with the
 /// create finalized, and some then move the tip off the spend's block, so the node undoes it; some
 /// refuse a block whose action spends the bond's key instead.
@@ -4008,11 +3966,7 @@ fn fast_coinbase_is_the_builders() {
         test_network(&BFT_ROUNDS_PARAMETERS, ""),
         regtest_network(&HARNESS_PARAMETERS),
         test_network(&HARNESS_PARAMETERS, &node_config_with_activation_heights(ConfiguredActivationHeights {
-            featurenet_upgrade_2: Some(5),
-            ..Default::default()
-        })),
-        test_network(&HARNESS_PARAMETERS, &node_config_with_activation_heights(ConfiguredActivationHeights {
-            featurenet_upgrade_3: Some(7),
+            nu6_3: Some(5),
             ..Default::default()
         })),
     ];

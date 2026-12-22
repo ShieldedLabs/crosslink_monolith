@@ -1,4 +1,4 @@
-//! Pools per finalizer, for rules whose rate depends on the bond's finalizer (the legacy rule:
+//! Pools per finalizer, for rules whose rate depends on the bond's finalizer (the per-bond rule:
 //! bonds aimed at a roster finalizer give a tenth of their share to its bank).
 //!
 //! Every finalizer has a pool of bond shares. Off the roster, the pool's value is held as

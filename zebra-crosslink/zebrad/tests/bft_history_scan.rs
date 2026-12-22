@@ -1,13 +1,12 @@
-//! Offline scan of a node's stored BFT history against the FeaturenetUpgrade2 rules (#305).
+//! Offline scan of a node's stored BFT history against the consensus rules (#305).
 //!
-//! Replays every stored decision the way `restore` does, with the roster, quorum rule and
-//! namespace of its own height, and checks what `restore` takes on trust:
+//! Replays every stored decision the way `restore` does, with the roster and namespace of its own
+//! height, and checks what `restore` takes on trust:
 //! - each decision's certificate (`certificate_is_valid`);
-//! - from the first strict-quorum height, the previous-block pointer as a certificate for the
-//!   parent, as `validate` does;
+//! - the previous-block pointer as a certificate for the parent, as `validate` does;
 //! - the #238 rule: carried slashforks match the schedule, and `do_not_include_until_bc_height`
 //!   equals the parent's unless the block carries a slashfork;
-//! - every PoW block from FeaturenetUpgrade2's activation, whose pointer admission checks.
+//! - every PoW block's pointer, as admission checks it.
 //!
 //! Point it at a copy of a state cache directory (the directory holding `state/`), never at a
 //! running node's:
@@ -18,10 +17,7 @@
 
 use std::collections::HashMap;
 
-use zebra_chain::{
-    block::{FatPointerToTFC, Hash, Height},
-    parameters::NetworkUpgrade,
-};
+use zebra_chain::block::{FatPointerToTFC, Hash, Height};
 use zebra_state::new_network::bft::{certificate_is_valid, namespace_for_bft_height, roster_for_bft_height, VotingRoster};
 use zcash_primitives::bft::{BftHeight, BftHeight64, BlockHeight64, VoteNamespace};
 use zebrad::config::ZebradConfig;
@@ -59,19 +55,12 @@ fn certificate_defect(fat_pointer: &FatPointerToTFC, bft_height: u64, voting: &V
         }
     }
     // tenderlink::decision_threshold, which zebrad does not depend on.
-    let f = (total_stake.max(1) - 1) / 3;
-    let threshold = if f == 0 {
-        total_stake
-    } else if voting.strict_quorum {
-        total_stake / 3 * 2 + total_stake % 3 * 2 / 3 + 1
-    } else {
-        2 * f + 1
-    };
+    let threshold = total_stake / 3 * 2 + total_stake % 3 * 2 / 3 + 1;
     if signed_stake < threshold {
-        return format!("signed stake {signed_stake} of {total_stake} is below the threshold {threshold} (strict: {})", voting.strict_quorum);
+        return format!("signed stake {signed_stake} of {total_stake} is below the threshold {threshold}");
     }
     if !fat_pointer.validate_signatures(&voting.vote_namespace) {
-        return format!("a signature does not verify under the height's namespace (strict: {})", voting.strict_quorum);
+        return "a signature does not verify under the height's namespace".to_owned();
     }
     "accepted on re-check".to_owned()
 }
@@ -96,7 +85,7 @@ impl Failures {
 
 #[test]
 #[ignore = "needs CROSSLINK_SCAN_CACHE_DIR, a copy of a featurenet state cache"]
-fn scan_bft_history_against_featurenet_upgrade_2_rules() {
+fn scan_bft_history() {
     let cache_dir = std::env::var("CROSSLINK_SCAN_CACHE_DIR").expect("set CROSSLINK_SCAN_CACHE_DIR");
     // The schedule the state service, BFT and export-chain all run with (#420): the shipped
     // slashforks merged with the configured ones, here none.
@@ -111,8 +100,7 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
 
     let (_read, db, _sender) = zebra_state::init_read_only(state_config, &network).expect("open the state read-only");
     let (pow_tip_height, pow_tip_hash) = db.tip().expect("the state has a tip");
-    let fu2 = NetworkUpgrade::FeaturenetUpgrade2.activation_height(&network);
-    println!("PoW tip: {} {pow_tip_hash}; FeaturenetUpgrade2 activates at {fu2:?}", pow_tip_height.0);
+    println!("PoW tip: {} {pow_tip_hash}", pow_tip_height.0);
     if let Some(dropped) = db.crosslink_bft_dropped() {
         println!("NOTE: this database records BFT as dropped at {dropped:?}");
     }
@@ -132,7 +120,6 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
     let mut fat_pointer_to_tip = FatPointerToTFC::null();
     let mut parent_do_not_include = BlockHeight64(0);
     let mut parent_version: u32 = 0;
-    let mut first_strict: Option<u64> = None;
     let mut placeholders = 0u64;
     let mut stopped_at_missing_snapshot: Option<(u64, Hash)> = None;
     let mut height: u64 = 0;
@@ -154,20 +141,14 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
         }
 
         let (_roster, voting) = roster_for_bft_height(&network, rules, &unsorted_roster, BftHeight64(height), prev_finalized_bc_height);
-        if voting.strict_quorum && first_strict.is_none() {
-            first_strict = Some(height);
-        }
 
         if !certificate_is_valid(fat_pointer, BftHeight64(height), &voting) {
             failures.push("certificate", format!("BFT {height}: {}", certificate_defect(fat_pointer, height, &voting)));
-            let first_strict_failures = voting.strict_quorum && first_strict.is_some_and(|first| height < first + 3);
-            if failures.count("certificate") <= 3 || first_strict_failures || height % 10_000 == 0 {
+            if failures.count("certificate") <= 3 || height % 10_000 == 0 {
                 // Which namespace the signers did use, among the plausible ones.
                 let candidates = [
                     ("nil", VoteNamespace::NIL),
-                    ("no slashforks, this quorum", namespace_for_bft_height(&[], BftHeight64(height), voting.strict_quorum)),
-                    ("schedule, other quorum", namespace_for_bft_height(rules, BftHeight64(height), !voting.strict_quorum)),
-                    ("no slashforks, other quorum", namespace_for_bft_height(&[], BftHeight64(height), !voting.strict_quorum)),
+                    ("no slashforks", namespace_for_bft_height(&[], BftHeight64(height))),
                 ];
                 for (name, namespace) in candidates {
                     println!("  BFT {height} signatures verify under {name}: {}", fat_pointer.validate_signatures(&namespace));
@@ -175,17 +156,14 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
             }
         }
 
-        // `validate`: from the first strict-quorum height, the previous-block pointer is a
-        // certificate for the parent.
+        // `validate`: the previous-block pointer is a certificate for the parent.
         if let Some(parent_height) = height.checked_sub(1) {
-            if voting.strict_quorum {
-                let parent_voting = &voting_rosters[parent_height as usize];
-                if !certificate_is_valid(&block.previous_block_fat_ptr, BftHeight64(parent_height), parent_voting) {
-                    failures.push(
-                        "previous-pointer",
-                        format!("BFT {height}: {}", certificate_defect(&block.previous_block_fat_ptr, parent_height, parent_voting)),
-                    );
-                }
+            let parent_voting = &voting_rosters[parent_height as usize];
+            if !certificate_is_valid(&block.previous_block_fat_ptr, BftHeight64(parent_height), parent_voting) {
+                failures.push(
+                    "previous-pointer",
+                    format!("BFT {height}: {}", certificate_defect(&block.previous_block_fat_ptr, parent_height, parent_voting)),
+                );
             }
         }
 
@@ -193,7 +171,7 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
             failures.push("version", format!("BFT {height}: version {} below parent's {parent_version}", block.version));
         }
 
-        // #238, as `validate` applies it now: the carried slashforks are exactly the ones
+        // #238, as `validate` applies it: the carried slashforks are exactly the ones
         // scheduled at this height, and `do_not_include_until_bc_height` follows them.
         let scheduled: Vec<_> = rules.iter().filter(|rule| rule.bft_certificate_height == BftHeight64(height)).collect();
         let carried_match = block.slashforks.len() == scheduled.len()
@@ -251,49 +229,47 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
     }
     let decided = height;
     println!(
-        "BFT decisions scanned: {decided} (0..={}), placeholders without headers: {placeholders}, first strict-quorum height: {first_strict:?}",
+        "BFT decisions scanned: {decided} (0..={}), placeholders without headers: {placeholders}",
         decided.saturating_sub(1),
     );
     if let Some((h, snapshot)) = stopped_at_missing_snapshot {
         println!("NOTE: stopped after BFT {h}: its snapshot {snapshot} is not in the finalized state (rosters above it are unknown offline)");
     }
 
-    // Admission from FeaturenetUpgrade2: every PoW block's pointer is a certificate.
+    // Admission: from the first citation on, every PoW block's pointer is a certificate.
     let mut pow_checked = 0u64;
     let mut pow_unresolved = 0u64;
-    if let Some(fu2) = fu2 {
-        let start = fu2.0.saturating_sub(1);
-        for pow_height in start..=pow_tip_height.0 {
-            let Some(pow_block) = db.block(Height(pow_height).into()) else {
-                failures.push("pow-missing", format!("PoW {pow_height}: no block in the finalized state"));
-                continue;
-            };
-            let pointer = &pow_block.fat_pointer_to_tfc;
-            if *pointer == FatPointerToTFC::null() {
-                failures.push("pow-null", format!("PoW {pow_height}: null pointer"));
-                continue;
+    let mut cited = false;
+    for pow_height in 1..=pow_tip_height.0 {
+        let Some(pow_block) = db.block(Height(pow_height).into()) else {
+            failures.push("pow-missing", format!("PoW {pow_height}: no block in the finalized state"));
+            continue;
+        };
+        let pointer = &pow_block.fat_pointer_to_tfc;
+        if *pointer == FatPointerToTFC::null() {
+            if cited {
+                failures.push("pow-null", format!("PoW {pow_height}: null pointer after a citation"));
             }
-            let Some(&bft_height) = hash_to_height.get(&pointer.points_at_block_hash()) else {
-                pow_unresolved += 1;
-                if pow_unresolved <= 5 {
-                    println!("PoW {pow_height}: cites a TFC not in the scanned chain");
-                }
-                continue;
-            };
-            if pow_height == start || pow_height == fu2.0 {
-                println!("PoW {pow_height} cites BFT {bft_height}");
+            continue;
+        }
+        let first_citation = !std::mem::replace(&mut cited, true);
+        let Some(&bft_height) = hash_to_height.get(&pointer.points_at_block_hash()) else {
+            pow_unresolved += 1;
+            if pow_unresolved <= 5 {
+                println!("PoW {pow_height}: cites a TFC not in the scanned chain");
             }
-            if pow_height < fu2.0 {
-                continue;
-            }
-            pow_checked += 1;
-            let voting = &voting_rosters[bft_height as usize];
-            if !certificate_is_valid(pointer, BftHeight64(bft_height), voting) {
-                failures.push("pow-certificate", format!("PoW {pow_height} -> BFT {bft_height}: {}", certificate_defect(pointer, bft_height, voting)));
-            }
+            continue;
+        };
+        if first_citation {
+            println!("PoW {pow_height} is the first to cite: BFT {bft_height}");
+        }
+        pow_checked += 1;
+        let voting = &voting_rosters[bft_height as usize];
+        if !certificate_is_valid(pointer, BftHeight64(bft_height), voting) {
+            failures.push("pow-certificate", format!("PoW {pow_height} -> BFT {bft_height}: {}", certificate_defect(pointer, bft_height, voting)));
         }
     }
-    println!("PoW blocks from FeaturenetUpgrade2 checked: {pow_checked}, citing TFCs beyond the scan: {pow_unresolved}");
+    println!("PoW citations checked: {pow_checked}, citing TFCs beyond the scan: {pow_unresolved}");
 
     println!("\nSUMMARY");
     for kind in ["pointer-hash", "certificate", "previous-pointer", "version", "slashforks", "do-not-include", "pow-missing", "pow-null", "pow-certificate"] {

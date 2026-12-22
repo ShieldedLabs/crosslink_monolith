@@ -11,12 +11,12 @@ pub const COMMISSION_DIVISOR: u64 = 10;
 /// How the finalizers' part is taken and divided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Commission {
-    /// From FeaturenetUpgrade1: `floor(R / 10)` is the finalizer pool, divided over the roster by
+    /// Current rule: `floor(R / 10)` is the finalizer pool, divided over the roster by
     /// stake (bonds plus bank); the rest is the bond pool.
     RosterByStake,
     /// The design overview: the finalizer pool divided equally over the roster.
     RosterEqual,
-    /// Before FeaturenetUpgrade1: each earner's share is of the whole `R`, and a tenth of a
+    /// Each earner's share is of the whole `R`, and a tenth of a
     /// bond's share goes to its finalizer's bank when that finalizer is on the roster. The rate
     /// a bond earns then depends on its finalizer's roster membership.
     PerBondToRosterTarget,
@@ -111,11 +111,11 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// The rule from FeaturenetUpgrade1 on.
-    pub const FU1: Policy =
+    /// The node's rule.
+    pub const NODE: Policy =
         Policy { roster_n: 100, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
-    /// The rule before FeaturenetUpgrade1.
-    pub const LEGACY: Policy =
+    /// A tenth of each bond's own share as commission.
+    pub const PER_BOND: Policy =
         Policy { roster_n: 100, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
 
     /// How much of `pool` the earners are paid when `earning` zats earn; the rest is burned.

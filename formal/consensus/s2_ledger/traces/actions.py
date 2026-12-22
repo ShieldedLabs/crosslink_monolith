@@ -32,8 +32,7 @@ def observation(ledger, b, a, bond, bank):
     # transfers before this projection, with arbitrary-precision integers.
     value = bond.value if bond else 0
     rank = sorted({0, value, bank, a.amount}).index
-    rules = {k: min(getattr(p, k), b.height + 1) for k in ("staking", "split", "txids", "finality")}
-    rules.update(period=p.period, window=p.window, delay=p.delay)
+    rules = dict(staking=min(p.staking, b.height + 1), period=p.period, window=p.window, delay=p.delay)
     return dict(
         rules=rules, height=b.height, bank=rank(bank),
         path=path if a.kind == "Withdraw" else [], cited=ledger.cited[b.parent], sigma=ledger.sigma,

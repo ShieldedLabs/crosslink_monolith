@@ -21,8 +21,8 @@ use crate::{
 /// - Validates that BeginDelegationUnbonding references existing active bonds created at least
 ///   the network's staking action delay earlier
 /// - Validates that WithdrawDelegationBond references existing unbonding bonds unbonded at least
-///   the network's staking action delay earlier, and from FeaturenetUpgrade4 (once a withdrawal
-///   finality rule is selected) on a chain that has finalized far enough past the unbonding
+///   the network's staking action delay earlier, on a chain that has finalized far enough past
+///   the unbonding
 /// - Validates that RetargetDelegationBond references existing active bonds
 pub fn validate_delegation_bonds(
     semantically_verified: &SemanticallyVerifiedBlock,
@@ -71,14 +71,21 @@ pub fn invalid_staking_actions(
     non_finalized_chain: &Chain,
     finalized_state: &ZebraDb,
 ) -> Vec<usize> {
-    let mut in_block = InBlockBonds::default();
-    let mut invalid = Vec::new();
-    for (i, (staking_action, transaction_hash)) in staking_actions.iter().enumerate() {
-        if in_block.apply(staking_action, *transaction_hash, height, non_finalized_chain, finalized_state).is_err() {
-            invalid.push(i);
-        }
-    }
-    invalid
+    InBlockBonds::default().skip_invalid(staking_actions, height, non_finalized_chain, finalized_state)
+}
+
+/// [`invalid_staking_actions`] on a chain that has finalized `finalized_height`, whatever its
+/// blocks cite.
+#[cfg(test)]
+pub(crate) fn invalid_staking_actions_when_finalized(
+    staking_actions: &[(zcash_primitives::transaction::StakingAction, zebra_chain::transaction::Hash)],
+    height: zebra_chain::block::Height,
+    finalized_height: Option<zebra_chain::block::Height>,
+    non_finalized_chain: &Chain,
+    finalized_state: &ZebraDb,
+) -> Vec<usize> {
+    let in_block = InBlockBonds { chain_finalized_height: finalized_height.into(), ..Default::default() };
+    in_block.skip_invalid(staking_actions, height, non_finalized_chain, finalized_state)
 }
 
 /// What the staking actions earlier in a block have done, layered over the chain the block
@@ -129,6 +136,22 @@ pub(crate) fn bond_txid(bond: &DelegationBond, chain: Option<&Chain>, finalized_
 }
 
 impl InBlockBonds {
+    fn skip_invalid(
+        mut self,
+        staking_actions: &[(zcash_primitives::transaction::StakingAction, zebra_chain::transaction::Hash)],
+        height: zebra_chain::block::Height,
+        non_finalized_chain: &Chain,
+        finalized_state: &ZebraDb,
+    ) -> Vec<usize> {
+        let mut invalid = Vec::new();
+        for (i, (staking_action, transaction_hash)) in staking_actions.iter().enumerate() {
+            if self.apply(staking_action, *transaction_hash, height, non_finalized_chain, finalized_state).is_err() {
+                invalid.push(i);
+            }
+        }
+        invalid
+    }
+
     /// The bond txid an action on `bond_key` must spend, after this block's earlier actions,
     /// or `None` if there is no such bond.
     fn current_bond_txid(&self, bond_key: BondKey, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> Option<TxId> {
@@ -152,46 +175,25 @@ impl InBlockBonds {
         finalized_state: &ZebraDb,
     ) -> Result<(), ValidateContextError> {
         use zcash_primitives::transaction::StakingActionKind;
-        use zebra_chain::parameters::NetworkUpgrade;
 
         let bond_key = staking_action.bond_key();
 
-        // From FeaturenetUpgrade3 a bond is a single unspent output, and an action on it must
-        // spend its current txid. Before, the spending form is refused, so a chain that never
-        // activates the upgrade validates as it always has.
-        let spends_bond_txids = NetworkUpgrade::FeaturenetUpgrade3
-            .activation_height(&non_finalized_chain.network())
-            .is_some_and(|activation_height| height >= activation_height);
-        if staking_action.acts_on_existing_bond() {
-            match (spends_bond_txids, staking_action.spends()) {
-                (true, None) => {
+        // A bond is a single unspent output, and an action on it must spend its current txid.
+        if let Some(spends) = staking_action.spends() {
+            match self.current_bond_txid(bond_key, non_finalized_chain, finalized_state) {
+                Some(current_bond_txid) if current_bond_txid == spends => {}
+                Some(current_bond_txid) => {
                     return Err(ValidateContextError::InvalidDelegationBond(format!(
-                        "from FeaturenetUpgrade3 an action on a bond must spend its txid: {:?}",
-                        bond_key
+                        "action spends bond txid {:?}, but the bond's current txid is {:?}: {:?}",
+                        spends, current_bond_txid, bond_key
                     )));
                 }
-                (false, Some(_)) => {
+                None => {
                     return Err(ValidateContextError::InvalidDelegationBond(format!(
-                        "an action cannot spend a bond txid before FeaturenetUpgrade3: {:?}",
-                        bond_key
+                        "action spends bond txid {:?} of a bond that does not exist: {:?}",
+                        spends, bond_key
                     )));
                 }
-                (true, Some(spends)) => match self.current_bond_txid(bond_key, non_finalized_chain, finalized_state) {
-                    Some(current_bond_txid) if current_bond_txid == spends => {}
-                    Some(current_bond_txid) => {
-                        return Err(ValidateContextError::InvalidDelegationBond(format!(
-                            "action spends bond txid {:?}, but the bond's current txid is {:?}: {:?}",
-                            spends, current_bond_txid, bond_key
-                        )));
-                    }
-                    None => {
-                        return Err(ValidateContextError::InvalidDelegationBond(format!(
-                            "action spends bond txid {:?} of a bond that does not exist: {:?}",
-                            spends, bond_key
-                        )));
-                    }
-                },
-                (false, None) => {}
             }
         }
 
@@ -212,12 +214,12 @@ impl InBlockBonds {
         // The target finalizer is a capability: the address embeds the
         // finalizer key's signature over the standard message, and an action
         // whose signature doesn't verify is consensus-invalid. This is what
-        // stops stake being pointed at a key nobody controls, and from
-        // FeaturenetUpgrade3 at a small-order key everybody can sign for.
+        // stops stake being pointed at a key nobody controls, or at a
+        // small-order key everybody can sign for.
         // Retarget's `from_finalizer` must verify too.
         for addr in [staking_action.target_finalizer_address(), staking_action.from_finalizer_address()] {
             if let Some(addr) = addr {
-                if !addr.verify_at(&non_finalized_chain.network(), height.0) {
+                if !addr.verify() {
                     return Err(ValidateContextError::InvalidDelegationBond(format!(
                         "invalid finalizer address capability: {:?}",
                         addr.pub_key
@@ -226,10 +228,7 @@ impl InBlockBonds {
             }
         }
 
-        // The transaction verifier checks this too, but against the height the transaction
-        // entered the mempool at. A template built later, past the activation height, relies on
-        // this one to leave the transaction out.
-        if !staking_action.amount_is_valid_at(&non_finalized_chain.network(), height.0) {
+        if !staking_action.amount_is_valid() {
             return Err(ValidateContextError::InvalidDelegationBond(format!(
                 "bond amount {} is not a power of 10 zats: {:?}",
                 staking_action.amount_zats(), bond_key
@@ -280,16 +279,10 @@ impl InBlockBonds {
                 self.unbonded_or_withdrawn.insert(bond_key);
             }
             StakingActionKind::WithdrawDelegationBond => {
-                // From FeaturenetUpgrade4, once a rule is selected, a withdrawal also waits for the
-                // chain the block extends to finalize past its unbonding, so it cannot happen while
-                // finality is stalled. The extended chain, not the block, so the mempool's check at
-                // the tip is exactly the next block's.
+                // A withdrawal also waits for the chain the block extends to finalize past its
+                // unbonding, so it cannot happen while finality is stalled. The extended chain,
+                // not the block, so the mempool's check at the tip is exactly the next block's.
                 let finality = zcash_primitives::bft::WITHDRAWAL_FINALITY
-                    .filter(|_| {
-                        NetworkUpgrade::FeaturenetUpgrade4
-                            .activation_height(&non_finalized_chain.network())
-                            .is_some_and(|activation_height| height >= activation_height)
-                    })
                     .map(|rule| ChainFinality {
                         rule,
                         finalized_height: *self
@@ -553,8 +546,8 @@ fn validate_withdrawal_finality(
 
 /// Validates WithdrawDelegationBond: ensures the bond exists, is unbonding, was unbonded at least
 /// the network's staking action delay before `height`, and the amount matches. With `finality`
-/// given (from FeaturenetUpgrade4, once a rule is selected), the chain must also have finalized
-/// far enough past the unbonding; see [`validate_withdrawal_finality`].
+/// given, the chain must also have finalized far enough past the unbonding; see
+/// [`validate_withdrawal_finality`].
 fn validate_bond_for_withdrawal(
     bond_key: BondKey,
     height: zebra_chain::block::Height,
@@ -691,6 +684,8 @@ mod tests {
 
     const KEY: BondKey = BondKey([1; 32]);
     const CREATED: u32 = 100;
+    /// The txid of the last action on [`chain_with`]'s bond.
+    const SPENT: TxId = TxId::from_bytes([9; 32]);
 
     fn loc(height: u32) -> TransactionLocation {
         TransactionLocation::from_usize(Height(height), 1)
@@ -707,7 +702,7 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, bond(), status)],
+            [(KEY, DelegationBond { bond_txid: Some(SPENT), ..bond() }, status)],
             std::iter::empty(),
         )
     }
@@ -742,21 +737,16 @@ mod tests {
         zebra_chain::transaction::Hash([i as u8 + 1; 32])
     }
 
-    /// From FeaturenetUpgrade3 a retarget must spend the bond's current txid: the txid of the
+    /// A retarget must spend the bond's current txid: the txid of the
     /// transaction that created the bond, then of the last action that spent it, and never the
     /// bond key. So a retarget can't be mined twice, even after the bond is moved back to where it
-    /// started. Before the upgrade the spending form is refused and the old one accepted.
+    /// started.
     #[test]
-    fn bond_actions_spend_the_bond_txid_from_featurenet_upgrade_3() {
+    fn bond_actions_spend_the_bond_txid() {
         use zcash_primitives::{bft::{finalizer_key_from_node_secret, FinalizerAddress}, transaction::StakingAction};
-        use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
-        const ACTIVATION: u32 = CREATED + 50;
         const NEW_KEY: BondKey = BondKey([0x20; 32]);
-        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            featurenet_upgrade_3: Some(ACTIVATION),
-            ..Default::default()
-        }));
+        let network = Network::new_regtest(Default::default());
         let a = FinalizerAddress::create(&finalizer_key_from_node_secret(&[1; 32]).0);
         let b = FinalizerAddress::create(&finalizer_key_from_node_secret(&[2; 32]).0);
         // Spent once already, so its txid is known without the transaction that created it,
@@ -782,27 +772,22 @@ mod tests {
         };
         let retarget = |from, to, spends| retarget_of(KEY, from, to, spends);
 
-        let below = Height(ACTIVATION - 1);
-        assert_eq!(invalid_in_order(&[retarget(a, b, None)], below, &chain, db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(spent))], below, &chain, db), vec![0]);
-
-        let at = Height(ACTIVATION);
-        assert_eq!(invalid_in_order(&[retarget(a, b, None)], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from_bytes([9; 32])))], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from_bytes(KEY.0)))], at, &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(spent))], at, &chain, db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[retarget_of(NEW_KEY, a, b, Some(TxId::from_bytes(NEW_KEY.0)))], at, &chain, db), vec![0]);
+        let at = Height(CREATED + 50);
+        assert_eq!(invalid_in_order(&[retarget(a, b, TxId::from_bytes([9; 32]))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[retarget(a, b, TxId::from_bytes(KEY.0))], at, &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[retarget(a, b, spent)], at, &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[retarget_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![0]);
 
         // A bond created earlier in the block starts at the create's txid, not at its key.
         let create = StakingAction::CreateNewDelegationBond {
             amount_zats: 1000, unique_pubkey: NEW_KEY, bond_salt: BondSalt([0; 32]), target_finalizer: a, signature: BondSignature::NIL,
         };
-        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(TxId::from_bytes(NEW_KEY.0)))], at, &chain, db), vec![1]);
-        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, Some(TxId::from(tx_hash(0))))], at, &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, TxId::from_bytes(NEW_KEY.0))], at, &chain, db), vec![1]);
+        assert_eq!(invalid_in_order(&[create, retarget_of(NEW_KEY, a, b, TxId::from(tx_hash(0)))], at, &chain, db), Vec::<usize>::new());
 
         // In one block: there and back, each spending the last, and then the first one again.
-        let there = retarget(a, b, Some(spent));
-        let back = retarget(b, a, Some(TxId::from(tx_hash(0))));
+        let there = retarget(a, b, spent);
+        let back = retarget(b, a, TxId::from(tx_hash(0)));
         assert_eq!(invalid_in_order(&[there, back, there], at, &chain, db), vec![2]);
 
         // Across blocks: once mined, the bond's txid is the retarget's txid, so the same
@@ -815,8 +800,8 @@ mod tests {
         mine(b, 0);
         mine(a, 1);
         assert_eq!(bond_txid(&chain.delegation_bonds[&KEY].0, Some(&chain), db), TxId::from(tx_hash(1)));
-        assert_eq!(invalid_in_order(&[there], Height(ACTIVATION + 2), &chain, db), vec![0]);
-        assert_eq!(invalid_in_order(&[retarget(a, b, Some(TxId::from(tx_hash(1))))], Height(ACTIVATION + 2), &chain, db), Vec::<usize>::new());
+        assert_eq!(invalid_in_order(&[there], Height(CREATED + 52), &chain, db), vec![0]);
+        assert_eq!(invalid_in_order(&[retarget(a, b, TxId::from(tx_hash(1)))], Height(CREATED + 52), &chain, db), Vec::<usize>::new());
     }
 
     /// A bond's txid is stored after the rest of the bond only once an action has spent it,
@@ -881,11 +866,12 @@ mod tests {
 
         let finalized_state = finalized_state();
         let chain = chain_with(BondStatus::Active);
-        let unbond = |key| StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: None };
+        let unbond = |key| StakingAction::BeginDelegationUnbonding { unique_pubkey: key, signature: BondSignature::NIL, spends: SPENT };
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
         // An unknown bond, then a valid unbond, then the same bond unbonding a second time.
-        let actions = [unbond(BondKey([9; 32])), unbond(KEY), unbond(KEY)];
+        let again = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: TxId::from(tx_hash(1)) };
+        let actions = [unbond(BondKey([9; 32])), unbond(KEY), again];
         assert_eq!(invalid_in_order(&actions, height, &chain, &finalized_state.db), vec![0, 2]);
 
         // The staking action delay applies here too.
@@ -908,34 +894,33 @@ mod tests {
             NoteCommitmentTrees::default(),
             Default::default(),
             ValueBalance::zero(),
-            [(KEY, bond, BondStatus::Active)],
+            [(KEY, DelegationBond { bond_txid: Some(SPENT), ..bond }, BondStatus::Active)],
             std::iter::empty(),
         );
         let finalized_state = finalized_state();
         let height = Height(CREATED + STAKING_ACTION_DELAY);
 
-        let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: None };
-        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
+        let retarget = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: SPENT };
+        let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: SPENT };
 
         assert_eq!(invalid_in_order(&[retarget], height, &chain, &finalized_state.db), Vec::<usize>::new());
-        assert_eq!(invalid_in_order(&[unbond, retarget], height, &chain, &finalized_state.db), vec![1]);
+        let after = StakingAction::RetargetDelegationBond { unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer: from, to_finalizer: to, spends: TxId::from(tx_hash(0)) };
+        assert_eq!(invalid_in_order(&[unbond, after], height, &chain, &finalized_state.db), vec![1]);
     }
 
-    /// From the rule's activation height on, a new bond must be a power of 10 zats.
+    /// A new bond must be a power of 10 zats.
     #[test]
-    fn new_bond_amount_must_be_a_power_of_10_once_active() {
+    fn new_bond_amount_must_be_a_power_of_10() {
         use zcash_primitives::{
             bft::{finalizer_key_from_node_secret, FinalizerAddress},
             transaction::{is_power_of_10, StakingAction},
         };
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
         for (n, expected) in [(0, false), (1, true), (10, true), (11, false), (20, false), (1000, true), (10u64.pow(19), true), (u64::MAX, false)] {
             assert_eq!(is_power_of_10(n), expected, "{n}");
         }
 
         let network = Network::new_default_testnet();
-        let ACTIVATION = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade1).unwrap());
         let finalized_state = finalized_state();
         let chain = Chain::new(
             &network,
@@ -950,40 +935,31 @@ mod tests {
         let create = |amount_zats| StakingAction::CreateNewDelegationBond {
             amount_zats, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
-        let invalid_at = |height, amount_zats| {
-            invalid_in_order(&[create(amount_zats)], Height(height), &chain, &finalized_state.db)
-        };
+        let invalid = |amount_zats| invalid_in_order(&[create(amount_zats)], Height(CREATED + 1), &chain, &finalized_state.db);
 
-        assert_eq!(invalid_at(ACTIVATION - 1, 1500), Vec::<usize>::new());
-        assert_eq!(invalid_at(ACTIVATION, 1500), vec![0]);
-        assert_eq!(invalid_at(ACTIVATION, 1000), Vec::<usize>::new());
+        assert_eq!(invalid(1500), vec![0]);
+        assert_eq!(invalid(1000), Vec::<usize>::new());
 
         // Only a new bond is restricted: a conversion takes whatever the bank holds.
         let convert = StakingAction::ConvertFinalizerRewardToDelegationBond {
             unique_pubkey: BondKey([3; 32]), signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: PubKeyID([4; 32]),
             amount_zats: 1500, finalizer_signature: TMSig::NIL,
         };
-        assert!(convert.amount_is_valid_at(&network, ACTIVATION));
+        assert!(convert.amount_is_valid());
     }
 
     /// Under ZIP 215 verification a small-order key accepts the all-zero signature over every
     /// message, so the identity key with that signature is a finalizer address that verifies and
-    /// that everyone can sign for. From FeaturenetUpgrade3 a bond may not point at it, and its
-    /// signature authorizes no reward conversion. Before the upgrade both pass, as they always did.
+    /// that everyone can sign for. A bond may not point at it, and its signature authorizes no
+    /// reward conversion.
     #[test]
-    fn a_small_order_finalizer_key_is_refused_from_featurenet_upgrade_3() {
+    fn a_small_order_finalizer_key_is_refused() {
         use zcash_primitives::{
-            bft::{finalizer_key_from_node_secret, sign_finalizer_reward_conversion, verify_finalizer_reward_conversion_at, FinalizerAddress, PubKeyID},
+            bft::{finalizer_key_from_node_secret, sign_finalizer_reward_conversion, verify_finalizer_reward_conversion, FinalizerAddress, PubKeyID},
             transaction::StakingAction,
         };
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
-        use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
-        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
-            featurenet_upgrade_3: Some(CREATED + 50),
-            ..Default::default()
-        }));
-        let activation = u32::from(network.activation_height(NetworkUpgrade::FeaturenetUpgrade3).unwrap());
+        let network = Network::new_regtest(Default::default());
 
         // The identity point's encoding, and the signature R = identity, s = 0.
         let mut identity = [0u8; 32];
@@ -991,19 +967,16 @@ mod tests {
         let mut forged = [0u8; 64];
         forged[0] = 1;
         let small_order = FinalizerAddress { pub_key: PubKeyID(identity), sig: TMSig(forged) };
-        assert!(small_order.verify());
+        assert!(!small_order.verify());
         assert!(small_order.pub_key.is_small_order());
         let (finalizer_key, _) = finalizer_key_from_node_secret(&[1; 32]);
         let honest = FinalizerAddress::create(&finalizer_key);
         assert!(!honest.pub_key.is_small_order());
 
-        for (height, refused) in [(activation - 1, false), (activation, true)] {
-            assert_eq!(small_order.verify_at(&network, height), !refused, "height {height}");
-            assert!(honest.verify_at(&network, height), "height {height}");
-            assert_eq!(verify_finalizer_reward_conversion_at(&network, height, PubKeyID(identity), &BondKey([9; 32]), 1, &TMSig(forged)), !refused, "height {height}");
-            let signed = sign_finalizer_reward_conversion(&finalizer_key, &BondKey([9; 32]), 1);
-            assert!(verify_finalizer_reward_conversion_at(&network, height, honest.pub_key, &BondKey([9; 32]), 1, &signed), "height {height}");
-        }
+        assert!(honest.verify());
+        assert!(!verify_finalizer_reward_conversion(PubKeyID(identity), &BondKey([9; 32]), 1, &TMSig(forged)));
+        let signed = sign_finalizer_reward_conversion(&finalizer_key, &BondKey([9; 32]), 1);
+        assert!(verify_finalizer_reward_conversion(honest.pub_key, &BondKey([9; 32]), 1, &signed));
 
         let finalized_state = finalized_state();
         let chain = Chain::new(
@@ -1018,10 +991,9 @@ mod tests {
         let create = |target_finalizer| StakingAction::CreateNewDelegationBond {
             amount_zats: 1000, unique_pubkey: BondKey([2; 32]), bond_salt: BondSalt([0; 32]), target_finalizer, signature: BondSignature::NIL,
         };
-        let invalid_at = |height, target| invalid_in_order(&[create(target)], Height(height), &chain, &finalized_state.db);
-        assert_eq!(invalid_at(activation - 1, small_order), Vec::<usize>::new());
-        assert_eq!(invalid_at(activation, small_order), vec![0]);
-        assert_eq!(invalid_at(activation, honest), Vec::<usize>::new());
+        let invalid = |target| invalid_in_order(&[create(target)], Height(CREATED + 1), &chain, &finalized_state.db);
+        assert_eq!(invalid(small_order), vec![0]);
+        assert_eq!(invalid(honest), Vec::<usize>::new());
     }
 
     /// A second withdrawal of one bond in a block must be rejected here: the commit expects each
@@ -1035,8 +1007,12 @@ mod tests {
         let finalized_state = finalized_state();
         let height = Height(unbonded + STAKING_ACTION_DELAY);
 
-        let withdraw = StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
-        assert_eq!(invalid_in_order(&[withdraw, withdraw], height, &chain, &finalized_state.db), vec![1]);
+        let withdraw = |spends| StakingAction::WithdrawDelegationBond { amount_zats: 1000, unique_pubkey: KEY, signature: BondSignature::NIL, spends };
+        let actions = [(withdraw(SPENT), tx_hash(0)), (withdraw(TxId::from(tx_hash(0))), tx_hash(1))];
+        let invalid = |finalized| invalid_staking_actions_when_finalized(&actions, height, finalized, &chain, &finalized_state.db);
+        assert_eq!(invalid(Some(Height(unbonded + 1))), vec![1]);
+        assert_eq!(invalid(Some(Height(unbonded))), vec![0, 1], "the unbonding is the last final block");
+        assert_eq!(invalid(None), vec![0, 1], "nothing is final");
     }
 
     /// A slashfork's activation empties each slashed finalizer's reward bank along with burning

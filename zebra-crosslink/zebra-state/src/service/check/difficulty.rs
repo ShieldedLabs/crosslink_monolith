@@ -194,20 +194,7 @@ impl AdjustedDifficulty {
             return self.network.target_difficulty_limit().to_compact();
         }
 
-        if NetworkUpgrade::is_testnet_min_difficulty_block(
-            &self.network,
-            self.candidate_height,
-            self.candidate_time,
-            *self.relevant_times.first(),
-        ) {
-            assert!(
-                self.network.is_a_test_network(),
-                "invalid network: the minimum difficulty rule only applies on test networks"
-            );
-            self.network.target_difficulty_limit().to_compact()
-        } else {
-            self.threshold_bits()
-        }
+        self.threshold_bits()
     }
 
     /// Calculate the `difficulty_threshold` for a candidate block, based on the

@@ -2767,7 +2767,7 @@ mod tests {
     pub(super) fn body(height: u32) -> Vec<u8> {
         use zcash_primitives::bft::FatPointerToBftBlock;
         BftBlock {
-            version: 1,
+            version: 0,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: FatPointerToBftBlock::null(),
             fat_pointer_history_root: [0; 32],
@@ -2974,7 +2974,6 @@ mod tests {
                     certificate: zcash_primitives::bft::FatPointerToTFC::null(),
                     next_roster: roster.clone(),
                     next_vote_namespace: zcash_primitives::bft::VoteNamespace([11; 32]),
-                    next_strict_quorum: true,
                 })
             })),
             update_peers: ClosureToUpdatePeers(Arc::new(|_| Box::pin(async {}))),

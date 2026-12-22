@@ -914,7 +914,6 @@ mod proof_of_work_hash {
 
             let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
                 nu5: Some(1),
-                featurenet_upgrade_2: Some(10),
                 ..Default::default()
             }));
             let mut header = header;

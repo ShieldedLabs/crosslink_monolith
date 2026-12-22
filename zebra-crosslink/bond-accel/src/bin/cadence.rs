@@ -36,7 +36,7 @@ fn main() {
             let spec = Spec { staking_days: quantized.then_some((period, period / 3)), ..base.clone() };
             let per_block = spec.generate();
             let per_period = lumped(&per_block, period);
-            for (name, policy) in [("fu1", Policy::FU1), ("banks-always", Policy { bank_earns: BankEarns::Always, ..Policy::FU1 })] {
+            for (name, policy) in [("node", Policy::NODE), ("banks-always", Policy { bank_earns: BankEarns::Always, ..Policy::NODE })] {
                 let check = (blocks / 20).max(1);
                 let b = trace_with(&mut FastReference::new(policy), &per_block, check);
                 let a = if weighted {

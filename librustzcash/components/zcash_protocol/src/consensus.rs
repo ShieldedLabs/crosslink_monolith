@@ -502,39 +502,9 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => None,
-            NetworkUpgrade::FeaturenetUpgrade1 => None,
-            NetworkUpgrade::FeaturenetUpgrade2 => None,
-            NetworkUpgrade::FeaturenetUpgrade3 => None,
-            NetworkUpgrade::FeaturenetUpgrade4 => None,
-            NetworkUpgrade::FeaturenetUpgrade5 => None,
-            NetworkUpgrade::FeaturenetUpgrade6 => None,
         }
     }
 }
-
-/// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade1`].
-pub const TESTNET_FEATURENET_UPGRADE_1_HEIGHT: u32 = 2; // @Nightly
-// pub const TESTNET_FEATURENET_UPGRADE_1_HEIGHT: u32 = 55_296; // @Featurenet
-
-/// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade2`].
-pub const TESTNET_FEATURENET_UPGRADE_2_HEIGHT: Option<u32> = Some(3); // @Nightly
-// pub const TESTNET_FEATURENET_UPGRADE_2_HEIGHT: Option<u32> = Some(165_000); // @Featurenet
-
-/// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade3`].
-pub const TESTNET_FEATURENET_UPGRADE_3_HEIGHT: Option<u32> = Some(4); // @Nightly
-// pub const TESTNET_FEATURENET_UPGRADE_3_HEIGHT: Option<u32> = Some(189_000); // @Featurenet
-
-/// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade4`].
-pub const TESTNET_FEATURENET_UPGRADE_4_HEIGHT: Option<u32> = Some(5); // @Nightly
-// pub const TESTNET_FEATURENET_UPGRADE_4_HEIGHT: Option<u32> = Some(213_000); // @Featurenet
-
-/// Testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade5`], or `None` while
-/// unscheduled.
-pub const TESTNET_FEATURENET_UPGRADE_5_HEIGHT: Option<u32> = Some(6); // @Nightly
-// pub const TESTNET_FEATURENET_UPGRADE_5_HEIGHT: Option<u32> = None; // @Featurenet
-
-/// The certificate-history upgrade is opt-in pending a network schedule.
-pub const TESTNET_FEATURENET_UPGRADE_6_HEIGHT: Option<u32> = None;
 
 /// Marker struct for the test network.
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
@@ -581,24 +551,6 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(1)),
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => None,
-            NetworkUpgrade::FeaturenetUpgrade1 => {
-                Some(BlockHeight(TESTNET_FEATURENET_UPGRADE_1_HEIGHT))
-            }
-            NetworkUpgrade::FeaturenetUpgrade2 => {
-                TESTNET_FEATURENET_UPGRADE_2_HEIGHT.map(BlockHeight)
-            }
-            NetworkUpgrade::FeaturenetUpgrade3 => {
-                TESTNET_FEATURENET_UPGRADE_3_HEIGHT.map(BlockHeight)
-            }
-            NetworkUpgrade::FeaturenetUpgrade4 => {
-                TESTNET_FEATURENET_UPGRADE_4_HEIGHT.map(BlockHeight)
-            }
-            NetworkUpgrade::FeaturenetUpgrade5 => {
-                TESTNET_FEATURENET_UPGRADE_5_HEIGHT.map(BlockHeight)
-            }
-            NetworkUpgrade::FeaturenetUpgrade6 => {
-                TESTNET_FEATURENET_UPGRADE_6_HEIGHT.map(BlockHeight)
-            }
         }
     }
 }
@@ -680,18 +632,6 @@ pub enum NetworkUpgrade {
     /// [Nu7 (proposed)]: https://z.cash/upgrade/nu7/
     #[cfg(zcash_unstable = "nu7")]
     Nu7,
-    /// The first Crosslink featurenet upgrade, a hard fork of the staking rules.
-    FeaturenetUpgrade1,
-    /// The second Crosslink featurenet upgrade.
-    FeaturenetUpgrade2,
-    /// The third Crosslink featurenet upgrade.
-    FeaturenetUpgrade3,
-    /// The fourth Crosslink featurenet upgrade.
-    FeaturenetUpgrade4,
-    /// The fifth Crosslink featurenet upgrade.
-    FeaturenetUpgrade5,
-    /// Crosslink certificate histories.
-    FeaturenetUpgrade6,
 }
 
 #[cfg(feature = "std")]
@@ -712,12 +652,6 @@ impl fmt::Display for NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => write!(f, "Nu6.3"),
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => write!(f, "Nu7"),
-            NetworkUpgrade::FeaturenetUpgrade1 => write!(f, "FeaturenetUpgrade1"),
-            NetworkUpgrade::FeaturenetUpgrade2 => write!(f, "FeaturenetUpgrade2"),
-            NetworkUpgrade::FeaturenetUpgrade3 => write!(f, "FeaturenetUpgrade3"),
-            NetworkUpgrade::FeaturenetUpgrade4 => write!(f, "FeaturenetUpgrade4"),
-            NetworkUpgrade::FeaturenetUpgrade5 => write!(f, "FeaturenetUpgrade5"),
-            NetworkUpgrade::FeaturenetUpgrade6 => write!(f, "FeaturenetUpgrade6"),
         }
     }
 }
@@ -740,12 +674,6 @@ impl NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => BranchId::Nu6_3,
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => BranchId::Nu7,
-            NetworkUpgrade::FeaturenetUpgrade1 => BranchId::FeaturenetUpgrade1,
-            NetworkUpgrade::FeaturenetUpgrade2 => BranchId::FeaturenetUpgrade2,
-            NetworkUpgrade::FeaturenetUpgrade3 => BranchId::FeaturenetUpgrade3,
-            NetworkUpgrade::FeaturenetUpgrade4 => BranchId::FeaturenetUpgrade4,
-            NetworkUpgrade::FeaturenetUpgrade5 => BranchId::FeaturenetUpgrade5,
-            NetworkUpgrade::FeaturenetUpgrade6 => BranchId::FeaturenetUpgrade6,
         }
     }
 }
@@ -765,12 +693,6 @@ const UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     NetworkUpgrade::Nu6_1,
     NetworkUpgrade::Nu6_2,
     NetworkUpgrade::Nu6_3,
-    NetworkUpgrade::FeaturenetUpgrade1,
-    NetworkUpgrade::FeaturenetUpgrade2,
-    NetworkUpgrade::FeaturenetUpgrade3,
-    NetworkUpgrade::FeaturenetUpgrade4,
-    NetworkUpgrade::FeaturenetUpgrade5,
-    NetworkUpgrade::FeaturenetUpgrade6,
     #[cfg(zcash_unstable = "nu7")]
     NetworkUpgrade::Nu7,
 ];
@@ -840,21 +762,6 @@ pub enum BranchId {
     Nu6_2,
     /// The consensus rules to be deployed by [`NetworkUpgrade::Nu6_3`].
     Nu6_3,
-    /// The consensus rules deployed by [`NetworkUpgrade::FeaturenetUpgrade1`].
-    FeaturenetUpgrade1,
-    /// The consensus rules deployed by [`NetworkUpgrade::FeaturenetUpgrade2`].
-    FeaturenetUpgrade2,
-    /// The consensus rules deployed by [`NetworkUpgrade::FeaturenetUpgrade3`].
-    FeaturenetUpgrade3,
-    /// The consensus rules deployed by [`NetworkUpgrade::FeaturenetUpgrade4`].
-    FeaturenetUpgrade4,
-    /// The consensus rules deployed by [`NetworkUpgrade::FeaturenetUpgrade5`].
-    FeaturenetUpgrade5,
-    /// The consensus rules to be deployed by [`NetworkUpgrade::Nu7`].
-    #[cfg(zcash_unstable = "nu7")]
-    Nu7,
-    /// The consensus rules deployed by [`NetworkUpgrade::FeaturenetUpgrade6`].
-    FeaturenetUpgrade6,
     /// The consensus rules to be deployed by [`NetworkUpgrade::Nu7`].
     #[cfg(zcash_unstable = "nu7")]
     Nu7,
@@ -879,12 +786,6 @@ impl TryFrom<u32> for BranchId {
             0x4dec_4df0 => Ok(BranchId::Nu6_1),
             0x5437_f330 => Ok(BranchId::Nu6_2),
             0x37a5_165b => Ok(BranchId::Nu6_3),
-            0x4654_5531 => Ok(BranchId::FeaturenetUpgrade1),
-            0x4654_5532 => Ok(BranchId::FeaturenetUpgrade2),
-            0x464e_5533 => Ok(BranchId::FeaturenetUpgrade3),
-            0x464e_5534 => Ok(BranchId::FeaturenetUpgrade4),
-            0x464e_5535 => Ok(BranchId::FeaturenetUpgrade5),
-            0x464e_5536 => Ok(BranchId::FeaturenetUpgrade6),
             #[cfg(zcash_unstable = "nu7")]
             0xffff_ffff => Ok(BranchId::Nu7),
             _ => Err("Unknown consensus branch ID"),
@@ -906,12 +807,6 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_1 => 0x4dec_4df0,
             BranchId::Nu6_2 => 0x5437_f330,
             BranchId::Nu6_3 => 0x37a5_165b,
-            BranchId::FeaturenetUpgrade1 => 0x4654_5531,
-            BranchId::FeaturenetUpgrade2 => 0x4654_5532,
-            BranchId::FeaturenetUpgrade3 => 0x464e_5533,
-            BranchId::FeaturenetUpgrade4 => 0x464e_5534,
-            BranchId::FeaturenetUpgrade5 => 0x464e_5535,
-            BranchId::FeaturenetUpgrade6 => 0x464e_5536,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => 0xffff_ffff,
         }
@@ -951,12 +846,6 @@ impl BranchId {
             BranchId::Nu6_1 => NetworkUpgrade::Nu6_1,
             BranchId::Nu6_2 => NetworkUpgrade::Nu6_2,
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
-            BranchId::FeaturenetUpgrade1 => NetworkUpgrade::FeaturenetUpgrade1,
-            BranchId::FeaturenetUpgrade2 => NetworkUpgrade::FeaturenetUpgrade2,
-            BranchId::FeaturenetUpgrade3 => NetworkUpgrade::FeaturenetUpgrade3,
-            BranchId::FeaturenetUpgrade4 => NetworkUpgrade::FeaturenetUpgrade4,
-            BranchId::FeaturenetUpgrade5 => NetworkUpgrade::FeaturenetUpgrade5,
-            BranchId::FeaturenetUpgrade6 => NetworkUpgrade::FeaturenetUpgrade6,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => NetworkUpgrade::Nu7,
         })
@@ -1020,67 +909,6 @@ impl BranchId {
             BranchId::Nu6_3 => params
                 .activation_height(NetworkUpgrade::Nu6_3)
                 .map(|lower| {
-                    (
-                        lower,
-                        params.activation_height(NetworkUpgrade::FeaturenetUpgrade1),
-                    )
-                }),
-            BranchId::FeaturenetUpgrade1 => params
-                .activation_height(NetworkUpgrade::FeaturenetUpgrade1)
-                .map(|lower| {
-                    let upper = params
-                        .activation_height(NetworkUpgrade::FeaturenetUpgrade2)
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade3))
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade4))
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade5))
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade6));
-                    #[cfg(zcash_unstable = "nu7")]
-                    let upper = upper.or(params.activation_height(NetworkUpgrade::Nu7));
-                    (lower, upper)
-                }),
-            BranchId::FeaturenetUpgrade2 => params
-                .activation_height(NetworkUpgrade::FeaturenetUpgrade2)
-                .map(|lower| {
-                    let upper = params
-                        .activation_height(NetworkUpgrade::FeaturenetUpgrade3)
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade4))
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade5))
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade6));
-                    #[cfg(zcash_unstable = "nu7")]
-                    let upper = upper.or(params.activation_height(NetworkUpgrade::Nu7));
-                    (lower, upper)
-                }),
-            BranchId::FeaturenetUpgrade3 => params
-                .activation_height(NetworkUpgrade::FeaturenetUpgrade3)
-                .map(|lower| {
-                    let upper = params
-                        .activation_height(NetworkUpgrade::FeaturenetUpgrade4)
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade5))
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade6));
-                    #[cfg(zcash_unstable = "nu7")]
-                    let upper = upper.or(params.activation_height(NetworkUpgrade::Nu7));
-                    (lower, upper)
-                }),
-            BranchId::FeaturenetUpgrade4 => params
-                .activation_height(NetworkUpgrade::FeaturenetUpgrade4)
-                .map(|lower| {
-                    let upper = params.activation_height(NetworkUpgrade::FeaturenetUpgrade5)
-                        .or(params.activation_height(NetworkUpgrade::FeaturenetUpgrade6));
-                    #[cfg(zcash_unstable = "nu7")]
-                    let upper = upper.or(params.activation_height(NetworkUpgrade::Nu7));
-                    (lower, upper)
-                }),
-            BranchId::FeaturenetUpgrade5 => params
-                .activation_height(NetworkUpgrade::FeaturenetUpgrade5)
-                .map(|lower| {
-                    let upper = params.activation_height(NetworkUpgrade::FeaturenetUpgrade6);
-                    #[cfg(zcash_unstable = "nu7")]
-                    let upper = upper.or(params.activation_height(NetworkUpgrade::Nu7));
-                    (lower, upper)
-                }),
-            BranchId::FeaturenetUpgrade6 => params
-                .activation_height(NetworkUpgrade::FeaturenetUpgrade6)
-                .map(|lower| {
                     #[cfg(zcash_unstable = "nu7")]
                     let upper = params.activation_height(NetworkUpgrade::Nu7);
                     #[cfg(not(zcash_unstable = "nu7"))]
@@ -1104,12 +932,7 @@ impl BranchId {
         match self {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1
             | Nu6_2 => true,
-            BranchId::Nu6_3
-            | BranchId::FeaturenetUpgrade1
-            | BranchId::FeaturenetUpgrade2
-            | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4
-            | BranchId::FeaturenetUpgrade5 | BranchId::FeaturenetUpgrade6 => true,
+            BranchId::Nu6_3 => true,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => false,
         }
@@ -1121,12 +944,7 @@ impl BranchId {
         match self {
             Sprout | Overwinter => false,
             Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
-            BranchId::Nu6_3
-            | BranchId::FeaturenetUpgrade1
-            | BranchId::FeaturenetUpgrade2
-            | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4
-            | BranchId::FeaturenetUpgrade5 | BranchId::FeaturenetUpgrade6 => true,
+            BranchId::Nu6_3 => true,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => true,
         }
@@ -1138,12 +956,7 @@ impl BranchId {
         match self {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
             Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
-            BranchId::Nu6_3
-            | BranchId::FeaturenetUpgrade1
-            | BranchId::FeaturenetUpgrade2
-            | BranchId::FeaturenetUpgrade3
-            | BranchId::FeaturenetUpgrade4
-            | BranchId::FeaturenetUpgrade5 | BranchId::FeaturenetUpgrade6 => true,
+            BranchId::Nu6_3 => true,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => true,
         }
@@ -1158,8 +971,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => None,
             Nu5 | Nu6 | Nu6_1 => Some(OrchardProtocolRevision::InsecureV1),
             Nu6_2 => Some(OrchardProtocolRevision::V2),
-            Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3
-            | FeaturenetUpgrade4 | FeaturenetUpgrade5 | FeaturenetUpgrade6 => Some(OrchardProtocolRevision::V3),
+            Nu6_3 => Some(OrchardProtocolRevision::V3),
             #[cfg(zcash_unstable = "nu7")]
             Nu7 => Some(OrchardProtocolRevision::V3),
         }
@@ -1209,12 +1021,6 @@ pub mod testing {
             BranchId::Nu6_1,
             BranchId::Nu6_2,
             BranchId::Nu6_3,
-            BranchId::FeaturenetUpgrade1,
-            BranchId::FeaturenetUpgrade2,
-            BranchId::FeaturenetUpgrade3,
-            BranchId::FeaturenetUpgrade4,
-            BranchId::FeaturenetUpgrade5,
-            BranchId::FeaturenetUpgrade6,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7,
         ])

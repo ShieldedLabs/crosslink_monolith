@@ -219,7 +219,7 @@ pub struct BondInfoResponse {
     /// Block height of last staking action on this bond
     #[prost(uint32, tag = "3")]
     pub last_action_height: u32,
-    /// 32 bytes: the version an action on this bond must spend from FeaturenetUpgrade3
+    /// 32 bytes: the version an action on this bond must spend
     #[prost(bytes = "vec", tag = "4")]
     pub version: ::prost::alloc::vec::Vec<u8>,
 }

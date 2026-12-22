@@ -1,6 +1,6 @@
 //! The eager baseline with `Dust::ToBiggest` is the node's payout: the same workload through
 //! `zebra_state::update_bonds_with_pos_issuance` and through `Eager` leaves every bond and bank
-//! the same after every block, under the FeaturenetUpgrade1 rule and the legacy rule.
+//! the same after every block.
 
 use std::collections::HashMap;
 
@@ -9,8 +9,8 @@ use bond_accel::workload::{Action, Spec};
 use bond_accel::{Dust, FinId, Model, Policy};
 use zebra_chain::amount::{Amount, NonNegative};
 use zebra_chain::block::{Height, PubKeyID};
-use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
-use zebra_chain::parameters::{Network, NetworkUpgrade};
+use zebra_chain::parameters::testnet::RegtestParameters;
+use zebra_chain::parameters::Network;
 use zebra_state::{BondKey, BondStatusInChain, DelegationBond, TransactionLocation};
 
 /// Keys order as the ids do: a tag byte (bonds and finalizers never share a key in the node),
@@ -28,23 +28,20 @@ fn fin_key(id: FinId) -> PubKeyID {
     PubKeyID(key(2, id))
 }
 
-fn network(featurenet_upgrade_1: u32) -> Network {
-    let network = Network::new_regtest(RegtestParameters {
-        activation_heights: ConfiguredActivationHeights { featurenet_upgrade_1: Some(featurenet_upgrade_1), ..Default::default() },
+fn network() -> Network {
+    Network::new_regtest(RegtestParameters {
         crosslink: Some(zcash_primitives::bft::PROTOTYPE_PARAMETERS),
         ..Default::default()
-    });
-    assert_eq!(NetworkUpgrade::FeaturenetUpgrade1.activation_height(&network), Some(Height(featurenet_upgrade_1)));
-    network
+    })
 }
 
-fn check(spec: &Spec, policy: Policy, network: &Network, first_height: u32) {
+fn check(spec: &Spec, policy: Policy, network: &Network) {
     assert_eq!(network.crosslink_parameters().active_roster_max_n, policy.roster_n, "the model ranks the roster the network does");
     let mut model = Eager::new(policy, Dust::ToBiggest);
     let mut bonds: HashMap<BondKey, (DelegationBond, BondStatusInChain)> = HashMap::new();
     let mut banks: HashMap<PubKeyID, u64> = HashMap::new();
     for (i, block) in spec.generate().iter().enumerate() {
-        let height = Height(first_height + i as u32);
+        let height = Height(1 + i as u32);
         for a in &block.actions {
             match *a {
                 Action::Create { bond, amount, finalizer } => {
@@ -91,7 +88,7 @@ fn check(spec: &Spec, policy: Policy, network: &Network, first_height: u32) {
             }
         }
         model.pay(block.pos_total);
-        zebra_state::update_bonds_with_pos_issuance(network, height, block.pos_total, &mut bonds, &mut banks);
+        zebra_state::update_bonds_with_pos_issuance(network, block.pos_total, &mut bonds, &mut banks);
 
         for (k, (bond, _)) in &bonds {
             let id = u32::from_be_bytes(k.0[1..5].try_into().expect("4 bytes"));
@@ -109,18 +106,10 @@ fn specs() -> Vec<Spec> {
 }
 
 #[test]
-fn eager_matches_the_node_from_featurenet_upgrade_1() {
-    let network = network(1);
+fn eager_matches_the_node() {
+    let network = network();
     for spec in specs() {
-        check(&spec, Policy::FU1, &network, 1);
-    }
-}
-
-#[test]
-fn eager_matches_the_node_before_featurenet_upgrade_1() {
-    let network = network(1_000_000);
-    for spec in specs() {
-        check(&spec, Policy::LEGACY, &network, 1);
+        check(&spec, Policy::NODE, &network);
     }
 }
 

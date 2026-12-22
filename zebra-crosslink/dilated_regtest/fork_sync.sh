@@ -44,7 +44,7 @@ PEERS=("" "" "" "$ADDR1, $ADDR2")
 
 start_node() {
   n=$1
-  sed "s|@ROOT@|$ROOT_TOML|g; s|@OUT@|$OUT_TOML|g; s|@SLOT@|$SLOT|g; s|@RPC@|$RPC|g; s|@UPGRADE@|${UPGRADE_AT:-55296}|g; s|@START@|$START|g; s|@N@|$n|g; s|@SEED@|${SEED[$n]}|g; s|@MINER@|${MINER[$n]}|g; s|@PEERS@|${PEERS[$n]}|g" "$HERE/fork_node.toml.in" > "$OUT/fork$n.toml"
+  sed "s|@ROOT@|$ROOT_TOML|g; s|@OUT@|$OUT_TOML|g; s|@SLOT@|$SLOT|g; s|@RPC@|$RPC|g; s|@UPGRADE@|${UPGRADE_AT:-1}|g; s|@START@|$START|g; s|@N@|$n|g; s|@SEED@|${SEED[$n]}|g; s|@MINER@|${MINER[$n]}|g; s|@PEERS@|${PEERS[$n]}|g" "$HERE/fork_node.toml.in" > "$OUT/fork$n.toml"
   # A throwaway seed, so the node does not open the wallet's first-run setup and wait on it.
   # It has a directory to itself because the node keeps its BFT log beside its seed.
   mkdir -p "$OUT/fork$n.id"; printf '%032d' "$n" > "$OUT/fork$n.id/secret.seed"

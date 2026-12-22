@@ -652,7 +652,7 @@ mod finalizer_address_tests {
             signature: BondSignature::NIL,
             from_finalizer,
             to_finalizer,
-            spends: None,
+            spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]),
         }
     }
 
@@ -712,7 +712,7 @@ mod finalizer_address_tests {
         batch.prepare_finalizer_addresses_batch(
             db,
             &[
-                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: None },
+                StakingAction::BeginDelegationUnbonding { unique_pubkey: BondKey([1; 32]), signature: BondSignature::NIL, spends: zcash_primitives::transaction::TxId::from_bytes([9; 32]) },
                 StakingAction::ConvertFinalizerRewardToDelegationBond {
                     this_finalizer: address(5).pub_key,
                     amount_zats: 1,

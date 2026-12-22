@@ -56,20 +56,10 @@ fn slashfork_address_and_legacy_key_are_consensus_equivalent() {
         CERTIFICATE_HEIGHT,
         CERTIFICATE_HEIGHT + 1,
     ] {
-        for strict_quorum in [false, true] {
-            assert_eq!(
-                zebra_state::new_network::bft::namespace_for_bft_height(
-                    signed_schedule.rules(),
-                    BftHeight64(height),
-                    strict_quorum,
-                ),
-                zebra_state::new_network::bft::namespace_for_bft_height(
-                    legacy_schedule.rules(),
-                    BftHeight64(height),
-                    strict_quorum,
-                ),
-            );
-        }
+        assert_eq!(
+            zebra_state::new_network::bft::namespace_for_bft_height(signed_schedule.rules(), BftHeight64(height)),
+            zebra_state::new_network::bft::namespace_for_bft_height(legacy_schedule.rules(), BftHeight64(height)),
+        );
     }
 }
 

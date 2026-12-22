@@ -6,7 +6,7 @@ use zebra_chain::{
     block::{Hash, Height},
     parameters::{
         subsidy::{block_subsidy, founders_reward, funding_stream_values, miner_subsidy},
-        NetworkUpgrade, SlashForkSchedule,
+        SlashForkSchedule,
     },
 };
 
@@ -32,14 +32,11 @@ pub(super) fn begin(block: &SemanticallyVerifiedBlock, chain: &Chain, schedule: 
         if h == 1 {
             let network = chain.network();
             let p = network.crosslink_parameters();
-            let activation = |u: NetworkUpgrade| u.activation_height(&network).map_or_else(|| "-".into(), |v| v.0.to_string());
             let burns = list(schedule.rules().iter().flat_map(|r| r.terminated_finalizers.iter()
                 .map(move |key| format!("{}:{}", r.pow_activation_height.0, blake3::hash(&key.0)))));
-            row = format!("Rules {} {} {} {} {} {} {} {} {} {burns}\n",
+            row = format!("Rules {} {} {} {} {} {} {burns}\n",
                           p.staking.period, p.staking.day_window, p.staking.action_delay, p.active_roster_max_n,
-                          p.bootstrap.staking_height().unwrap_or(0), p.bootstrap.activation_height().unwrap_or(0),
-                          activation(NetworkUpgrade::FeaturenetUpgrade1), activation(NetworkUpgrade::FeaturenetUpgrade3),
-                          activation(NetworkUpgrade::FeaturenetUpgrade4));
+                          p.bootstrap.staking_height().unwrap_or(0), p.bootstrap.activation_height().unwrap_or(0));
         }
         let actions = list(block.block.transactions.iter().zip(block.transaction_hashes.iter()).enumerate()
             .filter(|(_, (tx, _))| tx.staking_action().is_some())

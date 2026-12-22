@@ -4939,8 +4939,8 @@ mod staking_signature {
         let unique_pubkey = create.unique_pubkey();
         let actions = [
             create,
-            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: None },
-            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: None },
+            StakingAction::BeginDelegationUnbonding { unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
+            StakingAction::WithdrawDelegationBond { amount_zats: AMOUNT, unique_pubkey, signature: BondSignature::NIL, spends: TxId::from_bytes([3; 32]) },
         ];
 
         for action in actions {
@@ -5013,9 +5013,8 @@ mod staking_signature {
         assert!(check(WithdrawDelegationBond, 500, bond(active), ready).is_err());
         assert!(check(WithdrawDelegationBond, 500, bond(withdrawn), ready).is_err());
 
-        // Under a withdrawal finality rule (from FeaturenetUpgrade4, once one is selected), a
-        // withdrawal also needs the chain to have finalized the height the rule requires, and is
-        // held while it finalizes nothing. Each rule is checked, as none is selected yet.
+        // Under a withdrawal finality rule a withdrawal also needs the chain to have finalized
+        // the height the rule requires, and is held while it finalizes nothing.
         use zcash_primitives::bft::WithdrawalFinality::*;
         for rule in [PastUnbonding, PeriodsPastUnbonding(1), NextStakingPeriod] {
             let finalized = |finalized_height| {
@@ -5041,9 +5040,8 @@ mod staking_signature {
         assert!(convert(500, 500, bond(active)).is_err());
     }
 
-    /// Sweeps every combination of upgrade state, spent bond txid and bond: the mempool admits an
-    /// action on a bond only in the form the upgrade asks for, and from FeaturenetUpgrade3 only
-    /// when it spends the bond's current txid, so a replayed or stale action stays out.
+    /// Sweeps every combination of spent bond txid and bond: the mempool admits an action on a
+    /// bond only when it spends the bond's current txid, so a replayed or stale action stays out.
     #[test]
     fn mempool_staking_action_spends_rules() {
         use zebra_chain::amount::Amount;
@@ -5064,20 +5062,10 @@ mod staking_signature {
                 chain_finalized_height: None,
             };
             for bond_info in [None, Some(&info)] {
-                for spends in std::iter::once(None).chain(bond_txids.map(Some)) {
-                    for spends_bond_txids in [false, true] {
-                        let accepted = check_staking_action_spends(KEY, spends, spends_bond_txids, bond_info).is_ok();
-                        let expected = match (spends_bond_txids, spends) {
-                            (false, spends) => spends.is_none(),
-                            (true, None) => false,
-                            (true, Some(spends)) => bond_info.is_none_or(|info| info.bond_txid == spends),
-                        };
-                        assert_eq!(
-                            accepted, expected,
-                            "spends_bond_txids {spends_bond_txids}, spends {spends:?}, bond txid {:?}",
-                            bond_info.map(|info| info.bond_txid)
-                        );
-                    }
+                for spends in bond_txids {
+                    let accepted = check_staking_action_spends(KEY, spends, bond_info).is_ok();
+                    let expected = bond_info.is_none_or(|info| info.bond_txid == spends);
+                    assert_eq!(accepted, expected, "spends {spends:?}, bond txid {:?}", bond_info.map(|info| info.bond_txid));
                 }
             }
         }
@@ -5111,16 +5099,9 @@ mod staking_signature {
 
     /// The same holds for a finalizer key: the identity key with the signature R = identity,
     /// s = 0 is a finalizer address that verifies, and that signature authorizes any reward
-    /// conversion. From FeaturenetUpgrade3 the transaction verifier refuses both; before it they
-    /// pass, as they always did.
+    /// conversion. The transaction verifier refuses both.
     #[test]
-    fn small_order_finalizer_keys_are_refused_from_featurenet_upgrade_3() {
-        use zebra_chain::parameters::{testnet::ConfiguredActivationHeights, Network};
-
-        let network = Network::new_regtest(
-            ConfiguredActivationHeights { featurenet_upgrade_3: Some(150), ..Default::default() }.into(),
-        );
-        let activation = NetworkUpgrade::FeaturenetUpgrade3.activation_height(&network).expect("scheduled on this regtest");
+    fn small_order_finalizer_keys_are_refused() {
         let mut identity = [0u8; 32];
         identity[0] = 1;
         let mut forged = [0u8; 64];
@@ -5138,16 +5119,12 @@ mod staking_signature {
             unique_pubkey, signature, bond_salt, this_finalizer: PubKeyID(identity), amount_zats, finalizer_signature: TMSig(forged),
         }));
 
-        let before = block::Height(activation.0 - 1);
-        for tx in [&to_small_order, &converted_by_anyone] {
-            assert!(crate::transaction::check_staking_target_capability(tx, before, &network).is_ok());
-        }
         assert!(matches!(
-            crate::transaction::check_staking_target_capability(&to_small_order, activation, &network),
+            crate::transaction::check_staking_target_capability(&to_small_order),
             Err(TransactionError::StakingActionInvalidFinalizerAddress { pub_key }) if pub_key == PubKeyID(identity)
         ));
         assert!(matches!(
-            crate::transaction::check_staking_target_capability(&converted_by_anyone, activation, &network),
+            crate::transaction::check_staking_target_capability(&converted_by_anyone),
             Err(TransactionError::StakingActionFinalizerAuthorizationInvalid { finalizer }) if finalizer == PubKeyID(identity)
         ));
     }
