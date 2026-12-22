@@ -52,6 +52,7 @@ IntroRoute checked 107 declarations
 LeafSchedule checked 9 declarations
 LevelPlan checked 36 declarations
 MerkleAnswers checked 31 declarations
+MerkleAssemble checked 16 declarations
 MerkleBounds checked 36 declarations
 MerkleFetch checked 23 declarations
 MerkleFrontier checked 62 declarations
@@ -59,6 +60,7 @@ MerkleHistory checked 29 declarations
 MerkleLeafImage checked 14 declarations
 MerkleLeaves checked 16 declarations
 MerkleLevels checked 35 declarations
+MerkleLookups checked 15 declarations
 MerkleLoop checked 18 declarations
 MerkleNative checked 58 declarations
 MerklePairs checked 46 declarations
@@ -66,9 +68,13 @@ MerkleParents checked 33 declarations
 MerklePath checked 15 declarations
 MerklePaths checked 20 declarations
 MerklePull checked 25 declarations
+MerkleRebuild checked 8 declarations
+MerkleRecord checked 28 declarations
 MerkleRoute checked 24 declarations
 MerkleRows checked 19 declarations
 MerkleSample checked 10 declarations
+MerkleSearch checked 21 declarations
+MerkleSearchOrder checked 3 declarations
 MerkleShape checked 38 declarations
 MerkleSize checked 27 declarations
 MerkleStored checked 24 declarations
@@ -128,6 +134,8 @@ ReaderTranscript checked 30 declarations
 ReaderWhirConfig checked 93 declarations
 RelayTape checked 40 declarations
 ReplayBinding checked 22 declarations
+RootDecision checked 51 declarations
+RootHistory checked 3 declarations
 RosterCommitment checked 44 declarations
 RosterConformance checked 61 declarations
 RosterEncoding checked 35 declarations
@@ -139,7 +147,7 @@ RustDecode checked 43 declarations
 RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
-RustNonce.Funs checked 113 declarations
+RustNonce.Funs checked 143 declarations
 RustNonce.FunsExternal checked 52 declarations
 RustNonce.Types checked 173 declarations
 RustNonce.TypesExternal checked 14 declarations
@@ -5629,3 +5637,51 @@ Compact.Portable.ReadStore.capture_leaves (t : ReaderNonce.T) (bound : ReaderTra
             List.map ReaderLeaves.imageOf (ReaderLeaves.table native) =
               List.map (MerkleFrontier.leafHash v.words (ReadStore.width v)) rows
 'Compact.Portable.ReadStore.capture_leaves' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native reconstruction and commitment comparison"
+Compact.Portable.ReaderPaths.supported (t u current : ReaderNonce.T) (queries : Aeneas.Std.Slice Aeneas.Std.U64)
+  (leaves : ReaderLeaves.Table) (ls : ReaderPaths.Levels) (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (width : ℕ) (qs : List ℕ)
+  (rows top : List MerkleFrontier.Node) (source : ReaderLeaves.keys ↑queries = qs) (count : qs.length = v.count)
+  (inside : ∀ q ∈ qs, q < 2 ^ v.depth)
+  (ok :
+    ReaderLeaves.Collected t v.words width (MerkleFrontier.positions qs) []
+      (Aeneas.Std.core.result.Result.Ok leaves, u))
+  (fetched :
+    StateT.run (ReaderLeaves.pull v.words (MerkleFrontier.positions qs)) (RustPilot.bytes t.proof) =
+      some (rows, RustPilot.bytes u.proof))
+  (h :
+    MerkleFrontier.History MerkleFrontier.parentHash v.depth (List.map (MerkleFrontier.leafHash v.words width) rows) top
+      (ReaderPaths.saved ls))
+  (room : (↑current.read.openings).length < Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec
+    (RustNonce.transcript.Transcript.merkle_paths current queries (Aeneas.Std.alloc.vec.Vec.deref leaves) ls) fun out =>
+    ReaderPaths.Write current (MerkleFrontier.paths v.words width rows (ReaderPaths.saved ls) qs) out ∧
+      ReaderPaths.payload v.words width out.1 = List.map (MerkleFrontier.pick rows) qs
+'Compact.Portable.ReaderPaths.supported' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Portable.RootDecision.digest_eq (a b : RustNonce.hash.Digest) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_digest_eq a b) fun out => out = true ↔ ↑a = ↑b
+Compact.Portable.RootDecision.compare_bytes (checked : Bool) (nodes : RootDecision.Nodes)
+  (root : RustNonce.hash.Digest) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_root checked nodes root) fun out =>
+    out =
+      if (!checked || (ReaderMerkle.nodes ↑nodes).all fun entry => entry.2 == rootBytes root) = true then
+        Aeneas.Std.core.result.Result.Ok ()
+      else Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.MerkleRootMismatch
+Compact.Portable.RootDecision.compare_frontier (checked : Bool) (nodes : RootDecision.Nodes)
+  (root : RustNonce.hash.Digest) (frontier : MerkleFrontier.Frontier 0 (ReaderMerkle.nodes ↑nodes)) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_root checked nodes root) fun out =>
+    out =
+      if (!checked || ReaderMerkle.nodes ↑nodes == [(0, rootBytes root)]) = true then
+        Aeneas.Std.core.result.Result.Ok ()
+      else Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.MerkleRootMismatch
+Compact.Portable.RootDecision.checked_history (nodes : RootDecision.Nodes) (root : RustNonce.hash.Digest) (depth : ℕ)
+  (leaves : List MerkleFrontier.Node) (levels : List (List MerkleFrontier.Node))
+  (start : MerkleFrontier.Frontier depth leaves)
+  (walk : MerkleFrontier.History MerkleFrontier.parentHash depth leaves (ReaderMerkle.nodes ↑nodes) levels) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_root true nodes root) fun out =>
+    (out = Aeneas.Std.core.result.Result.Ok () ↔ ReaderMerkle.nodes ↑nodes = [(0, rootBytes root)]) ∧
+      (out = Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.MerkleRootMismatch ↔
+        ReaderMerkle.nodes ↑nodes ≠ [(0, rootBytes root)])
+'Compact.Portable.RootDecision.digest_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.RootDecision.compare_bytes' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.RootDecision.checked_history' depends on axioms: [propext, Classical.choice, Quot.sound]

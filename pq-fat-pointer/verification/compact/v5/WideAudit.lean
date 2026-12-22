@@ -1183,3 +1183,14 @@ open Compact Compact.Portable
 
 #check ReadStore.capture_leaves
 #print axioms ReadStore.capture_leaves
+
+#eval "Native reconstruction and commitment comparison"
+#check ReaderPaths.supported
+#print axioms ReaderPaths.supported
+#check RootDecision.digest_eq
+#check RootDecision.compare_bytes
+#check RootDecision.compare_frontier
+#check RootDecision.checked_history
+#print axioms RootDecision.digest_eq
+#print axioms RootDecision.compare_bytes
+#print axioms RootDecision.checked_history

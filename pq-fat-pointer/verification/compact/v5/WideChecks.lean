@@ -9,6 +9,8 @@ public import ReadLogs
 public import ReaderSamples
 public import FrontReader
 public import FrontOod
+public import RootHistory
+public import MerkleRebuild
 public import RelayTape
 public import Blake3Application
 public import FlatPublicView

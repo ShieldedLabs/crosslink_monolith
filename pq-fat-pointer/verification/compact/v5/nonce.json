@@ -4,11 +4,11 @@
     "RustNonce/TypesExternal.lean": "82fc3c957854456f2bf77b9336832da1c0fd725876cf66834e284c3b075b5951"
   },
   "model": {
-    "RustNonce/Funs.lean": "92f9dd780f85a602fa7395fa3f0fd1a21eca638aacff1a62979aeb6f28fc85e5",
+    "RustNonce/Funs.lean": "9086b1350e72a937c1417bf8b9ced05ea2c220c5db4d7cd1f55779c9f7d78404",
     "RustNonce/Types.lean": "0747b90c9e3b4b1abaff5b639746d36c971d82059122441d07aec8c76e39570c"
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "8811171f9087dcf45c16a446df4c23645cf4f718ff7bc380dcaf4c29e54b69c6",
+  "projector_sha256": "379c99d202379be6081e09aacf25c57e071644332fade91f25bb89fb5a186141",
   "scope": "Pinned verifier transcript items with explicit compact and proof_hash contracts",
   "translation": {
     "aeneas": [
@@ -190,9 +190,9 @@
         ]
       },
       "transcript.rs": {
-        "full": "69b718e42c46f6a20ad373c4fb98cb081bff8c9b1a576d6c50ad2b1887ca001c",
+        "full": "037d155ac8befb1e30dba7536fabe8cadeb99492405f4243b05ba83cc20c6809",
         "path": "upstream/crates/verifier/src/transcript.rs",
-        "projection": "178b9d570ba91534ba7e46425d82522366f0e5110ebfa697d924660ff9c141bd",
+        "projection": "4f5da29561c8e8e175e8ba52dc00e30a3f8322700d2e56116cdd5ef9c87709ea",
         "retained": [
           [
             10,
@@ -215,15 +215,15 @@
             213
           ],
           [
-            285,
-            323
+            267,
+            377
           ]
         ]
       }
     },
-    "llbc": "207b805614abce73c23afedc1110ab4277f3a5ea029a14aee3e0ed2a8821ef89",
+    "llbc": "744c042864d690673c3f5f41a618fed62fce30b0030918aab1e87f8c82de74a5",
     "raw": {
-      "Funs.lean": "2dccbbf0753ef1de0632849bef53f73d3c4d9158d257d626ba65d5d4f5ad9bf0",
+      "Funs.lean": "2d317724edab57ac12b46446e650cc2f7b7b809810eab734ffe15c25179b35cd",
       "FunsExternal_Template.lean": "d4b726e8afc3faae932c4676f4d56eaa7157b5d31eace484343b62b2c0a31c8d",
       "Types.lean": "74dee63922413c7db98df913af75900e9c937bfc8efa0454a1ec299627ce8342",
       "TypesExternal_Template.lean": "87821f74ee4c0ce2a1a1b39406da4ccee439e732399907f557678bc34cd87985"

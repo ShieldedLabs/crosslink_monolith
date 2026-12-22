@@ -239,3 +239,19 @@ The Rust differential test compares the indexed loop with the prior
 iterator in both transcript modes. It exercises incomplete tokens and
 the supported padding widths. Authentication path reconstruction and
 the final comparison with the commitment root have separate obligations.
+
+## Native Merkle path reconstruction and root decision
+
+[The indexed lookup](MerkleSearch.lean) finds the requested entry in the
+sorted leaf or sibling table. [Path reconstruction](MerkleRebuild.lean)
+proves the order and contents of the returned words and recorded paths,
+including repeated query positions. It assumes the native traversal has
+produced the specified level history.
+
+[The root comparison](RootDecision.lean) checks the bytes of each final
+digest in checked mode. For a valid final frontier this agrees with the
+independent singleton-root test. [The history corollary](RootHistory.lean)
+connects the same predicate to traversal history. Unchecked recording
+allows the same root mismatch as the prior Rust reader. The native loop
+that builds the complete level history and its connections to the BLAKE3
+helpers remain separate proof obligations.

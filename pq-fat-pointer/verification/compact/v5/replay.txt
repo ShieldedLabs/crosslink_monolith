@@ -1,3 +1,31 @@
+Native Merkle path reconstruction and root comparison
+Base 6cb0188d plus this checkpoint.
+
+Stock Lean 4.35.0 rebuilt the workspace and replayed the WideAudit import
+closure with leanchecker --fresh, without Leap artifacts. The audit
+matched the Leap development audit across 194 modules and 10,207 project
+declarations. Charon and Aeneas regenerated the path and comparison
+methods from the pinned patched transcript source.
+
+The path proof preserves all original query occurrences in order,
+including repeats, given the completed native level history. The root
+comparison is exact in checked mode and also covers unchecked recording.
+The link from the complete native traversal to its level history, native
+hash and arithmetic correspondence, and the whole verifier theorem
+remain separate obligations.
+
+The clean Rust run passed all eight transcript tests and reproduced the
+existing pinned certificates, including the 2-child and 8-child parents.
+The root and path regression tests compare with the previous implementation.
+
+SHA-256
+fd9563c40d7c9561496013391036d360b26204398e52da3266fb167bcccd36b1  declarations.txt
+ae6a4c83eb6f0d734aea3f65595144c3fd0ccc5d5494d0927e35f5f2cc3afbff  stock model manifest
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  stock replay log
+e417cb3038d03309d678e227920104d148fb70837d259b42fa19d2b18d74a95b  native transcript tests
+32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  certificate pins
+6b618433cfdaa3900d8ef6998a0f0d43dcea76b2d36c6b2a09630784dc4c4933  native path and root patch
+
 Native Merkle leaf reads
 Base 28db988aa3ef1c0b617dbcd4542b6202cb32e242 plus this checkpoint.
 
