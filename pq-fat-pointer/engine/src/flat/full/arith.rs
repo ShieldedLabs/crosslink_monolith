@@ -226,6 +226,7 @@ impl Builder {
     pub fn word(&self, n: u64) -> W<'_> {
         self.alloc(F::new(n, 0, 0), false)
     }
+    #[cfg(test)]
     pub fn element(&self, v: F) -> W<'_> {
         self.alloc(v, true)
     }
@@ -297,6 +298,7 @@ impl Builder {
         })
     }
 
+    #[cfg(test)]
     pub fn size(&self) -> Size {
         self.state.borrow().data.size
     }
@@ -336,6 +338,7 @@ impl<'a> W<'a> {
             self.id.wide()
         }
     }
+    #[cfg(test)]
     pub fn value(self) -> F {
         self.v
     }
@@ -356,7 +359,12 @@ impl<'a> W<'a> {
     }
     #[track_caller]
     pub fn nonzero(self) {
-        let inv = self.c.alloc(self.v.inv(), self.wide());
+        let v = if self.wide() {
+            self.v.inv()
+        } else {
+            F::new(F64(self.v.c0).inv().0, 0, 0)
+        };
+        let inv = self.c.alloc(v, self.wide());
         self.c.gate(self, inv, self.c.one());
     }
     /// Materialize a linear expression that crosses a segment boundary.
@@ -433,5 +441,86 @@ impl Mul for W<'_> {
         let w = self.c.alloc(self.v * rhs.v, self.wide() || rhs.wide());
         self.c.gate(self, rhs, w);
         w
+    }
+}
+
+impl<'a> W<'a> {
+    /// Exact binary decomposition, low bit first. Equality in the extension
+    /// implies equality of all 64 coefficients of the base limb.
+    pub fn bits<const N: usize>(self) -> [Self; N] {
+        const { assert!(N <= 64) };
+        let bits = std::array::from_fn(|j| self.c.bit(self.base() >> j & 1 != 0));
+        self.equal(self.c.pack(&bits));
+        bits
+    }
+
+    /// The caller establishes that self is a bit.
+    pub fn choose(self, zero: Self, one: Self) -> Self {
+        zero + self * (zero + one)
+    }
+}
+
+impl Builder {
+    pub fn pack<'a>(&'a self, bits: &[W<'a>]) -> W<'a> {
+        assert!(bits.len() <= 64);
+        bits.iter().enumerate().fold(self.zero(), |v, (j, &bit)| {
+            v + bit.scale(F::new(1 << j, 0, 0))
+        })
+    }
+
+    pub fn scalar<'a>(&'a self, [x, y, z]: [W<'a>; 3]) -> W<'a> {
+        assert!(!x.wide() && !y.wide() && !z.wide());
+        x + y.scale(F::Y) + z.scale(F::new(0, 0, 1))
+    }
+
+    pub fn sum<'a>(&'a self, xs: impl IntoIterator<Item = W<'a>>) -> W<'a> {
+        xs.into_iter().fold(self.zero(), |a, b| a + b)
+    }
+}
+
+impl Builder {
+    /// Basis values in the low-coordinate-first order used by leanVM.
+    pub fn eq_table<'a>(&'a self, point: &[W<'a>]) -> Vec<W<'a>> {
+        let n = 1usize << point.len();
+        let mut table = Vec::with_capacity(n);
+        table.push(self.one());
+        for &r in point {
+            for i in 0..table.len() {
+                let high = table[i] * r;
+                table[i] = table[i] + high;
+                table.push(high);
+            }
+        }
+        table
+    }
+    pub fn dot<'a>(&'a self, x: &[W<'a>], y: &[W<'a>]) -> W<'a> {
+        assert_eq!(x.len(), y.len());
+        self.sum(x.iter().zip(y).map(|(&u, &v)| u * v))
+    }
+    pub fn eq_eval<'a>(&'a self, x: &[W<'a>], y: &[W<'a>]) -> W<'a> {
+        assert_eq!(x.len(), y.len());
+        x.iter()
+            .zip(y)
+            .fold(self.one(), |prod, (&u, &v)| prod * (self.one() + u + v))
+    }
+    pub fn powers<'a>(&'a self, x: W<'a>, n: usize) -> Vec<W<'a>> {
+        let mut out = Vec::with_capacity(n);
+        if n != 0 {
+            out.push(self.one());
+        }
+        for i in 1..n {
+            out.push(out[i - 1] * x);
+        }
+        out
+    }
+    pub fn mle<'a>(&'a self, mut values: Vec<W<'a>>, point: &[W<'a>]) -> W<'a> {
+        assert_eq!(values.len(), 1usize << point.len());
+        for &x in point {
+            for i in 0..values.len() / 2 {
+                values[i] = x.choose(values[2 * i], values[2 * i + 1]);
+            }
+            values.truncate(values.len() / 2);
+        }
+        values[0]
     }
 }

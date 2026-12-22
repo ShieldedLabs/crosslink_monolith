@@ -1,0 +1,44 @@
+# Full 2-to-1 recursion, experimental
+
+A relay can now prove two complete verifications of [compact v5](../../compact/v5/README.md) children. The recipient uses one parent certificate, two ordered 238-byte public statements and the independently expected profile. The relay never needs raw signatures. This is an unaudited prototype. No zero-knowledge guarantee is intended. Keep the [partial WHIR merge](../README.md) and its benchmarks separate.
+
+## Inputs and restrictions
+
+* The only experimental profile here is `CLBFULL1` followed by bytes `05 01 01 02` for child version, suite, log inverse rate and arity. This test encoding can change. A flat proof or earlier merge cannot be passed in its place. The entire parent fits a 1 MiB decoder limit. The body has no length field. The two proof cursors must meet exactly.
+* The profile determines the parent IV and prefixes the ordered hash input. Each public statement is used verbatim, including its signer bitmap. There is no variable-length concatenation. The caller pins the expected chain vote and roster per child. Use `verify_for` with independent expected contexts and the per-vote bitmap policy, or supply trusted statements directly. Duplicate votes are allowed and confer no additional weight.
+* The relay verifies the two complete framed inputs, then uses normalized private openings inside the circuit. The claim is that some bounded standalone proof exists for each exact public statement. There is no public commitment to a particular encoding of either private proof. See [the checked Lean relation](../../compact/v5/FullPair.lean).
+* Each roster and hint list is constrained inside the parent. Different signer counts and stack dimensions are supported. The parent cannot be used as a child here. The design for an arbitrary number of votes is [bookmarked separately](../../compact/v5/FULL.md#deferred-design-bookmark).
+
+## Implementation map
+
+The [source](../../../engine/src/flat/full/) shares the same program for proving and verification. In verification mode no child inputs are available. Public statement fields determine the schedule. Advice may determine private values only.
+
+1. [Admission](../../../engine/src/flat/full/roster.rs) checks each 48-byte key and nonzero u64 weight. Distinct keys admit a separating polynomial evaluation because a pair of unequal degree-five polynomials excludes at most five points. Equal keys cannot pass for any choice. Bit addition checks the strict threshold by testing whether twice the unselected stake is smaller than the selected stake. The roster root and the entire unaligned input [hash](../../../engine/src/flat/full/hash.rs) use the original bytes.
+2. [Transcript](../../../engine/src/flat/full/transcript.rs) checks each digest, scalar observation and nonce with standard BLAKE3, including the XOF continuation. Grinding consumes the same draw used for the first positions. The schedule bounds the full child length even with one unshared path per occurrence.
+3. [Child equations](../../../engine/src/flat/full/equations.rs) enforce the original gate sumcheck, packing, ring switch and mixed opening. Forward evaluation of the linear compression circuit uses the product of word challenges on the IV term. The original standalone code transposes that same circuit.
+4. [Signature wiring](../../../engine/src/flat/full/signature.rs) enforces the same 561 calls per signature, fixed destinations, variable path directions and copied words. [WOTS](../../../engine/src/flat/full/wots.rs) ranks subsets in the opposite direction to the standalone decoder. Each integer rank is below 2^58, where powers of the chosen generator are injective. The eight counter bits are checked in four pairs of 89-bit streams. These are exact encodings. They introduce no computational hardness assumption.
+5. [Merkle checks](../../../engine/src/flat/full/merkle.rs) sort by a network of Boolean switches with range checks on the retained positions and an explicit nondecreasing-order check. Equal positions use identical rows. All occurrences of a shared parent agree on both inputs. The inverse network restores the query order before [WHIR](../../../engine/src/flat/full/whir.rs) applies its coefficients and every final equality.
+6. [The parent proof](../../../engine/src/flat/full/proof.rs) binds the BLAKE3 rows and arithmetic witness under one WHIR commitment. The low digest aliases the packed row. The high output is constrained at the same call reduction point. Weighted multiplication constraints are reduced segment by segment, then their terminal claims become a single linear evaluation on the stack. One mixed opening checks this evaluation, the ring claim and the out-of-domain claim. A value computed solely by the relay is insufficient.
+
+## Reproduce
+
+Use the output folder from [the v5 fixture generator](../../compact/v5/cases/native.sh). With a checkout of the pinned leanVM source available to `engine/setup.sh`, run the following in this directory.
+
+```bash
+bash check.sh /absolute/new-output /absolute/v5-fixtures
+```
+
+This checks the input digests, builds the pinned engine in a separate tree, exercises the arithmetic, altered private openings and rejection tests, and produces three parents under an 8 GiB address space limit. A separate process receives only the two ordered public statements and parent. The [expected parent hashes](parents.sha256) are test vectors. The large case uses two distinct 1,024-signer votes at heights 10 and 11.
+
+To use [the standalone example](../../../engine/examples/full_pair.rs) with a prepared engine, supply public statements from a trusted source.
+
+```bash
+cargo build --locked --release --example full_pair
+exe=target/release/examples/full_pair
+"$exe" prove A.public B.public A.v5 B.v5 parent.full
+"$exe" verify A.public B.public parent.full
+```
+
+## Evidence boundary
+
+Stock Lean checks the private two-child relation, normalization and conditional correspondence for the portable relay driver. The new parent circuit, its lowering, the optimized native backend and the parent proof system still need end-to-end correspondence and security proofs. In particular, the sumcheck batching, Fiat–Shamir, commitment, grinding completeness, honest attribution and lifetime budgets in both adversary models remain open. Successful examples and rejection tests do not discharge those obligations. The compiler, platform and available memory are separate assumptions. All technical audits remain pending.

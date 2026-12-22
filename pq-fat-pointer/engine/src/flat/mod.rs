@@ -1,7 +1,6 @@
 //! One native BLAKE3 proof over all selected signatures. No CPU trace,
 //! guest proof parsing, child proofs or separate commitment per signer.
-#[cfg(test)]
-mod full;
+pub mod full;
 mod links;
 mod packing;
 pub use native_blake3::engine::Workspace;

@@ -261,7 +261,8 @@ pub(crate) fn adder_operands<W: Lanes>(
     debug_assert_eq!(exec.word, ADDS);
 }
 
-pub(crate) trait Bit: Copy + Default {
+/// Additive coordinates used by the forward linear circuit. Default is zero.
+pub trait Bit: Copy + Default {
     fn xor(self, rhs: Self) -> Self;
 }
 
@@ -333,7 +334,7 @@ pub(crate) fn for_each_wire<T: Bit>(values: &[T], one: T, emit: impl FnMut(usize
 // The field-valued state and message arrays are tens of KiB. Keep one
 // copy per active leaf computation, outside the recursive Rayon frames.
 #[inline(never)]
-pub(crate) fn for_each_wire_at<T: Bit>(
+pub fn for_each_wire_at<T: Bit>(
     read: impl Fn(usize) -> T,
     one: T,
     emit: impl FnMut(usize, Triple<T>),

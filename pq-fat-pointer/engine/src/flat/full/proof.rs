@@ -213,6 +213,14 @@ fn read_claim(
 }
 
 pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8>> {
+    let mut stamp = Instant::now();
+    let trace = std::env::var_os("CROSSLINK_STAGE_RUSAGE").is_some();
+    let mut mark = |name: &str| {
+        if trace {
+            eprintln!("stage={name} wall_s={:.4}", stamp.elapsed().as_secs_f64());
+            stamp = Instant::now();
+        }
+    };
     let Data {
         size,
         calls,
@@ -229,8 +237,22 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     q.extend_from_slice(&words);
     drop(words);
     q.resize(ctx.shape.committed_len(), F64::ZERO);
+    if trace {
+        eprintln!(
+            "full_pair {size:?} mu={} lanes={}",
+            ctx.shape.mu, ctx.shape.n_lanes
+        );
+    }
+    if low_memory() > 0 {
+        allocator::release();
+    }
+    mark("witness");
     let mut ps = ProverState::new(iv.words(), seed.words());
     let commitment = pcs::commit(&mut ps, &q, ctx.shape, v5::RATE);
+    if low_memory() > 0 {
+        allocator::release();
+    }
+    mark("commit");
     let mut workspace = Workspace::default();
     workspace.set_low_memory(low_memory());
     workspace.prepare(ctx.active());
@@ -261,6 +283,10 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     );
     let (ring, _) = packing::prove(&mut ps, &ctx, &opening, &reductions);
     drop(reductions);
+    if low_memory() > 0 {
+        allocator::release();
+    }
+    mark("hash");
     let mut a = ctx.accumulate(
         &uppers,
         &r.point,
@@ -270,8 +296,17 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     let b = Builder::new(Mode::Prove);
     p.synthesize(&b, &mut Session::Write(&mut ps, &mut a))?;
     ensure!(b.finish()?.size == size, "different arithmetic layout");
+    if low_memory() > 0 {
+        allocator::release();
+    }
+    mark("arithmetic");
     let claim = dot_claim(&mut ps, &q, ctx.shape.mu, a)?;
+    if low_memory() > 0 {
+        allocator::release();
+    }
+    mark("linear");
     pcs::open(&mut ps, commitment, q, &[claim], &ring);
+    mark("opening");
     Ok(ps.into_proof())
 }
 
