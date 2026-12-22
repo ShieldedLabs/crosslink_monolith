@@ -5,8 +5,16 @@ use super::*;
 use arith::{Accum, Group, Source, Tape};
 use primitives::field::{F192Unreduced as Acc, mul2};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Ext,
+    Base,
+    Bit,
+}
+
 #[derive(Default)]
 pub(super) struct Products {
+    pub bits: Vec<u8>,
     pub base: Vec<[F64; 2]>,
     pub ext: Vec<[F; 2]>,
 }
@@ -64,6 +72,22 @@ impl Products {
 // the interpolation of U_0 and U_1, so only two scalars need transmitting.
 fn prove_rows(ps: &mut ProverState, mut rows: Vec<Products>, u: &[F], rho: &[F]) -> Vec<F> {
     let n = 1 << u.len();
+    // For diagonal bit gates the quadratic coefficient is a sum of
+    // squares. Keep D_i = Σ_k rho_k x_ik². Initially x is a bit, and
+    // squaring is additive, so folding a pair only needs D_i and D_j.
+    let (rho, bit_weights) = rho.split_at(rho.len() - rows[0].bits.len());
+    let mut diag: Vec<F> = rows
+        .par_iter()
+        .map(|row| {
+            assert_eq!(row.bits.len(), bit_weights.len());
+            assert_eq!(row.ext.len() + row.base.len(), rho.len());
+            row.bits
+                .iter()
+                .zip(bit_weights)
+                .fold(F::ZERO, |s, (&v, &w)| if v == 1 { s + w } else { s })
+        })
+        .collect();
+    diag.resize(n, F::ZERO);
     rows.resize_with(n, Products::default);
     let mut residuals = vec![F::ZERO; n];
     let mut point = vec![F::ZERO; u.len()];
@@ -76,7 +100,12 @@ fn prove_rows(ps: &mut ProverState, mut rows: Vec<Products>, u: &[F], rho: &[F])
             .par_iter()
             .zip_eq(hi.par_iter())
             .enumerate()
-            .map(|(i, (a, b))| (left[i] + right[i], a.quadratic(b, rho)))
+            .map(|(i, (a, b))| {
+                (
+                    left[i] + right[i],
+                    a.quadratic(b, rho) + diag[i] + diag[i + half],
+                )
+            })
             .collect::<Vec<_>>();
         let mut linear = F::ZERO;
         let mut square = F::ZERO;
@@ -90,7 +119,11 @@ fn prove_rows(ps: &mut ProverState, mut rows: Vec<Products>, u: &[F], rho: &[F])
         if d == 0 {
             break;
         }
-        let t = x * (F::ONE + x);
+        let sq = x * x;
+        for i in 0..half {
+            diag[i] = diag[i] + sq * (diag[i] + diag[i + half]);
+        }
+        let t = x + sq;
         for (v, (a, c)) in left.iter_mut().zip(coeff) {
             *v += x * a + t * c;
         }
@@ -174,11 +207,11 @@ pub(super) fn reduce(
             let u = ps.sample_vec(log);
             let rho = tape.selectors(eq_table_serial(&ps.sample_vec(depth)));
             let mut order = Vec::with_capacity(g.gates);
-            for narrow in [false, true] {
+            for kind in [Kind::Ext, Kind::Base, Kind::Bit] {
                 order.extend(
-                    tape.base_gates()
+                    tape.gate_kinds()
                         .zip(&rho)
-                        .filter_map(|(base, &w)| (base == narrow).then_some(w)),
+                        .filter_map(|(base, &w)| (base == kind).then_some(w)),
                 );
             }
             let r = prove_rows(ps, rows, &u, &order);
@@ -303,6 +336,10 @@ mod tests {
                     (0..11)
                         .map(|j| {
                             let n = (100 * i + j) as u64;
+                            if j >= 9 {
+                                let x = F::new(((i >> (j - 9)) & 1) as u64, 0, 0);
+                                return Triple { x, y: x, z: x };
+                            }
                             let x = F::new(0x3fa + n, n * n + 9, 123);
                             let y = F::new(n ^ 0x2345, 0x16, 21 + n);
                             Triple { x, y, z: x * y }
@@ -318,10 +355,11 @@ mod tests {
                 .iter()
                 .map(|row| Products {
                     base: Vec::new(),
-                    ext: row.iter().map(|v| [v.x, v.y]).collect(),
+                    bits: row[9..].iter().map(|v| v.x.c0 as u8).collect(),
+                    ext: row[..9].iter().map(|v| [v.x, v.y]).collect(),
                 })
                 .collect();
-            let point = prove_rows(&mut ps, products, &u, &rho);
+            let point = prove_rows(&mut ps, products, &u, &rho[..11]);
             let body = ps.into_proof();
             let mut t = Transcript::new(&body, iv, seed, true);
             assert_eq!(u, samples(&mut t, log));

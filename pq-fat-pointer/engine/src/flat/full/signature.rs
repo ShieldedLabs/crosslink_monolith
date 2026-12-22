@@ -351,7 +351,12 @@ fn row(
         narrow: if mode == Mode::Row {
             tape.products.base.len()
         } else {
-            tape.base_gates().filter(|&v| v).count()
+            tape.gate_kinds().filter(|&v| v == rows::Kind::Base).count()
+        },
+        bits: if mode == Mode::Row {
+            tape.products.bits.len()
+        } else {
+            tape.gate_kinds().filter(|&v| v == rows::Kind::Bit).count()
         },
     };
     if limit.gates != 0 {

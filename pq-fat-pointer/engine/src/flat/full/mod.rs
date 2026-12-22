@@ -62,31 +62,68 @@ fn advice<'p>(st: &Statement, packet: &'p [u8]) -> Result<Advice<'p>> {
     })
 }
 
+impl Pair<'_> {
+    fn child(&self, i: usize, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
+        let st = &self.statements[i];
+        let child = self.advice.as_ref().map(|v| &v[i]);
+        let prefix = child.map(|a| a.prefix);
+        let input = roster::admit(b, st, prefix, s)?;
+        let n = input.paths.len();
+        let bytes = wire::ROW * usize::from(st.context.seats) + wire::HINT * n;
+        let mut reader = Reader::new(b, child.map(|a| &a.tape), input.seed, bytes);
+        let ctx = equations::Layout(n);
+        let opening = equations::begin(&mut reader, &ctx);
+        s.flush(b)?;
+        signature::check(
+            b,
+            s,
+            &opening.links,
+            words(&st.context.vote.identity()),
+            &input.paths,
+        )?;
+        equations::finish(&mut reader, &ctx, opening)?;
+        reader.finish()?;
+        s.flush(b)?;
+
+        Ok(())
+    }
+}
+
 impl proof::Program for Pair<'_> {
     fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
-        for i in 0..2 {
-            let st = &self.statements[i];
-            let child = self.advice.as_ref().map(|v| &v[i]);
-            let prefix = child.map(|a| a.prefix);
-            let input = roster::admit(b, st, prefix, s)?;
-            let n = input.paths.len();
-            let bytes = wire::ROW * usize::from(st.context.seats) + wire::HINT * n;
-            let mut reader = Reader::new(b, child.map(|a| &a.tape), input.seed, bytes);
-            let ctx = equations::Layout(n);
-            let opening = equations::begin(&mut reader, &ctx);
-            s.flush(b)?;
-            signature::check(
-                b,
-                s,
-                &opening.links,
-                words(&st.context.vote.identity()),
-                &input.paths,
-            )?;
-            equations::finish(&mut reader, &ctx, opening)?;
-            reader.finish()?;
-            s.flush(b)?;
-        }
-        Ok(())
+        self.child(0, b, s)?;
+        self.child(1, b, s)
+    }
+
+    // No transcript messages are exchanged in the shape and witness passes.
+    // The two builders do not share wire IDs. Only the high-output offsets
+    // persist across passes, so relocate those when appending the right child.
+    fn prepare(&self, mode: arith::Mode) -> Result<arith::Data> {
+        assert!(matches!(mode, arith::Mode::Witness | arith::Mode::Count));
+        let build = |i| -> Result<arith::Data> {
+            let b = Builder::new(mode);
+            self.child(i, &b, &mut Session::Prepare)?;
+            b.finish()
+        };
+        let (a, b) = rayon::join(|| build(0), || build(1));
+        let (mut left, right) = (a?, b?);
+        ensure!(
+            left.blocks.len() == 1 && right.blocks.len() == 1,
+            "expected one signer group per child"
+        );
+        let shift = left.size.words;
+        left.uppers
+            .extend(right.uppers.into_iter().map(|i| i + shift));
+        left.size.calls += right.size.calls;
+        left.size.segments += right.size.segments;
+        left.size.words += right.size.words;
+        left.size.gates += right.size.gates;
+        left.size.groups[1] = right.size.groups[0];
+        left.calls.extend(right.calls);
+        left.words.extend(right.words);
+        left.blocks.extend(right.blocks);
+        left.tables.extend(right.tables);
+        Ok(left)
     }
 }
 
@@ -186,6 +223,44 @@ mod tests {
         let mut altered = packet;
         altered[28] ^= 1;
         assert!(!verify(&PROFILE, [&public; 2], &altered));
+        Ok(())
+    }
+
+    #[test]
+    fn independent_builders_reproduce_serial_offsets_and_values() -> Result<()> {
+        let (st, packet) = equations::tests::pair()?;
+        let private = Pair {
+            statements: [st.clone(), st.clone()],
+            advice: Some([advice(&st, &packet)?, advice(&st, &packet)?]),
+        };
+        let public = Pair {
+            statements: [st.clone(), st],
+            advice: None,
+        };
+        for (pair, mode) in [
+            (&public, arith::Mode::Count),
+            (&private, arith::Mode::Witness),
+        ] {
+            let b = Builder::new(mode);
+            pair.synthesize(&b, &mut Session::Prepare)?;
+            let serial = b.finish()?;
+            let joined = pair.prepare(mode)?;
+            assert_eq!(joined.size, serial.size);
+            assert_eq!(joined.uppers, serial.uppers);
+            assert_eq!(joined.calls, serial.calls);
+            assert_eq!(joined.words, serial.words);
+            assert_eq!(joined.blocks, serial.blocks);
+            assert_eq!(joined.tables.len(), serial.tables.len());
+            for (a, b) in joined.tables.iter().zip(&serial.tables) {
+                assert_eq!(a.values, b.values);
+                assert_eq!(a.rows.len(), b.rows.len());
+                for (x, y) in a.rows.iter().zip(&b.rows) {
+                    assert_eq!(x.base, y.base);
+                    assert_eq!(x.ext, y.ext);
+                    assert_eq!(x.bits, y.bits);
+                }
+            }
+        }
         Ok(())
     }
 

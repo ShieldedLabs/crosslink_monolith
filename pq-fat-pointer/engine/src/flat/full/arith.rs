@@ -37,6 +37,7 @@ pub(super) struct Group {
     pub gates: usize,
     pub ports: usize,
     pub narrow: usize,
+    pub bits: usize,
 }
 
 impl Group {
@@ -84,6 +85,11 @@ impl Id {
     }
     fn wide(self) -> bool {
         self.0 & WIDE != 0
+    }
+    // Only committed auxiliary words have unique stable identities here.
+    // In assignment mode unrelated temporary linear expressions can alias.
+    fn is_bit([a, b, c]: [Id; 3]) -> bool {
+        a.0 & (KIND | WIDE) == AUX && a == b && b == c
     }
     fn local(self) -> bool {
         self.0 & KIND == LOCAL
@@ -138,8 +144,16 @@ impl Tape {
         }
         weights
     }
-    pub fn base_gates(&self) -> impl Iterator<Item = bool> + '_ {
-        self.gates.iter().map(|[a, b, _]| !a.wide() && !b.wide())
+    pub fn gate_kinds(&self) -> impl Iterator<Item = rows::Kind> + '_ {
+        self.gates.iter().map(|&ids| {
+            if Id::is_bit(ids) {
+                rows::Kind::Bit
+            } else if !ids[0].wide() && !ids[1].wide() {
+                rows::Kind::Base
+            } else {
+                rows::Kind::Ext
+            }
+        })
     }
 
     // An affine map commutes with the row fold if each constant is
@@ -296,7 +310,12 @@ impl Builder {
         if mode == Mode::Row {
             let mut state = b.state.borrow_mut();
             state.tape.products.base.reserve_exact(group.narrow);
-            state.tape.products.ext.reserve_exact(group.gates);
+            state
+                .tape
+                .products
+                .ext
+                .reserve_exact(group.gates - group.bits);
+            state.tape.products.bits.reserve_exact(group.bits);
             drop(state);
 
             b.state.borrow_mut().data.words.reserve_exact(group.words);
@@ -372,7 +391,8 @@ impl Builder {
     }
     pub fn bit(&self, bit: bool) -> W<'_> {
         let w = self.word(bit as u64);
-        self.gate(w, w, w);
+        // The only two values of a Rust bool already satisfy this equation.
+        self.term(w, w, w, false);
         w
     }
     #[track_caller]
@@ -406,15 +426,18 @@ impl Builder {
         result
     }
 
+    // Always record the term. Check independently supplied outputs here.
+    // Constructed products and Boolean assignments satisfy their own
+    // equations by construction. Dot products are checked as a group.
     #[track_caller]
-    fn term(&self, a: W<'_>, b: W<'_>, c: W<'_>, single: bool) {
+    fn term(&self, a: W<'_>, b: W<'_>, c: W<'_>, check: bool) {
         let mut s = self.state.borrow_mut();
         for w in [a, b, c] {
             w.check(self, s.epoch);
         }
         let n = s.data.size.gates;
         s.data.size.gates += 1;
-        if single
+        if check
             && matches!(self.mode, Mode::Witness | Mode::Row)
             && a.v * b.v != c.v
             && s.failure.is_none()
@@ -426,7 +449,10 @@ impl Builder {
             s.tape.gates.push(args);
         }
         if self.mode == Mode::Row {
-            if !a.wide() && !b.wide() {
+            if Id::is_bit([a.id, b.id, c.id]) {
+                // This is a Boolean assignment or a checked a² = a gate.
+                s.tape.products.bits.push(a.v.c0 as u8);
+            } else if !a.wide() && !b.wide() {
                 s.tape.products.base.push([F64(a.v.c0), F64(b.v.c0)]);
             } else {
                 s.tape.products.ext.push([a.v, b.v]);
@@ -626,7 +652,7 @@ impl Mul for W<'_> {
             return self.scale(rhs.v);
         }
         let w = self.c.alloc(self.v * rhs.v, self.wide() || rhs.wide());
-        self.c.gate(self, rhs, w);
+        self.c.term(self, rhs, w, false);
         w
     }
 }

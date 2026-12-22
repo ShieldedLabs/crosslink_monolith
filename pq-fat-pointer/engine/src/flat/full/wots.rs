@@ -104,6 +104,43 @@ fn digits<'a>(b: &'a Builder, msg: [W<'a>; 2], advice: [u8; 64]) -> Digits<'a> {
 // 178 independent coefficients. The exact basis is checked below.
 const ALPHA: F = F::new(2, 1, 0);
 
+// Label powers and the change to each of the four streams are public
+// constants. All rows share exactly this schedule.
+struct Labels {
+    powers: [F; 2 * STEPS],
+    deltas: [[[F; 4]; 4]; 64],
+}
+
+fn label_table() -> &'static Labels {
+    use std::sync::LazyLock;
+    static TABLE: LazyLock<Labels> = LazyLock::new(|| {
+        let mut powers = [F::ONE; 2 * STEPS];
+        for i in 1..powers.len() {
+            powers[i] = powers[i - 1] * ALPHA;
+        }
+        let deltas = std::array::from_fn(|c| {
+            let mut previous = [F::ZERO; 4];
+            std::array::from_fn(|j| {
+                let label = 4 * c + 3 - j;
+                std::array::from_fn(|i| {
+                    let mut next = previous[i] * ALPHA;
+                    if label >> (2 * i) & 1 != 0 {
+                        next += F::ONE;
+                    }
+                    if label >> (2 * i + 1) & 1 != 0 {
+                        next += powers[STEPS];
+                    }
+                    let delta = previous[i] + next;
+                    previous[i] = next;
+                    delta
+                })
+            })
+        });
+        Labels { powers, deltas }
+    });
+    &TABLE
+}
+
 /// Append d consecutive labels to four binary polynomials. Each polynomial
 /// holds two columns of the eight-bit counter. The four threshold bits turn
 /// the variable shift and the block contents into fixed linear expressions.
@@ -113,29 +150,16 @@ fn labels<'a>(
     advice: [u8; STEPS],
 ) -> ([W<'a>; STEPS], [W<'a>; STEPS]) {
     let bits = advice.map(|byte| std::array::from_fn::<_, 8, _>(|i| b.bit(byte >> i & 1 != 0)));
-    let mut powers = [F::ONE; 2 * STEPS];
-    for i in 1..powers.len() {
-        powers[i] = powers[i - 1] * ALPHA;
-    }
+    let Labels { powers, deltas } = label_table();
     let mut streams = [b.zero(); 4];
     // Process chains in reverse, prepending steps 4-d through 3 in order.
     for (c, row) in y.iter().enumerate().rev() {
         let mut shift = b.one();
         let mut blocks = [b.zero(); 4];
-        let mut previous = [F::ZERO; 4];
         for (j, &take) in row.iter().enumerate() {
             shift = shift + take.scale(powers[j] + powers[j + 1]);
-            let label = 4 * c + 3 - j;
             for i in 0..4 {
-                let mut next = previous[i] * ALPHA;
-                if label >> (2 * i) & 1 != 0 {
-                    next += F::ONE;
-                }
-                if label >> (2 * i + 1) & 1 != 0 {
-                    next += powers[STEPS];
-                }
-                blocks[i] = blocks[i] + take.scale(previous[i] + next);
-                previous[i] = next;
+                blocks[i] = blocks[i] + take.scale(deltas[c][j][i]);
             }
         }
         for i in 0..4 {

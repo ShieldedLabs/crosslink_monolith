@@ -9,6 +9,11 @@ pub(super) trait Program {
     /// The verifier evaluates this with absent advice. Public data alone
     /// determines every loop bound, branch and allocated coordinate.
     fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()>;
+    fn prepare(&self, mode: Mode) -> Result<Data> {
+        let b = Builder::new(mode);
+        self.synthesize(&b, &mut Session::Prepare)?;
+        b.finish()
+    }
 }
 
 /// A power-of-two slice of columns from every signer in one child.
@@ -41,6 +46,49 @@ pub(super) enum Session<'a, 't> {
     Read(&'a mut Transcript<'t>, &'a mut Accum, &'a mut Claims<'t>),
 }
 
+// The top segments have many more gates than a packed hash layer.
+// Reduce adjacent pairs in disjoint buffers until the small serial tail.
+// Field sums are exact, so the order of worker reductions is immaterial.
+fn top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>) -> Vec<F> {
+    let mut point = Vec::new();
+    let mut next = Vec::new();
+    while rows.len() >= 1 << 15 {
+        let (xy, delta, z) = rows
+            .par_chunks_exact(2)
+            .with_min_len(2048)
+            .map(|p| {
+                let (l, r) = (p[0], p[1]);
+                (
+                    l.x.mul_unreduced(l.y),
+                    (l.x + r.x).mul_unreduced(l.y + r.y),
+                    l.z,
+                )
+            })
+            .reduce(
+                || (Acc::ZERO, Acc::ZERO, F::ZERO),
+                |(a, b, c), (d, e, f)| (a ^ d, b ^ e, c + f),
+            );
+        ps.add_scalars(&[xy.reduce() + z, delta.reduce()]);
+        let t = ps.sample();
+        point.push(t);
+        rows.par_chunks_exact(2)
+            .with_min_len(2048)
+            .map(|p| {
+                let (l, r) = (p[0], p[1]);
+                let [x, y] = primitives::field::mul2([t; 2], [l.x + r.x, l.y + r.y]);
+                Triple {
+                    x: l.x + x,
+                    y: l.y + y,
+                    z: l.z + t * (l.z + r.z),
+                }
+            })
+            .collect_into_vec(&mut next);
+        std::mem::swap(rows, &mut next);
+    }
+    point.extend(gkr::prove_layer::<1>(ps, rows));
+    point
+}
+
 impl Session<'_, '_> {
     /// Each segment proves a sum of selector[i] * (a[i]*b[i]+c[i]).
     /// The challenge mixing its three terminals and the challenge adding
@@ -57,12 +105,15 @@ impl Session<'_, '_> {
             Self::Write(ps, out, _) => {
                 let rho = eq_table_serial(&ps.sample_vec(log));
                 let mut rows = std::mem::take(&mut tape.rows);
-                for (g, &w) in rows.iter_mut().zip(&rho) {
-                    g.x *= w;
-                    g.z *= w;
-                }
+                rows.par_iter_mut()
+                    .zip(&rho)
+                    .with_min_len(4096)
+                    .for_each(|(g, &w)| {
+                        g.x *= w;
+                        g.z *= w;
+                    });
                 rows.resize(n, Triple::default());
-                let point = gkr::prove_layer::<1>(ps, &mut rows);
+                let point = top_layer(ps, &mut rows);
                 let Triple { x, y, z } = rows[0];
                 ps.add_scalars(&[x, y, z]);
                 (rho, point, [x, y, z], ps.sample(), ps.sample(), out)
@@ -91,9 +142,7 @@ impl Session<'_, '_> {
 }
 
 pub(super) fn prepare(p: &impl Program, mode: Mode) -> Result<Data> {
-    let b = Builder::new(mode);
-    p.synthesize(&b, &mut Session::Prepare)?;
-    b.finish()
+    p.prepare(mode)
 }
 
 struct Layout {
@@ -532,6 +581,30 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn parallel_layer_replays_every_serial_message_and_terminal() {
+        let state = || ProverState::new(Digest([11; 32]).words(), Digest([29; 32]).words());
+        for log in [0, 14, 15, 16, 17] {
+            let mut rows: Vec<_> = (0u64..1 << log)
+                .map(|i| Triple {
+                    x: F::new(i + 1, i * i, 11 + i),
+                    y: F::new(i << 20, 29 + i, 333),
+                    z: F::new(7, i * i + 11, i * 5),
+                })
+                .collect();
+            let mut expected = rows.clone();
+            let (mut serial, mut parallel) = (state(), state());
+            assert_eq!(
+                top_layer(&mut parallel, &mut rows),
+                gkr::prove_layer::<1>(&mut serial, &mut expected)
+            );
+            assert_eq!(rows.len(), 1);
+            let Triple { x, y, z } = rows[0];
+            assert_eq!([x, y, z], [expected[0].x, expected[0].y, expected[0].z]);
+            assert_eq!(parallel.into_proof(), serial.into_proof());
+        }
+    }
 
     #[test]
     fn every_signer_band_is_aligned_disjoint_and_covers_its_columns() -> Result<()> {
