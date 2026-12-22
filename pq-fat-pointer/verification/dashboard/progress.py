@@ -15,7 +15,7 @@ from .current import current
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "958eb7c8801e2317b8480108472648ae58b9ccc2"
+DECISION_REV = "30088a543f773f868ed5c4bbfec5b7e2fb77a40b"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
@@ -24,8 +24,10 @@ PINS = {
     "recursion/full/parents.sha256": "170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a",
     "recursion/declarations.txt": "735dffd582fda33ea3b38c59931a4caa866b6b3e40467059a09e304183446dcb",
     "recursion/REVIEW.md": "a935c9f7d932cd6fa7d5e86b15bede6689988b3f297740fa2ddc6f69adc74adb",
-    "compact/v5/FULL.md": "26f0880c63ef5d0a7c31f058d55d8cd2b0e32aef70778e17ce4e452ddd3ac3b8",
-    "compact/v5/declarations.txt": "2f7b416e7c3d74fbaddb4223e913c6df943b47242394f609e894d83fb14d3bc6",
+    "compact/v5/cases/mixed.tsv": "093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690",
+    "compact/v5/replay.txt": "0c8256ae152552c148ad88f3788a511c3507538c46f380e4f74e32e0c31b9d46",
+    "compact/v5/FULL.md": "aba10ea1dad618ad8c4a86afc99996fb498fce3b54443952ca90ea45a7ef700d",
+    "compact/v5/declarations.txt": "8223f35ce14e02db88d23b84d26233c1fb28ac7bdab207335f6a0ef9dda1784a",
     "compact/REVIEW.md": "1da10fa02227cd9cad5a8111b072b605f6ed0e8a78fdac40ae56da4712bfa698",
     "protocol/issued-only/README.md": "51eaf5d584915c189e0fc48ef098ea17e099ae4236f64154a5f8d6c2495a3102",
     "protocol/issued-only/source.sha256": "38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b",

@@ -103,7 +103,15 @@ const server = http.createServer((req,res) => {
     assert.equal(protocol.length,9);
     assert.equal(Object.keys(rec).length,14);
     await show("#current",".current-status");
-    assert.equal(await page.locator(".evidence-levels article").count(),6);
+    assert.equal(await page.locator(".evidence-levels article").count(),9);
+    const levels=page.locator(".evidence-levels");
+    for (const key of ["pair","parent","digest","contracts"]) {
+      const anchor=progress.current.anchors[key];
+      assert.equal(await levels.locator('a[href$="/compact/v5/declarations.txt#'+anchor+'"]').count(),1);
+    }
+    const requests=levels.locator('article').filter({hasText:"Three verifier paths"});
+    assert.ok((await requests.innerText()).includes(progress.current.cases+" identical requests"));
+    assert.equal(await requests.locator('a[href$="/compact/v5/replay.txt"]').count(),1);
     assert.match(await page.locator(".status-callout").innerText(),/Full recursion runs on CPU/);
     assert.equal(await page.locator('.evidence-levels a[href$="/recursion/full/parents.sha256"]').count(),1);
     assert.equal(await page.locator(".current-list:first-of-type article").count(),28);

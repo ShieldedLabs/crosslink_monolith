@@ -207,15 +207,18 @@ function openList(rows) {
     </a>`)}</div>`;
 }
 function currentStatus() {
-  const {updates,metal,modules,declarations,anchors} = progress.current;
+  const {updates,metal,modules,declarations,anchors,cases,accepted} = progress.current;
   const ref = progress.revision;
   const evidenceRows = [
     ["Specification", "Two complete flat proofs", "The relay has two flat certificates. The parent must enforce every child check against its own ordered statement. A repeated vote has no additional stake.", "compact/v5/FULL.md", "Read the target"],
     ["Lean model", "The two-child relation", "The checked normalization theorem connects each private opening to a serializable child accepted by the standalone specification. Both inputs must satisfy separate admission and quorum checks.", "compact/v5/declarations.txt#"+anchors.pair, "Inspect the statements"],
-    ["Rust correspondence", "Recipient and relay", "Charon and Aeneas translate the Rust checks for the parent frame, both caller policies and the ordered roster traversal. Native hashing, transcript reading, algebra and the parent body still have explicit proof obligations.", "compact/v5/declarations.txt#"+anchors.parent, "Inspect the contracts"],
+    ["Rust correspondence", "Recipient and relay", "Lean checks the Charon and Aeneas translation of the Rust parent frame and both caller policies. The parent body still needs a proof that it enforces every required check.", "compact/v5/declarations.txt#"+anchors.parent, "Inspect the contracts"],
+    ["Rust correspondence", "Roster commitment", "The translated Rust roster tree computes the Lean digest for every admitted input. The proof covers ordered 56-byte entries, padding and BLAKE3 derive-key for both leaves and branches.", "compact/v5/declarations.txt#"+anchors.digest, "Inspect the hash proof"],
+    ["Open proofs", "Flat verifier", "Two contracts remain for the native Rust backend. The transcript reader must return the same events or rejection as Lean. The algebra must reach the same decision on those events. The executable Lean backend satisfies both.", "compact/v5/declarations.txt#"+anchors.contracts, "Inspect the contracts"],
+    ["Tests", "Three verifier paths", "The independent Lean verifier, the extracted Rust driver with Lean backend and native Rust agree on "+cases+" identical requests. They accepted "+accepted+" and rejected "+(cases-accepted)+". The cases include a complete single-signer proof and mutations of the hints, commitment and opening.", "compact/v5/replay.txt", "Inspect the replay"],
     ["Tests", "Full 2-to-1 prototype", "Three parent vectors cover small, mixed and full votes. Intel and Apple produced identical proof bytes. Separate verification processes accepted the ordered statements and rejected their reversal. These tests exercise the implementation on specific inputs.", "recursion/full/parents.sha256", "Check parent digests"],
     ["Assumptions", "Security bounds remain open", "The target is 160 bits across the system’s lifetime. Both classical and quantum analyses must cover repeated and adaptive use. Honest attribution remains required for every signer. Extraction is optional. Perfect completeness still includes the finite 17-bit nonce search.", "profiles/SUITES.md", "Review the assumptions"],
-    ["Trusted platform", "Kernel replay and execution", "A clean official Lean build checked "+format(declarations)+" declarations in "+modules+" project modules. It excludes Leap’s development cache. The translation tools, compiler, OS, allocation and hardware require separate review. A CPU fallback gives no evidence of Metal execution.", "compact/v5/kernel.sh", "Inspect the replay"]
+    ["Trusted platform", "Kernel replay and execution", "A clean official Lean build checked "+format(declarations)+" declarations in "+modules+" project modules. It excludes Leap’s development cache. The translation tools, compiler, OS, allocation and hardware require separate review. A CPU fallback gives no evidence of Metal execution.", "compact/v5/kernel.sh", "Reproduce the replay"]
   ];
   return h`<section class="current-status">
     ${heading("Current work · Full 2-to-1 recursion","What a parent must prove",
