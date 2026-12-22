@@ -517,7 +517,14 @@ Clock-based height estimates must follow the configured spacing on either side
 of an upgrade and round down to the last block boundary. The directed reference
 comparison found exact boundaries shifted by one block and backward estimates
 using the wrong spacing. This checks the estimator used by progress reporting;
-it is not a full-node reproduction or a consensus safety finding."""
+it is not a full-node reproduction or a consensus safety finding.
+
+Connection limits must fit both the machine integer and the startup channels.
+An oversized peer target parsed successfully and crashed a real isolated node
+when startup multiplied it by three. Reject such values during configuration
+parsing, including values that fit an integer but exceed Tokio's channel limit.
+The regression checks rejected boundary values and accepted controls. This is
+an operator-configuration failure, with no demonstrated peer-controlled trigger."""
 
 [P-076]
 next = "P-077"
@@ -930,7 +937,14 @@ When isolation is suspected, increase discovery and dialing within bounded
 steps and cooldowns. Preserve useful connections and consensus checks. A
 genuine chain stall can leave the tip old even after connectivity recovers.
 These are design decisions. Conditional recovery and the likelihood of
-eclipse still need separate verification."""
+eclipse still need separate verification.
+
+The existing node protects connections to prospective finalizers. Its roster
+depends on both the best PoW tip and the prospective BFT height: a slashfork can
+change eligibility without changing that PoW tip. A real-state host regression
+reproduced stale protection when the cache ignored BFT height. The corrected key
+tracks both inputs. This checks the published roster, not transport eviction or
+an end-to-end liveness guarantee."""
 
 [P-092]
 explanation = """
@@ -956,43 +970,59 @@ accusation and verifies both signatures in the same domain."""
 [P-095]
 next = "P-096"
 explanation = """
-Start the latency clock at inclusion and stop it when this node's fin covers the
-block. A worst-case bound assumes limits on service times. A percentile needs a
-distribution or a measured sample. Record the assumptions and sample size."""
+Start the primary clock when PoW includes a block and stop when local fin durably
+covers it. Also measure the user's wait from submission to wallet notification.
+Break both paths into stages so queues and delivery delays remain visible.
+Report the observation duration, distributions, sample sizes and unfinished cases.
+Keep reorganizations and safety halts visible rather than silently dropping them.
+A conditional bound, a probability estimate and a measured percentile answer
+different questions. These measurement requirements are agreed; results are pending."""
 
 [P-096]
 next = "P-097"
 explanation = """
-A short burst can look fast while a queue is growing. Compare work arriving and
-completing over sustained intervals. Track both decision throughput and the gap
-between the PoW tip and fin."""
+A short burst can look fast while a queue is growing. Under stated conditions,
+finalization should keep pace with PoW and have spare capacity to clear a backlog.
+Measure the saturation point, decision and finalization rates, and queues at every
+stage in both blocks and elapsed time. Separate normal pipeline lag from a backlog
+that keeps growing. This is the agreed target, not an established capacity result."""
 
 [P-097]
 next = "P-098"
 explanation = """
-Count application bytes, repair traffic and actual wire bytes separately.
-Changing roster size changes both message sizes and the number of recipients.
-State loss assumptions before estimating retries."""
+Count total traffic and each validator's inbound and outbound traffic by message
+type, including retries, transport overhead and recovery. Show distributions,
+because one validator's average can hide another's overload. Derive scaling and
+benchmark realistic rosters, payloads, churn and loss before choosing numerical
+targets. Keep conditional bounds, expected traffic and measured bytes separate."""
 
 [P-098]
 next = "P-099"
 explanation = """
-Cost per frame and total CPU cost answer different questions. Count work done
-before rejection, then multiply by a justified arrival rate or measure it
-directly under load. Include signature checks that produce no accepted vote."""
+Cost per operation and total CPU cost answer different questions. Count worst-case
+operations, benchmark CPU and measure sustained throughput. Include work before
+rejection, duplicate inputs, decoding, signature checks and warm or cold caches.
+An operation count is not a CPU measurement, and a CPU measurement is not a
+throughput guarantee under an arbitrary arrival rate. Results remain pending."""
 
 [P-099]
 explanation = """
-Fix a starting gap and a target height. Measure download, verification, replay
-and time waiting for shared resources. Repeat while live traffic competes for
-those resources. Eventual catch-up leaves elapsed time unspecified."""
+Start at reconnection. Measure discovery and admission, downloading, verification,
+replay, restoration of safe voting, and convergence toward the moving tip.
+Vary outage duration, bandwidth, roster and competing load; include time waiting
+for shared resources. Eventual synchronization to a fixed target does not give a
+recovery time or ensure convergence to a moving tip. Report conditional bounds
+separately from observed timings."""
 
 [P-107]
 next = "P-108"
 explanation = """
-Replay the same initial checkpoint, frames, timer events and ordered host replies
-twice. Compare the complete next state and the ordered effects after every step.
-A replay can end at the same tip while having signed an extra vote on the way."""
+Replay identical initial state and ordered inputs twice, including frames, time,
+host replies, persistence outcomes and randomness. Compare consensus state and
+ordered effects after every step, with canonical bytes compared exactly. Ending
+at the same tip would miss an extra vote signed on the way. Production replay
+should be opt-in, disconnected from the live network and free of private keys or
+secrets. That complete replay facility is an agreed requirement, not a checked result."""
 python = '''
 def replay(state, inputs, step):
     for event in inputs:
@@ -1004,23 +1034,35 @@ def replay(state, inputs, step):
 next = "P-109"
 explanation = """
 Start with a prevote quorum for A. The abstract transition requires the appropriate
-lock and precommit together. Compare the engine's next lock and actual outbound
-vote to that transition. Add the next transition only after this pair agrees."""
+lock and precommit together. Rust may take several steps to implement that abstract
+step. Check intermediate safety, crash points, actual effects and the final state,
+so a correct endpoint cannot hide an unsafe intermediate action. Extend executable
+reference models one transition at a time toward the full specification. The
+separate time-boxed exploration is not authorized to start by this design review."""
 
 [P-109]
 next = "P-110"
 explanation = """
-For each claim, record what was compared. A trace checks observed executions.
-A differential test feeds two implementations the same inputs. A bounded model
-covers a stated finite space. A proof establishes a theorem under its hypotheses.
-A proof about a model still needs an argument connecting it to Rust."""
+For each obligation choose minimum evidence according to its criticality and record
+what was compared. A trace checks observed executions. A differential test feeds
+two implementations the same inputs. A bounded model covers a stated finite space.
+A proof establishes a theorem under its hypotheses. Label Rust tests, assumptions
+and remaining gaps too. A proof about a model still needs an argument connecting
+it to Rust; none of these labels substitutes for that correspondence."""
 
 [P-110]
 explanation = """
-If a tracing probe skips the very vote that violates a rule, replay may pass.
-Observe calls independently, compare identities and order, and deliberately
-remove, duplicate or alter events. Replay the same inputs with tracing disabled
-to check that observing the engine leaves its decisions and effects unchanged."""
+If a probe skips the vote that violates a rule, replay may pass. Independently
+observe real effects, check completeness, payloads and ordering, and deliberately
+remove, duplicate or alter events. Include targeted human review. Compare behavior
+for identical inputs with tracing on and off, measuring overhead separately.
+
+Recording failure must not block consensus. Missing events or boundaries make
+the evidence incomplete: report inconclusive rather than a pass or a proven
+violation. Require collective scenario coverage so empty or irrelevant traces
+cannot satisfy every check. Mark evidence stale when relevant specs, assumptions,
+code, probes, tests, checker or dependencies change. Existing checks only partially
+cover these agreed requirements."""
 
 [P-115]
 next = "P-116"

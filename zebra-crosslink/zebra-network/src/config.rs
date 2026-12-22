@@ -967,6 +967,16 @@ impl<'de> Deserialize<'de> for Config {
             non_zero_config_field.filter(|config_value| config_value > &0).unwrap_or(default_config_value)
         });
 
+        // Startup sizes bounded channels from the combined inbound and outbound limits.
+        // Validate before either multiplication, including Tokio's smaller capacity bound.
+        let max_target = tokio::sync::Semaphore::MAX_PERMITS
+            / (INBOUND_PEER_LIMIT_MULTIPLIER + OUTBOUND_PEER_LIMIT_MULTIPLIER);
+        if peerset_initial_target_size > max_target {
+            return Err(de::Error::custom(format!(
+                "peerset_initial_target_size must be at most {max_target} so network channel capacities are representable"
+            )));
+        }
+
         Ok(Config {
             listen_addr: canonical_socket_addr(listen_addr),
             external_addr: external_socket_addr,
