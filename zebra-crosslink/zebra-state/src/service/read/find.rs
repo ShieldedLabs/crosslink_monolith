@@ -145,13 +145,13 @@ where
 
     // # Correctness
     //
-    // It is ok to do this lookup in two different calls. Finalized state updates
-    // can only add overlapping blocks, and hashes are unique.
+    // The database can advance beyond the captured chain while a read is
+    // delayed. A block above the sampled tip has no depth in this view.
 
     let tip = tip_height(chain, db)?;
     let height = height_by_hash(chain, db, hash)?;
 
-    Some(tip.0 - height.0)
+    tip.0.checked_sub(height.0)
 }
 
 /// Returns the location of the block if present in the non-finalized state.

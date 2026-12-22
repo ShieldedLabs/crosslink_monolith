@@ -783,7 +783,7 @@ def run_status_checks(directory, run, out, rows, tier):
         return
     regression = ("service::finalized_state::zebra_db::block::tests::"
                   "transaction_read_ignores_blocks_above_its_chain_snapshot")
-    run("Medium", "Transaction lookup while storage passes the sampled tip",
+    run("Medium", "Block depth and transaction lookups while storage passes the sampled tip",
         cargo("test", "-p", "zebra-state", "--lib", regression, "--", "--exact"),
         require=f"test {regression} ... ok")
     trace, status = out / "status.trace", out / "status.reads"
