@@ -1,0 +1,26 @@
+[package]
+name = "crosslink_zkp"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+nova-snark = "=0.76.0"
+ff = "0.13"
+generic-array = "1"
+sha3 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rayon = "1.10"
+bincode = { version = "2", features = ["serde", "std"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = false
+codegen-units = 16
+incremental = true
+
+[profile.release-iter]
+inherits = "release"

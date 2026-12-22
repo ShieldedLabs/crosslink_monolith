@@ -825,6 +825,7 @@ pub fn any_fat_pointer() -> BoxedStrategy<FatPointerToTFC> {
             vote_for_block_without_finalizer_public_key[..32].copy_from_slice(&hash);
             vote_for_block_without_finalizer_public_key[32..].copy_from_slice(&height_and_round);
             FatPointerToTFC {
+                zk: None,
                 vote_for_block_without_finalizer_public_key,
                 signatures: signatures
                     .into_iter()

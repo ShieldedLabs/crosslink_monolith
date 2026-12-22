@@ -41,6 +41,46 @@ fn kat_fat_pointer_digest_null() {
     );
 }
 
+/// Hash-based pointers have an empty explicit signer list. The committed payload after the
+/// vote is 0x8000 and bitmap 0x0005 (both little-endian), then the two roots, in every form.
+#[test]
+fn kat_hash_based_fat_pointer_commitment() {
+    use zcash_primitives::bft::{
+        ZkCertificate, ZkEntry, ZK_BLINCS_SIGNATURE_BYTES, ZK_SIGNATURE_BYTES,
+    };
+
+    let mut full = FatPointerToTFC::from_parts(TFCHash([0x5a; 32]), BftHeight64(9), 2, &[]);
+    let entries = [0, 2]
+        .into_iter()
+        .map(|index| ZkEntry {
+            index,
+            signature: vec![0x33; ZK_SIGNATURE_BYTES],
+            blincs: vec![0x44; ZK_BLINCS_SIGNATURE_BYTES],
+        })
+        .collect();
+    full.zk = Some(ZkCertificate {
+        bitmap: 0x0005,
+        r: [0x11; 32],
+        r_b: [0x22; 32],
+        entries: Some(entries),
+        aggregate: None,
+    });
+    let stripped = full.stripped();
+    let mut aggregate = stripped.clone();
+    aggregate.zk.as_mut().unwrap().aggregate = Some(vec![0x55; 32]);
+
+    for pointer in [&full, &stripped, &aggregate] {
+        assert_eq!(
+            hex::encode(fat_pointer_signatures_digest(pointer)),
+            "6e55561f6e19afe0c8fe11ec9c3ec52b202fcc5e91d76d64ee94b8f65c7b5bc6"
+        );
+        assert_eq!(
+            hex::encode(fat_pointer_commitment(pointer)),
+            "b5a7168ce0fac2260fbc89d9636a6a3fa0b3bd770e0153888d29d1dc57495475"
+        );
+    }
+}
+
 /// The serialized 2-signer pointer and its digest: the digest is bound into
 /// `hashBlockCommitments` from FeaturenetUpgrade2, so any change to the pointer's encoding or
 /// personalization changes the hash of every such block.

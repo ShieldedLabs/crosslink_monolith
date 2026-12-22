@@ -1,0 +1,30 @@
+[package]
+name = "crosslink_zkp_epoch"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+# ShieldedLabs/epoch-joinsplit at revision dc0f1961937b4b32773eff8c93fa55faf8b69b10, checked out
+# beside this repository by prepare.sh with epoch_local.patch applied: Epoch at that revision has
+# fast field arithmetic only on ARM, and accepts only its own circuit. A path, so that zebrad's
+# build, which ignores a dependency's own [patch], reads the same checkout.
+epoch-joinsplit = { path = "../../epoch_measure/epoch-joinsplit" }
+blake3 = "1.8"
+rayon = "1.10"
+
+[dev-dependencies]
+getrandom = "0.4"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# How zebrad's release-iter builds a dependency, for measuring Epoch as zebrad links it.
+[profile.release-iter]
+inherits = "release"
+lto = "off"
+codegen-units = 256

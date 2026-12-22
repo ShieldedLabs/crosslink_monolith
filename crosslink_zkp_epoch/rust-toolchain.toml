@@ -1,0 +1,4 @@
+[toolchain]
+# zebrad's toolchain, which builds this crate and Epoch unchanged. Epoch itself pins 1.97.1.
+channel = "1.94.0"
+profile = "minimal"

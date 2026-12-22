@@ -40,6 +40,8 @@ use tenderlink::{dbg_panic, dbg_verify};
 mod checkpoint;
 pub mod bft;
 pub mod bft_sync;
+pub mod zkp;
+pub mod zkp_prover;
 #[cfg(test)]
 mod kat_tests;
 pub mod tx_relay;
@@ -83,7 +85,14 @@ const PACKET_TYPE_FLY_TIP_REQ:       u8 = 0x43;
 const PACKET_TYPE_FLY_TIP:           u8 = 0x44;
 const PACKET_TYPE_FLY_PROOF_REQ:     u8 = 0x45;
 const PACKET_TYPE_FLY_PROOF:         u8 = 0x46;
+const PACKET_TYPE_ZKP_PROOF:         u8 = zkp::PACKET_TYPE_ZKP_PROOF;
+const PACKET_TYPE_ZKP_PROOF_REQ:     u8 = zkp::PACKET_TYPE_ZKP_PROOF_REQ;
 const_assert!(PACKET_TYPE_BFT_DECISIONS >= PACKET_TYPE_CROSSLINK_FIRST);
+const_assert!(PACKET_TYPE_ZKP_PROOF > PACKET_TYPE_FLY_PROOF && PACKET_TYPE_ZKP_PROOF_REQ > PACKET_TYPE_ZKP_PROOF && PACKET_TYPE_ZKP_PROOF_REQ <= 0x7F);
+
+/// How often a node that has met a certificate it cannot judge yet asks a peer for proofs, and how
+/// often it serves one peer's asks.
+const ZKP_PROOF_REQ_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 const_assert!(PACKET_TYPE_FLY_PROOF & tenderlink::transport::MESSAGE_FAMILY_MASK == tenderlink::transport::MESSAGE_FAMILY_BASE);
 
 // Indexed by the whole type byte, so every byte has an entry.
@@ -108,6 +117,8 @@ const PACKET_TYPE_NAMES: [&str; 256] = {
     names[PACKET_TYPE_FLY_TIP           as usize] = "FLY_TIP";
     names[PACKET_TYPE_FLY_PROOF_REQ     as usize] = "FLY_PROOF_REQ";
     names[PACKET_TYPE_FLY_PROOF         as usize] = "FLY_PROOF";
+    names[PACKET_TYPE_ZKP_PROOF         as usize] = "ZKP_PROOF";
+    names[PACKET_TYPE_ZKP_PROOF_REQ     as usize] = "ZKP_PROOF_REQ";
     names
 };
 #[allow(dead_code)] // looked up by the commented packet-type log in the recv loop
@@ -894,6 +905,10 @@ fn feed_ready_decisions(
             bft::FeedOutcome::Fed => fed += 1,
             bft::FeedOutcome::NotReady(decision) => {
                 fetched.insert(decision.height, (from, decision));
+                return fed;
+            }
+            bft::FeedOutcome::Undetermined { why } => {
+                tracing::info!("NewNet: dropped the fetched BFT decision at height {next} to fetch it again: {why}");
                 return fed;
             }
             bft::FeedOutcome::Refused { why, peer_fault } => {
@@ -2425,6 +2440,14 @@ pub fn sync(
     block_writer.start_fork_trace(lifetime);
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
+    // Hash-based certificates are a stand-in whose keys anyone can derive (zkp::signing_key), so
+    // only regtest takes them.
+    if read_state.network().is_regtest() && crosslink_params.active_roster_max_n <= zcash_primitives::bft::ZK_SEATS_MAX {
+        zkp::enable(crosslink_params.active_roster_max_n);
+    }
+    if let (Some(seats), Some(dir)) = (zkp::seats(), &config.zkp_prover_params) {
+        zkp_prover::spawn(dir.clone(), read_state.clone(), seats);
+    }
 
     // Sync state
     let tick_duration = std::time::Duration::from_millis(IDLE_MS);
@@ -2490,6 +2513,9 @@ pub fn sync(
     let mut bft_requests: Vec<(ConnectionKey, u64, u16, std::time::Instant)> = Vec::new();
     let mut bft_request_cursor = 0usize;
     let mut bft_peer_rejections: HashMap<ConnectionKey, Rejection> = HashMap::new();
+    // When this node last asked a peer for proofs, and when it last served each peer's ask.
+    let mut zkp_asked_at: Option<std::time::Instant> = None;
+    let mut zkp_served_at: HashMap<ConnectionKey, std::time::Instant> = HashMap::new();
     // BFT_REQs received, served under the block-response backpressure: at most one per peer.
     let mut bft_requests_to_serve: Vec<(ConnectionKey, u64, u16)> = Vec::new();
 
@@ -3376,6 +3402,17 @@ pub fn sync(
             }
         }
 
+        // A certificate met without signatures that no proof held covers is judged again on every
+        // pass; meanwhile ask one peer at a time, in turn, for the proofs it holds.
+        zkp_served_at.retain(|key, _| peers.contains_key(key));
+        if zkp_asked_at.is_none_or(|at| now.saturating_duration_since(at) >= ZKP_PROOF_REQ_INTERVAL) && zkp::take_wanted() && !peers.is_empty() {
+            let keys: Vec<ConnectionKey> = peers.keys().copied().collect();
+            let key = keys[bft_request_cursor % keys.len()];
+            bft_request_cursor = bft_request_cursor.wrapping_add(1);
+            packets_to_send.push((key, vec![PACKET_TYPE_ZKP_PROOF_REQ]));
+            zkp_asked_at = Some(now);
+        }
+
         // Transaction relay: the bridge's answers, then what relay wants done, carried out.
         if let Some(bridge) = &tx_bridge {
             let now = clock();
@@ -4152,6 +4189,23 @@ pub fn sync(
                     }
                 }
 
+            } else if packet_type == PACKET_TYPE_ZKP_PROOF {
+                // A proof of certificates, of either tree, lets their stripped forms through
+                // `certificate_verdict`; it decides nothing by itself.
+                match zkp::accept_proof(msg) {
+                    Ok((tree, n)) => tracing::info!(name: "zkp.proof_accepted", peer = ?connection_address, ?tree, n, "this node holds a proof of the first {n} leaves of the {tree:?} tree"),
+                    Err(reason) => tracing::warn!(name: "zkp.proof_refused", peer = ?connection_address, "ZKP_PROOF refused: {reason}"),
+                }
+
+            } else if packet_type == PACKET_TYPE_ZKP_PROOF_REQ {
+                let now = clock();
+                if zkp_served_at.get(&connection_key).is_none_or(|&at| now.saturating_duration_since(at) >= ZKP_PROOF_REQ_INTERVAL) {
+                    zkp_served_at.insert(connection_key, now);
+                    for packet in zkp::held_proof_packets() {
+                        bulk_packets_to_send.push((connection_key, packet));
+                    }
+                }
+
             } else if packet_type == PACKET_TYPE_BFT_STATUS {
                 let Some(their_bft_len) = some_or_kill!(bft_sync::read_bft_status(msg), "Malformed BFT_STATUS") else {
                     continue 'process_packets;
@@ -4222,7 +4276,7 @@ pub fn sync(
                         }
                         match bft_runner.feed_fetched(decision, &read_state, &mut block_writer) {
                             bft::FeedOutcome::Fed => {}
-                            bft::FeedOutcome::NotReady(_) => break,
+                            bft::FeedOutcome::NotReady(_) | bft::FeedOutcome::Undetermined { .. } => break,
                             bft::FeedOutcome::Refused { why, peer_fault } => {
                                 if peer_fault {
                                     kill!("Sent a malformed BFT decision: {why}");

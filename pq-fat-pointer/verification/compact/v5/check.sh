@@ -17,12 +17,15 @@ fi
 bash "$here/kernel.sh" "$work/check"
 cmp "$work/check/audit.log" "$here/declarations.txt"
 bash "$here/cases/native.sh" "$work/native" "$old"
+cd "$here/../node"
+CARGO_TARGET_DIR="$work/node" CARGO_BUILD_JOBS=5 cargo +1.94.0 test --locked --offline
 cd "$work/check/formal"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME
 export ELAN_TOOLCHAIN LEAN_PATH
 ELAN_TOOLCHAIN=$(<lean-toolchain)
 LEAN_PATH=$(<lean.path)
 lean=$(elan which lean)
+"$lean" -s 262144 --run "$here/../node/Fixture.lean" "$here/../node/tests/bytes.tsv"
 "$lean" -s 1048576 --run "$here/cases/DriverCases.lean" mixed "$work/native/output/s1" full \
     | tee "$work/mixed.tsv"
 cmp "$work/mixed.tsv" "$here/cases/mixed.tsv"
