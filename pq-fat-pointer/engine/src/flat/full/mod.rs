@@ -151,8 +151,10 @@ impl proof::Program for Pair<'_> {
     }
 
     fn for_commit(&self) -> Result<(arith::Data, Option<proof::Staging>)> {
-        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            && low_memory() == 0
+        if cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )) && low_memory() == 0
             && self
                 .advice
                 .as_ref()

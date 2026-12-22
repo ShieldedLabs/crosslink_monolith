@@ -59,3 +59,5 @@ if ! patch_applied stack-zeroed.patch; then
     apply_once gpu-merkle.patch
     apply_once stack-zeroed.patch
 fi
+# Apply the Apple CPU paths after the stack and Merkle interfaces above.
+apply_once apple-whir.patch
