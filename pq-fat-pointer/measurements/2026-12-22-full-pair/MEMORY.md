@@ -151,3 +151,20 @@ The [four windows](memory-bank.csv) contain [192 new processes that produced pro
 Peak RSS fell in all 96 pairs. In the ordinary release the paired median changes were −2.49% for peak RSS, −0.63% for proving time and −1.84% for verification time. With profile guidance the corresponding changes were −2.35%, +0.72% and −0.34%. Profile-guided arithmetic took 157.60 and 162.55 ms, a paired increase of 3.07%. The candidate won only 19 of 48 profile-guided proving comparisons. We kept the existing layout because the faster build failed the speed requirement.
 
 For reproduction apply the diff with `patch --batch --fuzz=0 -p1` in a disposable copy of the [measured engine](https://github.com/ShieldedLabs/crosslink_monolith/tree/5c2a8e456298aab42dcac219cc38a02c6e44c6b4/pq-fat-pointer/engine). Confirm SHA-256 `9e6c6d4c393adce75feb24f853e3280b2592c1274a8fd0dacd1e2cd774bafbab` for `src/flat/full/proof.rs` and `80940c994621fe56fb70ab380287c5fb1f3fc75fa088d12085140b353b12f7ab` for `src/flat/full/rows.rs`. Use the same [four training pairs](../../verification/recursion/full/profile-pair.sh) for both profile-guided builds. The checker recomputes the pooled statistics independently from the trial rows.
+
+### Reserving the full parent’s staging buffers
+
+The [candidate](parent-reserve.diff) reserves the top builder’s vectors using public workload estimates, sizes the top sumcheck scratch once and avoids rewriting the already-zero gap on the checked staged path. The two compiler profiles used the same 12 workers, 8 GiB address-space limit and allocator settings as the previous trial. Both profile-guided builds used the same four training pairs.
+
+The [four windows](memory-reserve.csv) comprise 96 matched pairs. The [trial rows](memory-reserve-runs.csv) and [binary and proof pins](memory-reserve-pins.csv) cover all 192 fresh proving processes. The original reader independently verified every parent. All proofs matched the same 309,580 bytes and used 476 bytes of public input. The following medians pool the 48 pairs for each compiler profile.
+
+| Build | Prove ms | Prove wall ms | Verify ms | Verify wall ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary release | 757.11 → 728.01 | 812.11 → 781.42 | 216.91 → 215.73 | 222.01 → 220.25 | 2,036.44 → 1,976.59 |
+| Profile-guided | 746.22 → 720.51 | 805.48 → 775.26 | 142.50 → 140.31 | 147.26 → 145.35 | 2,035.71 → 1,976.94 |
+
+Ordinary release recorded paired median changes of -4.29% for proving, -0.17% for verification and -2.81% for peak RSS. The candidate proved faster in 41 of 48 pairs. Profile-guided recorded paired median changes of -3.57% for proving, -0.50% for verification and -2.89% for peak RSS. The candidate proved faster in 38 of 48 pairs.
+
+The candidate’s verification median increased in the repeat window for each build, by 0.52 ms for ordinary release and 2.22 ms for profile-guided release. These comparisons used the performance checkpoint, and the combined verifier revision still needs its own matched trial before adoption. The default prover keeps its existing allocation path.
+
+Apply the diff in the engine at [the pinned performance checkpoint](https://github.com/ShieldedLabs/crosslink_monolith/tree/e4003a0474a064d54452417f7e736788880b5ca5/pq-fat-pointer/engine) with `patch --batch --fuzz=0 -p1`. The [benchmark driver](../../verification/recursion/full/bench.py) alternates the two executables and verifies each output independently. Recompute the summary with `python3 -B check_memory.py`.

@@ -50,7 +50,7 @@ def check(stem):
     for row in csv_rows(stem, "-runs"):
         trial = (row["change"], int(row["pair"]), row["build"])
         require(trial not in actual, f"repeated {trial}")
-        if stem in {"memory-candidates", "memory-reuse", "memory-bank"}:
+        if stem in {"memory-candidates", "memory-reuse", "memory-bank", "memory-reserve"}:
             check_new_run(row, *trial)
         actual[trial] = row
     pins = csv_rows(stem, "-pins")
@@ -70,13 +70,14 @@ def check(stem):
                 require(ids[original][key] == ids[repeat][key], f"confirmation binary for {key}")
             require(ids[original]["candidate_exe_sha256"] != ids[original]["reference_exe_sha256"],
                     f"identical executable for {original}")
-    if stem == "memory-bank":
+    if stem in {"memory-bank", "memory-reserve"}:
+        change = "contiguous" if stem == "memory-bank" else "reservations"
         ids = {p["change"]: p for p in pins}
         controls = {p["change"]: p for p in csv_rows("memory-reuse", "-pins")}
-        require(len(tags) == 4 and len(actual) == 192, "wrong contiguous record count")
+        require(len(tags) == 4 and len(actual) == 192, f"{stem} record count")
         for prefix, key in [("Profile", "Confirmation profile builds"),
                             ("Regular", "Confirmation release")]:
-            label = prefix + " contiguous"
+            label = prefix + " " + change
             p, rep = ids[label], ids[label + " repeat"]
             require(p["reference_exe_sha256"] == controls[key]["reference_exe_sha256"],
                     f"reference build for {label}")
@@ -87,7 +88,7 @@ def check(stem):
                         f"repeated build for {label}")
                 require(p[side + "_allocator"] == rep[side + "_allocator"] ==
                         "retain:false,narenas:4", f"allocator for {label}")
-        require(all(int(r["pairs"]) == 24 for r in summary), "contiguous pair count")
+        require(all(int(r["pairs"]) == 24 for r in summary), f"{stem} pair count")
     if stem == "memory-reuse":
         require(len(tags) == 8 and len(actual) == 352, "wrong reuse record count")
         base = "retain:false,narenas:4"
@@ -212,7 +213,7 @@ def check_publication():
 
 
 if __name__ == "__main__":
-    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates", "reuse", "bank"]:
+    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates", "reuse", "bank", "reserve"]:
         check("memory-" + experiment)
     contiguous_results()
     check_publication()
