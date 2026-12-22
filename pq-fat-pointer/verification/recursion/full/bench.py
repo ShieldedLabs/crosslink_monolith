@@ -81,6 +81,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reference-first", action="store_true",
+                        help="keep the reference verifier first in paired trials")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--threads", type=int, default=min(6, os.cpu_count() or 1) if APPLE_ARM else 8)
     parser.add_argument("--tier", type=int, choices=range(3), default=0 if APPLE_ARM else 2)
@@ -120,7 +122,8 @@ def main():
                 threads=args.threads, tier=args.tier, address_limit=None if DARWIN else LIMIT,
                 public_bytes=476, parent_sha256=expected, binary=digest(exe), verifier=digest(verifier),
                 allocator=os.environ.get("_RJEM_MALLOC_CONF"),
-                reference=digest(reference) if reference else None)
+                reference=digest(reference) if reference else None,
+                alternating_readers=bool(reference and not args.reference_first))
     (args.output / "host.json").write_text(json.dumps(host, indent=2) + "\n")
     print(json.dumps(host), flush=True)
     def trial(root, binary, index):
@@ -136,6 +139,8 @@ def main():
         checks = [("verify", verifier)]
         if reference and binary != reference:
             checks = [("reference_verify", reference), ("verify", binary)]
+            if index % 2 and not args.reference_first:
+                checks.reverse()
         for key, reader in checks:
             result[key] = measure(root, key, [reader, "verify", *public, target.name])
             require(result[key]["parent_bytes"] == length, f"Wrong verifier size at {target}")

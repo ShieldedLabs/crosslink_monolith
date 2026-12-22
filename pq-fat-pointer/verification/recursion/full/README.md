@@ -52,6 +52,8 @@ On compatible Apple CPUs the prover can also use [SME2](../../../engine/SME.md#f
 
 [Benchmark record](../../../measurements/2026-12-22-full-pair/README.md) · [Parent test vectors](parents.sha256)
 
+See the [Intel and Apple v5 trials](../../../measurements/2026-12-22-v5/README.md) for the independent checks, timings and memory measurements on the same proof bytes.
+
 ## Active priorities
 
 1. Maintain a median below **1 second on Intel** for two full 1,024-signer proofs under the 8 GiB limit. Compare builds on the same inputs in alternating order, isolate timed runs from other heavy work, and independently verify every parent. Preserve the checked baseline when an experiment does not hold up.
@@ -92,7 +94,7 @@ python3 -B bench.py /absolute/candidate /absolute/v5-fixtures /absolute/new-outp
     --runs 8 --threads 6 --tier 0 --compare /absolute/reference
 ```
 
-The paired mode reverses the build order each time. A separate reference process checks every proof. Each candidate parent also goes to the candidate verifier. The report includes the median per-pair percentage change in proving time, with a negative value indicating a speedup. The single-build mode with `--verifier` measures that verifier. The M4 Pro tests used six threads and tier 0, retaining the codeword. Other platforms keep the lower-memory tier 2 default.
+The paired mode alternates both prover order and the order of the two verifiers for each candidate file. Use `--reference-first` to reproduce the earlier fixed verifier order. A separate reference process checks every proof. Each candidate parent also goes to the candidate verifier. The report includes the median per-pair percentage change in proving time, with a negative value indicating a speedup. The single-build mode with `--verifier` measures that verifier. The M4 Pro tests used six threads and tier 0, retaining the codeword. Other platforms keep the lower-memory tier 2 default.
 
 The script checks the four input digests, expected signer counts, every parent digest, independent verification in a separate process, and rejection after reversing the statements. Pass `--verifier /absolute/other-build/full_pair` for an independent build. The measured interval includes checking the two standalone flat proofs on the relay. It excludes generating them. The wall time includes process and file overhead. Linux enforces an 8 GiB address space limit. macOS checks the observed peak RSS without imposing a virtual memory cap. Logs include memory, thread count, allocator settings, kernel and CPU. The summary retains all attempts and reports medians, plus counts of proofs below 5, 1 and 0.5 seconds. Linux CPU pressure describes the whole host.
 
