@@ -55,13 +55,8 @@ fn parameters(public: [&[u8]; 2]) -> (Digest, Digest) {
 }
 
 fn advice<'p>(st: &Statement, packet: &'p [u8]) -> Result<Advice<'p>> {
-    let body = v5::body(packet)?;
-    let (ctx, tail) = v5::parse(st, body)?;
-    Ok(Advice {
-        prefix: &body[..body.len() - tail.len()],
-        tape: v5::read_equations(&ctx, tail)?,
-        ctx,
-    })
+    let (prefix, ctx, tape) = v5::verified_advice(st, packet)?;
+    Ok(Advice { prefix, tape, ctx })
 }
 
 impl Pair<'_> {
@@ -227,10 +222,8 @@ pub fn prove(public: [&[u8]; 2], children: [&[u8]; 2]) -> Result<Vec<u8>> {
     // Same two v5 predicates as compact::check_children. Only a verified
     // child can reach its advice parser. Preserve the caller's order even
     // when the right-hand worker completes first.
-    let checked = |i: usize| {
-        ensure!(v5::verify(public[i], children[i]), "invalid child proof");
-        advice(&statements[i], children[i])
-    };
+    // statements() checked both canonical encodings against public.
+    let checked = |i: usize| advice(&statements[i], children[i]);
     let (left, right) = rayon::join(|| checked(0), || checked(1));
     let (first, second) = (left?, right?);
     let pair = Pair {
@@ -312,6 +305,33 @@ mod tests {
                 let failure = prove([&public; 2], packets).unwrap_err();
                 assert_eq!(failure.to_string(), "invalid child proof");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verified_advice_replays_exactly_the_equation_tape() -> Result<()> {
+        let (st, child) = equations::tests::pair()?;
+        let got = advice(&st, &child)?;
+        let data = v5::body(&child)?;
+        let (ctx, tail) = v5::parse(&st, data)?;
+        assert_eq!(got.prefix, &data[..data.len() - tail.len()]);
+        assert_eq!(got.ctx.key, ctx.key);
+        assert_eq!(got.ctx.seed, ctx.seed);
+        assert_eq!(got.ctx.paths.len(), ctx.paths.len());
+        for (x, y) in got.ctx.paths.iter().zip(&ctx.paths) {
+            assert_eq!(x.pk, y.pk);
+            assert_eq!(x.digest, y.digest);
+            assert_eq!(x.messages, y.messages);
+        }
+        assert_eq!(got.tape, v5::read_equations(&ctx, tail)?);
+        let mut wrong = st.clone();
+        wrong.roster[0] ^= 1;
+        assert!(advice(&wrong, &child).is_err());
+        for i in [0, 8, v5::HEADER, child.len() - tail.len(), child.len() - 1] {
+            let mut altered = child.clone();
+            altered[i] ^= 1;
+            assert!(advice(&st, &altered).is_err(), "changed byte {i}");
         }
         Ok(())
     }

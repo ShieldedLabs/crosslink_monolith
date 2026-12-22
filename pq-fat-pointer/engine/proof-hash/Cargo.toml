@@ -8,3 +8,6 @@ publish = false
 # The SIMD batch entry point is public but hidden from the API docs.
 # Pin it and test every optimized shape against the high-level API.
 blake3 = "=1.8.9"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+crosslink-sme = { path = "../sme" }

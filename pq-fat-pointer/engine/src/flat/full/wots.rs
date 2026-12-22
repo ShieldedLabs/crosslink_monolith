@@ -4,6 +4,9 @@
 //! Neither private digit values nor private counters choose circuit wiring.
 use super::*;
 
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
+mod assignment;
+
 const GROUPS: [(usize, usize, usize); 4] = [(64, 23, 57), (41, 14, 35), (27, 12, 24), (15, 9, 12)];
 pub(super) const STEPS: usize = 89;
 type Digits<'a> = [[W<'a>; 4]; 64];
@@ -312,6 +315,10 @@ fn sequence(ds: [u8; 64]) -> [u8; STEPS] {
 pub(super) fn schedule<'a>(b: &'a Builder, msg: [W<'a>; 2]) -> Schedule<'a> {
     let advice =
         crosslink_lean::wots_digits(msg[0].base() as u128 | ((msg[1].base() as u128) << 64));
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if b.mode() == arith::Mode::Row {
+        return assignment::assign(b, msg, advice, sequence(advice));
+    }
     let numeric = b.mode() == arith::Mode::Row;
     let y = digits(b, msg, advice, numeric);
     let (counters, last) = labels(b, &y, sequence(advice), numeric);

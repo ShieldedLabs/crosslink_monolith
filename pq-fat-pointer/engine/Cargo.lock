@@ -209,6 +209,7 @@ name = "crosslink-proof-hash"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "crosslink-sme",
 ]
 
 [[package]]

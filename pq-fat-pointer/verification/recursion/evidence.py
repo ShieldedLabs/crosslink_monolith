@@ -31,8 +31,12 @@ def check_names(audit: Path, output: str) -> None:
     # A bare '#check failure' resolves to Alternative.failure. Require the
     # full name, and find the declaration in the intended section in order.
     remaining = output
-    prefixes = (("Compact.Staging.", "Compact.Tensor.", "Compact.Packed.") if audit.name == "FullAudit.lean"
-                else ("RecursiveV3.", "FlatSpec."))
+    prefixes = ("RecursiveV3.", "FlatSpec.")
+    if audit.name == "FullAudit.lean":
+        prefixes = tuple(f"Compact.{ns}." for ns in (
+            "Staging", "Tensor", "Packed", "Correlation", "PackOp", "Projection",
+            "Translation", "Align", "TopWeights",
+        ))
     section = ""
     for kind, arg in re.findall(r"^#(eval|print|check) (.+)$", audit.read_text(), re.M):
         if kind == "eval":

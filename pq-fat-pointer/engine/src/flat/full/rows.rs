@@ -12,10 +12,248 @@ pub(super) enum Kind {
     Bit,
 }
 
+/// Keep one coordinate for each distinct symbolic operand. Some
+/// columns have the form k + bit for one child-wide offset k. Before
+/// the first fold each such column needs one bit, stored as a byte.
+/// The full terminal evaluation still uses the original committed rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Shared {
+    pub picks: Vec<[u16; 2]>,
+    pub small: Vec<[u16; 2]>,
+    pub gates: Vec<[u16; 2]>,
+}
+
+// Before interpolation the translated coordinates hold one bit each.
+// Only the public slot numbers control the choice of multiplication.
+struct FirstDeltas<'a> {
+    left: &'a [F],
+    right: &'a [F],
+    p: &'a [u8],
+    q: &'a [u8],
+}
+
+impl<'a> FirstDeltas<'a> {
+    fn new(a: &'a Products, b: &'a Products) -> Self {
+        Self {
+            left: a.ext.as_flattened(),
+            right: b.ext.as_flattened(),
+            p: a.translated.as_flattened(),
+            q: b.translated.as_flattened(),
+        }
+    }
+
+    // An unreduced product in a dot receives its common selector only
+    // after addition and reduction. A singleton gets its own weight here.
+    #[inline(always)]
+    fn product<const DOT: bool>(&self, slots: [u16; 2], weight: F) -> Acc {
+        let [i, j] = slots.map(usize::from);
+        let n = self.left.len();
+        let wide = |k: usize| self.left[k] + self.right[k];
+        let bit = |k: usize| u64::from(self.p[k - n] ^ self.q[k - n]);
+        let mask = |b: u64, x: F| {
+            let m = b.wrapping_neg();
+            F::new(x.c0 & m, x.c1 & m, x.c2 & m)
+        };
+
+        let value = match (i < n, j < n) {
+            (true, true) => {
+                let (x, y) = (wide(i), wide(j));
+                if DOT {
+                    return x.mul_unreduced(y);
+                }
+                x * y
+            }
+            (true, false) => mask(bit(j), wide(i)),
+            (false, true) => mask(bit(i), wide(j)),
+            (false, false) => {
+                let selector = if DOT { F::ONE } else { weight };
+                return Acc::from(mask(bit(i) & bit(j), selector));
+            }
+        };
+        if DOT {
+            Acc::from(value)
+        } else {
+            value.mul_unreduced(weight)
+        }
+    }
+}
+
+impl Shared {
+    pub fn from_keys<K: Eq + std::hash::Hash>(
+        keys: impl Iterator<Item = [(K, bool); 2]>,
+    ) -> Option<Self> {
+        let mut slots = std::collections::HashMap::new();
+        let mut picks = [Vec::new(), Vec::new()];
+        let mut gates = Vec::new();
+        for (i, pair) in keys.enumerate() {
+            if i >= usize::from(u16::MAX) / 2 {
+                return None;
+            }
+            let mut pos = 2 * i;
+            gates.push(pair.map(|(key, bit)| {
+                let slot = slots.entry((key, bit)).or_insert_with(|| {
+                    let group = &mut picks[usize::from(bit)];
+                    let k = group.len() as u16;
+                    group.push(pos as u16);
+                    k
+                });
+                pos += 1;
+                (bit, *slot)
+            }));
+        }
+        for list in &mut picks {
+            if !list.len().is_multiple_of(2) {
+                list.push(*list.last()?);
+            }
+        }
+        let [big, small] = picks;
+        if big.len() + small.len() > 2 * gates.len() || big.len() >= 2 * gates.len() {
+            return None;
+        }
+        let gates = gates
+            .into_iter()
+            .map(|g| g.map(|(bit, k)| if bit { big.len() as u16 + k } else { k }))
+            .collect();
+        let picks = big.as_chunks::<2>().0.to_vec();
+        let small = small.as_chunks::<2>().0.to_vec();
+        Some(Self {
+            picks,
+            small,
+            gates,
+        })
+    }
+
+    fn width(&self) -> usize {
+        self.picks.len() + self.small.len()
+    }
+
+    /// For v = k + bit, v + low_bit(v) = k + low_bit(k), independent
+    /// of the row. That offset cancels from every pair difference.
+    pub fn pack(&self, row: &mut Products, group: Group, i: usize) -> Result<Vec<[F; 2]>> {
+        ensure!(
+            group.rows == 1024 && i < group.rows,
+            "translated rows require a full group"
+        );
+        ensure!(
+            row.ext.len() == self.gates.len(),
+            "incorrect extension layout"
+        );
+        let dense = std::mem::take(&mut row.ext);
+        let mut reserve = group.ext_capacity(i, row.pairs.len()) - dense.len();
+        if i < group.rows / 2 {
+            reserve += self.small.len();
+        }
+        let mut packed = Vec::with_capacity(self.picks.len() + reserve);
+        let source = dense.as_flattened();
+        packed.extend(self.picks.iter().map(|p| p.map(|j| source[usize::from(j)])));
+        row.ext = packed;
+        row.translated = self
+            .small
+            .iter()
+            .map(|p| p.map(|j| (source[usize::from(j)].c0 & 1) as u8))
+            .collect();
+        Ok(dense)
+    }
+
+    #[cfg(test)]
+    pub fn offsets(&self, row: &Products, original: &[[F; 2]]) -> Vec<[F; 2]> {
+        assert_eq!(original.len(), self.gates.len());
+        let full = row.ext.as_flattened();
+        let small = row.translated.as_flattened();
+        original
+            .iter()
+            .zip(&self.gates)
+            .map(|(pair, slots)| {
+                std::array::from_fn(|i| {
+                    let k = usize::from(slots[i]);
+                    let v = if k < full.len() {
+                        full[k]
+                    } else {
+                        F::new(small[k - full.len()] as u64, 0, 0)
+                    };
+                    pair[i] + v
+                })
+            })
+            .collect()
+    }
+
+    // Include every term in template order, including short and odd
+    // ranges between dots. No random access depends on a delta value.
+    #[inline(never)]
+    fn first(&self, selectors: Selectors<'_>, a: &Products, b: &Products) -> Acc {
+        let deltas = FirstDeltas::new(a, b);
+        let single = |i: usize| deltas.product::<false>(self.gates[i], selectors.weights[i]);
+        let mut total = Acc::ZERO;
+        let mut start = 0;
+        for dot in selectors.dots {
+            for i in start..dot.start {
+                total ^= single(i);
+            }
+            let mut sum = Acc::ZERO;
+            for &slots in &self.gates[dot.clone()] {
+                sum ^= deltas.product::<true>(slots, F::ONE);
+            }
+            total ^= sum.reduce().mul_unreduced(selectors.weights[dot.start]);
+            start = dot.end;
+        }
+        for i in start..self.gates.len() {
+            total ^= single(i);
+        }
+        total
+    }
+
+    #[inline(never)]
+    fn weighted(&self, selectors: Selectors<'_>, a: &Products, b: &Products) -> Acc {
+        let a = a.ext[..self.width()].as_flattened();
+        let b = b.ext[..self.width()].as_flattened();
+        selectors.weighted(self.gates.len(), |i| {
+            self.gates[i].map(|j| a[usize::from(j)] + b[usize::from(j)])
+        })
+    }
+
+    // Linear interpolation commutes with a fixed gather. Interpolate
+    // each physical coordinate once, regardless of its occurrence count.
+    #[inline(never)]
+    fn fold(&self, a: &mut Products, b: &Products, t: F) {
+        let first = !a.translated.is_empty();
+        let n = if first {
+            self.picks.len()
+        } else {
+            self.width()
+        };
+        let (dst, tail) = a.ext[..n].as_flattened_mut().as_chunks_mut::<4>();
+        let (src, end) = b.ext[..n].as_flattened().as_chunks::<4>();
+        for (x, y) in dst.iter_mut().zip(src) {
+            let d = primitives::field::mul4([t; 4], std::array::from_fn(|i| x[i] + y[i]));
+            for i in 0..4 {
+                x[i] += d[i];
+            }
+        }
+        for (x, y) in tail.iter_mut().zip(end) {
+            *x += t * (*x + *y);
+        }
+        if first {
+            assert_eq!(a.translated.len(), self.small.len());
+            assert_eq!(b.translated.len(), self.small.len());
+            // Interpolate a, b in {0,1} as a + t * (a + b). Only the
+            // physical lower half survives and needs full field values.
+            let lift = |a: u8, b: u8| {
+                let mask = u64::from(a ^ b).wrapping_neg();
+                F::new(u64::from(a) ^ (t.c0 & mask), t.c1 & mask, t.c2 & mask)
+            };
+            for (x, y) in a.translated.iter().zip(&b.translated) {
+                a.ext.push([lift(x[0], y[0]), lift(x[1], y[1])]);
+            }
+            a.translated.clear();
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Selectors<'a> {
     weights: &'a [F],
     dots: &'a [std::ops::Range<usize>],
+    shared: Option<&'a Shared>,
 }
 
 impl Selectors<'_> {
@@ -75,6 +313,7 @@ pub(super) struct Products {
     // a high bit in either one rejects the row before it can be used.
     routing: Option<(Mask, u64)>,
     pairs: Vec<u8>,
+    translated: Vec<[u8; 2]>,
     pub bits: Vec<u8>,
     pub base: Vec<[F64; 2]>,
     pub ext: Vec<[F; 2]>,
@@ -105,6 +344,33 @@ impl Products {
             }
         }
         self.base.push(pair);
+    }
+
+    #[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
+    /// A descending run of rank counters multiplied by the same bit.
+    /// The input pair at offset i is [(i == one), yes], so no value
+    /// can be truncated. Only a wholly binary public mask uses the
+    /// contiguous write, otherwise retain the ordinary per-gate route.
+    pub(super) fn push_one_hot(&mut self, len: usize, one: Option<usize>, yes: bool) {
+        assert!(one.is_none_or(|pos| pos < len));
+        let start = self.narrow();
+        if let Some((mask, operands)) = &mut self.routing
+            && mask
+                .flags
+                .get(start..start + len)
+                .is_some_and(|f| f.iter().all(|&v| v))
+        {
+            *operands |= u64::from(yes || one.is_some());
+            let base = self.pairs.len();
+            self.pairs.resize(base + len, u8::from(yes) << 1);
+            if let Some(pos) = one {
+                self.pairs[base + pos] |= 1;
+            }
+            return;
+        }
+        for i in 0..len {
+            self.push_base([F64(u64::from(one == Some(i))), F64(u64::from(yes))]);
+        }
     }
 
     pub fn finish_base(&mut self) -> Result<usize> {
@@ -149,12 +415,17 @@ impl Products {
     }
 
     fn quadratic(&self, other: &Self, selectors: Selectors<'_>) -> F {
-        let mut s = selectors.weighted(self.ext.len(), |i| {
-            let [x, y] = self.ext[i];
-            let [u, v] = other.ext.get(i).copied().unwrap_or([F::ZERO; 2]);
-            [x + u, y + v]
-        });
-        let base = &selectors.weights[self.ext.len()..];
+        let (mut s, start) = if let Some(layout) = selectors.shared {
+            (layout.first(selectors, self, other), layout.gates.len())
+        } else {
+            let s = selectors.weighted(self.ext.len(), |i| {
+                let [x, y] = self.ext[i];
+                let [u, v] = other.ext.get(i).copied().unwrap_or([F::ZERO; 2]);
+                [x + u, y + v]
+            });
+            (s, self.ext.len())
+        };
+        let base = &selectors.weights[start..];
         if other.base.is_empty() {
             for (&[x, y], &w) in self.base.iter().zip(base) {
                 s ^= w.mul_base_unreduced(x * y);
@@ -178,7 +449,6 @@ impl Products {
         first: Option<(F, [&Self; 4])>,
         selectors: Selectors<'_>,
     ) -> F {
-        let base = &selectors.weights[a.ext.len()..];
         let fold = |x: &mut [F; 2], y: &[F; 2]| {
             let [u, v] = mul2([t; 2], [x[0] + y[0], x[1] + y[1]]);
             x[0] += u;
@@ -186,13 +456,33 @@ impl Products {
         };
         // All low-half rows exist. In the first fold, either high-half
         // row can be padding. The row lengths depend only on public data.
-        let mut s = selectors.weighted(a.ext.len(), |i| {
-            let x = &mut a.ext[i];
-            let y = &mut b.ext[i];
-            fold(x, c.ext.get(i).unwrap_or(&[F::ZERO; 2]));
-            fold(y, d.ext.get(i).unwrap_or(&[F::ZERO; 2]));
-            [x[0] + y[0], x[1] + y[1]]
-        });
+        let (mut s, start) = if let Some(layout) = selectors.shared {
+            layout.fold(a, c, t);
+            layout.fold(b, d, t);
+            let mut total = layout.weighted(selectors, a, b);
+            // Lifts are ordinary fresh pairs, appended after the shared
+            // prefix. Their weights still follow every original gate.
+            let mut next = layout.gates.len();
+            for i in layout.width()..a.ext.len() {
+                let x = &mut a.ext[i];
+                let y = &mut b.ext[i];
+                fold(x, &c.ext[i]);
+                fold(y, &d.ext[i]);
+                total ^= ((x[0] + y[0]) * (x[1] + y[1])).mul_unreduced(selectors.weights[next]);
+                next += 1;
+            }
+            (total, next)
+        } else {
+            let s = selectors.weighted(a.ext.len(), |i| {
+                let x = &mut a.ext[i];
+                let y = &mut b.ext[i];
+                fold(x, c.ext.get(i).unwrap_or(&[F::ZERO; 2]));
+                fold(y, d.ext.get(i).unwrap_or(&[F::ZERO; 2]));
+                [x[0] + y[0], x[1] + y[1]]
+            });
+            (s, a.ext.len())
+        };
+        let base = &selectors.weights[start..];
         if base.is_empty() {
             return s.reduce();
         }
@@ -563,6 +853,7 @@ fn prove_rows(
     rho: &[F],
     flags: &[bool],
     dots: &[std::ops::Range<usize>],
+    shared: Option<&Shared>,
 ) -> Vec<F> {
     let n = 1 << u.len();
     // For diagonal bit gates the quadratic coefficient is a sum of
@@ -571,7 +862,8 @@ fn prove_rows(
     let (rho, bit_weights) = rho.split_at(rho.len() - rows[0].bits.len());
     // Keep the gate ordering within each class. At the fifth round the
     // deferred operands and weights will both append after regular ones.
-    let (wide, base) = rho.split_at(rows[0].ext.len());
+    assert!(shared.is_none() || rows.len() == n);
+    let (wide, base) = rho.split_at(shared.map_or(rows[0].ext.len(), |p| p.gates.len()));
     // Only the original extension prefix participates in these groups.
     // Both kinds of later lifts append after that immutable prefix.
     let mut end = 0;
@@ -597,7 +889,8 @@ fn prove_rows(
     }
     for row in &rows {
         assert_eq!(row.bits.len(), bit_weights.len());
-        assert_eq!(row.ext.len(), wide.len());
+        assert_eq!(row.ext.len(), shared.map_or(wide.len(), |p| p.picks.len()));
+        assert_eq!(row.translated.len(), shared.map_or(0, |p| p.small.len()));
         assert_eq!(row.base.len(), ordinary.len() - wide.len());
         assert_eq!(row.pairs.len(), packed.len());
     }
@@ -629,6 +922,7 @@ fn prove_rows(
         let selectors = Selectors {
             weights: &ordinary,
             dots,
+            shared,
         };
         let coeff = lo
             .par_iter_mut()
@@ -780,7 +1074,14 @@ pub(super) fn reduce(
                         row.pairs.len() == packed
                             && row.bits.len() == g.bits
                             && row.base.len() + row.pairs.len() == g.narrow
-                            && row.ext.len() + g.bits + g.narrow == g.gates
+                            && if let Some(layout) = &tape.shared {
+                                g.rows == 1024
+                                    && row.ext.len() == layout.picks.len()
+                                    && row.translated.len() == layout.small.len()
+                                    && layout.gates.len() + g.bits + g.narrow == g.gates
+                            } else {
+                                row.ext.len() + g.bits + g.narrow == g.gates
+                            }
                     }),
                 "inconsistent signer product widths"
             );
@@ -792,7 +1093,17 @@ pub(super) fn reduce(
                 tape.extension_dots()
             };
             let (r, ()) = rayon::join(
-                || prove_rows(ps, rows, &u, &order, &tape.binary, &dots),
+                || {
+                    prove_rows(
+                        ps,
+                        rows,
+                        &u,
+                        &order,
+                        &tape.binary,
+                        &dots,
+                        tape.shared.as_ref(),
+                    )
+                },
                 || claims.apply_pending(out),
             );
             let eq = eq_table_serial(&r);
@@ -906,6 +1217,223 @@ pub(super) fn reduce(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translated_extensions_masked_products_match_scalar_in_all_positions() -> Result<()> {
+        // Three wide and three translated coordinates exercise odd padding
+        // in both lists. Repeated occurrences retain their own weights.
+        let keys = [
+            [0u64, 1],
+            [1, 0],
+            [0, 3],
+            [3, 1],
+            [4, 3],
+            [2, 4],
+            [4, 1],
+            [3, 5],
+            [0, 1],
+            [1, 5],
+            [1, 0],
+            [3, 3],
+            [0, 0],
+            [3, 2],
+            [2, 3],
+            [1, 3],
+            [5, 1],
+        ];
+        let layout = Shared::from_keys(keys.map(|p| p.map(|k| (k, k < 3))).into_iter()).unwrap();
+        assert_eq!((layout.picks.len(), layout.small.len()), (2, 2));
+        let group = Group {
+            rows: 1024,
+            gates: keys.len(),
+            ..Default::default()
+        };
+        let f = |n: u64| F::new(n, n.rotate_left(41), n.wrapping_mul(0x9824_12db_4cbe_e693));
+        let row = |pattern: u64, seed: u64| {
+            let input = |j: u64| {
+                if j < 3 {
+                    f(j + 313) + F::new((pattern >> j) & 1, 0, 0)
+                } else {
+                    f(seed * (j + 5))
+                }
+            };
+            Products {
+                ext: keys.map(|p| p.map(input)).to_vec(),
+                ..Default::default()
+            }
+        };
+        for pattern in 0..64u64 {
+            let mut a = row(pattern, 3);
+            let mut b = row(pattern >> 3, 7);
+            let dense_a = layout.pack(&mut a, group, 0)?;
+            let dense_b = layout.pack(&mut b, group, 512)?;
+            let delta = FirstDeltas::new(&a, &b);
+            let scalar = |i: usize| {
+                let [x, y] = dense_a[i];
+                let [u, v] = dense_b[i];
+                (x + u) * (y + v)
+            };
+            for (i, &slots) in layout.gates.iter().enumerate() {
+                for w in [F::ZERO, F::ONE, f(i as u64 + 10)] {
+                    assert_eq!(delta.product::<false>(slots, w).reduce(), scalar(i) * w);
+                    assert_eq!(delta.product::<true>(slots, w).reduce(), scalar(i));
+                }
+            }
+            for n in 1..=keys.len() {
+                let mut prefix = layout.clone();
+                prefix.gates.truncate(n);
+                for dots in [vec![], vec![0..n], vec![n - 1..n], vec![1..4, 4..9, 10..13]] {
+                    if dots.iter().any(|span| span.end > n) {
+                        continue;
+                    }
+                    let mut weights = (0..n).map(|i| f(i as u64 + 1)).collect::<Vec<_>>();
+                    for span in &dots {
+                        let w = weights[span.start];
+                        weights[span.clone()].fill(w);
+                    }
+                    let selectors = Selectors {
+                        weights: &weights,
+                        dots: &dots,
+                        shared: Some(&prefix),
+                    };
+                    let expected = (0..n).fold(F::ZERO, |s, i| s + scalar(i) * weights[i]);
+                    assert_eq!(prefix.first(selectors, &a, &b).reduce(), expected);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn translated_extensions_match_every_fold_and_full_transcript() -> Result<()> {
+        let keys = [
+            [0u64, 1],
+            [1, 2],
+            [3, 0],
+            [2, 4],
+            [0, 1],
+            [4, 3],
+            [1, 1],
+            [0, 0],
+            [4, 0],
+            [2, 3],
+            [0, 4],
+            [1, 3],
+        ];
+        let layout = Shared::from_keys(keys.map(|p| p.map(|k| (k, k < 3))).into_iter()).unwrap();
+        assert_eq!((layout.picks.len(), layout.small.len()), (1, 2));
+        let group = Group {
+            rows: 1024,
+            gates: 16,
+            bits: 1,
+            narrow: 3,
+            ..Default::default()
+        };
+        let f = |n: u64| F::new(n, n.rotate_left(37), n.wrapping_mul(0x9e3779b97f4a7c15));
+        let mut rows = Vec::new();
+        for i in 0..group.rows as u64 {
+            let operand = |j: u64| {
+                if j < 3 {
+                    let bit = (i.wrapping_mul(0x8123_0023_ab33_7777) >> (24 + 9 * j)) & 1;
+                    f(j + 91) + F::new(bit, 0, 0)
+                } else {
+                    f(i * 43 + j * 19)
+                }
+            };
+            rows.push(Products {
+                ext: keys.map(|p| p.map(operand)).to_vec(),
+                base: vec![[F64(i), F64(i * i)]],
+                pairs: vec![(i % 4) as u8, (i % 3) as u8],
+                bits: vec![(i & 1) as u8],
+                ..Default::default()
+            });
+        }
+        let dense = rows.clone();
+        assert!(
+            layout
+                .pack(
+                    &mut rows[0],
+                    Group {
+                        rows: 1023,
+                        ..group
+                    },
+                    0
+                )
+                .is_err()
+        );
+        for (i, row) in rows.iter_mut().enumerate() {
+            let _ = layout.pack(row, group, i)?;
+        }
+        let offsets = layout.offsets(&rows[0], &dense[0].ext);
+        assert!(offsets.iter().flatten().any(|&x| x != F::ZERO));
+        // Check every slot before the first challenge and after *every*
+        // high-bit fold, including the final point, for 0, 1 and general t.
+        for initial in [F::ZERO, F::ONE, f(17)] {
+            let (mut full, mut packed) = (dense.clone(), rows.clone());
+            for depth in 0..=10 {
+                for (row, original) in packed.iter().zip(&full) {
+                    assert_eq!(layout.offsets(row, &original.ext), offsets);
+                }
+                let half = full.len() / 2;
+                if half == 0 {
+                    break;
+                }
+                // Compare each row pair's complete weighted quadratic
+                // coefficient directly at this depth, before interpolation.
+                let mut weights = (0..keys.len()).map(|i| f(3 + i as u64)).collect::<Vec<_>>();
+                weights[1..7].fill(f(37));
+                let selectors = Selectors {
+                    weights: &weights,
+                    dots: &[1..7],
+                    shared: Some(&layout),
+                };
+                for i in 0..half {
+                    let actual = if depth == 0 {
+                        layout.first(selectors, &packed[i], &packed[i + half])
+                    } else {
+                        layout.weighted(selectors, &packed[i], &packed[i + half])
+                    };
+                    let expected = (0..keys.len()).fold(F::ZERO, |s, j| {
+                        let [x, y] = full[i].ext[j];
+                        let [u, v] = full[i + half].ext[j];
+                        s + (x + u) * (y + v) * weights[j]
+                    });
+                    assert_eq!(actual.reduce(), expected);
+                }
+                let t = if depth == 0 { initial } else { f(19 + depth) };
+                let (lo, hi) = full.split_at_mut(half);
+                let (left, right) = packed.split_at_mut(half);
+                for i in 0..half {
+                    for (x, y) in lo[i].ext.iter_mut().zip(&hi[i].ext) {
+                        for j in 0..2 {
+                            x[j] = x[j] + t * (x[j] + y[j]);
+                        }
+                    }
+                    layout.fold(&mut left[i], &right[i], t);
+                }
+                full.truncate(half);
+                packed.truncate(half);
+            }
+        }
+        let run = |rows, layout: Option<&Shared>| {
+            let mut ps = ProverState::from_label(b"translated signer extensions");
+            let u = ps.sample_vec(10);
+            let mut rho = ps.sample_vec(16);
+            rho[1..7].fill(f(37));
+            let point = prove_rows(
+                &mut ps,
+                rows,
+                &u,
+                &rho,
+                &[true, false, true],
+                &[1..7],
+                layout,
+            );
+            (point, ps.into_proof())
+        };
+        assert_eq!(run(dense, None), run(rows, Some(&layout)));
+        Ok(())
+    }
 
     #[test]
     fn packing_checks_both_operands_before_use() {
@@ -1117,6 +1645,7 @@ mod tests {
                 .iter()
                 .map(|row| Products {
                     routing: None,
+                    translated: Vec::new(),
                     pairs: Vec::new(),
                     base: row[5..9]
                         .iter()
@@ -1129,7 +1658,15 @@ mod tests {
             let mut ordinary = ProverState::new(iv.words(), seed.words());
             assert_eq!(ordinary.sample_vec(log), u);
             assert_eq!(eq_table_serial(&ordinary.sample_vec(4)), raw);
-            let reference = prove_rows(&mut ordinary, products.clone(), &u, &rho[..11], &[], &[]);
+            let reference = prove_rows(
+                &mut ordinary,
+                products.clone(),
+                &u,
+                &rho[..11],
+                &[],
+                &[],
+                None,
+            );
             let flags: &[bool] = if log >= 4 {
                 for product in &mut products {
                     product.compact(&[true, false, true, true], 3)?;
@@ -1138,7 +1675,7 @@ mod tests {
             } else {
                 &[]
             };
-            let point = prove_rows(&mut ps, products, &u, &rho[..11], flags, &[1..4]);
+            let point = prove_rows(&mut ps, products, &u, &rho[..11], flags, &[1..4], None);
             let body = ps.into_proof();
             assert_eq!(reference, point);
             assert_eq!(ordinary.into_proof(), body);

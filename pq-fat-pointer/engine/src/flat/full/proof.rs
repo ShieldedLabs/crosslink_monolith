@@ -5,6 +5,9 @@ use super::arith::{Accum, Data, Mode, Size};
 use super::*;
 use primitives::field::F192Unreduced as Acc;
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod early;
+
 pub(super) trait Program {
     /// The verifier evaluates this with absent advice. Public data alone
     /// determines every loop bound, branch and allocated coordinate.
@@ -99,6 +102,24 @@ pub(super) enum Session<'a, 't> {
     Read(&'a mut Transcript<'t>, &'a mut Accum, &'a mut Claims<'t>),
 }
 
+// This is the same low/high tensor as eq_table. Keep the two short
+// factors in cache and multiply only for a row carrying a contribution.
+// The low nine bits index a contiguous run, including a partial last run.
+fn top_weights(point: &[F], gates: usize) -> impl Fn(usize) -> F + Sync + use<> {
+    assert_eq!(point.len(), gates.next_power_of_two().ilog2() as usize);
+    let bits = point.len().min(9);
+    let low = eq_table_serial(&point[..bits]);
+    let high = eq_table_serial(&point[bits..]);
+    move |i| {
+        let w = low[i & (low.len() - 1)];
+        if high.len() == 1 {
+            w
+        } else {
+            w * high[i >> bits]
+        }
+    }
+}
+
 // The same low-bit-first fold as gkr::prove_layer. A block owns both
 // members of every pair until its live prefix contains just one triple.
 // Apply each sampled challenge and compute the next two coefficients while
@@ -107,7 +128,7 @@ fn compact_top_layer(
     ps: &mut ProverState,
     rows: &mut Vec<Triple>,
     src: &arith::TopRows,
-    rho: &[F],
+    weight: impl Fn(usize) -> F + Sync,
 ) -> Vec<F> {
     const BLOCK: usize = 256;
     const SERIAL: usize = 4096;
@@ -122,27 +143,27 @@ fn compact_top_layer(
         }
     }
 
-    assert_eq!(rho.len(), src.len().next_power_of_two());
+    let padded = src.len().next_power_of_two();
     let mut point = Vec::new();
     if src.only_equalities() {
         // Checked equality gates are all (0, 0, 0). Every folded row is
         // zero too. Keep every message and challenge, including padding.
         rows.clear();
         rows.push(Triple::default());
-        for _ in 0..rho.len().ilog2() {
+        for _ in 0..padded.ilog2() {
             ps.add_scalars(&[F::ZERO, F::ZERO]);
             point.push(ps.sample());
         }
         return point;
     }
     let len = if src.len() <= SERIAL {
-        rho.len()
+        padded
     } else {
         src.len().next_multiple_of(BLOCK)
     };
     (0..len)
         .into_par_iter()
-        .map(|i| src.weighted(i, rho[i]))
+        .map(|i| src.weighted(i, || weight(i)))
         .collect_into_vec(rows);
     if rows.len() > SERIAL {
         let blocks = rows.len() / BLOCK;
@@ -210,10 +231,14 @@ impl Session<'_, '_> {
             Self::Prepare => unreachable!(),
             Self::Write(ps, out, claims) => {
                 let selector = ps.sample_vec(log);
-                let rho = primitives::multilinear::eq_table(&selector);
                 let src = std::mem::take(&mut tape.rows);
                 assert_eq!(src.len(), tape.gates.len());
-                let point = compact_top_layer(ps, &mut claims.scratch, &src, &rho);
+                let point = compact_top_layer(
+                    ps,
+                    &mut claims.scratch,
+                    &src,
+                    top_weights(&selector, src.len()),
+                );
                 let Triple { x, y, z } = claims.scratch[0];
                 ps.add_scalars(&[x, y, z]);
                 (
@@ -591,12 +616,12 @@ impl Layout {
         unsafe { pcs::Words::try_filled(self.shape.committed_len(), fill) }
     }
 
-    fn accumulate(&self, offsets: &[usize], point: &[F], upper: [F; 4], delta: [F; 4]) -> Accum {
+    fn empty_accumulator(&self) -> Accum {
         let start = (64 * self.size.calls)
             .max(self.size.words)
             .next_power_of_two();
         assert!(start <= self.start);
-        let mut weights = if start >= 1 << 17 {
+        let weights = if start >= 1 << 17 {
             (0..2 * start)
                 .into_par_iter()
                 .with_min_len(32 * 1024)
@@ -605,17 +630,29 @@ impl Layout {
         } else {
             vec![F::ZERO; 2 * start]
         };
-        for (&index, w) in offsets.iter().zip(eq_table_serial(point)) {
-            for j in 0..4 {
-                weights[start + index + j] += w * delta[j];
-            }
-        }
         Accum {
             hash: 0,
             start,
             weights,
-            target: upper.into_iter().zip(delta).map(|(x, w)| x * w).sum(),
+            target: F::ZERO,
         }
+    }
+
+    fn accumulate(&self, offsets: &[usize], point: &[F], upper: [F; 4], delta: [F; 4]) -> Accum {
+        let mut a = self.empty_accumulator();
+        a.bind_outputs(offsets, point, upper, delta);
+        a
+    }
+}
+
+impl Accum {
+    fn bind_outputs(&mut self, offsets: &[usize], point: &[F], upper: [F; 4], delta: [F; 4]) {
+        for (&index, w) in offsets.iter().zip(eq_table_serial(point)) {
+            for j in 0..4 {
+                self.weights[self.start + index + j] += w * delta[j];
+            }
+        }
+        self.target = upper.into_iter().zip(delta).map(|(x, w)| x * w).sum();
     }
 }
 
@@ -800,26 +837,42 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     }
     mark("witness");
     let mut ps = ProverState::new(iv.words(), seed.words());
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let (commitment, ood) = if early::eligible(&ctx) {
+        let (c, values) = pcs::commit_with_lanes(&mut ps, &q, ctx.shape, v5::RATE);
+        (c, Some(values))
+    } else {
+        (pcs::commit(&mut ps, &q, ctx.shape, v5::RATE), None)
+    };
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let commitment = pcs::commit(&mut ps, &q, ctx.shape, v5::RATE);
     if low_memory() > 0 {
         allocator::release();
     }
     mark("commit");
-    let mut workspace = Workspace::default();
-    workspace.set_low_memory(low_memory());
-    workspace.prepare(ctx.active());
     let strips = primitives::cast_slice::<_, [u64; 64]>(&q[ctx.top..][..3 * stride * 64]);
-    let (r, reductions) = workspace.reduce_strips_at(
-        strips,
-        ctx.active(),
-        ctx.block_log(),
-        ctx.block_log(),
-        |msg| {
-            ps.add_scalars(msg);
-            ps.sample()
-        },
-    )?;
-    drop(workspace);
+    let log = ctx.block_log();
+    // The top linear coefficients are all zero until after the hash proof.
+    // Each plane of 64 calls needs 10,752 pairs (172,032 bytes). The two
+    // lanes provide at least 2 * 64 * 64 fields per plane (196,608 bytes).
+    // Keep GPU, reduced-memory and small traces on their usual paths.
+    let borrow = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && low_memory() == 0
+        && ctx.shape.n_lanes == 49
+        && ctx.active() >= 8192;
+    let mut reserved = borrow.then(|| ctx.empty_accumulator());
+    let challenge = |msg: &[F]| {
+        ps.add_scalars(msg);
+        ps.sample()
+    };
+    let (r, reductions) = if let Some(a) = reserved.as_mut() {
+        engine::reduce_strips_borrowed(strips, ctx.active(), log, log, &mut a.weights, challenge)?
+    } else {
+        let mut workspace = Workspace::default();
+        workspace.set_low_memory(low_memory());
+        workspace.prepare(ctx.active());
+        workspace.reduce_strips_at(strips, ctx.active(), log, log, challenge)?
+    };
     let mut upper = [F::ZERO; 4];
     for (&i, w) in uppers.iter().zip(eq_table_serial(&r.point)) {
         for j in 0..4 {
@@ -840,62 +893,70 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         allocator::release();
     }
     mark("hash");
-    let mut a = ctx.accumulate(
-        &uppers,
-        &r.point,
-        upper,
-        std::array::from_fn(|_| ps.sample()),
-    );
-    let mut claims = Claims {
-        bands: &ctx.bands,
-        q: &q,
-        pending: Vec::new(),
-        scratch: Vec::new(),
-        points: Vec::new(),
-    };
-    let start = a.start;
-    let mut groups = tables.into_iter().enumerate();
-    let mut count = 0;
-    for step in steps {
-        let mut s = Session::Write(&mut ps, &mut a, &mut claims);
-        match step {
-            Step::Top(tape) => {
-                count += 1;
-                s.segment(tape)?;
-            }
-            Step::Align(words, low) => align::reduce(&mut s, &words, &low)?,
-            Step::Signers(g, tape, inputs, factors) => {
-                let (i, table) = groups
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("missing signer assignments"))?;
-                ensure!(size.groups[i] == g, "different signer layout");
-                rows::reduce(&mut s, i, g, tape, table.rows, inputs, &factors)?;
-            }
-            Step::Next { hash, words } => {
-                a.hash = hash;
-                a.start = start + words;
+    let arithmetic = || -> Result<Vec<pcs::StackClaim>> {
+        let mut a = reserved.unwrap_or_else(|| ctx.empty_accumulator());
+        a.bind_outputs(
+            &uppers,
+            &r.point,
+            upper,
+            std::array::from_fn(|_| ps.sample()),
+        );
+        let mut claims = Claims {
+            bands: &ctx.bands,
+            q: &q,
+            pending: Vec::new(),
+            scratch: Vec::new(),
+            points: Vec::new(),
+        };
+        let start = a.start;
+        let mut groups = tables.into_iter().enumerate();
+        let mut count = 0;
+        for step in steps {
+            let mut s = Session::Write(&mut ps, &mut a, &mut claims);
+            match step {
+                Step::Top(tape) => {
+                    count += 1;
+                    s.segment(tape)?;
+                }
+                Step::Align(words, low) => align::reduce(&mut s, &words, &low)?,
+                Step::Signers(g, tape, inputs, factors) => {
+                    let (i, table) = groups
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("missing signer assignments"))?;
+                    ensure!(size.groups[i] == g, "different signer layout");
+                    rows::reduce(&mut s, i, g, tape, table.rows, inputs, &factors)?;
+                }
+                Step::Next { hash, words } => {
+                    a.hash = hash;
+                    a.start = start + words;
+                }
             }
         }
-    }
-    ensure!(
-        count == size.segments && groups.next().is_none(),
-        "different arithmetic layout"
-    );
-    claims.apply_pending(&mut a);
-    a.start = start;
-    a.hash = 0;
-    if low_memory() > 0 {
-        allocator::release();
-    }
-    mark("arithmetic");
-    drop(claims.scratch);
-    let mut points = claims.points;
-    points.extend(dot_claim(&mut ps, &q, &ctx, a)?);
-    if low_memory() > 0 {
-        allocator::release();
-    }
-    mark("linear");
-    pcs::open_with_lanes(&mut ps, commitment, q, &points, &ring, None);
+        ensure!(
+            count == size.segments && groups.next().is_none(),
+            "different arithmetic layout"
+        );
+        claims.apply_pending(&mut a);
+        a.start = start;
+        a.hash = 0;
+        if low_memory() > 0 {
+            allocator::release();
+        }
+        mark("arithmetic");
+        drop(claims.scratch);
+        let mut points = claims.points;
+        points.extend(dot_claim(&mut ps, &q, &ctx, a)?);
+        if low_memory() > 0 {
+            allocator::release();
+        }
+        mark("linear");
+        Ok(points)
+    };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let (points, lanes) = early::run(&q, commitment.mu, &ring, ood, arithmetic)?;
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let (points, lanes) = (arithmetic()?, None);
+    pcs::open_with_lanes(&mut ps, commitment, q, &points, &ring, lanes);
     mark("opening");
     Ok(ps.into_proof())
 }
@@ -1316,14 +1377,24 @@ mod layout_tests {
         Ok(())
     }
 
-    fn weighted_top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, rho: &[F]) -> Vec<F> {
+    fn top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>) -> Vec<F> {
         let src = arith::TopRows::dense(std::mem::take(rows));
-        compact_top_layer(ps, rows, &src, rho)
+        compact_top_layer(ps, rows, &src, |_| F::ONE)
     }
 
-    fn top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>) -> Vec<F> {
-        let units = vec![F::ONE; rows.len().next_power_of_two()];
-        weighted_top_layer(ps, rows, &units)
+    #[test]
+    fn top_selector_tensor_matches_dense_at_block_edges() {
+        for log in [0usize, 1, 8, 9, 10, 13] {
+            let point = (0..log)
+                .map(|i| F::new(i as u64 + 9, 56, 73))
+                .collect::<Vec<_>>();
+            for p in [point, vec![F::ZERO; log], vec![F::ONE; log]] {
+                let weight = top_weights(&p, 1 << log);
+                for (i, w) in eq_table_serial(&p).into_iter().enumerate() {
+                    assert_eq!(weight(i), w);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1363,14 +1434,19 @@ mod layout_tests {
             dense.resize(dense.len().next_power_of_two(), Triple::default());
             let log = dense.len().ilog2() as usize;
             let weights = eq_table_serial(&serial.sample_vec(log));
-            let rho = primitives::multilinear::eq_table(&candidate.sample_vec(log));
+            let selector = candidate.sample_vec(log);
             for (i, (row, w)) in dense.iter_mut().zip(weights).enumerate() {
                 row.x *= w;
                 row.z *= w;
-                assert_eq!(tape.rows.weighted(i, w), *row);
+                assert_eq!(tape.rows.weighted(i, || w), *row);
             }
             let expected = gkr::prove_layer::<1>(&mut serial, &mut dense);
-            let point = compact_top_layer(&mut candidate, &mut scratch, &tape.rows, &rho);
+            let point = compact_top_layer(
+                &mut candidate,
+                &mut scratch,
+                &tape.rows,
+                top_weights(&selector, tape.rows.len()),
+            );
             assert_eq!(point, expected);
             assert_eq!(scratch, dense);
             assert_eq!(candidate.into_proof(), serial.into_proof());
@@ -1397,13 +1473,19 @@ mod layout_tests {
             let (mut serial, mut parallel) = (state(), state());
             let log = expected.len().ilog2() as usize;
             let dense = eq_table_serial(&serial.sample_vec(log));
-            let rho = primitives::multilinear::eq_table(&parallel.sample_vec(log));
+            let selector = parallel.sample_vec(log);
             for (g, &w) in expected.iter_mut().zip(&dense) {
                 g.x *= w;
                 g.z *= w;
             }
+            let src = arith::TopRows::dense(std::mem::take(&mut rows));
             assert_eq!(
-                weighted_top_layer(&mut parallel, &mut rows, &rho),
+                compact_top_layer(
+                    &mut parallel,
+                    &mut rows,
+                    &src,
+                    top_weights(&selector, src.len())
+                ),
                 gkr::prove_layer::<1>(&mut serial, &mut expected),
                 "point for {n} gates",
             );

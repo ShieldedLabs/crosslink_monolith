@@ -46,7 +46,7 @@ impl Group {
 
     // Ordinary products lift in round three on the first quarter of
     // rows. Binary products lift in round five on the first sixteenth.
-    fn ext_capacity(self, index: usize, packed: usize) -> usize {
+    pub(super) fn ext_capacity(self, index: usize, packed: usize) -> usize {
         let padded = self.rows.next_power_of_two();
         let mut n = self.gates - self.bits - self.narrow;
         if padded >= 8 && index < padded / 4 {
@@ -115,6 +115,19 @@ enum Linear {
     Add(Id, Id),
     Scale(Id, u32),
     Constant(u32),
+    // Sum of consecutive narrow auxiliary words times 1, X, ... .
+    // Only the prover uses this shortcut. Every bit and equality gate
+    // is still present, at exactly the original index.
+    Pack(u32, u8),
+}
+
+/// Public roles of direct ports assigned by the signer schedule.
+/// Other ports, including all positional-factor and terminal ports,
+/// are unrestricted. No private value chooses a role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PortRoles {
+    pub common: std::ops::Range<usize>,
+    pub counters: [std::ops::Range<usize>; 3],
 }
 
 #[derive(Default)]
@@ -126,6 +139,7 @@ pub(super) struct Tape {
     pub rows: TopRows,
     pub products: rows::Products,
     pub binary: Vec<bool>,
+    pub shared: Option<rows::Shared>,
 }
 
 // Prover-only values for top-level gates. Gate identities and order stay
@@ -173,10 +187,11 @@ impl TopRows {
 
     // The selector multiplies x and z, leaving y unchanged. An assigned
     // bit selects either zero or the selector without a data-dependent index.
-    pub fn weighted(&self, i: usize, w: F) -> Triple {
+    pub fn weighted(&self, i: usize, weight: impl FnOnce() -> F) -> Triple {
         match self.tags.get(i).copied() {
             None | Some(TopGate::Equality) => Triple::default(),
             Some(TopGate::Bit(bit)) => {
+                let w = weight();
                 let mask = (bit as u64).wrapping_neg();
                 let x = F::new(w.c0 & mask, w.c1 & mask, w.c2 & mask);
                 Triple {
@@ -186,6 +201,7 @@ impl TopRows {
                 }
             }
             Some(TopGate::Base(i)) => {
+                let w = weight();
                 let [a, b, c] = self.base[i as usize];
                 Triple {
                     x: w.mul_base(a),
@@ -194,6 +210,7 @@ impl TopRows {
                 }
             }
             Some(TopGate::Wide(i)) => {
+                let w = weight();
                 let Triple { x, y, z } = self.wide[i as usize];
                 let [x, z] = primitives::field::mul2([x, z], [w; 2]);
                 Triple { x, y, z }
@@ -267,6 +284,96 @@ impl Tape {
                 rows::Kind::Ext
             }
         })
+    }
+
+    /// Only a symbolic signer template gives local wires stable IDs.
+    /// A repeated sum of the same IDs is also the same operand. Its
+    /// public indices suffice even when both inputs are private.
+    pub fn shared_extensions(&self, group: Group, roles: &PortRoles) -> Option<rows::Shared> {
+        // A constant offset is preserved by each interpolation only when
+        // both halves are present. Keep every padded group on the old path.
+        if group.rows != 1024 || !group.rows.is_power_of_two() {
+            return None;
+        }
+        // Bit means exactly 0 or 1. Shifted means k + bit, where k is a
+        // single field value common to this operand across all rows.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Class {
+            Other,
+            Bit,
+            Shifted,
+        }
+        use Class::*;
+        // Fail closed on any new direct-port schedule. There are 16
+        // per-row path words, 44 common ports (18 + 18 + 1 + 7),
+        // three (8 counter bits + 2 unrestricted heads) groups and
+        // one unrestricted terminal before the factor ports.
+        if roles.common != (16..60)
+            || roles.counters != [60..68, 70..78, 80..88]
+            || group.ports != 91 + factors::PORTS
+        {
+            return None;
+        }
+        let mut ports = vec![Other; group.ports];
+        ports.get_mut(roles.common.clone())?.fill(Shifted);
+        for span in &roles.counters {
+            ports.get_mut(span.clone())?.fill(Bit);
+        }
+        let mut grouped = vec![false; self.gates.len()];
+        for dot in &self.dots {
+            grouped[dot.clone()].fill(true);
+        }
+        let classify = |id: Id, aux: &[bool], locals: &[Class]| match id.0 & KIND {
+            AUX if !id.wide() && aux[id.index()] => Bit,
+            HASH => ports[id.index()],
+            LOCAL => locals[id.index()],
+            _ if id == CONST || id == ONE => Bit,
+            _ => Other,
+        };
+        let key = |id: Id| {
+            if id.local()
+                && let Linear::Add(a, b) = self.linear[id.index()]
+            {
+                (1u8, a.0, b.0)
+            } else {
+                (0u8, id.0, 0u32)
+            }
+        };
+        let mut aux = vec![false; group.words];
+        let mut locals = Vec::with_capacity(self.linear.len());
+        let gates = self
+            .gates
+            .iter()
+            .zip(grouped)
+            .filter_map(|(&[x, y, z], dot)| {
+                for id in [x, y] {
+                    while id.local() && locals.len() <= id.index() {
+                        let tag = match self.linear[locals.len()] {
+                            Linear::Add(a, b) => {
+                                match (classify(a, &aux, &locals), classify(b, &aux, &locals)) {
+                                    (Bit, Bit) => Bit,
+                                    (Other, _) | (_, Other) => Other,
+                                    _ => Shifted,
+                                }
+                            }
+                            _ => Other,
+                        };
+                        locals.push(tag);
+                    }
+                }
+                let left = classify(x, &aux, &locals);
+                let right = classify(y, &aux, &locals);
+                // Only individual equations establish a bit-valued product.
+                // A dot's first output belongs to its entire sum.
+                if !dot
+                    && (Id::is_bit([x, y, z])
+                        || (left == Bit && right == Bit && z.0 & (KIND | WIDE) == AUX))
+                {
+                    aux[z.index()] = true;
+                }
+                (x.wide() || y.wide()).then(|| [(key(x), left != Other), (key(y), right != Other)])
+            });
+        rows::Shared::from_keys(gates)
     }
 
     // Project the same disjoint product ranges onto the extension
@@ -365,6 +472,9 @@ impl Tape {
                 Linear::Add(a, b) => value(a, &local) + value(b, &local),
                 Linear::Scale(a, k) => value(a, &local) * self.factors[k as usize],
                 Linear::Constant(k) => active * self.factors[k as usize],
+                Linear::Pack(start, n) => (0..usize::from(n))
+                    .map(|j| columns[start as usize + j].mul_base(F64(1 << j)))
+                    .sum(),
             };
             local.push(item);
         }
@@ -473,6 +583,12 @@ impl Tape {
                 }
                 Linear::Scale(a, k) => send(&mut local, a, w * self.factors[k as usize]),
                 Linear::Constant(k) => dst.target += w * self.factors[k as usize],
+                Linear::Pack(start, n) => {
+                    for j in 0..usize::from(n) {
+                        let id = Id::new(AUX, start as usize + j, false);
+                        send(&mut local, id, w.mul_base(F64(1 << j)));
+                    }
+                }
             }
         }
         dst.target += bias;
@@ -623,7 +739,7 @@ impl Builder {
         }
     }
     pub fn row(mode: Mode, group: Group, index: usize, mask: Option<&rows::Mask>) -> Self {
-        Self::row_reusing(mode, group, index, mask, Vec::new())
+        Self::row_reusing(mode, group, index, mask, Vec::new(), None)
     }
     pub fn row_reusing(
         mode: Mode,
@@ -631,16 +747,25 @@ impl Builder {
         index: usize,
         mask: Option<&rows::Mask>,
         mut words: Vec<F64>,
+        dense: Option<Vec<[F; 2]>>,
     ) -> Self {
         let b = Self::new(mode);
         if mode == Mode::Row {
             let mut state = b.state.borrow_mut();
             let packed = state.tape.products.reserve_base(group.narrow, mask);
-            state
-                .tape
-                .products
-                .ext
-                .reserve_exact(group.ext_capacity(index, packed));
+            if let Some(mut buf) = dense {
+                // This assignment is temporary. Only its packed successor
+                // needs to reserve space for later base-to-extension lifts.
+                buf.clear();
+                buf.reserve_exact(group.gates - group.narrow - group.bits);
+                state.tape.products.ext = buf;
+            } else {
+                state
+                    .tape
+                    .products
+                    .ext
+                    .reserve_exact(group.ext_capacity(index, packed));
+            }
             state.tape.products.bits.reserve_exact(group.bits);
             words.clear();
             words.reserve_exact(group.words);
@@ -667,6 +792,17 @@ impl Builder {
     pub(super) fn row_local(&self, value: F) -> W<'_> {
         assert!(self.mode == Mode::Row);
         self.wire(Id::new(LOCAL, 0, true), value)
+    }
+    #[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
+    /// These values are already assigned and checked inside the row.
+    /// Keep them distinct from compile-time constants when used later.
+    pub(super) fn row_bytes<const N: usize>(&self, values: [u8; N]) -> [W<'_>; N] {
+        assert!(self.mode == Mode::Row);
+        let base = self.wire(Id::new(LOCAL, 0, false), F::ZERO);
+        values.map(|x| W {
+            v: F::new(u64::from(x), 0, 0),
+            ..base
+        })
     }
     pub fn record(&self, step: proof::Step) {
         assert!(self.mode == Mode::Witness);
@@ -1105,6 +1241,23 @@ impl<'a> W<'a> {
 impl Builder {
     pub fn pack<'a>(&'a self, bits: &[W<'a>]) -> W<'a> {
         assert!(bits.len() <= 64);
+        // Collapse a run of narrow, consecutive stack words into one
+        // affine tape operation. Selection depends only on wiring. Use
+        // base-field products so even nonbinary words keep their value.
+        if self.mode == Mode::Witness && bits.len() >= 2 {
+            let first = bits[0].id.index();
+            let packed = bits.iter().enumerate().try_fold(F64::ZERO, |v, (j, w)| {
+                (w.id.0 & (KIND | WIDE) == AUX
+                    && w.id.index() == first + j
+                    && std::ptr::eq(w.c, self))
+                .then(|| v + F64(w.v.c0) * F64(1 << j))
+            });
+            if let Some(value) = packed {
+                let op = Linear::Pack(first as u32, bits.len() as u8);
+                let id = self.state.borrow_mut().tape.push(op, false);
+                return self.wire(id, F::from(value));
+            }
+        }
         // Only assigned bit words qualify. Keep constants, nonbinary
         // values, the empty sum and singletons on the general path.
         if self.mode == Mode::Row && bits.len() >= 2 {
@@ -1224,6 +1377,65 @@ mod tests {
                         run(Selector::Point(&selector))
                     );
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_top_packs_match_every_gate_and_weight() -> Result<()> {
+        let f = |i: usize| F::new(i as u64 + 1, 3 * i as u64, 117 ^ i as u64);
+        for n in 0..=64 {
+            for mode in 0..3 {
+                let run = |compact: bool| -> Result<_> {
+                    let b = Builder::new(Mode::Witness);
+                    b.word(17);
+                    let mut inputs = (0..n)
+                        .map(|i| match mode {
+                            0 => b.bit(i % 3 == 0),
+                            _ => b.word(u64::MAX.wrapping_sub(i as u64 * 319)),
+                        })
+                        .collect::<Vec<_>>();
+                    if mode == 2 {
+                        inputs.reverse();
+                    }
+                    let value = inputs.iter().enumerate().fold(F::ZERO, |sum, (i, w)| {
+                        sum + w.value() * F::new(1 << i, 0, 0)
+                    });
+                    let packed = if compact {
+                        b.pack(&inputs)
+                    } else {
+                        inputs
+                            .iter()
+                            .enumerate()
+                            .fold(b.zero(), |sum, (i, &w)| sum + w.scale(F::new(1 << i, 0, 0)))
+                    };
+                    packed.equal(b.k(value));
+                    let tape = b.take()?;
+                    assert_eq!(
+                        tape.linear
+                            .iter()
+                            .filter(|op| matches!(op, Linear::Pack(..)))
+                            .count(),
+                        usize::from(compact && n >= 2 && mode != 2)
+                    );
+                    let data = b.finish()?;
+                    // Evaluate on unrelated extension values to exercise the
+                    // entire linear map, including its adjoint at a shift.
+                    let columns: Vec<_> = (0..data.words.len()).map(f).collect();
+                    let values = tape.evaluate(&[], &columns, f(19));
+                    let log = tape.gates.len().next_power_of_two().ilog2() as usize;
+                    let point: Vec<_> = (0..log).map(f).collect();
+                    let mut out = Accum {
+                        hash: 0,
+                        start: 5,
+                        weights: vec![f(47); data.words.len() + 8],
+                        target: f(237),
+                    };
+                    tape.transpose(&mut out, Selector::Point(&point), &point, f(13), f(31));
+                    Ok((data.size, data.words, values, out.weights, out.target))
+                };
+                assert_eq!(run(true)?, run(false)?);
             }
         }
         Ok(())

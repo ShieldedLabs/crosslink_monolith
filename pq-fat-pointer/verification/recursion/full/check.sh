@@ -31,7 +31,11 @@ ulimit -c 0
 rustc --version
 cargo --version
 cargo build --locked --release --offline --example full_pair
-cargo test --locked --release --offline -p native-blake3 --lib upper_half
+cargo test --locked --release --offline -p native-blake3 --lib -- \
+    upper_half low_memory_tiers_match_the_stored_reduction \
+    reused_planes_overwrite_stale_bits_and_partial_rows \
+    reject_unavailable_row_boundaries_before_sampling \
+    transposed_storage_requires_a_full_tier_zero_batch sumcheck::projected::tests --test-threads=1
 cargo test --locked --release --offline --test parent_frame
 cargo test --locked --release --offline --lib gkr::tests -- --test-threads=1
 CROSSLINK_FULL_FIXTURES="$cases" cargo test --locked --release --offline --lib flat::full:: \

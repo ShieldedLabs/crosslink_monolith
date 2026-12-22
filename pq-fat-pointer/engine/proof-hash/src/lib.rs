@@ -127,6 +127,15 @@ impl Prefix {
         let platform = Platform::detect();
         let (rows, tail) = rows.as_chunks::<N>();
         assert!(tail.is_empty() && rows.len() == out.len());
+        // Only fixed-size Merkle images opt into streaming mode. The
+        // platform implementation covers every remainder and fallback.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let (rows, out) = {
+            let done = crosslink_sme::stream::hash_prefix(
+                self.cv, self.starts_chunk(), N, rows.as_flattened(), out,
+            );
+            (&rows[done..], &mut out[done..])
+        };
         let mut result = [[0u8; 32]; TILE];
         for (group, dst) in rows.chunks(TILE).zip(out.chunks_mut(TILE)) {
             let mut inputs = [&group[0]; TILE];

@@ -2,6 +2,12 @@ import Lean
 import FullStaging
 import FullTensor
 import FullPacked
+import FullCorrelation
+import FullPackOp
+import FullProjection
+import FullTranslation
+import FullAlign
+import FullTopWeights
 
 open Lean
 
@@ -10,7 +16,7 @@ open Lean
 run_cmd do
   let env ← getEnv
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
-  for mod in [`Wiring, `FullStaging, `FullTensor, `FullPacked] do
+  for mod in [`Wiring, `FullStaging, `FullTensor, `FullPacked, `FullCorrelation, `FullPackOp, `FullProjection, `FullTranslation, `FullAlign, `FullTopWeights] do
     let some idx := env.getModuleIdx? mod | throwError "Missing module {mod}"
     let mut count : Nat := 0
     for info in env.header.moduleData[idx.toNat]!.constants do
@@ -117,3 +123,164 @@ run_cmd do
 #print axioms Compact.Packed.Leaf.hasher
 #print axioms Compact.Packed.Leaf.full_prefix
 #print axioms Compact.Packed.Full.full_windows
+
+#eval "REC-12  Signer transpose by polynomial correlation"
+#print Compact.Correlation.lane
+#print Compact.Correlation.coeff
+#print Compact.Correlation.update
+#check Compact.Correlation.initial
+#check Compact.Correlation.lane_step
+#check Compact.Correlation.coeff_step
+#check Compact.Correlation.tail_zero
+#print Compact.Correlation.frontier
+#check Compact.Correlation.descend
+#check Compact.Correlation.prefix_update
+#print Compact.Correlation.corrected
+#print Compact.Correlation.term
+#check Compact.Correlation.remove_first
+#print Compact.Correlation.Slice
+#print Compact.Correlation.direct
+#check Compact.Correlation.lookup
+#check Compact.Correlation.predecessor
+#check Compact.Correlation.next_slice
+#check Compact.Correlation.scale
+#print axioms Compact.Correlation.coeff_step
+#print axioms Compact.Correlation.descend
+#print axioms Compact.Correlation.lookup
+#print axioms Compact.Correlation.predecessor
+#print axioms Compact.Correlation.scale
+
+#eval "REC-11  Witness-only packing of consecutive narrow auxiliary words"
+#print Compact.PackOp.accepts
+#print Compact.PackOp.Eligible
+#print Compact.PackOp.packed
+#print Compact.PackOp.expanded
+#print Compact.PackOp.packPass
+#print Compact.PackOp.reversePass
+#check Compact.PackOp.accepts_iff
+#check Compact.PackOp.reconstructed
+#check Compact.PackOp.index_bound
+#check Compact.PackOp.addresses
+#check Compact.PackOp.shift_exact
+#check Compact.PackOp.ordered
+#check Compact.PackOp.columns
+#check Compact.PackOp.assignment
+#check Compact.PackOp.transpose
+#check Compact.PackOp.affine
+#check Compact.PackOp.polynomial
+#check Compact.PackOp.weight_at
+#check Compact.PackOp.elsewhere
+#check Compact.PackOp.gate_order
+#check Compact.PackOp.replace
+#print axioms Compact.PackOp.reconstructed
+#print axioms Compact.PackOp.assignment
+#print axioms Compact.PackOp.weight_at
+#print axioms Compact.PackOp.elsewhere
+#print axioms Compact.PackOp.replace
+
+#eval "REC-11  Projecting committed lanes with binary matrices"
+#print Compact.Projection.address
+#print Compact.Projection.direct
+#print Compact.Projection.inner
+#print Compact.Projection.recover
+#print Compact.Projection.matrix
+#print Compact.Projection.packed
+#check Compact.Projection.coordinates
+#check Compact.Projection.weight
+#check Compact.Projection.regroup
+#check Compact.Projection.count_le
+#check Compact.Projection.correction
+#check Compact.Projection.parity
+#check Compact.Projection.tile_decodes
+#check Compact.Projection.matrix_sum
+#check Compact.Projection.full_lane
+#print axioms Compact.Projection.coordinates
+#print axioms Compact.Projection.parity
+#print axioms Compact.Projection.full_lane
+
+#eval "REC-11  Full signer extension sharing, translated bits and folded products"
+#print Compact.Translation.key
+#print Compact.Translation.Assignment
+#print Compact.Translation.Exact
+#print Compact.Translation.Small
+#print Compact.Translation.Layout
+#print Compact.Translation.Representation
+#print Compact.Translation.product
+#print Compact.Translation.flatten
+#print Compact.Translation.admitted
+#check Compact.Translation.identity
+#check Compact.Translation.exact_value
+#check Compact.Translation.small_value
+#check Compact.Translation.offset
+#check Compact.Translation.fold_offset
+#check Compact.Translation.propagate
+#check Compact.Translation.difference
+#check Compact.Translation.limb_mask
+#check Compact.Translation.byte_ops
+#check Compact.Translation.low_byte
+#check Compact.Translation.mask_words
+#check Compact.Translation.promotion_words
+#check Compact.Translation.promoted_slot
+#check Compact.Translation.first_eq
+#check Compact.Translation.product_eq
+#check Compact.Translation.all_terms
+#check Compact.Translation.route_eq
+#check Compact.Translation.quadratic
+#check Compact.Translation.role_guard
+#check Compact.Translation.addresses
+#check Compact.Translation.slot_address
+#check Compact.Translation.fallback
+#check Compact.Translation.partial_rows
+#check Compact.Translation.adaptive
+#print axioms Compact.Translation.small_value
+#print axioms Compact.Translation.promotion_words
+#print axioms Compact.Translation.slot_address
+#print axioms Compact.Translation.quadratic
+#print axioms Compact.Translation.adaptive
+
+#eval "REC-11  Alignment weights and slice reduction"
+#print Compact.Align.Row.bit
+#print Compact.Align.Row.head
+#print Compact.Align.byte
+#print Compact.Align.foldBytes
+#print Compact.Align.phi
+#print Compact.Align.packed
+#print Compact.Align.block
+#print Compact.Align.blocks
+#print Compact.Align.contribution
+#print Compact.Align.workers
+#print Compact.Align.serialSlices
+#print Compact.Align.sliceOutput
+#print Compact.Align.direct
+#print Compact.Align.emit
+#check Compact.Align.head_fits
+#check Compact.Align.head_bit
+#check Compact.Align.byte_bit
+#check Compact.Align.fold_bits
+#check Compact.Align.mixed_eq
+#check Compact.Align.block_prefix
+#check Compact.Align.coverage
+#check Compact.Align.slices
+#check Compact.Align.slice_output
+#check Compact.Align.emitted
+#check Compact.Align.forward
+#print axioms Compact.Align.head_fits
+#print axioms Compact.Align.mixed_eq
+#print axioms Compact.Align.slice_output
+#print axioms Compact.Align.forward
+
+#eval "REC-11  Factored top-level selector weights"
+#print Compact.TopWeights.lookup
+#print Compact.TopWeights.Valid
+#print Compact.TopWeights.raw
+#print Compact.TopWeights.denseRow
+#print Compact.TopWeights.projected
+#print Compact.TopWeights.visits
+#check Compact.TopWeights.lookup_eq
+#check Compact.TopWeights.dense_eq
+#check Compact.TopWeights.row_eq
+#check Compact.TopWeights.rows_eq
+#check Compact.TopWeights.visits_fit
+#print axioms Compact.TopWeights.visits_fit
+#print axioms Compact.TopWeights.dense_eq
+#print axioms Compact.TopWeights.rows_eq

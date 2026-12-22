@@ -92,17 +92,63 @@ impl Table {
         }
     }
 
-    fn transpose(&self, eq: &[F], ports: &[F], p: &[F], x: F, y: F, out: &mut arith::Accum) {
+    // The coefficient at CALLS - 1 + low - local is the dot product
+    // for that shift, clipped to the two array bounds. Multiply the
+    // reversed ports by the equality polynomial, one binomial at a time.
+    // In characteristic two the factor for bit i is 1 + r + r X^(2^i).
+    fn correlations(&self, point: &[F], ports: &[F], first: F) -> Vec<F> {
+        let mut c = vec![F::ZERO; CALLS + WIDTH - 1];
+        c[..CALLS].copy_from_slice(ports);
+        c[..CALLS].reverse();
+        for (i, &r) in point.iter().enumerate() {
+            let step = 1 << i;
+            // Descend so c[k-step] is still the preceding coefficient.
+            for k in (step..CALLS + 2 * step - 1).rev() {
+                let delta = c[k] + c[k - step];
+                c[k] += r * delta;
+            }
+            for v in &mut c[..step] {
+                *v += r * *v;
+            }
+        }
+        if self.boundary.is_some() {
+            // The predecessor table forwards low index zero separately
+            // to the preceding high block. Cancel its term at each shift.
+            for (v, &w) in c[..CALLS].iter_mut().rev().zip(ports) {
+                *v += first * w;
+            }
+        }
+        c
+    }
+
+    fn transpose(
+        &self,
+        eq: &[F],
+        ports: &[F],
+        point: &[F],
+        p: &[F],
+        [x, y]: [F; 2],
+        out: &mut arith::Accum,
+    ) {
         for (v, &e) in self.low.iter().zip(p) {
             v.forward(out, x * e);
         }
+        // The direct loop is cheaper for a short list of signers.
+        let shifts = (eq.len() >= 32).then(|| self.correlations(point, ports, p[0]));
         for (i, &w) in eq.iter().enumerate() {
             self.slices(i, |r| {
-                let weight = p[r.low..]
-                    .iter()
-                    .zip(&ports[r.local..][..r.len])
-                    .fold(Acc::ZERO, |a, (&e, &v)| a ^ e.mul_unreduced(v))
-                    .reduce();
+                let weight = match &shifts {
+                    Some(_) if r.low == 0 && self.boundary.is_some() => {
+                        debug_assert_eq!(r.len, 1);
+                        p[0] * ports[r.local]
+                    }
+                    Some(c) => c[CALLS - 1 + r.low - r.local],
+                    None => p[r.low..]
+                        .iter()
+                        .zip(&ports[r.local..][..r.len])
+                        .fold(Acc::ZERO, |a, (&e, &v)| a ^ e.mul_unreduced(v))
+                        .reduce(),
+                };
                 r.high.forward(out, y * w * weight);
             });
         }
@@ -213,17 +259,29 @@ impl Factors {
                 )
             }
         };
-        let selector = eq_table_serial(&p);
         out.target += mix * (x + beta * y);
-        for ((block, w), t) in self
-            .0
-            .iter()
-            .zip(ports.chunks_exact(CALLS))
-            .zip(selector.chunks_exact(WIDTH))
-        {
-            block.transpose(eq, w, t, mix, mix * beta, out);
-        }
+        self.transpose(eq, ports, &p, mix, beta, out);
         Ok(value)
+    }
+
+    fn transpose(
+        &self,
+        eq: &[F],
+        ports: &[F],
+        point: &[F],
+        mix: F,
+        beta: F,
+        out: &mut arith::Accum,
+    ) {
+        // Low variables select the coordinate, high variables the table.
+        let (lo, hi) = point.split_at(WIDTH.ilog2() as usize);
+        let selector = eq_table_serial(lo);
+        let scales = eq_table_serial(hi);
+        assert_eq!(scales.len(), COUNT);
+        for ((block, w), scale) in self.0.iter().zip(ports.chunks_exact(CALLS)).zip(scales) {
+            let x = mix * scale;
+            block.transpose(eq, w, lo, &selector, [x, x * beta], out);
+        }
     }
 }
 
@@ -263,6 +321,64 @@ mod tests {
             let mut actual = [F::ZERO; PORTS];
             factors.fold(&weights, &mut actual);
             assert_eq!(actual.as_slice(), expected.as_slice());
+        }
+    }
+
+    #[test]
+    fn transpose_matches_scalar_slices_across_signer_counts_and_boundaries() {
+        let value = |i: usize| {
+            let u = i as u64 + 1;
+            F::new(u.rotate_right(7), (u * u).rotate_right(11), !u)
+        };
+        let ports = (0..PORTS).map(value).collect::<Vec<_>>();
+        let mix = value(43);
+        let beta = value(197);
+        for n in [1usize, 31, 32, 33, 65, 1024] {
+            let b = Builder::new(Mode::Witness);
+            let bits = (n * CALLS).next_power_of_two().ilog2() as usize;
+            let input = |k: usize| {
+                (0..bits)
+                    .map(|j| b.element(value(k + j)))
+                    .collect::<Vec<_>>()
+            };
+            let factors = Factors::new(&b, &input(7), &input(29));
+            let eq = (0..n).map(|i| value(i + 59)).collect::<Vec<_>>();
+            let point = (0..(COUNT * WIDTH).ilog2() as usize)
+                .map(|i| match n {
+                    32 => F::ZERO,
+                    33 => F::ONE,
+                    _ => value(131 + i),
+                })
+                .collect::<Vec<_>>();
+            let accum = || arith::Accum {
+                hash: 0,
+                start: 4,
+                weights: vec![mix; b.size().words + 4],
+                target: beta,
+            };
+            let (mut actual, mut expected) = (accum(), accum());
+            factors.transpose(&eq, &ports, &point, mix, beta, &mut actual);
+            // Original computation with the full, unsplit selector and
+            // each ordinary or predecessor slice summed individually.
+            let selector = eq_table_serial(&point);
+            for (j, block) in factors.0.iter().enumerate() {
+                let p = &selector[j * WIDTH..][..WIDTH];
+                let w = &ports[j * CALLS..][..CALLS];
+                for (v, &e) in block.low.iter().zip(p) {
+                    v.forward(&mut expected, mix * e);
+                }
+                for (i, &e) in eq.iter().enumerate() {
+                    block.slices(i, |r| {
+                        let mut weight = F::ZERO;
+                        for k in 0..r.len {
+                            weight += p[r.low + k] * w[r.local + k];
+                        }
+                        r.high.forward(&mut expected, mix * beta * e * weight);
+                    });
+                }
+            }
+            assert_eq!(actual.target, expected.target, "rows={n}");
+            assert_eq!(actual.weights, expected.weights, "rows={n}");
         }
     }
 }

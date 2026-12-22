@@ -1,24 +1,30 @@
 # Full parent implementation review
 
-This list links three implementation details to the agreed [recursive requirements](../REVIEW.md). All three technical reviews are pending. The owner has agreed on the requirements. No declaration has received audit sign-off.
+This list links nine implementation details to the agreed [recursive requirements](../REVIEW.md). All nine technical reviews are pending. The owner has agreed on the requirements. No declaration has received audit sign-off.
 
 | Requirement | Question for review | Evidence |
 | --- | --- | --- |
-| [REC-12](declarations.txt#L5) | Does direct placement preserve the two children's separate regions and every committed word, including fallback and padding? | [Storage and layout model](FullStaging.lean) and [Rust packer](../../../engine/src/flat/full/proof.rs) |
-| [REC-11](declarations.txt#L130) | Does each arithmetic gate contribute the same coefficients to the same locations when the selector is split into factors? | [Weight model](FullTensor.lean) and [Rust arithmetic](../../../engine/src/flat/full/arith.rs) |
-| [REC-10](declarations.txt#L219) | Does the packed Apple transform visit every row and feed the same bytes into each Merkle leaf as the padded representation? | [Packed rows](FullPacked.lean) and [Rust implementation](../../../engine/apple-whir.patch) |
+| [REC-12](declarations.txt#L11) | Does direct placement preserve the two children's separate regions and every committed word, including fallback and padding? | [Storage and layout model](FullStaging.lean) and [Rust packer](../../../engine/src/flat/full/proof.rs) |
+| [REC-11](declarations.txt#L136) | Does each arithmetic gate contribute the same coefficients to the same locations when the selector is split into factors? | [Weight model](FullTensor.lean) and [Rust arithmetic](../../../engine/src/flat/full/arith.rs) |
+| [REC-10](declarations.txt#L225) | Does the packed Apple transform visit every row and feed the same bytes into each Merkle leaf as the padded representation? | [Packed rows](FullPacked.lean) and [Rust implementation](../../../engine/apple-whir.patch) |
+| [REC-12](declarations.txt#L350) | For each slice of signer ports, does the correlation preserve every low weight and route any predecessor separately before scaling? | [Correlation](FullCorrelation.lean) and [Rust factors](../../../engine/src/flat/full/factors.rs) |
+| [REC-11](declarations.txt#L425) | When does one packed operation preserve the witness, column evaluation, gate order and reverse weights of the original linear operations? | [Packing](FullPackOp.lean) and [Rust tape](../../../engine/src/flat/full/arith.rs) |
+| [REC-11](declarations.txt#L528) | Does decoding the Apple matrix counts give exactly the direct projection at every interleaved word? | [Projection](FullProjection.lean) and [Rust projector](../../../engine/src/flat/full/proof/early.rs) |
+| [REC-11](declarations.txt#L587) | When can one child share signer operands and carry only their low bits through the intermediate folds? | [Translation](FullTranslation.lean), [Rust signer assignment](../../../engine/src/flat/full/signature.rs) and [rows](../../../engine/src/flat/full/rows.rs) |
+| [REC-11](declarations.txt#L801) | Do the packed alignment map and parallel slice sums preserve the 64 transcript entries and every ordered pair of word weights? | [Alignment model](FullAlign.lean) and [Rust alignment](../../../engine/src/flat/full/align.rs) |
+| [REC-11](declarations.txt#L872) | Does the split selector weight every top-level row exactly as the dense table, including padding and checked equalities? | [Top weights](FullTopWeights.lean), [Rust selector](../../../engine/src/flat/full/proof.rs) and [gate storage](../../../engine/src/flat/full/arith.rs) |
 
 ## REC-12 and the committed stack
 
-The two children have separate indices, even when their input values are equal. `Storage` requires disjoint padded intervals, adequate row counts and consecutive columns for each child. `Placed` adds the hash, arithmetic and commitment bounds. The [addressing lemmas](declarations.txt#L47) show unique destinations, exact clipped copy lengths and independence from sorting the regions. For a complete copy, every live source word can be recovered. A wider row is retained in full. The [fallback theorem](declarations.txt#L67) covers reuse and rebuilding, including different copy outcomes for the two children.
+The two children have separate indices, even when their input values are equal. `Storage` requires disjoint padded intervals, adequate row counts and consecutive columns for each child. `Placed` adds the hash, arithmetic and commitment bounds. The [addressing lemmas](declarations.txt#L53) show unique destinations, exact clipped copy lengths and independence from sorting the regions. For a complete copy, every live source word can be recovered. A wider row is retained in full. The [fallback theorem](declarations.txt#L73) covers reuse and rebuilding, including different copy outcomes for the two children.
 
-The [zero-padding lemmas](declarations.txt#L91) include incomplete columns, inactive rows, gaps, unused hash slots and the six unused words in a compression row. The kernel reduces two concrete inputs to the placement algorithm, the initial estimate and the [actual full pair](declarations.txt#L110). Each group has 1,024 rows and 19,564 columns. The commitment contains 51,380,224 64-bit words. The fixture calculation allows 32 steps per child to generate bands and fails explicitly on exhaustion. This is a bound on the Lean calculation for these fixtures.
+The [zero-padding lemmas](declarations.txt#L97) include incomplete columns, inactive rows, gaps, unused hash slots and the six unused words in a compression row. The kernel reduces two concrete inputs to the placement algorithm, the initial estimate and the [actual full pair](declarations.txt#L116). Each group has 1,024 rows and 19,564 columns. The commitment contains 51,380,224 64-bit words. The fixture calculation allows 32 steps per child to generate bands and fails explicitly on exhaustion. This is a bound on the Lean calculation for these fixtures.
 
 The model assumes successful placement checks and takes the computed row words as inputs. It does not prove the Rust allocator, lifetimes, slicing, parallel schedule, initialization on failures, arithmetic bounds on machine integers, row generation or BLAKE3 computation. A Rust fixture checks the positions used in the model.
 
 ## REC-11 and arithmetic weights
 
-For a gate index, E is the equality weight for the gate point and R is the selector. The contribution has coefficients `mix × E × (R, beta, R × beta²)`. The [index lemmas](declarations.txt#L179) cover every live gate, including a partial final block. The [table theorem](declarations.txt#L210) proves the four small lookups succeed and give precisely the dense result when the point lengths match and the gates fit. Repeated destinations, zero gates, wide auxiliaries and three occurrences of the same destination all preserve the state. The same continuation therefore receives the same inputs. The argument works for arbitrary coefficient values, including zero.
+For a gate index, E is the equality weight for the gate point and R is the selector. The contribution has coefficients `mix × E × (R, beta, R × beta²)`. The [index lemmas](declarations.txt#L185) cover every live gate, including a partial final block. The [table theorem](declarations.txt#L216) proves the four small lookups succeed and give precisely the dense result when the point lengths match and the gates fit. Repeated destinations, zero gates, wide auxiliaries and three occurrences of the same destination all preserve the state. The same continuation therefore receives the same inputs. The argument works for arbitrary coefficient values, including zero.
 
 The point case requires one selector per gate. A signer dot product shares one selector across its terms and still follows the dense path. The formal result assumes the modeled field operations and the decoded gate identities. It leaves the Rust implementation, the reverse linear pass and cryptographic soundness open.
 
@@ -32,9 +38,53 @@ A 512-byte leaf begins with 120 zero bytes. The common hasher processes a shared
 
 The drain lemmas take transformed words as given. Equivalence of the butterfly and deep transforms, the dispatch guard, actual worker scheduling and memory safety, including bounds on machine integers, remain separate obligations.
 
+## REC-12 and the signer transpose
+
+Each signer has 561 compression ports. The [correlation model](FullCorrelation.lean) compares each slice lookup with a direct sum of individual port products. The implementation splits a selector into ten low coordinates and two high coordinates. The proof treats arbitrary lengths, repeated weights and zero coordinates.
+
+The proof starts with the reversed port vector and takes one polynomial multiplication per low coordinate. It identifies the coefficient when the update walks the vector in descending order. A separate argument in characteristic two removes the contribution at low coordinate zero exactly once and accounts for the predecessor separately. A high weight factors out of a complete slice without division.
+
+The hypotheses include the construction of the equality table and the start and length conditions on the slice. Correspondence still needs a proof that the Rust walk covers every destination, selects the intended predecessor and respects array and integer bounds.
+
+## REC-11 and consecutive auxiliary words
+
+The [packing model](FullPackOp.lean) checks a shortcut for a run of 2 to 64 auxiliary words from one witness builder. The guard checks a common owner, the narrow auxiliary tag and consecutive 29-bit indices. The packed descriptor retains the start and width. Each coefficient is the field decoding of a little-endian single-bit word. Auxiliary values can be arbitrary base-field words.
+
+The lemmas compare values, column evaluations, gate order and every accumulated weight with the expanded linear operations. They cover repeated gates and arbitrary prior weights. Replacing the operation leaves the target bias untouched.
+
+The model assumes a shared continuation. Rust still needs proofs of pointer identity, absence of escaping temporary wires, correct field encodings, machine bounds and correspondence of the recorded tape and its reverse sweep. The row-mode shortcut for Boolean inputs is outside this model.
+
+## REC-11 and matrix projection
+
+[FullProjection](FullProjection.lean) unpacks the interleaved low coordinates, splits the equality table and regroups the direct lane sum into a low projection followed by a high projection. Each binary matrix entry counts matches. For a row shorter than 2³² bits the theorem corrects the count modulo 2³² and recovers the parity of the selected bits. In a field of characteristic two, decoding all 192 weight bits against the same basis yields exactly the original weighted sum.
+
+This proof assumes the specified counts and input ordering. Review the Rust byte packing, zero tails, lane and feature checks, actual Apple instructions, memory accesses and worker scheduling separately. Hardware comparisons exercise particular inputs. The arithmetic identity holds for every input satisfying its stated bounds.
+
+## REC-11 and sharing within one child
+
+[FullTranslation](FullTranslation.lean) treats each child with its own template. An operand can be shared by stable symbolic identity or by matching ordered addition operands. An individual equation can establish a bit. Membership in a sum of products alone does not establish one.
+
+For a coordinate of the form constant plus bit, storing the low bit translates every row by a fixed field element. A common affine fold preserves that offset, which cancels in pair differences. Terminal values still use the original coordinates. Artificial zero rows could invalidate the argument. The specialized layout requires 1,024 real signer rows, 2,335 ports and the specified counter and shared input windows. Other shapes use the ordinary calculation.
+
+The lemmas cover limb masks, index bounds, products of either operand class, repeated occurrences, odd-length groups and adaptive continuations with identical prior states. The proof assumes a faithful field representation, the specified common and counter inputs, and agreement between the template and each assignment. Review the Rust template scan, link and counter provenance, equation order, promotions and actual terminal reads separately.
+
+## REC-11 and the alignment map
+
+[FullAlign](FullAlign.lean) treats each extension element as three ordered 64-bit limbs. The low two fit in 128 bits. The little-endian 16-byte and 8-byte lookups select exactly the original 192 coordinates. Multiplying the basis by the mixing scalar before either lookup gives the same result as multiplying the direct map afterwards, even for zero weights. The model uses the mathematical contract of a lookup, summing one weight per set bit.
+
+The slice theorem compares all 64 outputs with a serial sum. Above 2,048 words, each consecutive block of at most 2,048 words must run exactly once, in any worker order. The forwarding theorem compares the complete ordered list of indexed full-word and low-word coefficients, with scalar execution below 1,024 entries and blocks of 64 otherwise. The short tail contributes exactly its live entries. Any common accumulation step therefore receives the same writes, even for repeated destinations.
+
+The model assumes the same field operations, ordered limb encoding, transcript inputs and word indices. Review the Rust set-bit walk, each BitFold backend, the low 16-bit check, index and slice bounds, worker coverage and the actual forwarding routine separately. The argument covers equivalent arithmetic for any basis. The security of sampling that basis remains a separate question.
+
+## REC-11 and the top-level selector
+
+[FullTopWeights](FullTopWeights.lean) proves that masking the low bits and shifting by the split width select the same equality weight as a dense table. The actual split uses up to nine low bits. When the high table has one entry, its value is one. For a live count within the table capacity, visiting the full table through 4,096 gates and rounding larger counts to multiples of 256 both cover all live rows within that capacity.
+
+The row theorem multiplies the first and third operands and preserves the second. It covers arbitrary data triples, Boolean rows and explicit zero padding in order. Replacing a checked equality by zero requires the original check to have succeeded. The review must establish that the Rust builder rejects failures before exposing the tape, records the correct row tags and indices, and uses the correct base and extension encodings. Machine-integer bounds, parallel collection order, subsequent folds and transcript handling for all-equality segments remain separate obligations.
+
 ## Replay
 
-From `verification/recursion`, use a new absolute directory for each command. The development build uses Leap. The official build recompiles the local sources with stock Lean, checks permitted axioms, runs `leanchecker --fresh` on [FullAudit](FullAudit.lean) and replays the four local modules individually.
+From `verification/recursion`, use a new absolute directory for each command. The development build uses Leap. The official build recompiles the local sources with stock Lean, checks permitted axioms, runs `leanchecker --fresh` on [FullAudit](FullAudit.lean) and replays the ten local modules individually.
 
 ```bash
 bash kernel.sh /absolute/new-leap-dir leap full
@@ -43,4 +93,4 @@ cmp full/declarations.txt /absolute/new-kernel-dir/audit.log
 python3 -B evidence.py
 ```
 
-The [source manifest](../source.sha256) covers the three Lean models, the audit and the checked declarations. The [input manifest](../inputs.sha256) covers the pinned project imports and engine sources. The main [recursion replay](../check.sh) runs this stock check alongside its other checks. The pinned toolchain, dependencies, compiler, OS, hardware and available memory remain separate trust assumptions.
+The [source manifest](../source.sha256) covers the nine Lean models, the audit and the checked declarations. The [input manifest](../inputs.sha256) covers the pinned project imports and engine sources. The main [recursion replay](../check.sh) runs this stock check alongside its other checks. The pinned toolchain, dependencies, compiler, OS, hardware and available memory remain separate trust assumptions.

@@ -150,6 +150,22 @@ pub fn verify(statement: &[u8], packet: &[u8]) -> bool {
     compact::verify::<Native>(5, 1, &PARAMETERS, statement, packet)
 }
 
+/// Screen a relay input with the unchanged standalone verifier before
+/// recovering its advice. Native::equations requires the event walk and
+/// the complete arithmetic replay to return identical Reads. Repeating
+/// only the deterministic walk on these same bytes therefore yields the
+/// checked tape. No caller-provided seed, count or cached state is used.
+pub(super) fn verified_advice<'a>(
+    st: &Statement,
+    packet: &'a [u8],
+) -> Result<(&'a [u8], Instance, Read)> {
+    ensure!(verify(&wire::encode(st), packet), "invalid child proof");
+    let data = body(packet)?;
+    let (ctx, tail) = parse(st, data)?;
+    let tape = walk(ctx.paths.len(), ctx.seed, tail)?;
+    Ok((&data[..data.len() - tail.len()], ctx, tape))
+}
+
 /// Pin the independent chain context as well as verifying the full proof.
 /// The expected and supplied statements both have the 238-byte encoding.
 pub fn verify_for(expected: &[u8], pin_bitmap: bool, statement: &[u8], packet: &[u8]) -> bool {

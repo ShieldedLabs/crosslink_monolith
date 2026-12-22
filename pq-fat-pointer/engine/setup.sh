@@ -60,7 +60,12 @@ if ! patch_applied stack-zeroed.patch; then
     apply_once stack-zeroed.patch
 fi
 # Apply the Apple CPU paths after the stack and Merkle interfaces above.
-apply_once apple-whir.patch
+# The projector extends the same files. Its reverse check identifies a
+# tree that already has both patches.
+if ! patch_applied apple-projection.patch; then
+    apply_once apple-whir.patch
+    apply_once apple-projection.patch
+fi
 # Each transcript patch changes its predecessor's method context. Check
 # the newest first to accept fresh, cursor-only and scalar-only trees.
 if ! patch_applied tape-digest.patch; then

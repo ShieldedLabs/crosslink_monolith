@@ -47,11 +47,15 @@ the weight bit's totals, is a bit of a sum.
 
 The tier-zero Apple CPU prover [writes signer rows directly into the committed stack](src/flat/full/proof.rs). Its [WHIR patch](apple-whir.patch) uses NEON polynomial multiplication for fixed transform coefficients and mixed products. The retained 49-lane CPU codeword avoids seven unused words per row. The hash still covers the full zero-padded image. The extension transform finishes and hashes smaller blocks together. These optimizations do not require SME. `CROSSLINK_NO_SME=1` isolates the effect of the matrix instructions. To measure CPU execution without Metal, also set `CROSSLINK_NO_GPU=1`.
 
-The experimental two-child relay can use SME2 in two places. The existing BLAKE3 reduction handles 472 planes for the two full children. The [signer reduction](src/flat/full/rows/diagonal.rs) treats each row as 3,793 bits that select 192-bit field weights. It packs 32 gates per group, transposes the weights once per child and feeds 256 signer rows plus four extra rows to each matrix call. Empty positions and the last gate group are zero padded. Correcting the XNOR counts before taking parity yields the same XOR sums as the CPU path. Each full child needs four matrix calls. The new dispatch is limited to Apple ARM64 with the required hardware features and a 64-byte streaming vector length.
+The two-child relay can use the matrix unit at three stages. The existing BLAKE3 reduction handles 472 planes for the two full children. The [signer reduction](src/flat/full/rows/diagonal.rs) treats each row as 3,793 bits that select 192-bit field weights. It packs 32 gates per group, transposes the weights once per child and feeds 256 signer rows plus four extra rows to each matrix call. Empty positions and the last gate group are zero padded. Correcting the XNOR counts before taking parity yields the same XOR sums as the CPU path. Each full child needs four matrix calls. The new dispatch is limited to Apple ARM64 with the required hardware features and a 64-byte streaming vector length.
 
-Run a [full parent](../verification/recursion/full/README.md#reproduce) once with `CROSSLINK_SME_TRACE=1`. A completed accelerated run shows `blake3 planes: backend=sme` and two `signer diagonal: backend=sme` lines. Repeat in a fresh process with `CROSSLINK_NO_SME=1`. The independent NEON fold for packed products remains enabled on both runs. Check both digests against [the same vector](../verification/recursion/full/parents.sha256). The [measurements](../measurements/2026-12-22-full-pair/README.md) distinguish the full parent from a standalone signature proof.
+The [early ring projection](src/flat/full/proof/early.rs) starts as soon as the hash reductions have fixed the low point. Two workers read disjoint parts of the same immutable stack while the original arithmetic session advances the transcript. Each complete 49-lane input in this benchmark uses 1,568 projections of four interleaved planes. [The opener](apple-projection.patch) accepts these precomputed values only for the matching ring and stack geometry. The ordinary opening path handles other shapes. The [Lean model](../verification/recursion/full/FullProjection.lean) proves the parity correction and the regrouped equality with the direct projection for the modeled counts.
 
-The scalar XNOR emulator and the tests on Apple hardware check agreement on selected inputs. The existing matrix arithmetic lemmas do not certify this caller’s data layout, the assembly or hardware execution.
+The [fixed-image hasher](sme/src/stream.rs) also uses streaming SVE. One worker can hash sixteen equal-length BLAKE3 images at a time. Other workers can proceed independently with the platform hasher. The accelerated path checks the required CPU features, the streaming vector length on the executing thread and the extent of complete rows. A process-wide feature result never substitutes for the thread's vector length. The environment setting is read on the first dispatch. Use a fresh process to change it.
+
+Run a [full parent](../verification/recursion/full/README.md#reproduce) once with `CROSSLINK_SME_TRACE=1`. A completed accelerated run shows `blake3 planes: backend=sme`, two `signer diagonal: backend=sme` lines, `whir ring: backend=sme-early` and `blake3 fixed: backend=streaming-sve`. Repeat in a fresh process with `CROSSLINK_NO_SME=1`. The independent NEON fold for packed products remains enabled on both runs. Check both digests against [the same vector](../verification/recursion/full/parents.sha256). The [measurements](../measurements/2026-12-22-full-pair/README.md) distinguish the full parent from a standalone signature proof.
+
+The [streaming assembly check](sme/verify/check_stream.md) compares the compiler's emitted permutation, rounds and transposes to a second implementation under explicit instruction assumptions. The scalar XNOR emulator and hardware tests exercise concrete inputs. Neither check proves dispatch safety or execution by the physical processor. The Lean model still needs a proof connecting the actual Rust buffers to its input arrays.
 
 ## Measurements
 
@@ -134,22 +138,20 @@ with Z3 that:
    other word is written, and every read lies inside the three inputs;
 3. the parity the caller takes, `((count + a_total + (b_total - 32 G)) >> 1) & 1`
    in wrapping 32-bit arithmetic, is the parity of the AND-popcount sum:
-   directly for one to three groups of symbolic words, and for every
+   by decomposing one to three complete symbolic groups into independent
+   bit equalities, and for every
    group count to the kernel's 336 through a per-bit lemma (the XNOR of
    two bits is `1 - x - y + 2 x y`), the linearity of the sum and the
    arithmetic over the totals.
 
 The interpreter treats the popcount `bmopa` applies as an uninterpreted
 function, so point 1 holds for the architectural popcount and for any
-function in its place. The run takes about twelve seconds at two groups
-(`python3 sme/verify/prove_kernel.py 2`); the loops are uniform in the
-group, and the crate's test runs 21 and 336 groups concretely.
+function in its place. Run `python3 sme/verify/prove_kernel.py 2` for two symbolic groups. The loops are uniform in the group count. The crate tests exercise 21 and 336 groups concretely.
 `--mutants` checks that four wrong kernels (a tile mixed up, a weight
 slice reused, a wrong group stride, a dropped store) are each rejected.
 
-What it rests on: this file's model of the eight instruction forms, Z3,
-and the two index functions transcribed from the Rust. What it leaves
-out: the streaming vector length and predicates the kernel requires
-(`available` checks the one, the kernel sets the other), the Rust that
-prepares the keys and takes the parities (the crate's tests), and the
-assembler. It also needs `pip install z3-solver`.
+The proof rests on this file's model of eight instruction forms, Z3 and
+the two index functions transcribed from Rust. It assumes the required
+streaming vector length and predicates. The Rust routines preparing keys
+and reading parity values, the assembler and the actual hardware require
+separate checks. Install the Python package `z3-solver` for the script.

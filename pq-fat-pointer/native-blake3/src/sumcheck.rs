@@ -69,6 +69,8 @@ type Pair = [u64; 2];
 
 #[cfg(any(test, target_feature = "gfni", target_arch = "aarch64"))]
 mod columns;
+#[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni")))]
+mod projected;
 #[cfg(any(test, target_arch = "aarch64"))]
 mod sme;
 
@@ -659,10 +661,19 @@ fn early_curvature(
 // The low and high halves use byte offsets 0 and 4 respectively.
 // Share each weight load and scale both left factors with mul2.
 // Each right factor has its own histogram.
-#[inline(never)]
+#[inline]
 fn paired_products(gates: &[Pair], weights: &[F], tables: &[[F; 256]; 2]) -> [F; 2] {
+    paired_keys(gates, weights, tables, |v| (v ^ (v >> 16)).to_le_bytes())
+}
+
+#[inline(never)]
+fn paired_keys(
+    gates: &[Pair],
+    weights: &[F],
+    tables: &[[F; 256]; 2],
+    difference: impl Fn(u64) -> [u8; 8],
+) -> [F; 2] {
     let mut buckets = [[[Bucket::default(); 256]; 2]; 2];
-    let difference = |v: u64| (v ^ (v >> 16)).to_le_bytes();
     for (&[x, y], &weight) in gates.iter().zip(weights) {
         let x = difference(x);
         let y = difference(y);
@@ -682,14 +693,23 @@ fn paired_products(gates: &[Pair], weights: &[F], tables: &[[F; 256]; 2]) -> [F;
 // left factor by the gate weight, then group the result by each byte
 // of the right factor. This replaces a second multiplication per gate
 // with one dot product per byte position for the entire stripe.
-#[inline(never)]
+#[inline]
 fn packed_products<const N: usize>(
     gates: &[Pair],
     weights: &[F],
     tables: &[[F; 256]; N],
     shift: usize,
 ) -> F {
-    let difference = |bits: u64| ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes();
+    packed_keys(gates, weights, tables, |bits| ((bits ^ (bits >> (N * 8))) >> shift).to_le_bytes())
+}
+
+#[inline(never)]
+fn packed_keys<const N: usize>(
+    gates: &[Pair],
+    weights: &[F],
+    tables: &[[F; 256]; N],
+    difference: impl Fn(u64) -> [u8; 8],
+) -> F {
     let left = |bits: u64| {
         let x = difference(bits);
         let mut sum = F::ZERO;
@@ -1294,7 +1314,11 @@ pub(super) fn prove_inner(
     // Standalone traces repeat the final row. Store an extra plane of
     // repetitions if space permits. Block traces share a zero plane.
     let chunks = (active.div_ceil(64) + usize::from(!zero_pad)).min((1 << call_log) / 64);
-    debug_assert!(storage.is_empty() || storage.len() == chunks * CARRY_BITS);
+    let projected = !storage.is_empty() && storage.len() != chunks * CARRY_BITS;
+    if projected {
+        assert!(zero_pad && active.is_multiple_of(256) && dense_log == 8 && !low.recompute_pairs);
+        assert_eq!(storage.len(), active / 64 * (USED_BITS / 2));
+    }
     // The Boolean witness rows all start with zero residual. The same
     // transcript and folded residuals span both representations.
     let mut values = Vec::new();
@@ -1321,7 +1345,12 @@ pub(super) fn prove_inner(
     // Finish every packed read before lending the same bytes to the
     // dense rows. Only the last, repeated plane is needed for padding
     // standalone traces. Block traces share a single zero plane.
-    {
+    if projected {
+        #[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni")))]
+        projected::rounds(&read, call_log, storage.as_flattened_mut(), &mut reduction, &mut advance)?;
+        #[cfg(not(any(test, all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni"))))]
+        unreachable!("the transposed cache requires the Intel column path");
+    } else {
         let mut local = Vec::new();
         // A GPU takes the leading planes while the CPU does the rest; both
         // write their gate pairs into their own part of the storage.

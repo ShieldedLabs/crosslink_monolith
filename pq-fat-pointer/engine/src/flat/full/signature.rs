@@ -258,19 +258,25 @@ fn external<'a>(
     weights: &Weights<'a>,
     path: &Path<'a>,
     index: usize,
-) -> Vec<Source> {
+) -> (Vec<Source>, arith::PortRoles) {
     let start = index * CALLS;
     let mut ports = Vec::with_capacity(96);
     ports.extend(path.pk.map(W::source));
     ports.extend(path.digest.map(W::source));
     ports.extend(path.messages.as_flattened().iter().copied().map(W::source));
+    // These direct wires come from one link claim and one set of
+    // challenge coordinates, shared by every row of this child.
+    let at = ports.len();
     ports.extend(l.columns.map(W::source));
     ports.extend(l.last[..18].iter().copied().map(W::source));
     ports.push(l.multiplier.source());
     ports.extend(weights.low.map(W::source));
-    for off in [200, 318, 436] {
+    let common = at..ports.len();
+    let counters = [200, 318, 436].map(|off| {
         let before = start + off;
+        let at = ports.len();
         ports.extend((0..8).map(|i| b.num(((before % 128) >> i & 1) as u64).source()));
+        let bits = at..ports.len();
         ports.push(weights.high[before / 128].source());
         ports.push(
             weights
@@ -280,8 +286,9 @@ fn external<'a>(
                 .unwrap_or_else(|| b.zero())
                 .source(),
         );
-    }
-    ports
+        bits
+    });
+    (ports, arith::PortRoles { common, counters })
 }
 
 /// One shared row. The template has the same topology for every signer.
@@ -396,6 +403,7 @@ pub(super) struct Plan<'a> {
 #[derive(Default)]
 pub(super) struct Assignments {
     binary: Vec<bool>,
+    shared: Option<rows::Shared>,
     block: Vec<Vec<F64>>,
     table: arith::Cache,
 }
@@ -403,10 +411,19 @@ impl<'a> Plan<'a> {
     pub fn new(b: &'a Builder, l: &Links<'a>, key: [u64; 4], paths: &[Path<'a>]) -> Result<Self> {
         let weights = Weights::new(b, l);
         let factors = factors::Factors::new(b, &l.random, &l.point);
+        let mut roles = None;
         let inputs = paths
             .iter()
             .enumerate()
-            .map(|(i, p)| external(b, l, &weights, p, i))
+            .map(|(i, p)| {
+                let (ports, layout) = external(b, l, &weights, p, i);
+                if let Some(prior) = &roles {
+                    assert_eq!(prior, &layout);
+                } else {
+                    roles = Some(layout);
+                }
+                ports
+            })
             .collect::<Vec<_>>();
         let shape = Group {
             rows: paths.len(),
@@ -429,6 +446,12 @@ impl<'a> Plan<'a> {
         ));
         if SIMD_FOLD && b.values() && group.rows >= 128 {
             template.binary = template.binary_products(group.words, &inputs);
+            if cfg!(all(target_arch = "x86_64", target_os = "linux"))
+                && group.rows == 1024
+                && low_memory() == 0
+            {
+                template.shared = template.shared_extensions(group, roles.as_ref().unwrap());
+            }
         }
         Ok(Self {
             offset: l.offset,
@@ -449,8 +472,10 @@ impl<'a> Plan<'a> {
             ..
         } = self;
         let mask = rows::Mask::new(&self.template.binary, group.narrow)?;
+        let shared = self.template.shared.as_ref();
         let mut a = Assignments {
             binary: self.template.binary.clone(),
+            shared: self.template.shared.clone(),
             ..Default::default()
         };
         a.block.resize_with(inputs.len(), Vec::new);
@@ -475,14 +500,17 @@ impl<'a> Plan<'a> {
             .enumerate()
             .with_min_len(4)
             .try_for_each_init(
-                || (Scratch::default(), Vec::new()),
-                |(scratch, buf), (i, ((((src, dst), terminal), products), slots))| -> Result<()> {
+                || (Scratch::default(), Vec::new(), Vec::new()),
+                |(scratch, buf, dense),
+                 (i, ((((src, dst), terminal), products), slots))|
+                 -> Result<()> {
                     let b = Builder::row_reusing(
                         Mode::Row,
                         *group,
                         i,
                         mask.as_ref(),
                         std::mem::take(buf),
+                        shared.map(|_| std::mem::take(dense)),
                     );
                     let (_, value, words, tape) =
                         row_with_scratch(b, *group, *key, src, factors, i, scratch)?;
@@ -493,6 +521,9 @@ impl<'a> Plan<'a> {
                     }
                     *terminal = value;
                     *products = tape.products;
+                    if let Some(layout) = shared {
+                        *dense = layout.pack(products, *group, i)?;
+                    }
                     Ok(())
                 },
             )?;
@@ -508,6 +539,7 @@ impl<'a> Plan<'a> {
             block,
             table,
             binary,
+            shared,
         } = if b.mode() == Mode::Witness {
             match earlier {
                 Some(a) => a,
@@ -525,6 +557,10 @@ impl<'a> Plan<'a> {
             ..
         } = self;
         ensure!(binary == template.binary, "signer routing mismatch");
+        ensure!(
+            shared == template.shared,
+            "signer extension layout mismatch"
+        );
         if b.mode() == Mode::Witness {
             ensure!(
                 block.len() == group.rows
@@ -639,9 +675,40 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         .finish(&b, &mut Session::Prepare, Some(altered))
         .unwrap_err();
     assert_eq!(err.to_string(), "signer routing mismatch");
-    let blank = external(&b, &l, &weights, &blank, 0);
+    let (blank, roles) = external(&b, &l, &weights, &blank, 0);
     let (g, _, _, tape) = row(Mode::Verify, shape, key, &blank, &factors, 0)?;
     let buckets = tape.selectors((0..g.gates).map(|i| F::new(i as u64, 0, 0)).collect());
+    let shared = tape
+        .shared_extensions(g, &roles)
+        .expect("repeated symbolic signer wires");
+    assert!(
+        tape.shared_extensions(Group { rows: 1023, ..g }, &roles)
+            .is_none()
+    );
+    let mut altered = roles.clone();
+    altered.common.start -= 1;
+    assert!(tape.shared_extensions(g, &altered).is_none());
+    altered = roles.clone();
+    altered.counters[1] = 72..80;
+    assert!(tape.shared_extensions(g, &altered).is_none());
+    assert!(
+        tape.shared_extensions(
+            Group {
+                ports: g.ports - 1,
+                ..g
+            },
+            &roles
+        )
+        .is_none()
+    );
+    assert!(!shared.small.is_empty());
+    eprintln!(
+        "translated extension pairs {} -> {} wide + {} bit pairs",
+        shared.gates.len(),
+        shared.picks.len(),
+        shared.small.len()
+    );
+    let mut first_delta = None;
     for index in [0usize, 1, 1023] {
         let seed = 0xa867_b1ca_98ed_0347u64.wrapping_mul(index as u64 + 1);
         let path = Path {
@@ -653,7 +720,8 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
                 [b.word(seed), b.word(!seed)],
             ],
         };
-        let src = external(&b, &l, &weights, &path, index);
+        let (src, layout) = external(&b, &l, &weights, &path, index);
+        assert_eq!(layout, roles);
         let (_, value, words, cache) = row(Mode::Row, g, key, &src, &factors, index)?;
         // The streaming split must preserve both operand orders, the
         // complete witness and the terminal of the dense assignment.
@@ -676,6 +744,15 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         assert_eq!(terminal, value);
         assert_eq!(assigned, words);
         assert_eq!(direct.products, reference);
+        let mut retained = reference;
+        let original = shared.pack(&mut retained, g, index)?;
+        let delta = shared.offsets(&retained, &original);
+        if let Some(expected) = &first_delta {
+            assert_eq!(&delta, expected);
+        } else {
+            assert!(delta.iter().flatten().any(|&x| x != F::ZERO));
+            first_delta = Some(delta);
+        }
         let mut ports = src.iter().map(|w| w.v).collect::<Vec<_>>();
         ports.push(value);
         for block in factors.row(&b, index, 0) {

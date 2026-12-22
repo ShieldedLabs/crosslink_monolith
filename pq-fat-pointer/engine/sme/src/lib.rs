@@ -25,6 +25,8 @@
 
 #[cfg(target_arch = "aarch64")]
 pub mod lanes;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod stream;
 
 use std::sync::OnceLock;
 
@@ -48,13 +50,25 @@ pub const TAIL_BITS: usize = 4;
 /// The streaming vector length the kernel is written for: 16 lanes of 32 bits.
 pub const SVL_BYTES: usize = 64;
 
-/// Whether this process can run the kernels: SME2 with the binary outer
-/// products, and a streaming vector length of 64 bytes, which the tile
-/// layout the kernel walks assumes. Decided once; `CROSSLINK_NO_SME` set in
-/// the environment answers no.
+/// The feature probe and CROSSLINK_NO_SME setting are process-wide.
+/// Streaming vector length can be thread-specific. Check it on every
+/// dispatch, including inside plane_counts on each worker.
 pub fn available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| std::env::var_os("CROSSLINK_NO_SME").is_none() && detect() && svl_bytes() == SVL_BYTES)
+    static FEATURES: OnceLock<bool> = OnceLock::new();
+    available_with(
+        &FEATURES,
+        || std::env::var_os("CROSSLINK_NO_SME").is_none() && detect(),
+        svl_bytes,
+    )
+}
+
+#[inline]
+fn available_with(
+    features: &OnceLock<bool>,
+    probe: impl FnOnce() -> bool,
+    read_svl: impl FnOnce() -> usize,
+) -> bool {
+    *features.get_or_init(probe) && read_svl() == SVL_BYTES
 }
 
 /// The streaming vector length in bytes, read outside streaming mode. Only
@@ -65,7 +79,7 @@ fn svl_bytes() -> usize {
     // SAFETY: `rdsvl` reads a register and is legal outside streaming mode on
     // every SME implementation; `detect` found one.
     unsafe {
-        core::arch::asm!(".arch_extension sme", "rdsvl {0}, #1", out(reg) bytes, options(nomem, nostack, pure));
+        core::arch::asm!(".arch_extension sme", "rdsvl {0}, #1", out(reg) bytes, options(nomem, nostack));
     }
     bytes as usize
 }
@@ -177,21 +191,51 @@ pub fn parity(count: u32, a_total: u32, b_total_minus_lanes: u32) -> u32 {
     (count.wrapping_add(a_total).wrapping_add(b_total_minus_lanes) >> 1) & 1
 }
 
+// A worker can have a different streaming vector length from the
+// caller who selected the SME path. Preserve the layout and every count
+// on that worker without executing an instruction at the wrong width.
+#[cold]
+fn portable_counts(shape: Shape, keys: &[u32], tail: &[u32], weights: &[u32], counts: &mut [u32]) {
+    for t in 0..WEIGHT_BITS {
+        let first = t / 32 * shape.groups * 32 + t % 32;
+        let accumulate = |column: &[u32], stride: usize| -> u32 {
+            (0..shape.groups).map(|g| {
+                (!(column[g * stride] ^ weights[first + g * 32])).count_ones()
+            }).sum()
+        };
+        for w in 0..KEY_WORDS {
+            for bit in 0..64 {
+                let i = ((w * KEY_SLICES + bit / 32) * shape.groups) * 32 + bit % 32;
+                counts[count_index(shape.groups, w, bit, t)] = accumulate(&keys[i..], 32);
+            }
+        }
+        for i in 0..TAIL_BITS {
+            counts[tail_count_index(i, t)] = accumulate(&tail[i..], 16);
+        }
+    }
+}
+
 /// Accumulate the XNOR popcounts of every key slice against every weight slice
-/// over all groups and store the raw tiles into `counts`. Requires
-/// [`available`]; the layouts are those of [`Shape`].
+/// over all groups and store the raw tiles into `counts`. Use the portable
+/// computation on workers without a compatible vector length. See [`Shape`]
+/// for the layouts.
 ///
 /// # Panics
 ///
-/// Panics when a length does not match `shape`, or when SME is unavailable.
+/// Panics for mismatched lengths, zero groups or a count that could exceed u32.
 pub fn plane_counts(shape: Shape, keys: &[u32], tail: &[u32], weights: &[u32], counts: &mut [u32]) {
-    assert!(available(), "SME2 is not available in this process");
-    assert!(shape.groups > 0);
+    // A count can reach 32 * groups. This also bounds the sizes and
+    // byte strides below on the only supported architecture (aarch64).
+    assert!((1..=u32::MAX as usize / GROUP_GATES).contains(&shape.groups), "invalid SME group count");
     assert_eq!(keys.len(), shape.keys_len());
     assert_eq!(tail.len(), shape.tail_len());
     assert_eq!(weights.len(), shape.weights_len());
     assert_eq!(counts.len(), shape.counts_len());
-    // SAFETY: the lengths were checked against the layouts the kernel walks,
+    if !available() {
+        return portable_counts(shape, keys, tail, weights, counts);
+    }
+    // SAFETY: this worker supports the 64-byte streaming mode. The
+    // lengths were checked against the layouts the kernel walks,
     // the kernel enters and leaves streaming mode itself and declares every
     // register it touches.
     unsafe {
@@ -391,7 +435,12 @@ unsafe fn kernel(groups: usize, pair_stride: usize, kt: *const u32, tail: *const
             stride = in(reg) pair_stride,
             out("x4") _, out("x5") _, out("x6") _, out("x9") _, out("x10") _,
             out("x12") _, out("x13") _, out("x15") _,
-            out("p0") _,
+            // Switching streaming mode clears all predicate and vector registers.
+            out("p0") _, out("p1") _, out("p2") _, out("p3") _,
+            out("p4") _, out("p5") _, out("p6") _, out("p7") _,
+            out("p8") _, out("p9") _, out("p10") _, out("p11") _,
+            out("p12") _, out("p13") _, out("p14") _, out("p15") _,
+            out("ffr") _,
             out("v0") _, out("v1") _, out("v2") _, out("v3") _,
             out("v4") _, out("v5") _, out("v6") _, out("v7") _,
             out("v8") _, out("v9") _, out("v10") _, out("v11") _,
@@ -415,6 +464,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn feature_cache_never_caches_streaming_length() {
+        let off = OnceLock::new();
+        assert!(!available_with(&off, || false, || panic!("no RDSVL without SME")));
+
+        // Model different worker lengths in one process, on any host.
+        let on = OnceLock::new();
+        assert!(available_with(&on, || true, || 64));
+        for bytes in [0, 16, 32, 64, 128, 256, 64] {
+            let supported = available_with(&on, || panic!("repeated feature probe"), || bytes);
+            assert_eq!(supported, bytes == 64);
+        }
+    }
+
+    #[test]
     fn streaming_vector_length_is_the_kernels_when_available() {
         if available() {
             assert_eq!(svl_bytes(), SVL_BYTES);
@@ -423,10 +486,6 @@ mod tests {
 
     #[test]
     fn counts_match_a_direct_bit_matrix_product() {
-        if !available() {
-            eprintln!("skipping: no SME2");
-            return;
-        }
         let shape = Shape { groups: 21 };
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut rnd = || {
@@ -442,7 +501,11 @@ mod tests {
             .collect();
         let weights: Vec<u32> = (0..shape.weights_len()).map(|_| rnd()).collect();
         let mut counts = vec![0u32; shape.counts_len()];
+        let mut portable = vec![u32::MAX; shape.counts_len()];
+        portable_counts(shape, &keys, &tail, &weights, &mut portable);
         plane_counts(shape, &keys, &tail, &weights, &mut counts);
+        assert_eq!(counts, portable);
+        eprintln!("matrix worker used {}", if available() { "SME2" } else { "portable" });
 
         let key = |word: usize, bit: usize, g: usize| keys[((word * KEY_SLICES + bit / 32) * shape.groups + g) * 32 + bit % 32];
         let weight = |t: usize, g: usize| weights[((t / 32) * shape.groups + g) * 32 + t % 32];

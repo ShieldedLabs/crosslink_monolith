@@ -31,6 +31,28 @@ This crate alone provides neither recursive aggregation nor privacy.
 
 ## Running locally
 
+Run the standalone commands from this directory with its own lockfile. The
+standalone packed-proof example and its guest use the original leanVM
+transcript. The separate [BLINCS engine](../engine) patches WHIR and the
+transcript to use BLAKE3. Running all standalone tests via
+`cargo test -p native-blake3` inside the engine mixes the two protocols.
+Four legacy round trips fail in that configuration. The engine uses the
+compression reduction from this crate and supplies its own commitments.
+[The parent checks](../verification/recursion/full/check.sh) run those
+shared tests and the current end-to-end checks against the patched engine.
+
+### Full flat batches
+
+For exactly 574,464 active calls at memory tier zero, an x86-64 build with
+AVX2 and GFNI stores the transposed witness, including the supplied carry
+bits. The [projected reduction](src/sumcheck/projected.rs) computes the
+late XOR differences before applying linear wiring. A tile of 64 calls
+uses 11,904 words instead of two words per carry gate. Other shapes and
+memory tiers retain their own storage strategies. [The Lean model](../verification/compact/storage/README.md) covers these four rounds. [Paired measurements](../measurements/2026-12-22-full-pair/MEMORY.md)
+cover peak memory, timing and proof-byte agreement on Intel.
+
+### Standalone crate
+
 ```sh
 export RUSTFLAGS='-C target-cpu=native'
 cargo test --release --locked

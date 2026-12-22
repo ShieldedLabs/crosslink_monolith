@@ -1,6 +1,8 @@
 //! The BLAKE3 trace and reduction only. The embedding VM supplies its
 //! transcript, binding of memory claims, commitment and opening.
-pub use super::circuit::{Bit, TRIPLES, Triple, compress_xof, for_each_wire_at, transpose_with_xof, wires};
+pub use super::circuit::{
+    Bit, TRIPLES, Triple, compress_xof, for_each_wire_at, transpose_with_xof, wires,
+};
 pub use super::sumcheck::{BlockRows, LowMemory, Reduction};
 use super::*;
 pub fn transpose(weights: &[Triple]) -> (Vec<F>, F) {
@@ -100,6 +102,21 @@ pub fn reduce_strips_at(
     Workspace::default().reduce_strips_at(strips, active, block_log, row_log, challenge)
 }
 
+/// Reduce a large trace in a caller's not-yet-used field allocation.
+/// The borrowed prefix is cleared after reduction, even on a returned
+/// reduction error. The tail is never used. Invalid geometry or capacity
+/// rejects before sampling a challenge or touching the allocation.
+pub fn reduce_strips_borrowed(
+    strips: &[[u64; 64]],
+    active: usize,
+    block_log: usize,
+    row_log: usize,
+    scratch: &mut [F],
+    challenge: impl FnMut(&[F]) -> F,
+) -> Result<(Reduction, BlockRows)> {
+    Workspace::default().reduce_into(strips, active, block_log, row_log, Some(scratch), challenge)
+}
+
 /// The packed gate storage: on the heap, or in memory shared with a GPU
 /// that writes the gates while it runs the first rounds.
 enum Planes {
@@ -158,11 +175,19 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    // On the full Intel flat proof retain just the 64-way transposed
+    // witness. All other plans retain the original gate pairs.
+    fn storage_pairs(&self, active: usize) -> usize {
+        let columns = cfg!(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni"))
+            && self.tier == 0 && active == 1024 * 561;
+        active.div_ceil(64) * if columns { USED_BITS / 2 } else { CARRY_BITS }
+    }
+
     /// Trade time for memory in the reductions this workspace runs:
     ///
-    /// - 0 keeps the packed gate pairs (1.5 GiB for a million calls), faults
-    ///   them in ahead with [`Self::prepare`], and builds the dense rows at
-    ///   128 calls each in the same storage, the fastest;
+    /// - 0 prefaults reusable storage during the commitment. At full
+    ///   size on Intel GFNI it keeps the bit-sliced witness. Otherwise
+    ///   it keeps the packed gate pairs until dense rows replace them;
     /// - 1 keeps the pairs but allocates them only when the reduction starts,
     ///   so they can take pages the commitment freed;
     /// - 2 recomputes the gate pairs for each round that reads them, and
@@ -183,7 +208,11 @@ impl Workspace {
     fn low_memory(&self) -> LowMemory {
         LowMemory {
             recompute_pairs: self.tier >= 2,
-            dense_log: if self.tier >= 2 { sumcheck::LEAN_DENSE_LOG } else { LowMemory::default().dense_log },
+            dense_log: if self.tier >= 2 {
+                sumcheck::LEAN_DENSE_LOG
+            } else {
+                LowMemory::default().dense_log
+            },
         }
     }
 
@@ -201,7 +230,7 @@ impl Workspace {
         if crosslink_metal::sumcheck::plane_share(rayon::current_num_threads()) > 0.0 {
             return;
         }
-        let mut pairs = vec![[0u64; 2]; chunks * CARRY_BITS];
+        let mut pairs = vec![[0u64; 2]; self.storage_pairs(active)];
         let (tx, rx) = std::sync::mpsc::channel();
         rayon::spawn(move || {
             // One write per 16 KiB page, from a value the compiler cannot
@@ -239,7 +268,7 @@ impl Workspace {
     /// Call before building a new commitment to avoid holding an obsolete
     /// allocation alongside a differently sized witness.
     pub fn release_unless_fits(&mut self, active: usize) {
-        if self.planes.len() / CARRY_BITS != active.div_ceil(64) {
+        if self.planes.len() != self.storage_pairs(active) {
             self.planes = Planes::default();
         }
     }
@@ -252,6 +281,18 @@ impl Workspace {
         active: usize,
         block_log: usize,
         row_log: usize,
+        challenge: impl FnMut(&[F]) -> F,
+    ) -> Result<(Reduction, BlockRows)> {
+        self.reduce_into(strips, active, block_log, row_log, None, challenge)
+    }
+
+    fn reduce_into(
+        &mut self,
+        strips: &[[u64; 64]],
+        active: usize,
+        block_log: usize,
+        row_log: usize,
+        scratch: Option<&mut [F]>,
         challenge: impl FnMut(&[F]) -> F,
     ) -> Result<(Reduction, BlockRows)> {
         ensure!((1..=1 << 20).contains(&active), "bad call count");
@@ -270,20 +311,45 @@ impl Workspace {
         // Both passes overwrite all their live words, even in the partial
         // plane. Padding comes from a separate all-zero plane.
         let chunks = active.div_ceil(64);
-        if self.tier < 2 && chunks >= 128 && self.planes.len() == 0 {
-            self.planes = Planes::allocate(chunks * CARRY_BITS);
-        }
         let low = self.low_memory();
-        let ((r, _), blocks) = sumcheck::prove_inner(
+        let borrowed = scratch.is_some();
+        let storage = match scratch {
+            Some(buf) => {
+                // Each 64-call plane is exactly CARRY_BITS pairs. Their
+                // byte extent is a whole number of field elements.
+                const _: () = assert!(CARRY_BITS.is_multiple_of(3));
+                let fields = chunks * (CARRY_BITS / 3 * 2);
+                ensure!(
+                    chunks >= 128 && buf.len() >= fields,
+                    "invalid borrowed scratch"
+                );
+                let storage = primitives::cast_slice_mut::<F, [u64; 2]>(&mut buf[..fields]);
+                assert_eq!(storage.len(), chunks * CARRY_BITS);
+                storage
+            }
+            None => {
+                if self.tier < 2 && chunks >= 128 && self.planes.len() == 0 {
+                    self.planes = Planes::allocate(self.storage_pairs(active));
+                }
+                self.planes.pairs()
+            }
+        };
+        let result = sumcheck::prove_inner(
             challenge,
             |i, j| strips[i + (j / 64) * stride][j % 64],
             Some((strips, stride)),
             active,
             log,
             Some(row_log),
-            self.planes.pairs(),
+            storage,
             low,
-        )?;
+        );
+        if borrowed {
+            storage
+                .par_chunks_mut(32 * 1024)
+                .for_each(|p| p.fill([0; 2]));
+        }
+        let ((r, _), blocks) = result?;
         Ok((r, blocks))
     }
 }
@@ -291,6 +357,21 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transposed_storage_requires_a_full_tier_zero_batch() {
+        const FULL: usize = 1024 * 561;
+        let mut workspace = Workspace::default();
+        for level in 0..=2 {
+            workspace.set_low_memory(level);
+            for count in [FULL - 1, FULL, FULL + 1] {
+                let use_columns = cfg!(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "gfni"))
+                    && count == FULL && level == 0;
+                let bytes = if use_columns { USED_BITS * 8 } else { CARRY_BITS * 16 };
+                assert_eq!(workspace.storage_pairs(count) * 16, count.div_ceil(64) * bytes);
+            }
+        }
+    }
 
     #[test]
     fn reused_planes_overwrite_stale_bits_and_partial_rows() -> Result<()> {
@@ -369,6 +450,26 @@ mod tests {
         let stored = run(0)?;
         assert_eq!(run(1)?, stored);
         assert_eq!(run(2)?, stored);
+
+        // Exercise a partially filled last plane and stale caller data.
+        let fields = ACTIVE.div_ceil(64) * CARRY_BITS / 3 * 2;
+        let poison = F::new(u64::MAX, 9, 17);
+        let mut buf = vec![poison; fields + 1];
+        assert!(
+            reduce_strips_borrowed(&data, ACTIVE, 14, 12, &mut buf[..fields - 1], |_| panic!(
+                "sampled"
+            ))
+            .is_err()
+        );
+        assert!(buf.iter().all(|&x| x == poison));
+        let mut ps = fiat_shamir_prover::ProverState::from_label(b"memory tiers");
+        let (_, rows) = reduce_strips_borrowed(&data, ACTIVE, 14, 12, &mut buf, |coeff| {
+            ps.add_scalars(coeff);
+            ps.sample()
+        })?;
+        assert_eq!((ps.into_proof(), rows.blocks, rows.folded), stored);
+        assert!(buf[..fields].iter().all(|&x| x == F::ZERO));
+        assert_eq!(buf[fields], poison);
         Ok(())
     }
 

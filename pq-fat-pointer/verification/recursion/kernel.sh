@@ -24,10 +24,10 @@ if [[ $kind == model ]]; then
   for name in "${modules[@]}" "$audit"; do sources+=("$here/$name.lean"); done
 elif [[ $kind == full ]]; then
   deps=$root/formal
-  modules=(FullStaging FullTensor FullPacked)
-  targets=(FullStaging FullTensor FullPacked)
+  modules=(FullStaging FullTensor FullPacked FullCorrelation FullPackOp FullProjection FullTranslation FullAlign FullTopWeights)
+  targets=(FullStaging FullTensor FullPacked FullCorrelation FullPackOp FullProjection FullTranslation FullAlign FullTopWeights)
   audit=FullAudit
-  sources=("$deps/Wiring.lean" "$here/full"/{FullStaging,FullTensor,FullPacked,FullAudit}.lean)
+  sources=("$deps/Wiring.lean" "$here/full"/{FullStaging,FullTensor,FullPacked,FullCorrelation,FullPackOp,FullProjection,FullTranslation,FullAlign,FullTopWeights,FullAudit}.lean)
 else
   deps=$root/verification/rust/proofs
   modules=(RecLayout Geometry HostProof)
@@ -74,9 +74,9 @@ done
 grep -Fxq "replaying $audit with --fresh" "$work/replay.log"
 if [[ $kind == full ]]; then
   # --fresh checks FullAudit and its entire import closure, and only
-  # prints the root. Also check each of the four local modules by name.
-  "$bin/leanchecker" -v Wiring FullStaging FullTensor FullPacked 2>&1 | tee "$work/modules.log"
-  for module in Wiring FullStaging FullTensor FullPacked; do
+  # prints the root. Also check each of the local modules by name.
+  "$bin/leanchecker" -v Wiring FullStaging FullTensor FullPacked FullCorrelation FullPackOp FullProjection FullTranslation FullAlign FullTopWeights 2>&1 | tee "$work/modules.log"
+  for module in Wiring FullStaging FullTensor FullPacked FullCorrelation FullPackOp FullProjection FullTranslation FullAlign FullTopWeights; do
     grep -Fxq "replaying $module" "$work/modules.log"
   done
 fi
