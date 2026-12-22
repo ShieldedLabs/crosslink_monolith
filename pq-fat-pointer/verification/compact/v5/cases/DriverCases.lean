@@ -1,9 +1,11 @@
-import CompactAgreement
+import TapeSchedule
 
 open Compact FlatSpec FlatContract FlatProtocol
 
 def answer (method : String) : Verifier :=
-  if method = "mixed" then Portable.run Portable.leanKernel else reference
+  if method = "mixed" then Portable.run Portable.leanKernel
+  else if method = "scheduled" then Portable.run Portable.TapeSchedule.kernel
+  else reference
 
 /-- Export the exact inputs to the Rust test harness. The test transport
     uses fixed-width 64-bit lengths. It is outside the certificate format. -/
@@ -18,7 +20,7 @@ def emit (dir : System.FilePath) (labelText : String) (c : Config) (st p : Bytes
 def check (method labelText : String) (c : Config) (st p : Bytes) (expected : Bool) : IO Unit := do
   if method = "compare" then
     emit "requests" labelText c st p
-  for path in (if method = "compare" then ["lean", "mixed"] else [method]) do
+  for path in (if method = "compare" then ["lean", "mixed", "scheduled"] else [method]) do
     let result := (answer path) c ⟨st, p⟩
     unless result = Outcome.answer expected do
       throw (IO.userError s!"{path} {labelText} did not return {expected}")
@@ -29,7 +31,7 @@ def changeAt (b : Bytes) (n : Nat) := b.set n ((b[n]?.getD 0) ^^^ 1)
 
 def main (args : List String) : IO Unit := do
   let [method, stem, kind] := args | throw (IO.userError "expected method stem kind")
-  unless ["mixed", "lean", "compare"].contains method && ["full", "gates", "valid"].contains kind do
+  unless ["mixed", "scheduled", "lean", "compare"].contains method && ["full", "gates", "valid"].contains kind do
     throw (IO.userError "bad case selection")
   let st := (← IO.FS.readBinFile (stem ++ ".public")).data.toList
   let p := (← IO.FS.readBinFile (stem ++ ".v5")).data.toList

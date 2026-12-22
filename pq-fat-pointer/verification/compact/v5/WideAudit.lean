@@ -235,3 +235,50 @@ open Compact Compact.Portable
 #print axioms TapeOod.initial_read
 #print axioms TapeOod.shape_bounds
 #print axioms TapeOod.replay_prefix
+
+#eval "All scheduled commitment and evaluation reads"
+#print TapeSchedule.Ready
+#print TapeSchedule.checked
+#print TapeSchedule.OpeningLaw
+#print TapeSchedule.route
+#print TapeSchedule.kernel
+#check TapeSchedule.fresh_ready
+#check TapeSchedule.checked_eq
+#check TapeSchedule.translated_law
+#check TapeSchedule.route_reference
+#check TapeSchedule.route_eq
+#check TapeSchedule.replay
+#check TapeSchedule.kernel_eq
+#check TapeSchedule.kernel_laws
+#check TapeSchedule.kernel_agreement
+#check TapeSchedule.kernel_refines
+#print axioms TapeSchedule.checked_eq
+#print axioms TapeSchedule.route_eq
+#print axioms TapeSchedule.replay
+#print axioms TapeSchedule.kernel_agreement
+#print axioms TapeSchedule.kernel_refines
+
+#eval "Transcript layout and translated portable BLAKE3 output"
+#print TapeSponge.Valid
+#print TapeSponge.storage
+#print TapeSponge.frame
+#print TapeSponge.overwrite
+#print TapeSponge.xof
+#print TapeSponge.challenge
+#print TapeSponge.put
+#check TapeSponge.storage_length
+#check TapeSponge.frame_exact
+#check TapeSponge.frame_size
+#check TapeSponge.absorb_valid
+#check TapeSponge.limb_update
+#check TapeSponge.xof_spec
+#check TapeSponge.init_hash
+#check TapeSponge.squeeze_exact
+#check TapeSponge.rollover_exact
+#check TapeSponge.put_exact
+#check TapeSponge.after_opening
+#print axioms TapeSponge.frame_exact
+#print axioms TapeSponge.init_hash
+#print axioms TapeSponge.squeeze_exact
+#print axioms TapeSponge.put_exact
+#print axioms TapeSponge.after_opening

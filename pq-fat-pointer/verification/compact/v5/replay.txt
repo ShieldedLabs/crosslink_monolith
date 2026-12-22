@@ -1,3 +1,46 @@
+All scheduled openings and transcript frames · 22 December 2026 UTC
+Base 8eddbd1428b4cc66d33e076c822fd1c510de60dc plus this checkpoint.
+TapeSchedule places the translated Rust controller at every opening
+in the executable Lean schedule and proves identical replay and
+rejection. TapeSponge models the padded three-block buffer and proves
+agreement with the translated portable BLAKE3 operations for both
+output halves. The production buffer and its callback, native scheduling,
+grinding and the remaining algebra still need correspondence proofs.
+
+Leap 4.35-0.10 and stock Lean 4.35.0 produced identical audit text after
+normalizing development location prefixes. Charon and Aeneas regenerated
+RustRoster. A separate workspace rebuilt the 83 local v5 modules with
+the official toolchain, checked the axiom dependencies of 5,762 local
+declarations and replayed the import closure with leanchecker --fresh.
+The official build used no Leap artifacts.
+
+All 864 transport and 21 opening observations agreed. Independent Lean,
+the translated driver with each of the two Lean backends, and native
+Rust agreed on all 42 compact decisions. One pinned single-signer proof
+was accepted. All other inputs were rejected, including changed hints,
+root and final opening bytes. Ten native compact integration tests,
+58 full-parent tests, three pinned parents and 11 partial v3 cases
+also passed. This evidence does not confer human audit sign-off.
+
+SHA-256
+47fb8a92851aaa0de38e2b08c15f4a1827291378bb498e64f3c1208b4dd5d90e  engine/compact/src/lib.rs
+b6921490da01d3cbd731882a88c8890bddfd8a3a0cf27e8e03ceebe3985902ed  engine/src/flat/v5.rs
+7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1  engine/src/flat/v5/ood.rs
+ff9ae49756baccc164dc15d18d1953750f667e4cf9bc3b9784ec05b61e0d2d8a  verification/recursion/upstream-active.sha256
+91cad1293389db00343b8684f7d0b286e8d147f0fcbaeb10a08760f11df1e8f7  verification/compact/v5/TapeSchedule.lean
+61183d696cae01ff016113b4024053a0adac9f385299ed630b2a090d6b107459  verification/compact/v5/TapeSponge.lean
+e0d12beb279cc4477ea08015bef7151bc095a53d6271d3f015ea3d71c7ad399b  verification/compact/v5/RustRoster.lean
+98f884842adf2f343b38371b3aedf6ad2f636a04c262ef30802fec55275f2803  verification/compact/v5/cases/DriverCases.lean
+44c5fa9df4ecf4d2fe965b243dcee359947c5f815aa986cafc382292c1e2ec70  check/audit.log
+f667e5524f4cd4c38c59e1a42958724a0c4dff0cc131e61a81084a507de257c3  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+4ceb1a3f98b345ec8efeba69298c84517ca1e26d53b37710bbf7fd9edd60ab7a  check/extraction/evidence.json
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/lean.bin
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  native/ood.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+
 Native opening reads · 22 December 2026 UTC
 Base 8088a1f080b0077333147ef68dbd67723f49824f plus this checkpoint.
 Both v5 opening sites call the Rust controller for the commitment,

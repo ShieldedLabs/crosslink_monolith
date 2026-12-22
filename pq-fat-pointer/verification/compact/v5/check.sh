@@ -35,4 +35,4 @@ cmp "$work/mixed.tsv" "$here/cases/mixed.tsv"
     "$work/native/target/release/examples/compact_decisions" requests "$here/cases/mixed.tsv"
 ) > "$work/decisions.tsv"
 cmp "$work/decisions.tsv" "$work/mixed.tsv"
-echo 'V5 checks complete. Independent Lean, translated Rust with Lean backend and native Rust agree.'
+echo 'V5 checks complete. Independent Lean, the translated Rust driver with both Lean backends and native Rust agree.'
