@@ -4,19 +4,19 @@ We measured [the experimental full parent](../../verification/recursion/full/REA
 
 | Device | Trials | Proving | Prover wall | Verification | Verifier wall | Prover peak RSS | Verifier peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Intel Core i7-13700HX laptop | 16 | 0.889 s | 0.957 s | 261.3 ms | 265.9 ms | 2.29 GiB | 174.7 MiB |
+| Intel Core i7-13700HX laptop | 16 | 0.890 s | 0.959 s | 235.6 ms | 240.3 ms | 2.29 GiB | 159.0 MiB |
 | Apple M4 Pro (CircleCI) | 6 | 0.646 s | 0.669 s | 135.3 ms | 140.9 ms | 2.65 GiB | 178.1 MiB |
 
 Each figure is a median over all trials for that build. We started separate processes for proving and verification. The wall clock includes startup, file access and exit. Verification ran separately after the prover exited. The measurements cover the two fixed inputs. They establish neither a worst-case bound nor end-to-end security.
 
 ## Intel Core i7-13700HX
 
-We measured [24879f17](https://github.com/ShieldedLabs/crosslink_monolith/tree/24879f178e3715bc2e83bcb0f31be4945ccb8b8e/pq-fat-pointer/engine/src/flat/full) against [184dd9df](https://github.com/ShieldedLabs/crosslink_monolith/tree/184dd9dfebb46f5fd2ed82f1bfc02074212888bc/pq-fat-pointer/engine/src/flat/full). The prover keeps both groups of signer assignments in the committed stack as it constructs the witness. Workers reuse scratch space and the completed circuit determines the final layout. The timing includes both child checks. The median verification time uses the candidate’s own recipient. This session used Linux 6.18.64 under KVM with 16 virtual CPUs, Rust 1.99.1 and the native CPU target. Both binaries used the default [release profile](../../engine/Cargo.toml) with fat LTO and one code generation unit. The process limit was 8 GiB of address space, with twelve threads, memory tier 0, CPU proving and `_RJEM_MALLOC_CONF=retain:false,narenas:4`. No project compilation or Lean replay ran during this session.
+We measured [a6f91bd8](https://github.com/ShieldedLabs/crosslink_monolith/tree/a6f91bd8c3217259e5e4ed95e1319fa5fb3110c9/pq-fat-pointer/engine/src/flat/full) against [24879f17](https://github.com/ShieldedLabs/crosslink_monolith/tree/24879f178e3715bc2e83bcb0f31be4945ccb8b8e/pq-fat-pointer/engine/src/flat/full). Two workers checked one v5 certificate each. The updated code stores selector points and uses separate low and high factors in the transpose of top-level gates. Signer dot products retained their dense selector table. Candidate and reference verifiers ran in separate processes. The table uses the candidate’s verifier. We added one rejection test after timing. Production sources were identical. This session used Linux 6.18.64 under KVM with 16 virtual CPUs, Rust 1.99.1 and the native CPU target. Both binaries used the default [release profile](../../engine/Cargo.toml) with fat LTO and one code generation unit. The process limit was 8 GiB of address space, with twelve threads, memory tier 0, CPU proving and `_RJEM_MALLOC_CONF=retain:false,narenas:4`. No project compilation or Lean replay ran during this session.
 
-The 16 pairs alternated reference-first and candidate-first. The candidate won 14 pairs, with a median per-pair reduction of 5.17%. All 16 candidate proofs finished in under one second. Every proof matched the pinned digest. The reference verifier accepted each candidate, and the candidate verifier also checked each in a separate process. Each rejected the reversed order. See [Intel medians](intel.csv) and [stage medians](intel-stages.csv). Stage medians need not sum to the median total.
+The 16 pairs alternated reference-first and candidate-first. The candidate won 13 pairs, with a median per-pair reduction of 5.70%. All 16 candidate proofs finished in under one second. Every proof matched the pinned digest. The reference verifier accepted each candidate, and the candidate verifier also checked each in a separate process. Each rejected the reversed order. See [Intel medians](intel.csv) and [stage medians](intel-stages.csv). Stage medians need not sum to the median total.
 
-* Candidate executable SHA-256 `51562a8f02e367e82052112375908b2ff2b3da106bdd4ef8739856ad5d874505`.
-* Reference executable SHA-256 `cb515fa7aaf712efdfa1ee8515f8933dd32cf4083ea1af2960dc3894d89649ef`.
+* Candidate executable SHA-256 `4b61732443a18308d29cd2a4ac12a04c70b4add78bbc40e1800e1360b62d895a`.
+* Reference executable SHA-256 `51562a8f02e367e82052112375908b2ff2b3da106bdd4ef8739856ad5d874505`.
 
 ## Apple M4 Pro
 
@@ -32,9 +32,13 @@ Each of the 42 parents had the exact [pinned digest](../../verification/recursio
 
 ## Intel memory experiments
 
+### Smaller selector tables
+
+In [16 matched pairs](intel-selectors.csv), the candidate verifier used 159.0 MiB versus 173.6 MiB. Every pair verified faster and used less verifier memory. The median paired reductions were 11.84% in verification time and 8.09% in verifier peak RSS. The prover changed little in memory terms, using 2,344 versus 2,350 MiB. The median arithmetic stage took 244.6 ms versus 275.9 ms. The paired session is the basis for these comparisons. Absolute medians vary between sessions.
+
 ### Direct placement of signer rows
 
-The [16 matched pairs in the main table](intel-staging.csv) compare `24879f17` with `184dd9df`. Median peak prover RSS fell from 2,661 to 2,347 MiB. Every pair used less memory and took fewer minor page faults. The median paired changes were −11.88% for peak RSS, −5.17% for proving time and −1.86% for standalone verification time. The verifier’s own peak RSS rose by 0.64 MiB. Every parent was exactly 309,580 bytes.
+The [16 direct-placement pairs](intel-staging.csv) compare `24879f17` with `184dd9df`. Median peak prover RSS fell from 2,661 to 2,347 MiB. Every pair used less memory and took fewer minor page faults. The median paired changes were −11.88% for peak RSS, −5.17% for proving time and −1.86% for standalone verification time. The verifier’s own peak RSS rose by 0.64 MiB. Every parent was exactly 309,580 bytes.
 
 The [allocation profile](intel-stack-profile.csv) comes from a separate six-pair diagnostic session. The two groups of 1,024 rows each contain 19,564 eight-byte words per row. Keeping both copies until the 392 MiB stack is built costs 305.69 MiB of payload plus allocator overhead. The new prover places each finished row in that stack and reuses the worker’s temporary row. Live allocation after constructing the stack fell from 1,487 to 1,175 MiB. By commitment both builds held about 2,074 MiB live. The original allocation still affected RSS because jemalloc kept freed pages mapped. The largest sampled live allocation in each build was about 2,176 MiB just before the first signer reduction. Larger short-lived allocations between samples are possible.
 
@@ -45,6 +49,10 @@ We enabled jemalloc statistics on both diagnostic builds, refreshed the allocato
 We ran a separate [16-pair comparison](intel-memory.csv) with the same Intel build settings, CPU configuration and inputs as above. The comparisons below use only this session. Compact storage for signer rows in `184dd9df` reduced median peak prover RSS from 2,762 to 2,657 MiB against `402e4fca`. Memory use fell in every pair. The median of paired percentage changes was −3.95% for peak RSS, −2.83% for proving time and −0.82% for verification time. The prover won 11 pairs on time. All 32 proofs matched the 309,580-byte parent pin and passed independent verification. These observations describe this workload and host.
 
 The candidate executable SHA-256 was `cb515fa7aaf712efdfa1ee8515f8933dd32cf4083ea1af2960dc3894d89649ef`. The reference executable SHA-256 was `5aeeeea8b9222485689fb97a870ff70151a3686ad31cdaa3a9ff163e4ab50a18`.
+
+## Flat v5 memory experiment
+
+We tried assigning signatures a small group at a time and expanding the link selectors only when needed. We excluded this candidate. In 20 fresh pairs against `24879f17`, the median prover peak fell from 4,368 to 4,330 MiB. All 20 pairs used less prover memory. Proving took 1.695 s in each build to three decimals, with 10 candidate wins. Verification medians were 8.35 ms for the reference and 8.31 ms for the candidate. The median within-pair change was a 0.82% increase in verification time, so we could not establish a win with no slowdown. Each proof matched the 448,380-byte v5 fixture and passed independent verification. This comparison used the Intel build settings above and one 1,024-signer witness. It is separate from the published flat v3 benchmark.
 
 ## Reproduction
 
