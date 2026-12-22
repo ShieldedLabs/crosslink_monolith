@@ -2,6 +2,7 @@
 //! child verifier's challenges. The public schedule visits 561 rows per
 //! signature. Only conditional copies and counter values depend on hints.
 use super::*;
+use arith::{Group, Mode, Source, Tape};
 use equations::Links;
 use roster::Path;
 
@@ -17,10 +18,11 @@ impl<'a> Eq<'a> {
             hi: b.eq_table(hi).into_iter().map(W::pin).collect(),
         }
     }
-    fn at(&self, start: usize) -> Vec<W<'a>> {
-        (start..start + CALLS)
-            .map(|i| self.lo[i % 1024] * self.hi[i / 1024])
-            .collect()
+    fn expose(&self, ports: &mut Vec<Source>, start: usize) {
+        for i in start..start + CALLS {
+            ports.push(self.lo[i % 1024].source());
+            ports.push(self.hi[i / 1024].source());
+        }
     }
 }
 
@@ -91,12 +93,12 @@ impl<'a> Sums<'a> {
 
 struct Schedule<'a, 's> {
     b: &'a Builder,
-    start: usize,
     next: usize,
     r: Vec<W<'a>>,
     e: Vec<W<'a>>,
     d: Vec<W<'a>>,
-    weights: &'s Weights<'a>,
+    heads: [([W<'a>; 8], [W<'a>; 2]); 3],
+    low: [W<'a>; 7],
     sums: &'s mut Sums<'a>,
 }
 
@@ -160,15 +162,8 @@ impl<'a> Schedule<'a, '_> {
     /// change across 89 rows. A zero-length chain has no copied head.
     fn heads(&mut self, start: usize, ds: &wots::Schedule<'a>) {
         let b = self.b;
-        let before = self.start + start - 1;
-        let mut bits: [W<'a>; 8] = std::array::from_fn(|i| b.num(((before % 128) >> i & 1) as u64));
-        let h0 = self.weights.high[before / 128];
-        let h1 = self
-            .weights
-            .high
-            .get(before / 128 + 1)
-            .copied()
-            .unwrap_or_else(|| b.zero());
+        let (mut bits, [h0, h1]) = self.heads[(start - 201) / 118];
+        assert!(matches!(start, 201 | 319 | 437));
         for (c, &[a, u, v, w]) in ds.y.iter().enumerate() {
             let digit = [a + u + v + w, u + w, w];
             let mut carry = b.zero();
@@ -180,7 +175,7 @@ impl<'a> Schedule<'a, '_> {
             }
             carry.is_zero();
             let high = bits[7].choose(h0, h1);
-            let source = high * b.eq_eval(&self.weights.low, &bits[..7]);
+            let source = high * b.eq_eval(&self.low, &bits[..7]);
             let dest = start + wots::STEPS + c / 4;
             self.sums
                 .pair(c % 4, self.d[dest] * a, self.r[dest] * (source * a));
@@ -256,6 +251,117 @@ impl<'a> Schedule<'a, '_> {
     }
 }
 
+// The counter starts before the first row of each WOTS layer. Both high
+// table entries are ports even when the second one is out of range.
+fn external<'a>(
+    b: &'a Builder,
+    l: &Links<'a>,
+    weights: &Weights<'a>,
+    path: &Path<'a>,
+    index: usize,
+) -> Vec<Source> {
+    let start = index * CALLS;
+    let mut ports = Vec::with_capacity(4 * CALLS + 96);
+    ports.extend(path.pk.map(W::source));
+    ports.extend(path.digest.map(W::source));
+    ports.extend(path.messages.as_flattened().iter().copied().map(W::source));
+    ports.extend(l.columns.map(W::source));
+    ports.extend(l.last[..18].iter().copied().map(W::source));
+    ports.push(l.multiplier.source());
+    ports.extend(weights.low.map(W::source));
+    for off in [200, 318, 436] {
+        let before = start + off;
+        ports.extend((0..8).map(|i| b.num(((before % 128) >> i & 1) as u64).source()));
+        ports.push(weights.high[before / 128].source());
+        ports.push(
+            weights
+                .high
+                .get(before / 128 + 1)
+                .copied()
+                .unwrap_or_else(|| b.zero())
+                .source(),
+        );
+    }
+    weights.random.expose(&mut ports, start);
+    weights.point.expose(&mut ports, start);
+    ports
+}
+
+/// One shared row. The template has the same topology for every signer.
+/// No imported constant is folded during construction.
+fn row(
+    mode: Mode,
+    limit: Group,
+    key: [u64; 4],
+    sources: &[Source],
+) -> Result<(Group, F, Vec<F64>, Tape)> {
+    let b = Builder::row(mode, limit);
+    let mut next = 0usize;
+    let mut read = |wide: bool| {
+        let source = sources[next];
+        assert!(wide || !source.wide());
+        next += 1;
+        b.port(next - 1, wide, source.v)
+    };
+    let path = Path {
+        pk: std::array::from_fn(|_| read(false)),
+        digest: std::array::from_fn(|_| read(false)),
+        messages: std::array::from_fn(|_| std::array::from_fn(|_| read(false))),
+    };
+    let l = Links {
+        random: Vec::new(),
+        columns: std::array::from_fn(|_| read(true)),
+        point: Vec::new(),
+        last: (0..18).map(|_| read(true)).collect(),
+        multiplier: read(true),
+        offset: b.zero(),
+    };
+    let low = std::array::from_fn(|_| read(true));
+    let heads = std::array::from_fn(|_| {
+        (
+            std::array::from_fn(|_| read(false)),
+            std::array::from_fn(|_| read(true)),
+        )
+    });
+    let mut vector = || {
+        (0..CALLS)
+            .map(|_| read(true) * read(true))
+            .collect::<Vec<_>>()
+    };
+    let r = vector();
+    let e = vector();
+    let d = r.iter().zip(&e).map(|(&x, &y)| x * y).collect();
+    let mut sums = Sums::new(&b);
+    Schedule {
+        b: &b,
+        next: 0,
+        r,
+        e,
+        d,
+        heads,
+        low,
+        sums: &mut sums,
+    }
+    .signature(key, &path);
+    let result = sums.terminal(&b, &l);
+    assert_eq!(next, sources.len());
+    let value = result.value();
+    result.equal(b.port(next, true, value));
+    let tape = b.take()?;
+    let data = b.finish()?;
+    ensure!(data.size.calls == 0, "compression in signature template");
+    let group = Group {
+        rows: limit.rows,
+        ports: next + 1,
+        words: data.size.words,
+        gates: data.size.gates,
+    };
+    if limit.gates != 0 {
+        ensure!(group == limit, "variable signature layout");
+    }
+    Ok((group, value, data.words, tape))
+}
+
 pub(super) fn check<'a>(
     b: &'a Builder,
     session: &mut Session<'_, '_>,
@@ -264,31 +370,48 @@ pub(super) fn check<'a>(
     paths: &[Path<'a>],
 ) -> Result<()> {
     let weights = Weights::new(b, l);
-    let mut terminal = l.offset;
-    // Keep the linear tape local to one small group of signatures.
-    const GROUP: usize = 8;
-    for (g, chunk) in paths.chunks(GROUP).enumerate() {
-        let mut sums = Sums::new(b);
-        for (j, p) in chunk.iter().enumerate() {
-            let start = (g * GROUP + j) * CALLS;
-            let r = weights.random.at(start);
-            let e = weights.point.at(start);
-            let d = r.iter().zip(&e).map(|(&x, &y)| x * y).collect();
-            Schedule {
-                b,
-                start,
-                next: 0,
-                r,
-                e,
-                d,
-                weights: &weights,
-                sums: &mut sums,
+    let mut inputs = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| external(b, l, &weights, p, i))
+        .collect::<Vec<_>>();
+    let shape = Group {
+        rows: paths.len(),
+        ..Default::default()
+    };
+    let (group, _, _, template) = row(Mode::Verify, shape, key, &inputs[0])?;
+    let mut values = Vec::new();
+    let mut block = Vec::new();
+    let mut rows = Vec::new();
+    if b.values() {
+        let mode = if b.mode() == Mode::Witness {
+            Mode::Witness
+        } else {
+            Mode::Row
+        };
+        let assignments = inputs
+            .par_iter()
+            .map(|src| row(mode, group, key, src))
+            .collect::<Result<Vec<_>>>()?;
+        for (_, value, words, tape) in assignments {
+            values.push(value);
+            if mode == Mode::Witness {
+                block.push(words);
+            } else {
+                rows.push(tape.rows);
             }
-            .signature(key, p);
         }
-        terminal = (terminal + sums.terminal(b, l)).pin();
-        session.flush(b)?;
+    } else {
+        values.resize(paths.len(), F::ZERO);
+    }
+    let mut terminal = l.offset;
+    for (src, v) in inputs.iter_mut().zip(values) {
+        let term = b.element(v);
+        terminal = terminal + term;
+        src.push(term.source());
     }
     terminal.is_zero();
-    session.flush(b)
+    let index = b.group(group, block);
+    session.flush(b)?;
+    rows::reduce(session, index, group, template, rows, inputs)
 }

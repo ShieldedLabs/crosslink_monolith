@@ -16,6 +16,8 @@ pub(super) enum Mode {
     Count,
     Witness,
     Prove,
+    /// Generate assignments of a fixed row without rebuilding the linear tape.
+    Row,
     Verify,
 }
 
@@ -25,6 +27,28 @@ pub(super) struct Size {
     pub words: usize,
     pub gates: usize,
     pub segments: usize,
+    pub groups: [Group; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Group {
+    pub rows: usize,
+    pub words: usize,
+    pub gates: usize,
+    pub ports: usize,
+}
+
+impl Group {
+    pub fn width(self) -> usize {
+        self.words.next_power_of_two()
+    }
+    pub fn span(self) -> usize {
+        if self.rows == 0 {
+            0
+        } else {
+            self.width() * self.rows.next_power_of_two()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -33,6 +57,7 @@ pub(super) struct Data {
     pub calls: Vec<Call>,
     pub words: Vec<F64>,
     pub uppers: Vec<usize>,
+    pub blocks: Vec<Vec<Vec<F64>>>,
 }
 
 // IDs of auxiliary words are relative to the start of the arithmetic area.
@@ -152,6 +177,40 @@ pub(super) struct Accum {
     pub target: F,
 }
 
+/// A row port refers only to a committed top-level word or a public constant.
+#[derive(Clone, Copy)]
+pub(super) struct Source {
+    id: Id,
+    pub v: F,
+}
+
+impl Source {
+    pub fn forward(self, out: &mut Accum, w: F) {
+        match self.id.0 & KIND {
+            AUX => {
+                let i = out.start + self.id.index();
+                out.weights[i] += w;
+                if self.id.wide() {
+                    out.weights[i + 1] += w * F::Y;
+                    out.weights[i + 2] += w * F::new(0, 0, 1);
+                }
+            }
+            HASH => out.weights[self.id.index()] += w,
+            _ => {
+                assert_eq!(self.id, CONST);
+                out.target += w * self.v;
+            }
+        }
+    }
+    pub fn wide(self) -> bool {
+        if self.id == CONST {
+            self.v.as_base().is_none()
+        } else {
+            self.id.wide()
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     data: Data,
@@ -181,8 +240,32 @@ impl Builder {
             state: RefCell::default(),
         }
     }
+    pub fn row(mode: Mode, group: Group) -> Self {
+        let b = Self::new(mode);
+        if mode == Mode::Row {
+            b.state.borrow_mut().tape.rows.reserve_exact(group.gates);
+        } else if mode == Mode::Witness {
+            b.state.borrow_mut().data.words.reserve_exact(group.words);
+        }
+        b
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+    pub fn group(&self, g: Group, words: Vec<Vec<F64>>) -> usize {
+        let mut s = self.state.borrow_mut();
+        let index = s.data.blocks.len();
+        s.data.size.groups[index] = g;
+        s.data.blocks.push(words);
+        index
+    }
+    /// A row uses the hash address space for its external ports. It never
+    /// allocates a compression. Port widths are fixed by the template.
+    pub fn port(&self, pos: usize, wide: bool, value: F) -> W<'_> {
+        self.wire(Id::new(HASH, pos, wide), value)
+    }
     pub fn values(&self) -> bool {
-        matches!(self.mode, Mode::Witness | Mode::Prove)
+        matches!(self.mode, Mode::Witness | Mode::Prove | Mode::Row)
     }
     fn recording(&self) -> bool {
         matches!(self.mode, Mode::Prove | Mode::Verify)
@@ -226,7 +309,6 @@ impl Builder {
     pub fn word(&self, n: u64) -> W<'_> {
         self.alloc(F::new(n, 0, 0), false)
     }
-    #[cfg(test)]
     pub fn element(&self, v: F) -> W<'_> {
         self.alloc(v, true)
     }
@@ -249,13 +331,13 @@ impl Builder {
         if self.recording() {
             let args = [a, b, c].map(|w| s.tape.id(w));
             s.tape.gates.push(args);
-            if self.mode == Mode::Prove {
-                s.tape.rows.push(Triple {
-                    x: a.v,
-                    y: b.v,
-                    z: c.v,
-                });
-            }
+        }
+        if matches!(self.mode, Mode::Prove | Mode::Row) {
+            s.tape.rows.push(Triple {
+                x: a.v,
+                y: b.v,
+                z: c.v,
+            });
         }
     }
     /// One real compression. Four low output words alias the packed row.
@@ -338,13 +420,19 @@ impl<'a> W<'a> {
             self.id.wide()
         }
     }
-    #[cfg(test)]
     pub fn value(self) -> F {
         self.v
     }
     pub fn base(self) -> u64 {
         assert!(!self.wide());
         self.v.c0
+    }
+    pub fn source(self) -> Source {
+        assert!(!self.id.local(), "unlatched port");
+        Source {
+            id: self.id,
+            v: self.v,
+        }
     }
     pub fn builder(self) -> &'a Builder {
         self.c

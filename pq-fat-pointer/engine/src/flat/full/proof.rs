@@ -1,6 +1,6 @@
-//! One WHIR commitment. Its prefix holds the packed compression rows,
-//! followed by the arithmetic witness. All segments and hash outputs are
-//! constrained before requesting the single stacked opening.
+//! One WHIR commitment binds the top-level arithmetic witness with the
+//! packed BLAKE3 rows and two aligned blocks of signer assignments. All
+//! three are opened together, including the packed ring-switch claim.
 use super::arith::{Accum, Data, Mode, Size};
 use super::*;
 use primitives::field::F192Unreduced as Acc;
@@ -11,10 +11,16 @@ pub(super) trait Program {
     fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()>;
 }
 
+pub(super) struct Claims<'q> {
+    pub bases: [usize; 2],
+    pub q: &'q [F64],
+    pub points: Vec<pcs::StackClaim>,
+}
+
 pub(super) enum Session<'a, 't> {
     Prepare,
-    Write(&'a mut ProverState, &'a mut Accum),
-    Read(&'a mut Transcript<'t>, &'a mut Accum),
+    Write(&'a mut ProverState, &'a mut Accum, &'a mut Claims<'t>),
+    Read(&'a mut Transcript<'t>, &'a mut Accum, &'a mut Claims<'t>),
 }
 
 impl Session<'_, '_> {
@@ -30,7 +36,7 @@ impl Session<'_, '_> {
         let log = n.ilog2() as usize;
         let (rho, point, last, beta, mix, out) = match self {
             Self::Prepare => unreachable!(),
-            Self::Write(ps, out) => {
+            Self::Write(ps, out, _) => {
                 let rho = eq_table_serial(&ps.sample_vec(log));
                 let mut rows = std::mem::take(&mut tape.rows);
                 for (g, &w) in rows.iter_mut().zip(&rho) {
@@ -43,7 +49,7 @@ impl Session<'_, '_> {
                 ps.add_scalars(&[x, y, z]);
                 (rho, point, [x, y, z], ps.sample(), ps.sample(), out)
             }
-            Self::Read(t, out) => {
+            Self::Read(t, out, _) => {
                 let rho = eq_table_serial(&samples(t, log));
                 let (point, claim) = gkr::read_layer(t, log, F::ZERO)?;
                 let [x, y, z] =
@@ -76,6 +82,9 @@ struct Layout {
     size: Size,
     shape: StackShape,
     start: usize,
+    top: usize,
+    mu: usize,
+    bases: [usize; 2],
 }
 
 impl HashLayout for Layout {
@@ -94,14 +103,33 @@ impl Layout {
             "unsupported circuit size"
         );
         let start = 1usize << stack_shape(size.calls).mu;
-        let words = start + size.words;
-        let mu = words.next_power_of_two().ilog2() as usize;
+        let span = (start + size.words).next_power_of_two();
+        let group = size.groups.map(|g| g.span());
+        // Descending powers of two ensure the alignment of each slice.
+        let mut ranges = [(0, span), (1, group[0]), (2, group[1])];
+        ranges.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        let mut offsets = [0; 3];
+        let mut end = 0;
+        for (i, len) in ranges {
+            offsets[i] = end;
+            end += len;
+        }
+        let [top, g0, g1] = offsets;
+        let used = if top + span == end {
+            top + start + size.words
+        } else {
+            end
+        };
+        let mu = used.next_power_of_two().ilog2() as usize;
         ensure!(mu <= verifier::MAX_STACKED_LOG, "stack limit");
-        let n_lanes = words.div_ceil(1 << (mu - verifier::INITIAL_FOLDING_FACTOR));
+        let n_lanes = used.div_ceil(1 << (mu - verifier::INITIAL_FOLDING_FACTOR));
         Ok(Self {
             size,
             shape: StackShape { mu, n_lanes },
             start,
+            top,
+            mu: span.ilog2() as usize,
+            bases: [g0, g1],
         })
     }
 
@@ -120,7 +148,13 @@ impl Layout {
     }
 }
 
-fn dot_claim(ps: &mut ProverState, q: &[F64], mu: usize, mut a: Accum) -> Result<pcs::StackClaim> {
+fn dot_claim(
+    ps: &mut ProverState,
+    q: &[F64],
+    mu: usize,
+    offset: usize,
+    mut a: Accum,
+) -> Result<pcs::StackClaim> {
     // Fold high bits first, including the virtual zero suffix. The initial
     // iteration reads base words directly. Following iterations use the
     // extension-valued half table.
@@ -179,7 +213,7 @@ fn dot_claim(ps: &mut ProverState, q: &[F64], mu: usize, mut a: Accum) -> Result
     ps.add_scalar(values[0]);
     point.reverse();
     Ok(pcs::StackClaim::Point {
-        offset: 0,
+        offset,
         low_point: point,
         value: values[0],
     })
@@ -188,8 +222,9 @@ fn dot_claim(ps: &mut ProverState, q: &[F64], mu: usize, mut a: Accum) -> Result
 fn read_claim(
     t: &mut Transcript<'_>,
     mu: usize,
+    offset: usize,
     a: Accum,
-) -> Result<(Vec<verifier::E>, verifier::E)> {
+) -> Result<pcs::StackClaim> {
     let (mut point, claim) = gkr::read_layer(t, mu, a.target)?;
     point.reverse();
     let value = t.next_scalar()?;
@@ -209,7 +244,11 @@ fn read_claim(
         })
         .sum();
     ensure!(eval * from_scalar(value) == claim, "invalid linear opening");
-    Ok((point.iter().map(to_scalar).collect(), value))
+    Ok(pcs::StackClaim::Point {
+        offset,
+        low_point: point,
+        value: from_scalar(value),
+    })
 }
 
 pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8>> {
@@ -226,17 +265,24 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         calls,
         words,
         uppers,
+        blocks,
     } = prepare(p, Mode::Witness)?;
     let ctx = Layout::new(size)?;
     let stride = ctx.groups() << ctx.block_log();
-    let mut q = Vec::with_capacity(ctx.shape.committed_len());
+    let mut q = vec![F64::ZERO; ctx.shape.committed_len()];
     let stack = witness_with(ctx.active(), stride, |i| &calls[i])?;
-    q.extend_from_slice(&stack);
+    q[ctx.top..ctx.top + stack.len()].copy_from_slice(&stack);
     drop((stack, calls));
-    q.resize(ctx.start, F64::ZERO);
-    q.extend_from_slice(&words);
+    q[ctx.top + ctx.start..][..size.words].copy_from_slice(&words);
     drop(words);
-    q.resize(ctx.shape.committed_len(), F64::ZERO);
+    for (i, rows) in blocks.into_iter().enumerate() {
+        let group = size.groups[i];
+        ensure!(group.rows == rows.len(), "incomplete signer witness");
+        q[ctx.bases[i]..][..group.span()]
+            .par_chunks_mut(group.width())
+            .zip(rows.into_par_iter())
+            .for_each(|(dst, row)| dst[..group.words].copy_from_slice(&row));
+    }
     if trace {
         eprintln!(
             "full_pair {size:?} mu={} lanes={}",
@@ -256,7 +302,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     let mut workspace = Workspace::default();
     workspace.set_low_memory(low_memory());
     workspace.prepare(ctx.active());
-    let strips = primitives::cast_slice::<_, [u64; 64]>(&q[..3 * stride * 64]);
+    let strips = primitives::cast_slice::<_, [u64; 64]>(&q[ctx.top..][..3 * stride * 64]);
     let (r, reductions) = workspace.reduce_strips_at(
         strips,
         ctx.active(),
@@ -271,7 +317,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     let mut upper = [F::ZERO; 4];
     for (&i, w) in uppers.iter().zip(eq_table_serial(&r.point)) {
         for j in 0..4 {
-            upper[j] += w.mul_base(q[ctx.start + i + j]);
+            upper[j] += w.mul_base(q[ctx.top + ctx.start + i + j]);
         }
     }
     let opening = gkr::prove_outputs(
@@ -281,7 +327,8 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         active_weight(&r.point, ctx.active()),
         Some(upper),
     );
-    let (ring, _) = packing::prove(&mut ps, &ctx, &opening, &reductions);
+    let (mut ring, _) = packing::prove(&mut ps, &ctx, &opening, &reductions);
+    ring.offset = ctx.top;
     drop(reductions);
     if low_memory() > 0 {
         allocator::release();
@@ -294,18 +341,30 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         std::array::from_fn(|_| ps.sample()),
     );
     let b = Builder::new(Mode::Prove);
-    p.synthesize(&b, &mut Session::Write(&mut ps, &mut a))?;
+    let mut claims = Claims {
+        bases: ctx.bases,
+        q: &q,
+        points: Vec::new(),
+    };
+    p.synthesize(&b, &mut Session::Write(&mut ps, &mut a, &mut claims))?;
     ensure!(b.finish()?.size == size, "different arithmetic layout");
     if low_memory() > 0 {
         allocator::release();
     }
     mark("arithmetic");
-    let claim = dot_claim(&mut ps, &q, ctx.shape.mu, a)?;
+    let mut points = claims.points;
+    points.push(dot_claim(
+        &mut ps,
+        &q[ctx.top..][..ctx.start + size.words],
+        ctx.mu,
+        ctx.top,
+        a,
+    )?);
     if low_memory() > 0 {
         allocator::release();
     }
     mark("linear");
-    pcs::open(&mut ps, commitment, q, &[claim], &ring);
+    pcs::open(&mut ps, commitment, q, &points, &ring);
     mark("opening");
     Ok(ps.into_proof())
 }
@@ -332,23 +391,46 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
         std::array::from_fn(|_| from_scalar(t.sample())),
     );
     let b = Builder::new(Mode::Verify);
-    p.synthesize(&b, &mut Session::Read(&mut t, &mut a))?;
+    let mut claims = Claims {
+        bases: ctx.bases,
+        q: &[],
+        points: Vec::new(),
+    };
+    p.synthesize(&b, &mut Session::Read(&mut t, &mut a, &mut claims))?;
     ensure!(b.finish()?.size == size, "different verifier layout");
-    let claim = read_claim(&mut t, ctx.shape.mu, a)?;
+    let mut points = claims.points;
+    points.push(read_claim(&mut t, ctx.mu, ctx.top, a)?);
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let mix = t.sample();
-    let target = batch_claims(mix, target, [claim.1, ood].into_iter());
+    let target = batch_claims(
+        mix,
+        target,
+        points.iter().map(|p| to_scalar(&p.value())).chain([ood]),
+    );
     let prefix = ctx.start.ilog2() as usize;
     let basis = move |x: &[verifier::E]| {
-        let (local, extra) = x.split_at(prefix);
-        let ring = extra
-            .iter()
-            .fold(weight(local), |v, &bit| v * (verifier::E::ONE + bit));
-        batch_claims(
-            mix,
-            ring,
-            [verifier::eq_eval(&claim.0, x), verifier::eq_eval(&z, x)].into_iter(),
-        )
+        let place = |offset: usize, n: usize| {
+            x[n..]
+                .iter()
+                .enumerate()
+                .fold(verifier::E::ONE, |v, (i, &bit)| {
+                    v * if (offset >> (i + n)) & 1 == 1 {
+                        bit
+                    } else {
+                        verifier::E::ONE + bit
+                    }
+                })
+        };
+        let ring = weight(&x[..prefix]) * place(ctx.top, prefix);
+        let terms = points.iter().map(
+            |pcs::StackClaim::Point {
+                 offset, low_point, ..
+             }| {
+                let p = low_point.iter().map(to_scalar).collect::<Vec<_>>();
+                verifier::eq_eval(&p, &x[..p.len()]) * place(*offset, p.len())
+            },
+        );
+        batch_claims(mix, ring, terms.chain([verifier::eq_eval(&z, x)]))
     };
     verify_opening(
         Opening {

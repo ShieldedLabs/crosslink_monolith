@@ -10,6 +10,7 @@ mod hash;
 mod merkle;
 mod proof;
 mod roster;
+mod rows;
 mod signature;
 mod transcript;
 mod whir;
@@ -22,7 +23,7 @@ use transcript::Reader;
 
 /// Experimental parent revision, flat version, suite, log inverse rate, arity.
 /// There is no alternate child profile or legacy dispatch in this decoder.
-pub const PROFILE: [u8; 12] = *b"CLBFULL1\x05\x01\x01\x02";
+pub const PROFILE: [u8; 12] = *b"CLBFULL2\x05\x01\x01\x02";
 pub const LIMIT: usize = 1 << 20;
 
 struct Advice<'p> {
