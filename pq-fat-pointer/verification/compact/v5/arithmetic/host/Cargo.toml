@@ -1,0 +1,8 @@
+[package]
+name="rust_apple"
+version="0.1.0"
+edition="2024"
+
+[features]
+default=["host-clmul"]
+host-clmul=[]
