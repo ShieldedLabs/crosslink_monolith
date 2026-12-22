@@ -162,10 +162,12 @@ pub(super) fn reduce(
     tape: Tape,
     rows: Vec<Products>,
     inputs: Vec<Vec<Source>>,
+    factors: &factors::Factors,
 ) -> Result<()> {
     let log = g.rows.next_power_of_two().ilog2() as usize;
     let depth = g.gates.next_power_of_two().ilog2() as usize;
     let mut cols = Vec::new();
+    let wired = g.ports - factors::PORTS;
     let (r, rho, p, terminal, beta) = match s {
         Session::Prepare => return Ok(()),
         Session::Write(ps, _, claims) => {
@@ -192,7 +194,8 @@ pub(super) fn reduce(
                     *v ^= e.mul_unreduced(x.v);
                 }
             }
-            let ports = folded.into_iter().map(Acc::reduce).collect::<Vec<_>>();
+            let mut ports = folded.into_iter().map(Acc::reduce).collect::<Vec<_>>();
+            factors.fold(&eq[..g.rows], &mut ports[wired..]);
             let mut gates = tape.evaluate(&ports, &cols, active_weight(&r, g.rows));
             for (v, &w) in gates.iter_mut().zip(&rho) {
                 v.x *= w;
@@ -222,6 +225,8 @@ pub(super) fn reduce(
     tape.transpose(&mut a, &rho, &eq_table_serial(&p), beta, F::ONE);
     let (ports, internal) = a.weights.split_at(g.ports);
     let eq = eq_table_serial(&r);
+    let (direct, implicit) = ports.split_at(wired);
+    let positional = factors.check(s, &eq[..g.rows], implicit)?;
     let (linear, mix, out) = match s {
         Session::Prepare => unreachable!(),
         Session::Write(ps, out, claims) => {
@@ -272,11 +277,12 @@ pub(super) fn reduce(
         }
     };
     let [x, y, z] = terminal;
-    out.target += mix * (x + beta * (y + beta * z) + linear + a.target * active_weight(&r, g.rows));
+    out.target += mix
+        * (x + beta * (y + beta * z) + linear + positional + a.target * active_weight(&r, g.rows));
     for (src, e) in inputs.into_iter().zip(eq) {
         let w = mix * e;
-        assert_eq!(src.len(), g.ports);
-        for (v, &k) in src.into_iter().zip(ports) {
+        assert_eq!(src.len(), wired);
+        for (v, &k) in src.into_iter().zip(direct) {
             v.forward(out, w * k);
         }
     }

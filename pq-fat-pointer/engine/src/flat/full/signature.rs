@@ -6,29 +6,7 @@ use arith::{Group, Mode, Source, Tape};
 use equations::Links;
 use roster::Path;
 
-struct Eq<'a> {
-    lo: Vec<W<'a>>,
-    hi: Vec<W<'a>>,
-}
-impl<'a> Eq<'a> {
-    fn new(b: &'a Builder, point: &[W<'a>]) -> Self {
-        let (lo, hi) = point.split_at(10);
-        Self {
-            lo: b.eq_table(lo).into_iter().map(W::pin).collect(),
-            hi: b.eq_table(hi).into_iter().map(W::pin).collect(),
-        }
-    }
-    fn expose(&self, ports: &mut Vec<Source>, start: usize) {
-        for i in start..start + CALLS {
-            ports.push(self.lo[i % 1024].source());
-            ports.push(self.hi[i / 1024].source());
-        }
-    }
-}
-
 struct Weights<'a> {
-    random: Eq<'a>,
-    point: Eq<'a>,
     high: Vec<W<'a>>,
     low: [W<'a>; 7],
 }
@@ -36,8 +14,6 @@ struct Weights<'a> {
 impl<'a> Weights<'a> {
     fn new(b: &'a Builder, links: &Links<'a>) -> Self {
         Self {
-            random: Eq::new(b, &links.random),
-            point: Eq::new(b, &links.point),
             high: b
                 .eq_table(&links.point[7..])
                 .into_iter()
@@ -119,6 +95,7 @@ struct Schedule<'a, 's> {
     r: Vec<W<'a>>,
     e: Vec<W<'a>>,
     d: Vec<W<'a>>,
+    prev: Vec<W<'a>>,
     heads: [([W<'a>; 8], [W<'a>; 2]); 3],
     low: [W<'a>; 7],
     sums: &'s mut Sums<'a>,
@@ -154,7 +131,8 @@ impl<'a> Schedule<'a, '_> {
             let counter =
                 base + self.b.num(((j + 1) as u64) << power) + self.b.pack(&index[j + 1..]);
             let i = self.call(counter, 32);
-            let cross = self.r[i] * self.e[prev];
+            assert_eq!(prev + 1, i);
+            let cross = self.prev[i];
             self.sums.pair(0, self.d[i], cross);
             self.sums.path_side.push((side, self.d[i]));
             self.sums.path_copy.push((side, cross));
@@ -213,7 +191,7 @@ impl<'a> Schedule<'a, '_> {
                 // step copies the preceding output of the same chain.
                 let keep = self.b.one() + schedule.last[j - 1];
                 self.sums.diagonal[0].push((keep, self.d[i]));
-                self.sums.copied[0].push((keep, self.r[i] * self.e[i - 1]));
+                self.sums.copied[0].push((keep, self.prev[i]));
             }
         }
         self.heads(start, &schedule);
@@ -282,7 +260,7 @@ fn external<'a>(
     index: usize,
 ) -> Vec<Source> {
     let start = index * CALLS;
-    let mut ports = Vec::with_capacity(4 * CALLS + 96);
+    let mut ports = Vec::with_capacity(96);
     ports.extend(path.pk.map(W::source));
     ports.extend(path.digest.map(W::source));
     ports.extend(path.messages.as_flattened().iter().copied().map(W::source));
@@ -303,8 +281,6 @@ fn external<'a>(
                 .source(),
         );
     }
-    weights.random.expose(&mut ports, start);
-    weights.point.expose(&mut ports, start);
     ports
 }
 
@@ -315,6 +291,8 @@ fn row(
     limit: Group,
     key: [u64; 4],
     sources: &[Source],
+    factors: &factors::Factors,
+    index: usize,
 ) -> Result<(Group, F, Vec<F64>, Tape)> {
     let b = Builder::row(mode, limit);
     let mut next = 0usize;
@@ -344,14 +322,7 @@ fn row(
             std::array::from_fn(|_| read(true)),
         )
     });
-    let mut vector = || {
-        (0..CALLS)
-            .map(|_| read(true) * read(true))
-            .collect::<Vec<_>>()
-    };
-    let r = vector();
-    let e = vector();
-    let d = r.iter().zip(&e).map(|(&x, &y)| x * y).collect();
+    let [r, e, d, prev] = factors.row(&b, index, next + 1);
     let mut sums = Sums::new(&b);
     Schedule {
         b: &b,
@@ -359,6 +330,7 @@ fn row(
         r,
         e,
         d,
+        prev,
         heads,
         low,
         sums: &mut sums,
@@ -373,7 +345,7 @@ fn row(
     ensure!(data.size.calls == 0, "compression in signature template");
     let group = Group {
         rows: limit.rows,
-        ports: next + 1,
+        ports: next + 1 + factors::PORTS,
         words: data.size.words,
         gates: data.size.gates,
         narrow: if mode == Mode::Row {
@@ -396,6 +368,7 @@ pub(super) fn check<'a>(
     paths: &[Path<'a>],
 ) -> Result<()> {
     let weights = Weights::new(b, l);
+    let factors = factors::Factors::new(b, &l.random, &l.point);
     let mut inputs = paths
         .iter()
         .enumerate()
@@ -405,13 +378,14 @@ pub(super) fn check<'a>(
         rows: paths.len(),
         ..Default::default()
     };
-    let (group, _, _, template) = row(Mode::Verify, shape, key, &inputs[0])?;
+    let (group, _, _, template) = row(Mode::Verify, shape, key, &inputs[0], &factors, 0)?;
     let mut block = Vec::new();
     let mut table = arith::Cache::default();
     if b.mode() == Mode::Witness {
         let assignments = inputs
             .par_iter()
-            .map(|src| row(Mode::Row, group, key, src))
+            .enumerate()
+            .map(|(i, src)| row(Mode::Row, group, key, src, &factors, i))
             .collect::<Result<Vec<_>>>()?;
         for (_, value, words, tape) in assignments {
             table.values.push(value);
@@ -437,5 +411,5 @@ pub(super) fn check<'a>(
     terminal.is_zero();
 
     session.flush(b)?;
-    rows::reduce(session, index, group, template, rows, inputs)
+    rows::reduce(session, index, group, template, rows, inputs, &factors)
 }

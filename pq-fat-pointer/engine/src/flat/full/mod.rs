@@ -7,6 +7,7 @@ use native_blake3::engine::Triple;
 mod align;
 mod arith;
 mod equations;
+mod factors;
 mod hash;
 mod merkle;
 mod proof;
@@ -24,7 +25,7 @@ use transcript::Reader;
 
 /// Experimental parent revision, flat version, suite, log inverse rate, arity.
 /// There is no alternate child profile or legacy dispatch in this decoder.
-pub const PROFILE: [u8; 12] = *b"CLBFULL4\x05\x01\x01\x02";
+pub const PROFILE: [u8; 12] = *b"CLBFULL5\x05\x01\x01\x02";
 pub const LIMIT: usize = 1 << 20;
 
 struct Advice<'p> {
