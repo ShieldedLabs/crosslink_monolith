@@ -5,22 +5,66 @@ use super::*;
 use arith::{Accum, Group, Source, Tape};
 use primitives::field::{F192Unreduced as Acc, mul2};
 
-fn fold(v: F, w: F, x: F) -> F {
-    v + x * (v + w)
+#[derive(Default)]
+pub(super) struct Products {
+    pub base: Vec<[F64; 2]>,
+    pub ext: Vec<[F; 2]>,
+}
+impl Products {
+    fn quadratic(&self, other: &Self, rho: &[F]) -> F {
+        let mut s = Acc::ZERO;
+        let (wide, base) = rho.split_at(self.ext.len());
+        if other.ext.is_empty() && other.base.is_empty() {
+            for (&[x, y], &w) in self.ext.iter().zip(wide) {
+                s ^= (x * y).mul_unreduced(w);
+            }
+            for (&[x, y], &w) in self.base.iter().zip(base) {
+                s ^= w.mul_base_unreduced(x * y);
+            }
+        } else {
+            for ((&[x, y], &[u, v]), &w) in self.ext.iter().zip(&other.ext).zip(wide) {
+                s ^= ((x + u) * (y + v)).mul_unreduced(w);
+            }
+            for ((&[x, y], &[u, v]), &w) in self.base.iter().zip(&other.base).zip(base) {
+                s ^= w.mul_base_unreduced((x + u) * (y + v));
+            }
+        }
+        s.reduce()
+    }
+    fn fold(&mut self, other: &Self, t: F) {
+        if other.ext.is_empty() && other.base.is_empty() {
+            for a in &mut self.ext {
+                let [x, y] = mul2([F::ONE + t; 2], *a);
+                *a = [x, y];
+            }
+            for &[x, y] in &self.base {
+                self.ext
+                    .push([(F::ONE + t).mul_base(x), (F::ONE + t).mul_base(y)]);
+            }
+        } else {
+            for (a, b) in self.ext.iter_mut().zip(&other.ext) {
+                let [x, y] = mul2([t; 2], [a[0] + b[0], a[1] + b[1]]);
+                a[0] += x;
+                a[1] += y;
+            }
+            for (&[x, y], &[u, v]) in self.base.iter().zip(&other.base) {
+                self.ext.push([
+                    F::new(x.0, 0, 0) + t.mul_base(x + u),
+                    F::new(y.0, 0, 0) + t.mul_base(y + v),
+                ]);
+            }
+        }
+        self.base = Vec::new();
+    }
 }
 
 // U_i is the rho-weighted sum of the residuals in row i. Initially each
 // U_i is zero. For the next high bit, U(X) = U_0 + X(U_0 + U_1)
 // + X(1+X) sum_k rho_k (A_0+A_1)_k (B_0+B_1)_k. The selector asks for
 // the interpolation of U_0 and U_1, so only two scalars need transmitting.
-fn prove_rows(
-    ps: &mut ProverState,
-    mut rows: Vec<Vec<Triple>>,
-    u: &[F],
-    rho: &[F],
-) -> (Vec<F>, Vec<Triple>) {
+fn prove_rows(ps: &mut ProverState, mut rows: Vec<Products>, u: &[F], rho: &[F]) -> Vec<F> {
     let n = 1 << u.len();
-    rows.resize_with(n, Vec::new);
+    rows.resize_with(n, Products::default);
     let mut residuals = vec![F::ZERO; n];
     let mut point = vec![F::ZERO; u.len()];
     for d in (0..u.len()).rev() {
@@ -32,21 +76,7 @@ fn prove_rows(
             .par_iter()
             .zip_eq(hi.par_iter())
             .enumerate()
-            .map(|(i, (a, b))| {
-                let mut s = Acc::ZERO;
-                // A missing right row is the all-zero padding. At most the
-                // first fold can have such rows.
-                if b.is_empty() {
-                    for (l, &w) in a.iter().zip(rho) {
-                        s ^= (l.x * l.y).mul_unreduced(w);
-                    }
-                } else {
-                    for ((l, r), &w) in a.iter().zip(b).zip(rho) {
-                        s ^= ((l.x + r.x) * (l.y + r.y)).mul_unreduced(w);
-                    }
-                }
-                (left[i] + right[i], s.reduce())
-            })
+            .map(|(i, (a, b))| (left[i] + right[i], a.quadratic(b, rho)))
             .collect::<Vec<_>>();
         let mut linear = F::ZERO;
         let mut square = F::ZERO;
@@ -57,30 +87,20 @@ fn prove_rows(
         ps.add_scalars(&[linear, square]);
         let x = ps.sample();
         point[d] = x;
+        if d == 0 {
+            break;
+        }
         let t = x * (F::ONE + x);
         for (v, (a, c)) in left.iter_mut().zip(coeff) {
             *v += x * a + t * c;
         }
-        lo.par_iter_mut().zip_eq(hi.par_iter()).for_each(|(a, b)| {
-            if b.is_empty() {
-                for l in a {
-                    l.x += x * l.x;
-                    l.y += x * l.y;
-                    l.z += x * l.z;
-                }
-            } else {
-                for (l, r) in a.iter_mut().zip(b) {
-                    let [dx, dy] = mul2([x; 2], [l.x + r.x, l.y + r.y]);
-                    l.x += dx;
-                    l.y += dy;
-                    l.z = fold(l.z, r.z, x);
-                }
-            }
-        });
+        lo.par_iter_mut()
+            .zip_eq(hi.par_iter())
+            .for_each(|(a, b)| a.fold(b, x));
         rows.truncate(half);
         residuals.truncate(half);
     }
-    (point, rows.pop().unwrap())
+    point
 }
 
 fn read_rows(t: &mut Transcript<'_>, u: &[F]) -> Result<(Vec<F>, F)> {
@@ -120,17 +140,37 @@ pub(super) fn reduce(
     index: usize,
     g: Group,
     tape: Tape,
-    rows: Vec<Vec<Triple>>,
+    rows: Vec<Products>,
     inputs: Vec<Vec<Source>>,
 ) -> Result<()> {
     let log = g.rows.next_power_of_two().ilog2() as usize;
     let depth = g.gates.next_power_of_two().ilog2() as usize;
+    let mut cols = Vec::new();
     let (r, rho, p, terminal, beta) = match s {
         Session::Prepare => return Ok(()),
-        Session::Write(ps, _, _) => {
+        Session::Write(ps, _, claims) => {
             let u = ps.sample_vec(log);
             let rho = eq_table_serial(&ps.sample_vec(depth));
-            let (r, mut gates) = prove_rows(ps, rows, &u, &rho);
+            let mut order = Vec::with_capacity(g.gates);
+            for narrow in [false, true] {
+                order.extend(
+                    tape.base_gates()
+                        .zip(&rho)
+                        .filter_map(|(base, &w)| (base == narrow).then_some(w)),
+                );
+            }
+            let r = prove_rows(ps, rows, &u, &order);
+            let eq = eq_table_serial(&r);
+            let q = &claims.q[claims.bases[index]..][..g.span()];
+            cols = columns(q, g, &eq);
+            let mut folded = vec![Acc::ZERO; g.ports];
+            for (src, &e) in inputs.iter().zip(&eq) {
+                for (v, x) in folded.iter_mut().zip(src) {
+                    *v ^= e.mul_unreduced(x.v);
+                }
+            }
+            let ports = folded.into_iter().map(Acc::reduce).collect::<Vec<_>>();
+            let mut gates = tape.evaluate(&ports, &cols, active_weight(&r, g.rows));
             for (v, &w) in gates.iter_mut().zip(&rho) {
                 v.x *= w;
                 v.z *= w;
@@ -162,8 +202,6 @@ pub(super) fn reduce(
     let (linear, mut low_point, value, mix, out, claims) = match s {
         Session::Prepare => unreachable!(),
         Session::Write(ps, out, claims) => {
-            let q = &claims.q[claims.bases[index]..][..g.span()];
-            let cols = columns(q, g, &eq);
             let linear = cols
                 .iter()
                 .zip(internal)
@@ -236,7 +274,14 @@ mod tests {
             let mut ps = ProverState::new(iv.words(), seed.words());
             let u = ps.sample_vec(log);
             let rho = eq_table_serial(&ps.sample_vec(4));
-            let (point, gates) = prove_rows(&mut ps, rows.clone(), &u, &rho);
+            let products = rows
+                .iter()
+                .map(|row| Products {
+                    base: Vec::new(),
+                    ext: row.iter().map(|v| [v.x, v.y]).collect(),
+                })
+                .collect();
+            let point = prove_rows(&mut ps, products, &u, &rho);
             let body = ps.into_proof();
             let mut t = Transcript::new(&body, iv, seed, true);
             assert_eq!(u, samples(&mut t, log));
@@ -254,7 +299,7 @@ mod tests {
                     v.y += e * row[j].y;
                     v.z += e * row[j].z;
                 }
-                assert_eq!([v.x, v.y, v.z], [gates[j].x, gates[j].y, gates[j].z]);
+
                 sum += rho[j] * (v.x * v.y + v.z);
             }
             assert_eq!(value, sum);

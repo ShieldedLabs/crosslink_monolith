@@ -355,6 +355,11 @@ fn row(
         ports: next + 1,
         words: data.size.words,
         gates: data.size.gates,
+        narrow: if mode == Mode::Row {
+            tape.products.base.len()
+        } else {
+            tape.base_gates().filter(|&v| v).count()
+        },
     };
     if limit.gates != 0 {
         ensure!(group == limit, "variable signature layout");
@@ -380,30 +385,28 @@ pub(super) fn check<'a>(
         ..Default::default()
     };
     let (group, _, _, template) = row(Mode::Verify, shape, key, &inputs[0])?;
-    let mut values = Vec::new();
     let mut block = Vec::new();
-    let mut rows = Vec::new();
-    if b.values() {
-        let mode = if b.mode() == Mode::Witness {
-            Mode::Witness
-        } else {
-            Mode::Row
-        };
+    let mut table = arith::Cache::default();
+    if b.mode() == Mode::Witness {
         let assignments = inputs
             .par_iter()
-            .map(|src| row(mode, group, key, src))
+            .map(|src| row(Mode::Row, group, key, src))
             .collect::<Result<Vec<_>>>()?;
         for (_, value, words, tape) in assignments {
-            values.push(value);
-            if mode == Mode::Witness {
-                block.push(words);
-            } else {
-                rows.push(tape.rows);
-            }
+            table.values.push(value);
+            block.push(words);
+            table.rows.push(tape.products);
         }
-    } else {
-        values.resize(paths.len(), F::ZERO);
     }
+    let index = b.group(group, block, table);
+    let (values, rows) = if let Session::Write(_, _, claims) = session {
+        let cached = std::mem::take(&mut claims.tables[index]);
+        (cached.values, cached.rows)
+    } else if b.mode() == Mode::Witness {
+        (b.terminals(index), Vec::new())
+    } else {
+        (vec![F::ZERO; paths.len()], Vec::new())
+    };
     let mut terminal = l.offset;
     for (src, v) in inputs.iter_mut().zip(values) {
         let term = b.element(v);
@@ -411,7 +414,7 @@ pub(super) fn check<'a>(
         src.push(term.source());
     }
     terminal.is_zero();
-    let index = b.group(group, block);
+
     session.flush(b)?;
     rows::reduce(session, index, group, template, rows, inputs)
 }

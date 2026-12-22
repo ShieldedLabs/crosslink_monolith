@@ -36,6 +36,7 @@ pub(super) struct Group {
     pub words: usize,
     pub gates: usize,
     pub ports: usize,
+    pub narrow: usize,
 }
 
 impl Group {
@@ -52,12 +53,19 @@ impl Group {
 }
 
 #[derive(Default)]
+pub(super) struct Cache {
+    pub values: Vec<F>,
+    pub rows: Vec<rows::Products>,
+}
+
+#[derive(Default)]
 pub(super) struct Data {
     pub size: Size,
     pub calls: Vec<Call>,
     pub words: Vec<F64>,
     pub uppers: Vec<usize>,
     pub blocks: Vec<Vec<Vec<F64>>>,
+    pub tables: Vec<Cache>,
 }
 
 // IDs of auxiliary words are relative to the start of the arithmetic area.
@@ -102,6 +110,7 @@ pub(super) struct Tape {
     factors: Vec<F>,
     pub gates: Vec<[Id; 3]>,
     pub rows: Vec<Triple>,
+    pub products: rows::Products,
 }
 
 impl Tape {
@@ -124,6 +133,45 @@ impl Tape {
             let k = self.factor(w.v);
             self.push(Linear::Constant(k), w.wide())
         }
+    }
+
+    pub fn base_gates(&self) -> impl Iterator<Item = bool> + '_ {
+        self.gates.iter().map(|[a, b, _]| !a.wide() && !b.wide())
+    }
+
+    // An affine map commutes with the row fold if each constant is
+    // multiplied by the mass of the active rows. This evaluates the
+    // template only once at the final folded assignment.
+    pub fn evaluate(&self, ports: &[F], columns: &[F], active: F) -> Vec<Triple> {
+        let mut local = Vec::with_capacity(self.linear.len());
+        let value = |id: Id, local: &[F]| {
+            let i = id.index();
+            match id.0 & KIND {
+                LOCAL => local[i],
+                HASH => ports[i],
+                AUX if id.wide() => {
+                    columns[i] + columns[i + 1] * F::Y + columns[i + 2] * F::new(0, 0, 1)
+                }
+                AUX => columns[i],
+                _ if id == ONE => active,
+                _ => F::ZERO,
+            }
+        };
+        for &op in &self.linear {
+            let item = match op {
+                Linear::Add(a, b) => value(a, &local) + value(b, &local),
+                Linear::Scale(a, k) => value(a, &local) * self.factors[k as usize],
+                Linear::Constant(k) => active * self.factors[k as usize],
+            };
+            local.push(item);
+        }
+        self.gates
+            .iter()
+            .map(|triple| {
+                let [x, y, z] = triple.map(|id| value(id, &local));
+                Triple { x, y, z }
+            })
+            .collect()
     }
 
     /// Distribute the random terminal gate weights back to stack words.
@@ -243,20 +291,27 @@ impl Builder {
     pub fn row(mode: Mode, group: Group) -> Self {
         let b = Self::new(mode);
         if mode == Mode::Row {
-            b.state.borrow_mut().tape.rows.reserve_exact(group.gates);
-        } else if mode == Mode::Witness {
+            let mut state = b.state.borrow_mut();
+            state.tape.products.base.reserve_exact(group.narrow);
+            state.tape.products.ext.reserve_exact(group.gates);
+            drop(state);
+
             b.state.borrow_mut().data.words.reserve_exact(group.words);
         }
         b
     }
+    pub fn terminals(&self, index: usize) -> Vec<F> {
+        self.state.borrow().data.tables[index].values.clone()
+    }
     pub fn mode(&self) -> Mode {
         self.mode
     }
-    pub fn group(&self, g: Group, words: Vec<Vec<F64>>) -> usize {
+    pub fn group(&self, g: Group, words: Vec<Vec<F64>>, table: Cache) -> usize {
         let mut s = self.state.borrow_mut();
         let index = s.data.blocks.len();
         s.data.size.groups[index] = g;
         s.data.blocks.push(words);
+        s.data.tables.push(table);
         index
     }
     /// A row uses the hash address space for its external ports. It never
@@ -299,7 +354,7 @@ impl Builder {
         let pos = s.data.size.words;
         let n = if wide { 3 } else { 1 };
         s.data.size.words += n;
-        if self.mode == Mode::Witness {
+        if matches!(self.mode, Mode::Witness | Mode::Row) {
             s.data
                 .words
                 .extend(v.to_limbs()[..n].iter().copied().map(F64));
@@ -325,14 +380,21 @@ impl Builder {
         }
         let n = s.data.size.gates;
         s.data.size.gates += 1;
-        if self.mode == Mode::Witness && a.v * b.v != c.v && s.failure.is_none() {
+        if matches!(self.mode, Mode::Witness | Mode::Row) && a.v * b.v != c.v && s.failure.is_none()
+        {
             s.failure = Some((n, Location::caller()));
         }
         if self.recording() {
             let args = [a, b, c].map(|w| s.tape.id(w));
             s.tape.gates.push(args);
         }
-        if matches!(self.mode, Mode::Prove | Mode::Row) {
+        if self.mode == Mode::Row {
+            if !a.wide() && !b.wide() {
+                s.tape.products.base.push([F64(a.v.c0), F64(b.v.c0)]);
+            } else {
+                s.tape.products.ext.push([a.v, b.v]);
+            }
+        } else if self.mode == Mode::Prove {
             s.tape.rows.push(Triple {
                 x: a.v,
                 y: b.v,
@@ -363,7 +425,7 @@ impl Builder {
             let mut s = self.state.borrow_mut();
             s.data.size.calls += 1;
             let offset = s.data.size.words;
-            if self.mode == Mode::Witness {
+            if matches!(self.mode, Mode::Witness | Mode::Row) {
                 s.data.calls.push(call);
             }
             if matches!(self.mode, Mode::Witness | Mode::Count) {

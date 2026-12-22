@@ -15,6 +15,7 @@ pub(super) struct Claims<'q> {
     pub bases: [usize; 2],
     pub q: &'q [F64],
     pub points: Vec<pcs::StackClaim>,
+    pub tables: Vec<arith::Cache>,
 }
 
 pub(super) enum Session<'a, 't> {
@@ -266,6 +267,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         words,
         uppers,
         blocks,
+        tables,
     } = prepare(p, Mode::Witness)?;
     let ctx = Layout::new(size)?;
     let stride = ctx.groups() << ctx.block_log();
@@ -344,6 +346,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     let mut claims = Claims {
         bases: ctx.bases,
         q: &q,
+        tables,
         points: Vec::new(),
     };
     p.synthesize(&b, &mut Session::Write(&mut ps, &mut a, &mut claims))?;
@@ -394,6 +397,7 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
     let mut claims = Claims {
         bases: ctx.bases,
         q: &[],
+        tables: Vec::new(),
         points: Vec::new(),
     };
     p.synthesize(&b, &mut Session::Read(&mut t, &mut a, &mut claims))?;
