@@ -53,7 +53,9 @@ fn signed_fat_pointer(namespace: &VoteNamespace) -> FatPointerToTFC {
 
 fn slashfork(bft_certificate_height: BftHeight64) -> SlashForkConfig {
     SlashForkConfig {
-        pow_activation_height: BlockHeight64(2 * crate::transaction::STAKING_PERIOD as u64),
+        // A fixed height: the staking calendar differs between nightly and featurenet builds, and
+        // these bytes must not.
+        pow_activation_height: BlockHeight64(20_736),
         bft_certificate_height,
         terminated_finalizers: vec![PubKeyID([3; 32]), PubKeyID([4; 32])],
     }
