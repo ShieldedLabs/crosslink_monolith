@@ -4348,7 +4348,19 @@ authorize acceptance or a misconduct penalty. Bound retries and recovery work.
 
 State the minimum provisioning assumptions for eventual service of continuously required,
 protocol-valid work. Check whether the largest permitted operation can be processed at all
-separately from whether consensus deadlines can be met under the specified load."""
+separately from whether consensus deadlines can be met under the specified load.
+
+The ZIP must state the resource and progress guarantees. Implementations choose the
+budgets, while limits that determine consensus validity are standardized. Reject
+configurations that cannot satisfy the structural requirements. Warn when a feasible
+configuration risks failing to meet performance targets. Report aggregate resource and
+overload diagnostics by default. Restrict per-peer diagnostics to opt-in access.
+
+Reduce service progressively under overload. Halt the affected operations, or the node if
+necessary, when safety cannot be preserved. Automatically recover from transient overload
+with enough headroom to avoid repeated stop and resume cycles. Before resuming
+consensus-critical work, verify the applicable durable signing history, locks, consensus
+state and finality state. Recovery must honor permanent protocol stops."""
 limitation = """
 Agreed requirements pending modelling, implementation and verification. Class shares and
 resource limits remain open."""
