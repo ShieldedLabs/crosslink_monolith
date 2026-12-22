@@ -38,6 +38,7 @@ pub(super) struct Claims<'q> {
     pub q: &'q [F64],
     pub points: Vec<pcs::StackClaim>,
     pending: Vec<Transpose>,
+    scratch: Vec<Triple>,
 }
 
 struct Transpose {
@@ -93,7 +94,12 @@ pub(super) enum Session<'a, 't> {
 // members of every pair until its live prefix contains just one triple.
 // Apply each sampled challenge and compute the next two coefficients while
 // that block is hot. A suffix of zero blocks stays zero after every fold.
-fn weighted_top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, rho: &[F]) -> Vec<F> {
+fn compact_top_layer(
+    ps: &mut ProverState,
+    rows: &mut Vec<Triple>,
+    src: &arith::TopRows,
+    rho: &[F],
+) -> Vec<F> {
     const BLOCK: usize = 256;
     const SERIAL: usize = 4096;
 
@@ -107,32 +113,40 @@ fn weighted_top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, rho: &[F]) -
         }
     }
 
-    fn weight(rows: &mut [Triple], rho: &[F]) {
-        for (g, &w) in rows.iter_mut().zip(rho) {
-            [g.x, g.z] = primitives::field::mul2([g.x, g.z], [w; 2]);
-        }
-    }
-
-    assert_eq!(rho.len(), rows.len().next_power_of_two());
+    assert_eq!(rho.len(), src.len().next_power_of_two());
     let mut point = Vec::new();
-    if rows.len() <= SERIAL {
-        weight(rows, rho);
+    if src.only_equalities() {
+        // Checked equality gates are all (0, 0, 0). Every folded row is
+        // zero too. Keep every message and challenge, including padding.
+        rows.clear();
+        rows.push(Triple::default());
+        for _ in 0..rho.len().ilog2() {
+            ps.add_scalars(&[F::ZERO, F::ZERO]);
+            point.push(ps.sample());
+        }
+        return point;
+    }
+    let len = if src.len() <= SERIAL {
+        rho.len()
     } else {
-        rows.resize(rows.len().next_multiple_of(BLOCK), Triple::default());
+        src.len().next_multiple_of(BLOCK)
+    };
+    (0..len)
+        .into_par_iter()
+        .map(|i| src.weighted(i, rho[i]))
+        .collect_into_vec(rows);
+    if rows.len() > SERIAL {
         let blocks = rows.len() / BLOCK;
         let mut live = BLOCK;
         while live > 1 && blocks * live > SERIAL {
             let previous = point.last().copied();
             let (xy, delta, z) = rows
                 .par_chunks_exact_mut(BLOCK)
-                .enumerate()
-                .map(|(block, part)| {
+                .map(|part| {
                     if let Some(t) = previous {
                         for i in 0..live {
                             part[i] = fold(part[2 * i], part[2 * i + 1], t);
                         }
-                    } else {
-                        weight(part, &rho[block * BLOCK..]);
                     }
                     let (mut xy, mut delta, mut z) = (Acc::ZERO, Acc::ZERO, F::ZERO);
                     for &[l, r] in part[..live].as_chunks::<2>().0 {
@@ -187,9 +201,10 @@ impl Session<'_, '_> {
             Self::Prepare => unreachable!(),
             Self::Write(ps, out, claims) => {
                 let rho = primitives::multilinear::eq_table(&ps.sample_vec(log));
-                let mut rows = std::mem::take(&mut tape.rows);
-                let point = weighted_top_layer(ps, &mut rows, &rho);
-                let Triple { x, y, z } = rows[0];
+                let src = std::mem::take(&mut tape.rows);
+                assert_eq!(src.len(), tape.gates.len());
+                let point = compact_top_layer(ps, &mut claims.scratch, &src, &rho);
+                let Triple { x, y, z } = claims.scratch[0];
                 ps.add_scalars(&[x, y, z]);
                 (
                     rho,
@@ -674,6 +689,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         bands: &ctx.bands,
         q: &q,
         pending: Vec::new(),
+        scratch: Vec::new(),
         points: Vec::new(),
     };
     let start = a.start;
@@ -711,6 +727,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         allocator::release();
     }
     mark("arithmetic");
+    drop(claims.scratch);
     let mut points = claims.points;
     points.extend(dot_claim(&mut ps, &q, &ctx, a)?);
     if low_memory() > 0 {
@@ -748,6 +765,7 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
         bands: &ctx.bands,
         q: &[],
         pending: Vec::new(),
+        scratch: Vec::new(),
         points: Vec::new(),
     };
     p.synthesize(&b, &mut Session::Read(&mut t, &mut a, &mut claims))?;
@@ -1021,9 +1039,69 @@ mod layout_tests {
         Ok(())
     }
 
+    fn weighted_top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, rho: &[F]) -> Vec<F> {
+        let src = arith::TopRows::dense(std::mem::take(rows));
+        compact_top_layer(ps, rows, &src, rho)
+    }
+
     fn top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>) -> Vec<F> {
         let units = vec![F::ONE; rows.len().next_power_of_two()];
         weighted_top_layer(ps, rows, &units)
+    }
+
+    #[test]
+    fn compact_top_values_and_transcript_match_dense_gates() -> Result<()> {
+        let state = || ProverState::new(Digest([73; 32]).words(), Digest([5; 32]).words());
+        let mut scratch = Vec::new();
+        for (n, equalities) in [(2051u64, false), (4099, true), (7, false), (1, true)] {
+            let b = Builder::new(Mode::Witness);
+            let mut dense = Vec::new();
+            for i in 0..n {
+                let x = b.word(i + 3);
+                x.equal(b.num(i + 3));
+                dense.push(Triple::default());
+                if equalities {
+                    continue;
+                }
+                let bit = b.bit(i % 2 != 0).value();
+                dense.push(Triple {
+                    x: bit,
+                    y: bit,
+                    z: bit,
+                });
+                let y = b.word(13 * i + 9);
+                for x in [x, b.element(F::new(i + 1, i + 2, i + 3))] {
+                    let z = x * y;
+                    dense.push(Triple {
+                        x: x.value(),
+                        y: y.value(),
+                        z: z.value(),
+                    });
+                }
+            }
+            let tape = b.take()?;
+            assert_eq!(tape.gates.len(), dense.len());
+            assert_eq!(tape.rows.only_equalities(), equalities);
+            let (mut serial, mut candidate) = (state(), state());
+            dense.resize(dense.len().next_power_of_two(), Triple::default());
+            let log = dense.len().ilog2() as usize;
+            let weights = eq_table_serial(&serial.sample_vec(log));
+            let rho = primitives::multilinear::eq_table(&candidate.sample_vec(log));
+            for (i, (row, w)) in dense.iter_mut().zip(weights).enumerate() {
+                row.x *= w;
+                row.z *= w;
+                assert_eq!(tape.rows.weighted(i, w), *row);
+            }
+            let expected = gkr::prove_layer::<1>(&mut serial, &mut dense);
+            let point = compact_top_layer(&mut candidate, &mut scratch, &tape.rows, &rho);
+            assert_eq!(point, expected);
+            assert_eq!(scratch, dense);
+            assert_eq!(candidate.into_proof(), serial.into_proof());
+        }
+        let b = Builder::new(Mode::Witness);
+        b.word(7).equal(b.num(8));
+        assert!(b.take().is_err());
+        Ok(())
     }
 
     #[test]

@@ -30,6 +30,7 @@ zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 crosslink-metal = { path = "metal" }
+crosslink-sme = { path = "sme" }
 
 [patch."https://github.com/leanEthereum/leanVM.git"]
 lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
@@ -43,6 +44,7 @@ pcs = { path = "upstream/crates/prover/pcs" }
 dispatch = { path = "upstream/crates/dispatch" }
 
 [dev-dependencies]
+crosslink-sme = { path = "sme" }
 pq-blincs = { path = "../blincs", features = ["fixtures"] }
 
 # Whole-program optimization is worth 16% of proving time on Apple Silicon,

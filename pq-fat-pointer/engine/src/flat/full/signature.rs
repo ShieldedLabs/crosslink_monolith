@@ -413,13 +413,21 @@ impl<'a> Plan<'a> {
             ..Default::default()
         };
         let (group, _, _, mut template) = row(Mode::Verify, shape, key, &inputs[0], &factors, 0)?;
-        if cfg!(all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            target_feature = "gfni"
-        )) && b.values()
-            && group.rows >= 128
-        {
+        // BitFold uses GFNI byte matrices on Intel and NEON nibble
+        // shuffles on ARM64. Keep the ordinary path on other targets.
+        const SIMD_FOLD: bool = cfg!(any(
+            all(
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "gfni"
+            ),
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            )
+        ));
+        if SIMD_FOLD && b.values() && group.rows >= 128 {
             template.binary = template.binary_products(group.words, &inputs);
         }
         Ok(Self {

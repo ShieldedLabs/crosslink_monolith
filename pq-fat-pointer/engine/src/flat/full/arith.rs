@@ -123,9 +123,93 @@ pub(super) struct Tape {
     factors: Vec<F>,
     pub gates: Vec<[Id; 3]>,
     dots: Vec<std::ops::Range<usize>>,
-    pub rows: Vec<Triple>,
+    pub rows: TopRows,
     pub products: rows::Products,
     pub binary: Vec<bool>,
+}
+
+// Prover-only values for top-level gates. Gate identities and order stay
+// on Tape::gates. The tag and buffer index follow only public wiring.
+#[derive(Clone, Copy)]
+enum TopGate {
+    Equality,
+    Bit(bool),
+    Base(u32),
+    Wide(u32),
+}
+
+#[derive(Default)]
+pub(super) struct TopRows {
+    tags: Vec<TopGate>,
+    base: Vec<[F64; 3]>,
+    wide: Vec<Triple>,
+}
+
+impl TopRows {
+    fn record(&mut self, args: [Id; 3], values: [F; 3], checked: bool) {
+        let tag = if checked && args[0] == CONST && args[1] == CONST {
+            // A failed 0 * 0 = z check prevents Builder::take from returning.
+            TopGate::Equality
+        } else if args.iter().all(|id| !id.wide()) {
+            let i = self.base.len().try_into().unwrap();
+            self.base.push(values.map(|v| F64(v.c0)));
+            TopGate::Base(i)
+        } else {
+            let i = self.wide.len().try_into().unwrap();
+            let [x, y, z] = values;
+            self.wide.push(Triple { x, y, z });
+            TopGate::Wide(i)
+        };
+        self.tags.push(tag);
+    }
+
+    pub fn len(&self) -> usize {
+        self.tags.len()
+    }
+
+    pub fn only_equalities(&self) -> bool {
+        self.tags.iter().all(|g| matches!(g, TopGate::Equality))
+    }
+
+    // The selector multiplies x and z, leaving y unchanged. An assigned
+    // bit selects either zero or the selector without a data-dependent index.
+    pub fn weighted(&self, i: usize, w: F) -> Triple {
+        match self.tags.get(i).copied() {
+            None | Some(TopGate::Equality) => Triple::default(),
+            Some(TopGate::Bit(bit)) => {
+                let mask = (bit as u64).wrapping_neg();
+                let x = F::new(w.c0 & mask, w.c1 & mask, w.c2 & mask);
+                Triple {
+                    x,
+                    y: F::new(bit as u64, 0, 0),
+                    z: x,
+                }
+            }
+            Some(TopGate::Base(i)) => {
+                let [a, b, c] = self.base[i as usize];
+                Triple {
+                    x: w.mul_base(a),
+                    y: F::from(b),
+                    z: w.mul_base(c),
+                }
+            }
+            Some(TopGate::Wide(i)) => {
+                let Triple { x, y, z } = self.wide[i as usize];
+                let [x, z] = primitives::field::mul2([x, z], [w; 2]);
+                Triple { x, y, z }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dense(wide: Vec<Triple>) -> Self {
+        let tags = (0..wide.len()).map(|i| TopGate::Wide(i as u32)).collect();
+        Self {
+            tags,
+            base: Vec::new(),
+            wide,
+        }
+    }
 }
 
 // Multiplication by the extension generator in the same basis as
@@ -642,13 +726,18 @@ impl Builder {
         self.alloc(v, true)
     }
     pub fn bit(&self, bit: bool) -> W<'_> {
-        if self.mode == Mode::Row {
+        if matches!(self.mode, Mode::Row | Mode::Witness) {
             // One committed word and one diagonal gate, with the same bit
             // in all three slots. Record them in one borrow of the state.
             let mut s = self.state.borrow_mut();
             let id = Id::new(AUX, s.data.size.words, false);
             s.data.words.push(F64(bit as u64));
-            s.tape.products.bits.push(bit as u8);
+            if self.mode == Mode::Row {
+                s.tape.products.bits.push(bit as u8);
+            } else {
+                s.tape.gates.push([id; 3]);
+                s.tape.rows.tags.push(TopGate::Bit(bit));
+            }
             s.data.size.words += 1;
             s.data.size.gates += 1;
             return self.wire(id, F::new(bit as u64, 0, 0));
@@ -731,6 +820,9 @@ impl Builder {
         if self.recording() {
             let args = [a, b, c].map(|w| s.tape.id(w));
             s.tape.gates.push(args);
+            if self.mode == Mode::Witness {
+                s.tape.rows.record(args, [a.v, b.v, c.v], check);
+            }
         }
         if self.mode == Mode::Row {
             if Id::is_bit([a.id, b.id, c.id]) {
@@ -741,12 +833,6 @@ impl Builder {
             } else {
                 s.tape.products.ext.push([a.v, b.v]);
             }
-        } else if self.mode == Mode::Witness {
-            s.tape.rows.push(Triple {
-                x: a.v,
-                y: b.v,
-                z: c.v,
-            });
         }
     }
     /// One real compression. Four low output words alias the packed row.

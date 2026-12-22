@@ -345,7 +345,7 @@ fn planes_from(
     let folds = columns::prepare(weights, rows.len());
     #[cfg(target_arch = "aarch64")]
     let sme = sme::prepare(weights, rows.len());
-    rows.into_par_iter()
+    let result: Vec<PlaneSums> = rows.into_par_iter()
         .enumerate()
         .map_init(
             || {
@@ -390,7 +390,21 @@ fn planes_from(
                 plane_sums(bits, mask, pairs, weights)
             },
         )
-        .collect()
+        .collect();
+    // Only report a completed pass. A successful feature probe alone
+    // does not establish that the matrix kernel handled any planes.
+    #[cfg(target_arch = "aarch64")]
+    if std::env::var_os("CROSSLINK_SME_TRACE").is_some() {
+        let backend = if sme.is_some() && !result.is_empty() {
+            "sme"
+        } else if folds.is_some() {
+            "columns"
+        } else {
+            "scalar"
+        };
+        eprintln!("blake3 planes: backend={backend} planes={}", result.len());
+    }
+    result
 }
 
 /// The active calls of plane `index`, as a lane mask.

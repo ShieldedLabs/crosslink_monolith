@@ -157,6 +157,7 @@ dependencies = [
  "crosslink-lean",
  "crosslink-metal",
  "crosslink-proof-hash",
+ "crosslink-sme",
  "fiat_shamir_prover",
  "isa",
  "lean_vm_core",

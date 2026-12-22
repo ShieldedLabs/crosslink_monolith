@@ -43,6 +43,14 @@ the weight bit's totals, is a bit of a sum.
   (`lanes::calls_to_gates`), so neither the bit-sliced circuit nor the 186
   input transposes of a plane run on this path.
 
+## Full recursive parent
+
+The experimental two-child relay can use SME2 in two places. The existing BLAKE3 reduction handles 472 planes for the two full children. The [signer reduction](src/flat/full/rows/diagonal.rs) treats each row as 3,793 bits that select 192-bit field weights. It packs 32 gates per group, transposes the weights once per child and feeds 256 signer rows plus four extra rows to each matrix call. Empty positions and the last gate group are zero padded. Correcting the XNOR counts before taking parity yields the same XOR sums as the CPU path. Each full child needs four matrix calls. The new dispatch is limited to Apple ARM64 with the required hardware features and a 64-byte streaming vector length.
+
+Run a [full parent](../verification/recursion/full/README.md#reproduce) once with `CROSSLINK_SME_TRACE=1`. A completed accelerated run shows `blake3 planes: backend=sme` and two `signer diagonal: backend=sme` lines. Repeat in a fresh process with `CROSSLINK_NO_SME=1`. The independent NEON fold for packed products remains enabled on both runs. Check both digests against [the same vector](../verification/recursion/full/parents.sha256). The [measurements](../measurements/2026-12-22-full-pair/README.md) distinguish the full parent from a standalone signature proof.
+
+The scalar XNOR emulator and the tests on Apple hardware check agreement on selected inputs. The existing matrix arithmetic lemmas do not certify this caller’s data layout, the assembly or hardware execution.
+
 ## Measurements
 
 Apple M4 Max, 1,024 signatures, height 10. The machine sustains about 8.2

@@ -256,7 +256,23 @@ mod binary {
 
     const POS: [usize; 4] = [0, 8, 20, 38];
     const TERMS: [usize; 4] = [1, 3, 9, 27];
-    type Planes = [[u8; 64]; 16];
+    // On NEON each input byte costs two table shuffles, one per nibble.
+    // Put the pair of signer i in the low nibble, i + 8 in the high
+    // nibble, so both tables do useful work. Keep GFNI's existing layout.
+    const COLUMNS: usize = if cfg!(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )) {
+        8
+    } else {
+        16
+    };
+    type Planes = [[u8; 64]; COLUMNS];
+
+    fn offset(i: usize) -> usize {
+        8 * (i % COLUMNS) + 4 * (i / COLUMNS)
+    }
     struct Tile {
         coeff: [F; 65],
         planes: Vec<Planes>,
@@ -266,11 +282,10 @@ mod binary {
         pub weights: Vec<F>,
     }
 
-    // One byte holds the two operands in bits zero and one. The two
-    // low limbs of this linear map collect the corresponding 64 XORs.
+    // The two low limbs of this linear map collect the 64 XORs.
     // The low bits of the last limb carry the 65th pair.
     fn projection() -> BitFold {
-        let mut map = [F::ZERO; 128];
+        let mut map = [F::ZERO; 8 * COLUMNS];
         let mut coordinate = 0;
         for (depth, terms) in TERMS.into_iter().enumerate() {
             let half = 8 >> depth;
@@ -286,10 +301,11 @@ mod binary {
                         };
                         code /= 3;
                     }
-                    for (k, row) in map.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                    for k in 0..16 {
                         if mask >> k & 1 == 0 {
                             continue;
                         }
+                        let row = &mut map[offset(k)..];
                         if coordinate < 64 {
                             row[0].c0 |= 1 << coordinate;
                             row[1].c1 |= 1 << coordinate;
@@ -367,10 +383,19 @@ mod binary {
                         break;
                     }
                     let count = (weights.len() - start).min(64);
-                    let mut plane = [[0; 64]; 16];
-                    for (dst, src) in plane.iter_mut().zip(rows) {
-                        if !src.is_empty() {
-                            dst[..count].copy_from_slice(&src[start..][..count]);
+                    let mut plane = [[0; 64]; COLUMNS];
+                    for (i, src) in rows.iter().enumerate() {
+                        if src.is_empty() {
+                            continue;
+                        }
+                        let dst = &mut plane[i % COLUMNS][..count];
+                        let pairs = &src[start..][..count];
+                        if i < COLUMNS {
+                            dst.copy_from_slice(pairs);
+                        } else {
+                            for (byte, &pair) in dst.iter_mut().zip(pairs) {
+                                *byte |= pair << 4;
+                            }
                         }
                     }
                     let mut image = [F::ZERO; 64];
@@ -446,9 +471,9 @@ mod binary {
             assert_eq!(prev.len(), 4);
             let eq = eq_table_serial(prev);
             std::array::from_fn(|side| {
-                let mut w = [F::ZERO; 128];
+                let mut w = [F::ZERO; 8 * COLUMNS];
                 for (i, &v) in eq.iter().enumerate() {
-                    w[8 * i + side] = v;
+                    w[offset(i) + side] = v;
                 }
                 BitFold::new(&w)
             })
@@ -486,6 +511,45 @@ mod binary {
             sum.reduce()
         }
     }
+}
+
+#[cfg(any(all(target_arch = "aarch64", target_os = "macos"), test))]
+mod diagonal;
+
+fn diagonal_cpu(rows: &[Products], weights: &[F]) -> Vec<F> {
+    rows.par_iter()
+        .map(|row| {
+            row.bits
+                .iter()
+                .zip(weights)
+                .fold(F::ZERO, |s, (&v, &w)| if v == 1 { s + w } else { s })
+        })
+        .collect()
+}
+
+fn diagonal_sums(rows: &[Products], weights: &[F]) -> Vec<F> {
+    let trace = std::env::var_os("CROSSLINK_SME_TRACE").is_some();
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if rows.len() >= 256 && weights.len() >= 512 && crosslink_sme::available() {
+        let sums = diagonal::sums(rows, weights, crosslink_sme::plane_counts);
+        if trace {
+            eprintln!(
+                "signer diagonal: backend=sme rows={} gates={} planes={}",
+                rows.len(),
+                weights.len(),
+                rows.len().div_ceil(diagonal::LANES)
+            );
+        }
+        return sums;
+    }
+    if trace {
+        eprintln!(
+            "signer diagonal: backend=cpu rows={} gates={}",
+            rows.len(),
+            weights.len()
+        );
+    }
+    diagonal_cpu(rows, weights)
 }
 
 // U_i is the rho-weighted sum of the residuals in row i. Initially each
@@ -531,20 +595,23 @@ fn prove_rows(
             }
         }
     }
-    let mut diag: Vec<F> = rows
-        .par_iter()
-        .map(|row| {
-            assert_eq!(row.bits.len(), bit_weights.len());
-            assert_eq!(row.ext.len(), wide.len());
-            assert_eq!(row.base.len(), ordinary.len() - wide.len());
-            assert_eq!(row.pairs.len(), packed.len());
-            row.bits
-                .iter()
-                .zip(bit_weights)
-                .fold(F::ZERO, |s, (&v, &w)| if v == 1 { s + w } else { s })
-        })
-        .collect();
+    for row in &rows {
+        assert_eq!(row.bits.len(), bit_weights.len());
+        assert_eq!(row.ext.len(), wide.len());
+        assert_eq!(row.base.len(), ordinary.len() - wide.len());
+        assert_eq!(row.pairs.len(), packed.len());
+    }
+    let mut diag = diagonal_sums(&rows, bit_weights);
     let mut early = binary::Fold::prepare(&rows, n, packed);
+    #[cfg(target_arch = "aarch64")]
+    if std::env::var_os("CROSSLINK_SME_TRACE").is_some() {
+        let backend = if early.is_some() { "neon" } else { "ordinary" };
+        eprintln!(
+            "signer fold: backend={backend} rows={} pairs={}",
+            rows.len(),
+            rows[0].pairs.len()
+        );
+    }
     diag.resize(n, F::ZERO);
     rows.resize_with(n, Products::default);
     let mut residuals = vec![F::ZERO; n];
