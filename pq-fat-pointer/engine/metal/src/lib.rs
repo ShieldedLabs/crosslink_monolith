@@ -50,6 +50,9 @@ pub mod sumcheck;
 pub mod ntt;
 
 #[cfg(target_os = "macos")]
+mod checked;
+
+#[cfg(target_os = "macos")]
 mod gpu {
     use super::{Hash, Leaf, TOP_NODES};
     use metal::*;
@@ -179,12 +182,9 @@ mod gpu {
         pub(crate) fn register(&self, ptr: *const u8, bytes: usize) {
             // The pointer and length are page aligned, and the caller keeps
             // the memory alive and unmoved until it releases the buffer.
-            let buffer = self.device.new_buffer_with_bytes_no_copy(
-                ptr.cast(),
-                bytes as u64,
-                MTLResourceOptions::StorageModeShared,
-                None,
-            );
+            let Some(buffer) = (unsafe { crate::checked::register(&self.device, ptr.cast(), bytes as u64) }) else {
+                return; // locate will decline the GPU path
+            };
             self.registered
                 .lock()
                 .unwrap()
@@ -222,22 +222,22 @@ mod gpu {
             blocks: usize,
             start: bool,
             count: usize,
-        ) -> CommandBuffer {
+        ) -> Option<CommandBuffer> {
             let params = Params {
                 blocks: blocks as u32,
                 start: u32::from(start),
                 count: count as u32,
             };
-            let cv_buffer = self.device.new_buffer_with_data(
+            let cv_buffer = unsafe { crate::checked::copy(&self.device,
                 cv.as_ptr().cast(),
                 32,
                 MTLResourceOptions::StorageModeShared,
-            );
-            let params_buffer = self.device.new_buffer_with_data(
+            ) }?;
+            let params_buffer = unsafe { crate::checked::copy(&self.device,
                 (&params as *const Params).cast(),
                 size_of::<Params>() as u64,
                 MTLResourceOptions::StorageModeShared,
-            );
+            ) }?;
             let command = self.queue.new_command_buffer();
             let encoder = command.new_compute_command_encoder();
             encoder.set_compute_pipeline_state(&self.chain);
@@ -252,7 +252,7 @@ mod gpu {
             );
             encoder.end_encoding();
             command.commit();
-            command.to_owned()
+            Some(command.to_owned())
         }
     }
 
@@ -263,8 +263,9 @@ mod gpu {
         count: usize,
         /// Level 0 digests, then scratch for the parents.
         buffers: [Buffer; 2],
-        /// The last dispatch, which completes after every earlier one.
-        last: Option<CommandBuffer>,
+        /// A later success cannot certify an earlier command.
+        pending: Vec<CommandBuffer>,
+        failed: bool,
         /// Blocks dispatched from unregistered memory, through a copy.
         copied: usize,
     }
@@ -273,22 +274,34 @@ mod gpu {
     unsafe impl Send for Tree {}
     unsafe impl Sync for Tree {}
 
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            self.drain();
+        }
+    }
+
     impl Tree {
-        pub(super) fn new(ctx: &'static Context, leaf: Leaf, count: usize) -> Self {
+        fn drain(&mut self) {
+            // Always wait for every reader of registered CPU memory.
+            for command in self.pending.drain(..) {
+                self.failed |= crate::checked::completed(&command).is_none();
+            }
+        }
+
+        pub(super) fn new(ctx: &'static Context, leaf: Leaf, count: usize) -> Option<Self> {
             let buffers = [
-                ctx.device
-                    .new_buffer((count * 32) as u64, MTLResourceOptions::StorageModeShared),
-                ctx.device
-                    .new_buffer((count * 16).max(32) as u64, MTLResourceOptions::StorageModeShared),
+                crate::checked::allocate(&ctx.device, (count * 32) as u64, MTLResourceOptions::StorageModeShared)?,
+                crate::checked::allocate(&ctx.device, (count * 16).max(32) as u64, MTLResourceOptions::StorageModeShared)?,
             ];
-            Self {
+            Some(Self {
                 ctx,
                 leaf,
                 count,
                 buffers,
-                last: None,
+                pending: Vec::new(),
+                failed: false,
                 copied: 0,
-            }
+            })
         }
 
         /// Hash the leaves `first..` of the rows in `data`, asynchronously, if
@@ -314,11 +327,14 @@ mod gpu {
             assert_eq!(data.len(), n * self.leaf.bytes, "whole leaves");
             assert!(first + n <= self.count, "inside the tree");
             self.copied += 1;
-            let copy = self.ctx.device.new_buffer_with_data(
+            let Some(copy) = (unsafe { crate::checked::copy(&self.ctx.device,
                 data.as_ptr().cast(),
                 data.len() as u64,
                 MTLResourceOptions::StorageModeShared,
-            );
+            ) }) else {
+                self.failed = true;
+                return;
+            };
             self.dispatch_leaves(&copy, 0, first, n);
         }
 
@@ -333,17 +349,21 @@ mod gpu {
                 self.leaf.start,
                 n,
             );
-            self.last = Some(command);
+            match command {
+                Some(c) => self.pending.push(c),
+                None => self.failed = true,
+            }
         }
 
         /// Wait for every leaf, then climb with `node_cv` while a level has
         /// more than [`TOP_NODES`] nodes. Returns levels `keep_from` and up,
         /// concatenated, leaves first.
-        pub fn levels(mut self, node_cv: [u32; 8], keep_from: usize) -> Vec<Hash> {
+        pub fn levels(mut self, node_cv: [u32; 8], keep_from: usize) -> Option<Vec<Hash>> {
             let trace = trace();
             let t0 = std::time::Instant::now();
-            if let Some(last) = self.last.take() {
-                last.wait_until_completed();
+            self.drain();
+            if self.failed {
+                return None;
             }
             if trace {
                 eprintln!(
@@ -369,9 +389,9 @@ mod gpu {
                 if nodes <= TOP_NODES {
                     break;
                 }
-                self.ctx
-                    .dispatch(&self.buffers[0], 0, &self.buffers[1], 0, node_cv, 1, true, nodes / 2)
-                    .wait_until_completed();
+                let command = self.ctx
+                    .dispatch(&self.buffers[0], 0, &self.buffers[1], 0, node_cv, 1, true, nodes / 2)?;
+                crate::checked::completed(&command)?;
                 self.buffers.swap(0, 1);
                 nodes /= 2;
                 level += 1;
@@ -382,7 +402,7 @@ mod gpu {
                     t1.elapsed().as_secs_f64() * 1e3
                 );
             }
-            out
+            Some(out)
         }
     }
 }
@@ -473,7 +493,7 @@ pub fn tree(leaf: Leaf, count: usize) -> Option<Tree> {
         "whole blocks, at most eight"
     );
     assert!(count.is_power_of_two(), "a tree has a power of two leaves");
-    Some(Tree::new(gpu::context()?, leaf, count))
+    Tree::new(gpu::context()?, leaf, count)
 }
 
 /// Without Metal there is no tree; callers test [`available`] first.
@@ -488,7 +508,7 @@ impl Tree {
     pub fn leaves_copied(&mut self, _first: usize, _data: &[u8]) {
         unreachable!("no GPU tree without Metal")
     }
-    pub fn levels(self, _node_cv: [u32; 8], _keep_from: usize) -> Vec<Hash> {
+    pub fn levels(self, _node_cv: [u32; 8], _keep_from: usize) -> Option<Vec<Hash>> {
         unreachable!("no GPU tree without Metal")
     }
 }
@@ -559,7 +579,7 @@ mod tests {
                     tree.leaves_copied(b * block, rows);
                 }
             }
-            let got = tree.levels(node_cv, 0);
+            let got = tree.levels(node_cv, 0).expect("GPU tree completed");
             let mut level: Vec<Hash> = data
                 .chunks_exact(bytes)
                 .map(|row| match bytes {
@@ -583,7 +603,7 @@ mod tests {
             if !whole.leaves(0, &data[..]) {
                 whole.leaves_copied(0, &data[..]);
             }
-            let partial = whole.levels(node_cv, 2);
+            let partial = whole.levels(node_cv, 2).expect("GPU tree completed");
             assert_eq!(&partial[..], &expected[count + count / 2..]);
             release(ptr);
             unsafe { std::alloc::dealloc(ptr, layout) };

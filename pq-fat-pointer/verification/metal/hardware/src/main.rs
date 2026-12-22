@@ -228,7 +228,7 @@ mod run {
                 rep.note("chain: copied leaf batches");
             }
         }
-        let mut got = tree.levels(node_cv, keep_from);
+        let mut got = tree.levels(node_cv, keep_from).expect("GPU levels");
         let mut level: Vec<[u8; 32]> = copied.chunks_exact(bytes).map(|row| refs::chain(&cv, row, start)).collect();
         // The published BLAKE3 as a second reference wherever the inputs are a keyed hash.
         for i in [0, count / 2, count - 1] {
@@ -787,7 +787,7 @@ mod run {
                     return Err("registered rows were not located".into());
                 }
             }
-            let got = tree.levels(node_cv, 0);
+            let got = tree.levels(node_cv, 0).expect("GPU levels");
             let mut level = par_planes(count, |i| refs::chain(&cv, &rows[i * bytes..(i + 1) * bytes], true));
             let mut want = level.clone();
             while level.len() > crosslink_metal::TOP_NODES {

@@ -330,6 +330,18 @@ fn planes(
     planes_from(read, 0, active, zero_pad, weights, rows)
 }
 
+// Only whole, zero-padded planes are handed to the GPU. Treat every pair
+// as damaged even if the driver failed before the final reduction.
+fn recover_prefix(
+    read: impl Fn(usize, usize) -> u64 + Sync,
+    active: usize,
+    weights: &[F],
+    storage: &mut [Pair],
+) -> Vec<PlaneSums> {
+    let rows = storage.chunks_exact_mut(CARRY_BITS).map(Some).collect();
+    planes_from(read, 0, active, true, weights, rows)
+}
+
 /// Where a plane's gate pairs go: a kept row, or a worker's scratch that the
 /// next plane overwrites when the pairs are recomputed later instead.
 type PairRows<'a> = Vec<Option<&'a mut [Pair]>>;
@@ -1381,7 +1393,12 @@ pub(super) fn prove_inner(
                 all.extend(cpu_columns);
                 all
             }
-            Some(None) => panic!("the GPU accepted the trace but returned no sums"),
+            Some(None) => {
+                // The GPU has stopped. Rebuild both pairs and sums for its prefix.
+                let mut all = recover_prefix(&read, active, weights, gpu_storage);
+                all.extend(cpu_columns);
+                all
+            }
             None => cpu_columns,
         };
         let mut rows: Vec<&mut [Pair]> = gpu_storage.chunks_exact_mut(CARRY_BITS).collect();
@@ -1482,6 +1499,34 @@ pub(super) fn prove_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_gpu_prefix_rebuilds_every_pair_and_sum() {
+        let active = 3 * 64 + 13;
+        let trace: Vec<_> = (0..active).map(|i| {
+            let mut call = [0u32; 36];
+            call[0] = i as u32;
+            call[24..28].copy_from_slice(&[7, 0, 64, 27]);
+            let hash = crate::circuit::compress(call[..28].try_into().unwrap());
+            call[28..].copy_from_slice(&hash);
+            crate::circuit::try_witness(&call).unwrap()
+        }).collect();
+        let read = |i: usize, j: usize| trace[i][j];
+        let weights: Vec<_> = (1..=CARRY_BITS as u64).map(|i| F::new(i, i * i, 7 * i)).collect();
+        let mut clean = vec![[0; 2]; 3 * CARRY_BITS];
+        let mut rows: Vec<_> = clean.chunks_exact_mut(CARRY_BITS).collect();
+        let expected = planes(read, active, true, &weights, &mut rows);
+        let mut damaged = vec![[u64::MAX; 2]; 4 * CARRY_BITS];
+        let (prefix, suffix) = damaged.split_at_mut(clean.len());
+        let got = recover_prefix(read, active, &weights, prefix);
+        assert_eq!(prefix, clean.as_slice());
+        assert!(suffix.iter().all(|p| *p == [u64::MAX; 2]));
+        assert_eq!(got.len(), expected.len());
+        for (a, b) in got.iter().zip(expected) {
+            assert_eq!(a.first, b.first);
+            assert_eq!(a.products, b.products);
+        }
+    }
 
     #[test]
     fn packed_planes_fit_dense_rows_for_all_block_traces() {
