@@ -206,6 +206,35 @@ function openList(rows) {
       <span class="q-status">${progress.notes[id] && chip("agreed","Design agreed")}${state(p)}<span>Human audit · ${states[p.human]}</span></span>
     </a>`)}</div>`;
 }
+function enableEvidenceFilter() {
+  const form = root.querySelector("#check-filter");
+  const cards = [...root.querySelectorAll(".evidence-levels article")];
+  const search = form.elements.namedItem("q");
+  const scope = form.elements.namedItem("scope");
+  const display = root.querySelector("#check-total");
+  const terms = cards.map(card => card.innerText.toLowerCase());
+  function filter() {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let count = 0;
+    cards.forEach((card,i) => {
+      const match = (!scope.value || card.dataset.scope === scope.value)
+        && words.every(token => terms[i].includes(token));
+      card.hidden = !match;
+      if (match) count++;
+    });
+    display.textContent = count ? count+" of "+cards.length+" evidence entries"
+      : "No matching evidence. Try a shorter search or clear the filters.";
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); filter(); });
+  form.addEventListener("input", filter);
+  form.addEventListener("change", filter);
+  form.querySelector("button").addEventListener("click", () => {
+    form.reset();
+    filter();
+    search.focus();
+  });
+  filter();
+}
 function currentStatus() {
   const {updates,metal,modules,declarations,anchors,cases,accepted} = progress.current;
   const ref = progress.revision;
@@ -219,7 +248,7 @@ function currentStatus() {
     ["Rust correspondence", "Reading from both ends", "Lean checks how the translated reader takes bytes from either end of a proof. Given a complete sequence of reads within its front budget, the reader returns the intended slices. The proof leaves the choice of reads and the checks on their contents open.", "compact/v5/declarations.txt#"+anchors.cursor, "Inspect the framing proof"],
     ["Rust correspondence", "Scalar and nonce bytes", "The translated reader takes three little-endian words. If the proof ends early, it consumes only complete words. Lean proves the value, the remaining bytes and the 64-bit nonce limit. The grinding hash and the Rust transcript state still need separate proofs.", "compact/v5/declarations.txt#"+anchors.scalar, "Inspect the scalar proof"],
     ["Rust correspondence", "Commitment and path bytes", "The translated reader needs 32 bytes for each root and sibling. Lean proves the byte order, padding of the two root halves, unread suffix and rejection of shorter inputs. Authenticating a path is a separate obligation.", "compact/v5/declarations.txt#"+anchors.root, "Inspect the digest proof"],
-    ["Rust correspondence", "Opening the first commitment", "For 1 to 1,024 signers, the translated controller reads the root, draws the prescribed challenges and reads the evaluation. Used with the Lean transcript model, it preserves the entire reference replay or rejection. The next result extends this agreement to every opening.", "compact/v5/declarations.txt#"+anchors.opening, "Inspect the opening proof"],
+    ["Rust correspondence", "Opening the first commitment", "For 1 to 1,024 signers, the translated controller reads the root, draws the prescribed challenges and reads the evaluation. Used with the Lean transcript model, it preserves the entire reference replay or rejection. This theorem covers the first opening.", "compact/v5/declarations.txt#"+anchors.opening, "Inspect the opening proof"],
     ["Rust correspondence", "Every scheduled opening", "For every supported signer count, the Lean schedule can use the translated Rust opening controller at every commitment. It preserves the same events or rejection and the same overall decision. The remaining native instructions still need correspondence proofs.", "compact/v5/declarations.txt#"+anchors.schedule, "Inspect schedule agreement"],
     ["Lean model", "Transcript buffer and hash outputs", "The model checks the three-block buffer, tags, zero padding and rollover. Portable Rust hash operations translated into Lean give the same challenge and chain bytes. The optimized BLAKE3 callback still needs a proof.", "compact/v5/declarations.txt#"+anchors.sponge, "Inspect the transcript proof"],
     ["Rust correspondence", "The 192-byte Rust buffer", "Starting with two digests and any proof suffix, the translated reader uses the actual Rust buffer operations and a portable hash. The first opening returns the same events and remaining bytes as Lean, including on short reads. Later openings require a matching incoming state.", "compact/v5/declarations.txt#"+anchors.buffer, "Inspect the first opening"],
@@ -227,11 +256,21 @@ function currentStatus() {
     ["Rust correspondence", "From the first byte to the last opening", "The translated buffer operations run throughout the Lean schedule. For every input, this driver returns the same decision as the independent reference. Lean supplies the hash callback and algebra. Proving that native Rust takes the same steps is still open.", "compact/v5/declarations.txt#"+anchors.physical, "Read the agreement theorem"],
     ["Rust correspondence", "Signer count and proof dimensions", "The extracted Rust calculation rejects counts outside 1 through 1,024. For each supported count, Lean checks all six dimensions used to read the proof. The bit decoder also preserves repeated queries and indices crossing a word boundary.", "compact/v5/declarations.txt#"+anchors.geometry, "Read the dimension theorem"],
     ["Rust correspondence", "What each round reads", "The translated Rust code orders the opening challenges, scalar reads and checks in one WHIR phase. Composed with the translated prefix and round arithmetic, the driver agrees with the reference for every input. Lean supplies the count table, outer loops, selected callbacks and equations.", "compact/v5/declarations.txt#"+anchors.controls, "Inspect the composed reader"],
+    ["Rust correspondence", "Two passes over the same proof", "The translated reader selects the WHIR query counts, runs the outer loop and keeps the submitted proof suffix for the second pass. With Lean callbacks and equations, the complete driver agrees with the independent verifier for every request.", "compact/v5/declarations.txt#"+anchors.twoPass, "Inspect the combined driver"],
+    ["Rust correspondence", "Which signatures enter the equations?", "For each selected roster seat, the translated reader recovers the key and hint in order. Lean proves that the resulting links to the 561 hash calls per signature give the same equation check for every event sequence.", "compact/v5/declarations.txt#"+anchors.pathLink, "Check signer order"],
+    ["Rust correspondence", "Checking the 17-bit nonce", "The projected Rust method checks the nonce, updates the transcript and caches one challenge. Lean proves agreement at a valid cursor with space to log a scalar. Finding a nonce during proving remains an open completeness question.", "compact/v5/declarations.txt#"+anchors.nonceCheck, "Inspect the nonce check"],
+    ["Rust correspondence", "The first opening on native state", "Lean checks the translated controller with the projected Rust methods on every input length. A short digest leaves the state unchanged. A short evaluation consumes only complete words. A complete opening returns the exact root with matching cursor and scalar log. The hash adapter remains a separate review item.", "compact/v5/declarations.txt#"+anchors.initialRead, "Read the opening theorem"],
+    ["Rust correspondence", "A batch that ends early", "For a represented window with enough log space, the translated scalar loop preserves the order of the values it returns and stores. A truncated batch stops at the first error. Its log retains every complete scalar.", "compact/v5/declarations.txt#"+anchors.scalarBatch, "Inspect short reads"],
+    ["Rust correspondence", "Challenge order and reuse", "A zero-length request preserves a cached challenge. A positive batch uses it once before drawing fresh challenges. The translated loop matches Lean and preserves the unread bytes and stored records. Successful allocation is a platform assumption.", "compact/v5/declarations.txt#"+anchors.sampleBatch, "Check the challenge loop"],
+    ["Rust correspondence", "Shared Merkle siblings", "One translated level pairs neighboring nodes, reads missing siblings from the back and preserves left and right order. With a sorted frontier of at most 226 positions and the stated byte budget, reducing those pairs with the Lean hash gives the expected parents. The full native traversal remains open.", "compact/v5/declarations.txt#"+anchors.merkleLevel, "Check the level theorem"],
+    ["Rust correspondence", "What the two passes compare", "The translated equality check compares every scalar, query index, leaf word and sibling in order. The Lean representation retains the full record, including repeated queries. Changing a single stored value changes the comparison.", "compact/v5/declarations.txt#"+anchors.readComparison, "Inspect exact equality"],
+    ["Open proofs", "What remains for the native records", "The result for the actual record type is conditional. The first walk must reject or return precisely the record Lean reconstructs. The equation pass must independently reject or return its expected record on the same proof bytes. The complete native callbacks still need proofs.", "compact/v5/declarations.txt#"+anchors.storedPremises, "Read the two premises"],
     ["Lean model", "Replay each child from its own bytes", "The relay recomputes the seed from the statement, roster and hints and reads the submitted proof suffix. An admitted child passes precisely when one event list fits those bytes and satisfies its equations. The caller supplies no transcript.", "compact/v5/declarations.txt#"+anchors.childReplay, "Read the unique replay theorem"],
     ["Lean model", "Bind both votes in order", "The parent claim is equivalent to two independent child decisions in the same order as the two public statements. Each has its own roster and quorum. The recipient only needs the public inputs and parent proof. Circuit enforcement of this relation remains open.", "compact/v5/declarations.txt#"+anchors.orderedClaim, "Inspect the ordered claim"],
     ["Lean model", "Flat prover memory", "For a full batch, the prover keeps the witness bits and recovers pairs of gate inputs as it needs them. Lean proves the four rounds give the same weighted coefficients and zero padding. The Rust implementation, vector instructions and memory safety still need separate proofs.", "compact/storage/declarations.txt#"+progress.current.storageAnchor, "Inspect the four rounds"],
-    ["Open proofs", "Flat verifier", "Two contracts remain for the native Rust backend. Starting with the signer count, seed and remaining bytes, the transcript reader must return the same events or rejection as Lean. The algebra must reach the same decision on those events. The executable Lean backend satisfies both.", "compact/v5/declarations.txt#"+anchors.contracts, "Inspect the contracts"],
-    ["Tests", "Five verifier paths", "Independent Lean, the translated Rust driver with three Lean backends, and native Rust agree on "+cases+" identical requests. They accepted "+accepted+" and rejected "+(cases-accepted)+". The cases include a complete single-signer proof and mutations of the hints, commitment and opening. A separately checked equality speeds up slice construction in the physical reader tests.", "compact/v5/replay.txt", "Inspect the replay"],
+    ["Open proofs", "Flat verifier", "Two contracts remain for the native Rust backend. Starting with the signer count, seed and remaining bytes, the transcript reader must return the same events or rejection as Lean. The algebra must reach the same decision on those events. Lean discharges both contracts for its reference implementation.", "compact/v5/declarations.txt#"+anchors.contracts, "Inspect the contracts"],
+    ["Tests", "Six verifier paths", "Independent Lean, the translated Rust driver with four Lean backends, and native Rust agree on "+cases+" identical requests. They accepted "+accepted+" and rejected "+(cases-accepted)+". The cases include a complete single-signer proof and mutations of the hints, commitment and opening. A separately checked list constructor is used for the two most expensive diagnostic paths.", "compact/v5/replay.txt", "Inspect the replay"],
+    ["Tests", "Eight complete read logs", "On eight flat proofs, the two native passes and an independent Lean reconstruction agree on every scalar, index, leaf word and sibling. These fixtures include repeated queries, a sparse roster and two full 1,024-signer votes. The logs are private test data.", "compact/v5/cases/storage.sha256", "Check record digests"],
     ["Tests", "Full 2-to-1 prototype", "Three parent vectors cover small, mixed and full votes. Intel and Apple produced identical proof bytes. Separate verification processes accepted the ordered statements and rejected their reversal. These tests exercise the implementation on specific inputs.", "recursion/full/parents.sha256", "Check parent digests"],
     ["Assumptions", "Security bounds remain open", "The target is 160 bits across the system’s lifetime. Both classical and quantum analyses must cover repeated and adaptive use. Honest attribution remains required for every signer. Extraction is optional. Perfect completeness still includes the finite 17-bit nonce search.", "profiles/SUITES.md", "Review the assumptions"],
     ["Trusted platform", "Kernel replay and execution", "For the flat verifier and parent interface, a clean official Lean build checked "+format(declarations)+" declarations in "+modules+" project modules. It excludes Leap’s development cache. The translation tools, compiler, OS, allocation and hardware require separate review. A CPU fallback gives no evidence of Metal execution.", "compact/v5/kernel.sh", "Reproduce the replay"]
@@ -249,8 +288,17 @@ function currentStatus() {
       <a class="alt-button" href="${designPath("recursion/REVIEW.md")}">Review record ↗</a></div>
     <div class="section-heading"><div><p class="overline">Evidence by scope</p><h2>What has been checked?</h2></div>
       <p>Source <a href="${host+"/tree/"+ref+"/pq-fat-pointer"}">${mono(ref.slice(0,12))}</a> · <a href="${designPath("compact/v5/check.sh")}">Reproduce</a></p></div>
+    <form class="filters check-filter" id="check-filter" role="search" aria-label="Verification evidence">
+      <label><span>Search evidence</span>
+        <input name="q" type="search" placeholder="Nonce, quorum, Merkle…" autocomplete="off"></label>
+      <label><span>Scope</span>
+        <select name="scope"><option value="">All evidence</option>
+          ${Array.from(new Set(evidenceRows.map(row=>row[0]))).map(kind=>h`<option value="${kind}">${kind}</option>`)}</select></label>
+      <button type="button">Clear filters</button>
+    </form>
+    <p id="check-total" class="summary" role="status"></p>
     <div class="evidence-levels">${evidenceRows.map(([kind,title,body,file,label])=>h`
-      <article><span>${kind}</span><div><h3>${title}</h3><p>${body}</p></div><a href="${designPath(file)}">${label} ↗</a></article>`)}</div>
+      <article data-scope="${kind}"><span>${kind}</span><div><h3>${title}</h3><p>${body}</p></div><a href="${designPath(file)}">${label}&nbsp;↗</a></article>`)}</div>
     <div class="section-heading"><div><p class="overline">Human review</p><h2>Requirements and audits</h2></div></div>
     <p>Agreeing a requirement defines the goal. All 58 original declaration audits, nine protocol audits and seven recursive technical audits are pending. The <a href="#rules/lean">Lean dependency graph</a> retains the original statements and proof statuses.</p>
     <details class="current-list"><summary>${Object.keys(updates).length} additional requirements agreed</summary>
@@ -1236,6 +1284,7 @@ async function render() {
     title(pageTitle);
     put(root,result);
     if (["questions","declarations","scope","examples"].includes(kind)) enableList(kind);
+    if (kind==="current") enableEvidenceFilter();
     if (kind==="lean") enableImpact(key);
     if (diagram) disconnectGraph=diagram.enable();
   } catch(error) {

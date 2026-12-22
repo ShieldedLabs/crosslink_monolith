@@ -100,6 +100,13 @@ def current(packets: dict) -> dict:
                 "GeometryKernel", "RustLevel", "ReaderLevel", "LevelPlan", "RustIntro",
                 "IntroPlan", "IntroRoute", "RustPhase", "PhasePlan", "PhaseRoute", "PhaseAdapter",
                 "Controller", "CompositeKernel", "RelayTape",
+                "RustOuter", "RustBinding", "NativeSchedule", "RustDecode", "TwoPass", "PathLink",
+                "RustWhirConfig.Funs", "RustWhirTable", "ReaderWhirConfig", "ReplayBinding",
+                "RustNonce.Types", "RustNonce.Funs", "ReaderNonceWindow", "ReaderNonceGrind",
+                "ReaderTranscript", "ReaderDigest", "ReaderBatch", "ReaderSamples", "ReaderBack",
+                "ReadCompare", "ReadBinding", "ReadLayout", "ReadCapture", "ReadLogs",
+                "MerklePull", "MerkleFrontier", "MerkleParents", "MerkleWindow", "MerkleLoop",
+                "FrontReader", "FrontOod",
                 "RosterTree", "RustRoster", "StandardMix",
                 "StandardBlock", "StandardRoster", "StandardParts", "StandardChunk", "StandardTree"}
     if not required <= dict(counts).keys() or len(dict(counts)) != len(counts):
@@ -124,6 +131,15 @@ def current(packets: dict) -> dict:
                          "controls": "Compact.Portable.CompositeKernel.kernel_agreement ",
                          "childReplay": "Compact.Pair.Relay.exact_events ",
                          "orderedClaim": "Compact.Pair.Relay.claim ",
+                         "twoPass": "Compact.Portable.NativeSchedule.kernel_agreement ",
+                         "pathLink": "Compact.Portable.PathLink.check_eq ",
+                         "nonceCheck": "Compact.Portable.ReaderNonce.checked17_window ",
+                         "initialRead": "Compact.Portable.FrontReader.first_exact ",
+                         "scalarBatch": "Compact.Portable.ReaderTranscript.scalars_window ",
+                         "sampleBatch": "Compact.Portable.ReaderTranscript.samples_window ",
+                         "merkleLevel": "Compact.Portable.ReaderMerkle.supported_parents ",
+                         "readComparison": "Compact.Portable.ReadStore.comparison ",
+                         "storedPremises": "Compact.Portable.ReadStore.bound ",
                          "contracts": "structure Compact.Portable.Laws "}.items():
         index, = [n for n, line in enumerate(printed, 1) if line.startswith(prefix)]
         anchors[name] = f"L{index}"

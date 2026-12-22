@@ -103,9 +103,9 @@ const server = http.createServer((req,res) => {
     assert.equal(protocol.length,9);
     assert.equal(Object.keys(rec).length,14);
     await show("#current",".current-status");
-    assert.equal(await page.locator(".evidence-levels article").count(),25);
+    assert.equal(await page.locator(".evidence-levels article").count(),35);
     const levels=page.locator(".evidence-levels");
-    for (const key of ["pair","parent","digest","seed","cursor","scalar","root","opening","schedule","sponge","buffer","nonce","physical","geometry","controls","childReplay","orderedClaim","contracts"]) {
+    for (const key of ["pair","parent","digest","seed","cursor","scalar","root","opening","schedule","sponge","buffer","nonce","physical","geometry","controls","childReplay","orderedClaim","twoPass","pathLink","nonceCheck","initialRead","scalarBatch","sampleBatch","merkleLevel","readComparison","storedPremises","contracts"]) {
       const anchor=progress.current.anchors[key];
       assert.equal(await levels.locator('a[href$="/compact/v5/declarations.txt#'+anchor+'"]').count(),1);
     }
@@ -113,9 +113,27 @@ const server = http.createServer((req,res) => {
     const seed=levels.locator("article").filter({hasText:"Statement hash"});
     assert.match(await seed.innerText(),/rejection above 1 MiB/);
     assert.equal(await seed.locator('a[href$="/compact/v5/declarations.txt#'+progress.current.anchors.seed+'"]').count(),1);
-    const requests=levels.locator('article').filter({hasText:"Five verifier paths"});
+    const requests=levels.locator('article').filter({hasText:"Six verifier paths"});
     assert.ok((await requests.innerText()).includes(progress.current.cases+" identical requests"));
     assert.equal(await requests.locator('a[href$="/compact/v5/replay.txt"]').count(),1);
+    const checkFilter=page.locator("#check-filter");
+    const scopeFilter=checkFilter.locator("select");
+    const checkQuery=checkFilter.locator('input[type="search"]');
+    const visibleEvidence=levels.locator("article:visible");
+    await scopeFilter.selectOption({label:"Tests"});
+    assert.equal(await visibleEvidence.count(),3);
+    await checkQuery.fill("SIBLING   logs");
+    assert.equal(await visibleEvidence.count(),1);
+    assert.equal(await visibleEvidence.locator('a[href$="/compact/v5/cases/storage.sha256"]').count(),1);
+    await checkQuery.fill("unmatched-evidence-name");
+    assert.equal(await visibleEvidence.count(),0);
+    assert.match(await page.locator("#check-total").innerText(),/No matching evidence/);
+    await checkFilter.locator("button").click();
+    assert.equal(await visibleEvidence.count(),35);
+    await scopeFilter.selectOption({label:"Open proofs"});
+    assert.equal(await visibleEvidence.count(),2);
+    await checkFilter.locator("button").click();
+    assert.equal(await checkQuery.inputValue(),"");
     assert.match(await page.locator(".status-callout").innerText(),/Full recursion runs on CPU/);
     assert.equal(await page.locator('.evidence-levels a[href$="/recursion/full/parents.sha256"]').count(),1);
     assert.equal(await page.locator(".current-list:first-of-type article").count(),28);

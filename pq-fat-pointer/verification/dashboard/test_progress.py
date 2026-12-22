@@ -125,6 +125,15 @@ class DesignRecord(unittest.TestCase):
                                  "controls": "CompositeKernel.kernel_agreement",
                                  "childReplay": "Pair.Relay.exact_events",
                                  "orderedClaim": "Pair.Relay.claim",
+                                 "twoPass": "NativeSchedule.kernel_agreement",
+                                 "pathLink": "PathLink.check_eq",
+                                 "nonceCheck": "ReaderNonce.checked17_window",
+                                 "initialRead": "FrontReader.first_exact",
+                                 "scalarBatch": "ReaderTranscript.scalars_window",
+                                 "sampleBatch": "ReaderTranscript.samples_window",
+                                 "merkleLevel": "ReaderMerkle.supported_parents",
+                                 "readComparison": "ReadStore.comparison",
+                                 "storedPremises": "ReadStore.bound",
                                  "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
             line = int(current["anchors"][key].removeprefix("L"))
             self.assertIn(declaration, printed[line - 1])
@@ -135,7 +144,7 @@ class DesignRecord(unittest.TestCase):
         self.assertIn("inside", current["recursion"]["REC-09"]["decision"])
         self.assertEqual(current["fullDeclarations"], 2017)
         self.assertEqual(current["storageAnchor"], "L230")
-        self.assertEqual((current["modules"], current["declarations"]), (108, 6958))
+        self.assertEqual((current["modules"], current["declarations"]), (181, 9921))
         self.assertEqual([len(current["recursion"][code]["models"])
                           for code in ("REC-10", "REC-11", "REC-12")], [3, 7, 2])
         full = (progress.V / "recursion/full/declarations.txt").read_text().splitlines()

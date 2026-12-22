@@ -15,24 +15,26 @@ from .current import current
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "3df7bb1844748d0d787c189b8a45d3c0a9612f7b"
+DECISION_REV = "713c56119841058ec9100a0e610ddbe674841e3b"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
+    "compact/v5/cases/storage.sha256": "18047021cbe3c710ec40ee92efd65f794496be483446645c26da83e793f7b29d",
+    "compact/v5/NONCE.md": "6cb1bf6f0588d1cd842214b0d76d0fa7b13cfcdfab8f928cab1a5f2c7c81ee08",
     "compact/storage/README.md": "febe50a8d8e4952256c5bfa82ab3d24ddc2fcf2baf725623a0693fe459d409d8",
     "compact/storage/declarations.txt": "b5a3d5e6fe96d71906f843366b5472f32098c0f12aacfbb599cc468ea9914856",
-    "recursion/full/replay.txt": "4048fa8485bae1f00df8f79341788ce013d0075a86eeb25e5eb1f16ae918275b",
+    "recursion/full/replay.txt": "3b379386a8def340babf3fd4267b499a2b37665cde35b005801d3aa4c70ec787",
     "recursion/full/declarations.txt": "56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f",
     "recursion/full/REVIEW.md": "714e08b6677378e60e802978f7820c55f40c412c07808e8d8eb6c26429baf140",
     "recursion/full/parents.sha256": "170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a",
     "recursion/declarations.txt": "735dffd582fda33ea3b38c59931a4caa866b6b3e40467059a09e304183446dcb",
     "recursion/REVIEW.md": "a935c9f7d932cd6fa7d5e86b15bede6689988b3f297740fa2ddc6f69adc74adb",
     "compact/v5/cases/mixed.tsv": "093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690",
-    "compact/v5/replay.txt": "2e6cc5d0783d71feec003c8ed7fca251f854e58dea374b18322910b1078d1949",
-    "compact/v5/FULL.md": "233ca413e687f19af732714099eb09e3e88b7a1e72c634df2a5b537aef2cb794",
-    "compact/v5/declarations.txt": "8b5936a911eb2a4632db7ac6828b33ee8c1fd798210f6b8d2d9e31f62cf32e3c",
+    "compact/v5/replay.txt": "e6495f02cb9d75ade4d822007cd5368fa8cfcaaa36a7e50add9fa2d2fe164416",
+    "compact/v5/FULL.md": "0c9ffd9e2594fe2d8e5949a570fc3f74f0c2089a1d32312752ea62bc0126e069",
+    "compact/v5/declarations.txt": "13af38fc52ac2ba3fed1b2fcc6ede9fb2cb9927280b0bfd6c324ca2a2148957c",
     "compact/REVIEW.md": "1da10fa02227cd9cad5a8111b072b605f6ed0e8a78fdac40ae56da4712bfa698",
     "protocol/issued-only/README.md": "51eaf5d584915c189e0fc48ef098ea17e099ae4236f64154a5f8d6c2495a3102",
     "protocol/issued-only/source.sha256": "38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b",
