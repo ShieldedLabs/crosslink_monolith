@@ -38,7 +38,7 @@ SOURCES = {
     "merkle.rs": (
         SRC / "merkle.rs",
         "dbceaf976d885451ff1f3e05330c258249dcd972c47b6e3bc6365ea573f3a5d9",
-        [(3, 3), (20, 27)],
+        [(3, 4), (20, 27)],
     ),
     "compact.rs": (
         ENGINE / "compact/src/lib.rs",
@@ -52,8 +52,8 @@ SOURCES = {
     ),
     "transcript.rs": (
         SRC / "transcript.rs",
-        "037d155ac8befb1e30dba7536fabe8cadeb99492405f4243b05ba83cc20c6809",
-        [(10, 11), (14, 17), (23, 55), (64, 187), (189, 213), (267, 377)],
+        "bfa23cdbacf707c9991e6c39c96083a11166a2d42714de1085978ebc2aef17e7",
+        [(10, 11), (14, 17), (23, 55), (64, 187), (189, 213), (259, 397)],
     ),
 }
 
@@ -61,6 +61,7 @@ SOURCES = {
 # Both extra modules are opaque. Step::output and hash only let rustc typecheck the
 # projected crate. This crate must never be linked or executed.
 INSERT = {
+    "merkle.rs": {6: b"pub fn hash_pair(_: &[u8], _: &[u8]) -> Digest { unreachable!() }"},
     "lib.rs": {9: b"mod compact; mod proof_hash;"},
     "proof_hash.rs": {
         1: b"use crate::compact;",
@@ -68,7 +69,7 @@ INSERT = {
         211: b"    fn output(_: &[u8]) -> ([u8; 32], [u8; 32]) { unreachable!() }",
     },
     "transcript.rs": {
-        9: b"use crate::merkle::MerklePath;",
+        9: b"use crate::merkle::{MerklePath, hash_pair};",
         12: b"use crate::{compact,proof_hash};",
     },
 }
@@ -108,7 +109,7 @@ def translate(work: Path, profile: dict) -> dict:
     require(sorted(inputs) == sorted(f"{name}:" for name in SOURCES),
             f"Unexpected projected dependency list: {inputs}")
     charon = [*flags["charon"], "--start-from", "crate::transcript",
-              "--opaque", "crate::proof_hash", "--opaque", "crate::compact"]
+              "--opaque", "crate::merkle::hash_pair", "--opaque", "crate::proof_hash", "--opaque", "crate::compact"]
     # Keep Read::default and Read::eq. The remaining derives are
     # unrelated to these methods and would pull formatting into this model.
     for trait in ("core::clone::Clone", "core::fmt::Debug", "core::marker::StructuralPartialEq",

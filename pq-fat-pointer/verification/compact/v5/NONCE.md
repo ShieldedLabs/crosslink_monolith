@@ -255,3 +255,13 @@ connects the same predicate to traversal history. Unchecked recording
 allows the same root mismatch as the prior Rust reader. The native loop
 that builds the complete level history and its connections to the BLAKE3
 helpers remain separate proof obligations.
+
+## Native shared-level traversal
+
+[The parent reduction](NativeParents.lean) consumes complete pairs in order
+and preserves their parent indices. Its translated parent hash callback uses
+the independent Lean BLAKE3 model. [The traversal proof](NativeClimb.lean)
+derives the exact level history from the native sibling reads. It includes the
+remaining suffix, preserved transcript state and rejection when a sibling read
+is short. The native hash implementation and the outer Merkle opening still
+need to be linked to this result.

@@ -11,6 +11,7 @@ public import FrontReader
 public import FrontOod
 public import RootHistory
 public import MerkleRebuild
+public import NativeClimb
 public import RelayTape
 public import Blake3Application
 public import FlatPublicView

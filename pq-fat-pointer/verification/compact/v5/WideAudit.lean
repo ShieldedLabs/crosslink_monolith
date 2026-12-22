@@ -1194,3 +1194,9 @@ open Compact Compact.Portable
 #print axioms RootDecision.digest_eq
 #print axioms RootDecision.compare_bytes
 #print axioms RootDecision.checked_history
+
+#eval "Native traversal and exact sibling consumption"
+#check ReaderMerkle.native_parents
+#check ReaderMerkle.native_climb
+#print axioms ReaderMerkle.native_parents
+#print axioms ReaderMerkle.native_climb

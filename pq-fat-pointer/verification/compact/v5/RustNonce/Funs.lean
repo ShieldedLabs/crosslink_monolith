@@ -673,7 +673,7 @@ def transcript.Transcript.merkle_level
   transcript.Transcript.merkle_level_loop self nodes level 0#usize
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_words]: loop 0:
-    Source: 'transcript.rs', lines 270:8-276:9 -/
+    Source: 'transcript.rs', lines 262:8-268:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_words_loop
   (leaf : alloc.vec.Vec field.K) (row : Slice Std.U8) :
@@ -694,7 +694,7 @@ def transcript.Transcript.merkle_words_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_words]:
-    Source: 'transcript.rs', lines 269:4-277:5 -/
+    Source: 'transcript.rs', lines 261:4-269:5 -/
 @[reducible]
 def transcript.Transcript.merkle_words
   (leaf : alloc.vec.Vec field.K) (row : Slice Std.U8) :
@@ -703,7 +703,7 @@ def transcript.Transcript.merkle_words
   transcript.Transcript.merkle_words_loop leaf row
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_leaves]: loop 0:
-    Source: 'transcript.rs', lines 287:8-298:5 -/
+    Source: 'transcript.rs', lines 279:8-290:5 -/
 @[rust_loop]
 def transcript.Transcript.merkle_leaves_loop
   (self : transcript.Transcript) (positions : alloc.vec.Vec Std.U64)
@@ -744,7 +744,7 @@ def transcript.Transcript.merkle_leaves_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_leaves]:
-    Source: 'transcript.rs', lines 279:4-298:5 -/
+    Source: 'transcript.rs', lines 271:4-290:5 -/
 def transcript.Transcript.merkle_leaves
   (self : transcript.Transcript) (positions : alloc.vec.Vec Std.U64)
   (row_words : Std.Usize) (leaf_words : Std.Usize) :
@@ -758,7 +758,7 @@ def transcript.Transcript.merkle_leaves
     leaves 0#usize
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_find]: loop 0:
-    Source: 'transcript.rs', lines 303:8-310:9 -/
+    Source: 'transcript.rs', lines 295:8-302:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_find_loop
   {T : Type _} (nodes : Slice (Std.U64 × T)) (index : Std.U64)
@@ -780,7 +780,7 @@ def transcript.Transcript.merkle_find_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_find]:
-    Source: 'transcript.rs', lines 300:4-313:5 -/
+    Source: 'transcript.rs', lines 292:4-305:5 -/
 def transcript.Transcript.merkle_find
   {T : Type _} (nodes : Slice (Std.U64 × T)) (index : Std.U64) :
   Result T
@@ -792,7 +792,7 @@ def transcript.Transcript.merkle_find
   ok t
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_path]: loop 0:
-    Source: 'transcript.rs', lines 323:8-326:9 -/
+    Source: 'transcript.rs', lines 315:8-318:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_path_loop
   (query : Std.U64) (levels : Slice (alloc.vec.Vec (Std.U64 × hash.Digest)))
@@ -814,7 +814,7 @@ def transcript.Transcript.merkle_path_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_path]:
-    Source: 'transcript.rs', lines 315:4-328:5 -/
+    Source: 'transcript.rs', lines 307:4-320:5 -/
 def transcript.Transcript.merkle_path
   (query : Std.U64) (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K)))
   (levels : Slice (alloc.vec.Vec (Std.U64 × hash.Digest))) :
@@ -829,7 +829,7 @@ def transcript.Transcript.merkle_path
   ok { leaf_index := query, leaf, siblings := siblings1 }
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_paths]: loop 0:
-    Source: 'transcript.rs', lines 339:8-344:9 -/
+    Source: 'transcript.rs', lines 331:8-336:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_paths_loop
   (queries : Slice Std.U64)
@@ -855,7 +855,7 @@ def transcript.Transcript.merkle_paths_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_paths]:
-    Source: 'transcript.rs', lines 330:4-347:5 -/
+    Source: 'transcript.rs', lines 322:4-339:5 -/
 def transcript.Transcript.merkle_paths
   (self : transcript.Transcript) (queries : Slice Std.U64)
   (leaves : Slice (Std.U64 × (alloc.vec.Vec field.K)))
@@ -872,8 +872,93 @@ def transcript.Transcript.merkle_paths
   let v ← alloc.vec.Vec.push self.read.openings paths1
   ok (rows1, { self with read := { self.read with openings := v } })
 
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_parent_nodes]: loop 0:
+    Source: 'transcript.rs', lines 344:8-349:9 -/
+@[rust_loop]
+def transcript.Transcript.merkle_parent_nodes_loop
+  (paired : Slice (Std.U64 × hash.Digest))
+  (parents : alloc.vec.Vec (Std.U64 × hash.Digest)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (Std.U64 × hash.Digest))
+  := do
+  let i1 := Slice.len paired
+  if i < i1
+  then
+    let p ← Slice.index_usize paired i
+    let (left_index, _) := p
+    let (_, left) := p
+    let i2 ← i + 1#usize
+    let p1 ← Slice.index_usize paired i2
+    let (_, right) := p1
+    let i3 ← left_index >>> 1#i32
+    let s ← lift (Array.to_slice left)
+    let s1 ← lift (Array.to_slice right)
+    let d ← merkle.hash_pair s s1
+    let parents1 ← alloc.vec.Vec.push parents (i3, d)
+    let i4 ← i + 2#usize
+    transcript.Transcript.merkle_parent_nodes_loop paired parents1 i4
+  else ok parents
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_parent_nodes]:
+    Source: 'transcript.rs', lines 341:4-351:5 -/
+def transcript.Transcript.merkle_parent_nodes
+  (paired : Slice (Std.U64 × hash.Digest)) :
+  Result (alloc.vec.Vec (Std.U64 × hash.Digest))
+  := do
+  let i := Slice.len paired
+  let i1 ← i / 2#usize
+  let parents := alloc.vec.Vec.with_capacity (Std.U64 × hash.Digest) i1
+  transcript.Transcript.merkle_parent_nodes_loop paired parents 0#usize
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_climb]: loop 0:
+    Source: 'transcript.rs', lines 360:8-367:5 -/
+@[rust_loop]
+def transcript.Transcript.merkle_climb_loop
+  (self : transcript.Transcript)
+  (nodes : alloc.vec.Vec (Std.U64 × hash.Digest)) (height : Std.Usize)
+  (levels : alloc.vec.Vec (alloc.vec.Vec (Std.U64 × hash.Digest)))
+  (i : Std.Usize) :
+  Result ((core.result.Result ((alloc.vec.Vec (Std.U64 × hash.Digest)) ×
+    (alloc.vec.Vec (alloc.vec.Vec (Std.U64 × hash.Digest)))) TranscriptVerifierError) ×
+    transcript.Transcript)
+  := do
+  if i < height
+  then
+    let s := alloc.vec.Vec.deref nodes
+    let (r, self1) ← transcript.Transcript.merkle_level self s
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let s1 := alloc.vec.Vec.deref val
+      let nodes1 ← transcript.Transcript.merkle_parent_nodes s1
+      let levels1 ← alloc.vec.Vec.push levels val
+      let i1 ← i + 1#usize
+      transcript.Transcript.merkle_climb_loop self1 nodes1 height levels1 i1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          ((alloc.vec.Vec (Std.U64 × hash.Digest)) × (alloc.vec.Vec
+          (alloc.vec.Vec (Std.U64 × hash.Digest)))) (core.convert.FromSame
+          TranscriptVerifierError) residual
+      ok (r1, self1)
+  else ok (core.result.Result.Ok (nodes, levels), self)
+partial_fixpoint
+
+/-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_climb]:
+    Source: 'transcript.rs', lines 353:4-367:5 -/
+def transcript.Transcript.merkle_climb
+  (self : transcript.Transcript)
+  (nodes : alloc.vec.Vec (Std.U64 × hash.Digest)) (height : Std.Usize) :
+  Result ((core.result.Result ((alloc.vec.Vec (Std.U64 × hash.Digest)) ×
+    (alloc.vec.Vec (alloc.vec.Vec (Std.U64 × hash.Digest)))) TranscriptVerifierError) ×
+    transcript.Transcript)
+  := do
+  let levels :=
+    alloc.vec.Vec.with_capacity (alloc.vec.Vec (Std.U64 × hash.Digest)) height
+  transcript.Transcript.merkle_climb_loop self nodes height levels 0#usize
+
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_digest_eq]: loop 0:
-    Source: 'transcript.rs', lines 351:8-353:9 -/
+    Source: 'transcript.rs', lines 371:8-373:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_digest_eq_loop
   (a : hash.Digest) (b : hash.Digest) (i : Std.Usize) : Result Std.Usize := do
@@ -890,14 +975,14 @@ def transcript.Transcript.merkle_digest_eq_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_digest_eq]:
-    Source: 'transcript.rs', lines 349:4-355:5 -/
+    Source: 'transcript.rs', lines 369:4-375:5 -/
 def transcript.Transcript.merkle_digest_eq
   (a : hash.Digest) (b : hash.Digest) : Result Bool := do
   let i ← transcript.Transcript.merkle_digest_eq_loop a b 0#usize
   ok (i = 32#usize)
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_root]: loop 0:
-    Source: 'transcript.rs', lines 362:8-368:9 -/
+    Source: 'transcript.rs', lines 382:8-388:9 -/
 @[rust_loop]
 def transcript.Transcript.merkle_root_loop
   (nodes : Slice (Std.U64 × hash.Digest)) (root : hash.Digest) (i : Std.Usize)
@@ -918,7 +1003,7 @@ def transcript.Transcript.merkle_root_loop
 partial_fixpoint
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::merkle_root]:
-    Source: 'transcript.rs', lines 357:4-370:5 -/
+    Source: 'transcript.rs', lines 377:4-390:5 -/
 def transcript.Transcript.merkle_root
   (checked : Bool) (nodes : Slice (Std.U64 × hash.Digest))
   (root : hash.Digest) :
@@ -932,7 +1017,7 @@ def transcript.Transcript.merkle_root
   else ok (core.result.Result.Ok ())
 
 /-- [rust_nonce::transcript::{rust_nonce::transcript::Transcript<'a>}::finish]:
-    Source: 'transcript.rs', lines 373:4-376:5
+    Source: 'transcript.rs', lines 393:4-396:5
     Visibility: public -/
 def transcript.Transcript.finish
   (self : transcript.Transcript) :

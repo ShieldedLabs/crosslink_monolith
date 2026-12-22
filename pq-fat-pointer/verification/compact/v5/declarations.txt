@@ -82,6 +82,8 @@ MerkleTape checked 38 declarations
 MerkleVisit checked 22 declarations
 MerkleWindow checked 18 declarations
 MerkleWords checked 24 declarations
+NativeClimb checked 45 declarations
+NativeParents checked 34 declarations
 NativeSchedule checked 24 declarations
 OuterPlan checked 42 declarations
 OuterRoute checked 29 declarations
@@ -147,8 +149,8 @@ RustDecode checked 43 declarations
 RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
-RustNonce.Funs checked 143 declarations
-RustNonce.FunsExternal checked 52 declarations
+RustNonce.Funs checked 161 declarations
+RustNonce.FunsExternal checked 54 declarations
 RustNonce.Types checked 173 declarations
 RustNonce.TypesExternal checked 14 declarations
 RustOuter checked 32 declarations
@@ -5685,3 +5687,24 @@ Compact.Portable.RootDecision.checked_history (nodes : RootDecision.Nodes) (root
 'Compact.Portable.RootDecision.digest_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.RootDecision.compare_bytes' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.RootDecision.checked_history' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native traversal and exact sibling consumption"
+Compact.Portable.ReaderMerkle.native_parents (paired : Aeneas.Std.Slice ReaderMerkle.Entry)
+  (ps : List MerkleFrontier.Branch)
+  (represented : ReaderMerkle.nodes ↑paired = List.flatMap MerkleFrontier.entries ps) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_parent_nodes paired) fun out =>
+    ReaderMerkle.nodes ↑out = List.map (MerkleFrontier.compress MerkleFrontier.parentHash) ps ∧
+      (↑out).length = ps.length
+Compact.Portable.ReaderMerkle.native_climb (t : ReaderNonce.T) (bound : ReaderTranscript.Bounded t)
+  (start : ReaderMerkle.Table) (room : 2 * (↑start).length ≤ Aeneas.Std.Usize.max) (height : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.merkle_climb t start height) fun out =>
+    ReaderMerkle.Kept t out.2 ∧
+      match out.1 with
+      | Aeneas.Std.core.result.Result.Err e =>
+        e = RustNonce.TranscriptVerifierError.ProofExhausted ∧ ReaderMerkle.traversed t start ↑height = none
+      | Aeneas.Std.core.result.Result.Ok (top, levels) =>
+        ReaderMerkle.traversed t start ↑height =
+            some ((ReaderMerkle.nodes ↑top, ReaderMerkle.images levels), RustPilot.bytes out.2.proof) ∧
+          MerkleFrontier.History MerkleFrontier.parentHash (↑height) (ReaderMerkle.nodes ↑start)
+            (ReaderMerkle.nodes ↑top) (ReaderMerkle.images levels)
+'Compact.Portable.ReaderMerkle.native_parents' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderMerkle.native_climb' depends on axioms: [propext, Classical.choice, Quot.sound]

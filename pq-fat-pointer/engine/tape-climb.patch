@@ -1,0 +1,57 @@
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -228,16 +228,8 @@
+         positions.dedup();
+         let leaves = self.merkle_leaves(positions, row_words, leaf_words)?;
+         // Level by level, ascending, every node the paths climb through beside its sibling, read where no path gives it.
+-        let mut nodes: Vec<(u64, Digest)> = leaves.iter().map(|(q, leaf)| (*q, hash_leaf(leaf))).collect();
+-        let mut levels = Vec::with_capacity(height);
+-        for _ in 0..height {
+-            let level = self.merkle_level(&nodes)?;
+-            nodes = level
+-                .chunks(2)
+-                .map(|pair| (pair[0].0 >> 1, hash_pair(&pair[0].1.0, &pair[1].1.0)))
+-                .collect();
+-            levels.push(level);
+-        }
++        let nodes: Vec<(u64, Digest)> = leaves.iter().map(|(q, leaf)| (*q, hash_leaf(leaf))).collect();
++        let (nodes, levels) = self.merkle_climb(nodes, height)?;
+         Self::merkle_root(self.checked, &nodes, root)?;
+         Ok(self.merkle_paths(queries, &leaves, &levels))
+     }
+@@ -344,6 +336,34 @@
+         }
+         self.read.openings.push(paths);
+         rows
++    }
++
++    fn merkle_parent_nodes(paired: &[(u64, Digest)]) -> Vec<(u64, Digest)> {
++        let mut parents = Vec::with_capacity(paired.len() / 2);
++        let mut i = 0;
++        while i < paired.len() {
++            let (left_index, left) = paired[i];
++            let (_, right) = paired[i + 1];
++            parents.push((left_index >> 1, hash_pair(&left.0, &right.0)));
++            i += 2;
++        }
++        parents
++    }
++
++    fn merkle_climb(
++        &mut self,
++        mut nodes: Vec<(u64, Digest)>,
++        height: usize,
++    ) -> Result<(Vec<(u64, Digest)>, Vec<Vec<(u64, Digest)>>), VerifierError> {
++        let mut levels = Vec::with_capacity(height);
++        let mut i = 0;
++        while i < height {
++            let paired = self.merkle_level(&nodes)?;
++            nodes = Self::merkle_parent_nodes(&paired);
++            levels.push(paired);
++            i += 1;
++        }
++        Ok((nodes, levels))
+     }
+
+     fn merkle_digest_eq(a: Digest, b: Digest) -> bool {

@@ -1,3 +1,27 @@
+Native shared-level Merkle traversal
+Base 9b692b5f plus this checkpoint.
+
+Fresh stock Lean 4.35.0 rebuilt the workspace and replayed WideAudit
+with leanchecker --fresh, independently of Leap. The audit matched
+the Leap development audit across 196 modules and 10,306 declarations.
+The native traversal proof accounts for ordered pairs, exact sibling
+reads, the saved level history and the first short read. Its extracted
+parent hash calls the independent Lean model. Native BLAKE3 correspondence
+and the outer opening controller remain obligations.
+
+The Rust transcript suite passed and the traversal reproduced the pinned
+flat and recursive fixtures. The separate full agreement run for the
+previous path/root checkpoint passed all 42 decisions and all eight
+complete storage records.
+
+SHA-256
+f3518b3ac9d49559aac76a41ae0288aa21108dc7ba9e38ee7abf9351f9779427  declarations.txt
+de148e1f34215f3dc51f679cbdc51b3ed222309be01c2dc919f289c34356ba37  stock sources
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  stock fresh replay
+80b0ac40e1939fecd5d748c8006b21c66ea0408fd08a4c014cf54da36984be19  native transcript tests
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  previous path/root decisions
+abb176b0cf5e3ad329bec44bf323ba523443f619d9ff37f1f4441cda5c67ebff  native traversal patch
+
 Native Merkle path reconstruction and root comparison
 Base 6cb0188d plus this checkpoint.
 

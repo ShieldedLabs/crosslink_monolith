@@ -84,4 +84,12 @@ def proof_hash.Transcript.squeeze (t : proof_hash.Transcript) :
   let (out, t') ← RustRoster.tape_squeeze TapeBuffer.portable t
   let p := Compact.Portable.rootBytes out
   ok (Array.make 4#usize [word p, word (p.drop 8), word (p.drop 16), word (p.drop 24)], t')
+
+/-- Model for the opaque production parent hash. Native BLAKE3
+    correspondence for this operation is a separate obligation. -/
+def merkle.hash_pair (left right : Slice U8) : Result hash.Digest :=
+  let out := Hash.hash "WHIR/node" (RustPilot.bytes left ++ RustPilot.bytes right)
+  ok (Array.from (out.map (fun b => (⟨b.toBitVec⟩ : U8)))
+    (by simp [out,Hash.hash,Blake3Chunk.write]))
+
 end RustNonce
