@@ -828,7 +828,19 @@ finishes. A timeout leaves the evidence undetermined. Keep voting deadlines
 independent and reserve service for each required class of work. A status update
 can replace an older one from that peer, while a distinct relevant vote may still
 be needed for recovery. Tests must distinguish resource bounds, eventual service
-under stated provisioning, and meeting consensus deadlines under load."""
+under stated provisioning, and meeting consensus deadlines under load.
+
+The ZIP defines the guarantees and the limits that determine whether data is
+valid. Each implementation chooses its operating budgets. Reject a configuration
+that cannot meet the required resource constraints, and warn if one can run but
+may miss its performance targets. Operators see aggregate overload information
+by default. Per-peer diagnostics require restricted, opt-in access.
+
+Under overload the node progressively reduces service and stops affected work
+if needed to preserve safety. When capacity returns, a margin before resuming
+helps avoid rapidly stopping again. Before resuming consensus-critical work,
+check the relevant durable signing history, locks, consensus state and finality
+state. A permanent protocol stop still applies even if load has returned to normal."""
 
 [NET-R002]
 explanation = """
