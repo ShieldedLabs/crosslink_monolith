@@ -282,3 +282,37 @@ open Compact Compact.Portable
 #print axioms TapeSponge.squeeze_exact
 #print axioms TapeSponge.put_exact
 #print axioms TapeSponge.after_opening
+
+#eval "Translated 192-byte buffer, portable XOF and opening callbacks"
+#print TapeBuffer.Represents
+#print TapeBuffer.image
+#print TapeBuffer.Law
+#print TapeBuffer.portable
+#check TapeBuffer.write
+#check TapeBuffer.reset
+#check TapeBuffer.extract
+#check TapeBuffer.observe
+#check TapeBuffer.portable_law
+#check TapeBuffer.squeeze_portable
+#check TapeBuffer.observe_portable
+#print TapeBufferReader.Reader
+#print TapeBufferReader.encode
+#print TapeBufferReader.adapter
+#print TapeBufferReader.beginRead
+#check TapeBufferReader.encode_exact
+#check TapeBufferReader.read_aligned
+#check TapeBufferReader.exact_read
+#check TapeBufferReader.scheduled
+#check TapeBufferReader.begin_exact
+#check TapeBuffer.clone_exact
+#check TapeBuffer.snapshot
+#check TapeBuffer.last_slot
+#print TapeBufferReader.nonceProbe
+#check TapeBufferReader.nonce_slot
+#print axioms TapeBufferReader.nonce_slot
+#print axioms TapeBuffer.portable_law
+#print axioms TapeBuffer.squeeze_portable
+#print axioms TapeBuffer.observe_portable
+#print axioms TapeBufferReader.exact_read
+#print axioms TapeBufferReader.scheduled
+#print axioms TapeBufferReader.begin_exact

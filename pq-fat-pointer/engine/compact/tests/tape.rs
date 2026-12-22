@@ -172,3 +172,47 @@ fn opening_propagates_errors_and_stops_at_the_failing_operation() {
     assert_eq!(read_ood(&mut reader, usize::MAX), Err(Failure::Root));
     assert_eq!(reader.trace, b"R");
 }
+
+#[test]
+fn transcript_writes_and_rollover_preserve_every_slot() {
+    use rust_roster::{TapeXof, tape_absorb, tape_buffer, tape_squeeze};
+    struct Inspect;
+    impl TapeXof for Inspect {
+        fn output(frame: &[u8]) -> ([u8; 32], [u8; 32]) {
+            let count = frame[32..]
+                .chunks_exact(32)
+                .take_while(|s| s[24] == 1)
+                .count();
+            assert_eq!(frame.len(), (count / 2 + 1) * 64);
+            assert!(count <= 4);
+            for (i, slot) in frame[32..].chunks_exact(32).enumerate() {
+                if i < count {
+                    assert_eq!(&slot[..24], &[i as u8 + 1; 24]);
+                    assert_eq!(&slot[24..], &1u64.to_le_bytes());
+                } else {
+                    assert_eq!(slot, &[0; 32]);
+                }
+            }
+            ([count as u8; 32], [frame[0] + 1; 32])
+        }
+    }
+    let mut t = tape_buffer(&[21; 32]);
+    for i in 0..=12usize {
+        let used = i.saturating_sub(1) % 4 + usize::from(i > 0);
+        let round = i.saturating_sub(1) / 4;
+        let mut probe = t.clone();
+        let (data, count) = probe.snapshot();
+        assert_eq!(count, used);
+        assert_eq!(&data[..32], &[21 + round as u8; 32]);
+        assert!(data[32 * (used + 1)..].iter().all(|&b| b == 0));
+        assert_eq!(tape_squeeze::<Inspect>(&mut probe), [used as u8; 32]);
+        assert_eq!(
+            probe.snapshot(),
+            tape_buffer(&[22 + round as u8; 32]).snapshot()
+        );
+        let mut slot = [0; 32];
+        slot[..24].fill((i % 4 + 1) as u8);
+        slot[24..].copy_from_slice(&1u64.to_le_bytes());
+        tape_absorb::<Inspect>(&mut t, &slot);
+    }
+}

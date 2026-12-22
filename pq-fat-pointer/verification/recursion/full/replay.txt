@@ -1,3 +1,44 @@
+Full 2-to-1 parent check · 22 December 2026 UTC
+Base 0afba047fa7ccb08e0e1986ad463e3f98241e322 plus this checkpoint.
+
+Stock Lean 4.35.0 rechecked all ten local modules and the fresh FullAudit
+closure without Leap artifacts. The declaration listing is unchanged.
+The Rust and translated geometry checks agreed after updating the pins
+for the physical transcript buffer. Intel and M4 Pro CPU builds each
+passed 58 full-parent tests and three pinned pairs. The Intel build with
+profile-guided optimization also reproduced all three pinned parents.
+Three separate verifier builds checked each one and rejected reversed
+statements. Earlier partial WHIR merges remain a separate experiment.
+
+The assembly check of the four-row NEON fallback covered both Apple M1
+and M4 targets under Rust 1.94.0. It rejected all nine negative controls
+per target. CircleCI job 37 used Apple M4 Pro (Virtual), macOS 26.3,
+Rust 1.100.1, six CPU workers and no GPU. Its log recorded the SME2,
+streaming SVE and NEON paths. The independent fallback test disabled SME.
+All 180 parent trials matched the full pair digest, including the fallback.
+The nine downloaded sample parents were byte-identical. Three Intel
+verifier processes accepted the same bytes and rejected reversed inputs.
+All 40 Apple flat proofs agreed with the pinned 448,380-byte vector.
+These tests do not establish native correspondence or cryptographic
+soundness. No Metal dispatch was included and no audit decision changed.
+
+SHA-256
+d10224ea13b659891770afba9c6600875cb8a69fd1d4c513841d5d0d795fafbb  engine/sme/src/neon.rs
+f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc  engine/proof-hash/src/lib.rs
+18f21d3186912316cfde7dd31d2a6871949175f2ef16f569630b8f1c539ba316  engine/src/flat/full/proof.rs
+181af3ac49d8887f4ee472e3058f3c587bad14a6b20608c6868ead978aad2a19  engine/src/flat/full/signature.rs
+85c938569883ed64f884429b99ba7b1fc5f5dfc7c8c571784a94540a210cd8f6  verification/recursion/inputs.sha256
+42fe9e9fd40dbfceb70e683f4e628025d1c8f563e89e179d64cb1a4ecd88644e  verification/recursion/source.sha256
+052d7802300b34ad71042747cc45f2559722c4e29cc86a57439c5bedc248bdac  verification/recursion/full/profile-pair.sh
+3305598c7a715468f81980e63bb91a7f40262705d7c68f353de1812b77707854  buffer17reg/full/audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  buffer17reg/full/replay.log
+9a2179539363a714cdeedea084a09cc6118097018787002471a69d925975af82  buffer17reg/full/modules.log
+b85ff0acbd03a41410ac52b5ab0987db17b3f52da0aeb19b218c3f6c3c020f6f  neon17/apple-m1.s
+b85ff0acbd03a41410ac52b5ab0987db17b3f52da0aeb19b218c3f6c3c020f6f  neon17/apple-m4.s
+55d298341c7fb62fab1dd65208899811e7cca52012df19e1dbbbb52f61e8346a  apple/m4decN/trials.jsonl
+4af9478de5cf5e4bccf2d27b8e2d79b795f78cb42adf99c329418e342ddfafff  apple/m4decN/flat-runs.jsonl
+72d319c025e55fd8379712073c63b44c187d9b1a460d4d7d8c2f8fc925589613  apple/m4decN/host.txt
+
 Full v5 parent implementation models · 22 December 2026
 
 This checkpoint includes the placement, packed rows and arithmetic

@@ -1,5 +1,7 @@
 14b0a888cd5c46663eb7fd575e522f63155822ac105bb84303b2dea751977934  ../compact/Cargo.toml
-47fb8a92851aaa0de38e2b08c15f4a1827291378bb498e64f3c1208b4dd5d90e  ../compact/src/lib.rs
+b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e  ../compact/src/lib.rs
+3cd3ae3c348dc9024d5219e7cecba71b62719aafcf22e648acf283feb684dd12  ../proof-hash/Cargo.toml
+f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc  ../proof-hash/src/lib.rs
 13a53c40ca21bac1fa054864bf10b476930dd92d4e93da3b3c0ddf7ff1815b20  crates/verifier/Cargo.toml
 10c9c509c6a47100bc5bbaa935b80ba15e2d0f9973c68f1d0050e2e93bd61bf3  crates/verifier/src/bus.rs
 230c52f3a1304128f4d5e3360db9e062db0e827da44621192deed5fa7f9a3e3d  crates/verifier/src/bytecode.rs

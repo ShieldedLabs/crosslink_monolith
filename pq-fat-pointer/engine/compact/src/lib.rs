@@ -742,3 +742,75 @@ pub fn read_ood<R: OodReader>(reader: &mut R, mut challenges: usize) -> Result<[
         Err(error) => Err(error),
     }
 }
+
+/// Three 64-byte blocks and the number of pending observations.
+/// The chain occupies bytes 0..32, followed by up to four tagged slots.
+/// Construct via [`tape_buffer`]. External callers cannot forge the count.
+///
+/// ```compile_fail,E0451
+/// let _ = rust_roster::TapeBuffer { blocks: [0; 192], pending: 5 };
+/// ```
+#[derive(Clone)]
+pub struct TapeBuffer {
+    blocks: [u8; 192],
+    pending: usize,
+}
+
+impl TapeBuffer {
+    /// Borrow all blocks and copy the count for nonce search.
+    ///
+    /// ```compile_fail,E0594
+    /// let t = rust_roster::tape_buffer(&[0; 32]);
+    /// t.snapshot().0[0] = 7;
+    /// ```
+    #[inline]
+    pub fn snapshot(&self) -> (&[u8; 192], usize) {
+        (&self.blocks, self.pending)
+    }
+}
+
+/// The caller supplies the keyed FS/step XOF, split into low and high halves.
+pub trait TapeXof {
+    fn output(frame: &[u8]) -> ([u8; 32], [u8; 32]);
+}
+
+#[inline]
+fn tape_write(data: &mut [u8], start: usize, slot: &[u8]) {
+    let (_, rest) = data.split_at_mut(start);
+    let (target, _) = rest.split_at_mut(32);
+    target.copy_from_slice(slot);
+}
+
+/// Initialize or reset all three blocks. Old slot bytes never survive a squeeze.
+#[inline]
+pub fn tape_buffer(chain: &[u8; 32]) -> TapeBuffer {
+    let mut blocks = [0; 192];
+    tape_write(&mut blocks, 0, chain);
+    TapeBuffer { blocks, pending: 0 }
+}
+
+#[inline]
+pub fn tape_squeeze<H: TapeXof>(state: &mut TapeBuffer) -> [u8; 32] {
+    let len = (state.pending / 2 + 1) * 64;
+    let (frame, _) = state.blocks.split_at(len);
+    let (low, high) = H::output(frame);
+    *state = tape_buffer(&high);
+    low
+}
+
+#[inline]
+fn tape_push(state: &mut TapeBuffer, slot: &[u8; 32]) {
+    state.pending += 1;
+    tape_write(&mut state.blocks, state.pending * 32, slot);
+}
+
+/// The caller has serialized three little-endian limbs and a nonzero tag.
+#[inline]
+pub fn tape_absorb<H: TapeXof>(state: &mut TapeBuffer, slot: &[u8; 32]) {
+    if state.pending == 4 {
+        tape_squeeze::<H>(state);
+        tape_push(state, slot);
+    } else {
+        tape_push(state, slot);
+    }
+}

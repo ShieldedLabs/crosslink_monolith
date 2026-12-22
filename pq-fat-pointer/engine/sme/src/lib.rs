@@ -27,6 +27,8 @@
 pub mod lanes;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod stream;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod neon;
 
 use std::sync::OnceLock;
 

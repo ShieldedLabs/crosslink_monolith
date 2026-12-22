@@ -856,11 +856,16 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     // Each plane of 64 calls needs 10,752 pairs (172,032 bytes). The two
     // lanes provide at least 2 * 64 * 64 fields per plane (196,608 bytes).
     // Keep GPU, reduced-memory and small traces on their usual paths.
-    let borrow = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    let borrow = (cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        || (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && std::env::var_os("CROSSLINK_NO_GPU").is_some()))
         && low_memory() == 0
         && ctx.shape.n_lanes == 49
         && ctx.active() >= 8192;
     let mut reserved = borrow.then(|| ctx.empty_accumulator());
+    if borrow && std::env::var_os("CROSSLINK_SME_TRACE").is_some() {
+        eprintln!("blake3 scratch: backend=borrowed");
+    }
     let challenge = |msg: &[F]| {
         ps.add_scalars(msg);
         ps.sample()

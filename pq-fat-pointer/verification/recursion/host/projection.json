@@ -15,7 +15,7 @@
     "--preset=aeneas"
   ],
   "geometry_rs": "53902e0d10c0437a234f0d32df29d9b83d18c21fed5f2562ebd435c12d8e0f93",
-  "hash_rs": "fc7f0757f19576150a3be96be03f93d441a3082713192ac121a2776966ea6a1d",
+  "hash_rs": "f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc",
   "model": "9c1e188c66677c4df693eb237ba30f244aee8c399a84161f0681c3a359771766",
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
   "rust": [

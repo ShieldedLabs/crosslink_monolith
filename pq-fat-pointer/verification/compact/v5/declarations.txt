@@ -55,7 +55,7 @@ RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
-RustRoster checked 324 declarations
+RustRoster checked 360 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -71,6 +71,8 @@ StandardMix checked 53 declarations
 StandardParts checked 65 declarations
 StandardRoster checked 47 declarations
 StandardTree checked 68 declarations
+TapeBuffer checked 81 declarations
+TapeBufferReader checked 82 declarations
 TapeCursor checked 102 declarations
 TapeDigest checked 43 declarations
 TapeOod checked 177 declarations
@@ -966,3 +968,147 @@ Compact.Portable.TapeSponge.after_opening (s : TapeOod.Reader) (h : TapeSponge.V
 'Compact.Portable.TapeSponge.squeeze_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeSponge.put_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeSponge.after_opening' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated 192-byte buffer, portable XOF and opening callbacks"
+structure Compact.Portable.TapeBuffer.Represents (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.TapeBuffer.Represents.valid : TapeSponge.Valid s
+  Compact.Portable.TapeBuffer.Represents.data : RustPilot.bytes t.blocks.to_slice = TapeSponge.storage s
+  Compact.Portable.TapeBuffer.Represents.count : ↑t.pending = s.slots.length
+constructor:
+  Compact.Portable.TapeBuffer.Represents.mk {t : TapeBuffer.Buffer} {s : FlatProtocol.Sponge}
+    (valid : TapeSponge.Valid s) (data : RustPilot.bytes t.blocks.to_slice = TapeSponge.storage s)
+    (count : ↑t.pending = s.slots.length) : TapeBuffer.Represents t s
+def Compact.Portable.TapeBuffer.image : FlatSpec.Bytes → FlatSpec.Bytes × FlatSpec.Bytes :=
+fun data =>
+  have z := FlatProtocol.Hash.chunk (FlatProtocol.Hash.key "FS/step") data 0 24;
+  (Blake3Chunk.write z.1, Blake3Chunk.write z.2)
+def Compact.Portable.TapeBuffer.Law : {τ : Type} → RustRoster.TapeXof τ → Prop :=
+fun {τ} h =>
+  ∀ (p : Aeneas.Std.Slice Aeneas.Std.U8),
+    (RustPilot.bytes p).length ≤ 192 →
+      Aeneas.Std.WP.spec (h.output p) fun out => TapeSponge.written out = TapeBuffer.image (RustPilot.bytes p)
+def Compact.Portable.TapeBuffer.portable : RustRoster.TapeXof Unit :=
+{
+  output := fun p =>
+    if small : (RustPilot.bytes p).length ≤ 1024 then
+      TapeSponge.xof "FS/step" TapeBuffer.portable._proof_2 (RustPilot.bytes p) small
+    else Aeneas.Std.Result.fail Aeneas.Std.Error.panic }
+Compact.Portable.TapeBuffer.write (data : Aeneas.Std.Slice Aeneas.Std.U8) (start : Aeneas.Std.Usize)
+  (slot : Aeneas.Std.Slice Aeneas.Std.U8) (room : ↑start + 32 ≤ (↑data).length) (width : (↑slot).length = 32) :
+  Aeneas.Std.WP.spec (RustRoster.tape_write data start slot) fun out =>
+    ↑out = List.take ↑start ↑data ++ ↑slot ++ List.drop (↑start + 32) ↑data ∧ (↑out).length = (↑data).length
+Compact.Portable.TapeBuffer.reset (chain : Root) :
+  Aeneas.Std.WP.spec (RustRoster.tape_buffer chain) fun t => TapeBuffer.Represents t { chain := rootBytes chain }
+Compact.Portable.TapeBuffer.extract {τ : Type} (h : RustRoster.TapeXof τ) (law : TapeBuffer.Law h)
+  (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge) (rep : TapeBuffer.Represents t s) :
+  Aeneas.Std.WP.spec (RustRoster.tape_squeeze h t) fun out =>
+    rootBytes out.1 = (TapeBuffer.image (TapeSponge.frame s)).1 ∧
+      TapeBuffer.Represents out.2 (FlatProtocol.squeeze s).2.2
+Compact.Portable.TapeBuffer.observe {τ : Type} (h : RustRoster.TapeXof τ) (law : TapeBuffer.Law h)
+  (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge) (rep : TapeBuffer.Represents t s) (slot : Root)
+  (msg : FlatSpec.Bytes) (size : List.length msg = 24) (tag : ℕ)
+  (contents : rootBytes slot = msg ++ FlatSpec.littleEndian 8 tag) :
+  Aeneas.Std.WP.spec (RustRoster.tape_absorb h t slot) fun out =>
+    TapeBuffer.Represents out (FlatProtocol.absorb s msg tag)
+Compact.Portable.TapeBuffer.portable_law : TapeBuffer.Law TapeBuffer.portable
+Compact.Portable.TapeBuffer.squeeze_portable (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t s) :
+  Aeneas.Std.WP.spec (RustRoster.tape_squeeze TapeBuffer.portable t) fun out =>
+    TapeBuffer.mix (rootBytes out.1) = ((FlatProtocol.squeeze s).1, (FlatProtocol.squeeze s).2.1) ∧
+      TapeBuffer.Represents out.2 (FlatProtocol.squeeze s).2.2
+Compact.Portable.TapeBuffer.observe_portable (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t s) (slot : Root) (x : TapeDigest.Triple) (tag : ℕ) (mode : tag = 1 ∨ tag = 4)
+  (contents : rootBytes slot = TapeDigest.slot (TapeDigest.triple x) ++ FlatSpec.littleEndian 8 tag) :
+  Aeneas.Std.WP.spec (RustRoster.tape_absorb TapeBuffer.portable t slot) fun out =>
+    tag ≠ 0 ∧ TapeBuffer.Represents out (FlatProtocol.absorb s (TapeDigest.slot (TapeDigest.triple x)) tag)
+structure Compact.Portable.TapeBufferReader.Reader : Type
+number of parameters: 0
+fields:
+  Compact.Portable.TapeBufferReader.Reader.tail : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.TapeBufferReader.Reader.buffer : TapeBuffer.Buffer
+  Compact.Portable.TapeBufferReader.Reader.events : List FlatProtocol.Event
+constructor:
+  Compact.Portable.TapeBufferReader.Reader.mk (tail : Aeneas.Std.Slice Aeneas.Std.U8) (buffer : TapeBuffer.Buffer)
+    (events : List FlatProtocol.Event) : TapeBufferReader.Reader
+def Compact.Portable.TapeBufferReader.encode : TapeDigest.Triple → ℕ → Root :=
+fun x tag =>
+  let b := TapeDigest.slot (TapeDigest.triple x) ++ FlatSpec.littleEndian 8 tag;
+  Aeneas.Std.Array.from (List.map (fun z => z.toBitVec#uscalar) b) ⋯
+def Compact.Portable.TapeBufferReader.adapter : RustRoster.OodReader TapeBufferReader.Reader Unit :=
+{ root := TapeBufferReader.root, draw := TapeBufferReader.draw, value := TapeBufferReader.value }
+def Compact.Portable.TapeBufferReader.beginRead : Root →
+  Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Usize → Aeneas.Std.Result (TapeBufferReader.Reply Root) :=
+fun iv seed p n => do
+  let z ← TapeSponge.xof "FS/init" TapeBufferReader.beginRead._proof_2 (rootBytes iv ++ rootBytes seed) ⋯
+  TapeBufferReader.first z.1 p n
+Compact.Portable.TapeBufferReader.encode_exact (x : TapeDigest.Triple) (tag : ℕ) :
+  rootBytes (TapeBufferReader.encode x tag) = TapeDigest.slot (TapeDigest.triple x) ++ FlatSpec.littleEndian 8 tag
+Compact.Portable.TapeBufferReader.read_aligned (r : TapeBufferReader.Reader) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents r.buffer s) (n : Aeneas.Std.Usize) :
+  TapeBufferReader.Aligned (RustRoster.read_ood TapeBufferReader.adapter r n)
+    (RustRoster.read_ood TapeOod.adapter (TapeBufferReader.mirror r s) n)
+Compact.Portable.TapeBufferReader.exact_read (r : TapeBufferReader.Reader) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents r.buffer s) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.read_ood TapeBufferReader.adapter r n) fun out =>
+    ∃ z,
+      TapeBuffer.Represents out.2.buffer z ∧
+        TapeOod.answer (out.1, TapeBufferReader.mirror out.2 z) =
+          TapeOod.frontier (↑n) (TapeBufferReader.mirror r s).view
+Compact.Portable.TapeBufferReader.scheduled (n : Aeneas.Std.Usize) (c : FlatProtocol.Cursor)
+  (ready : TapeSchedule.Ready 56 c) (t : TapeBuffer.Buffer) (rep : TapeBuffer.Represents t c.sponge) :
+  let all := c.front ++ List.reverse c.back;
+  have r := { tail := RustPilot.packedSlice all ⋯, buffer := t, events := c.events };
+  Aeneas.Std.WP.spec (RustRoster.read_ood TapeBufferReader.adapter r n) fun out =>
+    ∃ z,
+      TapeBuffer.Represents out.2.buffer z ∧
+        Option.map (fun p => (p.1, TapeOod.separate (List.length c.front - 56) p.2))
+            (TapeOod.outcome (out.1, TapeBufferReader.mirror out.2 z)) =
+          StateT.run (TapeOod.opening ↑n) c
+Compact.Portable.TapeBufferReader.begin_exact (iv seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8)
+  (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (TapeBufferReader.beginRead iv seed p n) fun out =>
+    have chain := FlatProtocol.Hash.hash "FS/init" (rootBytes iv ++ rootBytes seed);
+    ∃ z,
+      TapeBuffer.Represents out.2.buffer z ∧
+        TapeOod.answer (out.1, TapeBufferReader.mirror out.2 z) = TapeOod.frontier (↑n) (TapeOod.fresh chain p).view
+Compact.Portable.TapeBuffer.clone_exact (t : TapeBuffer.Buffer) :
+  Aeneas.Std.WP.spec (RustRoster.TapeBuffer.Insts.CoreCloneClone.clone t) fun out => out = t
+Compact.Portable.TapeBuffer.snapshot (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t s) :
+  Aeneas.Std.WP.spec (RustRoster.TapeBuffer.snapshot t) fun out =>
+    RustPilot.bytes out.1.to_slice = TapeSponge.storage s ∧ ↑out.2 = s.slots.length ∧ ↑out.2 ≤ 4
+Compact.Portable.TapeBuffer.last_slot (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge) (valid : TapeSponge.Valid s)
+  (msg : FlatSpec.Bytes) (size : List.length msg = 24) (tag : ℕ)
+  (rep : TapeBuffer.Represents t (FlatProtocol.absorb s msg tag)) :
+  Aeneas.Std.WP.spec (RustRoster.TapeBuffer.snapshot t) fun out =>
+    have i := ↑out.2 / 2;
+    have j := ↑out.2 % 2 * 32;
+    0 < ↑out.2 ∧
+      i < 3 ∧
+        j + 32 ≤ 64 ∧
+          List.take 32 (List.drop j (List.take 64 (List.drop (i * 64) (RustPilot.bytes out.1.to_slice)))) =
+            msg ++ FlatSpec.littleEndian 8 tag
+def Compact.Portable.TapeBufferReader.nonceProbe : TapeBuffer.Buffer →
+  Aeneas.Std.Result (Aeneas.Std.Array Aeneas.Std.U8 192#usize × Aeneas.Std.Usize) :=
+fun t => do
+  let copy ← RustRoster.TapeBuffer.Insts.CoreCloneClone.clone t
+  let ready ← RustRoster.tape_absorb TapeBuffer.portable copy (TapeBufferReader.encode (0#u64, 0#u64, 0#u64) 4)
+  ready.snapshot
+Compact.Portable.TapeBufferReader.nonce_slot (t : TapeBuffer.Buffer) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t s) :
+  Aeneas.Std.WP.spec (TapeBufferReader.nonceProbe t) fun out =>
+    have i := ↑out.2 / 2;
+    have j := ↑out.2 % 2 * 32;
+    0 < ↑out.2 ∧
+      i < 3 ∧
+        j + 32 ≤ 64 ∧
+          List.take 32 (List.drop j (List.take 64 (List.drop (i * 64) (RustPilot.bytes out.1.to_slice)))) =
+            List.replicate 24 0 ++ FlatSpec.littleEndian 8 4
+'Compact.Portable.TapeBufferReader.nonce_slot' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeBuffer.portable_law' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeBuffer.squeeze_portable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeBuffer.observe_portable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeBufferReader.exact_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeBufferReader.scheduled' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeBufferReader.begin_exact' depends on axioms: [propext, Classical.choice, Quot.sound]

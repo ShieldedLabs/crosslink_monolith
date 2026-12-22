@@ -446,11 +446,16 @@ impl<'a> Plan<'a> {
         ));
         if SIMD_FOLD && b.values() && group.rows >= 128 {
             template.binary = template.binary_products(group.words, &inputs);
-            if cfg!(all(target_arch = "x86_64", target_os = "linux"))
+            if (cfg!(all(target_arch = "x86_64", target_os = "linux"))
+                || (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                    && std::env::var_os("CROSSLINK_NO_GPU").is_some()))
                 && group.rows == 1024
                 && low_memory() == 0
             {
                 template.shared = template.shared_extensions(group, roles.as_ref().unwrap());
+                if template.shared.is_some() && std::env::var_os("CROSSLINK_SME_TRACE").is_some() {
+                    eprintln!("signer extensions: backend=shared rows=1024");
+                }
             }
         }
         Ok(Self {

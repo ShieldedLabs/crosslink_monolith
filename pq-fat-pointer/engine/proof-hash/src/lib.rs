@@ -134,6 +134,12 @@ impl Prefix {
             let done = crosslink_sme::stream::hash_prefix(
                 self.cv, self.starts_chunk(), N, rows.as_flattened(), out,
             );
+            // Complete four-row groups left by a busy or unavailable
+            // streaming unit. Smaller tails still use the platform path.
+            let (rows, out) = (&rows[done..], &mut out[done..]);
+            let done = crosslink_sme::neon::hash_prefix(
+                self.cv, self.starts_chunk(), N, rows.as_flattened(), out,
+            );
             (&rows[done..], &mut out[done..])
         };
         let mut result = [[0u8; 32]; TILE];
@@ -184,51 +190,68 @@ pub fn parents(children: &[u8], out: &mut [MaybeUninit<Hash>]) {
 /// 64 bytes. A real slot never has a zero tag, even for a zero scalar.
 /// The first half of a standard 64-byte XOF gives the challenge and
 /// grinding bits. Only the other half becomes the next chaining digest.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Transcript {
-    blocks: [[u8; 64]; 3],
-    pending: usize,
+    buffer: compact::TapeBuffer,
+}
+
+impl std::fmt::Debug for Transcript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (blocks, pending) = self.buffer.snapshot();
+        f.debug_struct("Transcript")
+            .field("blocks", &blocks.as_chunks::<64>().0)
+            .field("pending", &pending)
+            .finish()
+    }
+}
+
+struct Step;
+
+impl compact::TapeXof for Step {
+    #[inline]
+    fn output(frame: &[u8]) -> (Hash, Hash) {
+        let mut out = [0; 64];
+        blake3::Hasher::new_keyed(&STEP)
+            .update(frame)
+            .finalize_xof()
+            .fill(&mut out);
+        let halves = out.as_chunks::<32>().0;
+        (halves[0], halves[1])
+    }
 }
 
 impl Transcript {
     pub fn new(iv: &Hash, public_input: &Hash) -> Self {
-        let mut blocks = [[0; 64]; 3];
-        blocks[0][..32].copy_from_slice(&hash(&INIT, [*iv, *public_input].as_flattened()));
-        Self { blocks, pending: 0 }
+        let chain = hash(&INIT, [*iv, *public_input].as_flattened());
+        Self {
+            buffer: compact::tape_buffer(&chain),
+        }
     }
 
     pub fn absorb(&mut self, limbs: [u64; 3], tag: u64) {
         assert_ne!(tag, 0);
-        if self.pending == 4 {
-            self.squeeze();
-        }
-        self.pending += 1;
-        let slot = &mut self.blocks.as_flattened_mut()[self.pending * 32..][..32];
+        let mut slot = [0; 32];
         slot[..24].copy_from_slice(limbs.map(u64::to_le_bytes).as_flattened());
         slot[24..].copy_from_slice(&tag.to_le_bytes());
+        compact::tape_absorb::<Step>(&mut self.buffer, &slot);
     }
 
     pub fn squeeze(&mut self) -> [u64; 4] {
-        let mut out = [0u8; 64];
-        blake3::Hasher::new_keyed(&STEP)
-            .update(self.blocks[..=self.pending / 2].as_flattened())
-            .finalize_xof()
-            .fill(&mut out);
-        self.blocks = [[0; 64]; 3];
-        self.blocks[0][..32].copy_from_slice(&out[32..]);
-        self.pending = 0;
+        let out = compact::tape_squeeze::<Step>(&mut self.buffer);
         std::array::from_fn(|i| u64::from_le_bytes(out.as_chunks::<8>().0[i]))
     }
 
     /// Called after absorbing a zero nonce with its own domain tag.
     pub fn nonce_search(&self) -> NonceSearch {
-        assert!(self.pending > 0);
-        let last = self.pending / 2;
-        let offset = (self.pending % 2) * 32;
-        let block = self.blocks[last];
+        let (data, pending) = self.buffer.snapshot();
+        let blocks = data.as_chunks::<64>().0;
+        assert!(pending > 0);
+        let last = pending / 2;
+        let offset = (pending % 2) * 32;
+        let block = blocks[last];
         assert_eq!(&block[offset..offset + 8], &[0; 8]);
         NonceSearch {
-            prefix: Prefix::new(&STEP, &self.blocks[..last]),
+            prefix: Prefix::new(&STEP, &blocks[..last]),
             block,
             offset,
         }

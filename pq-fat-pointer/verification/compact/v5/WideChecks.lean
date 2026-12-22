@@ -1,7 +1,7 @@
 module
 
 public import FullParent
-public import TapeSponge
+public import TapeBufferReader
 public import Blake3Application
 public import FlatPublicView
 

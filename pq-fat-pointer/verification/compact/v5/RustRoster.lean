@@ -1411,4 +1411,108 @@ def read_ood
       ok (core.result.Result.Err error, reader3)
   | core.result.Result.Err _ => ok (r, reader1)
 
+/-- [rust_roster::TapeBuffer]
+    Source: 'src/lib.rs', lines 754:0-757:1
+    Visibility: public -/
+structure TapeBuffer where
+  blocks : Array Std.U8 192#usize
+  pending : Std.Usize
+
+/-- [rust_roster::{impl core::clone::Clone for rust_roster::TapeBuffer}::clone]:
+    Source: 'src/lib.rs', lines 753:9-753:14
+    Visibility: public -/
+def TapeBuffer.Insts.CoreCloneClone.clone
+  (self : TapeBuffer) : Result TapeBuffer := do
+  let a ← core.array.CloneArray.clone core.clone.CloneU8 self.blocks
+  let i ← lift (core.clone.impls.CloneUsize.clone self.pending)
+  ok { blocks := a, pending := i }
+
+/-- Trait implementation: [rust_roster::{impl core::clone::Clone for rust_roster::TapeBuffer}]
+    Source: 'src/lib.rs', lines 753:9-753:14 -/
+@[reducible]
+def TapeBuffer.Insts.CoreCloneClone : core.clone.Clone TapeBuffer := {
+  clone := TapeBuffer.Insts.CoreCloneClone.clone
+}
+
+/-- [rust_roster::{rust_roster::TapeBuffer}::snapshot]:
+    Source: 'src/lib.rs', lines 767:4-769:5
+    Visibility: public -/
+def TapeBuffer.snapshot
+  (self : TapeBuffer) : Result ((Array Std.U8 192#usize) × Std.Usize) := do
+  ok (self.blocks, self.pending)
+
+/-- Trait declaration: [rust_roster::TapeXof]
+    Source: 'src/lib.rs', lines 773:0-775:1
+    Visibility: public -/
+structure TapeXof (Self : Type _) where
+  output : Slice Std.U8 → Result ((Array Std.U8 32#usize) × (Array Std.U8
+    32#usize))
+
+/-- [rust_roster::tape_write]:
+    Source: 'src/lib.rs', lines 778:0-782:1 -/
+def tape_write
+  (data : Slice Std.U8) (start : Std.Usize) (slot : Slice Std.U8) :
+  Result (Slice Std.U8)
+  := do
+  let ((s, rest), split_at_mut_back) ←
+    core.slice.Slice.split_at_mut data start
+  let ((target, s1), split_at_mut_back1) ←
+    core.slice.Slice.split_at_mut rest 32#usize
+  let target1 ←
+    core.slice.Slice.copy_from_slice core.marker.CopyU8 target slot
+  let rest1 := split_at_mut_back1 (target1, s1)
+  ok (split_at_mut_back (s, rest1))
+
+/-- [rust_roster::tape_buffer]:
+    Source: 'src/lib.rs', lines 786:0-790:1
+    Visibility: public -/
+def tape_buffer (chain : Array Std.U8 32#usize) : Result TapeBuffer := do
+  let blocks := Array.repeat 192#usize 0#u8
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut blocks)
+  let s1 ← lift (Array.to_slice chain)
+  let s2 ← tape_write s 0#usize s1
+  let blocks1 := to_slice_mut_back s2
+  ok { blocks := blocks1, pending := 0#usize }
+
+/-- [rust_roster::tape_squeeze]:
+    Source: 'src/lib.rs', lines 793:0-799:1
+    Visibility: public -/
+def tape_squeeze
+  {H : Type _} (TapeXofInst : TapeXof H) (state : TapeBuffer) :
+  Result ((Array Std.U8 32#usize) × TapeBuffer)
+  := do
+  let i ← state.pending / 2#usize
+  let i1 ← i + 1#usize
+  let len ← i1 * 64#usize
+  let s ← lift (Array.to_slice state.blocks)
+  let (frame, _) ← core.slice.Slice.split_at s len
+  let (low, high) ← TapeXofInst.output frame
+  let state1 ← tape_buffer high
+  ok (low, state1)
+
+/-- [rust_roster::tape_push]:
+    Source: 'src/lib.rs', lines 802:0-805:1 -/
+def tape_push
+  (state : TapeBuffer) (slot : Array Std.U8 32#usize) : Result TapeBuffer := do
+  let i ← state.pending + 1#usize
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut state.blocks)
+  let i1 ← i * 32#usize
+  let s1 ← lift (Array.to_slice slot)
+  let s2 ← tape_write s i1 s1
+  let a := to_slice_mut_back s2
+  ok { blocks := a, pending := i }
+
+/-- [rust_roster::tape_absorb]:
+    Source: 'src/lib.rs', lines 809:0-816:1
+    Visibility: public -/
+def tape_absorb
+  {H : Type _} (TapeXofInst : TapeXof H) (state : TapeBuffer)
+  (slot : Array Std.U8 32#usize) :
+  Result TapeBuffer
+  := do
+  if state.pending = 4#usize
+  then let (_, state1) ← tape_squeeze TapeXofInst state
+       tape_push state1 slot
+  else tape_push state slot
+
 end RustRoster

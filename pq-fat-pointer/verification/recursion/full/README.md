@@ -42,7 +42,7 @@ The [signer reduction](../../../engine/src/flat/full/rows.rs) stores shared oper
 
 The [auxiliary packer](../../../engine/src/flat/full/arith.rs) represents a checked contiguous run of narrow words as a start and a width. Its reverse pass forwards the original weights. The [alignment pass](../../../engine/src/flat/full/align.rs) applies the mixing factor to the byte basis once and sums disjoint chunks of the 64 transcript entries. The [signer transpose](../../../engine/src/flat/full/factors.rs) uses polynomial correlation with an explicit predecessor term at a block boundary. All three operations must preserve every occurrence in the original equations.
 
-The tier-zero Linux x86-64 path can use the accumulator as [temporary hash storage](../../../native-blake3/src/engine.rs) on a sufficiently large 49-lane trace. The accumulator is unused during hash reduction. Its borrowed prefix is zeroed before contributing to any weights. Other platforms and lower-memory modes retain dedicated storage.
+Tier zero on Linux x86-64 and on Apple Silicon with `CROSSLINK_NO_GPU=1` can use the accumulator as [temporary hash storage](../../../native-blake3/src/engine.rs) on a sufficiently large 49-lane trace. The accumulator is unused during hash reduction. Its borrowed prefix is zeroed before contributing to any weights. The same configurations can share the operands of repeated 1,024-row signer products. Set `CROSSLINK_SME_TRACE=1` to see the `blake3 scratch: backend=borrowed` and `signer extensions: backend=shared` paths. Other platforms and lower-memory modes retain dedicated storage.
 
 On Linux x86-64 and Apple Silicon, tier zero prepares the two full signer groups directly in the buffer committed by WHIR. Each worker reuses one row of scratch space. The prover checks the predicted positions against the completed circuit layout before using them. If they differ, the ordinary packer reads the recorded rows and uses the actual layout. The [integration check](check.sh) compares tier zero with the ordinary tier-two path on the same full inputs.
 
@@ -95,6 +95,21 @@ python3 -B bench.py /absolute/candidate /absolute/v5-fixtures /absolute/new-outp
 The paired mode reverses the build order each time. A separate reference process checks every proof. Each candidate parent also goes to the candidate verifier. The report includes the median per-pair percentage change in proving time, with a negative value indicating a speedup. The single-build mode with `--verifier` measures that verifier. The M4 Pro tests used six threads and tier 0, retaining the codeword. Other platforms keep the lower-memory tier 2 default.
 
 The script checks the four input digests, expected signer counts, every parent digest, independent verification in a separate process, and rejection after reversing the statements. Pass `--verifier /absolute/other-build/full_pair` for an independent build. The measured interval includes checking the two standalone flat proofs on the relay. It excludes generating them. The wall time includes process and file overhead. Linux enforces an 8 GiB address space limit. macOS checks the observed peak RSS without imposing a virtual memory cap. Logs include memory, thread count, allocator settings, kernel and CPU. The summary retains all attempts and reports medians, plus counts of proofs below 5, 1 and 0.5 seconds. Linux CPU pressure describes the whole host.
+
+### Profile-guided builds
+
+[profile-pair.sh](profile-pair.sh) trains the compiler on four ordered pairs. The two large statements occur separately as duplicates and in reverse order. The fourth pair uses eight and sparse signers. The measured order `h10 h11` is held out, although its individual inputs occur in training. The program verifies each new parent with an independent executable and the instrumented build. It checks all eight input digests and the known sparse parent bytes. Training takes place before timing. Use separate fresh processes to verify the final executable on all [three pinned pairs](parents.sha256).
+
+From this directory, provide a new absolute output path without spaces, the same fixtures as above, and the independently built reference executable. Rust's LLVM tools must match the compiler. The script supports native Linux x86-64 and Apple Silicon.
+
+```bash
+rustup component add llvm-tools-preview
+bash profile-pair.sh /absolute/trained /absolute/v5-fixtures /absolute/reference
+python3 -B bench.py /absolute/trained/full_pair /absolute/v5-fixtures /absolute/new-output \
+    --runs 24 --threads 12 --tier 0 --compare /absolute/reference
+```
+
+Use six threads on the M4 Pro runner. Keep the compiler revision, binary and profile digests with each run. Compiler profiles are local build artifacts. Only the generated proof bytes have a cross-platform digest requirement.
 
 ## Evidence boundary
 

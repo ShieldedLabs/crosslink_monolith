@@ -1,3 +1,57 @@
+Physical transcript buffer · 22 December 2026 UTC
+Base 0afba047fa7ccb08e0e1986ad463e3f98241e322 plus this checkpoint.
+
+The portable Rust crate now owns the transcript's 192 bytes and counter.
+Charon and Aeneas translated slot writes, rollover, reset, observation,
+squeeze, cloning and the read-only snapshot. Stock Lean checked the
+physical layout, nonce slot and the first opening with the portable hash.
+The native BLAKE3 callback, integration between openings and the remaining
+native verifier still have open proof obligations.
+
+Leap 4.35-0.10 and stock Lean 4.35.0 emitted identical normalized audit
+text. The stock run used a fresh workspace with no Leap artifacts. It
+checked 5,961 declarations across 85 local modules, inspected the axiom
+dependencies and replayed WideAudit and its closure with leanchecker
+--fresh. The independent extraction produced the pinned RustRoster.
+The Aeneas branching simplifier had failed on a shared mutable tail.
+Both branches now call the same helper explicitly. No proof assumption
+or extraction option was added.
+
+All 864 transport checks, 21 opening observations and ten compact
+integration tests passed. The combined test process stopped with signal
+15 after 40 decisions, after the separate kernel replay had passed.
+The same official build then ran DriverCases.lean in each of its three
+full modes (lean, mixed, scheduled), plus compare valid. Every full path
+matched all 42 pinned cases. Native Rust independently matched all 42.
+The emitted request bytes matched the preceding release for every case.
+The valid single-signer proof passed and all 41 other inputs failed.
+The 58 full-parent tests, three parent vectors, negative controls, 11
+partial v3 cases and the full-parent stock replays also passed.
+
+SHA-256
+b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e  engine/compact/src/lib.rs
+f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc  engine/proof-hash/src/lib.rs
+b6921490da01d3cbd731882a88c8890bddfd8a3a0cf27e8e03ceebe3985902ed  engine/src/flat/v5.rs
+7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1  engine/src/flat/v5/ood.rs
+805aafbd6fd369735569a0b4e6768233640d27fc993db2cacaa72114971718b9  verification/recursion/upstream-active.sha256
+8c4574fa9c51bd3da7e86edfce1206deb74454b1bf40bed7d03734c2cc840a82  verification/compact/v5/TapeBuffer.lean
+9c1fe3437f46464fa9e80f81b76691eeed512b1e857c8b9f3253420d88f97324  verification/compact/v5/TapeBufferReader.lean
+b2cae5356bfb06a46e666f29899add432b1f74cd09578dad2db631186a205734  verification/compact/v5/RustRoster.lean
+98f884842adf2f343b38371b3aedf6ad2f636a04c262ef30802fec55275f2803  verification/compact/v5/cases/DriverCases.lean
+972b8b6062b23584a8d8bda036b8b933757ddde78a8154d633afbeb7c6ce76a6  check/audit.log
+4a2f7c012ef87915649e99567eaf45a80193dc9a1fbe8d948d4538c43d0b4fa3  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+369d4bdaf5175f41c6e9fe9e05789b3ad0e96f23d9b49b817e00fd36c66b9a36  check/extraction/evidence.json
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/lean.bin
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  native/ood.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  checks2/lean.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  checks2/mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  checks2/scheduled.tsv
+c281dc7f36e2f6f88a6afe7093fc26870e787bffc8c723965ae8e140804f1781  checks2/compare.tsv
+
 All scheduled openings and transcript frames · 22 December 2026 UTC
 Base 8eddbd1428b4cc66d33e076c822fd1c510de60dc plus this checkpoint.
 TapeSchedule places the translated Rust controller at every opening
