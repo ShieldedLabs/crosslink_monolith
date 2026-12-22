@@ -62,4 +62,8 @@ fi
 # Apply the Apple CPU paths after the stack and Merkle interfaces above.
 apply_once apple-whir.patch
 # Route the final verifier transcript through the translated compact readers.
-apply_once tape-cursor.patch
+# The scalar patch removes the old word method from the cursor patch's context.
+if ! patch_applied tape-scalar.patch; then
+    apply_once tape-cursor.patch
+    apply_once tape-scalar.patch
+fi

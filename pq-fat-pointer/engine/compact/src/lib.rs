@@ -647,3 +647,29 @@ pub fn tape_back(proof: &[u8], n: usize) -> Option<(&[u8], &[u8])> {
     let (rest, token) = proof.split_at(proof.len() - n);
     Some((token, rest))
 }
+
+/// Decode exactly one little-endian word. Failure consumes no bytes.
+#[inline]
+fn tape_word(proof: &[u8]) -> Option<(u64, &[u8])> {
+    let Some((word, rest)) = tape_front(proof, 8) else {
+        return None;
+    };
+    let value = u32_at(word, 0) as u64 + 4_294_967_296 * u32_at(word, 4) as u64;
+    Some((value, rest))
+}
+
+/// Read three little-endian limbs for a scalar or grinding nonce. Keep the
+/// exact unread window on truncation, including any incomplete final word.
+#[inline]
+pub fn tape_scalar(proof: &[u8]) -> (Option<(u64, u64, u64)>, &[u8]) {
+    let Some((a, rest)) = tape_word(proof) else {
+        return (None, proof);
+    };
+    let Some((b, rest)) = tape_word(rest) else {
+        return (None, rest);
+    };
+    let Some((c, rest)) = tape_word(rest) else {
+        return (None, rest);
+    };
+    (Some((a, b, c)), rest)
+}

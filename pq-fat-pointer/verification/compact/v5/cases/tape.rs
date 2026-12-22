@@ -1,5 +1,5 @@
 // Offline differential harness for the exact extracted library artifact.
-use rust_roster::{tape_back, tape_front};
+use rust_roster::{tape_back, tape_front, tape_scalar};
 use std::io::{self, Write};
 
 type Reader = fn(&[u8], usize) -> Option<(&[u8], &[u8])>;
@@ -11,6 +11,31 @@ fn main() -> io::Result<()> {
         513, 1024, 1025,
     ] {
         let input = (0..len).map(|i| (i * 113 + 5) as u8).collect::<Vec<_>>();
+        for mode in 0u8..4 {
+            let data: Vec<u8> = input
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| match mode {
+                    0 => b,
+                    1 => 255,
+                    2 if i < 8 => b,
+                    _ => 0,
+                })
+                .collect();
+            let (words, rest) = tape_scalar(&data);
+            out.write_all(&[2, mode])?;
+            out.write_all(&len.to_le_bytes())?;
+            if let Some((a, b, c)) = words {
+                out.write_all(&[1])?;
+                for word in [a, b, c] {
+                    out.write_all(&word.to_le_bytes())?;
+                }
+            } else {
+                out.write_all(&[0])?;
+            }
+            out.write_all(&rest.len().to_le_bytes())?;
+            out.write_all(rest)?;
+        }
         for n in [0, 1, 8, 16, 24, 32, 384, 432, 512, len, len + 1, usize::MAX] {
             for (direction, f) in [(0u8, tape_front as Reader), (1, tape_back)] {
                 out.write_all(&[direction])?;

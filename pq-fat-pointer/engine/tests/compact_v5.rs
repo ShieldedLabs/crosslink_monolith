@@ -402,3 +402,27 @@ fn native_transcript_reads_both_ends_of_one_window() {
         assert_eq!(short.finish(), Err(VerifierError::ProofNotConsumed));
     }
 }
+
+#[test]
+fn native_scalar_preserves_consumption_and_nonce_width() {
+    use verifier::{Digest, E, Transcript, VerifierError};
+
+    let seed = Digest([0; 32]);
+    let value = E::new(u64::MAX, 2, 3);
+    let wire = value.to_bytes();
+    for checked in [true, false] {
+        for len in 0..24 {
+            let mut tape = Transcript::new(&wire[..len], seed, seed, checked);
+            assert_eq!(tape.next_scalar(), Err(VerifierError::ProofExhausted));
+            assert_eq!(tape.scalars_read(), 0);
+            assert_eq!(tape.finish().is_ok(), len % 8 == 0);
+        }
+        let mut tape = Transcript::new(&wire, seed, seed, checked);
+        assert_eq!(tape.next_scalar(), Ok(value));
+        assert_eq!(tape.finish().unwrap().scalars, vec![value]);
+
+        let mut tape = Transcript::new(&wire, seed, seed, checked);
+        assert_eq!(tape.grind_check(17), Err(VerifierError::GrindingNonce));
+        assert_eq!(tape.finish().unwrap().scalars, vec![value]);
+    }
+}

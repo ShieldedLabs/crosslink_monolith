@@ -172,3 +172,19 @@ open Compact Compact.Portable
 #print axioms TapeCursor.framing
 #print axioms TapeCursor.next_front
 #print axioms TapeCursor.next_back
+
+#eval "Native 192-bit scalar and nonce reads"
+#print TapeScalar.wordModel
+#print TapeScalar.model
+#print TapeScalar.decode
+#print TapeScalar.pack
+#print TapeScalar.shortUsed
+#check TapeScalar.word
+#check TapeScalar.scalar
+#check TapeScalar.packed
+#check TapeScalar.exact_read
+#check TapeScalar.nonce_width
+#check TapeScalar.read_scalar
+#print axioms TapeScalar.exact_read
+#print axioms TapeScalar.nonce_width
+#print axioms TapeScalar.read_scalar

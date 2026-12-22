@@ -1,7 +1,7 @@
 module
 
 public import FullParent
-public import TapeCursor
+public import TapeScalar
 public import Blake3Application
 public import FlatPublicView
 

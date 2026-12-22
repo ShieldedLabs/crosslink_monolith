@@ -1,4 +1,28 @@
-use rust_roster::{tape_back, tape_front};
+use rust_roster::{tape_back, tape_front, tape_scalar};
+
+#[test]
+fn scalars_match_three_successive_little_endian_words() {
+    for mode in 0..4 {
+        let data = (0..=1024)
+            .map(|i| match mode {
+                0 => (i * 113 + 5) as u8,
+                1 => 255,
+                2 if i < 8 => 255,
+                _ => 0,
+            })
+            .collect::<Vec<_>>();
+        for len in 0..=data.len() {
+            let mut rest = &data[..len];
+            let mut word = || {
+                let (bytes, tail) = rest.split_first_chunk::<8>()?;
+                rest = tail;
+                Some(u64::from_le_bytes(*bytes))
+            };
+            let expected = (|| Some((word()?, word()?, word()?)))();
+            assert_eq!(tape_scalar(&data[..len]), (expected, rest));
+        }
+    }
+}
 
 #[test]
 fn arbitrary_windows_and_boundary_sizes() {

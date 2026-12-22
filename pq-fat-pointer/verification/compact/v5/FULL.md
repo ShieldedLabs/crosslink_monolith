@@ -16,16 +16,16 @@ The parent proves the complete v5 verifier twice. A relay receives two public fl
 
 | Statement | What to review |
 | --- | --- |
-| [`Child`, `Relation` and `Claim`](declarations.txt#L301) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
+| [`Child`, `Relation` and `Claim`](declarations.txt#L302) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
 | `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
 | `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
-| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L118). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
+| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L119). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
 
-Read the [complete statements](declarations.txt#L287) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+Read the [complete statements](declarations.txt#L288) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
 
 ## Roster hash in the relay
 
-The [portable verifier](../../../engine/compact/src/lib.rs) computes the commitment itself before reading the transcript. [The compression proof](StandardMix.lean) covers both halves of the output for arbitrary block words, key, length, counter and flags. [Byte conversion and derive-key](StandardBlock.lean) cover each single-block call. [The two roster domains](StandardRoster.lean) bind the exact row bytes or ordered pair of child digests. Together these [discharge the roster hash assumptions](declarations.txt#L480) of the [tree traversal](RosterTree.lean). Every input reaching that step has already passed the admission checks.
+The [portable verifier](../../../engine/compact/src/lib.rs) computes the commitment itself before reading the transcript. [The compression proof](StandardMix.lean) covers both halves of the output for arbitrary block words, key, length, counter and flags. [Byte conversion and derive-key](StandardBlock.lean) cover each single-block call. [The two roster domains](StandardRoster.lean) bind the exact row bytes or ordered pair of child digests. Together these [discharge the roster hash assumptions](declarations.txt#L481) of the [tree traversal](RosterTree.lean). Every input reaching that step has already passed the admission checks.
 
 This result covers the translated Rust implementation used by the flat verifier. Correspondence of the parent circuit’s hash constraints and the native transcript has to be established independently.
 
@@ -35,17 +35,21 @@ The translated driver computes the seed before passing control to the native rea
 
 * [Byte loading](StandardParts.lean) proves exact order and zero padding for a window in those three slices, including a window spanning both cuts.
 * [Chunk processing](StandardChunk.lean) covers counters, lengths and flags through the last block. [The tree proof](StandardTree.lean) covers the ordered split, chunk numbers, parent and root flags, domain key and final bytes.
-* [The exported theorems](declarations.txt#L517) give the exact 32-byte seed for all inputs up to 1 MiB and rejection for larger inputs. Admission implies the size bound. [Native tests](../../../engine/tests/compact_v5.rs) compare the slices against the concatenated input at block, chunk and capacity boundaries.
+* [The exported theorems](declarations.txt#L518) give the exact 32-byte seed for all inputs up to 1 MiB and rejection for larger inputs. Admission implies the size bound. [Native tests](../../../engine/tests/compact_v5.rs) compare the slices against the concatenated input at block, chunk and capacity boundaries.
 
-The [remaining reader contract](declarations.txt#L118) starts with a signer count, this seed and the unconsumed suffix. The native transcript must still produce the same event sequence or rejection as Lean. The separate algebra contract covers the verdict on those events. The parent circuit has its own seed computation with its own correspondence obligation.
+The [remaining reader contract](declarations.txt#L119) starts with a signer count, this seed and the unconsumed suffix. The native transcript must still produce the same event sequence or rejection as Lean. The separate algebra contract covers the verdict on those events. The parent circuit has its own seed computation with its own correspondence obligation.
 
 ## Proof transport
 
-The native transcript consumes a single unread window from both ends. The Lean reader pre-splits the proof using the selected signer count and stores the back bytes in reverse order. A Merkle row or sibling keeps its original byte order. The [portable Rust primitives](../../../engine/compact/src/lib.rs) read one token from either end without allocation. Their [translated postconditions](declarations.txt#L528) cover arbitrary machine slices and lengths, including an empty token, exact exhaustion, and rejection without a subtraction underflow.
+The native transcript consumes a single unread window from both ends. The Lean reader pre-splits the proof using the selected signer count and stores the back bytes in reverse order. A Merkle row or sibling keeps its original byte order. The [portable Rust primitives](../../../engine/compact/src/lib.rs) read one token from either end without allocation. Their [translated postconditions](declarations.txt#L529) cover arbitrary machine slices and lengths, including an empty token, exact exhaustion, and rejection without a subtraction underflow.
 
-[TapeCursor.lean](TapeCursor.lean) compares complete reads of **a given chronological token sequence**. Three consecutive eight-byte words can form one scalar. If the sequence’s total front length equals the prescribed front budget, the [framing theorem](declarations.txt#L541) gives equivalent complete consumption by the single window and the reference cursor. Truncated packets may fail at different intermediate reads. [The first-step theorems](declarations.txt#L547) relate each extracted operation to the remaining trace.
+[TapeCursor.lean](TapeCursor.lean) compares complete reads of **a given chronological token sequence**. Three consecutive eight-byte words can form one scalar. If the sequence’s total front length equals the prescribed front budget, the [framing theorem](declarations.txt#L542) gives equivalent complete consumption by the single window and the reference cursor. Truncated packets may fail at different intermediate reads. [The first-step theorems](declarations.txt#L548) relate each extracted operation to the remaining trace.
 
-The [reader and algebra contracts](declarations.txt#L118) now let the tape relation refer to the submitted proof suffix. This permits a native proof to require equality of the copy retained for equation replay. Lean reads its events directly. The [native transcript](../../../engine/tape-cursor.patch) calls `tape_front` for fixed arrays and `tape_back` for Merkle bytes in both checked and replay modes. The [integration test](../../../engine/tests/compact_v5.rs) exercises their shared window. The Lean proofs stop at the portable functions. Native correspondence must still cover array conversion, cursor and path counter updates, the actual adaptive schedule, the front budget, authentication paths and padding, transcript state, grinding, repeated indices, rejection and the full equation replay. These transport results alone establish no certificate acceptance or parent circuit enforcement.
+[TapeScalar.lean](TapeScalar.lean) proves that the translated [scalar reader](../../../engine/tape-scalar.patch) returns the same three little-endian words and unread suffix as consecutive eight-byte reads. On failure it consumes only complete words. On success the packed integer is exactly the first 24 bytes in little-endian order. Requiring the two high words to vanish is equivalent to the [nonce width check](declarations.txt#L610). This result does not cover the grinding hash predicate.
+
+[The scalar event theorem](declarations.txt#L612) assumes the reference front region contains at least 24 bytes and the unread window equals that region followed by the back bytes in wire order. Under those hypotheses, the independent Lean reader records the extracted integer and leaves the same unread window. It absorbs exactly those bytes in the reference sponge. The Rust sponge still needs a correspondence proof.
+
+The [reader and algebra contracts](declarations.txt#L119) now let the tape relation refer to the submitted proof suffix. This permits a native proof to require equality of the copy retained for equation replay. Lean reads its events directly. The [native transcript](../../../engine/tape-cursor.patch) calls `tape_front` for digests, `tape_scalar` for scalars and nonces, and `tape_back` for Merkle bytes in both checked and replay modes. The [integration test](../../../engine/tests/compact_v5.rs) exercises their shared window. The Lean proofs stop at the portable functions. Native correspondence must still cover array conversion, cursor and path counter updates, the actual adaptive schedule, the front budget, authentication paths and padding, transcript state, grinding, repeated indices, rejection and the full equation replay. These transport results alone establish no certificate acceptance or parent circuit enforcement.
 
 ## Recipient checks
 
@@ -53,7 +57,7 @@ The [reader and algebra contracts](declarations.txt#L118) now let the tape relat
 
 | Declarations | What is checked |
 | --- | --- |
-| [`profile`, `Accepts`, `Law`](declarations.txt#L360) | The marker, complete suffix, size bounds and the precise remaining body premise. |
+| [`profile`, `Accepts`, `Law`](declarations.txt#L361) | The marker, complete suffix, size bounds and the precise remaining body premise. |
 | `translated_payload`, `translated` | Every representable input either fails framing or passes the entire body with the statements in the original order. Only the body contract can establish cryptographic acceptance and exact internal consumption. |
 | `translated_for`, `pinned_children` | Each expected context and optional bitmap restriction is enforced independently. If the two-child claim holds, each child then meets its own standalone caller policy. This conditional theorem does not derive the claim from the parent body. |
 | `lengths` | Every accepted parent supplies exactly 476 bytes of public statements, in addition to its bounded packet. |

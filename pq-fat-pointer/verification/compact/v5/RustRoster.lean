@@ -1267,4 +1267,44 @@ def tape_back
     let (rest, token) ← core.slice.Slice.split_at proof i2
     ok (some (token, rest))
 
+/-- [rust_roster::tape_word]:
+    Source: 'src/lib.rs', lines 653:0-659:1 -/
+def tape_word
+  (proof : Slice Std.U8) : Result (Option (Std.U64 × (Slice Std.U8))) := do
+  let o ← tape_front proof 8#usize
+  match o with
+  | none => ok none
+  | some p =>
+    let (word, rest) := p
+    let i ← u32_at word 0#usize
+    let i1 ← lift (UScalar.cast .U64 i)
+    let i2 ← u32_at word 4#usize
+    let i3 ← lift (UScalar.cast .U64 i2)
+    let i4 ← 4294967296#u64 * i3
+    let value ← i1 + i4
+    ok (some (value, rest))
+
+/-- [rust_roster::tape_scalar]:
+    Source: 'src/lib.rs', lines 664:0-675:1
+    Visibility: public -/
+def tape_scalar
+  (proof : Slice Std.U8) :
+  Result ((Option (Std.U64 × Std.U64 × Std.U64)) × (Slice Std.U8))
+  := do
+  let o ← tape_word proof
+  match o with
+  | none => ok (none, proof)
+  | some p =>
+    let (a, rest) := p
+    let o1 ← tape_word rest
+    match o1 with
+    | none => ok (none, rest)
+    | some p1 =>
+      let (b, rest1) := p1
+      let o2 ← tape_word rest1
+      match o2 with
+      | none => ok (none, rest1)
+      | some p2 => let (c, rest2) := p2
+                   ok (some (a, b, c), rest2)
+
 end RustRoster

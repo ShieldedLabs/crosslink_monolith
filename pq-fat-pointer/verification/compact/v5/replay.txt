@@ -1,3 +1,42 @@
+Native scalar reads · 22 December 2026 UTC
+Base 56791262276a6190a3a2e10300f83707bb024de3 plus this checkpoint.
+The native reader now uses the extracted helper to read three
+little-endian words. The local proof relates the result and unread
+suffix to the independent reader, including failure after a complete
+word. The nonce lemma covers the width condition. Scalar interpretation,
+sponge transitions, the native request schedule and the full compact
+decision still need correspondence proofs.
+
+The development Leap audit and a new stock Lean build agreed byte for
+byte. Charon and Aeneas regenerated the Rust translation. Stock Lean
+rebuilt 79 local modules with no Leap artifacts, checked the dependencies
+of 5,306 declarations and ran leanchecker --fresh on WideAudit.
+All 672 tape comparisons agreed across the three implementations.
+The independent verifier, translated Rust with a Lean backend and native
+Rust agreed on 42 decisions, accepting the valid single-signer proof
+and rejecting the other 41 inputs.
+
+Three tape tests, eight compact integration tests, 46 full-parent tests
+and the 11 partial v3 comparisons passed. All three pinned full parents
+matched byte for byte. Independent recipient processes accepted the
+ordered statements and rejected reversed statements. No human
+declaration review is implied by these results.
+
+SHA-256
+ef942275d464abdc835540a26d8987eb8a5a62eef1be7817b44fbce142956214  engine/tape-scalar.patch
+e1dfe273d40695ee5c5a200ef61ad05fd315d8d9991c3af6976a1aefa3b3e636  engine/compact/src/lib.rs
+2a7be08ca487ee680d085e806f57402354841af088cc4dfc82556a66f405b14e  verification/recursion/upstream-active.sha256
+fc8262b54b0ad00f56d191853a8127db8adabfb39ad01de18df7b9f3e592b6be  verification/compact/v5/TapeScalar.lean
+fa2208f1ef85d74e6a17449d9be3b5fd41a9257bbdd60807442fb2b4deb3b988  verification/compact/v5/RustRoster.lean
+ed0de2dccf7c832c7ac1f241ed661d1acbbb4c1fcdde3a9a64329ea4da3de871  check/audit.log
+faa959c7a1e1f9d4217e4d7779d0ea608bf5a33b1fe8300f9f6a9140bbab7b32  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+3b54d9012560eb0035d181102bf049dc4e6589af412350e6ac4e8d0013328ba7  check/extraction/evidence.json
+70100bff0820313784de13c2942ccb3d23c60cd59e233e89d75795bce5d6999c  tape/lean.bin
+70100bff0820313784de13c2942ccb3d23c60cd59e233e89d75795bce5d6999c  tape/rust.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+
 Native cursor integration · 22 December 2026 UTC
 Base 6dba5229c4856bd2718dd11ab1158dbdc3ce622f plus the changes in this
 checkpoint. The patched native verifier calls the same safe front and

@@ -1,5 +1,5 @@
 import CompactAgreement
-import TapeCursor
+import TapeScalar
 
 open Compact.Portable RustPilot FlatSpec
 open TapeCursor
@@ -13,6 +13,24 @@ def main (args : List String) : IO Unit := do
     let input := (List.range len).map fun i => UInt8.ofNat (i * 113 + 5)
     if h : input.length ≤ Aeneas.Std.Usize.max then
       let p := packedSlice input h
+      for mode in [0, 1, 2, 3] do
+        let data := input.zipIdx.map fun (b,i) =>
+          if mode == 0 then b else if mode == 1 then 255 else
+          if mode == 2 && i < 8 then b else 0
+        if hd : data.length ≤ Aeneas.Std.Usize.max then
+          let action := RustRoster.tape_scalar (packedSlice data hd)
+          let .ok result := Aeneas.Std.Result.match action
+            | throw (IO.userError "translated scalar failed or diverged")
+          let got := TapeScalar.decode result
+          unless got == TapeScalar.model data do
+            throw (IO.userError s!"scalar mismatch {len} {mode}")
+          let value : Bytes := match got.1 with
+            | none => [0]
+            | some x => 1 :: littleEndian 24 (TapeScalar.pack x)
+          output := output ++ (([2,UInt8.ofNat mode] : Bytes) ++ littleEndian 8 len ++
+                              value ++ littleEndian 8 got.2.length ++ got.2).toArray
+          count := count + 1
+        else throw (IO.userError "unrepresentable scalar input")
       for n in [0, 1, 8, 16, 24, 32, 384, 432, 512, len, len+1, Aeneas.Std.Usize.max] do
         if hn : n ≤ Aeneas.Std.Usize.max then
           let w := machine n hn
