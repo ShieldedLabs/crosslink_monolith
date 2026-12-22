@@ -30,8 +30,15 @@ fn main() -> Result<()> {
             let y = read(b, STATEMENT)?;
             let p = read(one, 1 << 20)?;
             let q = read(two, 1 << 20)?;
+            // Retain the level-zero codeword on Apple Silicon. The full
+            // parent fits the 8 GiB budget with this setting on the M4 Pro.
+            let default_tier = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+                "0"
+            } else {
+                "2"
+            };
             let tier = env::var("CROSSLINK_LOW_MEMORY")
-                .unwrap_or_else(|_| "2".into())
+                .unwrap_or_else(|_| default_tier.into())
                 .parse::<u8>()?;
             ensure!(tier <= 2, "expected memory tier 0, 1 or 2");
             set_low_memory(tier);

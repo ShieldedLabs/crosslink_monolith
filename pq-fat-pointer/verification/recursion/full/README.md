@@ -20,11 +20,19 @@ The [source](../../../engine/src/flat/full/) shares the same program for proving
 5. [Merkle checks](../../../engine/src/flat/full/merkle.rs) sort by a network of Boolean switches with range checks on the retained positions and an explicit nondecreasing-order check. Equal positions use identical rows. All occurrences of a shared parent agree on both inputs. The inverse network restores the query order before [WHIR](../../../engine/src/flat/full/whir.rs) applies its coefficients and every final equality.
 6. [The parent proof](../../../engine/src/flat/full/proof.rs) binds the BLAKE3 rows and arithmetic witness under one WHIR commitment. The low digest aliases the packed row. The high output is constrained at the same call reduction point. Each child's [signer block](../../../engine/src/flat/full/rows.rs) folds the signer axis of a shared multiplication circuit before reducing its gates. Each row has independent assignments. The wired ports, statement-specific constants, and sum of all signer contributions remain constrained in the top circuit. [Position tables](../../../engine/src/flat/full/factors.rs) separate the low ten bits of each call index from the remaining bits. The predecessor table accounts for borrowing across that boundary. An extra product sumcheck binds their weighted use to the child challenges in the top circuit. A sum of products uses one selector for that equation, shared by all its terms. Aligned power-of-two bands cover the occupied columns. A two-lane sumcheck covers the first strip of packed rows and the arithmetic tail. No arithmetic gate addresses the other strips. Each unused arithmetic weight is zero, so signer bands can occupy that space. Their values still participate in any covering point evaluation. One mixed opening checks each band, both linear evaluations, the ring claim over the full packed region and the out-of-domain claim. A value computed solely by the relay is insufficient.
 
+## Prover work sharing
+
+The witness and shape passes prepare the two children independently. Appending the second child's data shifts its high-output word offsets by the first child's arithmetic width. The transcript passes keep the original order. Large arithmetic segments fold adjacent pairs in parallel and finish with the same serial reduction as the small segments. The public WOTS label coefficients are shared across signers. A generated product and an assigned Boolean are computed once. Both still enter the constraint tape.
+
+For a committed Boolean gate `x² = x`, the signer fold keeps the sum of the squared operands weighted by their original gate selectors. In characteristic two, folding two rows at `t` updates the sum by adding `t²` times the sum of their two values. The identity applies to zero padding as well. Only three identical narrow auxiliary IDs select this path. Temporary linear expressions in the witness pass can share IDs. The final gate evaluation and transpose include every individual bit gate.
+
+[Benchmark record](../../../measurements/2026-12-22-full-pair/README.md) · [Parent test vectors](parents.sha256)
+
 ## Active priorities
 
 1. Optimise full 2-to-1 generation on Intel under the 8 GiB limit. Test the complete parent and verify separately, including changed inputs. Preserve independently checked evidence for the baseline and each reported revision.
 2. Exercise the same proof and determinism checks on Linux ARM64. Keep development-board measurements separate from public results.
-3. Test on CircleCI macOS after confirming the CPU model. Verify the full parent independently and distinguish CPU from any demonstrated Metal execution.
+3. Preserve the verified Apple M4 Pro results as a CPU regression check. Test Metal execution separately.
 4. Continue the independent Lean implementation, Charon and Aeneas correspondence, and official kernel replay. The [Metal questions](../../metal/README.md#audit-queue) remain pending. Keep arbitrary fan-in deferred.
 
 ## Reproduce
@@ -51,6 +59,15 @@ For five fresh CPU runs of the two full children, use [bench.py](bench.py) in th
 ```bash
 python3 -B bench.py /absolute/full_pair /absolute/v5-fixtures /absolute/new-output
 ```
+
+For a paired comparison, supply a reference executable that uses the same parent encoding. Both executables must accept the pinned digest.
+
+```bash
+python3 -B bench.py /absolute/candidate /absolute/v5-fixtures /absolute/new-output \
+    --runs 8 --threads 6 --tier 0 --compare /absolute/reference
+```
+
+The paired mode reverses the build order each time. A separate reference process checks every proof. Each candidate parent also goes to the candidate verifier. The report includes the median per-pair percentage change in proving time, with a negative value indicating a speedup. The single-build mode with `--verifier` measures that verifier. The M4 Pro tests used six threads and tier 0, retaining the codeword. Other platforms keep the lower-memory tier 2 default.
 
 The script checks the four input digests, expected signer counts, every parent digest, independent verification in a separate process, and rejection after reversing the statements. Pass `--verifier /absolute/other-build/full_pair` for an independent build. The measured interval includes checking the two standalone flat proofs on the relay. It excludes generating them. The wall time includes process and file overhead. Linux enforces an 8 GiB address space limit. macOS checks the observed peak RSS without imposing a virtual memory cap. Logs include memory, thread count, allocator settings, kernel and CPU. The summary retains all attempts and reports medians. Linux CPU pressure describes the whole host.
 

@@ -15,6 +15,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 DARWIN = sys.platform == "darwin"
+APPLE_ARM = DARWIN and platform.machine() == "arm64"
 LIMIT = 8 * 1024**3
 
 
@@ -61,7 +62,7 @@ def measure(root, phase, command):
         proc.returncode = os.waitstatus_to_exitcode(status)
     require(proc.returncode == 0, f"{phase} failed. See {log}")
     text = log.read_text()
-    field = "verified" if phase == "verify" else "prove"
+    field = "prove" if phase == "prove" else "verified"
     match = re.search(rf"^full_pair {field}_s=([0-9.]+) parent_bytes=(\d+) public_bytes=(\d+)$", text, re.M)
     require(match and int(match[3]) == 476, f"Missing {phase} record in {log}")
     rss = int(usage.ru_maxrss) // (1024 if DARWIN else 1)
@@ -81,13 +82,18 @@ def main():
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--threads", type=int, default=8)
-    parser.add_argument("--tier", type=int, choices=range(3), default=2)
+    parser.add_argument("--threads", type=int, default=min(6, os.cpu_count() or 1) if APPLE_ARM else 8)
+    parser.add_argument("--tier", type=int, choices=range(3), default=0 if APPLE_ARM else 2)
+    parser.add_argument("--compare", type=Path, help="alternate with this reference build and check both verifiers")
     parser.add_argument("--verifier", type=Path, help="independent build of the same parent profile")
     args = parser.parse_args()
     require(args.runs > 0 and args.threads > 0, "Positive counts required")
     exe = args.binary.resolve(strict=True)
-    verifier = (args.verifier or exe).resolve(strict=True)
+    reference = args.compare.resolve(strict=True) if args.compare else None
+    verifier = (args.verifier or reference or exe).resolve(strict=True)
+    if reference:
+        require(reference != exe, "Supply two distinct builds for a paired trial")
+        require(verifier == reference, "The reference build verifies every paired trial")
     cases = args.fixtures.resolve(strict=True)
     expected = pins(HERE / "parents.sha256")["h10-h11.full"]
     refs = pins(HERE / "../../compact/v5/cases/certificates.sha256")
@@ -108,37 +114,63 @@ def main():
     os.environ.update(CROSSLINK_NO_GPU="1", CROSSLINK_STAGE_RUSAGE="1",
                       RAYON_NUM_THREADS=str(args.threads), CROSSLINK_POOL_THREADS=str(args.threads),
                       CROSSLINK_LOW_MEMORY=str(args.tier))
-    os.environ.setdefault("_RJEM_MALLOC_CONF", "retain:false,narenas:4")
+    if not DARWIN:
+        os.environ.setdefault("_RJEM_MALLOC_CONF", "retain:false,narenas:4")
     host = dict(cpu=cpu(), machine=platform.machine(), os=platform.system(), kernel=platform.release(),
                 threads=args.threads, tier=args.tier, address_limit=None if DARWIN else LIMIT,
                 public_bytes=476, parent_sha256=expected, binary=digest(exe), verifier=digest(verifier),
-                allocator=os.environ["_RJEM_MALLOC_CONF"])
+                allocator=os.environ.get("_RJEM_MALLOC_CONF"),
+                reference=digest(reference) if reference else None)
     (args.output / "host.json").write_text(json.dumps(host, indent=2) + "\n")
     print(json.dumps(host), flush=True)
-    trials = []
-    for i in range(args.runs):
-        root = args.output / str(i + 1)
+    def trial(root, binary, index):
         root.mkdir()
         for name in public:
             (root / name).write_bytes((cases / name).read_bytes())
         target = root / "parent.full"
-        prove = measure(root, "prove", [exe, "prove", *public, *proofs, target.name])
+        prove = measure(root, "prove", [binary, "prove", *public, *proofs, target.name])
         require(digest(target) == expected, f"Unexpected parent at {target}")
-        verify = measure(root, "verify", [verifier, "verify", *public, target.name])
-        require(prove["parent_bytes"] == verify["parent_bytes"] == target.stat().st_size,
-                f"Wrong size at {target}")
-        result = dict(prove=prove, verify=verify)
+        length = target.stat().st_size
+        require(prove["parent_bytes"] == length, f"Wrong prover size at {target}")
+        result = {"prove": prove}
+        checks = [("verify", verifier)]
+        if reference and binary != reference:
+            checks = [("reference_verify", reference), ("verify", binary)]
+        for key, reader in checks:
+            result[key] = measure(root, key, [reader, "verify", *public, target.name])
+            require(result[key]["parent_bytes"] == length, f"Wrong verifier size at {target}")
+            if index == 0:
+                reverse = subprocess.run([reader, "verify", *reversed(public), target.name],
+                                         cwd=root, capture_output=True, text=True)
+                require(reverse.returncode != 0 and "rejected full parent" in reverse.stderr,
+                        "Expected explicit rejection of reversed statements")
         (root / "trial.json").write_text(json.dumps(result, indent=2) + "\n")
-        trials.append(result)
-        print(json.dumps(result), flush=True)
-    reverse = subprocess.run([verifier, "verify", *reversed(public), target.name],
-                             cwd=root, capture_output=True, text=True)
-    require(reverse.returncode != 0 and "rejected full parent" in reverse.stderr,
-            "Expected explicit rejection of reversed statements")
-    medians = {key: {field: statistics.median(t[key][field] for t in trials)
-                     for field in trials[0][key]} for key in ("prove", "verify")}
+        return result
+
+    builds = [("reference", reference), ("candidate", exe)] if reference else [("candidate", exe)]
+    samples = {name: [] for name, _ in builds}
+    for i in range(args.runs):
+        root = args.output / str(i + 1)
+        if reference:
+            root.mkdir()
+        for name, binary in builds[::(-1)**i]:
+            result = trial(root / name if reference else root, binary, i)
+            samples[name].append(result)
+            print(json.dumps(dict(build=name, pair=i + 1, **result)), flush=True)
+
+    def medians(trials):
+        return {key: {field: statistics.median(t[key][field] for t in trials)
+                      for field in trials[0][key]} for key in trials[0]}
+
+    trials = samples["candidate"]
     summary = dict(runs=len(trials), below_five=sum(t["prove"]["seconds"] < 5 for t in trials),
-                   median=medians, reversed_rejected=True)
+                   median=medians(trials), reversed_rejected=True)
+    if reference:
+        others = samples["reference"]
+        deltas = [100 * (c["prove"]["seconds"] / b["prove"]["seconds"] - 1)
+                  for c, b in zip(trials, others, strict=True)]
+        summary.update(reference=medians(others), wins=sum(d < 0 for d in deltas),
+                       paired_change_percent=statistics.median(deltas))
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary))
 
