@@ -40,8 +40,9 @@ if ! patch_applied x86-whir.patch && ! patch_applied arm-whir.patch; then
     apply_once whir.patch
     apply_once arm-whir.patch
 fi
-# The GPU patch changes context in the codeword initialization and lane patches.
-if ! patch_applied gpu-merkle.patch; then
+# The GPU patch adds words.rs and changes the earlier codeword patches.
+# The zeroed stack patch extends that file, so check it first on a rerun.
+if ! patch_applied stack-zeroed.patch && ! patch_applied gpu-merkle.patch; then
     apply_once whir-prefault.patch
     apply_once whir-lanes.patch
 fi
@@ -54,4 +55,7 @@ if ! patch_applied host-clmul.patch; then
     apply_once host-clmul.patch
 fi
 # The GPU hasher reads the kept codeword, so it goes after the BLAKE3 patch.
-apply_once gpu-merkle.patch
+if ! patch_applied stack-zeroed.patch; then
+    apply_once gpu-merkle.patch
+    apply_once stack-zeroed.patch
+fi

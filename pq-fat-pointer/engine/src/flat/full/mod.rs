@@ -65,7 +65,14 @@ fn advice<'p>(st: &Statement, packet: &'p [u8]) -> Result<Advice<'p>> {
 }
 
 impl Pair<'_> {
-    fn child(&self, i: usize, b: &Builder, s: &mut Session<'_, '_>, parallel: bool) -> Result<()> {
+    fn child(
+        &self,
+        i: usize,
+        b: &Builder,
+        s: &mut Session<'_, '_>,
+        parallel: bool,
+        output: Option<Vec<proof::Slots<'_>>>,
+    ) -> Result<()> {
         let st = &self.statements[i];
         let child = self.advice.as_ref().map(|v| &v[i]);
         let prefix = child.map(|a| a.prefix);
@@ -122,7 +129,7 @@ impl Pair<'_> {
         );
         let mut assignment = None;
         let (plan, tail) = rayon::in_place_scope(|scope| {
-            scope.spawn(|_| assignment = Some(signature::preview(a)));
+            scope.spawn(|_| assignment = Some(signature::preview(a, output)));
             let (plan, n, finish) = begin(s)?;
             let tail = b.tail(3 * n, || finish(s))?;
             Ok::<_, anyhow::Error>((plan, tail))
@@ -135,21 +142,54 @@ impl Pair<'_> {
 
 impl proof::Program for Pair<'_> {
     fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
-        self.child(0, b, s, false)?;
-        self.child(1, b, s, false)
+        self.child(0, b, s, false, None)?;
+        self.child(1, b, s, false, None)
     }
 
+    fn prepare(&self, mode: arith::Mode) -> Result<arith::Data> {
+        self.prepare_with(mode, [None, None])
+    }
+
+    fn for_commit(&self) -> Result<(arith::Data, Option<proof::Staging>)> {
+        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && low_memory() == 0
+            && self
+                .advice
+                .as_ref()
+                .is_some_and(|a| a.iter().all(|child| child.ctx.paths.len() == 1024))
+        {
+            let mut staging = proof::Staging::full()?;
+            let [a, b] = staging.rows();
+            let data = self.prepare_with(arith::Mode::Witness, [Some(a), Some(b)])?;
+            return Ok((data, Some(staging)));
+        }
+        Ok((self.prepare(arith::Mode::Witness)?, None))
+    }
+}
+
+impl Pair<'_> {
     // No transcript messages are exchanged in the shape and witness passes.
     // Each child records local wire indices. Forward right-hand claims into
     // the second subrange of each lane when replaying its reductions.
-    fn prepare(&self, mode: arith::Mode) -> Result<arith::Data> {
+    fn prepare_with(
+        &self,
+        mode: arith::Mode,
+        outputs: [Option<Vec<proof::Slots<'_>>>; 2],
+    ) -> Result<arith::Data> {
         assert!(matches!(mode, arith::Mode::Witness | arith::Mode::Count));
-        let build = |i| -> Result<arith::Data> {
+        let build = |i, output| -> Result<arith::Data> {
             let b = Builder::new(mode);
-            self.child(i, &b, &mut Session::Prepare, mode == arith::Mode::Witness)?;
+            self.child(
+                i,
+                &b,
+                &mut Session::Prepare,
+                mode == arith::Mode::Witness,
+                output,
+            )?;
             b.finish()
         };
-        let (a, b) = rayon::join(|| build(0), || build(1));
+        let [left, right] = outputs;
+        let (a, b) = rayon::join(|| build(0, left), || build(1, right));
         let (mut left, right) = (a?, b?);
         ensure!(
             left.blocks.len() == 1 && right.blocks.len() == 1,

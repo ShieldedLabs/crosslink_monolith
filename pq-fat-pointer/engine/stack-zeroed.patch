@@ -1,0 +1,25 @@
+--- a/crates/prover/pcs/src/ntt/words.rs
++++ b/crates/prover/pcs/src/ntt/words.rs
+@@ -39,6 +39,22 @@
+         Layout::from_size_align(bytes, PAGE).expect("a page-aligned layout")
+     }
+
++    /// CPU scratch that can double as a committed stack. Asking the allocator
++    /// for zeros lets it hand out untouched demand-zero pages on a cold run.
++    pub fn zeroed(len: usize) -> Self {
++        if len == 0 {
++            return Self::default();
++        }
++        Layout::array::<F64>(len).expect("valid word count");
++        let layout = Self::layout(len);
++        // SAFETY: the nonempty layout covers every word and zero is a valid F64.
++        let ptr = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<F64>();
++        if ptr.is_null() {
++            handle_alloc_error(layout);
++        }
++        Self { ptr, len }
++    }
++
+     /// `len` words written by `fill`.
+     ///
+     /// # Safety

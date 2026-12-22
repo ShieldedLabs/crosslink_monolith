@@ -575,6 +575,15 @@ impl Builder {
         }
     }
     pub fn row(mode: Mode, group: Group, index: usize, mask: Option<&rows::Mask>) -> Self {
+        Self::row_reusing(mode, group, index, mask, Vec::new())
+    }
+    pub fn row_reusing(
+        mode: Mode,
+        group: Group,
+        index: usize,
+        mask: Option<&rows::Mask>,
+        mut words: Vec<F64>,
+    ) -> Self {
         let b = Self::new(mode);
         if mode == Mode::Row {
             let mut state = b.state.borrow_mut();
@@ -585,7 +594,9 @@ impl Builder {
                 .ext
                 .reserve_exact(group.ext_capacity(index, packed));
             state.tape.products.bits.reserve_exact(group.bits);
-            state.data.words.reserve_exact(group.words);
+            words.clear();
+            words.reserve_exact(group.words);
+            state.data.words = words;
         }
         b
     }

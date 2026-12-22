@@ -440,7 +440,7 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn assign(&self) -> Result<Assignments> {
+    fn assign(&self, output: Option<Vec<proof::Slots<'_>>>) -> Result<Assignments> {
         let Self {
             group,
             key,
@@ -458,6 +458,12 @@ impl<'a> Plan<'a> {
         a.table
             .rows
             .resize_with(inputs.len(), rows::Products::default);
+        let output =
+            output.unwrap_or_else(|| (0..inputs.len()).map(|_| proof::Slots::default()).collect());
+        ensure!(
+            output.len() == inputs.len(),
+            "incorrect assignment row count"
+        );
         // A task reuses scratch for several assignments. The three public
         // positions written by each worker stay in their original order.
         inputs
@@ -465,15 +471,26 @@ impl<'a> Plan<'a> {
             .zip_eq(a.block.par_iter_mut())
             .zip_eq(a.table.values.par_iter_mut())
             .zip_eq(a.table.rows.par_iter_mut())
+            .zip_eq(output)
             .enumerate()
             .with_min_len(4)
             .try_for_each_init(
-                Scratch::default,
-                |scratch, (i, (((src, dst), terminal), products))| -> Result<()> {
-                    let b = Builder::row(Mode::Row, *group, i, mask.as_ref());
+                || (Scratch::default(), Vec::new()),
+                |(scratch, buf), (i, ((((src, dst), terminal), products), slots))| -> Result<()> {
+                    let b = Builder::row_reusing(
+                        Mode::Row,
+                        *group,
+                        i,
+                        mask.as_ref(),
+                        std::mem::take(buf),
+                    );
                     let (_, value, words, tape) =
                         row_with_scratch(b, *group, *key, src, factors, i, scratch)?;
-                    *dst = words;
+                    if slots.store(&words) {
+                        *buf = words;
+                    } else {
+                        *dst = words;
+                    }
                     *terminal = value;
                     *products = tape.products;
                     Ok(())
@@ -494,7 +511,7 @@ impl<'a> Plan<'a> {
         } = if b.mode() == Mode::Witness {
             match earlier {
                 Some(a) => a,
-                None => self.assign()?,
+                None => self.assign(None)?,
             }
         } else {
             Assignments::default()
@@ -548,7 +565,10 @@ impl<'a> Plan<'a> {
 // Numeric assignments need the same field values but no circuit addresses.
 // Use the already parsed child values to start them while the main builder
 // establishes their constraints. Only the main builder emits proof steps.
-pub(super) fn preview(a: &Advice<'_>) -> Result<Assignments> {
+pub(super) fn preview(
+    a: &Advice<'_>,
+    output: Option<Vec<proof::Slots<'_>>>,
+) -> Result<Assignments> {
     let b = Builder::new(Mode::Row);
     let path = |p: &wiring::Path| Path {
         pk: p.pk.map(|v| b.word(v)),
@@ -560,7 +580,7 @@ pub(super) fn preview(a: &Advice<'_>) -> Result<Assignments> {
     let mut reader = Reader::new(&b, Some(&a.tape), seed, a.prefix.len());
     let opening = equations::begin(&mut reader, &equations::Layout(paths.len()));
     b.take()?;
-    Plan::new(&b, &opening.links, a.ctx.key, &paths)?.assign()
+    Plan::new(&b, &opening.links, a.ctx.key, &paths)?.assign(output)
 }
 
 #[cfg(test)]
@@ -611,7 +631,7 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
     plan.template.binary = plan
         .template
         .binary_products(plan.group.words, &plan.inputs);
-    let mut altered = plan.assign()?;
+    let mut altered = plan.assign(None)?;
     let i = altered.binary.iter().position(|&v| v).unwrap();
     let j = altered.binary.iter().position(|&v| !v).unwrap();
     altered.binary.swap(i, j);

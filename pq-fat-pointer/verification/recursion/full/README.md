@@ -34,6 +34,8 @@ The prover also classifies pairs of Boolean operands from the public gate depend
 
 The top-level witness also separates checked zero triples, assigned bits, base operands and full extension values. A failed equality aborts witness generation. Replaying a segment of successful equalities still sends both zero coefficients per round, consumes every challenge and transposes the original wires.
 
+On Linux x86-64, tier zero prepares the two full signer groups directly in the buffer committed by WHIR. Each worker reuses one row of scratch space. The prover checks the predicted positions against the completed circuit layout before using them. If they differ, the ordinary packer reads the recorded rows and uses the actual layout. The [integration check](check.sh) compares tier zero with the ordinary tier-two path on the same full inputs.
+
 On compatible Apple CPUs the prover can also use [SME2](../../../engine/SME.md#full-recursive-parent) to sum the weights selected by the signer bit gates. Set `CROSSLINK_SME_TRACE=1` to record completed matrix work. Repeat with `CROSSLINK_NO_SME=1` to check the fallback. Both proofs must match the same pinned bytes. These paths do not dispatch Metal kernels.
 
 [Benchmark record](../../../measurements/2026-12-22-full-pair/README.md) · [Parent test vectors](parents.sha256)
@@ -42,8 +44,9 @@ On compatible Apple CPUs the prover can also use [SME2](../../../engine/SME.md#f
 
 1. Maintain a median below **1 second on Intel** for two full 1,024-signer proofs under the 8 GiB limit. Compare builds on the same inputs in alternating order, isolate timed runs from other heavy work, and independently verify every parent. Preserve the checked baseline when an experiment does not hold up.
 2. Target a median below **500 ms on Apple M4**. Focus next on WHIR commitment and opening. Continue to check SME dispatch against the fallback on the same hardware. Preserve the verified M4 Pro result with its exact source revision. Keep Linux ARM64 development measurements separate.
-3. Continue the independent Lean verifier, Charon and Aeneas correspondence, and official kernel replay. Retain separate evidence for accelerated kernels, host dispatch, and hardware execution. All seven [Metal questions](../../metal/README.md#audit-queue) remain pending, starting at M7-01.
-4. Revisit an arbitrary number of fat pointers later. The current public inputs remain two ordered statements and the expected configuration. No larger fan-in, parent-as-child topology or alternative public commitment has been selected.
+3. Reduce peak RSS in parallel with the Apple work. Measure live buffers and their lifetimes in full recursion first, then in flat v5 proving. Compare fresh processes in isolated, alternating pairs. Keep only reductions that preserve proof bytes and show no slowdown in either proving or standalone verification. Record the memory experiments separately.
+4. Continue the independent Lean verifier, Charon and Aeneas correspondence, and official kernel replay. Retain separate evidence for accelerated kernels, host dispatch, and hardware execution. All seven [Metal questions](../../metal/README.md#audit-queue) remain pending, starting at M7-01.
+5. Revisit an arbitrary number of fat pointers later. The current public inputs remain two ordered statements and the expected configuration. No larger fan-in, parent-as-child topology or alternative public commitment has been selected.
 
 ## Reproduce
 
@@ -64,7 +67,7 @@ exe=target/release/examples/full_pair
 "$exe" verify A.public B.public parent.full
 ```
 
-For five fresh CPU runs of the two full children, use [bench.py](bench.py) in this directory.
+For five fresh CPU runs of the two full children, use [bench.py](bench.py) in this directory. To use the measured Intel configuration with the options shown, set `CROSSLINK_LOW_MEMORY=0` for the standalone example and supply `--threads 12 --tier 0` to the benchmark.
 
 ```bash
 python3 -B bench.py /absolute/full_pair /absolute/v5-fixtures /absolute/new-output

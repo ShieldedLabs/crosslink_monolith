@@ -14,6 +14,9 @@ pub(super) trait Program {
         self.synthesize(&b, &mut Session::Prepare)?;
         b.finish()
     }
+    fn for_commit(&self) -> Result<(Data, Option<Staging>)> {
+        Ok((self.prepare(Mode::Witness)?, None))
+    }
 }
 
 /// A power-of-two slice of columns from every signer in one child.
@@ -264,6 +267,133 @@ struct Layout {
     bands: [Vec<Band>; 2],
 }
 
+/// Disjoint destinations for one signer, possibly in different bands.
+#[derive(Default)]
+pub(super) struct Slots<'a>(Vec<(usize, &'a mut [F64])>);
+
+impl Slots<'_> {
+    /// Each band addresses its original columns. An unexpected wider row
+    /// stays with the ordinary packer. Unused slots start and stay zero.
+    pub fn store(self, words: &[F64]) -> bool {
+        let mut written = 0;
+        for (first, dst) in self.0 {
+            if first < words.len() {
+                let n = dst.len().min(words.len() - first);
+                dst[..n].copy_from_slice(&words[first..first + n]);
+                written += n;
+            }
+        }
+        written == words.len()
+    }
+}
+
+/// Allocate the final stack while the two child builders are still running.
+/// The estimate decides storage only. The circuit supplies the actual layout.
+pub(super) struct Staging {
+    q: pcs::Words,
+    layout: Layout,
+}
+
+impl Staging {
+    pub fn full() -> Result<Self> {
+        Self::full_layout().map(Self::new)
+    }
+
+    fn full_layout() -> Result<Layout> {
+        // Typical public dimensions of two full v5 children. The powers
+        // of two reserve the top region without inspecting witness values.
+        let group = arith::Group {
+            rows: 1024,
+            words: 19564,
+            ..Default::default()
+        };
+        Layout::new(Size {
+            calls: 1 << 15,
+            words: 1 << 21,
+            groups: [group; 2],
+            ..Default::default()
+        })
+    }
+
+    fn new(layout: Layout) -> Self {
+        Self {
+            q: pcs::Words::zeroed(layout.shape.committed_len()),
+            layout,
+        }
+    }
+
+    pub fn rows(&mut self) -> [Vec<Slots<'_>>; 2] {
+        let mut rows: [_; 2] = std::array::from_fn(|i| {
+            (0..self.layout.size.groups[i].rows)
+                .map(|_| Slots::default())
+                .collect::<Vec<_>>()
+        });
+        let mut regions: Vec<_> = self
+            .layout
+            .bands
+            .iter()
+            .enumerate()
+            .flat_map(|(i, bands)| bands.iter().map(move |&b| (i, b)))
+            .collect();
+        regions.sort_unstable_by_key(|(_, b)| b.offset);
+        let mut out = &mut self.q[..];
+        let mut at = 0;
+        for (i, b) in regions {
+            let size = b.width * rows[i].len();
+            let (_, rest) = out.split_at_mut(b.offset - at);
+            let (dst, tail) = rest.split_at_mut(size);
+            out = tail;
+            at = b.offset + size;
+            for (slots, part) in rows[i].iter_mut().zip(dst.chunks_exact_mut(b.width)) {
+                slots.0.push((b.first, part));
+            }
+        }
+        rows
+    }
+
+    /// Restore complete rows on a layout miss, without another synthesis.
+    fn reconcile(
+        self,
+        actual: &Layout,
+        blocks: &mut [Vec<Vec<F64>>],
+    ) -> Result<Option<pcs::Words>> {
+        ensure!(blocks.len() == 2, "expected two direct signer groups");
+        let mut keep =
+            self.q.len() == actual.shape.committed_len() && self.layout.bands == actual.bands;
+        for (i, rows) in blocks.iter().enumerate() {
+            ensure!(
+                rows.len() == actual.size.groups[i].rows
+                    && rows.len() == self.layout.size.groups[i].rows,
+                "incorrect staged row count"
+            );
+            keep &= rows.iter().all(Vec::is_empty);
+        }
+        if keep {
+            return Ok(Some(self.q));
+        }
+        for (i, rows) in blocks.iter_mut().enumerate() {
+            let width = actual.size.groups[i].words;
+            for (r, row) in rows.iter_mut().enumerate() {
+                if !row.is_empty() {
+                    continue;
+                }
+                row.resize(width, F64::ZERO);
+                let mut restored = 0;
+                for b in &self.layout.bands[i] {
+                    if b.first < width {
+                        let n = b.width.min(width - b.first);
+                        let pos = b.offset + r * b.width;
+                        row[b.first..b.first + n].copy_from_slice(&self.q[pos..pos + n]);
+                        restored += n;
+                    }
+                }
+                ensure!(restored == width, "incomplete staged row");
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl HashLayout for Layout {
     fn active(&self) -> usize {
         self.size.calls
@@ -350,7 +480,8 @@ impl Layout {
         &self,
         calls: &[Call],
         words: &[F64],
-        blocks: &[Vec<Vec<F64>>],
+        blocks: &mut [Vec<Vec<F64>>],
+        staged: Option<Staging>,
     ) -> Result<pcs::Words> {
         use std::mem::MaybeUninit;
 
@@ -368,12 +499,20 @@ impl Layout {
             calls.len() == self.active() && words.len() == self.size.words,
             "incomplete top witness"
         );
+        let staged = match staged {
+            Some(staging) => staging.reconcile(self, blocks)?,
+            None => None,
+        };
+        let prefix = if staged.is_some() { self.top } else { 0 };
         // A band can precede the top region or occupy its unused alignment
         // tail. Only reserve the actual top extent, then walk physical order.
         let mut regions = vec![(self.top, self.start + words.len(), None)];
         ensure!(blocks.len() <= self.bands.len(), "extra signer witness");
         for (i, bands) in self.bands.iter().enumerate() {
             let group = self.size.groups[i];
+            if staged.is_some() {
+                continue;
+            }
             let rows = blocks.get(i).map(Vec::as_slice).unwrap_or_default();
             ensure!(
                 rows.len() == group.rows && rows.iter().all(|r| r.len() == group.words),
@@ -386,7 +525,7 @@ impl Layout {
         }
         regions.sort_unstable_by_key(|r| r.0);
         let fill = |mut out: &mut [MaybeUninit<F64>]| -> Result<()> {
-            let mut cursor = 0;
+            let mut cursor = prefix;
             for (offset, len, band) in regions {
                 ensure!(offset >= cursor, "overlapping witness regions");
                 let (gap, rest) = out.split_at_mut(offset - cursor);
@@ -432,6 +571,12 @@ impl Layout {
             zero(out);
             Ok(())
         };
+        if let Some(mut q) = staged {
+            // SAFETY: the fill writes only initialized words, including on error.
+            let top = &mut q[prefix..][..self.start + words.len()];
+            fill(unsafe { primitives::as_uninit_mut(top) })?;
+            return Ok(q);
+        }
         // SAFETY: successive splits consume every gap and region, then zero
         // the remainder. Each band fills whole rows and its inactive tail.
         // The top fills three equal strips via fill_tile, pads the prefix,
@@ -615,18 +760,19 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
             stamp = Instant::now();
         }
     };
+    let (data, staged) = p.for_commit()?;
     let Data {
         size,
         calls,
         words,
         uppers,
-        blocks,
+        mut blocks,
         tables,
         steps,
-    } = prepare(p, Mode::Witness)?;
+    } = data;
     let ctx = Layout::new(size)?;
     let stride = ctx.groups() << ctx.block_log();
-    let q = ctx.witness(&calls, &words, &blocks)?;
+    let q = ctx.witness(&calls, &words, &mut blocks, staged)?;
     drop((calls, words, blocks));
     if trace {
         eprintln!(
@@ -980,7 +1126,7 @@ mod layout_tests {
                     }
                 }
             }
-            let actual = ctx.witness(&calls, &words, &blocks)?;
+            let actual = ctx.witness(&calls, &words, &mut blocks, None)?;
             assert_eq!(actual.len(), expected.len());
             assert_eq!(
                 actual.iter().zip(&expected).position(|(a, b)| a != b),
@@ -988,9 +1134,91 @@ mod layout_tests {
                 "first mismatched word with {n} calls"
             );
             calls[n - 1][28] ^= 1;
-            assert!(ctx.witness(&calls, &words, &blocks).is_err());
+            assert!(ctx.witness(&calls, &words, &mut blocks, None).is_err());
         }
         assert!(shifted_top && reused_tail);
+        Ok(())
+    }
+
+    #[test]
+    fn full_fixture_uses_the_predicted_bands() -> Result<()> {
+        let g = arith::Group {
+            rows: 1024,
+            words: 19564,
+            ..Default::default()
+        };
+        let actual = Layout::new(Size {
+            calls: 30194,
+            words: 2003128,
+            groups: [g; 2],
+            ..Default::default()
+        })?;
+        let predicted = Staging::full_layout()?;
+        assert_eq!(predicted.bands, actual.bands);
+        assert_eq!(
+            predicted.shape.committed_len(),
+            actual.shape.committed_len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn staged_bands_match_the_ordinary_stack_and_repack_on_mismatch() -> Result<()> {
+        let mut c = [0u32; 36];
+        c[24..28].copy_from_slice(&[0, 0, 64, 27]);
+        let hash = native_blake3::compress(c[..28].try_into().unwrap());
+        c[28..].copy_from_slice(&hash);
+        for (rows, width, expected, direct) in [
+            (32, 19564, 19564, true),
+            (3, 19564, 20123, false),
+            (3, 2053, 1216, false),
+            (2, 65, 65, true),
+        ] {
+            let layout = |words| {
+                let g = arith::Group {
+                    rows,
+                    words,
+                    ..Default::default()
+                };
+                Layout::new(Size {
+                    calls: 1,
+                    words: 1,
+                    groups: [g; 2],
+                    ..Default::default()
+                })
+            };
+            let ctx = layout(width)?;
+            let mut blocks: Vec<Vec<Vec<F64>>> = (0..2)
+                .map(|i| {
+                    (0..rows)
+                        .map(|r| {
+                            (0..width)
+                                .map(|k| F64(((i * rows + r) * width + k + 1) as u64))
+                                .collect()
+                        })
+                        .collect()
+                })
+                .collect();
+            let want = ctx.witness(&[c], &[F64(9)], &mut blocks, None)?;
+            let mut stage = Staging::new(layout(expected)?);
+            let ptr = stage.q.as_ptr();
+            for (slots, row) in stage
+                .rows()
+                .into_iter()
+                .flatten()
+                .zip(blocks.iter_mut().flatten())
+            {
+                if slots.store(row) {
+                    row.clear();
+                }
+            }
+            let got = ctx.witness(&[c], &[F64(9)], &mut blocks, Some(stage))?;
+            if direct {
+                assert_eq!(ptr, got.as_ptr());
+            }
+            assert_eq!(got.len(), want.len());
+            assert_eq!(got.iter().zip(&*want).position(|(a, b)| a != b), None);
+        }
         Ok(())
     }
 

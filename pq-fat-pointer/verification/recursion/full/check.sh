@@ -44,6 +44,13 @@ for pair in 's1 s2' 's8 sparse' 'h10 h11'; do
     read -r a b <<< "$pair"
     cp "$cases/$a.public" "$cases/$b.public" .
     "$exe" prove "$a.public" "$b.public" "$cases/$a.v5" "$cases/$b.v5" "$a-$b.full"
+    if [[ "$a-$b" == h10-h11 ]]; then
+        # Tier zero stages both full signer groups in the committed buffer.
+        # Tier two above uses the ordinary witness packer.
+        CROSSLINK_LOW_MEMORY=0 "$exe" prove "$a.public" "$b.public" \
+            "$cases/$a.v5" "$cases/$b.v5" "$a-$b.tier0"
+        cmp "$a-$b.full" "$a-$b.tier0"
+    fi
     "$exe" verify "$a.public" "$b.public" "$a-$b.full"
     if "$exe" verify "$b.public" "$a.public" "$a-$b.full" 2>err.log; then
         echo "accepted reversed public statements" >&2
