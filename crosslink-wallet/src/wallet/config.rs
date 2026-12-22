@@ -37,7 +37,8 @@ use shielded_transport_pigeon::stp::STPAddress;
 
 /// The node's per-chain directory name, the same as zebrad's `CHAIN_DIRECTORY`; the wallet
 /// looks there for a node seed to migrate.
-pub const NODE_CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001";
+pub const NODE_CHAIN_DIRECTORY: &str = "crosslink_nightly_20261222"; // @Nightly
+// pub const NODE_CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 /// Default address of the headless JSON-RPC server.
 pub const DEFAULT_RPC_LISTEN: &str = "127.0.0.1:18237";
 

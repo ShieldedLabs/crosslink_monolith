@@ -1209,7 +1209,7 @@ TODO: Encoding of the bootstrap configuration, which depends on the post-quantum
 | $\sigma$ | TODO | 4 |
 | $P$ | TODO | 10,368 |
 | $D$ | TODO | 3,456 |
-| Roster size | TODO | 12 |
+| Roster size | TODO | 100 |
 | $h_0$, $h_1$, $h_2$ | See Activation stages. | 20,736, 34,560, 36,288 |
 
 TODO: What are the Mainnet values of $\sigma$, $P$, $D$ and the roster size, and how large is the gap $h_2 - h_1$, given that the test network's gap is half a staking day?
