@@ -38,7 +38,6 @@ use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::work::difficulty::CompactDifficulty;
 
 use super::ReadState;
-pub use super::zkp::Verdict;
 use crate::service::check::{self, difficulty::POW_ADJUSTMENT_BLOCK_SPAN, AdjustedDifficulty};
 use crate::service::finalized_state::bft::StoredDecision;
 use crate::service::finalized_state::ZebraDb;
@@ -1036,42 +1035,28 @@ pub fn roster_for_bft_height(
 /// increasing roster positions refuses duplicates, strangers and disorder together, and stops
 /// within the roster's length whatever the list holds.
 pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> bool {
-    certificate_verdict(fat_pointer, bft_height, voting) == Verdict::Valid
-}
-
-/// [certificate_is_valid], saying apart a certificate that is wrong from a hash-based one this
-/// node cannot judge yet ([super::zkp::certificate_verdict]): no signatures, and no proof held
-/// that covers it. Only a hash-based certificate is ever undetermined.
-pub fn certificate_verdict(fat_pointer: &FatPointerToTFC, bft_height: BftHeight64, voting: &VotingRoster) -> Verdict {
     let vote = fat_pointer.get_vote_template();
     if vote.height != bft_height || !vote.typ {
-        return Verdict::Invalid;
-    }
-    if let Some(zk) = &fat_pointer.zk {
-        return super::zkp::certificate_verdict(fat_pointer, zk, bft_height, voting);
+        return false;
     }
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return if bft_height == BftHeight64(0) && fat_pointer.signatures.is_empty() && vote.round == 0 {
-            Verdict::Valid
-        } else {
-            Verdict::Invalid
-        };
+        return bft_height == BftHeight64(0) && fat_pointer.signatures.is_empty() && vote.round == 0;
     }
     let mut signed_stake: u64 = 0;
     let mut next = 0;
     for signature in &fat_pointer.signatures {
         let Some(offset) = active[next..].iter().position(|member| member.pub_key == signature.pub_key) else {
-            return Verdict::Invalid;
+            return false;
         };
         signed_stake = signed_stake.saturating_add(active[next + offset].stake);
         next += offset + 1;
     }
     if signed_stake < tenderlink::decision_threshold(total_stake, voting.strict_quorum) {
-        return Verdict::Invalid;
+        return false;
     }
-    if fat_pointer.validate_signatures(&voting.vote_namespace) { Verdict::Valid } else { Verdict::Invalid }
+    fat_pointer.validate_signatures(&voting.vote_namespace)
 }
 
 /// Build the tenderlink consensus roster from the stored roster, excluding any finalizer in
@@ -1164,16 +1149,10 @@ fn decided_round_data(
     round_data
 }
 
-/// Whether `child` names the TFC `parent` names with any other committed bytes: other signers,
-/// another round, another certificate form, anything. Two null pointers are equal, so a null child
-/// of a null parent is not.
-///
-/// The committed form is what block hashes bind ([FatPointerToTFC::write_committed]): a hash-based
-/// certificate without its signatures or aggregate proof. Comparing anything more would let one
-/// node refuse for good a block another node takes, because one of them holds it stripped.
+/// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
+/// round, anything. Two null pointers are equal, so a null child of a null parent is not.
 pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
-    child.points_at_block_hash() == parent.points_at_block_hash()
-        && super::zkp::committed_bytes(child) != super::zkp::committed_bytes(parent)
+    child.points_at_block_hash() == parent.points_at_block_hash() && child != parent
 }
 
 pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
@@ -1228,11 +1207,9 @@ pub fn admit_fat_pointer(
         return Some(CrosslinkVerdict::Reject);
     }
 
-    // PERMANENT, decided purely from the two pointers' committed bytes: a block naming its
-    // parent's TFC carries its parent's pointer byte for byte. Pointers never go back, so on one
-    // chain every block naming a TFC is in one run, and every block of that run carries the same
-    // certificate. It runs before the certificate verdict and reads nothing a stripped copy lacks,
-    // so a certificate this node cannot judge yet never decides it.
+    // PERMANENT, decided purely from the two pointers' bytes: a block naming its parent's TFC
+    // carries its parent's pointer byte for byte. Pointers never go back, so on one chain every
+    // block naming a TFC is in one run, and every block of that run carries the same certificate.
     if names_parents_tfc_with_other_bytes(parent_fat_pointer, child_fat_pointer) {
         return Some(CrosslinkVerdict::Reject);
     }
@@ -1372,17 +1349,13 @@ pub fn admit_fat_pointer(
 
     // From FeaturenetUpgrade2 the pointer is a certificate and not only a hash: the votes that
     // decided the block, checked against the roster, namespace and quorum of its height.
-    // PERMANENT when invalid: those are fixed by the decided chain, and the pointer by the block.
-    // Checked after every deferral above, so a deferred block is not verified again on each
-    // retry. A hash-based certificate without signatures that no proof this node holds covers
-    // defers: it is judged again on each retry, and the sync loop asks peers for proofs.
+    // PERMANENT: those are fixed by the decided chain, and the pointer by the block. Checked
+    // after every deferral above, so a deferred block is not verified again on each retry.
     if let Some(h) = child_index {
         if read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade2, pow_block_height.0.into()) {
             let voting = chain.voting_rosters.get(h).expect("voting_rosters is indexed like blocks, and h resolved");
-            match certificate_verdict(child_fat_pointer, BftHeight64::from_index(h), voting) {
-                Verdict::Valid => {}
-                Verdict::Invalid => return Some(CrosslinkVerdict::Reject),
-                Verdict::Undetermined => return None,
+            if !certificate_is_valid(child_fat_pointer, BftHeight64::from_index(h), voting) {
+                return Some(CrosslinkVerdict::Reject);
             }
         }
     }
@@ -1410,8 +1383,7 @@ pub fn admit_fat_pointer(
 /// the parent, and the template's chain contains the parent's -- so a template always has one.
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
 /// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
-/// committed pointer bytes for it, since admission rejects a block naming its parent's TFC with
-/// any others.
+/// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
     params: &ZcashCrosslinkParameters,
@@ -1476,14 +1448,6 @@ pub fn fat_pointer_for_template(
             return Some(pointer);
         }
     }
-    // A parent that arrived stripped is passed on with this node's signatures for it when they
-    // commit to the same bytes, so peers without a proof can still check the block.
-    if parent_pointer.is_stripped() {
-        let held = parent_index.and_then(|i| fat_pointer_to_block_at_height(chain, i as u64 + 1));
-        if let Some(held) = held.filter(|held| !held.is_stripped() && !names_parents_tfc_with_other_bytes(&parent_pointer, held)) {
-            return Some(held);
-        }
-    }
     Some(parent_pointer)
 }
 
@@ -1514,16 +1478,7 @@ pub(super) enum FeedOutcome {
     /// certificate names another block, or it is labelled with the wrong height), which no honest
     /// peer sends. Otherwise the refusal may be this node's own state disagreeing.
     Refused { why: String, peer_fault: bool },
-    /// Not stored, and not refused: a certificate it carries has had no signatures and no proof
-    /// this node holds covered it for `UNDETERMINED_WAIT`. Dropped from the fetch window so the
-    /// height is fetched again, perhaps with signatures; no peer is blamed.
-    Undetermined { why: String },
 }
-
-/// How long a fetched decision whose certificate is undetermined holds the next height in the
-/// fetch window before it is dropped and fetched again. A made-up certificate without signatures
-/// costs nothing to send, so without this one peer could hold the height for good.
-const UNDETERMINED_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where a decision comes from. It sets which checks `BftRunner::store_decision` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1621,9 +1576,6 @@ enum RefusalKind {
     Refused,
     /// Cannot be settled yet (BFT dropped, a decision parked, validation failed for a reason that may pass later).
     NotYet,
-    /// A certificate it carries has no signatures and no proof this node holds covers it: not
-    /// wrong, only not judged yet.
-    NeedsProof,
 }
 
 impl Refusal {
@@ -1635,28 +1587,6 @@ impl Refusal {
     }
     fn not_yet(why: String) -> Self {
         Self { why, kind: RefusalKind::NotYet }
-    }
-    fn needs_proof(why: String) -> Self {
-        Self { why, kind: RefusalKind::NeedsProof }
-    }
-}
-
-/// A missing proof can arrive later. Return before caching the certificate in
-/// that case. Trusted legacy imports only require the original signature check.
-fn screen_certificate(fat_pointer: &FatPointerToTFC, height: BftHeight64, voting: &VotingRoster, quorum: bool) -> Result<(), Refusal> {
-    let verdict = if quorum {
-        certificate_verdict(fat_pointer, height, voting)
-    } else if fat_pointer.validate_signatures(&voting.vote_namespace) {
-        Verdict::Valid
-    } else {
-        Verdict::Invalid
-    };
-    match verdict {
-        Verdict::Valid => Ok(()),
-        Verdict::Invalid => Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}"))),
-        Verdict::Undetermined => Err(Refusal::needs_proof(format!(
-            "the fat pointer for BFT height {height} has no signatures, and no proof this node holds covers it",
-        ))),
     }
 }
 
@@ -1723,9 +1653,6 @@ pub(super) struct BftRunner {
     /// every PoW commit. Include the quorum requirement so a trusted legacy
     /// import can never screen a peer's certificate.
     screened_certificate: Option<(BftHeight64, bool, FatPointerToTFC)>,
-    /// The height whose fetched decision has an undetermined certificate, and since when
-    /// (`feed_fetched`).
-    undetermined_since: Option<(BftHeight64, std::time::Instant)>,
 }
 
 /// How many blocks the best chain holds above `snapshot`, read from what a state answers: its
@@ -1894,13 +1821,9 @@ impl BftRules {
                     .voting_rosters
                     .get(parent_height.index())
                     .expect("voting_rosters is indexed like blocks, and the parent is decided");
-                match certificate_verdict(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
-                    Verdict::Valid => {}
-                    Verdict::Invalid => {
-                        tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
-                        return fail;
-                    }
-                    Verdict::Undetermined => return (TMStatus::Fail, TMStatusReason::NeedsProof),
+                if !certificate_is_valid(&new_block.previous_block_fat_ptr, parent_height, parent_voting) {
+                    tracing::warn!("TFC at height {} carries a previous-block pointer that is not a valid certificate", bft_height);
+                    return fail;
                 }
             }
         }
@@ -2668,7 +2591,6 @@ impl BftRunner {
             task: None,
             stored_from: None,
             screened_certificate: None,
-            undetermined_since: None,
         };
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
@@ -2759,10 +2681,8 @@ impl BftRunner {
         };
         let stored = decided_block(&chain, height.index()).map(|stored| stored.blake3_hash());
         drop(chain);
-        match certificate_verdict(fat_pointer, height, &voting) {
-            Verdict::Valid => {}
-            Verdict::Invalid => return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") },
-            Verdict::Undetermined => return DecidedCheck::NotChecked,
+        if !certificate_is_valid(fat_pointer, height, &voting) {
+            return DecidedCheck::Invalid { why: format!("the fat pointer is not a valid certificate for BFT height {height}") };
         }
         let Some(stored) = stored else { return DecidedCheck::NotChecked };
         report_conflicting_quorum(height, stored, fat_pointer, how);
@@ -2792,7 +2712,7 @@ impl BftRunner {
                     self.stored_from = None;
                     return taken;
                 }
-                Err(Refusal { kind: RefusalKind::NotYet | RefusalKind::NeedsProof, .. }) => {
+                Err(Refusal { kind: RefusalKind::NotYet, .. }) => {
                     self.stored_from = Some(next);
                     PARTICIPATION.suspend();
                     return taken;
@@ -2824,22 +2744,9 @@ impl BftRunner {
         }
         let () = super::bft_sync::ASSUME_TFC_HAS_HEADERS;
         debug_assert!(!decision.block.headers.is_empty());
-        let height = BftHeight64(decision.height);
         match self.store_decision(Source::Fetched, &decision.block, &decision.fat_pointer, None, read_state, block_writer) {
             Ok(Stored::Decided | Stored::AlreadyDecided | Stored::Parked) => FeedOutcome::Fed,
             Err(Refusal { kind: RefusalKind::NotYet, .. }) => FeedOutcome::NotReady(decision),
-            Err(Refusal { why, kind: RefusalKind::NeedsProof }) => {
-                let now = super::clock();
-                let since = match self.undetermined_since {
-                    Some((at, since)) if at == height => since,
-                    _ => self.undetermined_since.insert((height, now)).1,
-                };
-                if now.saturating_duration_since(since) < UNDETERMINED_WAIT {
-                    return FeedOutcome::NotReady(decision);
-                }
-                self.undetermined_since = None;
-                FeedOutcome::Undetermined { why }
-            }
             Err(Refusal { why, kind: RefusalKind::Fault }) => FeedOutcome::Refused { why, peer_fault: true },
             Err(Refusal { why, kind: RefusalKind::Refused }) => FeedOutcome::Refused { why, peer_fault: false },
         }
@@ -3331,8 +3238,13 @@ impl BftRunner {
             if does(CHECK_CERTIFICATE_EARLY) && !self.screened_certificate.as_ref()
                 .is_some_and(|(h, q, p)| *h == height && *q == quorum && p == fat_pointer)
             {
-                if let Err(reason) = screen_certificate(fat_pointer, height, &voting, quorum) {
-                    break 'admit Err(reason);
+                let valid = if quorum {
+                    certificate_is_valid(fat_pointer, height, &voting)
+                } else {
+                    fat_pointer.validate_signatures(&voting.vote_namespace)
+                };
+                if !valid {
+                    break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
                 self.screened_certificate = Some((height, quorum, fat_pointer.clone()));
             }
@@ -3380,9 +3292,6 @@ impl BftRunner {
                             reply,
                         }, &format!("{reason:?}"), &block_writer.finalized_state.db));
                     }
-                    TMStatus::Fail if reason == TMStatusReason::NeedsProof => {
-                        break 'admit Err(Refusal::needs_proof(format!("BFT height {height}'s previous-block pointer has no signatures, and no proof this node holds covers it")));
-                    }
                     // A fetched decision waits in the fetch window; an import is answered at once.
                     TMStatus::Fail if reason.may_pass_later() => {
                         break 'admit Err(Refusal::not_yet(format!("PoS validation = {status:?}: {reason:?}")));
@@ -3409,8 +3318,8 @@ impl BftRunner {
             // quorum check, a node would hand miners, as the tip's certificate, a pointer its own
             // admission refuses.
             if source != Source::Stored && quorum {
-                if let Err(reason) = screen_certificate(fat_pointer, height, &voting, true) {
-                    break 'admit Err(reason);
+                if !certificate_is_valid(fat_pointer, height, &voting) {
+                    break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
             } else if source != Source::Stored && does(CHECK_SIGNATURES) && !fat_pointer.validate_signatures(&voting.vote_namespace) {
                 if does(FAULTS_ARE_BUGS) {
@@ -5145,7 +5054,7 @@ mod tests {
                 zcash_primitives::bft::FatPointerSignature { pub_key, vote_signature: <[u8; 64]>::from(keys[i].sign(&signed)) }
             })
             .collect();
-        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures, zk: None }
+        FatPointerToTFC { vote_for_block_without_finalizer_public_key: template, signatures }
     }
 
     fn template(height: u64, round_bits: u32) -> [u8; 44] {
@@ -5153,31 +5062,6 @@ mod tests {
         template[32..40].copy_from_slice(&height.to_le_bytes());
         template[40..44].copy_from_slice(&round_bits.to_le_bytes());
         template
-    }
-
-    #[test]
-    fn screening_keeps_quorum_and_pending_proof_separate() {
-        let height = BftHeight64(73);
-        let namespace = namespace_for_bft_height(&[], height, true);
-        let (keys, voting) = four_finalizers(true, namespace);
-        let vote = template(height.0, 0x8000_0002);
-        let minority = certificate(vote, &keys, &[0, 1], &namespace);
-        assert!(screen_certificate(&minority, height, &voting, false).is_ok());
-        assert!(matches!(screen_certificate(&minority, height, &voting, true),
-            Err(Refusal { kind: RefusalKind::Refused, .. })));
-        let quorum = certificate(vote, &keys, &[0, 1, 2], &namespace);
-        assert!(screen_certificate(&quorum, height, &voting, true).is_ok());
-
-        super::super::zkp::enable(4);
-        let mut stripped = certificate(vote, &keys, &[], &namespace);
-        stripped.zk = Some(zcash_primitives::bft::ZkCertificate {
-            bitmap: 7, r: [0; 32], r_b: [0; 32], entries: None, aggregate: None,
-        });
-        assert!(matches!(screen_certificate(&stripped, height, &voting, true),
-            Err(Refusal { kind: RefusalKind::NeedsProof, .. })));
-        stripped.zk.as_mut().unwrap().bitmap = 3;
-        assert!(matches!(screen_certificate(&stripped, height, &voting, true),
-            Err(Refusal { kind: RefusalKind::Refused, .. })));
     }
 
     /// Every way a certificate can fail, each alone on an otherwise valid one, at a height that
@@ -5221,20 +5105,12 @@ mod tests {
     /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
     /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
     /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
-    /// name one TFC and their committed bytes differ, so another TFC and an identical pointer
+    /// name one TFC and their serialized bytes differ, so another TFC and an identical pointer
     /// never trip it, and two valid certificates for one TFC always do.
-    ///
-    /// Then the same over hash-based certificates on rosters of one to four seats, each carried
-    /// with its signatures, stripped, with an aggregate, or with an empty signature list: the
-    /// answer is the same whatever form either pointer is held in, another form of one certificate
-    /// never trips it, and its ed25519 form, another quorum or round, or a changed committed byte
-    /// always does. A pair that passes adds a PoW tree leaf exactly when the child names another
-    /// TFC with a hash-based certificate.
     ///
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
-        use super::super::zkp;
         use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
@@ -5320,8 +5196,7 @@ mod tests {
                 };
 
                 let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
-                let same_bytes = zkp::committed_bytes(&child) == zkp::committed_bytes(&parent);
-                assert_eq!(same_bytes, child.to_bytes() == parent.to_bytes(), "seed {seed}: an ed25519 pointer is committed whole");
+                let same_bytes = child.to_bytes() == parent.to_bytes();
                 let rejected = names_parents_tfc_with_other_bytes(&parent, &child);
                 assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent:?}, child {child:?}");
                 assert!(!names_parents_tfc_with_other_bytes(&child, &child), "seed {seed}: a pointer differs from itself");
@@ -5345,136 +5220,6 @@ mod tests {
         assert!(
             identical > 1_500 && other_quorum > 150 && other_round > 300 && mangled > 500 && other_tfc > 1_000 && null_pair > 50,
             "seed {seed}: too few cases reached every path"
-        );
-
-        // Hash-based certificates on small rosters drawn from a pool of keys, since each new key
-        // costs a Winternitz and a BLINCS key. Each pointer is generated whole, with its
-        // signatures, and carried in a random form of it.
-        const ZK_SEATS: usize = 4;
-        zkp::enable(ZK_SEATS);
-        let pool: Vec<PubKeyID> = (0..6).map(|_| PubKeyID(rng.gen())).collect();
-        let (mut reformed, mut zk_other_quorum, mut zk_other_round, mut zk_mangled, mut other_form, mut zk_other_tfc, mut zk_null) = (0, 0, 0, 0, 0, 0, 0);
-        let carried = |rng: &mut ChaCha20Rng, full: &FatPointerToTFC| -> FatPointerToTFC {
-            if full.zk.is_none() {
-                return full.clone();
-            }
-            let mut out = full.stripped();
-            match rng.gen_range(0..4) {
-                0 => return full.clone(),
-                1 => {}
-                2 => out.zk.as_mut().unwrap().aggregate = Some((0..rng.gen_range(0..64)).map(|_| rng.gen::<u8>()).collect()),
-                _ => out.zk.as_mut().unwrap().entries = Some(Vec::new()),
-            }
-            out
-        };
-
-        for _ in 0..8 {
-            let strict = rng.gen_bool(0.5);
-            let n = rng.gen_range(1..=ZK_SEATS);
-            let mut members = pool.clone();
-            members.shuffle(&mut rng);
-            let stakes: Vec<RosterMember> = members[..n]
-                .iter()
-                .map(|&pub_key| RosterMember { pub_key, voting_power: rng.gen_range(1..=1_000), ..Default::default() })
-                .collect();
-            let roster = tenderlink_roster_from_internal(&stakes, &HashSet::new());
-            let voting = VotingRoster { roster, vote_namespace: namespace_for_bft_height(&[], BftHeight64(1), strict), strict_quorum: strict };
-            let quorums: Vec<u16> = (1..1u16 << n).filter(|&bitmap| zkp::quorum(bitmap, &voting).is_some()).collect();
-            assert!(!quorums.is_empty(), "seed {seed}: a roster with no minimal quorum");
-            let mut signed: HashMap<(u8, u32, u16), FatPointerToTFC> = HashMap::new();
-            let mut sign = |tfc: u8, round: u32, bitmap: u16| -> FatPointerToTFC {
-                if tfc == 0 {
-                    return FatPointerToTFC::null();
-                }
-                signed
-                    .entry((tfc, round, bitmap))
-                    .or_insert_with(|| {
-                        let mut template = template(1, round | 0x8000_0000);
-                        template[..32].fill(tfc);
-                        let signers: Vec<usize> = (0..n).filter(|j| bitmap >> j & 1 == 1).collect();
-                        zkp::sign_certificate(template, &voting, &signers, ZK_SEATS)
-                    })
-                    .clone()
-            };
-
-            for _ in 0..40 {
-                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
-                let parent_round = rng.gen_range(0..3u32);
-                let parent_bitmap = quorums[rng.gen_range(0..quorums.len())];
-                let parent = sign(parent_tfc, parent_round, parent_bitmap);
-                let child = match rng.gen_range(0..8) {
-                    0 | 1 => parent.clone(),
-                    2 if parent_tfc != 0 => {
-                        let others: Vec<u16> = quorums.iter().copied().filter(|&bitmap| bitmap != parent_bitmap).collect();
-                        if others.is_empty() {
-                            sign(parent_tfc, parent_round + 1 + rng.gen_range(0..3), parent_bitmap)
-                        } else {
-                            sign(parent_tfc, parent_round, others[rng.gen_range(0..others.len())])
-                        }
-                    }
-                    3 if parent_tfc != 0 => sign(parent_tfc, parent_round + 1 + rng.gen_range(0..3), parent_bitmap),
-                    4 if parent_tfc != 0 => {
-                        let mut child = parent.clone();
-                        let zk = child.zk.as_mut().unwrap();
-                        match rng.gen_range(0..4) {
-                            0 => child.vote_for_block_without_finalizer_public_key[rng.gen_range(32..44)] ^= 1 << rng.gen_range(0..8),
-                            1 => zk.bitmap ^= 1 << rng.gen_range(0..16),
-                            2 => zk.r[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
-                            _ => zk.r_b[rng.gen_range(0..32)] ^= 1 << rng.gen_range(0..8),
-                        }
-                        child
-                    }
-                    5 if parent_tfc != 0 => FatPointerToTFC { zk: None, ..parent.clone() },
-                    _ => {
-                        let tfc = rng.gen_range(0..=3u8);
-                        let bitmap = quorums[rng.gen_range(0..quorums.len())];
-                        sign(tfc, rng.gen_range(0..3), bitmap)
-                    }
-                };
-                let (parent_sent, child_sent) = (carried(&mut rng, &parent), carried(&mut rng, &child));
-
-                let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
-                let same_bytes = zkp::committed_bytes(&child) == zkp::committed_bytes(&parent);
-                let rejected = names_parents_tfc_with_other_bytes(&parent_sent, &child_sent);
-                assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent_sent:?}, child {child_sent:?}");
-                assert_eq!(rejected, names_parents_tfc_with_other_bytes(&parent, &child), "seed {seed}: the form a pointer is held in changed the answer");
-                assert!(!names_parents_tfc_with_other_bytes(&child, &carried(&mut rng, &child)), "seed {seed}: a pointer differs from another form of itself");
-
-                // With the rule in force, a block adds a PoW tree leaf exactly when it names
-                // another TFC than its parent with a hash-based certificate.
-                if !rejected {
-                    assert_eq!(
-                        zkp::adds_pow_leaf(&parent_sent, &child_sent),
-                        !same_tfc && child.zk.is_some(),
-                        "seed {seed}: parent {parent_sent:?}, child {child_sent:?}"
-                    );
-                }
-
-                let valid = |fp: &FatPointerToTFC| certificate_verdict(fp, BftHeight64(1), &voting) == Verdict::Valid;
-                let both_valid = valid(&parent) && valid(&child);
-                let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
-                match (same_tfc, same_bytes) {
-                    _ if parent_tfc == 0 && child == FatPointerToTFC::null() => zk_null += 1,
-                    (true, true) if parent_sent.to_bytes() != child_sent.to_bytes() => reformed += 1,
-                    (true, true) => {}
-                    (true, false) if child.zk.is_none() => other_form += 1,
-                    (true, false) if both_valid && same_vote => zk_other_quorum += 1,
-                    (true, false) if both_valid => zk_other_round += 1,
-                    (true, false) => zk_mangled += 1,
-                    (false, _) => zk_other_tfc += 1,
-                }
-                if same_tfc && !same_bytes && both_valid {
-                    assert!(rejected, "seed {seed}: two valid hash-based certificates for one TFC passed");
-                }
-            }
-        }
-        eprintln!(
-            "hash-based: another form {reformed}, another valid quorum {zk_other_quorum}, another valid round {zk_other_round}, \
-             other bytes {zk_mangled}, the ed25519 form {other_form}, another TFC {zk_other_tfc}, both null {zk_null}"
-        );
-        assert!(
-            reformed > 30 && zk_other_quorum > 0 && zk_other_round > 15 && zk_mangled > 15 && other_form > 10 && zk_other_tfc > 40 && zk_null > 0,
-            "seed {seed}: too few hash-based cases reached every path"
         );
     }
 

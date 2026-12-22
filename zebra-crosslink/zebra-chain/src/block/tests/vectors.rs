@@ -564,7 +564,6 @@ fn sample_fat_pointer() -> crate::block::FatPointerToTFC {
     vote_for_block_without_finalizer_public_key[32..40].copy_from_slice(&3u64.to_le_bytes());
     vote_for_block_without_finalizer_public_key[40..].copy_from_slice(&0x8000_0000u32.to_le_bytes());
     crate::block::FatPointerToTFC {
-        zk: None,
         vote_for_block_without_finalizer_public_key,
         signatures: vec![crate::block::FatPointerSignature {
             pub_key: crate::block::PubKeyID([1; 32]),

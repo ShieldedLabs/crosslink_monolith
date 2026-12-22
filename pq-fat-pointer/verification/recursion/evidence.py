@@ -78,7 +78,7 @@ def check_index() -> None:
 
 def inputs() -> set[str]:
     names = {
-        "../crosslink_zkp_epoch/src/blincs.rs", "engine/setup.sh",
+        "blincs/reference/src/lib.rs", "engine/setup.sh",
         "engine/tests/vectors/flat-1024.proof", "lean/tests/vectors/packed-1024.public",
         "lean/tests/vectors/pair.batch", "formal/merge.tsv", "formal/unrank.tsv",
         "formal/lean-toolchain", "formal/lakefile.toml", "formal/lake-manifest.json",

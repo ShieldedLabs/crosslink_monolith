@@ -75,7 +75,7 @@ To see when a Lean edit requires a new human review, [compare a proof-only chang
 
 Use x86-64 Linux. The original comparison environment used Rust 1.99.1, Lean 4.35.0 and Python 3.11 or later. Follow the [Rust prerequisites](rust/README.md#reproduce-on-x86-64-linux) for the portable extraction. The installer uses a separate pinned compiler and prebuilt translators. The release check inspects the selected target, compiler configuration, locked Lean dependencies, exact leanVM patch stack and generated Rust model. Use a trusted checkout and trusted dependency sources.
 
-Start in `pq-fat-pointer` on the verification branch. Use a checkout with the pinned Git history. For a sparse checkout include `pq-fat-pointer` and `crosslink_zkp_epoch/src`. The [Rust reference manifest](../blincs/reference/Cargo.toml) compiles [a single shared source file](../../crosslink_zkp_epoch/src/blincs.rs) directly. The baseline also pins its SHA-256 digest. The first run downloads dependencies and needs substantial build space. Lean tooling is unnecessary for a validator running the production verifier.
+Start in `pq-fat-pointer` on the verification branch. Use a checkout with the pinned Git history. For a sparse checkout include `pq-fat-pointer`. The [Rust reference manifest](../blincs/reference/Cargo.toml) compiles [the shared source file](../blincs/reference/src/lib.rs) directly. The frozen baseline pins the SHA-256 digest of the same bytes at their historical path. The first run downloads dependencies and needs substantial build space. Lean tooling is unnecessary for a validator running the production verifier.
 
 ```bash
 set -euo pipefail

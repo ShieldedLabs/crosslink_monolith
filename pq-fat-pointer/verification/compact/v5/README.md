@@ -6,7 +6,7 @@ The [Rust prover](../../../engine/src/flat/v5.rs) and [one-layer merge](../../..
 
 ## Public inputs
 
-The caller independently selects v5, suite 1, profile 1 and rate 1. The [Zebra adapter](../node/README.md) obtains the vote and roster from trusted context. The 238-byte public statement is the namespace (32), TFC hash (32), positive BFT height (8), flagged precommit round (4), roster length (2), exact signer bitmap (128) and roster root (32). All integers use little endian. The block may additionally pin the bitmap.
+The caller independently selects v5, suite 1, profile 1 and rate 1. It must obtain the vote and roster from trusted context. The 238-byte public statement is the namespace (32), TFC hash (32), positive BFT height (8), flagged precommit round (4), roster length (2), exact signer bitmap (128) and roster root (32). All integers use little endian. The block may additionally pin the bitmap.
 
 The flat header contains `43 46 50 05 01 01 00 00` and an exact 4-byte payload length. The marker changes the transcript initialization. The payload contains each 48-byte key and 8-byte positive stake in order, then 80 hint bytes per selected signer, then the proof. Count every stake in the denominator. The sum is below 2^74 and the scaled products below 2^76. Rust uses u128. Accept strict quorum only. The complete flat file must fit 1 MiB.
 
