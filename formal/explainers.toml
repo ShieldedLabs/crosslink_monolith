@@ -629,14 +629,31 @@ A permanent stop under B4 intentionally freezes that marker."""
 next = "P-089"
 explanation = """
 A certificate names a proposal by its digest. A returning node still needs the
-exact bytes to validate it. Cover the case where the live proposer has already
-discarded the body and only historical storage can supply it."""
+exact bytes to validate it. Before a non-nil precommit leaves the node, its exact
+body must be retained durably or reconstructible from local durable storage.
+Precommitters keep serving decided bodies until verified historical recovery
+covers them, with an overlap and explicit availability assumptions.
+
+Any holder can supply the bytes without endorsing them. Ordinary peers can fetch
+decided bodies while active consensus keeps reserved capacity. Active finalizers
+get guaranteed service opportunities for undecided bodies and other peers get
+best-effort service. After losing a body on restart, keep locks and signing
+restrictions, suspend dependent operations and verify the recovered commitment.
+Discarding an undecided body across many rounds remains an open decision."""
 
 [P-089]
 explanation = """
 A receiver can have the body but lack enough matching votes. Lose one transmission,
 let a peer repair the gap and check that the receiver can verify a quorum for the
-right height, round and value. An acknowledgement alone cannot establish this."""
+right height, round and value. If the protocol commits to an exact certificate,
+recover that certificate. Otherwise another valid sufficient certificate for
+the same decision is acceptable.
+
+Downloading can continue within bounds while a gap remains, but only the verified
+coherent prefix can advance. Unverified data cannot permit signing or finality.
+Keep retrying required unavailable evidence with capped exponential backoff,
+alternative sources and resource bounds. Report the gap and its duration.
+Whether to assemble a certificate from several peers' votes remains undecided."""
 
 [FC-S002]
 next = "FC-S003"
@@ -776,7 +793,12 @@ explanation = """
 Freeze the target at height 100 while the rest of the network advances. A returning
 node should reconstruct the same prefix as a node that ran continuously. Compare
 the snapshot, roster and any restrictions on signing before it rejoins. Progress
-towards a moving target additionally requires enough throughput."""
+towards a moving target additionally requires enough throughput.
+
+Voting readiness is specific to a height and round. It requires coherent verified
+decisions, the correct roster and stakes, private signing records and locks, the
+required bodies and evidence, and no applicable stop. Check these conditions
+independently of a general sync flag. Snapshot synchronization remains undecided."""
 
 [P-091]
 next = "P-106"

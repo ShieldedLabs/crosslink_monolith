@@ -1551,7 +1551,7 @@ ancestry of the marker recorded by the writer."""
 limitation = """
 The recorded run is one node history. Concurrent reads need a coherent marker and
 selected-chain snapshot. The model includes a faulty mixed-snapshot policy. A Rust
-regression checks transaction lookups when finalized storage grows past a cached chain
+regression checks block depth and transaction lookups when finalized storage grows past a cached chain
 tip. This covers the stale-tip arithmetic boundary, not arbitrary concurrent reads."""
 
 [property.rule]
@@ -1606,7 +1606,7 @@ inspect = ["Status replay#status_rows", "Status replay#status_contract",
 "Replay tests" = "formal/fork_choice/traces/test_status.py"
 "Reader" = "zebra-crosslink/zebra-state/src/new_network/fin.rs"
 "Read service" = "zebra-crosslink/zebra-state/src/service.rs"
-"Transaction snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
+"Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Status probe" = "zebra-crosslink/network-trace/src/status.rs"
 "Scenario" = "zebra-crosslink/zebrad/tests/crosslink.rs"
 
@@ -4264,7 +4264,19 @@ origin = "Tenderlink"
 requirement = """
 A reachable honest node that needs a certified proposal eventually obtains its exact body
 under the stated retention and delivery assumptions. Include live repair and historical
-retrieval."""
+retrieval. Before publishing a non-nil precommit, durably retain the exact body or a
+reference that can reconstruct it from local durable storage. Precommitters serve decided
+bodies until verified historical recovery covers them, with a minimum overlap and explicit
+availability assumptions. Any holder may supply a body, without endorsing it.
+
+Permit ordinary peers to retrieve decided bodies and reserve capacity for active consensus.
+For undecided bodies guarantee service opportunities to active finalizers and serve others
+on a best-effort basis. If the required body is missing or corrupt after restart, preserve
+signing restrictions and locks, suspend operations that depend on it, recover from peers
+and verify its exact commitment before resuming."""
+limitation = """
+Agreed requirements pending implementation and verification. Release of undecided bodies
+across arbitrarily many rounds with no decision remains bookmarked."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["P-091"]
 
@@ -4275,7 +4287,18 @@ title = "Evidence repair"
 origin = "Tenderlink"
 requirement = """
 After loss, reachable holders continue to supply enough matching votes or certificates for
-the receiver to verify the required evidence. Receipt of a body alone is insufficient."""
+the receiver to verify the required evidence. Receipt of a body alone is insufficient.
+Obtain the exact committed certificate wherever its identity is bound. Otherwise any
+sufficient valid certificate for the same decision can establish the required evidence.
+
+Allow bounded downloading beyond missing evidence, while advancing only a coherent verified
+prefix with the required evidence. Unverified data cannot authorize signing or finality.
+Retry required unavailable evidence indefinitely with capped exponential backoff, alternative
+sources and resource limits. Report missing evidence and stall duration. Distinguish
+unavailable evidence from invalid evidence."""
+limitation = """
+Agreed requirements pending implementation and verification. Reconstruction from individual
+votes across multiple peers remains undecided."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["P-091"]
 review_with = ["P-088"]
@@ -4287,8 +4310,16 @@ title = "State sync to a fixed target"
 origin = "Codex proposal"
 requirement = """
 Given available data and fair service, reconstruct a coherent verified prefix through a
-fixed target. Match the live tip, snapshot, voting roster and signing restrictions before
-resuming."""
+fixed valid reachable target. State explicit throughput assumptions for convergence toward
+a moving tip.
+
+Resume voting when the safety prerequisites for that height and round hold: coherent
+verified decision history, the correct roster and stakes, restored private signing history
+and locks, required bodies and evidence, and no applicable halt. Evaluate those conditions
+independently of the general synchronization flag."""
+limitation = """
+Agreed requirements pending implementation and verification. Snapshot synchronization remains
+undecided. Public recovery data cannot reconstruct private signing history."""
 prerequisites = ["P-088", "P-089", "SYNC-S001"]
 review_with = ["P-067", "FC-S011"]
 
