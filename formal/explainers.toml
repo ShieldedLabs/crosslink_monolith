@@ -511,7 +511,13 @@ A requested maximum can exceed the number of entries that remain. Block-locator
 reads must clamp that limit to the sampled chain tip without wrapping the end
 height. The directed Rust test checks both hashes and headers, stop blocks and
 tip intersections. Current node callers use small fixed limits, so this is an
-API boundary regression rather than a demonstrated peer-triggered failure."""
+API boundary regression rather than a demonstrated peer-triggered failure.
+
+Clock-based height estimates must follow the configured spacing on either side
+of an upgrade and round down to the last block boundary. The directed reference
+comparison found exact boundaries shifted by one block and backward estimates
+using the wrong spacing. This checks the estimator used by progress reporting;
+it is not a full-node reproduction or a consensus safety finding."""
 
 [P-076]
 next = "P-077"
@@ -572,7 +578,9 @@ explanation = """
 Termination concerns one height. The proof needs a shared round, a suitable proposer,
 a proposal that can satisfy the locks, and a host that can validate it in time.
 Each condition can fail independently. State the clock, delivery, service and
-honest voting weight assumptions before combining the arguments."""
+available honest voting weight assumptions before combining the arguments. The
+timing model, weight availability and duration, and round overlap remain open.
+The proposed finite stability window has not been agreed."""
 
 [P-082]
 next = "P-083"
@@ -584,22 +592,29 @@ The existing fixed-target catch-up check covers just one part of that argument."
 [P-083]
 next = "P-084"
 explanation = """
-List the proposers for the rounds that actually have sufficient overlap. Frequent
-honest proposers in short rounds do not help. If selection is random, distinguish a
-probability-one result from a guarantee within a particular number of rounds."""
+For a fixed roster of N validators, check every sliding window of N consecutive
+rounds: each validator must get a proposer turn. This is deterministic rotation.
+Then ask a different question: does an honest available proposer get a round in
+which enough honest weight stays together long enough? Rotation alone does not
+establish that shared-round condition."""
 
 [P-084]
 next = "P-085"
 explanation = """
 A validator locked on A needs suitable evidence to support a different proposal.
-The honest proposer must learn which value and proof can satisfy enough validators.
-Getting a turn without that evidence can still produce another nil round."""
+The honest proposer must eventually learn which value and proof can satisfy enough
+validators. Keep locks until protocol evidence permits a vote change. A timeout or
+the desire to make progress is insufficient. Getting a proposer turn without the
+required evidence can still produce another nil round."""
 
 [P-085]
 explanation = """
-A vote can miss its deadline while waiting to submit a check, inside the host,
-or waiting for the runtime to collect the answer. The extra two-tick wait limit
-used to force a nil prevote even with time left on the real deadline.
+A vote can miss its deadline while receiving or queuing the proposal, waiting to
+submit a check, inside the host, or waiting for the runtime to collect and apply
+the answer. Bound and measure the entire pipeline as well as each stage. Preserve
+hard voting deadlines. Check separately that a fixed implementation cutoff cannot
+keep defeating round timeouts as those timeouts grow. The two-tick report records
+that investigation; it is not a complete termination argument.
 
 Within a height the worker now rotates through own, current and pending work.
 A continuously ready role can be overtaken by at most two new admissions. A prior
@@ -619,23 +634,26 @@ def service_bound(call_through_poll, wait_for_schedule):
 [P-086]
 next = "P-090"
 explanation = """
-Alice decides height 20 while Bob is synchronizing through height 19. Bob must
-eventually receive 20 whether it arrives in the live stream, in a historical batch,
-or just as he switches from one to the other. Test a gap at that handover."""
+Alice decides height 20 while Bob is synchronizing through height 19. Announce the
+decision as a hint, then let Bob request and verify its evidence. Periodic status
+recovers a missed announcement. Bound recent live repair and test the handover to
+historical catch-up so that height 20 cannot fall between the two."""
 
 [P-087]
 next = "FC-L001"
 explanation = """
 Count changes to the height of the decided PoW snapshot. The number of TFCs can
-grow while the snapshots stay at the same height. The growth claim asks whether
-the snapshots eventually get past any fixed target under the stated conditions."""
+grow while the snapshots stay at the same height. Distinguish advancement on each
+decision, with explicit protocol exceptions, from eventual growth beyond every
+fixed target under suitable PoW extensions and consensus progress."""
 
 [FC-L001]
 next = "P-092"
 explanation = """
 The BFT snapshot can advance while the best PoW tip still cites an older TFC.
 For local growth, check that usable citations arrive and the node advances fin.
-A permanent stop under B4 intentionally freezes that marker."""
+State the miner inclusion conditions needed to keep supplying advancing usable
+citations. A permanent stop under B4 intentionally freezes that marker."""
 
 [P-088]
 next = "P-089"
@@ -803,14 +821,23 @@ if stopped or suspended:
 next = "P-099"
 explanation = """
 Freeze the target at height 100 while the rest of the network advances. A returning
-node should reconstruct the same prefix as a node that ran continuously. Compare
-the snapshot, roster and any restrictions on signing before it rejoins. Progress
-towards a moving target additionally requires enough throughput.
+node should reconstruct equivalent consensus-relevant state from the same ordered
+inputs and equivalent initial conditions. Preserve private signing restrictions
+separately; public replay cannot reconstruct them. Progress toward a moving target
+additionally requires enough throughput.
+
+Imports verify by default. Skipping checks requires --trusted, and switching modes
+later cannot make earlier imported data verified. Preserve a verified prefix after
+interruption and mark the import incomplete. Resume only when both PoW and BFT
+continuity match exactly; send divergence through separate recovery. Download in
+bounded parallelism with diverse sources and failover, then verify and commit in
+order. During bounded live/historical overlap, deduplicate and request gaps.
 
 Voting readiness is specific to a height and round. It requires coherent verified
 decisions, the correct roster and stakes, private signing records and locks, the
 required bodies and evidence, and no applicable stop. Check these conditions
-independently of a general sync flag. Snapshot synchronization remains undecided."""
+independently of a general sync flag. Persisted trusted-import provenance and
+independently verified snapshots remain bookmarked."""
 
 [P-091]
 next = "P-106"
@@ -818,7 +845,9 @@ explanation = """
 Eventual fairness says a continuously eligible job gets a turn. Bounded fairness
 also says how long it may wait, measured in admissions or time. Look for a peer,
 source, validator request or sync job that remains ready while others keep winning.
-A bound on turns becomes a clock bound only when each turn has a time bound."""
+A bound on turns becomes a clock bound only when each turn has a time bound.
+Bounded fairness, including jobs that are only intermittently eligible, remains
+bookmarked."""
 
 [P-106]
 next = "NET-L001"
@@ -905,10 +934,11 @@ eclipse still need separate verification."""
 
 [P-092]
 explanation = """
-Start after a miner includes the transaction. Suppose its block stays on the best
-chain while later blocks accumulate. Can validators keep that block outside the
-finalized prefix indefinitely? Admission to the mempool and PoW inclusion are
-separate questions."""
+Start after a miner includes the transaction in a specific block. Assume that exact
+block stays on best. F1 places fin on best, and FC-L001 eventually moves fin beyond
+the block's height, so the block belongs to the finalized prefix. This is a named
+derived theorem awaiting verification. PoW inclusion and conditional latency bounds
+remain separate obligations."""
 
 [P-093]
 next = "P-094"

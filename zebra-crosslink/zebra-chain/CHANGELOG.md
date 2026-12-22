@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Network-height estimates follow the spacing schedule in both directions and
+  round exact and fractional block boundaries correctly.
 - Comments in `zebra-chain/src/transaction/tests/vectors.rs`
 
 ## [11.3.0] - 2026-07-27
