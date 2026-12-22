@@ -207,25 +207,28 @@ function openList(rows) {
     </a>`)}</div>`;
 }
 function currentStatus() {
-  const {updates,metal,modules,declarations} = progress.current;
+  const {updates,metal,modules,declarations,anchors,cases,accepted} = progress.current;
   const ref = progress.revision;
   const evidenceRows = [
     ["Specification", "Two complete flat proofs", "The relay has two flat certificates. The parent must enforce every child check against its own ordered statement. A repeated vote has no additional stake.", "compact/v5/FULL.md", "Read the target"],
-    ["Lean model", "The two-child relation", "The checked normalization theorem connects each private opening to a serializable child accepted by the standalone specification. Both inputs must satisfy separate admission and quorum checks.", "compact/v5/declarations.txt#L275", "Inspect the statements"],
-    ["Rust correspondence", "Portable driver", "Charon and Aeneas translate the Rust pair checker. Its equivalence holds with Lean kernels and conditionally with a backend that satisfies the hash, transcript and algebra specifications. The native backend and the full parent circuit still need proofs.", "compact/v5/FullPair.lean", "Read the proofs"],
-    ["Tests", "Flat and partial merge", "Eight flat fixtures include two 1,024-signature votes. The existing two- and eight-child merge tests exercise a partial WHIR design. Their recipients still replay child checks.", "compact/v5/cases/certificates.sha256", "Check fixture digests"],
+    ["Lean model", "The two-child relation", "The checked normalization theorem connects each private opening to a serializable child accepted by the standalone specification. Both inputs must satisfy separate admission and quorum checks.", "compact/v5/declarations.txt#"+anchors.pair, "Inspect the statements"],
+    ["Rust correspondence", "Recipient and relay", "Lean checks the Charon and Aeneas translation of the Rust parent frame and both caller policies. The parent body still needs a proof that it enforces every required check.", "compact/v5/declarations.txt#"+anchors.parent, "Inspect the contracts"],
+    ["Rust correspondence", "Roster commitment", "The translated Rust roster tree computes the Lean digest for every admitted input. The proof covers ordered 56-byte entries, padding and BLAKE3 derive-key for both leaves and branches.", "compact/v5/declarations.txt#"+anchors.digest, "Inspect the hash proof"],
+    ["Open proofs", "Flat verifier", "Two contracts remain for the native Rust backend. The transcript reader must return the same events or rejection as Lean. The algebra must reach the same decision on those events. The executable Lean backend satisfies both.", "compact/v5/declarations.txt#"+anchors.contracts, "Inspect the contracts"],
+    ["Tests", "Three verifier paths", "The independent Lean verifier, the extracted Rust driver with Lean backend and native Rust agree on "+cases+" identical requests. They accepted "+accepted+" and rejected "+(cases-accepted)+". The cases include a complete single-signer proof and mutations of the hints, commitment and opening.", "compact/v5/replay.txt", "Inspect the replay"],
+    ["Tests", "Full 2-to-1 prototype", "Three parent vectors cover small, mixed and full votes. Intel and Apple produced identical proof bytes. Separate verification processes accepted the ordered statements and rejected their reversal. These tests exercise the implementation on specific inputs.", "recursion/full/parents.sha256", "Check parent digests"],
     ["Assumptions", "Security bounds remain open", "The target is 160 bits across the system’s lifetime. Both classical and quantum analyses must cover repeated and adaptive use. Honest attribution remains required for every signer. Extraction is optional. Perfect completeness still includes the finite 17-bit nonce search.", "profiles/SUITES.md", "Review the assumptions"],
-    ["Trusted platform", "Kernel replay and execution", "A clean official Lean build checked "+format(declarations)+" declarations in "+modules+" project modules. It excludes Leap’s development cache. The translation tools, compiler, OS, allocation and hardware require separate review. A CPU fallback gives no evidence of Metal execution.", "compact/v5/kernel.sh", "Inspect the replay"]
+    ["Trusted platform", "Kernel replay and execution", "A clean official Lean build checked "+format(declarations)+" declarations in "+modules+" project modules. It excludes Leap’s development cache. The translation tools, compiler, OS, allocation and hardware require separate review. A CPU fallback gives no evidence of Metal execution.", "compact/v5/kernel.sh", "Reproduce the replay"]
   ];
   return h`<section class="current-status">
     ${heading("Current work · Full 2-to-1 recursion","What a parent must prove",
-      "The recipient should verify a single proof and two ordered statements against the expected configuration. Each flat proof supplies its own roster and hints inside the circuit.")}
+      "The prototype verifies a single proof and two ordered statements against the expected configuration. Each flat proof supplies its own roster and hints inside the circuit.")}
     <div class="boundaries">
       <div><span>Relay input</span><b>2 flat proofs</b><p>Both include their full rosters. No raw signatures needed.</p></div>
       <div><span>Parent circuit</span><b>2 full verifications</b><p>Recompute the transcript, enforce every equation and check each quorum.</p></div>
       <div><span>Recipient input</span><b>1 proof + 476 bytes</b><p>Two public statements of 238 bytes each. The configuration is pinned separately.</p></div>
     </div>
-    <p class="status-callout"><strong>Full circuit in progress.</strong> The partial merge keeps child reductions in the proof. Its size and timing apply only to that baseline. Verifying an arbitrary number of votes is deferred.</p>
+    <p class="status-callout"><strong>Full recursion runs on CPU.</strong> The <a href="${designPath("recursion/full/README.md")}">experimental parent</a> keeps child proofs, rosters and hints out of the recipient’s inputs. Its <a href="../#recursion">measured timings</a> cover two flat children. Proving the entire circuit correct and supporting more votes remain open.</p>
     <div class="actions">${link("rules","recursion","Recursion graph","button")}
       <a class="alt-button" href="${designPath("recursion/REVIEW.md")}">Review record ↗</a></div>
     <div class="section-heading"><div><p class="overline">Evidence by scope</p><h2>What has been checked?</h2></div>
@@ -263,7 +266,7 @@ function overview() {
     <div class="introduction">
       <p class="overline">BLINCS-128 · Formal verification</p>
       <h1>BLINCS proof<br>verification</h1>
-      <p class="lede">Lean checks the two-child specification and the portable Rust driver under explicit assumptions. Full recursion and end-to-end security remain open.</p>
+      <p class="lede">Lean checks the two-child specification, roster traversal and recipient framing under explicit assumptions. The full parent runs on CPU. Its circuit correspondence and end-to-end security remain open.</p>
       <div class="actions"><a href="#current" class="button">Full 2-to-1 recursion</a>
         <a href="#rules" class="alt-button">Dependency graph ↗</a></div>
     </div>

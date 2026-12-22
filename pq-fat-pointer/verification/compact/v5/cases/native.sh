@@ -29,7 +29,8 @@ export CARGO_TARGET_DIR="$work/target" CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=5
 export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
 export RAYON_NUM_THREADS=8 CROSSLINK_NO_GPU=1
 rustc --version
-cargo build --locked --release --offline --example compact_v5
+cp "$here/decisions.rs" examples/compact_decisions.rs
+cargo build --locked --release --offline --example compact_v5 --example compact_decisions
 cargo test --locked --release --offline --test compact_v5 -- --test-threads=1
 exe="$work/target/release/examples/compact_v5"
 cd "$work/output"

@@ -2,7 +2,7 @@
 //! Positions, folds, missing-sibling slots and expected roots are public.
 //! Build the same layout with and without access to the paths.
 use super::super::{
-    Call, Circuit, F, F64, ProverState, Transcript, eq_table_serial, links, samples,
+    Call, Circuit, F, F64, HashLayout, ProverState, Transcript, eq_table_serial, links, samples,
     wiring::{IO, Row},
     words,
 };
@@ -353,11 +353,13 @@ impl Forest {
     }
 }
 
-impl Circuit for Forest {
+impl HashLayout for Forest {
     fn active(&self) -> usize {
         self.0.iter().map(Tree::len).sum()
     }
+}
 
+impl Circuit for Forest {
     fn prove_links(&self, ps: &mut ProverState, rows: &[[u64; 64]], scratch: &mut [u64]) -> Vec<F> {
         let random = ps.sample_vec(self.randoms());
         // prove_dot splits at half the padded domain. Unallocated entries

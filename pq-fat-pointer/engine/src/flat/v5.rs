@@ -4,7 +4,7 @@
 //! cryptographic backend below still needs separate correspondence proofs.
 use super::*;
 use compact::Kernel;
-use pq_statement::compact::{self as wire, Member, ROW};
+use pq_statement::compact::{self as wire, ROW};
 use verifier::Read;
 
 pub const MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
@@ -70,7 +70,7 @@ pub(super) fn parse<'a>(st: &Statement, data: &'a [u8]) -> Result<(Instance, &'a
     ensure!(data.len() <= MAX_BYTES - HEADER, "oversize child payload");
     let (rows, hints, tail) = compact::admit(&wire::encode(st), data)
         .ok_or_else(|| anyhow::anyhow!("invalid v5 prefix"))?;
-    ensure!(Native::root(rows) == st.roster, "wrong roster");
+    ensure!(compact::standard_root(rows) == st.roster, "wrong roster");
     Ok((instance(st, rows, hints)?, tail))
 }
 
@@ -167,18 +167,6 @@ pub struct Native;
 
 impl Kernel for Native {
     type Tape = Tape;
-    fn root(rows: &[u8]) -> [u8; 32] {
-        // The portable driver checks length, unique keys and nonzero weights
-        // before dispatching. Keep this method total on other inputs too.
-        if !rows.len().is_multiple_of(ROW) || rows.len() > 1024 * ROW {
-            return [0; 32];
-        }
-        rows.chunks_exact(ROW)
-            .map(Member::parse)
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|entries| wire::roster_digest(&entries))
-            .unwrap_or_default()
-    }
 
     fn read(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Tape> {
         let values = walk(st, rows, hints, tail).ok()?;
@@ -199,7 +187,7 @@ impl Kernel for Native {
     }
 }
 
-fn read_equations(ctx: &Instance, tail: &[u8]) -> Result<Read> {
+pub(super) fn read_equations(ctx: &Instance, tail: &[u8]) -> Result<Read> {
     let Opening {
         mut transcript,
         shape,

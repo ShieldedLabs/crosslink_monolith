@@ -90,24 +90,104 @@
      · simp
 --- a/CompactKernels.lean
 +++ b/CompactKernels.lean
-@@ -57,7 +57,7 @@
-   | _ => padding
+@@ -1,10 +1,9 @@
+ module
 
- theorem hashRows_correct (s : Statement) (r : Roster s) :
+-public import CompactReference
+-public import CompactRoot
++public import StandardRoster
+
+ /-!
+-Specify the three remaining primitives separately, including complete
++Specify the two remaining primitives separately, including complete
+ failure behavior and event order. An executable Lean instance discharges
+ all obligations. Any other implementation, including a native Rust one,
+ has to establish them for itself.
+@@ -14,24 +13,6 @@
+ namespace Compact.Portable
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+ open FlatSpec FlatProtocol FlatContract
+-
+-/-- Every reachable call has these properties by the extracted admission proof.
+-    There is no hypothesis that a hint, transcript or algebra check succeeds. -/
+-structure Input where
+-  st : Slice U8
+-  rows : Slice U8
+-  hints : Slice U8
+-  tail : Slice U8
+-  s : Statement
+-  r : Roster s
+-  statement : bytes st = s.encode
+-  roster : bytes rows = rosterBytes r
+-  admissible : Admissible s r
+-  count : (bytes hints).length = 80 * s.signers.card
+-  size : (bytes rows ++ bytes hints ++ bytes tail).length + 12 ≤ cap
+-
+-def Input.events (i : Input) :=
+-  readEvents i.s.encode (rosterBytes i.r) (bytes i.hints) (bytes i.tail)
+
+ variable {K T : Type}
+
+@@ -43,25 +24,11 @@
+ /-- A backend may use a different event representation. Failure or divergence
+     in any of these calls can never stand for a negative Boolean. -/
+ structure Laws (k : RustRoster.Kernel K T) (rel : T → List Event → Prop) : Prop where
+-  digest (i : Input) :
+-    k.root i.rows ⦃ d => rootBytes d = (rosterDigest i.r).val ⦄
+   reader (i : Input) (root : rosterDigest i.r = i.s.rosterRoot) :
+     k.read i.st i.rows i.hints i.tail ⦃ out => Reads rel out i.events ⦄
+   algebra (i : Input) (root : rosterDigest i.r = i.s.rosterRoot)
+       (t : T) (es : List Event) (rd : i.events = some es) (repr : rel t es) :
+     k.equations i.st i.rows i.hints t ⦃ b => b = equations i.s i.r (bytes i.hints) es ⦄
+-
+-def hashRows (n : Nat) (rows : Bytes) : Digest :=
+-  match ((Disclosed.Codec.field memberWire).vector n).read rows with
+-  | some (r, []) => rosterDigest r
+-  | _ => padding
+-
+-theorem hashRows_correct (s : Statement) (r : Roster s) :
 -    hashRows ((rosterBytes r).length / 52) (rosterBytes r) = rosterDigest r := by
-+    hashRows ((rosterBytes r).length / 56) (rosterBytes r) = rosterDigest r := by
-   rw [roster_length s r, Nat.mul_div_cancel_left _ (by decide)]
-   have read := ((FlatRelay.Payload.members s).law (rosterBytes r) r []).mpr (by simp)
-   unfold FlatRelay.Payload.members at read
-@@ -75,7 +75,7 @@
+-  rw [roster_length s r, Nat.mul_div_cancel_left _ (by decide)]
+-  have read := ((FlatRelay.Payload.members s).law (rosterBytes r) r []).mpr (by simp)
+-  unfold FlatRelay.Payload.members at read
+-  simp only [hashRows, read]
+
+ def runEquations (st rows hints : Bytes) (events : List Event) : Bool := Id.run do
+   let some s := decodeStatement st | return false
+@@ -73,14 +40,12 @@
+   simp [runEquations, (decode_iff s.encode s).mpr rfl, decodeRows_encoded]
+
  /-- A real, executable interpretation for every call in the extracted
-     Rust driver. This instance uses Lean for all three cryptographic stages. -/
+-    Rust driver. This instance uses Lean for all three cryptographic stages. -/
++    Rust driver. This instance uses Lean for the transcript and the equations. -/
  def leanKernel : RustRoster.Kernel Unit (List Event) where
 -  root rows := ok (asRoot (hashRows ((bytes rows).length / 52) (bytes rows)))
-+  root rows := ok (asRoot (hashRows ((bytes rows).length / 56) (bytes rows)))
    read st rows hs tail := ok (readEvents (bytes st) (bytes rows) (bytes hs) (bytes tail))
    equations st rows hs es := ok (runEquations (bytes st) (bytes rows) (bytes hs) es)
 
+ theorem lean_laws : Laws leanKernel Eq where
+-  digest i := by simp only [leanKernel, spec_ok, root_bytes, i.roster, hashRows_correct]
+   reader i _ := by
+     simp only [leanKernel, spec_ok, i.roster, i.statement]
+     change Reads Eq i.events i.events
+@@ -89,7 +54,7 @@
+     simp only [leanKernel, spec_ok, i.statement, i.roster, repr, runEquations_correct]
+
+ def complete (k : RustRoster.Kernel K T) (st rows hs tail : Slice U8) : Result Bool := do
+-  let root ← k.root rows
++  let root ← RustRoster.standard_root rows
+   let yes ← RustRoster.matches_root st root
+   if yes then
+     let events ← k.read st rows hs tail
+@@ -105,7 +70,7 @@
+   have len : i.st.val.length = 238 := by rw [← bytes_length, i.statement, i.s.encode_length]
+   rw [i.statement, i.roster, finish_encoded]
+   unfold complete
+-  apply spec_bind (laws.digest i)
++  apply spec_bind (Standard.digest i)
+   intro root digest
+   apply spec_bind (compare_root _ _ len)
+   intro good hg
 --- a/CompactPortable.lean
 +++ b/CompactPortable.lean
 @@ -2,7 +2,7 @@

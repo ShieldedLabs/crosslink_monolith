@@ -111,6 +111,7 @@ fn zebra_roundtrip_and_bytes() {
                 .chain(m.stake.to_le_bytes())
         })
         .collect();
+    assert_eq!(compact::standard_root(&rows), bound.roster);
     let fixture = format!(
         "committed\t{}\nrows\t{}\nstatement\t{}\nidentity\t{}\n",
         hex(&committed),

@@ -1,0 +1,457 @@
+//! Experimental full verification of two flat v5 proofs. The circuit and
+//! protocol under development here are separate from the partial WHIR merge.
+use super::*;
+use crate::gkr;
+use native_blake3::engine::Triple;
+
+mod align;
+mod arith;
+mod equations;
+mod factors;
+mod hash;
+mod merkle;
+mod proof;
+mod roster;
+mod rows;
+mod signature;
+mod transcript;
+mod whir;
+mod wots;
+use arith::{Builder, W};
+use proof::Session;
+
+use pq_statement::compact as wire;
+use transcript::Reader;
+
+/// Experimental parent revision, flat version, suite, log inverse rate, arity.
+/// There is no alternate child profile or legacy dispatch in this decoder.
+pub const PROFILE: [u8; 12] = compact::FULL_PROFILE;
+pub const LIMIT: usize = compact::FULL_LIMIT;
+
+struct Advice<'p> {
+    prefix: &'p [u8],
+    tape: verifier::Read,
+}
+struct Pair<'p> {
+    statements: [Statement; 2],
+    advice: Option<[Advice<'p>; 2]>,
+}
+
+fn statements(public: [&[u8]; 2]) -> Result<[Statement; 2]> {
+    let decode = |bytes: &[u8]| -> Result<Statement> {
+        let st = wire::decode(bytes).map_err(anyhow::Error::msg)?;
+        ensure!(wire::encode(&st) == bytes, "noncanonical statement");
+        roster::counts(&st)?;
+        Ok(st)
+    };
+    Ok([decode(public[0])?, decode(public[1])?])
+}
+
+fn parameters(public: [&[u8]; 2]) -> (Digest, Digest) {
+    let iv = Digest(proof_hash::label(&PROFILE));
+    let input = [PROFILE.as_slice(), public[0], public[1]].concat();
+    (iv, Digest(proof_hash::hash(&proof_hash::MERGE, &input)))
+}
+
+fn advice<'p>(st: &Statement, packet: &'p [u8]) -> Result<Advice<'p>> {
+    let body = v5::body(packet)?;
+    let (ctx, tail) = v5::parse(st, body)?;
+    Ok(Advice {
+        prefix: &body[..body.len() - tail.len()],
+        tape: v5::read_equations(&ctx, tail)?,
+    })
+}
+
+impl Pair<'_> {
+    fn child(&self, i: usize, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
+        let st = &self.statements[i];
+        let child = self.advice.as_ref().map(|v| &v[i]);
+        let prefix = child.map(|a| a.prefix);
+        let input = roster::admit(b, st, prefix, s)?;
+        let n = input.paths.len();
+        let bytes = wire::ROW * usize::from(st.context.seats) + wire::HINT * n;
+        let mut reader = Reader::new(b, child.map(|a| &a.tape), input.seed, bytes);
+        let ctx = equations::Layout(n);
+        let opening = equations::begin(&mut reader, &ctx);
+        s.flush(b)?;
+        signature::check(
+            b,
+            s,
+            &opening.links,
+            words(&st.context.vote.identity()),
+            &input.paths,
+        )?;
+        equations::finish(&mut reader, &ctx, opening)?;
+        reader.finish()?;
+        s.flush(b)?;
+
+        Ok(())
+    }
+}
+
+impl proof::Program for Pair<'_> {
+    fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
+        self.child(0, b, s)?;
+        self.child(1, b, s)
+    }
+
+    // No transcript messages are exchanged in the shape and witness passes.
+    // The two builders do not share wire IDs. Only the high-output offsets
+    // persist across passes, so relocate those when appending the right child.
+    fn prepare(&self, mode: arith::Mode) -> Result<arith::Data> {
+        assert!(matches!(mode, arith::Mode::Witness | arith::Mode::Count));
+        let build = |i| -> Result<arith::Data> {
+            let b = Builder::new(mode);
+            self.child(i, &b, &mut Session::Prepare)?;
+            b.finish()
+        };
+        let (a, b) = rayon::join(|| build(0), || build(1));
+        let (mut left, right) = (a?, b?);
+        ensure!(
+            left.blocks.len() == 1 && right.blocks.len() == 1,
+            "expected one signer group per child"
+        );
+        let shift = left.size.words;
+        left.uppers
+            .extend(right.uppers.into_iter().map(|i| i + shift));
+        left.size.calls += right.size.calls;
+        left.size.segments += right.size.segments;
+        left.size.words += right.size.words;
+        left.size.gates += right.size.gates;
+        left.size.groups[1] = right.size.groups[0];
+        left.calls.extend(right.calls);
+        left.words.extend(right.words);
+        left.blocks.extend(right.blocks);
+        left.tables.extend(right.tables);
+        Ok(left)
+    }
+}
+
+/// Prove two complete v5 verifications. Standalone verification screens
+/// relay inputs. The circuit independently enforces the normalized relation.
+pub fn prove(public: [&[u8]; 2], children: [&[u8]; 2]) -> Result<Vec<u8>> {
+    let statements = statements(public)?;
+    ensure!(
+        compact::check_children::<v5::Native>(
+            5,
+            1,
+            &[1, 1, 0, 0],
+            public[0],
+            children[0],
+            public[1],
+            children[1]
+        ),
+        "invalid child proof"
+    );
+    let first = advice(&statements[0], children[0])?;
+    let second = advice(&statements[1], children[1])?;
+    let pair = Pair {
+        statements,
+        advice: Some([first, second]),
+    };
+    let (iv, seed) = parameters(public);
+    let body = proof::prove(&pair, iv, seed)?;
+    ensure!(body.len() <= LIMIT - PROFILE.len(), "oversized full parent");
+    Ok([PROFILE.as_slice(), body.as_slice()].concat())
+}
+
+struct NativeParent;
+
+impl compact::ParentKernel for NativeParent {
+    fn verify(first: &[u8], second: &[u8], body: &[u8]) -> bool {
+        let public = [first, second];
+        let Ok(statements) = statements(public) else {
+            return false;
+        };
+        let pair = Pair {
+            statements,
+            advice: None,
+        };
+        let (iv, seed) = parameters(public);
+        proof::verify(&pair, iv, seed, body).is_ok()
+    }
+}
+
+/// Verify against an externally pinned profile and ordered public statements.
+/// Only the parent WHIR transcript is present. No child data is parsed here.
+pub fn verify(profile: &[u8], public: [&[u8]; 2], packet: &[u8]) -> bool {
+    compact::verify_parent::<NativeParent>(profile, public[0], public[1], packet)
+}
+
+/// Pin each vote and chain roster independently. Bitmap policy is per vote.
+pub fn verify_for(
+    profile: &[u8],
+    expected: [&[u8]; 2],
+    pin: [bool; 2],
+    public: [&[u8]; 2],
+    packet: &[u8],
+) -> bool {
+    compact::verify_parent_for::<NativeParent>(
+        profile,
+        expected[0],
+        pin[0],
+        expected[1],
+        pin[1],
+        public[0],
+        public[1],
+        packet,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proof::Program;
+
+    #[test]
+    fn complete_pair_without_child_data_at_verifier() -> Result<()> {
+        let (st, child) = equations::tests::pair()?;
+        let public = wire::encode(&st);
+        let now = Instant::now();
+        let packet = prove([&public; 2], [&child; 2])?;
+        let elapsed = now.elapsed();
+        let check = Instant::now();
+        assert!(verify(&PROFILE, [&public; 2], &packet));
+        eprintln!(
+            "full pair prove={elapsed:?} verify={:?} bytes={}",
+            check.elapsed(),
+            packet.len()
+        );
+        let mut wrong = public;
+        wrong[4] ^= 1;
+        assert!(!verify(&PROFILE, [&public, &wrong], &packet));
+        assert!(!verify(&PROFILE, [&wrong, &public], &packet));
+        assert!(!verify_for(
+            &PROFILE,
+            [&public, &wrong],
+            [false; 2],
+            [&public; 2],
+            &packet
+        ));
+        assert!(!verify(&v5::MARKER, [&public; 2], &packet));
+        assert!(!verify(&PROFILE, [&public; 2], &child));
+        let mut altered = packet;
+        altered[28] ^= 1;
+        assert!(!verify(&PROFILE, [&public; 2], &altered));
+        Ok(())
+    }
+
+    #[test]
+    fn independent_builders_reproduce_serial_offsets_and_values() -> Result<()> {
+        let (st, packet) = equations::tests::pair()?;
+        let private = Pair {
+            statements: [st.clone(), st.clone()],
+            advice: Some([advice(&st, &packet)?, advice(&st, &packet)?]),
+        };
+        let public = Pair {
+            statements: [st.clone(), st],
+            advice: None,
+        };
+        for (pair, mode) in [
+            (&public, arith::Mode::Count),
+            (&private, arith::Mode::Witness),
+        ] {
+            let b = Builder::new(mode);
+            pair.synthesize(&b, &mut Session::Prepare)?;
+            let serial = b.finish()?;
+            let joined = pair.prepare(mode)?;
+            assert_eq!(joined.size, serial.size);
+            assert_eq!(joined.uppers, serial.uppers);
+            assert_eq!(joined.calls, serial.calls);
+            assert_eq!(joined.words, serial.words);
+            assert_eq!(joined.blocks, serial.blocks);
+            assert_eq!(joined.tables.len(), serial.tables.len());
+            for (a, b) in joined.tables.iter().zip(&serial.tables) {
+                assert_eq!(a.values, b.values);
+                assert_eq!(a.rows.len(), b.rows.len());
+                for (x, y) in a.rows.iter().zip(&b.rows) {
+                    assert_eq!(x.base, y.base);
+                    assert_eq!(x.ext, y.ext);
+                    assert_eq!(x.bits, y.bits);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn normalized_constraints_reject_changes_without_relay_screening() -> Result<()> {
+        let (st, packet) = equations::tests::pair()?;
+        let checked = advice(&st, &packet)?;
+        let make = || -> Result<Pair<'_>> {
+            Ok(Pair {
+                statements: [st.clone(), st.clone()],
+                advice: Some([advice(&st, &packet)?, advice(&st, &packet)?]),
+            })
+        };
+        let honest = make()?;
+        let size = proof::prepare(&honest, arith::Mode::Witness)?.size;
+        let public = Pair {
+            statements: [st.clone(), st.clone()],
+            advice: None,
+        };
+        assert_eq!(proof::prepare(&public, arith::Mode::Count)?.size, size);
+        let mut changed_prefix = checked.prefix.to_vec();
+        let end = changed_prefix.len() - 1;
+        changed_prefix[end] ^= 1;
+        for i in 0..2 {
+            for test in 0..10 {
+                let mut pair = make()?;
+                let a = &mut pair.advice.as_mut().unwrap()[i];
+                let tape = &mut a.tape;
+                match test {
+                    0 => a.prefix = &changed_prefix,
+                    1 => tape.scalars[0].c0 ^= 1,
+                    2 => tape.scalars[0].c2 ^= 1,
+                    3 => tape.scalars.last_mut().unwrap().c1 ^= 1,
+                    4 => tape.openings[0][0].siblings[0][30] ^= 1,
+                    5 => tape.openings[0][0].leaf.last_mut().unwrap().0 ^= 1,
+                    6 => tape.openings.last_mut().unwrap()[0].leaf[1].0 ^= 1,
+                    7 => {
+                        tape.openings[1].pop();
+                    }
+                    8 => {
+                        tape.scalars.push(verifier::E::ZERO);
+                    }
+                    _ => {
+                        tape.scalars.pop();
+                    }
+                }
+                assert!(
+                    proof::prepare(&pair, arith::Mode::Witness).is_err(),
+                    "accepted altered advice in child {i}, case {test}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_parent_or_wrong_context_is_rejected() -> Result<()> {
+        let (st, packet) = equations::tests::pair()?;
+        let public = wire::encode(&st);
+        let other = [0u8; 238];
+        assert!(prove([&public, &other], [&packet; 2]).is_err());
+        let mut bad = packet.clone();
+        bad.push(0);
+        assert!(prove([&public; 2], [&bad, &packet]).is_err());
+        let good = prove([&public; 2], [&packet; 2])?;
+        let mut expected = public;
+        expected[78] ^= 1;
+        assert!(verify_for(
+            &PROFILE,
+            [&expected, &public],
+            [false, true],
+            [&public; 2],
+            &good
+        ));
+        assert!(!verify_for(
+            &PROFILE,
+            [&expected, &public],
+            [true, false],
+            [&public; 2],
+            &good
+        ));
+        assert!(!verify(&PROFILE, [&public, &public[..237]], &good));
+        for i in [0, 7, 8, 9, 10, 11, 12, good.len() / 2, good.len() - 1] {
+            let mut buf = good.clone();
+            buf[i] ^= 1;
+            assert!(!verify(&PROFILE, [&public; 2], &buf));
+        }
+        for n in [0, PROFILE.len(), PROFILE.len() + 1, good.len() - 1] {
+            assert!(!verify(&PROFILE, [&public; 2], &good[..n]));
+        }
+        let mut extra = good;
+        extra.push(0);
+        assert!(!verify(&PROFILE, [&public; 2], &extra));
+        extra.resize(LIMIT + 1, 0);
+        assert!(!verify(&PROFILE, [&public; 2], &extra));
+        Ok(())
+    }
+
+    struct Example {
+        private: Option<u64>,
+        expected: u64,
+    }
+    impl Program for Example {
+        fn synthesize(&self, b: &Builder, s: &mut Session<'_, '_>) -> Result<()> {
+            let v: W<'_> = b.word(self.private.unwrap_or_default());
+            assert_eq!(v.base(), self.private.unwrap_or_default());
+            assert_eq!(v.value(), F::new(v.base(), 0, 0));
+            assert!(std::ptr::eq(v.builder(), b));
+            let f = b.element(F::new(1, 2, 3));
+            let mut input = std::array::from_fn(|j| b.num(j as u64 * 37 + 3));
+            input[3] = v;
+            input[13] = b.num(64 | (27 << 32));
+            let hash = b.compress(input);
+            let x = ((f + v) * hash[7] + hash[0] + b.k(F::new(3, 4, 5))).pin();
+            let bit = b.bit(true);
+            s.flush(b)?;
+            let mut next = input;
+            next[..4].copy_from_slice(&hash[4..]);
+            let y = b.compress(next);
+            assert_eq!(b.size().calls, 2);
+            let l = hash[3] + hash[7] + y[1] + y[6] + v;
+            l.equal(b.num(self.expected));
+            (x + x * bit).is_zero();
+            y[0].nonzero();
+            s.flush(b)
+        }
+    }
+
+    #[test]
+    fn stacked_arithmetic_and_xof() -> Result<()> {
+        let private = 98765u64;
+        let mut input: [u64; 14] = std::array::from_fn(|j| j as u64 * 37 + 3);
+        input[3] = private;
+        input[13] = 64 | (27 << 32);
+        let eval = |i: [u64; 14]| -> [u64; 8] {
+            let input = std::array::from_fn(|j| (i[j / 2] >> (32 * (j % 2))) as u32);
+            let out = engine::compress_xof(&input);
+            std::array::from_fn(|j| out[2 * j] as u64 | ((out[2 * j + 1] as u64) << 32))
+        };
+        let h = eval(input);
+        input[..4].copy_from_slice(&h[4..]);
+        let g = eval(input);
+        let expected = h[3] ^ h[7] ^ g[1] ^ g[6] ^ private;
+        let iv = Digest([12; 32]);
+        let seed = Digest([17; 32]);
+        let p = Example {
+            private: Some(private),
+            expected,
+        };
+        let v = Example {
+            private: None,
+            expected,
+        };
+        let bad = Example {
+            private: None,
+            expected: expected ^ 1,
+        };
+        let proof = proof::prove(&p, iv, seed)?;
+        proof::verify(&v, iv, seed, &proof)?;
+        assert!(proof::verify(&bad, iv, seed, &proof).is_err());
+        assert!(proof::verify(&v, seed, iv, &proof).is_err());
+        assert!(
+            proof::prove(
+                &Example {
+                    private: Some(private ^ 1),
+                    expected
+                },
+                iv,
+                seed
+            )
+            .is_err()
+        );
+        for i in [0, proof.len() / 2, proof.len() - 1] {
+            let mut altered = proof.clone();
+            altered[i] ^= 1;
+            assert!(proof::verify(&v, iv, seed, &altered).is_err());
+        }
+        assert!(proof::verify(&v, iv, seed, &proof[..proof.len() - 1]).is_err());
+        let mut extended = proof;
+        extended.push(0);
+        assert!(proof::verify(&v, iv, seed, &extended).is_err());
+        Ok(())
+    }
+}

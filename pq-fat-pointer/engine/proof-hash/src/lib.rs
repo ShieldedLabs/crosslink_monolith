@@ -21,8 +21,8 @@ pub const LEAF: Hash = domain(b"Crosslink/v3/WHIR/leaf");
 pub const NODE: Hash = domain(b"Crosslink/v3/WHIR/node");
 pub const STATEMENT: Hash = domain(b"Crosslink/v3/flat/input");
 pub const MERGE: Hash = domain(b"Crosslink/v3/merge/input");
-const INIT: Hash = domain(b"Crosslink/v3/FS/init");
-const STEP: Hash = domain(b"Crosslink/v3/FS/step");
+pub const INIT: Hash = domain(b"Crosslink/v3/FS/init");
+pub const STEP: Hash = domain(b"Crosslink/v3/FS/step");
 const LABEL: Hash = domain(b"Crosslink/v3/domain");
 
 pub fn hash(key: &Hash, data: &[u8]) -> Hash {

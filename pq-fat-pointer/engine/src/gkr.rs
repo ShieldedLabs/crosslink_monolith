@@ -73,7 +73,18 @@ pub(super) fn read_layer(
 
 // Combine the three gate-wire evaluations and both nonzero memory
 // limbs. The high limb and unused slots are constrained to zero.
-fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F) -> (Vec<F>, F) {
+// The first five powers already bind the gate and memory claims.
+// Only full recursion requests the four upper words of the XOF.
+fn xof_weights(beta: F) -> [F; 4] {
+    let square = beta * beta;
+    let mut power = square * square;
+    std::array::from_fn(|_| {
+        power *= beta;
+        power
+    })
+}
+
+fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F, xof: bool) -> (Vec<F>, F) {
     let b2 = beta * beta;
     let weights: Vec<_> = eq_table_serial(gates)
         .into_iter()
@@ -83,7 +94,11 @@ fn wiring(r: &Reduction, gates: &[F], memory: &[F], beta: F) -> (Vec<F>, F) {
             Triple { x, y, z: x * b2 }
         })
         .collect();
-    let (mut linear, constant) = transpose(&weights);
+    let (mut linear, constant) = if xof {
+        native_blake3::engine::transpose_with_xof(&weights, Some(xof_weights(beta)))
+    } else {
+        transpose(&weights)
+    };
     for (pair, w) in linear[..1152]
         .as_chunks_mut::<128>()
         .0
@@ -126,6 +141,18 @@ pub fn prove(ps: &mut ProverState, r: &Reduction, folded: &[F]) -> BlakeOpening 
 
 // In a zero-padded trace the IV is present only on active calls.
 pub fn prove_scaled(ps: &mut ProverState, r: &Reduction, folded: &[F], active: F) -> BlakeOpening {
+    prove_outputs(ps, r, folded, active, None)
+}
+
+/// Bind the same four folded upper words that the arithmetic layer opens
+/// against its committed auxiliary words, at the call reduction point.
+pub(super) fn prove_outputs(
+    ps: &mut ProverState,
+    r: &Reduction,
+    folded: &[F],
+    active: F,
+    upper: Option<[F; 4]>,
+) -> BlakeOpening {
     let mut triples = vec![Triple::default(); TRIPLES];
     wires(folded, active, &mut triples);
     for (g, &a) in triples.iter_mut().zip(r.weights()) {
@@ -138,7 +165,10 @@ pub fn prove_scaled(ps: &mut ProverState, r: &Reduction, folded: &[F], active: F
     let mem = ps.sample_vec(4);
     let [low, high, _] = super::reduction::limbs(folded, &mem);
     ps.add_scalars(&[low, high]);
-    let (linear, _) = wiring(r, &gates, &mem, ps.sample());
+    if let Some(words) = upper {
+        ps.add_scalars(&words);
+    }
+    let (linear, _) = wiring(r, &gates, &mem, ps.sample(), upper.is_some());
     let mut words: Vec<_> = linear
         .into_iter()
         .enumerate()
@@ -162,6 +192,15 @@ pub fn verify_scaled(
     r: &Reduction,
     active: F,
 ) -> Result<BlakeOpening, VerifierError> {
+    Ok(verify_outputs(t, r, active, false)?.0)
+}
+
+pub(super) fn verify_outputs(
+    t: &mut Transcript<'_>,
+    r: &Reduction,
+    active: F,
+    xof: bool,
+) -> Result<(BlakeOpening, [F; 4]), VerifierError> {
     let (gates, value) = read_layer(t, GATE_LOG, r.claim())?;
     let [x, y, z] = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?].map(from_scalar);
     if value != x * y + z {
@@ -169,10 +208,21 @@ pub fn verify_scaled(
     }
     let mem: Vec<_> = t.samples(4).into_iter().map(from_scalar).collect();
     let limbs = [t.next_scalar()?, t.next_scalar()?].map(from_scalar);
+    let mut upper = [F::ZERO; 4];
+    if xof {
+        for word in &mut upper {
+            *word = from_scalar(t.next_scalar()?);
+        }
+    }
     let beta = from_scalar(t.sample());
-    let (linear, constant) = wiring(r, &gates, &mem, beta);
-    let claim =
+    let (linear, constant) = wiring(r, &gates, &mem, beta, xof);
+    let mut claim =
         active * constant + x + beta * (y + beta * (z + beta * (limbs[0] + beta * limbs[1])));
+    if xof {
+        for (w, v) in xof_weights(beta).into_iter().zip(upper) {
+            claim += w * v;
+        }
+    }
     let (point, target) = read_layer(t, WORD_LOG, claim)?;
     let slices: Vec<_> = t
         .next_scalars(LANES)?
@@ -198,7 +248,7 @@ pub fn verify_scaled(
     if check != target {
         return Err(VerifierError::Blake3);
     }
-    Ok(opening(r, point, slices, mem, limbs))
+    Ok((opening(r, point, slices, mem, limbs), upper))
 }
 
 #[cfg(test)]
@@ -245,6 +295,45 @@ mod tests {
     }
 
     #[test]
+    fn folded_upper_outputs_are_constrained() {
+        let seed = Digest([23; 32]);
+        let input: [u32; 28] = std::array::from_fn(|i| (i as u32 + 17).rotate_left(i as u32));
+        let out = native_blake3::engine::compress_xof(&input);
+        let mut io = [0; 36];
+        io[..28].copy_from_slice(&input);
+        io[28..].copy_from_slice(&out[..8]);
+        let row = native_blake3::engine::try_witness(&io).unwrap();
+        let q: Vec<_> = (0..FOLDED)
+            .map(|j| F::new((row[j / 64] >> (j % 64)) & 1, 0, 0))
+            .collect();
+        let r = Reduction::new(F::new(77, 13, 21), vec![]);
+        r.finish(&q).unwrap();
+        for wrong in 0..=4 {
+            let mut upper = std::array::from_fn(|i| {
+                F::new(
+                    out[8 + 2 * i] as u64 | ((out[9 + 2 * i] as u64) << 32),
+                    0,
+                    0,
+                )
+            });
+            if wrong < 4 {
+                upper[wrong] += F::ONE;
+            }
+            let mut ps = ProverState::new(seed.words(), seed.words());
+            prove_outputs(&mut ps, &r, &q, F::ONE, Some(upper));
+            let proof = ps.into_proof();
+            let mut t = Transcript::new(&proof, seed, seed, true);
+            let result = verify_outputs(&mut t, &r, F::ONE, true);
+            if wrong < 4 {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().1, upper);
+                t.finish().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn both_layers_match_direct_wires_and_slices() {
         // Arbitrary extension-field coordinates, including partial IV
         // selectors. No Boolean-row identities are assumed here.
@@ -270,7 +359,7 @@ mod tests {
             let (t, last) = layer::<1>(gates, GATE_LOG, claim);
             let Triple { x, y, z } = last[0];
             for b in [F::ZERO, F::ONE, F::new(23, 29, 31)] {
-                let (c, iv) = wiring(&reduction, &t, &memory, b);
+                let (c, iv) = wiring(&reduction, &t, &memory, b, false);
                 assert!(c[FOLDED..].iter().all(|&a| a == F::ZERO));
                 let value = active * iv + x + b * (y + b * (z + b * (limbs[0] + b * limbs[1])));
                 assert_eq!(value, c.iter().zip(&q).map(|(&a, &v)| a * v).sum());

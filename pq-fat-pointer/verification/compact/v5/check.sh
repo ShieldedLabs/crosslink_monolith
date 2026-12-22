@@ -26,7 +26,13 @@ ELAN_TOOLCHAIN=$(<lean-toolchain)
 LEAN_PATH=$(<lean.path)
 lean=$(elan which lean)
 "$lean" -s 262144 --run "$here/../node/Fixture.lean" "$here/../node/tests/bytes.tsv"
-"$lean" -s 1048576 --run "$here/cases/DriverCases.lean" mixed "$work/native/output/s1" full \
+mkdir requests
+"$lean" -s 1048576 --run "$here/cases/DriverCases.lean" compare "$work/native/output/s1" full \
     | tee "$work/mixed.tsv"
 cmp "$work/mixed.tsv" "$here/cases/mixed.tsv"
-echo 'V5 checks complete.'
+(
+    ulimit -v 8388608
+    "$work/native/target/release/examples/compact_decisions" requests "$here/cases/mixed.tsv"
+) > "$work/decisions.tsv"
+cmp "$work/decisions.tsv" "$work/mixed.tsv"
+echo 'V5 checks complete. Independent Lean, translated Rust with Lean backend and native Rust agree.'

@@ -1,6 +1,6 @@
 //! Portable v5 verifier. No allocations, FFI or hidden I/O in this driver.
 //! Call verify_for with independently supplied chain data. Kernel provides
-//! the three cryptographic routines whose correspondence is tracked separately.
+//! the transcript reader and equation checker. This crate computes the roster root.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -177,12 +177,12 @@ fn matches_root(statement: &[u8], root: &[u8; 32]) -> bool {
 pub trait Kernel {
     type Tape;
 
-    fn root(rows: &[u8]) -> [u8; 32];
     fn read(statement: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Self::Tape>;
     fn equations(statement: &[u8], rows: &[u8], hints: &[u8], events: Self::Tape) -> bool;
 }
 
-/// Verify only the supplied statement. Prefer verify_for at the node boundary. All borrowed parts originate from this proof.
+/// Verify only the supplied statement. Use verify_for to check an expected
+/// context. All borrowed parts originate from the same proof.
 pub fn verify<K: Kernel>(
     version: usize,
     profile: usize,
@@ -199,7 +199,7 @@ pub fn verify<K: Kernel>(
     let Some((rows, hints, tail)) = admit(statement, data) else {
         return false;
     };
-    if !matches_root(statement, &K::root(rows)) {
+    if !matches_root(statement, &standard_root(rows)) {
         return false;
     }
     let Some(events) = K::read(statement, rows, hints, tail) else {
@@ -261,4 +261,247 @@ pub fn check_children<K: Kernel>(
 ) -> bool {
     verify::<K>(version, profile, parameters, first_statement, first_child)
         && verify::<K>(version, profile, parameters, second_statement, second_child)
+}
+
+/// Experimental full-recursion envelope. The expected profile is supplied
+/// independently at the recipient. It binds exactly two ordered v5 statements.
+pub const FULL_PROFILE: [u8; 12] = *b"CLBFULL6\x05\x01\x01\x02";
+pub const FULL_LIMIT: usize = 1_048_576;
+
+/// The body verifier receives no child packets, reductions, or raw witnesses.
+/// It must check both statements, bind their order under FULL_PROFILE and
+/// consume the complete parent transcript.
+pub trait ParentKernel {
+    fn verify(first: &[u8], second: &[u8], body: &[u8]) -> bool;
+}
+
+fn parent_payload<'p>(expected_profile: &[u8], packet: &'p [u8]) -> Option<&'p [u8]> {
+    if expected_profile.len() != 12
+        || packet.len() <= 12
+        || packet.len() > FULL_LIMIT
+        || !match_range(expected_profile, &FULL_PROFILE, 0, 12)
+        || !match_range(expected_profile, packet, 0, 12)
+    {
+        return None;
+    }
+    let (_, body) = packet.split_at(12);
+    Some(body)
+}
+
+pub fn verify_parent<K: ParentKernel>(
+    profile: &[u8],
+    first: &[u8],
+    second: &[u8],
+    packet: &[u8],
+) -> bool {
+    if first.len() != 238 || second.len() != 238 {
+        return false;
+    }
+    let Some(body) = parent_payload(profile, packet) else {
+        return false;
+    };
+    K::verify(first, second, body)
+}
+
+/// The two expected contexts and their signer policies are independent.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_parent_for<K: ParentKernel>(
+    profile: &[u8],
+    expected_first: &[u8],
+    pin_first: bool,
+    expected_second: &[u8],
+    pin_second: bool,
+    first: &[u8],
+    second: &[u8],
+    packet: &[u8],
+) -> bool {
+    matches_expected(expected_first, pin_first, first)
+        && matches_expected(expected_second, pin_second, second)
+        && verify_parent::<K>(profile, first, second, packet)
+}
+
+/// Single-block roster operations. The leaf receives exactly one complete
+/// 56-byte row. Node inputs are two ordered, 32-byte digests.
+pub trait RosterHash {
+    fn leaf(row: &[u8]) -> [u8; 32];
+    fn node(left: [u8; 32], right: [u8; 32]) -> [u8; 32];
+}
+
+fn width(n: usize) -> usize {
+    let mut width = 1;
+    while width < n {
+        width *= 2;
+    }
+    width
+}
+
+fn subtree<H: RosterHash>(rows: &[u8], start: usize, width: usize) -> [u8; 32] {
+    if width == 1 {
+        let pos = 56 * start;
+        if pos >= rows.len() {
+            return [0; 32];
+        }
+        let (_, rest) = rows.split_at(pos);
+        let (row, _) = rest.split_at(56);
+        return H::leaf(row);
+    }
+    let half = width / 2;
+    let left = subtree::<H>(rows, start, half);
+    let right = subtree::<H>(rows, start + half, half);
+    H::node(left, right)
+}
+
+/// Hash the exact roster bytes in seat order. Extend the bottom level to
+/// a power of two with zero digests. A padded internal node is still hashed.
+/// The native entry point returns zero for invalid standalone calls.
+fn roster_root<H: RosterHash>(rows: &[u8]) -> [u8; 32] {
+    let n = rows.len() / 56;
+    if n == 0 || n > 1024 || n * 56 != rows.len() || !valid_rows(rows, n) {
+        return [0; 32];
+    }
+    subtree::<H>(rows, 0, width(n))
+}
+
+// Single-block standard BLAKE3. This path is for the v5 roster only.
+// The tree walk above supplies a 56-byte leaf or a pair of digests.
+// Every addition in G is modulo 2^32, irrespective of overflow checks.
+type Words = [u32; 16];
+type Chaining = [u32; 8];
+
+#[inline(always)]
+fn mix(mut v: Words, a: usize, b: usize, c: usize, d: usize, x: u32, y: u32) -> Words {
+    let ax = v[a].wrapping_add(v[b]).wrapping_add(x);
+    let dx = (v[d] ^ ax).rotate_right(16);
+    let cx = v[c].wrapping_add(dx);
+    let bx = (v[b] ^ cx).rotate_right(12);
+    let ay = ax.wrapping_add(bx).wrapping_add(y);
+    let dy = (dx ^ ay).rotate_right(8);
+    let cy = cx.wrapping_add(dy);
+    let by = (bx ^ cy).rotate_right(7);
+    v[a] = ay;
+    v[b] = by;
+    v[c] = cy;
+    v[d] = dy;
+    v
+}
+
+#[inline(always)]
+fn round(v: Words, m: Words) -> Words {
+    let v = mix(v, 0, 4, 8, 12, m[0], m[1]);
+    let v = mix(v, 1, 5, 9, 13, m[2], m[3]);
+    let v = mix(v, 2, 6, 10, 14, m[4], m[5]);
+    let v = mix(v, 3, 7, 11, 15, m[6], m[7]);
+    let v = mix(v, 0, 5, 10, 15, m[8], m[9]);
+    let v = mix(v, 1, 6, 11, 12, m[10], m[11]);
+    let v = mix(v, 2, 7, 8, 13, m[12], m[13]);
+    mix(v, 3, 4, 9, 14, m[14], m[15])
+}
+
+#[inline(always)]
+fn permute(m: Words) -> Words {
+    [
+        m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13], m[1], m[11], m[12], m[5], m[9], m[14],
+        m[15], m[8],
+    ]
+}
+
+fn compress(cv: Chaining, mut m: Words, lo: u32, hi: u32, len: u32, flags: u32) -> Chaining {
+    let mut v = [
+        cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7], 0x6a09e667, 0xbb67ae85, 0x3c6ef372,
+        0xa54ff53a, lo, hi, len, flags,
+    ];
+    let mut n = 7usize;
+    while n > 0 {
+        v = round(v, m);
+        m = permute(m);
+        n -= 1;
+    }
+    [
+        v[0] ^ v[8],
+        v[1] ^ v[9],
+        v[2] ^ v[10],
+        v[3] ^ v[11],
+        v[4] ^ v[12],
+        v[5] ^ v[13],
+        v[6] ^ v[14],
+        v[7] ^ v[15],
+    ]
+}
+
+#[inline(always)]
+fn padded(data: &[u8], i: usize) -> usize {
+    if i < data.len() { data[i] as usize } else { 0 }
+}
+
+fn load(data: &[u8]) -> Words {
+    let mut m = [0; 16];
+    let mut i = 0;
+    while i < 16 {
+        let j = i * 4;
+        m[i] = (padded(data, j)
+            + 256 * padded(data, j + 1)
+            + 65_536 * padded(data, j + 2)
+            + 16_777_216 * padded(data, j + 3)) as u32;
+        i += 1;
+    }
+    m
+}
+
+fn write(cv: Chaining) -> [u8; 32] {
+    let mut result = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        result[i] = (cv[i / 4] >> (8 * (i % 4))) as u8;
+        i += 1;
+    }
+    result
+}
+
+fn join(left: [u8; 32], right: [u8; 32]) -> [u8; 64] {
+    let mut out = [0; 64];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = left[i];
+        out[32 + i] = right[i];
+        i += 1;
+    }
+    out
+}
+
+fn single(cv: Chaining, mode: u32, input: &[u8]) -> Chaining {
+    // Counter 0. CHUNK_START | CHUNK_END | ROOT on the only block.
+    compress(cv, load(input), 0, 0, input.len() as u32, mode | 1 | 2 | 8)
+}
+
+fn derive(context: &[u8], material: &[u8]) -> [u8; 32] {
+    let iv = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let key = single(iv, 32, context);
+    write(single(key, 64, material))
+}
+
+/// Ordered roster digest. Invalid standalone inputs return zero.
+/// Verification calls this only after admission has succeeded.
+pub fn standard_root(rows: &[u8]) -> [u8; 32] {
+    roster_root::<Standard>(rows)
+}
+
+pub struct Standard;
+
+impl RosterHash for Standard {
+    fn leaf(row: &[u8]) -> [u8; 32] {
+        if row.len() != 56 {
+            return [0; 32];
+        }
+        derive(b"crosslink_zkp_epoch 2026-12-18 roster leaf v1", row)
+    }
+
+    fn node(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+        derive(
+            b"crosslink_zkp_epoch 2026-12-18 roster node v1",
+            &join(left, right),
+        )
+    }
 }

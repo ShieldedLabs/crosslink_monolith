@@ -111,6 +111,12 @@ class DesignRecord(unittest.TestCase):
         self.assertEqual(len(current["updates"]), 28)
         self.assertEqual(len(current["recursion"]), 14)
         self.assertEqual(len(current["metal"]), 7)
+        self.assertEqual((current["cases"], current["accepted"]), (42, 1))
+        printed = (progress.V / "compact/v5/declarations.txt").read_text().splitlines()
+        for key, declaration in {"digest": "Standard.hash_laws", "pair": "Pair.Public",
+                                 "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
+            line = int(current["anchors"][key].removeprefix("L"))
+            self.assertIn(declaration, printed[line - 1])
         self.assertIn("optional", result["notes"]["THR-01"])
         self.assertIn("optional", result["notes"]["SEC-02"])
         self.assertIn("exactly two", current["recursion"]["REC-02"]["decision"])
@@ -123,6 +129,7 @@ class DesignRecord(unittest.TestCase):
             self.assertTrue(set(entry["parents"]) <= seen)
             seen.add(key)
         for path in ("compact/REVIEW.md", "compact/v5/FULL.md", "compact/v5/declarations.txt",
+                     "compact/v5/cases/mixed.tsv", "compact/v5/replay.txt",
                      "recursion/REVIEW.md", "recursion/declarations.txt"):
             with patch.dict(progress.PINS, {path: "0" * 64}):
                 with self.assertRaises(ValueError):

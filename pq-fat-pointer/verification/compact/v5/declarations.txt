@@ -9,7 +9,8 @@ CompactAgreement checked 26 declarations
 CompactCaller checked 44 declarations
 CompactDriver checked 27 declarations
 CompactFrame checked 14 declarations
-CompactKernels checked 55 declarations
+CompactInput checked 24 declarations
+CompactKernels checked 25 declarations
 CompactLengths checked 65 declarations
 CompactPortable checked 50 declarations
 CompactReference checked 60 declarations
@@ -39,6 +40,7 @@ FlatStatement checked 116 declarations
 FlatTrace checked 17 declarations
 FlatWitness checked 20 declarations
 FullPair checked 71 declarations
+FullParent checked 58 declarations
 HashTranscript checked 141 declarations
 Pilot checked 95 declarations
 Pilot.Header checked 37 declarations
@@ -52,7 +54,8 @@ RosterConformance checked 61 declarations
 RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
-RustRoster checked 110 declarations
+RosterTree checked 57 declarations
+RustRoster checked 256 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -62,6 +65,9 @@ SignatureSpec checked 101 declarations
 SignatureTrace checked 85 declarations
 SignatureTree checked 56 declarations
 SignedQuorum checked 20 declarations
+StandardBlock checked 67 declarations
+StandardMix checked 43 declarations
+StandardRoster checked 47 declarations
 Unrank checked 59 declarations
 WideChecks checked 11 declarations
 WitnessEncoding checked 62 declarations
@@ -109,8 +115,6 @@ structure Compact.Portable.Laws {K T : Type} (k : RustRoster.Kernel K T) (rel : 
   Prop
 number of parameters: 4
 fields:
-  Compact.Portable.Laws.digest : ∀ (i : Input),
-      Aeneas.Std.WP.spec (k.root i.rows) fun d => rootBytes d = ↑(FlatSpec.rosterDigest i.r)
   Compact.Portable.Laws.reader : ∀ (i : Input),
       FlatSpec.rosterDigest i.r = i.s.rosterRoot →
         Aeneas.Std.WP.spec (k.read i.st i.rows i.hints i.tail) fun out => Reads rel out i.events
@@ -123,7 +127,6 @@ fields:
                 b = equations i.s i.r (RustPilot.bytes i.hints) es
 constructor:
   Compact.Portable.Laws.mk {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-    (digest : ∀ (i : Input), Aeneas.Std.WP.spec (k.root i.rows) fun d => rootBytes d = ↑(FlatSpec.rosterDigest i.r))
     (reader :
       ∀ (i : Input),
         FlatSpec.rosterDigest i.r = i.s.rosterRoot →
@@ -345,3 +348,129 @@ Compact.Pair.mixed (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aen
         { first := RustPilot.bytes p, second := RustPilot.bytes q }
 'Compact.Pair.claim_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Pair.mixed' depends on axioms: [propext, Classical.choice, Quot.sound]
+def Compact.Parent.profile : FlatSpec.Bytes :=
+[67, 76, 66, 70, 85, 76, 76, 54, 5, 1, 1, 2]
+def Compact.Parent.Accepts : Parent.BodyVerifier → FlatSpec.Bytes → Pair.Public → FlatSpec.Bytes → Prop :=
+fun body expected s p =>
+  List.length s.first = 238 ∧
+    List.length s.second = 238 ∧
+      expected = Parent.profile ∧
+        ∃ data, p = Parent.profile ++ data ∧ data ≠ [] ∧ 12 + List.length data ≤ FlatProtocol.cap ∧ body s data = true
+def Compact.Parent.Law : {K : Type} → RustRoster.ParentKernel K → Parent.BodyVerifier → Prop :=
+fun {K} kernel body =>
+  ∀ (a b d : Aeneas.Std.Slice Aeneas.Std.U8),
+    (↑a).length = 238 →
+      (↑b).length = 238 →
+        0 < (↑d).length →
+          12 + (↑d).length ≤ FlatProtocol.cap →
+            Aeneas.Std.WP.spec (kernel.verify a b d) fun yes =>
+              yes = body { first := RustPilot.bytes a, second := RustPilot.bytes b } (RustPilot.bytes d)
+Compact.Parent.marker_exact : RustPilot.bytes RustRoster.FULL_PROFILE.to_slice = Parent.profile
+Compact.Parent.marker_bound : ↑RustRoster.FULL_LIMIT = FlatProtocol.cap
+Compact.Parent.payload_iff (expected packet body : FlatSpec.Bytes) :
+  Parent.payload expected packet = some body ↔
+    expected = Parent.profile ∧ packet = Parent.profile ++ body ∧ body ≠ [] ∧ 12 + List.length body ≤ FlatProtocol.cap
+Compact.Parent.check_iff (body : Parent.BodyVerifier) (expected : FlatSpec.Bytes) (s : Pair.Public)
+  (p : FlatSpec.Bytes) : Parent.check body expected s p = true ↔ Parent.Accepts body expected s p
+Compact.Parent.translated_payload (a p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.parent_payload a p) fun out =>
+    Option.map RustPilot.bytes out = Parent.payload (RustPilot.bytes a) (RustPilot.bytes p)
+Compact.Parent.translated {K : Type} {kernel : RustRoster.ParentKernel K} {body : Parent.BodyVerifier}
+  (law : Parent.Law kernel body) (profile a b p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.verify_parent kernel profile a b p) fun yes =>
+    yes = true ↔
+      Parent.Accepts body (RustPilot.bytes profile) { first := RustPilot.bytes a, second := RustPilot.bytes b }
+        (RustPilot.bytes p)
+Compact.Parent.translated_for {K : Type} {kernel : RustRoster.ParentKernel K} {body : Parent.BodyVerifier}
+  (law : Parent.Law kernel body) (profile x y a b p : Aeneas.Std.Slice Aeneas.Std.U8) (l r : Bool) :
+  Aeneas.Std.WP.spec (RustRoster.verify_parent_for kernel profile x l y r a b p) fun yes =>
+    yes = true ↔
+      CallerCheck.Pinned (RustPilot.bytes x) l (RustPilot.bytes a) ∧
+        CallerCheck.Pinned (RustPilot.bytes y) r (RustPilot.bytes b) ∧
+          Parent.Accepts body (RustPilot.bytes profile) { first := RustPilot.bytes a, second := RustPilot.bytes b }
+            (RustPilot.bytes p)
+Compact.Parent.withBody_law (body : Parent.BodyVerifier) : Parent.Law (Parent.withBody body) body
+Compact.Parent.mixed (body : Parent.BodyVerifier) (profile a b p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.verify_parent (Parent.withBody body) profile a b p) fun yes =>
+    yes = true ↔
+      Parent.Accepts body (RustPilot.bytes profile) { first := RustPilot.bytes a, second := RustPilot.bytes b }
+        (RustPilot.bytes p)
+Compact.Parent.pinned_children {s : Pair.Public} {x y : FlatSpec.Bytes} {l r : Bool}
+  (ha : CallerCheck.Pinned x l s.first) (hb : CallerCheck.Pinned y r s.second) :
+  Pair.Claim FlatProtocol.cfg s ↔
+    ∃ p,
+      CallerCheck.Intended x l FlatProtocol.cfg { statement := s.first, proof := p.first } ∧
+        CallerCheck.Intended y r FlatProtocol.cfg { statement := s.second, proof := p.second }
+Compact.Parent.lengths {body : Parent.BodyVerifier} {expected p : FlatSpec.Bytes} {s : Pair.Public}
+  (ok : Parent.Accepts body expected s p) :
+  expected = Parent.profile ∧
+    List.length (s.first ++ s.second) = 476 ∧ 12 < List.length p ∧ List.length p ≤ FlatProtocol.cap
+'Compact.Parent.translated_for' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Parent.pinned_children' depends on axioms: [propext, Classical.choice, Quot.sound]
+structure Compact.Portable.Tree.HashLaws {H : Type} (k : RustRoster.RosterHash H) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.Tree.HashLaws.leaf : ∀ (row : Aeneas.Std.Slice Aeneas.Std.U8) (x : FlatSpec.Member),
+      RustPilot.bytes row = x.leafInput → Aeneas.Std.WP.spec (k.leaf row) fun d => rootBytes d = ↑x.leaf
+  Compact.Portable.Tree.HashLaws.node : ∀ (a b : Root) (x y : FlatSpec.Digest),
+      rootBytes a = ↑x →
+        rootBytes b = ↑y → Aeneas.Std.WP.spec (k.node a b) fun d => rootBytes d = ↑(FlatSpec.branch x y)
+constructor:
+  Compact.Portable.Tree.HashLaws.mk {H : Type} {k : RustRoster.RosterHash H}
+    (leaf :
+      ∀ (row : Aeneas.Std.Slice Aeneas.Std.U8) (x : FlatSpec.Member),
+        RustPilot.bytes row = x.leafInput → Aeneas.Std.WP.spec (k.leaf row) fun d => rootBytes d = ↑x.leaf)
+    (node :
+      ∀ (a b : Root) (x y : FlatSpec.Digest),
+        rootBytes a = ↑x →
+          rootBytes b = ↑y → Aeneas.Std.WP.spec (k.node a b) fun d => rootBytes d = ↑(FlatSpec.branch x y)) :
+    Tree.HashLaws k
+Compact.Portable.Tree.width (n : Aeneas.Std.Usize) (b : ↑n ≤ 1024) :
+  Aeneas.Std.WP.spec (RustRoster.width n) fun z => ↑z = 2 ^ Nat.clog 2 ↑n
+Compact.Portable.Tree.individual (s : FlatSpec.Statement) (r : FlatSpec.Roster s) (i : Fin ↑s.seats) :
+  List.take 56 (List.drop (56 * ↑i) (FlatSpec.rosterBytes r)) = (r i).leafInput
+Compact.Portable.Tree.admitted_rows (i : Input) (n : Aeneas.Std.Usize) (eq : ↑n = ↑i.s.seats) :
+  Aeneas.Std.WP.spec (RustRoster.valid_rows i.rows n) fun b => b = true
+Compact.Portable.Tree.subtree {H : Type} (k : RustRoster.RosterHash H) (law : Tree.HashLaws k) (i : Input) (d : ℕ)
+  (start w : Aeneas.Std.Usize) (pow : ↑w = 2 ^ d) (fits : ↑start + ↑w ≤ 1024) :
+  Aeneas.Std.WP.spec (RustRoster.subtree k i.rows start w) fun z => rootBytes z = ↑(FlatSpec.subtree i.r d ↑start)
+Compact.Portable.Tree.digest {H : Type} (k : RustRoster.RosterHash H) (law : Tree.HashLaws k) (i : Input) :
+  Aeneas.Std.WP.spec (RustRoster.roster_root k i.rows) fun z => rootBytes z = ↑(FlatSpec.rosterDigest i.r)
+'Compact.Portable.Tree.digest' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Portable.Standard.mix (v : Standard.Block) (a b c d : Aeneas.Std.Usize) (x y : Aeneas.Std.U32) (ha : ↑a < 16)
+  (hb : ↑b < 16) (hc : ↑c < 16) (hd : ↑d < 16) :
+  Aeneas.Std.WP.spec (RustRoster.mix v a b c d x y) fun z =>
+    Standard.words z = Blake3Chunk.g (Standard.words v) ⟨↑a, ha⟩ ⟨↑b, hb⟩ ⟨↑c, hc⟩ ⟨↑d, hd⟩ x.bv y.bv
+Compact.Portable.Standard.round (v m : Standard.Block) :
+  Aeneas.Std.WP.spec (RustRoster.round v m) fun z =>
+    Standard.words z = Blake3Chunk.round (Standard.words v) (Standard.words m)
+Compact.Portable.Standard.permute (m : Standard.Block) :
+  Aeneas.Std.WP.spec (RustRoster.permute m) fun out => Standard.words out = Blake3Chunk.permute (Standard.words m)
+Compact.Portable.Standard.rounds (m v : Standard.Block) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.compress_loop m v n) fun z =>
+    Standard.words z = Blake3Chunk.rounds (↑n) (Standard.words v) (Standard.words m)
+Compact.Portable.Standard.compress (cv : Standard.Key) (m : Standard.Block) (lo hi len flags : Aeneas.Std.U32) :
+  Aeneas.Std.WP.spec (RustRoster.compress cv m lo hi len flags) fun z =>
+    Standard.words z = Blake3Chunk.compress (Standard.words cv) (Standard.words m) lo.bv hi.bv len.bv flags.bv
+Compact.Portable.Standard.padded (data : Aeneas.Std.Slice Aeneas.Std.U8) (i : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.padded data i) fun z => ↑z = Pilot.byte (RustPilot.bytes data) ↑i ∧ ↑z < 256
+Compact.Portable.Standard.load (data : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.load data) fun m => Standard.words m = Blake3Chunk.load 16 (RustPilot.bytes data)
+Compact.Portable.Standard.write (cv : Standard.Key) :
+  Aeneas.Std.WP.spec (RustRoster.write cv) fun out => rootBytes out = Blake3Chunk.write (Standard.words cv)
+Compact.Portable.Standard.single (cv : Standard.Key) (mode : Aeneas.Std.U32) (data : Aeneas.Std.Slice Aeneas.Std.U8)
+  (size : (↑data).length ≤ 64) :
+  Aeneas.Std.WP.spec (RustRoster.single cv mode data) fun z =>
+    Standard.words z = Blake3Chunk.stream (Standard.words cv) mode.bv true (RustPilot.bytes data) 0
+Compact.Portable.Standard.derive (context material : Aeneas.Std.Slice Aeneas.Std.U8) (c : (↑context).length ≤ 64)
+  (m : (↑material).length ≤ 64) :
+  Aeneas.Std.WP.spec (RustRoster.derive context material) fun out =>
+    rootBytes out = ApplicationHash.derive (RustPilot.bytes context) (RustPilot.bytes material)
+Compact.Portable.Standard.join (a b : Root) :
+  Aeneas.Std.WP.spec (RustRoster.join a b) fun z => RustPilot.bytes z.to_slice = rootBytes a ++ rootBytes b
+Compact.Portable.Standard.hash_laws : Tree.HashLaws Standard.standard
+Compact.Portable.Standard.digest (i : Input) :
+  Aeneas.Std.WP.spec (RustRoster.standard_root i.rows) fun z => rootBytes z = ↑(FlatSpec.rosterDigest i.r)
+'Compact.Portable.Standard.compress' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Standard.derive' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Standard.digest' depends on axioms: [propext, Classical.choice, Quot.sound]

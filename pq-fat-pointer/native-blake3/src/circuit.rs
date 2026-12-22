@@ -78,7 +78,7 @@ impl<const N: usize> Execution for Trace<N> {
     }
 }
 
-fn trace<const N: usize>(inputs: [&[u32; 28]; N]) -> (Trace<N>, [[u32; N]; 8]) {
+fn trace<const N: usize>(inputs: [&[u32; 28]; N]) -> (Trace<N>, [[u32; N]; 16]) {
     let mut trace = Trace {
         carries: [[0; N]; ADDS],
         word: 0,
@@ -91,14 +91,22 @@ fn trace<const N: usize>(inputs: [&[u32; 28]; N]) -> (Trace<N>, [[u32; N]; 8]) {
     });
     rounds(&mut trace, &mut s, core::array::from_fn(|i| column(i + 8)));
     debug_assert_eq!(trace.word, ADDS);
-    let answers = core::array::from_fn(|j| core::array::from_fn(|i| s[j][i] ^ s[j + 8][i]));
+    let answers = core::array::from_fn(|j| {
+        core::array::from_fn(|i| {
+            if j < 8 {
+                s[j][i] ^ s[j + 8][i]
+            } else {
+                s[j][i] ^ inputs[i][j - 8]
+            }
+        })
+    });
     (trace, answers)
 }
 
 impl<const N: usize> Trace<N> {
     fn checked(calls: [&[u32; 36]; N]) -> Option<Self> {
         let (trace, answers) = trace(calls.map(|io| io.first_chunk().unwrap()));
-        for (j, column) in answers.iter().enumerate() {
+        for (j, column) in answers[..8].iter().enumerate() {
             for (io, &word) in calls.iter().zip(column) {
                 if io[28 + j] != word {
                     return None;
@@ -124,6 +132,12 @@ impl<const N: usize> Trace<N> {
 
 /// Compute the first eight output words, for generating benchmark calls.
 pub fn compress(input: &[u32; 28]) -> [u32; 8] {
+    *compress_xof(input).first_chunk().unwrap()
+}
+
+/// All sixteen output words, including the upper half used by BLAKE3 XOF.
+/// The caller supplies the counter, block length and flags just as for compress.
+pub fn compress_xof(input: &[u32; 28]) -> [u32; 16] {
     trace([input]).1.map(|[word]| word)
 }
 
@@ -247,7 +261,8 @@ pub(crate) fn adder_operands<W: Lanes>(
     debug_assert_eq!(exec.word, ADDS);
 }
 
-pub(crate) trait Bit: Copy + Default {
+/// Additive coordinates used by the forward linear circuit. Default is zero.
+pub trait Bit: Copy + Default {
     fn xor(self, rhs: Self) -> Self;
 }
 
@@ -319,7 +334,7 @@ pub(crate) fn for_each_wire<T: Bit>(values: &[T], one: T, emit: impl FnMut(usize
 // The field-valued state and message arrays are tens of KiB. Keep one
 // copy per active leaf computation, outside the recursive Rayon frames.
 #[inline(never)]
-pub(crate) fn for_each_wire_at<T: Bit>(
+pub fn for_each_wire_at<T: Bit>(
     read: impl Fn(usize) -> T,
     one: T,
     emit: impl FnMut(usize, Triple<T>),
@@ -379,6 +394,13 @@ pub fn wires_u64(values: &[u64], one: u64, out: &mut [Triple<u64>]) {
 // A reverse pass through precisely the same schedule gives the public
 // transpose of the linear wiring map, including the four constant IV words.
 pub(crate) fn transpose(weights: &[Triple]) -> (Vec<F192>, F192) {
+    transpose_with_xof(weights, None)
+}
+
+/// Add a linear combination of the upper four little-endian u64 outputs
+/// before reversing the round schedule. This uses the very same state
+/// and carries as the low digest, without enlarging an ordinary row.
+pub fn transpose_with_xof(weights: &[Triple], upper: Option<[F192; 4]>) -> (Vec<F192>, F192) {
     const INPUTS: usize = IO_BITS / 32 + ADDS;
     const OFFSET: usize = INPUTS + 4;
     enum Op {
@@ -417,6 +439,15 @@ pub(crate) fn transpose(weights: &[Triple]) -> (Vec<F192>, F192) {
             let w = weights[ADDS * 32 + i * 32 + j].z;
             for t in [s[i], s[i + 8], 28 + i] {
                 adj[t][j] += w;
+            }
+        }
+    }
+    if let Some(upper) = upper {
+        for i in 0..8 {
+            for j in 0..32 {
+                let w = upper[i / 2] * F192::new(1 << (32 * (i % 2) + j), 0, 0);
+                adj[s[i + 8]][j] += w;
+                adj[i][j] += w;
             }
         }
     }
@@ -618,7 +649,10 @@ mod tests {
         for lane in 0..64u32 {
             let io = example(lane);
             let w = try_witness(&io).unwrap();
-            let words: Vec<u32> = w.iter().flat_map(|&x| [x as u32, (x >> 32) as u32]).collect();
+            let words: Vec<u32> = w
+                .iter()
+                .flat_map(|&x| [x as u32, (x >> 32) as u32])
+                .collect();
             let mut x = [[0u32; 1]; ADDS];
             let mut y = [[0u32; 1]; ADDS];
             let io1: [[u32; 1]; 36] = io.map(|w| [w]);
@@ -627,8 +661,16 @@ mod tests {
             for a in 0..ADDS {
                 for i in 0..32 {
                     let g = lanes[32 * a + i];
-                    assert_eq!(u64::from((x[a][0] >> i) & 1), (g.x >> lane) & 1, "lane {lane} adder {a} bit {i}");
-                    assert_eq!(u64::from((y[a][0] >> i) & 1), (g.y >> lane) & 1, "lane {lane} adder {a} bit {i}");
+                    assert_eq!(
+                        u64::from((x[a][0] >> i) & 1),
+                        (g.x >> lane) & 1,
+                        "lane {lane} adder {a} bit {i}"
+                    );
+                    assert_eq!(
+                        u64::from((y[a][0] >> i) & 1),
+                        (g.y >> lane) & 1,
+                        "lane {lane} adder {a} bit {i}"
+                    );
                 }
             }
         }
@@ -637,6 +679,53 @@ mod tests {
         let mut y = [[1u32; 1]; ADDS];
         adder_operands(&[[0]; 36], &[[0]; ADDS], 0, &mut x, &mut y);
         assert!(x.iter().chain(&y).all(|&w| w == [0]));
+    }
+
+    #[test]
+    fn upper_half_matches_standard_xof_and_transpose() {
+        let key = core::array::from_fn(|j| 7 + j as u8 * 3);
+        let msg: [u8; 64] = core::array::from_fn(|j| (j as u8).wrapping_mul(47));
+        for n in [0, 1, 23, 32, 63, 64] {
+            let mut input = [0; 28];
+            let mut block = [0; 64];
+            block[..n].copy_from_slice(&msg[..n]);
+            for (dst, src) in input
+                .iter_mut()
+                .zip(key.as_chunks().0.iter().chain(block.as_chunks().0))
+            {
+                *dst = u32::from_le_bytes(*src);
+            }
+            input[26] = n as u32;
+            input[27] = 1 | 2 | 8 | 16;
+            let words = compress_xof(&input);
+            let mut expected = [0; 64];
+            blake3::Hasher::new_keyed(&key)
+                .update(&block[..n])
+                .finalize_xof()
+                .fill(&mut expected);
+            assert_eq!(
+                expected.as_slice(),
+                words.map(u32::to_le_bytes).as_flattened()
+            );
+            let mut io = [0; 36];
+            io[..28].copy_from_slice(&input);
+            io[28..].copy_from_slice(&words[..8]);
+            let row = try_witness(&io).unwrap();
+            for i in 0..4 {
+                let mut upper = [F192::ZERO; 4];
+                upper[i] = F192::new(41, 73, 97);
+                let (coeff, c) = transpose_with_xof(&vec![Triple::default(); TRIPLES], Some(upper));
+                let got = coeff.iter().enumerate().fold(c, |v, (j, &w)| {
+                    if row[j / 64] >> (j % 64) & 1 != 0 {
+                        v + w
+                    } else {
+                        v
+                    }
+                });
+                let word = u64::from_le_bytes(expected.as_chunks().0[4 + i]);
+                assert_eq!(got, upper[i] * F192::new(word, 0, 0));
+            }
+        }
     }
 
     #[test]

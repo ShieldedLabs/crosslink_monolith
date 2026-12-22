@@ -368,14 +368,428 @@ def matches_root
   matches_root_loop statement root 0#usize
 
 /-- Trait declaration: [rust_roster::Kernel]
-    Source: 'src/lib.rs', lines 177:0-183:1
+    Source: 'src/lib.rs', lines 177:0-182:1
     Visibility: public -/
 structure Kernel (Self : Type _) (Self_Tape : Type _) where
-  root : Slice Std.U8 → Result (Array Std.U8 32#usize)
   read : Slice Std.U8 → Slice Std.U8 → Slice Std.U8 → Slice Std.U8 →
     Result (Option Self_Tape)
   equations : Slice Std.U8 → Slice Std.U8 → Slice Std.U8 → Self_Tape →
     Result Bool
+
+/-- [rust_roster::padded]:
+    Source: 'src/lib.rs', lines 432:0-434:1 -/
+def padded (data : Slice Std.U8) (i : Std.Usize) : Result Std.Usize := do
+  let i1 := Slice.len data
+  if i < i1
+  then let i2 ← Slice.index_usize data i
+       ok (UScalar.cast .Usize i2)
+  else ok 0#usize
+
+/-- [rust_roster::load]: loop 0:
+    Source: 'src/lib.rs', lines 439:4-446:5 -/
+@[rust_loop]
+def load_loop
+  (data : Slice Std.U8) (m : Array Std.U32 16#usize) (i : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if i < 16#usize
+  then
+    let j ← i * 4#usize
+    let i1 ← padded data j
+    let i2 ← j + 1#usize
+    let i3 ← padded data i2
+    let i4 ← 256#usize * i3
+    let i5 ← i1 + i4
+    let i6 ← j + 2#usize
+    let i7 ← padded data i6
+    let i8 ← 65536#usize * i7
+    let i9 ← i5 + i8
+    let i10 ← j + 3#usize
+    let i11 ← padded data i10
+    let i12 ← 16777216#usize * i11
+    let i13 ← i9 + i12
+    let i14 ← lift (UScalar.cast .U32 i13)
+    let a ← Array.update m i i14
+    let i15 ← i + 1#usize
+    load_loop data a i15
+  else ok m
+partial_fixpoint
+
+/-- [rust_roster::load]:
+    Source: 'src/lib.rs', lines 436:0-448:1 -/
+def load (data : Slice Std.U8) : Result (Array Std.U32 16#usize) := do
+  let m := Array.repeat 16#usize 0#u32
+  load_loop data m 0#usize
+
+/-- [rust_roster::permute]:
+    Source: 'src/lib.rs', lines 401:0-406:1 -/
+def permute
+  (m : Array Std.U32 16#usize) : Result (Array Std.U32 16#usize) := do
+  let i ← Array.index_usize m 2#usize
+  let i1 ← Array.index_usize m 6#usize
+  let i2 ← Array.index_usize m 3#usize
+  let i3 ← Array.index_usize m 10#usize
+  let i4 ← Array.index_usize m 7#usize
+  let i5 ← Array.index_usize m 0#usize
+  let i6 ← Array.index_usize m 4#usize
+  let i7 ← Array.index_usize m 13#usize
+  let i8 ← Array.index_usize m 1#usize
+  let i9 ← Array.index_usize m 11#usize
+  let i10 ← Array.index_usize m 12#usize
+  let i11 ← Array.index_usize m 5#usize
+  let i12 ← Array.index_usize m 9#usize
+  let i13 ← Array.index_usize m 14#usize
+  let i14 ← Array.index_usize m 15#usize
+  let i15 ← Array.index_usize m 8#usize
+  ok
+    (Array.make 16#usize [
+      i, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15
+      ])
+
+/-- [rust_roster::mix]:
+    Source: 'src/lib.rs', lines 372:0-386:1 -/
+def mix
+  (v : Array Std.U32 16#usize) (a : Std.Usize) (b : Std.Usize) (c : Std.Usize)
+  (d : Std.Usize) (x : Std.U32) (y : Std.U32) :
+  Result (Array Std.U32 16#usize)
+  := do
+  let i ← Array.index_usize v a
+  let i1 ← Array.index_usize v b
+  let i2 ← lift (core.num.U32.wrapping_add i i1)
+  let ax ← lift (core.num.U32.wrapping_add i2 x)
+  let i3 ← Array.index_usize v d
+  let i4 ← lift (i3 ^^^ ax)
+  let dx ← lift (core.num.U32.rotate_right i4 16#u32)
+  let i5 ← Array.index_usize v c
+  let cx ← lift (core.num.U32.wrapping_add i5 dx)
+  let i6 ← lift (i1 ^^^ cx)
+  let bx ← lift (core.num.U32.rotate_right i6 12#u32)
+  let i7 ← lift (core.num.U32.wrapping_add ax bx)
+  let ay ← lift (core.num.U32.wrapping_add i7 y)
+  let i8 ← lift (dx ^^^ ay)
+  let dy ← lift (core.num.U32.rotate_right i8 8#u32)
+  let cy ← lift (core.num.U32.wrapping_add cx dy)
+  let i9 ← lift (bx ^^^ cy)
+  let «by» ← lift (core.num.U32.rotate_right i9 7#u32)
+  let v1 ← Array.update v a ay
+  let v2 ← Array.update v1 b «by»
+  let v3 ← Array.update v2 c cy
+  Array.update v3 d dy
+
+/-- [rust_roster::round]:
+    Source: 'src/lib.rs', lines 389:0-398:1 -/
+def round
+  (v : Array Std.U32 16#usize) (m : Array Std.U32 16#usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  let i ← Array.index_usize m 0#usize
+  let i1 ← Array.index_usize m 1#usize
+  let v1 ← mix v 0#usize 4#usize 8#usize 12#usize i i1
+  let i2 ← Array.index_usize m 2#usize
+  let i3 ← Array.index_usize m 3#usize
+  let v2 ← mix v1 1#usize 5#usize 9#usize 13#usize i2 i3
+  let i4 ← Array.index_usize m 4#usize
+  let i5 ← Array.index_usize m 5#usize
+  let v3 ← mix v2 2#usize 6#usize 10#usize 14#usize i4 i5
+  let i6 ← Array.index_usize m 6#usize
+  let i7 ← Array.index_usize m 7#usize
+  let v4 ← mix v3 3#usize 7#usize 11#usize 15#usize i6 i7
+  let i8 ← Array.index_usize m 8#usize
+  let i9 ← Array.index_usize m 9#usize
+  let v5 ← mix v4 0#usize 5#usize 10#usize 15#usize i8 i9
+  let i10 ← Array.index_usize m 10#usize
+  let i11 ← Array.index_usize m 11#usize
+  let v6 ← mix v5 1#usize 6#usize 11#usize 12#usize i10 i11
+  let i12 ← Array.index_usize m 12#usize
+  let i13 ← Array.index_usize m 13#usize
+  let v7 ← mix v6 2#usize 7#usize 8#usize 13#usize i12 i13
+  let i14 ← Array.index_usize m 14#usize
+  let i15 ← Array.index_usize m 15#usize
+  mix v7 3#usize 4#usize 9#usize 14#usize i14 i15
+
+/-- [rust_roster::compress]: loop 0:
+    Source: 'src/lib.rs', lines 414:4-418:5 -/
+@[rust_loop]
+def compress_loop
+  (m : Array Std.U32 16#usize) (v : Array Std.U32 16#usize) (n : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if n > 0#usize
+  then
+    let v1 ← round v m
+    let m1 ← permute m
+    let n1 ← n - 1#usize
+    compress_loop m1 v1 n1
+  else ok v
+partial_fixpoint
+
+/-- [rust_roster::compress]:
+    Source: 'src/lib.rs', lines 408:0-429:1 -/
+def compress
+  (cv : Array Std.U32 8#usize) (m : Array Std.U32 16#usize) (lo : Std.U32)
+  (hi : Std.U32) (len : Std.U32) (flags : Std.U32) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let i ← Array.index_usize cv 0#usize
+  let i1 ← Array.index_usize cv 1#usize
+  let i2 ← Array.index_usize cv 2#usize
+  let i3 ← Array.index_usize cv 3#usize
+  let i4 ← Array.index_usize cv 4#usize
+  let i5 ← Array.index_usize cv 5#usize
+  let i6 ← Array.index_usize cv 6#usize
+  let i7 ← Array.index_usize cv 7#usize
+  let v ←
+    compress_loop m
+      (Array.make 16#usize [
+        i, i1, i2, i3, i4, i5, i6, i7, 1779033703#u32, 3144134277#u32,
+        1013904242#u32, 2773480762#u32, lo, hi, len, flags
+        ]) 7#usize
+  let i8 ← Array.index_usize v 0#usize
+  let i9 ← Array.index_usize v 8#usize
+  let i10 ← lift (i8 ^^^ i9)
+  let i11 ← Array.index_usize v 1#usize
+  let i12 ← Array.index_usize v 9#usize
+  let i13 ← lift (i11 ^^^ i12)
+  let i14 ← Array.index_usize v 2#usize
+  let i15 ← Array.index_usize v 10#usize
+  let i16 ← lift (i14 ^^^ i15)
+  let i17 ← Array.index_usize v 3#usize
+  let i18 ← Array.index_usize v 11#usize
+  let i19 ← lift (i17 ^^^ i18)
+  let i20 ← Array.index_usize v 4#usize
+  let i21 ← Array.index_usize v 12#usize
+  let i22 ← lift (i20 ^^^ i21)
+  let i23 ← Array.index_usize v 5#usize
+  let i24 ← Array.index_usize v 13#usize
+  let i25 ← lift (i23 ^^^ i24)
+  let i26 ← Array.index_usize v 6#usize
+  let i27 ← Array.index_usize v 14#usize
+  let i28 ← lift (i26 ^^^ i27)
+  let i29 ← Array.index_usize v 7#usize
+  let i30 ← Array.index_usize v 15#usize
+  let i31 ← lift (i29 ^^^ i30)
+  ok (Array.make 8#usize [ i10, i13, i16, i19, i22, i25, i28, i31 ])
+
+/-- [rust_roster::single]:
+    Source: 'src/lib.rs', lines 471:0-474:1 -/
+def single
+  (cv : Array Std.U32 8#usize) (mode : Std.U32) (input : Slice Std.U8) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a ← load input
+  let i := Slice.len input
+  let i1 ← lift (UScalar.cast .U32 i)
+  let i2 ← lift (mode ||| 1#u32)
+  let i3 ← lift (i2 ||| 2#u32)
+  let i4 ← lift (i3 ||| 8#u32)
+  compress cv a 0#u32 0#u32 i1 i4
+
+/-- [rust_roster::write]: loop 0:
+    Source: 'src/lib.rs', lines 453:4-456:5 -/
+@[rust_loop]
+def write_loop
+  (cv : Array Std.U32 8#usize) (result : Array Std.U8 32#usize) (i : Std.Usize)
+  :
+  Result (Array Std.U8 32#usize)
+  := do
+  if i < 32#usize
+  then
+    let i1 ← i / 4#usize
+    let i2 ← Array.index_usize cv i1
+    let i3 ← i % 4#usize
+    let i4 ← 8#usize * i3
+    let i5 ← i2 >>> i4
+    let i6 ← lift (UScalar.cast .U8 i5)
+    let a ← Array.update result i i6
+    let i7 ← i + 1#usize
+    write_loop cv a i7
+  else ok result
+partial_fixpoint
+
+/-- [rust_roster::write]:
+    Source: 'src/lib.rs', lines 450:0-458:1 -/
+def write (cv : Array Std.U32 8#usize) : Result (Array Std.U8 32#usize) := do
+  let result := Array.repeat 32#usize 0#u8
+  write_loop cv result 0#usize
+
+/-- [rust_roster::derive]:
+    Source: 'src/lib.rs', lines 476:0-483:1 -/
+def derive
+  (context : Slice Std.U8) (material : Slice Std.U8) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let key ←
+    single
+      (Array.make 8#usize [
+        1779033703#u32, 3144134277#u32, 1013904242#u32, 2773480762#u32,
+        1359893119#u32, 2600822924#u32, 528734635#u32, 1541459225#u32
+        ]) 32#u32 context
+  let a ← single key 64#u32 material
+  write a
+
+/-- [rust_roster::join]: loop 0:
+    Source: 'src/lib.rs', lines 463:4-467:5 -/
+@[rust_loop]
+def join_loop
+  (left : Array Std.U8 32#usize) (right : Array Std.U8 32#usize)
+  (out : Array Std.U8 64#usize) (i : Std.Usize) :
+  Result (Array Std.U8 64#usize)
+  := do
+  if i < 32#usize
+  then
+    let i1 ← Array.index_usize left i
+    let out1 ← Array.update out i i1
+    let i2 ← Array.index_usize right i
+    let i3 ← 32#usize + i
+    let a ← Array.update out1 i3 i2
+    let i4 ← i + 1#usize
+    join_loop left right a i4
+  else ok out
+partial_fixpoint
+
+/-- [rust_roster::join]:
+    Source: 'src/lib.rs', lines 460:0-469:1 -/
+def join
+  (left : Array Std.U8 32#usize) (right : Array Std.U8 32#usize) :
+  Result (Array Std.U8 64#usize)
+  := do
+  let out := Array.repeat 64#usize 0#u8
+  join_loop left right out 0#usize
+
+/-- [rust_roster::{impl rust_roster::RosterHash for rust_roster::Standard}::node]:
+    Source: 'src/lib.rs', lines 501:4-506:5
+    Visibility: public -/
+def Standard.Insts.Rust_rosterRosterHash.node
+  (left : Array Std.U8 32#usize) (right : Array Std.U8 32#usize) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let s ←
+    lift (Array.to_slice
+      (Array.make 45#usize [
+        99#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        95#u8, 122#u8, 107#u8, 112#u8, 95#u8, 101#u8, 112#u8, 111#u8, 99#u8,
+        104#u8, 32#u8, 50#u8, 48#u8, 50#u8, 54#u8, 45#u8, 49#u8, 50#u8, 45#u8,
+        49#u8, 56#u8, 32#u8, 114#u8, 111#u8, 115#u8, 116#u8, 101#u8, 114#u8,
+        32#u8, 110#u8, 111#u8, 100#u8, 101#u8, 32#u8, 118#u8, 49#u8
+        ]))
+  let a ← join left right
+  let s1 ← lift (Array.to_slice a)
+  derive s s1
+
+/-- [rust_roster::{impl rust_roster::RosterHash for rust_roster::Standard}::leaf]:
+    Source: 'src/lib.rs', lines 494:4-499:5
+    Visibility: public -/
+def Standard.Insts.Rust_rosterRosterHash.leaf
+  (row : Slice Std.U8) : Result (Array Std.U8 32#usize) := do
+  let i := Slice.len row
+  if i != 56#usize
+  then ok (Array.repeat 32#usize 0#u8)
+  else
+    let s ←
+      lift (Array.to_slice
+        (Array.make 45#usize [
+          99#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8,
+          107#u8, 95#u8, 122#u8, 107#u8, 112#u8, 95#u8, 101#u8, 112#u8, 111#u8,
+          99#u8, 104#u8, 32#u8, 50#u8, 48#u8, 50#u8, 54#u8, 45#u8, 49#u8,
+          50#u8, 45#u8, 49#u8, 56#u8, 32#u8, 114#u8, 111#u8, 115#u8, 116#u8,
+          101#u8, 114#u8, 32#u8, 108#u8, 101#u8, 97#u8, 102#u8, 32#u8, 118#u8,
+          49#u8
+          ]))
+    derive s row
+
+/-- [rust_roster::Standard]
+    Source: 'src/lib.rs', lines 491:0-491:20
+    Visibility: public -/
+@[reducible]
+def Standard := Unit
+
+/-- Trait declaration: [rust_roster::RosterHash]
+    Source: 'src/lib.rs', lines 325:0-328:1
+    Visibility: public -/
+structure RosterHash (Self : Type _) where
+  leaf : Slice Std.U8 → Result (Array Std.U8 32#usize)
+  node : Array Std.U8 32#usize → Array Std.U8 32#usize → Result (Array
+    Std.U8 32#usize)
+
+/-- Trait implementation: [rust_roster::{impl rust_roster::RosterHash for rust_roster::Standard}]
+    Source: 'src/lib.rs', lines 493:0-507:1 -/
+@[reducible]
+def Standard.Insts.Rust_rosterRosterHash : RosterHash Standard := {
+  leaf := Standard.Insts.Rust_rosterRosterHash.leaf
+  node := Standard.Insts.Rust_rosterRosterHash.node
+}
+
+/-- [rust_roster::subtree]:
+    Source: 'src/lib.rs', lines 338:0-352:1 -/
+def subtree
+  {H : Type _} (RosterHashInst : RosterHash H) (rows : Slice Std.U8)
+  (start : Std.Usize) (width1 : Std.Usize) :
+  Result (Array Std.U8 32#usize)
+  := do
+  if width1 = 1#usize
+  then
+    let pos ← 56#usize * start
+    let i := Slice.len rows
+    if pos >= i
+    then ok (Array.repeat 32#usize 0#u8)
+    else
+      let (_, rest) ← core.slice.Slice.split_at rows pos
+      let (row, _) ← core.slice.Slice.split_at rest 56#usize
+      RosterHashInst.leaf row
+  else
+    let half ← width1 / 2#usize
+    let left ← subtree RosterHashInst rows start half
+    let i ← start + half
+    let right ← subtree RosterHashInst rows i half
+    RosterHashInst.node left right
+partial_fixpoint
+
+/-- [rust_roster::width]: loop 0:
+    Source: 'src/lib.rs', lines 332:4-334:5 -/
+@[rust_loop]
+def width_loop (n : Std.Usize) (width1 : Std.Usize) : Result Std.Usize := do
+  if width1 < n
+  then let width2 ← width1 * 2#usize
+       width_loop n width2
+  else ok width1
+partial_fixpoint
+
+/-- [rust_roster::width]:
+    Source: 'src/lib.rs', lines 330:0-336:1 -/
+@[reducible]
+def width (n : Std.Usize) : Result Std.Usize := do
+  width_loop n 1#usize
+
+/-- [rust_roster::roster_root]:
+    Source: 'src/lib.rs', lines 357:0-363:1 -/
+def roster_root
+  {H : Type _} (RosterHashInst : RosterHash H) (rows : Slice Std.U8) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let i := Slice.len rows
+  let n ← i / 56#usize
+  if n = 0#usize
+  then ok (Array.repeat 32#usize 0#u8)
+  else
+    if n > 1024#usize
+    then ok (Array.repeat 32#usize 0#u8)
+    else
+      let i1 ← n * 56#usize
+      let i2 := Slice.len rows
+      if i1 != i2
+      then ok (Array.repeat 32#usize 0#u8)
+      else
+        let b ← valid_rows rows n
+        if b
+        then let i3 ← width n
+             subtree RosterHashInst rows 0#usize i3
+        else ok (Array.repeat 32#usize 0#u8)
+
+/-- [rust_roster::standard_root]:
+    Source: 'src/lib.rs', lines 487:0-489:1
+    Visibility: public -/
+def standard_root (rows : Slice Std.U8) : Result (Array Std.U8 32#usize) := do
+  roster_root Standard.Insts.Rust_rosterRosterHash rows
 
 /-- [rust_roster::verify]:
     Source: 'src/lib.rs', lines 186:0-209:1
@@ -403,7 +817,7 @@ def verify
         | none => ok false
         | some t =>
           let (rows, hints, tail) := t
-          let a ← KernelInst.root rows
+          let a ← standard_root rows
           let b2 ← matches_root statement a
           if b2
           then
@@ -503,6 +917,97 @@ def check_children
   if b
   then
     verify KernelInst version profile parameters second_statement second_child
+  else ok false
+
+/-- [rust_roster::FULL_PROFILE]
+    Source: 'src/lib.rs', lines 268:0-268:64
+    Visibility: public -/
+@[global_simps, irreducible]
+def FULL_PROFILE : Array Std.U8 12#usize :=
+  Array.make 12#usize [
+    67#u8, 76#u8, 66#u8, 70#u8, 85#u8, 76#u8, 76#u8, 54#u8, 5#u8, 1#u8, 1#u8,
+    2#u8
+    ]
+
+/-- [rust_roster::FULL_LIMIT]
+    Source: 'src/lib.rs', lines 269:0-269:40
+    Visibility: public -/
+@[global_simps, irreducible] def FULL_LIMIT : Std.Usize := 1048576#usize
+
+/-- Trait declaration: [rust_roster::ParentKernel]
+    Source: 'src/lib.rs', lines 274:0-276:1
+    Visibility: public -/
+structure ParentKernel (Self : Type _) where
+  verify : Slice Std.U8 → Slice Std.U8 → Slice Std.U8 → Result Bool
+
+/-- [rust_roster::parent_payload]:
+    Source: 'src/lib.rs', lines 278:0-289:1 -/
+def parent_payload
+  (expected_profile : Slice Std.U8) (packet : Slice Std.U8) :
+  Result (Option (Slice Std.U8))
+  := do
+  let i := Slice.len expected_profile
+  if i != 12#usize
+  then ok none
+  else
+    let i1 := Slice.len packet
+    if i1 <= 12#usize
+    then ok none
+    else
+      let i2 := Slice.len packet
+      if i2 > FULL_LIMIT
+      then ok none
+      else
+        let s ← lift (Array.to_slice FULL_PROFILE)
+        let b ← match_range expected_profile s 0#usize 12#usize
+        if b
+        then
+          let b1 ← match_range expected_profile packet 0#usize 12#usize
+          if b1
+          then
+            let (_, body) ← core.slice.Slice.split_at packet 12#usize
+            ok (some body)
+          else ok none
+        else ok none
+
+/-- [rust_roster::verify_parent]:
+    Source: 'src/lib.rs', lines 291:0-304:1
+    Visibility: public -/
+def verify_parent
+  {K : Type _} (ParentKernelInst : ParentKernel K) (profile : Slice Std.U8)
+  (first : Slice Std.U8) (second : Slice Std.U8) (packet : Slice Std.U8) :
+  Result Bool
+  := do
+  let i := Slice.len first
+  if i != 238#usize
+  then ok false
+  else
+    let i1 := Slice.len second
+    if i1 != 238#usize
+    then ok false
+    else
+      let o ← parent_payload profile packet
+      match o with
+      | none => ok false
+      | some body => ParentKernelInst.verify first second body
+
+/-- [rust_roster::verify_parent_for]:
+    Source: 'src/lib.rs', lines 308:0-321:1
+    Visibility: public -/
+def verify_parent_for
+  {K : Type _} (ParentKernelInst : ParentKernel K) (profile : Slice Std.U8)
+  (expected_first : Slice Std.U8) (pin_first : Bool)
+  (expected_second : Slice Std.U8) (pin_second : Bool) (first : Slice Std.U8)
+  (second : Slice Std.U8) (packet : Slice Std.U8) :
+  Result Bool
+  := do
+  let b ← matches_expected expected_first pin_first first
+  if b
+  then
+    let b1 ← matches_expected expected_second pin_second second
+    if b1
+    then verify_parent ParentKernelInst profile first second packet
+    else ok false
   else ok false
 
 end RustRoster

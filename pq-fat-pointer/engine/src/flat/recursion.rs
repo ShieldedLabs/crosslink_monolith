@@ -5,7 +5,7 @@
 mod tree;
 pub mod v5;
 
-use super::{Call, Circuit, MAX_BYTES, Opening, prove_stack, reduce, reduce_stack, witness_with};
+use super::{Call, HashLayout, MAX_BYTES, Opening, prove_stack, reduce, reduce_stack, witness_with};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use pq_statement::Statement;
 use rayon::prelude::*;
