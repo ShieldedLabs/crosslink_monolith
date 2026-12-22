@@ -19,7 +19,7 @@ The parent proves the complete v5 verifier twice. A relay receives two public fl
 | [`Child`, `Relation` and `Claim`](declarations.txt#L301) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
 | `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
 | `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
-| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L117). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
+| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L118). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
 
 Read the [complete statements](declarations.txt#L287) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
 
@@ -37,7 +37,15 @@ The translated driver computes the seed before passing control to the native rea
 * [Chunk processing](StandardChunk.lean) covers counters, lengths and flags through the last block. [The tree proof](StandardTree.lean) covers the ordered split, chunk numbers, parent and root flags, domain key and final bytes.
 * [The exported theorems](declarations.txt#L517) give the exact 32-byte seed for all inputs up to 1 MiB and rejection for larger inputs. Admission implies the size bound. [Native tests](../../../engine/tests/compact_v5.rs) compare the slices against the concatenated input at block, chunk and capacity boundaries.
 
-The [remaining reader contract](declarations.txt#L117) starts with a signer count, this seed and the unconsumed suffix. The native transcript must still produce the same event sequence or rejection as Lean. The separate algebra contract covers the verdict on those events. The parent circuit has its own seed computation with its own correspondence obligation.
+The [remaining reader contract](declarations.txt#L118) starts with a signer count, this seed and the unconsumed suffix. The native transcript must still produce the same event sequence or rejection as Lean. The separate algebra contract covers the verdict on those events. The parent circuit has its own seed computation with its own correspondence obligation.
+
+## Proof transport
+
+The native transcript consumes a single unread window from both ends. The Lean reader pre-splits the proof using the selected signer count and stores the back bytes in reverse order. A Merkle row or sibling keeps its original byte order. The [portable Rust primitives](../../../engine/compact/src/lib.rs) read one token from either end without allocation. Their [translated postconditions](declarations.txt#L528) cover arbitrary machine slices and lengths, including an empty token, exact exhaustion, and rejection without a subtraction underflow.
+
+[TapeCursor.lean](TapeCursor.lean) compares complete reads of **a given chronological token sequence**. Three consecutive eight-byte words can form one scalar. If the sequence’s total front length equals the prescribed front budget, the [framing theorem](declarations.txt#L541) gives equivalent complete consumption by the single window and the reference cursor. Truncated packets may fail at different intermediate reads. [The first-step theorems](declarations.txt#L547) relate each extracted operation to the remaining trace.
+
+The [reader and algebra contracts](declarations.txt#L118) now let the tape relation refer to the submitted proof suffix. This permits a native proof to require equality of the copy retained for equation replay. Lean reads its events directly. The [native transcript](../../../engine/tape-cursor.patch) calls `tape_front` for fixed arrays and `tape_back` for Merkle bytes in both checked and replay modes. The [integration test](../../../engine/tests/compact_v5.rs) exercises their shared window. The Lean proofs stop at the portable functions. Native correspondence must still cover array conversion, cursor and path counter updates, the actual adaptive schedule, the front budget, authentication paths and padding, transcript state, grinding, repeated indices, rejection and the full equation replay. These transport results alone establish no certificate acceptance or parent circuit enforcement.
 
 ## Recipient checks
 

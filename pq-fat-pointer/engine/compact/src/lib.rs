@@ -625,3 +625,25 @@ pub fn statement_hash(st: &[u8], rows: &[u8], hints: &[u8]) -> Option<[u8; 32]> 
     let cv = keyed_tree(key, (st, rows, hints), 0, len, 0, true);
     Some(write(cv))
 }
+
+/// Extract a token from the front of the unread proof window.
+/// Return the token in wire order and the unconsumed window.
+#[inline]
+pub fn tape_front(proof: &[u8], n: usize) -> Option<(&[u8], &[u8])> {
+    if n > proof.len() {
+        return None;
+    }
+    let (token, rest) = proof.split_at(n);
+    Some((token, rest))
+}
+
+/// Extract a token from the back. Only the order of the tokens is
+/// reversed. Byte order inside each token is unchanged.
+#[inline]
+pub fn tape_back(proof: &[u8], n: usize) -> Option<(&[u8], &[u8])> {
+    if n > proof.len() {
+        return None;
+    }
+    let (rest, token) = proof.split_at(proof.len() - n);
+    Some((token, rest))
+}

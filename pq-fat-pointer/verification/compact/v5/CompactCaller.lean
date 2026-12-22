@@ -140,7 +140,7 @@ theorem intended_iff (a : Bytes) (pin : Bool) (c : Config) (r : Request) :
     have out := ((view e pin).accepted_iff s r).mpr ⟨wire, (fields_iff e s pin).mp pins, ok⟩
     exact ⟨e, encoded, ⟨s, out.1⟩, ok⟩
 
-variable {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List Event → Prop}
+variable {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
 
 /-- The translated node entry point is total and agrees with the intended
     delivery relation, including malformed expected contexts and proofs. -/

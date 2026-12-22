@@ -19,7 +19,7 @@ if [[ -d "$root/engine/upstream/.git" ]]; then
   export LEANVM_SOURCE="$root/engine/upstream"
 fi
 bash setup.sh
-(cd upstream && sha256sum -c "$here/upstream.sha256")
+(cd upstream && sha256sum -c "$here/upstream-active.sha256")
 # Record exactly what the production seed function hashes. No control flow
 # or data returned to the caller changes on a successful test invocation.
 python3 -B - <<'PY'

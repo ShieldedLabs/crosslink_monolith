@@ -16,6 +16,7 @@ else
 fi
 bash "$here/kernel.sh" "$work/check"
 cmp "$work/check/audit.log" "$here/declarations.txt"
+bash "$here/cases/tape.sh" "$work/check" "$work/tape"
 bash "$here/cases/native.sh" "$work/native" "$old"
 cd "$work/check/formal"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_CC LAKE LEAP_HOME

@@ -23,7 +23,7 @@ if [[ -d "$top/engine/upstream/.git" ]]; then
     export LEANVM_SOURCE="file://$top/engine/upstream"
 fi
 bash setup.sh
-(cd upstream && sha256sum --quiet -c "$top/verification/recursion/upstream.sha256")
+(cd upstream && sha256sum --quiet -c "$top/verification/recursion/upstream-active.sha256")
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR="$work/target" CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=5
 export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8

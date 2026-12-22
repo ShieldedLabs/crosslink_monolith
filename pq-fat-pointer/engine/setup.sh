@@ -61,3 +61,5 @@ if ! patch_applied stack-zeroed.patch; then
 fi
 # Apply the Apple CPU paths after the stack and Merkle interfaces above.
 apply_once apple-whir.patch
+# Route the final verifier transcript through the translated compact readers.
+apply_once tape-cursor.patch

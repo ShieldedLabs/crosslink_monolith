@@ -368,3 +368,37 @@ fn extracted_seed_matches_keyed_hash_across_slices_and_chunks() {
         check(CAP + 1, a, b, None);
     }
 }
+
+#[test]
+fn native_transcript_reads_both_ends_of_one_window() {
+    use verifier::{Digest, E, K, Transcript, VerifierError};
+
+    let digest = Digest([0x5a; 32]);
+    let scalar = E::new(1, 2, 3);
+    let row = [1, 2, 3, 4, 5, 6, 7, 8];
+    let root = Digest(proof_hash::leaf(&row));
+    let mut proof = digest.0.to_vec();
+    proof.extend_from_slice(&scalar.to_bytes());
+    proof.extend_from_slice(&row);
+
+    for checked in [true, false] {
+        let mut tape = Transcript::new(&proof, digest, root, checked);
+        assert_eq!(tape.next_digest(), Ok(digest));
+        // Two queries share one row at the back. The scalar stays at the front.
+        let rows = tape.merkle(root, 0, &[0, 0], 1, 1).unwrap();
+        assert_eq!(rows, vec![vec![K(u64::from_le_bytes(row))]; 2]);
+        assert_eq!(tape.path_bytes(), 8);
+        assert_eq!(tape.next_digest(), Err(VerifierError::ProofExhausted));
+        assert_eq!(tape.next_scalar(), Ok(scalar));
+        assert!(tape.finish().is_ok());
+
+        let mut short = Transcript::new(&proof[..39], digest, root, checked);
+        assert_eq!(short.next_digest(), Ok(digest));
+        assert_eq!(
+            short.merkle(root, 0, &[0], 1, 1),
+            Err(VerifierError::ProofExhausted)
+        );
+        assert_eq!(short.path_bytes(), 0);
+        assert_eq!(short.finish(), Err(VerifierError::ProofNotConsumed));
+    }
+}

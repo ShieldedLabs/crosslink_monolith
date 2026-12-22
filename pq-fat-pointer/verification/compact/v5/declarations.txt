@@ -10,7 +10,7 @@ CompactCaller checked 44 declarations
 CompactDriver checked 30 declarations
 CompactFrame checked 14 declarations
 CompactInput checked 24 declarations
-CompactKernels checked 43 declarations
+CompactKernels checked 44 declarations
 CompactLengths checked 68 declarations
 CompactPortable checked 50 declarations
 CompactReference checked 60 declarations
@@ -55,7 +55,7 @@ RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
-RustRoster checked 290 declarations
+RustRoster checked 292 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -71,6 +71,7 @@ StandardMix checked 53 declarations
 StandardParts checked 65 declarations
 StandardRoster checked 47 declarations
 StandardTree checked 68 declarations
+TapeCursor checked 102 declarations
 Unrank checked 59 declarations
 WideChecks checked 11 declarations
 WitnessEncoding checked 62 declarations
@@ -114,8 +115,7 @@ constructor:
     (count : (RustPilot.bytes hints).length = 80 * s.signers.card)
     (size : (RustPilot.bytes rows ++ RustPilot.bytes hints ++ RustPilot.bytes tail).length + 12 ≤ FlatProtocol.cap) :
     Input
-structure Compact.Portable.Laws {K T : Type} (k : RustRoster.Kernel K T) (rel : T → List FlatProtocol.Event → Prop) :
-  Prop
+structure Compact.Portable.Laws {K T : Type} (k : RustRoster.Kernel K T) (rel : TapeRelation T) : Prop
 number of parameters: 4
 fields:
   Compact.Portable.Laws.reader : ∀ (i : Input),
@@ -123,39 +123,39 @@ fields:
         ∀ (n : Aeneas.Std.Usize) (seed : Root),
           ↑n = i.s.signers.card →
             rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) →
-              Aeneas.Std.WP.spec (k.read n seed i.tail) fun out => Reads rel out i.events
+              Aeneas.Std.WP.spec (k.read n seed i.tail) fun out => Reads (rel (RustPilot.bytes i.tail)) out i.events
   Compact.Portable.Laws.algebra : ∀ (i : Input),
       FlatSpec.rosterDigest i.r = i.s.rosterRoot →
         ∀ (t : T) (es : List FlatProtocol.Event),
           i.events = some es →
-            rel t es →
+            rel (RustPilot.bytes i.tail) t es →
               Aeneas.Std.WP.spec (k.equations i.st i.rows i.hints t) fun b =>
                 b = equations i.s i.r (RustPilot.bytes i.hints) es
 constructor:
-  Compact.Portable.Laws.mk {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
+  Compact.Portable.Laws.mk {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
     (reader :
       ∀ (i : Input),
         FlatSpec.rosterDigest i.r = i.s.rosterRoot →
           ∀ (n : Aeneas.Std.Usize) (seed : Root),
             ↑n = i.s.signers.card →
               rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) →
-                Aeneas.Std.WP.spec (k.read n seed i.tail) fun out => Reads rel out i.events)
+                Aeneas.Std.WP.spec (k.read n seed i.tail) fun out => Reads (rel (RustPilot.bytes i.tail)) out i.events)
     (algebra :
       ∀ (i : Input),
         FlatSpec.rosterDigest i.r = i.s.rosterRoot →
           ∀ (t : T) (es : List FlatProtocol.Event),
             i.events = some es →
-              rel t es →
+              rel (RustPilot.bytes i.tail) t es →
                 Aeneas.Std.WP.spec (k.equations i.st i.rows i.hints t) fun b =>
                   b = equations i.s i.r (RustPilot.bytes i.hints) es) :
     Laws k rel
-Compact.Portable.lean_laws : Laws leanKernel Eq
-Compact.Portable.complete_spec {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-  (laws : Laws k rel) (i : Input) :
+Compact.Portable.lean_laws : Laws leanKernel fun x => Eq
+Compact.Portable.complete_spec {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T} (laws : Laws k rel)
+  (i : Input) :
   Aeneas.Std.WP.spec (complete k i.st i.rows i.hints i.tail) fun b =>
     b = finish (RustPilot.bytes i.st) (RustPilot.bytes i.rows) (RustPilot.bytes i.hints) (RustPilot.bytes i.tail)
-Compact.Portable.driver {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-  (laws : Laws k rel) (v f : Aeneas.Std.Usize) (params st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+Compact.Portable.driver {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T} (laws : Laws k rel)
+  (v f : Aeneas.Std.Usize) (params st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
   Aeneas.Std.WP.spec (RustRoster.verify k v f params st proof) fun b =>
     b = verify (config v f params) { statement := RustPilot.bytes st, proof := RustPilot.bytes proof }
 Compact.Portable.lengths_reject {K T : Type} (backend : RustRoster.Kernel K T) (v f : Aeneas.Std.Usize)
@@ -167,10 +167,10 @@ Compact.Portable.reference_kernel (v f : Aeneas.Std.Usize) (params st proof : Ae
     b = true ↔
       FlatContract.Accepts FlatProtocol.candidate (config v f params)
         { statement := RustPilot.bytes st, proof := RustPilot.bytes proof }
-Compact.Portable.agreement {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-  (laws : Laws k rel) (c : FlatContract.Config) (r : FlatContract.Request) : run k c r = reference c r
-Compact.Portable.portable_refines {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-  (laws : Laws k rel) (n : ℕ) : FlatContract.Refines FlatProtocol.candidate n (run k)
+Compact.Portable.agreement {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T} (laws : Laws k rel)
+  (c : FlatContract.Config) (r : FlatContract.Request) : run k c r = reference c r
+Compact.Portable.portable_refines {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T} (laws : Laws k rel)
+  (n : ℕ) : FlatContract.Refines FlatProtocol.candidate n (run k)
 Compact.Portable.mixed_refines : FlatContract.Refines FlatProtocol.candidate FlatContract.slice64 (run leanKernel)
 Compact.Portable.mixed_agreement (c : FlatContract.Config) (r : FlatContract.Request) :
   run leanKernel c r = reference c r
@@ -181,8 +181,8 @@ Compact.Portable.Gate.instrumentation {K T : Type} (k : RustRoster.Kernel K T) (
     else Aeneas.Std.Result.ok false
 Compact.Portable.Gate.reject (later : FlatContract.Config → FlatContract.Request → FlatContract.Resources) :
   FlatContract.RejectsEarly FlatProtocol.candidate FlatContract.slice64 16 5 (Gate.cost later)
-Compact.Portable.Gate.goals {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-  (laws : Laws k rel) (later : FlatContract.Config → FlatContract.Request → FlatContract.Resources) :
+Compact.Portable.Gate.goals {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T} (laws : Laws k rel)
+  (later : FlatContract.Config → FlatContract.Request → FlatContract.Resources) :
   FlatContract.VerifierGoals FlatProtocol.candidate reference (run k) (Gate.cost later) 16 5
 'Compact.reference_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.mixed_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -253,9 +253,9 @@ Compact.Portable.CallerCheck.compare (a b : Aeneas.Std.Slice Aeneas.Std.U8) (pin
     yes = true ↔ CallerCheck.Pinned (RustPilot.bytes a) pin (RustPilot.bytes b)
 Compact.Portable.CallerCheck.fields_iff (a s : FlatSpec.Statement) (pin : Bool) :
   CallerCheck.Pinned a.encode pin s.encode ↔ (CallerCheck.view a pin).Matches s
-Compact.Portable.CallerCheck.verify_for {K T : Type} {k : RustRoster.Kernel K T}
-  {rel : T → List FlatProtocol.Event → Prop} (laws : Laws k rel) (v f : Aeneas.Std.Usize)
-  (params a : Aeneas.Std.Slice Aeneas.Std.U8) (pin : Bool) (st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
+Compact.Portable.CallerCheck.verify_for {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
+  (laws : Laws k rel) (v f : Aeneas.Std.Usize) (params a : Aeneas.Std.Slice Aeneas.Std.U8) (pin : Bool)
+  (st proof : Aeneas.Std.Slice Aeneas.Std.U8) :
   Aeneas.Std.WP.spec (RustRoster.verify_for k v f params a pin st proof) fun yes =>
     yes = true ↔
       CallerCheck.Intended (RustPilot.bytes a) pin (config v f params)
@@ -344,8 +344,8 @@ Compact.Pair.normalized (c : FlatContract.Config) (st : FlatSpec.Bytes) :
 Compact.Pair.claim_iff (c : FlatContract.Config) (s : Pair.Public) :
   Pair.Claim c s ↔
     c = FlatProtocol.cfg ∧ ∃ a b, s.first = a.statement.encode ∧ s.second = b.statement.encode ∧ a.Valid ∧ b.Valid
-Compact.Pair.translated {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List FlatProtocol.Event → Prop}
-  (laws : Laws k rel) (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
+Compact.Pair.translated {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T} (laws : Laws k rel)
+  (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
   Aeneas.Std.WP.spec (RustRoster.check_children k v f args s p t q) fun yes =>
     yes = true ↔
       Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
@@ -525,3 +525,49 @@ Compact.Portable.input_cap (i : Input) : List.length (Standard.contents (i.st, i
 'Compact.Portable.Standard.keyed_tree' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.Standard.statement_hash' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.Standard.statement_hash_overflow' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Portable.TapeCursor.front (p : Aeneas.Std.Slice Aeneas.Std.U8) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.tape_front p n) fun out =>
+    Option.map TapeCursor.pairBytes out = TapeCursor.cutFront (RustPilot.bytes p) ↑n
+Compact.Portable.TapeCursor.back (p : Aeneas.Std.Slice Aeneas.Std.U8) (n : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustRoster.tape_back p n) fun out =>
+    Option.map TapeCursor.pairBytes out = TapeCursor.cutBack (RustPilot.bytes p) ↑n
+Compact.Portable.TapeCursor.adjacent_front (x y : FlatSpec.Bytes) (ts : List TapeCursor.Token) (p : FlatSpec.Bytes) :
+  TapeCursor.Completed (TapeCursor.Token.front x :: TapeCursor.Token.front y :: ts) p ↔
+    TapeCursor.Completed (TapeCursor.Token.front (x ++ y) :: ts) p
+Compact.Portable.TapeCursor.completed_iff (ts : List TapeCursor.Token) (p : FlatSpec.Bytes) :
+  TapeCursor.Completed ts p ↔ p = TapeCursor.frontStream ts ++ List.reverse (TapeCursor.backStream ts)
+Compact.Portable.TapeCursor.replayed_iff (ts : List TapeCursor.Token) (c : FlatProtocol.Cursor) :
+  TapeCursor.Replayed ts c ↔ c.front = TapeCursor.frontStream ts ∧ c.back = TapeCursor.backStream ts
+Compact.Portable.TapeCursor.framing (ts : List TapeCursor.Token) (p seed : FlatSpec.Bytes) (k : ℕ)
+  (budget : List.length (TapeCursor.frontStream ts) = FlatProtocol.frontBytes (FlatProtocol.shape k)) :
+  TapeCursor.Completed ts p ↔
+    TapeCursor.Replayed ts
+      { front := List.take (FlatProtocol.frontBytes (FlatProtocol.shape k)) p,
+        back := (List.drop (FlatProtocol.frontBytes (FlatProtocol.shape k)) p).reverse, sponge := { chain := seed } }
+Compact.Portable.TapeCursor.next_front (p : Aeneas.Std.Slice Aeneas.Std.U8) (n : Aeneas.Std.Usize)
+  (x seed : FlatSpec.Bytes) (k : ℕ) (ts : List TapeCursor.Token) (width : ↑n = List.length x)
+  (budget :
+    List.length (TapeCursor.frontStream (TapeCursor.Token.front x :: ts)) =
+      FlatProtocol.frontBytes (FlatProtocol.shape k)) :
+  Aeneas.Std.WP.spec (RustRoster.tape_front p n) fun out =>
+    (∃ rest, Option.map TapeCursor.pairBytes out = some (x, rest) ∧ TapeCursor.Completed ts rest) ↔
+      TapeCursor.Replayed (TapeCursor.Token.front x :: ts)
+        { front := List.take (FlatProtocol.frontBytes (FlatProtocol.shape k)) (RustPilot.bytes p),
+          back := (List.drop (FlatProtocol.frontBytes (FlatProtocol.shape k)) (RustPilot.bytes p)).reverse,
+          sponge := { chain := seed } }
+Compact.Portable.TapeCursor.next_back (p : Aeneas.Std.Slice Aeneas.Std.U8) (n : Aeneas.Std.Usize)
+  (x seed : FlatSpec.Bytes) (k : ℕ) (ts : List TapeCursor.Token) (width : ↑n = List.length x)
+  (budget :
+    List.length (TapeCursor.frontStream (TapeCursor.Token.back x :: ts)) =
+      FlatProtocol.frontBytes (FlatProtocol.shape k)) :
+  Aeneas.Std.WP.spec (RustRoster.tape_back p n) fun out =>
+    (∃ rest, Option.map TapeCursor.pairBytes out = some (x, rest) ∧ TapeCursor.Completed ts rest) ↔
+      TapeCursor.Replayed (TapeCursor.Token.back x :: ts)
+        { front := List.take (FlatProtocol.frontBytes (FlatProtocol.shape k)) (RustPilot.bytes p),
+          back := (List.drop (FlatProtocol.frontBytes (FlatProtocol.shape k)) (RustPilot.bytes p)).reverse,
+          sponge := { chain := seed } }
+'Compact.Portable.TapeCursor.front' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeCursor.back' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeCursor.framing' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeCursor.next_front' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeCursor.next_back' depends on axioms: [propext, Classical.choice, Quot.sound]

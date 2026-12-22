@@ -64,6 +64,8 @@ This local calculation leaves open commitment binding, query derivation, the res
 
 ## Running the full checks
 
+[Current verifier hashes](upstream-active.sha256) cover the patched verifier crate and its local compact reader. Check them from `engine/upstream` after setup. The [original six hashes](upstream.sha256) belong to the [archived v4 replay](../compact/cases/native.sh).
+
 From this directory, use x86-64 Linux with Python 3.11 or later, the [pinned extraction tools](../rust/README.md#reproduce-on-x86-64-linux), the Lean dependencies of both projects and the locked Rust dependencies in Cargo's local cache. [Engine setup](../../engine/setup.sh) uses the local upstream checkout when present. With no local copy it fetches the pinned upstream commit. The script uses a new absolute directory and leaves its logs there.
 
 ```sh

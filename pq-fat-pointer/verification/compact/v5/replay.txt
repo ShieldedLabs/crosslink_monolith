@@ -1,3 +1,72 @@
+Native cursor integration · 22 December 2026 UTC
+Base 6dba5229c4856bd2718dd11ab1158dbdc3ce622f plus the changes in this
+checkpoint. The patched native verifier calls the same safe front and
+back slice helpers as the translated crate. The production transcript
+still chooses each request and interprets the result.
+
+A second fresh v5/check.sh run rebuilt the extraction and all 78 local
+modules. The 5,250-declaration audit, WideAudit --fresh, extraction,
+model manifest and all 576 byte-transport comparisons reproduced the
+digests below. The three decision paths agreed on the same 42 inputs.
+They accepted the one complete single-signer case and rejected all 41
+other cases. A separate engine build passed all 46 full-parent tests
+and reproduced all three pinned parent proofs. Fresh recipients checked
+each pair in order and rejected the reversed statements.
+These tests leave the native request schedule, content checks and
+algebraic correspondence open.
+
+SHA-256
+345d30f676f40a7c38a5121d66888c0f7ae7bc816bedfee68393facde03be7de  engine/tape-cursor.patch
+fc36ed52aae1510c8a1048eef77fb0b978d0d4dff9e2a71b900d5277dc0f94ec  engine/Cargo.lock
+20a3a7975af301629de7dae96ffe1d4da359727db808e585af3d31903f4cb924  verification/recursion/upstream-active.sha256
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+
+Compact v5 · tape relation and byte transport · 22 December 2026 UTC
+Source base e127ebbadeb5ddb8de780a17ae9abc6cb23f96ae plus the source files hashed below.
+x86_64-unknown-linux-gnu, little endian, 64-bit slices
+Lean 4.35.0 eb6cafb7290e8bd5f2937522d8d804f58f02bafc
+Leap 4.35-0.10 3ca30cd36eb4bdc0778892db086549384f58750f
+Clean f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f
+Charon 454586e9b770231e66d2062993e632dfc06463e2
+Aeneas 5a392f4b80a4d0d05abc240eb2a7fa70622a9a35
+Extraction rustc 923c95cdf5ba65cea505aa2ea829f578e1506ed8
+
+Leap built and audited the development project. Its normalized declaration
+output matched the stock audit byte for byte. The independent stock check
+re-extracted the Rust crate, rebuilt every local module without a project
+artifact cache, and replayed WideAudit with leanchecker --fresh. The Leap
+workspace and cache were hidden from the official process. Pinned
+third-party packages were shared read-only. The stock script used four
+workers. 78 local modules, 5,250 declarations. The dependency audit allows
+only propext, Classical.choice and Quot.sound.
+
+The two portable Rust boundary tests passed. The separate tape adapter
+compared 576 results from the extracted library, the generated Lean code
+and the list model. It compares status, both slice lengths and every
+returned byte, including the unread suffix. These checks cover the new
+primitives. The native transcript and equation callbacks remain open.
+No technical audit status, cryptographic guarantee or proof format changed.
+
+SHA-256
+09719479a15dbc2bce3307f887250270f3fe8550c93de1a2c0f0e38d58515de9  engine/compact/src/lib.rs
+bb1c4770ef88d80a3d2b668e7df77e0bd8127f7c966f0ad13e6df2df1fb4033a  engine/compact/tests/tape.rs
+c57f6148a3bb25a311843a9f994593535ac7dd6973384717b6fb4e97924a4c47  RustRoster.lean
+93db00679862e708c254df708c92efccc4e23a55be6589e6419294f084a1f76a  TapeCursor.lean
+4890f648894a68eb8733676941c797c62dae37b07d672d394be130b2b706443a  width.patch
+deca45c04bd1ad9ddfcb7d6d150b8690d7220fff014a13b2d727fbbc6a52647c  declarations.txt
+377ed66a3e155565d4c7ab99ebc3481edfb4802618704eba26d8509ad28ff6fc  cases/TapeCases.lean
+652a96df1ba374ee2062c499b0236e1f473e2cf053b2d1ce8437e09deb142eeb  cases/tape.rs
+a13773547b57aec1570c97a1202ce1ae5cdf342ac2fa7e62755d877f3ff0ff1a  cases/tape.sh
+ae6a1c4025c7c3902b5e81f756dca4f02e285cf8f981562bb36732eba2be96e3  check/extraction/evidence.json
+6c7fc53b7a070223099b4968431f9af9bbb9947ae8e5dc9e66ba5cd79335e4e7  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+1feaeb5051a1203c543dd760b0c5a25a7655677d3235c59967f2eda9daf2b4b5  tape/rust.bin
+1feaeb5051a1203c543dd760b0c5a25a7655677d3235c59967f2eda9daf2b4b5  tape/lean.bin
+
+Earlier checks at e127ebbadeb5ddb8de780a17ae9abc6cb23f96ae
+The agreement and full-parent results below belong to the earlier build.
+
 Compact v5 · roster and statement hashing · 22 December 2026 UTC
 x86_64-unknown-linux-gnu, little endian, 64-bit slices
 Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)

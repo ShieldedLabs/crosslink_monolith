@@ -1237,4 +1237,34 @@ def verify_parent_for
     else ok false
   else ok false
 
+/-- [rust_roster::tape_front]:
+    Source: 'src/lib.rs', lines 632:0-638:1
+    Visibility: public -/
+def tape_front
+  (proof : Slice Std.U8) (n : Std.Usize) :
+  Result (Option ((Slice Std.U8) × (Slice Std.U8)))
+  := do
+  let i := Slice.len proof
+  if n > i
+  then ok none
+  else
+    let (token, rest) ← core.slice.Slice.split_at proof n
+    ok (some (token, rest))
+
+/-- [rust_roster::tape_back]:
+    Source: 'src/lib.rs', lines 643:0-649:1
+    Visibility: public -/
+def tape_back
+  (proof : Slice Std.U8) (n : Std.Usize) :
+  Result (Option ((Slice Std.U8) × (Slice Std.U8)))
+  := do
+  let i := Slice.len proof
+  if n > i
+  then ok none
+  else
+    let i1 := Slice.len proof
+    let i2 ← i1 - n
+    let (rest, token) ← core.slice.Slice.split_at proof i2
+    ok (some (token, rest))
+
 end RustRoster

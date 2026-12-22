@@ -158,3 +158,17 @@ open Compact Compact.Portable
 #print axioms Compact.Portable.Standard.keyed_tree
 #print axioms Compact.Portable.Standard.statement_hash
 #print axioms Compact.Portable.Standard.statement_hash_overflow
+
+#check TapeCursor.front
+#check TapeCursor.back
+#check TapeCursor.adjacent_front
+#check TapeCursor.completed_iff
+#check TapeCursor.replayed_iff
+#check TapeCursor.framing
+#check TapeCursor.next_front
+#check TapeCursor.next_back
+#print axioms TapeCursor.front
+#print axioms TapeCursor.back
+#print axioms TapeCursor.framing
+#print axioms TapeCursor.next_front
+#print axioms TapeCursor.next_back
