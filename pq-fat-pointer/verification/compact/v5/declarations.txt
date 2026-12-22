@@ -86,8 +86,10 @@ MerkleTape checked 38 declarations
 MerkleVisit checked 22 declarations
 MerkleWindow checked 18 declarations
 MerkleWords checked 24 declarations
+NativeAdapters checked 133 declarations
 NativeAuthenticated checked 11 declarations
 NativeBack checked 20 declarations
+NativeCaller checked 91 declarations
 NativeClimb checked 45 declarations
 NativeCollection checked 37 declarations
 NativeCommit checked 4 declarations
@@ -183,8 +185,40 @@ RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
+RustActive.Prefix checked 22 declarations
+RustAdapters.Funs checked 43 declarations
+RustAdapters.FunsExternal checked 30 declarations
+RustAdapters.Types checked 116 declarations
+RustAdapters.TypesExternal checked 4 declarations
 RustBinding checked 35 declarations
+RustChecked.Funs checked 30 declarations
+RustChecked.Types checked 35 declarations
+RustCheckedFold.Funs checked 24 declarations
+RustCheckedFold.FunsExternal checked 3 declarations
+RustCheckedFold.Types checked 1 declarations
+RustCheckedFold.TypesExternal checked 1 declarations
+RustCheckedRows.Funs checked 14 declarations
+RustCheckedRows.FunsExternal checked 4 declarations
+RustCheckedRows.Types checked 13 declarations
+RustCheckedRows.TypesExternal checked 2 declarations
 RustDecode checked 43 declarations
+RustField.Assoc checked 12 declarations
+RustField.Base checked 23 declarations
+RustField.BaseCorrect checked 15 declarations
+RustField.Carryless checked 32 declarations
+RustField.Class checked 18 declarations
+RustField.EqTable checked 20 declarations
+RustField.Equations checked 49 declarations
+RustField.Extension checked 11 declarations
+RustField.Funs checked 25 declarations
+RustField.FunsExternal checked 1 declarations
+RustField.Kmul checked 11 declarations
+RustField.Low checked 9 declarations
+RustField.Masked checked 39 declarations
+RustField.Reduce checked 28 declarations
+RustField.ScalarBridge checked 50 declarations
+RustField.Types checked 15 declarations
+RustField.Unit checked 15 declarations
 RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
@@ -196,6 +230,10 @@ RustOuter checked 32 declarations
 RustPaths checked 104 declarations
 RustPhase checked 26 declarations
 RustRoster checked 403 declarations
+RustWalk.Funs checked 25 declarations
+RustWalk.FunsExternal checked 13 declarations
+RustWalk.Types checked 74 declarations
+RustWalk.TypesExternal checked 3 declarations
 RustWhirConfig.Funs checked 26 declarations
 RustWhirConfig.FunsExternal checked 1 declarations
 RustWhirConfig.Types checked 108 declarations
@@ -231,6 +269,23 @@ TapeSponge checked 78 declarations
 TwoPass checked 83 declarations
 TypedStatement checked 18 declarations
 Unrank checked 59 declarations
+WhirAdvance checked 18 declarations
+WhirArithmetic checked 33 declarations
+WhirBatch checked 14 declarations
+WhirClose checked 12 declarations
+WhirCorrespondence checked 17 declarations
+WhirDimensions checked 38 declarations
+WhirDispatch checked 49 declarations
+WhirFold checked 7 declarations
+WhirFoldLanes checked 27 declarations
+WhirFoldLoop checked 11 declarations
+WhirFoldMath checked 36 declarations
+WhirFoldOrder checked 20 declarations
+WhirFoldPairs checked 20 declarations
+WhirHost checked 72 declarations
+WhirPowers checked 34 declarations
+WhirReads checked 126 declarations
+WhirReplay checked 3 declarations
 WideChecks checked 11 declarations
 WitnessEncoding checked 62 declarations
 Wots checked 55 declarations
@@ -6257,3 +6312,1097 @@ Compact.Portable.ReaderOpening.first_checked {E : Type} (error : RustNonce.Trans
 'Compact.Portable.ReaderMerkle.parent_wire' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.ReaderLeaves.native_leaf' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.ReaderOpening.first_checked' depends on axioms: [propext, Classical.choice, Quot.sound]
+structure RustChecked.checked.Reader.{u_1, u_2, u_3, u_4, u_5, u_6, u_7} (Self : Type u_1) (Self_Error : Type u_2)
+  (Self_Scalar : Type u_3) (Self_Point : Type u_4) (Self_Root : Type u_5) (Self_Indices : Type u_6)
+  (Self_Rows : Type u_7) : Type (max (max (max (max (max (max u_1 u_2) u_3) u_4) u_5) u_6) u_7)
+number of parameters: 7
+fields:
+  RustChecked.checked.Reader.sumcheck : Self →
+      Self_Scalar →
+        Aeneas.Std.Usize →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Result (Aeneas.Std.core.result.Result (Self_Point × Self_Scalar) Self_Error × Self)
+  RustChecked.checked.Reader.extend : Self → Self_Point → Aeneas.Std.Result (Aeneas.Std.Usize × Self)
+  RustChecked.checked.Reader.next_digest : Self →
+      Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Root Self_Error × Self)
+  RustChecked.checked.Reader.samples : Self → Aeneas.Std.Usize → Aeneas.Std.Result (Self_Point × Self)
+  RustChecked.checked.Reader.next_scalar : Self →
+      Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Scalar Self_Error × Self)
+  RustChecked.checked.Reader.next_scalars : Self →
+      Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Point Self_Error × Self)
+  RustChecked.checked.Reader.grind_check : Self →
+      Aeneas.Std.U32 → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error × Self)
+  RustChecked.checked.Reader.sample_queries : Self →
+      Aeneas.Std.Usize → Aeneas.Std.Usize → Aeneas.Std.Result (Self_Indices × Self)
+  RustChecked.checked.Reader.sample : Self → Aeneas.Std.Result (Self_Scalar × Self)
+  RustChecked.checked.Reader.powers : Self_Scalar → Self_Indices → Aeneas.Std.Result Self_Point
+  RustChecked.checked.Reader.merkle : Self →
+      Self_Root →
+        Aeneas.Std.Usize →
+          Self_Indices →
+            Aeneas.Std.Usize →
+              Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Rows Self_Error × Self)
+  RustChecked.checked.Reader.batch : Bool → Self_Rows → Self_Point → Self_Point → Aeneas.Std.Result Self_Scalar
+  RustChecked.checked.Reader.glue_ood : Self → Self_Scalar → Aeneas.Std.Usize → Self_Point → Aeneas.Std.Result Self
+  RustChecked.checked.Reader.glue_queries : Self →
+      Self_Scalar → Aeneas.Std.Usize → Aeneas.Std.Usize → Self_Indices → Self_Point → Aeneas.Std.Result Self
+  RustChecked.checked.Reader.check_rows : Bool →
+      Aeneas.Std.Usize →
+        Self_Point →
+          Self_Point → Self_Indices → Self_Rows → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error)
+  RustChecked.checked.Reader.full_point : Self → Self_Point → Aeneas.Std.Result Self_Point
+  RustChecked.checked.Reader.basis : Self → Self_Point → Aeneas.Std.Usize → Aeneas.Std.Result Self_Scalar
+  RustChecked.checked.Reader.glue_count : Self → Aeneas.Std.Result Aeneas.Std.Usize
+  RustChecked.checked.Reader.weight : Self →
+      Aeneas.Std.Usize → Self_Point → Aeneas.Std.Result (Self_Scalar × Self_Scalar)
+  RustChecked.checked.Reader.eval : Self_Point →
+      Self_Point → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Scalar Self_Error)
+  RustChecked.checked.Reader.add : Self_Scalar → Self_Scalar → Aeneas.Std.Result Self_Scalar
+  RustChecked.checked.Reader.mul : Self_Scalar → Self_Scalar → Aeneas.Std.Result Self_Scalar
+  RustChecked.checked.Reader.terminal : Self_Scalar →
+      Self_Scalar → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error)
+constructor:
+  RustChecked.checked.Reader.mk.{u_1, u_2, u_3, u_4, u_5, u_6, u_7} {Self : Type u_1} {Self_Error : Type u_2}
+    {Self_Scalar : Type u_3} {Self_Point : Type u_4} {Self_Root : Type u_5} {Self_Indices : Type u_6}
+    {Self_Rows : Type u_7}
+    (sumcheck :
+      Self →
+        Self_Scalar →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Usize →
+              Aeneas.Std.Result (Aeneas.Std.core.result.Result (Self_Point × Self_Scalar) Self_Error × Self))
+    (extend : Self → Self_Point → Aeneas.Std.Result (Aeneas.Std.Usize × Self))
+    (next_digest : Self → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Root Self_Error × Self))
+    (samples : Self → Aeneas.Std.Usize → Aeneas.Std.Result (Self_Point × Self))
+    (next_scalar : Self → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Scalar Self_Error × Self))
+    (next_scalars :
+      Self → Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Point Self_Error × Self))
+    (grind_check : Self → Aeneas.Std.U32 → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error × Self))
+    (sample_queries : Self → Aeneas.Std.Usize → Aeneas.Std.Usize → Aeneas.Std.Result (Self_Indices × Self))
+    (sample : Self → Aeneas.Std.Result (Self_Scalar × Self))
+    (powers : Self_Scalar → Self_Indices → Aeneas.Std.Result Self_Point)
+    (merkle :
+      Self →
+        Self_Root →
+          Aeneas.Std.Usize →
+            Self_Indices →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Rows Self_Error × Self))
+    (batch : Bool → Self_Rows → Self_Point → Self_Point → Aeneas.Std.Result Self_Scalar)
+    (glue_ood : Self → Self_Scalar → Aeneas.Std.Usize → Self_Point → Aeneas.Std.Result Self)
+    (glue_queries :
+      Self → Self_Scalar → Aeneas.Std.Usize → Aeneas.Std.Usize → Self_Indices → Self_Point → Aeneas.Std.Result Self)
+    (check_rows :
+      Bool →
+        Aeneas.Std.Usize →
+          Self_Point →
+            Self_Point → Self_Indices → Self_Rows → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error))
+    (full_point : Self → Self_Point → Aeneas.Std.Result Self_Point)
+    (basis : Self → Self_Point → Aeneas.Std.Usize → Aeneas.Std.Result Self_Scalar)
+    (glue_count : Self → Aeneas.Std.Result Aeneas.Std.Usize)
+    (weight : Self → Aeneas.Std.Usize → Self_Point → Aeneas.Std.Result (Self_Scalar × Self_Scalar))
+    (eval : Self_Point → Self_Point → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Scalar Self_Error))
+    (add mul : Self_Scalar → Self_Scalar → Aeneas.Std.Result Self_Scalar)
+    (terminal : Self_Scalar → Self_Scalar → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error)) :
+    RustChecked.checked.Reader Self Self_Error Self_Scalar Self_Point Self_Root Self_Indices Self_Rows
+def Compact.Portable.WhirDispatch.plan : {S Err F P D Q W : Type} →
+  WhirDispatch.Driver S Err F P D Q W →
+    Aeneas.Std.Usize → Aeneas.Std.Usize → List FlatProtocol.Level → F → D → PhasePlan.Op S Err Unit :=
+fun {S Err F P D Q W} r mu lanes x x_1 x_2 =>
+  List.brecOn (motive := fun x => F → D → PhasePlan.Op S Err Unit) x (WhirDispatch.plan._f r mu lanes) x_1 x_2
+Compact.Portable.WhirDispatch.signers {S Err F P D Q W : Type} (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024)
+  (mu lanes : Aeneas.Std.Usize) (hm : ↑mu = (FlatProtocol.shape k).mu) (r : WhirDispatch.Driver S Err F P D Q W) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.derive_config mu 1#usize) fun out =>
+    ∃ cfg,
+      out = Aeneas.Std.core.result.Result.Ok cfg ∧
+        ReaderWhirConfig.agrees (FlatProtocol.shape k).mu cfg ∧
+          ∀ (s : S) (claim : F) (root : D),
+            WhirDispatch.Run r s mu lanes claim root cfg =
+              WhirDispatch.plan r mu lanes (FlatProtocol.levels (FlatProtocol.shape k)) claim root s
+Compact.Portable.WhirDimensions.dimensions {g : FlatProtocol.Shape} {mu lanes : Aeneas.Std.Usize} {i : ℕ}
+  {v : FlatProtocol.Level} (valid : WhirDimensions.ShapeAt g mu lanes)
+  (atLevel : (FlatProtocol.levels g)[i]? = some v) :
+  WhirDispatch.Fits v ∧
+    WhirDimensions.before i + v.folds = WhirDimensions.before (i + 1) ∧
+      WhirDimensions.before (i + 1) + v.remaining = g.mu
+Compact.Portable.WhirDimensions.step {g : FlatProtocol.Shape} {mu lanes : Aeneas.Std.Usize} {i : ℕ}
+  {v : FlatProtocol.Level} (valid : WhirDimensions.ShapeAt g mu lanes) (atLevel : (FlatProtocol.levels g)[i]? = some v)
+  (h : WhirDispatch.Fits v) (start : Aeneas.Std.Usize) (len : ↑start = WhirDimensions.before (i + 1)) :
+  ∃ n d w p, WhirDimensions.Step mu lanes (machine v.folds ⋯) (machine (v.depth - v.remaining) ⋯) start v n d w p
+structure Compact.Portable.WhirArithmetic.Field {S Err P D Q W : Type}
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) : Prop
+number of parameters: 7
+fields:
+  Compact.Portable.WhirArithmetic.Field.add : ∀ (a b : ScalarBridge.E),
+      r.add a b = Aeneas.Std.Result.ok (ScalarBridge.plus a b)
+  Compact.Portable.WhirArithmetic.Field.mul : ∀ (a b : ScalarBridge.E),
+      r.mul a b = Aeneas.Std.Result.ok (ScalarBridge.times a b)
+constructor:
+  Compact.Portable.WhirArithmetic.Field.mk {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+    (add : ∀ (a b : ScalarBridge.E), r.add a b = Aeneas.Std.Result.ok (ScalarBridge.plus a b))
+    (mul : ∀ (a b : ScalarBridge.E), r.mul a b = Aeneas.Std.Result.ok (ScalarBridge.times a b)) : WhirArithmetic.Field r
+Compact.Portable.WhirArithmetic.Field.native {S Err P D Q W : Type}
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) (ha : r.add = RustField.add) (hm : r.mul = RustField.mul) :
+  WhirArithmetic.Field r
+Compact.Portable.WhirArithmetic.update {S Err P D Q W : Type} (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W)
+  (ops : WhirArithmetic.Field r) (folded lambda ood batched : ScalarBridge.E) :
+  RustChecked.checked.update r folded lambda ood batched =
+    Aeneas.Std.Result.ok
+      (ScalarBridge.plus folded (ScalarBridge.times lambda (ScalarBridge.plus ood (ScalarBridge.times lambda batched))),
+        ScalarBridge.times lambda lambda)
+def Compact.Portable.WhirArithmetic.Tracks : ℕ →
+  List WhirArithmetic.Pending → List FlatProtocol.Algebra.Weight → Prop :=
+fun n ds ws =>
+  ∀ (p : FlatProtocol.Algebra.Point),
+    WhirArithmetic.ValidPoint n p →
+      FlatProtocol.Algebra.sum (List.map ScalarBridge.scalar (List.map (WhirArithmetic.contribution p) ds)) =
+        FlatProtocol.Algebra.sum (List.map (fun x => x p) ws)
+Compact.Portable.WhirArithmetic.append_pair (n : ℕ) (ds : List WhirArithmetic.Pending)
+  (ws : List FlatProtocol.Algebra.Weight) (prev : WhirArithmetic.Tracks n ds ws) (t : ScalarBridge.E)
+  (u v : FlatProtocol.Algebra.Point → ScalarBridge.E) (a b : FlatProtocol.Algebra.Point → FlatProtocol.Scalar)
+  (hu : ∀ (p : FlatProtocol.Algebra.Point), WhirArithmetic.ValidPoint n p → ScalarBridge.scalar (u p) = a p)
+  (hv : ∀ (p : FlatProtocol.Algebra.Point), WhirArithmetic.ValidPoint n p → ScalarBridge.scalar (v p) = b p) :
+  WhirArithmetic.Tracks n (ds ++ [(t, u), (ScalarBridge.times t t, v)])
+    ((fun p =>
+        FlatProtocol.Algebra.mul (ScalarBridge.scalar t)
+          (a p ^^^ FlatProtocol.Algebra.mul (ScalarBridge.scalar t) (b p))) ::
+      ws)
+structure Compact.Portable.WhirArithmetic.Lookup {S Err P D Q W : Type}
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) (s : S) (point : P) (ds : List WhirArithmetic.Pending)
+  (p : FlatProtocol.Algebra.Point) : Prop
+number of parameters: 11
+fields:
+  Compact.Portable.WhirArithmetic.Lookup.size : ∃ n, r.glue_count s = Aeneas.Std.Result.ok n ∧ ↑n = ds.length
+  Compact.Portable.WhirArithmetic.Lookup.get : ∀ (i : Aeneas.Std.Usize) (d : WhirArithmetic.Pending),
+      ds[↑i]? = some d → r.weight s i point = Aeneas.Std.Result.ok (WhirArithmetic.entry p d)
+constructor:
+  Compact.Portable.WhirArithmetic.Lookup.mk {S Err P D Q W : Type}
+    {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W} {s : S} {point : P} {ds : List WhirArithmetic.Pending}
+    {p : FlatProtocol.Algebra.Point} (size : ∃ n, r.glue_count s = Aeneas.Std.Result.ok n ∧ ↑n = ds.length)
+    (get :
+      ∀ (i : Aeneas.Std.Usize) (d : WhirArithmetic.Pending),
+        ds[↑i]? = some d → r.weight s i point = Aeneas.Std.Result.ok (WhirArithmetic.entry p d)) :
+    WhirArithmetic.Lookup r s point ds p
+Compact.Portable.WhirArithmetic.terminal_weight {S Err P D Q W : Type}
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) (ops : WhirArithmetic.Field r) (s : S) (point : P)
+  (ds : List WhirArithmetic.Pending) (p : FlatProtocol.Algebra.Point) (read : WhirArithmetic.Lookup r s point ds p)
+  (n : ℕ) (good : WhirArithmetic.ValidPoint n p) (ws : List FlatProtocol.Algebra.Weight)
+  (hist : WhirArithmetic.Tracks n ds ws) (basis : FlatProtocol.Algebra.Weight) (head : ScalarBridge.E)
+  (initial : r.basis s point 6#usize = Aeneas.Std.Result.ok head)
+  (spec : ScalarBridge.scalar head = basis (List.drop 6 p ++ List.take 6 p)) :
+  ∃ w,
+    RustChecked.checked.terminal_weight r s point 6#usize = Aeneas.Std.Result.ok w ∧
+      ScalarBridge.scalar w =
+        basis (List.drop 6 p ++ List.take 6 p) ^^^ FlatProtocol.Algebra.sum (List.map (fun x => x p) ws)
+Compact.Portable.WhirReads.start (g : FlatProtocol.Shape) (target : FlatProtocol.Scalar)
+  (basis : FlatProtocol.Algebra.Weight) :
+  WhirReads.run (FlatProtocol.levels g) target [] [] basis = FlatProtocol.Algebra.whir g target basis
+Compact.Portable.WhirReads.Query.reads (q : WhirReads.Query) (v : FlatProtocol.Level) (p : FlatProtocol.Algebra.Point)
+  (events rest : List FlatProtocol.Event) (h : q.Reads v events rest) :
+  StateT.run (FlatProtocol.Algebra.queriesAt v p) (FlatProtocol.Event.nonce q.nonce :: events) =
+    some
+      ((q.indices, List.map (fun row => FlatProtocol.Algebra.mle (FlatProtocol.Algebra.lanes v row) p) q.rows,
+          if v.final = true then 0 else q.mix),
+        rest)
+Compact.Portable.WhirReads.next (v : FlatProtocol.Level) (vs : List FlatProtocol.Level) (target : FlatProtocol.Scalar)
+  (point : FlatProtocol.Algebra.Point) (glue : List FlatProtocol.Algebra.Weight) (basis : FlatProtocol.Algebra.Weight)
+  (events post rest : List FlatProtocol.Event) (rounds : List FlatProtocol.Algebra.Round) (a : WhirReads.Advance)
+  (nonfinal : v.final = false) (rs : StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post))
+  (h : a.Reads v post rest) :
+  StateT.run (WhirReads.run (v :: vs) target point glue basis) events =
+    StateT.run
+      (WhirReads.run vs
+        (WhirReads.raised a v (List.map FlatProtocol.Algebra.Round.t rounds) (FlatProtocol.Algebra.fold rounds target))
+        (point ++ List.map FlatProtocol.Algebra.Round.t rounds)
+        (WhirReads.added a v (List.length (point ++ List.map FlatProtocol.Algebra.Round.t rounds)) :: glue) basis)
+      rest
+Compact.Portable.WhirReads.last (v : FlatProtocol.Level) (vs : List FlatProtocol.Level) (target : FlatProtocol.Scalar)
+  (point : FlatProtocol.Algebra.Point) (glue : List FlatProtocol.Algebra.Weight) (basis : FlatProtocol.Algebra.Weight)
+  (events post : List FlatProtocol.Event) (rounds : List FlatProtocol.Algebra.Round) (a : WhirReads.Close)
+  (final : v.final = true) (rs : StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post))
+  (h : a.Reads v post) :
+  StateT.run (WhirReads.run (v :: vs) target point glue basis) events =
+    if
+        (WhirReads.matchesRows a v (List.map FlatProtocol.Algebra.Round.t rounds) &&
+            WhirReads.terminal a (point ++ List.map FlatProtocol.Algebra.Round.t rounds) glue basis
+              (FlatProtocol.Algebra.fold rounds target)) =
+          true then
+      some ((), [])
+    else none
+structure Compact.Portable.WhirHost.Image (S Err P D Q W : Type) : Type
+number of parameters: 6
+fields:
+  Compact.Portable.WhirHost.Image.read : S → WhirHost.Log
+  Compact.Portable.WhirHost.Image.progress : S →
+      FlatProtocol.Algebra.Point → List WhirArithmetic.Pending → List FlatProtocol.Event → Prop
+  Compact.Portable.WhirHost.Image.digest : D → FlatSpec.Bytes
+  Compact.Portable.WhirHost.Image.point : P → FlatProtocol.Algebra.Point
+  Compact.Portable.WhirHost.Image.indices : Q → List ℕ
+  Compact.Portable.WhirHost.Image.opened : FlatProtocol.Level → W → WhirReads.Query → Prop
+  Compact.Portable.WhirHost.Image.powers : P → WhirReads.Query → Prop
+  Compact.Portable.WhirHost.Image.authorized : FlatSpec.Bytes → FlatProtocol.Level → WhirReads.Query → Prop
+  Compact.Portable.WhirHost.Image.badRows : Err
+  Compact.Portable.WhirHost.Image.badTerminal : Err
+constructor:
+  Compact.Portable.WhirHost.Image.mk {S Err P D Q W : Type} (read : S → WhirHost.Log)
+    (progress : S → FlatProtocol.Algebra.Point → List WhirArithmetic.Pending → List FlatProtocol.Event → Prop)
+    (digest : D → FlatSpec.Bytes) (point : P → FlatProtocol.Algebra.Point) (indices : Q → List ℕ)
+    (opened : FlatProtocol.Level → W → WhirReads.Query → Prop) (powers : P → WhirReads.Query → Prop)
+    (authorized : FlatSpec.Bytes → FlatProtocol.Level → WhirReads.Query → Prop) (badRows badTerminal : Err) :
+    WhirHost.Image S Err P D Q W
+structure Compact.Portable.WhirHost.Prefix (first now : WhirHost.Log) (rest : List FlatProtocol.Event) : Prop
+number of parameters: 3
+fields:
+  Compact.Portable.WhirHost.Prefix.values : (ReadStore.view now).scalars ++ List.flatMap ReadStore.wordsOf rest =
+      (ReadStore.view first).scalars
+  Compact.Portable.WhirHost.Prefix.openings : ∃ os,
+      (ReadStore.view now).openings ++ os = (ReadStore.view first).openings ∧
+        List.map (List.map MerkleFrontier.Path.leafIndex) os = List.flatMap ReadStore.metadata rest
+constructor:
+  Compact.Portable.WhirHost.Prefix.mk {first now : WhirHost.Log} {rest : List FlatProtocol.Event}
+    (values : (ReadStore.view now).scalars ++ List.flatMap ReadStore.wordsOf rest = (ReadStore.view first).scalars)
+    (openings :
+      ∃ os,
+        (ReadStore.view now).openings ++ os = (ReadStore.view first).openings ∧
+          List.map (List.map MerkleFrontier.Path.leafIndex) os = List.flatMap ReadStore.metadata rest) :
+    WhirHost.Prefix first now rest
+structure Compact.Portable.WhirHost.At {S Err P D Q W : Type} (m : WhirHost.Image S Err P D Q W) (first : WhirHost.Log)
+  (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (rest : List FlatProtocol.Event) :
+  Prop
+number of parameters: 12
+fields:
+  Compact.Portable.WhirHost.At.ready : m.progress s point ds rest
+  Compact.Portable.WhirHost.At.seen : WhirHost.Prefix first (m.read s) rest
+constructor:
+  Compact.Portable.WhirHost.At.mk {S Err P D Q W : Type} {m : WhirHost.Image S Err P D Q W} {first : WhirHost.Log}
+    {s : S} {point : FlatProtocol.Algebra.Point} {ds : List WhirArithmetic.Pending} {rest : List FlatProtocol.Event}
+    (ready : m.progress s point ds rest) (seen : WhirHost.Prefix first (m.read s) rest) :
+    WhirHost.At m first s point ds rest
+inductive Compact.Portable.WhirHost.Tape : (FlatSpec.Bytes → FlatProtocol.Level → WhirReads.Query → Prop) →
+  List FlatProtocol.Level → FlatSpec.Bytes → List FlatProtocol.Event → Prop
+number of parameters: 1
+constructors:
+Compact.Portable.WhirHost.Tape.advance : ∀ {auth : FlatSpec.Bytes → FlatProtocol.Level → WhirReads.Query → Prop}
+  {v : FlatProtocol.Level} {vs : List FlatProtocol.Level} {root : FlatSpec.Bytes}
+  {events post rest : List FlatProtocol.Event} {rounds : List FlatProtocol.Algebra.Round} {a : WhirReads.Advance},
+  v.final = false →
+    StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post) →
+      a.Reads v post rest →
+        auth root v a.q → WhirHost.Tape auth vs a.next rest → WhirHost.Tape auth (v :: vs) root events
+Compact.Portable.WhirHost.Tape.close : ∀ {auth : FlatSpec.Bytes → FlatProtocol.Level → WhirReads.Query → Prop}
+  {v : FlatProtocol.Level} {root : FlatSpec.Bytes} {events post : List FlatProtocol.Event}
+  {rounds : List FlatProtocol.Algebra.Round} {a : WhirReads.Close},
+  v.final = true →
+    StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post) →
+      a.Reads v post → auth root v a.q → WhirHost.Tape auth [v] root events
+structure Compact.Portable.WhirHost.Reads {S Err P D Q W : Type} (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W)
+  (m : WhirHost.Image S Err P D Q W) (g : FlatProtocol.Shape) (first : WhirHost.Log) : Prop
+number of parameters: 10
+fields:
+  Compact.Portable.WhirHost.Reads.sumcheck : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (n : Aeneas.Std.Usize)
+      (rounds : List FlatProtocol.Algebra.Round) (rest : List FlatProtocol.Event) (claim : ScalarBridge.E),
+      WhirHost.At m first s point ds es →
+        List.length point + ↑n ≤ g.mu →
+          StateT.run (FlatProtocol.Algebra.layer ↑n) es = some (rounds, rest) →
+            ∃ xs f t,
+              r.sumcheck s claim 3#usize n = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (xs, f), t) ∧
+                m.point xs = List.map FlatProtocol.Algebra.Round.t rounds ∧
+                  List.length (m.point xs) = ↑n ∧
+                    ScalarBridge.scalar f = FlatProtocol.Algebra.fold rounds (ScalarBridge.scalar claim) ∧
+                      WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.extend : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (xs : P),
+      WhirHost.At m first s point ds es →
+        List.length point + List.length (m.point xs) ≤ g.mu →
+          ∃ start t,
+            r.extend s xs = Aeneas.Std.Result.ok (start, t) ∧
+              ↑start = List.length (point ++ m.point xs) ∧ WhirHost.At m first t (point ++ m.point xs) ds es
+  Compact.Portable.WhirHost.Reads.digest : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (d : FlatSpec.Bytes) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds (FlatProtocol.Event.digest d :: rest) →
+        ∃ root t,
+          r.next_digest s = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok root, t) ∧
+            m.digest root = d ∧ WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.draws : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (n : Aeneas.Std.Usize)
+      (z : FlatProtocol.Algebra.Point) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds es →
+        List.length point + ↑n = g.mu →
+          StateT.run (FlatProtocol.Algebra.many (↑n) FlatProtocol.Algebra.sample) es = some (z, rest) →
+            ∃ zs t,
+              r.samples s n = Aeneas.Std.Result.ok (zs, t) ∧
+                m.point zs = z ∧ List.length (m.point zs) = ↑n ∧ WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.value : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (x : FlatProtocol.Scalar) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds (FlatProtocol.Event.value x :: rest) →
+        ∃ y t,
+          r.next_scalar s = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok y, t) ∧
+            ScalarBridge.scalar y = x ∧ WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.residual : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (n : Aeneas.Std.Usize)
+      (xs : FlatProtocol.Algebra.Point) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds es →
+        ↑n ≤ 32 →
+          StateT.run (FlatProtocol.Algebra.many (↑n) FlatProtocol.Algebra.value) es = some (xs, rest) →
+            ∃ ys t,
+              r.next_scalars s n = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok ys, t) ∧
+                m.point ys = xs ∧ List.length (m.point ys) = ↑n ∧ WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.grind : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (nonce : ℕ) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds (FlatProtocol.Event.nonce nonce :: rest) →
+        ∃ t,
+          r.grind_check s 17#u32 = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), t) ∧
+            WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.indices : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (depth count : Aeneas.Std.Usize)
+      (v : FlatProtocol.Level) (q : WhirReads.Query) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds es →
+        v ∈ FlatProtocol.levels g →
+          q.Reads v es rest →
+            ↑depth = v.depth →
+              ↑count = v.count →
+                ∃ qs t,
+                  r.sample_queries s depth count = Aeneas.Std.Result.ok (qs, t) ∧
+                    m.indices qs = q.indices ∧ WhirHost.At m first t point ds (q.suffix v rest)
+  Compact.Portable.WhirHost.Reads.sample : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (x : FlatProtocol.Scalar) (rest : List FlatProtocol.Event),
+      WhirHost.At m first s point ds (FlatProtocol.Event.challenge x :: rest) →
+        ∃ y t,
+          r.sample s = Aeneas.Std.Result.ok (y, t) ∧ ScalarBridge.scalar y = x ∧ WhirHost.At m first t point ds rest
+  Compact.Portable.WhirHost.Reads.merkle : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (v : FlatProtocol.Level) (q : WhirReads.Query) (rest : List FlatProtocol.Event)
+      (root : D) (depth words leaf : Aeneas.Std.Usize) (qs : Q),
+      WhirHost.At m first s point ds (FlatProtocol.Event.opening v q.indices q.rows :: rest) →
+        v ∈ FlatProtocol.levels g →
+          m.authorized (m.digest root) v q →
+            ↑depth = v.depth →
+              ↑words = v.words →
+                ↑leaf = ReadStore.width v →
+                  m.indices qs = q.indices →
+                    ∃ rows t,
+                      r.merkle s root depth qs words leaf =
+                          Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok rows, t) ∧
+                        m.opened v rows q ∧ WhirHost.At m first t point ds rest
+constructor:
+  Compact.Portable.WhirHost.Reads.mk {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+    {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape} {first : WhirHost.Log}
+    (sumcheck :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (n : Aeneas.Std.Usize) (rounds : List FlatProtocol.Algebra.Round) (rest : List FlatProtocol.Event)
+        (claim : ScalarBridge.E),
+        WhirHost.At m first s point ds es →
+          List.length point + ↑n ≤ g.mu →
+            StateT.run (FlatProtocol.Algebra.layer ↑n) es = some (rounds, rest) →
+              ∃ xs f t,
+                r.sumcheck s claim 3#usize n = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (xs, f), t) ∧
+                  m.point xs = List.map FlatProtocol.Algebra.Round.t rounds ∧
+                    List.length (m.point xs) = ↑n ∧
+                      ScalarBridge.scalar f = FlatProtocol.Algebra.fold rounds (ScalarBridge.scalar claim) ∧
+                        WhirHost.At m first t point ds rest)
+    (extend :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (xs : P),
+        WhirHost.At m first s point ds es →
+          List.length point + List.length (m.point xs) ≤ g.mu →
+            ∃ start t,
+              r.extend s xs = Aeneas.Std.Result.ok (start, t) ∧
+                ↑start = List.length (point ++ m.point xs) ∧ WhirHost.At m first t (point ++ m.point xs) ds es)
+    (digest :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (d : FlatSpec.Bytes)
+        (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds (FlatProtocol.Event.digest d :: rest) →
+          ∃ root t,
+            r.next_digest s = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok root, t) ∧
+              m.digest root = d ∧ WhirHost.At m first t point ds rest)
+    (draws :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (n : Aeneas.Std.Usize) (z : FlatProtocol.Algebra.Point) (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds es →
+          List.length point + ↑n = g.mu →
+            StateT.run (FlatProtocol.Algebra.many (↑n) FlatProtocol.Algebra.sample) es = some (z, rest) →
+              ∃ zs t,
+                r.samples s n = Aeneas.Std.Result.ok (zs, t) ∧
+                  m.point zs = z ∧ List.length (m.point zs) = ↑n ∧ WhirHost.At m first t point ds rest)
+    (value :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (x : FlatProtocol.Scalar)
+        (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds (FlatProtocol.Event.value x :: rest) →
+          ∃ y t,
+            r.next_scalar s = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok y, t) ∧
+              ScalarBridge.scalar y = x ∧ WhirHost.At m first t point ds rest)
+    (residual :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (n : Aeneas.Std.Usize) (xs : FlatProtocol.Algebra.Point) (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds es →
+          ↑n ≤ 32 →
+            StateT.run (FlatProtocol.Algebra.many (↑n) FlatProtocol.Algebra.value) es = some (xs, rest) →
+              ∃ ys t,
+                r.next_scalars s n = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok ys, t) ∧
+                  m.point ys = xs ∧ List.length (m.point ys) = ↑n ∧ WhirHost.At m first t point ds rest)
+    (grind :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (nonce : ℕ)
+        (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds (FlatProtocol.Event.nonce nonce :: rest) →
+          ∃ t,
+            r.grind_check s 17#u32 = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), t) ∧
+              WhirHost.At m first t point ds rest)
+    (indices :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (depth count : Aeneas.Std.Usize) (v : FlatProtocol.Level) (q : WhirReads.Query)
+        (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds es →
+          v ∈ FlatProtocol.levels g →
+            q.Reads v es rest →
+              ↑depth = v.depth →
+                ↑count = v.count →
+                  ∃ qs t,
+                    r.sample_queries s depth count = Aeneas.Std.Result.ok (qs, t) ∧
+                      m.indices qs = q.indices ∧ WhirHost.At m first t point ds (q.suffix v rest))
+    (sample :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (x : FlatProtocol.Scalar)
+        (rest : List FlatProtocol.Event),
+        WhirHost.At m first s point ds (FlatProtocol.Event.challenge x :: rest) →
+          ∃ y t,
+            r.sample s = Aeneas.Std.Result.ok (y, t) ∧ ScalarBridge.scalar y = x ∧ WhirHost.At m first t point ds rest)
+    (merkle :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (v : FlatProtocol.Level)
+        (q : WhirReads.Query) (rest : List FlatProtocol.Event) (root : D) (depth words leaf : Aeneas.Std.Usize)
+        (qs : Q),
+        WhirHost.At m first s point ds (FlatProtocol.Event.opening v q.indices q.rows :: rest) →
+          v ∈ FlatProtocol.levels g →
+            m.authorized (m.digest root) v q →
+              ↑depth = v.depth →
+                ↑words = v.words →
+                  ↑leaf = ReadStore.width v →
+                    m.indices qs = q.indices →
+                      ∃ rows t,
+                        r.merkle s root depth qs words leaf =
+                            Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok rows, t) ∧
+                          m.opened v rows q ∧ WhirHost.At m first t point ds rest) :
+    WhirHost.Reads r m g first
+structure Compact.Portable.WhirHost.Batching {S Err P D Q W : Type}
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) (m : WhirHost.Image S Err P D Q W) (g : FlatProtocol.Shape) :
+  Prop
+number of parameters: 9
+fields:
+  Compact.Portable.WhirHost.Batching.powers : ∀ (t : ScalarBridge.E) (qs : Q) (q : WhirReads.Query),
+      ∀ v ∈ FlatProtocol.levels g,
+        q.indices.length = v.count →
+          ScalarBridge.scalar t = q.mix →
+            m.indices qs = q.indices → ∃ ws, r.powers t qs = Aeneas.Std.Result.ok ws ∧ m.powers ws q
+  Compact.Portable.WhirHost.Batching.batch : ∀ (ys : W) (xs ws : P) (q : WhirReads.Query),
+      ∀ v ∈ FlatProtocol.levels g,
+        m.opened v ys q →
+          List.length (m.point xs) = v.folds →
+            m.powers ws q →
+              ∃ b,
+                r.batch (v.folds == 6) ys xs ws = Aeneas.Std.Result.ok b ∧
+                  ScalarBridge.scalar b = FlatProtocol.Algebra.poly (WhirReads.answers q v (m.point xs)) q.mix
+constructor:
+  Compact.Portable.WhirHost.Batching.mk {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+    {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape}
+    (powers :
+      ∀ (t : ScalarBridge.E) (qs : Q) (q : WhirReads.Query),
+        ∀ v ∈ FlatProtocol.levels g,
+          q.indices.length = v.count →
+            ScalarBridge.scalar t = q.mix →
+              m.indices qs = q.indices → ∃ ws, r.powers t qs = Aeneas.Std.Result.ok ws ∧ m.powers ws q)
+    (batch :
+      ∀ (ys : W) (xs ws : P) (q : WhirReads.Query),
+        ∀ v ∈ FlatProtocol.levels g,
+          m.opened v ys q →
+            List.length (m.point xs) = v.folds →
+              m.powers ws q →
+                ∃ b,
+                  r.batch (v.folds == 6) ys xs ws = Aeneas.Std.Result.ok b ∧
+                    ScalarBridge.scalar b = FlatProtocol.Algebra.poly (WhirReads.answers q v (m.point xs)) q.mix) :
+    WhirHost.Batching r m g
+structure Compact.Portable.WhirHost.Equations {S Err P D Q W : Type}
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) (m : WhirHost.Image S Err P D Q W) (g : FlatProtocol.Shape)
+  (first : WhirHost.Log) (basis : FlatProtocol.Algebra.Weight) : Prop
+number of parameters: 11
+parents:
+  Compact.Portable.WhirHost.Equations.toBatching : WhirHost.Batching r m g
+fields:
+  Compact.Portable.WhirHost.Batching.powers : ∀ (t : ScalarBridge.E) (qs : Q) (q : WhirReads.Query),
+      ∀ v ∈ FlatProtocol.levels g,
+        q.indices.length = v.count →
+          ScalarBridge.scalar t = q.mix →
+            m.indices qs = q.indices → ∃ ws, r.powers t qs = Aeneas.Std.Result.ok ws ∧ m.powers ws q
+  Compact.Portable.WhirHost.Batching.batch : ∀ (ys : W) (xs ws : P) (q : WhirReads.Query),
+      ∀ v ∈ FlatProtocol.levels g,
+        m.opened v ys q →
+          List.length (m.point xs) = v.folds →
+            m.powers ws q →
+              ∃ b,
+                r.batch (v.folds == 6) ys xs ws = Aeneas.Std.Result.ok b ∧
+                  ScalarBridge.scalar b = FlatProtocol.Algebra.poly (WhirReads.answers q v (m.point xs)) q.mix
+  Compact.Portable.WhirHost.Equations.field : WhirArithmetic.Field r
+  Compact.Portable.WhirHost.Equations.pushOOD : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (t : ScalarBridge.E) (start : Aeneas.Std.Usize)
+      (z : P),
+      WhirHost.At m first s point ds es →
+        ds.length < 12 →
+          ↑start = List.length point →
+            List.length point + List.length (m.point z) = g.mu →
+              ∃ u t',
+                r.glue_ood s t start z = Aeneas.Std.Result.ok t' ∧
+                  (∀ (p : FlatProtocol.Algebra.Point),
+                      WhirArithmetic.ValidPoint g.mu p →
+                        ScalarBridge.scalar (u p) = FlatProtocol.Algebra.eq (m.point z) (List.drop (↑start) p)) ∧
+                    WhirHost.At m first t' point (ds ++ [(t, u)]) es
+  Compact.Portable.WhirHost.Equations.pushQueries : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event) (t : ScalarBridge.E)
+      (start n : Aeneas.Std.Usize) (qs : Q) (ws : P) (q : WhirReads.Query) (v : FlatProtocol.Level),
+      WhirHost.At m first s point ds es →
+        ds.length < 12 →
+          ↑start = List.length point →
+            List.length point + ↑n = g.mu →
+              v ∈ FlatProtocol.levels g →
+                ↑n = v.remaining →
+                  m.indices qs = q.indices →
+                    m.powers ws q →
+                      ∃ u t',
+                        r.glue_queries s t start n qs ws = Aeneas.Std.Result.ok t' ∧
+                          (∀ (p : FlatProtocol.Algebra.Point),
+                              WhirArithmetic.ValidPoint g.mu p →
+                                ScalarBridge.scalar (u p) =
+                                  FlatProtocol.Algebra.poly
+                                    (List.map
+                                      (fun x =>
+                                        FlatProtocol.Algebra.column (FlatProtocol.Algebra.normalizers v.remaining) x
+                                          (List.drop (↑start) p))
+                                      q.indices)
+                                    q.mix) ∧
+                            WhirHost.At m first t' point (ds ++ [(t, u)]) es
+  Compact.Portable.WhirHost.Equations.checkRows : ∀ (n : Aeneas.Std.Usize) (residual xs : P) (qs : Q) (ys : W)
+      (a : WhirReads.Close),
+      ∀ v ∈ FlatProtocol.levels g,
+        v.final = true →
+          ↑n = v.remaining →
+            m.point residual = a.residual →
+              List.length (m.point residual) = 2 ^ v.remaining →
+                List.length (m.point xs) = v.folds →
+                  m.indices qs = a.q.indices →
+                    m.opened v ys a.q →
+                      r.check_rows (v.folds == 6) n residual xs qs ys =
+                        Aeneas.Std.Result.ok
+                          (if WhirReads.matchesRows a v (m.point xs) = true then Aeneas.Std.core.result.Result.Ok ()
+                          else Aeneas.Std.core.result.Result.Err m.badRows)
+  Compact.Portable.WhirHost.Equations.full : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (tail : P),
+      WhirHost.At m first s point ds [] →
+        List.length point + List.length (m.point tail) = g.mu →
+          ∃ p,
+            r.full_point s tail = Aeneas.Std.Result.ok p ∧
+              m.point p = point ++ m.point tail ∧ WhirArithmetic.ValidPoint g.mu (m.point p)
+  Compact.Portable.WhirHost.Equations.lookup : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (p : P),
+      WhirHost.At m first s point ds [] →
+        WhirArithmetic.ValidPoint g.mu (m.point p) → WhirArithmetic.Lookup r s p ds (m.point p)
+  Compact.Portable.WhirHost.Equations.initial : ∀ (s : S) (point : FlatProtocol.Algebra.Point)
+      (ds : List WhirArithmetic.Pending) (p : P),
+      WhirHost.At m first s point ds [] →
+        WhirArithmetic.ValidPoint g.mu (m.point p) →
+          ∃ b,
+            r.basis s p 6#usize = Aeneas.Std.Result.ok b ∧
+              ScalarBridge.scalar b = basis (List.drop 6 (m.point p) ++ List.take 6 (m.point p))
+  Compact.Portable.WhirHost.Equations.eval : ∀ (residual tail : P),
+      List.length (m.point residual) = 2 ^ List.length (m.point tail) →
+        List.length (m.point tail) ≤ 5 →
+          ∃ b,
+            r.eval residual tail = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok b) ∧
+              ScalarBridge.scalar b = FlatProtocol.Algebra.mle (m.point residual) (m.point tail)
+  Compact.Portable.WhirHost.Equations.terminal : ∀ (x y : ScalarBridge.E),
+      r.terminal x y =
+        Aeneas.Std.Result.ok
+          (if (ScalarBridge.scalar y == ScalarBridge.scalar x) = true then Aeneas.Std.core.result.Result.Ok ()
+          else Aeneas.Std.core.result.Result.Err m.badTerminal)
+constructor:
+  Compact.Portable.WhirHost.Equations.mk {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+    {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape} {first : WhirHost.Log}
+    {basis : FlatProtocol.Algebra.Weight} (toBatching : WhirHost.Batching r m g) (field : WhirArithmetic.Field r)
+    (pushOOD :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (t : ScalarBridge.E) (start : Aeneas.Std.Usize) (z : P),
+        WhirHost.At m first s point ds es →
+          ds.length < 12 →
+            ↑start = List.length point →
+              List.length point + List.length (m.point z) = g.mu →
+                ∃ u t',
+                  r.glue_ood s t start z = Aeneas.Std.Result.ok t' ∧
+                    (∀ (p : FlatProtocol.Algebra.Point),
+                        WhirArithmetic.ValidPoint g.mu p →
+                          ScalarBridge.scalar (u p) = FlatProtocol.Algebra.eq (m.point z) (List.drop (↑start) p)) ∧
+                      WhirHost.At m first t' point (ds ++ [(t, u)]) es)
+    (pushQueries :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (es : List FlatProtocol.Event)
+        (t : ScalarBridge.E) (start n : Aeneas.Std.Usize) (qs : Q) (ws : P) (q : WhirReads.Query)
+        (v : FlatProtocol.Level),
+        WhirHost.At m first s point ds es →
+          ds.length < 12 →
+            ↑start = List.length point →
+              List.length point + ↑n = g.mu →
+                v ∈ FlatProtocol.levels g →
+                  ↑n = v.remaining →
+                    m.indices qs = q.indices →
+                      m.powers ws q →
+                        ∃ u t',
+                          r.glue_queries s t start n qs ws = Aeneas.Std.Result.ok t' ∧
+                            (∀ (p : FlatProtocol.Algebra.Point),
+                                WhirArithmetic.ValidPoint g.mu p →
+                                  ScalarBridge.scalar (u p) =
+                                    FlatProtocol.Algebra.poly
+                                      (List.map
+                                        (fun x =>
+                                          FlatProtocol.Algebra.column (FlatProtocol.Algebra.normalizers v.remaining) x
+                                            (List.drop (↑start) p))
+                                        q.indices)
+                                      q.mix) ∧
+                              WhirHost.At m first t' point (ds ++ [(t, u)]) es)
+    (checkRows :
+      ∀ (n : Aeneas.Std.Usize) (residual xs : P) (qs : Q) (ys : W) (a : WhirReads.Close),
+        ∀ v ∈ FlatProtocol.levels g,
+          v.final = true →
+            ↑n = v.remaining →
+              m.point residual = a.residual →
+                List.length (m.point residual) = 2 ^ v.remaining →
+                  List.length (m.point xs) = v.folds →
+                    m.indices qs = a.q.indices →
+                      m.opened v ys a.q →
+                        r.check_rows (v.folds == 6) n residual xs qs ys =
+                          Aeneas.Std.Result.ok
+                            (if WhirReads.matchesRows a v (m.point xs) = true then Aeneas.Std.core.result.Result.Ok ()
+                            else Aeneas.Std.core.result.Result.Err m.badRows))
+    (full :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (tail : P),
+        WhirHost.At m first s point ds [] →
+          List.length point + List.length (m.point tail) = g.mu →
+            ∃ p,
+              r.full_point s tail = Aeneas.Std.Result.ok p ∧
+                m.point p = point ++ m.point tail ∧ WhirArithmetic.ValidPoint g.mu (m.point p))
+    (lookup :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (p : P),
+        WhirHost.At m first s point ds [] →
+          WhirArithmetic.ValidPoint g.mu (m.point p) → WhirArithmetic.Lookup r s p ds (m.point p))
+    (initial :
+      ∀ (s : S) (point : FlatProtocol.Algebra.Point) (ds : List WhirArithmetic.Pending) (p : P),
+        WhirHost.At m first s point ds [] →
+          WhirArithmetic.ValidPoint g.mu (m.point p) →
+            ∃ b,
+              r.basis s p 6#usize = Aeneas.Std.Result.ok b ∧
+                ScalarBridge.scalar b = basis (List.drop 6 (m.point p) ++ List.take 6 (m.point p)))
+    (eval :
+      ∀ (residual tail : P),
+        List.length (m.point residual) = 2 ^ List.length (m.point tail) →
+          List.length (m.point tail) ≤ 5 →
+            ∃ b,
+              r.eval residual tail = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok b) ∧
+                ScalarBridge.scalar b = FlatProtocol.Algebra.mle (m.point residual) (m.point tail))
+    (terminal :
+      ∀ (x y : ScalarBridge.E),
+        r.terminal x y =
+          Aeneas.Std.Result.ok
+            (if (ScalarBridge.scalar y == ScalarBridge.scalar x) = true then Aeneas.Std.core.result.Result.Ok ()
+            else Aeneas.Std.core.result.Result.Err m.badTerminal)) :
+    WhirHost.Equations r m g first basis
+field notation resolution order:
+  Compact.Portable.WhirHost.Equations, Compact.Portable.WhirHost.Batching
+structure RustCheckedRows.checked_rows.Row.{u_1} (Self : Type u_1) : Type
+number of parameters: 1
+fields:
+  RustCheckedRows.checked_rows.Row.folded : Bool →
+      Aeneas.Std.Slice RustCheckedRows.field.K →
+        Aeneas.Std.Slice RustCheckedRows.field.E → Aeneas.Std.Result RustCheckedRows.field.E
+constructor:
+  RustCheckedRows.checked_rows.Row.mk.{u_1} {Self : Type u_1}
+    (folded :
+      Bool →
+        Aeneas.Std.Slice RustCheckedRows.field.K →
+          Aeneas.Std.Slice RustCheckedRows.field.E → Aeneas.Std.Result RustCheckedRows.field.E) :
+    RustCheckedRows.checked_rows.Row Self
+def Compact.Portable.WhirPowers.series : ScalarBridge.E → ScalarBridge.E → ℕ → List ScalarBridge.E :=
+fun t x x_1 => Nat.brecOn (motive := fun x => ScalarBridge.E → List ScalarBridge.E) x_1 (WhirPowers.series._f t) x
+Compact.Portable.WhirPowers.powers (t : ScalarBridge.E) (count : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustCheckedRows.checked_rows.powers t count) fun ws =>
+    ↑ws = WhirPowers.series t ScalarBridge.one ↑count
+Compact.Portable.WhirPowers.batch {R : Type} (row : RustCheckedRows.checked_rows.Row R) (first : Bool)
+  (words : Aeneas.Std.Slice (Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64)) (xs ws : Aeneas.Std.Slice ScalarBridge.E)
+  (t : ScalarBridge.E) (ys : List ScalarBridge.E) (read : List.Forall₂ (WhirPowers.Folded row first xs) (↑words) ys)
+  (weights : ↑ws = WhirPowers.series t ScalarBridge.one ys.length) :
+  RustCheckedRows.checked_rows.batch row first words xs ws = Aeneas.Std.Result.ok (ScalarBridge.horner ys t)
+def Compact.Portable.WhirBatch.Cell : FlatProtocol.Level →
+  Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 → FlatSpec.Bytes → Prop :=
+fun v xs bs =>
+  List.length bs = 8 * v.words ∧ List.map (fun x => ↑x) ↑xs = MerkleFrontier.leafWords v.words (ReadStore.width v) bs
+def Compact.Portable.WhirBatch.Opened : FlatProtocol.Level → WhirBatch.Rows → WhirReads.Query → Prop :=
+fun v ys q => q.rows.length = q.indices.length ∧ List.Forall₂ (WhirBatch.Cell v) (↑ys) q.rows
+def Compact.Portable.WhirBatch.RowLaw : {S : Type} → RustCheckedRows.checked_rows.Row S → FlatProtocol.Shape → Prop :=
+fun {S} row g =>
+  ∀ v ∈ FlatProtocol.levels g,
+    ∀ (xs : WhirBatch.VectorE),
+      List.length (WhirBatch.point xs) = v.folds →
+        ∀ (words : Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64) (bytes : FlatSpec.Bytes),
+          WhirBatch.Cell v words bytes →
+            ∃ y,
+              WhirPowers.Folded row (v.folds == 6) (Aeneas.Std.alloc.vec.Vec.deref xs) words y ∧
+                ScalarBridge.scalar y =
+                  FlatProtocol.Algebra.mle (FlatProtocol.Algebra.lanes v bytes) (WhirBatch.point xs)
+def Compact.Portable.WhirBatch.native : {S Err D : Type} →
+  RustCheckedRows.checked_rows.Row S →
+    WhirDispatch.Driver S Err ScalarBridge.E WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows →
+      WhirDispatch.Driver S Err ScalarBridge.E WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows :=
+fun {S Err D} row r =>
+  { sumcheck := r.sumcheck, extend := r.extend, next_digest := r.next_digest, samples := r.samples,
+    next_scalar := r.next_scalar, next_scalars := r.next_scalars, grind_check := r.grind_check,
+    sample_queries := r.sample_queries, sample := r.sample,
+    powers := fun t qs => RustCheckedRows.checked_rows.powers t (Aeneas.Std.alloc.vec.Vec.len qs), merkle := r.merkle,
+    batch := fun first rows xs ws =>
+      RustCheckedRows.checked_rows.batch row first (Aeneas.Std.alloc.vec.Vec.deref rows)
+        (Aeneas.Std.alloc.vec.Vec.deref xs) (Aeneas.Std.alloc.vec.Vec.deref ws),
+    glue_ood := r.glue_ood, glue_queries := r.glue_queries, check_rows := r.check_rows, full_point := r.full_point,
+    basis := r.basis, glue_count := r.glue_count, weight := r.weight, eval := r.eval, add := r.add, mul := r.mul,
+    terminal := r.terminal }
+def Compact.Portable.WhirBatch.shapeImage : {S Err D : Type} →
+  WhirHost.Image S Err WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows →
+    WhirHost.Image S Err WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows :=
+fun {S Err D} m =>
+  { read := m.read, progress := m.progress, digest := m.digest, point := WhirBatch.point, indices := WhirBatch.indices,
+    opened := WhirBatch.Opened, powers := WhirBatch.Powers, authorized := m.authorized, badRows := m.badRows,
+    badTerminal := m.badTerminal }
+Compact.Portable.WhirBatch.from_rows {S Err D : Type} (row : RustCheckedRows.checked_rows.Row S)
+  (r : WhirDispatch.Driver S Err ScalarBridge.E WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows)
+  (m : WhirHost.Image S Err WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows) (g : FlatProtocol.Shape)
+  (law : WhirBatch.RowLaw row g) : WhirHost.Batching (WhirBatch.native row r) (WhirBatch.shapeImage m) g
+Compact.Portable.WhirHost.begin_level {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+  {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape} {first : WhirHost.Log} {mu lanes : Aeneas.Std.Usize}
+  {v : FlatProtocol.Level} {i : ℕ} {s : S} {point : FlatProtocol.Algebra.Point} {ds : List WhirArithmetic.Pending}
+  {events post : List FlatProtocol.Event} {rounds : List FlatProtocol.Algebra.Round}
+  (reader : WhirHost.Reads r m g first) (valid : WhirDimensions.ShapeAt g mu lanes)
+  (hv : (FlatProtocol.levels g)[i]? = some v) (fit : WhirDispatch.Fits v) (cur : WhirHost.At m first s point ds events)
+  (hp : List.length point = WhirDimensions.before i)
+  (layer_ok : StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post)) (claim : ScalarBridge.E) :
+  have f := machine v.folds ⋯;
+  have rate := machine (v.depth - v.remaining) ⋯;
+  ∃ xs folded s₁ start s₂ n d row padded,
+    r.sumcheck s claim 3#usize f = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (xs, folded), s₁) ∧
+      m.point xs = List.map FlatProtocol.Algebra.Round.t rounds ∧
+        List.length (m.point xs) = v.folds ∧
+          ScalarBridge.scalar folded = FlatProtocol.Algebra.fold rounds (ScalarBridge.scalar claim) ∧
+            r.extend s₁ xs = Aeneas.Std.Result.ok (start, s₂) ∧
+              ↑start = List.length (point ++ m.point xs) ∧
+                ↑start = WhirDimensions.before (i + 1) ∧
+                  ↑start + v.remaining = g.mu ∧
+                    WhirHost.At m first s₂ (point ++ m.point xs) ds post ∧
+                      WhirDimensions.Step mu lanes f rate start v n d row padded
+Compact.Portable.WhirHost.advance_one {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+  {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape} {first : WhirHost.Log}
+  {basis : FlatProtocol.Algebra.Weight} {mu lanes : Aeneas.Std.Usize} {v : FlatProtocol.Level} {i : ℕ} {s : S}
+  {point : FlatProtocol.Algebra.Point} {ds : List WhirArithmetic.Pending} {glue : List FlatProtocol.Algebra.Weight}
+  {events post rest : List FlatProtocol.Event} {rounds : List FlatProtocol.Algebra.Round}
+  (reader : WhirHost.Reads r m g first) (ops : WhirHost.Equations r m g first basis)
+  (valid : WhirDimensions.ShapeAt g mu lanes) (hv : (FlatProtocol.levels g)[i]? = some v) (fit : WhirDispatch.Fits v)
+  (cur : WhirHost.At m first s point ds events) (hp : List.length point = WhirDimensions.before i)
+  (history : WhirArithmetic.Tracks g.mu ds glue) (length : ds.length = 2 * i) (claim : ScalarBridge.E) (root : D)
+  (more : v.final = false) (layer_ok : StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post))
+  (a : WhirReads.Advance) (reads : a.Reads v post rest) (bound : m.authorized (m.digest root) v a.q) :
+  have after := point ++ List.map FlatProtocol.Algebra.Round.t rounds;
+  ∃ claim' root' t ds',
+    RustChecked.checked.advance r s claim root mu lanes (v.folds == 6) (machine v.folds ⋯)
+          (machine (v.depth - v.remaining) ⋯) (machine v.count ⋯) =
+        Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (claim', root'), t) ∧
+      ScalarBridge.scalar claim' =
+          WhirReads.raised a v (List.map FlatProtocol.Algebra.Round.t rounds)
+            (FlatProtocol.Algebra.fold rounds (ScalarBridge.scalar claim)) ∧
+        m.digest root' = a.next ∧
+          WhirHost.At m first t after ds' rest ∧
+            List.length after = WhirDimensions.before (i + 1) ∧
+              WhirArithmetic.Tracks g.mu ds' (WhirReads.added a v (List.length after) :: glue) ∧
+                ds'.length = 2 * (i + 1)
+Compact.Portable.WhirHost.close_exact {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+  {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape} {first : WhirHost.Log}
+  {basis : FlatProtocol.Algebra.Weight} {mu lanes : Aeneas.Std.Usize} {v : FlatProtocol.Level} {i : ℕ} {s : S}
+  {point : FlatProtocol.Algebra.Point} {ds : List WhirArithmetic.Pending} {glue : List FlatProtocol.Algebra.Weight}
+  {events post : List FlatProtocol.Event} {rounds : List FlatProtocol.Algebra.Round}
+  (reader : WhirHost.Reads r m g first) (ops : WhirHost.Equations r m g first basis)
+  (valid : WhirDimensions.ShapeAt g mu lanes) (hv : (FlatProtocol.levels g)[i]? = some v) (fit : WhirDispatch.Fits v)
+  (cur : WhirHost.At m first s point ds events) (hp : List.length point = WhirDimensions.before i)
+  (history : WhirArithmetic.Tracks g.mu ds glue) (claim : ScalarBridge.E) (root : D) (last : v.final = true)
+  (layer_ok : StateT.run (FlatProtocol.Algebra.layer v.folds) events = some (rounds, post)) (a : WhirReads.Close)
+  (reads : a.Reads v post) (bound : m.authorized (m.digest root) v a.q) :
+  have passed := WhirReads.matchesRows a v (List.map FlatProtocol.Algebra.Round.t rounds);
+  have target :=
+    WhirReads.terminal a (point ++ List.map FlatProtocol.Algebra.Round.t rounds) glue basis
+      (FlatProtocol.Algebra.fold rounds (ScalarBridge.scalar claim));
+  ∃ t,
+    RustChecked.checked.close r s claim root mu lanes (v.folds == 6) (machine v.folds ⋯)
+          (machine (v.depth - v.remaining) ⋯) (machine v.count ⋯) 6#usize =
+        Aeneas.Std.Result.ok
+          (if passed = true then
+              if target = true then Aeneas.Std.core.result.Result.Ok ()
+              else Aeneas.Std.core.result.Result.Err m.badTerminal
+            else Aeneas.Std.core.result.Result.Err m.badRows,
+            t) ∧
+      WhirHost.Prefix first (m.read t) (if passed = true then [] else a.last)
+def Compact.Portable.WhirHost.Agrees : {S Err P D Q W : Type} →
+  WhirHost.Image S Err P D Q W →
+    WhirHost.Log →
+      Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Err × S) → Option (Unit × List FlatProtocol.Event) → Prop :=
+fun {S Err P D Q W} m first out spec =>
+  ∃ ans t,
+    out = Aeneas.Std.Result.ok (ans, t) ∧
+      match ans with
+      | Aeneas.Std.core.result.Result.Ok a => spec = some ((), []) ∧ m.read t = first
+      | Aeneas.Std.core.result.Result.Err e =>
+        spec = none ∧
+          ((e = m.badRows ∧ ∃ rest, WhirHost.Prefix first (m.read t) rest) ∨ e = m.badTerminal ∧ m.read t = first)
+Compact.Portable.WhirHost.equations {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+  {m : WhirHost.Image S Err P D Q W} {g : FlatProtocol.Shape} {first : WhirHost.Log}
+  {basis : FlatProtocol.Algebra.Weight} {mu lanes : Aeneas.Std.Usize} {s : S} {events : List FlatProtocol.Event}
+  (reader : WhirHost.Reads r m g first) (ops : WhirHost.Equations r m g first basis)
+  (valid : WhirDimensions.ShapeAt g mu lanes) (cfg : RustWhirConfig.whir.WhirConfig)
+  (config : ReaderWhirConfig.agrees g.mu cfg) (claim : ScalarBridge.E) (root : D)
+  (tape : WhirHost.Tape m.authorized (FlatProtocol.levels g) (m.digest root) events)
+  (cur : WhirHost.At m first s [] [] events) :
+  WhirHost.Agrees m first (WhirDispatch.Run r s mu lanes claim root cfg)
+    (StateT.run (FlatProtocol.Algebra.whir g (ScalarBridge.scalar claim) basis) events)
+Compact.Portable.WhirHost.Agrees.stored {S Err P D Q W : Type} {m : WhirHost.Image S Err P D Q W} {first : WhirHost.Log}
+  {out : Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Err × S)}
+  {spec : Option (Unit × List FlatProtocol.Event)} (ok : WhirHost.Agrees m first out spec) (raw : FlatSpec.Bytes)
+  (es : List FlatProtocol.Event) (kept : ReadStore.represents ReadStore.capture raw first es) :
+  Aeneas.Std.WP.spec (WhirHost.recorded m out) fun now =>
+    Reads (ReadStore.represents ReadStore.capture raw) now (if exhausted spec = true then some es else none)
+Compact.Portable.WhirHost.signers {S Err P D Q W : Type} {r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W}
+  {m : WhirHost.Image S Err P D Q W} {first : WhirHost.Log} {basis : FlatProtocol.Algebra.Weight}
+  {mu lanes : Aeneas.Std.Usize} {s : S} {events : List FlatProtocol.Event} (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024)
+  (hm : ↑mu = (FlatProtocol.shape k).mu) (hw : ↑lanes = (FlatProtocol.shape k).lanes)
+  (reader : WhirHost.Reads r m (FlatProtocol.shape k) first)
+  (ops : WhirHost.Equations r m (FlatProtocol.shape k) first basis) (claim : ScalarBridge.E) (root : D)
+  (tape : WhirHost.Tape m.authorized (FlatProtocol.levels (FlatProtocol.shape k)) (m.digest root) events)
+  (cur : WhirHost.At m first s [] [] events) (raw : FlatSpec.Bytes) (earlier : List FlatProtocol.Event)
+  (kept : ReadStore.represents ReadStore.capture raw first (earlier ++ events)) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.derive_config mu 1#usize) fun out =>
+    ∃ cfg,
+      out = Aeneas.Std.core.result.Result.Ok cfg ∧
+        have run := WhirDispatch.Run r s mu lanes claim root cfg;
+        have spec :=
+          StateT.run (FlatProtocol.Algebra.whir (FlatProtocol.shape k) (ScalarBridge.scalar claim) basis) events;
+        WhirHost.Agrees m first run spec ∧
+          Aeneas.Std.WP.spec (WhirHost.recorded m run) fun now =>
+            Reads (ReadStore.represents ReadStore.capture raw) now
+              (if exhausted spec = true then some (earlier ++ events) else none)
+Compact.Portable.WhirHost.start {S Err P D Q W : Type} (m : WhirHost.Image S Err P D Q W) (s : S) (raw : FlatSpec.Bytes)
+  (first : WhirHost.Log) (earlier events : List FlatProtocol.Event)
+  (kept : ReadStore.represents ReadStore.capture raw first (earlier ++ events)) (ready : m.progress s [] [] events)
+  (values : (ReadStore.view (m.read s)).scalars = List.flatMap ReadStore.wordsOf earlier)
+  (paths : (ReadStore.view (m.read s)).openings = []) (noPaths : List.flatMap ReadStore.metadata earlier = []) :
+  WhirHost.At m first s [] [] events
+Compact.Portable.WhirHost.checked_suffix {S Err P D Q W A : Type} (error : RustNonce.TranscriptVerifierError → A)
+  (geometry : RustGeometry.PositionError → A) (bad : A) (n : Aeneas.Std.Usize) (seed : Root)
+  (raw : Aeneas.Std.Slice Aeneas.Std.U8) (earlier events : List FlatProtocol.Event)
+  (success : NativeSchedule.replay n seed raw = Aeneas.Std.Result.ok (some (earlier ++ events)))
+  (noPaths : List.flatMap ReadStore.metadata earlier = []) (lo : 1 ≤ ↑n) (hi : ↑n ≤ 1024) (mu lanes : Aeneas.Std.Usize)
+  (hm : ↑mu = (FlatProtocol.shape ↑n).mu) (hw : ↑lanes = (FlatProtocol.shape ↑n).lanes)
+  (r : WhirDispatch.Driver S Err ScalarBridge.E P D Q W) (m : WhirHost.Image S Err P D Q W) (s : S)
+  (claim : ScalarBridge.E) (root : D) (basis : FlatProtocol.Algebra.Weight) (ready : m.progress s [] [] events)
+  (values : (ReadStore.view (m.read s)).scalars = List.flatMap ReadStore.wordsOf earlier)
+  (paths : (ReadStore.view (m.read s)).openings = [])
+  (tape : WhirHost.Tape m.authorized (FlatProtocol.levels (FlatProtocol.shape ↑n)) (m.digest root) events) :
+  ∃ first,
+    ReaderOpening.first error geometry bad n seed raw = Aeneas.Std.Result.ok (some first) ∧
+      ReadStore.represents ReadStore.capture (RustPilot.bytes raw) first (earlier ++ events) ∧
+        (WhirHost.Reads r m (FlatProtocol.shape ↑n) first →
+          WhirHost.Equations r m (FlatProtocol.shape ↑n) first basis →
+            Aeneas.Std.WP.spec (RustWhirConfig.whir.derive_config mu 1#usize) fun out =>
+              ∃ cfg,
+                out = Aeneas.Std.core.result.Result.Ok cfg ∧
+                  have exec := WhirDispatch.Run r s mu lanes claim root cfg;
+                  have spec :=
+                    StateT.run (FlatProtocol.Algebra.whir (FlatProtocol.shape ↑n) (ScalarBridge.scalar claim) basis)
+                      events;
+                  WhirHost.Agrees m first exec spec ∧
+                    Aeneas.Std.WP.spec (WhirHost.recorded m exec) fun now =>
+                      Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes raw)) now
+                        (if exhausted spec = true then some (earlier ++ events) else none))
+"Extracted v5 first-pass caller and successful tape copy"
+def RustWalk.v5.iv : Aeneas.Std.Result RustWalk.Digest :=
+do
+  let a ← RustWalk.typed.v5_initial_domain
+  Aeneas.Std.Result.ok a
+def RustWalk.v5.Solver.Insts.Rust_walkV5BindingReplayRead.walk : Aeneas.Std.Usize →
+  Aeneas.Std.Array Aeneas.Std.U8 32#usize →
+    Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option RustWalk.typed.Read) :=
+fun count seed tail => do
+  let r ← RustWalk.v5.walk count seed tail
+  RustWalk.core.result.Result.ok r
+def RustWalk.v5.Native.Insts.Rust_walkKernelTapeRead.read : Aeneas.Std.Usize →
+  Aeneas.Std.Array Aeneas.Std.U8 32#usize →
+    Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option (RustWalk.v5.binding.Tape RustWalk.typed.Read)) :=
+fun count seed tail => RustWalk.v5.binding.read RustWalk.v5.Solver.Insts.Rust_walkV5BindingReplayRead count seed tail
+@[reducible] def RustWalk.typed.outer.run : RustAdapters.typed.State →
+  RustAdapters.Digest →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Slice Aeneas.Std.Usize →
+          Aeneas.Std.Result
+            (Aeneas.Std.core.result.Result RustAdapters.Digest RustAdapters.typed.Error × RustAdapters.typed.State) :=
+RustOuter.run (RustAdapters.outerReader NativeAdapters.outer)
+Compact.Portable.NativeCaller.walk_eq (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  NativeCaller.walk n seed p =
+    ReaderOpening.first RustWalk.CallerError.Verification (fun x => RustWalk.CallerError.Other)
+      RustWalk.CallerError.Other n seed p
+Compact.Portable.NativeCaller.walk_checked (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (NativeSchedule.replay n seed p) fun es =>
+    Aeneas.Std.WP.spec (NativeCaller.walk n seed p) fun out =>
+      Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes p)) out es
+Compact.Portable.NativeCaller.read_exact (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (NativeCaller.read n seed p) fun out =>
+    Reads (fun t es => t.tail.deref = p ∧ ReadStore.represents ReadStore.capture (RustPilot.bytes p) t.values es) out
+      (readFrom (↑n) (rootBytes seed) (RustPilot.bytes p))
+Compact.Portable.NativeCaller.admitted (i : Input) :
+  Aeneas.Std.WP.spec (RustRoster.statement_hash i.st i.rows i.hints) fun out =>
+    ∃ seed,
+      out = some seed ∧
+        rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) ∧
+          Aeneas.Std.WP.spec (i.hints.len / 80#usize) fun n =>
+            ↑n = i.s.signers.card ∧
+              Aeneas.Std.WP.spec (NativeCaller.read n seed i.tail) fun answer =>
+                Reads
+                  (fun t es =>
+                    t.tail.deref = i.tail ∧ ReadStore.represents ReadStore.capture (RustPilot.bytes i.tail) t.values es)
+                  answer i.events
+Compact.Portable.NativeCaller.binding_eq
+  (second : TwoPass.Inputs → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option RustWalk.typed.Read))
+  (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  (do
+      let x ← NativeCaller.read n seed p
+      Aeneas.Std.Result.ok (Option.map NativeCaller.tape x)) =
+    RustBinding.read (ReadStore.ops (NativeCaller.passes second)) n seed p
+Compact.Portable.NativeCaller.remaining
+  (second : TwoPass.Inputs → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option RustWalk.typed.Read)) :
+  ReadStore.Corresponds (NativeCaller.passes second) ReadStore.capture ↔
+    ∀ (i : Input),
+      FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+        Aeneas.Std.WP.spec (second (TwoPass.input i) i.tail) fun out =>
+          Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes i.tail)) out
+            (TwoPass.solve (TwoPass.input i) i.tail)
+'Compact.Portable.NativeCaller.walk_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeCaller.walk_checked' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeCaller.read_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeCaller.admitted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeCaller.binding_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeCaller.remaining' depends on axioms: [propext, Classical.choice, Quot.sound]
+def Compact.Portable.WhirFold.packed : Bool → List Aeneas.Std.U64 → List ScalarBridge.E :=
+fun first xs => List.map (WhirFold.lane first xs) (List.range (WhirFold.count first xs))
+def Compact.Portable.WhirFold.adjacent : ScalarBridge.E → List ScalarBridge.E → List ScalarBridge.E :=
+fun t x => List.brecOn x (WhirFold.adjacent._f t)
+Compact.Portable.WhirFold.mle_spec (xs p : List ScalarBridge.E) :
+  ScalarBridge.scalar (WhirFold.evaluateFrom p 0 xs) =
+    FlatProtocol.Algebra.mle (List.map ScalarBridge.scalar xs) (List.map ScalarBridge.scalar p)
+Compact.Portable.WhirFold.contract (t : ScalarBridge.E) (p : List ScalarBridge.E) (i n : ℕ) (xs : List ScalarBridge.E)
+  (len : xs.length = 2 * n) :
+  WhirFold.evaluateFrom p i (WhirFold.adjacent t xs) = WhirFold.evaluateFrom (t :: p) (2 * i) xs
+Compact.Portable.WhirFold.pairs (values : Aeneas.Std.alloc.vec.Vec ScalarBridge.E) (half : Aeneas.Std.Usize)
+  (t : ScalarBridge.E) (size : 2 * ↑half ≤ (↑values).length) :
+  Aeneas.Std.WP.spec (RustCheckedFold.checked_fold.pairs values half t) fun out =>
+    (↑out).length = (↑values).length ∧ List.take ↑half ↑out = WhirFold.adjacent t (List.take (2 * ↑half) ↑values)
+Compact.Portable.WhirFold.lanes (first : Bool) (words : Aeneas.Std.Slice RustCheckedFold.field.K) :
+  Aeneas.Std.WP.spec (RustCheckedFold.checked_fold.lanes first words) fun xs => ↑xs = WhirFold.packed first ↑words
+Compact.Portable.WhirFold.folded (first : Bool) (words : Aeneas.Std.Slice RustCheckedFold.field.K)
+  (alphas : Aeneas.Std.Slice ScalarBridge.E) (width : (WhirFold.packed first ↑words).length = 2 ^ (↑alphas).length) :
+  RustCheckedFold.checked_fold.folded first words alphas =
+    Aeneas.Std.Result.ok (WhirFold.evaluateFrom (↑alphas) 0 (WhirFold.packed first ↑words))
+Compact.Portable.WhirFold.ordered (v : FlatProtocol.Level) (words : Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64)
+  (p : FlatSpec.Bytes) (cell : WhirBatch.Cell v words p)
+  (valid : v.folds = 6 ∧ v.final = false ∧ v.words ≤ 64 ∨ v.folds = 4 ∧ v.words = 48) :
+  (WhirFold.packed (v.folds == 6) ↑words).length = 2 ^ v.folds ∧
+    List.map ScalarBridge.scalar (WhirFold.packed (v.folds == 6) ↑words) = FlatProtocol.Algebra.lanes v p
+def Compact.Portable.WhirFold.adapter : (S : Type) → RustCheckedRows.checked_rows.Row S :=
+fun S => { folded := RustCheckedFold.checked_fold.folded }
+Compact.Portable.WhirFold.row (S : Type) (g : FlatProtocol.Shape) (range : 18 ≤ g.mu ∧ g.mu ≤ 30)
+  (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64) : WhirBatch.RowLaw (WhirFold.adapter S) g
+Compact.Portable.WhirFold.signers {S Err D : Type} (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024)
+  (r : WhirDispatch.Driver S Err ScalarBridge.E WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows)
+  (m : WhirHost.Image S Err WhirBatch.VectorE D WhirBatch.Indices WhirBatch.Rows) :
+  WhirHost.Batching (WhirBatch.native (WhirFold.adapter S) r) (WhirBatch.shapeImage m) (FlatProtocol.shape k)
+"First-pass Rust adapters and the OOD restoration functions"
+structure RustAdapters.OodReader.{u_1, u_2} (Self : Type u_1) (Self_Error : Type u_2) : Type (max u_1 u_2)
+number of parameters: 2
+fields:
+  RustAdapters.OodReader.root : Self →
+      Aeneas.Std.Result
+        (Aeneas.Std.core.result.Result (Aeneas.Std.Array Aeneas.Std.U8 32#usize) Self_Error × Self × (Self → Self))
+  RustAdapters.OodReader.draw : Self → Aeneas.Std.Result (Self × (Self → Self))
+  RustAdapters.OodReader.value : Self →
+      Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error × Self × (Self → Self))
+constructor:
+  RustAdapters.OodReader.mk.{u_1, u_2} {Self : Type u_1} {Self_Error : Type u_2}
+    (root :
+      Self →
+        Aeneas.Std.Result
+          (Aeneas.Std.core.result.Result (Aeneas.Std.Array Aeneas.Std.U8 32#usize) Self_Error × Self × (Self → Self)))
+    (draw : Self → Aeneas.Std.Result (Self × (Self → Self)))
+    (value : Self → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit Self_Error × Self × (Self → Self))) :
+    RustAdapters.OodReader Self Self_Error
+def RustAdapters.oodReader : {R E : Type} → RustAdapters.OodReader R E → RustRoster.OodReader R E :=
+fun {R E} r =>
+  {
+    root := fun t => do
+      let (x, u, back) ← r.root t
+      Aeneas.Std.Result.ok (x, back u),
+    draw := fun t => do
+      let (u, back) ← r.draw t
+      Aeneas.Std.Result.ok (back u),
+    value := fun t => do
+      let (x, u, back) ← r.value t
+      Aeneas.Std.Result.ok (x, back u) }
+def RustAdapters.read_ood : {R E : Type} →
+  RustAdapters.OodReader R E →
+    R →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Result (Aeneas.Std.core.result.Result (Aeneas.Std.Array Aeneas.Std.U8 32#usize) E × R × (R → R)) :=
+fun {R E} r t n => do
+  let (x, u) ← RustRoster.read_ood (RustAdapters.oodReader r) t n
+  Aeneas.Std.Result.ok (x, u, id)
+def Compact.Portable.NativeAdapters.restored : {A : Type} →
+  Aeneas.Std.Result (A × ReaderNonce.T) → Aeneas.Std.Result (A × ReaderNonce.T × (ReaderNonce.T → ReaderNonce.T)) :=
+fun {A} r => do
+  let (x, u) ← r
+  Aeneas.Std.Result.ok (x, u, id)
+def Compact.Portable.NativeAdapters.restoredDraw : Aeneas.Std.Result ReaderNonce.T →
+  Aeneas.Std.Result (ReaderNonce.T × (ReaderNonce.T → ReaderNonce.T)) :=
+fun r => do
+  let u ← r
+  Aeneas.Std.Result.ok (u, id)
+Compact.Portable.NativeAdapters.root_back (t : ReaderNonce.T) :
+  RustAdapters.v5.ood.Reader.Insts.Rust_adaptersOodReaderVerifierError.root t =
+    NativeAdapters.restored (FrontReader.openingReader.root t)
+Compact.Portable.NativeAdapters.draw_back (t : ReaderNonce.T) :
+  RustAdapters.v5.ood.Reader.Insts.Rust_adaptersOodReaderVerifierError.draw t =
+    NativeAdapters.restoredDraw (FrontReader.openingReader.draw t)
+Compact.Portable.NativeAdapters.value_back (t : ReaderNonce.T) :
+  RustAdapters.v5.ood.Reader.Insts.Rust_adaptersOodReaderVerifierError.value t =
+    NativeAdapters.restored (FrontReader.openingReader.value t)
+Compact.Portable.NativeAdapters.opening_reader :
+  RustAdapters.oodReader NativeAdapters.opening = FrontReader.openingReader
+Compact.Portable.NativeAdapters.ood_read (t : ReaderNonce.T) (n : Aeneas.Std.Usize) :
+  RustAdapters.v5.ood.read t n = RustRoster.read_ood FrontReader.openingReader t n
+Compact.Portable.NativeAdapters.intro_reader :
+  RustAdapters.introReader RustAdapters.typed.State.Insts.Rust_adaptersV5IntroReaderVerifierError =
+    FrontReader.introReader
+Compact.Portable.NativeAdapters.sampler_eq :
+  RustAdapters.sampler RustAdapters.typed.State.Insts.Rust_adaptersV5GeometrySampler = NativePositions.adapter
+Compact.Portable.NativeAdapters.positions (t : ReaderNonce.T) (d n : Aeneas.Std.Usize) :
+  RustAdapters.v5.positions t d n = (NativeHandoff.reader NativeAdapters.hooks).positions t d n
+Compact.Portable.NativeAdapters.phase_reader :
+  RustAdapters.phaseReader RustAdapters.typed.State.Insts.Rust_adaptersV5PhaseReaderErrorDigestVecU64 =
+    NativeHandoff.reader NativeAdapters.hooks
+Compact.Portable.NativeAdapters.outer_reader : RustAdapters.outerReader NativeAdapters.outer = NativeAdapters.target
+'Compact.Portable.NativeAdapters.root_back' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeAdapters.draw_back' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeAdapters.value_back' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeAdapters.ood_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeAdapters.intro_reader' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeAdapters.phase_reader' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeAdapters.outer_reader' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -23,7 +23,7 @@ SOURCES = {
                [(8, 8), (16, 16), (21, 21), (31, 34), (57, 87), (125, 127)]),
     "layout.rs": ("7d18f57d8c88f39317cd07e4fcac988be2baeab9fcf88b25be32dbfef8581710",
                   [(100, 102)]),
-    "whir.rs": ("bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+    "whir.rs": ("9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
                 [(1, 2), (5, 5), (8, 81)]),
 }
 

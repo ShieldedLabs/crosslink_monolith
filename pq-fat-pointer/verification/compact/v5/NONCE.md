@@ -272,8 +272,7 @@ need to be linked to this result.
 query positions, layer dispatch and read-log propagation. It also relates
 the native front and back storage to the independent reader, including a
 physical read that crosses the front budget. The theorem takes the initial
-transcript and the Merkle opening operation as parameters. The second pass
-and the production caller need separate correspondence proofs.
+transcript and the Merkle opening operation as parameters. The native caller is checked below. The second pass remains separate.
 
 ## Native hash and authenticated openings
 
@@ -286,6 +285,64 @@ preservation of repeated query occurrences.
 [Transcript hashing](NativeTapeHash.lean) and [the v5 domain](NativeDomain.lean)
 link the production Rust BLAKE3 calls to the independent transcript model.
 [The first-pass composition](NativeFirst.lean) uses those results with the
-native Merkle opening proof. Its entry point is the Lean composition of the
-extracted controllers. The production Rust caller and the second pass still
-need correspondence.
+native Merkle opening proof. Its entry point composes the extracted controllers in Lean.
+
+## First-pass Rust caller
+
+[The caller projection](walk.py) retains the original v5 rate, IV, walker,
+`Solver::walk`, `Native::read`, `binding::Tape` and `binding::read` bodies.
+Only the first-pass members of the two traits and their implementations are
+needed. [The manifest](walk.json) pins all three Rust files, the retained
+lines, tool flags, LLBC, generated Lean and imported definitions.
+
+[The caller proof](NativeCaller.lean) connects that control flow to
+`ReaderOpening.first_checked`. It covers invalid signer counts, the rate-one
+query lookup, checked mode, the exact IV and public seed, the final transcript
+check and the conversion from ordinary errors to `None`. A successful tape
+retains the submitted suffix unchanged. `admitted` derives the seed and count
+from the admitted fields, including the exact hint width. `binding_eq`
+identifies this result with the full two-pass binding after repackaging the two
+tape fields. `remaining` states the separate equation-pass obligation.
+
+[The imports](RustWalk/FunsExternal.lean) use the extracted OOD read and
+the translated introduction and outer loop with extracted readers. Rust
+library error helpers have explicit Lean definitions. The caller discards
+diagnostics, so the shim models ordinary error construction with tags and
+assumes it terminates normally. The Aeneas model still distinguishes
+failure or divergence from ordinary rejection.
+
+## Rust callback adapters
+
+[The adapter projection](adapters.py) keeps the complete OOD wrapper and
+all fifteen methods in the five v5 reader traits. It retains both
+position-error branches. [The proofs](NativeAdapters.lean) show equality
+to the methods used in the first-pass schedule, including scalar limb
+order, value-batch errors, the schedule, every phase and Merkle opening.
+[The manifest](adapters.json) records the original files, projected bytes,
+tools, translation and imported Lean definitions.
+
+The following boundaries need source review.
+
+* [The imported operations](RustAdapters/FunsExternal.lean) connect the
+  projected interfaces to the separate controller and transcript
+  translations. The external Rust signatures typecheck call sites.
+  Placeholder bodies stay opaque to Charon and absent from the Lean
+  computation. The two error variants for positions have distinct
+  constructors until the diagnostic conversion.
+* The pinned Aeneas translator reports a nested borrow cycle when its
+  transcript stub contains a second borrowed slice under the mutable OOD
+  reader. A type projection maps the underlying proof lifetime to an
+  opaque state. The original exclusive reader borrow and Rust method
+  bodies remain. The Lean state is the translated transcript with its
+  complete proof slice. Source-level Rust borrowing and aliasing remain
+  assumptions at this boundary.
+* Aeneas includes a function restoring the borrow in each concrete OOD
+  callback and omits that function from its generic trait declaration.
+  The projector reversibly specializes the three return types and
+  distinguishes the duplicate position-error name. All executable bodies
+  are unchanged apart from that name. `root_back`, `draw_back` and
+  `value_back` show that each callback returns the identity restoration
+  on the updated state. `ood_read` checks the resulting composition.
+
+The caller result does not establish allocator or compiler behavior,
+the compiled binary, or the equation pass.

@@ -1282,3 +1282,100 @@ open Compact Compact.Portable
 #print axioms ReaderMerkle.parent_wire
 #print axioms ReaderLeaves.native_leaf
 #print axioms ReaderOpening.first_checked
+-- Checked standalone WHIR equation path. Controller dispatch is universal.
+-- The arithmetic theorem lists the remaining callback and tape boundaries.
+#print RustChecked.checked.Reader
+#print WhirDispatch.plan
+#check WhirDispatch.signers
+#check WhirDimensions.dimensions
+#check WhirDimensions.step
+#print WhirArithmetic.Field
+#check WhirArithmetic.Field.native
+#check WhirArithmetic.update
+#print WhirArithmetic.Tracks
+#check WhirArithmetic.append_pair
+#print WhirArithmetic.Lookup
+#check WhirArithmetic.terminal_weight
+#check WhirReads.start
+#check WhirReads.Query.reads
+#check WhirReads.next
+#check WhirReads.last
+#print WhirHost.Image
+#print WhirHost.Prefix
+#print WhirHost.At
+#print WhirHost.Tape
+#print WhirHost.Reads
+#print WhirHost.Batching
+#print WhirHost.Equations
+#print RustCheckedRows.checked_rows.Row
+#print WhirPowers.series
+#check WhirPowers.powers
+#check WhirPowers.batch
+#print WhirBatch.Cell
+#print WhirBatch.Opened
+#print WhirBatch.RowLaw
+#print WhirBatch.native
+#print WhirBatch.shapeImage
+#check WhirBatch.from_rows
+#check WhirHost.begin_level
+#check WhirHost.advance_one
+#check WhirHost.close_exact
+#print WhirHost.Agrees
+#check WhirHost.equations
+#check WhirHost.Agrees.stored
+#check WhirHost.signers
+#check WhirHost.start
+#check WhirHost.checked_suffix
+
+#eval "Extracted v5 first-pass caller and successful tape copy"
+#print RustWalk.v5.iv
+#print RustWalk.v5.Solver.Insts.Rust_walkV5BindingReplayRead.walk
+#print RustWalk.v5.Native.Insts.Rust_walkKernelTapeRead.read
+#print RustWalk.typed.outer.run
+#check NativeCaller.walk_eq
+#check NativeCaller.walk_checked
+#check NativeCaller.read_exact
+#check NativeCaller.admitted
+#check NativeCaller.binding_eq
+#check NativeCaller.remaining
+#print axioms NativeCaller.walk_eq
+#print axioms NativeCaller.walk_checked
+#print axioms NativeCaller.read_exact
+#print axioms NativeCaller.admitted
+#print axioms NativeCaller.binding_eq
+#print axioms NativeCaller.remaining
+-- Full checked standalone row fold, including width and order.
+#print WhirFold.packed
+#print WhirFold.adjacent
+#check WhirFold.mle_spec
+#check WhirFold.contract
+#check WhirFold.pairs
+#check WhirFold.lanes
+#check WhirFold.folded
+#check WhirFold.ordered
+#print WhirFold.adapter
+#check WhirFold.row
+#check WhirFold.signers
+#eval "First-pass Rust adapters and the OOD restoration functions"
+#print RustAdapters.OodReader
+#print RustAdapters.oodReader
+#print RustAdapters.read_ood
+#print NativeAdapters.restored
+#print NativeAdapters.restoredDraw
+#check NativeAdapters.root_back
+#check NativeAdapters.draw_back
+#check NativeAdapters.value_back
+#check NativeAdapters.opening_reader
+#check NativeAdapters.ood_read
+#check NativeAdapters.intro_reader
+#check NativeAdapters.sampler_eq
+#check NativeAdapters.positions
+#check NativeAdapters.phase_reader
+#check NativeAdapters.outer_reader
+#print axioms NativeAdapters.root_back
+#print axioms NativeAdapters.draw_back
+#print axioms NativeAdapters.value_back
+#print axioms NativeAdapters.ood_read
+#print axioms NativeAdapters.intro_reader
+#print axioms NativeAdapters.phase_reader
+#print axioms NativeAdapters.outer_reader

@@ -71,7 +71,7 @@
           ]
         },
         "whir.rs": {
-          "full": "bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+          "full": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
           "projection": "739b94b6a8eabdf483a920f823a814b9ab2c9a604e3357e7c2bff296df4f89ce",
           "retained": [
             [
@@ -176,7 +176,7 @@
           ]
         },
         "whir.rs": {
-          "full": "bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+          "full": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
           "lifted": "a2b65bc1957422b3fc0f06ed3aba80dc8007fa0cb52a761e2d5fcb55ee34a5f5",
           "projection": "739b94b6a8eabdf483a920f823a814b9ab2c9a604e3357e7c2bff296df4f89ce",
           "retained": [
@@ -277,7 +277,7 @@
           ]
         },
         "whir.rs": {
-          "full": "bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+          "full": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
           "projection": "739b94b6a8eabdf483a920f823a814b9ab2c9a604e3357e7c2bff296df4f89ce",
           "retained": [
             [
@@ -317,7 +317,7 @@
     }
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "a03991824d3912e7d48efc1272ae9cf4433a607b8289bcb3a22d9e7e775682e5",
+  "projector_sha256": "a19b1693b809b710cfe714dac31125ae1af70c9b9eec602f9f4cc64e1d6fa4de",
   "reviewed_bridges": {
     "RustWhirConfig/FunsExternal.lean": "71e3e493851b3e330dc561e63b82e099dbeaa6164ad6434db3ccad54d45dd855",
     "RustWhirConfig/TypesExternal.lean": "c6f2b05b4c04dad06eccb9550cf71ef2200b16494d3ac0269c615970f50b8464",

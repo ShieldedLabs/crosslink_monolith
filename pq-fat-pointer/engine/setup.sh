@@ -94,6 +94,12 @@ if ! patch_applied tape-portable-hash.patch; then
     apply_once tape-portable-hash.patch
 fi
 
+# Checked standalone v5 equation controller.
+if ! patch_applied checked-fold.patch; then
+    apply_once checked-whir.patch
+    apply_once checked-fold.patch
+fi
+
 # Keep 48 full lanes and one extra lane for large tier-zero Intel parents.
 apply_once intel-parent-lanes.patch
 

@@ -1,4 +1,7 @@
 module
+public import WhirReplay
+public import WhirFold
+public import NativeCaller
 
 public import FullParent
 public import NativeSchedule

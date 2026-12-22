@@ -1,0 +1,176 @@
+{
+  "model": {
+    "RustChecked/Funs.lean": "b3c7dc4649a36a64fefcff6e1b2dc3b9487228496240a34dee545a81cf347f9c",
+    "RustChecked/Types.lean": "5d1e085c0627f343dc3ad6acbe65a08f50a3702c382632cefe4d4d7f41f272f5",
+    "RustCheckedFold/Funs.lean": "2af6839415671d746effe6be8303718ebc9d83e35b10946a71d32504f5333402",
+    "RustCheckedFold/Types.lean": "36bd00b76f028e826dbcc70e462dcec47f7f9284f314c3e52d64dd8a4e5bda16",
+    "RustCheckedRows/Funs.lean": "b8ea6ce519a71b76db824b82f65bcbcc2fb2505c35313d6240944fd8757c21f0",
+    "RustCheckedRows/Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661"
+  },
+  "passes": {
+    "RustChecked": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustChecked",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked"
+      ],
+      "inputs": {
+        "checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
+        "lib.rs": "afb3eff6fc723bfa9e76c70795c776fdc0b5126483aa7b4dcf31b7d22d9a1e40"
+      },
+      "llbc": "129b0fa8e109de877be85ecb6ef3cb8130a2d722804a0af2751c8cc7467c6406",
+      "raw": {
+        "Funs.lean": "b3c7dc4649a36a64fefcff6e1b2dc3b9487228496240a34dee545a81cf347f9c",
+        "Types.lean": "5d1e085c0627f343dc3ad6acbe65a08f50a3702c382632cefe4d4d7f41f272f5"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedFold": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedFold",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_fold",
+        "--opaque",
+        "crate::field",
+        "--include",
+        "crate::field::K"
+      ],
+      "inputs": {
+        "checked_fold.rs": "0fa72521425a66d7e5cb82464f2c4d352db7d8fbcb367eede8411d35ae391783",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "05c556e0c8cd50f7f4747f9947c7d48a53edad6f2e76cc26a86b843ced37446b"
+      },
+      "llbc": "28264862b959e98e0dd2394ed515e5fb4ac045e2c21d4ce13c29009aae7352ab",
+      "raw": {
+        "Funs.lean": "2af6839415671d746effe6be8303718ebc9d83e35b10946a71d32504f5333402",
+        "FunsExternal_Template.lean": "5a957fd897ee39b8b8628bfe4562b381504b2901519a713b4332a95ca37f9ba5",
+        "Types.lean": "36bd00b76f028e826dbcc70e462dcec47f7f9284f314c3e52d64dd8a4e5bda16",
+        "TypesExternal_Template.lean": "48f52dfe9c3d49d15d9bb4811016968aab716734aee91fa30e299ff6c9760b24"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_fold",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustCheckedRows": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustCheckedRows",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::checked_rows",
+        "--opaque",
+        "crate::field"
+      ],
+      "inputs": {
+        "checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1",
+        "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "lib.rs": "c462337db5711063111291b577351af1e2f07de30fdd907f2ed8172ec042e725"
+      },
+      "llbc": "008b56af8d7fef2119b0e227d4b95b80310eaa12acbf89523aecc2a198595bd5",
+      "raw": {
+        "Funs.lean": "b8ea6ce519a71b76db824b82f65bcbcc2fb2505c35313d6240944fd8757c21f0",
+        "FunsExternal_Template.lean": "9f5a6bdf811b12bbf3129182b53513be0266ece5a460e25b26216d9fefec7ea6",
+        "Types.lean": "351b68466f376d5675e942d4bd81aa844521af79b1c9dec52830cec80794f661",
+        "TypesExternal_Template.lean": "ad9d1203e24d092af9c7adfd17f73d9943d2b066e5a3b5717ab153918823f599"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_checked_rows",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    }
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "4a010a6cde3fc86ce40bfd200d7d0729ca46f5f25ea1516f99adade3c8ab33c0",
+  "reviewed_bridges": {
+    "RustCheckedFold/FunsExternal.lean": "f8f4c1017d4933c0d7dbb2dfc7a93e0eadfd990d59e8508e710cc4a0e40ecf84",
+    "RustCheckedFold/TypesExternal.lean": "fa8411a99ef46875e97859d5d7f1742cac4f496708048fb70c6b8448d1b0843e",
+    "RustCheckedRows/FunsExternal.lean": "a4d8c5a6738171973e52b38f49712ab4c6a0fe2c345e0674e7ae108470f9c9d3",
+    "RustCheckedRows/TypesExternal.lean": "9693bf3bd55789bfd407348ba9866cf710ffe91d90b3c66d5b3a913677394da8"
+  },
+  "scope": "Checked standalone WHIR generic controller, query weights, row folds and batch",
+  "sources": {
+    "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+    "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
+    "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
+    "whir/checked_fold.rs": "0fa72521425a66d7e5cb82464f2c4d352db7d8fbcb367eede8411d35ae391783",
+    "whir/checked_host.rs": "f9df6b0e2112ca1dcc9d918fb699a74174969352461892360f8a531f2dab6e68",
+    "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1"
+  }
+}

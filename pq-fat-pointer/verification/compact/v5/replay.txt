@@ -1,3 +1,29 @@
+Extracted first-pass caller and checked WHIR route
+Base 609b8afe plus this checkpoint.
+
+Stock Lean 4.35.0 rebuilt and replayed WideAudit with leanchecker --fresh.
+The untouched stock and Leap development audits match across 291 modules
+and 12,792 declarations. The live workspace projector reproduces every
+source in the stock manifest. Focused fresh stock checks also passed for
+the first-pass caller and its fifteen callback adapters.
+
+The first-pass projection now includes the production caller, the retained
+packet suffix, and the transcript trait wrappers. The checked WHIR route
+has an extracted controller and ordered row-folding arithmetic. Its
+whole-pass theorem still takes host, input-tape and equation obligations
+exposed in the theorem statements.
+
+Native Rust verified the eight pinned flat fixtures and the two-child
+and eight-child partial merges with the new checked route. No timing
+measurement was used to compare builds.
+
+SHA-256
+373fe4d5f47d28c96807cd225ff1f86c557446a68e63291747591a76c551f9f4  declarations.txt
+4972bc58e92f351322549143fa96c5c430387bb71f0bc31a14ba18947bdef6fb  whir39-stock/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir39-stock/replay.log
+1a10a2d62be2cb819576357d2e4efe12ea70f474773926164c59d72698369a98  whir39/pin.log
+f5dfacd4ebb0280aff7c4d1d0a8203139ccae45e05991ec1b9a0edb3777fe18f  whir39/native.log
+
 Native hash and authenticated first-pass openings
 Base c221c522 plus this checkpoint.
 
