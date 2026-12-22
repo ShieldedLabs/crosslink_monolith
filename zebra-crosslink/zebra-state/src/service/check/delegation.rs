@@ -1127,8 +1127,14 @@ mod tests {
     #[test]
     fn a_finalizer_address_whose_stamp_fails_is_refused() {
         use zcash_primitives::transaction::StakingAction;
+        use zebra_chain::parameters::testnet::{ConfiguredActivationHeights, RegtestParameters};
 
-        let network = Network::new_regtest(Default::default());
+        // FeaturenetUpgrade3 is pinned, so that a retarget spends the bond's txid whatever the
+        // build's default schedule.
+        let network = Network::new_regtest(RegtestParameters::from(ConfiguredActivationHeights {
+            featurenet_upgrade_3: Some(CREATED),
+            ..Default::default()
+        }));
         let (honest, honest_id) = address_on(&network, 1);
         let mut failing = honest;
         failing.intent_secret[0] ^= 1;
@@ -1159,9 +1165,12 @@ mod tests {
         assert_eq!(create(honest).target_finalizer(&network.genesis_hash().0), honest_id);
 
         let mut retarget_chain = chain.clone();
-        retarget_chain.delegation_bonds.get_mut(&KEY).unwrap().0.target_finalizer = honest_id;
+        let spent = TxId::from(tx_hash(9));
+        let retargeted = &mut retarget_chain.delegation_bonds.get_mut(&KEY).unwrap().0;
+        retargeted.target_finalizer = honest_id;
+        retargeted.bond_txid = Some(spent);
         let retarget = |from_finalizer, to_finalizer| StakingAction::RetargetDelegationBond {
-            unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer, to_finalizer, spends: None,
+            unique_pubkey: KEY, signature: BondSignature::NIL, from_finalizer, to_finalizer, spends: Some(spent),
         };
         let invalid_retarget = |action| invalid_in_order(&[action], height, &retarget_chain, &finalized_state.db);
         assert_eq!(invalid_retarget(retarget(honest, failing)), vec![0]);
