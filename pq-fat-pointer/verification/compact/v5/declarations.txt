@@ -42,6 +42,10 @@ FlatWitness checked 20 declarations
 FullPair checked 71 declarations
 FullParent checked 58 declarations
 HashTranscript checked 141 declarations
+PhysicalChecks checked 35 declarations
+PhysicalKernel checked 23 declarations
+PhysicalRoute checked 42 declarations
+PhysicalTape checked 89 declarations
 Pilot checked 95 declarations
 Pilot.Header checked 37 declarations
 Pilot.Read checked 74 declarations
@@ -1112,3 +1116,140 @@ Compact.Portable.TapeBufferReader.nonce_slot (t : TapeBuffer.Buffer) (s : FlatPr
 'Compact.Portable.TapeBufferReader.exact_read' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeBufferReader.scheduled' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeBufferReader.begin_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Complete physical transcript with translated portable XOF and a Lean schedule"
+structure Compact.Portable.PhysicalTape.State : Type
+number of parameters: 0
+fields:
+  Compact.Portable.PhysicalTape.State.reader : TapeBufferReader.Reader
+  Compact.Portable.PhysicalTape.State.back : Aeneas.Std.Slice Aeneas.Std.U8
+  Compact.Portable.PhysicalTape.State.ground : Option FlatProtocol.Scalar
+constructor:
+  Compact.Portable.PhysicalTape.State.mk (reader : TapeBufferReader.Reader) (back : Aeneas.Std.Slice Aeneas.Std.U8)
+    (ground : Option FlatProtocol.Scalar) : PhysicalTape.State
+def Compact.Portable.PhysicalTape.view : PhysicalTape.State → FlatProtocol.Sponge → FlatProtocol.Cursor :=
+fun t s =>
+  { front := RustPilot.bytes t.reader.tail, back := (RustPilot.bytes t.back).reverse, sponge := s,
+    events := t.reader.events, ground := t.ground }
+def Compact.Portable.PhysicalTape.Related : {α : Type} →
+  Option (α × PhysicalTape.State) → Option (α × FlatProtocol.Cursor) → Prop :=
+fun {α} r q =>
+  match r with
+  | none => q = none
+  | some (x, t) => ∃ s, TapeBuffer.Represents t.reader.buffer s ∧ q = some (x, PhysicalTape.view t s)
+def Compact.Portable.PhysicalTape.Sim : {α : Type} → PhysicalTape.Program α → FlatProtocol.Walk α → Prop :=
+fun {α} p q =>
+  ∀ (t : PhysicalTape.State) (s : FlatProtocol.Sponge),
+    TapeBuffer.Represents t.reader.buffer s →
+      Aeneas.Std.WP.spec (PhysicalTape.execute p t) fun r =>
+        PhysicalTape.Related r (StateT.run q (PhysicalTape.view t s))
+def Compact.Portable.PhysicalTape.Clean : {α : Type} → PhysicalTape.Program α → FlatProtocol.Walk α → Prop :=
+fun {α} p q =>
+  ∀ (t : PhysicalTape.State) (s : FlatProtocol.Sponge),
+    TapeBuffer.Represents t.reader.buffer s →
+      t.ground = none →
+        Aeneas.Std.WP.spec (PhysicalTape.execute p t) fun r =>
+          PhysicalTape.Related r (StateT.run q (PhysicalTape.view t s))
+def Compact.Portable.PhysicalTape.sample : PhysicalTape.Program FlatProtocol.Scalar :=
+PhysicalTape.primitive fun t =>
+  match t.ground with
+  | some x =>
+    have r :=
+      have __src := t.reader;
+      { tail := __src.tail, buffer := __src.buffer, events := FlatProtocol.Event.challenge x :: t.reader.events };
+    Aeneas.Std.Result.ok (some (x, { reader := r, back := t.back, ground := none }))
+  | none => do
+    let (raw, b) ← RustRoster.tape_squeeze TapeBuffer.portable t.reader.buffer
+    have x : FlatProtocol.Scalar := (TapeBuffer.mix (rootBytes raw)).1
+    have r : TapeBufferReader.Reader :=
+      have __src := t.reader;
+      { tail := __src.tail, buffer := b, events := FlatProtocol.Event.challenge x :: t.reader.events }
+    Aeneas.Std.Result.ok (some (x, { reader := r, back := t.back, ground := t.ground }))
+def Compact.Portable.PhysicalTape.block : ℕ → PhysicalTape.Program FlatSpec.Bytes :=
+fun n =>
+  PhysicalTape.fresh
+    (PhysicalTape.primitive fun t =>
+      if hn : n ≤ Aeneas.Std.Usize.max then do
+        let (ans, r) ← RustRoster.read_ood TapeBufferReader.adapter t.reader (machine n hn)
+        match ans with
+          | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+          | Aeneas.Std.core.result.Result.Ok d =>
+            Aeneas.Std.Result.ok
+              (some (RustPilot.bytes d.to_slice, { reader := r, back := t.back, ground := t.ground }))
+      else Aeneas.Std.Result.fail Aeneas.Std.Error.panic)
+Compact.Portable.PhysicalTape.sample_exact : PhysicalTape.Sim PhysicalTape.sample FlatProtocol.challenge
+Compact.Portable.PhysicalTape.value_exact : PhysicalTape.Sim PhysicalTape.value FlatProtocol.readScalar
+Compact.Portable.PhysicalTape.block_exact (n : ℕ) (bound : n ≤ 30) :
+  PhysicalTape.Clean (PhysicalTape.block n) (TapeOod.opening n)
+def Compact.Portable.PhysicalChecks.nonce : PhysicalTape.Program Unit :=
+PhysicalTape.fresh
+  (PhysicalTape.primitive fun t => do
+    let read ← RustRoster.tape_scalar t.reader.tail
+    match read.1 with
+      | none => Aeneas.Std.Result.ok none
+      | some x =>
+        have w := TapeDigest.triple x;
+        if w.2.1 = 0 ∧ w.2.2 = 0 then do
+          let a ← RustRoster.tape_absorb TapeBuffer.portable t.reader.buffer (TapeBufferReader.encode x 4)
+          let raw ← RustRoster.tape_squeeze TapeBuffer.portable a
+          have q : FlatProtocol.Scalar × ℕ := TapeBuffer.mix (rootBytes raw.1)
+          if (q.2 % 131072 == 0) = true then
+              Aeneas.Std.Result.ok
+                (some
+                  ((),
+                    {
+                      reader :=
+                        { tail := read.2, buffer := raw.2, events := FlatProtocol.Event.nonce w.1 :: t.reader.events },
+                      back := t.back, ground := some q.1 }))
+            else Aeneas.Std.Result.ok none
+        else Aeneas.Std.Result.ok none)
+Compact.Portable.PhysicalChecks.nonce_exact : PhysicalTape.Clean PhysicalChecks.nonce FlatProtocol.grind
+Compact.Portable.PhysicalChecks.positions_exact (v : FlatProtocol.Level) :
+  PhysicalTape.Sim (PhysicalChecks.positions v) (FlatProtocol.positions v)
+Compact.Portable.PhysicalChecks.row_law (n : ℕ) : PhysicalChecks.BackLaw (PhysicalChecks.row n) n
+Compact.Portable.PhysicalChecks.sibling_law : PhysicalChecks.BackLaw PhysicalChecks.sibling 32
+Compact.Portable.PhysicalChecks.rows_exact (v : FlatProtocol.Level) (root : FlatSpec.Bytes) (first : Bool)
+  (qs : List ℕ) : PhysicalTape.Sim (PhysicalChecks.openRows v root first qs) (FlatProtocol.openRows v root first qs)
+Compact.Portable.PhysicalRoute.query_clears (v : FlatProtocol.Level) (pos : 0 < v.count) :
+  PhysicalTape.KeepsClean (PhysicalRoute.choose v)
+Compact.Portable.PhysicalRoute.positive_queries (g : FlatProtocol.Shape) (bound : g.mu ≤ 30) (v : FlatProtocol.Level) :
+  v ∈ FlatProtocol.levels g → 0 < v.count
+def Compact.Portable.PhysicalRoute.route : FlatProtocol.Shape → PhysicalTape.Program Unit :=
+fun g => do
+  let root ← PhysicalTape.block g.mu
+  PhysicalRoute.mainBody g
+  PhysicalRoute.phases (FlatProtocol.levels g) root
+Compact.Portable.PhysicalRoute.route_exact (g : FlatProtocol.Shape) (bound : g.mu ≤ 30) :
+  PhysicalTape.Clean (PhysicalRoute.route g) (FlatProtocol.schedule g)
+Compact.Portable.PhysicalKernel.divide_exact (n : ℕ) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (PhysicalKernel.divide n p) fun pair =>
+    RustPilot.bytes pair.1 = List.take n (RustPilot.bytes p) ∧ RustPilot.bytes pair.2 = List.drop n (RustPilot.bytes p)
+Compact.Portable.PhysicalKernel.initialize_exact (g : FlatProtocol.Shape) (seed : Root)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (PhysicalKernel.startup g seed p) fun t =>
+    have chain := FlatProtocol.Hash.hash "FS/init" (FlatProtocol.Hash.domain FlatProtocol.marker ++ rootBytes seed);
+    ∃ s,
+      TapeBuffer.Represents t.reader.buffer s ∧
+        t.ground = none ∧ PhysicalTape.view t s = TapeOod.initial g chain (RustPilot.bytes p)
+def Compact.Portable.PhysicalKernel.replay : ℕ →
+  Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option (List FlatProtocol.Event)) :=
+fun k seed p =>
+  if 1 ≤ k ∧ k ≤ 1024 then do
+    let start ← PhysicalKernel.startup (FlatProtocol.shape k) seed p
+    let out ← PhysicalTape.execute (PhysicalRoute.route (FlatProtocol.shape k)) start
+    Aeneas.Std.Result.ok (PhysicalKernel.finish out)
+  else Aeneas.Std.Result.ok none
+Compact.Portable.PhysicalKernel.replay_exact (k : ℕ) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (PhysicalKernel.replay k seed p) fun out => out = readFrom k (rootBytes seed) (RustPilot.bytes p)
+def Compact.Portable.PhysicalKernel.kernel : RustRoster.Kernel Unit (List FlatProtocol.Event) :=
+{ read := fun n seed p => PhysicalKernel.replay (↑n) seed p, equations := leanKernel.equations }
+Compact.Portable.PhysicalKernel.kernel_eq : PhysicalKernel.kernel = leanKernel
+Compact.Portable.PhysicalKernel.kernel_laws : Laws PhysicalKernel.kernel fun x => Eq
+Compact.Portable.PhysicalKernel.kernel_agreement (c : FlatContract.Config) (r : FlatContract.Request) :
+  run PhysicalKernel.kernel c r = reference c r
+Compact.Portable.PhysicalKernel.kernel_refines :
+  FlatContract.Refines FlatProtocol.candidate FlatContract.slice64 (run PhysicalKernel.kernel)
+'Compact.Portable.PhysicalChecks.nonce_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PhysicalRoute.route_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PhysicalKernel.replay_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PhysicalKernel.kernel_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PhysicalKernel.kernel_refines' depends on axioms: [propext, Classical.choice, Quot.sound]

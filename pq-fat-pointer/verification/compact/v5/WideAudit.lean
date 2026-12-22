@@ -316,3 +316,39 @@ open Compact Compact.Portable
 #print axioms TapeBufferReader.exact_read
 #print axioms TapeBufferReader.scheduled
 #print axioms TapeBufferReader.begin_exact
+
+#eval "Complete physical transcript with translated portable XOF and a Lean schedule"
+#print PhysicalTape.State
+#print PhysicalTape.view
+#print PhysicalTape.Related
+#print PhysicalTape.Sim
+#print PhysicalTape.Clean
+#print PhysicalTape.sample
+#print PhysicalTape.block
+#check PhysicalTape.sample_exact
+#check PhysicalTape.value_exact
+#check PhysicalTape.block_exact
+#print PhysicalChecks.nonce
+#check PhysicalChecks.nonce_exact
+#check PhysicalChecks.positions_exact
+#check PhysicalChecks.row_law
+#check PhysicalChecks.sibling_law
+#check PhysicalChecks.rows_exact
+#check PhysicalRoute.query_clears
+#check PhysicalRoute.positive_queries
+#print PhysicalRoute.route
+#check PhysicalRoute.route_exact
+#check PhysicalKernel.divide_exact
+#check PhysicalKernel.initialize_exact
+#print PhysicalKernel.replay
+#check PhysicalKernel.replay_exact
+#print PhysicalKernel.kernel
+#check PhysicalKernel.kernel_eq
+#check PhysicalKernel.kernel_laws
+#check PhysicalKernel.kernel_agreement
+#check PhysicalKernel.kernel_refines
+#print axioms PhysicalChecks.nonce_exact
+#print axioms PhysicalRoute.route_exact
+#print axioms PhysicalKernel.replay_exact
+#print axioms PhysicalKernel.kernel_agreement
+#print axioms PhysicalKernel.kernel_refines

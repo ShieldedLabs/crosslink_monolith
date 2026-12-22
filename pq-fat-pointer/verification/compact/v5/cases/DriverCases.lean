@@ -1,10 +1,11 @@
-import TapeSchedule
+import PhysicalKernel
 
 open Compact FlatSpec FlatContract FlatProtocol
 
 def answer (method : String) : Verifier :=
   if method = "mixed" then Portable.run Portable.leanKernel
   else if method = "scheduled" then Portable.run Portable.TapeSchedule.kernel
+  else if method = "physical" then Portable.run Portable.PhysicalKernel.kernel
   else reference
 
 /-- Export the exact inputs to the Rust test harness. The test transport
@@ -18,9 +19,13 @@ def emit (dir : System.FilePath) (labelText : String) (c : Config) (st p : Bytes
     (ByteArray.mk ((header ++ c.parameters ++ st).toArray ++ p.toArray))
 
 def check (method labelText : String) (c : Config) (st p : Bytes) (expected : Bool) : IO Unit := do
-  if method = "compare" then
+  if method = "compare" || method = "record" then
     emit "requests" labelText c st p
-  for path in (if method = "compare" then ["lean", "mixed", "scheduled"] else [method]) do
+  let paths := match method with
+    | "compare" => ["lean", "mixed", "scheduled", "physical"]
+    | "record" => ["lean"]
+    | _ => [method]
+  for path in paths do
     let result := (answer path) c ⟨st, p⟩
     unless result = Outcome.answer expected do
       throw (IO.userError s!"{path} {labelText} did not return {expected}")
@@ -31,11 +36,12 @@ def changeAt (b : Bytes) (n : Nat) := b.set n ((b[n]?.getD 0) ^^^ 1)
 
 def main (args : List String) : IO Unit := do
   let [method, stem, kind] := args | throw (IO.userError "expected method stem kind")
-  unless ["mixed", "scheduled", "lean", "compare"].contains method && ["full", "gates", "valid"].contains kind do
+  unless ["mixed", "scheduled", "physical", "lean", "compare", "record"].contains method &&
+      ["full", "gates", "valid", "changed-hint", "changed-root", "changed-opening"].contains kind do
     throw (IO.userError "bad case selection")
   let st := (← IO.FS.readBinFile (stem ++ ".public")).data.toList
   let p := (← IO.FS.readBinFile (stem ++ ".v5")).data.toList
-  if kind != "valid" then
+  if kind == "full" || kind == "gates" then
     -- A compact, structurally admissible payload with a partial transcript.
     -- Keep it short for direct evaluation of the list-based Rust model.
     let data := (p.drop 12).take 136
@@ -58,8 +64,11 @@ def main (args : List String) : IO Unit := do
     check method "commitment-last" cfg (changeAt st 237) frame false
     check method "bitmap" cfg (changeAt st 78) frame false
     check method "oversize" cfg st (List.replicate (cap+1) 0) false
-    if kind == "full" then
-      check method "changed-hint" cfg st (changeAt p 68) false
-      check method "changed-root" cfg st (changeAt p 148) false
-      check method "changed-opening" cfg st (changeAt p (p.length-1)) false
-  if kind != "gates" then check method "valid" cfg st p true
+  if kind == "full" || kind == "changed-hint" then
+    check method "changed-hint" cfg st (changeAt p 68) false
+  if kind == "full" || kind == "changed-root" then
+    check method "changed-root" cfg st (changeAt p 148) false
+  if kind == "full" || kind == "changed-opening" then
+    check method "changed-opening" cfg st (changeAt p (p.length-1)) false
+  if kind == "full" || kind == "valid" then
+    check method "valid" cfg st p true

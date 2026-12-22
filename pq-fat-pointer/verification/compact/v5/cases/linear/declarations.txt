@@ -1,0 +1,26 @@
+LinearSlice checked 12 declarations
+RustRoster checked 360 declarations
+def Compact.LinearSlice.pack.{u} : {α : Type u} → List α → (n : ℕ) × Aeneas.Data.ListN.ListN α n :=
+fun {α} xs =>
+  List.foldr (fun x p => ⟨p.fst + 1, Aeneas.Data.ListN.ListN.cons x p.snd⟩) ⟨0, Aeneas.Data.ListN.ListN.nil⟩ xs
+Compact.LinearSlice.pack_exact.{u} {α : Type u} (xs : List α) :
+  pack xs = ⟨xs.length, Aeneas.Data.ListN.ListN.fromList xs⟩
+def Compact.LinearSlice.rebuild.{u} : {α : Type u} →
+  (xs : List α) → xs.length ≤ Aeneas.Std.Usize.max → Aeneas.Std.Slice α :=
+fun {α} xs h =>
+  let p := pack xs;
+  { leng := p.fst, list := p.snd, bound := ⋯ }
+Compact.LinearSlice.rebuild_exact.{u} {α : Type u} (xs : List α) (h : xs.length ≤ Aeneas.Std.Usize.max) :
+  rebuild xs h = Aeneas.Std.Slice.from xs h
+def Compact.LinearSlice.splitAt.{u} : {α : Type u} →
+  Aeneas.Std.Slice α → Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.Slice α × Aeneas.Std.Slice α) :=
+fun {α} s n =>
+  if h : ↑n ≤ s.length then
+    let x := (List.splitAt ↑n ↑s).1;
+    let y := (List.splitAt ↑n ↑s).2;
+    Aeneas.Std.Result.ok (rebuild x ⋯, rebuild y ⋯)
+  else Aeneas.Std.Result.fail Aeneas.Std.Error.panic
+Compact.LinearSlice.split_exact.{u} : @Aeneas.Std.core.slice.Slice.split_at = @splitAt
+'Compact.LinearSlice.pack_exact' does not depend on any axioms
+'Compact.LinearSlice.rebuild_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.LinearSlice.split_exact' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -1,3 +1,71 @@
+Complete physical transcript · 22 December 2026 UTC
+Base 121e82fdca7980152678327228fd3d73813dfbe6 plus this checkpoint.
+
+The complete modeled reader uses the translated tape and buffer operations
+through the last opening, including every nonce, sampled position and
+repeated read. For any input the driver using this reader and Lean algebra
+returns the independent Lean decision. The native host schedule, hash
+callback, algebra and the parent circuit have separate proof obligations.
+
+A new official Lean 4.35.0 workspace re-extracted RustRoster and rebuilt
+89 modules, checking 6,150 declarations with the axiom allowlist. The
+stock transcript matched normalized Leap output. leanchecker --fresh
+replayed WideAudit without any Leap object or package overlay.
+
+All 864 transport cases, 21 opening observations and ten compact tests
+passed. Each of the four Lean paths and a separate native Rust process
+matched 42 decisions, accepting the valid single-signer proof and rejecting
+the other 41. The independent path emitted exactly the same 42 requests
+as the preceding release. This is functional evidence on pinned cases.
+
+Aeneas constructs a length-indexed list by repeatedly counting the tail.
+The original physical interpreter was still rebuilding long prefixes
+for the valid and changed-opening inputs when we ran all 42 physical
+tests with a separate, proved-equivalent linear constructor. Those two
+unaccelerated diagnostics were excluded from the 42 decisions above.
+The independent, mixed and scheduled decisions used the unmodified stock
+build. No proof bytes, expectations or extracted source bytes changed.
+
+The stock kernel separately checked the unconditional split equality
+for all slices and indices. The diagnostic build changed all ten calls
+to the immutable split, its declaration and the import initializer in
+the compiler output. LinearAudit with --fresh checked the extraction
+and twelve diagnostic declarations, matching the normalized Leap audit.
+The 864 entries also reproduced the original transport bytes. An
+auxiliary native compilation of the Lean driver reproduced all requests
+and decisions. Compiler and hardware correctness remain assumptions.
+
+SHA-256
+54d4035a270b53af80eaa84382db8953f282995fb868b10ad8151d27d1f14502  verification/compact/v5/PhysicalChecks.lean
+1af2170abbc4c142651e3aaabce21ee315448e4e31c72424e315f4689f07d7cc  verification/compact/v5/PhysicalKernel.lean
+8edf5461d8194faef191ac09fc44cb07d7f15712d77f179b9b2e9f1a4f639003  verification/compact/v5/PhysicalRoute.lean
+58fad0e3d907263ee8c4c8b0121deeed66e39a3b53e1ceae7b67086ef9c70168  verification/compact/v5/PhysicalTape.lean
+546d6556b66e22801c73b5eb090f1b9ce9ef0e300d247ef1f2cba22f4533eaa4  verification/compact/v5/cases/DriverCases.lean
+e21f4c6315ed585e85d882c908b99bca795666c38ac29cd54d53288ec66b3529  verification/compact/v5/cases/linear/LinearAudit.lean
+ff4c66f53c8fa27dccea27bf88fe6a14b12220ca0e51302b331c4916d997fcb4  verification/compact/v5/cases/linear/LinearSlice.lean
+b4dce8bc597ecdac99df218423e1d2937b8032c58959c3e0796076763e0e0673  verification/compact/v5/cases/linear/check.sh
+c554c941713ec79735fa1b54b51a082dc2f4f94266c091bb714f07ebc90a5c16  verification/compact/v5/cases/linear/declarations.txt
+2bf4f3169b5d39c406d6aee40dfa79adcfaf085e0851e08485f37c0cb87852c2  verification/compact/v5/cases/linear/prepare.py
+ecf7ad1f2317d14051658feec6b23c5f564905506b96d84b2c3c0228a424ce07  verification/compact/v5/check.sh
+9f5a43b64a173b6b7c51c1a013cbe15fbc12353da7d18a101e1a1ae53b2308fb  check/audit.log
+befdb54572564cf226778958cc6ce0feaaa6599ed3afc831acf670e9b02ae498  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+369d4bdaf5175f41c6e9fe9e05789b3ad0e96f23d9b49b817e00fd36c66b9a36  check/extraction/evidence.json
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/lean.bin
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  ood.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  native/ood.bin
+c554c941713ec79735fa1b54b51a082dc2f4f94266c091bb714f07ebc90a5c16  linear/audit.log
+fabafce6f6486f0855c0a6cd11b65b93c146825a863d119e3d672a8b169fe7d1  linear/replay.log
+b2cae5356bfb06a46e666f29899add432b1f74cd09578dad2db631186a205734  linear/RustRoster.lean
+fead94c5380855ce34b93fdd76f645d0a1550f7dd0fad167198530b1c1dc83c3  linear/RustRoster.c
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  linear/tape.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  record.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  scheduled.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  physical.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  native.tsv
+
 Physical transcript buffer · 22 December 2026 UTC
 Base 0afba047fa7ccb08e0e1986ad463e3f98241e322 plus this checkpoint.
 
