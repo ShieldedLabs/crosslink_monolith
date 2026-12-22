@@ -31,6 +31,8 @@ def check_names(audit: Path, output: str) -> None:
     # A bare '#check failure' resolves to Alternative.failure. Require the
     # full name, and find the declaration in the intended section in order.
     remaining = output
+    prefixes = (("Compact.Staging.", "Compact.Tensor.", "Compact.Packed.") if audit.name == "FullAudit.lean"
+                else ("RecursiveV3.", "FlatSpec."))
     section = ""
     for kind, arg in re.findall(r"^#(eval|print|check) (.+)$", audit.read_text(), re.M):
         if kind == "eval":
@@ -39,9 +41,9 @@ def check_names(audit: Path, output: str) -> None:
             section = arg
             continue
         name = arg.removeprefix("axioms ")
-        require(name.startswith(("RecursiveV3.", "FlatSpec.")), f"Unqualified name {name}")
+        require(name.startswith(prefixes), f"Unqualified name {name}")
         if name != arg:
-            header = "^'" + re.escape(name) + "' depends on axioms:"
+            header = "^'" + re.escape(name) + "' (?:depends on axioms:|does not depend on any axioms)"
         elif kind == "check":
             header = "^" + re.escape(name) + r"(?=\s)"
         else:
@@ -73,7 +75,19 @@ def check_index() -> None:
         local = {file.stem for file in folder.glob("*.lean")
                  if file.name not in {filename, "RecCases.lean"}}
         require(local <= modules, f"No declaration count for {local - modules}")
-    print("14 review links and the names in both audits match the checked declarations")
+    full = HERE / "full"
+    audit = (full / "declarations.txt").read_text()
+    check_names(full / "FullAudit.lean", audit)
+    modules = set(re.findall(r"^([A-Za-z0-9]+) checked [1-9]\d* declarations$",
+                             audit, re.M))
+    needed = {f.stem for f in full.glob("Full*.lean") if f.stem != "FullAudit"} | {"Wiring"}
+    require(needed == modules, "Full-parent audit modules do not match the source list")
+    review = (full / "REVIEW.md").read_text()
+    links = re.findall(r"^\| \[(REC-\d+)\]\(declarations.txt#L(\d+)\)", review, re.M)
+    headers = [(m[1], str(i)) for i, line in enumerate(audit.splitlines(), 1)
+               if (m := re.match(r'^"(REC-\d+)  ', line))]
+    require(links == headers and headers, "Full-parent review links miss the checked declarations")
+    print("14 recursive review links, full-parent evidence links and all three declaration lists checked")
 
 
 def inputs() -> set[str]:
@@ -88,7 +102,7 @@ def inputs() -> set[str]:
     }
     # Include all local Lean imports, even if only an intermediate definition
     # changed. External dependencies are pinned by the Lake manifests.
-    work = list(HERE.glob("Rec*.lean"))
+    work = list(HERE.glob("Rec*.lean")) + list((HERE / "full").glob("Full*.lean"))
     while work:
         source = work.pop()
         for name in re.findall(r"^(?:public |meta |private )*import ([A-Za-z0-9_.]+)",

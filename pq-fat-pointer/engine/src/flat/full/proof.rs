@@ -1174,6 +1174,40 @@ mod layout_tests {
             predicted.shape.committed_len(),
             actual.shape.committed_len()
         );
+        // These concrete addresses are reduced by FullStaging.lean.
+        for (layout, stride, top_end) in [
+            (&predicted, 32768usize, 44040192usize),
+            (&actual, 30720usize, 43946168usize),
+        ] {
+            assert_eq!(layout.top, 33554432);
+            assert_eq!(layout.start, 8388608);
+            assert_eq!(layout.top + layout.start + layout.size.words, top_end);
+            assert_eq!(layout.groups() << layout.block_log(), stride);
+            assert_eq!(layout.shape.committed_len(), 51380224);
+            let bands = layout.bands.each_ref().map(|group| {
+                group
+                    .iter()
+                    .map(|b| (b.first, b.width, b.offset))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                bands,
+                [
+                    vec![
+                        (0, 16384, 0),
+                        (16384, 2048, 44040192),
+                        (18432, 1024, 48234496),
+                        (19456, 128, 50331648)
+                    ],
+                    vec![
+                        (0, 16384, 16777216),
+                        (16384, 2048, 46137344),
+                        (18432, 1024, 49283072),
+                        (19456, 128, 50462720)
+                    ],
+                ]
+            );
+        }
         Ok(())
     }
 

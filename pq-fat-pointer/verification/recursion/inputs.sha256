@@ -54,7 +54,7 @@ f43c4dd81f9e7bdae5fb1e3871e8be93d6d21df0953d167eb2287f507a674b1a  engine/src/fla
 06fd93b5c32a265ccf6a837c9c1d140b1f3fe0d5b85c1315c4d3c18a807f63bb  engine/src/flat/full/hash.rs
 f7fb2465767c492320fcb991c79d03082e076731c143cdd711833d5e307a3d55  engine/src/flat/full/merkle.rs
 16da7c832d0c122e9c9ccb5e34f104bd84845bda56a5d5461344ce541150e53a  engine/src/flat/full/mod.rs
-b9a3477d41cba5e6e28db9002d0e4b3a626da93184a461facab746edb1ea49c4  engine/src/flat/full/proof.rs
+17738ccb5416a78d4c193ff9922ccac95da46912401b2196b95514335bb78ddf  engine/src/flat/full/proof.rs
 48d6e5c9a8bb8bdbaf9623fe4b7581ed52d2a890e82b46009e8854e9a7a5ca03  engine/src/flat/full/roster.rs
 942cf8f446f895a6a42aebe546ee39acf2210ff45e5d070f1c4bcab4293e1f63  engine/src/flat/full/rows.rs
 4408022dae017f364c593aa358f5b0cef5ef445bef038751928bcc1a14d0317b  engine/src/flat/full/rows/diagonal.rs

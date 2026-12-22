@@ -1,0 +1,32 @@
+Full v5 parent implementation models · 22 December 2026
+
+The production code is the tree at 544b9c1efebe4609f23b862124b12cf5b35d7b70.
+A Rust test now compares the estimated and realized shapes and band offsets.
+The exact test and model sources are identified by ../inputs.sha256 and
+../source.sha256. See REVIEW.md for hypotheses and open correspondence.
+
+Leap 4.35-0.10 provided the development build. The independent build used
+Lean 4.35.0, x86_64-unknown-linux-gnu, eb6cafb7290e8bd5f2937522d8d804f58f02bafc.
+It started with a new output directory, pinned Lake dependencies, no local
+oleans, no Leap directories in LEAN_PATH and no Leap artifact reuse.
+The normalized development audit and stock audit were identical.
+The stock declaration listing has 343 lines and SHA-256
+c860a2765e81f27cb48aa46ae3680c74b1083d5e464bf6257d8ad03013b74631.
+
+The stock kernel replayed the entire import closure using
+leanchecker --fresh -v FullAudit. The four local modules also passed
+individual replay. The audit checked the dependencies of 879 theorems,
+definitions and opaque declarations, including generated helpers.
+The only allowed axioms were propext, Classical.choice and Quot.sound.
+
+  Wiring                168    reused arithmetic model
+  FullStaging           299    two layouts, placement, padding and fallback
+  FullTensor            257    point weights and accumulation
+  FullPacked            155    CPU gather and drain, Merkle input bytes
+
+The x86_64 Rust runs passed 46 full-parent tests with fixtures, seven
+PCS comparisons and one mixed field-product comparison. These include
+the two full 1,024-signer child proofs. The tests and model proofs leave
+the actual Rust memory operations, transform equivalence, accelerated
+execution, end-to-end correspondence and security open. No human
+declaration review is signed off.

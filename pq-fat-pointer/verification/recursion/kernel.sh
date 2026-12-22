@@ -5,8 +5,8 @@ set -euo pipefail
 here=$(realpath "$(dirname "$0")")
 root=$(realpath "$here/../..")
 if [[ $# -lt 1 || $# -gt 3 || $1 != /* || $1 == *:* ||
-      ${2:-stock} != @(stock|leap) || ${3:-model} != @(model|host) ]]; then
-  echo "usage: bash kernel.sh NEW_ABSOLUTE_DIRECTORY [stock|leap] [model|host]" >&2
+      ${2:-stock} != @(stock|leap) || ${3:-model} != @(model|host|full) ]]; then
+  echo "usage: bash kernel.sh NEW_ABSOLUTE_DIRECTORY [stock|leap] [model|host|full]" >&2
   exit 2
 fi
 mode=${2:-stock}
@@ -22,6 +22,12 @@ if [[ $kind == model ]]; then
   audit=RecAudit
   sources=("$deps"/*.lean)
   for name in "${modules[@]}" "$audit"; do sources+=("$here/$name.lean"); done
+elif [[ $kind == full ]]; then
+  deps=$root/formal
+  modules=(FullStaging FullTensor FullPacked)
+  targets=(FullStaging FullTensor FullPacked)
+  audit=FullAudit
+  sources=("$deps/Wiring.lean" "$here/full"/{FullStaging,FullTensor,FullPacked,FullAudit}.lean)
 else
   deps=$root/verification/rust/proofs
   modules=(RecLayout Geometry HostProof)
@@ -40,7 +46,7 @@ mkdir -p "$work/formal/.lake"
 cd "$work/formal"
 cp "${sources[@]}" "$deps"/{lean-toolchain,lake-manifest.json} .
 ln -sT "$deps/.lake/packages" .lake/packages
-if [[ $kind == model ]]; then
+if [[ $kind != host ]]; then
   cp "$deps/lakefile.toml" .
 else
   sed -n '1p;/^\[\[require\]\]/,/^subDir =/p' "$deps/lakefile.toml" > lakefile.toml
@@ -66,4 +72,12 @@ done
 "$bin/lean" -t0 -o "$work/audit/$audit.olean" "$audit.lean" | tee "$work/audit.log"
 "$bin/leanchecker" --fresh -v "$audit" 2>&1 | tee "$work/replay.log"
 grep -Fxq "replaying $audit with --fresh" "$work/replay.log"
+if [[ $kind == full ]]; then
+  # --fresh checks FullAudit and its entire import closure, and only
+  # prints the root. Also check each of the four local modules by name.
+  "$bin/leanchecker" -v Wiring FullStaging FullTensor FullPacked 2>&1 | tee "$work/modules.log"
+  for module in Wiring FullStaging FullTensor FullPacked; do
+    grep -Fxq "replaying $module" "$work/modules.log"
+  done
+fi
 for file in "${sources[@]}"; do cmp "$file" "${file##*/}"; done

@@ -34,6 +34,8 @@ done
 test "$failed" = 0
 cmp host/declarations.txt "$work/host/audit.log"
 cmp declarations.txt "$work/model/audit.log"
+bash kernel.sh "$work/full" stock full > "$work/full.log" 2>&1 || { tail -30 "$work/full.log" >&2; exit 1; }
+cmp full/declarations.txt "$work/full/audit.log"
 bash compare.sh "$work/model" "$work/rust/cases" "$work/checked"
 python3 -B evidence.py
-echo "Recursive model, arithmetic projection, fresh kernel replays and agreement checks passed."
+echo "Recursive model, full parent arithmetic and layout, fresh kernel replays and agreement checks passed."
