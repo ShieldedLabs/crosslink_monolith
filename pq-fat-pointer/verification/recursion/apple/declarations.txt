@@ -1,0 +1,116 @@
+RecGuard checked 41 declarations
+"REC-13  The shape premises as a public guard"
+def RecursiveV3.Packed.Reads : {K : Type} →
+  [inst : Field K] → RecursiveV3.Model K → ℕ → List FlatSpec.Statement → Prop :=
+fun {K} [Field K] m rate ss =>
+  ∀ s ∈ ss,
+    ∀ (pre : FlatSpec.Bytes) (vs : List K) (jobs : List (RecursiveV3.Obligation K)),
+      RecursiveV3.defer (m.replay rate s pre) vs = some jobs →
+        List.length pre = RecursiveV3.Packed.childBytes (↑s.seats) (RecursiveV3.Schedule.count s)
+def RecursiveV3.Follows : {K : Type} →
+  [inst : Field K] → RecursiveV3.Model K → ℕ → ℕ → List FlatSpec.Statement → Prop :=
+fun {K} [Field K] m rate mu ss =>
+  ∀ s ∈ ss,
+    ∀ (pre : FlatSpec.Bytes) (vs : List K) (jobs : List (RecursiveV3.Obligation K)),
+      RecursiveV3.defer (m.replay rate s pre) vs = some jobs → RecursiveV3.Capacity.Scheduled rate mu jobs
+def RecursiveV3.Guard.Fits : {K : Type} → ℕ → ℕ → ℕ → RecursiveV3.Circuit.Query K → Prop :=
+fun {K} rate mu level q =>
+  q.Shape ∧
+    q.depth = RecursiveV3.Schedule.depth rate mu level ∧
+      (q.kind = if level = 0 then RecursiveV3.Circuit.Kind.initial else RecursiveV3.Circuit.Kind.subsequent) ∧
+        (RecursiveV3.Schedule.counts rate mu)[level]? = some q.positions.length
+def RecursiveV3.Guard.shaped : {K : Type} → ℕ → ℕ → ℕ → RecursiveV3.Walk K → RecursiveV3.Walk K :=
+fun {K} rate mu x x_1 =>
+  RecursiveV3.Walk.brecOn (motive := fun x => ℕ → RecursiveV3.Walk K) x_1 (RecursiveV3.Guard.shaped._f rate mu) x
+RecursiveV3.Guard.survives {K : Type} [Field K] {rate mu : ℕ} (w : RecursiveV3.Walk K) (i : ℕ) (vs : List K)
+  (jobs : List (RecursiveV3.Obligation K))
+  (h : RecursiveV3.defer (RecursiveV3.Guard.shaped rate mu i w) vs = some jobs) :
+  RecursiveV3.defer w vs = some jobs ∧
+    i + jobs.length = RecursiveV3.Schedule.slots mu + 1 ∧
+      ∀ (k : ℕ) (lt : k < jobs.length),
+        RecursiveV3.Guard.Fits rate mu (i + k) (RecursiveV3.Capacity.query (jobs.get ⟨k, lt⟩))
+RecursiveV3.Guard.kept {K : Type} [Field K] {rate mu : ℕ} (w : RecursiveV3.Walk K) (i : ℕ) (vs : List K)
+  (jobs : List (RecursiveV3.Obligation K)) (h : RecursiveV3.defer w vs = some jobs)
+  (len : i + jobs.length = RecursiveV3.Schedule.slots mu + 1)
+  (fits :
+    ∀ (k : ℕ) (lt : k < jobs.length),
+      RecursiveV3.Guard.Fits rate mu (i + k) (RecursiveV3.Capacity.query (jobs.get ⟨k, lt⟩))) :
+  RecursiveV3.defer (RecursiveV3.Guard.shaped rate mu i w) vs = some jobs
+RecursiveV3.Guard.scheduled_iff {K : Type} {rate mu : ℕ}
+  (table : (RecursiveV3.Schedule.counts rate mu).length = RecursiveV3.Schedule.slots mu + 1)
+  (jobs : List (RecursiveV3.Obligation K)) :
+  RecursiveV3.Capacity.Scheduled rate mu jobs ↔
+    jobs.length = RecursiveV3.Schedule.slots mu + 1 ∧
+      ∀ (k : ℕ) (lt : k < jobs.length), RecursiveV3.Guard.Fits rate mu k (RecursiveV3.Capacity.query (jobs.get ⟨k, lt⟩))
+def RecursiveV3.Guard.replay : {K : Type} →
+  [inst : Field K] → RecursiveV3.Model K → ℕ → FlatSpec.Statement → FlatSpec.Bytes → RecursiveV3.Walk K :=
+fun {K} [Field K] m rate s pre =>
+  if List.length pre = RecursiveV3.Packed.childBytes (↑s.seats) (RecursiveV3.Schedule.count s) then
+    RecursiveV3.Guard.shaped rate (RecursiveV3.Schedule.dimension s).mu 0 (m.replay rate s pre)
+  else RecursiveV3.Walk.reject
+def RecursiveV3.Guard.model : {K : Type} → [inst : Field K] → RecursiveV3.Model K → RecursiveV3.Model K :=
+fun {K} [Field K] m =>
+  { basis := m.basis, scalar := m.scalar, replay := RecursiveV3.Guard.replay m, verifyBody := m.verifyBody,
+    proveBody := m.proveBody }
+RecursiveV3.Guard.no_new {K : Type} [Field K] (m : RecursiveV3.Model K) {rate : ℕ} {s : FlatSpec.Statement}
+  {pre : FlatSpec.Bytes} {vs : List K} {jobs : List (RecursiveV3.Obligation K)}
+  (h : RecursiveV3.defer ((RecursiveV3.Guard.model m).replay rate s pre) vs = some jobs) :
+  RecursiveV3.defer (m.replay rate s pre) vs = some jobs
+RecursiveV3.Guard.reads {K : Type} [Field K] (m : RecursiveV3.Model K) (rate : ℕ) (ss : List FlatSpec.Statement) :
+  RecursiveV3.Packed.Reads (RecursiveV3.Guard.model m) rate ss
+RecursiveV3.Guard.follows {K : Type} [Field K] (m : RecursiveV3.Model K) {rate mu : ℕ} {ss : List FlatSpec.Statement}
+  (profile : RecursiveV3.Schedule.plan rate ss = some mu) : RecursiveV3.Follows (RecursiveV3.Guard.model m) rate mu ss
+RecursiveV3.Guard.premises_iff {K : Type} [Field K] (m : RecursiveV3.Model K) {rate mu : ℕ}
+  {ss : List FlatSpec.Statement} (profile : RecursiveV3.Schedule.plan rate ss = some mu) :
+  RecursiveV3.Packed.Reads m rate ss ∧ RecursiveV3.Follows m rate mu ss ↔
+    ∀ s ∈ ss,
+      ∀ (pre : FlatSpec.Bytes) (vs : List K) (jobs : List (RecursiveV3.Obligation K)),
+        RecursiveV3.defer (m.replay rate s pre) vs = some jobs →
+          RecursiveV3.defer ((RecursiveV3.Guard.model m).replay rate s pre) vs = some jobs
+RecursiveV3.Guard.reduce_of_guarded {K : Type} [Field K] (m : RecursiveV3.Model K) {rate : ℕ}
+  {ss : List FlatSpec.Statement} {ps : List RecursiveV3.Part} {jobs : List (RecursiveV3.Obligation K)}
+  (h : RecursiveV3.Reduce (RecursiveV3.Guard.model m) rate ss ps jobs) : RecursiveV3.Reduce m rate ss ps jobs
+RecursiveV3.Guard.reduce_guarded {K : Type} [Field K] (m : RecursiveV3.Model K) {rate mu : ℕ}
+  {ss : List FlatSpec.Statement} {ps : List RecursiveV3.Part} {jobs : List (RecursiveV3.Obligation K)}
+  (profile : RecursiveV3.Schedule.plan rate ss = some mu) (read : RecursiveV3.Packed.Reads m rate ss)
+  (dims : RecursiveV3.Follows m rate mu ss) (h : RecursiveV3.Reduce m rate ss ps jobs) :
+  RecursiveV3.Reduce (RecursiveV3.Guard.model m) rate ss ps jobs
+RecursiveV3.Guard.accepted_of_guarded {K : Type} [Field K] (m : RecursiveV3.Model K) {rate : ℕ}
+  {ss : List FlatSpec.Statement} {wire : FlatSpec.Bytes}
+  (h : RecursiveV3.Accepted (RecursiveV3.Guard.model m) rate ss wire) : RecursiveV3.Accepted m rate ss wire
+RecursiveV3.Guard.accepted_iff {K : Type} [Field K] (m : RecursiveV3.Model K) {rate mu : ℕ}
+  {ss : List FlatSpec.Statement} {wire : FlatSpec.Bytes} (profile : RecursiveV3.Schedule.plan rate ss = some mu)
+  (read : RecursiveV3.Packed.Reads m rate ss) (dims : RecursiveV3.Follows m rate mu ss) :
+  RecursiveV3.Accepted m rate ss wire ↔ RecursiveV3.Accepted (RecursiveV3.Guard.model m) rate ss wire
+RecursiveV3.Guard.from_openings {K : Type} [Field K] (m : RecursiveV3.Model K) {rate : ℕ} {ss : List FlatSpec.Statement}
+  {e : RecursiveV3.Envelope} {wire : FlatSpec.Bytes} {dim : ℕ} {jobs : List (RecursiveV3.Obligation K)}
+  {ws : List RecursiveV3.Circuit.Witness} (flat : ℕ → FlatSpec.Statement → FlatSpec.Bytes → Prop)
+  (profile : RecursiveV3.Schedule.plan rate ss = some dim)
+  (bridge : RecursiveV3.Packed.NativeBridge (RecursiveV3.Guard.model m) rate flat ss)
+  (frame : RecursiveV3.Schedule.parse rate ss wire = some e)
+  (red : RecursiveV3.Reduce (RecursiveV3.Guard.model m) rate ss e.parts jobs)
+  (ok : List.Forall₂ (RecursiveV3.Enforce (RecursiveV3.Guard.model m).basis) jobs ws) :
+  ∃ fs,
+    RecursiveV3.Relay.rebuild e.parts jobs ws = some fs ∧
+      RecursiveV3.Relay.Matched (RecursiveV3.Guard.model m) rate flat ss wire fs
+RecursiveV3.Guard.assemble {K : Type} [Field K] (m : RecursiveV3.Model K) {rate : ℕ} {ss : List FlatSpec.Statement}
+  {ps : List RecursiveV3.Part} {mu : ℕ} (profile : RecursiveV3.Schedule.plan rate ss = some mu)
+  (ready : RecursiveV3.Ready (RecursiveV3.Schedule.slots mu) (RecursiveV3.sizes ss) ps)
+  (children : List.Forall₂ (RecursiveV3.Own (RecursiveV3.Guard.model m) rate) ss ps)
+  (build :
+    ∀ (jobs : List (RecursiveV3.Obligation K)) (ws : List RecursiveV3.Circuit.Witness),
+      RecursiveV3.Reduce (RecursiveV3.Guard.model m) rate ss ps jobs →
+        List.Forall₂ (RecursiveV3.Enforce (RecursiveV3.Guard.model m).basis) jobs ws →
+          1 ≤ RecursiveV3.Capacity.active jobs ∧ RecursiveV3.Capacity.active jobs ≤ 2 ^ 18 →
+            ∃ body,
+              (RecursiveV3.Guard.model m).proveBody (RecursiveV3.writeInput rate ss ps jobs) ws = some body ∧
+                List.length body ≤ RecursiveV3.cap ∧
+                  (RecursiveV3.Guard.model m).verifyBody (RecursiveV3.writeInput rate ss ps jobs) body) :
+  ∃ wire,
+    RecursiveV3.Generated (RecursiveV3.Guard.model m) rate ss ps wire ∧
+      RecursiveV3.Accepted (RecursiveV3.Guard.model m) rate ss wire
+"REC-14  Kernel dependencies"
+'RecursiveV3.Guard.premises_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Guard.accepted_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Guard.from_openings' depends on axioms: [propext, Classical.choice, Quot.sound]
+'RecursiveV3.Guard.assemble' depends on axioms: [propext, Classical.choice, Quot.sound]

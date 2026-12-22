@@ -1,0 +1,27 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=ntt
+host=as-written
+steps=64
+invariant=I6
+choices=0,0,0,0,0,1
+# alloc witness stack at 0x20000
+# alloc codeword at 0x30000
+# register codeword
+# alloc level digests at 0x40000
+# allocation of level digests fails
+# alloc parent scratch at 0x50000
+# alloc eval table at 0x60000
+# commit 0: blit block 0
+# command 0 completes
+# VIOLATION I6: encoder chain leaves binds level digests, whose allocation failed unchecked
+# commit 1: chain leaves
+# VIOLATION I6: encoder chain leaves binds level digests, whose allocation failed unchecked
+# commit 2: chain leaves
+# command 1 completes
+# command 2 completes
+# VIOLATION I6: Tree::levels reads the contents of level digests, whose allocation failed unchecked
+# release codeword
+# free codeword
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Gpu
