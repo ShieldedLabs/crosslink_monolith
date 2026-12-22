@@ -135,8 +135,6 @@ pub fn block_check_body(
     header_height: Height,
 ) -> Result<CheapBlockChecks, BlockVerifyError> {
     let hash = block.hash();
-    check::fat_pointer_fits_active_roster(block, network, &hash).map_err(VerifyBlockError::from)?;
-
     // First: the certificate follows the header, and bounding its signatures needs nothing else.
     check::fat_pointer_fits_active_roster(block, network, &hash).map_err(VerifyBlockError::from)?;
 

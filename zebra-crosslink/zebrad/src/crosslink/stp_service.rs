@@ -484,6 +484,14 @@ impl PeerQueues {
         apply()
     }
 
+    /// Whether the peer is still connected. A command that signs checks this before its key
+    /// signs, off the worker, as well as after through [PeerQueues::while_connected], so a call
+    /// popped after disconnect makes no key sign. A disconnect while the key signs is caught
+    /// only after it.
+    fn connected(&self) -> bool {
+        !self.inbox.lock().expect("unpoisoned").closed
+    }
+
     fn push(&self, request: ToNode) {
         self.inbox.lock().expect("unpoisoned").push(request);
         self.wake.notify_one();
@@ -817,6 +825,9 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
                 }
                 let msg = bft::finalizer_reward_conversion_msg(&key.chain_id, identity, &bft::BondKey(bond_key), amount_zats);
                 let hot_keys = key.keys.hot_keys.clone();
+                if !queues.connected() {
+                    return ControlResult::Failed("peer disconnected".into());
+                }
                 match tokio::task::spawn_blocking(move || hot_keys.sign(published.key_version, bft::FINALIZER_REWARD_CONVERSION_CONTEXT, &msg)).await {
                     Ok(Ok(signature)) => queues.while_connected(|| ControlResult::FinalizerRewardConversionSignature {
                         finalizer: identity,
@@ -865,6 +876,9 @@ async fn control(shared: &Shared, queues: &PeerQueues, cmd: ControlCmd) -> Contr
                     return ControlResult::Failed("the cold sign request does not parse".to_owned());
                 };
                 let keys = key.keys.clone();
+                if !queues.connected() {
+                    return ControlResult::Failed("peer disconnected".into());
+                }
                 match tokio::task::spawn_blocking(move || keys.sign_own_cold_request(&request)).await {
                     Ok(Ok(response)) => queues.while_connected(|| ControlResult::ColdSignResponse(response.to_bytes())),
                     Ok(Err(error)) => ControlResult::Failed(error),

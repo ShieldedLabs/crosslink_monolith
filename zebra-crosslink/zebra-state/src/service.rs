@@ -622,8 +622,8 @@ impl ReadStateService {
     ///
     /// Mirrors `block_from_any_chain`, but avoids deserializing the whole block, for a caller
     /// that needs only the header of a block that may be on a side chain rather than the best
-    /// chain. The header has the fat pointer's `bft_info` but not its signatures, which are the
-    /// block's certificate.
+    /// chain. The header holds none of the fat pointer, which the block carries after it and
+    /// binds through the header's block commitments.
     pub fn any_chain_block_header(
         &self,
         hash_or_height: crate::HashOrHeight,
