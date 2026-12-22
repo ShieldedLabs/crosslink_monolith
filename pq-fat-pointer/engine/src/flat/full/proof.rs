@@ -101,7 +101,6 @@ struct Layout {
     shape: StackShape,
     start: usize,
     top: usize,
-    mu: usize,
     bands: [Vec<Band>; 2],
 }
 
@@ -120,7 +119,7 @@ impl Layout {
             size.calls > 0 && size.calls <= 1 << 21 && size.words <= 1 << 28,
             "unsupported circuit size"
         );
-        let start = 1usize << stack_shape(size.calls).mu;
+        let start = (1usize << stack_shape(size.calls).mu).max(size.words.next_power_of_two());
         let span = (start + size.words).next_power_of_two();
         let mut bands = size.groups.map(|g| {
             let mut out = Vec::new();
@@ -181,127 +180,158 @@ impl Layout {
             shape: StackShape { mu, n_lanes },
             start,
             top,
-            mu: span.ilog2() as usize,
             bands,
         })
     }
 
     fn accumulate(&self, offsets: &[usize], point: &[F], upper: [F; 4], delta: [F; 4]) -> Accum {
-        let mut weights = vec![F::ZERO; self.start + self.size.words];
+        let start = (64 * self.size.calls)
+            .max(self.size.words)
+            .next_power_of_two();
+        assert!(start <= self.start);
+        let mut weights = vec![F::ZERO; 2 * start];
         for (&index, w) in offsets.iter().zip(eq_table_serial(point)) {
             for j in 0..4 {
-                weights[self.start + index + j] += w * delta[j];
+                weights[start + index + j] += w * delta[j];
             }
         }
         Accum {
-            start: self.start,
+            start,
             weights,
             target: upper.into_iter().zip(delta).map(|(x, w)| x * w).sum(),
         }
     }
 }
 
-fn dot_claim(
-    ps: &mut ProverState,
-    q: &[F64],
-    mu: usize,
+// The linear engine touches only the first 64 words per compression row
+// and the arithmetic tail. Keep two lanes under one sumcheck. The ring
+// opening still authenticates the three full BLAKE3 strips.
+struct Lane<'a> {
     offset: usize,
-    mut a: Accum,
-) -> Result<pcs::StackClaim> {
-    // Fold high bits first, including the virtual zero suffix. The initial
-    // iteration reads base words directly. Following iterations use the
-    // extension-valued half table.
-    let mut width = 1usize << (mu - 1);
-    let mut values = vec![F::ZERO; width];
-    let mut point = Vec::with_capacity(mu);
-    let mut target = a.target;
-    while width != 0 {
-        let first = point.is_empty();
-        let (lo, hi) = a.weights.split_at_mut(width);
-        let (s, c) = (0..width)
+    base: &'a [F64],
+    weights: &'a mut [F],
+    values: Vec<F>,
+}
+
+impl Lane<'_> {
+    fn round(&self, width: usize, first: bool) -> (Acc, Acc) {
+        let (lo, hi) = self.weights.split_at(width);
+        (0..width)
             .into_par_iter()
             .with_min_len(4096)
             .map(|i| {
                 let x = lo[i];
-                let y = hi.get(i).copied().unwrap_or_default();
+                let y = hi[i];
                 if first {
-                    let v = q[i];
-                    let u = q.get(width + i).copied().unwrap_or_default();
+                    let v = self.base.get(i).copied().unwrap_or_default();
+                    let u = self.base.get(i + width).copied().unwrap_or_default();
                     (x.mul_base_unreduced(v), (x + y).mul_base_unreduced(v + u))
                 } else {
-                    let v = values[i];
-                    let u = values[width + i];
+                    let v = self.values[i];
+                    let u = self.values[i + width];
                     (x.mul_unreduced(v), (x + y).mul_unreduced(v + u))
                 }
             })
-            .reduce(|| (Acc::ZERO, Acc::ZERO), |(a, b), (c, d)| (a ^ c, b ^ d));
-        let (s, c) = (s.reduce(), c.reduce());
-        ps.add_scalars(&[s, c]);
-        let t = ps.sample();
-        target = s + t * (target + c + t * c);
-        point.push(t);
-        let (left, right) = values.split_at_mut(width);
+            .reduce(|| (Acc::ZERO, Acc::ZERO), |(a, b), (c, d)| (a ^ c, b ^ d))
+    }
+
+    fn fold(&mut self, width: usize, first: bool, t: F) {
+        let (lo, hi) = self.weights.split_at_mut(width);
+        let (left, right) = self.values.split_at_mut(width);
         lo.par_iter_mut()
             .zip_eq(left)
             .enumerate()
             .with_min_len(4096)
             .for_each(|(i, (w, v))| {
-                *w += t * (*w + hi.get(i).copied().unwrap_or_default());
+                *w += t * (*w + hi[i]);
                 if first {
-                    let x = q[i];
-                    let y = q.get(width + i).copied().unwrap_or_default();
+                    let x = self.base.get(i).copied().unwrap_or_default();
+                    let y = self.base.get(i + width).copied().unwrap_or_default();
                     *v = F::new(x.0, 0, 0) + t.mul_base(x + y);
                 } else {
                     *v += t * (*v + right[i]);
                 }
             });
-        a.weights.truncate(width);
-        values.truncate(width);
+    }
+}
+
+fn dot_claim(
+    ps: &mut ProverState,
+    q: &[F64],
+    ctx: &Layout,
+    mut a: Accum,
+) -> Result<[pcs::StackClaim; 2]> {
+    let n = a.start;
+    let (head, tail) = a.weights.split_at_mut(n);
+    let mut width = n / 2;
+    let mut lanes = [head, tail].map(|weights| Lane {
+        offset: ctx.top,
+        base: &q[ctx.top..],
+        weights,
+        values: vec![F::ZERO; width],
+    });
+    lanes[1].offset += ctx.start;
+    lanes[1].base = &q[lanes[1].offset..];
+    let mut point = Vec::with_capacity(n.ilog2() as usize);
+    let mut target = a.target;
+    while width != 0 {
+        let first = point.is_empty();
+        let [left, right] = &mut lanes;
+        let ((s1, c1), (s2, c2)) =
+            rayon::join(|| left.round(width, first), || right.round(width, first));
+        let (s, c) = ((s1 ^ s2).reduce(), (c1 ^ c2).reduce());
+        ps.add_scalars(&[s, c]);
+        let t = ps.sample();
+        target = s + t * (target + c + t * c);
+        point.push(t);
+        rayon::join(
+            || left.fold(width, first, t),
+            || right.fold(width, first, t),
+        );
         width /= 2;
     }
     ensure!(
-        target == values[0] * a.weights[0],
+        target == lanes.iter().map(|l| l.values[0] * l.weights[0]).sum::<F>(),
         "inconsistent arithmetic witness"
     );
-    ps.add_scalar(values[0]);
     point.reverse();
-    Ok(pcs::StackClaim::Point {
-        offset,
-        low_point: point,
-        value: values[0],
-    })
+    ps.add_scalars(&[lanes[0].values[0], lanes[1].values[0]]);
+    Ok(lanes.map(|lane| pcs::StackClaim::Point {
+        offset: lane.offset,
+        low_point: point.clone(),
+        value: lane.values[0],
+    }))
 }
 
-fn read_claim(
-    t: &mut Transcript<'_>,
-    mu: usize,
-    offset: usize,
-    a: Accum,
-) -> Result<pcs::StackClaim> {
-    let (mut point, claim) = gkr::read_layer(t, mu, a.target)?;
+fn read_claim(t: &mut Transcript<'_>, ctx: &Layout, a: Accum) -> Result<[pcs::StackClaim; 2]> {
+    let log = a.start.ilog2() as usize;
+    let (mut point, claim) = gkr::read_layer(t, log, a.target)?;
     point.reverse();
-    let value = t.next_scalar()?;
-    let (lo, hi) = point.split_at(mu / 2);
+    let values = [t.next_scalar()?, t.next_scalar()?].map(from_scalar);
+    let (lo, hi) = point.split_at(log / 2);
     let low = eq_table_serial(lo);
     let high = eq_table_serial(hi);
-    let eval: F = a
-        .weights
-        .par_chunks(low.len())
-        .zip(&high)
-        .map(|(slice, &w)| {
-            let dot = slice
-                .iter()
-                .zip(&low)
-                .fold(Acc::ZERO, |s, (&x, &y)| s ^ x.mul_unreduced(y));
-            w * dot.reduce()
-        })
-        .sum();
-    ensure!(eval * from_scalar(value) == claim, "invalid linear opening");
-    Ok(pcs::StackClaim::Point {
-        offset,
-        low_point: point,
-        value: from_scalar(value),
-    })
+    let mut sum = F::ZERO;
+    for (weights, v) in a.weights.chunks_exact(a.start).zip(values) {
+        let eval: F = weights
+            .par_chunks(low.len())
+            .zip_eq(&high)
+            .map(|(slice, &w)| {
+                let dot = slice
+                    .iter()
+                    .zip(&low)
+                    .fold(Acc::ZERO, |s, (&x, &y)| s ^ x.mul_unreduced(y));
+                w * dot.reduce()
+            })
+            .sum();
+        sum += eval * v;
+    }
+    ensure!(sum == claim, "invalid linear opening");
+    Ok(std::array::from_fn(|i| pcs::StackClaim::Point {
+        offset: ctx.top + i * ctx.start,
+        low_point: point.clone(),
+        value: values[i],
+    }))
 }
 
 pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8>> {
@@ -413,7 +443,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     }
     mark("arithmetic");
     let mut points = claims.points;
-    points.push(dot_claim(&mut ps, &q[ctx.top..], ctx.mu, ctx.top, a)?);
+    points.extend(dot_claim(&mut ps, &q, &ctx, a)?);
     if low_memory() > 0 {
         allocator::release();
     }
@@ -454,7 +484,7 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
     p.synthesize(&b, &mut Session::Read(&mut t, &mut a, &mut claims))?;
     ensure!(b.finish()?.size == size, "different verifier layout");
     let mut points = claims.points;
-    points.push(read_claim(&mut t, ctx.mu, ctx.top, a)?);
+    points.extend(read_claim(&mut t, &ctx, a)?);
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let mix = t.sample();
     let target = batch_claims(
@@ -462,7 +492,7 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
         target,
         points.iter().map(|p| to_scalar(&p.value())).chain([ood]),
     );
-    let prefix = ctx.start.ilog2() as usize;
+    let prefix = stack_shape(size.calls).mu;
     let basis = move |x: &[verifier::E]| {
         let place = |offset: usize, n: usize| {
             x[n..]
@@ -519,8 +549,8 @@ mod layout_tests {
                 }
                 let ctx = Layout::new(size)?;
                 let bound = ctx.shape.committed_len();
-                assert_eq!(ctx.top % (1 << ctx.mu), 0);
-                assert!(ctx.top + (1 << ctx.mu) <= 1 << ctx.shape.mu);
+                assert_eq!(ctx.top % (ctx.start * 2), 0);
+                assert!(ctx.top + (ctx.start * 2) <= 1 << ctx.shape.mu);
                 let mut intervals = vec![(ctx.top, ctx.top + ctx.start + size.words)];
                 for (i, bands) in ctx.bands.iter().enumerate() {
                     let g = size.groups[i];
@@ -533,7 +563,7 @@ mod layout_tests {
                         assert_eq!(column % band.width, 0);
                         column += band.width;
                         intervals.push((band.offset, band.offset + len));
-                        if band.offset > ctx.top && band.offset < ctx.top + (1 << ctx.mu) {
+                        if band.offset > ctx.top && band.offset < ctx.top + (ctx.start * 2) {
                             reused = true;
                         }
                     }
