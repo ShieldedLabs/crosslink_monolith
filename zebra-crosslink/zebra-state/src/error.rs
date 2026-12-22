@@ -481,9 +481,9 @@ pub enum ValidateContextError {
         in_force: u64,
     },
 
-    #[error("hot-key certificate for {identity} is refused: no active bond targets that identity")]
+    #[error("hot-key certificate for {identity} is refused: no active bond targets that identity and its reward bank is empty")]
     #[non_exhaustive]
-    UnbondedHotKeyCertificate {
+    UnstakedHotKeyCertificate {
         identity: zcash_primitives::bft::PubKeyID,
     },
 

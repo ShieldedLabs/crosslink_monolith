@@ -135,23 +135,24 @@ pub fn check_hot_key_version(identity: PubKeyID, key_version: u64, in_force: Opt
     }
 }
 
-/// Refuses a certificate for `identity` unless an active bond targets it (`bonded`) where the
-/// certificate's block extends the chain: an identity with no stake has nothing a hot key could
-/// seat. Blocks and templates apply this through [`validate_delegation_bonds`] and
-/// [`invalid_staking_actions`], after the block's earlier actions, and the mempool against the
-/// chain the next block extends ([`has_active_bond`]).
-pub fn check_hot_key_bonded(identity: PubKeyID, bonded: bool) -> Result<(), ValidateContextError> {
-    if bonded {
+/// Refuses a certificate for `identity` unless it has stake (`staked`) where the certificate's
+/// block extends the chain: an active bond targets it or its reward bank is non-empty. An
+/// identity with no stake has nothing a hot key could seat. Blocks and templates apply this
+/// through [`validate_delegation_bonds`] and [`invalid_staking_actions`], after the block's
+/// earlier actions, and the mempool against the chain the next block extends ([`has_stake`]).
+pub fn check_hot_key_staked(identity: PubKeyID, staked: bool) -> Result<(), ValidateContextError> {
+    if staked {
         Ok(())
     } else {
-        Err(ValidateContextError::UnbondedHotKeyCertificate { identity })
+        Err(ValidateContextError::UnstakedHotKeyCertificate { identity })
     }
 }
 
-/// Whether an active bond targets `identity` on `chain`, which carries every bond the finalized
-/// state holds as well as its own.
-pub fn has_active_bond(identity: &PubKeyID, chain: &Chain) -> bool {
-    InBlockBonds::default().has_active_bond(identity, chain)
+/// Whether `identity` has stake on `chain`, which carries every bond and bank the finalized state
+/// holds as well as its own: an active bond targets it or its bank is non-empty, as for
+/// `Chain::staked_identities`.
+pub fn has_stake(identity: &PubKeyID, chain: &Chain, finalized_state: &ZebraDb) -> bool {
+    InBlockBonds::default().has_stake(identity, chain, finalized_state)
 }
 
 /// Refuses a reward conversion of `amount_zats` from `finalizer`'s bank into the bond `bond_key`
@@ -192,6 +193,24 @@ impl InBlockBonds {
         self.hot_keys.get(identity).cloned().or_else(|| published_hot_key(identity, Some(non_finalized_chain), finalized_state))
     }
 
+    /// `finalizer`'s bank, after this block's earlier conversions.
+    fn bank(&self, finalizer: &PubKeyID, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> u64 {
+        // The chain's banks are seeded from the finalized state, so the chain alone is
+        // authoritative for a fork; only a chain that is being created fresh could lack the key,
+        // and then the db has it.
+        self.banks.get(finalizer).copied().unwrap_or_else(|| {
+            non_finalized_chain.finalizer_rewards.get(finalizer).copied().unwrap_or_else(|| finalized_state.finalizer_reward(finalizer))
+        })
+    }
+
+    /// Whether `identity` has stake after this block's earlier actions: an active bond targets it
+    /// or its bank is non-empty, as for `Chain::staked_identities`. A conversion that empties
+    /// the bank makes a bond targeting the identity, which a later retarget or unbond in the
+    /// block may take away.
+    fn has_stake(&self, identity: &PubKeyID, non_finalized_chain: &Chain, finalized_state: &ZebraDb) -> bool {
+        self.has_active_bond(identity, non_finalized_chain) || self.bank(identity, non_finalized_chain, finalized_state) != 0
+    }
+
     /// Whether an active bond targets `identity`, after this block's earlier actions: one it
     /// created, or one of `non_finalized_chain`'s that it left active, each at its target after
     /// the block's retargets. The chain carries every bond the finalized state holds.
@@ -220,8 +239,8 @@ impl InBlockBonds {
     }
 
     /// A hot-key certificate's version must be above the one in force for its identity, after
-    /// this block's earlier certificates ([`check_hot_key_version`]), and an active bond must
-    /// target its identity, after this block's earlier actions ([`check_hot_key_bonded`]). The
+    /// this block's earlier certificates ([`check_hot_key_version`]), and its identity must have
+    /// stake, after this block's earlier actions ([`check_hot_key_staked`]). The
     /// certificate's own rules (chain, cold key, cold signature) need no state and are checked
     /// with the transaction.
     fn apply_hot_key_certificate(
@@ -233,7 +252,7 @@ impl InBlockBonds {
         let identity = PubKeyID(certificate.identity());
         let in_force = self.published_hot_key(&identity, non_finalized_chain, finalized_state).map(|published| published.key_version);
         check_hot_key_version(identity, certificate.key_version, in_force)?;
-        check_hot_key_bonded(identity, self.has_active_bond(&identity, non_finalized_chain))?;
+        check_hot_key_staked(identity, self.has_stake(&identity, non_finalized_chain, finalized_state))?;
         self.hot_keys.insert(identity, certificate.published());
         Ok(())
     }
@@ -478,25 +497,16 @@ impl InBlockBonds {
                     )));
                 }
                 let finalizer = staking_action.target_finalizer(&chain_id);
-                let bank = self.banks.entry(finalizer).or_insert_with(|| {
-                    // The chain's banks are seeded from the finalized state, so the
-                    // chain alone is authoritative for a fork; only a chain that is
-                    // being created fresh could lack the key, and then the db has it.
-                    non_finalized_chain
-                        .finalizer_rewards
-                        .get(&finalizer)
-                        .copied()
-                        .unwrap_or_else(|| finalized_state.finalizer_reward(&finalizer))
-                });
-                if *bank < amount_zats {
+                let bank = self.bank(&finalizer, non_finalized_chain, finalized_state);
+                if bank < amount_zats {
                     return Err(ValidateContextError::InvalidDelegationBond(format!(
                         "finalizer {} reward bank {} cannot cover conversion of {}: {:?}",
-                        finalizer, *bank, amount_zats, bond_key
+                        finalizer, bank, amount_zats, bond_key
                     )));
                 }
                 let amount = zebra_chain::amount::Amount::try_from(amount_zats)
                     .map_err(|e| ValidateContextError::InvalidDelegationBond(format!("invalid bond amount: {:?}", e)))?;
-                *bank -= amount_zats;
+                self.banks.insert(finalizer, bank - amount_zats);
                 let bond = DelegationBond::new(
                     amount,
                     finalizer,
@@ -1218,10 +1228,11 @@ mod tests {
         assert_eq!(chain.chain_value_pools.finalizer_rewards_amount(), Amount::<zebra_chain::amount::NonNegative>::try_from(2000u64).unwrap());
     }
 
-    /// A certificate is taken only while an active bond targets its identity: not with no bond,
-    /// one targeting another identity or one unbonding.
+    /// A certificate is taken only while its identity has stake: an active bond targeting it, or a
+    /// non-empty bank. Not with no bond, one targeting another identity or one unbonding, while
+    /// its bank is empty or absent.
     #[test]
-    fn a_hot_key_certificate_needs_an_active_bond_targeting_its_identity() {
+    fn a_hot_key_certificate_needs_stake_in_its_identity() {
         use zcash_primitives::bft::{
             hot_key::HotKeyCertificate,
             identity::{cold_key_hash, identity_of},
@@ -1241,7 +1252,7 @@ mod tests {
         let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
         let finalized_state = finalized_state();
         let height = Height(CREATED + 1);
-        let chain_with_bond = |target: PubKeyID, status: BondStatus| {
+        let chain_with_bond_and_bank = |target: PubKeyID, status: BondStatus, bank: Option<u64>| {
             Chain::new(
                 &Network::Mainnet,
                 Height(CREATED),
@@ -1249,29 +1260,40 @@ mod tests {
                 Default::default(),
                 ValueBalance::zero(),
                 [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), target, loc(CREATED)), status)],
-                std::iter::empty(),
+                bank.map(|bank| (identity, bank)),
                 std::iter::empty(),
             )
         };
+        let chain_with_bond = |target: PubKeyID, status: BondStatus| chain_with_bond_and_bank(target, status, None);
         let refusal = |chain: &Chain| InBlockBonds::default().apply(&publish, tx_hash(0), height, chain, &finalized_state.db).err();
+        let staked = |chain: &Chain| has_stake(&identity, chain, &finalized_state.db);
 
         let unbonded = chain_with_bond(PubKeyID([7; 32]), BondStatus::Active);
-        assert!(!has_active_bond(&identity, &unbonded));
+        assert!(!staked(&unbonded));
         assert!(
-            matches!(refusal(&unbonded), Some(ValidateContextError::UnbondedHotKeyCertificate { identity: refused }) if refused == identity),
+            matches!(refusal(&unbonded), Some(ValidateContextError::UnstakedHotKeyCertificate { identity: refused }) if refused == identity),
             "a bond targeting another identity: {:?}", refusal(&unbonded),
         );
         assert!(refusal(&chain_with(BondStatus::Active)).is_some(), "no bond targeting it");
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &unbonded, &finalized_state.db), vec![0]);
 
         let unbonding = chain_with_bond(identity, BondStatus::Unbonding { unbonded_at: loc(CREATED) });
-        assert!(!has_active_bond(&identity, &unbonding));
+        assert!(!staked(&unbonding));
         assert!(refusal(&unbonding).is_some(), "a bond that is unbonding");
 
+        let empty_bank = chain_with_bond_and_bank(PubKeyID([7; 32]), BondStatus::Active, Some(0));
+        assert!(!staked(&empty_bank));
+        assert!(refusal(&empty_bank).is_some(), "an empty bank");
+
         let bonded = chain_with_bond(identity, BondStatus::Active);
-        assert!(has_active_bond(&identity, &bonded));
+        assert!(staked(&bonded));
         assert_eq!(refusal(&bonded).map(|err| err.to_string()), None, "an active bond");
         assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &bonded, &finalized_state.db), Vec::<usize>::new());
+
+        let banked = chain_with_bond_and_bank(identity, BondStatus::Unbonding { unbonded_at: loc(CREATED) }, Some(1));
+        assert!(staked(&banked));
+        assert_eq!(refusal(&banked).map(|err| err.to_string()), None, "a non-empty bank and no active bond");
+        assert_eq!(invalid_in_order(std::slice::from_ref(&publish), height, &banked, &finalized_state.db), Vec::<usize>::new());
     }
 
     /// A chain holds no hot key for an identity it has not staked; a certificate for one is held to
@@ -1384,15 +1406,18 @@ mod tests {
         assert_eq!(invalid(&chain, &[publish, convert(&hot(2))]), Vec::<usize>::new(), "published earlier in the block");
     }
 
-    /// Within one block, a certificate sees the bonds the actions before it leave active, and
-    /// none after it: refused before the bond that targets its identity, taken after it, and
-    /// refused after a retarget or unbond takes the only one away.
+    /// Within one block, a certificate sees the stake the actions before it leave, and none after
+    /// it: refused before the bond that targets its identity, taken after it, and refused after a
+    /// retarget or unbond takes the only one away. A non-empty bank is stake too: taken with the
+    /// bank alone, and refused once a conversion earlier in the block empties the bank into a bond
+    /// that a retarget then takes away.
     #[test]
-    fn a_hot_key_certificate_sees_the_bonds_of_earlier_actions_in_its_block() {
+    fn a_hot_key_certificate_sees_the_stake_of_earlier_actions_in_its_block() {
         use zcash_primitives::bft::{
-            hot_key::HotKeyCertificate,
+            hot_key::{HotKeyCertificate, PublishedHotKey},
             identity::{cold_key_hash, grind_intent_secret, intent_commitment},
             scheme::{ColdSecretKey, Scheme, SecretKey},
+            sign_finalizer_reward_conversion,
         };
         use zcash_primitives::transaction::StakingAction;
 
@@ -1445,5 +1470,44 @@ mod tests {
         assert_eq!(invalid(&bonded, &[retarget(address, other), publish.clone()]), vec![1], "retargeted away, then the certificate");
         let unbond = StakingAction::BeginDelegationUnbonding { unique_pubkey: KEY, signature: BondSignature::NIL, spends: None };
         assert_eq!(invalid(&bonded, &[unbond, publish]), vec![1], "unbonded, then the certificate");
+
+        // The identity's bank alone: no bond targets it. It has published hot key version 0,
+        // which authorizes conversions, so the certificate is of version 1.
+        const CONVERTED_KEY: BondKey = BondKey([0x73; 32]);
+        const BANK: u64 = 100;
+        let hot_secret = |version| SecretKey::derive(Scheme::MlDsa44Ed25519, &[0x72; 32], version).unwrap();
+        let certificate = HotKeyCertificate::sign(chain_id, 1, hot_secret(1).public_key(), &cold, intent_commitment(&intent_secret), &salt).unwrap();
+        let publish = StakingAction::PublishHotKey(std::sync::Arc::new(certificate));
+        let mut banked = Chain::new(
+            &network,
+            Height(CREATED),
+            NoteCommitmentTrees::default(),
+            Default::default(),
+            ValueBalance::zero(),
+            [(KEY, DelegationBond::new(Amount::try_from(1000u64).unwrap(), other_id, loc(CREATED)), BondStatus::Active)],
+            [(identity, BANK)],
+            std::iter::empty(),
+        );
+        banked.hot_keys.insert(identity, PublishedHotKey { key_version: 0, hot_key: hot_secret(0).public_key() });
+        let convert = |amount_zats: u64| StakingAction::ConvertFinalizerRewardToDelegationBond {
+            unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, bond_salt: BondSalt([0; 32]), this_finalizer: identity,
+            amount_zats,
+            finalizer_signature: sign_finalizer_reward_conversion(&hot_secret(0), &chain_id, identity, &CONVERTED_KEY, amount_zats).unwrap(),
+        };
+        let retarget_converted = StakingAction::RetargetDelegationBond {
+            unique_pubkey: CONVERTED_KEY, signature: BondSignature::NIL, from_finalizer: address, to_finalizer: other, spends: None,
+        };
+        assert_eq!(invalid(&banked, &[publish.clone()]), Vec::<usize>::new(), "a non-empty bank, then the certificate");
+        assert_eq!(invalid(&banked, &[convert(BANK), publish.clone()]), Vec::<usize>::new(), "the bank converted to a bond, then the certificate");
+        assert_eq!(
+            invalid(&banked, &[convert(BANK / 10), retarget_converted.clone(), publish.clone()]),
+            Vec::<usize>::new(),
+            "part of the bank converted and retargeted away, then the certificate",
+        );
+        assert_eq!(
+            invalid(&banked, &[convert(BANK), retarget_converted, publish]),
+            vec![2],
+            "the whole bank converted and retargeted away, then the certificate",
+        );
     }
 }

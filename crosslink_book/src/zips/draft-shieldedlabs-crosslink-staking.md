@@ -581,8 +581,9 @@ Rules, in addition to G1, G2, G8 and G9:
 - **PK2.** Its key version is greater than that of the hot key in force for its identity in
   $\Sigma$, if there is one.
 - **PK3.** There is no staking day condition.
-- **PK4.** Some $k$ has $\mathsf{bond}(k).\mathsf{state} = \mathsf{Active}$ and
-  $\mathsf{bond}(k).\mathsf{target}$ equal to its identity in $\Sigma$.
+- **PK4.** Its identity $f$ is a finalizer in $\Sigma$: some $k$ has
+  $\mathsf{bond}(k).\mathsf{state} = \mathsf{Active}$ and $\mathsf{bond}(k).\mathsf{target} = f$,
+  or $\ell(f) > 0$.
 
 Effects: the certificate's hot key and key version are in force for its identity from this block
 on. The voting roster of a BFT height whose snapshot is this block or a descendant of it names that

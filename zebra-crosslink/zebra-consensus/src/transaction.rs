@@ -675,21 +675,21 @@ where
             return Ok(());
         };
         // A certificate names no bond; its version must be above the one in force at the tip, and
-        // an active bond must target its identity, by the rules its block will be held to.
+        // its identity must have stake, by bond or by bank, by the rules its block will be held to.
         // Otherwise anyone could replay an identity's mined certificate into the mempool, where it
         // would hold the identity's slot.
         if let Some(certificate) = staking_action.hot_key_certificate() {
             let identity = zcash_primitives::bft::PubKeyID(certificate.identity());
             let in_force = Self::published_hot_key(identity, state.clone()).await?.map(|published| published.key_version);
             zs::check::check_hot_key_version(identity, certificate.key_version, in_force).map_err(TransactionError::from)?;
-            let zs::Response::IdentityBonded(bonded) = state
-                .oneshot(zs::Request::IdentityBondedForBlock { identity, height })
+            let zs::Response::IdentityStaked(staked) = state
+                .oneshot(zs::Request::IdentityStakedForBlock { identity, height })
                 .await
                 .map_err(TransactionError::from)?
             else {
-                unreachable!("IdentityBondedForBlock request always responds with IdentityBonded")
+                unreachable!("IdentityStakedForBlock request always responds with IdentityStaked")
             };
-            return zs::check::check_hot_key_bonded(identity, bonded).map_err(TransactionError::from);
+            return zs::check::check_hot_key_staked(identity, staked).map_err(TransactionError::from);
         }
         // A reward conversion is the finalizer releasing its own bank value, so the hot key it
         // last published must have authorized exactly this (bond key, amount) on this chain.

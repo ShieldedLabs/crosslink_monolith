@@ -1099,11 +1099,12 @@ pub enum Request {
     /// Returns [`Response::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
 
-    /// Whether an active bond targets an identity as a block at `height` on the best chain would
-    /// see it: a certificate for it must have one (`check::check_hot_key_bonded`).
+    /// Whether an identity has stake (an active bond targets it or its reward bank is non-empty)
+    /// as a block at `height` on the best chain would see it: a certificate for it must have some
+    /// (`check::check_hot_key_staked`).
     ///
-    /// Returns [`Response::IdentityBonded`].
-    IdentityBondedForBlock {
+    /// Returns [`Response::IdentityStaked`].
+    IdentityStakedForBlock {
         /// The identity.
         identity: PubKeyID,
         /// The height of the block.
@@ -1142,7 +1143,7 @@ impl Request {
             Request::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             Request::FinalizerRewardBalances => "finalizer_reward_balances",
             Request::PublishedHotKey(_) => "published_hot_key",
-            Request::IdentityBondedForBlock { .. } => "identity_bonded_for_block",
+            Request::IdentityStakedForBlock { .. } => "identity_staked_for_block",
         }
     }
 
@@ -1683,11 +1684,12 @@ pub enum ReadRequest {
     /// Returns [`ReadResponse::PublishedHotKey`].
     PublishedHotKey(PubKeyID),
 
-    /// Whether an active bond targets an identity as a block at `height` on the best chain would
-    /// see it: a certificate for it must have one (`check::check_hot_key_bonded`).
+    /// Whether an identity has stake (an active bond targets it or its reward bank is non-empty)
+    /// as a block at `height` on the best chain would see it: a certificate for it must have some
+    /// (`check::check_hot_key_staked`).
     ///
-    /// Returns [`ReadResponse::IdentityBonded`].
-    IdentityBondedForBlock {
+    /// Returns [`ReadResponse::IdentityStaked`].
+    IdentityStakedForBlock {
         /// The identity.
         identity: PubKeyID,
         /// The height of the block.
@@ -1813,7 +1815,7 @@ impl ReadRequest {
             ReadRequest::FinalizerRewardBalance(_) => "finalizer_reward_balance",
             ReadRequest::FinalizerRewardBalances => "finalizer_reward_balances",
             ReadRequest::PublishedHotKey(_) => "published_hot_key",
-            ReadRequest::IdentityBondedForBlock { .. } => "identity_bonded_for_block",
+            ReadRequest::IdentityStakedForBlock { .. } => "identity_staked_for_block",
             ReadRequest::FinalizerAddresses(_) => "finalizer_addresses",
             ReadRequest::InvalidStakingActions { .. } => "invalid_staking_actions",
             ReadRequest::SidechainForks => "sidechain_forks",
@@ -1887,7 +1889,7 @@ impl TryFrom<Request> for ReadRequest {
             Request::FinalizerRewardBalance(finalizer) => Ok(ReadRequest::FinalizerRewardBalance(finalizer)),
             Request::FinalizerRewardBalances => Ok(ReadRequest::FinalizerRewardBalances),
             Request::PublishedHotKey(identity) => Ok(ReadRequest::PublishedHotKey(identity)),
-            Request::IdentityBondedForBlock { identity, height } => Ok(ReadRequest::IdentityBondedForBlock { identity, height }),
+            Request::IdentityStakedForBlock { identity, height } => Ok(ReadRequest::IdentityStakedForBlock { identity, height }),
         }
     }
 }

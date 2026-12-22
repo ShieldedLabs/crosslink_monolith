@@ -28,8 +28,8 @@ Testnet’. [^protocol-networks]
 The terms "block", "block header", "chain" and "work", and the other proof-of-work terms, are to be
 interpreted as defined in the Zcash protocol specification. [^protocol-blockchain]
 
-The terms "finalizer", "voting roster", "rewards roster", "bond", "staking period" and "staking day"
-are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
+The terms "finalizer", "voting roster", "rewards roster", "bond", "lockbox", "staking period" and
+"staking day" are to be interpreted as defined in Crosslink: Staking [^crosslink-staking].
 
 The terms "slash fork" and "vote namespace" are to be interpreted as defined in Crosslink: Slash
 Forks [^crosslink-slash-forks].
@@ -480,11 +480,11 @@ The certificate names the finalizer's identity by its cold key and intent commit
 authorizes itself. It is published as a staking action in a proof-of-work transaction (the publish
 hot key action [^crosslink-staking-publish-hot-key]), and is valid only if its cold signature is
 valid, it names the network's genesis block, its key version is greater than the version of the
-finalizer's hot key in force, if any, and an active bond is delegated to the finalizer. Versions
-may skip. The genesis block hash is signed so that a certificate made on one network is not valid
-on another, and the signature covers every field so that an old signed hot key cannot be attached
-to a new key version. A finalizer with no certificate
-has no hot key in force.
+finalizer's hot key in force, if any, and the finalizer is the target of an active bond or has a
+non-zero lockbox balance. Versions may skip. The genesis block hash is signed so that a certificate
+made on one network is not valid on another, and the signature covers every field so that an old
+signed hot key cannot be attached to a new key version. A finalizer with no certificate has no hot
+key in force.
 
 A key rotation publishes a certificate of a higher key version. The certificate's hot key is in force
 from the block that carries it; the voting roster of a BFT height names, for each member, the hot key

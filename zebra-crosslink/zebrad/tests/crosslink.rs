@@ -7772,8 +7772,8 @@ fn with_fixture_certificates(
 }
 
 /// Loads blocks mined to `key` until one of its coinbase outputs matures, then a block bonding it
-/// to the fixture finalizer named `seed`: an identity publishes a hot key only while an active bond
-/// targets it. The finalizer is not a registered fixture, so no certificate follows the bond.
+/// to the fixture finalizer named `seed`: an identity publishes a hot key only while it has stake.
+/// The finalizer is not a registered fixture, so no certificate follows the bond.
 /// Returns the PoW chain's length after that block.
 fn bond_to_fixture(tf: &mut TF, gen: &mut BlockGen, key: &TestKey, seed: &[u8]) -> usize {
     let input = matured_coinbases(tf, gen, key, 1).pop().expect("one input matured");
@@ -7816,19 +7816,22 @@ enum HotKeyDefect {
     WrongIntentCommitment,
     /// It names another chain's genesis block.
     WrongChain,
-    /// It is a sound certificate for an identity no bond targets.
-    NoBond,
+    /// It is a sound certificate for an identity with no stake: no bond targets it and its bank
+    /// is empty.
+    NoStake,
 }
 
 /// A bond targets an identity, then a PoW block publishes a certificate for its hot key of version
 /// 2, its first (a first certificate may be of any version). A second block publishes another
-/// certificate for the identity, with `defect`, and is refused for it (`NoBond`'s is for another
-/// identity, which no bond targets); the control's second certificate is a sound version 3, and is
-/// accepted.
+/// certificate for the identity, with `defect`, and is refused for it; the control's second
+/// certificate is a sound version 3, and is accepted. For `NoStake` the identity earns commission
+/// into its bank and its bond is then retargeted away, so it has stake by its bank alone and the
+/// control's certificate is taken for that; the refused certificate is for another identity, which
+/// has neither bond nor bank.
 fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: bool) {
     set_test_name(name);
     const SEED: &[u8] = b"hot-key finalizer";
-    const UNBONDED_SEED: &[u8] = b"unbonded hot-key finalizer";
+    const UNSTAKED_SEED: &[u8] = b"unbonded hot-key finalizer";
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let network = regtest_network(&HARNESS_PARAMETERS);
     let chain_id = network.genesis_hash().0;
@@ -7840,7 +7843,26 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
 
     let first = fixture_hot_key_certificate(SEED, chain_id, 2);
     tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), first)]), 0);
-    tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
+    let mut length = bonded + 1;
+    tf.push_instr_expect_pow_chain_length(length, 0);
+
+    if defect == HotKeyDefect::NoStake {
+        // The identity, keyed and bonded, earns commission into its bank for a few blocks; then
+        // its only bond moves to another finalizer, which leaves the bank as its stake.
+        const EARNING_BLOCKS: usize = 3;
+        for _ in 0..EARNING_BLOCKS {
+            tf.push_instr_load_pow(&gen.next_block(&miner_addr), 0);
+        }
+        let retarget = staking_tx_retarget(
+            gen.next_upgrade(),
+            &[b"bond to ", SEED].concat(),
+            zebrad::crosslink::test_format::test_finalizer_address(SEED),
+            zebrad::crosslink::test_format::test_finalizer_address(b"retargeted hot-key finalizer"),
+        );
+        tf.push_instr_load_pow(&gen.next_block_with_txs(&miner_addr, &[retarget]), 0);
+        length += EARNING_BLOCKS + 1;
+        tf.push_instr_expect_pow_chain_length(length, 0);
+    }
 
     let second = if control {
         fixture_hot_key_certificate(SEED, chain_id, 3)
@@ -7858,26 +7880,26 @@ fn hot_key_certificate_scene(name: &'static str, defect: HotKeyDefect, control: 
                 certificate
             }
             HotKeyDefect::WrongChain => fixture_hot_key_certificate(SEED, [0xee; 32], 3),
-            HotKeyDefect::NoBond => fixture_hot_key_certificate(UNBONDED_SEED, chain_id, 3),
+            HotKeyDefect::NoStake => fixture_hot_key_certificate(UNSTAKED_SEED, chain_id, 3),
         }
     };
     let block = gen.next_block_with_txs(&miner_addr, &[hot_key_tx(gen.next_upgrade(), second)]);
     if control {
         tf.push_instr_load_pow(&block, 0);
-        tf.push_instr_expect_pow_chain_length(bonded + 2, 0);
+        tf.push_instr_expect_pow_chain_length(length + 1, 0);
     } else {
         tf.push_instr_load_pow(&block, SHOULD_FAIL);
-        let unbonded = format!("UnbondedHotKeyCertificate {{ identity: {:?} }}", zebrad::crosslink::test_format::test_finalizer_identity(UNBONDED_SEED));
+        let unstaked = format!("UnstakedHotKeyCertificate {{ identity: {:?} }}", zebrad::crosslink::test_format::test_finalizer_identity(UNSTAKED_SEED));
         tf.push_instr_expect_rejection_reason(
             match defect {
                 HotKeyDefect::StaleVersion => "StaleHotKeyCertificate { identity: Pub{64d6}, key_version: 1, in_force: 2 }",
                 HotKeyDefect::BadColdSignature | HotKeyDefect::WrongIntentCommitment => "its cold signature does not verify",
                 HotKeyDefect::WrongChain => "it names another chain",
-                HotKeyDefect::NoBond => &unbonded,
+                HotKeyDefect::NoStake => &unstaked,
             },
             0,
         );
-        tf.push_instr_expect_pow_chain_length(bonded + 1, 0);
+        tf.push_instr_expect_pow_chain_length(length, 0);
     }
     tf.push_instr_expect_node_alive(0);
 
@@ -7980,13 +8002,13 @@ fn crosslink_hot_key_certificate_for_another_chain_is_refused_control() {
 }
 
 #[test]
-fn crosslink_hot_key_certificate_for_an_identity_no_bond_targets_is_refused() {
-    hot_key_certificate_scene(function_name!(), HotKeyDefect::NoBond, false);
+fn crosslink_hot_key_certificate_for_an_identity_without_stake_is_refused() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::NoStake, false);
 }
 
 #[test]
-fn crosslink_hot_key_certificate_for_an_identity_no_bond_targets_is_refused_control() {
-    hot_key_certificate_scene(function_name!(), HotKeyDefect::NoBond, true);
+fn crosslink_hot_key_certificate_for_an_identity_without_stake_is_refused_control() {
+    hot_key_certificate_scene(function_name!(), HotKeyDefect::NoStake, true);
 }
 
 /// A finalizer, which a bond targets, has its node prepare the request for its hot key of version 2

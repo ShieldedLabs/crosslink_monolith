@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Post-quantum finalizer keys change the consensus rules; merge only for a new chain. A hot-key
   certificate is valid only if its hot key is a hybrid Ed25519 and ML-DSA-44 key whose Ed25519
   half decodes and is not of small order; a certificate for any other key is refused. A block may
-  carry a hot-key certificate only while an active bond targets its identity, after the block's
-  earlier staking actions, so a certificate before the bond that targets its identity, or after a
-  retarget or unbond that leaves none, is refused. A roster snapshot keeps the full hot keys of the
+  carry a hot-key certificate only while its identity has stake, after the block's earlier staking
+  actions: an active bond targets it or its finalizer reward bank is non-empty. A certificate
+  before the bond that targets its identity, or after a retarget or unbond that leaves it no bond
+  and an empty bank, is refused. A roster snapshot keeps the full hot keys of the
   first twice the roster size of finalizers with a usable key, in roster order, and the key
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
