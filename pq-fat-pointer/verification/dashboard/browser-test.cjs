@@ -104,6 +104,8 @@ const server = http.createServer((req,res) => {
     assert.equal(Object.keys(rec).length,14);
     await show("#current",".current-status");
     assert.equal(await page.locator(".evidence-levels article").count(),6);
+    assert.match(await page.locator(".status-callout").innerText(),/Full recursion runs on CPU/);
+    assert.equal(await page.locator('.evidence-levels a[href$="/recursion/full/parents.sha256"]').count(),1);
     assert.equal(await page.locator(".current-list:first-of-type article").count(),28);
     assert.equal(await page.locator("#metal-review article").count(),7);
     await page.click("#metal-review summary");

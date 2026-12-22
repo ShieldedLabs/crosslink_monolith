@@ -15,12 +15,13 @@ from .current import current
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "29eff7c940f826283d34421e399e83251c2e80cc"
+DECISION_REV = "93197695c6b1ed05bcb3e48204d4878001e51e96"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
+    "recursion/full/parents.sha256": "170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a",
     "recursion/declarations.txt": "735dffd582fda33ea3b38c59931a4caa866b6b3e40467059a09e304183446dcb",
     "recursion/REVIEW.md": "a935c9f7d932cd6fa7d5e86b15bede6689988b3f297740fa2ddc6f69adc74adb",
     "compact/v5/FULL.md": "022b8ac379cf2c68ac1b4b44cc142f44b3e91594674211d9bea7ed7a5f31ed77",
