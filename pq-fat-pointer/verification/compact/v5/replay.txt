@@ -829,3 +829,11 @@ Current extraction models matched the replayed Lean source files byte for byte.
 f114a48815666b697118644fcb15e35b7ad15f33fb96e6a17190904c5082de89  whir41c-stock/audit.log
 edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir41c-stock/replay.log
 56adf790ba617af113872c5c1e3708641d67c58a57536e4525485d5763ed6572  whir46-native.log
+
+Public verification entry points and checked WHIR handoff
+361 modules and 14,351 declarations checked without Leap.
+replaying WideAudit with --fresh
+The live source projections matched the replayed model byte for byte.
+2421278621955270ba4bb44618132e4f59c8635a89db33d749146e8eb153ea65  whir46b-stock/model.sha256
+6723ca0b76bb928f4933dc526e88672bac4c20c6f0a1d259e5692a201d300e79  whir46b-stock/audit.log
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir46b-stock/replay.log

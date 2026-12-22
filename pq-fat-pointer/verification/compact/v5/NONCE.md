@@ -361,3 +361,57 @@ event list to the ordered WHIR proof sections, including repeated positions,
 physical exhaustion and rejection. [The final row checks](WhirFinal.lean)
 connect the extracted arithmetic to the reference equations. The deferred
 basis and induced-weight evaluations are discharged separately.
+
+## Public v5 entry points
+
+[The entry projection](entry.py) retains both exported Rust functions
+and their exact version 5, profile 1 and `[1, 1, 0, 0]` parameter values.
+It compiles the byte-identical compact crate as the external `rust_roster`
+library, using its `compact` dependency name from Cargo. [The manifest](entry.json)
+pins both sources, the intermediate archive, the imported signatures and
+the generated code. The archive uses a normalized compilation directory.
+
+[The method imports](RustEntry/FunsExternal.lean) pass both fields of the
+native kernel to the separate translation of the complete compact driver.
+The projection copies the original kernel signatures and checks that
+[the equation projection](equations.json) includes both method bodies
+at the same source revision. The entry model uses those translated methods.
+The extra local parameter for the open equation callback is reversible.
+
+[The public entry theorems](NativeEntry.lean) distinguish two guarantees.
+
+* For any equation callback, malformed statement or packet lengths cause
+  rejection. A wrong expected vote, roster length, roster commitment or
+  required bitmap also causes rejection. If the expected context matches,
+  the exact submitted statement and packet go to the standalone verifier.
+  The expected bitmap may be left unpinned. The submitted bitmap is still
+  part of the verified statement.
+* Conditional on `NativeEquations.SecondLaw`, standalone decisions agree
+  with the reference and contextual decisions agree with the intended
+  delivery relation on all machine slices. Neither the actual equation
+  callback nor the source of trusted chain inputs is certified here.
+
+## Native equation pass and opening
+
+`exit.py` projects the retained v5 `read_equations` caller, its IV and rate,
+the exact `Instance`, `Opening` and `StackShape` records. The manifest pins
+all sources, selected bytes, LLBC and both handwritten imports. The projection
+keeps the caller's `?` control flow. The host error converts to a unit tag for
+ordinary rejection. Failure and divergence in Aeneas remain separate. The
+opaque basis carrier models calls as `Slice E → Result E`.
+
+`NativeExit.entry` fixes the IV, seed, packet suffix and every WHIR argument.
+`NativeExit.finish_exact` checks physical exhaustion using the extracted
+transcript. `NativeExit.Reduce` requires ordinary rejection exactly at a
+rejected constraint prefix. A successful reduction passes the matching
+shape, root, claim, basis, checked cursor and stored observations to WHIR.
+`NativeExit.Suffix` requires WHIR and final exhaustion to deliver the same
+complete log as the first pass on acceptance, or an ordinary error.
+
+`NativeExit.reached` composes these two obligations. `NativeReached.standalone`,
+`accepts` and `delivered` cover arbitrary input slices. An invalid structural
+walk returns before calling the equation solver. `NativeReached.of_total`
+keeps the stronger `NativeEquations.SecondLaw` available for evaluating
+the second pass in isolation. The wrapper proof alone makes no claim
+about the optimized reduction, host callback implementations, compiler,
+runtime resource failures or cryptographic security.

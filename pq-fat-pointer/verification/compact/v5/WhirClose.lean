@@ -31,7 +31,7 @@ theorem close_exact (reader : Reads r m g first) (ops : Equations r m g first ba
         (machine v.folds fit.1) (machine (v.depth - v.remaining) fit.2.1)
         (machine v.count fit.2.2) 6#usize =
         ok ((if passed then if target then .Ok () else .Err m.badTerminal else .Err m.badRows),t) ∧
-      Prefix first (m.read t) (if passed then [] else a.last) := by
+      ∃ p ws, At m first t p ws (if passed then [] else a.last) := by
   have mem := List.mem_of_getElem? hv
   obtain ⟨xs,f,s₁,start,s₂,n,d,row,pad,foldRun,hx,xlen,folded,ext,st,off,total,t₂,dims⟩ :=
     begin_level reader valid hv fit cur hp layer_ok claim
@@ -44,7 +44,7 @@ theorem close_exact (reader : Reads r m g first) (ops : Equations r m g first ba
     (by rw [hl]; exact reads.values)
   obtain ⟨s₄,grind,t₄⟩ := reader.grind _ _ _ _ _ t₃
   obtain ⟨qs,s₅,sampleQs,qi,t₅⟩ := reader.indices _ _ _ _ d (machine v.count fit.2.2)
-    v a.q a.last t₄ mem reads.query dims.depth_eq rfl
+    v a.q a.last t₄ mem ⟨_,bound⟩ reads.query dims.depth_eq rfl
   simp only [Query.suffix,last,ite_true] at t₅
   obtain ⟨ys,s₆,openRows,ordered,t₆⟩ := reader.merkle _ _ _ v a.q a.last root d row pad qs
     t₅ mem bound dims.depth_eq dims.row dims.leaf qi
@@ -55,7 +55,7 @@ theorem close_exact (reader : Reads r m g first) (ops : Equations r m g first ba
   cases passed : matchesRows a v (rounds.map Round.t) with
   | false =>
     simp only [Bool.false_eq_true,ite_false]
-    exact ⟨s₆,rfl,t₆.seen⟩
+    exact ⟨s₆,rfl,_,_,t₆⟩
   | true =>
     have remain : (point ++ m.point xs).length + n.val = g.mu := by
       rw [←st,dims.remain,total]
@@ -66,7 +66,7 @@ theorem close_exact (reader : Reads r m g first) (ops : Equations r m g first ba
     obtain ⟨weight,sum,weightEq⟩ := terminal_weight r ops.field s₇ p ds (m.point p)
       (ops.lookup _ _ _ p t₇ good) g.mu good glue history basis head init spec
     obtain ⟨out,eval,evalEq⟩ := ops.eval zs tail (by rw [hzn,hl,tl,dims.remain]) (by rw [tl,dims.remain]; exact small)
-    refine ⟨s₇,?_,t₇.seen⟩
+    refine ⟨s₇,?_,_,_,t₇⟩
     simp only [ite_true,tailRun,full,sum,eval,ops.field.mul,ops.terminal,bind_ok,uncurry_apply_pair,
       times_scalar,weightEq,hp',hx,tx,evalEq,hz,tc,folded,terminal]
     rfl

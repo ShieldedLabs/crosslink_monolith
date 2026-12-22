@@ -24,10 +24,10 @@ def Agrees (m : Image S Err P D Q W) (first : Log)
     (out : Result (core.result.Result Unit Err × S)) (spec : Option (Unit × List Event)) : Prop :=
   ∃ ans t, out = ok (ans,t) ∧
     match ans with
-    | .Ok _ => spec = some ((),[]) ∧ m.read t = first
+    | .Ok _ => spec = some ((),[]) ∧ m.read t = first ∧ ∃ p ds, At m first t p ds []
     | .Err e => spec = none ∧
-      ((e = m.badRows ∧ ∃ rest, Prefix first (m.read t) rest) ∨
-       (e = m.badTerminal ∧ m.read t = first))
+      ((e = m.badRows ∧ ∃ rest p ds, At m first t p ds rest) ∨
+       (e = m.badTerminal ∧ m.read t = first ∧ ∃ p ds, At m first t p ds []))
 
 private theorem split_level {vs : List FlatProtocol.Level} {v : FlatProtocol.Level} {i : Nat}
     (atIndex : (levels g).drop i = v::vs) :
@@ -75,10 +75,11 @@ theorem plan_correct (reader : Reads r m g first) (ops : Equations r m g first b
       exact ⟨rfl,Or.inl ⟨rfl,a.last,seen⟩⟩
     | true =>
       simp only [rows,ite_true] at seen
-      have eq := seen.complete
+      obtain ⟨p,ds,finish⟩ := seen
+      have eq := finish.seen.complete
       cases final : terminal a (point ++ rounds.map Round.t) glue basis (fold rounds (scalar claim)) with
-      | false => exact ⟨rfl,Or.inr ⟨rfl,eq⟩⟩
-      | true => exact ⟨rfl,eq⟩
+      | false => exact ⟨rfl,Or.inr ⟨rfl,eq,p,ds,finish⟩⟩
+      | true => exact ⟨rfl,eq,p,ds,finish⟩
 
 theorem equations (reader : Reads r m g first) (ops : Equations r m g first basis)
     (valid : ShapeAt g mu lanes) (cfg : WhirConfig) (config : ReaderWhirConfig.agrees g.mu cfg)
@@ -105,7 +106,7 @@ theorem Agrees.stored {out : Result (core.result.Result Unit Err × S)}
     recorded m out ⦃ now => Compact.Portable.Reads (ReadStore.represents ReadStore.capture raw)
       now (if Compact.exhausted spec then some es else none) ⦄ := by
   obtain ⟨(_|_),t,rfl,h⟩ := ok
-  · obtain ⟨eq,head⟩ := h
+  · obtain ⟨eq,head,_⟩ := h
     simp only [recorded,bind_ok,uncurry_apply_pair,eq,Compact.exhausted,ite_true,head,spec_ok]
     exact ⟨es,rfl,kept⟩
   · obtain ⟨eq,_⟩ := h

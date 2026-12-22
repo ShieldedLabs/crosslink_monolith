@@ -32,11 +32,13 @@ python3 "$here/walk.py" "$work/walk"
 python3 "$here/adapters.py" "$work/adapters"
 python3 "$here/instance.py" "$work/instance"
 python3 "$here/equations.py" "$work/equations"
+python3 "$here/entry.py" "$work/entry"
+python3 "$here/exit.py" "$work/exit"
 python3 "$here/workspace.py" "$work/formal"
 cd "$work/formal"
 sha256sum *.lean Pilot/*.lean RustWhirLookup/*.lean RustWhirConfig/*.lean RustNonce/*.lean \
     RustField/*.lean RustChecked/*.lean RustCheckedRows/*.lean RustCheckedFold/*.lean \
-    RustWalk/*.lean RustAdapters/*.lean RustActive/*.lean RustInstance/*.lean RustEquations/*.lean \
+    RustWalk/*.lean RustAdapters/*.lean RustActive/*.lean RustInstance/*.lean RustEquations/*.lean RustEntry/*.lean RustExit/*.lean \
     lakefile.toml lake-manifest.json modules.txt lean-toolchain > "$work/model.sha256"
 if [[ $mode == leap ]]; then
     leap build --offline -j5 WideChecks | tee "$work/build.log"

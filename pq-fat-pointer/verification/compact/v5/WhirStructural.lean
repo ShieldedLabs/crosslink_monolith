@@ -23,9 +23,11 @@ structure Plan (k : Nat) (seed tail root : Bytes) (earlier events : List Event) 
   before : Starts (shape k) (cursor k seed tail) root earlier
   suffix : Tape Authorized (levels (shape k)) root events
 
-theorem plan {k : Nat} {seed tail : Bytes} {log : List Event}
+theorem completed {k : Nat} {seed tail : Bytes} {log : List Event}
     (h : readFrom k seed tail = some log) :
-    ∃ root earlier events, log = earlier ++ events ∧ Plan k seed tail root earlier events := by
+    (1 ≤ k ∧ k ≤ 1024) ∧ ∃ d,
+      (schedule (shape k)).run (cursor k seed tail) = some ((),d) ∧
+      d.events.reverse = log ∧ d.front = [] ∧ d.back = [] ∧ d.ground = none := by
   by_cases valid : 1 ≤ k ∧ k ≤ 1024
   · obtain ⟨range,width⟩ := ReaderLevel.signer_bounds k valid.1 valid.2
     have result : readFrom k seed tail =
@@ -37,14 +39,21 @@ theorem plan {k : Nat} {seed tail : Bytes} {log : List Event}
     | none => simp [run,TapeOod.finish] at play
     | some pair =>
       obtain ⟨_,d⟩ := pair
-      have eq : d.events.reverse = log := by
-        simp [run,TapeOod.finish,guard] at play
-        split at play <;> simp at play
-        exact play
-      obtain ⟨root,earlier,events,order,start,tape⟩ := WhirTape.split _ range _ _ rfl run
-      rw [eq] at order
-      exact ⟨root,earlier,events,order,valid,h.trans (congrArg some order),start,tape⟩
+      refine ⟨valid,d,rfl,?_⟩
+      simp [run,TapeOod.finish,guard] at play
+      split at play
+      · exact ⟨by simpa using play,by assumption⟩
+      · simp at play
   · simp [readFrom,FlatProtocol.replay,guard,valid] at h
+
+theorem plan {k : Nat} {seed tail : Bytes} {log : List Event}
+    (h : readFrom k seed tail = some log) :
+    ∃ root earlier events, log = earlier ++ events ∧ Plan k seed tail root earlier events := by
+  obtain ⟨valid,d,run,eq,_⟩ := completed h
+  obtain ⟨range,_⟩ := ReaderLevel.signer_bounds k valid.1 valid.2
+  obtain ⟨root,earlier,events,order,start,tape⟩ := WhirTape.split _ range _ _ rfl run
+  rw [eq] at order
+  exact ⟨root,earlier,events,order,valid,h.trans (congrArg some order),start,tape⟩
 
 variable {A : Type}
 

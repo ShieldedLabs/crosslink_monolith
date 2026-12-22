@@ -108,7 +108,7 @@ structure Reads (r : Driver S Err E P D Q W) (m : Image S Err P D Q W)
   grind : ∀ s point ds nonce rest, At m first s point ds (.nonce nonce :: rest) →
     ∃ t, r.grind_check s 17#u32 = ok (.Ok (),t) ∧ At m first t point ds rest
   indices : ∀ s point ds es (depth count : Usize) (v : FlatProtocol.Level) (q : Query) rest,
-    At m first s point ds es → v ∈ levels g → q.Reads v es rest →
+    At m first s point ds es → v ∈ levels g → (∃ root, m.authorized root v q) → q.Reads v es rest →
     depth.val = v.depth → count.val = v.count →
     ∃ qs t, r.sample_queries s depth count = ok (qs,t) ∧ m.indices qs = q.indices ∧
       At m first t point ds (q.suffix v rest)

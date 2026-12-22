@@ -74,7 +74,7 @@ theorem advance_one (reader : Reads r m g first) (ops : Equations r m g first ba
   obtain ⟨ood,s₅,value,hy,t₅⟩ := reader.value _ _ _ _ _ t₄
   obtain ⟨s₆,grind,t₆⟩ := reader.grind _ _ _ _ _ t₅
   obtain ⟨qs,s₇,sampleQs,qi,t₇⟩ := reader.indices _ _ _ _ d (machine v.count fit.2.2)
-    v a.q rest t₆ mem reads.query dims.depth_eq rfl
+    v a.q rest t₆ mem ⟨_,bound⟩ reads.query dims.depth_eq rfl
   simp only [Query.suffix,more,Bool.false_eq_true,ite_false] at t₇
   obtain ⟨t,s₈,sample,ht,t₈⟩ := reader.sample _ _ _ _ _ t₇
   obtain ⟨ws,powers,pow⟩ := ops.powers t qs a.q v mem reads.query.same ht qi

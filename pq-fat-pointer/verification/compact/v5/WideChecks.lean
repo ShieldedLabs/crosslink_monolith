@@ -6,6 +6,9 @@ public import WhirEntry
 public import WhirFinal
 public import NativeOutcomes
 public import NativeEquations
+public import NativeEntry
+public import NativeOpeningLaw
+public import WhirGlue
 public import NativeCaller
 
 public import FullParent
