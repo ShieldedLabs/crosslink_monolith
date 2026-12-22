@@ -7,11 +7,11 @@ Blake3Application checked 37 declarations
 Blake3Chunk checked 87 declarations
 CompactAgreement checked 26 declarations
 CompactCaller checked 44 declarations
-CompactDriver checked 27 declarations
+CompactDriver checked 30 declarations
 CompactFrame checked 14 declarations
 CompactInput checked 24 declarations
-CompactKernels checked 25 declarations
-CompactLengths checked 65 declarations
+CompactKernels checked 43 declarations
+CompactLengths checked 68 declarations
 CompactPortable checked 50 declarations
 CompactReference checked 60 declarations
 CompactRoot checked 35 declarations
@@ -55,7 +55,7 @@ RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
-RustRoster checked 256 declarations
+RustRoster checked 290 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -66,8 +66,11 @@ SignatureTrace checked 85 declarations
 SignatureTree checked 56 declarations
 SignedQuorum checked 20 declarations
 StandardBlock checked 67 declarations
-StandardMix checked 43 declarations
+StandardChunk checked 59 declarations
+StandardMix checked 53 declarations
+StandardParts checked 65 declarations
 StandardRoster checked 47 declarations
+StandardTree checked 68 declarations
 Unrank checked 59 declarations
 WideChecks checked 11 declarations
 WitnessEncoding checked 62 declarations
@@ -117,7 +120,10 @@ number of parameters: 4
 fields:
   Compact.Portable.Laws.reader : ∀ (i : Input),
       FlatSpec.rosterDigest i.r = i.s.rosterRoot →
-        Aeneas.Std.WP.spec (k.read i.st i.rows i.hints i.tail) fun out => Reads rel out i.events
+        ∀ (n : Aeneas.Std.Usize) (seed : Root),
+          ↑n = i.s.signers.card →
+            rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) →
+              Aeneas.Std.WP.spec (k.read n seed i.tail) fun out => Reads rel out i.events
   Compact.Portable.Laws.algebra : ∀ (i : Input),
       FlatSpec.rosterDigest i.r = i.s.rosterRoot →
         ∀ (t : T) (es : List FlatProtocol.Event),
@@ -130,7 +136,10 @@ constructor:
     (reader :
       ∀ (i : Input),
         FlatSpec.rosterDigest i.r = i.s.rosterRoot →
-          Aeneas.Std.WP.spec (k.read i.st i.rows i.hints i.tail) fun out => Reads rel out i.events)
+          ∀ (n : Aeneas.Std.Usize) (seed : Root),
+            ↑n = i.s.signers.card →
+              rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) →
+                Aeneas.Std.WP.spec (k.read n seed i.tail) fun out => Reads rel out i.events)
     (algebra :
       ∀ (i : Input),
         FlatSpec.rosterDigest i.r = i.s.rosterRoot →
@@ -447,7 +456,7 @@ Compact.Portable.Standard.round (v m : Standard.Block) :
 Compact.Portable.Standard.permute (m : Standard.Block) :
   Aeneas.Std.WP.spec (RustRoster.permute m) fun out => Standard.words out = Blake3Chunk.permute (Standard.words m)
 Compact.Portable.Standard.rounds (m v : Standard.Block) (n : Aeneas.Std.Usize) :
-  Aeneas.Std.WP.spec (RustRoster.compress_loop m v n) fun z =>
+  Aeneas.Std.WP.spec (RustRoster.output_loop m v n) fun z =>
     Standard.words z = Blake3Chunk.rounds (↑n) (Standard.words v) (Standard.words m)
 Compact.Portable.Standard.compress (cv : Standard.Key) (m : Standard.Block) (lo hi len flags : Aeneas.Std.U32) :
   Aeneas.Std.WP.spec (RustRoster.compress cv m lo hi len flags) fun z =>
@@ -474,3 +483,45 @@ Compact.Portable.Standard.digest (i : Input) :
 'Compact.Portable.Standard.compress' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.Standard.derive' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.Standard.digest' depends on axioms: [propext, Classical.choice, Quot.sound]
+Compact.Portable.Standard.output (cv : Standard.Key) (m : Standard.Block) (lo hi len flags : Aeneas.Std.U32) :
+  Aeneas.Std.WP.spec (RustRoster.output cv m lo hi len flags) fun z =>
+    Standard.pair z = Standard.full (Standard.words cv) (Standard.words m) lo.bv hi.bv len.bv flags.bv
+Compact.Portable.Standard.block_bytes (p : Standard.Parts) (start len : Aeneas.Std.Usize)
+  (cap : List.length (Standard.contents p) ≤ 1048576) (fits : ↑start + ↑len ≤ List.length (Standard.contents p))
+  (size : ↑len ≤ 64) :
+  Aeneas.Std.WP.spec (RustRoster.block_bytes p start len) fun z =>
+    List.take (↑len) (RustPilot.bytes z.to_slice) = Standard.span p ↑start ↑len
+Compact.Portable.Standard.left_chunks (len : Aeneas.Std.Usize) (cap : ↑len ≤ 1048576) (big : 1024 < ↑len) :
+  Aeneas.Std.WP.spec (RustRoster.left_chunks len) fun v => ↑v = 2 ^ ((↑len - 1) / 1024).log2
+Compact.Portable.Standard.output_hash (cv : Standard.Key) (m : Standard.Block) (counter len flags : Aeneas.Std.U32)
+  (bs : FlatSpec.Bytes) (rep : Standard.words m = Blake3Chunk.load 16 bs) (size : ↑len = List.length bs) :
+  Aeneas.Std.WP.spec (RustRoster.output cv m counter 0#u32 len flags) fun z =>
+    Standard.pair z = FlatProtocol.Hash.output (Standard.words cv) bs ↑counter ↑flags
+Compact.Portable.Standard.compress_hash (cv : Standard.Key) (m : Standard.Block) (counter len flags : Aeneas.Std.U32)
+  (bs : FlatSpec.Bytes) (rep : Standard.words m = Blake3Chunk.load 16 bs) (size : ↑len = List.length bs) :
+  Aeneas.Std.WP.spec (RustRoster.compress cv m counter 0#u32 len flags) fun z =>
+    Standard.words z = (FlatProtocol.Hash.output (Standard.words cv) bs ↑counter ↑flags).1
+Compact.Portable.Standard.keyed_chunk (key : Standard.Key) (p : Standard.Parts) (start len : Aeneas.Std.Usize)
+  (counter flags : Aeneas.Std.U32) (cap : List.length (Standard.contents p) ≤ 1048576)
+  (fits : ↑start + ↑len ≤ List.length (Standard.contents p)) (chunkSize : ↑len ≤ 1024) (mode : ↑flags ≤ 24) :
+  Aeneas.Std.WP.spec (RustRoster.keyed_chunk key p start len counter flags) fun z =>
+    Standard.pair z = FlatProtocol.Hash.chunk (Standard.words key) (Standard.span p ↑start ↑len) ↑counter ↑flags
+Compact.Portable.Standard.keyed_tree (key : Standard.Key) (p : Standard.Parts) (start len : Aeneas.Std.Usize)
+  (counter : Aeneas.Std.U32) (root : Bool) (cap : List.length (Standard.contents p) ≤ 1048576)
+  (fits : ↑start + ↑len ≤ List.length (Standard.contents p)) (limit : ↑counter + ↑len ≤ 1048576) :
+  Aeneas.Std.WP.spec (RustRoster.keyed_tree key p start len counter root) fun z =>
+    Standard.words z = (FlatProtocol.Hash.tree (Standard.words key) (Standard.span p ↑start ↑len) (↑counter) root).1
+Compact.Portable.Standard.domain_key (label : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.domain_key label) fun z =>
+    Standard.words z = Blake3Chunk.load 8 (RustPilot.bytes label)
+Compact.Portable.Standard.statement_hash (st rows hints : Aeneas.Std.Slice Aeneas.Std.U8)
+  (cap : List.length (Standard.contents (st, rows, hints)) ≤ 1048576) :
+  Aeneas.Std.WP.spec (RustRoster.statement_hash st rows hints) fun out =>
+    ∃ seed, out = some seed ∧ rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (st, rows, hints))
+Compact.Portable.Standard.statement_hash_overflow (st rows hints : Aeneas.Std.Slice Aeneas.Std.U8)
+  (big : 1048576 < List.length (Standard.contents (st, rows, hints))) :
+  Aeneas.Std.WP.spec (RustRoster.statement_hash st rows hints) fun out => out = none
+Compact.Portable.input_cap (i : Input) : List.length (Standard.contents (i.st, i.rows, i.hints)) ≤ 1048576
+'Compact.Portable.Standard.keyed_tree' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Standard.statement_hash' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Standard.statement_hash_overflow' depends on axioms: [propext, Classical.choice, Quot.sound]

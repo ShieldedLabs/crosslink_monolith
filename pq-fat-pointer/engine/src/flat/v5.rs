@@ -44,10 +44,10 @@ fn instance(st: &Statement, rows: &[u8], hints: &[u8]) -> Result<Instance> {
     Ok(Instance {
         key: words(&st.context.vote.identity()),
         paths,
-        seed: Digest(proof_hash::hash(
-            &proof_hash::STATEMENT,
-            &[wire::encode(st).as_slice(), rows, hints].concat(),
-        )),
+        seed: Digest(
+            compact::statement_hash(&wire::encode(st), rows, hints)
+                .ok_or_else(|| anyhow::anyhow!("oversized statement hash input"))?,
+        ),
     })
 }
 
@@ -168,8 +168,8 @@ pub struct Native;
 impl Kernel for Native {
     type Tape = Tape;
 
-    fn read(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Tape> {
-        let values = walk(st, rows, hints, tail).ok()?;
+    fn read(count: usize, seed: [u8; 32], tail: &[u8]) -> Option<Tape> {
+        let values = walk(count, Digest(seed), tail).ok()?;
         Some(Tape {
             values,
             tail: tail.to_vec(),
@@ -237,8 +237,7 @@ fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Vec<u64> {
     qs
 }
 
-fn walk(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Result<Read> {
-    let n = hints.len() / HINT;
+fn walk(n: usize, seed: Digest, tail: &[u8]) -> Result<Read> {
     ensure!((1..=1024).contains(&n), "signers");
     let log = ((CALLS * n - 1).ilog2() as usize + 1).max(10);
     let block = (log - 4).max(10);
@@ -247,10 +246,6 @@ fn walk(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Result<Read> {
     let mu = block + 6 + high;
     let lanes = 3 * groups * (1 << (6 - high));
     let counts = verifier::whir_queries(mu, RATE).ok_or_else(|| anyhow::anyhow!("shape"))?;
-    let seed = Digest(proof_hash::hash(
-        &proof_hash::STATEMENT,
-        &[st, rows, hints].concat(),
-    ));
     let mut t = Transcript::new(tail, iv(), seed, true);
     let mut root = t.next_digest()?;
     draw(&mut t, mu);

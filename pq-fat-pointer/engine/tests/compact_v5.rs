@@ -305,3 +305,66 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
     rows[last + 48..].fill(0);
     assert_eq!(digest(&rows), [0; 32]);
 }
+
+#[test]
+fn extracted_seed_matches_keyed_hash_across_slices_and_chunks() {
+    const CAP: usize = 1 << 20;
+    let bytes = (0..=CAP)
+        .map(|i| (i * 119 + (i >> 7) + (i >> 15)) as u8)
+        .collect::<Vec<_>>();
+    let check = |len: usize, first: usize, second: usize, digest| {
+        assert_eq!(
+            compact::statement_hash(&bytes[..first], &bytes[first..second], &bytes[second..len],),
+            digest,
+            "input length {len}, boundaries {first}, {second}"
+        );
+    };
+    for len in (0..=130).chain([
+        237,
+        238,
+        239,
+        1023,
+        1024,
+        1025,
+        2047,
+        2048,
+        2049,
+        3071,
+        3072,
+        3073,
+        4095,
+        4096,
+        4097,
+        8193,
+        65535,
+        65536,
+        65537,
+        238 + (56 + 80) * 1024,
+        CAP,
+    ]) {
+        let digest = Some(proof_hash::hash(&proof_hash::STATEMENT, &bytes[..len]));
+        for (a, b) in [
+            (0, 0),
+            (0, len),
+            (len, len),
+            (1, 63),
+            (63, 65),
+            (64, 1025),
+            (238, 238 + 56 * 1024),
+            (1023, 1024),
+            (1024, 2049),
+            (len / 3, 2 * len / 3),
+        ] {
+            check(len, a.min(len), b.min(len), digest);
+        }
+    }
+    for (a, b) in [
+        (0, 0),
+        (0, CAP + 1),
+        (CAP + 1, CAP + 1),
+        (238, 238 + 56 * 1024),
+        (CAP, CAP),
+    ] {
+        check(CAP + 1, a, b, None);
+    }
+}

@@ -142,3 +142,19 @@ open Compact Compact.Portable
 #print axioms Compact.Portable.Standard.compress
 #print axioms Compact.Portable.Standard.derive
 #print axioms Compact.Portable.Standard.digest
+
+-- Ordered statement, roster and hint bytes.
+#check Compact.Portable.Standard.output
+#check Compact.Portable.Standard.block_bytes
+#check Compact.Portable.Standard.left_chunks
+#check Compact.Portable.Standard.output_hash
+#check Compact.Portable.Standard.compress_hash
+#check Compact.Portable.Standard.keyed_chunk
+#check Compact.Portable.Standard.keyed_tree
+#check Compact.Portable.Standard.domain_key
+#check Compact.Portable.Standard.statement_hash
+#check Compact.Portable.Standard.statement_hash_overflow
+#check Compact.Portable.input_cap
+#print axioms Compact.Portable.Standard.keyed_tree
+#print axioms Compact.Portable.Standard.statement_hash
+#print axioms Compact.Portable.Standard.statement_hash_overflow

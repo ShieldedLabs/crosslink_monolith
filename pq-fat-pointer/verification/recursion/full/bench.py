@@ -163,8 +163,11 @@ def main():
                       for field in trials[0][key]} for key in trials[0]}
 
     trials = samples["candidate"]
-    summary = dict(runs=len(trials), below_five=sum(t["prove"]["seconds"] < 5 for t in trials),
-                   median=medians(trials), reversed_rejected=True)
+    def below(seconds):
+        return sum(t["prove"]["seconds"] < seconds for t in trials)
+
+    summary = dict(runs=len(trials), below_five=below(5), below_one=below(1),
+                   below_half=below(0.5), median=medians(trials), reversed_rejected=True)
     if reference:
         others = samples["reference"]
         deltas = [100 * (c["prove"]["seconds"] / b["prove"]["seconds"] - 1)

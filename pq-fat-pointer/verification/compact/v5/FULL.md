@@ -16,18 +16,28 @@ The parent proves the complete v5 verifier twice. A relay receives two public fl
 
 | Statement | What to review |
 | --- | --- |
-| [`Child`, `Relation` and `Claim`](declarations.txt#L292) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
+| [`Child`, `Relation` and `Claim`](declarations.txt#L301) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
 | `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
 | `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
-| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L114). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
+| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L117). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
 
-Read the [complete statements](declarations.txt#L278) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+Read the [complete statements](declarations.txt#L287) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
 
 ## Roster hash in the relay
 
-The [portable verifier](../../../engine/compact/src/lib.rs) computes the commitment itself before reading the transcript. [The compression proof](StandardMix.lean) covers the low eight output words for arbitrary block words, key, length, counter and flags. [Byte conversion and derive-key](StandardBlock.lean) cover each single-block call. [The two roster domains](StandardRoster.lean) bind the exact row bytes or ordered pair of child digests. Together these [discharge the roster hash assumptions](declarations.txt#L471) of the [tree traversal](RosterTree.lean). Every input reaching that step has already passed the admission checks.
+The [portable verifier](../../../engine/compact/src/lib.rs) computes the commitment itself before reading the transcript. [The compression proof](StandardMix.lean) covers both halves of the output for arbitrary block words, key, length, counter and flags. [Byte conversion and derive-key](StandardBlock.lean) cover each single-block call. [The two roster domains](StandardRoster.lean) bind the exact row bytes or ordered pair of child digests. Together these [discharge the roster hash assumptions](declarations.txt#L480) of the [tree traversal](RosterTree.lean). Every input reaching that step has already passed the admission checks.
 
 This result covers the translated Rust implementation used by the flat verifier. Correspondence of the parent circuit’s hash constraints and the native transcript has to be established independently.
+
+## Statement hash in the relay
+
+The translated driver computes the seed before passing control to the native reader. The seed is the keyed BLAKE3 digest for the existing `flat/input` domain over the exact concatenation of the public statement, roster and hints. The three slices can end in the middle of any block or chunk. The driver holds one input block at a time.
+
+* [Byte loading](StandardParts.lean) proves exact order and zero padding for a window in those three slices, including a window spanning both cuts.
+* [Chunk processing](StandardChunk.lean) covers counters, lengths and flags through the last block. [The tree proof](StandardTree.lean) covers the ordered split, chunk numbers, parent and root flags, domain key and final bytes.
+* [The exported theorems](declarations.txt#L517) give the exact 32-byte seed for all inputs up to 1 MiB and rejection for larger inputs. Admission implies the size bound. [Native tests](../../../engine/tests/compact_v5.rs) compare the slices against the concatenated input at block, chunk and capacity boundaries.
+
+The [remaining reader contract](declarations.txt#L117) starts with a signer count, this seed and the unconsumed suffix. The native transcript must still produce the same event sequence or rejection as Lean. The separate algebra contract covers the verdict on those events. The parent circuit has its own seed computation with its own correspondence obligation.
 
 ## Recipient checks
 
@@ -35,7 +45,7 @@ This result covers the translated Rust implementation used by the flat verifier.
 
 | Declarations | What is checked |
 | --- | --- |
-| [`profile`, `Accepts`, `Law`](declarations.txt#L351) | The marker, complete suffix, size bounds and the precise remaining body premise. |
+| [`profile`, `Accepts`, `Law`](declarations.txt#L360) | The marker, complete suffix, size bounds and the precise remaining body premise. |
 | `translated_payload`, `translated` | Every representable input either fails framing or passes the entire body with the statements in the original order. Only the body contract can establish cryptographic acceptance and exact internal consumption. |
 | `translated_for`, `pinned_children` | Each expected context and optional bitmap restriction is enforced independently. If the two-child claim holds, each child then meets its own standalone caller policy. This conditional theorem does not derive the claim from the parent body. |
 | `lengths` | Every accepted parent supplies exactly 476 bytes of public statements, in addition to its bounded packet. |

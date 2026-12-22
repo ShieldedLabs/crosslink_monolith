@@ -177,7 +177,7 @@ fn matches_root(statement: &[u8], root: &[u8; 32]) -> bool {
 pub trait Kernel {
     type Tape;
 
-    fn read(statement: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Self::Tape>;
+    fn read(count: usize, seed: [u8; 32], tail: &[u8]) -> Option<Self::Tape>;
     fn equations(statement: &[u8], rows: &[u8], hints: &[u8], events: Self::Tape) -> bool;
 }
 
@@ -202,7 +202,10 @@ pub fn verify<K: Kernel>(
     if !matches_root(statement, &standard_root(rows)) {
         return false;
     }
-    let Some(events) = K::read(statement, rows, hints, tail) else {
+    let Some(seed) = statement_hash(statement, rows, hints) else {
+        return false;
+    };
+    let Some(events) = K::read(hints.len() / 80, seed, tail) else {
         return false;
     };
     K::equations(statement, rows, hints, events)
@@ -405,7 +408,18 @@ fn permute(m: Words) -> Words {
     ]
 }
 
-fn compress(cv: Chaining, mut m: Words, lo: u32, hi: u32, len: u32, flags: u32) -> Chaining {
+fn compress(cv: Chaining, m: Words, lo: u32, hi: u32, len: u32, flags: u32) -> Chaining {
+    output(cv, m, lo, hi, len, flags).0
+}
+
+fn output(
+    cv: Chaining,
+    mut m: Words,
+    lo: u32,
+    hi: u32,
+    len: u32,
+    flags: u32,
+) -> (Chaining, Chaining) {
     let mut v = [
         cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7], 0x6a09e667, 0xbb67ae85, 0x3c6ef372,
         0xa54ff53a, lo, hi, len, flags,
@@ -416,16 +430,28 @@ fn compress(cv: Chaining, mut m: Words, lo: u32, hi: u32, len: u32, flags: u32) 
         m = permute(m);
         n -= 1;
     }
-    [
-        v[0] ^ v[8],
-        v[1] ^ v[9],
-        v[2] ^ v[10],
-        v[3] ^ v[11],
-        v[4] ^ v[12],
-        v[5] ^ v[13],
-        v[6] ^ v[14],
-        v[7] ^ v[15],
-    ]
+    (
+        [
+            v[0] ^ v[8],
+            v[1] ^ v[9],
+            v[2] ^ v[10],
+            v[3] ^ v[11],
+            v[4] ^ v[12],
+            v[5] ^ v[13],
+            v[6] ^ v[14],
+            v[7] ^ v[15],
+        ],
+        [
+            v[8] ^ cv[0],
+            v[9] ^ cv[1],
+            v[10] ^ cv[2],
+            v[11] ^ cv[3],
+            v[12] ^ cv[4],
+            v[13] ^ cv[5],
+            v[14] ^ cv[6],
+            v[15] ^ cv[7],
+        ],
+    )
 }
 
 #[inline(always)]
@@ -504,4 +530,98 @@ impl RosterHash for Standard {
             &join(left, right),
         )
     }
+}
+
+// The bytes authenticated as the flat input are disjoint slices. A block
+// may cross either boundary. Keep only one block on the stack at a time.
+type Parts<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+fn block_bytes(data: Parts<'_>, start: usize, len: usize) -> [u8; 64] {
+    let mut block = [0; 64];
+    let mut i = 0;
+    while i < len {
+        let j = start + i;
+        block[i] = if j < data.0.len() {
+            data.0[j]
+        } else if j < data.0.len() + data.1.len() {
+            data.1[j - data.0.len()]
+        } else {
+            data.2[j - data.0.len() - data.1.len()]
+        };
+        i += 1;
+    }
+    block
+}
+
+fn keyed_chunk(
+    key: Chaining,
+    data: Parts<'_>,
+    start: usize,
+    len: usize,
+    counter: u32,
+    flags: u32,
+) -> (Chaining, Chaining) {
+    let mut pos = 0;
+    let mut cv = key;
+    let mut first = 1;
+    while pos + 64 < len {
+        let bytes = block_bytes(data, start + pos, 64);
+        cv = compress(cv, load(&bytes), counter, 0, 64, 16 + first);
+        first = 0;
+        pos += 64;
+    }
+    let n = len - pos;
+    let bytes = block_bytes(data, start + pos, n);
+    let (tail, _) = bytes.split_at(n);
+    output(cv, load(tail), counter, 0, n as u32, flags + 2 + first)
+}
+
+// The left subtree is the largest power-of-two number of chunks that
+// leaves at least one byte on the right. Only the top output carries ROOT.
+fn left_chunks(len: usize) -> usize {
+    let mut n = 1;
+    while 2048 * n < len {
+        n *= 2;
+    }
+    n
+}
+
+fn keyed_tree(
+    key: Chaining,
+    data: Parts<'_>,
+    start: usize,
+    len: usize,
+    counter: u32,
+    root: bool,
+) -> Chaining {
+    let flags = if root { 24 } else { 16 };
+    if len <= 1024 {
+        return keyed_chunk(key, data, start, len, counter, flags).0;
+    }
+    let split = left_chunks(len);
+    let n = 1024 * split;
+    let a = keyed_tree(key, data, start, n, counter, false);
+    let b = keyed_tree(key, data, start + n, len - n, counter + split as u32, false);
+    let block = join(write(a), write(b));
+    compress(key, load(&block), 0, 0, 64, flags + 4)
+}
+
+fn domain_key(label: &[u8]) -> Chaining {
+    let v = load(label);
+    [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]
+}
+
+/// Keyed BLAKE3 of precisely the ordered flat input, without the frame or
+/// transcript. The 1 MiB bound covers all admitted statements and prefixes.
+pub fn statement_hash(st: &[u8], rows: &[u8], hints: &[u8]) -> Option<[u8; 32]> {
+    if st.len() > 1_048_576 || rows.len() > 1_048_576 || hints.len() > 1_048_576 {
+        return None;
+    }
+    let len = st.len() + rows.len() + hints.len();
+    if len > 1_048_576 {
+        return None;
+    }
+    let key = domain_key(b"Crosslink/v3/flat/input");
+    let cv = keyed_tree(key, (st, rows, hints), 0, len, 0, true);
+    Some(write(cv))
 }

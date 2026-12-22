@@ -1,4 +1,4 @@
-Compact v5 · roster commitments · 22 December 2026 UTC
+Compact v5 · roster and statement hashing · 22 December 2026 UTC
 x86_64-unknown-linux-gnu, little endian, 64-bit slices
 Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
 Clean f8b5502aa4d96a9c06a0e8ae1261e869ecc3fb6f
@@ -15,7 +15,7 @@ A new directory held the regenerated Rust translation and independent
 stock build. Lake restored no project modules. The stock checker saw no
 Leap artifacts. Pinned external dependencies were shared.
 leanchecker --fresh -v WideAudit completed successfully.
-74 local modules, 4885 declarations. The checked dependencies allow
+77 local modules, 5145 declarations. The checked dependencies allow
 propext, Classical.choice and Quot.sound only.
 
 Agreement
@@ -26,21 +26,25 @@ Independent Lean, translated Rust with the Lean backend and native Rust
 agreed on all 42 byte-identical requests (1 accepted, 41 rejected).
 The complete valid proof in this three-way comparison had one signer.
 The native roster tests include 30 sizes through 1,024 and malformed rows.
+The seed test compares 1,520 combinations of length and slice cuts against
+the keyed digest and rejects five combinations above the 1 MiB cap.
 recursion/full/check.sh separately reproduced and verified all three
 full parents in fresh processes and checked rejection of reversed inputs.
 
 Scope
-The Rust roster digest now satisfies both tree hash laws for admitted inputs.
-These proofs cover the translated no_std driver on representable machine
-inputs. Native transcript reading and algebra have explicit contracts.
-Parent framing is separate from parent circuit and security proofs.
+The extracted driver computes the roster commitment and the keyed hash
+of the ordered statement, roster and hints. The seed theorem covers all
+three slices up to 1 MiB and rejects excessive lengths. The checked input
+bound puts all admitted cases inside the supported domain. Native
+transcript replay and algebra still have explicit contracts. The parent
+envelope is separate from parent circuit and security proofs.
 
 SHA-256
-fdbe226d49851ddb6c4d15e158e3e321c89ab48aaa14f05c9b76826ab81266e8  engine/compact/src/lib.rs
-231c10efaa443461f2b08ffe36f896cf6ae26efa5271558925afce7338f1b841  RustRoster.lean
-bd36e9a21b8f64b54dc8066a9d766242ea73c2c63cb2b891e26104e5511b8528  check/extraction/evidence.json
-4d0308fea8e1665321ceea4876315b7c6e407499d0d4b9eaec638927e43ad9e4  check/model.sha256
-8223f35ce14e02db88d23b84d26233c1fb28ac7bdab207335f6a0ef9dda1784a  declarations.txt
+f3bac50175721110e3aeea13b6bf2548bc316d545ec8e0211e9e1bced430bb49  engine/compact/src/lib.rs
+6363f2cd5dc624a1232cc8c44b0ee81eedbf7a5d6b99dae3cbf2e19ab356a5c7  RustRoster.lean
+4bba8221a943dbc77e5ea0dc887cf3a8015342a3c774f56ec0b8664fd5f84d91  check/extraction/evidence.json
+28949fd3c033dbf4155129326730eb3f8a8931d391de9d29b62bb52b67c58cb0  check/model.sha256
+77d0c0fdc6b22d1026d31d69c8be92d12d01958466ce5824bd003868b50cdfa5  declarations.txt
 093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  cases/mixed.tsv
 32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  cases/certificates.sha256
 170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
