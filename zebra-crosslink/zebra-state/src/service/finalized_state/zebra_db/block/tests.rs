@@ -80,4 +80,21 @@ fn transaction_read_ignores_blocks_above_its_chain_snapshot() {
         read::any_transaction(std::iter::once(&selected), &finalized.db, tx_hash).is_none(),
         "the any-chain reader must also reject a mined result above its sampled tip",
     );
+    assert_eq!(
+        read::depth(Some(&selected), &finalized.db, parent.hash()),
+        Some(0)
+    );
+    assert_eq!(
+        read::depth(
+            None::<&Arc<crate::service::non_finalized_state::Chain>>,
+            &finalized.db,
+            block.hash
+        ),
+        Some(0),
+    );
+    assert_eq!(
+        read::depth(Some(&selected), &finalized.db, block.hash),
+        None,
+        "a database block above the captured chain tip has no depth in that view",
+    );
 }
