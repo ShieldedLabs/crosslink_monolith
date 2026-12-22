@@ -1,0 +1,62 @@
+# metal-dst counterexample: replay with `dst --replay FILE`
+path=flat
+host=assume-status-checked
+steps=64
+invariant=I4
+choices=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1
+# alloc witness stack at 0x20000
+# register witness stack
+# alloc codeword at 0x30000
+# register codeword
+# alloc level digests at 0x40000
+# alloc parent scratch at 0x50000
+# alloc transpose params at 0x60000
+# commit 0: ntt_transpose
+# command 0 completes
+# alloc eval table at 0x70000
+# allocation of eval table fails
+# VIOLATION I4: the in-place CPU transform falls back on codeword[0], which a GPU attempt may have overwritten (Gpu)
+# commit 1: chain leaves
+# commit 2: chain leaves
+# command 1 completes
+# command 2 completes
+# alloc gate storage at 0x80000
+# register gate storage
+# alloc bit planes at 0x90000
+# alloc weights at 0xa0000
+# alloc partial sums at 0xb0000
+# alloc sums at 0xc0000
+# alloc plane params at 0xd0000
+# commit 3: transpose
+# commit 4: histograms
+# commit 5: reduce_sums
+# command 3 completes
+# command 4 completes
+# command 5 completes
+# alloc bit planes at 0xe0000
+# alloc eq tables at 0xf0000
+# alloc dense params at 0x100000
+# commit 6: transpose, dense_rows
+# command 6 completes
+# alloc folded lanes at 0x110000
+# alloc codeword at 0x120000
+# register codeword
+# alloc level digests at 0x130000
+# alloc parent scratch at 0x140000
+# alloc eval table at 0x150000
+# commit 7: blit block 0
+# command 7 completes
+# commit 8: chain leaves
+# commit 9: chain leaves
+# command 8 completes
+# command 9 completes
+# release gate storage
+# free gate storage
+# release codeword
+# free codeword
+# free folded lanes
+# release codeword
+# free codeword
+# release witness stack
+# free witness stack
+# outcome reported to the caller: Gpu
