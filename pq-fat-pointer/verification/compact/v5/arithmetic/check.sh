@@ -39,3 +39,4 @@ bash "$here/bundle/check.sh" "$out/bundle" "$out"/{scalar,wide,host,neon,ymm,xmm
 export LEAN_PATH="$out/bundle:$base"
 bash "$here/scaler/check.sh" "$crates/verifier/src" "$out/scaler"
 bash "$here/active/check.sh" "$engine" "$out/active"
+bash "$here/square/check.sh" "$crates/verifier/src/field.rs" "$out/square"

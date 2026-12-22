@@ -1,0 +1,113 @@
+--- a/crates/verifier/src/ring_switch.rs
++++ b/crates/verifier/src/ring_switch.rs
+@@ -2,6 +2,7 @@
+ 
+ use crate::field::E;
+ use crate::layout::K_BITS;
++#[cfg(test)]
+ use crate::multilinear::poly_eval;
+ use crate::transcript::Transcript;
+ 
+@@ -9,30 +10,52 @@
+ const RING_MAP_WIDTH: usize = 8;
+ 
+ /// `value^(2^(8 p))`.
+-fn frobenius_8(value: E, p: usize) -> E {
+-    (0..RING_MAP_WIDTH * p).fold(value, |v, _| v.square())
++fn frobenius_8(mut value: E, p: usize) -> E {
++    let mut rounds = RING_MAP_WIDTH * p;
++    while rounds != 0 {
++        value = value.square();
++        rounds -= 1;
++    }
++    value
+ }
+ 
+ /// The inner stage `Psi(v) = sum_b g_b v^(2^b)`; then `Phi(v) = sum_p f_p Psi(v)^(2^(8p))`.
+ fn ring_psi(value: E, g: &[E]) -> E {
+     let mut psi = E::ZERO;
+     let mut power = value;
+-    for &g_b in g {
+-        psi += g_b * power;
++    let mut i = 0;
++    while i < g.len() {
++        psi += g[i] * power;
+         power = power.square();
++        i += 1;
+     }
+     psi
+ }
+ 
+ /// `T = sum_i x^i Phi(s_i) = sum_p f_p (sum_i z_p^i Psi(s_i))^(2^(8p))`, with `z_p = x^(2^(64 - 8p))` in K, so each
+ /// slice takes `Psi` alone.
++fn ring_horner(coefficients: &[E], point: E) -> E {
++    let mut acc = E::ZERO;
++    let mut i = coefficients.len();
++    while i != 0 {
++        i -= 1;
++        acc = acc * point + coefficients[i];
++    }
++    acc
++}
++
+ fn ring_target(s: &[E], f: &[E], g: &[E]) -> E {
+-    let images: Vec<E> = s.iter().map(|&value| ring_psi(value, g)).collect();
++    let mut images = Vec::with_capacity(s.len());
++    while images.len() < s.len() {
++        images.push(ring_psi(s[images.len()], g));
++    }
+     let mut target = E::ZERO;
+     let mut z = E::GEN;
+-    for p in (0..RING_MAP_WIDTH).rev() {
++    let mut p = RING_MAP_WIDTH;
++    while p != 0 {
++        p -= 1;
+         z = frobenius_8(z, 1);
+-        target += f[p] * frobenius_8(poly_eval(&images, z), p);
++        target += f[p] * frobenius_8(ring_horner(&images, z), p);
+     }
+     target
+ }
+@@ -41,9 +64,15 @@
+ fn ring_coefficients(f: &[E], g: &[E]) -> Vec<E> {
+     let mut coefficients = Vec::with_capacity(K_BITS);
+     let mut powers = g.to_vec();
+-    for &f_p in f {
+-        coefficients.extend(powers.iter().map(|&g_b| f_p * g_b));
+-        powers.iter_mut().for_each(|g_b| *g_b = frobenius_8(*g_b, 1));
++    let mut p = 0;
++    while p < f.len() {
++        let mut b = 0;
++        while b < powers.len() {
++            coefficients.push(f[p] * powers[b]);
++            powers[b] = frobenius_8(powers[b], 1);
++            b += 1;
++        }
++        p += 1;
+     }
+     coefficients
+ }
+@@ -54,13 +83,18 @@
+     assert_eq!(r.len(), r_prime.len());
+     let mut total = E::ZERO;
+     let mut frobenius = r.to_vec();
+-    for &c in coefficients {
+-        let mut product = c;
+-        for (value, &challenge) in frobenius.iter_mut().zip(r_prime) {
+-            product *= E::ONE + *value + challenge;
+-            *value = value.square();
++    let mut i = 0;
++    while i < coefficients.len() {
++        let mut product = coefficients[i];
++        let mut j = 0;
++        while j < r_prime.len() {
++            let value = frobenius[j];
++            product *= E::ONE + value + r_prime[j];
++            frobenius[j] = value.square();
++            j += 1;
+         }
+         total += product;
++        i += 1;
+     }
+     total
+ }

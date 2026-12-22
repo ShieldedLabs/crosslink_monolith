@@ -105,3 +105,6 @@ apply_once intel-parent-lanes.patch
 
 # Retry only from the immutable message or retained codeword.
 apply_once metal-recovery.patch
+
+# Keep the standalone ring switch loops directly extractable.
+apply_once ring-verified-loops.patch
