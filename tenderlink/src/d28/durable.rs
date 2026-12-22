@@ -76,10 +76,12 @@ impl Metrics {
     }
 }
 
+// The whole-image layout of version 1, written only by the tests' independent reference encoder.
+#[cfg(test)]
 const V1_MAGIC: &[u8; 8] = b"D28IMG01";
 // Version 4 holds tagged signatures and members with an identity and a versioned hot key, its
-// slots sized for the longest tagged key and signature (`MAX_TAGGED_*`, the hybrid's); it keeps
-// version 2's layout. Version 2 and 3 images, whose slots have other sizes, are not read.
+// slots sized for the longest tagged key and signature (`MAX_TAGGED_*`, the hybrid's), in fixed
+// metadata and body regions. It is the only version read: an image of any other is refused.
 const MAGIC: &[u8; 8] = b"D28IMG04";
 const VERSION: u32 = 4;
 const PREFIX: usize = 36; // magic, version, Nmax, Bmax, payload length
@@ -177,10 +179,9 @@ impl<B: AtomicBlockStore> DurableStore<B> {
     // Encode an old writer's physical state, including combinations the
     // current mutation API rejects. Keep the real format and checksums.
     #[cfg(test)]
-    pub(super) fn legacy_image(mut self, v1: bool, edit: impl FnOnce(&mut MemoryStore)) -> B {
+    pub(super) fn legacy_image(mut self, edit: impl FnOnce(&mut MemoryStore)) -> B {
         edit(&mut self.memory);
-        let encode_image = if v1 { encode_v1 } else { encode };
-        encode_image(&self.memory, self.limits, &mut self.image).unwrap();
+        encode(&self.memory, self.limits, &mut self.image).unwrap();
         self.backend.replace(&self.image).unwrap();
         self.backend
     }
@@ -332,8 +333,8 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
         if self.dirty {
             let result = (|| {
                 // Snapshot dirt before encoding updates the cache. Metadata is
-                // always rewritten; first use and v1 conversion select all four
-                // regions. Keep the list bounded without another allocation.
+                // always rewritten; first use selects all four regions. Keep the
+                // list bounded without another allocation.
                 let layout = image_regions(self.limits)?;
                 let mut changed: [_; 4] = std::array::from_fn(|_| 0..0);
                 changed[0] = layout[0].clone();
@@ -1243,19 +1244,19 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     if image.len() != image_size(limits)? {
         return Err(Error::Corrupt);
     }
-    let version = match (
-        &image[..8],
-        u32::from_le_bytes(image[8..12].try_into().map_err(|_| Error::Corrupt)?),
-    ) {
-        (magic, 1) if magic == V1_MAGIC => 1,
-        (magic, VERSION) if magic == MAGIC => VERSION,
-        _ => return Err(Error::Corrupt),
-    };
-    let metadata_end = if version == 1 {
-        image.len()
-    } else {
-        metadata_size(limits)?
-    };
+    let version = u32::from_le_bytes(image[8..12].try_into().map_err(|_| Error::Corrupt)?);
+    if image[..8] != *MAGIC || version != VERSION {
+        if image[..6] == MAGIC[..6] {
+            tracing::error!(
+                format = %String::from_utf8_lossy(&image[..8]),
+                version,
+                "the D28 signing image is of a format this node does not read: it reads only {} version {VERSION}",
+                String::from_utf8_lossy(MAGIC),
+            );
+        }
+        return Err(Error::Corrupt);
+    }
+    let metadata_end = metadata_size(limits)?;
     let checksum_at = metadata_end - CHECKSUM;
     if blake3::hash(&image[..checksum_at]).as_bytes() != &image[checksum_at..metadata_end] {
         return Err(Error::Corrupt);
@@ -1331,9 +1332,7 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     let mut cache = ImageCache::default();
     for slot in 0..3 {
         let size = r.usize(limits.max_body)?;
-        let bytes = if version == 1 {
-            r.take(size)?
-        } else {
+        let bytes = {
             let digest: Id = r.array()?;
             let start = metadata_end + slot * limits.max_body;
             let region = &image[start..start + limits.max_body];
@@ -1374,7 +1373,7 @@ fn decode_cached(image: &[u8], limits: Limits) -> Result<(MemoryStore, ImageCach
     if r.remaining() != 0 {
         return Err(Error::Corrupt);
     }
-    cache.canonical = version == VERSION;
+    cache.canonical = true;
     Ok((m, cache))
 }
 
@@ -1722,8 +1721,10 @@ mod tests {
             &image[checksum_at..],
             blake3::hash(&image[..checksum_at]).as_bytes()
         );
-        // The independently decoded image must also re-encode identically.
-        let reopened = decode(image, limits).unwrap();
+        // The state decoded from its image must also re-encode identically.
+        let mut current = vec![0; image.len()];
+        encode(m, limits, &mut current).unwrap();
+        let reopened = decode(&current, limits).unwrap();
         encode_v1(&reopened, limits, &mut original).unwrap();
         assert!(image == original, "reopened image changed");
         end
@@ -2124,121 +2125,44 @@ mod tests {
     }
 
     #[test]
-    fn v1_migrates_only_at_required_fence_and_failed_migration_recovers_old_or_new() {
-        for fail in [None, Some(false), Some(true)] {
-            let limits = Limits {
-                max_members: 4,
-                max_body: 128,
-            };
-            let mut memory = populated(limits);
-            memory.descriptor.as_mut().unwrap().grid_remaining = 10;
-            // Packed v1 bytes overlap what becomes v2 body padding.
-            memory.bodies[0].truncate(5);
-            let mut old = vec![0xa9; image_size(limits).unwrap()];
-            encode_original(&memory, limits, &mut old).unwrap();
-            let mut store = DurableStore::open_buffered(
-                Block {
-                    image: old.clone(),
-                    replacements: 0,
-                    fail,
-                },
-                limits,
-            )
-            .unwrap();
-            assert!(!store.cache.canonical);
-            store.flush().unwrap();
-            store.flush_publication().unwrap();
-            let mut d = store.descriptor().unwrap().clone();
-            d.height_remaining -= 1;
-            store.write_progress_descriptor(&d).unwrap();
-            store.flush_publication().unwrap();
-            assert_eq!(store.backend.replacements, 0);
-            assert_eq!(store.backend.image, old);
-            let result = store.flush();
-            assert_eq!(
-                result,
-                if fail.is_none() {
-                    Ok(())
-                } else {
-                    Err(Error::Storage)
-                }
-            );
-            assert_eq!(store.is_poisoned(), fail.is_some());
-            assert_eq!(store.backend.replacements, 1);
-            if fail.is_some() {
-                assert_eq!(store.flush(), Err(Error::Storage));
-                assert_eq!(store.write_body(0, b"forbidden"), Err(Error::Storage));
-            }
-            let backend = store.into_backend();
-            assert_eq!(backend.replacements, 1);
-            let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
-            assert_eq!(reopened.cache.canonical, fail != Some(false));
-            assert_eq!(
-                &reopened.image[..8],
-                if fail == Some(false) { V1_MAGIC } else { MAGIC }
-            );
-            assert_eq!(reopened.body(0), memory.body(0));
-            assert_eq!(
-                reopened.descriptor().unwrap().height_remaining,
-                if fail == Some(false) {
-                    d.height_remaining + 1
-                } else {
-                    d.height_remaining
-                }
-            );
-            reopened.flush().unwrap();
-            assert_eq!(reopened.backend.replacements, 1);
-        }
-        // Eager opening is also read-only, but its next acknowledged write migrates.
+    fn images_of_other_versions_are_refused() {
         let limits = Limits {
-            max_members: 1,
-            max_body: 1,
+            max_members: 4,
+            max_body: 128,
         };
         let memory = populated(limits);
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode_original(&memory, limits, &mut image).unwrap();
-        let mut store = DurableStore::open(
-            Block {
-                image,
-                replacements: 0,
-                fail: None,
-            },
-            limits,
-        )
-        .unwrap();
-        assert_eq!(store.backend.replacements, 0);
-        store.write_body(0, b"a").unwrap();
-        assert_eq!(store.backend.replacements, 1);
-        assert_cached_image(&mut store);
-    }
-
-    #[test]
-    fn v1_remains_strict_with_resealed_corruption_and_unknown_versions() {
-        let limits = Limits {
-            max_members: 1,
-            max_body: 1,
-        };
-        let mut image = vec![0; image_size(limits).unwrap()];
-        encode_original(&MemoryStore::default(), limits, &mut image).unwrap();
-        for offset in [0, 8, 12, 20, 28, 36, 37, 40, 41, 68, 111] {
-            let mut corrupt = image.clone();
-            corrupt[offset] = 0xff;
-            let at = corrupt.len() - CHECKSUM;
-            let hash = blake3::hash(&corrupt[..at]);
-            corrupt[at..].copy_from_slice(hash.as_bytes());
-            assert!(
-                matches!(decode(&corrupt, limits), Err(Error::Corrupt)),
-                "v1 offset {offset}"
-            );
+        let mut current = vec![0; image_size(limits).unwrap()];
+        encode(&memory, limits, &mut current).unwrap();
+        let mut v1 = vec![0; current.len()];
+        encode_original(&memory, limits, &mut v1).unwrap();
+        // Each earlier version's magic and number on an otherwise current image, resealed.
+        let mut images = vec![v1];
+        for version in 1..VERSION {
+            let mut old = current.clone();
+            old[..8].copy_from_slice(format!("D28IMG0{version}").as_bytes());
+            old[8..12].copy_from_slice(&version.to_le_bytes());
+            let at = metadata_size(limits).unwrap() - CHECKSUM;
+            let hash = blake3::hash(&old[..at]);
+            old[at..at + CHECKSUM].copy_from_slice(hash.as_bytes());
+            images.push(old);
         }
-        for size in [0, 1, image.len() - 1] {
-            assert!(matches!(
-                decode(&image[..size], limits),
-                Err(Error::Corrupt)
-            ));
+        for image in images {
+            assert!(matches!(decode(&image, limits), Err(Error::Corrupt)));
+            for buffered in [false, true] {
+                let backend = Block {
+                    image: image.clone(),
+                    replacements: 0,
+                    fail: None,
+                };
+                let opened = if buffered {
+                    DurableStore::open_buffered(backend, limits)
+                } else {
+                    DurableStore::open(backend, limits)
+                };
+                assert!(matches!(opened, Err(Error::Corrupt)));
+            }
         }
-        image.push(0);
-        assert!(matches!(decode(&image, limits), Err(Error::Corrupt)));
+        assert!(decode(&current, limits).is_ok());
     }
 
     #[test]
@@ -2586,55 +2510,52 @@ mod tests {
     }
 
     #[test]
-    fn region_batches_v1_conversion_and_v2_match_legacy_whole_image_fallback() {
+    fn region_batches_match_the_whole_image_fallback() {
         let limits = Limits { max_members: 4, max_body: 128 };
-        for v2 in [false, true] {
-            for fail in [None, Some(false), Some(true)] {
-                let mut memory = populated(limits);
-                memory.descriptor.as_mut().unwrap().grid_remaining = 10;
-                memory.bodies[0].truncate(5);
-                let mut old = vec![0xa9; image_size(limits).unwrap()];
-                encode_reference(&memory, limits, &mut old, v2).unwrap();
-                let mut whole = DurableStore::open_buffered(Block {
-                    image: old.clone(), replacements: 0, fail,
-                }, limits).unwrap();
-                let mut split = DurableStore::open_buffered(RegionBlock::new(Block {
-                    image: old.clone(), replacements: 0, fail,
-                }, true), limits).unwrap();
-                assert_eq!(split.cache.canonical, v2);
-                let mut d = split.descriptor().unwrap().clone();
-                d.height_remaining -= 1;
-                whole.write_progress_descriptor(&d).unwrap();
-                split.write_progress_descriptor(&d).unwrap();
-                split.flush_publication().unwrap();
-                assert_eq!(split.backend.block.replacements, 0, "no eager conversion");
-                assert_eq!(split.backend.block.image, old);
-                let result = split.flush();
-                assert_eq!(result, whole.flush());
-                assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
-                let layout = image_regions(limits).unwrap();
-                assert_eq!(split.backend.selected(), &layout[..if v2 { 1 } else { 4 }]);
-                assert_eq!(split.backend.block.image, whole.backend.image);
-                assert_eq!(split.is_poisoned(), fail.is_some());
-                if fail.is_some() {
-                    assert_eq!(split.flush(), Err(Error::Storage));
-                    assert_eq!(split.write_body(0, b"forbidden"), Err(Error::Storage));
-                }
-                let installed = fail != Some(false);
-                assert_eq!(&split.backend.block.image[..8],
-                    if v2 || installed { MAGIC } else { V1_MAGIC });
-                let committed = split.backend.block.image.clone();
-                let mut backend = split.into_backend();
-                backend.block.fail = None;
-                let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
-                assert_eq!(reopened.cache.canonical, v2 || installed);
-                assert_eq!(reopened.body(0), memory.body(0));
-                assert_eq!(reopened.descriptor().unwrap().height_remaining,
-                    d.height_remaining + u64::from(!installed));
-                reopened.flush().unwrap();
-                assert_eq!(reopened.backend.block.replacements, 1);
-                assert_eq!(reopened.backend.block.image, committed);
+        for fail in [None, Some(false), Some(true)] {
+            let mut memory = populated(limits);
+            memory.descriptor.as_mut().unwrap().grid_remaining = 10;
+            memory.bodies[0].truncate(5);
+            let mut old = vec![0xa9; image_size(limits).unwrap()];
+            encode_reference(&memory, limits, &mut old, true).unwrap();
+            let mut whole = DurableStore::open_buffered(Block {
+                image: old.clone(), replacements: 0, fail,
+            }, limits).unwrap();
+            let mut split = DurableStore::open_buffered(RegionBlock::new(Block {
+                image: old.clone(), replacements: 0, fail,
+            }, true), limits).unwrap();
+            assert!(split.cache.canonical);
+            let mut d = split.descriptor().unwrap().clone();
+            d.height_remaining -= 1;
+            whole.write_progress_descriptor(&d).unwrap();
+            split.write_progress_descriptor(&d).unwrap();
+            split.flush_publication().unwrap();
+            assert_eq!(split.backend.block.replacements, 0, "no eager conversion");
+            assert_eq!(split.backend.block.image, old);
+            let result = split.flush();
+            assert_eq!(result, whole.flush());
+            assert_eq!(result, if fail.is_none() { Ok(()) } else { Err(Error::Storage) });
+            let layout = image_regions(limits).unwrap();
+            assert_eq!(split.backend.selected(), &layout[..1]);
+            assert_eq!(split.backend.block.image, whole.backend.image);
+            assert_eq!(split.is_poisoned(), fail.is_some());
+            if fail.is_some() {
+                assert_eq!(split.flush(), Err(Error::Storage));
+                assert_eq!(split.write_body(0, b"forbidden"), Err(Error::Storage));
             }
+            let installed = fail != Some(false);
+            assert_eq!(&split.backend.block.image[..8], MAGIC);
+            let committed = split.backend.block.image.clone();
+            let mut backend = split.into_backend();
+            backend.block.fail = None;
+            let mut reopened = DurableStore::open_buffered(backend, limits).unwrap();
+            assert!(reopened.cache.canonical);
+            assert_eq!(reopened.body(0), memory.body(0));
+            assert_eq!(reopened.descriptor().unwrap().height_remaining,
+                d.height_remaining + u64::from(!installed));
+            reopened.flush().unwrap();
+            assert_eq!(reopened.backend.block.replacements, 1);
+            assert_eq!(reopened.backend.block.image, committed);
         }
     }
 
