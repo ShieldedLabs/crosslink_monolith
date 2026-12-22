@@ -1,0 +1,104 @@
+name: Formal verification measurement
+
+on:
+  push:
+    branches: [wj/fv-ci-measurement]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full-fv:
+    name: Full FV (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [seed, fork, engine]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_BUILD_JOBS: 4
+      ELAN_TOOLCHAIN: leanprover/lean4:v4.35.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install pinned Rust and network tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.0 --profile minimal
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2
+          rustc +1.94.0 --version
+          df -h .
+
+      - name: Install pinned TLC
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tlaplus/bin"
+          curl -fL --retry 3 \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
+            -o "$RUNNER_TEMP/tlaplus/tla2tools.jar"
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tlaplus/tla2tools.jar" \
+            | sha256sum -c -
+          cat > "$RUNNER_TEMP/tlaplus/bin/tlc" <<'SH'
+          #!/bin/sh
+          exec java -cp "$TLA2TOOLS_JAR" tlc2.TLC "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/tlaplus/bin/tlc"
+          echo "TLA2TOOLS_JAR=$RUNNER_TEMP/tlaplus/tla2tools.jar" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/tlaplus/bin" >> "$GITHUB_PATH"
+
+      - name: Install pinned Lean
+        if: matrix.group == 'engine'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://elan.lean-lang.org/elan-init.sh \
+            -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none --no-modify-path
+          "$HOME/.elan/bin/elan" toolchain install "$ELAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Enable rootless network namespaces for seed replay
+        if: matrix.group == 'seed'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! unshare --user --map-root-user --net -- ip -json link show >/dev/null 2>&1; then
+            if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            fi
+            sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          fi
+          unshare --user --map-root-user --net -- ip -json link show
+
+      - name: Run all strict tiers and measure each property
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B formal/tools/ci_measure.py "${{ matrix.group }}" \
+            --out "$RUNNER_TEMP/fv-results"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fv-${{ matrix.group }}
+          path: ${{ runner.temp }}/fv-results
+          if-no-files-found: warn
+
+      - name: Report remaining disk
+        if: always()
+        run: df -h .
