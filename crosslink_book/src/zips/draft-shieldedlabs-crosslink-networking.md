@@ -553,17 +553,14 @@ follow such a chain, even a heavier one.
 ## Peer identity and handshake
 
 Each node has an STP key, which is its identity as a peer. A node that holds a voting key shows it
-to each peer, on each connection, with a finalizer hello. The hello is one message and has no
-acknowledgement.
-
-| Field | Size (bytes) | Type | Meaning |
-|---|---|---|---|
-| Tag | 1 | byte | 0xB0. |
-| Version | 1 | unsigned integer | 1. |
-| Voting key | 32 | Ed25519 public key | The voting key the sender holds. |
-| Signature | 64 | Ed25519 signature | By the voting key, over the 32 bytes that BLAKE3 key derivation gives from the connection's 64-byte handshake hash, with a context string. |
-
-The finalizer hello is 98 bytes.
+to each peer, on each connection, with a finalizer hello (tag 0xB0): one message, with no
+acknowledgement, that names the sender's finalizer identity and hot key and is signed by that key
+over the connection's handshake hash. Its encoding, which hellos a receiver accepts, and which
+connection a receiver uses when several show the same member of its voting roster
+[^crosslink-staking-voting-roster] are specified by the finalizer discovery and connections of
+Crosslink: Bounded Tendermint [^crosslink-bounded-tendermint-finalizer-discovery-and-connections].
+A connection whose hello the receiver accepted has the BFT identity of that roster member; any other
+connection has none.
 
 TODO: The context string of the hello, and the encodings of the key and signature under the post-quantum voting keys.
 
@@ -572,19 +569,7 @@ Rules:
 - **H1.** A node that holds a voting key MUST send a finalizer hello on every connection it holds.
   It SHOULD send it again from time to time, about once a second, so that a peer that started
   tracking the connection late, or lost its state, learns the key.
-- **H2.** A receiver of a finalizer hello MUST ignore it if its length is not 98 bytes, its tag or
-  version is not as above, its key is the receiver's own voting key, its key is not a valid Ed25519
-  key, or its signature does not verify against the receiver's own handshake hash of the connection.
-- **H3.** A receiver that accepts a hello records the key as the connection's key, and treats the
-  connection as that of the member of its current voting roster [^crosslink-staking-voting-roster]
-  whose hot key it is. If the key is on no seat, the connection has no BFT identity and the receiver
-  ignores every BFT-family message from it.
-- **H4.** A receiver MUST hold at most one connection for each seat, and ignores a hello for a seat
-  that another connection holds. A receiver MUST ignore a hello with a key other than the one it
-  already recorded for the connection.
-- **H5.** A receiver MUST ignore every BFT-family message, other than a finalizer hello, from a
-  connection that has no BFT identity.
-- **H6.** A receiver forgets the identity of a connection when the connection closes, when a new
+- **H2.** A receiver forgets the identity of a connection when the connection closes, when a new
   handshake replaces it, and when a change of voting roster removes its seat.
 
 The hello says that the sender holds the voting key. A node learns a finalizer's address as it
@@ -594,7 +579,7 @@ key on a connection only after a hello.
 ## BFT messages
 
 Messages in the BFT family have a first byte whose highest bit is 1; the byte is the tag. The tag is
-followed by a version byte, 1. Three tags are used.
+followed by a version byte, 2. Three tags are used.
 
 | Tag | Name | Channel | Meaning |
 |---|---|---|---|

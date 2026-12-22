@@ -39,6 +39,8 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Candidate ($\mathsf{candidate}(H)$).** For a proof-of-work block $H$ with a fat pointer, the lower of the snapshot of the TFC it names and the block $\sigma$ below $H$. Defined in [Trailing Finality § Local finality](zips/draft-shieldedlabs-crosslink-finality.md#local-finality).
 
+**Co-signature.** A second signature on a vote or proposal, by a newer hot key of its signer than the roster names; a finalizer whose decided chain carries that newer key counts the vote or proposal only with it. Defined in [Bounded Tendermint § Finalizer discovery and connections](zips/draft-shieldedlabs-crosslink-bounded-tendermint.md#finalizer-discovery-and-connections). Code: `CoSig`, `cosig`.
+
 **Cold key.** A finalizer's long-lived identity key, under a hash-based signature scheme; it signs hot-key certificates only. Defined in [Trailing Finality § Finalizer keys and signatures](zips/draft-shieldedlabs-crosslink-finality.md#finalizer-keys-and-signatures).
 
 **Confirmation depth ($\sigma$).** The number of proof-of-work headers a trailing finality certificate carries above its snapshot. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `bc_confirmation_depth_sigma`.

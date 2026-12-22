@@ -323,7 +323,7 @@ TODO: The round entry vote under the post-quantum hot keys.
 
 These records carry the messages above between finalizers, on the live channel of the network
 protocol (the BFT messages of Crosslink: Network Protocol [^crosslink-networking-bft-messages]).
-Each starts with a tag byte with its highest bit set, then a version byte, 1. Integers are
+Each starts with a tag byte with its highest bit set, then a version byte, 2. Integers are
 little-endian. An optional field is a presence byte, 0 or 1, then the value, all zero bytes when
 absent. A receiver refuses a record with a presence byte other than 0 or 1, a nonzero absent value,
 an unknown tag, a count over its bound, or trailing bytes, and acts on no part of it.
@@ -354,7 +354,7 @@ A *frame* (tag 0xB2) carries BFT messages:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Tag, version | 2 | bytes | 0xB2, 1. |
+| Tag, version | 2 | bytes | 0xB2, 2. |
 | Request | 9 | optional integer | The sequence of the status that asked for this frame, if any. |
 | Message | 1 | unsigned integer | 0 ordinary, 1 decision. |
 | Vote | 1, or 1 and a vote record | optional vote record | The vote the frame is about. |
@@ -551,21 +551,32 @@ $K_i$:
 
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
-| Tag, version | 2 | bytes | 0xB0, 1. |
+| Tag, version | 2 | bytes | 0xB0, 2. |
 | Finalizer identity | 32 | bytes | The identity of the sender. |
 | Hot key | $1 + n$ | tagged public key | The sender's hot key: a scheme tag, then the $n$-byte public key of that scheme. |
 | Signature | $1 + n$ | tagged signature | By that key, under the context string `Crosslink/D28/hello/v1`, over the 32-byte BLAKE3 key derivation, under a context string, of the connection's 64-byte handshake hash (the transport of Crosslink: Network Protocol [^crosslink-networking-transport]) followed by the identity. |
 
-A receiver ignores a hello whose signature does not verify, whose identity is its own, or whose
-identity and hot key are not those of a member of the voting roster, and ignores every BFT message
-from a connection that has not sent an acceptable hello. When several connections prove the same
-roster member, it uses the one with the lexicographically smallest handshake hash and ignores BFT
-messages on the others. A finalizer
-sends its hello on each new connection and again from time to time. It sends BFT messages to proved
-roster peers, SHOULD hold connections to as many roster members as it can, and counts a vote
-whenever its signature verifies, whichever proved roster peer sent it on its selected connection.
-A finalizer that wants its address hidden
-from the public network SHOULD connect to the network through a relay it controls.
+A receiver ignores a hello whose signature does not verify, whose identity is its own, whose
+identity and hot key are not those of a member of the voting roster, or whose identity differs from
+the one the connection already proved, and ignores every BFT message from a connection that has not
+sent an acceptable hello. When several connections prove the same roster member, it uses the one
+with the lexicographically smallest handshake hash and ignores BFT messages on the others. A
+finalizer sends its hello on each new connection and again from time to time. It sends BFT messages
+to proved roster peers, SHOULD hold connections to as many roster members as it can, and counts a
+vote whose signature verifies, whichever proved roster peer sent it on its selected connection,
+except as follows.
+
+A finalizer whose decided chain below a BFT height carries, for a roster member, a hot key of a
+higher key version than the roster names (the hot key in force at the newest proof-of-work block
+whose header that chain carries) leaves out each vote of that height by the member that has no
+valid co-signature by that newest key, as if it had not arrived. A group of votes stands as a
+certificate only if it holds a quorum without the votes left out. The finalizer leaves out a
+proposal of that height without such a co-signature by its proposer in the same way, and neither
+installs, relays nor votes on it. Neither applies to a precommit certificate for a value or to the
+proposal of a decision frame. A finalizer co-signs its votes and proposals with the newest hot key
+of its own that its decided chain carries, while the roster names an older one. A finalizer that
+wants its address hidden from the public network SHOULD connect to the network through a relay it
+controls.
 
 TODO: The context string of the hello signature.
 
