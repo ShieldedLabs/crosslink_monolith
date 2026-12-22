@@ -4760,17 +4760,18 @@ fn crosslink_add_newcomer_to_roster_via_pow() {
 }
 
 /// A bond names its finalizer by a zfinv2 address, `K` and `r`, and consensus refuses one whose
-/// work stamp fails on the chain: the height-1 block bonding to a fixture's address with one bit
-/// of `r` flipped is refused, with nothing bonded and no hot key published. `_control` bonds to
-/// the address as it is: the block is taken, and the stake reaches the roster under the identity
-/// the chain derives from `K` and `BLAKE3(r)`, computed here from the identity's definition
-/// (`zcash_primitives::bft::identity`) with BLAKE3 alone, not by the node's code.
+/// work stamp fails on the chain: the block bonding a matured coinbase to a fixture's address with
+/// one bit of `r` flipped is refused, with nothing bonded and no hot key published. `_control`
+/// bonds to the address as it is: the block is taken, and the stake reaches the roster under the
+/// identity the chain derives from `K` and `BLAKE3(r)`, computed here from the identity's
+/// definition (`zcash_primitives::bft::identity`) with BLAKE3 alone, not by the node's code.
 fn bond_stamp_scene(name: &'static str, control: bool) {
     set_test_name(name);
     let mut tf = TF::new(&HARNESS_PARAMETERS);
     let network = regtest_network(&HARNESS_PARAMETERS);
     let chain_id = network.genesis_hash().0;
-    let miner_addr = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let miner = TestKey::new(b"stamp miner");
+    let miner_addr = miner.address();
 
     let address = fixture_finalizer(b"stamp-target");
     let mut target = address;
@@ -4779,28 +4780,38 @@ fn bond_stamp_scene(name: &'static str, control: bool) {
     }
     assert_eq!(target.stamp_passes(&chain_id), control);
 
-    // The bond is in the height-1 block, so the TFC over headers 2..=4 (snapshot height 1) takes
-    // its stake into the roster (as `crosslink_add_newcomer_to_roster_via_pow`).
-    let height_1_upgrade = NetworkUpgrade::current(&network, zebra_chain::block::Height(1));
-    let staking_tx = staking_tx_create_bond(height_1_upgrade, b"stamp-bond", target, 0);
-    let mut gen = BlockGen::init_at_genesis_plus_1_with_txs(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr, &[staking_tx]);
-    if !control {
-        assert_eq!(gen.tip.transactions.len(), 2, "no hot key is published for an address no fixture has");
-        tf.push_instr_load_pow_rejected(&gen.tip, "work stamp fails on this chain");
-        tf.push_instr_expect_pow_chain_length(1, 0);
-        test_bytes(tf.write_to_bytes());
-        return;
-    }
-
+    let mut gen = BlockGen::init_at_genesis_plus_1(network, BlockGen::REGTEST_GENESIS_HASH, &miner_addr);
     let mut pow_common = vec![gen.tip.clone()];
-    for _ in 2..5 {
+    while gen.mature_coinbase_for(&miner).is_none() {
         pow_common.push(gen.next_block(&miner_addr));
     }
     for block in &pow_common {
         tf.push_instr_load_pow(block, 0);
     }
+    let input = gen.mature_coinbase_for(&miner).expect("mined coinbase matured");
+    let bond = staking_tx_create_bond_funded(gen.next_upgrade(), b"stamp-bond", target, 100_000_000, &miner, input);
+    let bonded = gen.next_block_with_txs(&miner_addr, &[bond]);
+    if !control {
+        assert_eq!(bonded.transactions.len(), 2, "no hot key is published for an address no fixture has");
+        tf.push_instr_load_pow_rejected(&bonded, "work stamp fails on this chain");
+        // The genesis block and those loaded above.
+        tf.push_instr_expect_pow_chain_length(1 + pow_common.len(), 0);
+        test_bytes(tf.write_to_bytes());
+        return;
+    }
+    tf.push_instr_load_pow(&bonded, 0);
+    pow_common.push(bonded);
+
+    // The three headers after the bond point back to its block, so the TFC over them takes its
+    // stake into the roster (as `crosslink_add_newcomer_to_roster_via_pow`).
+    let mut after = Vec::new();
+    for _ in 0..3 {
+        let block = gen.next_block(&miner_addr);
+        tf.push_instr_load_pow(&block, 0);
+        after.push(block);
+    }
     let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
-    let bft = next_pos(pos_h, fat_ptr, &pow_common[1..4]);
+    let bft = next_pos(pos_h, fat_ptr, &after);
     tf.push_instr_load_pos(&bft, 0);
 
     let derive = |context: &str, material: &[u8]| {
@@ -4811,7 +4822,6 @@ fn bond_stamp_scene(name: &'static str, control: bool) {
     let intent_commitment = derive("Crosslink intent v1", &address.intent_secret);
     let identity = derive("Crosslink identity v1", &[chain_id, address.cold_key_hash, intent_commitment].concat());
     assert_eq!(PubKeyID(identity), zebrad::crosslink::test_format::test_finalizer_identity(b"stamp-target"));
-    // Membership only: a 0-zat bond's stake is the rewards it accrues by the snapshot.
     tf.push_instr_expect_roster_includes(identity, TEST_STAKE_IGNORED, 0);
 
     test_bytes(tf.write_to_bytes());
@@ -7663,7 +7673,11 @@ fn crosslink_bft_node_locked_on_a_value_proposes_it_again() {
 fn bft_after_nil_precommit(late_quorum: bool) {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let scene = bft_rounds_scene(&mut tf, &[false, false, true]);
-    assert_eq!(4 * scene.node_stake, scene.total_stake);
+    // The four stakes differ only by the scene's rank steps, so any three members are a quorum and
+    // no two are.
+    let stakes: Vec<u64> = scene.member_pub_keys.iter().map(|&(_, stake)| stake).collect();
+    assert!(stakes.iter().all(|&left_out| 3 * (scene.total_stake - left_out) > 2 * scene.total_stake));
+    assert!((0..4).all(|i| (i + 1..4).all(|j| 3 * (stakes[i] + stakes[j]) <= 2 * scene.total_stake)));
     let (value_a, id_b) = bft_lock_on_b_then_round_1(&mut tf, &scene);
     let id_a = bft_value_id(&value_a);
     let proposer = u16::try_from(scene.proposer(1, 1)).expect("another member proposes");
@@ -8545,7 +8559,8 @@ fn certificate_bits_against_its_signatures(name: &'static str, bits: Option<Cert
     set_test_name(name);
     let (mut tf, tip) = body_certificate_scene();
     let mut bytes = tip.honest_block.zcash_serialize_to_vec().expect("a block serializes");
-    let section = tip.honest_block.header.zcash_serialize_to_vec().expect("a header serializes").len();
+    let section = tip.honest_block.header.zcash_serialize_to_vec().expect("a header serializes").len()
+        + zcash_primitives::bft::BFT_INFO_SIZE;
     let bitmap = tip.honest.certificate.signer_bitmap();
     assert_eq!(bytes[section..section + bitmap.len()], bitmap[..], "the section opens with the bitmap, with no length before it");
     let positions: Vec<usize> = tip.honest.certificate.positions().collect();

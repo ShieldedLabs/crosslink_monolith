@@ -1251,6 +1251,7 @@ mod tests {
 
         // Only the new credit is available, regardless of the prior balance.
         const EMPTY: PubKeyID = PubKeyID([9; 32]);
+        chain.hot_keys.insert(EMPTY, PublishedHotKey { key_version: 0, hot_key: hot(EMPTY).public_key() });
         let empty_burn = chain.apply_slash_burns(&finalized_state.db, &[EMPTY], Height(1));
         assert!(empty_burn.banks.is_empty());
         for key in [SLASHED, EMPTY] {

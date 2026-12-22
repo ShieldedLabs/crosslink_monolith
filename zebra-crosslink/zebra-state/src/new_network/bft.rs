@@ -5562,7 +5562,12 @@ mod tests {
     #[test]
     fn roster_excludes_only_during_each_slash_fork_window() {
         let network = Network::new_regtest(Default::default());
-        let member = |id| RosterMember { pub_key: PubKeyID([id; 32]), voting_power: 10, ..Default::default() };
+        let member = |id| RosterMember {
+            pub_key: PubKeyID([id; 32]),
+            voting_power: 10,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(id).public_key() }),
+            ..Default::default()
+        };
         let stakes = [member(1), member(2), member(3)];
         let rule = |start, activation, ids: &[u8]| SlashForkConfig {
             bft_certificate_height: BftHeight64(start),
@@ -5830,7 +5835,7 @@ mod tests {
     /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
     #[test]
     fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
-        use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+        use rand::{Rng, RngCore, SeedableRng};
         use rand_chacha::ChaCha20Rng;
 
         let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
@@ -5858,15 +5863,12 @@ mod tests {
             let threshold = tenderlink::decision_threshold(total, strict);
             let voting = VotingRoster { roster, vote_namespace: namespace, strict_quorum: strict };
 
-            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers in
-            // any order.
+            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers. A
+            // certificate names its signers by a bitmap, so they have no other order.
             let random_signers = |rng: &mut ChaCha20Rng, quorum: bool| -> Vec<usize> {
                 loop {
-                    let mut signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
+                    let signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
                     if !quorum {
-                        if rng.gen_bool(0.2) {
-                            signers.shuffle(rng);
-                        }
                         return signers;
                     }
                     if signers.iter().map(|&i| voting.roster[i].stake).sum::<u64>() >= threshold {
