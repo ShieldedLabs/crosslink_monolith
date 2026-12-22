@@ -244,13 +244,18 @@ fn active_weight(point: &[F], n: usize) -> F {
     if n == 1 << point.len() {
         return F::ONE;
     }
-    point.iter().enumerate().fold(F::ZERO, |v, (i, &x)| {
-        if n >> i & 1 == 0 {
+    let mut v = F::ZERO;
+    let mut i = 0;
+    while i < point.len() {
+        let x = point[i];
+        v = if n >> i & 1 == 0 {
             (F::ONE + x) * v
         } else {
             F::ONE + x + x * v
-        }
-    })
+        };
+        i += 1;
+    }
+    v
 }
 
 #[cfg(test)]
