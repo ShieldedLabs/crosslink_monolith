@@ -285,11 +285,18 @@ The removals are:
   terminated finalizers [^crosslink-slash-forks-excluding-terminated-finalizers]).
 - A finalizer is counted only if its cold key has a hot key in force, as specified in the finalizer
   keys and signatures [^crosslink-finality-finalizer-keys-and-signatures].
+- A finalizer is counted only if it is among the first $2 \cdot \mathsf{ROSTER\_SIZE}$, by
+  $\succ_{B_n}$, of the finalizers with stake and a hot key in force at $B_n$.
 
 Finalizers past the first $\mathsf{ROSTER\_SIZE}$ are inactive: they vote nowhere and are not in the
 roster that certificates are checked against. The roster is a pure function of the finalized chain
 at the snapshot together with the slash fork rules in force, so every node that agrees on the
-snapshot agrees on the roster, wherever the snapshot lies relative to the node's local finality.
+snapshot agrees on the roster, wherever the snapshot lies relative to the node's local finality. A
+snapshot therefore needs the hot keys of only those first $2 \cdot \mathsf{ROSTER\_SIZE}$
+finalizers. While the slash forks in force at a height leave out at most $\mathsf{ROSTER\_SIZE}$ of
+them, the removal by rank leaves out no finalizer that would otherwise take a seat; slash forks that
+leave out more can leave the roster with fewer than $\mathsf{ROSTER\_SIZE}$ members while other
+finalizers qualify.
 
 Since the roster of a height is read from the TFC below it, a stall of the BFT chain freezes the
 roster: it changes only when a TFC is decided. Stake that moves during a stall affects the rewards

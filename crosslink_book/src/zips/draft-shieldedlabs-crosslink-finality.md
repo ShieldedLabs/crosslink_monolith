@@ -652,7 +652,8 @@ one TFC that name different rounds or carry different signers are both valid, an
 
 A fat pointer has a variable number of signatures, and any set of signers that satisfies the rules
 is valid, including supersets of a minimal quorum. A miner that holds more precommits than a quorum
-MAY include them all.
+MAY include them all in a block that names a TFC its parent does not name (see Validity of
+proof-of-work blocks).
 
 A certificate does not carry the public keys of its signers. It names each signer by its position in
 $V$, and the keys come from the roster. Hot public keys are
@@ -785,10 +786,11 @@ with parent $P$ is valid only if all of the following hold.
    $H$ itself, since a TFC names a block that exists before it.
 5. **Slash fork activation height.** If its fat pointer is not null, the height of $H$ is at least
    the slash fork activation height of $\mathsf{LF}(H)$.
+6. **Same Certificate.** If its fat pointer names the TFC that the fat pointer of $P$ names, it is
+   the fat pointer of $P$, byte for byte.
 
 The null pointer is therefore valid in a block at any height above $h_2$ only if its parent's is
-null too. Naming the TFC that $P$ names always satisfies Extension, Last Final Snapshot and the
-slash fork activation height, since $P$ already did.
+null too. Carrying the fat pointer of $P$ always satisfies these rules, since $P$ already did.
 
 #### Determinability
 
@@ -806,8 +808,8 @@ The pointer is a certificate and not only a hash: a block whose pointer names a 
 whose signatures do not satisfy the quorum rule is invalid.
 
 A miner SHOULD name, in each block, the latest decided TFC that satisfies these rules on the chain
-it extends. Naming the parent's TFC always satisfies them. A miner that builds a block from a
-template made before the latest decision cites an older TFC and adds a block of lag to local
+it extends. Carrying the parent's fat pointer always satisfies them. A miner that builds a block
+from a template made before the latest decision cites an older TFC and adds a block of lag to local
 finality.
 
 A node that holds a block it cannot yet determine MAY drop it without prejudice; it is not rejected
@@ -1319,10 +1321,10 @@ The best chain is not restricted by its distance from $\mathsf{fin}$: block prod
 transactions continue in a stall of the BFT chain. A rule that stopped or restricted the chain at a
 distance from finality would let an attacker who can stall the BFT chain stop the coin, which is a
 bigger harm than the lag it prevents. Two costs follow. A miner with enough hash rate to dominate
-the best chain can withhold the progress of finality at no cost in validity, because naming the
-parent's TFC is always valid. And an application that wants more than confirmation depth and less
-than a stop has no view that is both available and guaranteed to contain $\mathsf{fin}$ except the
-best chain itself.
+the best chain can withhold the progress of finality at no cost in validity, because carrying the
+parent's fat pointer is always valid. And an application that wants more than confirmation depth
+and less than a stop has no view that is both available and guaranteed to contain $\mathsf{fin}$
+except the best chain itself.
 
 Honest nodes reach one chain through different histories, so their local finalities are
 prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it
