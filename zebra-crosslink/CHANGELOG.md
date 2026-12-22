@@ -143,6 +143,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Refresh prospective-finalizer connection protection when BFT advances across a slashfork
+  boundary even if the best PoW tip is unchanged, and correct its height conversion.
+- Reject peer-set targets whose derived connection limits overflow or exceed startup channel
+  capacities, with a configuration error instead of a startup panic.
+- Correct network-height estimates at exact block boundaries and when the
+  local clock is behind the tip timestamp, including across Blossom activation.
 - Crosslink now excludes zero-stake finalizers when a snapshot also contains positive stakes.
   If nobody has stake, the previous voting stakes still carry forward.
 - After the reorganization limit stops BFT, a restart preserves the snapshot named by the

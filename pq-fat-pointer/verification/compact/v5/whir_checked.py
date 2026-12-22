@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Regenerate the checked standalone WHIR controller, folding, batching, reads, columns and final checks."""
+"""Regenerate the checked standalone WHIR controller, folding, batching, reads, columns, points, typed claims and final checks."""
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tomllib
@@ -19,7 +20,9 @@ from extract import check_backend, digest, output, require, run, verify_tools  #
 PINS = {
     "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
     "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
-    "whir/checked_host.rs": "a3655ecb3507f96db1507c80a6bd6ae92a4e52798346d807fb53890d4e4bfb01",
+    "whir/checked_host.rs": "a640a29492ef905fa9d2fe2686d8933b20e476d8c0d67939f63df3ea2eb8f815",
+    "whir/checked_claims.rs": "78b3b9414ae4295e50f97a4a2d013dcede166b004ff28316d01cd884187f1d47",
+    "whir/checked_vectors.rs": "f3b681fafeec079f9ff5cc0ff27de5178eda97f555edf3272cba5695c6ad82a0",
     "whir/checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
     "whir/checked_reads.rs": "501de553fead097c39a553e4e2a0f9b41cb897bb3d76e94dc57505bcaddbd41d",
     "transcript.rs": "21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809",
@@ -83,6 +86,17 @@ def translate(root, profile, module, namespace):
             Path("transcript.rs").write_text(READ_DECLARATIONS)
             sources.append("transcript.rs")
             charon += ["--include", "crate::field::E", "--opaque", "crate::transcript"]
+        elif module == "checked_claims":
+            # Keep the exact dependency signatures and exclude only the
+            # implementations already translated in independent passes.
+            Path("lib.rs").write_text(
+                "mod field;\nmod checked_domain;\nmod checked_vectors;\nmod checked_claims;\n"
+            )
+            for dependency in ("checked_domain", "checked_vectors"):
+                path = dependency + ".rs"
+                Path(path).write_bytes((VERIFIER / "whir" / path).read_bytes())
+                sources.append(path)
+                charon += ["--opaque", "crate::" + dependency]
     rust = ["--crate-type", "lib", "--crate-name", crate, "--edition", "2024",
             "--target", profile["target"]["triple"], *flags["rustc"], "lib.rs"]
     names = output("rustc", *rust, "--emit=dep-info=-").splitlines()
@@ -121,14 +135,23 @@ def check(work, emit):
     check_backend(profile["pins"])
     for path, pin in PINS.items():
         require(digest(VERIFIER / path) == pin, f"Unreviewed source {path}")
+    # Flat and checked WHIR are separate crates. Keep the fully typed
+    # equality helper byte-identical, apart from the visibility modifier.
+    flat = (HERE.parents[2] / "engine/src/flat/mod.rs").read_bytes()
+    vectors = (VERIFIER / "whir/checked_vectors.rs").read_bytes()
+    item = rb"(fn claim_eq\([\s\S]*?^\})"
+    shared = re.findall(rb"^" + item, flat, re.M)
+    checked = re.findall(rb"^pub\(super\) " + item, vectors, re.M)
+    require(len(shared) == 1 and shared == checked, "Flat and checked claim_eq differ")
     stages = [("checked", "RustChecked"), ("checked_rows", "RustCheckedRows"),
               ("checked_fold", "RustCheckedFold"), ("checked_reads", "RustCheckedReads"),
-              ("checked_domain", "RustCheckedDomain")]
+              ("checked_domain", "RustCheckedDomain"), ("checked_vectors", "RustCheckedVectors"),
+              ("checked_claims", "RustCheckedClaims")]
     models = [f"{ns}/{kind}.lean" for _, ns in stages for kind in ("Types", "Funs")]
     links = [f"{ns}/{kind}External.lean" for _, ns in stages[1:]
              for kind in ("Types", "Funs") if (ns, kind) != ("RustCheckedDomain", "Types")]
     evidence = {
-        "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch, quadratic reads, query sampling, domain weights and residual checks",
+        "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch, quadratic reads, query sampling, domain weights, point assembly, typed claims and residual checks",
         "sources": PINS,
         "projector_sha256": digest(__file__),
         "profile_sha256": digest(RUST / "extraction.toml"),

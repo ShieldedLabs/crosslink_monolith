@@ -2012,18 +2012,19 @@ static DECIDED_TIP: LazyLock<tokio::sync::watch::Sender<Option<Arc<DecidedTip>>>
 
 /// The finalizers who would vote if the next decision named our best PoW tip, and that tip. It
 /// holds every stake change already mined, so it shows a finalizer joining the roster before any
-/// decision seats it.
-static NEXT_ROSTER: Mutex<Option<(Hash, Arc<[PubKeyID]>)>> = Mutex::new(None);
+/// decision seats it. The prospective BFT height also selects slashfork exclusions.
+static NEXT_ROSTER: Mutex<Option<((Hash, BftHeight64), Arc<[PubKeyID]>)>> = Mutex::new(None);
 
 fn publish_next_roster(rules: &BftRules, read_state: &ReadState, block_writer: &WriteBlockWorkerTask) {
     let Some((height, hash)) = read_state.best_tip() else { return };
-    if NEXT_ROSTER.lock().unwrap().as_ref().is_some_and(|(at, _)| *at == hash) {
+    let bft_height = next_height().next();
+    let key = (hash, bft_height);
+    if NEXT_ROSTER.lock().unwrap().as_ref().is_some_and(|(at, _)| *at == key) {
         return;
     }
     let Ok(snapshot) = snapshot_roster(block_writer, hash) else { return };
-    let bft_height = BftHeight64::from_index(decided_len()).next();
     let (_, voting) = roster_for_bft_height(&rules.network, rules.slashforks.rules(), &snapshot.stakes, bft_height, Some(height));
-    *NEXT_ROSTER.lock().unwrap() = Some((hash, voting.roster.iter().map(|m| m.pub_key).collect()));
+    *NEXT_ROSTER.lock().unwrap() = Some((key, voting.roster.iter().map(|m| m.pub_key).collect()));
 }
 
 /// Notified at each published decided tip: how the STP visualizer feed learns of a new BFT
@@ -4319,6 +4320,40 @@ mod tests {
             let genesis = self.decision(0, 0);
             assert!(matches!(self.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
         }
+    }
+
+    #[test]
+    fn prospective_roster_refreshes_when_bft_height_changes() {
+        isolated_host_test("prospective_roster_refreshes_when_bft_height_changes", || {
+            let mut fixture = HostFixture::new(2);
+            let key = host_stakes(10)[0].0;
+            fixture.runner.rules.slashforks = Arc::new(
+                zebra_chain::parameters::SlashForkSchedule::new_without_shipped(vec![SlashForkConfig {
+                    bft_certificate_height: BftHeight64(3),
+                    pow_activation_height: BlockHeight64(150),
+                    terminated_finalizers: vec![key],
+                }]),
+            );
+            fixture.aggregate(1, Some(host_stakes(10)));
+            fixture.aggregate(2, Some(host_stakes(10)));
+            fixture.genesis();
+            assert_eq!(next_height().next(), BftHeight64(2));
+            let best = fixture.read.best_tip();
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1.contains(&key));
+
+            let decision = fixture.decision(1, 1);
+            assert!(matches!(fixture.store(Source::Tenderlink, &decision), Ok(Stored::Decided)));
+            assert_eq!(fixture.read.best_tip(), best, "only BFT height changes");
+            assert_eq!(next_height().next(), BftHeight64(3));
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(!NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1.contains(&key),
+                "prospective roster must apply the newly reached certificate height");
+            let cached = Arc::clone(&NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1);
+            publish_next_roster(&fixture.runner.rules, &fixture.read, &fixture.writer);
+            assert!(Arc::ptr_eq(&cached, &NEXT_ROSTER.lock().unwrap().as_ref().unwrap().1),
+                "unchanged PoW tip and BFT height reuse the cached roster");
+        });
     }
 
     impl Drop for HostFixture {

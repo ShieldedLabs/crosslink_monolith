@@ -77,6 +77,42 @@ fn ensure_peer_connection_limits_consistent() {
     );
 }
 
+/// Config input must be rejected before derived limits overflow or exceed the
+/// bounded channels used by network initialization.
+#[test]
+fn oversized_peer_targets_are_rejected_before_channel_sizing() {
+    let multiplier = INBOUND_PEER_LIMIT_MULTIPLIER + OUTBOUND_PEER_LIMIT_MULTIPLIER;
+    let max_target = tokio::sync::Semaphore::MAX_PERMITS / multiplier;
+    for target in [
+        usize::MAX / 2,
+        usize::MAX / OUTBOUND_PEER_LIMIT_MULTIPLIER + 1,
+        usize::MAX / INBOUND_PEER_LIMIT_MULTIPLIER + 1,
+        usize::MAX / multiplier + 1,
+        max_target + 1,
+    ] {
+        let parsed = toml::from_str::<Config>(&format!("peerset_initial_target_size = {target}"));
+        match parsed {
+            Ok(config) => {
+                // Exercise the same derived limit used to size startup channels.
+                let total = config.peerset_total_connection_limit();
+                panic!("accepted unsupported target {target}, derived channel capacity {total}");
+            }
+            Err(error) => assert!(error.to_string().contains("peerset_initial_target_size")),
+        }
+    }
+
+    for target in [1, Config::default().peerset_initial_target_size, max_target] {
+        let config: Config =
+            toml::from_str(&format!("peerset_initial_target_size = {target}")).unwrap();
+        let exact = u128::try_from(target).unwrap() * u128::try_from(multiplier).unwrap();
+        assert_eq!(
+            u128::try_from(config.peerset_total_connection_limit()).unwrap(),
+            exact
+        );
+        assert!(config.peerset_total_connection_limit() <= tokio::sync::Semaphore::MAX_PERMITS);
+    }
+}
+
 #[ignore] // [ACTIVATION HEIGHT PROBLEM]
 #[test]
 fn testnet_params_serialization_roundtrip() {

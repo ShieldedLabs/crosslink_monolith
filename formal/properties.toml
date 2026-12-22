@@ -4099,16 +4099,21 @@ source = "tenderlink/formal/MACHINE_ARITHMETIC.md"
 review_with = ["P-069", "TL-V001", "TL-S005", "TL-S009", "TL-S010", "P-071", "P-076", "P-095", "P-098"]
 limitation = """
 Targeted Rust regressions check stale-tip height differences, oversized block-locator result
-limits, excluded subtree index overflow, fractional token refills and failure-score decay
-boundaries. Node callers use fixed small locator limits; that boundary is reproduced only
-through the public Rust read API. General arithmetic coverage and system reproduction of
-the constructed timing schedules remain open."""
+limits, excluded subtree index overflow, fractional token refills, failure-score decay and
+network-height estimates against an independent spacing schedule. The clock comparison
+covers exact boundaries, fractions and backward estimates across Blossom. Node callers use
+fixed small locator limits. These directed comparisons do not establish all node schedules
+or general arithmetic safety. A separate isolated-node reproduction confirms an
+operator-configured peer target can overflow during startup; config regressions cover
+integer and channel-capacity limits. This does not establish a peer-controlled trigger."""
 
 [candidate.artifacts]
 "Peer arithmetic regressions" = "zebra-crosslink/zebra-state/src/new_network/tx_relay_state.rs"
 "Subtree range regression" = "zebra-crosslink/zebra-state/src/service/read/tests/vectors.rs"
 "Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Block locator limit regression" = "zebra-crosslink/zebra-state/src/service/read/find/tests/block_sequence.rs"
+"Network-height clock regressions" = "zebra-crosslink/zebra-chain/src/chain_tip/tests/vectors.rs"
+"Peer-target config regression" = "zebra-crosslink/zebra-network/src/config/tests/vectors.rs"
 
 [[candidate]]
 id = "P-076"
@@ -4176,14 +4181,16 @@ category = "Liveness"
 title = "Conditional termination"
 origin = "Tenderlink"
 requirement = """
-At a fixed height, honest validators eventually decide given a shared roster, more than two
-thirds honest voting weight, eventual bounds on communication and processing, and the
-stated host and clock assumptions."""
+At a fixed height, honest validators eventually decide under explicit roster, communication,
+processing, clock and available honest voting-weight assumptions. State the required
+availability duration separately from the Byzantine weight bound used for safety."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["P-082", "P-083", "P-084", "P-085"]
 limitation = """
 Each supporting lemma needs its own argument. A working example of catch-up or a bounded
-trace of one round cannot establish termination."""
+trace of one round cannot establish termination. The network timing model, available honest
+voting weight and duration, and round overlap remain open. No finite stability window has
+been agreed."""
 
 [[candidate]]
 id = "P-082"
@@ -4191,10 +4198,11 @@ category = "Liveness"
 title = "Round convergence"
 origin = "Tenderlink"
 requirement = """
-After stabilization, an honest quorum eventually shares a round long enough to exchange the
-required evidence before its deadlines."""
+Under explicit timing and availability assumptions, enough honest voting weight eventually
+shares a round long enough to exchange the required evidence before its deadlines."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["TL-L001", "P-089"]
+limitation = "The required honest round overlap and its duration remain bookmarked."
 
 [[candidate]]
 id = "P-083"
@@ -4202,9 +4210,11 @@ category = "Liveness"
 title = "Proposer rotation"
 origin = "Tenderlink"
 requirement = """
-Under the stated roster and timing assumptions, a sufficiently long shared round eventually
-has an honest proposer. Give any probability assumptions explicitly."""
+For a fixed roster of N validators, every validator has a proposer turn within any N
+consecutive rounds. Separately, under explicit availability and overlap assumptions,
+eventually an honest available proposer gets a sufficiently long shared round."""
 source = "tenderlink/D28-PROOF.md"
+limitation = "Agreed obligations; rotation and conditional shared-round progress need separate evidence."
 
 [[candidate]]
 id = "P-084"
@@ -4213,7 +4223,9 @@ title = "Lock resolution"
 origin = "Tenderlink"
 requirement = """
 A timely honest proposer eventually learns a valid value and enough round evidence for an
-honest quorum to accept it without violating a lock."""
+honest quorum to accept it without violating a lock. Retain locks until protocol evidence
+permits changing votes. Establish eventual availability of the evidence an honest proposer
+needs to resolve conflicting locks."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["P-088", "P-089"]
 review_with = ["TL-S004", "TL-S007"]
@@ -4224,15 +4236,18 @@ category = "Liveness"
 title = "Host progress"
 origin = "Tenderlink"
 requirement = """
-After stabilization, a quorum must be able to acquire and validate a suitable proposal in
-time to vote. Include waiting for the worker and collecting the result. A voting deadline
-still takes effect while validation is outstanding."""
+Under explicit timing and load assumptions, a quorum must be able to acquire and validate a
+suitable proposal in time to vote. Bound and measure the entire receipt-to-engine pipeline
+and its stages, including queues, admission, validation and result polling. Preserve hard
+voting deadlines while validation is outstanding. Check that fixed implementation cutoffs
+do not defeat round timeouts that grow with the round."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["P-091"]
 review_with = ["P-078", "TL-S006"]
 limitation = """
 Service is conditional on returning calls and scheduling. A completed request can still
-fail validation. A hung synchronous call can occupy the only worker indefinitely."""
+fail validation. A hung synchronous call can occupy the only worker indefinitely. The
+two-tick investigation remains separate from a complete end-to-end liveness argument."""
 
 [[candidate]]
 id = "P-086"
@@ -4241,7 +4256,10 @@ title = "Decision propagation"
 origin = "Tenderlink"
 requirement = """
 Each decision eventually reaches reachable honest nodes. Cover live dissemination,
-historical catch-up and the handover between the two without gaps."""
+historical catch-up and the handover between the two without gaps. Proactively announce
+decisions as untrusted hints and use periodic status to recover missed announcements.
+Request and verify the required evidence. Keep recent live repair bounded and hand over
+to historical recovery without gaps."""
 source = "tenderlink/D28-PROOF.md"
 prerequisites = ["P-088", "P-089", "P-090"]
 
@@ -4251,8 +4269,10 @@ category = "Liveness"
 title = "Sustained BFT snapshot growth"
 origin = "Codex proposal"
 requirement = """
-Given continuing decisions and suitable PoW extensions, BFT snapshot heights eventually
-exceed every fixed target. Repeated decisions alone do not imply snapshot growth."""
+Require snapshot advancement on each decision with explicitly specified exceptions.
+Separately, given continuing decisions and suitable PoW extensions, BFT snapshot heights
+eventually exceed every fixed target. Repeated decisions alone do not establish sustained
+growth."""
 prerequisites = ["P-081", "P-086"]
 review_with = ["FC-S008", "FC-S015"]
 
@@ -4263,7 +4283,8 @@ title = "Sustained local finality growth"
 origin = "Codex proposal"
 requirement = """
 When the selected PoW chain keeps extending with usable citations of advancing snapshots,
-local fin eventually exceeds every fixed target. Exclude a permanent B4 stop."""
+local fin eventually exceeds every fixed target. Exclude a permanent B4 stop. State the
+miner inclusion conditions needed to supply those citations separately."""
 prerequisites = ["P-087", "FC-S003"]
 review_with = ["FC-S011"]
 
@@ -4327,12 +4348,24 @@ a moving tip.
 Resume voting when the safety prerequisites for that height and round hold: coherent
 verified decision history, the correct roster and stakes, restored private signing history
 and locks, required bodies and evidence, and no applicable halt. Evaluate those conditions
-independently of the general synchronization flag."""
+independently of the general synchronization flag.
+
+Live processing and replay of the same ordered inputs from equivalent initial conditions
+must produce equivalent consensus-relevant state. Preserve private signing restrictions
+separately. Verify imports by default and require an explicit --trusted flag to skip those
+checks. A later mode change cannot retroactively upgrade the trust of imported data.
+
+After interruption retain the verified prefix and mark the import incomplete. Resume
+only after checking exact PoW and BFT continuity. Handle divergence through separate
+recovery or synchronization. Use bounded parallel downloads, diverse sources and failover,
+with ordered verification before committing. Overlap live and historical synchronization
+within bounds, deduplicate their inputs and explicitly request missing ranges."""
 limitation = """
-Agreed requirements pending implementation and verification. Snapshot synchronization remains
-undecided. Public recovery data cannot reconstruct private signing history."""
+Agreed requirements pending implementation and verification. Persisted trusted-import
+provenance and independently verified snapshots remain bookmarked. Public recovery data
+cannot reconstruct private signing history."""
 prerequisites = ["P-088", "P-089", "SYNC-S001"]
-review_with = ["P-067", "FC-S011"]
+review_with = ["P-067", "P-107", "FC-S011"]
 
 [[candidate.obligations]]
 id = "P-099"
@@ -4340,8 +4373,9 @@ category = "Performance"
 title = "Recovery time"
 origin = "Codex proposal"
 requirement = """
-Measure catch-up time under contention and specify conditional bounds as functions of the
-starting gap, bandwidth, validation cost and competing traffic."""
+Measure each recovery stage from reconnection to safe voting and convergence toward the
+moving tip. Vary outage duration, starting gap, bandwidth, roster and competing load.
+State conditional bounds separately from observed timings."""
 
 [[candidate]]
 id = "P-091"
@@ -4351,6 +4385,7 @@ origin = "Codex proposal"
 requirement = """
 For peer service, Guided delivery, validation and sync, state separately when eligible work
 eventually gets a turn and when there is a finite bound on waiting."""
+limitation = "Bounded fairness, including intermittent eligibility, remains bookmarked."
 review_with = ["P-076", "P-085", "P-090", "NET-R001", "NET-R002"]
 
 [[candidate.obligations]]
@@ -4466,6 +4501,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 [candidate.artifacts]
 "Guided delivery service premise" = "tenderlink/D28-PROOF.md"
 "Peer discovery" = "zebra-crosslink/peer-networking/src/discovery.rs"
+"Prospective roster cache regression" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 
 [[candidate]]
 id = "P-092"
@@ -4473,10 +4509,13 @@ category = "Fairness"
 title = "Finalization censorship"
 origin = "Codex proposal"
 requirement = """
-Assume PoW inclusion and continued inclusion on the selected chain. Under the stated
-progress assumptions, Crosslink must eventually finalize the block containing the
-transaction."""
-prerequisites = ["FC-L001"]
+Treat PoW transaction inclusion as a separate conditional property. Derive eventual
+Crosslink finalization from F1, sustained local fin growth, and continued inclusion of
+the exact transaction-containing block on the selected chain. State conditional latency
+bounds separately."""
+prerequisites = ["FC-S001", "FC-L001"]
+review_with = ["P-095"]
+limitation = "Named derived theorem; the derivation has not yet been verified."
 
 [[candidate]]
 id = "P-093"
@@ -4503,9 +4542,13 @@ category = "Performance"
 title = "Finality latency"
 origin = "Codex proposal"
 requirement = """
-Measure time from PoW inclusion to local fin. Report a conditional bound, any
-distributional estimate and benchmark observations separately."""
+Measure primary latency from PoW inclusion to durable local fin, and user latency from
+submission to wallet notification. Measure each intermediate stage. Report distributions,
+observation duration, sample size and outstanding cases; distinguish reorganization and
+safety-halt outcomes. Keep conditional bounds, probabilistic estimates and observed
+timings separate."""
 review_with = ["P-087", "FC-L001"]
+limitation = "Agreed measurement requirements; no latency bound or benchmark result established."
 
 [[candidate]]
 id = "P-096"
@@ -4513,8 +4556,11 @@ category = "Performance"
 title = "Sustainable throughput"
 origin = "Codex proposal"
 requirement = """
-For a specified load, measure the sustained decision and finalization rates and backlog
-growth. Separate proven service conditions from measured saturation."""
+Under specified conditions, steady-state finalization keeps pace with PoW and retains
+spare capacity for catch-up. Measure decision and finalization rates, the saturation
+point, and total and per-stage backlogs in blocks and time. Distinguish expected lag
+from accumulating backlog and proven service conditions from measured capacity."""
+limitation = "Agreed target and measurement scope; capacity and service conditions remain to be checked."
 
 [[candidate]]
 id = "P-097"
@@ -4522,8 +4568,11 @@ category = "Performance"
 title = "Bandwidth scaling"
 origin = "Codex proposal"
 requirement = """
-Track bytes per height as roster size and loss change. Distinguish a conditional traffic
-bound, expected traffic and measured wire bytes including retries."""
+Measure total and per-validator inbound and outbound distributions by message type,
+including retries, transport overhead and recovery. Derive scaling and benchmark realistic
+rosters, payloads, churn and loss before selecting targets. Distinguish conditional
+traffic bounds, distributional estimates and measured wire bytes."""
+limitation = "Agreed measurement scope; numerical traffic targets remain undecided."
 
 [[candidate]]
 id = "P-098"
@@ -4531,9 +4580,11 @@ category = "Performance"
 title = "Verification cost"
 origin = "Codex proposal"
 requirement = """
-Check worst-case work per admitted or rejected frame and aggregate CPU under sustained
-loads, including decoding and signature checks. Label estimates and measurements
-separately."""
+Count worst-case operations, benchmark CPU cost and measure sustained throughput,
+including decoding, rejected and duplicate inputs, signature checks and cache effects.
+Check both individual operations and aggregate load. Label formal bounds, estimates
+and measurements separately."""
+limitation = "Agreed measurement scope; no general CPU or throughput guarantee established."
 
 [[candidate]]
 id = "NET-L001"
@@ -4566,8 +4617,11 @@ category = "Correspondence"
 title = "Deterministic replay"
 origin = "Codex proposal"
 requirement = """
-Given the same initial state and the same ordered inputs, including clock events and
-external replies, the engine reaches identical states and emits identical ordered outputs."""
+Given identical initial state and ordered inputs, including time, external replies,
+persistence outcomes and randomness, reach identical consensus state and emit identical
+ordered outputs. Compare canonical bytes exactly. Support opt-in production replay
+without a live network, private keys or secrets."""
+limitation = "Agreed replay requirement; a complete production replay facility is not established."
 
 [[candidate]]
 id = "P-108"
@@ -4575,8 +4629,10 @@ category = "Correspondence"
 title = "Kernel refinement"
 origin = "Tenderlink"
 requirement = """
-Relate concrete kernel steps to the abstract voting rules, starting with a precommit and
-its associated lock update. Check both effects and successor state."""
+Relate concrete kernel steps to abstract voting rules, starting with a precommit and its
+associated lock update. Multiple Rust steps may refine one abstract step. Check
+intermediate safety, crashes, effects and successor state. Build executable reference
+models incrementally toward a complete executable specification."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["TL-S007", "TL-S008", "P-107"]
 
@@ -4586,9 +4642,10 @@ category = "Correspondence"
 title = "Rust refinement and evidence strength"
 origin = "Tenderlink"
 requirement = """
-For each obligation state how observable Rust steps correspond to the model, which
-transitions are covered and whether the evidence is trace replay, differential execution,
-bounded checking or proof."""
+For each obligation set minimum evidence according to criticality. State how observable
+Rust steps correspond to the model, which transitions are covered and whether evidence
+is trace replay, differential execution, bounded checking, Rust tests or proof. Record
+assumptions and remaining gaps explicitly."""
 source = "tenderlink/formal/CORRESPONDENCE.md"
 review_with = ["P-107", "P-108", "P-110", "P-026", "P-072"]
 limitation = """
@@ -4605,10 +4662,15 @@ category = "Correspondence"
 title = "Trace fidelity"
 origin = "Codex proposal"
 requirement = """
-Check independently that required calls emit exactly the intended events with correct
-payloads and order. Record coverage and compare observable behavior with tracing enabled
-and disabled."""
+Independently observe real effects and check probe completeness, payload and ordering
+with negative controls and targeted human review. Require identical behavior for identical
+inputs with tracing enabled and disabled; measure overhead separately. Recording failures
+must not block consensus. Detect missing events and trace boundaries; incomplete evidence
+cannot pass. Distinguish proven violations from inconclusive results. Require collective
+scenario coverage to prevent vacuous success. Mark evidence stale after relevant changes
+to specs, assumptions, code, probes, tests, checker or dependencies."""
 review_with = ["P-107", "P-109", "NET-S001", "FC-S001", "FC-S011", "P-072"]
+limitation = "Agreed evidence requirements; existing checks provide partial coverage, not complete trace fidelity."
 
 [[candidate]]
 id = "P-115"
@@ -4668,7 +4730,8 @@ title = "WL3 · Confirmation and finality"
 origin = "Trailing Finality draft ZIP"
 requirement = """
 A wallet MUST NOT infer finality from confirmation depth. It SHOULD show depth separately.
-Distinguish local finality reported by the node from independently verified TFC certification."""
+A wallet MUST NOT report final unless its node reports final. Distinguish local finality
+reported by the node from independently verified TFC certification."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-117"]
 limitation = """

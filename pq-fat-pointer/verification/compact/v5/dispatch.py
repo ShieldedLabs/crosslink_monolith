@@ -23,13 +23,13 @@ SOURCES = {
     ),
     "whir/checked_host.rs": (
         VERIFIER / "whir/checked_host.rs",
-        "a3655ecb3507f96db1507c80a6bd6ae92a4e52798346d807fb53890d4e4bfb01",
-        [(15, 20)],
+        "a640a29492ef905fa9d2fe2686d8933b20e476d8c0d67939f63df3ea2eb8f815",
+        [(10, 15)],
     ),
 }
 # The walker and Host borrow the same typed oracle. Aeneas cannot yet
 # translate the dynamically sized Rust trait type. No call is erased.
-BASIS = {"whir.rs": [278, 330], "whir/checked_host.rs": [17]}
+BASIS = {"whir.rs": [278, 330], "whir/checked_host.rs": [12]}
 CALLABLE = b"dyn Fn(&[E]) -> E"
 CHECKED = VERIFIER / "whir/checked.rs"
 CHECKED_PIN = "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548"

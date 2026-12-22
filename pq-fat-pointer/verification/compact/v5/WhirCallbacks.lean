@@ -18,10 +18,6 @@ theorem changed (h : At (image p held) p.first s pt ds es)
     At (image p held) p.first (s.update u) pt ds rest :=
   ⟨⟨h.ready.1,h.ready.2.1,pending⟩,pending.seen⟩
 
-theorem collect_ok (xs : List E) (size : xs.length ≤ Usize.max) :
-    ∃ zs, collect xs = ok zs ∧ zs.val = xs :=
-  ⟨Vec.from xs size,by simp [collect,size],Vec.from_val _ _⟩
-
 theorem sumcheck (h : At (image p held) p.first s pt ds es)
     {n : Usize} {rs : List Round} (claim : E)
     (spec : (layer n.val).run es = some (rs,rest)) :
@@ -45,7 +41,9 @@ theorem extend_ok (h : At (image p held) p.first s pt ds es) (xs : VectorE)
     simp [point] at size
     rw [List.length_append]
     exact size.trans (by scalar_tac)
-  obtain ⟨zs,packed,words⟩ := collect_ok _ fits
+  obtain ⟨zs,packed,words⟩ := WhirVectors.extend s.folds xs.deref
+    (by simpa [Vec.deref] using fits)
+  simp only [Vec.deref,Slice.from_val] at words
   have same : point zs = pt ++ point xs := by rw [←folds,point,words,List.map_append]; rfl
   refine ⟨zs.len,{s with folds := zs},?_,?_,⟨same,h.ready.2⟩,h.seen⟩
   · simp [extend,packed]

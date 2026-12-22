@@ -10,7 +10,7 @@ run_cmd do
   let modules := ((← IO.FS.lines "modules.txt").toList.map String.toName)
   unless modules.contains `WideChecks do throwError "Incomplete audit list"
   -- Both names refer to import-only files in the split translation.
-  let importOnly := [`RustWhirConfig.TypesExternal, `RustWhirLookup.Types]
+  let importOnly := [`RustWhirConfig.TypesExternal, `RustWhirLookup.Types, `RustCheckedVectors.Types, `Batch.Types]
   for mod in importOnly do
     unless modules.contains mod do throwError "Missing expected bridge {mod}"
   for mod in modules do
@@ -1621,7 +1621,6 @@ open Compact Compact.Portable
 #print WhirFlow.Session
 #print WhirFlow.image
 #print WhirFlow.reply
-#print WhirFlow.collect
 #print WhirFlow.loop
 #print WhirFlow.extend
 #print WhirFlow.read
@@ -1777,3 +1776,42 @@ open Compact Compact.Portable
 #print WhirGlue.Claim.invoke
 #check WhirGlue.Claim.invoke_ok
 #check WhirGlue.lookup_ok
+
+-- Exact checked point assembly, rotation, suffix selection and OOD basis equality.
+#check RustCheckedVectors.checked_vectors.claim_eq
+#check RustCheckedVectors.checked_vectors.extend
+#check RustCheckedVectors.checked_vectors.rotate
+#check RustCheckedVectors.checked_vectors.suffix
+#check WhirVectors.same_loop
+#check WhirVectors.same
+#check WhirVectors.claim_eq
+#check WhirVectors.grow
+#check WhirVectors.extend
+#check WhirVectors.concat
+#check WhirVectors.suffix
+#check WhirVectors.rotate
+#check WhirFlow.extend_ok
+#check WhirGlue.Claim.invoke_ok
+#check WhirGlue.lookup_ok
+#check WhirGlue.initial_ok
+#check WhirGlue.full_ok
+#check WhirGlue.checked
+
+-- Native typed checked storage, activation and lookup.
+#print RustCheckedClaims.checked_claims.Body
+#print RustCheckedClaims.checked_claims.Claim
+#print RustCheckedClaims.checked_claims.push_ood
+#print RustCheckedClaims.checked_claims.push_queries
+#print RustCheckedClaims.checked_claims.count
+#print RustCheckedClaims.checked_claims.invoke
+#print RustCheckedClaims.checked_claims.weight
+#print RustCheckedClaims.checked_domain.induced_weight
+#check WhirGlue.store_eq
+#check WhirGlue.append_ok
+#check WhirGlue.count_ok
+#check WhirGlue.Claim.invoke_ok
+#check WhirGlue.lookup_ok
+#check WhirGlue.pushOOD
+#check WhirGlue.pushQueries
+#check WhirGlue.execute
+#check WhirGlue.checked
