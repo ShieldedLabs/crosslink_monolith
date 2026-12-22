@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject peer-set targets whose derived connection limits overflow or exceed startup channel
+  capacities, with a configuration error instead of a startup panic.
 - Banning a peer IP now removes every address book entry for that IP, and `reconnection_peers()`
   never returns an address whose IP is banned. Previously an entry for the banned IP on another
   port could survive the ban and stay at the front of the reconnection order for the lifetime of

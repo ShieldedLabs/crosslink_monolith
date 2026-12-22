@@ -517,7 +517,14 @@ Clock-based height estimates must follow the configured spacing on either side
 of an upgrade and round down to the last block boundary. The directed reference
 comparison found exact boundaries shifted by one block and backward estimates
 using the wrong spacing. This checks the estimator used by progress reporting;
-it is not a full-node reproduction or a consensus safety finding."""
+it is not a full-node reproduction or a consensus safety finding.
+
+Connection limits must fit both the machine integer and the startup channels.
+An oversized peer target parsed successfully and crashed a real isolated node
+when startup multiplied it by three. Reject such values during configuration
+parsing, including values that fit an integer but exceed Tokio's channel limit.
+The regression checks rejected boundary values and accepted controls. This is
+an operator-configuration failure, with no demonstrated peer-controlled trigger."""
 
 [P-076]
 next = "P-077"
@@ -930,7 +937,14 @@ When isolation is suspected, increase discovery and dialing within bounded
 steps and cooldowns. Preserve useful connections and consensus checks. A
 genuine chain stall can leave the tip old even after connectivity recovers.
 These are design decisions. Conditional recovery and the likelihood of
-eclipse still need separate verification."""
+eclipse still need separate verification.
+
+The existing node protects connections to prospective finalizers. Its roster
+depends on both the best PoW tip and the prospective BFT height: a slashfork can
+change eligibility without changing that PoW tip. A real-state host regression
+reproduced stale protection when the cache ignored BFT height. The corrected key
+tracks both inputs. This checks the published roster, not transport eviction or
+an end-to-end liveness guarantee."""
 
 [P-092]
 explanation = """

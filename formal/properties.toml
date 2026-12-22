@@ -4104,7 +4104,9 @@ limits, excluded subtree index overflow, fractional token refills, failure-score
 network-height estimates against an independent spacing schedule. The clock comparison
 covers exact boundaries, fractions and backward estimates across Blossom. Node callers use
 fixed small locator limits. These directed comparisons do not establish all node schedules
-or general arithmetic safety."""
+or general arithmetic safety. A separate isolated-node reproduction confirms an
+operator-configured peer target can overflow during startup; config regressions cover
+integer and channel-capacity limits. This does not establish a peer-controlled trigger."""
 
 [candidate.artifacts]
 "Peer arithmetic regressions" = "zebra-crosslink/zebra-state/src/new_network/tx_relay_state.rs"
@@ -4112,6 +4114,7 @@ or general arithmetic safety."""
 "Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Block locator limit regression" = "zebra-crosslink/zebra-state/src/service/read/find/tests/block_sequence.rs"
 "Network-height clock regressions" = "zebra-crosslink/zebra-chain/src/chain_tip/tests/vectors.rs"
+"Peer-target config regression" = "zebra-crosslink/zebra-network/src/config/tests/vectors.rs"
 
 [[candidate]]
 id = "P-076"
@@ -4498,6 +4501,7 @@ review_with = ["P-076", "P-091", "NET-L001"]
 [candidate.artifacts]
 "Guided delivery service premise" = "tenderlink/D28-PROOF.md"
 "Peer discovery" = "zebra-crosslink/peer-networking/src/discovery.rs"
+"Prospective roster cache regression" = "zebra-crosslink/zebra-state/src/new_network/bft.rs"
 
 [[candidate]]
 id = "P-092"
