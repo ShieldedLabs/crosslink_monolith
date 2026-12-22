@@ -97,6 +97,22 @@ fn distinct<'a>(b: &'a Builder, rows: &[[W<'a>; 7]], s: &mut Session<'_, '_>) ->
         .iter()
         .map(|r| r[..6].iter().rev().fold(b.zero(), |v, &w| v * z + w).pin())
         .collect();
+    // Larger rosters use a switch permutation followed by a strict
+    // unsigned order check. No ordering of the original roster is assumed.
+    if keys.len() >= 512 {
+        let sorted = merkle::permute_keys(b, &keys);
+        let mut prev = sorted[0].bits::<64>();
+        for &word in &sorted[1..] {
+            let next = word.bits::<64>();
+            let mut borrow = b.zero();
+            for (&x, &y) in prev.iter().zip(&next) {
+                borrow = borrow + (b.one() + x + borrow) * (y + borrow);
+            }
+            borrow.equal(b.one());
+            prev = next;
+        }
+        return s.flush(b);
+    }
     for (i, &key) in keys.iter().enumerate() {
         for &prev in &keys[..i] {
             (key + prev).nonzero();
@@ -273,6 +289,32 @@ mod tests {
         let mut rows = [[b.word(1); 7]; 3];
         rows[2][6] = b.word(19);
         assert!(distinct(&b, &rows, &mut Session::Prepare).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn large_projection_permutation_includes_zero_and_non_power_lengths() -> Result<()> {
+        for n in [511usize, 512, 513, 777, 1023, 1024] {
+            for duplicate in [false, true] {
+                let b = Builder::new(Mode::Witness);
+                let mut rows: Vec<_> = (0..n)
+                    .map(|i| {
+                        let mut r = [b.zero(); 7];
+                        r[0] = b.word(((n - i - 1) as u64).wrapping_mul(0xffed_4321_affe_ba19));
+                        r[6] = b.word(2);
+                        r
+                    })
+                    .collect();
+                if duplicate {
+                    rows[0][0] = rows[n - 1][0];
+                    rows[0][6] = b.word(3);
+                }
+                assert_eq!(
+                    distinct(&b, &rows, &mut Session::Prepare).is_ok(),
+                    !duplicate
+                );
+            }
+        }
         Ok(())
     }
 

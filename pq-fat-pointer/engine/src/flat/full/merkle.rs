@@ -21,16 +21,16 @@ impl<'a> Switch<'a> {
     }
 }
 
-/// Padding is strictly larger than every real query. Only swap advice is
-/// private. The bit constraints make each switch an actual permutation.
+/// Only swap advice is private. The bit constraints make each switch
+/// an actual permutation. Its caller constrains the desired output order.
 fn network<'a>(
     b: &'a Builder,
-    depth: usize,
+    padding: u64,
     q: &[W<'a>],
 ) -> (Vec<W<'a>>, Vec<usize>, Vec<Switch<'a>>) {
     let n = q.len().next_power_of_two();
     let mut sorted = q.to_vec();
-    sorted.resize(n, b.num(1 << depth));
+    sorted.resize(n, b.num(padding));
     let mut permutation: Vec<_> = (0..n).collect();
     let mut switches = Vec::new();
     let mut k = 2;
@@ -61,6 +61,17 @@ fn network<'a>(
         k *= 2;
     }
     (sorted, permutation, switches)
+}
+
+/// The first padding slots must all contain zero. Deleting them leaves
+/// exactly the input multiset even if a real key also projects to zero.
+pub(super) fn permute_keys<'a>(b: &'a Builder, keys: &[W<'a>]) -> Vec<W<'a>> {
+    let (sorted, _, _) = network(b, 0, keys);
+    let (padding, retained) = sorted.split_at(sorted.len() - keys.len());
+    for &x in padding {
+        x.is_zero();
+    }
+    retained.to_vec()
 }
 
 struct Row<'a> {
@@ -108,7 +119,7 @@ pub(super) fn authenticate<'a>(
     let width = (if first { 1 } else { 3 }) << folds.len();
     assert!(n > 0 && row_words <= width && width % 8 == 0);
     let paths = t.openings(n, row_words, depth)?;
-    let (sorted, permutation, switches) = network(b, depth, positions);
+    let (sorted, permutation, switches) = network(b, 1 << depth, positions);
     let mut folded = Vec::with_capacity(sorted.len());
     let mut previous = None;
     for i in 0..n {

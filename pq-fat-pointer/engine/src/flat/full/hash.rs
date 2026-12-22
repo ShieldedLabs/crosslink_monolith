@@ -134,14 +134,12 @@ pub(super) fn seed<'a>(
     let mut last = [0; 8];
     last[..6].copy_from_slice(rest);
     let mut carry = b.num(u64::from_le_bytes(last));
-    for chunk in suffix.chunks(2048) {
-        for &w in chunk {
-            let bits = w.bits::<64>();
-            data.push((carry + b.pack(&bits[..16]).scale(F::new(1 << 48, 0, 0))).pin());
-            carry = b.pack(&bits[16..]);
-        }
-        carry = carry.pin();
-        s.flush(b)?;
+    let low: Vec<_> = suffix.iter().map(|w| b.word(w.base() & 0xffff)).collect();
+    align::check(s, suffix, &low)?;
+    let inv = F::new(F64(1 << 16).inv().0, 0, 0);
+    for (&w, &v) in suffix.iter().zip(&low) {
+        data.push(carry + v.scale(F::new(1 << 48, 0, 0)));
+        carry = (w + v).scale(inv);
     }
     data.push(carry);
     Ok(subtree(
