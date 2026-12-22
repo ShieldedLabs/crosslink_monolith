@@ -511,7 +511,13 @@ A requested maximum can exceed the number of entries that remain. Block-locator
 reads must clamp that limit to the sampled chain tip without wrapping the end
 height. The directed Rust test checks both hashes and headers, stop blocks and
 tip intersections. Current node callers use small fixed limits, so this is an
-API boundary regression rather than a demonstrated peer-triggered failure."""
+API boundary regression rather than a demonstrated peer-triggered failure.
+
+Clock-based height estimates must follow the configured spacing on either side
+of an upgrade and round down to the last block boundary. The directed reference
+comparison found exact boundaries shifted by one block and backward estimates
+using the wrong spacing. This checks the estimator used by progress reporting;
+it is not a full-node reproduction or a consensus safety finding."""
 
 [P-076]
 next = "P-077"

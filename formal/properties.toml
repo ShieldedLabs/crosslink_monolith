@@ -4100,16 +4100,18 @@ source = "tenderlink/formal/MACHINE_ARITHMETIC.md"
 review_with = ["P-069", "TL-V001", "TL-S005", "TL-S009", "TL-S010", "P-071", "P-076", "P-095", "P-098"]
 limitation = """
 Targeted Rust regressions check stale-tip height differences, oversized block-locator result
-limits, excluded subtree index overflow, fractional token refills and failure-score decay
-boundaries. Node callers use fixed small locator limits; that boundary is reproduced only
-through the public Rust read API. General arithmetic coverage and system reproduction of
-the constructed timing schedules remain open."""
+limits, excluded subtree index overflow, fractional token refills, failure-score decay and
+network-height estimates against an independent spacing schedule. The clock comparison
+covers exact boundaries, fractions and backward estimates across Blossom. Node callers use
+fixed small locator limits. These directed comparisons do not establish all node schedules
+or general arithmetic safety."""
 
 [candidate.artifacts]
 "Peer arithmetic regressions" = "zebra-crosslink/zebra-state/src/new_network/tx_relay_state.rs"
 "Subtree range regression" = "zebra-crosslink/zebra-state/src/service/read/tests/vectors.rs"
 "Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 "Block locator limit regression" = "zebra-crosslink/zebra-state/src/service/read/find/tests/block_sequence.rs"
+"Network-height clock regressions" = "zebra-crosslink/zebra-chain/src/chain_tip/tests/vectors.rs"
 
 [[candidate]]
 id = "P-076"
