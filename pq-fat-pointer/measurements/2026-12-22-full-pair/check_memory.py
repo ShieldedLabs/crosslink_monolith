@@ -50,7 +50,7 @@ def check(stem):
     for row in csv_rows(stem, "-runs"):
         trial = (row["change"], int(row["pair"]), row["build"])
         require(trial not in actual, f"repeated {trial}")
-        if stem == 'memory-candidates':
+        if stem in {"memory-candidates", "memory-reuse"}:
             check_new_run(row, *trial)
         actual[trial] = row
     pins = csv_rows(stem, "-pins")
@@ -70,6 +70,32 @@ def check(stem):
                 require(ids[original][key] == ids[repeat][key], f"confirmation binary for {key}")
             require(ids[original]["candidate_exe_sha256"] != ids[original]["reference_exe_sha256"],
                     f"identical executable for {original}")
+    if stem == "memory-reuse":
+        require(len(tags) == 8 and len(actual) == 352, "wrong reuse record count")
+        base = "retain:false,narenas:4"
+        ids = {row["change"]: row for row in pins}
+        for delay, tag in [(0, "Return pages immediately"), (25, "Decay over 25 ms"),
+                           (100, "Decay over 100 ms"), (300, "Decay over 300 ms")]:
+            t = ids[tag]
+            require(t["candidate_allocator"] == f"{base},dirty_decay_ms:{delay}"
+                    and t["reference_exe_sha256"] == t["candidate_exe_sha256"]
+                    and t["reference_exe_sha256"] == ids["Return pages immediately"]["reference_exe_sha256"],
+                    f"allocator test must use the same profile executable for {tag}")
+        for tag, item in ids.items():
+            require(item["reference_allocator"] == base, f"control allocation {tag}")
+            if tag.startswith("Decay over") or tag == "Return pages immediately":
+                continue
+            require(item["candidate_allocator"] == base and
+                    item["reference_exe_sha256"] != item["candidate_exe_sha256"],
+                    f"unchanged allocator and distinct executables for {tag}")
+        for label in ("reference_exe_sha256", "candidate_exe_sha256"):
+            require(ids["Consumed signer buffers"][label] == ids["Confirmation release"][label],
+                    f"release confirmation digest for {label}")
+            require(ids["Confirmation profile builds"][label] == ids["Repeat profile builds"][label],
+                    f"profile confirmation digest for {label}")
+        require(ids["Confirmation profile builds"]["reference_exe_sha256"] ==
+                ids["Return pages immediately"]["reference_exe_sha256"],
+                "profile builds and allocator tests must share the baseline")
     for row in pins:
         tag = row["change"]
         for side in ["reference", "candidate"]:
@@ -78,8 +104,8 @@ def check(stem):
                 f"bad proof digest for {tag}")
         selected = [r for r in summary if r["change"] == tag]
         n = int(selected[0]["pairs"])
-        if stem == "memory-candidates":
-            require(n == (32 if tag.startswith("Confirmation") else 16), f"trial count for {tag}")
+        if stem in {"memory-candidates", "memory-reuse"}:
+            require(n == (32 if tag.startswith(("Confirmation", "Repeat")) else 16), f"trial count for {tag}")
         require(n > 0 and all(int(r["pairs"]) == n for r in selected), "pair count")
         for phase in ["prove", "verify"]:
             for metric in ["seconds", "wall_s", "peak_kib"]:
@@ -147,6 +173,6 @@ def check_publication():
 
 
 if __name__ == "__main__":
-    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates"]:
+    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates", "reuse"]:
         check("memory-" + experiment)
     check_publication()

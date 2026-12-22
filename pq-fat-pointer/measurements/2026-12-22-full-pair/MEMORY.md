@@ -104,3 +104,35 @@ The [timing and memory row](intel-split.csv) and [stage row](intel-split-stages.
 ## Earlier screens from this investigation
 
 The [individual screens](memory-screen.csv) and [combined trials](memory-combinations.csv) include held candidates. Each table has [raw screen trials](memory-screen-runs.csv), [screen pins](memory-screen-pins.csv), [combined trials](memory-combinations-runs.csv) and [combined pins](memory-combinations-pins.csv). Rebuilding WOTS values, deferring signer rows and using an unpadded 49-lane Intel transform cost time. Two flat alternatives cut memory but lost on paired proving time in 24-pair repeats. Their changes of +2.65% and +0.28% led to keeping both out of the default path.
+
+## Holding the current settings after 176 more paired trials
+
+The [352 new observations](memory-reuse-runs.csv), [eight comparisons](memory-reuse.csv) and [digests and settings](memory-reuse-pins.csv) cover the full 2-to-1 Intel job. Every row verified, including the reference reader on each candidate file. Every file matched the 309,580-byte parent. The two public statements added 476 bytes. No setting below changes the published build.
+
+### Reusing the first fold's input storage
+
+In one instrumented run, filling the stack occupied 975 MiB of RSS. Commitment took this to 1,763 MiB, and the first arithmetic segment to 1,878 MiB. By the end of the second signer reduction it reached 2,017 MiB. The process reached 2,035 MiB by the opening, although only 40 MiB remained allocated then. The 392 MiB stack and 784 MiB initial codeword still had readers after commitment. The 96 MiB accumulator already served as scratch for hashing. A possible saving lay in both children’s signer arithmetic.
+
+The [experimental changes](recycle-experiment.diff) kept the shared and translated operands contiguous. The first high fold frees 512 of the 1,024 extension buffers in each child. Their storage can hold one ordinary lift for each of 256 rows and four binary blocks for each of 64 rows. This avoids reserving about 77 MiB for the pair. The implementation keeps the order of terms, checks capacities before reuse and falls back for other shapes. The diff is for a disposable copy of the measured [engine](https://github.com/ShieldedLabs/crosslink_monolith/tree/5c2a8e456298aab42dcac219cc38a02c6e44c6b4/pq-fat-pointer/engine). Apply it from that engine with `patch --batch --fuzz=0 -p1`. The trial changed only `src/flat/full/rows.rs` and `src/flat/full/rows/emission.rs`. The two resulting SHA-256 digests are `66069f6ee479ea82e08fedbcad6e4e557317ad7844ba56f7dd536c6e3d16500a` and `3a7053faa20b9e8c4df2387bdce267e62dbd6ae80c54da078f9413264cc8d609`.
+
+The ordinary build combines 16 original and 32 confirmation pairs. The profile-guided build combines two windows of 32 pairs each with the same training inputs. All times are medians in milliseconds. Each cell shows the reference followed by the candidate.
+
+| Build | Prove | Prover wall | Verify | Verifier wall | Peak prover RSS in MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Release | 756.11 → 749.76 | 812.11 → 798.64 | 215.51 → 215.20 | 220.26 → 219.57 | 2,032.83 → 1,958.92 |
+| Profile-guided | 733.66 → 737.10 | 789.22 → 786.60 | 138.45 → 139.65 | 143.74 → 144.36 | 2,035.61 → 1,959.11 |
+
+Peak RSS fell in all 112 pairs. The profile-guided build won only 25 of 64 proving comparisons. Its median paired changes were −3.77% for peak RSS, +0.69% for proving time, +1.38% for arithmetic time and +1.60% for verification time. Comparing both readers on the same candidate file gave +0.13% for verification. The verifier algorithm stayed the same. The timing differences could reflect variance or code placement. With a requirement to preserve speed, these measurements do not justify adopting the change.
+
+### Returning unused pages earlier
+
+Four additional 16-pair tests compared identical copies of the profile-guided executable. Each changed only the candidate’s jemalloc `dirty_decay_ms`. This applied to its prover and its reader. The control reader retained its original settings for every file. Each percentage is a median of the 16 paired changes.
+
+| Delay | Prover peak RSS | Prove | Verify |
+| --- | ---: | ---: | ---: |
+| 0 ms | −11.57% | +31.57% | +37.91% |
+| 25 ms | −6.72% | +15.85% | +11.27% |
+| 100 ms | −6.10% | +16.43% | +7.66% |
+| 300 ms | −4.83% | +13.48% | +8.04% |
+
+Every candidate reduced peak RSS and took longer to prove on every pair. We kept the existing allocator policy. The allocator trials used a local copy of the paired runner with separate control and candidate environments. To repeat them, copy the profile executable to a different path, pass the original as `--compare`, and vary the candidate setting only. For example, use `--new-conf retain:false,narenas:4,dirty_decay_ms:100` on Linux. The raw files record both environments and both executable hashes.

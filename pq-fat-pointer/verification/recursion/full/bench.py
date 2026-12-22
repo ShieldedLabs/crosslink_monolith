@@ -88,7 +88,11 @@ def main():
     parser.add_argument("--tier", type=int, choices=range(3), default=0 if APPLE_ARM else 2)
     parser.add_argument("--compare", type=Path, help="alternate with this reference build and check both verifiers")
     parser.add_argument("--verifier", type=Path, help="independent build of the same parent profile")
+    parser.add_argument("--new-conf", help="Use these jemalloc settings only for the candidate on Linux")
     args = parser.parse_args()
+    if args.new_conf is not None:
+        require(args.compare and sys.platform == "linux" and args.new_conf,
+                "--new-conf needs nonempty candidate settings and a paired Linux run")
     require(args.runs > 0 and args.threads > 0, "Positive counts required")
     exe = args.binary.resolve(strict=True)
     reference = args.compare.resolve(strict=True) if args.compare else None
@@ -124,6 +128,15 @@ def main():
                 allocator=os.environ.get("_RJEM_MALLOC_CONF"),
                 reference=digest(reference) if reference else None,
                 alternating_readers=bool(reference and not args.reference_first))
+    if args.new_conf is not None:
+        host["reference_allocator"] = host["allocator"]
+        host["allocator"] = args.new_conf
+
+    def select_allocator(binary):
+        if args.new_conf is not None:
+            key = "allocator" if binary == exe else "reference_allocator"
+            os.environ["_RJEM_MALLOC_CONF"] = host[key]
+
     (args.output / "host.json").write_text(json.dumps(host, indent=2) + "\n")
     print(json.dumps(host), flush=True)
     def trial(root, binary, index):
@@ -131,6 +144,7 @@ def main():
         for name in public:
             (root / name).write_bytes((cases / name).read_bytes())
         target = root / "parent.full"
+        select_allocator(binary)
         prove = measure(root, "prove", [binary, "prove", *public, *proofs, target.name])
         require(digest(target) == expected, f"Unexpected parent at {target}")
         length = target.stat().st_size
@@ -142,6 +156,7 @@ def main():
             if index % 2 and not args.reference_first:
                 checks.reverse()
         for key, reader in checks:
+            select_allocator(reader)
             result[key] = measure(root, key, [reader, "verify", *public, target.name])
             require(result[key]["parent_bytes"] == length, f"Wrong verifier size at {target}")
             if index == 0:
