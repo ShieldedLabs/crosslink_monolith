@@ -6523,8 +6523,10 @@ impl BftRoundsScene {
     }
 }
 
-/// VR3–4. Four equally funded finalizers compete for two seats. New bonds on the
-/// same branch must not change the installed voters in the middle of height 1.
+/// VR3–4. Four finalizers, of one base stake apart from the scene's rank steps, compete for two
+/// seats. A newcomer's bonds on the same branch, more than any of them holds, must not change the
+/// installed voters in the middle of height 1. A tie at the cap is zebra-state's
+/// `a_tie_at_the_roster_cap_seats_the_larger_identity`.
 #[test]
 fn crosslink_voting_roster_frozen_while_pow_advances() {
     set_test_name(function_name!());

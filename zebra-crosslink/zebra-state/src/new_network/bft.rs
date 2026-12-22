@@ -5649,6 +5649,30 @@ mod tests {
         assert!(*tip.next_voting == *next_voting(&chain, &network, slashforks), "the tip holds the next height's roster");
     }
 
+    /// The active roster is the first finalizers in roster order up to the network's cap, so of
+    /// two with equal stake on either side of the cap the larger identity takes the seat. The
+    /// control gives the smaller identity one zat more, and it takes the seat instead.
+    #[test]
+    fn a_tie_at_the_roster_cap_seats_the_larger_identity() {
+        let network = zebra_chain::parameters::testnet::Parameters::build()
+            .with_crosslink_parameters(ZcashCrosslinkParameters { active_roster_max_n: 2, ..zcash_primitives::bft::PROTOTYPE_PARAMETERS })
+            .unwrap()
+            .to_network()
+            .unwrap();
+        let member = |k: u8, stake: u64| RosterMember {
+            pub_key: PubKeyID([k; 32]),
+            voting_power: stake,
+            hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
+            ..Default::default()
+        };
+        let seated = |stakes: &[RosterMember]| -> Vec<u8> {
+            let (_, voting) = roster_for_bft_height(&network, &[], stakes, BftHeight64(1), None);
+            voting.roster.iter().map(|m| m.pub_key.0[0]).collect()
+        };
+        assert_eq!(seated(&[member(1, 30), member(2, 20), member(3, 20)]), [1, 3], "the tie goes to the larger identity");
+        assert_eq!(seated(&[member(1, 30), member(2, 21), member(3, 20)]), [1, 2], "control: more stake wins the seat");
+    }
+
     /// While decided-chain PoW blocks stay missing, the wait is reported every
     /// `DROPPED_BFT_REPORT_INTERVAL` with how long it has lasted, and a wait that ends starts the
     /// clock again.
@@ -5771,6 +5795,30 @@ mod tests {
         template[32..40].copy_from_slice(&height.to_le_bytes());
         template[40..44].copy_from_slice(&round_bits.to_le_bytes());
         template
+    }
+
+    /// The history leaf of a cited TFC takes signers only from the voting roster of the TFC's
+    /// height: a pointer with a signer at the roster's last position gives a leaf, and the same
+    /// pointer with one more signer, at the position the roster's length names, gives none.
+    #[test]
+    fn history_leaf_refuses_a_signer_at_the_roster_length() {
+        let height = BftHeight64(5);
+        let namespace = namespace_for_bft_height(&[], height, true);
+        let (keys, voting) = four_finalizers(true, namespace);
+        let len = voting.roster.len();
+        let good = template(height.0, 2 | 0x8000_0000);
+        let mut chain = BftChain::new();
+        let last = certificate(good, &keys, &[0, 1, len - 1], &namespace);
+        chain.hash_to_height.insert(last.points_at_block_hash(), height);
+        let voting = Arc::new(voting);
+        chain.voting_rosters = vec![voting.clone(); height.index() + 1];
+
+        assert!(chain.history_leaf(&last).is_some(), "a signer at position {} of {len}", len - 1);
+        let mut past = last.clone();
+        let mut signed: Vec<_> = past.certificate.iter().map(|(i, signature)| (i, signature.clone())).collect();
+        signed.push((len, signature_over(good, &test_hot_key(9), &namespace)));
+        past.certificate = Certificate::from_signers(signed).unwrap();
+        assert!(chain.history_leaf(&past).is_none(), "a signer at position {len} of {len}");
     }
 
     /// Every way a certificate can fail, each alone on an otherwise valid one, at a height that
