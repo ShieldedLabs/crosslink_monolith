@@ -4325,9 +4325,35 @@ origin = "Codex proposal"
 requirement = """
 Within the declared load and connectivity assumptions, a single busy or silent source
 cannot monopolize scheduling or prevent service to a reachable source. Check response
-expiry and failover separately from memory limits."""
+expiry and failover separately from memory limits.
+
+Bound bandwidth, memory and computational work per connection, per authenticated
+identity across reconnects and globally. Keep cross-session accounting bounded and
+expiring. Give unauthenticated traffic separate global and IP prefix budgets, preserving
+service for established sessions and opportunities for legitimate new peers.
+
+Coalesce status updates per peer, discard exact duplicates and expire obsolete requests.
+Allow distinct relevant votes, budget bodies separately and preserve opportunities to
+obtain recovery evidence. Queue rules must preserve safety and conditional recoverability.
+Guarantee minimum service per class. Lend spare capacity when it can be returned within
+a bound and reserve capacity explicitly for resources that cannot be reclaimed in time.
+Reserve before expensive operations at every stage, including enqueuing and temporary
+allocation. Release resources on actual completion or cleanup.
+
+Set operation-specific deadlines, bound concurrency and define how late results are
+handled. Charge for work through its actual lifetime, including after a caller times out,
+cancels or disconnects and during error cleanup. Keep voting deadlines independent of
+validation. Distinguish valid, invalid and undetermined. Incomplete verification cannot
+authorize acceptance or a misconduct penalty. Bound retries and recovery work.
+
+State the minimum provisioning assumptions for eventual service of continuously required,
+protocol-valid work. Check whether the largest permitted operation can be processed at all
+separately from whether consensus deadlines can be met under the specified load."""
+limitation = """
+Agreed requirements pending modelling, implementation and verification. Class shares and
+resource limits remain open."""
 source = "tenderlink/src/d28/gossip/receiver.rs"
-review_with = ["P-076", "P-091"]
+review_with = ["P-044", "P-045", "P-076", "P-085", "P-091"]
 
 [[candidate]]
 id = "NET-R002"
@@ -4351,14 +4377,33 @@ Give ordinary peers and authenticated finalizers separate policies and minimum b
 under global limits. Persist bounded, diverse peer identities, addresses and last successes.
 Reauthenticate on reconnect, expire stale records, refresh them and retain seed discovery.
 Transient sessions do not survive restart. Report connectivity, diversity, seed reachability
-and freshness alongside sync status. Low diversity alone must not suspend the node."""
+and freshness alongside sync status. Low diversity alone must not suspend the node.
+
+Evaluate inbound and outbound diversity separately. Count a locally selected, authenticated
+identity toward independent selection even when the remote peer connects first. Set absolute
+and proportional targets subject to capacity and peer availability. Give each available
+discovery mechanism minimum selection opportunities, then distribute spare opportunities
+adaptively. Prefer reliable peers, decay reputation and preserve exploration for new peers
+and previously unreliable peers.
+
+Distinguish availability failures from objectively established misconduct. Attribute
+responsibility to a relay or author only for what that party was required and able to
+check. Persist bounded, expiring, evidence-backed penalties by authenticated identity
+and reset transient availability penalties after restart. These are peer-management
+decisions separate from slashing.
+
+On suspected isolation, increase discovery and dialing incrementally within bounds and
+use cooldowns. Preserve useful links, consensus checks and finality. Seek sustained
+connectivity and corroborated chain progress. Track connectivity recovery separately
+from chain freshness so a genuine stall does not keep recovery in an aggressive mode."""
 limitation = """
 Agreed policy pending implementation and verification. Model deterministic progress under
 eventual honest reachability separately from probabilistic eclipse resilience. Guided
 delivery's bounded fresh request evaluation depends on useful service for every ordered
 correct pair during its service window. Check that premise before selecting a topology.
-Discovery intervals and capacity defaults remain open. Strict per-source caps are undecided
-and ASN diversity is bookmarked."""
+Discovery intervals, capacity defaults and diversity targets remain open. Strict per-source
+caps are undecided. ASN diversity and whether stronger isolation evidence should suspend
+proposing or voting are bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
 
 [candidate.artifacts]

@@ -820,7 +820,15 @@ Issue #342 asks what happens when one source monopolizes requests.
 One peer advertises useful evidence but never answers. A second peer has it.
 After the first request expires, can the second peer get a turn? Track the
 request through processing, including capacity, retries and source selection.
-A memory bound alone leaves this question open."""
+A memory bound alone leaves this question open.
+
+If validation times out from the caller's point of view, the worker may still
+hold memory and consume CPU. Charge those resources until work ends or cleanup
+finishes. A timeout leaves the evidence undetermined. Keep voting deadlines
+independent and reserve service for each required class of work. A status update
+can replace an older one from that peer, while a distinct relevant vote may still
+be needed for recovery. Tests must distinguish resource bounds, eventual service
+under stated provisioning, and meeting consensus deadlines under load."""
 
 [NET-R002]
 explanation = """
@@ -835,8 +843,19 @@ Record where peers came from and keep a bounded set of successful identities and
 addresses across restarts. Authenticate them again and expire stale entries.
 Keep separate minimum budgets for ordinary peers and authenticated finalizers.
 Report connectivity, diversity, seed reachability and freshness with sync status.
-These are design decisions. The recovery model still needs to establish progress
-under eventual honest reachability. The chance of eclipse is a separate question."""
+
+If the node independently selects a peer and that peer dials first, its
+authenticated identity still counts toward independent selection. Track
+inbound and outbound diversity separately. Keep trying new peers and peers
+with old failures while prioritizing reliable ones. Treat a timeout as an
+availability signal. Evidence of misconduct follows a separate policy tied to
+what the relay or author could and should have checked.
+
+When isolation is suspected, increase discovery and dialing within bounded
+steps and cooldowns. Preserve useful connections and consensus checks. A
+genuine chain stall can leave the tip old even after connectivity recovers.
+These are design decisions. Conditional recovery and the likelihood of
+eclipse still need separate verification."""
 
 [P-092]
 explanation = """
