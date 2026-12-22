@@ -15,19 +15,24 @@ from .current import current
 
 HERE = Path(__file__).resolve().parent
 V = HERE.parent
-DECISION_REV = "f34e12b839164a136351b5bc329dd3461ebd09bc"
+DECISION_REV = "3b4419531333e4114e5671a3fd942c4bf13ef134"
 STUDY_REV = "363fac5586f40de1a54e3f8c0c011609c455fbfb"
 RELAY_REV = "634c9123dd647d721ba6fb524311b226ba9c5230"
 ACCESS_REV = "bb8f306835d56ab703918028e5f28f6af8fca9dc"
 ISSUANCE_REV = "990b277d86b17049f9dfbf7eb767eced2354c661"
 PINS = {
+    "compact/storage/README.md": "febe50a8d8e4952256c5bfa82ab3d24ddc2fcf2baf725623a0693fe459d409d8",
+    "compact/storage/declarations.txt": "b5a3d5e6fe96d71906f843366b5472f32098c0f12aacfbb599cc468ea9914856",
+    "recursion/full/replay.txt": "d96ed222203a8623cbee198d6e0773c8c6acf9d05c3d7c1b470c4415dba58392",
+    "recursion/full/declarations.txt": "3305598c7a715468f81980e63bb91a7f40262705d7c68f353de1812b77707854",
+    "recursion/full/REVIEW.md": "c69150c74031aac4b3df336e9069fba476cd5fce85850f70a05de12a52844209",
     "recursion/full/parents.sha256": "170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a",
     "recursion/declarations.txt": "735dffd582fda33ea3b38c59931a4caa866b6b3e40467059a09e304183446dcb",
     "recursion/REVIEW.md": "a935c9f7d932cd6fa7d5e86b15bede6689988b3f297740fa2ddc6f69adc74adb",
     "compact/v5/cases/mixed.tsv": "093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690",
-    "compact/v5/replay.txt": "4b44b048a4f973b606575a4676c57b6ba07a219ab8d3c80b5d04b0d3d15ea76f",
-    "compact/v5/FULL.md": "ce02a6dbee1a497ca5b5102bbc300d06401054946f41e8b041152634679adfc5",
-    "compact/v5/declarations.txt": "77d0c0fdc6b22d1026d31d69c8be92d12d01958466ce5824bd003868b50cdfa5",
+    "compact/v5/replay.txt": "8a7d3bf22e7de33b21c4ac39926563303d1901a23b8cce10272ebaca6c47078d",
+    "compact/v5/FULL.md": "acf7cd6d32e9310f20d5f7f52f2b4783969174d4f847af11ee63b45aed88fb50",
+    "compact/v5/declarations.txt": "972b8b6062b23584a8d8bda036b8b933757ddde78a8154d633afbeb7c6ce76a6",
     "compact/REVIEW.md": "1da10fa02227cd9cad5a8111b072b605f6ed0e8a78fdac40ae56da4712bfa698",
     "protocol/issued-only/README.md": "51eaf5d584915c189e0fc48ef098ea17e099ae4236f64154a5f8d6c2495a3102",
     "protocol/issued-only/source.sha256": "38654f92c90a81f7d073007544843f0700e6d50bfa3534029f2e87574631e61b",

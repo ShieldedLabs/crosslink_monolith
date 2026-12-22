@@ -114,7 +114,12 @@ class DesignRecord(unittest.TestCase):
         self.assertEqual((current["cases"], current["accepted"]), (42, 1))
         printed = (progress.V / "compact/v5/declarations.txt").read_text().splitlines()
         for key, declaration in {"digest": "Standard.hash_laws", "pair": "Pair.Public",
-                                 "seed": "Standard.statement_hash",
+                                 "seed": "Standard.statement_hash", "cursor": "TapeCursor.framing",
+                                 "scalar": "TapeScalar.exact_read", "root": "TapeDigest.read_root",
+                                 "opening": "TapeOod.replay_prefix", "schedule": "TapeSchedule.kernel_agreement",
+                                 "sponge": "TapeSponge.squeeze_exact",
+                                 "buffer": "TapeBufferReader.begin_exact",
+                                 "nonce": "TapeBufferReader.nonce_slot",
                                  "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
             line = int(current["anchors"][key].removeprefix("L"))
             self.assertIn(declaration, printed[line - 1])
@@ -123,6 +128,17 @@ class DesignRecord(unittest.TestCase):
         self.assertIn("exactly two", current["recursion"]["REC-02"]["decision"])
         self.assertIn("complete roster", current["recursion"]["REC-06"]["decision"])
         self.assertIn("inside", current["recursion"]["REC-09"]["decision"])
+        self.assertEqual(current["fullDeclarations"], 1607)
+        self.assertEqual(current["storageAnchor"], "L230")
+        self.assertEqual((current["modules"], current["declarations"]), (85, 5961))
+        self.assertEqual([len(current["recursion"][code]["models"])
+                          for code in ("REC-10", "REC-11", "REC-12")], [1, 6, 2])
+        full = (progress.V / "recursion/full/declarations.txt").read_text().splitlines()
+        for code in ("REC-10", "REC-11", "REC-12"):
+            for model in current["recursion"][code]["models"]:
+                self.assertTrue(model["question"].endswith("?"))
+                self.assertTrue(full[int(model["anchor"][1:]) - 1].startswith('"' + code + "  "))
+        self.assertNotIn("models", current["recursion"]["REC-01"])
         self.assertEqual(current["metal"]["M7-01"]["anchor"], "L9-L10")
         self.assertIn("public", result["notes"]["ENC-01"])
         seen = set()
@@ -131,7 +147,8 @@ class DesignRecord(unittest.TestCase):
             seen.add(key)
         for path in ("compact/REVIEW.md", "compact/v5/FULL.md", "compact/v5/declarations.txt",
                      "compact/v5/cases/mixed.tsv", "compact/v5/replay.txt",
-                     "recursion/REVIEW.md", "recursion/declarations.txt"):
+                     "recursion/full/REVIEW.md", "recursion/full/declarations.txt",
+                     "recursion/full/replay.txt", "recursion/REVIEW.md", "recursion/declarations.txt"):
             with patch.dict(progress.PINS, {path: "0" * 64}):
                 with self.assertRaises(ValueError):
                     progress.records(self.report, self.data)

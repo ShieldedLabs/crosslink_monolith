@@ -57,6 +57,28 @@ def current(packets: dict) -> dict:
             or "two full-size" not in recursive["REC-13"]["decision"]
             or "exactly two" not in recursive["REC-02"]["decision"]):
         raise ValueError("Incorrect recursion scope")
+    # Keep the new proof obligations separate from the partial merge.
+    full = (ROOT / "recursion/full/declarations.txt").read_text().splitlines()
+    models = (ROOT / "recursion/full/REVIEW.md").read_text()
+    for code, anchor, question in re.findall(
+            r"^\| \[(REC-\d+)\]\(declarations\.txt#L(\d+)\) \| (.+?) \|", models, re.M):
+        if (code not in recursive or not 0 < int(anchor) <= len(full)
+                or not full[int(anchor)-1].startswith('"' + code + "  ")):
+            raise ValueError(f"Review full model link for {code}")
+        recursive[code].setdefault("models", []).append(
+            {"anchor": f"L{anchor}", "question": question})
+    if {code for code, row in recursive.items() if row.get("models")} != {"REC-10", "REC-11", "REC-12"}:
+        raise ValueError("Missing full model questions")
+    anchors = [item["anchor"] for row in recursive.values() for item in row.get("models", [])]
+    headers = [f"L{i}" for i, line in enumerate(full, 1) if re.match(r'^"REC-\d+  ', line)]
+    if len(headers) != 9 or sorted(anchors) != sorted(headers):
+        raise ValueError("Each checked full-parent topic needs exactly one review link")
+    full_counts = re.findall(r"^(\w+) checked (\d+) declarations$", "\n".join(full), re.M)
+    if (set(dict(full_counts)) != {"Wiring", "FullStaging", "FullTensor", "FullPacked",
+                                  "FullCorrelation", "FullPackOp", "FullProjection",
+                                  "FullTranslation", "FullAlign", "FullTopWeights"}
+            or len(dict(full_counts)) != len(full_counts)):
+        raise ValueError("Check the full model module list")
     for row in (ROOT / "metal/README.md").read_text().splitlines():
         if not row.startswith('| <a id="m7-'):
             continue
@@ -71,7 +93,9 @@ def current(packets: dict) -> dict:
         raise ValueError("Seven Metal reviews expected")
     counts = re.findall(r"^([\w.]+) checked (\d+) declarations$",
                         (ROOT / "compact/v5/declarations.txt").read_text(), re.M)
-    required = {"FullPair", "FullParent", "RosterTree", "RustRoster", "StandardMix",
+    required = {"FullPair", "FullParent", "TapeCursor", "TapeScalar", "TapeDigest", "TapeOod",
+                "TapeSchedule", "TapeSponge", "TapeBuffer", "TapeBufferReader",
+                "RosterTree", "RustRoster", "StandardMix",
                 "StandardBlock", "StandardRoster", "StandardParts", "StandardChunk", "StandardTree"}
     if not required <= dict(counts).keys() or len(dict(counts)) != len(counts):
         raise ValueError("Check the v5 module list")
@@ -82,6 +106,14 @@ def current(packets: dict) -> dict:
                          "roster": "structure Compact.Portable.Tree.HashLaws ",
                          "digest": "Compact.Portable.Standard.hash_laws ",
                          "seed": "Compact.Portable.Standard.statement_hash ",
+                         "cursor": "Compact.Portable.TapeCursor.framing ",
+                         "scalar": "Compact.Portable.TapeScalar.exact_read ",
+                         "root": "Compact.Portable.TapeDigest.read_root ",
+                         "opening": "Compact.Portable.TapeOod.replay_prefix ",
+                         "schedule": "Compact.Portable.TapeSchedule.kernel_agreement ",
+                         "sponge": "Compact.Portable.TapeSponge.squeeze_exact ",
+                         "buffer": "Compact.Portable.TapeBufferReader.begin_exact ",
+                         "nonce": "Compact.Portable.TapeBufferReader.nonce_slot ",
                          "contracts": "structure Compact.Portable.Laws "}.items():
         index, = [n for n, line in enumerate(printed, 1) if line.startswith(prefix)]
         anchors[name] = f"L{index}"
@@ -90,6 +122,12 @@ def current(packets: dict) -> dict:
     if (len(set(labels)) != len(cases) or "valid\ttrue" not in cases or
             any(not re.fullmatch(r"[A-Za-z0-9-]+\t(false|true)", case) for case in cases)):
         raise ValueError("Check the compact decision transcript")
-    return dict(updates=updates, recursion=recursive, metal=bookmarks,
+    storage = (ROOT / "compact/storage/declarations.txt").read_text().splitlines()
+    name = "FatPointer.HashRounds.Projected.late_eq "
+    anchor, = [n for n, row in enumerate(storage, 1) if row.startswith(name)]
+    if storage[0] != "Projected checked 197 declarations":
+        raise ValueError("Check the projected storage model")
+    return dict(storageAnchor=f"L{anchor}", updates=updates, recursion=recursive, metal=bookmarks,
                 cases=len(cases), accepted=sum(case.endswith("\ttrue") for case in cases),
+                fullDeclarations=sum(int(n) for _, n in full_counts),
                 modules=len(counts), declarations=sum(int(n) for _, n in counts), anchors=anchors)

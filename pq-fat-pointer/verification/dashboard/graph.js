@@ -31,7 +31,7 @@ function dependencyMap(key, mode) {
   const reaches = (a,b)=>up.get(b).has(a);
   const label = id=>id+" · "+rules[id].title;
   const view = rec ? "recursion" : lean ? "lean" : "";
-  const summary = rec ? "Arrows suggest a review order for full verification of two flat proofs. Choose a requirement to see its scope and the earlier model. All seven technical audits are pending." : lean
+  const summary = rec ? "Arrows suggest a review order for full verification of two flat proofs. Choose a requirement to see its scope, available Lean proofs and earlier work. All seven technical audits are pending." : lean
     ? "Each node represents the first Lean declaration in one audit question. Arrows follow actual type, definition and proof dependencies, passing through intermediate helpers."
     : "These nine requirements are agreed. Arrows suggest an order for reviewing them. Pick a requirement to see its evidence and what remains to prove.";
   const tabs = [["","Protocol",Object.keys(progress.protocol).length],["recursion","Recursion",Object.keys(progress.current.recursion).length],["lean","Lean questions",items.length]];
@@ -259,6 +259,10 @@ function dependencyMap(key, mode) {
       <div class="graph-pills">${chip("agreed","Requirement agreed")}${chip("open","Full proof open")}</div>
       <p class="rule-decision">${r.decision}</p>
       <p><a href="${designPath("compact/v5/FULL.md")}">Full 2-to-1 target</a> · ${link("current","","Evidence")}</p>
+      ${r.models?.map(m=>h`<h3>Full parent model</h3>
+        <p>${m.question}</p>
+        <p><a href="${designPath("recursion/full/declarations.txt")+"#"+m.anchor}">Checked statements</a> · <a href="${designPath("recursion/full/REVIEW.md")}">Scope and assumptions</a></p>
+        <p class="muted">The Lean model covers this step. Correspondence with the production code and human review remain open.</p>`)}
       <h3>Partial merge baseline</h3>
       <p>The <a href="${designPath("recursion/declarations.txt")+"#"+r.anchor}">original Lean statements</a> cover a partial WHIR merge. Its recipient replays child checks. The full proof must enforce those checks internally.</p>
       <p><a href="${designPath("recursion/REVIEW.md")}">Review notes</a> · ${id >= "REC-08" ? "Declaration audit pending" : "Design decision only"}</p>
