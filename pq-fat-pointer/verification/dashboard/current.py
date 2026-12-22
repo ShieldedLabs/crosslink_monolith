@@ -71,7 +71,15 @@ def current(packets: dict) -> dict:
         raise ValueError("Seven Metal reviews expected")
     counts = re.findall(r"^([\w.]+) checked (\d+) declarations$",
                         (ROOT / "compact/v5/declarations.txt").read_text(), re.M)
-    if "FullPair" not in dict(counts) or len(dict(counts)) != len(counts):
+    required = {"FullPair", "FullParent", "RosterTree", "RustRoster"}
+    if not required <= dict(counts).keys() or len(dict(counts)) != len(counts):
         raise ValueError("Check the v5 module list")
+    printed = (ROOT / "compact/v5/declarations.txt").read_text().splitlines()
+    anchors = {}
+    for name, prefix in {"pair": "structure Compact.Pair.Public ",
+                         "parent": "def Compact.Parent.profile ",
+                         "roster": "structure Compact.Portable.Tree.HashLaws "}.items():
+        index, = [n for n, line in enumerate(printed, 1) if line.startswith(prefix)]
+        anchors[name] = f"L{index}"
     return dict(updates=updates, recursion=recursive, metal=bookmarks,
-                modules=len(counts), declarations=sum(int(n) for _, n in counts))
+                modules=len(counts), declarations=sum(int(n) for _, n in counts), anchors=anchors)
