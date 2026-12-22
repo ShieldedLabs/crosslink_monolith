@@ -170,6 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Correct network-height estimates at exact block boundaries and when the
+  local clock is behind the tip timestamp, including across Blossom activation.
 - Crosslink now excludes zero-stake finalizers when a snapshot also contains positive stakes.
   If nobody has stake, the previous voting stakes still carry forward.
 - After the reorganization limit stops BFT, a restart preserves the snapshot named by the

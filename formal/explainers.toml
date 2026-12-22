@@ -499,7 +499,25 @@ explanation = """
 Check arithmetic where a result changes a decision. A wrapped voting sum can turn
 a minority into a quorum. A wrapped deadline can expire immediately. A wrapped
 offset can alias a different slot. For each case, compare Rust with mathematical
-integers and check the specified rejection or saturation behavior at the boundary."""
+integers and check the specified rejection or saturation behavior at the boundary.
+
+Time arithmetic also needs to preserve remainders. Ten polls 100 microseconds
+apart must refill the same tokens as one poll after a millisecond. A failure
+score that halves every five minutes must halve at minute ten even if it was
+last read one second earlier. The targeted Rust tests cover these boundaries;
+their system-level impact under actual node scheduling remains to be established.
+
+A requested maximum can exceed the number of entries that remain. Block-locator
+reads must clamp that limit to the sampled chain tip without wrapping the end
+height. The directed Rust test checks both hashes and headers, stop blocks and
+tip intersections. Current node callers use small fixed limits, so this is an
+API boundary regression rather than a demonstrated peer-triggered failure.
+
+Clock-based height estimates must follow the configured spacing on either side
+of an upgrade and round down to the last block boundary. The directed reference
+comparison found exact boundaries shifted by one block and backward estimates
+using the wrong spacing. This checks the estimator used by progress reporting;
+it is not a full-node reproduction or a consensus safety finding."""
 
 [P-076]
 next = "P-077"
@@ -560,7 +578,9 @@ explanation = """
 Termination concerns one height. The proof needs a shared round, a suitable proposer,
 a proposal that can satisfy the locks, and a host that can validate it in time.
 Each condition can fail independently. State the clock, delivery, service and
-honest voting weight assumptions before combining the arguments."""
+available honest voting weight assumptions before combining the arguments. The
+timing model, weight availability and duration, and round overlap remain open.
+The proposed finite stability window has not been agreed."""
 
 [P-082]
 next = "P-083"
@@ -572,22 +592,29 @@ The existing fixed-target catch-up check covers just one part of that argument."
 [P-083]
 next = "P-084"
 explanation = """
-List the proposers for the rounds that actually have sufficient overlap. Frequent
-honest proposers in short rounds do not help. If selection is random, distinguish a
-probability-one result from a guarantee within a particular number of rounds."""
+For a fixed roster of N validators, check every sliding window of N consecutive
+rounds: each validator must get a proposer turn. This is deterministic rotation.
+Then ask a different question: does an honest available proposer get a round in
+which enough honest weight stays together long enough? Rotation alone does not
+establish that shared-round condition."""
 
 [P-084]
 next = "P-085"
 explanation = """
 A validator locked on A needs suitable evidence to support a different proposal.
-The honest proposer must learn which value and proof can satisfy enough validators.
-Getting a turn without that evidence can still produce another nil round."""
+The honest proposer must eventually learn which value and proof can satisfy enough
+validators. Keep locks until protocol evidence permits a vote change. A timeout or
+the desire to make progress is insufficient. Getting a proposer turn without the
+required evidence can still produce another nil round."""
 
 [P-085]
 explanation = """
-A vote can miss its deadline while waiting to submit a check, inside the host,
-or waiting for the runtime to collect the answer. The extra two-tick wait limit
-used to force a nil prevote even with time left on the real deadline.
+A vote can miss its deadline while receiving or queuing the proposal, waiting to
+submit a check, inside the host, or waiting for the runtime to collect and apply
+the answer. Bound and measure the entire pipeline as well as each stage. Preserve
+hard voting deadlines. Check separately that a fixed implementation cutoff cannot
+keep defeating round timeouts as those timeouts grow. The two-tick report records
+that investigation; it is not a complete termination argument.
 
 Within a height the worker now rotates through own, current and pending work.
 A continuously ready role can be overtaken by at most two new admissions. A prior
@@ -607,36 +634,56 @@ def service_bound(call_through_poll, wait_for_schedule):
 [P-086]
 next = "P-090"
 explanation = """
-Alice decides height 20 while Bob is synchronizing through height 19. Bob must
-eventually receive 20 whether it arrives in the live stream, in a historical batch,
-or just as he switches from one to the other. Test a gap at that handover."""
+Alice decides height 20 while Bob is synchronizing through height 19. Announce the
+decision as a hint, then let Bob request and verify its evidence. Periodic status
+recovers a missed announcement. Bound recent live repair and test the handover to
+historical catch-up so that height 20 cannot fall between the two."""
 
 [P-087]
 next = "FC-L001"
 explanation = """
 Count changes to the height of the decided PoW snapshot. The number of TFCs can
-grow while the snapshots stay at the same height. The growth claim asks whether
-the snapshots eventually get past any fixed target under the stated conditions."""
+grow while the snapshots stay at the same height. Distinguish advancement on each
+decision, with explicit protocol exceptions, from eventual growth beyond every
+fixed target under suitable PoW extensions and consensus progress."""
 
 [FC-L001]
 next = "P-092"
 explanation = """
 The BFT snapshot can advance while the best PoW tip still cites an older TFC.
 For local growth, check that usable citations arrive and the node advances fin.
-A permanent stop under B4 intentionally freezes that marker."""
+State the miner inclusion conditions needed to keep supplying advancing usable
+citations. A permanent stop under B4 intentionally freezes that marker."""
 
 [P-088]
 next = "P-089"
 explanation = """
 A certificate names a proposal by its digest. A returning node still needs the
-exact bytes to validate it. Cover the case where the live proposer has already
-discarded the body and only historical storage can supply it."""
+exact bytes to validate it. Before a non-nil precommit leaves the node, its exact
+body must be retained durably or reconstructible from local durable storage.
+Precommitters keep serving decided bodies until verified historical recovery
+covers them, with an overlap and explicit availability assumptions.
+
+Any holder can supply the bytes without endorsing them. Ordinary peers can fetch
+decided bodies while active consensus keeps reserved capacity. Active finalizers
+get guaranteed service opportunities for undecided bodies and other peers get
+best-effort service. After losing a body on restart, keep locks and signing
+restrictions, suspend dependent operations and verify the recovered commitment.
+Discarding an undecided body across many rounds remains an open decision."""
 
 [P-089]
 explanation = """
 A receiver can have the body but lack enough matching votes. Lose one transmission,
 let a peer repair the gap and check that the receiver can verify a quorum for the
-right height, round and value. An acknowledgement alone cannot establish this."""
+right height, round and value. If the protocol commits to an exact certificate,
+recover that certificate. Otherwise another valid sufficient certificate for
+the same decision is acceptable.
+
+Downloading can continue within bounds while a gap remains, but only the verified
+coherent prefix can advance. Unverified data cannot permit signing or finality.
+Keep retrying required unavailable evidence with capped exponential backoff,
+alternative sources and resource bounds. Report the gap and its duration.
+Whether to assemble a certificate from several peers' votes remains undecided."""
 
 [FC-S002]
 next = "FC-S003"
@@ -774,9 +821,23 @@ if stopped or suspended:
 next = "P-099"
 explanation = """
 Freeze the target at height 100 while the rest of the network advances. A returning
-node should reconstruct the same prefix as a node that ran continuously. Compare
-the snapshot, roster and any restrictions on signing before it rejoins. Progress
-towards a moving target additionally requires enough throughput."""
+node should reconstruct equivalent consensus-relevant state from the same ordered
+inputs and equivalent initial conditions. Preserve private signing restrictions
+separately; public replay cannot reconstruct them. Progress toward a moving target
+additionally requires enough throughput.
+
+Imports verify by default. Skipping checks requires --trusted, and switching modes
+later cannot make earlier imported data verified. Preserve a verified prefix after
+interruption and mark the import incomplete. Resume only when both PoW and BFT
+continuity match exactly; send divergence through separate recovery. Download in
+bounded parallelism with diverse sources and failover, then verify and commit in
+order. During bounded live/historical overlap, deduplicate and request gaps.
+
+Voting readiness is specific to a height and round. It requires coherent verified
+decisions, the correct roster and stakes, private signing records and locks, the
+required bodies and evidence, and no applicable stop. Check these conditions
+independently of a general sync flag. Persisted trusted-import provenance and
+independently verified snapshots remain bookmarked."""
 
 [P-091]
 next = "P-106"
@@ -784,7 +845,9 @@ explanation = """
 Eventual fairness says a continuously eligible job gets a turn. Bounded fairness
 also says how long it may wait, measured in admissions or time. Look for a peer,
 source, validator request or sync job that remains ready while others keep winning.
-A bound on turns becomes a clock bound only when each turn has a time bound."""
+A bound on turns becomes a clock bound only when each turn has a time bound.
+Bounded fairness, including jobs that are only intermittently eligible, remains
+bookmarked."""
 
 [P-106]
 next = "NET-L001"
@@ -820,20 +883,62 @@ Issue #342 asks what happens when one source monopolizes requests.
 One peer advertises useful evidence but never answers. A second peer has it.
 After the first request expires, can the second peer get a turn? Track the
 request through processing, including capacity, retries and source selection.
-A memory bound alone leaves this question open."""
+A memory bound alone leaves this question open.
+
+If validation times out from the caller's point of view, the worker may still
+hold memory and consume CPU. Charge those resources until work ends or cleanup
+finishes. A timeout leaves the evidence undetermined. Keep voting deadlines
+independent and reserve service for each required class of work. A status update
+can replace an older one from that peer, while a distinct relevant vote may still
+be needed for recovery. Tests must distinguish resource bounds, eventual service
+under stated provisioning, and meeting consensus deadlines under load.
+
+The ZIP defines the guarantees and the limits that determine whether data is
+valid. Each implementation chooses its operating budgets. Reject a configuration
+that cannot meet the required resource constraints, and warn if one can run but
+may miss its performance targets. Operators see aggregate overload information
+by default. Per-peer diagnostics require restricted, opt-in access.
+
+Under overload the node progressively reduces service and stops affected work
+if needed to preserve safety. When capacity returns, a margin before resuming
+helps avoid rapidly stopping again. Before resuming consensus-critical work,
+check the relevant durable signing history, locks, consensus state and finality
+state. A permanent protocol stop still applies even if load has returned to normal."""
 
 [NET-R002]
 explanation = """
-The node can have many connections yet hear just one view of the chain. State how
-many peers can be hostile and how an independent source stays discoverable. Then
-check whether that source can still connect and supply useful data."""
+At startup, try a reachable honest configured seed. Keep discovering peers during
+normal operation and increase discovery when the peer set shrinks or becomes less
+diverse. After a disconnect, even an independent source that finds a reachable
+honest peer needs a free pending slot and a free outbound slot. Reserve both for
+several distinct seeds, rotate among them and retain room to try new peers without
+evicting healthy ones.
+
+Record where peers came from and keep a bounded set of successful identities and
+addresses across restarts. Authenticate them again and expire stale entries.
+Keep separate minimum budgets for ordinary peers and authenticated finalizers.
+Report connectivity, diversity, seed reachability and freshness with sync status.
+
+If the node independently selects a peer and that peer dials first, its
+authenticated identity still counts toward independent selection. Track
+inbound and outbound diversity separately. Keep trying new peers and peers
+with old failures while prioritizing reliable ones. Treat a timeout as an
+availability signal. Evidence of misconduct follows a separate policy tied to
+what the relay or author could and should have checked.
+
+When isolation is suspected, increase discovery and dialing within bounded
+steps and cooldowns. Preserve useful connections and consensus checks. A
+genuine chain stall can leave the tip old even after connectivity recovers.
+These are design decisions. Conditional recovery and the likelihood of
+eclipse still need separate verification."""
 
 [P-092]
 explanation = """
-Start after a miner includes the transaction. Suppose its block stays on the best
-chain while later blocks accumulate. Can validators keep that block outside the
-finalized prefix indefinitely? Admission to the mempool and PoW inclusion are
-separate questions."""
+Start after a miner includes the transaction in a specific block. Assume that exact
+block stays on best. F1 places fin on best, and FC-L001 eventually moves fin beyond
+the block's height, so the block belongs to the finalized prefix. This is a named
+derived theorem awaiting verification. PoW inclusion and conditional latency bounds
+remain separate obligations."""
 
 [P-093]
 next = "P-094"
@@ -939,32 +1044,40 @@ establishes sufficiency and leaves the protocol window unchanged."""
 [P-117]
 next = "P-118"
 explanation = """
-The proposed response lets a wallet identify the transaction, its containing
-block if any, the selected tip and the local finality marker together with
-status and depth. Today a caller may need a separate header lookup for depth."""
+The wallet needs the queried item, its containing block if any, status, depth,
+the selected tip and the local finality marker. The ZIP leaves API design to
+the implementation. A unified Zebra RPC is preferred. Today a caller may
+need a separate header lookup for depth."""
 
 [P-118]
 next = "P-119"
 explanation = """
 A transaction is in block A5. During a request the node switches to B5 and
 finalizes B5. Combining the old lookup with the new marker can falsely finalize
-the transaction. Read both block identities and all derived fields from one view."""
+the transaction. All returned fields must match one state during the request,
+including identities, confirmations and status."""
 
 [P-119]
 next = "P-120"
 explanation = """
-Many confirmations can accumulate during a BFT stall. A wallet must wait for the
-node's final status. Showing confirmation depth separately helps users see that
-PoW is still progressing."""
+Many confirmations can accumulate during a BFT stall. Show that depth separately.
+Label local finality from the node's status. A light wallet can independently
+verify TFC certification and report it separately from the node's local status."""
 python = '''
-def permitted_final_label(node_status, wallet_says_final):
-    return not wallet_says_final or node_status == "Final"
+def wallet_labels(confirmations, node_status, independently_verified_tfc):
+    return {
+        "confirmations": confirmations,
+        "node_reports_final": node_status == "Final",
+        "tfc_certified": independently_verified_tfc,
+    }
 '''
 
 [P-120]
 explanation = """
-The proposed policy hides finality during initial synchronization and retains
-the release checkpoint safeguard. Once those conditions hold, a stalled node can
-still show established finality alongside its sync and freshness indicators.
-The draft and current TLA+ gate instead use the age of fin to suppress reporting.
-The recency threshold remains open."""
+Open the initial gate once best contains the release checkpoint, fin reaches
+it, the sync service is ready and the PoW tip is fresh. Remember readiness
+across restarts. Revalidate after restore, corruption recovery or a checkpoint
+change, and reset it on database deletion. After opening the gate, show
+established and newly verified finality during stalls, disconnection and
+catch-up with sync and freshness indicators. The current draft and TLA+ model
+use the timestamp of fin. The exact PoW freshness threshold remains open."""

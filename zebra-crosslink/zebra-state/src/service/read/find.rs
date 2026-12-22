@@ -145,13 +145,13 @@ where
 
     // # Correctness
     //
-    // It is ok to do this lookup in two different calls. Finalized state updates
-    // can only add overlapping blocks, and hashes are unique.
+    // The database can advance beyond the captured chain while a read is
+    // delayed. A block above the sampled tip has no depth in this view.
 
     let tip = tip_height(chain, db)?;
     let height = height_by_hash(chain, db, hash)?;
 
-    Some(tip.0 - height.0)
+    tip.0.checked_sub(height.0)
 }
 
 /// Returns the location of the block if present in the non-finalized state.
@@ -405,10 +405,13 @@ where
 
     // Now find the start and maximum heights
     let (start_height, max_height) = match intersection_height {
+        Some(intersection_height) if intersection_height >= chain_tip_height => return EMPTY_RANGE,
         // start after the intersection_height, and return max_len hashes or headers
+        // A large limit can exceed the remaining height space. The result is
+        // still bounded by the sampled chain tip below.
         Some(intersection_height) => (
             Height(intersection_height.0 + 1),
-            Height(intersection_height.0 + max_len),
+            Height(intersection_height.0.saturating_add(max_len)),
         ),
         // start at genesis, and return max_len hashes or headers
         None => (Height(0), Height(max_len - 1)),

@@ -193,9 +193,11 @@ pub struct Config {
     pub network_connect_only: bool,
     /// Maximum distinct STP endpoints cached for BFT discovery. Zero disables this cache.
     pub network_max_bft_addresses: usize,
-    /// Maximum inbound STP sessions. Defaults to 64.
+    /// Maximum inbound STP sessions. Defaults to 64. Peers in one IPv4 /16 or IPv6 /32 share an
+    /// eighth of them, and half are kept for finalizers over other peers.
     pub network_max_stp_inbound_connections: usize,
-    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32.
+    /// Maximum outbound STP sessions, including pending local dials. Defaults to 32. They are
+    /// shared out as the inbound ones are.
     pub network_max_stp_outbound_connections: usize,
     /// Aggregate STP upload pacing for DATA packets, in packets per second. ACKs, handshakes,
     /// and other transport control packets are exempt. Defaults to 10,000.

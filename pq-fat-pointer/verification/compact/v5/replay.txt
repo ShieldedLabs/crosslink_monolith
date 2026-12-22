@@ -1,3 +1,128 @@
+Extracted first-pass caller and checked WHIR route
+Base 609b8afe plus this checkpoint.
+
+Stock Lean 4.35.0 rebuilt and replayed WideAudit with leanchecker --fresh.
+The untouched stock and Leap development audits match across 291 modules
+and 12,792 declarations. The live workspace projector reproduces every
+source in the stock manifest. Focused fresh stock checks also passed for
+the first-pass caller and its fifteen callback adapters.
+
+The first-pass projection now includes the production caller, the retained
+packet suffix, and the transcript trait wrappers. The checked WHIR route
+has an extracted controller and ordered row-folding arithmetic. Its
+whole-pass theorem still takes host, input-tape and equation obligations
+exposed in the theorem statements.
+
+Native Rust verified the eight pinned flat fixtures and the two-child
+and eight-child partial merges with the new checked route. No timing
+measurement was used to compare builds.
+
+SHA-256
+373fe4d5f47d28c96807cd225ff1f86c557446a68e63291747591a76c551f9f4  declarations.txt
+4972bc58e92f351322549143fa96c5c430387bb71f0bc31a14ba18947bdef6fb  whir39-stock/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir39-stock/replay.log
+1a10a2d62be2cb819576357d2e4efe12ea70f474773926164c59d72698369a98  whir39/pin.log
+f5dfacd4ebb0280aff7c4d1d0a8203139ccae45e05991ec1b9a0edb3777fe18f  whir39/native.log
+
+Native hash and authenticated first-pass openings
+Base c221c522 plus this checkpoint.
+
+Fresh stock Lean 4.35.0 rebuilt and replayed WideAudit with
+leanchecker --fresh. The stock audit matches the Leap audit across
+236 modules and 11,201 declarations. The standalone Leap overlay
+encountered an Aeneas import worker error. The integrated Leap workspace
+completed and the official check used a clean stock build.
+
+The extracted v5 hash adapters and Merkle opening checks refine the
+independent first-pass reader. The standard BLAKE3 primitive semantics
+are explicit in the extraction model. Production caller and second-pass
+equation correspondence remain separate.
+
+Ten native transcript tests and 22 flat v5 controller tests passed.
+Native Rust verified and reproduced the pinned flat and recursive
+artifacts. The independent Lean verifier, four translated backends and
+native Rust agreed on all 42 decisions. All eight complete storage records
+matched the independent reconstruction.
+
+SHA-256
+0f7ed6a1d92b897bcc5fe2c64211c33083b6488f0225bb167873ed5eaf151ddd  first37-agree/agreement.log
+f2cb695abdfebd2388850cb80792c0f317c1d8a0bfb74299fc632f1bae89c0d7  declarations.txt
+cd524479651456e814218c3c799ff48a6e0361128e57b7f3ab4a8e2a0e14d43b  first37-stock/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  first37-stock/replay.log
+dd4b7310a1cf8df4c92e2876e78eb70f5c06d76f23d1ac596a0ec31e57dd0c0c  first37-agree/native/transcript.log
+380dfeda8355a3de0e9507c78849a5f3c18d024e20c85596e83c46c5667bf46e  first37-agree/native/controllers.log
+02e528283e9ad42092f2da4481b8e7a7f7f39907c0a97f8d197b8ec1958e7d27  first37-agree/native.log
+
+Native first-pass control
+Base 442cf98d plus this checkpoint.
+
+Fresh stock Lean 4.35.0 rebuilt the workspace and replayed WideAudit
+with leanchecker --fresh. The stock audit matches the Leap development
+audit across 210 modules and 10,736 declarations. The first-pass
+controller theorem takes the transcript initialization and the native
+Merkle opening result as premises.
+
+The full agreement suite on base 442cf98d matched all 42 decisions
+and eight complete native storage records.
+
+SHA-256
+2b29e023a5108d3925bd78bbf85dabd1ee9de976253456a1017663caeeb567bc  declarations.txt
+b2904be29d42b259502ab68cc23c0bcbbe0b5c5df950fcc9ca98fe82c9555eaf  front36-stock/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  front36-stock/replay.log
+e3b9f0d2fa952f662a80951fc9e6d599745ac60e76fb7d844e8b52a78a67bdba  climb34-agree/agreement.log
+
+Native shared-level Merkle traversal
+Base 9b692b5f plus this checkpoint.
+
+Fresh stock Lean 4.35.0 rebuilt the workspace and replayed WideAudit
+with leanchecker --fresh, independently of Leap. The audit matched
+the Leap development audit across 196 modules and 10,306 declarations.
+The native traversal proof accounts for ordered pairs, exact sibling
+reads, the saved level history and the first short read. Its extracted
+parent hash calls the independent Lean model. Native BLAKE3 correspondence
+and the outer opening controller remain obligations.
+
+The Rust transcript suite passed and the traversal reproduced the pinned
+flat and recursive fixtures. The separate full agreement run for the
+previous path/root checkpoint passed all 42 decisions and all eight
+complete storage records.
+
+SHA-256
+f3518b3ac9d49559aac76a41ae0288aa21108dc7ba9e38ee7abf9351f9779427  declarations.txt
+de148e1f34215f3dc51f679cbdc51b3ed222309be01c2dc919f289c34356ba37  stock sources
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  stock fresh replay
+80b0ac40e1939fecd5d748c8006b21c66ea0408fd08a4c014cf54da36984be19  native transcript tests
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  previous path/root decisions
+abb176b0cf5e3ad329bec44bf323ba523443f619d9ff37f1f4441cda5c67ebff  native traversal patch
+
+Native Merkle path reconstruction and root comparison
+Base 6cb0188d plus this checkpoint.
+
+Stock Lean 4.35.0 rebuilt the workspace and replayed the WideAudit import
+closure with leanchecker --fresh, without Leap artifacts. The audit
+matched the Leap development audit across 194 modules and 10,207 project
+declarations. Charon and Aeneas regenerated the path and comparison
+methods from the pinned patched transcript source.
+
+The path proof preserves all original query occurrences in order,
+including repeats, given the completed native level history. The root
+comparison is exact in checked mode and also covers unchecked recording.
+The link from the complete native traversal to its level history, native
+hash and arithmetic correspondence, and the whole verifier theorem
+remain separate obligations.
+
+The clean Rust run passed all eight transcript tests and reproduced the
+existing pinned certificates, including the 2-child and 8-child parents.
+The root and path regression tests compare with the previous implementation.
+
+SHA-256
+fd9563c40d7c9561496013391036d360b26204398e52da3266fb167bcccd36b1  declarations.txt
+ae6a4c83eb6f0d734aea3f65595144c3fd0ccc5d5494d0927e35f5f2cc3afbff  stock model manifest
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  stock replay log
+e417cb3038d03309d678e227920104d148fb70837d259b42fa19d2b18d74a95b  native transcript tests
+32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  certificate pins
+6b618433cfdaa3900d8ef6998a0f0d43dcea76b2d36c6b2a09630784dc4c4933  native path and root patch
+
 Native Merkle leaf reads
 Base 28db988aa3ef1c0b617dbcd4542b6202cb32e242 plus this checkpoint.
 
@@ -13,6 +138,13 @@ The native verifier passed the six transcript tests and reproduced the
 existing pinned certificates, including the 2-child and 8-child parents.
 The differential leaf test compares the indexed reader with the prior
 iterator in both transcript modes and exercises truncation and padding.
+
+The 42 decision cases agreed between independent Lean, the translated
+driver with four backends and native Rust. Eight full Rust transcript
+records matched the independent Lean reconstruction byte for byte.
+The storage check used the pinned leaf checkpoint source. That keeps
+the native input binaries and snapshot on the same revision during the
+separate Metal recovery merge.
 
 SHA-256
 3627ae3d5b2b098137afeb3f1ae8018ee7e7a063723c817c78bdd3e8ca211e7d  declarations.txt
@@ -687,3 +819,30 @@ f3bac50175721110e3aeea13b6bf2548bc316d545ec8e0211e9e1bced430bb49  engine/compact
 093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  cases/mixed.tsv
 32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  cases/certificates.sha256
 170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
+
+Constructor, equations adapter and checked WHIR rows
+324 modules and 13,628 declarations checked without Leap.
+replaying WideAudit with --fresh
+The checked native build accepted all eight pinned flat proofs under 8 GiB.
+Current extraction models matched the replayed Lean source files byte for byte.
+42cb5ca7ec76b6f32d956dc5e86c20d808d5f2a96458ecfba474219fa504395c  whir41c-stock/model.sha256
+f114a48815666b697118644fcb15e35b7ad15f33fb96e6a17190904c5082de89  whir41c-stock/audit.log
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir41c-stock/replay.log
+56adf790ba617af113872c5c1e3708641d67c58a57536e4525485d5763ed6572  whir46-native.log
+
+Public verification entry points and checked WHIR handoff
+361 modules and 14,351 declarations checked without Leap.
+replaying WideAudit with --fresh
+The live source projections matched the replayed model byte for byte.
+2421278621955270ba4bb44618132e4f59c8635a89db33d749146e8eb153ea65  whir46b-stock/model.sha256
+6723ca0b76bb928f4933dc526e88672bac4c20c6f0a1d259e5692a201d300e79  whir46b-stock/audit.log
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir46b-stock/replay.log
+
+Native checked WHIR dispatch, physical reads and domain arithmetic
+393 modules and 15,041 declarations checked without Leap.
+replaying WideAudit with --fresh
+The native release accepted all eight pinned flat proofs under the 8 GiB cap.
+910d0564f9136b6a21e54092f1d7e28153f26e30b0272e48a1d3cc4cc275dccd  whir47d-stock/model.sha256
+aed5d19b291bd2ee29029ccd6a70facd0da3d3f169306138d26bb6be0a10dcf4  whir47d-stock/audit.log
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir47d-stock/replay.log
+f18c09ea725608506e13e72117228ed3c6ffe6bd84be1f8d5f147286d8170666  whir47-native.log

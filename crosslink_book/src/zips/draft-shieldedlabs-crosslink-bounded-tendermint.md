@@ -556,15 +556,14 @@ $K_i$:
 | Hot key | $1 + n$ | tagged public key | The sender's hot key: a scheme tag, then the $n$-byte public key of that scheme. |
 | Signature | $1 + n$ | tagged signature | By that key, under the context string `Crosslink/D28/hello/v1`, over the 32-byte BLAKE3 key derivation, under a context string, of the connection's 64-byte handshake hash (the transport of Crosslink: Network Protocol [^crosslink-networking-transport]) followed by the identity. |
 
-A receiver ignores a hello whose signature does not verify, whose identity is its own, whose
-identity and hot key are not those of a member of the voting roster, or whose identity differs from
-the one the connection already proved, and ignores every BFT message from a connection that has not
-sent an acceptable hello. When several connections prove the same roster member, it uses the one
-with the lexicographically smallest handshake hash and ignores BFT messages on the others. A
-finalizer sends its hello on each new connection and again from time to time. It sends BFT messages
-to proved roster peers, SHOULD hold connections to as many roster members as it can, and counts a
-vote whose signature verifies, whichever proved roster peer sent it on its selected connection,
-except as follows.
+A receiver ignores a hello whose signature does not verify, whose identity is its own, or whose
+identity differs from the one the connection already proved, and ignores every BFT message from a
+connection that has not proved the identity and hot key of a member of the voting roster. When
+several connections prove the same roster member, it uses the one with the lexicographically
+smallest handshake hash and ignores BFT messages on the others. A finalizer sends its hello on each
+new connection and again from time to time. It sends BFT messages to proved roster peers, SHOULD
+hold connections to as many roster members as it can, and counts a vote whose signature verifies,
+whichever proved roster peer sent it on its selected connection, except as follows.
 
 A finalizer whose decided chain below a BFT height carries, for a roster member, a hot key of a
 higher key version than the roster names (the hot key in force at the newest proof-of-work block

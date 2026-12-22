@@ -239,3 +239,195 @@ The Rust differential test compares the indexed loop with the prior
 iterator in both transcript modes. It exercises incomplete tokens and
 the supported padding widths. Authentication path reconstruction and
 the final comparison with the commitment root have separate obligations.
+
+## Native Merkle path reconstruction and root decision
+
+[The indexed lookup](MerkleSearch.lean) finds the requested entry in the
+sorted leaf or sibling table. [Path reconstruction](MerkleRebuild.lean)
+proves the order and contents of the returned words and recorded paths,
+including repeated query positions. It assumes the native traversal has
+produced the specified level history.
+
+[The root comparison](RootDecision.lean) checks the bytes of each final
+digest in checked mode. For a valid final frontier this agrees with the
+independent singleton-root test. [The history corollary](RootHistory.lean)
+connects the same predicate to traversal history. Unchecked recording
+allows the same root mismatch as the prior Rust reader. The native loop
+that builds the complete level history and its connections to the BLAKE3
+helpers remain separate proof obligations.
+
+## Native shared-level traversal
+
+[The parent reduction](NativeParents.lean) consumes complete pairs in order
+and preserves their parent indices. Its translated parent hash callback uses
+the independent Lean BLAKE3 model. [The traversal proof](NativeClimb.lean)
+derives the exact level history from the native sibling reads. It includes the
+remaining suffix, preserved transcript state and rejection when a sibling read
+is short. The native hash implementation and the outer Merkle opening still
+need to be linked to this result.
+
+## Native first-pass control
+
+[The first-pass controller](NativeWalk.lean) composes the extracted nonce,
+query positions, layer dispatch and read-log propagation. It also relates
+the native front and back storage to the independent reader, including a
+physical read that crosses the front budget. The theorem takes the initial
+transcript and the Merkle opening operation as parameters. The native caller is checked below. The second pass remains separate.
+
+## Native hash and authenticated openings
+
+[The native leaf proof](NativeLeafHash.lean) checks little-endian serialization
+and BLAKE3 output for every supported leaf length. [Parent hashing](NativeParentHash.lean)
+uses the same BLAKE3 model on the ordered digest pair. [The opening
+theorem](NativeAuthenticated.lean) composes the wire reads, root check and
+preservation of repeated query occurrences.
+
+[Transcript hashing](NativeTapeHash.lean) and [the v5 domain](NativeDomain.lean)
+link the production Rust BLAKE3 calls to the independent transcript model.
+[The first-pass composition](NativeFirst.lean) uses those results with the
+native Merkle opening proof. Its entry point composes the extracted controllers in Lean.
+
+## First-pass Rust caller
+
+[The caller projection](walk.py) retains the original v5 rate, IV, walker,
+`Solver::walk`, `Native::read`, `binding::Tape` and `binding::read` bodies.
+Only the first-pass members of the two traits and their implementations are
+needed. [The manifest](walk.json) pins all three Rust files, the retained
+lines, tool flags, LLBC, generated Lean and imported definitions.
+
+[The caller proof](NativeCaller.lean) connects that control flow to
+`ReaderOpening.first_checked`. It covers invalid signer counts, the rate-one
+query lookup, checked mode, the exact IV and public seed, the final transcript
+check and the conversion from ordinary errors to `None`. A successful tape
+retains the submitted suffix unchanged. `admitted` derives the seed and count
+from the admitted fields, including the exact hint width. `binding_eq`
+identifies this result with the full two-pass binding after repackaging the two
+tape fields. `remaining` states the separate equation-pass obligation.
+
+[The imports](RustWalk/FunsExternal.lean) use the extracted OOD read and
+the translated introduction and outer loop with extracted readers. Rust
+library error helpers have explicit Lean definitions. The caller discards
+diagnostics, so the shim models ordinary error construction with tags and
+assumes it terminates normally. The Aeneas model still distinguishes
+failure or divergence from ordinary rejection.
+
+## Rust callback adapters
+
+[The adapter projection](adapters.py) keeps the complete OOD wrapper and
+all fifteen methods in the five v5 reader traits. It retains both
+position-error branches. [The proofs](NativeAdapters.lean) show equality
+to the methods used in the first-pass schedule, including scalar limb
+order, value-batch errors, the schedule, every phase and Merkle opening.
+[The manifest](adapters.json) records the original files, projected bytes,
+tools, translation and imported Lean definitions.
+
+The following boundaries need source review.
+
+* [The imported operations](RustAdapters/FunsExternal.lean) connect the
+  projected interfaces to the separate controller and transcript
+  translations. The external Rust signatures typecheck call sites.
+  Placeholder bodies stay opaque to Charon and absent from the Lean
+  computation. The two error variants for positions have distinct
+  constructors until the diagnostic conversion.
+* The pinned Aeneas translator reports a nested borrow cycle when its
+  transcript stub contains a second borrowed slice under the mutable OOD
+  reader. A type projection maps the underlying proof lifetime to an
+  opaque state. The original exclusive reader borrow and Rust method
+  bodies remain. The Lean state is the translated transcript with its
+  complete proof slice. Source-level Rust borrowing and aliasing remain
+  assumptions at this boundary.
+* Aeneas includes a function restoring the borrow in each concrete OOD
+  callback and omits that function from its generic trait declaration.
+  The projector reversibly specializes the three return types and
+  distinguishes the duplicate position-error name. All executable bodies
+  are unchanged apart from that name. `root_back`, `draw_back` and
+  `value_back` show that each callback returns the identity restoration
+  on the updated state. `ood_read` checks the resulting composition.
+
+The caller result does not establish allocator or compiler behavior,
+the compiled binary, or the equation pass.
+
+## Native flat constructor and checked WHIR rows
+
+[The instance projection](instance.py) retains the native statement encoder,
+path construction and compact verification constructor. The constructor model
+preserves the statement transcript seed and the selected roster order.
+[The equation-pass projection](equations.py) connects the actual adapter
+methods to their translated callees, including the first/second observation
+binding decision. The full result still depends on the second-pass law.
+
+[WHIR capture](WhirEntry.lean) connects the exact authenticated first-pass
+event list to the ordered WHIR proof sections, including repeated positions,
+physical exhaustion and rejection. [The final row checks](WhirFinal.lean)
+connect the extracted arithmetic to the reference equations. The deferred
+basis and induced-weight evaluations are discharged separately.
+
+## Public v5 entry points
+
+[The entry projection](entry.py) retains both exported Rust functions
+and their exact version 5, profile 1 and `[1, 1, 0, 0]` parameter values.
+It compiles the byte-identical compact crate as the external `rust_roster`
+library, using its `compact` dependency name from Cargo. [The manifest](entry.json)
+pins both sources, the intermediate archive, the imported signatures and
+the generated code. The archive uses a normalized compilation directory.
+
+[The method imports](RustEntry/FunsExternal.lean) pass both fields of the
+native kernel to the separate translation of the complete compact driver.
+The projection copies the original kernel signatures and checks that
+[the equation projection](equations.json) includes both method bodies
+at the same source revision. The entry model uses those translated methods.
+The extra local parameter for the open equation callback is reversible.
+
+[The public entry theorems](NativeEntry.lean) distinguish two guarantees.
+
+* For any equation callback, malformed statement or packet lengths cause
+  rejection. A wrong expected vote, roster length, roster commitment or
+  required bitmap also causes rejection. If the expected context matches,
+  the exact submitted statement and packet go to the standalone verifier.
+  The expected bitmap may be left unpinned. The submitted bitmap is still
+  part of the verified statement.
+* Conditional on `NativeEquations.SecondLaw`, standalone decisions agree
+  with the reference and contextual decisions agree with the intended
+  delivery relation on all machine slices. Neither the actual equation
+  callback nor the source of trusted chain inputs is certified here.
+
+## Native equation pass and opening
+
+`exit.py` projects the retained v5 `read_equations` caller, its IV and rate,
+the exact `Instance`, `Opening` and `StackShape` records. The manifest pins
+all sources, selected bytes, LLBC and both handwritten imports. The projection
+keeps the caller's `?` control flow. The host error converts to a unit tag for
+ordinary rejection. Failure and divergence in Aeneas remain separate. The
+opaque basis carrier models calls as `Slice E → Result E`.
+
+`NativeExit.entry` fixes the IV, seed, packet suffix and every WHIR argument.
+`NativeExit.finish_exact` checks physical exhaustion using the extracted
+transcript. `NativeExit.Reduce` requires ordinary rejection exactly at a
+rejected constraint prefix. A successful reduction passes the matching
+shape, root, claim, basis, checked cursor and stored observations to WHIR.
+`NativeExit.Suffix` requires WHIR and final exhaustion to deliver the same
+complete log as the first pass on acceptance, or an ordinary error.
+
+`NativeExit.reached` composes these two obligations. `NativeReached.standalone`,
+`accepts` and `delivered` cover arbitrary input slices. An invalid structural
+walk returns before calling the equation solver. `NativeReached.of_total`
+keeps the stronger `NativeEquations.SecondLaw` available for evaluating
+the second pass in isolation. The wrapper proof alone makes no claim
+about the optimized reduction, host callback implementations, compiler,
+runtime resource failures or cryptographic security.
+
+## Checked WHIR dispatch and native domain operations
+
+[The dispatch correspondence](NativeSecond.lean) relates the selected
+standalone WHIR branch to the checked host, including the final transcript
+exhaustion and the exact read returned to the v5 outer verifier.
+[The initial reduction theorem](NativeInitialExit.lean) connects the first
+digest, OOD challenges, and scalar to the same authenticated observation
+sequence.
+
+The standalone host uses extracted counted loops for scalar rounds,
+query positions, inverse, normalizers, and weighted query columns.
+The [domain correspondence](WhirDomain.lean) covers the checked field
+calculation on the translated operations. The complete public verifier
+decision still requires correspondence for the pre-WHIR reduction,
+which includes GKR, packed opening and signature linking.

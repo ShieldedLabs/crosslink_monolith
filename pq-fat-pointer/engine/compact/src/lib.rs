@@ -814,3 +814,107 @@ pub fn tape_absorb<H: TapeXof>(state: &mut TapeBuffer, slot: &[u8; 32]) {
         tape_push(state, slot);
     }
 }
+
+/// Keyed BLAKE3 root output for a single chunk and a zero-extended domain.
+pub fn keyed_small_xof(label: &[u8], bytes: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    if label.len() > 32 || bytes.len() > 1024 {
+        return None;
+    }
+    let key = domain_key(label);
+    let (low, high) = keyed_chunk(key, (bytes, &[], &[]), 0, bytes.len(), 0, 24);
+    Some((write(low), write(high)))
+}
+
+/// Exact WHIR parent input in left-right order.
+pub fn whir_parent(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let bytes = join(left, right);
+    let Some((low, _)) = keyed_small_xof(b"Crosslink/v3/WHIR/node", &bytes) else {
+        unreachable!()
+    };
+    low
+}
+
+/// Hash a serialized leaf covering at most one chunk.
+pub fn whir_leaf(bytes: &[u8]) -> Option<[u8; 32]> {
+    match keyed_small_xof(b"Crosslink/v3/WHIR/leaf", bytes) {
+        Some((low, _)) => Some(low),
+        None => None,
+    }
+}
+
+/// Use the fixed IV/seed layout and the low half of the root output.
+pub fn verifier_transcript_init(iv: [u8; 32], seed: [u8; 32]) -> [u8; 32] {
+    let bytes = join(iv, seed);
+    let Some((low, _)) = keyed_small_xof(b"Crosslink/v3/FS/init", &bytes) else {
+        unreachable!()
+    };
+    low
+}
+
+pub fn verifier_transcript_step(bytes: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    keyed_small_xof(b"Crosslink/v3/FS/step", bytes)
+}
+
+struct VerifierStep;
+impl TapeXof for VerifierStep {
+    fn output(frame: &[u8]) -> ([u8; 32], [u8; 32]) {
+        match verifier_transcript_step(frame) {
+            Some(pair) => pair,
+            None => unreachable!(),
+        }
+    }
+}
+
+pub fn verifier_tape_init(iv: [u8; 32], seed: [u8; 32]) -> TapeBuffer {
+    tape_buffer(&verifier_transcript_init(iv, seed))
+}
+
+pub fn verifier_tape_absorb(state: &mut TapeBuffer, slot: &[u8; 32]) {
+    tape_absorb::<VerifierStep>(state, slot);
+}
+
+pub fn verifier_tape_squeeze(state: &mut TapeBuffer) -> [u8; 32] {
+    tape_squeeze::<VerifierStep>(state)
+}
+
+fn verifier_put_word(data: &mut [u8; 32], start: usize, word: u64) {
+    let (_, tail) = data.split_at_mut(start);
+    let (out, _) = tail.split_at_mut(8);
+    out.copy_from_slice(&word.to_le_bytes());
+}
+
+pub fn verifier_slot(a: u64, b: u64, c: u64, tag: u64) -> [u8; 32] {
+    let mut out = [0; 32];
+    verifier_put_word(&mut out, 0, a);
+    verifier_put_word(&mut out, 8, b);
+    verifier_put_word(&mut out, 16, c);
+    verifier_put_word(&mut out, 24, tag);
+    out
+}
+
+fn verifier_get_word(data: &[u8; 32], start: usize) -> u64 {
+    let (_, tail) = data.split_at(start);
+    let (word, _) = tail.split_at(8);
+    let mut out = [0; 8];
+    out.copy_from_slice(word);
+    u64::from_le_bytes(out)
+}
+
+pub fn verifier_words(bytes: &[u8; 32]) -> [u64; 4] {
+    [verifier_get_word(bytes, 0), verifier_get_word(bytes, 8),
+     verifier_get_word(bytes, 16), verifier_get_word(bytes, 24)]
+}
+
+pub const V5_MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
+
+pub fn v5_initial_domain() -> [u8; 32] {
+    let prefix = b"Crosslink flat WHIR BLAKE3";
+    let mut input = [0; 34];
+    let (head, tail) = input.split_at_mut(26);
+    head.copy_from_slice(prefix);
+    tail.copy_from_slice(&V5_MARKER);
+    let Some((low, _)) = keyed_small_xof(b"Crosslink/v3/domain", &input) else {
+        unreachable!()
+    };
+    low
+}

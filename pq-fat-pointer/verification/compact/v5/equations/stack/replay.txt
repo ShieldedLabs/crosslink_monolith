@@ -1,0 +1,4 @@
+Stock Lean 4.35.0 rebuilt the source projection and checked all local declarations.
+Checked axiom dependencies of 232 declarations across 10 modules
+replaying Stack.Audit with --fresh
+665af75aec9d624d8d7a970d8239562eb195f74daf4cd3ed1f1d98b8abcef89f  stock2.log

@@ -154,7 +154,9 @@ where
 
     let (tx, height, time) = transaction(chain, db, hash)?;
     let (tip_height, tip_hash) = tip(chain, db)?;
-    let confirmations = 1 + tip_height.0 - height.0;
+    // The database can advance beyond a retained chain snapshot while this
+    // read is delayed. A newer database transaction is absent from that view.
+    let confirmations = tip_height.0.checked_sub(height.0)? + 1;
 
     Some(MinedTx::new(tx, height, confirmations, time, tip_hash))
 }
@@ -196,7 +198,8 @@ pub fn any_transaction<'a>(
 
     if in_best_chain {
         let (tip_height, tip_hash) = tip(best_chain, db)?;
-        let confirmations = 1 + tip_height.0 - height.0;
+        // Database growth can pass a cached best tip during this lookup too.
+        let confirmations = tip_height.0.checked_sub(height.0)? + 1;
         Some(AnyTx::Mined(MinedTx::new(
             tx,
             height,

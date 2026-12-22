@@ -31,12 +31,12 @@ use crate::{
     BftAddressMap, BlockValue, ClosureToProposeNewBlock, ClosureToPushDecidedBlock,
     ClosureToReadDecidedTip, ClosureToUpdatePeers, ClosureToValidateProposedBlock, ConnectionKey,
     HostTip, PeerInfo, STPAddress, SortedRosterMember, TMStatus, TMStatusReason,
-    transport::{Consumer, ConsumerHandle, NetworkThreadPull, NetworkThreadPush, SharedTransport},
+    transport::{Consumer, ConsumerHandle, NetworkThreadPull, NetworkThreadPush, PeerTier, SharedTransport},
 };
 use super::{CoSig, HotKeys, PublicKey, Sig};
 use zcash_primitives::bft::scheme::Scheme;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     future::{Future, poll_fn},
     io,
     pin::Pin,
@@ -417,7 +417,13 @@ pub struct RuntimeConfig {
     pub status_interval: Duration,
     pub request_timeout: u64,
     pub status_ttl: u64,
+    /// Sessions served at once: room for the whole roster, and some that rotates through the
+    /// others so that each gets to prove a finalizer's key.
     pub max_connections: usize,
+    /// The finalizers of the roster expected after this one, each an identity and the hot key
+    /// that roster seats it with, whose connections are kept in preference to those of peers
+    /// that are no finalizer.
+    pub next_roster: NextRoster,
     pub max_requests: usize,
     pub max_outgoing: usize,
     /// Concurrent application decode slots (the driver currently uses one).
@@ -467,7 +473,8 @@ impl RuntimeConfig {
             status_interval: Duration::from_millis(100),
             request_timeout: 2_000,
             status_ttl: 5_000,
-            max_connections: active_roster_max_n.max(8),
+            max_connections: active_roster_max_n + 16,
+            next_roster: NextRoster::default(),
             max_requests: 2,
             max_outgoing: 2,
             max_incoming: 1,
@@ -514,6 +521,14 @@ impl RuntimeConfig {
     }
 }
 
+/// Called synchronously on every pass, so it only hands over a list the host keeps ready.
+#[derive(Clone)]
+pub struct NextRoster(pub Arc<dyn Fn() -> Arc<[(PubKeyID, PublicKey)]> + Send + Sync + 'static>);
+impl Default for NextRoster {
+    fn default() -> Self {
+        Self(Arc::new(|| Arc::from([])))
+    }
+}
 /// Called synchronously: read/copy a bounded view, never wait on host I/O here.
 #[derive(Clone)]
 pub struct AccessD28(
@@ -1172,6 +1187,18 @@ impl Peer {
         }
     }
 }
+/// Where a finalizer on the current or next roster last proved its identity, and the hot key it
+/// proved it with.
+struct Finalizer {
+    hot_key: PublicKey,
+    address: STPAddress,
+    session: [u8; 64],
+    redial_at: u64,
+    redials: u32,
+}
+const FINALIZER_REDIAL_MIN: u64 = 5_000;
+const FINALIZER_REDIAL_MAX: u64 = 300_000;
+
 struct Outgoing {
     key: RequestKey,
     bytes: Vec<u8>,
@@ -1261,6 +1288,10 @@ struct Network {
     status_at: u64,
     dial_at: u64,
     addresses: BftAddressMap,
+    current_roster: Vec<(PubKeyID, PublicKey)>,
+    next_roster: Arc<[(PubKeyID, PublicKey)]>,
+    /// Only keys on one of the two rosters, which bounds it.
+    finalizers: HashMap<PubKeyID, Finalizer>,
     conflicts: Vec<VoteConflict>,
     conflict_scope: Option<(u64, u64)>,
     synthetic: Vec<crate::SyntheticBftPeerLink>,
@@ -1350,6 +1381,9 @@ impl Network {
             status_at: 0,
             dial_at: 0,
             addresses: BftAddressMap::new(),
+            current_roster: Vec::new(),
+            next_roster: Arc::from([]),
+            finalizers: HashMap::new(),
             conflicts: Vec::new(),
             conflict_scope: None,
             synthetic: Vec::new(),
@@ -1373,6 +1407,87 @@ impl Network {
         self.status_at = 0;
         self.conflicts.clear();
         self.conflict_scope = None;
+    }
+    fn set_rosters(&mut self, current: &[SortedRosterMember], next: Arc<[(PubKeyID, PublicKey)]>) {
+        if self.next_roster == next
+            && self.current_roster.iter().map(|(id, key)| (id, key)).eq(current.iter().map(|m| (&m.pub_key, &m.hot_key)))
+        {
+            return;
+        }
+        self.current_roster = current.iter().map(|m| (m.pub_key, m.hot_key.clone())).collect();
+        self.next_roster = next;
+        let mut finalizers = std::mem::take(&mut self.finalizers);
+        finalizers.retain(|identity, f| self.tier_of(identity, &f.hot_key) > PeerTier::Other);
+        self.finalizers = finalizers;
+    }
+    /// A hello binds an identity only to the hot key it signs with, and anyone can sign a hello
+    /// naming any identity with a key of their own: only the pair the roster seats proves a
+    /// finalizer.
+    fn tier_of(&self, identity: &PubKeyID, hot_key: &PublicKey) -> PeerTier {
+        let seated = |(id, key): &(PubKeyID, PublicKey)| id == identity && key == hot_key;
+        if self.current_roster.iter().any(seated) {
+            PeerTier::CurrentRoster
+        } else if self.next_roster.iter().any(seated) {
+            PeerTier::NextRoster
+        } else {
+            PeerTier::Other
+        }
+    }
+    /// Record that `public` proved itself with `hot_key` on this session. Of several live
+    /// sessions that prove one identity, the one votes travel on counts, so a finalizer holds one
+    /// kept slot at most.
+    fn note_finalizer(&mut self, public: PubKeyID, hot_key: &PublicKey, index: usize) {
+        if self.tier_of(&public, hot_key) == PeerTier::Other {
+            return;
+        }
+        let Peer { address, handshake, .. } = &self.peers[index];
+        if let Some(old) = self.finalizers.get(&public) {
+            let live = self.pull.current_connections.iter().any(|(address, hash)| {
+                address.connection_key() == old.address.connection_key() && *hash == old.session
+            });
+            if live && old.session <= *handshake {
+                return;
+            }
+        }
+        self.finalizers.insert(public, Finalizer {
+            hot_key: hot_key.clone(),
+            address: address.clone(),
+            session: *handshake,
+            redial_at: 0,
+            redials: 0,
+        });
+    }
+    /// Redial finalizers we lost, and return which sessions are finalizers' and where finalizers
+    /// last were, as [`ConsumerHandle::set_finalizers`] takes them.
+    fn keep_finalizers(
+        &mut self,
+        config: &RuntimeConfig,
+        push: &mut NetworkThreadPush,
+        now: u64,
+    ) -> (Vec<(ConnectionKey, [u8; 64], PeerTier)>, HashMap<ConnectionKey, PeerTier>) {
+        let mut order: Vec<_> =
+            self.finalizers.iter().map(|(key, f)| (std::cmp::Reverse(self.tier_of(key, &f.hot_key)), *key)).collect();
+        order.sort_unstable_by_key(|(tier, key)| (*tier, key.0));
+        let mut proved = Vec::with_capacity(order.len());
+        let mut addresses = HashMap::with_capacity(order.len());
+        for (std::cmp::Reverse(tier), key) in order {
+            let finalizer = self.finalizers.get_mut(&key).expect("listed from this map");
+            let connection = finalizer.address.connection_key();
+            addresses.entry(connection).or_insert(tier);
+            if let Some((_, hash)) = push.wanted_connections.iter().find(|(a, _)| a.connection_key() == connection) {
+                if *hash == finalizer.session {
+                    proved.push((connection, *hash, tier));
+                    finalizer.redial_at = 0;
+                    finalizer.redials = 0;
+                }
+            } else if now >= finalizer.redial_at && !config.seeds.contains(&finalizer.address) {
+                push.initiate_connections.push(finalizer.address.clone());
+                let wait = (FINALIZER_REDIAL_MIN << finalizer.redials.min(6)).min(FINALIZER_REDIAL_MAX);
+                finalizer.redial_at = now.saturating_add(wait);
+                finalizer.redials = finalizer.redials.saturating_add(1);
+            }
+        }
+        (proved, addresses)
     }
     fn sessions(&mut self, config: &RuntimeConfig, now: u64) -> io::Result<()> {
         // Roster identities keep their place. Unauthenticated/base-only sessions
@@ -1566,6 +1681,7 @@ impl Network {
             };
             if bytes.first() == Some(&wire::HELLO_TAG) {
                 if let Some((public, hot_key)) = verify_hello(&bytes, &self.peers[index].handshake, local) {
+                    self.note_finalizer(public, &hot_key, index);
                     if let Some(member) = engine
                         .c()
                         .members()
@@ -1696,6 +1812,8 @@ impl Network {
             ..Default::default()
         };
         request_missing_seeds(&config.seeds, &mut push, &mut self.dial_at, now)?;
+        let (proved, addresses) = self.keep_finalizers(config, &mut push, now);
+        self.handle.set_finalizers(&proved, addresses);
         for peer in &mut self.peers {
             if peer
                 .last_hello
@@ -2199,6 +2317,8 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
             }
         }
         let agreed = config.chain_config(&roster, namespace)?;
+        let active = crate::active_roster_len(&roster, config.active_roster_max_n);
+        network.set_rosters(&roster[..active], (config.next_roster.0)());
         if engine.is_none() {
             let saved = store.as_ref().and_then(Storage::descriptor).cloned();
             let waiting = saved.as_ref().is_some_and(|d| d.height > height);
@@ -2414,6 +2534,148 @@ mod tests {
                 .unwrap();
             assert_eq!(network.handle.stats().dials_not_allowed, expected);
         }
+    }
+
+    /// Random finalizers, strangers, impostors and forged hellos on random sessions that come and
+    /// go, under rosters that change: a session counts as a finalizer's exactly when it proved an
+    /// identity with the hot key one of the rosters seats it with, one session for each identity,
+    /// and lost finalizers are redialled.
+    #[test]
+    fn fuzz_finalizer_sessions_are_kept_by_roster() {
+        use rand::{Rng, SeedableRng, seq::IndexedRandom};
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| rand::rng().random());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+        let (mut proved_current, mut proved_next, mut crossed, mut redialled, mut forged, mut impostors) = (0, 0, 0, 0, 0, 0);
+
+        for _ in 0..40 {
+            let (mut config, local) = fixture();
+            config.transport.dial_only(Default::default());
+            config.max_connections = 32;
+            let seat = |key: &SigningKey| {
+                let hot_key = PublicKey::Ed25519(VerificationKeyBytes::from(key).into());
+                (PubKeyID(crate::d28::single_key_identity(&hot_key)), hot_key)
+            };
+            let local_id = seat(&local).0;
+            let keys: Vec<SigningKey> = (2..12).map(|i| SigningKey::from([i; 32])).collect();
+            let ids: Vec<(PubKeyID, PublicKey)> = keys.iter().map(seat).collect();
+            let impostor = SigningKey::from([99; 32]);
+            let mut network = Network::new(&config).unwrap();
+            let c = config.chain_config(&config.initial_roster, config.vote_namespace).unwrap().unwrap();
+            let mut engine = Engine::boot(super::super::MemoryStore::default(), local.clone(), c.clone()).unwrap();
+            let mut events = Events::default();
+            engine.init(&c, 1, 0, &mut events).unwrap();
+
+            // What each finalizer key last proved: port and session, by the rule under test.
+            let mut expected: std::collections::HashMap<PubKeyID, (u16, [u8; 64])> = Default::default();
+            let (mut current, mut next): (Vec<(PubKeyID, PublicKey)>, Vec<(PubKeyID, PublicKey)>) = Default::default();
+            let mut live: std::collections::BTreeMap<u16, [u8; 64]> = Default::default();
+            let mut now = 0;
+            for _ in 0..60 {
+                now += rng.random_range(1..4_000);
+                if current.is_empty() || rng.random_bool(0.1) {
+                    current = ids.iter().filter(|_| rng.random_bool(0.4)).cloned().collect();
+                    next = ids.iter().filter(|_| rng.random_bool(0.4)).cloned().collect();
+                    let roster: Vec<_> = current
+                        .iter()
+                        .map(|(pub_key, hot_key)| SortedRosterMember {
+                            pub_key: *pub_key,
+                            hot_key: hot_key.clone(),
+                            key_version: 0,
+                            stake: 1,
+                            cumulative_stake: 0,
+                        })
+                        .collect();
+                    network.set_rosters(&roster, next.clone().into());
+                    let seated = |id: &PubKeyID| current.iter().chain(&next).any(|(seat, _)| seat == id);
+                    expected.retain(|id, _| seated(id));
+                }
+                for port in 41_001..41_013 {
+                    if rng.random_bool(0.2) {
+                        live.remove(&port);
+                    } else if rng.random_bool(0.3) {
+                        let mut session = [0; 64];
+                        rng.fill(&mut session[..]);
+                        live.insert(port, session);
+                    }
+                }
+                network.pull.current_connections = live.iter().map(|(port, session)| (address(*port), *session)).collect();
+                network.sessions(&config, now).unwrap();
+
+                for (port, session) in &live {
+                    if rng.random_bool(0.5) {
+                        continue;
+                    }
+                    let key = keys.choose(&mut rng).unwrap();
+                    let id = seat(key);
+                    let mut hello = hello_packet(key, session);
+                    let mut valid = rng.random_bool(0.8);
+                    if valid && rng.random_bool(0.1) {
+                        // A well-signed hello that names a finalizer's identity with another key.
+                        let keys = HotKeys::with_key(id.0.0, 0, zcash_primitives::bft::scheme::SecretKey::Ed25519(impostor.clone()));
+                        hello = hello_packet(&keys, session);
+                        valid = false;
+                        impostors += 1;
+                    } else if !valid {
+                        // Another session's hello, relayed, or a corrupt one.
+                        if rng.random_bool(0.5) {
+                            hello = hello_packet(key, &[7; 64]);
+                        } else {
+                            let at = rng.random_range(0..hello.len());
+                            hello[at] ^= 1 << rng.random_range(0..8);
+                        }
+                        forged += 1;
+                    }
+                    network.pull.received_unreliable_messages.push_back((address(*port).connection_key(), hello));
+                    network.receive(&mut engine, &config, &mut events, local_id, now).unwrap();
+                    if valid && (current.contains(&id) || next.contains(&id)) {
+                        let held = expected.get(&id.0).filter(|(port, session)| live.get(port) == Some(session));
+                        if held.is_some_and(|(_, held)| held <= session) {
+                            crossed += 1;
+                        } else {
+                            expected.insert(id.0, (*port, *session));
+                        }
+                    }
+                }
+
+                let mut push = NetworkThreadPush {
+                    wanted_connections: network.pull.current_connections.clone(),
+                    ..Default::default()
+                };
+                let (proved, addresses) = network.keep_finalizers(&config, &mut push, now);
+                let tier = |id: &PubKeyID| {
+                    if current.iter().any(|(seat, _)| seat == id) { PeerTier::CurrentRoster } else { PeerTier::NextRoster }
+                };
+                let mut want: Vec<_> = expected
+                    .iter()
+                    .filter(|(_, (port, session))| live.get(port) == Some(session))
+                    .map(|(id, (port, session))| (address(*port).connection_key(), *session, tier(id)))
+                    .collect();
+                let mut got = proved;
+                want.sort_unstable();
+                got.sort_unstable();
+                assert_eq!(got, want, "seed {seed}");
+                proved_current += got.iter().filter(|p| p.2 == PeerTier::CurrentRoster).count();
+                proved_next += got.iter().filter(|p| p.2 == PeerTier::NextRoster).count();
+
+                for (id, (port, _)) in &expected {
+                    assert!(addresses[&address(*port).connection_key()] >= tier(id), "seed {seed}");
+                }
+                assert!(addresses.len() <= expected.len(), "seed {seed}");
+                for dialled in &push.initiate_connections {
+                    assert!(!live.contains_key(&dialled.port), "seed {seed}: dialled a connected finalizer");
+                    assert!(expected.values().any(|(port, _)| *port == dialled.port), "seed {seed}");
+                    redialled += 1;
+                }
+                let mut again = NetworkThreadPush { wanted_connections: push.wanted_connections, ..Default::default() };
+                network.keep_finalizers(&config, &mut again, now);
+                assert!(again.initiate_connections.is_empty(), "seed {seed}: redialled without waiting");
+            }
+        }
+        assert!(
+            proved_current > 200 && proved_next > 200 && crossed > 20 && redialled > 50 && forged > 200 && impostors > 50,
+            "seed {seed}: {proved_current} current, {proved_next} next, {crossed} crossed, {redialled} redialled, {forged} forged, {impostors} impostors",
+        );
     }
 
     #[test]

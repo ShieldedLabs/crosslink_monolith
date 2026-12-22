@@ -27,7 +27,7 @@ done
 for k in geometry level intro phase outer binding decode paths; do
     cmp "$project/Rust${k^}.lean" "$official/controllers/$k/Rust${k^}.lean"
 done
-for module in RustWhirLookup RustWhirConfig RustNonce; do
+for module in RustWhirLookup RustWhirConfig RustNonce RustWalk RustAdapters RustChecked RustCheckedRows RustCheckedFold RustInstance RustEquations; do
     for src in "$here/../$module/"*.lean; do
         cmp "$src" "$project/$module/${src##*/}"
     done

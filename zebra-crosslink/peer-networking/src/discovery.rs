@@ -8,6 +8,7 @@ use tenderlink::stp::{
     max_single_datagram_message_size, CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b,
     ConnectionKey, STPAddress,
 };
+use tenderlink::transport::{address_group, address_prefix};
 use tenderlink::{SliceRead, STP_ADDRESS_MEMORY_SIZE, STP_ADDRESS_SERIALIZED_SIZE};
 
 use crate::protocol::{
@@ -92,18 +93,13 @@ const RECENT_ADDRESS_SIZE: usize =
     8 /* recv_time_ns */ +
     4 /* failure_count */;
 
-/// Bucket addresses by IP prefix and handshake selector to diversify peer selection.
+/// Bucket addresses by IP prefix (an IPv4 /16 or an IPv6 /32) and handshake selector to diversify
+/// peer selection.
 pub fn address_bucket(local_secret: u64, address: &STPAddress) -> usize {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&local_secret.to_le_bytes());
 
-    let ip = u128::from_be_bytes(address.ip.octets());
-    let prefix = if address.is_ipv4() {
-        ip >> 16 // IPv4 /16
-    } else {
-        ip >> 104 // IPv6 /24
-    };
-    hasher.update(&prefix.to_le_bytes());
+    hasher.update(&address_prefix(address.ip).to_le_bytes());
     hasher.update(&address.magic1.to_le_bytes());
     let hash = hasher.finalize();
 
@@ -239,16 +235,27 @@ impl PeerManager {
         const PEERS_TO_ASK_PUNCH_FOR_RECENTS: usize = 5;
         const PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS: usize = 2;
 
+        // Address groups we have no connection to come first.
+        let connected_groups: HashSet<u128> = current_connections
+            .iter()
+            .filter_map(|(address, _)| address_group(address.ip))
+            .collect();
+        let group_is_connected = |address: &STPAddress| {
+            address_group(address.ip).is_some_and(|group| connected_groups.contains(&group))
+        };
+
         let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> =
             self.recent.iter().collect();
         recents.shuffle(rng);
-        for (_, map) in &recents {
+        let mut recents: Vec<&STPAddress> = recents
+            .iter()
+            .filter_map(|(_, map)| map.keys().choose(rng))
+            .collect();
+        recents.sort_by_key(|address| group_is_connected(address));
+        for address in recents {
             if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
                 break;
             }
-            let Some((address, _)) = map.iter().choose(rng) else {
-                continue;
-            };
             if current_connections
                 .iter()
                 .any(|(addr, _)| addr.connection_key() == address.connection_key())
@@ -274,13 +281,15 @@ impl PeerManager {
 
         let mut allegeds: Vec<_> = self.alleged.iter().collect();
         allegeds.shuffle(rng);
-        for (_, map) in allegeds {
+        let mut allegeds: Vec<(&STPAddress, &ConnectionKey)> = allegeds
+            .into_iter()
+            .filter_map(|(_, map)| map.iter().choose(rng))
+            .collect();
+        allegeds.sort_by_key(|(address, _)| group_is_connected(address));
+        for (address, sender_connection_key) in allegeds {
             if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
                 break;
             }
-            let Some((address, sender_connection_key)) = map.iter().choose(rng) else {
-                continue;
-            };
             if current_connections
                 .iter()
                 .any(|(addr, _)| addr.connection_key() == address.connection_key())
@@ -663,6 +672,70 @@ mod tests {
             initial_peer("45.63.75.9:12001"),
             InitialPeer::Skipped("not an STP address".to_string())
         );
+    }
+
+    /// Random addresses crowded into few groups, some connected: an address in a group we have no
+    /// connection to is dialled before one in a group we have, and one bucket never gives two.
+    #[test]
+    fn fuzz_dials_prefer_new_address_groups() {
+        use rand::Rng;
+        let seed: u64 = std::env::var("FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().gen());
+        let mut rng = StdRng::seed_from_u64(seed);
+        let (mut new_group, mut held_group) = (0, 0);
+        for case in 0..5_000 {
+            let groups = rng.gen_range(1..12u8);
+            let mut address = || {
+                let group = rng.gen_range(0..groups);
+                let ip = if group % 2 == 0 {
+                    std::net::Ipv4Addr::new(45, group, rng.gen(), rng.gen()).to_ipv6_mapped()
+                } else {
+                    let mut parts: [u16; 8] = rng.gen();
+                    parts[0] = 0x2600;
+                    parts[1] = u16::from(group);
+                    parts.into()
+                };
+                STPAddress { ip, port: rng.gen(), magic1: CRYPTO_MAGIC, key: vec![rng.gen(); 32] }
+            };
+            let connections: Vec<Connection> = (0..case % 6).map(|_| (address(), [0; 64])).collect();
+            let candidates: Vec<STPAddress> = (0..case % 23).map(|_| address()).collect();
+            let mut manager = PeerManager::new(test_address(1), Vec::new(), rng.gen());
+            let use_recent = rng.gen_bool(0.5);
+            let sender = test_address(2).connection_key();
+            for candidate in &candidates {
+                let bucket = (address_bucket(manager.address_secret, candidate) & (MAX_RECENT_BUCKETS - 1)) as u16;
+                if use_recent {
+                    let entry = RecentPeerAddress { recv_time_ns: 0, failure_count: 0 };
+                    manager.recent.entry(bucket).or_default().insert(candidate.clone(), entry);
+                } else {
+                    manager.alleged.entry(bucket).or_default().insert(candidate.clone(), sender);
+                }
+            }
+            let held = |address: &STPAddress| {
+                connections.iter().any(|(live, _)| address_group(live.ip) == address_group(address.ip))
+            };
+            let secret = manager.address_secret;
+            let bucket = |address: &STPAddress| address_bucket(secret, address) & (MAX_RECENT_BUCKETS - 1);
+            let mut buckets: HashMap<usize, bool> = HashMap::new();
+            for candidate in &candidates {
+                *buckets.entry(bucket(candidate)).or_insert(true) &= !held(candidate);
+            }
+            let new_buckets = buckets.values().filter(|new| **new).count();
+            let all_buckets = buckets.len();
+
+            let mut dials = Vec::new();
+            manager.select_peers(Instant::now(), &connections, &mut rng, &mut dials, &mut Vec::new());
+            assert_eq!(dials.len(), all_buckets.min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT), "seed {seed} case {case}");
+            let new = dials.iter().filter(|address| !held(address)).count();
+            assert!(new >= new_buckets.min(dials.len()), "seed {seed} case {case}: {dials:?}");
+            let from: HashSet<usize> = dials.iter().map(&bucket).collect();
+            assert_eq!(from.len(), dials.len(), "seed {seed} case {case}: two from one bucket");
+            new_group += new;
+            held_group += dials.len() - new;
+        }
+        assert!(new_group > 1_000 && held_group > 200, "seed {seed}: {new_group} new, {held_group} held");
     }
 
     /// Any `network_initial_peers` entry, well-formed or mangled, with any selector and key: startup

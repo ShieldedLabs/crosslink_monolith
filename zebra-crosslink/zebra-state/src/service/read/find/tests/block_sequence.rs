@@ -84,6 +84,38 @@ fn height_of(block: &Arc<Block>) -> Height {
     block.coinbase_height().unwrap()
 }
 
+/// Result limits bound a read; a large limit must still return the same sampled chain.
+#[test]
+fn find_limits_above_remaining_height_do_not_overflow() {
+    use crate::service::read::{find_chain_hashes, find_chain_headers};
+
+    let _init_guard = zebra_test::init();
+    let (state, finalized, best, _side) = fixture();
+    let chain = state.best_chain();
+    let root = best[0].hash();
+    let tip = best[2].hash();
+    let root_height = height_of(&best[0]).0;
+
+    for limit in [1, 2, 500, u32::MAX - root_height, u32::MAX] {
+        for stop in [None, Some(best[1].hash())] {
+            let count = if limit == 1 || stop.is_some() { 1 } else { 2 };
+            let expected = &best[1..=count];
+            assert_eq!(
+                find_chain_hashes(chain, &finalized.db, vec![root], stop, limit),
+                expected.iter().map(|block| block.hash()).collect::<Vec<_>>(),
+                "hash limit {limit}, stop {stop:?}",
+            );
+            assert_eq!(
+                find_chain_headers(chain, &finalized.db, vec![root], stop, limit),
+                expected.iter().map(|block| block.header.clone()).collect::<Vec<_>>(),
+                "header limit {limit}, stop {stop:?}",
+            );
+        }
+        assert!(find_chain_hashes(chain, &finalized.db, vec![tip], None, limit).is_empty());
+        assert!(find_chain_headers(chain, &finalized.db, vec![tip], None, limit).is_empty());
+    }
+}
+
 #[test]
 fn sequence_follows_the_best_chain() {
     let _init_guard = zebra_test::init();

@@ -1,0 +1,239 @@
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -238,26 +238,8 @@
+                 .collect();
+             levels.push(level);
+         }
+-        require(
+-            !self.checked || nodes.iter().all(|&(_, node)| node == root),
+-            VerifierError::MerkleRootMismatch,
+-        )?;
+-        fn find<T>(nodes: &[(u64, T)], index: u64) -> &T {
+-            &nodes[nodes.binary_search_by_key(&index, |node| node.0).unwrap()].1
+-        }
+-        let path = |&query: &u64| MerklePath {
+-            leaf_index: query,
+-            leaf: find(&leaves, query).clone(),
+-            siblings: levels
+-                .iter()
+-                .enumerate()
+-                .map(|(level, nodes)| find(nodes, query >> level ^ 1).0)
+-                .collect(),
+-        };
+-        let paths: Vec<MerklePath> = queries.iter().map(path).collect();
+-        let rows = paths.iter().map(|path| path.leaf.clone()).collect();
+-        self.read.openings.push(paths);
+-        Ok(rows)
++        Self::merkle_root(self.checked, &nodes, root)?;
++        Ok(self.merkle_paths(queries, &leaves, &levels))
+     }
+
+     /// returns q(X) := c0 + c1X + c2X^2 + ...
+@@ -315,6 +297,78 @@
+         Ok(leaves)
+     }
+
++    fn merkle_find<T>(nodes: &[(u64, T)], index: u64) -> &T {
++        let mut lo = 0;
++        let mut hi = nodes.len();
++        while lo < hi {
++            let mid = lo + (hi - lo) / 2;
++            if nodes[mid].0 < index {
++                lo = mid + 1;
++            } else {
++                hi = mid;
++            }
++        }
++        assert!(nodes[lo].0 == index);
++        &nodes[lo].1
++    }
++
++    fn merkle_path(
++        query: u64,
++        leaves: &[(u64, Vec<K>)],
++        levels: &[Vec<(u64, Digest)>],
++    ) -> MerklePath {
++        let leaf = Self::merkle_find(leaves, query).clone();
++        let mut siblings = Vec::with_capacity(levels.len());
++        let mut level = 0;
++        while level < levels.len() {
++            siblings.push(Self::merkle_find(&levels[level], query >> level ^ 1).0);
++            level += 1;
++        }
++        MerklePath { leaf_index: query, leaf, siblings }
++    }
++
++    fn merkle_paths(
++        &mut self,
++        queries: &[u64],
++        leaves: &[(u64, Vec<K>)],
++        levels: &[Vec<(u64, Digest)>],
++    ) -> Vec<Vec<K>> {
++        let mut paths = Vec::with_capacity(queries.len());
++        let mut rows = Vec::with_capacity(queries.len());
++        let mut i = 0;
++        while i < queries.len() {
++            let path = Self::merkle_path(queries[i], leaves, levels);
++            rows.push(path.leaf.clone());
++            paths.push(path);
++            i += 1;
++        }
++        self.read.openings.push(paths);
++        rows
++    }
++
++    fn merkle_digest_eq(a: Digest, b: Digest) -> bool {
++        let mut i = 0;
++        while i < 32 && a.0[i] == b.0[i] {
++            i += 1;
++        }
++        i == 32
++    }
++
++    fn merkle_root(checked: bool, nodes: &[(u64, Digest)], root: Digest) -> Result<(), VerifierError> {
++        if !checked {
++            return Ok(());
++        }
++        let mut i = 0;
++        while i < nodes.len() {
++            let node = nodes[i].1;
++            if !Self::merkle_digest_eq(node, root) {
++                break;
++            }
++            i += 1;
++        }
++        require(i == nodes.len(), VerifierError::MerkleRootMismatch)
++    }
++
+     /// The cursors meet, nothing of the proof left unread: what the walk read.
+     pub fn finish(self) -> Result<Read, VerifierError> {
+         require(self.proof.is_empty(), VerifierError::ProofNotConsumed)?;
+@@ -464,6 +518,93 @@
+             assert_eq!(decoded[0], K(9));
+             let wire: Vec<_> = decoded[1..].iter().flat_map(|w| w.to_bytes()).collect();
+             assert_eq!(wire, bytes[..n / 8 * 8]);
++        }
++    }
++}
++
++#[cfg(test)]
++mod merkle_path_tests {
++    use super::*;
++
++    // The previous binary_search_by_key and iterator reconstruction.
++    fn reference(
++        queries: &[u64],
++        leaves: &[(u64, Vec<K>)],
++        levels: &[Vec<(u64, Digest)>],
++    ) -> (Vec<MerklePath>, Vec<Vec<K>>) {
++        fn find<T>(nodes: &[(u64, T)], index: u64) -> &T {
++            &nodes[nodes.binary_search_by_key(&index, |node| node.0).unwrap()].1
++        }
++        let path = |&query: &u64| MerklePath {
++            leaf_index: query,
++            leaf: find(leaves, query).clone(),
++            siblings: levels
++                .iter()
++                .enumerate()
++                .map(|(level, nodes)| find(nodes, query >> level ^ 1).0)
++                .collect(),
++        };
++        let paths: Vec<MerklePath> = queries.iter().map(path).collect();
++        let rows = paths.iter().map(|path| path.leaf.clone()).collect();
++        (paths, rows)
++    }
++
++    fn compare(queries: &[u64], depth: usize, width: usize, checked: bool) {
++        let mut keys = queries.to_vec();
++        keys.sort_unstable();
++        keys.dedup();
++        let leaves: Vec<_> = keys
++            .iter()
++            .map(|&q| (q, (0..width).map(|i| K(q ^ i as u64)).collect::<Vec<K>>()))
++            .collect();
++        let levels: Vec<_> = (0..depth)
++            .map(|d| {
++                let mut entries: Vec<_> = keys.iter().flat_map(|&q| [q >> d, (q >> d) ^ 1]).collect();
++                entries.sort_unstable();
++                entries.dedup();
++                entries
++                    .into_iter()
++                    .map(|i| {
++                        let mut digest = [d as u8; 32];
++                        digest[..8].copy_from_slice(&i.to_le_bytes());
++                        (i, Digest(digest))
++                    })
++                    .collect()
++            })
++            .collect();
++        let new = || Transcript::new(&[51; 60], Digest([43; 32]), Digest([48; 32]), checked);
++        let (mut actual, mut oracle) = (new(), new());
++        for t in [&mut actual, &mut oracle] {
++            t.next_scalar().unwrap();
++            t.sibling().unwrap();
++            t.read.openings.push(Vec::new());
++        }
++        let rows = actual.merkle_paths(queries, &leaves, &levels);
++        let (paths, expected) = reference(queries, &leaves, &levels);
++        oracle.read.openings.push(paths);
++        assert_eq!(rows, expected);
++        assert_eq!(actual.read, oracle.read);
++        assert_eq!(actual.proof, oracle.proof);
++        assert_eq!(actual.path_bytes(), oracle.path_bytes());
++        assert_eq!(actual.checked(), oracle.checked());
++        assert_eq!(actual.sample(), oracle.sample());
++    }
++
++    #[test]
++    fn indexed_paths_preserve_every_occurrence() {
++        for checked in [false, true] {
++            for mask in 0..256u64 {
++                let mut qs: Vec<_> = (0..8u64).rev().filter(|q| mask >> q & 1 != 0).collect();
++                qs.extend_from_within(..);
++                for depth in [0, 1, 3, 5] {
++                    compare(&qs, depth, 3, checked);
++                }
++            }
++            let mut sparse: Vec<_> = (0..226u64).rev().map(|q| 257 * q + q % 2).collect();
++            compare(&sparse, 25, 64, checked);
++            sparse.fill(9);
++            compare(&sparse, 25, 48, checked);
++            compare(&[u64::MAX, 0, 1 << 63, u64::MAX], 64, 0, checked);
+         }
+     }
+ }
+@@ -640,3 +781,33 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod merkle_root_tests {
++    use super::*;
++
++    #[test]
++    fn exact_root_decision_in_both_modes() {
++        let root = Digest([16u8; 32]);
++        for checked in [false, true] {
++            for n in [0, 1, 3, 8] {
++                let mut nodes = vec![(0, root); n];
++                let reference = |nodes: &[(u64, Digest)]| {
++                    !checked || nodes.iter().all(|&(_, value)| value == root)
++                };
++                assert!(Transcript::merkle_root(checked, &nodes, root).is_ok());
++                for j in 0..n {
++                    for k in 0..32 {
++                        nodes[j].1.0[k] ^= 1;
++                        let actual = Transcript::merkle_root(checked, &nodes, root);
++                        assert_eq!(actual.is_ok(), reference(&nodes));
++                        if checked {
++                            assert!(matches!(actual, Err(VerifierError::MerkleRootMismatch)));
++                        }
++                        nodes[j].1.0[k] ^= 1;
++                    }
++                }
++            }
++        }
++    }
++}

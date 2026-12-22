@@ -1,0 +1,109 @@
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -19,36 +19,50 @@
+ pub const RATE_SCALARS: usize = 4;
+
+ /// Transcript seeded by the public inputs. Each XOF advances the chaining digest.
+-#[derive(Debug)]
+ pub struct Sponge {
+-    state: proof_hash::Transcript,
++    state: compact::TapeBuffer,
+     ground: Option<E>,
++}
++
++impl std::fmt::Debug for Sponge {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let (blocks, pending) = self.state.snapshot();
++        f.debug_struct("Sponge")
++            .field("blocks", &blocks.as_chunks::<64>().0)
++            .field("pending", &pending)
++            .field("ground", &self.ground)
++            .finish()
++    }
+ }
+
+ impl Sponge {
+     pub fn new(fiat_shamir_iv: Digest, public_input: Digest) -> Self {
+         Self {
+-            state: proof_hash::Transcript::new(&fiat_shamir_iv.0, &public_input.0),
++            state: compact::verifier_tape_init(fiat_shamir_iv.0, public_input.0),
+             ground: None,
+         }
+     }
+
+     pub fn observe(&mut self, value: E) {
+         assert!(self.ground.is_none(), "a grind is followed by a challenge");
+-        self.state.absorb([value.c0, value.c1, value.c2], DS_OBSERVE);
++        let slot = compact::verifier_slot(value.c0, value.c1, value.c2, DS_OBSERVE);
++        compact::verifier_tape_absorb(&mut self.state, &slot);
+     }
+
+     pub fn sample(&mut self) -> E {
+         self.ground.take().unwrap_or_else(|| {
+-            let [a, b, c, d] = self.state.squeeze();
++            let raw = compact::verifier_tape_squeeze(&mut self.state);
++            let [a, b, c, d] = compact::verifier_words(&raw);
+             E::new(a ^ d, b ^ d, c)
+         })
+     }
+
+     fn absorb_nonce(&mut self, nonce: E) -> u64 {
+         assert!(self.ground.is_none());
+-        self.state.absorb([nonce.c0, nonce.c1, nonce.c2], DS_POW_NONCE);
+-        let [a, b, c, d] = self.state.squeeze();
++        let slot = compact::verifier_slot(nonce.c0, nonce.c1, nonce.c2, DS_POW_NONCE);
++        compact::verifier_tape_absorb(&mut self.state, &slot);
++        let raw = compact::verifier_tape_squeeze(&mut self.state);
++        let [a, b, c, d] = compact::verifier_words(&raw);
+         self.ground = Some(E::new(a ^ d, b ^ d, c));
+         d
+     }
+diff --git a/crates/verifier/src/merkle.rs b/crates/verifier/src/merkle.rs
+--- a/crates/verifier/src/merkle.rs
++++ b/crates/verifier/src/merkle.rs
+@@ -4,16 +4,37 @@
+ use crate::hash::Digest;
+
+ pub fn hash_pair(left: &[u8], right: &[u8]) -> Digest {
+-    let mut pair = [0u8; 64];
+-    pair[..32].copy_from_slice(left);
+-    pair[32..].copy_from_slice(right);
+-    Digest(proof_hash::hash(&proof_hash::NODE, &pair))
++    let mut left_word = [0; 32];
++    let mut right_word = [0; 32];
++    left_word.copy_from_slice(left);
++    right_word.copy_from_slice(right);
++    Digest(compact::whir_parent(left_word, right_word))
+ }
+
+ pub(crate) fn hash_leaf(image: &[K]) -> Digest {
+-    Digest(proof_hash::leaf(
+-        &image.iter().flat_map(|word| word.to_bytes()).collect::<Vec<u8>>(),
+-    ))
++    let bytes = leaf_bytes(image);
++    Digest(match compact::whir_leaf(&bytes) {
++        Some(value) => value,
++        None => proof_hash::leaf(&bytes),
++    })
++}
++
++fn append_word(bytes: &mut Vec<u8>, word: [u8; 8]) {
++    let mut i = 0;
++    while i < 8 {
++        bytes.push(word[i]);
++        i += 1;
++    }
++}
++
++fn leaf_bytes(image: &[K]) -> Vec<u8> {
++    let mut bytes = Vec::with_capacity(image.len() * 8);
++    let mut i = 0;
++    while i < image.len() {
++        append_word(&mut bytes, image[i].to_bytes());
++        i += 1;
++    }
++    bytes
+ }
+
+ /// One query's whole path, as a walk of an opening rebuilds it ([`crate::Read`]).

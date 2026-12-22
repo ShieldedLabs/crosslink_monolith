@@ -28,7 +28,7 @@ SOURCES = {
     "field.rs": (
         SRC / "field.rs",
         "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
-        [(75, 80), (112, 112), (130, 135), (142, 142), (150, 152), (194, 194)],
+        [(75, 87), (112, 112), (130, 135), (142, 142), (150, 152), (194, 194)],
     ),
     "hash.rs": (
         SRC / "hash.rs",
@@ -37,12 +37,12 @@ SOURCES = {
     ),
     "merkle.rs": (
         SRC / "merkle.rs",
-        "dbceaf976d885451ff1f3e05330c258249dcd972c47b6e3bc6365ea573f3a5d9",
-        [(3, 3), (20, 27)],
+        '1fa758beca5c421e249d81b6f8b9f53109cf2c5828cf7a3190ea6b97ebf96dc9',
+        [(3, 4), (6, 48)],
     ),
     "compact.rs": (
         ENGINE / "compact/src/lib.rs",
-        "b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e",
+        'cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578',
         [(8, 14), (632, 716), (753, 757), (773, 816)],
     ),
     "proof_hash.rs": (
@@ -52,8 +52,8 @@ SOURCES = {
     ),
     "transcript.rs": (
         SRC / "transcript.rs",
-        "69b718e42c46f6a20ad373c4fb98cb081bff8c9b1a576d6c50ad2b1887ca001c",
-        [(10, 11), (14, 17), (23, 55), (64, 187), (189, 213), (285, 323)],
+        '21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809',
+        [(10, 12), (14, 17), (22, 25), (38, 69), (78, 201), (203, 247), (271, 451)],
     ),
 }
 
@@ -61,15 +61,25 @@ SOURCES = {
 # Both extra modules are opaque. Step::output and hash only let rustc typecheck the
 # projected crate. This crate must never be linked or executed.
 INSERT = {
+    "compact.rs": {
+        582: b"pub fn verifier_tape_init(_: [u8; 32], _: [u8; 32]) -> TapeBuffer { unreachable!() }",
+        583: b"pub fn verifier_slot(_: u64, _: u64, _: u64, _: u64) -> [u8; 32] { unreachable!() }",
+        584: b"pub fn verifier_tape_absorb(_: &mut TapeBuffer, _: &[u8; 32]) { unreachable!() }",
+        585: b"pub fn verifier_tape_squeeze(_: &mut TapeBuffer) -> [u8; 32] { unreachable!() }",
+        586: b"pub fn verifier_words(_: &[u8; 32]) -> [u64; 4] { unreachable!() }",
+        588: b"pub fn whir_leaf(_: &[u8]) -> Option<[u8; 32]> { unreachable!() }",
+        587: b"pub fn whir_parent(_: [u8; 32], _: [u8; 32]) -> [u8; 32] { unreachable!() }",
+    },
+    "merkle.rs": {5: b"use crate::{compact,proof_hash};"},
     "lib.rs": {9: b"mod compact; mod proof_hash;"},
     "proof_hash.rs": {
         1: b"use crate::compact;",
+        36: b"pub fn leaf(_: &[u8]) -> Hash { unreachable!() }",
         28: b"pub fn hash(_: &Hash, _: &[u8]) -> Hash { unreachable!() }",
         211: b"    fn output(_: &[u8]) -> ([u8; 32], [u8; 32]) { unreachable!() }",
     },
     "transcript.rs": {
-        9: b"use crate::merkle::MerklePath;",
-        12: b"use crate::{compact,proof_hash};",
+        9: b"use crate::{compact,proof_hash};",
     },
 }
 
@@ -107,7 +117,7 @@ def translate(work: Path, profile: dict) -> dict:
     inputs = output("rustc", *rust, "--emit=dep-info=-").splitlines()
     require(sorted(inputs) == sorted(f"{name}:" for name in SOURCES),
             f"Unexpected projected dependency list: {inputs}")
-    charon = [*flags["charon"], "--start-from", "crate::transcript",
+    charon = [*flags["charon"], "--start-from", "crate::transcript", "--start-from", "crate::merkle::hash_leaf",
               "--opaque", "crate::proof_hash", "--opaque", "crate::compact"]
     # Keep Read::default and Read::eq. The remaining derives are
     # unrelated to these methods and would pull formatting into this model.

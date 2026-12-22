@@ -1,5 +1,5 @@
 LinearSlice checked 12 declarations
-RustRoster checked 360 declarations
+RustRoster checked 403 declarations
 def Compact.LinearSlice.pack.{u} : {α : Type u} → List α → (n : ℕ) × Aeneas.Data.ListN.ListN α n :=
 fun {α} xs =>
   List.foldr (fun x p => ⟨p.fst + 1, Aeneas.Data.ListN.ListN.cons x p.snd⟩) ⟨0, Aeneas.Data.ListN.ListN.nil⟩ xs

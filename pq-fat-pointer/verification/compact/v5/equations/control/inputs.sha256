@@ -1,0 +1,4 @@
+9891eea94efc58f0c3fb499e1db83a37bac7c963c7c7fc0bb32c0afc577edf9f  engine/src/gkr.rs
+838d3ad524b38f83f1bb90ffdbeb2170faaf9a757c27625bb89e537920dfd027  engine/src/checked_eq.rs
+00b7600898a007c4e8aa3f95f669a84a712f97e35421e156b50113fdc149c0bc  native-blake3/src/sumcheck.rs
+c95211c627e195f62e273d373b727e6bfc1513946f655f1dee03899ff233f9b1  engine/upstream/crates/prover/lean_vm_core/src/cpu/mod.rs
