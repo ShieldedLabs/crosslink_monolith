@@ -387,7 +387,13 @@ fn regtest_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters) -> 
 fn test_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters, node_config: &str) -> Network {
     use zebra_chain::parameters::testnet::RegtestParameters;
 
-    let default = || Network::new_regtest(RegtestParameters { crosslink: Some(*params), ..Default::default() });
+    let default = || {
+        Network::new_regtest(RegtestParameters {
+            activation_heights: harness_activation_heights(Default::default()),
+            crosslink: Some(*params),
+            ..Default::default()
+        })
+    };
     if node_config.is_empty() {
         return default();
     }
@@ -422,7 +428,7 @@ fn test_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters, node_c
         funding_streams.insert(0, pre_nu6);
     }
     Network::new_regtest(RegtestParameters {
-        activation_heights: field(configured, "activation_heights").unwrap_or_default(),
+        activation_heights: harness_activation_heights(field(configured, "activation_heights").unwrap_or_default()),
         funding_streams: Some(funding_streams),
         lockbox_disbursements: field(configured, "lockbox_disbursements"),
         checkpoints: field(configured, "checkpoints"),
@@ -430,6 +436,33 @@ fn test_network(params: &zcash_primitives::bft::ZcashCrosslinkParameters, node_c
         should_allow_unshielded_coinbase_spends: field(configured, "should_allow_unshielded_coinbase_spends"),
         crosslink: Some(*params),
     })
+}
+
+/// Where the harness puts FeaturenetUpgrade1 when a test names no featurenet upgrade height.
+const HARNESS_FEATURENET_UPGRADE_1_HEIGHT: u32 = 55_296;
+
+/// `heights` with the harness's featurenet schedule when they name no featurenet upgrade:
+/// FeaturenetUpgrade1 far above every scenario, which leaves each later upgrade whose default
+/// height falls below it unscheduled. Scenarios are built for the rules below the featurenet
+/// upgrades, so they must not take a build's default schedule, which may activate every one of
+/// them in the first blocks; a test of an upgrade names its height in its node config.
+fn harness_activation_heights(
+    mut heights: zebra_chain::parameters::testnet::ConfiguredActivationHeights,
+) -> zebra_chain::parameters::testnet::ConfiguredActivationHeights {
+    let names_one = [
+        heights.featurenet_upgrade_1,
+        heights.featurenet_upgrade_2,
+        heights.featurenet_upgrade_3,
+        heights.featurenet_upgrade_4,
+        heights.featurenet_upgrade_5,
+        heights.featurenet_upgrade_6,
+    ]
+    .iter()
+    .any(Option::is_some);
+    if !names_one {
+        heights.featurenet_upgrade_1 = Some(HARNESS_FEATURENET_UPGRADE_1_HEIGHT);
+    }
+    heights
 }
 
 /// A node config fragment configuring regtest with these activation heights, for
@@ -459,7 +492,7 @@ fn test_format_node_config_round_trips_the_network() {
 
     let heights = ConfiguredActivationHeights { nu6_1: Some(10), ..Default::default() };
     let later_upgrade = Network::new_regtest(RegtestParameters {
-        activation_heights: heights,
+        activation_heights: harness_activation_heights(heights),
         crosslink: Some(HARNESS_PARAMETERS),
         ..Default::default()
     });
@@ -7736,11 +7769,12 @@ mod fuzz;
 #[path = "crosslink/stale_race.rs"]
 mod stale_race;
 
-/// Crosslink parameters for twelve seats, the deployed roster cap: a dozen funded bonds land by
+/// Crosslink parameters for twelve seats: a dozen funded bonds land by
 /// the roster height, 20, and BFT starts at 121, the first height more than
 /// MAX_BLOCK_REORG_HEIGHT above it.
 const TWELVE_SEATS_PARAMETERS: zcash_primitives::bft::ZcashCrosslinkParameters = zcash_primitives::bft::ZcashCrosslinkParameters {
     bootstrap: zcash_primitives::bft::BftBootstrap::FromChain { staking_height: 0, roster_height: 20, activation_height: 121 },
+    active_roster_max_n: 12,
     ..HARNESS_PARAMETERS
 };
 
