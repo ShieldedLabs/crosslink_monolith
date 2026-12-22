@@ -5,7 +5,7 @@ use crate::stp::{
     CONNECT_MAGIC1_Noise_IK_25519_ChaChaPoly_BLAKE2b, MAGIC2_APP_CROSSLINK,
     new_keypair_from_connect_magic1,
 };
-use rand::{Rng, SeedableRng, seq::IndexedRandom};
+use rand::{Rng, SeedableRng, seq::{IndexedRandom, IteratorRandom}};
 use rand_chacha::ChaCha20Rng;
 use shielded_transport_pigeon::pump::DisconnectReason;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -80,26 +80,32 @@ fn fuzz_address_groups_are_ipv4_16s_and_ipv6_32s() {
         assert_eq!(group_a == group_b, flip < if v4 { 16 } else { 96 }, "seed {seed}: {a} {b}");
         same += usize::from(group_a == group_b);
     }
+    eprintln!("{same} same, {local} local");
     assert!(same > 10_000 && local > 100, "seed {seed}: {same} same, {local} local");
     for ip in ["::1", "::ffff:127.0.0.1", "::ffff:10.1.2.3", "::ffff:192.168.0.9", "::ffff:172.20.0.2", "fd00::1", "fe80::1"] {
         assert_eq!(address_group(ip.parse().unwrap()), None, "{ip}");
     }
 }
 
+fn session(rng: &mut impl Rng) -> [u8; 64] {
+    rng.random::<[u8; 32]>().repeat(2).try_into().unwrap()
+}
+
 /// Peers were connected first, one to an address group, some of them proved finalizers. However
-/// fast an attacker then opens and drops connections, it displaces at most one of them for each
-/// address group it has, none that is kept as a finalizer, and never holds more than its groups'
-/// shares.
+/// fast an attacker then opens, drops and re-handshakes connections, it displaces at most one of
+/// them for each address group it has, none that is kept as a finalizer, and never holds more than
+/// its groups' shares. Once its connections are past the grace, a newcomer finds a slot.
 #[test]
 fn fuzz_an_attacker_displaces_one_peer_per_address_group() {
     let (seed, mut rng) = fuzz_rng();
-    let (mut displaced, mut started_full) = (0, 0);
+    let (mut displaced, mut started_full, mut ended_full) = (0, 0, 0);
     for _ in 0..200 {
         let slots = rng.random_range(8..=64);
         let (mut handle, _pump) = node(slots, 32);
         let mut now = Instant::now();
         let attacker_groups = rng.random_range(1..=6u16);
         let pace = rng.random_range(1..4_000);
+        let rehandshakes = if rng.random_bool(0.5) { 0.0 } else { rng.random_range(0.0..0.3) };
 
         let mut honest = Vec::new();
         let mut proved = Vec::new();
@@ -125,8 +131,13 @@ fn fuzz_an_attacker_displaces_one_peer_per_address_group() {
             if rng.random_bool(0.2) {
                 handle.peers.retain(|key, _| honest.contains(key) || rng.random_bool(0.8));
             }
+            let hostile: Vec<STPAddress> =
+                handle.peers.iter().filter(|(key, _)| !honest.contains(key)).map(|(_, s)| s.address.clone()).collect();
+            for peer in hostile.iter().filter(|_| rng.random_bool(rehandshakes)).collect::<Vec<_>>() {
+                assert!(connect(&mut handle, peer, session(&mut rng), now), "seed {seed}");
+            }
             let attacker = address(in_group(rng.random_range(0..attacker_groups), &mut rng), &mut rng);
-            connect(&mut handle, &attacker, rng.random::<[u8; 32]>().repeat(2).try_into().unwrap(), now);
+            connect(&mut handle, &attacker, session(&mut rng), now);
             drop_closed(&mut handle);
             let left = honest.iter().filter(|key| handle.is_connected(**key)).count();
             assert!(left >= least, "seed {seed}: {left} of {} left, {attacker_groups} hostile groups, {slots} slots", honest.len());
@@ -135,19 +146,33 @@ fn fuzz_an_attacker_displaces_one_peer_per_address_group() {
             assert!(hostile <= usize::from(attacker_groups) * group_share(slots), "seed {seed}: {hostile} hostile of {slots}");
         }
         displaced += honest.iter().filter(|key| !handle.is_connected(**key)).count();
+
+        now += EVICTION_GRACE;
+        let hostile: Vec<STPAddress> =
+            handle.peers.iter().filter(|(key, _)| !honest.contains(key)).map(|(_, s)| s.address.clone()).collect();
+        for peer in &hostile {
+            connect(&mut handle, peer, session(&mut rng), now);
+        }
+        let newcomer = address(in_group(200, &mut rng), &mut rng);
+        ended_full += usize::from(handle.peers.len() == slots);
+        assert!(connect(&mut handle, &newcomer, session(&mut rng), now), "seed {seed}: a newcomer was kept out");
     }
-    assert!(displaced > 50 && started_full > 50, "seed {seed}: {displaced} displaced, {started_full} started full");
+    eprintln!("{displaced} displaced, {started_full} started full, {ended_full} ended full");
+    assert!(displaced > 150 && started_full > 50 && ended_full > 60, "seed {seed}");
 }
 
 /// Random connections, dials, proofs, losses and waits against the rules restated here.
 #[test]
 fn fuzz_connection_slots() {
     let (seed, mut rng) = fuzz_rng();
-    let (mut evictions, mut group_evictions, mut finalizer_dials, mut group_dials, mut refused) = (0, 0, 0, 0, 0);
+    let (mut inbound_evictions, mut outbound_evictions, mut group_evictions) = (0, 0, 0);
+    let (mut rehandshaken_evictions, mut known_past_fresh) = (0, 0);
+    let (mut finalizer_dials, mut other_dials, mut group_dials) = (0, 0, 0);
+    let (mut refused_inbound, mut refused_outbound, mut refused_group) = (0, 0, 0);
     for _ in 0..300 {
         let limits = [rng.random_range(0..=24), rng.random_range(1..=24)];
         let (mut handle, _pump) = node(limits[0], limits[1]);
-        let groups = rng.random_range(1..=40u16);
+        let groups = if rng.random_bool(0.3) { rng.random_range(1..=4u16) } else { rng.random_range(1..=40) };
         let peers: Vec<STPAddress> = (0..rng.random_range(10..120))
             .map(|_| {
                 let ip = if rng.random_bool(0.1) { Ipv6Addr::LOCALHOST } else { in_group(rng.random_range(0..groups), &mut rng) };
@@ -156,70 +181,108 @@ fn fuzz_connection_slots() {
             .collect();
         handle.configured = peers.iter().filter(|_| rng.random_bool(0.03)).map(|a| a.connection_key()).collect();
         let mut now = Instant::now();
+        // When each peer took its slot, and when its present session began.
+        let mut since: HashMap<ConnectionKey, (Instant, Instant)> = HashMap::new();
 
         for _ in 0..400 {
             now += Duration::from_millis(rng.random_range(0..6_000));
-            let peer = peers.choose(&mut rng).unwrap();
+            let action = rng.random_range(0..10);
+            let mut peer = peers.choose(&mut rng).unwrap();
+            // Our own dials would seldom be answered if a random peer connected each time.
+            if action < 5 && rng.random_bool(0.4) {
+                peer = peers.iter().filter(|a| handle.connecting.contains_key(&a.connection_key())).choose(&mut rng).unwrap_or(peer);
+            }
             let key = peer.connection_key();
-            let before: HashMap<ConnectionKey, (bool, PeerTier, Instant)> =
-                handle.peers.iter().map(|(key, s)| (*key, (s.inbound, s.tier, s.connected_at))).collect();
-            let was_connected: Vec<_> = before.keys().filter(|key| handle.is_connected(**key)).copied().collect();
+            let before: HashMap<ConnectionKey, (bool, PeerTier, bool)> =
+                handle.peers.iter().map(|(key, s)| (*key, (s.inbound, s.tier, s.is_connected()))).collect();
             let kept = [handle.protected(false), handle.protected(true)];
-            let sizes = |inbound: bool| {
-                let mut sizes: HashMap<u128, usize> = HashMap::new();
-                for key in before.iter().filter(|(key, p)| p.0 == inbound && !kept[usize::from(inbound)].contains(key)).map(|(key, _)| key) {
-                    if let Some(group) = address_group(key.ip) {
-                        *sizes.entry(group).or_default() += 1;
-                    }
-                }
-                sizes
-            };
-            match rng.random_range(0..10) {
+            match action {
                 0..5 => {
                     let inbound = !handle.connecting.contains_key(&key);
-                    let known = before.contains_key(&key);
-                    let accepted = connect(&mut handle, peer, rng.random::<[u8; 32]>().repeat(2).try_into().unwrap(), now);
-                    refused += usize::from(!accepted);
-                    let gone: Vec<_> = was_connected.iter().filter(|key| !handle.is_connected(**key)).collect();
-                    assert!(gone.len() <= usize::from(accepted && !known), "seed {seed}: {gone:?}");
-                    if let [victim] = gone[..] {
-                        let (victim_inbound, tier, since) = before[victim];
-                        let sizes = sizes(inbound);
-                        assert_eq!(victim_inbound, inbound, "seed {seed}");
-                        assert!(!kept[usize::from(inbound)].contains(victim), "seed {seed}: evicted a kept peer");
-                        assert!(now - since >= EVICTION_GRACE, "seed {seed}: evicted before it could prove itself");
-                        let held = before.values().filter(|p| p.0 == inbound).count();
-                        if held < limits[usize::from(!inbound)] {
-                            assert_eq!(address_group(victim.ip), address_group(key.ip), "seed {seed}: slots were free");
-                            group_evictions += 1;
-                        } else if address_group(victim.ip) != address_group(key.ip) {
-                            let size = |ip| address_group(ip).map_or(1, |group| sizes[&group]);
-                            for (other, p) in &before {
-                                let candidate = p.0 == inbound && !kept[usize::from(inbound)].contains(other);
-                                assert!(
-                                    !candidate || p.1 > tier || (p.1 == tier && size(other.ip) <= size(victim.ip)),
-                                    "seed {seed}: {other:?} should have gone before {victim:?}",
-                                );
+                    let accepted = connect(&mut handle, peer, session(&mut rng), now);
+                    let gone: Vec<_> = before.iter().filter(|(key, p)| p.2 && !handle.is_connected(**key)).map(|(key, _)| *key).collect();
+                    if before.contains_key(&key) {
+                        assert!(accepted && gone.is_empty(), "seed {seed}: a new session changed who holds slots");
+                        since.get_mut(&key).unwrap().1 = now;
+                    } else {
+                        let slots = limits[usize::from(!inbound)];
+                        let configured = handle.configured.contains(&key);
+                        let worth = handle.finalizer_addresses.get(&key).copied().unwrap_or_default();
+                        let known = configured || worth > PeerTier::Other;
+                        let others = || before.iter().filter(|(_, p)| p.0 == inbound).map(|(key, p)| (*key, p.1));
+                        let unkept = || others().filter(|(key, _)| !kept[usize::from(inbound)].contains(key));
+                        let group_size = |key: ConnectionKey| {
+                            let group = address_group(key.ip);
+                            let same = unkept().filter(|(other, _)| address_group(other.ip) == group).count();
+                            if group.is_none() { 1 } else { same + usize::from(address_group(peer.ip) == group) }
+                        };
+                        let group_full = inbound && !known && group_size(key) > group_share(slots);
+                        let full = others().count() >= slots;
+                        let may_go = |other: &ConnectionKey| {
+                            let (slot, session) = since[other];
+                            let from = if handle.finalizer_addresses.contains_key(other) { session } else { slot };
+                            before[other].2 && now - from >= EVICTION_GRACE
+                        };
+                        let rivals: Vec<_> = unkept()
+                            .filter(|(other, _)| !group_full || address_group(other.ip) == address_group(key.ip))
+                            .filter(|(_, tier)| inbound || configured || *tier < worth)
+                            .collect();
+                        // Whether `a` goes before `b` whatever their ages.
+                        let before_by_rule = |a: &(ConnectionKey, PeerTier), b: &(ConnectionKey, PeerTier)| {
+                            a.1 < b.1 || (a.1 == b.1 && group_size(a.0) > group_size(b.0))
+                        };
+
+                        assert!(gone.len() <= 1, "seed {seed}: {gone:?}");
+                        assert_eq!(accepted, !(full || group_full) || gone.len() == 1, "seed {seed}");
+                        assert!(gone.is_empty() || full || group_full, "seed {seed}: evicted with a slot free");
+                        if let Some(victim) = gone.first() {
+                            let victim = rivals.iter().find(|(other, _)| other == victim);
+                            let victim = victim.unwrap_or_else(|| panic!("seed {seed}: evicted a peer that was to stay"));
+                            assert!(may_go(&victim.0), "seed {seed}: evicted before it could prove itself");
+                            for other in &rivals {
+                                let sooner = before_by_rule(other, victim);
+                                assert!(!sooner || (known && !may_go(&other.0)), "seed {seed}: {other:?} should have gone before {victim:?}");
+                                let equal = !sooner && !before_by_rule(victim, other);
+                                assert!(!equal || !may_go(&other.0) || since[&other.0].0 <= since[&victim.0].0, "seed {seed}: {other:?} is newer than {victim:?}");
                             }
+                            known_past_fresh += usize::from(rivals.iter().any(|other| before_by_rule(other, victim)));
+                            rehandshaken_evictions += usize::from(now - since[&victim.0].1 < EVICTION_GRACE);
+                            group_evictions += usize::from(!full);
+                            *if inbound { &mut inbound_evictions } else { &mut outbound_evictions } += 1;
+                        } else if !accepted {
+                            for other in rivals.iter().filter(|(other, _)| may_go(other)) {
+                                let sooner = rivals.iter().any(|first| before_by_rule(first, other));
+                                assert!(sooner && !known, "seed {seed}: refused, though {other:?} could go");
+                            }
+                            refused_group += usize::from(!full);
+                            *if inbound { &mut refused_inbound } else { &mut refused_outbound } += 1;
                         }
-                        evictions += 1;
-                    }
-                    let exempt = handle.configured.contains(&key) || handle.finalizer_addresses.contains_key(&key);
-                    if let Some(group) = address_group(key.ip).filter(|_| accepted && inbound && !known && !exempt) {
-                        let count = handle.peers.iter()
-                            .filter(|(key, s)| s.inbound && !s.closing && address_group(key.ip) == Some(group) && !kept[1].contains(key))
-                            .count();
-                        let was = sizes(true).get(&group).copied().unwrap_or(0);
-                        assert!(count <= was.max(group_share(limits[0])), "seed {seed}: {count} in one group of {}", limits[0]);
                     }
                 }
                 5..7 => {
                     let skipped = handle.stats.dials_past_group_share;
+                    let pending = handle.connecting.len();
                     handle.initiate(peer.clone(), now);
                     group_dials += handle.stats.dials_past_group_share - skipped;
-                    finalizer_dials += usize::from(handle.connecting.contains_key(&key) && handle.finalizer_addresses.contains_key(&key));
-                    let to_finalizers = handle.connecting.keys().filter(|key| handle.finalizer_addresses.contains_key(key)).count();
-                    assert!(handle.connecting.len() <= limits[1] + to_finalizers, "seed {seed}");
+                    if handle.connecting.len() > pending {
+                        let finalizer = |key: &&ConnectionKey| handle.finalizer_addresses.contains_key(key);
+                        let live = || handle.peers.iter().filter(|(_, s)| !s.inbound);
+                        if finalizer(&&key) {
+                            let held = live().filter(|(_, s)| s.tier > PeerTier::Other).count();
+                            assert!(held + handle.connecting.keys().filter(finalizer).count() <= finalizer_share(limits[1]), "seed {seed}");
+                            finalizer_dials += 1;
+                        } else {
+                            let others = || handle.connecting.keys().filter(|key| !finalizer(key));
+                            assert!(live().count() + others().count() <= limits[1], "seed {seed}");
+                            let shares = |key: &&ConnectionKey| {
+                                address_group(key.ip) == address_group(peer.ip) && !handle.configured.contains(key) && !kept[0].contains(key)
+                            };
+                            let in_group = live().map(|(key, _)| key).filter(shares).count() + others().filter(shares).count();
+                            let limited = address_group(key.ip).is_some() && !handle.configured.contains(&key);
+                            assert!(!limited || in_group <= group_share(limits[1]), "seed {seed}: {in_group} dials in one group");
+                            other_dials += 1;
+                        }
+                    }
                 }
                 7 => {
                     // As the engine reports them: some live sessions, and addresses it remembers.
@@ -235,24 +298,32 @@ fn fuzz_connection_slots() {
                         }
                     }
                     handle.set_finalizers(&proved, addresses);
-                    handle.connecting.retain(|key, _| !handle.finalizer_addresses.contains_key(key));
                 }
                 8 => {
-                    let event = Event::Disconnected { peer: key, reason: DisconnectReason::TimedOut };
-                    handle.handle_event(event, &mut SessionMessages::new(), now);
+                    let reason = if rng.random_bool(0.5) { DisconnectReason::TimedOut } else { DisconnectReason::Replaced };
+                    handle.handle_event(Event::Disconnected { peer: key, reason }, &mut SessionMessages::new(), now);
                 }
                 _ => handle.connecting.retain(|_, since| now - *since < Duration::from_secs(60)),
             }
             drop_closed(&mut handle);
+            since.retain(|key, _| handle.peers.contains_key(key));
+            for key in handle.peers.keys() {
+                since.entry(*key).or_insert((now, now));
+            }
             for (inbound, limit) in [(true, limits[0]), (false, limits[1])] {
                 let held = handle.peers.values().filter(|s| s.inbound == inbound).count();
                 assert!(held <= limit, "seed {seed}: {held} of {limit}, inbound {inbound}");
             }
         }
     }
-    assert!(
-        evictions > 1_000 && group_evictions > 100 && finalizer_dials > 100 && group_dials > 100 && refused > 1_000,
-        "seed {seed}: {evictions} evictions, {group_evictions} inside a group, {finalizer_dials} finalizer dials, \
-         {group_dials} dials past a group's share, {refused} refused",
+    eprintln!(
+        "evictions: {inbound_evictions} inbound, {outbound_evictions} outbound, {group_evictions} for a full group, \
+         {rehandshaken_evictions} after a new handshake, {known_past_fresh} past a fresh group; \
+         dials: {finalizer_dials} to finalizers, {other_dials} to others, {group_dials} past a group's share; \
+         refused: {refused_inbound} inbound, {refused_outbound} outbound, {refused_group} for a full group",
     );
+    assert!(inbound_evictions > 5_000 && outbound_evictions > 400 && group_evictions > 400, "seed {seed}");
+    assert!(rehandshaken_evictions > 300 && known_past_fresh > 100, "seed {seed}");
+    assert!(finalizer_dials > 1_000 && other_dials > 1_500 && group_dials > 300, "seed {seed}");
+    assert!(refused_inbound > 3_000 && refused_outbound > 200 && refused_group > 100, "seed {seed}");
 }

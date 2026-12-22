@@ -1437,7 +1437,7 @@ impl Network {
             if let Some((_, hash)) = push.wanted_connections.iter().find(|(a, _)| a.connection_key() == connection) {
                 if *hash == finalizer.session {
                     proved.push((connection, *hash, tier));
-                    finalizer.redial_at = 0;
+                    finalizer.redial_at = now.saturating_add(FINALIZER_REDIAL_MIN);
                     finalizer.redials = 0;
                 }
             } else if now >= finalizer.redial_at && !config.seeds.contains(&finalizer.address) {
@@ -2490,6 +2490,7 @@ mod tests {
         eprintln!("CROSSLINK_FUZZ_SEED={seed}");
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
         let (mut proved_current, mut proved_next, mut crossed, mut redialled, mut forged) = (0, 0, 0, 0, 0);
+        let mut backed_off = 0;
 
         for _ in 0..40 {
             let (mut config, local) = fixture();
@@ -2508,10 +2509,14 @@ mod tests {
             let mut expected: std::collections::HashMap<PubKeyID, (u16, [u8; 64])> = Default::default();
             let (mut current, mut next): (Vec<PubKeyID>, Vec<PubKeyID>) = Default::default();
             let mut live: std::collections::BTreeMap<u16, [u8; 64]> = Default::default();
+            // When each lost finalizer is next dialled, and how often it was since it was lost.
+            let mut due: std::collections::HashMap<PubKeyID, (u64, u32)> = Default::default();
             let mut now = 0;
+            // Slow steps with peers that seldom come back reach the longest wait between redials.
+            let slow = rng.random_bool(0.3);
             for _ in 0..60 {
-                now += rng.random_range(1..4_000);
-                if current.is_empty() || rng.random_bool(0.1) {
+                now += rng.random_range(1..if slow { 400_000 } else { 4_000 });
+                if current.is_empty() || rng.random_bool(if slow { 0.03 } else { 0.1 }) {
                     current = ids.iter().filter(|_| rng.random_bool(0.4)).copied().collect();
                     next = ids.iter().filter(|_| rng.random_bool(0.4)).copied().collect();
                     let roster: Vec<_> = current
@@ -2524,7 +2529,7 @@ mod tests {
                 for port in 41_001..41_013 {
                     if rng.random_bool(0.2) {
                         live.remove(&port);
-                    } else if rng.random_bool(0.3) {
+                    } else if rng.random_bool(if slow { 0.03 } else { 0.3 }) {
                         let mut session = [0; 64];
                         rng.fill(&mut session[..]);
                         live.insert(port, session);
@@ -2585,19 +2590,32 @@ mod tests {
                     assert!(addresses[&address(*port).connection_key()] >= tier(id), "seed {seed}");
                 }
                 assert!(addresses.len() <= expected.len(), "seed {seed}");
-                for dialled in &push.initiate_connections {
-                    assert!(!live.contains_key(&dialled.port), "seed {seed}: dialled a connected finalizer");
-                    assert!(expected.values().any(|(port, _)| *port == dialled.port), "seed {seed}");
-                    redialled += 1;
+                let mut dials = Vec::new();
+                for (id, (port, session)) in &expected {
+                    if live.get(port) == Some(session) {
+                        due.insert(*id, (now + 5_000, 0));
+                    } else if !live.contains_key(port) && now >= due[id].0 {
+                        let (at, tries) = due.get_mut(id).unwrap();
+                        *at = now + (5_000 * 2u64.pow(*tries)).min(300_000);
+                        *tries += 1;
+                        backed_off = backed_off.max(*tries);
+                        dials.push(*port);
+                    }
                 }
+                let mut dialled: Vec<_> = push.initiate_connections.iter().map(|a| a.port).collect();
+                dials.sort_unstable();
+                dialled.sort_unstable();
+                assert_eq!(dialled, dials, "seed {seed}");
+                redialled += dials.len();
                 let mut again = NetworkThreadPush { wanted_connections: push.wanted_connections, ..Default::default() };
                 network.keep_finalizers(&config, &mut again, now);
                 assert!(again.initiate_connections.is_empty(), "seed {seed}: redialled without waiting");
             }
         }
+        eprintln!("{proved_current} current, {proved_next} next, {crossed} crossed, {redialled} redialled, {backed_off} dials in a row, {forged} forged");
         assert!(
-            proved_current > 200 && proved_next > 200 && crossed > 20 && redialled > 50 && forged > 200,
-            "seed {seed}: {proved_current} current, {proved_next} next, {crossed} crossed, {redialled} redialled, {forged} forged",
+            proved_current > 1_500 && proved_next > 750 && crossed > 200 && redialled > 700 && backed_off > 10 && forged > 500,
+            "seed {seed}",
         );
     }
 

@@ -235,13 +235,19 @@ impl PeerManager {
         const PEERS_TO_ASK_PUNCH_FOR_RECENTS: usize = 5;
         const PEERS_TO_ASK_PUNCH_FOR_ALLEGEDS: usize = 2;
 
-        // Address groups we have no connection to come first.
+        // The first dial prefers an address group we have no connection to. The others do not, or
+        // a few peers advertising dead addresses in new groups would get all of them.
         let connected_groups: HashSet<u128> = current_connections
             .iter()
             .filter_map(|(address, _)| address_group(address.ip))
             .collect();
         let group_is_connected = |address: &STPAddress| {
             address_group(address.ip).is_some_and(|group| connected_groups.contains(&group))
+        };
+        let is_connected = |address: &STPAddress| {
+            current_connections
+                .iter()
+                .any(|(live, _)| live.connection_key() == address.connection_key())
         };
 
         let mut recents: Vec<(&u16, &HashMap<STPAddress, RecentPeerAddress>)> =
@@ -250,19 +256,15 @@ impl PeerManager {
         let mut recents: Vec<&STPAddress> = recents
             .iter()
             .filter_map(|(_, map)| map.keys().choose(rng))
+            .filter(|address| !is_connected(address))
             .collect();
-        recents.sort_by_key(|address| group_is_connected(address));
+        if let Some(new) = recents.iter().position(|address| !group_is_connected(address)) {
+            recents.swap(0, new);
+        }
         for address in recents {
             if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
                 break;
             }
-            if current_connections
-                .iter()
-                .any(|(addr, _)| addr.connection_key() == address.connection_key())
-            {
-                continue;
-            }
-
             initiate_connections.push(address.clone());
 
             connection_attempts += 1;
@@ -284,19 +286,15 @@ impl PeerManager {
         let mut allegeds: Vec<(&STPAddress, &ConnectionKey)> = allegeds
             .into_iter()
             .filter_map(|(_, map)| map.iter().choose(rng))
+            .filter(|(address, _)| !is_connected(address))
             .collect();
-        allegeds.sort_by_key(|(address, _)| group_is_connected(address));
+        if let Some(new) = allegeds.iter().position(|(address, _)| !group_is_connected(address)) {
+            allegeds.swap(0, new);
+        }
         for (address, sender_connection_key) in allegeds {
             if connection_attempts >= MAX_PEERS_TO_CONNECT_PER_ATTEMPT {
                 break;
             }
-            if current_connections
-                .iter()
-                .any(|(addr, _)| addr.connection_key() == address.connection_key())
-            {
-                continue;
-            }
-
             initiate_connections.push(address.clone());
 
             connection_attempts += 1;
@@ -674,8 +672,9 @@ mod tests {
         );
     }
 
-    /// Random addresses crowded into few groups, some connected: an address in a group we have no
-    /// connection to is dialled before one in a group we have, and one bucket never gives two.
+    /// Random addresses crowded into few groups, some connected: the first dial goes to a group we
+    /// have no connection to if any bucket holds only such addresses, the second is open to all, one
+    /// bucket never gives two, and no connected peer is dialled.
     #[test]
     fn fuzz_dials_prefer_new_address_groups() {
         use rand::Rng;
@@ -684,7 +683,7 @@ mod tests {
             .and_then(|s| s.parse().ok())
             .unwrap_or_else(|| rand::thread_rng().gen());
         let mut rng = StdRng::seed_from_u64(seed);
-        let (mut new_group, mut held_group) = (0, 0);
+        let (mut preferred, mut open_to_held, mut live_candidates) = (0, 0, 0);
         for case in 0..5_000 {
             let groups = rng.gen_range(1..12u8);
             let mut address = || {
@@ -700,7 +699,13 @@ mod tests {
                 STPAddress { ip, port: rng.gen(), magic1: CRYPTO_MAGIC, key: vec![rng.gen(); 32] }
             };
             let connections: Vec<Connection> = (0..case % 6).map(|_| (address(), [0; 64])).collect();
-            let candidates: Vec<STPAddress> = (0..case % 23).map(|_| address()).collect();
+            let mut candidates: Vec<STPAddress> = (0..case % 23).map(|_| address()).collect();
+            for (live, _) in &connections {
+                if rng.gen_bool(0.2) {
+                    candidates.push(live.clone());
+                    live_candidates += 1;
+                }
+            }
             let mut manager = PeerManager::new(test_address(1), Vec::new(), rng.gen());
             let use_recent = rng.gen_bool(0.5);
             let sender = test_address(2).connection_key();
@@ -718,24 +723,30 @@ mod tests {
             };
             let secret = manager.address_secret;
             let bucket = |address: &STPAddress| address_bucket(secret, address) & (MAX_RECENT_BUCKETS - 1);
-            let mut buckets: HashMap<usize, bool> = HashMap::new();
+            let live = |address: &STPAddress| connections.iter().any(|(live, _)| live == address);
+            // Of each bucket: whether all its addresses are in new groups, and whether none is live.
+            let mut buckets: HashMap<usize, (bool, bool)> = HashMap::new();
             for candidate in &candidates {
-                *buckets.entry(bucket(candidate)).or_insert(true) &= !held(candidate);
+                let entry = buckets.entry(bucket(candidate)).or_insert((true, true));
+                entry.0 &= !held(candidate);
+                entry.1 &= !live(candidate);
             }
-            let new_buckets = buckets.values().filter(|new| **new).count();
-            let all_buckets = buckets.len();
+            let new_buckets = buckets.values().filter(|(new, _)| *new).count();
+            let sure_buckets = buckets.values().filter(|(_, sure)| *sure).count();
 
             let mut dials = Vec::new();
             manager.select_peers(Instant::now(), &connections, &mut rng, &mut dials, &mut Vec::new());
-            assert_eq!(dials.len(), all_buckets.min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT), "seed {seed} case {case}");
-            let new = dials.iter().filter(|address| !held(address)).count();
-            assert!(new >= new_buckets.min(dials.len()), "seed {seed} case {case}: {dials:?}");
+            assert!(dials.len() >= sure_buckets.min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT), "seed {seed} case {case}");
+            assert!(dials.len() <= buckets.len().min(MAX_PEERS_TO_CONNECT_PER_ATTEMPT), "seed {seed} case {case}");
+            assert!(!dials.iter().any(&live), "seed {seed} case {case}: dialled a connected peer");
+            assert!(new_buckets == 0 || !held(&dials[0]), "seed {seed} case {case}: {dials:?}");
             let from: HashSet<usize> = dials.iter().map(&bucket).collect();
             assert_eq!(from.len(), dials.len(), "seed {seed} case {case}: two from one bucket");
-            new_group += new;
-            held_group += dials.len() - new;
+            preferred += usize::from(new_buckets > 0 && new_buckets < buckets.len());
+            open_to_held += usize::from(new_buckets > 1 && held(&dials[1]));
         }
-        assert!(new_group > 1_000 && held_group > 200, "seed {seed}: {new_group} new, {held_group} held");
+        eprintln!("FUZZ_SEED={seed}: {preferred} preferred, {open_to_held} open to held groups, {live_candidates} live candidates");
+        assert!(preferred > 1_500 && open_to_held > 600 && live_candidates > 1_200, "seed {seed}");
     }
 
     /// Any `network_initial_peers` entry, well-formed or mangled, with any selector and key: startup

@@ -213,8 +213,8 @@ impl Default for TransportLimits {
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
-/// A connection keeps its slot at least this long: time for a finalizer to prove its key with a
-/// hello, so newcomers cannot push it out first.
+/// A peer keeps its slot at least this long: time for a finalizer to prove its key with a hello, so
+/// newcomers cannot push it out first.
 const EVICTION_GRACE: Duration = Duration::from_secs(20);
 
 /// The /16 of an IPv4 address or the /32 of an IPv6 one: a crude stand-in for who runs the
@@ -387,6 +387,9 @@ struct PeerState {
     address: STPAddress,
     handshake_hash: [u8; 64],
     connected_at: Instant,
+    /// When the peer took its slot. A new session in the same slot leaves it alone, or a peer could
+    /// repeat its handshake to stay within the eviction grace for good.
+    admitted_at: Instant,
     outboxes: [Outbox; Channel::ALL.len()], // indexed by Channel
 
     /// The caller no longer wants this session; a disconnect is owed to STP. The peer is
@@ -1255,6 +1258,7 @@ impl NetworkThreadHandle {
                         address,
                         handshake_hash,
                         connected_at: now,
+                        admitted_at: now,
                         outboxes: Default::default(),
                         closing: true,
                         inbound,
@@ -1267,6 +1271,7 @@ impl NetworkThreadHandle {
                     address: address.clone(),
                     handshake_hash,
                     connected_at: now,
+                    admitted_at: now,
                     outboxes: Default::default(),
                     closing: false,
                     inbound,
@@ -1345,7 +1350,7 @@ impl NetworkThreadHandle {
         let live = || self.peers.iter().filter(|(_, s)| s.inbound == inbound && !s.closing);
         let mut finalizers: Vec<_> = live()
             .filter(|(_, s)| s.tier > PeerTier::Other)
-            .map(|(key, s)| (std::cmp::Reverse(s.tier), s.connected_at, *key))
+            .map(|(key, s)| (std::cmp::Reverse(s.tier), s.admitted_at, *key))
             .collect();
         finalizers.sort_unstable();
         finalizers.truncate(finalizer_share(slots));
@@ -1358,19 +1363,22 @@ impl NetworkThreadHandle {
 
     /// Whether `peer`'s fresh session may stay, closing another session if one has to go for it.
     ///
-    /// The one to go is the newest in the address group with the most sessions, as in Bitcoin's
-    /// inbound eviction: an attacker displaces its own connections before those of peers that
-    /// were here first, and gets further only with more address groups. If every session in that
-    /// group is within the grace, `peer` is refused: taking one from a smaller group instead
-    /// would let a fast enough flood displace everyone.
+    /// The one to go is the newest in the address group with the most sessions, `peer` counted, as
+    /// in Bitcoin's inbound eviction: an attacker displaces its own connections before those of
+    /// peers that were here first, and gets further only with more address groups. If every session
+    /// in that group is within the grace, `peer` is refused: taking one from a smaller group instead
+    /// would let a fast enough flood displace everyone. The operator's peers and known finalizers
+    /// are too few to flood us, so they do take one from the next group, or a flood would keep
+    /// them out.
     fn make_room(&mut self, peer: ConnectionKey, inbound: bool, now: Instant) -> bool {
         let slots = if inbound { self.limits.max_inbound_connections } else { self.limits.max_outbound_connections };
         let configured = self.configured.contains(&peer);
         let tier = self.finalizer_addresses.get(&peer).copied().unwrap_or_default();
+        let known = configured || tier > PeerTier::Other;
         let protected = self.protected(inbound);
 
         let mut held = 0;
-        let mut group_sizes: HashMap<u128, usize> = HashMap::new();
+        let mut group_sizes: HashMap<u128, usize> = address_group(peer.ip).map(|group| (group, 1)).into_iter().collect();
         for (key, _) in self.peers.iter().filter(|(_, s)| s.inbound == inbound && !s.closing) {
             held += 1;
             if let Some(group) = address_group(key.ip).filter(|_| !protected.contains(key)) {
@@ -1378,12 +1386,8 @@ impl NetworkThreadHandle {
             }
         }
         // `initiate` keeps our own dials within the group share.
-        let full_group = address_group(peer.ip).filter(|group| {
-            inbound
-                && !configured
-                && tier == PeerTier::Other
-                && group_sizes.get(group).is_some_and(|n| *n >= group_share(slots))
-        });
+        let full_group = address_group(peer.ip)
+            .filter(|group| inbound && !known && group_sizes[group] > group_share(slots));
         if full_group.is_none() && held < slots {
             return true;
         }
@@ -1405,15 +1409,16 @@ impl NetworkThreadHandle {
                 ((s.tier, std::cmp::Reverse(group_size)), *key, s)
             })
             .collect();
-        let first_to_go = candidates.iter().map(|(rank, ..)| *rank).min();
+        // A finalizer's new session starts unproved, so it gets the grace again.
+        let may_go = |key: &ConnectionKey, s: &PeerState| {
+            let since = if self.finalizer_addresses.contains_key(key) { s.connected_at } else { s.admitted_at };
+            s.is_connected() && now.saturating_duration_since(since) >= EVICTION_GRACE
+        };
+        let first_to_go = candidates.iter().filter(|(_, key, s)| !known || may_go(key, s)).map(|(rank, ..)| *rank).min();
         let victim = candidates
             .iter()
-            .filter(|(rank, _, s)| {
-                Some(*rank) == first_to_go
-                    && s.is_connected()
-                    && now.saturating_duration_since(s.connected_at) >= EVICTION_GRACE
-            })
-            .max_by_key(|(_, key, s)| (s.connected_at, *key))
+            .filter(|(rank, key, s)| Some(*rank) == first_to_go && may_go(key, s))
+            .max_by_key(|(_, key, s)| (s.admitted_at, *key))
             .map(|(_, key, _)| *key);
         let Some(victim) = victim else { return false };
         tracing::debug!(name: "network.evicted", peer = ?victim, for_peer = ?peer, inbound);
@@ -2289,6 +2294,7 @@ mod tests {
                     address: address.clone(),
                     handshake_hash: [i as u8; 64],
                     connected_at: Instant::now(),
+                    admitted_at: Instant::now(),
                     outboxes: Default::default(),
                     closing: false,
                     inbound: false,
