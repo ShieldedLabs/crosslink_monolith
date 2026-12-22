@@ -122,4 +122,94 @@ def position
             let i3 ← window i1 0#u64 i2 depth
             ok (some i3)
 
+/-- Trait declaration: [rust_geometry::Sampler]
+    Source: 'rust_geometry.rs', lines 62:0-64:1
+    Visibility: public -/
+structure Sampler (Self : Type _) where
+  sample_words : Self → Result ((Std.U64 × Std.U64 × Std.U64) × Self)
+
+/-- [rust_geometry::PositionError]
+    Source: 'rust_geometry.rs', lines 67:0-70:1
+    Visibility: public -/
+@[discriminant isize]
+inductive PositionError where
+| Depth : PositionError
+| Index : PositionError
+
+/-- [rust_geometry::append]: loop 0:
+    Source: 'rust_geometry.rs', lines 75:4-83:1 -/
+@[rust_loop]
+def append_loop
+  (out : alloc.vec.Vec Std.U64) (x : (Std.U64 × Std.U64 × Std.U64))
+  (depth : Std.Usize) (size : Std.Usize) (j : Std.Usize) :
+  Result (Bool × (alloc.vec.Vec Std.U64))
+  := do
+  if j < size
+  then
+    let o ← position x depth j
+    match o with
+    | none => ok (false, out)
+    | some q =>
+      let out1 ← alloc.vec.Vec.push out q
+      let j1 ← j + 1#usize
+      append_loop out1 x depth size j1
+  else ok (true, out)
+partial_fixpoint
+
+/-- [rust_geometry::append]:
+    Source: 'rust_geometry.rs', lines 73:0-83:1 -/
+@[reducible]
+def append
+  (out : alloc.vec.Vec Std.U64) (x : (Std.U64 × Std.U64 × Std.U64))
+  (depth : Std.Usize) (size : Std.Usize) :
+  Result (Bool × (alloc.vec.Vec Std.U64))
+  := do
+  append_loop out x depth size 0#usize
+
+/-- [rust_geometry::positions]: loop 0:
+    Source: 'rust_geometry.rs', lines 99:4-109:1
+    Visibility: public -/
+@[rust_loop]
+def positions_loop
+  {R : Type _} (SamplerInst : Sampler R) (t : R) (depth : Std.Usize)
+  (count : Std.Usize) (batch : Std.Usize) (draws : Std.Usize)
+  (out : alloc.vec.Vec Std.U64) :
+  Result ((core.result.Result (alloc.vec.Vec Std.U64) PositionError) × R)
+  := do
+  if draws > 0#usize
+  then
+    let (x, t1) ← SamplerInst.sample_words t
+    let i := alloc.vec.Vec.len out
+    let left ← count - i
+    let take ← if left < batch
+                 then ok left
+                 else ok batch
+    let (b, out1) ← append out x depth take
+    if b
+    then
+      let draws1 ← draws - 1#usize
+      positions_loop SamplerInst t1 depth count batch draws1 out1
+    else ok (core.result.Result.Err PositionError.Index, t1)
+  else ok (core.result.Result.Ok out, t)
+partial_fixpoint
+
+/-- [rust_geometry::positions]:
+    Source: 'rust_geometry.rs', lines 88:0-109:1
+    Visibility: public -/
+def positions
+  {R : Type _} (SamplerInst : Sampler R) (t : R) (depth : Std.Usize)
+  (count : Std.Usize) :
+  Result ((core.result.Result (alloc.vec.Vec Std.U64) PositionError) × R)
+  := do
+  if depth = 0#usize
+  then ok (core.result.Result.Err PositionError.Depth, t)
+  else
+    if depth > 64#usize
+    then ok (core.result.Result.Err PositionError.Depth, t)
+    else
+      let batch ← 192#usize / depth
+      let draws ← core.num.Usize.div_ceil count batch
+      let out := alloc.vec.Vec.with_capacity Std.U64 count
+      positions_loop SamplerInst t depth count batch draws out
+
 end RustGeometry

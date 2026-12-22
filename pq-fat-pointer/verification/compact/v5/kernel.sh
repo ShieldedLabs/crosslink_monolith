@@ -19,11 +19,19 @@ ELAN_TOOLCHAIN=$(<"$here/../../../formal/lean-toolchain")
 export LEAN_NUM_THREADS=5 RUST_MIN_STACK=8388608 LAKE_ARTIFACT_CACHE=false
 export LAKE_CACHE_DIR="$work/cache"
 ulimit -c 0
+# The native table and transcript projections require the checked patch set.
+# Keep a pre-existing checkout untouched. Both extractors pin complete files.
+if [[ ! -d "$here/../../../engine/upstream/.git" ]]; then
+    bash "$here/../../../engine/setup.sh"
+fi
 python3 "$here/translate.py" "$work/extraction"
 python3 "$here/controllers.py" "$work/controllers"
+python3 "$here/whir_config.py" "$work/whir"
+python3 "$here/nonce.py" "$work/nonce"
 python3 "$here/workspace.py" "$work/formal"
 cd "$work/formal"
-sha256sum *.lean Pilot/*.lean lakefile.toml lake-manifest.json modules.txt lean-toolchain > "$work/model.sha256"
+sha256sum *.lean Pilot/*.lean RustWhirLookup/*.lean RustWhirConfig/*.lean RustNonce/*.lean \
+    lakefile.toml lake-manifest.json modules.txt lean-toolchain > "$work/model.sha256"
 if [[ $mode == leap ]]; then
     leap build --offline -j5 WideChecks | tee "$work/build.log"
     exec leap --offline lean WideAudit.lean

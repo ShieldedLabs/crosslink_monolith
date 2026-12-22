@@ -1,3 +1,98 @@
+Two passes over one retained proof suffix · 22 December 2026 UTC
+Base ffd82eeed4ceda11f3c1f4cca270928ec4aa78d6 plus this checkpoint.
+
+A new stock Lean 4.35.0 build and leanchecker --fresh checked WideAudit
+and its entire import closure. The independent run and Leap development
+audit matched on all 147 project modules and 8,739 declarations, including
+two import-only modules with zero declarations. No local Leap artifact or
+precompiled project module entered the stock build. Pinned dependency
+sources and packages were shared. The only allowed axioms were propext,
+Classical.choice and Quot.sound.
+
+The complete portable Rust driver and eight standalone native modules were
+translated again with Charon and Aeneas. The query configuration and nonce
+operations used source projections. Their generated files matched. Review
+the lifted table, reversible error-type rename, callback adapter semantics
+and native call sites. The two-pass theorem uses Lean events and equations.
+The checked nonce methods are separate local results. Optimized callbacks,
+the native Read format, field arithmetic, circuit enforcement, soundness,
+completeness and declaration-level human review are still separate.
+
+Rust passed 22 v5 tests including 425,496 prefix truncations across 57 shapes
+and 10 compact tests. The 864 cursor observations and 21 opening observations
+agreed. All 26 regenerated fixture files matched their pins. The independent
+reference, translated driver with four backends and native Rust agreed on
+the exact same 42 inputs, one valid single-signer certificate and 41 rejections.
+The inputs matched the prior corpus byte for byte. Only the physical and
+binding diagnostics used the separately kernel-checked linear constructor.
+The primary kernel audit used the unmodified extraction.
+
+SHA-256
+99ad48b3a7a2abf3f246e27abf58305f21330c36e0776a3342ea6e8dd7aea55b  engine/src/flat/v5.rs
+0c2d94b2dc29c2eba57e9377cc70c80db2606f9b67ee5159a9fcc67cee0a94c3  engine/src/flat/v5/binding.rs
+95e8bbacf29908ee0cfd44a0eaf9ab3a1cd84236adcc81082dfbbfabc5d94862  engine/src/flat/v5/decode.rs
+a304d7a472ba178bb5c61b501ecabf2488870dddf304095323fdfc1a6f7b7b4a  engine/src/flat/v5/decode_tests.rs
+b6dab12f3a76b0621bd95d64a7c17f69ad5bc1aa76931336752ad95ccf8209e9  engine/src/flat/v5/geometry.rs
+870ce64f799d0a347c8fd8c5501d3f61b229b761693bd11696718e47f7e72885  engine/src/flat/v5/intro.rs
+2624c1686b467f6cf07697f826729e344bba5b16a761939d828175bd99c2df07  engine/src/flat/v5/intro_tests.rs
+c699edf6e9e331da11c9dea639753fbc53bfbbd664172a41e3315055731f47a8  engine/src/flat/v5/level.rs
+de90150d5dc087563382cc6202400c71e8ebe3ff726c555714b2f84812f67fce  engine/src/flat/v5/level_tests.rs
+7660683819e2c57b956d0ccebd6bd66c95e4542c6d764f38bf6ec843184cbbe1  engine/src/flat/v5/ood.rs
+970cfb37a5f604485f48a36dd92c564f0d04d2348b61410a81ec9cfc1deda2a2  engine/src/flat/v5/outer.rs
+ae1452bb2ebcf8989119cd5ab71d726ba94d6e78afcfde8e79f4790e215eaeda  engine/src/flat/v5/paths.rs
+ee3c6211773cf8bf5f30bf69cff06cc1c24c827644e11eac2033652512b79fe2  engine/src/flat/v5/phase.rs
+6b01a46c0263cd6d99edc5bd5a1f91feb37eb9fc88c2b3ad461023cf2271d39b  controllers.py
+6f236d8a523b5503f94b8a929ae6d7d683c962429e7278429342850bc31c7dc9  geometry.json
+d31d0c84e9d22fa91e7b89dfc328d98dacc61c1c8536a37cb943b9ba0d5a5f81  level.json
+cd122a562895385b591a3e1c1a309f70e80ca7615d095c39179a3694e4486c2d  intro.json
+243caf65930dd57439850a65809ab6377a1abe4e5a8200ea974728b82bd59e73  phase.json
+f8c8a53a0f9085afd8a55cab2816758f9fb6e6b17ff97b6fc90b4133a3b86b06  binding.json
+e0a185f931326313c76115745f742f9eda35eda04d48f252c73710765ae3e6b7  decode.json
+f51d981d99e047e7d470270c21320a01429ee27ceebd43bb6dc36b952aae3ffd  outer.json
+a5fbc5f2f60fb2dcd0274d78a0ed6167eb0222111e2383a8195725b320f6edd4  paths.json
+a03991824d3912e7d48efc1272ae9cf4433a607b8289bcb3a22d9e7e775682e5  whir_config.py
+d7a984db4024b54ba7a6a9a8f385e608732fcfde6fbe8c205a87877781b7e1b4  whir_config.json
+a28da1c59100877780d92ec392a69d499c1abe0aea77705f7dcd30b880bac84b  nonce.py
+d3200abbf7b83bc064bb714ea003a979a6ec4b4136913c393547a69895f16adb  nonce.json
+cce472e0e982e907262df078a744f472ae097eb8bb1ebd6129cdd1e1d264e165  kernel.sh
+a140f9390a8a4a006782761afda2cb03047623ac94fe16376c2adbce17677f97  cases/tape.sh
+a02bf6651e22eb195c4abf58120e217d6a7c2f38b3bedb448b724df8a514f279  cases/native.sh
+d6beee143d13e2f99a8befbafc402a1633c080851927e51f344106fbdc09e07a  cases/DriverCases.lean
+b8a4b7c822d0b6330a9eae048e6298778f7d4cb3496355ff06a2acd7f8ccc66e  check.sh
+429a5442a1e3ff7c29b63387c6b3b613784ccb85cf83801ac97b0f081016245e  declarations.txt
+3aebd15f72ac4e11b84d0344d51c13d64901ce7d4ceb064043414a2d2a00bf0c  RelayTape.lean
+6e83961e16033213a9882b7e456b665ea2d4687ca25f09bbb6dffd958231f86a  CompositeKernel.lean
+f4cc3b9c5517cc6a13c89274afa171bd4b235eefdc8331ae9f65b82bc14aca18  PathLink.lean
+cd7015dad0e775540bfcd75f2a9f2be4fe5bc2804d54164d988ca35df3c33dc0  ReplayBinding.lean
+cc38ac950ba21e0c447a6f7babad1d7c07f90b029f910925aa4947eead32a6f5  NativeSchedule.lean
+ddc040c45aab3e23bd6d4c89ede34d0e24fbf8f9d08e5df37be0dd63a6654c65  TwoPass.lean
+10a28c07b4ac5f00a0d9b03119c92c4c4a711f60d53aa3cf2ec99282a996105e  ReaderNonceWindow.lean
+6e67d495308fab353d2407914b7d5747f886ed7cfb906efa2a6b9945ff9fd671  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+a9dc31dc8e9fbfe28cbe6e9d75bc0eceec91c088cc44f43f2a1e6407f5e46d53  linear/evidence.sha256
+fabafce6f6486f0855c0a6cd11b65b93c146825a863d119e3d672a8b169fe7d1  linear/replay.log
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+dbdbf223581533354c19dd49ae41f14959591ff27109800c76150120cbc2b82f  ood.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  scheduled.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  physical.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  binding.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  parts/record-full.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+32ed19d34b3cf26c4acf4a6014856a313d355bd2cbd560961ef1bd5a348f3e29  verification/compact/v5/cases/certificates.sha256
+b463ede36ed8cb1d15a1479f31ad6ebc03886f4814ed4a57e2b43a4d288c772d  RustWhirLookup/Funs.lean
+ea13410aab567f428750229e68936444729eedc956bb06cfe2cd7954bd3a685f  RustWhirLookup/FunsExternal.lean
+27004834f2625437ed028620ec9f4d370aea23ac1050200f765a2796b6a09fbe  RustWhirLookup/Types.lean
+c6f2b05b4c04dad06eccb9550cf71ef2200b16494d3ac0269c615970f50b8464  RustWhirConfig/TypesExternal.lean
+fc60bb02fc6733b3956f7c7822fef99e1aac43c09c37b2a39787098ecf9e6519  RustWhirConfig/Funs.lean
+71e3e493851b3e330dc561e63b82e099dbeaa6164ad6434db3ccad54d45dd855  RustWhirConfig/FunsExternal.lean
+b392561c1cbccdbaa529f1f6ff6faf51c924ad94f22263c40c7ff606604dd7e6  RustWhirConfig/Types.lean
+05eb7c1ef0f80d888192eee6a6de9d024e9cd528a01f35bc41663792b07163a7  RustNonce/TypesExternal.lean
+2acf4995957301829238181ea28ad8007eed014f7b14f4589b46bb98a16a466c  RustNonce/Funs.lean
+7f73141251147f7bc01a5afa866538cb83b4be9af0f1a83829d9b903ec92eb9b  RustNonce/FunsExternal.lean
+a382e92a6946346429d6c9662bdfe808699d48c41d43cb031361961896bb72a2  RustNonce/Types.lean
+bef7d2385ae7451c3777f0565925d0331e648905f9f395b1865b0409d4f61fce  RustWhirTable.lean
+
 Translated reader controllers and two witness replays · 22 December 2026 UTC
 Base fe44225e79fd5e8833fcb22de522ac1c39134e20 plus this checkpoint.
 

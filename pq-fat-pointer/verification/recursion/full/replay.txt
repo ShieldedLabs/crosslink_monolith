@@ -1,3 +1,33 @@
+Two-pass child reader integration · 22 December 2026 UTC
+Base ffd82eeed4ceda11f3c1f4cca270928ec4aa78d6 plus this checkpoint.
+
+The changed reader is on the path that screens both flat inputs. The
+separate stock Lean 4.35.0 build matched the full declaration register.
+leanchecker --fresh rechecked the import closure of FullAudit, and all
+12 local modules passed individual replay. The 2,017 audited declarations
+are unchanged. The separate model and host replays, 11 partial v3 cases
+and their negative controls passed. All technical reviews remain open.
+
+Rust passed 58 full parent, nine transform, seven hash, two framing
+and two GKR tests. Three independently verified parents matched the
+pinned digests. Each rejected reversed statements, and the two full
+1,024-signer inputs produced identical parent bytes at tiers zero and two.
+The v5 replay record describes the independent child verifier checks.
+These tests do not prove native equivalence or protocol security.
+
+SHA-256
+b6b1ebb338399ab865b5fcfaca4eb8ec7b70ea4d39b69a3a6a97508843bfc247  verification/recursion/source.sha256
+6237132c0f957656e6881e146fe0c75baf717589969956d11494c9068618ae35  verification/recursion/inputs.sha256
+170d625476f1a8edc3d13b273a12e7c14ecdaf43a8f5e7a750aa1671815d858a  verification/recursion/full/parents.sha256
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  verification/recursion/full/declarations.txt
+a499127c80e382d29766c6776e1ab06996e0566e15f92a772c83c54323f9fa5c  verification/recursion/full/check.sh
+429a5442a1e3ff7c29b63387c6b3b613784ccb85cf83801ac97b0f081016245e  verification/compact/v5/declarations.txt
+56fda8252e5262765a20eec72752cac0e28430e2212c9bc0d0368f9faf3f595f  audit.log
+0b5d430017d2cb629d1eba6666756bf7607ba6e4b179acfb688cb4f6f1d0857f  replay.log
+fcbca49eb228338e75ad4cb718cab41e6a30dff6afc81dd4ce4d3fba3234cbe5  modules.log
+42dc0559184d9182275a317c81e1070c96df541e88997b52d7ef94cecfeeb891  split.log
+4d4d00e4698b6b2ff98414813a8e9e5874fc06d9d0effa1fa573918cd8d88d8d  emission.log
+
 Reader controller integration · 22 December 2026 UTC
 Base fe44225e79fd5e8833fcb22de522ac1c39134e20 plus this checkpoint.
 

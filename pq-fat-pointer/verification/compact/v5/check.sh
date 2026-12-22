@@ -27,7 +27,7 @@ LEAN_PATH=$(<lean.path)
 lean=$(elan which lean)
 "$lean" -s 1048576 --run "$here/cases/OodCases.lean" "$work/ood.bin"
 cmp "$work/native/ood.bin" "$work/ood.bin"
-# The three translated backends have expensive whole-packet cases. Run
+# The four translated backends have expensive whole-packet cases. Run
 # independent evaluations in parallel, then require the complete ordered
 # transcript from every backend. Only the independent reader emits requests.
 mkdir requests "$work/parts"
@@ -35,7 +35,7 @@ run_part() {
     local method=$1 name=$2
     # The physical reader repeatedly materializes long retained prefixes.
     # The proved linear constructor is confined to this test path.
-    if [[ "$method" == physical ]]; then
+    if [[ "$method" == physical || "$method" == binding ]]; then
         local -x LEAN_PATH="$work/linear:$LEAN_PATH"
     fi
     "$lean" -j1 -s 1048576 --run "$here/cases/DriverCases.lean" "$method" \
@@ -47,7 +47,7 @@ export lean here work
 jobs=${V5_CHECK_JOBS:-4}
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive V5_CHECK_JOBS" >&2; exit 2; }
 {
-    for method in physical scheduled mixed; do
+    for method in binding physical scheduled mixed; do
         for name in valid changed-opening changed-root changed-hint gates; do
             echo "$method $name"
         done
@@ -55,7 +55,7 @@ jobs=${V5_CHECK_JOBS:-4}
     echo 'record full'
 } | xargs -n 2 -P "$jobs" bash -c 'run_part "$1" "$2"' _
 cmp "$work/parts/record-full.tsv" "$here/cases/mixed.tsv"
-for method in mixed scheduled physical; do
+for method in mixed scheduled physical binding; do
     cat "$work/parts/$method-"{gates,changed-hint,changed-root,changed-opening,valid}.tsv > "$work/$method.tsv"
     cmp "$work/$method.tsv" "$here/cases/mixed.tsv"
 done
@@ -64,4 +64,4 @@ done
     "$work/native/target/release/examples/compact_decisions" requests "$here/cases/mixed.tsv"
 ) > "$work/decisions.tsv"
 cmp "$work/decisions.tsv" "$work/mixed.tsv"
-echo 'V5 checks complete. Independent Lean, the translated Rust driver with three Lean backends and native Rust agree.'
+echo 'V5 checks complete. Independent Lean, the translated Rust driver with four Lean backends and native Rust agree.'

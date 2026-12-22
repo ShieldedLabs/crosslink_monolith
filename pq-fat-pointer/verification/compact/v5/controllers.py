@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate and test the standalone modules called by v5::walk."""
+"""Translate and test the standalone modules called by the v5 reader."""
 import argparse
 import json
 import os
@@ -10,7 +10,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parents[1] / "rust"
 READER = HERE.parents[2] / "engine/src/flat/v5"
-MODULES = ("geometry", "level", "intro", "phase")
+MODULES = ("geometry", "level", "intro", "phase", "outer", "binding", "decode", "paths")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(RUST))
 from extract import check_backend, digest, output, require, run, verify_tools  # noqa: E402

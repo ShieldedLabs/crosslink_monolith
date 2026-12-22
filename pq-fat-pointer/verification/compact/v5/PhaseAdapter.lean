@@ -4,10 +4,12 @@ import all Init.Control.Option
 import all PhysicalTape
 public import PhaseRoute
 public import IntroRoute
+public import PositionMachine
 
 /-!
 One concrete interpretation of the callback laws. The prelude's translated
-rounds, draws and value operations are reused. The remaining callbacks use
+rounds, draws and value operations are reused. PositionMachine runs both
+translated position loops on the physical sampler. Other callbacks use
 the physical operations directly. This models their observable reader effects,
 without a claim about an unextracted native callback's internal error state.
 -/
@@ -51,7 +53,7 @@ def adapter (v : FlatProtocol.Level) : PhaseRoute.Reader Unit where
   values s w := IntroRoute.adapter.values s w
   block s n := reply (block n.val) s
   nonce s bits := if bits = 17#u32 then reply PhysicalChecks.nonce s else fail .panic
-  positions s d c := reply (PositionRoute.positions {v with depth := d.val, count := c.val}) s
+  positions s d c := reply (PositionMachine.invoke d c) s
   draw_one s := RustIntro.draw IntroRoute.adapter s 1#usize
   «open» s root d qs w p :=
     reply (PhysicalChecks.openRows {v with depth := d.val, words := w.val}
@@ -79,7 +81,7 @@ theorem laws (v : FlatProtocol.Level) : PhaseRoute.Laws (adapter v) v := by
     exact reply_eq (block n.val)
   · simp only [adapter,ite_true,reply_eq]
   · intro d c hd hc
-    simp only [adapter,hd,hc,reply_eq]
+    simp only [adapter,reply_eq,PositionMachine.invoke_eq v d c hd hc]
   · simp only [adapter,IntroPlan.draw_eq]
     exact IntroRoute.draws_eq 1
   · intro root qs d w p hd hw hp

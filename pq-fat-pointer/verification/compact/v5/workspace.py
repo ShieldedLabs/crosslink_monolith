@@ -29,19 +29,27 @@ def assemble(out):
 
     # Keep only local modules in the import closure. In particular the v4
     # RustCompact suffix and old sample vectors are never built for v5.
-    files = {path.with_suffix("").as_posix().replace("/", "."): out / path
-             for path in (p.relative_to(out) for p in
-                          [*out.glob("*.lean"), *(out / "Pilot").glob("*.lean")])}
+    nested = ("RustWhirLookup", "RustWhirConfig", "RustNonce")
+    for name in nested:
+        (out / name).mkdir()
+        for path in sorted((HERE / name).glob("*.lean")):
+            shutil.copyfile(path, out / name / path.name)
+    folders = (out, out / "Pilot", *(out / name for name in nested))
+    files = {path.relative_to(out).with_suffix("").as_posix().replace("/", "."): path
+             for folder in folders for path in folder.glob("*.lean")}
     included, todo = set(), ["WideAudit"]
     while todo:
         name = todo.pop()
         if name in included:
             continue
         included.add(name)
-        for dep in re.findall(r"^(?:public )?import +([\w.]+)", files[name].read_text(), re.M):
+        for dep in re.findall(r"^(?:public )?import +(?:all +)?([\w.]+)", files[name].read_text(), re.M):
             if dep in files:
                 todo.append(dep)
     for name in files.keys() - included:
+        rel = files[name].relative_to(out)
+        if (HERE / rel).is_file() and rel != Path("LevelRows.lean"):
+            raise SystemExit(f"unchecked v5 module {rel}")
         files[name].unlink()
     for source in re.findall(r"^\+\+\+ b/(.+)\.lean$", (HERE / "width.patch").read_text(), re.M):
         if source.replace("/", ".") not in included:
@@ -54,7 +62,10 @@ def assemble(out):
         raise SystemExit("unexpected dependency list")
     header = config.split("defaultTargets =")[0] + 'defaultTargets = ["WideChecks"]\n\n'
     settings = "[leanOptions]" + config.split("[leanOptions]")[1].split("[[require]]")[0]
-    entries = "".join(f'[[lean_lib]]\nname = "{name}"\n\n' for name in roots if "." not in name)
+    for name in nested:
+        if f"{name}.Funs" not in included:
+            raise SystemExit(f"missing nested extraction {name}")
+    entries = "".join(f'[[lean_lib]]\nname = "{name}"\n\n' for name in sorted([*roots, *nested]) if "." not in name)
     (out / "lakefile.toml").write_text(header + settings + "".join(deps) + entries)
 
 

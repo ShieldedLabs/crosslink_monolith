@@ -1,0 +1,327 @@
+{
+  "model": {
+    "RustWhirConfig/Funs.lean": "fc60bb02fc6733b3956f7c7822fef99e1aac43c09c37b2a39787098ecf9e6519",
+    "RustWhirConfig/Types.lean": "b392561c1cbccdbaa529f1f6ff6faf51c924ad94f22263c40c7ff606604dd7e6",
+    "RustWhirLookup/Funs.lean": "b463ede36ed8cb1d15a1479f31ad6ebc03886f4814ed4a57e2b43a4d288c772d",
+    "RustWhirLookup/Types.lean": "27004834f2625437ed028620ec9f4d370aea23ac1050200f765a2796b6a09fbe",
+    "RustWhirTable.lean": "bef7d2385ae7451c3777f0565925d0331e648905f9f395b1865b0409d4f61fce"
+  },
+  "passes": {
+    "RustWhirConfig": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustWhirConfig",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::whir::derive_config",
+        "--opaque",
+        "crate::whir::whir_queries"
+      ],
+      "inputs": {
+        "layout.rs": {
+          "full": "7d18f57d8c88f39317cd07e4fcac988be2baeab9fcf88b25be32dbfef8581710",
+          "projection": "1fe4296ad4bbc6c3868ba7429f900f24b5c5254e1da70c341b4c4e2c9b50296d",
+          "retained": [
+            [
+              100,
+              102
+            ]
+          ]
+        },
+        "lib.rs": {
+          "full": "afb0b89ef6f36c3a683048caaa6b83a18581d94f35fb26f6b8b47d47311c778f",
+          "projection": "7fc7c3642e52e3c9584e13a7f033dae6bc86afab963a3bd5ab572554bd6f28dc",
+          "retained": [
+            [
+              8,
+              8
+            ],
+            [
+              16,
+              16
+            ],
+            [
+              21,
+              21
+            ],
+            [
+              31,
+              34
+            ],
+            [
+              57,
+              87
+            ],
+            [
+              125,
+              127
+            ]
+          ]
+        },
+        "whir.rs": {
+          "full": "bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+          "projection": "739b94b6a8eabdf483a920f823a814b9ab2c9a604e3357e7c2bff296df4f89ce",
+          "retained": [
+            [
+              1,
+              2
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              8,
+              81
+            ]
+          ]
+        }
+      },
+      "llbc": "fdd79ea3e8b05c774a3075a8fea43cccd9657281347494f0347a275cb2c33885",
+      "raw": {
+        "Funs.lean": "fc60bb02fc6733b3956f7c7822fef99e1aac43c09c37b2a39787098ecf9e6519",
+        "FunsExternal_Template.lean": "2a395ff889f4b6a1c73cd98f32976ef466ec5af56f86b52b99ee8688e58e7ab5",
+        "Types.lean": "b392561c1cbccdbaa529f1f6ff6faf51c924ad94f22263c40c7ff606604dd7e6",
+        "TypesExternal_Template.lean": "57b100fb106a0dbb4d0c42dd348cf1ff2d8fa76df7e3f8c6ea05dcac707958d8"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_whir_config",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustWhirLookup": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustWhirLookup",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar",
+        "-split-files",
+        "-all-computable"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::whir::whir_queries",
+        "--include",
+        "core::option"
+      ],
+      "inputs": {
+        "layout.rs": {
+          "full": "7d18f57d8c88f39317cd07e4fcac988be2baeab9fcf88b25be32dbfef8581710",
+          "projection": "1fe4296ad4bbc6c3868ba7429f900f24b5c5254e1da70c341b4c4e2c9b50296d",
+          "retained": [
+            [
+              100,
+              102
+            ]
+          ]
+        },
+        "lib.rs": {
+          "full": "afb0b89ef6f36c3a683048caaa6b83a18581d94f35fb26f6b8b47d47311c778f",
+          "projection": "7fc7c3642e52e3c9584e13a7f033dae6bc86afab963a3bd5ab572554bd6f28dc",
+          "retained": [
+            [
+              8,
+              8
+            ],
+            [
+              16,
+              16
+            ],
+            [
+              21,
+              21
+            ],
+            [
+              31,
+              34
+            ],
+            [
+              57,
+              87
+            ],
+            [
+              125,
+              127
+            ]
+          ]
+        },
+        "whir.rs": {
+          "full": "bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+          "lifted": "a2b65bc1957422b3fc0f06ed3aba80dc8007fa0cb52a761e2d5fcb55ee34a5f5",
+          "projection": "739b94b6a8eabdf483a920f823a814b9ab2c9a604e3357e7c2bff296df4f89ce",
+          "retained": [
+            [
+              1,
+              2
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              8,
+              81
+            ]
+          ]
+        }
+      },
+      "llbc": "d5741ebf3ff81e08b444530a9c6dd774b7e8ee69512a1f02b4f64d97d23a6164",
+      "raw": {
+        "Funs.lean": "b463ede36ed8cb1d15a1479f31ad6ebc03886f4814ed4a57e2b43a4d288c772d",
+        "FunsExternal_Template.lean": "c13f3ee0c7c38cd27e83c63e9b6f55dc48492e3a4951260ce1fc98eb0f90482a",
+        "Types.lean": "27004834f2625437ed028620ec9f4d370aea23ac1050200f765a2796b6a09fbe"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_whir_lookup",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    },
+    "RustWhirTable": {
+      "aeneas": [
+        "-backend",
+        "lean",
+        "-namespace",
+        "RustWhirTable",
+        "-loops-to-rec",
+        "-warnings-as-errors",
+        "-abort-on-error",
+        "-no-progress-bar"
+      ],
+      "charon": [
+        "--sysroot",
+        "default",
+        "--preset=aeneas",
+        "--start-from",
+        "crate::whir::WHIR_QUERIES"
+      ],
+      "inputs": {
+        "layout.rs": {
+          "full": "7d18f57d8c88f39317cd07e4fcac988be2baeab9fcf88b25be32dbfef8581710",
+          "projection": "1fe4296ad4bbc6c3868ba7429f900f24b5c5254e1da70c341b4c4e2c9b50296d",
+          "retained": [
+            [
+              100,
+              102
+            ]
+          ]
+        },
+        "lib.rs": {
+          "full": "afb0b89ef6f36c3a683048caaa6b83a18581d94f35fb26f6b8b47d47311c778f",
+          "projection": "7fc7c3642e52e3c9584e13a7f033dae6bc86afab963a3bd5ab572554bd6f28dc",
+          "retained": [
+            [
+              8,
+              8
+            ],
+            [
+              16,
+              16
+            ],
+            [
+              21,
+              21
+            ],
+            [
+              31,
+              34
+            ],
+            [
+              57,
+              87
+            ],
+            [
+              125,
+              127
+            ]
+          ]
+        },
+        "whir.rs": {
+          "full": "bc1faf16288b4eaed8220c53b2af76bdf64cfeed74468183489703cdb2ad791f",
+          "projection": "739b94b6a8eabdf483a920f823a814b9ab2c9a604e3357e7c2bff296df4f89ce",
+          "retained": [
+            [
+              1,
+              2
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              8,
+              81
+            ]
+          ]
+        }
+      },
+      "llbc": "99a01b2a9e26f342d6c1ad70e43fb8366a65de1f833189fe9fc173e73dfb9053",
+      "raw": {
+        "RustWhirTable.lean": "cd61aadc89d1db4523bbf8d01a536e1e1b6d1e68cd05870d4e206f15761c28b5"
+      },
+      "rust": [
+        "--crate-type",
+        "lib",
+        "--crate-name",
+        "rust_whir_table",
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "overflow-checks=yes",
+        "lib.rs"
+      ]
+    }
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "a03991824d3912e7d48efc1272ae9cf4433a607b8289bcb3a22d9e7e775682e5",
+  "reviewed_bridges": {
+    "RustWhirConfig/FunsExternal.lean": "71e3e493851b3e330dc561e63b82e099dbeaa6164ad6434db3ccad54d45dd855",
+    "RustWhirConfig/TypesExternal.lean": "c6f2b05b4c04dad06eccb9550cf71ef2200b16494d3ac0269c615970f50b8464",
+    "RustWhirLookup/FunsExternal.lean": "ea13410aab567f428750229e68936444729eedc956bb06cfe2cd7954bd3a685f"
+  },
+  "scope": "Selected native WHIR items with lifted static parameter and named closed slices"
+}

@@ -1,0 +1,236 @@
+{
+  "handwritten": {
+    "RustNonce/FunsExternal.lean": "7f73141251147f7bc01a5afa866538cb83b4be9af0f1a83829d9b903ec92eb9b",
+    "RustNonce/TypesExternal.lean": "05eb7c1ef0f80d888192eee6a6de9d024e9cd528a01f35bc41663792b07163a7"
+  },
+  "model": {
+    "RustNonce/Funs.lean": "2acf4995957301829238181ea28ad8007eed014f7b14f4589b46bb98a16a466c",
+    "RustNonce/Types.lean": "a382e92a6946346429d6c9662bdfe808699d48c41d43cb031361961896bb72a2"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "a28da1c59100877780d92ec392a69d499c1abe0aea77705f7dcd30b880bac84b",
+  "scope": "Pinned verifier transcript items with explicit compact and proof_hash contracts",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustNonce",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::transcript",
+      "--opaque",
+      "crate::proof_hash",
+      "--opaque",
+      "crate::compact"
+    ],
+    "inputs": {
+      "compact.rs": {
+        "full": "b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e",
+        "path": "compact/src/lib.rs",
+        "projection": "0f982d7adc2adb0aeffef01c390475a6e49e05bdcd117d67f9415a81b37e5a56",
+        "retained": [
+          [
+            8,
+            14
+          ],
+          [
+            632,
+            638
+          ],
+          [
+            651,
+            675
+          ],
+          [
+            753,
+            757
+          ],
+          [
+            773,
+            816
+          ]
+        ]
+      },
+      "field.rs": {
+        "full": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
+        "path": "upstream/crates/verifier/src/field.rs",
+        "projection": "c4115364f160ee94b6f415e84667801ca9eed5d27ff6f648253cfd6d2bcd31f3",
+        "retained": [
+          [
+            75,
+            76
+          ],
+          [
+            130,
+            135
+          ],
+          [
+            142,
+            142
+          ],
+          [
+            150,
+            152
+          ],
+          [
+            194,
+            194
+          ]
+        ]
+      },
+      "lib.rs": {
+        "full": "afb0b89ef6f36c3a683048caaa6b83a18581d94f35fb26f6b8b47d47311c778f",
+        "path": "upstream/crates/verifier/src/lib.rs",
+        "projection": "e02eb2c99fd66c5a6725661406078732eaeae01fa518dc8d8adca0fc3e3e1aed",
+        "retained": [
+          [
+            8,
+            8
+          ],
+          [
+            13,
+            13
+          ],
+          [
+            17,
+            17
+          ],
+          [
+            20,
+            20
+          ],
+          [
+            57,
+            87
+          ],
+          [
+            125,
+            127
+          ]
+        ]
+      },
+      "merkle.rs": {
+        "full": "dbceaf976d885451ff1f3e05330c258249dcd972c47b6e3bc6365ea573f3a5d9",
+        "path": "upstream/crates/verifier/src/merkle.rs",
+        "projection": "0a5e0a0e7daf6ea8137080b176c0caf60d43787316b77d5e97ed44d51ad42de9",
+        "retained": [
+          [
+            3,
+            3
+          ],
+          [
+            20,
+            27
+          ]
+        ]
+      },
+      "proof_hash.rs": {
+        "full": "f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc",
+        "path": "proof-hash/src/lib.rs",
+        "projection": "a37b3cebb14a0be1bdea0e24da9536428e79801fe8c17f6bfb4259c920a84247",
+        "retained": [
+          [
+            194,
+            196
+          ],
+          [
+            208,
+            210
+          ],
+          [
+            221,
+            221
+          ],
+          [
+            223,
+            223
+          ],
+          [
+            231,
+            242
+          ],
+          [
+            259,
+            259
+          ]
+        ]
+      },
+      "transcript.rs": {
+        "full": "895e32f3d63eebd4c1e09a6710030492e48e02695297ac11813fff760442e664",
+        "path": "upstream/crates/verifier/src/transcript.rs",
+        "projection": "8f76a31583084c4a4553893fee01a4a97bdc759faaa12c2fd7662204e7baa870",
+        "retained": [
+          [
+            14,
+            17
+          ],
+          [
+            23,
+            28
+          ],
+          [
+            36,
+            55
+          ],
+          [
+            65,
+            79
+          ],
+          [
+            92,
+            98
+          ],
+          [
+            129,
+            137
+          ],
+          [
+            151,
+            155
+          ],
+          [
+            161,
+            175
+          ],
+          [
+            267,
+            267
+          ]
+        ]
+      }
+    },
+    "llbc": "2a8df6948f8c320b1cd6c0f753a0308e6a8d24321d739eaf448ed6ae189c0d2b",
+    "raw": {
+      "Funs.lean": "73dadd6409182752d1d696cc2950f656ae88a518a21455021e49d5da89e12c99",
+      "FunsExternal_Template.lean": "da14fb6df3219b550cc815cff7ec0daed6ebcb500a39cd675ca96c29ccb5eacb",
+      "Types.lean": "018f92596eeb0c921bafd259cbf97e2bc9e64103c6b1f48da16d6a0765ec9ef6",
+      "TypesExternal_Template.lean": "9cc74967d94d04c6df71e9261312c5170f5c80adfdbad2c34d6cb4a6cd90c8d8"
+    },
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_nonce",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

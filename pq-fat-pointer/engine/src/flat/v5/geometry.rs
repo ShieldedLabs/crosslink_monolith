@@ -58,6 +58,56 @@ pub fn position(x: (u64, u64, u64), depth: usize, j: usize) -> Option<u64> {
     }
 }
 
+/// One native sample, returned as three low-first 64-bit limbs.
+pub trait Sampler {
+    fn sample_words(&mut self) -> (u64, u64, u64);
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub enum PositionError {
+    Depth,
+    Index,
+}
+
+#[inline]
+fn append(out: &mut Vec<u64>, x: (u64, u64, u64), depth: usize, size: usize) -> bool {
+    let mut j = 0;
+    while j < size {
+        match position(x, depth, j) {
+            Some(q) => out.push(q),
+            None => return false,
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Sample once per batch, storing exactly count positions in order.
+/// The last draw may contribute fewer than a full batch.
+#[inline]
+pub fn positions<R: Sampler>(
+    t: &mut R,
+    depth: usize,
+    count: usize,
+) -> Result<Vec<u64>, PositionError> {
+    if depth == 0 || depth > 64 {
+        return Err(PositionError::Depth);
+    }
+    let batch = 192 / depth;
+    let mut draws = count.div_ceil(batch);
+    let mut out = Vec::with_capacity(count);
+    while draws > 0 {
+        let x = t.sample_words();
+        let left = count - out.len();
+        let take = if left < batch { left } else { batch };
+        if !append(&mut out, x, depth, take) {
+            return Err(PositionError::Index);
+        }
+        draws -= 1;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{position, shape};
@@ -153,5 +203,52 @@ mod tests {
                 0x12, 0x12, 0x9a
             ]
         );
+    }
+
+    struct Transcript(usize);
+    impl super::Sampler for Transcript {
+        fn sample_words(&mut self) -> (u64, u64, u64) {
+            let i = self.0;
+            self.0 += 1;
+            scripted(i)
+        }
+    }
+
+    fn scripted(i: usize) -> (u64, u64, u64) {
+        if i % 5 < 2 {
+            return (0, 0, 0);
+        }
+        let a = (i as u64).wrapping_mul(0xfedc_ba98_7654_3211);
+        (a, !a, a.rotate_left(19))
+    }
+
+    #[test]
+    fn position_batches_preserve_draws_and_repeats() {
+        for depth in 1..=64 {
+            let batch = 192 / depth;
+            for count in 0..=226 {
+                let mut t = Transcript(0);
+                let got = super::positions(&mut t, depth, count).unwrap();
+                assert_eq!(t.0, count.div_ceil(batch));
+                assert_eq!(got.len(), count);
+                for (i, q) in got.into_iter().enumerate() {
+                    assert_eq!(q, bitwise(scripted(i / batch), depth, i % batch));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_depth_rejects_before_drawing_or_reserving() {
+        for d in [0, 65, 192, usize::MAX] {
+            for c in [0, 1, 226, usize::MAX] {
+                let mut t = Transcript(0);
+                assert_eq!(
+                    super::positions(&mut t, d, c),
+                    Err(super::PositionError::Depth)
+                );
+                assert_eq!(t.0, 0);
+            }
+        }
     }
 }

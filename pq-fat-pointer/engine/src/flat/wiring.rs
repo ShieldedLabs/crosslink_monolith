@@ -9,12 +9,7 @@ pub const CALLS: usize = 561;
 pub const IO: usize = 18;
 pub type Row = [F; IO];
 
-#[derive(Clone, Copy)]
-pub struct Path {
-    pub pk: [u64; 6],
-    pub digest: [u64; 4],
-    pub messages: [[u64; 2]; 3],
-}
+pub use super::v5::paths::Path;
 
 // The prover, the verifier and the dense test oracle traverse the
 // same schedule. Only the prover groups columns before folding.

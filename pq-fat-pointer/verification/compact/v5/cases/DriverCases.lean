@@ -1,4 +1,4 @@
-import CompositeKernel
+import NativeSchedule
 
 open Compact FlatSpec FlatContract FlatProtocol
 
@@ -6,6 +6,7 @@ def answer (method : String) : Verifier :=
   if method = "mixed" then Portable.run Portable.leanKernel
   else if method = "scheduled" then Portable.run Portable.TapeSchedule.kernel
   else if method = "physical" then Portable.run Portable.CompositeKernel.kernel
+  else if method = "binding" then Portable.run Portable.NativeSchedule.kernel
   else reference
 
 /-- Export the exact inputs to the Rust test harness. The test transport
@@ -22,7 +23,7 @@ def check (method labelText : String) (c : Config) (st p : Bytes) (expected : Bo
   if method = "compare" || method = "record" then
     emit "requests" labelText c st p
   let paths := match method with
-    | "compare" => ["lean", "mixed", "scheduled", "physical"]
+    | "compare" => ["lean", "mixed", "scheduled", "physical", "binding"]
     | "record" => ["lean"]
     | _ => [method]
   for path in paths do
@@ -36,7 +37,7 @@ def changeAt (b : Bytes) (n : Nat) := b.set n ((b[n]?.getD 0) ^^^ 1)
 
 def main (args : List String) : IO Unit := do
   let [method, stem, kind] := args | throw (IO.userError "expected method stem kind")
-  unless ["mixed", "scheduled", "physical", "lean", "compare", "record"].contains method &&
+  unless ["mixed", "scheduled", "physical", "binding", "lean", "compare", "record"].contains method &&
       ["full", "gates", "valid", "changed-hint", "changed-root", "changed-opening"].contains kind do
     throw (IO.userError "bad case selection")
   let st := (← IO.FS.readBinFile (stem ++ ".public")).data.toList

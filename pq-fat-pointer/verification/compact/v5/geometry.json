@@ -14,8 +14,8 @@
     "default",
     "--preset=aeneas"
   ],
-  "geometry_rs": "b551095b31363b948fc6f413bd38c37324c7c939778be31a767fe80fa28b186d",
-  "model": "1217a0873a6adb79dc1e229bfee89eb16c7c8abacb02e5995af589d50ce9d404",
+  "geometry_rs": "b6dab12f3a76b0621bd95d64a7c17f69ad5bc1aa76931336752ad95ccf8209e9",
+  "model": "91a07180fa0fc84564fe1a4926ac5cb82480c0a71b432c174f7b69f7fa8abc67",
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
   "rust": [
     "--crate-type",

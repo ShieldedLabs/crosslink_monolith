@@ -48,6 +48,16 @@ HashTranscript checked 141 declarations
 IntroPlan checked 97 declarations
 IntroRoute checked 107 declarations
 LevelPlan checked 36 declarations
+NativeSchedule checked 24 declarations
+OuterPlan checked 42 declarations
+OuterRoute checked 29 declarations
+PathCheck checked 41 declarations
+PathContext checked 40 declarations
+PathCount checked 51 declarations
+PathLink checked 29 declarations
+PathReader checked 58 declarations
+PathVector checked 46 declarations
+PathWords checked 47 declarations
 PhaseAdapter checked 25 declarations
 PhasePlan checked 35 declarations
 PhaseRoute checked 40 declarations
@@ -63,22 +73,49 @@ Pilot.Tally checked 27 declarations
 PilotBridge checked 60 declarations
 PilotDecoded checked 12 declarations
 PositionBits checked 44 declarations
+PositionLoop checked 62 declarations
+PositionMachine checked 30 declarations
 PositionRoute checked 67 declarations
+ReaderDecode checked 88 declarations
 ReaderGeometry checked 67 declarations
 ReaderLevel checked 65 declarations
+ReaderNonce checked 27 declarations
+ReaderNonceGrind checked 34 declarations
+ReaderNonceMask checked 19 declarations
+ReaderNonceMix checked 23 declarations
+ReaderNonceSteps checked 48 declarations
+ReaderNonceWindow checked 24 declarations
 ReaderPositions checked 42 declarations
+ReaderWhirConfig checked 93 declarations
 RelayTape checked 40 declarations
+ReplayBinding checked 22 declarations
 RosterCommitment checked 44 declarations
 RosterConformance checked 61 declarations
 RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
-RustGeometry checked 21 declarations
+RustBinding checked 35 declarations
+RustDecode checked 43 declarations
+RustGeometry checked 70 declarations
 RustIntro checked 44 declarations
 RustLevel checked 11 declarations
+RustNonce.Funs checked 30 declarations
+RustNonce.FunsExternal checked 41 declarations
+RustNonce.Types checked 172 declarations
+RustNonce.TypesExternal checked 1 declarations
+RustOuter checked 32 declarations
+RustPaths checked 104 declarations
 RustPhase checked 26 declarations
 RustRoster checked 360 declarations
+RustWhirConfig.Funs checked 26 declarations
+RustWhirConfig.FunsExternal checked 1 declarations
+RustWhirConfig.Types checked 108 declarations
+RustWhirConfig.TypesExternal checked 0 declarations
+RustWhirLookup.Funs checked 18 declarations
+RustWhirLookup.FunsExternal checked 5 declarations
+RustWhirLookup.Types checked 0 declarations
+RustWhirTable checked 138 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -102,6 +139,8 @@ TapeOod checked 177 declarations
 TapeScalar checked 51 declarations
 TapeSchedule checked 131 declarations
 TapeSponge checked 78 declarations
+TwoPass checked 83 declarations
+TypedStatement checked 18 declarations
 Unrank checked 59 declarations
 WideChecks checked 11 declarations
 WitnessEncoding checked 62 declarations
@@ -2123,11 +2162,7 @@ fun v =>
     nonce := fun s bits =>
       if bits = 17#u32 then PhaseAdapter.reply PhysicalChecks.nonce s
       else Aeneas.Std.Result.fail Aeneas.Std.Error.panic,
-    positions := fun s d c =>
-      PhaseAdapter.reply
-        (PositionRoute.positions
-          { folds := v.folds, remaining := v.remaining, depth := ↑d, count := ↑c, words := v.words, final := v.final })
-        s,
+    positions := fun s d c => PhaseAdapter.reply (PositionMachine.invoke d c) s,
     draw_one := fun s => RustIntro.draw IntroRoute.adapter s 1#usize,
     «open» := fun s root d qs w p =>
       PhaseAdapter.reply
@@ -2242,9 +2277,9 @@ fun st rows hints tail => do
     | none => Aeneas.Std.Result.ok none
     | some seed => do
       let k ← hints.len / 80#usize
-      CompositeKernel.kernel.read k seed tail
+      NativeSchedule.reader.read k seed tail
 def Compact.Pair.Relay.accepts : Input → Prop :=
-fun i => complete CompositeKernel.kernel i.st i.rows i.hints i.tail = Aeneas.Std.Result.ok true
+fun i => complete NativeSchedule.kernel i.st i.rows i.hints i.tail = Aeneas.Std.Result.ok true
 def Compact.Pair.Relay.opening : Input → List FlatProtocol.Event → Pair.Opening :=
 fun i events =>
   { statement := i.s, rows := i.r, hints := RustPilot.bytes i.hints, tail := RustPilot.bytes i.tail, events := events }
@@ -2299,7 +2334,7 @@ Compact.Pair.Relay.pinned {s : Pair.Public} {x y : FlatSpec.Bytes} {l r : Bool} 
     ∃ a b,
       s.first = RustPilot.bytes a.st ∧ s.second = RustPilot.bytes b.st ∧ Pair.Relay.accepts a ∧ Pair.Relay.accepts b
 Compact.Pair.Relay.translated (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
-  Aeneas.Std.WP.spec (RustRoster.check_children CompositeKernel.kernel v f args s p t q) fun yes =>
+  Aeneas.Std.WP.spec (RustRoster.check_children NativeSchedule.kernel v f args s p t q) fun yes =>
     yes = true ↔
       Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
         { first := RustPilot.bytes p, second := RustPilot.bytes q }
@@ -2309,3 +2344,1662 @@ Compact.Pair.Relay.translated (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.St
 'Compact.Pair.Relay.claim' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Pair.Relay.pinned' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Pair.Relay.translated' depends on axioms: [propext, Classical.choice, Quot.sound]
+"V5 native WHIR table, lookup body and configuration loop"
+def RustWhirLookup.core.intrinsics.assume : Bool → Aeneas.Std.Result Unit :=
+fun p => if p = true then Aeneas.Std.Result.ok () else Aeneas.Std.Result.fail Aeneas.Std.Error.undef
+def RustWhirLookup.whir.whir_queries : Aeneas.Std.Usize →
+  Aeneas.Std.Usize →
+    Aeneas.Std.Array (Aeneas.Std.Array (Aeneas.Std.Slice Aeneas.Std.Usize) 15#usize) 4#usize →
+      Aeneas.Std.Result (Option (Aeneas.Std.Slice Aeneas.Std.Usize)) :=
+fun log_n log_inv_rate WHIR_QUERIES => do
+  let s ← Aeneas.Std.lift WHIR_QUERIES.to_slice
+  let o ← Aeneas.Std.lift (log_inv_rate.checked_sub RustWhirLookup.whir.MIN_LOG_INV_RATE)
+  let cf ← RustWhirLookup.core.option.Option.Insts.CoreOpsTry_traitTry.branch o
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val => do
+      let o1 ←
+        Aeneas.Std.core.slice.Slice.get
+            (Aeneas.Std.core.slice.index.SliceIndexUsizeSlice
+              (Aeneas.Std.Array (Aeneas.Std.Slice Aeneas.Std.Usize) 15#usize))
+            s val
+      let cf1 ← RustWhirLookup.core.option.Option.Insts.CoreOpsTry_traitTry.branch o1
+      match cf1 with
+        | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val1 => do
+          let s1 ← Aeneas.Std.lift val1.to_slice
+          let o2 ← Aeneas.Std.lift (log_n.checked_sub RustWhirLookup.layout.MIN_STACKED_LOG)
+          let cf2 ← RustWhirLookup.core.option.Option.Insts.CoreOpsTry_traitTry.branch o2
+          match cf2 with
+            | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val2 => do
+              let o3 ←
+                Aeneas.Std.core.slice.Slice.get
+                    (Aeneas.Std.core.slice.index.SliceIndexUsizeSlice (Aeneas.Std.Slice Aeneas.Std.Usize)) s1 val2
+              RustWhirLookup.core.option.OptionShared0T.copied
+                  (RustWhirLookup.Shared0T.Insts.CoreMarkerCopy (Aeneas.Std.Slice Aeneas.Std.Usize)) o3
+            | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual =>
+              RustWhirLookup.core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+                (Aeneas.Std.Slice Aeneas.Std.Usize) residual
+        | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual =>
+          RustWhirLookup.core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+            (Aeneas.Std.Slice Aeneas.Std.Usize) residual
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual =>
+      RustWhirLookup.core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+        (Aeneas.Std.Slice Aeneas.Std.Usize) residual
+def RustWhirConfig.whir.whir_queries : Aeneas.Std.Usize →
+  Aeneas.Std.Usize → Aeneas.Std.Result (Option (Aeneas.Std.Slice Aeneas.Std.Usize)) :=
+fun mu rate => RustWhirLookup.whir.whir_queries mu rate RustWhirTable.whir.WHIR_QUERIES
+@[irreducible] def RustWhirConfig.whir.derive_config_loop : Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize →
+  Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Result (Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize × Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize) :=
+Order.fix
+  (fun f folds log_inv_rates remaining =>
+    if remaining > RustWhirConfig.whir.RESIDUAL_MAX_LOG then
+      let i := folds.len;
+      do
+      let reduction ←
+        if i = 1#usize then Aeneas.Std.Result.ok RustWhirConfig.whir.RS_DOMAIN_INITIAL_REDUCTION_FACTOR
+          else Aeneas.Std.Result.ok RustWhirConfig.whir.RS_DOMAIN_SUBSEQUENT_REDUCTION_FACTOR
+      let i1 : Aeneas.Std.Usize := log_inv_rates.len
+      let i2 ← i1 - 1#usize
+      let i3 ←
+        Aeneas.Std.alloc.vec.Vec.index (Aeneas.Std.core.slice.index.SliceIndexUsizeSlice Aeneas.Std.Usize) log_inv_rates
+            i2
+      let i4 : Aeneas.Std.Usize := folds.len
+      let i5 ← i4 - 1#usize
+      let i6 ←
+        Aeneas.Std.alloc.vec.Vec.index (Aeneas.Std.core.slice.index.SliceIndexUsizeSlice Aeneas.Std.Usize) folds i5
+      let i7 ← i3 + i6
+      let i8 ← i7 - reduction
+      let log_inv_rates1 ← log_inv_rates.push i8
+      let fold ←
+        Aeneas.Std.lift (Aeneas.Std.core.cmp.impls.OrdUsize.min RustWhirConfig.whir.SUBSEQUENT_FOLDING_FACTOR remaining)
+      let remaining1 ← remaining - fold
+      let folds1 ← folds.push fold
+      f folds1 log_inv_rates1 remaining1
+    else Aeneas.Std.Result.ok (folds, log_inv_rates))
+  RustWhirConfig.whir.derive_config_loop._proof_1
+def RustWhirConfig.whir.derive_config : Aeneas.Std.Usize →
+  Aeneas.Std.Usize →
+    Aeneas.Std.Result (Aeneas.Std.core.result.Result RustWhirConfig.whir.WhirConfig RustWhirConfig.VerifierError) :=
+fun log_n log_inv_rate => do
+  let o ← RustWhirConfig.whir.whir_queries log_n log_inv_rate
+  let r ← Aeneas.Std.core.option.Option.ok_or o RustWhirConfig.VerifierError.WhirShape
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val => do
+      let y ←
+        Aeneas.Std.lift
+            (Aeneas.Std.Array.make 1#usize [RustWhirConfig.whir.INITIAL_FOLDING_FACTOR]
+                RustWhirConfig.whir.derive_config._proof_3).to_slice
+      have ret : Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize := Aeneas.Std.alloc.slice.Slice.into_vec y
+      let y1 ← Aeneas.Std.lift (Aeneas.Std.Array.make 1#usize [log_inv_rate] ⋯).to_slice
+      have ret1 : Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize := Aeneas.Std.alloc.slice.Slice.into_vec y1
+      let remaining ← log_n - RustWhirConfig.whir.INITIAL_FOLDING_FACTOR
+      let (folds, log_inv_rates) ← RustWhirConfig.whir.derive_config_loop ret ret1 remaining
+      have i : Aeneas.Std.Usize := val.len
+      have i1 : Aeneas.Std.Usize := folds.len
+      let r1 ← RustWhirConfig.require (decide (i = i1)) RustWhirConfig.VerifierError.QueryCountLadder
+      let cf1 ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+        | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue a =>
+          Aeneas.Std.Result.ok
+            (Aeneas.Std.core.result.Result.Ok { log_inv_rates := log_inv_rates, folds := folds, queries := val })
+        | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual =>
+          Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            RustWhirConfig.whir.WhirConfig (Aeneas.Std.core.convert.FromSame RustWhirConfig.VerifierError) residual
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual =>
+      Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        RustWhirConfig.whir.WhirConfig (Aeneas.Std.core.convert.FromSame RustWhirConfig.VerifierError) residual
+def Compact.Portable.ReaderWhirConfig.entry : ℕ → Option (Aeneas.Std.Slice Aeneas.Std.Usize) :=
+fun m => (↑RustWhirTable.whir.WHIR_QUERIES)[0]?.bind fun row => (↑row)[m - 16]?
+def Compact.Portable.ReaderWhirConfig.tracks : Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize → (ℕ → ℕ) → ℕ → Prop :=
+fun v f size => ReaderWhirConfig.words v = List.map f (List.range size)
+def Compact.Portable.ReaderWhirConfig.agrees : ℕ → RustWhirConfig.whir.WhirConfig → Prop :=
+fun m c =>
+  ReaderWhirConfig.values c.queries = FlatProtocol.queries m ∧
+    ReaderWhirConfig.tracks c.folds ReaderWhirConfig.fold (FlatProtocol.queries m).length ∧
+      ReaderWhirConfig.tracks c.log_inv_rates ReaderWhirConfig.rate (FlatProtocol.queries m).length
+Compact.Portable.ReaderWhirConfig.table (m : ℕ) (range : 18 ≤ m ∧ m ≤ 30) :
+  Option.map ReaderWhirConfig.values (ReaderWhirConfig.entry m) = some (FlatProtocol.queries m)
+Compact.Portable.ReaderWhirConfig.lookup_value (mu : Aeneas.Std.Usize) (range : 18 ≤ ↑mu ∧ ↑mu ≤ 30) :
+  RustWhirConfig.whir.whir_queries mu 1#usize = Aeneas.Std.Result.ok (ReaderWhirConfig.entry ↑mu)
+Compact.Portable.ReaderWhirConfig.lookup (mu : Aeneas.Std.Usize) (range : 18 ≤ ↑mu ∧ ↑mu ≤ 30) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.whir_queries mu 1#usize) fun out =>
+    Option.map ReaderWhirConfig.values out = some (FlatProtocol.queries ↑mu)
+Compact.Portable.ReaderWhirConfig.ladder (m : ℕ) (range : 18 ≤ m ∧ m ≤ 30) (i : ℕ) (lo : 1 ≤ i)
+  (hi : i ≤ (FlatProtocol.queries m).length) (folds rates : Aeneas.Std.alloc.vec.Vec Aeneas.Std.Usize)
+  (hf : ReaderWhirConfig.tracks folds ReaderWhirConfig.fold i)
+  (hr : ReaderWhirConfig.tracks rates ReaderWhirConfig.rate i) (remaining : Aeneas.Std.Usize)
+  (left : ↑remaining = m - (6 + 4 * (i - 1))) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.derive_config_loop folds rates remaining) fun out =>
+    ReaderWhirConfig.tracks out.1 ReaderWhirConfig.fold (FlatProtocol.queries m).length ∧
+      ReaderWhirConfig.tracks out.2 ReaderWhirConfig.rate (FlatProtocol.queries m).length
+Compact.Portable.ReaderWhirConfig.derive (mu : Aeneas.Std.Usize) (range : 18 ≤ ↑mu ∧ ↑mu ≤ 30) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.derive_config mu 1#usize) fun out =>
+    ∃ c, out = Aeneas.Std.core.result.Result.Ok c ∧ ReaderWhirConfig.agrees (↑mu) c
+Compact.Portable.ReaderWhirConfig.agrees.indexed {g : FlatProtocol.Shape} {c : RustWhirConfig.whir.WhirConfig}
+  (h : ReaderWhirConfig.agrees g.mu c) (i : ℕ) (v : FlatProtocol.Level) (level : (FlatProtocol.levels g)[i]? = some v) :
+  (ReaderWhirConfig.values c.queries)[i]? = some v.count ∧
+    (ReaderWhirConfig.words c.folds)[i]? = some v.folds ∧
+      Option.map (fun x => v.remaining + x) (ReaderWhirConfig.words c.log_inv_rates)[i]? = some v.depth
+Compact.Portable.ReaderWhirConfig.derive_signer (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (mu : Aeneas.Std.Usize)
+  (hm : ↑mu = (FlatProtocol.shape k).mu) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.derive_config mu 1#usize) fun out =>
+    ∃ c,
+      out = Aeneas.Std.core.result.Result.Ok c ∧
+        ReaderWhirConfig.agrees (FlatProtocol.shape k).mu c ∧
+          ∀ (i : ℕ) (v : FlatProtocol.Level),
+            (FlatProtocol.levels (FlatProtocol.shape k))[i]? = some v →
+              (ReaderWhirConfig.values c.queries)[i]? = some v.count ∧
+                (ReaderWhirConfig.words c.folds)[i]? = some v.folds ∧
+                  Option.map (fun x => v.remaining + x) (ReaderWhirConfig.words c.log_inv_rates)[i]? = some v.depth
+Compact.Portable.ReaderWhirConfig.schedule_signer (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (mu lanes : Aeneas.Std.Usize)
+  (hm : ↑mu = (FlatProtocol.shape k).mu) (hw : ↑lanes = (FlatProtocol.shape k).lanes) :
+  Aeneas.Std.WP.spec (RustWhirConfig.whir.whir_queries mu 1#usize) fun out =>
+    ∃ q,
+      out = some q ∧
+        ReaderWhirConfig.values q = FlatProtocol.queries (FlatProtocol.shape k).mu ∧
+          ∀ (i count : Aeneas.Std.Usize),
+            (↑q)[↑i]? = some count →
+              Aeneas.Std.WP.spec (RustLevel.schedule mu lanes i q.len count) fun raw =>
+                ∃ v,
+                  (FlatProtocol.levels (FlatProtocol.shape k))[↑i]? = some v ∧
+                    Option.map (ReaderLevel.unpack ↑count) raw = some (v, if ↑i = 0 then 64 else 48)
+'Compact.Portable.ReaderWhirConfig.table' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderWhirConfig.lookup' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderWhirConfig.ladder' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderWhirConfig.derive_signer' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderWhirConfig.schedule_signer' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated v5 outer loop over the actual query-count slice"
+structure RustOuter.Reader.{u_1, u_2, u_3, u_4} (Self : Type u_1) (Self_Error : Type u_2) (Self_Root : Type u_3)
+  (Self_Schedule : Type u_4) : Type (max (max (max u_1 u_2) u_3) u_4)
+number of parameters: 4
+fields:
+  RustOuter.Reader.schedule : Self →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Usize →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Usize →
+              Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Schedule Self_Error × Self)
+  RustOuter.Reader.phase : Self →
+      Self_Root →
+        Self_Schedule →
+          Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result (Option Self_Root) Self_Error × Self)
+constructor:
+  RustOuter.Reader.mk.{u_1, u_2, u_3, u_4} {Self : Type u_1} {Self_Error : Type u_2} {Self_Root : Type u_3}
+    {Self_Schedule : Type u_4}
+    (schedule :
+      Self →
+        Aeneas.Std.Usize →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Usize →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Self_Schedule Self_Error × Self))
+    (phase :
+      Self →
+        Self_Root →
+          Self_Schedule →
+            Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result (Option Self_Root) Self_Error × Self)) :
+    RustOuter.Reader Self Self_Error Self_Root Self_Schedule
+@[irreducible] def RustOuter.run_loop.{u_1, u_2, u_3, u_4} : {R : Type u_1} →
+  {Clause0_Error : Type u_2} →
+    {Clause0_Root : Type u_3} →
+      {Clause0_Schedule : Type u_4} →
+        RustOuter.Reader R Clause0_Error Clause0_Root Clause0_Schedule →
+          R →
+            Clause0_Root →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize →
+                  Aeneas.Std.Slice Aeneas.Std.Usize →
+                    Aeneas.Std.Usize →
+                      Aeneas.Std.Result (Aeneas.Std.core.result.Result Clause0_Root Clause0_Error × R) :=
+fun {R} {Clause0_Error} {Clause0_Root} {Clause0_Schedule} ReaderInst t root mu lanes counts =>
+  RustOuter.run_loop.mutual ReaderInst mu lanes counts t root
+@[reducible] def RustOuter.run.{u_1, u_2, u_3, u_4} : {R : Type u_1} →
+  {Clause0_Error : Type u_2} →
+    {Clause0_Root : Type u_3} →
+      {Clause0_Schedule : Type u_4} →
+        RustOuter.Reader R Clause0_Error Clause0_Root Clause0_Schedule →
+          R →
+            Clause0_Root →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize →
+                  Aeneas.Std.Slice Aeneas.Std.Usize →
+                    Aeneas.Std.Result (Aeneas.Std.core.result.Result Clause0_Root Clause0_Error × R) :=
+fun {R} {Clause0_Error} {Clause0_Root} {Clause0_Schedule} ReaderInst t root mu lanes counts =>
+  RustOuter.run_loop ReaderInst t root mu lanes counts 0#usize
+def Compact.Portable.OuterPlan.indexed : {S E R D : Type} →
+  RustOuter.Reader S E R D → Aeneas.Std.Usize → Aeneas.Std.Usize → ℕ → List (ℕ × ℕ) → R → PhasePlan.Op S E R :=
+fun {S E R D} reader mu lanes length x x_1 =>
+  List.brecOn (motive := fun x => R → PhasePlan.Op S E R) x (OuterPlan.indexed._f reader mu lanes length) x_1
+def Compact.Portable.OuterPlan.rest : Aeneas.Std.Slice Aeneas.Std.Usize → ℕ → List (ℕ × ℕ) :=
+fun counts i => (List.map (fun x => ↑x) (List.drop i ↑counts)).zipIdx i
+def Compact.Portable.OuterPlan.numbers : Aeneas.Std.Slice Aeneas.Std.Usize → List ℕ :=
+fun counts => List.map (fun x => ↑x) ↑counts
+Compact.Portable.OuterPlan.cons {S E R D : Type} (reader : RustOuter.Reader S E R D)
+  (mu lanes length i count : Aeneas.Std.Usize) (tail : List (ℕ × ℕ)) (root : R) :
+  OuterPlan.indexed reader mu lanes (↑length) ((↑count, ↑i) :: tail) root =
+    PhasePlan.chain (fun s => reader.schedule s mu lanes i length count) fun data =>
+      PhasePlan.chain (fun s => reader.phase s root data count) fun next =>
+        OuterPlan.indexed reader mu lanes (↑length) tail (next.getD root)
+Compact.Portable.OuterPlan.schedule_error {S E R D : Type} (reader : RustOuter.Reader S E R D)
+  (mu lanes length i count : Aeneas.Std.Usize) (tail : List (ℕ × ℕ)) (root : R) (s t : S) (error : E)
+  (stop :
+    reader.schedule s mu lanes i length count = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err error, t)) :
+  OuterPlan.indexed reader mu lanes (↑length) ((↑count, ↑i) :: tail) root s =
+    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err error, t)
+Compact.Portable.OuterPlan.phase_error {S E R D : Type} (reader : RustOuter.Reader S E R D)
+  (mu lanes length i count : Aeneas.Std.Usize) (tail : List (ℕ × ℕ)) (root : R) (s t u : S) (data : D) (error : E)
+  (row : reader.schedule s mu lanes i length count = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok data, t))
+  (stop : reader.phase t root data count = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err error, u)) :
+  OuterPlan.indexed reader mu lanes (↑length) ((↑count, ↑i) :: tail) root s =
+    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err error, u)
+Compact.Portable.OuterPlan.advance {S E R D : Type} (reader : RustOuter.Reader S E R D)
+  (mu lanes length i count : Aeneas.Std.Usize) (tail : List (ℕ × ℕ)) (root : R) (s t u : S) (data : D) (next : Option R)
+  (row : reader.schedule s mu lanes i length count = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok data, t))
+  (phase : reader.phase t root data count = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok next, u)) :
+  OuterPlan.indexed reader mu lanes (↑length) ((↑count, ↑i) :: tail) root s =
+    OuterPlan.indexed reader mu lanes (↑length) tail (next.getD root) u
+Compact.Portable.OuterPlan.loop_eq {S E R D : Type} (reader : RustOuter.Reader S E R D) (s : S) (root : R)
+  (mu lanes : Aeneas.Std.Usize) (counts : Aeneas.Std.Slice Aeneas.Std.Usize) (i : Aeneas.Std.Usize) :
+  RustOuter.run_loop reader s root mu lanes counts i =
+    OuterPlan.indexed reader mu lanes (↑counts.len) (OuterPlan.rest counts ↑i) root s
+Compact.Portable.OuterPlan.run_eq {S E R D : Type} (reader : RustOuter.Reader S E R D) (s : S) (root : R)
+  (mu lanes : Aeneas.Std.Usize) (counts : Aeneas.Std.Slice Aeneas.Std.Usize) :
+  RustOuter.run reader s root mu lanes counts =
+    OuterPlan.indexed reader mu lanes (OuterPlan.numbers counts).length (OuterPlan.numbers counts).zipIdx root s
+def Compact.Portable.OuterRoute.adapter : {E : Type} →
+  (FlatProtocol.Level → PhaseRoute.Reader E) →
+    E → RustOuter.Reader PhysicalTape.State E FlatSpec.Bytes RustLevel.Schedule :=
+fun {E} reader bad =>
+  {
+    schedule := fun t mu lanes i length count => do
+      let data ← RustLevel.schedule mu lanes i length count
+      match data with
+        | none => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err bad, t)
+        | some d => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok d, t),
+    phase := fun t root data count => RustPhase.run (reader (ReaderLevel.unpack (↑count) data).1) t root data count }
+def Compact.Portable.OuterRoute.discardRoot : {E : Type} →
+  PhasePlan.Op PhysicalTape.State E FlatSpec.Bytes → PhysicalTape.Program Unit :=
+fun {E} f => do
+  let _ ← PhaseRoute.checked f
+  pure ()
+def Compact.Portable.OuterRoute.invoke : {E : Type} →
+  (FlatProtocol.Level → PhaseRoute.Reader E) →
+    E →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Usize → Aeneas.Std.Slice Aeneas.Std.Usize → FlatSpec.Bytes → PhysicalTape.Program Unit :=
+fun {E} reader bad mu lanes counts root =>
+  OuterRoute.discardRoot fun t => RustOuter.run (OuterRoute.adapter reader bad) t root mu lanes counts
+def Compact.Portable.OuterRoute.phases : {E : Type} →
+  (FlatProtocol.Level → PhaseRoute.Reader E) →
+    E → FlatProtocol.Shape → Aeneas.Std.Slice Aeneas.Std.Usize → FlatSpec.Bytes → PhysicalTape.Program Unit :=
+fun {E} reader bad g counts root =>
+  if h : fitsWord g.mu ∧ fitsWord g.lanes then
+    OuterRoute.invoke reader bad (machine g.mu ⋯) (machine g.lanes ⋯) counts root
+  else PhysicalTape.primitive fun x => Aeneas.Std.Result.fail Aeneas.Std.Error.panic
+Compact.Portable.OuterRoute.invoke_eq {E : Type} (reader : FlatProtocol.Level → PhaseRoute.Reader E) (bad : E)
+  (g : FlatProtocol.Shape) (mu lanes : Aeneas.Std.Usize) (counts : Aeneas.Std.Slice Aeneas.Std.Usize) (hm : ↑mu = g.mu)
+  (hw : ↑lanes = g.lanes) (range : 18 ≤ g.mu ∧ g.mu ≤ 30) (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64)
+  (same : OuterPlan.numbers counts = FlatProtocol.queries g.mu) (es : List LevelPlan.Entry)
+  (build : LevelPlan.build g (FlatProtocol.queries g.mu) = Aeneas.Std.Result.ok es) (root : FlatSpec.Bytes) :
+  OuterRoute.invoke reader bad mu lanes counts root = Controller.phases reader es root
+Compact.Portable.OuterRoute.phases_eq {E : Type} (reader : FlatProtocol.Level → PhaseRoute.Reader E) (bad : E)
+  (g : FlatProtocol.Shape) (counts : Aeneas.Std.Slice Aeneas.Std.Usize) (range : 18 ≤ g.mu ∧ g.mu ≤ 30)
+  (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64) (same : OuterPlan.numbers counts = FlatProtocol.queries g.mu)
+  (es : List LevelPlan.Entry) (build : LevelPlan.build g (FlatProtocol.queries g.mu) = Aeneas.Std.Result.ok es)
+  (root : FlatSpec.Bytes) : OuterRoute.phases reader bad g counts root = Controller.phases reader es root
+Compact.Portable.OuterRoute.phases_physical {E : Type} (reader : FlatProtocol.Level → PhaseRoute.Reader E) (bad : E)
+  (laws : ∀ (v : FlatProtocol.Level), PhaseRoute.Laws (reader v) v) (g : FlatProtocol.Shape)
+  (counts : Aeneas.Std.Slice Aeneas.Std.Usize) (range : 18 ≤ g.mu ∧ g.mu ≤ 30) (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64)
+  (same : OuterPlan.numbers counts = FlatProtocol.queries g.mu) (root : FlatSpec.Bytes) :
+  OuterRoute.phases reader bad g counts root = PhysicalRoute.phases (FlatProtocol.levels g) root
+'Compact.Portable.OuterPlan.run_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.OuterRoute.phases_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.OuterRoute.phases_physical' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated loops over sampled positions"
+structure RustGeometry.Sampler.{u_1} (Self : Type u_1) : Type u_1
+number of parameters: 1
+fields:
+  RustGeometry.Sampler.sample_words : Self →
+      Aeneas.Std.Result ((Aeneas.Std.U64 × Aeneas.Std.U64 × Aeneas.Std.U64) × Self)
+constructor:
+  RustGeometry.Sampler.mk.{u_1} {Self : Type u_1}
+    (sample_words : Self → Aeneas.Std.Result ((Aeneas.Std.U64 × Aeneas.Std.U64 × Aeneas.Std.U64) × Self)) :
+    RustGeometry.Sampler Self
+inductive RustGeometry.PositionError : Type
+number of parameters: 0
+constructors:
+RustGeometry.PositionError.Depth : RustGeometry.PositionError
+RustGeometry.PositionError.Index : RustGeometry.PositionError
+@[irreducible] def RustGeometry.append_loop : Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 →
+  Aeneas.Std.U64 × Aeneas.Std.U64 × Aeneas.Std.U64 →
+    Aeneas.Std.Usize →
+      Aeneas.Std.Usize → Aeneas.Std.Usize → Aeneas.Std.Result (Bool × Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64) :=
+fun out x depth size => RustGeometry.append_loop.mutual x depth size out
+@[irreducible] def RustGeometry.positions_loop.{u_1} : {R : Type u_1} →
+  RustGeometry.Sampler R →
+    R →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Usize →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Usize →
+              Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 →
+                Aeneas.Std.Result
+                  (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64) RustGeometry.PositionError ×
+                    R) :=
+fun {R} SamplerInst t depth count batch => RustGeometry.positions_loop.mutual SamplerInst depth count batch t
+def RustGeometry.positions.{u_1} : {R : Type u_1} →
+  RustGeometry.Sampler R →
+    R →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Usize →
+          Aeneas.Std.Result
+            (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64) RustGeometry.PositionError × R) :=
+fun {R} SamplerInst t depth count =>
+  if depth = 0#usize then Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustGeometry.PositionError.Depth, t)
+  else
+    if depth > 64#usize then
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustGeometry.PositionError.Depth, t)
+    else do
+      let batch ← 192#usize / depth
+      let draws ← Aeneas.Std.core.num.Usize.div_ceil count batch
+      have out : Aeneas.Std.alloc.vec.Vec Aeneas.Std.U64 := Aeneas.Std.alloc.vec.Vec.with_capacity Aeneas.Std.U64 count
+      RustGeometry.positions_loop SamplerInst t depth count batch draws out
+def Compact.Portable.PositionLoop.scalar : TapeDigest.Triple → ℕ :=
+fun x => TapeScalar.pack (TapeDigest.triple x)
+def Compact.Portable.PositionLoop.indices : PositionLoop.Buffer → List ℕ :=
+fun out => List.map Aeneas.Std.UScalar.val ↑out
+Compact.Portable.PositionLoop.append_loop (x : TapeDigest.Triple) (out : PositionLoop.Buffer) (d m j : Aeneas.Std.Usize)
+  (pos : 0 < ↑d) (width : ↑d ≤ 64) (take : ↑m ≤ 192 / ↑d) (le : ↑j ≤ ↑m)
+  (room : (↑out).length + (↑m - ↑j) ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustGeometry.append_loop out x d m j) fun p =>
+    p.1 = true ∧
+      PositionLoop.indices p.2 =
+        PositionLoop.indices out ++
+          List.map (PositionBits.field (PositionLoop.scalar x) ↑d) (List.range' (↑j) (↑m - ↑j))
+Compact.Portable.PositionLoop.append (x : TapeDigest.Triple) (out : PositionLoop.Buffer) (d m : Aeneas.Std.Usize)
+  (pos : 0 < ↑d) (width : ↑d ≤ 64) (take : ↑m ≤ 192 / ↑d) (room : (↑out).length + ↑m ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (RustGeometry.append out x d m) fun p =>
+    p.1 = true ∧
+      PositionLoop.indices p.2 = PositionLoop.indices out ++ PositionBits.indices (PositionLoop.scalar x) ↑d ↑m
+def Compact.Portable.PositionLoop.observe : {S : Type} →
+  Aeneas.Std.Result (PositionLoop.Reply S PositionLoop.Buffer) → Aeneas.Std.Result (PositionLoop.Reply S (List ℕ)) :=
+fun {S} x => do
+  let (q, t) ← x
+  match q with
+    | Aeneas.Std.core.result.Result.Ok v =>
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (PositionLoop.indices v), t)
+    | Aeneas.Std.core.result.Result.Err e => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, t)
+def Compact.Portable.PositionLoop.play : {S : Type} →
+  RustGeometry.Sampler S → ℕ → ℕ → ℕ → List ℕ → S → Aeneas.Std.Result (PositionLoop.Reply S (List ℕ)) :=
+fun {S} r d cap x x_1 x_2 =>
+  Nat.brecOn (motive := fun x => List ℕ → S → Aeneas.Std.Result (PositionLoop.Reply S (List ℕ))) x
+    (PositionLoop.play._f r d cap) x_1 x_2
+Compact.Portable.PositionLoop.play_eq {S : Type} (r : RustGeometry.Sampler S) (t : S) (d c b n : Aeneas.Std.Usize)
+  (out : PositionLoop.Buffer) (pos : 0 < ↑d) (width : ↑d ≤ 64) (batch : ↑b = 192 / ↑d) (cap : (↑out).length ≤ ↑c) :
+  PositionLoop.observe (RustGeometry.positions_loop r t d c b n out) =
+    PositionLoop.play r (↑d) (↑c) (↑n) (PositionLoop.indices out) t
+def Compact.Portable.PositionLoop.expected : {S : Type} →
+  RustGeometry.Sampler S → S → ℕ → ℕ → Aeneas.Std.Result (PositionLoop.Reply S (List ℕ)) :=
+fun {S} r t d c =>
+  if 0 < d ∧ d ≤ 64 then
+    have b := 192 / d;
+    PositionLoop.play r d c ((c + b - 1) / b) [] t
+  else Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustGeometry.PositionError.Depth, t)
+Compact.Portable.PositionLoop.positions_eq {S : Type} (r : RustGeometry.Sampler S) (t : S) (d c : Aeneas.Std.Usize) :
+  PositionLoop.observe (RustGeometry.positions r t d c) = PositionLoop.expected r t ↑d ↑c
+Compact.Portable.PositionLoop.play_size {S : Type} (r : RustGeometry.Sampler S)
+  (total : ∀ (s : S), ∃ x, r.sample_words s = Aeneas.Std.Result.ok x) (d c n : ℕ) (xs : List ℕ) (t : S)
+  (cap : xs.length ≤ c) :
+  ∃ ys u,
+    PositionLoop.play r d c n xs t = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok ys, u) ∧
+      ys.length = min c (xs.length + n * (192 / d))
+Compact.Portable.PositionLoop.positions_size {S : Type} (r : RustGeometry.Sampler S)
+  (total : ∀ (s : S), ∃ x, r.sample_words s = Aeneas.Std.Result.ok x) (t : S) (d c : Aeneas.Std.Usize) (pos : 0 < ↑d)
+  (width : ↑d ≤ 64) :
+  ∃ ys u,
+    PositionLoop.observe (RustGeometry.positions r t d c) =
+        Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok ys, u) ∧
+      ys.length = ↑c
+def Compact.Portable.PositionMachine.adapter : RustGeometry.Sampler PhysicalTape.State :=
+{
+  sample_words := fun t => do
+    let q ← PhysicalTape.execute PhysicalTape.sample t
+    match q with
+      | some (x, u) => Aeneas.Std.Result.ok (ReaderPositions.limbs x, u)
+      | none => Aeneas.Std.Result.fail Aeneas.Std.Error.panic }
+def Compact.Portable.PositionMachine.boundary : Aeneas.Std.Result (PositionLoop.Reply PhysicalTape.State (List ℕ)) →
+  Aeneas.Std.Result (Option (List ℕ × PhysicalTape.State)) :=
+fun x => do
+  let (out, u) ← x
+  match out with
+    | Aeneas.Std.core.result.Result.Ok qs => Aeneas.Std.Result.ok (some (qs, u))
+    | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+Compact.Portable.PositionMachine.sample_eq (t : PhysicalTape.State)
+  (k : TapeDigest.Triple → PhysicalTape.State → Aeneas.Std.Result (PositionLoop.Reply PhysicalTape.State (List ℕ))) :
+  (PositionMachine.boundary do
+      let (x, u) ← PositionMachine.adapter.sample_words t
+      k x u) =
+    do
+    let o ← PhysicalTape.execute PhysicalTape.sample t
+    match o with
+      | none => Aeneas.Std.Result.ok none
+      | some (x, u) => PositionMachine.boundary (k (ReaderPositions.limbs x) u)
+Compact.Portable.PositionMachine.limbs (x d n : ℕ) (pos : 0 < d) (take : n ≤ 192 / d) :
+  PositionBits.indices (PositionLoop.scalar (ReaderPositions.limbs x)) d n = PositionBits.indices x d n
+Compact.Portable.PositionMachine.play_eq (d c : ℕ) (pos : 0 < d) (width : d ≤ 64) (is acc : List ℕ)
+  (t : PhysicalTape.State) :
+  PositionMachine.boundary (PositionLoop.play PositionMachine.adapter d c is.length acc t) =
+    PhysicalTape.execute (PositionBits.bounded PhysicalTape.sample (PositionRoute.read d) d c is acc) t
+def Compact.Portable.PositionMachine.invoke : Aeneas.Std.Usize → Aeneas.Std.Usize → PhysicalTape.Program (List ℕ) :=
+fun d c =>
+  PhysicalTape.primitive fun t =>
+    PositionMachine.boundary (PositionLoop.observe (RustGeometry.positions PositionMachine.adapter t d c))
+Compact.Portable.PositionMachine.invoke_eq (v : FlatProtocol.Level) (d c : Aeneas.Std.Usize) (hd : ↑d = v.depth)
+  (hc : ↑c = v.count) : PositionMachine.invoke d c = PositionRoute.positions v
+Compact.Portable.PositionMachine.invoke_exact (v : FlatProtocol.Level) (d c : Aeneas.Std.Usize) (hd : ↑d = v.depth)
+  (hc : ↑c = v.count) : PhysicalTape.Sim (PositionMachine.invoke d c) (FlatProtocol.positions v)
+Compact.Portable.PositionMachine.storage (g : FlatProtocol.Shape) (small : g.mu ≤ 30) (v : FlatProtocol.Level)
+  (atLevel : v ∈ FlatProtocol.levels g) : 8 * v.count ≤ 1808
+'Compact.Portable.PositionLoop.append_loop' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PositionLoop.positions_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PositionLoop.positions_size' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PositionMachine.invoke_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PositionMachine.invoke_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Retaining the exact proof suffix across both reader passes"
+structure RustBinding.Replay.{u_1, u_2, u_3, u_4} (Self : Type u_1) (Self_Values : Type u_2) (Self_Statement : Type u_3)
+  (Self_Instance : Type u_4) : Type (max (max u_2 u_3) u_4)
+number of parameters: 4
+fields:
+  RustBinding.Replay.corecmpPartialEqInst : Aeneas.Std.core.cmp.PartialEq Self_Values Self_Values
+  RustBinding.Replay.walk : Aeneas.Std.Usize →
+      Aeneas.Std.Array Aeneas.Std.U8 32#usize → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Values)
+  RustBinding.Replay.decode : Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Statement)
+  RustBinding.Replay.instance : Self_Statement →
+      Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Instance)
+  RustBinding.Replay.solve : Self_Instance → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Values)
+constructor:
+  RustBinding.Replay.mk.{u_1, u_2, u_3, u_4} {Self : Type u_1} {Self_Values : Type u_2} {Self_Statement : Type u_3}
+    {Self_Instance : Type u_4} (corecmpPartialEqInst : Aeneas.Std.core.cmp.PartialEq Self_Values Self_Values)
+    (walk :
+      Aeneas.Std.Usize →
+        Aeneas.Std.Array Aeneas.Std.U8 32#usize →
+          Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Values))
+    (decode : Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Statement))
+    («instance» :
+      Self_Statement →
+        Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Instance))
+    (solve : Self_Instance → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option Self_Values)) :
+    RustBinding.Replay Self Self_Values Self_Statement Self_Instance
+structure RustBinding.Tape.{u_1} (T : Type u_1) : Type u_1
+number of parameters: 1
+fields:
+  RustBinding.Tape.values : T
+  RustBinding.Tape.tail : Aeneas.Std.alloc.vec.Vec Aeneas.Std.U8
+constructor:
+  RustBinding.Tape.mk.{u_1} {T : Type u_1} (values : T) (tail : Aeneas.Std.alloc.vec.Vec Aeneas.Std.U8) :
+    RustBinding.Tape T
+def RustBinding.read.{u_1, u_2, u_3, u_4} : {K : Type u_1} →
+  {Clause0_Values : Type u_2} →
+    {Clause0_Statement : Type u_3} →
+      {Clause0_Instance : Type u_4} →
+        RustBinding.Replay K Clause0_Values Clause0_Statement Clause0_Instance →
+          Aeneas.Std.Usize →
+            Aeneas.Std.Array Aeneas.Std.U8 32#usize →
+              Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option (RustBinding.Tape Clause0_Values)) :=
+fun {K} {Clause0_Values} {Clause0_Statement} {Clause0_Instance} ReplayInst count seed tail => do
+  let o ← ReplayInst.walk count seed tail
+  match o with
+    | none => Aeneas.Std.Result.ok none
+    | some values => do
+      let v ← Aeneas.Std.alloc.slice.Slice.to_vec Aeneas.Std.core.clone.CloneU8 tail
+      Aeneas.Std.Result.ok (some { values := values, tail := v })
+def RustBinding.equations.{u_1, u_2, u_3, u_4} : {K : Type u_1} →
+  {Clause0_Values : Type u_2} →
+    {Clause0_Statement : Type u_3} →
+      {Clause0_Instance : Type u_4} →
+        RustBinding.Replay K Clause0_Values Clause0_Statement Clause0_Instance →
+          Aeneas.Std.Slice Aeneas.Std.U8 →
+            Aeneas.Std.Slice Aeneas.Std.U8 →
+              Aeneas.Std.Slice Aeneas.Std.U8 → RustBinding.Tape Clause0_Values → Aeneas.Std.Result Bool :=
+fun {K} {Clause0_Values} {Clause0_Statement} {Clause0_Instance} ReplayInst st rows hints events => do
+  let o ← ReplayInst.decode st
+  match o with
+    | none => Aeneas.Std.Result.ok false
+    | some statement => do
+      let o1 ← ReplayInst.instance statement rows hints
+      match o1 with
+        | none => Aeneas.Std.Result.ok false
+        | some ctx =>
+          have s := events.tail.deref;
+          do
+          let o2 ← ReplayInst.solve ctx s
+          match o2 with
+            | none => Aeneas.Std.Result.ok false
+            | some values => ReplayInst.corecmpPartialEqInst.eq values events.values
+structure Compact.Portable.Binding.Contracts {K T S C : Type} (ops : RustBinding.Replay K T S C)
+  (rel : TapeRelation T) : Prop
+number of parameters: 6
+fields:
+  Compact.Portable.Binding.Contracts.walk : ∀ (i : Input),
+      FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+        ∀ (n : Aeneas.Std.Usize) (seed : Root),
+          ↑n = i.s.signers.card →
+            rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) →
+              Aeneas.Std.WP.spec (ops.walk n seed i.tail) fun out => Reads (rel (RustPilot.bytes i.tail)) out i.events
+  Compact.Portable.Binding.Contracts.build : ∀ (i : Input),
+      FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+        ∃ s ctx,
+          ops.decode i.st = Aeneas.Std.Result.ok (some s) ∧
+            ops.instance s i.rows i.hints = Aeneas.Std.Result.ok (some ctx) ∧
+              ∀ (t : T) (es : List FlatProtocol.Event),
+                i.events = some es →
+                  rel (RustPilot.bytes i.tail) t es →
+                    Aeneas.Std.WP.spec (ops.solve ctx i.tail) fun out =>
+                      out = some t ↔ equations i.s i.r (RustPilot.bytes i.hints) es = true
+  Compact.Portable.Binding.Contracts.compare : ∀ (x y : T),
+      Aeneas.Std.WP.spec (ops.corecmpPartialEqInst.eq x y) fun b => b = true ↔ x = y
+constructor:
+  Compact.Portable.Binding.Contracts.mk {K T S C : Type} {ops : RustBinding.Replay K T S C} {rel : TapeRelation T}
+    (walk :
+      ∀ (i : Input),
+        FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+          ∀ (n : Aeneas.Std.Usize) (seed : Root),
+            ↑n = i.s.signers.card →
+              rootBytes seed = FlatProtocol.Hash.hash "flat/input" (Standard.contents (i.st, i.rows, i.hints)) →
+                Aeneas.Std.WP.spec (ops.walk n seed i.tail) fun out =>
+                  Reads (rel (RustPilot.bytes i.tail)) out i.events)
+    (build :
+      ∀ (i : Input),
+        FlatSpec.rosterDigest i.r = i.s.rosterRoot →
+          ∃ s ctx,
+            ops.decode i.st = Aeneas.Std.Result.ok (some s) ∧
+              ops.instance s i.rows i.hints = Aeneas.Std.Result.ok (some ctx) ∧
+                ∀ (t : T) (es : List FlatProtocol.Event),
+                  i.events = some es →
+                    rel (RustPilot.bytes i.tail) t es →
+                      Aeneas.Std.WP.spec (ops.solve ctx i.tail) fun out =>
+                        out = some t ↔ equations i.s i.r (RustPilot.bytes i.hints) es = true)
+    (compare : ∀ (x y : T), Aeneas.Std.WP.spec (ops.corecmpPartialEqInst.eq x y) fun b => b = true ↔ x = y) :
+    Binding.Contracts ops rel
+def Compact.Portable.Binding.retained : {T : Type} → TapeRelation T → TapeRelation (RustBinding.Tape T) :=
+fun {T} rel tail t events => RustPilot.bytes t.tail.deref = tail ∧ rel tail t.values events
+def Compact.Portable.Binding.decision : {K T S C : Type} →
+  RustBinding.Replay K T S C →
+    Aeneas.Std.Slice Aeneas.Std.U8 →
+      Aeneas.Std.Slice Aeneas.Std.U8 →
+        Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Slice Aeneas.Std.U8 → T → Aeneas.Std.Result Bool :=
+fun {K T S C} ops st rows hints tail x => do
+  let statement ← ops.decode st
+  match statement with
+    | none => Aeneas.Std.Result.ok false
+    | some s => do
+      let input ← ops.instance s rows hints
+      match input with
+        | none => Aeneas.Std.Result.ok false
+        | some ctx => do
+          let answer ← ops.solve ctx tail
+          match answer with
+            | none => Aeneas.Std.Result.ok false
+            | some z => ops.corecmpPartialEqInst.eq z x
+Compact.Portable.Binding.slice_eq {p q : Aeneas.Std.Slice Aeneas.Std.U8} (h : RustPilot.bytes p = RustPilot.bytes q) :
+  p = q
+Compact.Portable.Binding.copied (s : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (Aeneas.Std.alloc.slice.Slice.to_vec Aeneas.Std.core.clone.CloneU8 s) fun v => v.deref = s
+Compact.Portable.Binding.read {K T S C : Type} (ops : RustBinding.Replay K T S C) (n : Aeneas.Std.Usize) (seed : Root)
+  (tail : Aeneas.Std.Slice Aeneas.Std.U8) (rel : TapeRelation T) (es : Option (List FlatProtocol.Event))
+  (walk : Aeneas.Std.WP.spec (ops.walk n seed tail) fun out => Reads (rel (RustPilot.bytes tail)) out es) :
+  Aeneas.Std.WP.spec (RustBinding.read ops n seed tail) fun out =>
+    Reads (Binding.retained rel (RustPilot.bytes tail)) out es
+Compact.Portable.Binding.same_input {K T S C : Type} (ops : RustBinding.Replay K T S C)
+  (st rows hints tail : Aeneas.Std.Slice Aeneas.Std.U8) (t : RustBinding.Tape T)
+  (h : RustPilot.bytes t.tail.deref = RustPilot.bytes tail) :
+  RustBinding.equations ops st rows hints t = Binding.decision ops st rows hints tail t.values
+Compact.Portable.Binding.laws {K T S C : Type} (ops : RustBinding.Replay K T S C) {rel : TapeRelation T}
+  (h : Binding.Contracts ops rel) : Laws (Binding.kernel ops) (Binding.retained rel)
+Compact.Portable.Binding.agreement {K T S C : Type} (ops : RustBinding.Replay K T S C) {rel : TapeRelation T}
+  (h : Binding.Contracts ops rel) (c : FlatContract.Config) (r : FlatContract.Request) :
+  run (Binding.kernel ops) c r = reference c r
+Compact.Portable.Binding.children {K T S C : Type} (ops : RustBinding.Replay K T S C) {rel : TapeRelation T}
+  (h : Binding.Contracts ops rel) (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.check_children (Binding.kernel ops) v f args s p t q) fun yes =>
+    yes = true ↔
+      Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
+        { first := RustPilot.bytes p, second := RustPilot.bytes q }
+def Compact.Portable.TwoPass.parse : RustDecode.Fields →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option TwoPass.Inputs) :=
+fun f rows hints =>
+  have s := TypedStatement.toStatement f;
+  match decodeRows s (RustPilot.bytes rows) with
+  | none => Aeneas.Std.Result.ok none
+  | some r => do
+    let n ← Aeneas.Std.lift (Aeneas.Std.UScalar.cast Aeneas.Std.UScalarTy.Usize f.seats)
+    let out ← RustPaths.read_vec n f.bitmap rows hints
+    match out with
+      | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+      | Aeneas.Std.core.result.Result.Ok paths =>
+        Aeneas.Std.Result.ok
+          (some { statement := s, rows := r, hints := RustPilot.bytes hints, paths := PathVector.view paths })
+def Compact.Portable.TwoPass.solve : TwoPass.Inputs →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Option (List FlatProtocol.Event) :=
+fun x tail => do
+  let es ← readEvents x.statement.encode (FlatSpec.rosterBytes x.rows) x.hints (RustPilot.bytes tail)
+  guard (PathLink.check x.paths x.statement x.rows x.hints es = true)
+  pure es
+def Compact.Portable.TwoPass.ops : RustRoster.Kernel Unit (List FlatProtocol.Event) →
+  RustBinding.Replay Unit (List FlatProtocol.Event) RustDecode.Fields TwoPass.Inputs :=
+fun first =>
+  { corecmpPartialEqInst := { eq := fun a b => Aeneas.Std.Result.ok (decide (a = b)) }, walk := first.read,
+    decode := RustDecode.statement, «instance» := TwoPass.parse,
+    solve := fun x tail => Aeneas.Std.Result.ok (TwoPass.solve x tail) }
+Compact.Portable.TwoPass.contracts (first : RustRoster.Kernel Unit (List FlatProtocol.Event))
+  (law : Laws first fun x => Eq) : Binding.Contracts (TwoPass.ops first) fun x => Eq
+Compact.Portable.TwoPass.kernel_laws (first : RustRoster.Kernel Unit (List FlatProtocol.Event))
+  (law : Laws first fun x => Eq) : Laws (TwoPass.kernel first) (Binding.retained fun x => Eq)
+Compact.Portable.TwoPass.agreement (first : RustRoster.Kernel Unit (List FlatProtocol.Event))
+  (law : Laws first fun x => Eq) (c : FlatContract.Config) (r : FlatContract.Request) :
+  run (TwoPass.kernel first) c r = reference c r
+Compact.Portable.TwoPass.kernel_refines (first : RustRoster.Kernel Unit (List FlatProtocol.Event))
+  (law : Laws first fun x => Eq) :
+  FlatContract.Refines FlatProtocol.candidate FlatContract.slice64 (run (TwoPass.kernel first))
+Compact.Portable.TwoPass.children (first : RustRoster.Kernel Unit (List FlatProtocol.Event))
+  (law : Laws first fun x => Eq) (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.check_children (TwoPass.kernel first) v f args s p t q) fun yes =>
+    yes = true ↔
+      Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
+        { first := RustPilot.bytes p, second := RustPilot.bytes q }
+'Compact.Portable.Binding.copied' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Binding.same_input' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Binding.laws' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.Binding.children' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TwoPass.contracts' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TwoPass.children' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated query table and outer loop with two full passes"
+def Compact.Portable.NativeSchedule.lookup : FlatProtocol.Shape →
+  Aeneas.Std.Result (Option (Aeneas.Std.Slice Aeneas.Std.Usize)) :=
+fun g =>
+  if h : fitsWord g.mu then RustWhirConfig.whir.whir_queries (machine g.mu h) 1#usize
+  else Aeneas.Std.Result.fail Aeneas.Std.Error.panic
+def Compact.Portable.NativeSchedule.route : FlatProtocol.Shape →
+  Aeneas.Std.Slice Aeneas.Std.Usize → PhysicalTape.Program Unit :=
+fun g counts => do
+  let root ← PhysicalTape.block g.mu
+  IntroRoute.guarded g
+  OuterRoute.phases PhaseAdapter.adapter () g counts root
+def Compact.Portable.NativeSchedule.replay : Aeneas.Std.Usize →
+  Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option (List FlatProtocol.Event)) :=
+fun n seed p => do
+  let raw ← RustGeometry.shape n
+  match Option.map ReaderGeometry.unpack raw with
+    | none => Aeneas.Std.Result.ok none
+    | some g => do
+      let counts ← NativeSchedule.lookup g
+      match counts with
+        | none => Aeneas.Std.Result.ok none
+        | some q => do
+          let start ← PhysicalKernel.startup g seed p
+          let out ← PhysicalTape.execute (NativeSchedule.route g q) start
+          Aeneas.Std.Result.ok (PhysicalKernel.finish out)
+def Compact.Portable.NativeSchedule.reader : RustRoster.Kernel Unit (List FlatProtocol.Event) :=
+{ read := NativeSchedule.replay, equations := leanKernel.equations }
+def Compact.Portable.NativeSchedule.kernel : RustRoster.Kernel Unit (RustBinding.Tape (List FlatProtocol.Event)) :=
+TwoPass.kernel NativeSchedule.reader
+Compact.Portable.NativeSchedule.lookup_exact (g : FlatProtocol.Shape) (range : 18 ≤ g.mu ∧ g.mu ≤ 30) :
+  ∃ counts,
+    NativeSchedule.lookup g = Aeneas.Std.Result.ok (some counts) ∧
+      ReaderWhirConfig.values counts = FlatProtocol.queries g.mu
+Compact.Portable.NativeSchedule.route_eq (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024)
+  (counts : Aeneas.Std.Slice Aeneas.Std.Usize)
+  (same : ReaderWhirConfig.values counts = FlatProtocol.queries (FlatProtocol.shape k).mu) :
+  NativeSchedule.route (FlatProtocol.shape k) counts = PhysicalRoute.route (FlatProtocol.shape k)
+Compact.Portable.NativeSchedule.replay_eq (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  NativeSchedule.replay n seed p = PhysicalKernel.replay (↑n) seed p
+Compact.Portable.NativeSchedule.replay_exact (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (NativeSchedule.replay n seed p) fun out =>
+    out = readFrom (↑n) (rootBytes seed) (RustPilot.bytes p)
+Compact.Portable.NativeSchedule.reader_eq : NativeSchedule.reader = PhysicalKernel.kernel
+Compact.Portable.NativeSchedule.reader_laws : Laws NativeSchedule.reader fun x => Eq
+Compact.Portable.NativeSchedule.kernel_laws : Laws NativeSchedule.kernel (Binding.retained fun x => Eq)
+Compact.Portable.NativeSchedule.kernel_agreement (c : FlatContract.Config) (r : FlatContract.Request) :
+  run NativeSchedule.kernel c r = reference c r
+Compact.Portable.NativeSchedule.kernel_refines :
+  FlatContract.Refines FlatProtocol.candidate FlatContract.slice64 (run NativeSchedule.kernel)
+Compact.Portable.NativeSchedule.children (v f : Aeneas.Std.Usize) (args s p t q : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.check_children NativeSchedule.kernel v f args s p t q) fun yes =>
+    yes = true ↔
+      Pair.Relation (config v f args) { first := RustPilot.bytes s, second := RustPilot.bytes t }
+        { first := RustPilot.bytes p, second := RustPilot.bytes q }
+'Compact.Portable.NativeSchedule.lookup_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeSchedule.replay_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeSchedule.kernel_agreement' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeSchedule.kernel_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeSchedule.children' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated v5 public statement decoder"
+structure RustDecode.Fields : Type
+number of parameters: 0
+fields:
+  RustDecode.Fields.namespace : Aeneas.Std.Array Aeneas.Std.U8 32#usize
+  RustDecode.Fields.tfc_hash : Aeneas.Std.Array Aeneas.Std.U8 32#usize
+  RustDecode.Fields.height : Aeneas.Std.U64
+  RustDecode.Fields.round : Aeneas.Std.U32
+  RustDecode.Fields.seats : Aeneas.Std.U16
+  RustDecode.Fields.bitmap : Aeneas.Std.Array Aeneas.Std.U32 32#usize
+  RustDecode.Fields.roster : Aeneas.Std.Array Aeneas.Std.U8 32#usize
+constructor:
+  RustDecode.Fields.mk («namespace» tfc_hash : Aeneas.Std.Array Aeneas.Std.U8 32#usize) (height : Aeneas.Std.U64)
+    (round : Aeneas.Std.U32) (seats : Aeneas.Std.U16) (bitmap : Aeneas.Std.Array Aeneas.Std.U32 32#usize)
+    (roster : Aeneas.Std.Array Aeneas.Std.U8 32#usize) : RustDecode.Fields
+def RustDecode.block : (N : Aeneas.Std.Usize) →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.Array Aeneas.Std.U8 N) :=
+fun N raw start =>
+  have out := Aeneas.Std.Array.repeat N 0#u8;
+  do
+  let (s, to_slice_mut_back) ← Aeneas.Std.lift out.to_slice_mut
+  let i ← start + N
+  let s1 ←
+    Aeneas.Std.core.slice.index.Slice.index (Aeneas.Std.core.slice.index.SliceIndexRangeUsizeSlice Aeneas.Std.U8) raw
+        { start := start, «end» := i }
+  let s2 ← Aeneas.Std.core.slice.Slice.copy_from_slice Aeneas.Std.core.marker.CopyU8 s s1
+  Aeneas.Std.Result.ok (to_slice_mut_back s2)
+@[irreducible] def RustDecode.bitmap_loop : Aeneas.Std.Slice Aeneas.Std.U8 →
+  Aeneas.Std.Array Aeneas.Std.U32 32#usize →
+    Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.Array Aeneas.Std.U32 32#usize) :=
+fun raw =>
+  Order.fix
+    (fun f words i =>
+      if i < 32#usize then do
+        let i1 ← 4#usize * i
+        let i2 ← 78#usize + i1
+        let a ← RustDecode.block 4#usize raw i2
+        let i3 ← Aeneas.Std.lift (Aeneas.Std.core.num.U32.from_le_bytes a)
+        let a1 ← words.update i i3
+        let i4 ← i + 1#usize
+        f a1 i4
+      else Aeneas.Std.Result.ok words)
+    ⋯
+def RustDecode.statement : Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option RustDecode.Fields) :=
+fun raw =>
+  have i := raw.len;
+  if (i != RustDecode.BYTES) = true then Aeneas.Std.Result.ok none
+  else do
+    let a ← RustDecode.block 32#usize raw 0#usize
+    let a1 ← RustDecode.block 32#usize raw 32#usize
+    let a2 ← RustDecode.block 8#usize raw 64#usize
+    let i1 ← Aeneas.Std.lift (Aeneas.Std.core.num.U64.from_le_bytes a2)
+    let a3 ← RustDecode.block 4#usize raw 72#usize
+    let i2 ← Aeneas.Std.lift (Aeneas.Std.core.num.U32.from_le_bytes a3)
+    let a4 ← RustDecode.block 2#usize raw 76#usize
+    let i3 ← Aeneas.Std.lift (Aeneas.Std.core.num.U16.from_le_bytes a4)
+    let a5 ← RustDecode.bitmap raw
+    let a6 ← RustDecode.block 32#usize raw 206#usize
+    Aeneas.Std.Result.ok
+        (some { «namespace» := a, tfc_hash := a1, height := i1, round := i2, seats := i3, bitmap := a5, roster := a6 })
+structure Compact.Portable.ReaderDecode.Matches (f : RustDecode.Fields) (s : FlatSpec.Statement) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.ReaderDecode.Matches.namespaceId : RustPilot.bytes f.namespace.to_slice = ↑s.vote.namespaceId
+  Compact.Portable.ReaderDecode.Matches.tfcHash : RustPilot.bytes f.tfc_hash.to_slice = ↑s.vote.tfcHash
+  Compact.Portable.ReaderDecode.Matches.height : ↑f.height = ↑s.vote.height
+  Compact.Portable.ReaderDecode.Matches.round : ↑f.round = ↑s.vote.round
+  Compact.Portable.ReaderDecode.Matches.seats : ↑f.seats = ↑s.seats
+  Compact.Portable.ReaderDecode.Matches.bitmap : ReaderDecode.bitmapBytes f.bitmap = ↑s.bitmap
+  Compact.Portable.ReaderDecode.Matches.rosterRoot : RustPilot.bytes f.roster.to_slice = ↑s.rosterRoot
+constructor:
+  Compact.Portable.ReaderDecode.Matches.mk {f : RustDecode.Fields} {s : FlatSpec.Statement}
+    (namespaceId : RustPilot.bytes f.namespace.to_slice = ↑s.vote.namespaceId)
+    (tfcHash : RustPilot.bytes f.tfc_hash.to_slice = ↑s.vote.tfcHash) (height : ↑f.height = ↑s.vote.height)
+    (round : ↑f.round = ↑s.vote.round) (seats : ↑f.seats = ↑s.seats)
+    (bitmap : ReaderDecode.bitmapBytes f.bitmap = ↑s.bitmap)
+    (rosterRoot : RustPilot.bytes f.roster.to_slice = ↑s.rosterRoot) : ReaderDecode.Matches f s
+def Compact.Portable.ReaderDecode.bitmapBytes : Aeneas.Std.Array Aeneas.Std.U32 32#usize → FlatSpec.Bytes :=
+fun bitmap => List.flatMap (fun w => FlatSpec.littleEndian 4 ↑w) ↑bitmap
+def Compact.Portable.ReaderDecode.encode : RustDecode.Fields → FlatSpec.Bytes :=
+fun f =>
+  RustPilot.bytes f.namespace.to_slice ++
+    (RustPilot.bytes f.tfc_hash.to_slice ++
+      (FlatSpec.littleEndian 8 ↑f.height ++
+        (FlatSpec.littleEndian 4 ↑f.round ++
+          (FlatSpec.littleEndian 2 ↑f.seats ++
+            (ReaderDecode.bitmapBytes f.bitmap ++ RustPilot.bytes f.roster.to_slice)))))
+Compact.Portable.ReaderDecode.from_le (xs : List Aeneas.Std.U8) :
+  (BitVec.fromLEBytes (List.map Aeneas.Std.U8.bv xs)).toNat =
+    RosterSpec.le (List.map (fun x => { toBitVec := x.bv }) xs)
+Compact.Portable.ReaderDecode.block (n : Aeneas.Std.Usize) (raw : Aeneas.Std.Slice Aeneas.Std.U8)
+  (start : Aeneas.Std.Usize) (fits : ↑start + ↑n ≤ (↑raw).length) :
+  Aeneas.Std.WP.spec (RustDecode.block n raw start) fun a =>
+    RustPilot.bytes a.to_slice = List.take (↑n) (List.drop (↑start) (RustPilot.bytes raw))
+Compact.Portable.ReaderDecode.bitmap (raw : Aeneas.Std.Slice Aeneas.Std.U8) (length : (↑raw).length = 238) :
+  Aeneas.Std.WP.spec (RustDecode.bitmap raw) fun out =>
+    ReaderDecode.bitmapBytes out = List.take 128 (List.drop 78 (RustPilot.bytes raw))
+Compact.Portable.ReaderDecode.bitmap_selected (f : RustDecode.Fields) (s : FlatSpec.Statement)
+  (h : ReaderDecode.Matches f s) (i : ℕ) (hi : i < 1024) : (↑(↑f.bitmap)[i / 32]).testBit (i % 32) = s.selected i
+Compact.Portable.ReaderDecode.Matches.encode_eq {f : RustDecode.Fields} {s : FlatSpec.Statement}
+  (h : ReaderDecode.Matches f s) : ReaderDecode.encode f = s.encode
+Compact.Portable.ReaderDecode.statement_encoded (raw : Aeneas.Std.Slice Aeneas.Std.U8) (s : FlatSpec.Statement)
+  (input : RustPilot.bytes raw = s.encode) :
+  Aeneas.Std.WP.spec (RustDecode.statement raw) fun out => ∃ f, out = some f ∧ ReaderDecode.Matches f s
+Compact.Portable.ReaderDecode.statement_exact (raw : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustDecode.statement raw) fun out =>
+    (out = none ↔ (RustPilot.bytes raw).length ≠ 238) ∧
+      ∀ (s : FlatSpec.Statement),
+        FlatSpec.decodeStatement (RustPilot.bytes raw) = some s ↔
+          ∃ f, out = some f ∧ ReaderDecode.Matches f s ∧ ReaderDecode.encode f = RustPilot.bytes raw
+Compact.Portable.ReaderDecode.rejected_iff (raw : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustDecode.statement raw) fun out =>
+    out = none ↔ FlatSpec.decodeStatement (RustPilot.bytes raw) = none
+Compact.Portable.ReaderDecode.every_statement (bs : FlatSpec.Bytes) (size : List.length bs = 238) :
+  ∃ raw,
+    RustPilot.bytes raw = bs ∧
+      Aeneas.Std.WP.spec (RustDecode.statement raw) fun out =>
+        ∃ f s,
+          out = some f ∧ FlatSpec.decodeStatement bs = some s ∧ ReaderDecode.Matches f s ∧ ReaderDecode.encode f = bs
+'Compact.Portable.ReaderDecode.from_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderDecode.bitmap_selected' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderDecode.statement_encoded' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderDecode.statement_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderDecode.rejected_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderDecode.every_statement' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Projection from decoded machine fields to a typed statement"
+def Compact.Portable.TypedStatement.toStatement : RustDecode.Fields → FlatSpec.Statement :=
+fun f =>
+  {
+    vote :=
+      { namespaceId := TypedStatement.octets32 f.namespace, tfcHash := TypedStatement.octets32 f.tfc_hash,
+        height := ⟨↑f.height, ⋯⟩, round := ⟨↑f.round, ⋯⟩ },
+    seats := ⟨↑f.seats, ⋯⟩, bitmap := ⟨ReaderDecode.bitmapBytes f.bitmap, ⋯⟩,
+    rosterRoot := TypedStatement.octets32 f.roster }
+def Compact.Portable.TypedStatement.decode : Aeneas.Std.Slice Aeneas.Std.U8 →
+  Aeneas.Std.Result (Option FlatSpec.Statement) :=
+fun raw => do
+  let out ← RustDecode.statement raw
+  Aeneas.Std.Result.ok (Option.map TypedStatement.toStatement out)
+Compact.Portable.TypedStatement.bitmap_size (ws : List Aeneas.Std.U32) :
+  (List.flatMap (fun w => FlatSpec.littleEndian 4 ↑w) ws).length = 4 * ws.length
+Compact.Portable.TypedStatement.fields (f : RustDecode.Fields) : ReaderDecode.Matches f (TypedStatement.toStatement f)
+Compact.Portable.TypedStatement.exact_fields {f : RustDecode.Fields} {s : FlatSpec.Statement} :
+  TypedStatement.toStatement f = s ↔ ReaderDecode.Matches f s
+Compact.Portable.TypedStatement.decode_eq (raw : Aeneas.Std.Slice Aeneas.Std.U8) :
+  TypedStatement.decode raw = Aeneas.Std.Result.ok (FlatSpec.decodeStatement (RustPilot.bytes raw))
+Compact.Portable.TypedStatement.bitmap_agrees (f : RustDecode.Fields) (i : ℕ) (hi : i < 1024) :
+  (↑(↑f.bitmap)[i / 32]).testBit (i % 32) = (TypedStatement.toStatement f).selected i
+'Compact.Portable.TypedStatement.exact_fields' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TypedStatement.decode_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TypedStatement.bitmap_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Translated v5 signer paths and independent signature-plan inputs"
+structure RustPaths.Sink.{u_1} (Self : Type u_1) : Type u_1
+number of parameters: 1
+fields:
+  RustPaths.Sink.push_path : Self →
+      Aeneas.Std.Array Aeneas.Std.U64 6#usize →
+        Aeneas.Std.Array Aeneas.Std.U64 4#usize →
+          Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize → Aeneas.Std.Result Self
+constructor:
+  RustPaths.Sink.mk.{u_1} {Self : Type u_1}
+    (push_path :
+      Self →
+        Aeneas.Std.Array Aeneas.Std.U64 6#usize →
+          Aeneas.Std.Array Aeneas.Std.U64 4#usize →
+            Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize → Aeneas.Std.Result Self) :
+    RustPaths.Sink Self
+def RustPaths.read.{u_1} : {S : Type u_1} →
+  RustPaths.Sink S →
+    S →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Array Aeneas.Std.U32 32#usize →
+          Aeneas.Std.Slice Aeneas.Std.U8 →
+            Aeneas.Std.Slice Aeneas.Std.U8 →
+              Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit RustPaths.Error × S) :=
+fun {S} SinkInst out seats bitmap rows hints =>
+  if seats = 0#usize then Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.Roster, out)
+  else
+    if seats > 1024#usize then Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.Roster, out)
+    else
+      have i := rows.len;
+      do
+      let i1 ← RustPaths.ROW * seats
+      if (i != i1) = true then Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.Roster, out)
+        else
+          have i2 := hints.len;
+          do
+          let i3 ← i2 % RustPaths.HINT
+          if (i3 != 0#usize) = true then
+              Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.PartialHint, out)
+            else do
+              let i4 ← RustPaths.count bitmap seats
+              let required ← RustPaths.HINT * i4
+              have i5 : Aeneas.Std.Usize := hints.len
+              if i5 < required then
+                  Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.MissingHint, out)
+                else
+                  if required = 0#usize then
+                    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.HintCount, out)
+                  else
+                    have i6 := hints.len;
+                    if (i6 != required) = true then
+                      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustPaths.Error.HintCount, out)
+                    else do
+                      let out1 ← RustPaths.read_loop SinkInst out seats bitmap rows hints 0#usize 0#usize
+                      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), out1)
+@[irreducible] def RustPaths.read_loop.{u_1} : {S : Type u_1} →
+  RustPaths.Sink S →
+    S →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Array Aeneas.Std.U32 32#usize →
+          Aeneas.Std.Slice Aeneas.Std.U8 →
+            Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Usize → Aeneas.Std.Usize → Aeneas.Std.Result S :=
+fun {S} SinkInst out seats bitmap rows hints => RustPaths.read_loop.mutual SinkInst seats bitmap rows hints out
+def Compact.Portable.PathCount.marked : PathCount.Bitmap → ℕ → ℕ → List ℕ :=
+fun b start stop => List.filter (PathCount.bit b) (List.range' start (stop - start))
+Compact.Portable.PathCount.selected (b : PathCount.Bitmap) (i : Aeneas.Std.Usize) :
+  Aeneas.Std.WP.spec (RustPaths.selected b i) fun x => x = PathCount.bit b ↑i
+Compact.Portable.PathCount.count (b : PathCount.Bitmap) (n : Aeneas.Std.Usize) (hn : ↑n ≤ 1024) :
+  Aeneas.Std.WP.spec (RustPaths.count b n) fun x => ↑x = (PathCount.marked b 0 ↑n).length
+Compact.Portable.PathCount.enumerate (f : RustDecode.Fields) (s : FlatSpec.Statement) (h : ReaderDecode.Matches f s)
+  (hs : ↑s.seats ≤ 1024) : PathCount.marked f.bitmap 0 ↑s.seats = List.map Fin.val (PathCount.seats s)
+Compact.Portable.PathCount.cardinality (s : FlatSpec.Statement) : (PathCount.seats s).length = s.signers.card
+Compact.Portable.PathWords.word (p : Aeneas.Std.Slice Aeneas.Std.U8) (o : Aeneas.Std.Usize) (h : ↑o + 8 ≤ (↑p).length) :
+  Aeneas.Std.WP.spec (RustPaths.word p o) fun w => ↑w = FlatProtocol.low 8 (List.drop (↑o) (RustPilot.bytes p))
+Compact.Portable.PathWords.key (p : Aeneas.Std.Slice Aeneas.Std.U8) (h : 48 ≤ (↑p).length) :
+  Aeneas.Std.WP.spec (RustPaths.key p) fun a => PathWords.limbs a = PathWords.keyWords (RustPilot.bytes p)
+Compact.Portable.PathWords.digest (p : Aeneas.Std.Slice Aeneas.Std.U8) (h : 32 ≤ (↑p).length) :
+  Aeneas.Std.WP.spec (RustPaths.digest p) fun a => PathWords.limbs a = PathWords.digestWords (RustPilot.bytes p)
+Compact.Portable.PathWords.messages (p : Aeneas.Std.Slice Aeneas.Std.U8) (h : 80 ≤ (↑p).length) :
+  Aeneas.Std.WP.spec (RustPaths.messages p) fun a =>
+    List.map PathWords.limbs ↑a = PathWords.messageWords (RustPilot.bytes p)
+structure Compact.Portable.PathReader.Path : Type
+number of parameters: 0
+fields:
+  Compact.Portable.PathReader.Path.key : List ℕ
+  Compact.Portable.PathReader.Path.digest : List ℕ
+  Compact.Portable.PathReader.Path.messages : List (List ℕ)
+constructor:
+  Compact.Portable.PathReader.Path.mk (key digest : List ℕ) (messages : List (List ℕ)) : PathReader.Path
+def Compact.Portable.PathReader.decode : FlatSpec.Bytes → FlatSpec.Bytes → PathReader.Path :=
+fun key hint =>
+  { key := PathWords.keyWords key, digest := PathWords.digestWords hint, messages := PathWords.messageWords hint }
+def Compact.Portable.PathReader.model : FlatSpec.Bytes → FlatSpec.Bytes → List ℕ → ℕ → List PathReader.Path :=
+fun rows hints indices start =>
+  List.map
+    (fun x =>
+      match x with
+      | (i, j) => PathReader.decode (List.drop (56 * i) rows) (List.drop (80 * j) hints))
+    (indices.zipIdx start)
+def Compact.Portable.PathReader.Appends : {S : Type} → RustPaths.Sink S → (S → List PathReader.Path) → Prop :=
+fun {S} sink view =>
+  ∀ (out : S) (key : Aeneas.Std.Array Aeneas.Std.U64 6#usize) (digest : Aeneas.Std.Array Aeneas.Std.U64 4#usize)
+    (messages : Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize),
+    Aeneas.Std.WP.spec (sink.push_path out key digest messages) fun out' =>
+      view out' =
+        view out ++
+          [{ key := PathWords.limbs key, digest := PathWords.limbs digest,
+              messages := List.map PathWords.limbs ↑messages }]
+def Compact.Portable.PathReader.adapter : RustPaths.Sink (List PathReader.Path) :=
+{
+  push_path := fun out key digest messages =>
+    Aeneas.Std.Result.ok
+      (out ++
+        [{ key := PathWords.limbs key, digest := PathWords.limbs digest,
+            messages := List.map PathWords.limbs ↑messages }]) }
+Compact.Portable.PathReader.appends : PathReader.Appends PathReader.adapter id
+Compact.Portable.PathReader.loop {S : Type} (sink : RustPaths.Sink S) (view : S → List PathReader.Path)
+  (push : PathReader.Appends sink view) (out : S) (n : Aeneas.Std.Usize) (b : PathCount.Bitmap)
+  (rows hints : Aeneas.Std.Slice Aeneas.Std.U8) (i k : Aeneas.Std.Usize) (hn : ↑n ≤ 1024) (hi : ↑i ≤ ↑n) (hk : ↑k ≤ ↑i)
+  (rsize : (↑rows).length = 56 * ↑n) (hsize : (↑hints).length = 80 * (↑k + (PathCount.marked b ↑i ↑n).length)) :
+  Aeneas.Std.WP.spec (RustPaths.read_loop sink out n b rows hints i k) fun result =>
+    view result =
+      view out ++ PathReader.model (RustPilot.bytes rows) (RustPilot.bytes hints) (PathCount.marked b ↑i ↑n) ↑k
+def Compact.Portable.PathReader.reject : ℕ → ℕ → ℕ → ℕ → Option RustPaths.Error :=
+fun n r h c =>
+  if n = 0 ∨ 1024 < n ∨ r ≠ 56 * n then some RustPaths.Error.Roster
+  else
+    if h % 80 ≠ 0 then some RustPaths.Error.PartialHint
+    else
+      if h < 80 * c then some RustPaths.Error.MissingHint
+      else if 80 * c = 0 ∨ h ≠ 80 * c then some RustPaths.Error.HintCount else none
+Compact.Portable.PathReader.accepts (n r h c : ℕ) :
+  PathReader.reject n r h c = none ↔ 1 ≤ n ∧ n ≤ 1024 ∧ r = 56 * n ∧ 0 < c ∧ h = 80 * c
+Compact.Portable.PathReader.dispatch {S : Type} (sink : RustPaths.Sink S) (out : S) (n : Aeneas.Std.Usize)
+  (b : PathCount.Bitmap) (rows hints : Aeneas.Std.Slice Aeneas.Std.U8)
+  (P : Aeneas.Std.core.result.Result Unit RustPaths.Error × S → Prop)
+  (bad :
+    ∀ (e : RustPaths.Error),
+      PathReader.reject (↑n) (↑rows).length (↑hints).length (PathCount.marked b 0 ↑n).length = some e →
+        P (Aeneas.Std.core.result.Result.Err e, out))
+  (good :
+    PathReader.reject (↑n) (↑rows).length (↑hints).length (PathCount.marked b 0 ↑n).length = none →
+      Aeneas.Std.WP.spec (RustPaths.read_loop sink out n b rows hints 0#usize 0#usize) fun y =>
+        P (Aeneas.Std.core.result.Result.Ok (), y)) :
+  Aeneas.Std.WP.spec (RustPaths.read sink out n b rows hints) P
+Compact.Portable.PathReader.failure {S : Type} (sink : RustPaths.Sink S) (out : S) (n : Aeneas.Std.Usize)
+  (b : PathCount.Bitmap) (rows hints : Aeneas.Std.Slice Aeneas.Std.U8) (e : RustPaths.Error)
+  (bad : PathReader.reject (↑n) (↑rows).length (↑hints).length (PathCount.marked b 0 ↑n).length = some e) :
+  Aeneas.Std.WP.spec (RustPaths.read sink out n b rows hints) fun result =>
+    result = (Aeneas.Std.core.result.Result.Err e, out)
+Compact.Portable.PathReader.success {S : Type} (sink : RustPaths.Sink S) (view : S → List PathReader.Path)
+  (push : PathReader.Appends sink view) (out : S) (n : Aeneas.Std.Usize) (b : PathCount.Bitmap)
+  (rows hints : Aeneas.Std.Slice Aeneas.Std.U8)
+  (good : PathReader.reject (↑n) (↑rows).length (↑hints).length (PathCount.marked b 0 ↑n).length = none) :
+  Aeneas.Std.WP.spec (RustPaths.read sink out n b rows hints) fun result =>
+    result.1 = Aeneas.Std.core.result.Result.Ok () ∧
+      view result.2 =
+        view out ++ PathReader.model (RustPilot.bytes rows) (RustPilot.bytes hints) (PathCount.marked b 0 ↑n) 0
+Compact.Portable.PathReader.read (out : List PathReader.Path) (n : Aeneas.Std.Usize) (b : PathCount.Bitmap)
+  (rows hints : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustPaths.read PathReader.adapter out n b rows hints) fun result =>
+    result =
+      match PathReader.reject (↑n) (↑rows).length (↑hints).length (PathCount.marked b 0 ↑n).length with
+      | some e => (Aeneas.Std.core.result.Result.Err e, out)
+      | none =>
+        (Aeneas.Std.core.result.Result.Ok (),
+          out ++ PathReader.model (RustPilot.bytes rows) (RustPilot.bytes hints) (PathCount.marked b 0 ↑n) 0)
+def Compact.Portable.PathReader.recover : PathReader.Path → FlatSpec.Bytes × FlatSpec.Bytes :=
+fun p =>
+  (List.flatMap (FlatSpec.littleEndian 8) p.key,
+    List.flatMap (FlatSpec.littleEndian 8) (p.digest ++ p.messages.flatten))
+Compact.Portable.PathReader.recover_decode (key hint : FlatSpec.Bytes) (hk : List.length key = 48)
+  (hh : List.length hint = 80) : PathReader.recover (PathReader.decode key hint) = (key, hint)
+def Compact.Portable.PathReader.inputs : Input → List (FlatSpec.Bytes × FlatSpec.Bytes) :=
+fun i =>
+  List.map
+    (fun x =>
+      match x with
+      | (j, k) => (↑(i.r j).key, List.take 80 (List.drop (80 * k) (RustPilot.bytes i.hints))))
+    (PathCount.seats i.s).zipIdx
+def Compact.Portable.PathReader.expected : Input → List PathReader.Path :=
+fun i =>
+  List.map
+    (fun x =>
+      match x with
+      | (pk, hint) => PathReader.decode pk hint)
+    (PathReader.inputs i)
+Compact.Portable.PathReader.member (s : FlatSpec.Statement) (r : FlatSpec.Roster s) (j : Fin ↑s.seats) :
+  PathWords.keyWords (List.drop (56 * ↑j) (FlatSpec.rosterBytes r)) = PathWords.keyWords ↑(r j).key
+Compact.Portable.PathReader.ordered (i : Input) :
+  PathReader.model (RustPilot.bytes i.rows) (RustPilot.bytes i.hints) (List.map Fin.val (PathCount.seats i.s)) 0 =
+    PathReader.expected i
+Compact.Portable.PathReader.admitted {S : Type} (sink : RustPaths.Sink S) (view : S → List PathReader.Path)
+  (push : PathReader.Appends sink view) (out : S) (i : Input) (f : RustDecode.Fields)
+  (matchFields : ReaderDecode.Matches f i.s) (n : Aeneas.Std.Usize) (hn : ↑n = ↑f.seats) :
+  Aeneas.Std.WP.spec (RustPaths.read sink out n f.bitmap i.rows i.hints) fun result =>
+    result.1 = Aeneas.Std.core.result.Result.Ok () ∧ view result.2 = view out ++ PathReader.expected i
+def Compact.Portable.PathReader.readContext : Aeneas.Std.Slice Aeneas.Std.U8 →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option (List PathReader.Path)) :=
+fun st rows hints => do
+  let parsed ← RustDecode.statement st
+  match parsed with
+    | none => Aeneas.Std.Result.ok none
+    | some f => do
+      let n ← Aeneas.Std.lift (Aeneas.Std.UScalar.cast Aeneas.Std.UScalarTy.Usize f.seats)
+      let (status, paths) ← RustPaths.read PathReader.adapter [] n f.bitmap rows hints
+      match status with
+        | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+        | Aeneas.Std.core.result.Result.Ok PUnit.unit => Aeneas.Std.Result.ok (some paths)
+Compact.Portable.PathReader.readContext_eq (i : Input) :
+  Aeneas.Std.WP.spec (PathReader.readContext i.st i.rows i.hints) fun result => result = some (PathReader.expected i)
+def Compact.Portable.PathReader.plan : FlatSpec.Bytes → FlatSpec.Bytes × FlatSpec.Bytes → FlatProtocol.Algebra.Plan :=
+fun identity args => (StateT.run (FlatProtocol.Algebra.signature identity args.1 args.2) { }).2
+Compact.Portable.PathReader.plans (i : Input) :
+  Aeneas.Std.WP.spec (PathReader.readContext i.st i.rows i.hints) fun result =>
+    ∃ paths,
+      result = some paths ∧
+        paths.length = i.s.signers.card ∧
+          List.map PathReader.recover paths = PathReader.inputs i ∧
+            List.map (PathReader.plan ↑i.s.vote.identity ∘ PathReader.recover) paths =
+              List.map
+                (fun x =>
+                  match x with
+                  | (j, k) =>
+                    (StateT.run
+                        (FlatProtocol.Algebra.signature (↑i.s.vote.identity) (↑(i.r j).key)
+                          (List.take 80 (List.drop (80 * k) (RustPilot.bytes i.hints))))
+                        { }).2)
+                (PathCount.seats i.s).zipIdx
+'Compact.Portable.PathReader.failure' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathReader.read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathReader.admitted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathReader.plans' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Concrete Vec<Path> sink, exact typed order, capacity and parser composition"
+structure RustPaths.Path : Type
+number of parameters: 0
+fields:
+  RustPaths.Path.pk : Aeneas.Std.Array Aeneas.Std.U64 6#usize
+  RustPaths.Path.digest : Aeneas.Std.Array Aeneas.Std.U64 4#usize
+  RustPaths.Path.messages : Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize
+constructor:
+  RustPaths.Path.mk (pk : Aeneas.Std.Array Aeneas.Std.U64 6#usize) (digest : Aeneas.Std.Array Aeneas.Std.U64 4#usize)
+    (messages : Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize) : RustPaths.Path
+def RustPaths.alloc.vec.VecPath.Insts.Rust_pathsSink.push_path : Aeneas.Std.alloc.vec.Vec RustPaths.Path →
+  Aeneas.Std.Array Aeneas.Std.U64 6#usize →
+    Aeneas.Std.Array Aeneas.Std.U64 4#usize →
+      Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize →
+        Aeneas.Std.Result (Aeneas.Std.alloc.vec.Vec RustPaths.Path) :=
+fun self pk digest1 messages1 => self.push { pk := pk, digest := digest1, messages := messages1 }
+def RustPaths.read_vec : Aeneas.Std.Usize →
+  Aeneas.Std.Array Aeneas.Std.U32 32#usize →
+    Aeneas.Std.Slice Aeneas.Std.U8 →
+      Aeneas.Std.Slice Aeneas.Std.U8 →
+        Aeneas.Std.Result (Aeneas.Std.core.result.Result (Aeneas.Std.alloc.vec.Vec RustPaths.Path) RustPaths.Error) :=
+fun seats bitmap rows hints => do
+  let (r, paths) ←
+    RustPaths.read RustPaths.alloc.vec.VecPath.Insts.Rust_pathsSink (Aeneas.Std.alloc.vec.Vec.new RustPaths.Path) seats
+        bitmap rows hints
+  match r with
+    | Aeneas.Std.core.result.Result.Ok a => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok paths)
+    | Aeneas.Std.core.result.Result.Err e => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e)
+def Compact.Portable.PathReader.AppendsBelow : {S : Type} → RustPaths.Sink S → (S → List PathReader.Path) → ℕ → Prop :=
+fun {S} sink view bound =>
+  ∀ (out : S) (key : Aeneas.Std.Array Aeneas.Std.U64 6#usize) (digest : Aeneas.Std.Array Aeneas.Std.U64 4#usize)
+    (messages : Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize),
+    (view out).length < bound →
+      Aeneas.Std.WP.spec (sink.push_path out key digest messages) fun out' =>
+        view out' =
+          view out ++
+            [{ key := PathWords.limbs key, digest := PathWords.limbs digest,
+                messages := List.map PathWords.limbs ↑messages }]
+Compact.Portable.PathReader.loop_bounded {S : Type} (sink : RustPaths.Sink S) (view : S → List PathReader.Path)
+  (bound : ℕ) (push : PathReader.AppendsBelow sink view bound) (out : S) (n : Aeneas.Std.Usize) (b : PathCount.Bitmap)
+  (rows hints : Aeneas.Std.Slice Aeneas.Std.U8) (i k : Aeneas.Std.Usize) (hn : ↑n ≤ 1024) (hi : ↑i ≤ ↑n) (hk : ↑k ≤ ↑i)
+  (rsize : (↑rows).length = 56 * ↑n) (room : (view out).length + (PathCount.marked b ↑i ↑n).length ≤ bound)
+  (hsize : (↑hints).length = 80 * (↑k + (PathCount.marked b ↑i ↑n).length)) :
+  Aeneas.Std.WP.spec (RustPaths.read_loop sink out n b rows hints i k) fun result =>
+    view result =
+      view out ++ PathReader.model (RustPilot.bytes rows) (RustPilot.bytes hints) (PathCount.marked b ↑i ↑n) ↑k
+def Compact.Portable.PathVector.project : RustPaths.Path → PathReader.Path :=
+fun p =>
+  { key := PathWords.limbs p.pk, digest := PathWords.limbs p.digest, messages := List.map PathWords.limbs ↑p.messages }
+def Compact.Portable.PathVector.view : PathVector.Paths → List PathReader.Path :=
+fun v => List.map PathVector.project ↑v
+Compact.Portable.PathVector.project_injective : Function.Injective PathVector.project
+Compact.Portable.PathVector.view_injective : Function.Injective PathVector.view
+Compact.Portable.PathVector.push (v : PathVector.Paths) (key : Aeneas.Std.Array Aeneas.Std.U64 6#usize)
+  (digest : Aeneas.Std.Array Aeneas.Std.U64 4#usize)
+  (messages : Aeneas.Std.Array (Aeneas.Std.Array Aeneas.Std.U64 2#usize) 3#usize) (room : (↑v).length < 1024) :
+  Aeneas.Std.WP.spec (PathVector.sink.push_path v key digest messages) fun w =>
+    ↑w = ↑v ++ [{ pk := key, digest := digest, messages := messages }]
+Compact.Portable.PathVector.appends : PathReader.AppendsBelow PathVector.sink PathVector.view 1024
+Compact.Portable.PathVector.read (n : Aeneas.Std.Usize) (b : PathCount.Bitmap)
+  (rows hints : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustPaths.read_vec n b rows hints) fun result =>
+    match PathReader.reject (↑n) (↑rows).length (↑hints).length (PathCount.marked b 0 ↑n).length with
+    | some e => result = Aeneas.Std.core.result.Result.Err e
+    | none =>
+      ∃ v,
+        result = Aeneas.Std.core.result.Result.Ok v ∧
+          (↑v).length ≤ 1024 ∧
+            PathVector.view v =
+              PathReader.model (RustPilot.bytes rows) (RustPilot.bytes hints) (PathCount.marked b 0 ↑n) 0
+Compact.Portable.PathVector.agreement (n : Aeneas.Std.Usize) (b : PathCount.Bitmap)
+  (rows hints : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustPaths.read_vec n b rows hints) fun r =>
+    Aeneas.Std.WP.spec (RustPaths.read PathReader.adapter [] n b rows hints) fun a =>
+      match r with
+      | Aeneas.Std.core.result.Result.Err e => a = (Aeneas.Std.core.result.Result.Err e, [])
+      | Aeneas.Std.core.result.Result.Ok v => a = (Aeneas.Std.core.result.Result.Ok (), PathVector.view v)
+Compact.Portable.PathVector.admitted (i : Input) (f : RustDecode.Fields) (matchFields : ReaderDecode.Matches f i.s)
+  (n : Aeneas.Std.Usize) (hn : ↑n = ↑f.seats) :
+  Aeneas.Std.WP.spec (RustPaths.read_vec n f.bitmap i.rows i.hints) fun result =>
+    ∃ v,
+      result = Aeneas.Std.core.result.Result.Ok v ∧
+        (↑v).length = i.s.signers.card ∧
+          PathVector.view v = PathReader.expected i ∧
+            List.map PathReader.recover (PathVector.view v) = PathReader.inputs i
+def Compact.Portable.PathVector.readContext : Aeneas.Std.Slice Aeneas.Std.U8 →
+  Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option (List PathReader.Path)) :=
+fun st rows hints => do
+  let parsed ← RustDecode.statement st
+  match parsed with
+    | none => Aeneas.Std.Result.ok none
+    | some f => do
+      let n ← Aeneas.Std.lift (Aeneas.Std.UScalar.cast Aeneas.Std.UScalarTy.Usize f.seats)
+      let result ← RustPaths.read_vec n f.bitmap rows hints
+      match result with
+        | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+        | Aeneas.Std.core.result.Result.Ok v => Aeneas.Std.Result.ok (some (PathVector.view v))
+Compact.Portable.PathVector.same (st rows hints : Aeneas.Std.Slice Aeneas.Std.U8) :
+  PathVector.readContext st rows hints = PathReader.readContext st rows hints
+Compact.Portable.PathVector.readContext_eq (i : Input) :
+  Aeneas.Std.WP.spec (PathVector.readContext i.st i.rows i.hints) fun result => result = some (PathReader.expected i)
+Compact.Portable.PathVector.plans (i : Input) :
+  Aeneas.Std.WP.spec (PathVector.readContext i.st i.rows i.hints) fun result =>
+    ∃ paths,
+      result = some paths ∧
+        paths.length = i.s.signers.card ∧
+          List.map PathReader.recover paths = PathReader.inputs i ∧
+            List.map (PathReader.plan ↑i.s.vote.identity ∘ PathReader.recover) paths =
+              List.map
+                (fun x =>
+                  match x with
+                  | (j, k) =>
+                    (StateT.run
+                        (FlatProtocol.Algebra.signature (↑i.s.vote.identity) (↑(i.r j).key)
+                          (List.take 80 (List.drop (80 * k) (RustPilot.bytes i.hints))))
+                        { }).2)
+                (PathCount.seats i.s).zipIdx
+'Compact.Portable.PathVector.read' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathVector.same' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathVector.plans' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Use decoded keys and hints to evaluate the signature link equations"
+def Compact.Portable.PathLink.fromPairs : FlatSpec.Bytes →
+  List (FlatSpec.Bytes × FlatSpec.Bytes) →
+    FlatProtocol.Algebra.Point →
+      FlatProtocol.Algebra.Point →
+        FlatProtocol.Algebra.Point → Option (FlatProtocol.Scalar × Vector FlatProtocol.Scalar 18) :=
+fun identity pairs selector col p =>
+  have rand := FlatProtocol.Algebra.eqTable selector;
+  have e := FlatProtocol.Algebra.eqTable p;
+  have weights := Vector.replicate 18 0;
+  have constant := 0;
+  do
+  let __s ←
+    forIn pairs.zipIdx (weights, constant) fun x __s =>
+        have weights := __s.1;
+        have constant := __s.2;
+        match x with
+        | (args, k) =>
+          have pl := (StateT.run (FlatProtocol.Algebra.signature identity args.1 args.2) { }).2;
+          do
+          guard ((pl.count == 561) = true)
+          have seen : Array ℕ := Array.replicate 561 0
+          let __s ←
+            forIn pl.rules (weights, constant, seen) fun a __s =>
+                have weights := __s.1;
+                have __s := __s.2;
+                have constant := __s.1;
+                have seen := __s.2;
+                do
+                let bitsSeen ← seen[a.call]?
+                guard ((!bitsSeen.testBit a.col) = true)
+                have seen : Array ℕ := seen.setIfInBounds a.call (bitsSeen + 2 ^ a.col)
+                let j ← FlatProtocol.Algebra.colIx a.col
+                have row : ℕ := 561 * k + a.call
+                let __do_lift ← rand[row]?
+                let __do_lift_1 ← col[a.col]?
+                have w : FlatProtocol.Scalar := FlatProtocol.Algebra.mul __do_lift __do_lift_1
+                let __do_lift ← e[row]?
+                have weights : Vector ℕ 18 :=
+                  weights.set (↑j) (weights.get j ^^^ FlatProtocol.Algebra.mul w __do_lift) ⋯
+                match a.src with
+                  | FlatProtocol.Algebra.Source.literal x =>
+                    have constant := constant ^^^ FlatProtocol.Algebra.mul w x;
+                    pure (ForInStep.yield (weights, constant, seen))
+                  | FlatProtocol.Algebra.Source.output prev limb => do
+                    let out ← FlatProtocol.Algebra.colIx (14 + limb)
+                    let __do_lift ← e[561 * k + prev]?
+                    have weights : Vector ℕ 18 :=
+                      weights.set (↑out) (weights.get out ^^^ FlatProtocol.Algebra.mul w __do_lift) ⋯
+                    pure (ForInStep.yield (weights, constant, seen))
+          have weights : Vector ℕ 18 := __s.1
+          have __s : FlatProtocol.Scalar × Array ℕ := __s.2
+          have constant : FlatProtocol.Scalar := __s.1
+          pure (ForInStep.yield (weights, constant))
+  have weights : Vector ℕ 18 := __s.1
+  have constant : FlatProtocol.Scalar := __s.2
+  pure (constant, weights)
+Compact.Portable.PathLink.ranked {A B : Type} (f : A × ℕ → B) (xs : List A) (k : ℕ) :
+  (List.map f (xs.zipIdx k)).zipIdx k = List.map (fun x => (f x, x.2)) (xs.zipIdx k)
+Compact.Portable.PathLink.fromPairs_eq (i : Input) (selector col p : FlatProtocol.Algebra.Point) :
+  PathLink.fromPairs (↑i.s.vote.identity) (PathReader.inputs i) selector col p =
+    FlatProtocol.Algebra.linkMap i.s i.r (RustPilot.bytes i.hints) selector col p
+def Compact.Portable.PathLink.tables : List PathReader.Path → FlatProtocol.Algebra.Tables :=
+fun paths =>
+  { gates := FlatProtocol.Algebra.gateMap,
+    links := fun s x x_1 => PathLink.fromPairs (↑s.vote.identity) (List.map PathReader.recover paths) }
+Compact.Portable.PathLink.links (i : Input) :
+  (PathLink.tables (PathReader.expected i)).links i.s i.r (RustPilot.bytes i.hints) =
+    FlatProtocol.Algebra.linkMap i.s i.r (RustPilot.bytes i.hints)
+Compact.Portable.PathLink.link_eq (i : Input) (g : FlatProtocol.Shape) :
+  FlatProtocol.Algebra.link (PathLink.tables (PathReader.expected i)) g i.s i.r (RustPilot.bytes i.hints) =
+    FlatProtocol.Algebra.link FlatProtocol.Algebra.tables g i.s i.r (RustPilot.bytes i.hints)
+def Compact.Portable.PathLink.check : List PathReader.Path →
+  (s : FlatSpec.Statement) → FlatSpec.Roster s → FlatSpec.Bytes → List FlatProtocol.Event → Bool :=
+fun paths s r hs es =>
+  exhausted
+    (StateT.run (FlatProtocol.Algebra.equations (PathLink.tables paths) (FlatProtocol.shape s.signers.card) s r hs) es)
+Compact.Portable.PathLink.check_eq (i : Input) (es : List FlatProtocol.Event) :
+  PathLink.check (PathReader.expected i) i.s i.r (RustPilot.bytes i.hints) es =
+    equations i.s i.r (RustPilot.bytes i.hints) es
+def Compact.Portable.TwoPass.input : Input → TwoPass.Inputs :=
+fun i => { statement := i.s, rows := i.r, hints := RustPilot.bytes i.hints, paths := PathReader.expected i }
+Compact.Portable.TwoPass.parse_eq (i : Input) (f : RustDecode.Fields) (hf : ReaderDecode.Matches f i.s) :
+  TwoPass.parse f i.rows i.hints = Aeneas.Std.Result.ok (some (TwoPass.input i))
+'Compact.Portable.PathLink.fromPairs_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathLink.link_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.PathLink.check_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TwoPass.parse_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+@[reducible] def RustNonce.proof_hash.Transcript : Type :=
+TapeBuffer.Buffer
+structure RustNonce.core.ops.function.FnOnce (F Arg T : Type) [RustNonce.ClosureResult F] : Type
+number of parameters: 4
+fields:
+  RustNonce.core.ops.function.FnOnce.call_once : F → Arg → Aeneas.Std.Result (RustNonce.ClosureResult.out F T)
+constructor:
+  RustNonce.core.ops.function.FnOnce.mk {F Arg T : Type} [RustNonce.ClosureResult F]
+    (call_once : F → Arg → Aeneas.Std.Result (RustNonce.ClosureResult.out F T)) :
+    RustNonce.core.ops.function.FnOnce F Arg T
+class RustNonce.ClosureResult (F : Type) : Type 1
+number of parameters: 1
+fields:
+  RustNonce.ClosureResult.out : Type → Type
+constructor:
+  RustNonce.ClosureResult.mk {F : Type} (out : Type → Type) : RustNonce.ClosureResult F
+def RustNonce.core.option.Option.unwrap_or_else : {T : Type} →
+  RustNonce.core.ops.function.FnOnce RustNonce.proof_hash.Transcript Unit T →
+    Option T → RustNonce.proof_hash.Transcript → Aeneas.Std.Result (T × RustNonce.proof_hash.Transcript) :=
+fun {T} f o s =>
+  match o with
+  | some x => Aeneas.Std.Result.ok (x, s)
+  | none => f.call_once s ()
+def RustNonce.core.option.Option.map_or : {T U : Type} →
+  RustNonce.core.ops.function.FnOnce Unit T U → Option T → U → Unit → Aeneas.Std.Result U :=
+fun {T U} f o fallback c =>
+  match o with
+  | some x => f.call_once c x
+  | none => Aeneas.Std.Result.ok fallback
+def RustNonce.core.num.U64.checked_shl : Aeneas.Std.U64 → Aeneas.Std.U32 → Aeneas.Std.Result (Option Aeneas.Std.U64) :=
+fun x n => Aeneas.Std.Result.ok (if ↑n < 64 then some (Aeneas.Std.UScalar.ofNatCore (↑x <<< ↑n % 2 ^ 64) ⋯) else none)
+def RustNonce.compact.tape_scalar : Aeneas.Std.Slice Aeneas.Std.U8 →
+  Aeneas.Std.Result (Option (Aeneas.Std.U64 × Aeneas.Std.U64 × Aeneas.Std.U64) × Aeneas.Std.Slice Aeneas.Std.U8) :=
+RustRoster.tape_scalar
+def RustNonce.proof_hash.Transcript.absorb : RustNonce.proof_hash.Transcript →
+  Aeneas.Std.Array Aeneas.Std.U64 3#usize → Aeneas.Std.U64 → Aeneas.Std.Result RustNonce.proof_hash.Transcript :=
+fun t limbs tag => do
+  Aeneas.Std.massert ((tag != 0#u64) = true)
+  let a ← limbs.index_usize 0#usize
+  let b ← limbs.index_usize 1#usize
+  let c ← limbs.index_usize 2#usize
+  RustRoster.tape_absorb TapeBuffer.portable t (TapeBufferReader.encode (a, b, c) ↑tag)
+def RustNonce.proof_hash.Transcript.squeeze : RustNonce.proof_hash.Transcript →
+  Aeneas.Std.Result (Aeneas.Std.Array Aeneas.Std.U64 4#usize × RustNonce.proof_hash.Transcript) :=
+fun t => do
+  let (out, t') ← RustRoster.tape_squeeze TapeBuffer.portable t
+  let p : FlatSpec.Bytes := rootBytes out
+  Aeneas.Std.Result.ok
+      (Aeneas.Std.Array.make 4#usize
+          [RustNonce.word p, RustNonce.word (List.drop 8 p), RustNonce.word (List.drop 16 p),
+            RustNonce.word (List.drop 24 p)]
+          ⋯,
+        t')
+def RustNonce.transcript.Sponge.sample : RustNonce.transcript.Sponge →
+  Aeneas.Std.Result (RustNonce.field.E × RustNonce.transcript.Sponge) :=
+fun self =>
+  let (o, o1) := Aeneas.Std.core.option.Option.take self.ground
+  do
+  let (e, c) ←
+    RustNonce.core.option.Option.unwrap_or_else
+        RustNonce.transcript.Sponge.sample.closure.Insts.CoreOpsFunctionFnOnceTupleE o self.state
+  Aeneas.Std.Result.ok (e, { state := c, ground := o1 })
+def RustNonce.transcript.Sponge.absorb_nonce : RustNonce.transcript.Sponge →
+  RustNonce.field.E → Aeneas.Std.Result (Aeneas.Std.U64 × RustNonce.transcript.Sponge) :=
+fun self nonce =>
+  have b := Aeneas.Std.core.option.Option.is_none self.ground;
+  do
+  Aeneas.Std.massert (b = true)
+  let t ←
+    self.state.absorb (Aeneas.Std.Array.make 3#usize [nonce.c0, nonce.c1, nonce.c2] ⋯) RustNonce.transcript.DS_POW_NONCE
+  let (a, t1) ← t.squeeze
+  let a1 ← a.index_usize 0#usize
+  let b1 ← a.index_usize 1#usize
+  let c ← a.index_usize 2#usize
+  let d ← a.index_usize 3#usize
+  let i ← Aeneas.Std.lift (a1 ^^^ d)
+  let i1 ← Aeneas.Std.lift (b1 ^^^ d)
+  let e ← RustNonce.field.E.new i i1 c
+  Aeneas.Std.Result.ok (d, { state := t1, ground := some e })
+def RustNonce.transcript.Transcript.next : RustNonce.transcript.Transcript →
+  Aeneas.Std.Result
+    (Aeneas.Std.core.result.Result RustNonce.field.E RustNonce.TranscriptVerifierError ×
+      RustNonce.transcript.Transcript) :=
+fun self => do
+  let (words, rest) ← RustNonce.compact.tape_scalar self.proof
+  let r ← Aeneas.Std.core.option.Option.ok_or words RustNonce.TranscriptVerifierError.ProofExhausted
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val =>
+      let (a, b, c) := val
+      do
+      let value ← RustNonce.field.E.new a b c
+      let v ← self.read.scalars.push value
+      Aeneas.Std.Result.ok
+          (Aeneas.Std.core.result.Result.Ok value,
+            { proof := rest, sponge := self.sponge, path_bytes := self.path_bytes,
+              read :=
+                have __src := self.read;
+                { scalars := v, openings := __src.openings },
+              checked := self.checked })
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+      let r1 ←
+        Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RustNonce.field.E
+            (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+      Aeneas.Std.Result.ok
+          (r1,
+            { proof := rest, sponge := self.sponge, path_bytes := self.path_bytes, read := self.read,
+              checked := self.checked })
+def RustNonce.transcript.Transcript.next_scalar : RustNonce.transcript.Transcript →
+  Aeneas.Std.Result
+    (Aeneas.Std.core.result.Result RustNonce.field.E RustNonce.TranscriptVerifierError ×
+      RustNonce.transcript.Transcript) :=
+fun self => do
+  let (r, self1) ← self.next
+  let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val => do
+      let s ← self1.sponge.observe val
+      Aeneas.Std.Result.ok
+          (Aeneas.Std.core.result.Result.Ok val,
+            { proof := self1.proof, sponge := s, path_bytes := self1.path_bytes, read := self1.read,
+              checked := self1.checked })
+    | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+      let r1 ←
+        Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual RustNonce.field.E
+            (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+      Aeneas.Std.Result.ok (r1, self1)
+def RustNonce.transcript.Transcript.grind_check : RustNonce.transcript.Transcript →
+  Aeneas.Std.U32 →
+    Aeneas.Std.Result
+      (Aeneas.Std.core.result.Result Unit RustNonce.TranscriptVerifierError × RustNonce.transcript.Transcript) :=
+fun self bits =>
+  if bits = 0#u32 then Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), self)
+  else do
+    let (r, self1) ← self.next
+    let cf ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+      | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue val => do
+        let b ← if val.c1 = 0#u64 then Aeneas.Std.Result.ok (decide (val.c2 = 0#u64)) else Aeneas.Std.Result.ok false
+        let r1 ← RustNonce.require b RustNonce.TranscriptVerifierError.GrindingNonce
+        let cf1 ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r1
+        match cf1 with
+          | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue a => do
+            let (pow, s) ← self1.sponge.absorb_nonce val
+            if self1.checked = true then do
+                let o ← RustNonce.core.num.U64.checked_shl 1#u64 bits
+                let mask ←
+                  RustNonce.core.option.Option.map_or
+                      RustNonce.transcript.Transcript.grind_check.closure.Insts.CoreOpsFunctionFnOnceTupleU64U64 o
+                      Aeneas.Std.core.num.U64.MAX ()
+                let i ← Aeneas.Std.lift (pow &&& mask)
+                let r2 ← RustNonce.require (decide (i = 0#u64)) RustNonce.TranscriptVerifierError.GrindingNonce
+                let cf2 ← Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch r2
+                match cf2 with
+                  | Aeneas.Std.core.ops.control_flow.ControlFlow.Continue a =>
+                    Aeneas.Std.Result.ok
+                      (Aeneas.Std.core.result.Result.Ok (),
+                        { proof := self1.proof, sponge := s, path_bytes := self1.path_bytes, read := self1.read,
+                          checked := self1.checked })
+                  | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+                    let r3 ←
+                      Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit
+                          (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+                    Aeneas.Std.Result.ok
+                        (r3,
+                          { proof := self1.proof, sponge := s, path_bytes := self1.path_bytes, read := self1.read,
+                            checked := self1.checked })
+              else
+                Aeneas.Std.Result.ok
+                  (Aeneas.Std.core.result.Result.Ok (),
+                    { proof := self1.proof, sponge := s, path_bytes := self1.path_bytes, read := self1.read,
+                      checked := self1.checked })
+          | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+            let r2 ←
+              Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit
+                  (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+            Aeneas.Std.Result.ok (r2, self1)
+      | Aeneas.Std.core.ops.control_flow.ControlFlow.Break residual => do
+        let r1 ←
+          Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual Unit
+              (Aeneas.Std.core.convert.FromSame RustNonce.TranscriptVerifierError) residual
+        Aeneas.Std.Result.ok (r1, self1)
+def Compact.Portable.ReaderNonce.decision : Bool → Aeneas.Std.U64 → Aeneas.Std.U32 → ReaderNonce.Answer :=
+fun checked pow bits =>
+  if checked = true then
+    if ↑pow % 2 ^ min (↑bits) 64 = 0 then Aeneas.Std.core.result.Result.Ok ()
+    else Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.GrindingNonce
+  else Aeneas.Std.core.result.Result.Ok ()
+def Compact.Portable.ReaderNonce.GrindExit : ReaderNonce.T →
+  Aeneas.Std.U32 → ReaderNonce.Answer × ReaderNonce.T → Prop :=
+fun t bits out =>
+  have p := RustPilot.bytes t.proof;
+  if bits = 0#u32 then out = (Aeneas.Std.core.result.Result.Ok (), t)
+  else
+    (∃ rest,
+        RustRoster.tape_scalar t.proof = Aeneas.Std.Result.ok (none, rest) ∧
+          p.length < 24 ∧
+            RustPilot.bytes rest = List.drop (TapeScalar.shortUsed p.length) p ∧
+              out =
+                (Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.ProofExhausted,
+                  { proof := rest, sponge := t.sponge, path_bytes := t.path_bytes, read := t.read,
+                    checked := t.checked })) ∨
+      ∃ x rest v,
+        RustRoster.tape_scalar t.proof = Aeneas.Std.Result.ok (some x, rest) ∧
+          24 ≤ p.length ∧
+            TapeDigest.triple x = TapeScalar.limbs p ∧
+              RustPilot.bytes rest = List.drop 24 p ∧
+                ↑v = ↑t.read.scalars ++ [ReaderNonce.fieldOf x] ∧
+                  have u := ReaderNonce.record t rest v;
+                  if ↑x.2.1 = 0 ∧ ↑x.2.2 = 0 then
+                    ∃ a b r,
+                      RustRoster.tape_absorb TapeBuffer.portable t.sponge.state (TapeBufferReader.encode x 4) =
+                          Aeneas.Std.Result.ok a ∧
+                        RustRoster.tape_squeeze TapeBuffer.portable a = Aeneas.Std.Result.ok (r, b) ∧
+                          have raw := rootBytes r;
+                          out =
+                              (ReaderNonce.decision t.checked (RustNonce.word (List.drop 24 raw)) bits,
+                                ReaderNonce.withSponge u b (some (ReaderNonce.mixed raw))) ∧
+                            RustNonce.transcript.Transcript.sample out.2 =
+                              Aeneas.Std.Result.ok (ReaderNonce.mixed raw, ReaderNonce.withSponge u b none)
+                  else out = (Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.GrindingNonce, u)
+structure Compact.Portable.ReaderNonce.Window (t : ReaderNonce.T) (c : FlatProtocol.Cursor) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.ReaderNonce.Window.unread : RustPilot.bytes t.proof = c.front ++ List.reverse c.back
+  Compact.Portable.ReaderNonce.Window.ready : TapeBuffer.Represents t.sponge.state c.sponge
+  Compact.Portable.ReaderNonce.Window.cached : Option.map ReaderNonce.scalar t.sponge.ground = c.ground
+constructor:
+  Compact.Portable.ReaderNonce.Window.mk {t : ReaderNonce.T} {c : FlatProtocol.Cursor}
+    (unread : RustPilot.bytes t.proof = c.front ++ List.reverse c.back)
+    (ready : TapeBuffer.Represents t.sponge.state c.sponge)
+    (cached : Option.map ReaderNonce.scalar t.sponge.ground = c.ground) : ReaderNonce.Window t c
+def Compact.Portable.ReaderNonce.physical : ReaderNonce.T →
+  Aeneas.Std.Slice Aeneas.Std.U8 → List FlatProtocol.Event → PhysicalTape.State :=
+fun t back events =>
+  { reader := { tail := t.proof, buffer := t.sponge.state, events := events }, back := back,
+    ground := Option.map ReaderNonce.scalar t.sponge.ground }
+def Compact.Portable.ReaderNonce.nonceView : ReaderNonce.T →
+  ReaderNonce.Answer × ReaderNonce.T →
+    Aeneas.Std.Slice Aeneas.Std.U8 → List FlatProtocol.Event → Option (Unit × PhysicalTape.State) :=
+fun t out back es =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err a => none
+  | Aeneas.Std.core.result.Result.Ok a =>
+    some
+      ((),
+        ReaderNonce.physical out.2 back (FlatProtocol.Event.nonce (FlatProtocol.low 8 (RustPilot.bytes t.proof)) :: es))
+Compact.Portable.ReaderNonce.mixed_exact (p : FlatSpec.Bytes) :
+  (ReaderNonce.scalar (ReaderNonce.mixed p), ↑(RustNonce.word (List.drop 24 p))) = TapeBuffer.mix p
+Compact.Portable.ReaderNonce.mask_exact (bits : Aeneas.Std.U32) :
+  Aeneas.Std.WP.spec (ReaderNonce.mask bits) fun m => ↑m = 2 ^ min (↑bits) 64 - 1
+Compact.Portable.ReaderNonce.passes17 (pow : Aeneas.Std.U64) : ReaderNonce.passes pow 17#u32 ↔ ↑pow % 131072 = 0
+Compact.Portable.ReaderNonce.checked_full (pow : Aeneas.Std.U64) (bits : Aeneas.Std.U32) (h : 64 ≤ ↑bits) :
+  ReaderNonce.decision true pow bits =
+    if pow = 0#u64 then Aeneas.Std.core.result.Result.Ok ()
+    else Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.GrindingNonce
+Compact.Portable.ReaderNonce.unchecked (pow : Aeneas.Std.U64) (bits : Aeneas.Std.U32) :
+  ReaderNonce.decision false pow bits = Aeneas.Std.core.result.Result.Ok ()
+Compact.Portable.ReaderNonce.grind_zero (t : ReaderNonce.T) :
+  RustNonce.transcript.Transcript.grind_check t 0#u32 = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), t)
+Compact.Portable.ReaderNonce.grind_short (t u : ReaderNonce.T) (bits : Aeneas.Std.U32) (nz : bits ≠ 0#u32)
+  (next :
+    RustNonce.transcript.Transcript.next t =
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.ProofExhausted, u)) :
+  RustNonce.transcript.Transcript.grind_check t bits =
+    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.ProofExhausted, u)
+Compact.Portable.ReaderNonce.grind_high (t u : ReaderNonce.T) (bits : Aeneas.Std.U32) (x : ReaderNonce.E)
+  (nz : bits ≠ 0#u32)
+  (next : RustNonce.transcript.Transcript.next t = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok x, u))
+  (high : ¬(x.c1 = 0#u64 ∧ x.c2 = 0#u64)) :
+  RustNonce.transcript.Transcript.grind_check t bits =
+    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustNonce.TranscriptVerifierError.GrindingNonce, u)
+Compact.Portable.ReaderNonce.grind_low (t u : ReaderNonce.T) (bits : Aeneas.Std.U32) (x : ReaderNonce.E)
+  (nz : bits ≠ 0#u32)
+  (next : RustNonce.transcript.Transcript.next t = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok x, u))
+  (narrow : x.c1 = 0#u64 ∧ x.c2 = 0#u64) (pow : Aeneas.Std.U64) (s : ReaderNonce.S)
+  (step : u.sponge.absorb_nonce x = Aeneas.Std.Result.ok (pow, s)) :
+  RustNonce.transcript.Transcript.grind_check t bits =
+    Aeneas.Std.Result.ok
+      (ReaderNonce.decision u.checked pow bits,
+        { proof := u.proof, sponge := s, path_bytes := u.path_bytes, read := u.read, checked := u.checked })
+Compact.Portable.ReaderNonce.grind_exact (t : ReaderNonce.T) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t.sponge.state s) (fresh : t.sponge.ground = none) (room : ReaderNonce.Space t)
+  (bits : Aeneas.Std.U32) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.grind_check t bits) fun out => ReaderNonce.GrindExit t bits out
+Compact.Portable.ReaderNonce.sample_cached (t : ReaderNonce.T) (e : ReaderNonce.E) (h : t.sponge.ground = some e) :
+  RustNonce.transcript.Transcript.sample t = Aeneas.Std.Result.ok (e, ReaderNonce.withSponge t t.sponge.state none)
+Compact.Portable.ReaderNonce.sample_fresh (t : ReaderNonce.T) (h : t.sponge.ground = none) (r : Root)
+  (b : TapeBuffer.Buffer)
+  (squeeze : RustRoster.tape_squeeze TapeBuffer.portable t.sponge.state = Aeneas.Std.Result.ok (r, b)) :
+  RustNonce.transcript.Transcript.sample t =
+    Aeneas.Std.Result.ok (ReaderNonce.mixed (rootBytes r), ReaderNonce.withSponge t b none)
+Compact.Portable.ReaderNonce.checked17_reference (t : ReaderNonce.T) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t.sponge.state s) (fresh : t.sponge.ground = none) (room : ReaderNonce.Space t)
+  (checked : t.checked = true) (back : Aeneas.Std.Slice Aeneas.Std.U8) (es : List FlatProtocol.Event) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.grind_check t 17#u32) fun out =>
+    PhysicalTape.Related (ReaderNonce.nonceView t out back es)
+      (StateT.run FlatProtocol.grind (PhysicalTape.view (ReaderNonce.physical t back es) s))
+Compact.Portable.ReaderNonce.sample_reference (t : ReaderNonce.T) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t.sponge.state s) (back : Aeneas.Std.Slice Aeneas.Std.U8)
+  (es : List FlatProtocol.Event) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.sample t) fun out =>
+    have x := ReaderNonce.scalar out.1;
+    PhysicalTape.Related (some (x, ReaderNonce.physical out.2 back (FlatProtocol.Event.challenge x :: es)))
+      (StateT.run FlatProtocol.challenge (PhysicalTape.view (ReaderNonce.physical t back es) s))
+Compact.Portable.ReaderNonce.value_reference (t : ReaderNonce.T) (s : FlatProtocol.Sponge)
+  (rep : TapeBuffer.Represents t.sponge.state s) (fresh : t.sponge.ground = none) (room : ReaderNonce.Space t)
+  (back : Aeneas.Std.Slice Aeneas.Std.U8) (es : List FlatProtocol.Event) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_scalar t) fun out =>
+    PhysicalTape.Related (ReaderNonce.valueView out back es)
+      (StateT.run FlatProtocol.readScalar (PhysicalTape.view (ReaderNonce.physical t back es) s))
+Compact.Portable.ReaderNonce.checked17_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (ready : TapeSchedule.Ready 24 c) (room : ReaderNonce.Space t) (checked : t.checked = true) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.grind_check t 17#u32) fun out =>
+    PhysicalTape.Related (ReaderNonce.nonceView t out ReaderNonce.empty c.events)
+      (ReaderNonce.joinResult (StateT.run FlatProtocol.grind c))
+Compact.Portable.ReaderNonce.sample_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.sample t) fun out =>
+    have x := ReaderNonce.scalar out.1;
+    PhysicalTape.Related
+      (some (x, ReaderNonce.physical out.2 ReaderNonce.empty (FlatProtocol.Event.challenge x :: c.events)))
+      (ReaderNonce.joinResult (StateT.run FlatProtocol.challenge c))
+Compact.Portable.ReaderNonce.value_window (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (w : ReaderNonce.Window t c)
+  (ready : TapeSchedule.Ready 24 c) (room : ReaderNonce.Space t) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.next_scalar t) fun out =>
+    PhysicalTape.Related (ReaderNonce.valueView out ReaderNonce.empty c.events)
+      (ReaderNonce.joinResult (StateT.run FlatProtocol.readScalar c))
+Compact.Portable.ReaderNonce.resume {α : Type} {x : α} {t : ReaderNonce.T} {es : List FlatProtocol.Event}
+  {q : Option (α × FlatProtocol.Cursor)}
+  (h : PhysicalTape.Related (some (x, ReaderNonce.physical t ReaderNonce.empty es)) (ReaderNonce.joinResult q)) :
+  ∃ c, q = some (x, c) ∧ ReaderNonce.Window t c ∧ es = c.events
+'Compact.Portable.ReaderNonce.grind_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderNonce.checked17_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderNonce.sample_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderNonce.value_window' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.ReaderNonce.resume' depends on axioms: [propext, Classical.choice, Quot.sound]

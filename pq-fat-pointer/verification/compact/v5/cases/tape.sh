@@ -18,24 +18,19 @@ test ! -e "$project/.lake/leap"
 cmp "$extract/src/lib.rs" "$top/engine/compact/src/lib.rs"
 cmp "$extract/RustRoster.lean" "$here/../RustRoster.lean"
 cmp "$project/RustRoster.lean" "$extract/RustRoster.lean"
-cmp "$project/TapeCursor.lean" "$here/../TapeCursor.lean"
-cmp "$project/TapeScalar.lean" "$here/../TapeScalar.lean"
-cmp "$project/TapeDigest.lean" "$here/../TapeDigest.lean"
-cmp "$project/TapeOod.lean" "$here/../TapeOod.lean"
-cmp "$project/TapeSchedule.lean" "$here/../TapeSchedule.lean"
-cmp "$project/TapeSponge.lean" "$here/../TapeSponge.lean"
-cmp "$project/TapeBuffer.lean" "$here/../TapeBuffer.lean"
-cmp "$project/TapeBufferReader.lean" "$here/../TapeBufferReader.lean"
-cmp "$project/PhysicalTape.lean" "$here/../PhysicalTape.lean"
-cmp "$project/PhysicalChecks.lean" "$here/../PhysicalChecks.lean"
-cmp "$project/PhysicalRoute.lean" "$here/../PhysicalRoute.lean"
-for source in PhysicalKernel RustGeometry RustLevel ReaderGeometry ReaderLevel PositionBits \
-    ReaderPositions PositionRoute GeometryKernel RustIntro IntroPlan IntroRoute LevelPlan \
-    RustPhase PhasePlan PhaseRoute PhaseAdapter Controller CompositeKernel RelayTape; do
-    cmp "$project/$source.lean" "$here/../$source.lean"
+# Match every overlay module, including generated models and hand bridges.
+# LevelRows is run as a separate fixture generator by kernel.sh.
+for src in "$here/../"*.lean; do
+    [[ ${src##*/} == LevelRows.lean ]] && continue
+    cmp "$src" "$project/${src##*/}"
 done
-for k in geometry level intro phase; do
+for k in geometry level intro phase outer binding decode paths; do
     cmp "$project/Rust${k^}.lean" "$official/controllers/$k/Rust${k^}.lean"
+done
+for module in RustWhirLookup RustWhirConfig RustNonce; do
+    for src in "$here/../$module/"*.lean; do
+        cmp "$src" "$project/$module/${src##*/}"
+    done
 done
 cmp "$official/audit.log" "$here/../declarations.txt"
 cd "$project"

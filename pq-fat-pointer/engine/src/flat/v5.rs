@@ -7,6 +7,10 @@ use compact::Kernel;
 use pq_statement::compact::{self as wire, ROW};
 use verifier::Read;
 
+mod binding;
+mod decode;
+#[cfg(test)]
+mod decode_tests;
 mod geometry;
 mod intro;
 #[cfg(test)]
@@ -15,8 +19,11 @@ mod level;
 #[cfg(test)]
 mod level_tests;
 mod ood;
+mod outer;
+pub(super) mod paths;
 mod phase;
 
+const _: () = assert!(decode::BYTES == wire::STATEMENT);
 const _: () = assert!(geometry::CALLS_PER_SIGNER == CALLS);
 
 pub const MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
@@ -30,29 +37,43 @@ pub(super) fn iv() -> Digest {
     ))
 }
 
+// The field-to-struct mapping is checked against the existing bincode codec.
+// Admission (including vote and bitmap validity) remains in instance().
+fn decode_statement(raw: &[u8]) -> Option<Statement> {
+    let f = decode::statement(raw)?;
+    Some(Statement {
+        context: pq_statement::Context {
+            vote: pq_statement::Vote {
+                namespace: f.namespace,
+                tfc_hash: f.tfc_hash,
+                height: f.height,
+                round: f.round,
+            },
+            seats: f.seats,
+            bitmap: f.bitmap,
+        },
+        roster: f.roster,
+    })
+}
+
+const _: () = assert!(paths::ROW == ROW && paths::HINT == HINT);
+
 fn instance(st: &Statement, rows: &[u8], hints: &[u8]) -> Result<Instance> {
     st.context.check().map_err(anyhow::Error::msg)?;
-    ensure!(
-        rows.len() == ROW * usize::from(st.context.seats),
-        "wrong roster length"
-    );
-    let mut paths = Vec::new();
-    let (mut slots, spare) = hints.as_chunks::<HINT>();
-    ensure!(spare.is_empty(), "partial hint");
-    for (i, row) in rows.chunks_exact(ROW).enumerate() {
-        if st.context.selected(i as u16) {
-            let (slot, rest) = slots
-                .split_first()
-                .ok_or_else(|| anyhow::anyhow!("missing hint"))?;
-            slots = rest;
-            paths.push(Path {
-                pk: words(row),
-                digest: words(slot),
-                messages: std::array::from_fn(|j| words(&slot[32 + j * 16..])),
-            });
-        }
-    }
-    ensure!(!paths.is_empty() && slots.is_empty(), "wrong hint count");
+    let paths = paths::read_vec(
+        usize::from(st.context.seats),
+        &st.context.bitmap,
+        rows,
+        hints,
+    )
+    .map_err(|e| {
+        anyhow::Error::msg(match e {
+            paths::Error::Roster => "wrong roster length",
+            paths::Error::PartialHint => "partial hint",
+            paths::Error::MissingHint => "missing hint",
+            paths::Error::HintCount => "wrong hint count",
+        })
+    })?;
     Ok(Instance {
         key: words(&st.context.vote.identity()),
         paths,
@@ -182,11 +203,32 @@ pub fn verify_for(expected: &[u8], pin_bitmap: bool, statement: &[u8], packet: &
     compact::verify_for::<Native>(5, 1, &PARAMETERS, expected, pin_bitmap, statement, packet)
 }
 
-/// A checked read with every scalar and opening, plus the original tail
-/// for replay by the engine's equation checker. Only read can produce one.
-pub struct Tape {
-    values: Read,
-    tail: Vec<u8>,
+/// Only the first pass can construct a tape with its exact original suffix.
+/// The fields and both passes are defined in the extracted binding module.
+pub type Tape = binding::Tape<Read>;
+
+struct Solver;
+
+impl binding::Replay for Solver {
+    type Values = Read;
+    type Statement = Statement;
+    type Instance = Instance;
+
+    fn walk(count: usize, seed: [u8; 32], tail: &[u8]) -> Option<Read> {
+        walk(count, Digest(seed), tail).ok()
+    }
+
+    fn decode(st: &[u8]) -> Option<Statement> {
+        decode_statement(st)
+    }
+
+    fn instance(st: Statement, rows: &[u8], hints: &[u8]) -> Option<Instance> {
+        instance(&st, rows, hints).ok()
+    }
+
+    fn solve(ctx: Instance, tail: &[u8]) -> Option<Read> {
+        read_equations(&ctx, tail).ok()
+    }
 }
 
 /// This adapter uses the optimized leanVM fork. Its two traversals check
@@ -197,21 +239,11 @@ impl Kernel for Native {
     type Tape = Tape;
 
     fn read(count: usize, seed: [u8; 32], tail: &[u8]) -> Option<Tape> {
-        let values = walk(count, Digest(seed), tail).ok()?;
-        Some(Tape {
-            values,
-            tail: tail.to_vec(),
-        })
+        binding::read::<Solver>(count, seed, tail)
     }
 
     fn equations(st: &[u8], rows: &[u8], hints: &[u8], events: Tape) -> bool {
-        let Ok(statement) = wire::decode(st) else {
-            return false;
-        };
-        let Ok(ctx) = instance(&statement, rows, hints) else {
-            return false;
-        };
-        read_equations(&ctx, &events.tail).is_ok_and(|r| r == events.values)
+        binding::equations::<Solver>(st, rows, hints, events)
     }
 }
 
@@ -249,20 +281,18 @@ impl intro::Reader for Transcript<'_> {
     }
 }
 
-// Sample once per batch. Preserve order, including repeated positions.
-fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Result<Vec<u64>> {
-    ensure!((1..=64).contains(&depth), "position depth");
-    let batch = 192 / depth;
-    let mut qs = Vec::with_capacity(count);
-    for _ in 0..count.div_ceil(batch) {
-        let x = t.sample();
-        for j in 0..batch.min(count - qs.len()) {
-            let q = geometry::position((x.c0, x.c1, x.c2), depth, j)
-                .ok_or_else(|| anyhow::anyhow!("position index"))?;
-            qs.push(q);
-        }
+impl geometry::Sampler for Transcript<'_> {
+    fn sample_words(&mut self) -> (u64, u64, u64) {
+        let x = self.sample();
+        (x.c0, x.c1, x.c2)
     }
-    Ok(qs)
+}
+
+fn positions(t: &mut Transcript<'_>, depth: usize, count: usize) -> Result<Vec<u64>> {
+    geometry::positions(t, depth, count).map_err(|error| match error {
+        geometry::PositionError::Depth => anyhow::anyhow!("position depth"),
+        geometry::PositionError::Index => anyhow::anyhow!("position index"),
+    })
 }
 
 // Keep the actual callback errors and the original transcript. The phase
@@ -312,19 +342,39 @@ impl phase::Reader for Transcript<'_> {
     }
 }
 
+impl outer::Reader for Transcript<'_> {
+    type Error = anyhow::Error;
+    type Root = Digest;
+    type Schedule = level::Schedule;
+
+    fn schedule(
+        &mut self,
+        mu: usize,
+        lanes: usize,
+        index: usize,
+        length: usize,
+        count: usize,
+    ) -> Result<level::Schedule> {
+        level::schedule(mu, lanes, index, length, count).ok_or_else(|| anyhow::anyhow!("level"))
+    }
+
+    fn phase(
+        &mut self,
+        root: &Digest,
+        schedule: level::Schedule,
+        count: usize,
+    ) -> Result<Option<Digest>> {
+        phase::run(self, *root, schedule, count)
+    }
+}
+
 fn walk(n: usize, seed: Digest, tail: &[u8]) -> Result<Read> {
     let (log, _block, groups, high, mu, lanes) =
         geometry::shape(n).ok_or_else(|| anyhow::anyhow!("signers"))?;
     let counts = verifier::whir_queries(mu, RATE).ok_or_else(|| anyhow::anyhow!("shape"))?;
     let mut t = Transcript::new(tail, iv(), seed, true);
-    let mut root = ood::read(&mut t, mu)?;
+    let root = ood::read(&mut t, mu)?;
     intro::run(&mut t, log, high, groups)?;
-    for (i, &count) in counts.iter().enumerate() {
-        let schedule = level::schedule(mu, lanes, i, counts.len(), count)
-            .ok_or_else(|| anyhow::anyhow!("level"))?;
-        if let Some(next) = phase::run(&mut t, root, schedule, count)? {
-            root = next;
-        }
-    }
+    outer::run(&mut t, root, mu, lanes, counts)?;
     Ok(t.finish()?)
 }

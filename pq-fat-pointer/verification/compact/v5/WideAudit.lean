@@ -9,6 +9,10 @@ run_cmd do
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
   let modules := ((← IO.FS.lines "modules.txt").toList.map String.toName)
   unless modules.contains `WideChecks do throwError "Incomplete audit list"
+  -- Both names refer to import-only files in the split translation.
+  let importOnly := [`RustWhirConfig.TypesExternal, `RustWhirLookup.Types]
+  for mod in importOnly do
+    unless modules.contains mod do throwError "Missing expected bridge {mod}"
   for mod in modules do
     let some idx := env.getModuleIdx? mod | throwError "Missing module {mod}"
     let mut count : Nat := 0
@@ -20,7 +24,8 @@ run_cmd do
           unless allowed.contains a do throwError "Unexpected axiom {a} in {info.name}"
         count := count + 1
       | _ => continue
-    if count == 0 then throwError "Empty module {mod}"
+    unless (count == 0) == importOnly.contains mod do
+      throwError "Unexpected declaration count {count} in {mod}"
     logInfo m!"{mod} checked {count} declarations"
 
 open Compact Compact.Portable
@@ -577,3 +582,295 @@ open Compact Compact.Portable
 #print axioms Pair.Relay.claim
 #print axioms Pair.Relay.pinned
 #print axioms Pair.Relay.translated
+
+#eval "V5 native WHIR table, lookup body and configuration loop"
+#print RustWhirLookup.core.intrinsics.assume
+#print RustWhirLookup.whir.whir_queries
+#print RustWhirConfig.whir.whir_queries
+#print RustWhirConfig.whir.derive_config_loop
+#print RustWhirConfig.whir.derive_config
+#print ReaderWhirConfig.entry
+#print ReaderWhirConfig.tracks
+#print ReaderWhirConfig.agrees
+#check ReaderWhirConfig.table
+#check ReaderWhirConfig.lookup_value
+#check ReaderWhirConfig.lookup
+#check ReaderWhirConfig.ladder
+#check ReaderWhirConfig.derive
+#check ReaderWhirConfig.agrees.indexed
+#check ReaderWhirConfig.derive_signer
+#check ReaderWhirConfig.schedule_signer
+#print axioms ReaderWhirConfig.table
+#print axioms ReaderWhirConfig.lookup
+#print axioms ReaderWhirConfig.ladder
+#print axioms ReaderWhirConfig.derive_signer
+#print axioms ReaderWhirConfig.schedule_signer
+
+#eval "Translated v5 outer loop over the actual query-count slice"
+#print RustOuter.Reader
+#print RustOuter.run_loop
+#print RustOuter.run
+#print OuterPlan.indexed
+#print OuterPlan.rest
+#print OuterPlan.numbers
+#check OuterPlan.cons
+#check OuterPlan.schedule_error
+#check OuterPlan.phase_error
+#check OuterPlan.advance
+#check OuterPlan.loop_eq
+#check OuterPlan.run_eq
+#print OuterRoute.adapter
+#print OuterRoute.discardRoot
+#print OuterRoute.invoke
+#print OuterRoute.phases
+#check OuterRoute.invoke_eq
+#check OuterRoute.phases_eq
+#check OuterRoute.phases_physical
+#print axioms OuterPlan.run_eq
+#print axioms OuterRoute.phases_eq
+#print axioms OuterRoute.phases_physical
+
+#eval "Translated loops over sampled positions"
+#print RustGeometry.Sampler
+#print RustGeometry.PositionError
+#print RustGeometry.append_loop
+#print RustGeometry.positions_loop
+#print RustGeometry.positions
+#print PositionLoop.scalar
+#print PositionLoop.indices
+#check PositionLoop.append_loop
+#check PositionLoop.append
+#print PositionLoop.observe
+#print PositionLoop.play
+#check PositionLoop.play_eq
+#print PositionLoop.expected
+#check PositionLoop.positions_eq
+#check PositionLoop.play_size
+#check PositionLoop.positions_size
+#print PositionMachine.adapter
+#print PositionMachine.boundary
+#check PositionMachine.sample_eq
+#check PositionMachine.limbs
+#check PositionMachine.play_eq
+#print PositionMachine.invoke
+#check PositionMachine.invoke_eq
+#check PositionMachine.invoke_exact
+#check PositionMachine.storage
+#print axioms PositionLoop.append_loop
+#print axioms PositionLoop.positions_eq
+#print axioms PositionLoop.positions_size
+#print axioms PositionMachine.invoke_eq
+#print axioms PositionMachine.invoke_exact
+
+#eval "Retaining the exact proof suffix across both reader passes"
+#print RustBinding.Replay
+#print RustBinding.Tape
+#print RustBinding.read
+#print RustBinding.equations
+#print Binding.Contracts
+#print Binding.retained
+#print Binding.decision
+#check Binding.slice_eq
+#check Binding.copied
+#check Binding.read
+#check Binding.same_input
+#check Binding.laws
+#check Binding.agreement
+#check Binding.children
+#print TwoPass.parse
+#print TwoPass.solve
+#print TwoPass.ops
+#check TwoPass.contracts
+#check TwoPass.kernel_laws
+#check TwoPass.agreement
+#check TwoPass.kernel_refines
+#check TwoPass.children
+#print axioms Binding.copied
+#print axioms Binding.same_input
+#print axioms Binding.laws
+#print axioms Binding.children
+#print axioms TwoPass.contracts
+#print axioms TwoPass.children
+
+#eval "Translated query table and outer loop with two full passes"
+#print NativeSchedule.lookup
+#print NativeSchedule.route
+#print NativeSchedule.replay
+#print NativeSchedule.reader
+#print NativeSchedule.kernel
+#check NativeSchedule.lookup_exact
+#check NativeSchedule.route_eq
+#check NativeSchedule.replay_eq
+#check NativeSchedule.replay_exact
+#check NativeSchedule.reader_eq
+#check NativeSchedule.reader_laws
+#check NativeSchedule.kernel_laws
+#check NativeSchedule.kernel_agreement
+#check NativeSchedule.kernel_refines
+#check NativeSchedule.children
+#print axioms NativeSchedule.lookup_exact
+#print axioms NativeSchedule.replay_exact
+#print axioms NativeSchedule.kernel_agreement
+#print axioms NativeSchedule.kernel_refines
+#print axioms NativeSchedule.children
+
+#eval "Translated v5 public statement decoder"
+#print RustDecode.Fields
+#print RustDecode.block
+#print RustDecode.bitmap_loop
+#print RustDecode.statement
+#print ReaderDecode.Matches
+#print ReaderDecode.bitmapBytes
+#print ReaderDecode.encode
+#check ReaderDecode.from_le
+#check ReaderDecode.block
+#check ReaderDecode.bitmap
+#check ReaderDecode.bitmap_selected
+#check ReaderDecode.Matches.encode_eq
+#check ReaderDecode.statement_encoded
+#check ReaderDecode.statement_exact
+#check ReaderDecode.rejected_iff
+#check ReaderDecode.every_statement
+#print axioms ReaderDecode.from_le
+#print axioms ReaderDecode.bitmap_selected
+#print axioms ReaderDecode.statement_encoded
+#print axioms ReaderDecode.statement_exact
+#print axioms ReaderDecode.rejected_iff
+#print axioms ReaderDecode.every_statement
+
+#eval "Projection from decoded machine fields to a typed statement"
+#print TypedStatement.toStatement
+#print TypedStatement.decode
+#check TypedStatement.bitmap_size
+#check TypedStatement.fields
+#check TypedStatement.exact_fields
+#check TypedStatement.decode_eq
+#check TypedStatement.bitmap_agrees
+#print axioms TypedStatement.exact_fields
+#print axioms TypedStatement.decode_eq
+#print axioms TypedStatement.bitmap_agrees
+
+#eval "Translated v5 signer paths and independent signature-plan inputs"
+#print RustPaths.Sink
+#print RustPaths.read
+#print RustPaths.read_loop
+#print PathCount.marked
+#check PathCount.selected
+#check PathCount.count
+#check PathCount.enumerate
+#check PathCount.cardinality
+#check PathWords.word
+#check PathWords.key
+#check PathWords.digest
+#check PathWords.messages
+#print PathReader.Path
+#print PathReader.decode
+#print PathReader.model
+#print PathReader.Appends
+#print PathReader.adapter
+#check PathReader.appends
+#check PathReader.loop
+#print PathReader.reject
+#check PathReader.accepts
+#check PathReader.dispatch
+#check PathReader.failure
+#check PathReader.success
+#check PathReader.read
+#print PathReader.recover
+#check PathReader.recover_decode
+#print PathReader.inputs
+#print PathReader.expected
+#check PathReader.member
+#check PathReader.ordered
+#check PathReader.admitted
+#print PathReader.readContext
+#check PathReader.readContext_eq
+#print PathReader.plan
+#check PathReader.plans
+#print axioms PathReader.failure
+#print axioms PathReader.read
+#print axioms PathReader.admitted
+#print axioms PathReader.plans
+#eval "Concrete Vec<Path> sink, exact typed order, capacity and parser composition"
+#print RustPaths.Path
+#print RustPaths.alloc.vec.VecPath.Insts.Rust_pathsSink.push_path
+#print RustPaths.read_vec
+#print PathReader.AppendsBelow
+#check PathReader.loop_bounded
+#print PathVector.project
+#print PathVector.view
+#check PathVector.project_injective
+#check PathVector.view_injective
+#check PathVector.push
+#check PathVector.appends
+#check PathVector.read
+#check PathVector.agreement
+#check PathVector.admitted
+#print PathVector.readContext
+#check PathVector.same
+#check PathVector.readContext_eq
+#check PathVector.plans
+#print axioms PathVector.read
+#print axioms PathVector.same
+#print axioms PathVector.plans
+
+#eval "Use decoded keys and hints to evaluate the signature link equations"
+#print PathLink.fromPairs
+#check PathLink.ranked
+#check PathLink.fromPairs_eq
+#print PathLink.tables
+#check PathLink.links
+#check PathLink.link_eq
+#print PathLink.check
+#check PathLink.check_eq
+#print TwoPass.input
+#check TwoPass.parse_eq
+#print axioms PathLink.fromPairs_eq
+#print axioms PathLink.link_eq
+#print axioms PathLink.check_eq
+#print axioms TwoPass.parse_eq
+
+-- Native scalar, nonce, XOF and cached challenge callbacks.
+#print RustNonce.proof_hash.Transcript
+#print RustNonce.core.ops.function.FnOnce
+#print RustNonce.ClosureResult
+#print RustNonce.core.option.Option.unwrap_or_else
+#print RustNonce.core.option.Option.map_or
+#print RustNonce.core.num.U64.checked_shl
+#print RustNonce.compact.tape_scalar
+#print RustNonce.proof_hash.Transcript.absorb
+#print RustNonce.proof_hash.Transcript.squeeze
+#print RustNonce.transcript.Sponge.sample
+#print RustNonce.transcript.Sponge.absorb_nonce
+#print RustNonce.transcript.Transcript.next
+#print RustNonce.transcript.Transcript.next_scalar
+#print RustNonce.transcript.Transcript.grind_check
+#print ReaderNonce.decision
+#print ReaderNonce.GrindExit
+#print ReaderNonce.Window
+#print ReaderNonce.physical
+#print ReaderNonce.nonceView
+#check ReaderNonce.mixed_exact
+#check ReaderNonce.mask_exact
+#check ReaderNonce.passes17
+#check ReaderNonce.checked_full
+#check ReaderNonce.unchecked
+#check ReaderNonce.grind_zero
+#check ReaderNonce.grind_short
+#check ReaderNonce.grind_high
+#check ReaderNonce.grind_low
+#check ReaderNonce.grind_exact
+#check ReaderNonce.sample_cached
+#check ReaderNonce.sample_fresh
+#check ReaderNonce.checked17_reference
+#check ReaderNonce.sample_reference
+#check ReaderNonce.value_reference
+#check ReaderNonce.checked17_window
+#check ReaderNonce.sample_window
+#check ReaderNonce.value_window
+#check ReaderNonce.resume
+#print axioms ReaderNonce.grind_exact
+#print axioms ReaderNonce.checked17_window
+#print axioms ReaderNonce.sample_window
+#print axioms ReaderNonce.value_window
+#print axioms ReaderNonce.resume

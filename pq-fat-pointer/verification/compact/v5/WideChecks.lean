@@ -1,7 +1,8 @@
 module
 
 public import FullParent
-public import CompositeKernel
+public import NativeSchedule
+public import ReaderNonceWindow
 public import RelayTape
 public import Blake3Application
 public import FlatPublicView

@@ -1,7 +1,7 @@
 module
 import all TapeBufferReader
 public import FullParent
-public import CompositeKernel
+public import NativeSchedule
 
 /-!
 A relay witness consists of the admitted bytes alone. Its transcript and
@@ -23,7 +23,7 @@ def replay (st rows hints tail : Slice U8) : Result (Option (List Event)) := do
   | none => ok none
   | some seed =>
     let k ← hints.len / 80#usize
-    CompositeKernel.kernel.read k seed tail
+    NativeSchedule.reader.read k seed tail
 
 theorem replay_exact (st rows hints tail : Slice U8) :
     replay st rows hints tail ⦃ out =>
@@ -38,7 +38,7 @@ theorem replay_exact (st rows hints tail : Slice U8) :
     have count : k.val = (bytes hints).length / 80 := by
       rw [bytes_length]
       scalar_tac
-    apply spec_mono (CompositeKernel.replay_exact k seed tail)
+    apply spec_mono (NativeSchedule.replay_exact k seed tail)
     intro out ho
     rw [ho,count,hs]
     rfl
@@ -61,7 +61,7 @@ theorem events (i : Input) :
 /-- Replaying the actual computation, including eligibility checks in
     Input, leaves no externally supplied transcript or equation result. -/
 def accepts (i : Input) : Prop :=
-  Portable.complete CompositeKernel.kernel i.st i.rows i.hints i.tail = ok true
+  Portable.complete NativeSchedule.kernel i.st i.rows i.hints i.tail = ok true
 
 def opening (i : Input) (events : List Event) : Opening :=
   ⟨i.s, i.r, bytes i.hints, bytes i.tail, events⟩
@@ -80,7 +80,7 @@ theorem opened_iff (i : Input) (es : List Event) :
 
 theorem accepts_iff (i : Input) :
     accepts i ↔ ∃ es, (opening i es).Valid := by
-  obtain ⟨_,eq,rfl⟩ := TapeBufferReader.found (complete_spec CompositeKernel.kernel_laws i)
+  obtain ⟨_,eq,rfl⟩ := TapeBufferReader.found (complete_spec NativeSchedule.kernel_laws i)
   have bound := i.size
   rw [i.roster] at bound
   have bound' : 12 + (rosterBytes i.r ++ bytes i.hints ++ bytes i.tail).length ≤ cap := by omega
@@ -188,8 +188,8 @@ theorem pinned {s : Public} {x y : Bytes} {l r : Bool}
   exact and_iff_right rfl
 
 theorem translated (v f : Usize) (args s p t q : Slice U8) :
-    RustRoster.check_children CompositeKernel.kernel v f args s p t q ⦃ yes =>
+    RustRoster.check_children NativeSchedule.kernel v f args s p t q ⦃ yes =>
       yes = true ↔ Relation (config v f args) ⟨bytes s, bytes t⟩ ⟨bytes p, bytes q⟩ ⦄ :=
-  Pair.translated CompositeKernel.kernel_laws v f args s p t q
+  Pair.translated NativeSchedule.kernel_laws v f args s p t q
 
 end Compact.Pair.Relay
