@@ -5,7 +5,7 @@ We measured [the experimental full parent](../../verification/recursion/full/REA
 | Device | Trials | Proving | Prover wall | Verification | Verifier wall | Prover peak RSS | Verifier peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Intel Core i7-13700HX laptop | 16 | 0.890 s | 0.959 s | 235.6 ms | 240.3 ms | 2.29 GiB | 159.0 MiB |
-| Apple M4 Pro (CircleCI) | 6 | 0.646 s | 0.669 s | 135.3 ms | 140.9 ms | 2.65 GiB | 178.1 MiB |
+| Apple M4 Pro (CircleCI) | 10 | 0.570 s | 0.594 s | 126.0 ms | 131.2 ms | 2.20 GiB | 160.2 MiB |
 
 Each figure is a median over all trials for that build. We started separate processes for proving and verification. The wall clock includes startup, file access and exit. Verification ran separately after the prover exited. The measurements cover the two fixed inputs. They establish neither a worst-case bound nor end-to-end security.
 
@@ -20,15 +20,20 @@ The 16 pairs alternated reference-first and candidate-first. The candidate won 1
 
 ## Apple M4 Pro
 
-[Job 24](https://circleci.com/circleci/1e22611b-827f-4f40-a45d-ae5be3bf4a4d/96955b96-5dd8-4f5e-a54e-31fba0afae1e/24) measured [184dd9df](https://github.com/ShieldedLabs/crosslink_monolith/tree/184dd9dfebb46f5fd2ed82f1bfc02074212888bc/pq-fat-pointer/engine/src/flat/full). The runner reported `Apple M4 Pro (Virtual)`, six virtual CPUs, 28 GiB of RAM, macOS 26.3 and Rust 1.100.1. We used the Xcode 26.4.1 image, fat LTO, one code generation unit, the Apple M1 target, six threads, memory tier 0 and `CROSSLINK_NO_GPU=1`. We checked peak RSS against 8 GiB for each process. macOS used its normal address space and reported no swap use before or after the trials.
+[Job 27](https://circleci.com/circleci/1e22611b-827f-4f40-a45d-ae5be3bf4a4d/96955b96-5dd8-4f5e-a54e-31fba0afae1e/27) measured [ea974eb0](https://github.com/ShieldedLabs/crosslink_monolith/tree/ea974eb0baf141517dd3846c09a8d7998f9049cc/pq-fat-pointer/engine) against [184dd9df](https://github.com/ShieldedLabs/crosslink_monolith/tree/184dd9dfebb46f5fd2ed82f1bfc02074212888bc/pq-fat-pointer/engine). The runner reported `Apple M4 Pro (Virtual)`, six virtual CPUs, 28 GiB of RAM, macOS 26.3 and Rust 1.100.1. We used the Xcode 26.4.1 image, fat LTO, one code generation unit, the Apple M1 target, six threads, memory tier 0 and `CROSSLINK_NO_GPU=1`. We checked peak RSS against 8 GiB for each process. macOS used its normal address space and reported no swap use before or after the trials.
 
-The runner tested seven configurations, reversing their order in alternate rounds. The candidate beat [22b25751](https://github.com/ShieldedLabs/crosslink_monolith/tree/22b257516a07430ce7adf8f6df4b31740eff9f85/pq-fat-pointer/engine/src/flat/full) in all six pairs. The median paired reduction in proving time was 28.87%. Most of the improvement also applied with SME disabled. In a separate comparison within the same job, enabling SME on the same candidate binary reduced proving time by a median 1.39% across six pairs. Dispatch tracing confirmed SME on BLAKE3 and both signer diagonals and NEON on both signer folds. The published verification time uses the candidate verifier.
+We tested nine configurations on the same machine and reversed the order in alternate rounds. The candidate used the two independent relay workers, direct assignment, factored verifier weights and [Apple CPU transforms](../../engine/apple-whir.patch). It kept the 49 live words per row and supplied the omitted zeros at the hash boundary. It also finished and hashed the extension in smaller groups. The intermediate `accum` build used the new relay and selector weights with direct assignment and the earlier transforms.
 
-Each of the 42 parents had the exact [pinned digest](../../verification/recursion/full/parents.sha256). A separate reference process verified every parent. A second process checked the candidate outputs with their own verifier. The reversal checks rejected swapped statements. The downloaded parents also verified on Intel. All 42 full circuit tests passed, and the small, mixed and two full-size parent vectors agreed byte for byte between the M4 and Intel.
+The candidate was faster in all ten pairs, with median paired reductions of 11.85% in proving time, 8.08% in verification time and 17.06% in peak prover RSS. The standalone verifier used 10.05% less memory. All ten trials improved on both times and both memory measurements. We also alternated which verifier ran first on the same candidate proof. The table reports the candidate verifier's time. See the [device medians](apple.csv), [stage medians](apple-stages.csv) and [paired results](apple-paired.csv).
 
-* [Apple medians](apple.csv). The full circuit source tree ID is `08db2840df2b5a656959ccc72dd278008ea788d4`.
-* Temporary benchmark snapshot `18179a6900c926c5c6d59e611bcfe741867e6bc5` carried the changes as a patch against the reference. Candidate executable SHA-256 `a3b32efd5a4033e1747084945b71552be11793b98d77592566d86539b179f2ef`.
-* This manual job used 848 CircleCI credits.
+The first trial traced SME on BLAKE3 and both signer diagonals and NEON on both signer folds. A separate, unshipped variant grouped the butterflies and batched leaf padding. Enabling SME on that same binary reduced proving time by a median 1.05% in ten pairs, winning eight. The rest of the gain cannot be attributed to SME alone. We excluded the extra grouping, padding and buffer-recycling changes from the release.
+
+All 90 proofs matched the [pinned digest](../../verification/recursion/full/parents.sha256). A separate reference process checked every proof and each candidate ran its own verifier. The reversal controls rejected swapped statements. The downloaded parents matched byte for byte and also verified on three Intel builds. The most inclusive configuration ran 45 full circuit tests, nine PCS tests, one mixed-product test and all three pinned parent cases. The measured configuration ran the two full-size inputs. The release also has a test-only case checking either child failing the relay screen.
+
+* Job source `b03a2ff162f9c87e162d1c870d1d3bb5c69f0df4` carried the patches in a disposable fork branch. The measured configuration was `cosets`.
+* Candidate executable SHA-256 `c4b0ca8e02c5ef837111aa524a94d570413945bc0aa9e13ab55bf96727bd3d24`.
+* Reference executable SHA-256 `a3b32efd5a4033e1747084945b71552be11793b98d77592566d86539b179f2ef`.
+* This manual job used 1,244 CircleCI credits.
 
 ## Intel memory experiments
 
