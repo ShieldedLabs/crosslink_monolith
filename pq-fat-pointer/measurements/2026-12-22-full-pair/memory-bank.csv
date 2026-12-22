@@ -1,0 +1,25 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+Profile contiguous,24,prove,seconds,0.7181715,0.721306,0.9231,9,0
+Profile contiguous,24,prove,wall_s,0.7728059805000001,0.77334426000000005,0.1234,11,0
+Profile contiguous,24,prove,peak_kib,2086606,2035988,-2.3298,24,0
+Profile contiguous,24,verify,seconds,0.1366795,0.1367795,-0.4126,15,0
+Profile contiguous,24,verify,wall_s,0.14151099850000001,0.14152402950000001,-0.1763,14,0
+Profile contiguous,24,verify,peak_kib,162224,162680,0.5388,9,0
+Regular contiguous,24,prove,seconds,0.751108,0.7522585,-0.3358,13,0
+Regular contiguous,24,prove,wall_s,0.80870749100000005,0.8041933250000001,-1.0520,14,0
+Regular contiguous,24,prove,peak_kib,2086010,2037896,-2.4728,24,0
+Regular contiguous,24,verify,seconds,0.218354,0.214170,-2.0265,16,0
+Regular contiguous,24,verify,wall_s,0.22336693750000001,0.21988600050000001,-2.0908,16,0
+Regular contiguous,24,verify,peak_kib,162848,163982,0.3869,11,0
+Profile contiguous repeat,24,prove,seconds,0.7326785,0.737861,0.6106,10,0
+Profile contiguous repeat,24,prove,wall_s,0.78723406200000005,0.78899507200000005,-0.4374,13,0
+Profile contiguous repeat,24,prove,peak_kib,2084578,2031004,-2.4291,24,0
+Profile contiguous repeat,24,verify,seconds,0.138998,0.140692,0.5310,11,0
+Profile contiguous repeat,24,verify,wall_s,0.14371784600000001,0.145739135,0.5549,12,0
+Profile contiguous repeat,24,verify,peak_kib,162886,163950,0.5176,9,0
+Regular contiguous repeat,24,prove,seconds,0.7578755,0.752677,-0.8097,14,0
+Regular contiguous repeat,24,prove,wall_s,0.813534341,0.80561933500000005,-1.1857,17,0
+Regular contiguous repeat,24,prove,peak_kib,2087256,2032436,-2.4927,24,0
+Regular contiguous repeat,24,verify,seconds,0.216519,0.2152815,-1.3105,16,0
+Regular contiguous repeat,24,verify,wall_s,0.2216238355,0.2202728175,-1.3971,15,0
+Regular contiguous repeat,24,verify,peak_kib,162912,163040,-0.2016,12,0

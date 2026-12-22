@@ -50,7 +50,7 @@ def check(stem):
     for row in csv_rows(stem, "-runs"):
         trial = (row["change"], int(row["pair"]), row["build"])
         require(trial not in actual, f"repeated {trial}")
-        if stem in {"memory-candidates", "memory-reuse"}:
+        if stem in {"memory-candidates", "memory-reuse", "memory-bank"}:
             check_new_run(row, *trial)
         actual[trial] = row
     pins = csv_rows(stem, "-pins")
@@ -70,6 +70,24 @@ def check(stem):
                 require(ids[original][key] == ids[repeat][key], f"confirmation binary for {key}")
             require(ids[original]["candidate_exe_sha256"] != ids[original]["reference_exe_sha256"],
                     f"identical executable for {original}")
+    if stem == "memory-bank":
+        ids = {p["change"]: p for p in pins}
+        controls = {p["change"]: p for p in csv_rows("memory-reuse", "-pins")}
+        require(len(tags) == 4 and len(actual) == 192, "wrong contiguous record count")
+        for prefix, key in [("Profile", "Confirmation profile builds"),
+                            ("Regular", "Confirmation release")]:
+            label = prefix + " contiguous"
+            p, rep = ids[label], ids[label + " repeat"]
+            require(p["reference_exe_sha256"] == controls[key]["reference_exe_sha256"],
+                    f"reference build for {label}")
+            require(p["reference_exe_sha256"] != p["candidate_exe_sha256"],
+                    f"distinct builds for {label}")
+            for side in ["reference", "candidate"]:
+                require(p[side + "_exe_sha256"] == rep[side + "_exe_sha256"],
+                        f"repeated build for {label}")
+                require(p[side + "_allocator"] == rep[side + "_allocator"] ==
+                        "retain:false,narenas:4", f"allocator for {label}")
+        require(all(int(r["pairs"]) == 24 for r in summary), "contiguous pair count")
     if stem == "memory-reuse":
         require(len(tags) == 8 and len(actual) == 352, "wrong reuse record count")
         base = "retain:false,narenas:4"
@@ -132,6 +150,27 @@ def check(stem):
     print(f"{stem} checked {len(tags)} comparisons and {len(actual)} observations")
 
 
+def contiguous_results():
+    """Use every pair from both windows for each compiler profile."""
+    raw = csv_rows("memory-bank", "-runs")
+    for profile in ("Profile", "Regular"):
+        paired = {}
+        for r in raw:
+            if r["change"].startswith(profile + " "):
+                paired.setdefault((r["change"], r["pair"]), {})[r["build"]] = r
+        require(len(paired) == 48, f"pooled count {profile}")
+        print(profile, "contiguous storage over 48 pairs")
+        for key in ["prove_s", "prove_wall_s", "verify_s", "verify_wall_s",
+                    "prove_peak_kib", "arithmetic_s"]:
+            scale = Decimal(1) / 1024 if key.endswith("kib") else Decimal(1000)
+            values = [(Decimal(p["reference"][key]), Decimal(p["candidate"][key]))
+                      for p in paired.values()]
+            left, right = (median(xs) * scale for xs in zip(*values))
+            change = median(100 * (b / a - 1) for a, b in values)
+            wins = sum(b < a for a, b in values)
+            print(f"  {key} {left:.2f} -> {right:.2f}  {change:+.2f}%  {wins}/48 lower")
+
+
 def published_medians():
     """Rebuild both published rows using every timed profile pair."""
     selected = [v for v in csv_rows("memory-candidates", "-runs")
@@ -173,6 +212,7 @@ def check_publication():
 
 
 if __name__ == "__main__":
-    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates", "reuse"]:
+    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next", "candidates", "reuse", "bank"]:
         check("memory-" + experiment)
+    contiguous_results()
     check_publication()

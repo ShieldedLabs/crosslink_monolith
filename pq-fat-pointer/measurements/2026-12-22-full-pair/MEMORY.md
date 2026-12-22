@@ -136,3 +136,18 @@ Four additional 16-pair tests compared identical copies of the profile-guided ex
 | 300 ms | −4.83% | +13.48% | +8.04% |
 
 Every candidate reduced peak RSS and took longer to prove on every pair. We kept the existing allocator policy. The allocator trials used a local copy of the paired runner with separate control and candidate environments. To repeat them, copy the profile executable to a different path, pass the original as `--compare`, and vary the candidate setting only. For example, use `--new-conf retain:false,narenas:4,dirty_decay_ms:100` on Linux. The raw files record both environments and both executable hashes.
+
+### Reusing contiguous rows across the two children
+
+The first child expands 512 rows of field pairs while it reduces its signer table. The second child needs a similarly sized block. This [separate experiment](contiguous-experiment.diff) transfers the initialized vectors within one parent after the first reduction, checks their lengths and overwrites the entire live prefix with values from the second child. Other shapes retain the original path. The goal was to avoid touching up to 64.71 MiB of fresh suffix pages. The second interpolation can now write to a different region from the one it reads.
+
+The [four windows](memory-bank.csv) contain [192 new processes that produced proofs](memory-bank-runs.csv), 24 matched pairs per window. The [binary and proof pins](memory-bank-pins.csv) match across the two repetitions of each compiler profile. Pooling both windows for that profile gives the following medians. All 192 parent proofs verified independently with the original reader and matched the same 309,580 bytes and 476 public bytes.
+
+| Build | Prove ms | Wall ms | Verify ms | Verify wall ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary release | 755.07 → 752.26 | 811.92 → 804.26 | 216.60 → 215.06 | 221.96 → 220.16 | 2,037.34 → 1,989.60 |
+| Profile-guided | 722.41 → 731.19 | 778.84 → 782.79 | 137.35 → 137.58 | 141.93 → 142.66 | 2,036.75 → 1,985.67 |
+
+Peak RSS fell in all 96 pairs. In the ordinary release the paired median changes were −2.49% for peak RSS, −0.63% for proving time and −1.84% for verification time. With profile guidance the corresponding changes were −2.35%, +0.72% and −0.34%. Profile-guided arithmetic took 157.60 and 162.55 ms, a paired increase of 3.07%. The candidate won only 19 of 48 profile-guided proving comparisons. We kept the existing layout because the faster build failed the speed requirement.
+
+For reproduction apply the diff with `patch --batch --fuzz=0 -p1` in a disposable copy of the [measured engine](https://github.com/ShieldedLabs/crosslink_monolith/tree/5c2a8e456298aab42dcac219cc38a02c6e44c6b4/pq-fat-pointer/engine). Confirm SHA-256 `9e6c6d4c393adce75feb24f853e3280b2592c1274a8fd0dacd1e2cd774bafbab` for `src/flat/full/proof.rs` and `80940c994621fe56fb70ab380287c5fb1f3fc75fa088d12085140b353b12f7ab` for `src/flat/full/rows.rs`. Use the same [four training pairs](../../verification/recursion/full/profile-pair.sh) for both profile-guided builds. The checker recomputes the pooled statistics independently from the trial rows.
