@@ -1,0 +1,46 @@
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -111,11 +111,11 @@
+         (0..count).map(|_| self.sample()).collect()
+     }
+
+-    fn bytes<const N: usize>(&mut self) -> Result<[u8; N], VerifierError> {
+-        let (bytes, rest) = compact::tape_front(self.proof, N).ok_or(VerifierError::ProofExhausted)?;
+-        let value = bytes.try_into().map_err(|_| VerifierError::ProofExhausted)?;
++    fn sibling(&mut self) -> Result<Digest, VerifierError> {
++        let (bytes, rest) = compact::tape_sibling(self.proof).ok_or(VerifierError::ProofExhausted)?;
+         self.proof = rest;
+-        Ok(value)
++        self.path_bytes += bytes.len();
++        Ok(Digest(bytes))
+     }
+
+     /// The last `n` bytes left, for the back cursor.
+@@ -138,13 +138,14 @@
+
+     /// A digest, its four words, observed and recorded as its two halves.
+     pub fn next_digest(&mut self) -> Result<Digest, VerifierError> {
+-        let digest = Digest(self.bytes()?);
+-        let (low, high) = digest.halves();
+-        for half in [low, high] {
++        let (bytes, (low, high), rest) = compact::tape_root(self.proof).ok_or(VerifierError::ProofExhausted)?;
++        self.proof = rest;
++        for (a, b, c) in [low, high] {
++            let half = E::new(a, b, c);
+             self.read.scalars.push(half);
+             self.sponge.observe(half);
+         }
+-        Ok(digest)
++        Ok(Digest(bytes))
+     }
+
+     pub fn next_scalar(&mut self) -> Result<E, VerifierError> {
+@@ -203,7 +204,7 @@
+             while let Some((index, node)) = rest.next() {
+                 let sibling = match rest.next_if(|&(next, _)| next == index ^ 1) {
+                     Some((_, sibling)) => sibling,
+-                    None => Digest(self.back(32)?.try_into().unwrap()),
++                    None => self.sibling()?,
+                 };
+                 let pair = [(index, node), (index ^ 1, sibling)];
+                 level.extend(if index % 2 == 0 { pair } else { [pair[1], pair[0]] });

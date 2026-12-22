@@ -26,6 +26,48 @@ impl DiskDb {
     }
 }
 
+/// Old databases may retain the BB5 column after its conversion gate is retired.
+/// The obsolete row has no effect on current reads, while ordinary columns survive.
+#[test]
+fn retired_termination_column_is_preserved_on_reopen() {
+    use crate::{
+        constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
+        service::finalized_state::STATE_COLUMN_FAMILIES_IN_CODE,
+        Config,
+    };
+    use zebra_chain::parameters::Network;
+
+    let _init_guard = zebra_test::init();
+    const OLD: &str = "terminated_finalizer_by_key";
+    assert!(!STATE_COLUMN_FAMILIES_IN_CODE.contains(&OLD));
+    let temp = tempfile::tempdir().unwrap();
+    let config = Config { cache_dir: temp.path().to_owned(), ..Config::default() };
+    let version = state_database_format_version_in_code();
+    let network = Network::Mainnet;
+    {
+        let db = DiskDb::new(
+            &config,
+            STATE_DATABASE_KIND,
+            &version,
+            &network,
+            STATE_COLUMN_FAMILIES_IN_CODE.iter().copied().chain([OLD]).map(str::to_owned),
+            false,
+        ).unwrap();
+        db.put_cf(db.cf_handle(OLD).unwrap(), b"old-key", b"terminated").unwrap();
+        db.put_cf(db.cf_handle("finalizer_reward_by_key").unwrap(), b"reward-key", b"credit").unwrap();
+    }
+    let reopened = DiskDb::new(
+        &config,
+        STATE_DATABASE_KIND,
+        &version,
+        &network,
+        STATE_COLUMN_FAMILIES_IN_CODE.iter().map(ToString::to_string),
+        false,
+    ).unwrap();
+    assert_eq!(reopened.get_cf(reopened.cf_handle(OLD).unwrap(), b"old-key").unwrap().as_deref(), Some(&b"terminated"[..]));
+    assert_eq!(reopened.get_cf(reopened.cf_handle("finalizer_reward_by_key").unwrap(), b"reward-key").unwrap().as_deref(), Some(&b"credit"[..]));
+}
+
 /// Check that zs_iter_opts returns an upper bound one greater than provided inclusive end bounds.
 #[test]
 fn zs_iter_opts_increments_key_by_one() {

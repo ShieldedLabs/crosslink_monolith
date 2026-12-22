@@ -106,7 +106,7 @@ fn construct_many() -> Result<()> {
 }
 
 #[test]
-fn ord_matches_work() -> Result<()> {
+fn chain_selection_preserves_ties_until_more_work_arrives() -> Result<()> {
     let _init_guard = zebra_test::init();
     let less_block = zebra_test::vectors::BLOCK_MAINNET_434873_BYTES
         .zcash_deserialize_into::<Arc<Block>>()?
@@ -123,6 +123,8 @@ fn ord_matches_work() -> Result<()> {
         std::iter::empty(),
         std::iter::empty(),
     );
+    let sibling = less_block.clone().set_block_commitment([42; 32]);
+    let other = Arc::new(lesser_chain.clone().push(sibling.prepare().test_with_zero_spent_utxos())?);
     lesser_chain = lesser_chain.push(less_block.prepare().test_with_zero_spent_utxos())?;
 
     let mut bigger_chain = Chain::new(
@@ -137,7 +139,17 @@ fn ord_matches_work() -> Result<()> {
     );
     bigger_chain = bigger_chain.push(more_block.prepare().test_with_zero_spent_utxos())?;
 
-    assert!(bigger_chain > lesser_chain);
+    let mut state = NonFinalizedState::new(&Network::Mainnet, Default::default());
+    let bigger_chain = Arc::new(bigger_chain);
+    let first = Arc::new(lesser_chain);
+    state.insert(first.clone());
+    state.insert(other.clone());
+    state.insert(first.clone());
+    assert_eq!(state.chain_count(), 2);
+    assert_eq!(state.best_chain(), Some(&first));
+
+    state.insert(bigger_chain.clone());
+    assert_eq!(state.best_chain(), Some(&bigger_chain));
 
     Ok(())
 }

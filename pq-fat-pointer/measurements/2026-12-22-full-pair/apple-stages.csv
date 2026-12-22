@@ -1,0 +1,4 @@
+revision,pairs,witness_median_ms,commit_median_ms,hash_median_ms,arithmetic_median_ms,linear_median_ms,opening_median_ms
+184dd9df,10,106.35,203.05,32.35,86.95,7.5,191.85
+accum,10,82.75,202.85,32.55,83.0,7.4,191.7
+ea974eb0,10,82.75,178.15,32.5,83.85,7.25,170.95

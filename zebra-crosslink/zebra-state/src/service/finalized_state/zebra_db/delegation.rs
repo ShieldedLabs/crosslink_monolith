@@ -540,6 +540,7 @@ impl DiskWriteBatch {
         &mut self,
         db: &ZebraDb,
         hash: block::Hash,
+        height: Height,
         overlay: &BondBatchOverlay,
     ) {
         let mut active_bonds: Vec<(PubKeyID, u64)> = Vec::new();
@@ -599,6 +600,7 @@ impl DiskWriteBatch {
             }
         }
 
+        crate::new_network::bft::trace_stake_inputs(hash, height, active_bonds.iter().copied(), banks.iter().copied());
         let aggregated = aggregate_stakes(active_bonds, banks);
         let hot_keys = snapshot_hot_keys(
             &aggregated,

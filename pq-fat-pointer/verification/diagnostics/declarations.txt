@@ -1,0 +1,15 @@
+Checked axiom dependencies of 86 declarations in LookupView
+LookupView.cached_eq : ∀ (s : Aeneas.Std.Slice Aeneas.Std.U8), LookupView.cached s = LookupView.original s
+'LookupView.cached_eq' depends on axioms: [propext, Quot.sound]
+LookupView.prefix_eq : ∀ (s p : Aeneas.Std.Slice Aeneas.Std.U8),
+  LookupView.prefix_len (LookupView.cached s) (LookupView.cached p) = RustRoster.prefix_len s p
+'LookupView.prefix_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+LookupView.admission_eq : ∀ (s p : Aeneas.Std.Slice Aeneas.Std.U8),
+  LookupView.admit (LookupView.cached s) (LookupView.cached p) = RustRoster.admit s p
+'LookupView.admission_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+LookupView.offset_eq : ∀ (s p : List UInt8) (hs : s.length ≤ Aeneas.Std.Usize.max)
+  (hp : p.length ≤ Aeneas.Std.Usize.max), LookupView.offset s p hs hp = RustPilot.execute s p hs hp
+'LookupView.offset_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+LookupView.regions_eq : ∀ (s p : List UInt8) (hs : s.length ≤ Aeneas.Std.Usize.max)
+  (hp : p.length ≤ Aeneas.Std.Usize.max), LookupView.regions s p hs hp = RustPilot.executeParts s p hs hp
+'LookupView.regions_eq' depends on axioms: [propext, Classical.choice, Quot.sound]

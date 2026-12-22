@@ -1,0 +1,29 @@
+--- a/crates/prover/pcs/src/ntt/encode.rs
++++ b/crates/prover/pcs/src/ntt/encode.rs
+@@ -136,7 +136,14 @@
+         let (body, tail) = msg.split_at(48 * rows);
+         let lead = self.encode_split_lead(tail, rate);
+         let part = self.encode_lane_major_cpu(body, 48, 48, rate, keep, &|row, words| {
+-            const TILE: usize = 128;
++            // A full 256-leaf scratch group reaches the first parent
++            // level as 128 independent 64-byte hashes. That is the
++            // streaming backend's 8 KiB floor. Keep Intel unchanged.
++            const TILE: usize = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
++                256
++            } else {
++                128
++            };
+             let (chunks, rest) = words.as_chunks::<48>();
+             assert!(rest.is_empty());
+             let mut aligned = [[F64::ZERO; 56]; TILE];
+--- a/crates/prover/pcs/src/whir.rs
++++ b/crates/prover/pcs/src/whir.rs
+@@ -184,7 +184,7 @@
+             let on_rows = |row, rows: &[F64]| tree.absorb(row, rows);
+             if split {
+                 if std::env::var_os("CROSSLINK_SME_TRACE").is_some() {
+-                    eprintln!("whir base: backend=split49 keep=whole");
++                    eprintln!("whir base: backend=split49 keep=whole tile=256");
+                 }
+                 ntt.encode_split49(message, log_inv_rate, keep, &on_rows)
+             } else {

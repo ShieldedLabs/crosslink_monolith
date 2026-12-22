@@ -1,0 +1,21 @@
+name = "blincsRosterProof"
+defaultTargets = ["RustRoster", "PilotDecoded", "Pilot"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas.git"
+rev = "5a392f4b80a4d0d05abc240eb2a7fa70622a9a35"
+subDir = "backends/lean"
+
+[[lean_lib]]
+name = "RustRoster"
+
+[[lean_lib]]
+name = "PilotDecoded"
+
+[[lean_lib]]
+name = "Pilot"

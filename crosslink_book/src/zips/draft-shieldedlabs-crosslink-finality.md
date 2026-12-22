@@ -114,13 +114,13 @@ and then on the BFT chain.
 Crosslink adds a second chain to Zcash, the BFT chain, whose blocks are decided by finalizers
 running bounded Tendermint. Each block of the BFT chain, a trailing finality certificate (TFC),
 finalizes one block of the proof-of-work chain, its snapshot, once that block lies under a fixed
-number of proof-of-work blocks. Proof-of-work blocks point at TFCs through a fat pointer in their
-header, and TFCs carry proof-of-work headers, so each chain refers to the other. From the two chains
+number of proof-of-work blocks. Proof-of-work blocks point at TFCs through a fat pointer outside
+their header, and TFCs carry proof-of-work headers, so each chain refers to the other. From the two chains
 a node derives a fork choice and a local finality: the block it treats as final, which it never
 rolls back. A stall of the BFT chain does not stop proof-of-work blocks, rewards or transactions.
 
 This ZIP specifies the TFC and when it is valid, the keys finalizers vote with, the fat pointer and
-the change it makes to the block header, when a proof-of-work block is valid, how a node chooses its
+the block commitment to it, when a proof-of-work block is valid, how a node chooses its
 best chain and derives local finality, what wallets and light clients are told about finality, and
 how the BFT chain begins. It lets an exchange, a merchant or a bridge treat a transaction as
 irreversible on the word of a supermajority of stake, and not on a confirmation depth chosen by
@@ -166,9 +166,9 @@ is final tells that node it is interested in that transaction. A wallet that ask
 status at a time that correlates with a transaction it made leaks that correlation to the node it
 asks, in the same way that asking for the transaction itself does.
 
-The block commitments field binds the fat pointer. Every full node and every light client that
-checks a block header sees the fat pointer and so the set of signers of the TFC it names; this set
-is already public on the BFT chain.
+The block commitments field binds the fat pointer. A full node sees it in the block; a light client
+sees it when a server supplies it with the header. Both can then see the signers of the TFC it
+names, whose identities are already public on the BFT chain.
 
 A light client's request for a TFC, or for the roster of a BFT height, names a public object of the
 chain and no wallet data; it reveals no more than a request for a block header does, namely that a
@@ -218,7 +218,7 @@ client of this network is asking.
 
 Two chains refer to each other.
 
-- The proof-of-work chain is Zcash's, with a fat pointer added to each block header. All ledger
+- The proof-of-work chain is Zcash's, with a fat pointer added to each block. All ledger
   state, including bonds and rosters, lives on it.
 - The BFT chain is a sequence of TFCs, one per BFT height. Each TFC names its parent TFC, carries
   exactly $\sigma$ proof-of-work headers, and finalizes the parent of the first of them.
@@ -236,7 +236,7 @@ when a block on the node's best chain cites the decision and the snapshot is bur
 $\sigma$ deep on that chain.
 
 The sections below give, in order: the TFC and its validity; the keys finalizers vote with; honest
-voting; the fat pointer and the changes to the block header; the validity of proof-of-work blocks;
+voting; the fat pointer and how a block carries it; the validity of proof-of-work blocks;
 fork choice and local finality; what the ledger reads from finality; what wallets are told; and how
 the BFT chain begins.
 
@@ -351,7 +351,7 @@ A TFC has these fields.
 - A version.
 - A BFT height.
 - The fat pointer to its parent TFC. The genesis TFC has none.
-- Exactly $\sigma$ proof-of-work headers, deepest first, without their fat pointers.
+- Exactly $\sigma$ proof-of-work headers, deepest first.
 - The slash forks the TFC activates, in order of activation height (slash forks in trailing finality
   certificates [^crosslink-slash-forks-slash-forks-in-trailing-finality-certificates]).
 - The slash fork activation height: the activation height of the newest slash fork in force.
@@ -380,7 +380,7 @@ All integers are little-endian. The fields of a TFC are written in this order.
 | Parent fat pointer | variable | fat pointer | The fat pointer to the parent TFC, as under Fat pointer. In the genesis TFC, the null fat pointer. |
 | Reserved | 4 | unsigned integer | Zero. |
 | Header count | 4 | unsigned integer | The number of carried headers; equal to $\sigma$. |
-| Headers | variable | headers | The carried headers, deepest first. Each is a proof-of-work block header from its version through its Equihash solution, without the fat pointer. |
+| Headers | variable | headers | The carried headers, deepest first. Each is a proof-of-work block header, as under Block header encoding. |
 | Slash fork count | 1 | unsigned integer | The number of slash forks the TFC carries. |
 | Slash forks | variable | slash forks | Each slash fork in order of activation height. See below. |
 | Slash fork activation height | 8 | unsigned integer | The height below which no proof-of-work block names this TFC. |
@@ -572,9 +572,7 @@ honest, other validators that are synchronized will vote for it. By Linearity, a
 follow one proof-of-work chain for a given chain of TFCs, which with agreement of the BFT chain and
 an adversary with a minority of hash rate is one chain with short side branches.
 
-Linearity puts the snapshots of decided TFCs on one chain:
-$\mathsf{snapshot}(B_1) \prec \mathsf{snapshot}(B_2) \prec \dots$ for decided TFCs of increasing
-height.
+The consequence of Linearity for a chain of TFCs is [Rule C4](#conflicting-trailing-finality-certificates).
 
 Whether $\mathsf{snapshot}(B)$ is $\sigma$ deep on the validator's own best chain is not part of
 validity. A validator accepts a decided TFC on its fat pointer wherever its snapshot lies. The
@@ -688,36 +686,54 @@ TODO: Byte encoding of the signer positions and the signatures under the post-qu
 
 ### Block header encoding
 
-The header has the fields of a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
-[^protocol-blockheader]), followed by the fixed part of the fat pointer. The fat pointer's
-certificate follows the header, before the transactions.
+The block header is a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
+[^protocol-blockheader]): its Equihash input followed by its Equihash solution. It holds no fat
+pointer, and a miner's hardware sees the same input as for Zcash. The block carries its fat pointer
+outside the header, and the block commitments field binds the two. The fat pointer counts against
+the block size limit as Zcash defines it, as any other serialized byte of the block.
 
-| Field | Size | Type | Meaning |
-|---|---|---|---|
-| Version | 4 | signed integer | As in a Zcash header (4), or 5 and above. |
-| Previous block hash | 32 | bytes | As in a Zcash header. |
-| Merkle root | 32 | bytes | As in a Zcash header. |
-| Block commitments | 32 | bytes | See Block commitments. |
-| Time | 4 | unsigned integer | As in a Zcash header. |
-| Difficulty bits | 4 | unsigned integer | As in a Zcash header. |
-| Nonce | 32 | bytes | As in a Zcash header. |
-| Equihash solution | variable | compact size, bytes | As in a Zcash header. |
-| Fat pointer | 44 | fixed part of a fat pointer | As under Fat pointer. Present only if the version is at least 5. |
+A block that carries no fat pointer holds the null fat pointer, so by Extension it can follow only a
+parent whose pointer is null.
 
-A block whose header version is below 5 has neither part of the fat pointer in its serialization,
-and is treated as holding the null fat pointer. The version field's high bit MUST be clear, as in
-Zcash.
+#### Fat-pointer history commitment under the proposed next upgrade
 
-The fat pointer is part of the block and counts against the block size limit as Zcash defines it, as
-any other serialized byte of the block.
+Under a proposed future upgrade with no activation height yet, a proof-of-work
+block commits to an append-only, branch-local history of the fat-pointer
+certificates actually cited by blocks on that branch. The tree has depth 32.
+Each non-null certificate contributes one leaf the first time it is cited on
+that branch. Repeating the parent's exact certificate adds no leaf. A branch
+may skip TFC heights; skipped certificates contribute no leaves. A null
+citation is allowed only while the history is empty.
 
-A block that names a TFC has header version 5 or above. A header of version 4 holds the null fat
-pointer, so by Extension it can follow only a parent whose pointer is null.
+For an active block, the Crosslink input to ZIP 244 is
+H(pow_fat_pointer_history_root || ZERO_32). The block commitment is
+H(history_root || auth_root || crosslink), using ZIP 244's existing
+ZcashBlockCommit personalization for the outer hash. The history root
+occupies the Crosslink input, and the zero terminator is inside that input.
+The fat pointer remains outside the Zcash header.
 
-### Proof-of-work input
+Each leaf is H(tfc_digest || height || round || bitmap || signature_digest).
+The vote's 44-byte fixed part supplies the TFC digest, height and precommit
+round word in little-endian encoding. The 32-byte bitmap is the certificate's
+bitmap followed by zero bytes. signature_digest is BLAKE2b-256 over the
+signatures in increasing position, each with its scheme tag, using
+ZcashCLFatPtrSig. Leaf hashes use ZcashCLFPLeafV01. Internal PoW nodes use
+ZcashCLPoWFPNode, and the unoccupied leaf is 32 zero bytes. These domains
+produce the padded root of a depth-32 binary tree.
 
-The Equihash input is the header up to and including the Equihash solution. It does not include the
-fat pointer. A miner's hardware therefore sees the same input as for a Zcash header.
+Separately, a version-3 TFC carries the root of the BFT certificate history
+through its immediate predecessor. That predecessor is the exact fat pointer
+in the TFC body, including its signer set. Its tree uses the same leaf
+encoding and ZcashCLBFTFPNode for internal nodes. The TFC root is
+authenticated by the signatures over the TFC. PoW and BFT trees can have
+different roots when valid certificates for the same TFC use different signer
+sets. The first version-3 TFC starts a new BFT history at the upgrade
+boundary. No prior certificate is silently backfilled.
+
+TODO: Set the activation height, finalize the post-quantum signature encoding,
+and specify consensus proof openings before activating this commitment.
+
+TODO: Where in the block the fat pointer is carried, and how a block marks that it carries one (GitHub issue #550).
 
 ### Block commitments
 
@@ -728,20 +744,21 @@ of the following 64 bytes.
 
 - ZIP 244's block commitments for the block, computed as for a block with a null fat pointer.
 - The fat pointer commitment: the BLAKE2b-256 hash, personalized with a 16-byte string, of the 44
-  bytes of the fixed part of the fat pointer followed by the signature digest.
-- The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the encoding
-  of the certificate: the bitmap and the signatures.
+  bytes of the fixed part of the fat pointer, the signer digest and the signature digest.
+- The signer digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the bitmap.
+- The signature digest is the BLAKE2b-256 hash, personalized with a 16-byte string, of the
+  signatures alone, in increasing position, each with its scheme tag.
 
 TODO: The three 16-byte personalization strings of the block commitments field.
 
 A verifier of ZIP 221 [^zip-0221] or ZIP 244 [^zip-0244] data therefore needs only the fat pointer
 commitment beside what it reads from those ZIPs. The fat pointer commitment opens with the fixed
-part, so a light client that wants the TFC hash, height and round needs the signature digest and not
-the signatures.
+part, so a light client that wants the TFC hash, height and round needs the signer and signature
+digests, without the signers or signatures.
 
 ### Block hashes
 
-The hash of a block is the double SHA-256 hash of the header without the fat pointer. One proof of
+The hash of a block is the double SHA-256 hash of its header, as in Zcash. One proof of
 work therefore has one block hash, whatever fat pointer accompanies it, and the block commitments
 bind the fat pointer. This hash is the one a block's child names as its previous block, the one a
 TFC's first header names as its snapshot, and the one a TFC's carried headers name between
@@ -804,8 +821,7 @@ The notation $\preceq$, $\mathrm{lca}$, $\mathsf{prune}_k$, $\mathsf{LF}$ and $\
 as defined under Terminology. Blocks $a$ and $b$ conflict when neither $a \preceq b$ nor
 $b \preceq a$.
 
-- A chain is identified by its tip block. $\mathsf{work}(C)$ is the total work of chain $C$
-  [^protocol]. $\mathsf{height}(a)$ is the height of block $a$.
+- A chain is identified by its tip block. $\mathsf{height}(a)$ is the height of block $a$.
 - $\mathsf{fin}$ is the node's local finality. $\mathit{best}$ is its best chain.
 - A chain is eligible if all of its blocks are valid and none of them is not yet determinable (see
   Validity of proof-of-work blocks).
@@ -815,28 +831,16 @@ $b \preceq a$.
 Rule F1. A node MUST hold $\mathit{best}$ and $\mathsf{fin}$ with
 $\mathsf{fin} \preceq \mathit{best}$ at all times.
 
-Rule F2. When an eligible chain $\mathit{new}$ comes into view, the node switches to it if and only
-if
+Rule F2. A node MUST determine $\mathit{best}$ exclusively by applying the Zcash fork-choice
+rules (§ 3.3 ‘The Block Chain’ [^protocol-blockchain]) to the set of eligible chains $C$ satisfying
 
-$$\mathsf{fin} \preceq \mathit{new} \quad \text{and} \quad \mathsf{work}(\mathit{new}) > \mathsf{work}(\mathit{best}).$$
+$$\mathsf{fin} \preceq C.$$
 
-A chain of equal work does not displace $\mathit{best}$: between chains of equal work a node keeps
-the one it saw first, as Zcash nodes do [^protocol]. In words, the node never follows a chain that
-excludes $\mathsf{fin}$ and never follows one with no more work than its own. Before activation
-$\mathsf{fin}$ has no value, and the condition $\mathsf{fin} \preceq \mathit{new}$ holds of every
-chain.
+Before activation, $\mathsf{fin}$ has no value and this condition holds for every chain.
+The reorganization limit that Zcash nodes enforce still applies (see BFT finality).
 
-Rule F3. A BFT decision does not change $\mathit{best}$ directly. It can change the block that a fat
-pointer names, and so the candidate of a chain (Local finality).
-
-By F1 and F2, $\mathit{best}$ is the chain with the most work among the eligible chains that contain
-$\mathsf{fin}$. A chain that contains the present $\mathsf{fin}$ contained every earlier one, so it
-was eligible earlier, and the pairwise rule selects the greatest of them. The result depends on
-$\mathsf{fin}$, which is the node's own memory, so two nodes that see the same chains in a different
-order can end on different chains until the chain that contains both their local finalities has more
-work. The reorganization limit that Zcash nodes enforce applies on top of F2: a node does not switch
-to a chain that forks deeper below its tip than the limit allows, whatever F2 says, and this ZIP
-does not change that limit (see BFT finality).
+Each node applies F2 using its own $\mathsf{fin}$. Two nodes that see the same chains in a
+different order can reach different local finalities and choose different best chains.
 
 ### Local finality
 
@@ -846,13 +850,13 @@ $$\mathsf{candidate}(H) = \mathrm{lca}\big(\mathsf{snapshot}(\mathsf{LF}(H)),\ \
 
 A block whose fat pointer is null has no candidate.
 
-Rule L1. Whenever its best chain changes, whether by one block or by a reorganization, a node
-computes $N = \mathsf{candidate}(H)$ for the tip $H$ of the new best chain, if $H$ has one. If
-$\mathsf{fin} \preceq N$, the node sets $\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged,
-and if $N$ and $\mathsf{fin}$ conflict the node SHOULD record a finalization safety hazard (see
-[Security properties](#security-properties)). A candidate that is a strict ancestor of
-$\mathsf{fin}$ is no hazard: the candidate of a chain can lie below $\mathsf{fin}$ after a
-reorganization.
+Rule L1. While a node can follow the BFT chain (see [BFT finality](#bft-finality)), it updates
+$\mathsf{fin}$ whenever its best chain changes. If the new tip $H$ has no candidate, $\mathsf{fin}$
+is unchanged. Otherwise let $N = \mathsf{candidate}(H)$. If $\mathsf{fin} \preceq N$, the node sets
+$\mathsf{fin} := N$. Otherwise $\mathsf{fin}$ is unchanged. If $N$ and $\mathsf{fin}$ conflict, the
+node SHOULD record a finalization safety hazard (see [Security properties](#security-properties)).
+A candidate that is a strict ancestor of $\mathsf{fin}$ is no hazard. A reorganization can put the
+candidate below $\mathsf{fin}$.
 
 Rule L2. A node MUST store $\mathsf{fin}$ durably before it reports a change of $\mathsf{fin}$, and
 MUST keep it across restarts.
@@ -907,23 +911,29 @@ Let $\sigma = 4$, let $P_n$ be the block at height $n$ of one chain, and let $\m
 Suppose a lighter branch $A$ carries a fat pointer that moves $\mathsf{fin}$ past the fork point,
 and a heavier branch $B$ does not. A node that processes $A$ first sets $\mathsf{fin}$ on $A$ and
 then refuses $B$. A node that processes $B$ first keeps $\mathsf{fin}$ at or below the fork point
-and switches to $A$ once $A$ has more work. Under Linearity no later snapshot is on $B$ past the
-fork point.
+and switches to $A$ when the Zcash fork-choice rules select $A$. Under Linearity no later
+snapshot is on $B$ past the fork point.
 
 ### Linearity and proof-of-work reorganizations
 
-Let $B$ be the newest decided TFC.
+Let $B$ be the newest decided TFC the node holds and $H$ the tip of its best proof-of-work chain.
 
-Rule R1. When the best chain of a node reorganizes onto a branch that forks below
-$\mathsf{snapshot}(B)$, no TFC after $B$ can be proposed from that branch, because its snapshot
-would not extend $\mathsf{snapshot}(B)$. A block on that branch cannot name $B$ or a later TFC,
-because Last Final Snapshot requires the snapshot to be its ancestor. So $\mathsf{candidate}$ stays
-at or below the fork point, and finality for that node resumes when a chain containing
-$\mathsf{snapshot}(B)$ is its best chain again.
+Rule R1. If the best chain does not contain $\mathsf{snapshot}(B)$, the node cannot propose a
+valid successor to $B$ using a snapshot from that chain. Linearity requires the snapshot of
+every successor to $B$ to lie on a chain containing $\mathsf{snapshot}(B)$.
 
-Under honest proposal at every block, $\mathsf{snapshot}(B)$ sits about $\sigma$ blocks below the
-proposer's tip, so a reorganization slightly deeper than $\sigma$ reaches this case. F2 admits such
-a reorganization, since $\mathsf{fin}$ is at or below $\mathsf{snapshot}(B)$.
+By Last Final Snapshot, no block on the best chain can name $B$ or any of its descendants.
+Under Final Agreement and Linearity, the snapshot cited by $H$, $\mathsf{candidate}(H)$ and
+$\mathsf{fin}$, whenever defined, all lie on the common prefix of the best chain and the chain
+ending at $\mathsf{snapshot}(B)$. For $\mathsf{fin}$ this follows from F1 and B2.
+
+This case can arise when the node learns of a decision on another branch or when its best
+chain reorganizes. For example, if $\mathsf{snapshot}(B)$ is $\sigma$ blocks below the tip,
+a reorganization that replaces the last $\sigma + 1$ blocks removes it from the best chain.
+F2 permits the switch only if the incoming chain contains $\mathsf{fin}$ when defined.
+
+Once the best chain contains $\mathsf{snapshot}(B)$, local finality can advance beyond the
+fork point under L1, provided the node can still follow the BFT chain under B4.
 
 ### Conflicting trailing finality certificates
 
@@ -939,8 +949,7 @@ What a node knows when it holds two such TFCs:
   roster. Blocks do not carry it, and no rule punishes it automatically; whether to terminate the
   finalizers involved is a judgement for a slash fork (Crosslink: Slash Forks
   [^crosslink-slash-forks]).
-- $\mathsf{fin}$ does not depend on which of them a node holds. It moves only by L1, through the
-  candidate of the node's own best chain.
+- Given the same inputs to L1, either TFC gives the same result for $\mathsf{fin}$ (Rule C2).
 - The roster of BFT height $H + 1$ is read from the snapshot of the TFC at $H$, so nodes that
   disagree on which TFC counts at $H$ derive different rosters from there on.
 
@@ -951,11 +960,19 @@ Rule C1. One chain of proof-of-work blocks names TFCs on one path of the tree. E
 TFCs by ancestry in the tree, so a block that names a TFC of the same BFT height as its parent's
 TFC, but a different one, is invalid.
 
-Rule C2. $\mathsf{fin}$ does not depend on which TFC of a fork a node holds (L1). Because
-$\mathsf{fin}$ moves only to blocks a node's own best chain has buried $\sigma$ deep, a TFC fork
-whose snapshots lie on two proof-of-work branches does not give two honest nodes conflicting
-$\mathsf{fin}$ unless proof of work's agreement at depth $\sigma$ has also failed. A node whose
-$\mathsf{fin}$ is on the other branch refuses this one by F2.
+Rule C2. Two nodes updating $\mathsf{fin}$ under L1 obtain the same result even if they hold
+different TFCs on a fork, provided they start with the same $\mathsf{fin}$ and previous tip,
+select the same best chain, resolve its tip's fat pointer to the same snapshot (or both see a
+null pointer), use the same $\sigma$ and agree on whether they can follow the BFT chain under B4.
+
+Rule C3. If proof-of-work Prefix Agreement holds at depth $\sigma$, the local finalities of
+any two honest nodes at any two times lie on one proof-of-work chain, even if the nodes hold
+conflicting TFCs. One node's $\mathsf{fin}$ may be an ancestor of the other's. Under F2 a node
+refuses a branch that excludes its $\mathsf{fin}$.
+
+Rule C4. The snapshots of the TFCs on any one BFT chain lie on a single proof-of-work
+chain. By Linearity, each snapshot is a strict descendant of the preceding snapshot,
+except that the first child of the genesis TFC may repeat the genesis snapshot.
 
 TODO: Which TFC chain a node follows under a TFC fork, and whether and how it accepts a proof-of-work block that names a TFC it did not store (GitHub issue #537).
 
@@ -966,16 +983,30 @@ TODO: What bounds the work and storage of checking the ancestry of a named fork,
 ### BFT finality
 
 Rule B1. The BFT-final snapshot of a node is $\mathsf{snapshot}(B)$ for the newest decided TFC $B$
-it holds. It is objective: nodes that hold the same TFCs agree on it. It may lie on a chain the node
-does not consider best, for any length of time.
+it holds, including a TFC loaded for historical reference under Rule B4. The first header in $B$
+names the snapshot by its parent hash. Losing the corresponding block does not change that hash.
+Nodes that hold the same TFCs agree on the snapshot. It may lie off the best chain indefinitely.
 
-Rule B2. Under Linearity and agreement of the BFT chain,
-$\mathsf{fin} \preceq \mathsf{snapshot}(B)$. $\mathsf{fin}$ is at or below the snapshot of some
-decided TFC, and the snapshots of decided TFCs lie on one chain.
+Rule B2. Under Final Agreement and Linearity, whenever both quantities are defined,
+$\mathsf{fin} \preceq \mathsf{snapshot}(B)$. The initial $\mathsf{fin}$ under L3 is the genesis
+snapshot. L1 advances $\mathsf{fin}$ at most to the snapshot of a cited TFC. All these snapshots
+lie on the path to $\mathsf{snapshot}(B)$, and B4 preserves $\mathsf{fin}$.
 
-Rule B3. A node MUST sync the chain that leads to the BFT-final snapshot, whether or not it is
-$\mathit{best}$, and MUST hold the bonds along it. By B2 and Linearity it contains $\mathsf{fin}$,
-so it is eligible by F2, and the node switches to it by work alone.
+A node can follow the BFT chain until it establishes that reaching a block required by a decided
+TFC would exceed the Zcash reorganization limit. This can happen as the best chain grows or when
+the node obtains a missing block and learns where the required chain forks. A missing block alone
+leaves the node able to follow the BFT chain. Replacing exactly the permitted number of blocks
+is within the limit.
+
+Rule B3. While it can follow the BFT chain, a node MUST sync the chain leading to the BFT-final
+snapshot and MUST hold the bonds along it, even when another chain is $\mathit{best}$. This
+includes seeking missing blocks needed to process a decided TFC.
+
+Rule B4. Once a node cannot follow the BFT chain, it stops participating in BFT. A finalizer in
+this state votes for no proposal. The node keeps validating and extending its own proof-of-work
+chain with $\mathsf{fin}$ fixed at its value before the conflict was established. It SHOULD report
+the condition to its operator. This state persists across restarts. To rejoin, the node obtains
+a chain containing the required block, as a new node does.
 
 | Quantity | Defined by | Kind |
 |---|---|---|
@@ -988,14 +1019,6 @@ $\mathsf{fin}$ reaches the BFT-final snapshot only through the node's own best c
 cites the decision must be on it, and the snapshot must be $\sigma$ deep on it. No quantity of the
 protocol lies between the best tip and $\mathsf{fin}$; a block above $\mathsf{fin}$ is confirmed to
 a proof-of-work depth and not final.
-
-Rule B4. If the reorganization limit that Zcash nodes enforce stops a node from switching to the
-chain that leads to the BFT-final snapshot, because its best chain has run past the fork by more
-than the limit, the node cannot follow the BFT chain. By Linearity every later snapshot lies on the
-other chain, so a finalizer in this state fails the confirmed best-chain criterion for every
-proposal and votes for none. The node keeps validating and extending its own chain with
-$\mathsf{fin}$ unchanged, and SHOULD report the condition to its operator. It rejoins by obtaining a
-chain that contains the BFT-final snapshot, as a new node does.
 
 ### Ledger state
 
@@ -1176,7 +1199,7 @@ TODO: Write the change to the block commitments of ZIP 244 as replacement text.
 
 ## Changes to the Zcash Protocol Specification
 
-TODO: Write the changes to § 7.6 ‘Block Header Encoding and Consensus’ [^protocol-blockheader] as replacement text: the fat pointer in the header, the block hash that excludes it, and the added block validity rules.
+TODO: Write the changes to § 7.6 ‘Block Header Encoding and Consensus’ [^protocol-blockheader] as replacement text: the block commitments field that binds the fat pointer, and the added block validity rules.
 
 ## Applicability
 
@@ -1250,9 +1273,9 @@ The headers a TFC carries are the proposer's best chain at proposal time, and pr
 orphan them afterwards. They show every validator that the snapshot had $\sigma$ confirmations when
 the proposal was made, and tell the validator which blocks to fetch. A validator can check the work and the
 difficulty of the tail before it fetches anything. Showing the headers lets a proposer propose its
-own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. They are written
-without their fat pointers so a TFC does not grow with the signatures of older TFCs, which would
-put a certificate inside each of its successors.
+own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. A header holds
+no fat pointer, so a TFC does not grow with the signatures of older TFCs, which would put a
+certificate inside each of its successors.
 
 The order of validation matters because a validator that fetched and validated blocks before it
 checked the work behind them could be made to spend unbounded effort. A TFC's rules that read only
@@ -1276,10 +1299,12 @@ alone could give honest nodes conflicting local finalities.
 
 ## Rationale for fork choice and local finality
 
-The BFT chain only raises a floor, and only to blocks the node's own work-selected chain has
-$\sigma$ deep, so a BFT decision never causes a switch, and proof of work keeps choosing the chain
-above the floor. A node whose finality excludes a heavier chain does not follow it, and gives up its
-own liveness for as long as that chain dominates; in exchange a subverted BFT protocol can choose
+Under F2, a BFT decision cannot directly change $\mathit{best}$. Receiving a missing TFC can
+make a chain eligible (see Determinability). The node then applies the same fork-choice rules.
+
+Local finality advances only to blocks the node's best chain has buried $\sigma$ deep.
+A node whose finality excludes a heavier chain gives up its own liveness for as long as that
+chain dominates. In exchange, a subverted BFT protocol can choose
 when to finalize a block that the node's chain has buried $\sigma$ deep, and nothing else. A block
 producer therefore uses nothing from the BFT chain beyond the rules of this ZIP to decide which
 proof-of-work chain to extend. Any further constraint would let an adversary that has subverted the
@@ -1303,9 +1328,6 @@ Honest nodes reach one chain through different histories, so their local finalit
 prefix-compatible and not equal. A roster, a voting power or a slash fork membership read from it
 would differ between honest validators at the same BFT height. Prefix compatibility is not enough
 for a consensus input: it needs a proof that every validator derives the same value.
-
-Between chains of equal work a node keeps the one it saw first, as Zcash nodes do, so sticky fork
-choice never switches chains on a tie.
 
 ## Rationale for voting and safety
 
@@ -1431,11 +1453,10 @@ that height derive the same roster.
 
 Liveness, in outline. The outline is not a proof.
 
-- **Proof of work.** Sticky fork choice refuses only chains that exclude $\mathsf{fin}$. By Local
-  fin-depth and Prefix Consistency, every chain that the honest hash rate extends contains every
-  honest node's $\mathsf{fin}$. A node therefore refuses the honest chain only after a failure of
-  Prefix Consistency, and while it holds, honest nodes follow the chain with the most honest work. A
-  stall of the BFT chain freezes $\mathsf{fin}$ and leaves selection above it as plain most-work.
+- **Proof of work.** F2 excludes only chains that do not contain $\mathsf{fin}$. By Local fin-depth
+  and Prefix Consistency, every chain that the honest hash rate extends contains every honest
+  node's $\mathsf{fin}$. While these properties hold, F2 excludes no such chain. A stall of the
+  BFT chain freezes $\mathsf{fin}$ and leaves Zcash fork choice above it unchanged.
 - **BFT chain.** A height decides when more than two thirds of the stake is honest, messages arrive
   within bounded Tendermint's timeouts, and a proposal exists that honest finalizers will vote for:
   one whose snapshot is $\sigma$ deep on their own best chains and strictly extends the previous
@@ -1459,14 +1480,14 @@ TODO: A security argument for Crosslink, in this book: safety and liveness under
 ## Network upgrade
 
 Crosslink is activated by a network upgrade, which also activates the transaction version that
-carries staking actions (Crosslink: Staking [^crosslink-staking]) and the block header that carries
-a fat pointer. This ZIP requires Crosslink: Staking, Crosslink: Bounded Tendermint
+carries staking actions (Crosslink: Staking [^crosslink-staking]) and the block that carries a fat
+pointer. This ZIP requires Crosslink: Staking, Crosslink: Bounded Tendermint
 [^crosslink-bounded-tendermint] and Crosslink: Slash Forks [^crosslink-slash-forks], deployed with
 it. Before activation, a node follows the consensus rules of Zcash unchanged. At and after
 activation, a node applies this ZIP from the heights given under [Activation
 stages](#activation-stages).
 
-A node that has not upgraded does not parse a header that carries a fat pointer, and so rejects
+A node that has not upgraded does not parse a block that carries a fat pointer, and so rejects
 every block above $h_2$ that has one. It stays on the chain that ends at $h_2$, and does not follow
 the upgraded network.
 
@@ -1481,13 +1502,11 @@ TODO: Link the reference implementation.
 
 TODO: Post-quantum finalizer keys and rotations are not implemented. Votes and fat pointers use Ed25519 signatures alone, and a signature entry of a fat pointer carries its signer's 32-byte key and not the signer's position in the roster.
 
-TODO: Equal-work chains are ordered by tip hash and not by first seen. The code sets $\mathsf{fin}$ on the first block that names a TFC and not at activation (L3), so it has no value until then.
-
 TODO: The check of a fat pointer accepts a fat pointer with no signatures and round 0 against a roster of zero stake, at any BFT height and not only for the genesis TFC, where the Fat pointer rules accept only the genesis TFC's (GitHub issue #547). The node's admission of a decision from a peer refuses such a height past genesis.
 
 TODO: A TFC writes each terminated finalizer of a slash fork as a 32-byte key, not a 96-byte finalizer address (GitHub issue #440).
 
-TODO: A block is identified by a hash that includes its fat pointer, and a TFC carries its headers with their fat pointers (GitHub issues #417 and #540).
+TODO: The block header holds the fat pointer, a block is identified by a hash that includes it, and a TFC carries its headers with their fat pointers (GitHub issues #417, #540 and #550).
 
 TODO: The node reports finality over placeholder RPC methods, with three statuses and no confirmation count, and without the condition of WL4. The light-wallet server does not yet tell clients about finality.
 

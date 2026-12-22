@@ -1,0 +1,36 @@
+# Reviewed extraction profile for one portable Rust source file.
+schema = 1
+
+[crate]
+name = "blincs-roster"
+lib = "rust_roster"
+edition = "2024"
+features = []
+dependencies = []
+
+[target]
+triple = "x86_64-unknown-linux-gnu"
+pointer_width = 64
+endian = "little"
+features = ["fxsr", "sse", "sse2", "x87"]
+
+[flags]
+rustc = ["-C", "opt-level=3", "-C", "overflow-checks=yes"]
+charon = ["--sysroot", "default", "--preset=aeneas"]
+aeneas = ["-backend", "lean", "-namespace", "RustRoster", "-loops-to-rec",
+          "-warnings-as-errors", "-abort-on-error", "-no-progress-bar"]
+
+[pins]
+lean = "leanprover/lean4:v4.35.0"
+nightly = "nightly-2026-09-17"
+rustc = "923c95cdf5ba65cea505aa2ea829f578e1506ed8"
+cargo = "495c385d0875c4ba51eb72ea0448a2d4c018b8d4"
+charon = "454586e9b770231e66d2062993e632dfc06463e2"
+aeneas = "5a392f4b80a4d0d05abc240eb2a7fa70622a9a35"
+release = "nightly-2026.11.09-5a392f4"
+
+[sha256]
+archive = "54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a"
+aeneas = "66131bcf0e0eb0ba3bbe2ada9feb5253c7051f1cea204a3bdb6f28ffe6cb4306"
+charon = "63868b44152a4ee334e99a37b2d45b88aa46316601b2fe142dbaedc6f0492d7a"
+charon-driver = "91419b27887a21991508643a0b612636331e4614558f27febd204643e86f5914"

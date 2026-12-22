@@ -679,6 +679,7 @@ impl DiskWriteBatch {
                 Treestate {
                     note_commitment_trees,
                     history_tree,
+                    ..
                 },
             ..
         } = finalized;

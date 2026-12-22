@@ -174,6 +174,17 @@ impl<B: AtomicBlockStore> DurableStore<B> {
         Self::open_mode(backend, limits, true)
     }
 
+    // Encode an old writer's physical state, including combinations the
+    // current mutation API rejects. Keep the real format and checksums.
+    #[cfg(test)]
+    pub(super) fn legacy_image(mut self, v1: bool, edit: impl FnOnce(&mut MemoryStore)) -> B {
+        edit(&mut self.memory);
+        let encode_image = if v1 { encode_v1 } else { encode };
+        encode_image(&self.memory, self.limits, &mut self.image).unwrap();
+        self.backend.replace(&self.image).unwrap();
+        self.backend
+    }
+
     fn open_mode(mut backend: B, limits: Limits, buffered: bool) -> Result<Self> {
         let size = image_size(limits)?;
         if backend.block_size() != size {
@@ -181,11 +192,28 @@ impl<B: AtomicBlockStore> DurableStore<B> {
         }
         let mut image = capacity(size)?;
         image.resize(size, 0);
-        let (memory, cache) = if backend.load(&mut image)? {
+        let (mut memory, cache) = if backend.load(&mut image)? {
             decode_cached(&image, limits)?
         } else {
             (MemoryStore::default(), ImageCache::default())
         };
+        // Old v1/v2 stores could leave a previous header behind when staging
+        // bytes. A reservation never owns a slot header, even if the bytes
+        // happen to match. Keep the separate signing record. Do not repair
+        // a live pair or change the backend on open. The next normal commit
+        // encodes the cleaned metadata with the original body regions.
+        for i in 0..3 {
+            let Some(h) = memory.header(i) else { continue };
+            let reserved = memory
+                .descriptor()
+                .is_some_and(|d| d.reservation() == Some(i));
+            if reserved || !matches_body(&memory, i, h) {
+                if memory.descriptor().is_some_and(|d| d.references(i)) {
+                    return Err(Error::Corrupt);
+                }
+                memory.headers[i] = None;
+            }
+        }
         Ok(Self {
             backend,
             limits,
@@ -287,6 +315,15 @@ impl<B: AtomicBlockStore> DurableStore<B> {
             Err(Error::Corrupt)
         }
     }
+    fn prepare_body(&mut self, slot: usize, size: usize) -> Result<()> {
+        self.index(slot, 3)?;
+        if size > self.config().ok_or(Error::Config)?.max_body || size > self.limits.max_body {
+            return Err(Error::Invalid);
+        }
+        self.cache.bodies[slot].dirty = true;
+        let result = reserve_body(&mut self.memory.bodies[slot], size);
+        self.mutation_result(result)
+    }
 }
 
 impl<B: AtomicBlockStore> Storage for DurableStore<B> {
@@ -319,7 +356,9 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
                 let _timer = self.metrics.as_ref().map(|m| m.backend_replace.start());
                 self.backend.replace_regions(&self.image, &changed[..count])
             })();
-            self.mutation_result(result)?;
+            self.mutation_result(result)
+                .inspect_err(|_| observe::write_error())?;
+            observe::signing_image("Persist", &self.memory);
             self.dirty = false;
             self.publication_dirty = false;
         }
@@ -455,15 +494,15 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
         self.memory.headers.get(slot).and_then(Option::as_ref)
     }
     fn write_body(&mut self, slot: usize, body: &[u8]) -> Result<()> {
-        self.index(slot, 3)?;
-        let max = self.config().ok_or(Error::Config)?.max_body;
-        if body.len() > max || body.len() > self.limits.max_body {
-            return Err(Error::Invalid);
-        }
-        self.cache.bodies[slot].dirty = true;
-        let result = reserve_body(&mut self.memory.bodies[slot], body.len());
-        self.mutation_result(result)?;
+        self.prepare_body(slot, body.len())?;
         self.update_metadata(|m| m.write_body(slot, body))
+    }
+    fn write_received(&mut self, slot: usize, checked: VerifiedProposal<'_>) -> Result<()> {
+        self.prepare_body(slot, checked.proposal().body.len())?;
+        self.update_metadata(|m| m.write_received(slot, checked))
+    }
+    fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {
+        self.update_metadata(|m| m.publish_proposal(d, header))
     }
     fn copy_body(&mut self, from: usize, to: usize) -> Result<()> {
         self.index(from, 3)?;
@@ -473,10 +512,7 @@ impl<B: AtomicBlockStore> Storage for DurableStore<B> {
         }
         // A staged source may have a stale cached digest, including after a
         // transitive copy. Rehash the destination's current bytes at the fence.
-        self.cache.bodies[to].dirty = true;
-        let size = self.memory.bodies[from].len();
-        let result = reserve_body(&mut self.memory.bodies[to], size);
-        self.mutation_result(result)?;
+        self.prepare_body(to, self.memory.bodies[from].len())?;
         self.update_metadata(|m| m.copy_body(from, to))
     }
     fn write_header(&mut self, slot: usize, header: Header) -> Result<()> {
@@ -1488,8 +1524,23 @@ mod tests {
         .unwrap()
     }
 
+    fn signed_header(c: &Config, round: u64, body: &[u8]) -> Header {
+        let signer = c.proposer(9, round);
+        Header::sign(
+            c,
+            &SigningKey::from([signer as u8 + 1; 32]),
+            ProposalContent {
+                height: 9,
+                round,
+                valid_round: round.checked_sub(1),
+                id: c.body_id(body),
+                signer: signer as u32,
+            },
+        )
+    }
+
     // Exercise every physical role, independently of protocol reachability.
-    // Signatures and reference digests are opaque bytes to this codec.
+    // Opening a store checks header/body pairs even in unused positions.
     fn populated(limits: Limits) -> MemoryStore {
         let c = config(limits.max_members, limits.max_body, false);
         let mut m = MemoryStore {
@@ -1502,17 +1553,7 @@ mod tests {
         };
         for slot in 0..3 {
             m.bodies[slot] = vec![slot as u8 + 1; limits.max_body];
-            m.headers[slot] = Some(Header {
-                content: ProposalContent {
-                    height: 9,
-                    round: 7,
-                    valid_round: Some(6),
-                    id: [slot as u8 + 11; 32],
-                    signer: 0,
-                },
-                signature: Sig::ed25519([slot as u8 + 21; 64]),
-                cosig: None,
-            });
+            m.headers[slot] = Some(signed_header(&c, 7, &m.bodies[slot]));
         }
         *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
             Some(Vote {
@@ -1550,7 +1591,7 @@ mod tests {
         }
         let slot = SlotRef {
             index: 2,
-            header: [51; 32],
+            header: m.headers[2].as_ref().unwrap().identity(&c),
         };
         let region = RegionRef {
             index: 3,
@@ -1626,10 +1667,17 @@ mod tests {
         for region in m.regions.iter_mut() {
             *region = vec![vote(VoteKind::Precommit); limits.max_members];
         }
+        // Opening a store checks each slot header against its body and signer, so each is
+        // signed again under the hybrid keys, whose signature is the longest a scheme makes; the
+        // co-signature is not checked there.
+        let c = m.configs[0].clone().unwrap();
         for header in m.headers.iter_mut().chain([&mut *m.own_header]) {
             let h = header.as_mut().unwrap();
-            h.content.valid_round = Some(u64::MAX);
-            h.signature = longest();
+            let member = &c.members[h.content.signer as usize];
+            let secret = SecretKey::derive(Scheme::MlDsa44Ed25519, &member.identity, 0).unwrap();
+            let keys = HotKeys::with_key(member.identity, member.key_version, secret);
+            h.signature = keys.sign(member.key_version, context::PROPOSAL, &Header::message(&c, h.content)).unwrap();
+            assert_eq!(h.signature.len(), longest().len());
             h.cosig = cosig();
         }
         m
@@ -1916,8 +1964,7 @@ mod tests {
             assert_cached_image(&mut store);
             store.seal_config(&small).unwrap();
             assert_cached_image(&mut store);
-            let mut h = store.header(0).unwrap().clone();
-            h.content.round += 1; // legal unreferenced/stale header
+            let h = signed_header(store.config().unwrap(), 8, store.body(0));
             store.write_header(0, h.clone()).unwrap();
             assert_cached_image(&mut store);
             for kind in [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit] {
@@ -2019,6 +2066,8 @@ mod tests {
         for slot in 0..3 {
             store.write_body(slot, b"installed body").unwrap();
         }
+        let h = signed_header(store.config().unwrap(), 7, store.body(1));
+        store.write_header(1, h).unwrap();
         store.flush().unwrap();
         let installed = metrics.snapshot();
         assert_eq!(installed.body_bytes_copied, 3 * 14);
@@ -2272,12 +2321,22 @@ mod tests {
         }
     }
     fn buffered() -> DurableStore<Block> {
+        buffered_fixture(false)
+    }
+    fn buffered_fixture(referenced: bool) -> DurableStore<Block> {
         let limits = Limits {
             max_members: 4,
             max_body: 128,
         };
         let mut m = populated(limits);
-        m.descriptor.as_mut().unwrap().grid_remaining = 10;
+        let d = m.descriptor.as_mut().unwrap();
+        d.grid_remaining = 10;
+        if !referenced {
+            // Cache and region tests stage writes at all three positions.
+            d.slot = None;
+            d.vc = None;
+            d.pending = None;
+        }
         let mut image = vec![0; image_size(limits).unwrap()];
         encode(&m, limits, &mut image).unwrap();
         DurableStore::open_buffered(
@@ -2786,7 +2845,7 @@ mod tests {
             |d| d.proposal_published = false,
         ];
         for change in changes {
-            let mut store = buffered();
+            let mut store = buffered_fixture(true);
             let mut d = store.descriptor().unwrap().clone();
             change(&mut d);
             assert_eq!(store.write_progress_descriptor(&d), Err(Error::Storage));

@@ -1,0 +1,22 @@
+diff --git a/crates/keccak256/src/lanes.rs b/crates/keccak256/src/lanes.rs
+index 4bbebb4..b573db7 100644
+--- a/crates/keccak256/src/lanes.rs
++++ b/crates/keccak256/src/lanes.rs
+@@ -716,9 +716,15 @@ mod arm {
+             }
+             // SAFETY: NEON is in the aarch64 baseline.
+             unsafe {
+-                let l = vshlq_u64(self.0, vdupq_n_s64(N as i64));
+                 let r = vshlq_u64(self.0, vdupq_n_s64(N as i64 - 64));
+-                Self(vorrq_u64(l, r))
++                if SHA3 {
++                    let l = vshlq_u64(self.0, vdupq_n_s64(N as i64));
++                    Self(vorrq_u64(l, r))
++                } else {
++                    // SLI preserves the low N bits of r and inserts x << N above them.
++                    // Avoid the longer dependency through USRA on Cortex-A76.
++                    Self(vsliq_n_u64::<N>(r, self.0))
++                }
+             }
+         }
+         #[inline(always)]

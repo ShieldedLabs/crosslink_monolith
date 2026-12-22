@@ -365,10 +365,9 @@ Crosslink: Trailing Finality [^crosslink-finality-fat-pointer]). The roster of h
 by the snapshot of the TFC at $h - 1$, so that height cannot be decided later by staking to another
 finalizer.
 
-A terminated finalizer's lockbox is burned with its bonds (BB4), so that a lockbox balance, which
-counts in the finalizer's stake (see the finalizer lockboxes of Crosslink: Staking
-[^crosslink-staking-finalizer-lockboxes]), neither keeps it on the voting roster once the exclusion
-ends nor lets it take the value out by a conversion.
+The burn removes the lockbox balance held at the end of block $A - 1$ from the finalizer's
+stake (BB4). Commission credited from block $A$ onwards counts towards its stake under the
+ordinary lockbox rules [^crosslink-staking-finalizer-lockboxes].
 
 ## Burning bonds
 
@@ -382,10 +381,9 @@ $[A - W, A)$, and its interior is the heights $b$ with $A - W < b < A$ and $b \g
 - **BB2.** Every bond in $S(r)$ becomes burned, with the value it has in $E_{A-1}$, and a bond
   already burned stays burned.
 - **BB3.** The staking actions and rewards of block $A$ see the bonds of $S(r)$ as burned.
-- **BB4.** At the same point, the lockbox balance of every finalizer in $F$ is burned: it becomes
-  zero.
-- **BB5.** In block $A$ and every later block, a conversion of the lockbox balance of a finalizer in
-  $F$ is invalid.
+- **BB4.** Before the staking actions of block $A$, the node burns the lockbox balance of every
+  finalizer in $F$, setting it to zero. Commission credited in block $A$ or later is held and
+  converted under the same rules as for any other finalizer [^crosslink-staking-finalizer-lockboxes].
 - **BB6.** A burn moves no value between pools: the value of a burned bond or lockbox balance stays
   counted in the pool that held it, and nothing pays it out (see the accounting of Crosslink:
   Staking [^crosslink-staking-accounting]).
@@ -424,8 +422,6 @@ $S(r)$ is a function of the chain that ends at block $A - 1$. A node computes it
 evaluates, and a reorganization that changes any block from $A - W + 1$ to $A - 1$, or any block
 before them, gives the new chain its own $S(r)$ and its own burned states; no burn of the old chain
 persists. A reorganization above $A$ does not change $S(r)$.
-
-TODO: What becomes of finalizer commission credited after block $A$ to the lockbox of a finalizer in $F$, which BB5 leaves unconvertible, which counts in its stake and which EX3 leaves earning from the bond pool?
 
 ### Worked example
 
@@ -595,29 +591,26 @@ would be unjust and would need extra machinery, and in a long stall, ignoring th
 very large reorganization. So a slash fork respects them, and burns only the bonds delegated to a
 terminated finalizer in the slash window, and its lockbox.
 
-A finalizer earns commission into its lockbox. If the lockbox survived, a terminated finalizer could
-convert it into a fresh bond after $A$, outside the burn set, and keep both its stake and the means
-to return to the roster, so only its delegators would be punished. BB4 and BB5 make the burn fall on
-the finalizer's own earnings as well.
+Without BB4, a terminated finalizer could convert its accumulated commission into a fresh bond
+outside the burn set and keep its stake. Burning the balance at activation makes the finalizer
+lose its own accumulated earnings alongside the bonds of its delegators.
 
 ### The slash window
 
 If only bonds delegated to a terminated finalizer at block $A$ were burned, a delegator who saw
 misbehaviour coming could unbond, wait out the staking action delay, withdraw and retarget before
 $A$ and lose nothing, and the burn would fall on those who did not watch. Burning every bond
-delegated at the end of any block in the window removes that exit. W1 shows that $W$ is the shortest
-window that leaves no bond able to withdraw before $A$. A longer window would burn bonds that left
-in time, for reasons that may have no bearing on the failure. Bonds that retargeted away inside the
-window are burned, so stake cannot hop to a safe finalizer at the last moment, and a retarget before
-the window is a delegator's own act of accountability that costs nothing.
+delegated at the end of any block in the window removes that exit. W1 shows that a bond exposed
+in this window cannot be withdrawn before the burn at $A$. Bonds that retargeted away inside the
+window are burned, so stake cannot hop to a safe finalizer at the last moment.
 
-W1 depends on block $A - W$ falling just after a staking day, which is why SF1 makes every
-activation height a multiple of $P$: any other height would need a different window for each rule.
-For $A = P$ the window then reaches back to the first block.
+SF1 makes every activation height a multiple of $P$. When $D < P$, this puts $A - W$ just after
+a staking day. For $A = P$ the window reaches back to the first block.
 
 Let $\delta = D + 1$, so $\delta > D$ as the staking calendar requires.
 
-- **W1.** A bond active at the end of a block $x \ge A - W$ is withdrawn at a block $w \ge A$.
+- **W1.** If a bond active at the end of a block $x \ge A - W$ is withdrawn at block $w$, then
+  $w \ge A$.
 
 Proof for $D < P$. Since $A$ is a multiple of $P$, $A - W = A - 2P + D$ is the first block after a
 staking day, the next staking day begins at $A - P$ and the one after at $A$. The bond unbonds at
@@ -626,10 +619,14 @@ staking day. If $u \le A - P + D - 1$ then $w > A - P + D - 1$ is past the staki
 $A - P$, so $w \ge A$; if $u \ge A$ then $w > A$. For $D = P$,
 $w \ge x + 1 + \delta \ge A - P + 2 + P > A$.
 
-So no bond of $S(r)$ is withdrawn when the burn runs, and BB3 sees them all. The window is no longer
-than needed. For $D < P$, a bond active at the end of block $A - W - 1$ can unbond in that block,
-the last of a staking day, and withdraw at the first staking-day block at or after
-$A - W - 1 + \delta$, which is below $A$.
+So no bond of $S(r)$ has been withdrawn when the burn runs, and BB3 sees them all.
+
+The block just before the window illustrates why the end of the block matters. For $D < P$,
+that block, $A - W - 1$, ends a staking day. A bond still active at its end has missed that day
+and also cannot be withdrawn before $A$. A bond active one block earlier, at the end of
+$A - W - 2$, could instead unbond in $A - W - 1$ if those blocks exist. The calendar and delay
+alone would then allow withdrawal at $\max(A - P, A - W - 1 + \delta) < A$. Other withdrawal
+conditions may delay it further.
 
 ## Rationale for the voting roster and the vote namespace
 
@@ -680,8 +677,6 @@ TODO: Name the network upgrade and its ZIP.
 TODO: Link the reference implementation.
 
 TODO: Zebra Crosslink writes finalizer keys in rules and TFCs, 32 bytes each, and accepts bare keys in configuration beside signed addresses (GitHub issue #440).
-
-TODO: A terminated finalizer may convert commission credited to its lockbox after the burn, where BB5 says otherwise (GitHub issue #297).
 
 TODO: The namespace hashes a marker of an upgrade of the quorum rule at heights after that upgrade, which is specific to the Crosslink test network.
 

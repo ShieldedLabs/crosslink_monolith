@@ -13,3 +13,21 @@ In the future, we would like to receive thorough reviews by bug-hunting teams, b
 # crosslink_monolith
 
 A subtree'd monorepo for all crosslink code/dependencies
+
+## Faster Linux development builds
+
+Run `nix develop` at the repository root, then use Cargo as usual in
+`zebra-crosslink`. Native debug builds and tests use local `ccache` for C and
+C++ dependencies such as LZ4 and RocksDB. The first build populates the
+cache. Later builds can reuse it even after `cargo clean`.
+
+Run `ccache -s` to check hits or `CCACHE_DISABLE=1 cargo build` to bypass
+the cache. Release builds and `nix build` keep their existing compiler setup.
+
+## Application icon
+
+Replace `crosslink-wallet/assets/favicon.png` and build as usual. Use a square,
+non-interlaced, 8-bit RGB or RGBA PNG at least 16 pixels wide. The wallet
+and Windows node builds generate the icon in Cargo's output directory.
+They use Python 3 with only the standard library. The Nix shell includes it.
+Set `PYTHON` to the interpreter path if needed.

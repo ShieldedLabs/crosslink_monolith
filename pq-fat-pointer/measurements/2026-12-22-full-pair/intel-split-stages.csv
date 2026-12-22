@@ -1,0 +1,2 @@
+device,runs,witness_median_ms,commit_median_ms,hash_median_ms,arithmetic_median_ms,linear_median_ms,opening_median_ms,other_median_ms
+Intel Core i7-13700HX laptop,48,160.55,179.15,56.6,165.35,22.9,145.2,12.7055

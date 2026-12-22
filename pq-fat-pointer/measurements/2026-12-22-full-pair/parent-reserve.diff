@@ -1,0 +1,170 @@
+--- a/src/flat/full/arith.rs
++++ b/src/flat/full/arith.rs
+@@ -246,0 +247,23 @@
++    // Capacity hints for the seven top segments of a staged child, in
++    // groups of 1,024 entries. These affect only growth of empty Vecs.
++    // The actual lengths and every wire still come from the builder.
++    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++    fn reserve_top(&mut self, segment: u32) {
++        let (gates, linear, factors, base, wide) = match segment {
++            0 => (192, 352, 0, 100, 0),   // distinct keys
++            1 => (144, 352, 0, 80, 0),    // quorum
++            2 => (32, 36, 12, 0, 0),      // roster root
++            3 => (32, 112, 40, 0, 0),     // seed
++            4 => (96, 112, 4, 0, 88),     // opening
++            5 => (24, 20, 0, 0, 16),      // signer terminal
++            6 => (352, 464, 52, 144, 40), // remaining checks
++            _ => return,
++        };
++        self.gates.reserve_exact(1024 * gates);
++        self.rows.tags.reserve_exact(1024 * gates);
++        self.linear.reserve_exact(1024 * linear);
++        self.factors.reserve_exact(1024 * factors);
++        self.rows.base.reserve_exact(1024 * base);
++        self.rows.wide.reserve_exact(1024 * wide);
++    }
++
+@@ -650,0 +674,2 @@
++    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++    staged: bool,
+@@ -769 +794,17 @@
+-        }
++            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++            staged: false,
++        }
++    }
++
++    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++    pub fn staged_child(mut self, index: usize) -> Self {
++        assert!(self.mode == Mode::Witness && index < 2);
++        self.staged = true;
++        let s = self.state.get_mut();
++        s.tape.reserve_top(0);
++        // The left child will append the right child's vectors.
++        let children = 2 - index;
++        s.data.words.reserve_exact(children << 20);
++        s.data.calls.reserve_exact(children << 14);
++        s.data.uppers.reserve_exact(children << 14);
++        self
+@@ -860,0 +902,7 @@
++            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++            if self.staged {
++                tail.tape.reserve_top(6);
++                tail.data.words.reserve_exact(1 << 19);
++                tail.data.calls.reserve_exact(1 << 14);
++                tail.data.uppers.reserve_exact(1 << 14);
++            }
+@@ -1125 +1173,8 @@
+-        Ok(std::mem::take(&mut s.tape))
++        let tape = std::mem::take(&mut s.tape);
++        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++        if self.staged && s.epoch < 6 {
++            // The independent tail has already reserved its own storage.
++            let next = s.epoch;
++            s.tape.reserve_top(next);
++        }
++        Ok(tape)
+@@ -1374,0 +1430,59 @@
++
++    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++    #[test]
++    fn reserved_staged_tapes_match_default_across_detached_tail() -> Result<()> {
++        let value = |i: usize| F::new(i as u64 + 17, (i as u64).rotate_left(37), 51);
++        let run = |index: Option<usize>| -> Result<_> {
++            let b = Builder::new(Mode::Witness);
++            let b = match index {
++                Some(i) => b.staged_child(i),
++                None => b,
++            };
++            let emit = |segment: usize| -> Result<()> {
++                // Exercise growth even in a segment with no wide-row hint.
++                let x = b.word((segment + 7) as u64);
++                let y = b.element(value(segment));
++                let z = (y + x) * (x + b.bit(segment % 2 == 0));
++                z.equal(b.k(z.value()));
++                let mut input = [x; 14];
++                input[13] = b.num(64 | (27 << 32));
++                let hash = b.compress(input);
++                let base = x * hash[3];
++                base.equal(b.k(base.value()));
++                proof::Session::Prepare.flush(&b)
++            };
++            for i in 0..5 {
++                emit(i)?;
++            }
++            let tail = b.tail(3, || emit(6))?;
++            let terminal = b.element(value(5));
++            terminal.equal(b.k(value(5)));
++            proof::Session::Prepare.flush(&b)?;
++            b.append_tail(tail)?;
++            let data = b.finish()?;
++            assert_eq!(data.steps.len(), 7);
++            let cols = (0..data.words.len()).map(value).collect::<Vec<_>>();
++            let ports = (0..data.calls.len() * 64).map(value).collect::<Vec<_>>();
++            let mut records = Vec::new();
++            for step in data.steps {
++                let proof::Step::Top(t) = step else {
++                    panic!("non-top segment")
++                };
++                let values = t.evaluate(&ports, &cols, value(23));
++                let assigned = (0..t.rows.len())
++                    .map(|i| t.rows.weighted(i, || value(i)))
++                    .collect::<Vec<_>>();
++                records.push((t.gates, values, assigned));
++            }
++            Ok((data.size, data.words, data.calls, data.uppers, records))
++        };
++        let expected = run(None)?;
++        for i in 0..2 {
++            assert_eq!(run(Some(i))?, expected);
++            let b = Builder::new(Mode::Witness).staged_child(i);
++            b.word(5).equal(b.num(6));
++            assert!(b.take().is_err());
++        }
++        Ok(())
++    }
++
+--- a/src/flat/full/mod.rs
++++ b/src/flat/full/mod.rs
+@@ -178,0 +179,6 @@
++            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++            let b = if mode == arith::Mode::Witness && matches!(output, Some(_)) {
++                b.staged_child(i)
++            } else {
++                b
++            };
+--- a/src/flat/full/proof.rs
++++ b/src/flat/full/proof.rs
+@@ -538,0 +539,4 @@
++        // A successfully reconciled Staging starts at Words::zeroed.
++        // Only disjoint signer bands have been written so far. Leave
++        // the gap after the hash strips on the original zero pages.
++        let zeroed_top = rows::DIRECT && staged.is_some();
+@@ -592 +596,3 @@
+-                    zero(padding);
++                    if !zeroed_top {
++                        zero(padding);
++                    }
+@@ -826,0 +833,15 @@
++    // Reuse a single allocation across all top sumchecks, including
++    // the larger final segment. No elements are initialized here.
++    let scratch_capacity = if rows::DIRECT && staged.is_some() {
++        steps
++            .iter()
++            .filter_map(|step| match step {
++                Step::Top(t) => Some(t.rows.len()),
++                _ => None,
++            })
++            .max()
++            .unwrap_or(0)
++            .next_multiple_of(4096)
++    } else {
++        0
++    };
+@@ -913 +934 @@
+-            scratch: Vec::new(),
++            scratch: Vec::with_capacity(scratch_capacity),
+@@ -1332,0 +1354,3 @@
++                let hash_end = 3 * (ctx.groups() << ctx.block_log()) * 64;
++                let gap = &got[ctx.top + hash_end..ctx.top + ctx.start];
++                assert!(!gap.is_empty() && gap.iter().all(|w| *w == F64::ZERO));

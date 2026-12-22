@@ -29,7 +29,7 @@ CALLERS = {
     "vote": {"drive"},
     "materialize": {"vote", "start", "drive", "recover_inner"},
     "complete_proposal": {"supply_inner", "recover_inner"},
-    "drive": {"init_inner", "supply_inner", "receive_inner", "validity_inner",
+    "drive": {"init_inner", "supply_inner", "receive_inner", "validity_inner", "periodic",
               "elapse_inner", "elapse_coalesced_inner", "recover_inner"},
 }
 

@@ -555,8 +555,6 @@ Rules, in addition to G1, G2, G3, G6, G8 and G9:
 - **LC3.** $\mathsf{bond}(k) = \bot$. A bond key is used once, so an authorization cannot be
   replayed into a second bond.
 - **LC4.** There is no staking day condition.
-- **LC5.** No slash fork in force has terminated $f$ at or below this block's height (the burning of
-  bonds [^crosslink-slash-forks-burning-bonds]).
 
 The finalizer signs offline, so the authorization needs no knowledge of the transaction.
 
@@ -1339,8 +1337,6 @@ TODO: A transaction with a staking action may use pools other than the Ironwood 
 TODO: The wallet adds a staking action to ZIP 317's logical actions outside the grace allowance, and the node's mempool counts any staking transaction as one logical action, whatever else it holds (GitHub issue #481).
 
 TODO: A staking action accepts a bare 64-character finalizer key in place of a signed `zfinv1` address in some node inputs; the rule that only signed addresses are valid is not enforced everywhere (GitHub issue #440).
-
-TODO: A slash fork burns bonds only, not the lockbox of a terminated finalizer, and a conversion of that lockbox is valid (GitHub issue #297).
 
 # Open issues
 

@@ -1,0 +1,12 @@
+[package]
+name = "crosslink-metal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Apple GPU kernels for the Crosslink prover: BLAKE3 Merkle levels"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = "0.33"
+
+[dev-dependencies]
+blake3 = "=1.8.9"

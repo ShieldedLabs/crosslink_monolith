@@ -355,14 +355,32 @@ pub fn epochs(network: &Network, tip_height: u32) -> Vec<Epoch> {
     out
 }
 
+/// The witness needed to open the history root in this block commitment: the opening of the
+/// block's fat pointer, which leaves out the signatures, or after its activation only the
+/// certificate history root.
+#[derive(Clone, Debug)]
+pub enum Opening {
+    Legacy(block::FatPointerOpening),
+    History([u8; 32]),
+}
+
+impl Opening {
+    fn from_db(db: &ZebraDb, block: &Block, height: Height) -> Option<Self> {
+        if block::fat_pointer_history::active(&db.network(), height) {
+            Some(Self::History(db.pow_history_root(height)?))
+        } else {
+            Some(Self::Legacy(block::FatPointerOpening::at(&db.network(), height, &block.fat_pointer_to_tfc)))
+        }
+    }
+}
+
 /// A peer's claim: its tip, and the roots of the trees below it.
 #[derive(Clone, Debug)]
 pub struct Tip {
     pub height: u32,
     pub header: Header,
-    /// What the header's commitment takes of its block's certificate section
-    /// (`block::certificate_digest_at`), so the commitment is checked without the signatures.
-    pub certificate_digest: [u8; 32],
+    /// Data outside the header needed to open its commitment.
+    pub opening: Opening,
     pub auth_data_root: [u8; 32],
     pub roots: Vec<Node>,
 }
@@ -383,8 +401,8 @@ impl Tip {
 pub struct Sample {
     pub height: u32,
     pub header: Header,
-    /// What the header's commitment takes of its block's certificate section, as [`Tip`]'s.
-    pub certificate_digest: [u8; 32],
+    /// Data outside the header needed to open its commitment.
+    pub opening: Opening,
     pub auth_data_root: [u8; 32],
     pub leaf: Node,
     pub path: Vec<Node>,
@@ -414,7 +432,7 @@ pub fn tip_from_db(db: &ZebraDb, height: u32) -> Option<Tip> {
     Some(Tip {
         height,
         header: (*block.header).clone(),
-        certificate_digest: block::certificate_digest_at(&network, Height(height), &block.fat_pointer()),
+        opening: Opening::from_db(db, &block, Height(height))?,
         auth_data_root: block.auth_data_root().into(),
         roots,
     })
@@ -438,7 +456,7 @@ pub fn samples_from_db(db: &ZebraDb, tip_hash: block::Hash, positions: &[u128]) 
         samples.push(Sample {
             height,
             header: (*block.header).clone(),
-            certificate_digest: block::certificate_digest_at(&network, Height(height), &block.fat_pointer()),
+            opening: Opening::from_db(db, &block, Height(height))?,
             auth_data_root: block.auth_data_root().into(),
             leaf,
             path,
@@ -477,7 +495,7 @@ fn locate(works: &[u128], mut position: u128) -> Option<(usize, u128)> {
 // Verifier.
 // ---------------------------------------------------------------------------
 
-fn proof_of_work_is_valid(network: &Network, header: &Header, height: u32) -> bool {
+fn proof_of_work_is_valid(network: &Network, header: &Header) -> bool {
     if network.disable_pow() {
         return true;
     }
@@ -489,32 +507,25 @@ fn proof_of_work_is_valid(network: &Network, header: &Header, height: u32) -> bo
         && header.solution.check(header).is_ok()
 }
 
-/// Whether `header`, with what its commitment takes of its block's certificate section
-/// (`certificate_digest`), commits to `root` as the history tree of the blocks before it; `None`
-/// is the first block of the first tree, which has nothing to commit to.
-fn commits_to(
-    network: &Network,
-    header: &Header,
-    certificate_digest: &[u8; 32],
-    height: u32,
-    auth_data_root: [u8; 32],
-    root: Option<&Node>,
-) -> bool {
+/// Whether `header` commits to `root` as the history tree of the blocks before it; `None` is the
+/// first block of the first tree, which has nothing to commit to.
+fn commits_to(network: &Network, header: &Header, opening: &Opening, height: u32, auth_data_root: [u8; 32], root: Option<&Node>) -> bool {
     use block::Commitment::*;
     let root = root.map(Node::hash);
     match header.commitment(network, Height(height)) {
         Ok(ChainHistoryActivationReserved) => root.is_none(),
         Ok(ChainHistoryRoot(actual)) => root == Some(actual.into()),
         Ok(ChainHistoryBlockTxAuthCommitment(actual)) => root.is_some_and(|root| {
-            actual
-                == block::block_commitments_from_certificate_digest(
-                    network,
-                    Height(height),
-                    &root.into(),
-                    &auth_data_root.into(),
-                    &header.bft_info,
-                    certificate_digest,
-                )
+            let history_active = block::fat_pointer_history::active(network, Height(height));
+            match opening {
+                Opening::Legacy(pointer) => !history_active && actual == block::block_commitments_from_opening(
+                    network, Height(height), &root.into(), &auth_data_root.into(), pointer,
+                ),
+                Opening::History(history) => block::block_commitments_at(
+                    network, Height(height), &root.into(), &auth_data_root.into(),
+                    &block::FatPointerToTFC::null(), Some(*history),
+                ).is_ok_and(|expected| actual == expected),
+            }
         }),
         _ => false,
     }
@@ -529,8 +540,8 @@ pub fn tip_is_plausible(network: &Network, tip: &Tip) -> bool {
         && epochs.iter().zip(&tip.roots).all(|(epoch, root)| {
             root.v1().start_height == u64::from(epoch.start) && root.v1().end_height == u64::from(epoch.start + epoch.leaves - 1)
         })
-        && proof_of_work_is_valid(network, &tip.header, tip.height)
-        && commits_to(network, &tip.header, &tip.certificate_digest, tip.height, tip.auth_data_root, tip.roots.last())
+        && proof_of_work_is_valid(network, &tip.header)
+        && commits_to(network, &tip.header, &tip.opening, tip.height, tip.auth_data_root, tip.roots.last())
 }
 
 /// The work offsets to ask a peer for. Offsets crowd toward the tip (FlyClient's distribution,
@@ -583,7 +594,7 @@ pub fn verify(network: &Network, tip: &Tip, positions: &[u128], samples: &[Sampl
         if !leaf_is_header {
             return Err("leaf does not describe its header");
         }
-        if !proof_of_work_is_valid(network, header, sample.height) {
+        if !proof_of_work_is_valid(network, header) {
             return Err("sampled header has no valid proof of work");
         }
 
@@ -599,7 +610,7 @@ pub fn verify(network: &Network, tip: &Tip, positions: &[u128], samples: &[Sampl
             (0, _) => Some(&tip.roots[e - 1]),
             _ => path.prefix.as_ref(),
         };
-        if !commits_to(network, header, &sample.certificate_digest, sample.height, sample.auth_data_root, committed) {
+        if !commits_to(network, header, &sample.opening, sample.height, sample.auth_data_root, committed) {
             return Err("sampled header does not commit to the blocks before it");
         }
         if k == 0 && e > 0 {
@@ -648,12 +659,21 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.array()?))
     }
-    /// A header and the digest its commitment takes of its certificate section.
-    fn header(&mut self) -> Option<(Header, [u8; 32])> {
+    fn prefix(&mut self, network: &Network, height: u32) -> Option<(Header, Opening)> {
         let len = self.u32()? as usize;
         let mut bytes = self.take(len)?;
-        let header = Header::zcash_deserialize(&mut bytes).ok()?;
-        bytes.is_empty().then_some((header, self.array()?))
+        if block::fat_pointer_history::active(network, Height(height)) {
+            let header = Header::zcash_deserialize(&mut bytes).ok()?;
+            Some((header, Opening::History(bytes.try_into().ok()?)))
+        } else {
+            let header = Header::zcash_deserialize(&mut bytes).ok()?;
+            let opening = if header.logical_version() >= 5 {
+                block::FatPointerOpening::from_bytes(bytes.try_into().ok()?)
+            } else {
+                bytes.is_empty().then_some(block::FatPointerOpening::NULL)?
+            };
+            Some((header, Opening::Legacy(opening)))
+        }
     }
     fn node(&mut self, upgrade: NetworkUpgrade) -> Option<Node> {
         let len = usize::from(self.u16()?);
@@ -661,14 +681,17 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// A header, then the 32-byte digest its commitment takes of its block's certificate section
-/// (`block::certificate_digest_at`): the commitment binds the certificate, and the digest checks
-/// it without the signatures, whatever their scheme and number.
-fn write_header(out: &mut Vec<u8>, header: &Header, certificate_digest: &[u8; 32]) {
-    let bytes = header.zcash_serialize_to_vec().expect("writing to a Vec does not fail");
+/// A header and the opening of its commitment, framed by one length: the certificate history
+/// root, or from version 5 the opening of the block's fat pointer.
+fn write_prefix(out: &mut Vec<u8>, header: &Header, opening: &Opening) {
+    let mut bytes = header.zcash_serialize_to_vec().expect("writing to a Vec does not fail");
+    match opening {
+        Opening::History(root) => bytes.extend_from_slice(root),
+        Opening::Legacy(pointer) if header.logical_version() >= 5 => bytes.extend_from_slice(&pointer.to_bytes()),
+        Opening::Legacy(_) => {}
+    }
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(&bytes);
-    out.extend_from_slice(certificate_digest);
 }
 
 fn write_node(out: &mut Vec<u8>, node: &Node) {
@@ -684,7 +707,7 @@ pub fn tip_packet(packet_type: u8, tip: Option<&Tip>) -> Vec<u8> {
         return out;
     };
     out.extend_from_slice(&tip.height.to_le_bytes());
-    write_header(&mut out, &tip.header, &tip.certificate_digest);
+    write_prefix(&mut out, &tip.header, &tip.opening);
     out.extend_from_slice(&tip.auth_data_root);
     out.push(tip.roots.len() as u8);
     for root in &tip.roots {
@@ -700,14 +723,14 @@ pub fn read_tip(network: &Network, body: &[u8]) -> Option<Option<Tip>> {
     if height == 0 {
         return Some(None);
     }
-    let (header, certificate_digest) = r.header()?;
+    let (header, opening) = r.prefix(network, height)?;
     let auth_data_root = r.array()?;
     let epochs = epochs(network, height);
     if usize::from(r.u8()?) != epochs.len() {
         return None;
     }
     let roots = epochs.iter().map(|epoch| r.node(epoch.upgrade)).collect::<Option<Vec<_>>>()?;
-    r.0.is_empty().then_some(Some(Tip { height, header, certificate_digest, auth_data_root, roots }))
+    r.0.is_empty().then_some(Some(Tip { height, header, opening, auth_data_root, roots }))
 }
 
 pub fn proof_request_packet(packet_type: u8, tip_hash: block::Hash, positions: &[u128]) -> Vec<u8> {
@@ -737,7 +760,7 @@ pub fn proof_packet(packet_type: u8, tip_hash: block::Hash, samples: &[Sample]) 
     out.extend_from_slice(&(samples.len() as u16).to_le_bytes());
     for sample in samples {
         out.extend_from_slice(&sample.height.to_le_bytes());
-        write_header(&mut out, &sample.header, &sample.certificate_digest);
+        write_prefix(&mut out, &sample.header, &sample.opening);
         out.extend_from_slice(&sample.auth_data_root);
         write_node(&mut out, &sample.leaf);
         out.push(sample.path.len() as u8);
@@ -758,12 +781,12 @@ pub fn read_proof(network: &Network, tip_height: u32, body: &[u8]) -> Option<(bl
     for _ in 0..count {
         let height = r.u32()?;
         let upgrade = epochs.iter().rev().find(|epoch| epoch.start <= height)?.upgrade;
-        let (header, certificate_digest) = r.header()?;
+        let (header, opening) = r.prefix(network, height)?;
         let auth_data_root = r.array()?;
         let leaf = r.node(upgrade)?;
         let path_len = usize::from(r.u8()?);
         let path = (0..path_len).map(|_| r.node(upgrade)).collect::<Option<Vec<_>>>()?;
-        samples.push(Sample { height, header, certificate_digest, auth_data_root, leaf, path });
+        samples.push(Sample { height, header, opening, auth_data_root, leaf, path });
     }
     r.0.is_empty().then_some((tip_hash, samples))
 }
@@ -1339,9 +1362,9 @@ mod tests {
         let roots = BlockCommitmentTreeRoots { sapling: &sapling, orchard: &no_root, ironwood: &no_root };
         let leaf = Node::from_block(&network, first.clone(), roots).unwrap();
 
-        let tip = Tip { height: 903_001, header: (*second.header).clone(), certificate_digest: block::certificate_digest_at(&network, Height(903_001), &second.fat_pointer()), auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
+        let tip = Tip { height: 903_001, header: (*second.header).clone(), opening: Opening::Legacy(block::FatPointerOpening::at(&network, Height(903_001), &second.fat_pointer_to_tfc)), auth_data_root: second.auth_data_root().into(), roots: vec![leaf.clone()] };
         assert!(tip_is_plausible(&network, &tip));
-        let sample = Sample { height: 903_000, header: (*first.header).clone(), certificate_digest: block::certificate_digest_at(&network, Height(903_000), &first.fat_pointer()), auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
+        let sample = Sample { height: 903_000, header: (*first.header).clone(), opening: Opening::Legacy(block::FatPointerOpening::at(&network, Height(903_000), &first.fat_pointer_to_tfc)), auth_data_root: first.auth_data_root().into(), leaf, path: vec![] };
         assert_eq!(verify(&network, &tip, &[0], &[sample.clone()]), Ok(tip.work()));
 
         // A header whose proof of work no longer holds is refused, as the sample and as the tip.
@@ -1358,11 +1381,10 @@ mod tests {
         assert!(verify(&network, &tip, &[0], &[Sample { height: 903_000, header: (*second.header).clone(), ..sample }]).is_err());
     }
 
-    /// A tip's header travels with the 32-byte digest its commitment takes of its block's
-    /// certificate section, not with the signatures: the packet is as long whatever the
-    /// certificate.
+    /// A tip's header travels with the opening of its block's fat pointer, not with the
+    /// signatures: the packet is as long whatever the certificate.
     #[test]
-    fn a_tip_header_travels_with_its_certificate_digest() {
+    fn a_tip_header_travels_with_its_pointer_opening() {
         use zebra_chain::serialization::ZcashDeserializeInto;
         use zebra_test::vectors::{BLOCK_MAINNET_903000_BYTES, BLOCK_MAINNET_903001_BYTES};
 
@@ -1377,14 +1399,14 @@ mod tests {
         let fat_pointer = zebra_chain::block::arbitrary::fat_pointer_with_signatures(3);
         let mut header = (*second.header).clone();
         header.version = 6;
-        header.bft_info = fat_pointer.bft_info();
-        let certificate_digest = block::certificate_digest_at(&network, Height(903_001), &fat_pointer);
-        let tip = Tip { height: 903_001, header, certificate_digest, auth_data_root: second.auth_data_root().into(), roots: vec![leaf] };
+        let opening = block::FatPointerOpening::at(&network, Height(903_001), &fat_pointer);
+        let tip = Tip { height: 903_001, header, opening: Opening::Legacy(opening.clone()), auth_data_root: second.auth_data_root().into(), roots: vec![leaf] };
         let packet = tip_packet(0, Some(&tip));
         let read = read_tip(&network, &packet[1..]).expect("a well-formed tip").expect("a tip");
         assert_eq!(read.header, tip.header);
-        assert_eq!(read.certificate_digest, tip.certificate_digest);
-        let unsigned = Tip { certificate_digest: [0; 32], ..tip.clone() };
+        let Opening::Legacy(read_opening) = &read.opening else { panic!("a legacy opening") };
+        assert_eq!(read_opening, &opening);
+        let unsigned = Tip { opening: Opening::Legacy(block::FatPointerOpening { digest: [0; 32], ..opening }), ..tip.clone() };
         assert_eq!(tip_packet(0, Some(&unsigned)).len(), packet.len(), "the signatures do not travel");
     }
 }

@@ -195,7 +195,7 @@ python3 -B "$seed/mutations/run.py" "$SEED_CASES" "$out/mutations"
 
 Set `SEED_CASE=CallbackTwice` on the Cargo command to inspect one case. The full replay
 requires the complete corpus. Captures for the named cases and failing schedules live in
-`simulation/` next to `cases.json`. The production tracing feature does not enable simulation.
+`simulation/` next to `cases.json`. Simulation requires the `seed-simulation` feature.
 
 The [mutation list](mutations/cases.toml) names the edit, witness case and expected failure
 for each deliberate bug. The [runner](mutations/run.py) first runs an unchanged baseline.
@@ -259,12 +259,12 @@ The discovery test checks suppression for a live session and resumption on disco
 ## Does each Rust function emit the intended rows?
 
 Run these tests from the repository root. The transport tests need IPv6 loopback.
-They run during normal feature-enabled library tests. The filter selects just these seven.
+They run during normal library tests. The filter selects just these seven.
 
 ```sh
 cargo test --locked --manifest-path zebra-crosslink/Cargo.toml -p peer-networking \
-  --features seed-trace --lib trace_contract
-cargo test --locked --manifest-path tenderlink/Cargo.toml --features seed-trace --lib trace_contract
+  --lib trace_contract
+cargo test --locked --manifest-path tenderlink/Cargo.toml --lib trace_contract
 ```
 
 The test-only [TraceProbe][probe] gives a function the same observer as a running node.
@@ -297,12 +297,12 @@ branch or establish which private helper in a call emitted a row.
 
 ## Trace a running node
 
-Build with the opt-in `seed-trace` Cargo feature. A default node excludes the [recorder][recorder]
-and its hooks. Even in a tracing build, recording starts only when `SEED_TRACE` is set.
+The node includes the [recorder][recorder] in every build. To enable recording, set `SEED_TRACE`
+to a fresh file path for each run.
 Run from `zebra-crosslink/` with Python 3 and `tlc` on your path.
 
 ```sh
-cargo build --locked -p zebrad --features seed-trace
+cargo build --locked -p zebrad
 capture=$(mktemp -d)
 SEED_TRACE="$capture/node.trace" SEED_TRACE_INDEX=0 target/debug/zebrad start
 # Stop normally with Ctrl-C, then replay the closed file.
@@ -384,7 +384,7 @@ The `grep` command should show two fresh handshakes.
 
 ```sh
 export SEED_TRACE="$PWD/target/seed-reconnect.trace"
-cargo test --locked -p peer-networking --features seed-trace --test seed_reconnect -- --ignored
+cargo test --locked -p peer-networking --test seed_reconnect -- --ignored
 grep SendFresh "$SEED_TRACE"
 python3 peer-networking/formal/seed_networking/traces/check_trace.py "$SEED_TRACE"
 ```

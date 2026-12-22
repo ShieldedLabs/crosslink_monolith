@@ -752,11 +752,42 @@ fn move_double_spend(g: &mut FuzzGen, c: &mut Choices) {
 /// The node restarts, by exiting or by aborting as a crash does, and comes back on its state with
 /// the same chain and an empty mempool. Sometimes it loses its newest blocks first, as a backup that
 /// had not caught up would, and is given them again.
-fn move_restart(g: &mut FuzzGen, c: &mut Choices) {
+fn move_restart(g: &mut FuzzGen, c: &mut Choices, may_schedule_upgrade: bool) {
     let abort = c.below(2) == 0;
     // No deeper than a fork, so far above every finalized block, which no restart loses.
     let lost = if c.unusual(96) { 1 + c.below((g.height() as usize).min(FORK_DEPTH_MAX)) } else { 0 };
-    if lost == 0 {
+    // Half of the restarts of an input that scheduled no upgrade come back on a release that
+    // schedules FeaturenetUpgrade2 a little above the tip, which the node must switch to at that
+    // height. The blocks and transactions built from here on are built for it.
+    if lost == 0 && may_schedule_upgrade && c.below(2) == 0 {
+        use zebra_chain::parameters::testnet::ConfiguredActivationHeights;
+        // Above any rival too, so no block the node holds is at a height the new schedule changes.
+        let activation = g.height().max(g.rival_height) + 1 + c.below(FUZZ_UTXO_UPGRADE_SPAN) as u32;
+        let node_config = node_config_with_activation_heights(ConfiguredActivationHeights {
+            featurenet_upgrade_2: Some(activation),
+            ..Default::default()
+        });
+        g.tf.push_instr_restart_with_config(abort, &node_config);
+        g.network = test_network(&g.params, &node_config);
+        // A history tree keeps the network it was made on and starts a new tree at an upgrade by
+        // that network, so the trees are made again on the new one, block by block.
+        let mut history = HistoryTree::default();
+        for gen in &mut g.main {
+            gen.network = g.network.clone();
+            gen.history_tree = history.clone();
+            history
+                .push(
+                    &g.network,
+                    gen.tip.clone(),
+                    zebra_chain::primitives::zcash_history::BlockCommitmentTreeRoots {
+                        sapling: &gen.sapling_root,
+                        orchard: &gen.orchard_root,
+                        ironwood: &gen.ironwood_root,
+                    },
+                )
+                .expect("the generated chain's history pushes again on the new network");
+        }
+    } else if lost == 0 {
         g.tf.push_instr_restart(abort);
     } else {
         // usize to u32: lost is at most the height, a u32.
@@ -1311,7 +1342,7 @@ fn bft_fuzz_grow_pow(f: &mut BftFuzz, c: &mut Choices) {
 }
 
 fn bft_fuzz_step(f: &mut BftFuzz, c: &mut Choices) {
-    use zebra_state::new_network::bft::TFC_VERSION_LATEST as LATEST;
+    use zebra_state::new_network::bft::TFC_VERSION_SLASHFORKS as LATEST;
 
     let sigma = HARNESS_PARAMETERS.bc_confirmation_depth_sigma as usize;
     // Strict Linearity puts the snapshot above the parent's, or at it on the genesis TFC.
@@ -1446,6 +1477,10 @@ struct EngineFuzz {
     gen_cites: Vec<FatPointerToTFC>,
     /// The newest decision the writer can name, which a block may cite, with its snapshot.
     citable: Option<(FatPointerToTFC, u32)>,
+    /// Each decision the writer can name, with its height and round, so it can be signed again.
+    decisions: Vec<(TFC, u64, u32)>,
+    /// Blocks offered that name the decision their parent cites with other bytes.
+    recited: u32,
     /// The height of `fin` the node must hold: the snapshot of the newest decision a best tip
     /// has cited.
     fin: Option<u32>,
@@ -1725,6 +1760,46 @@ impl EngineFuzz {
         if flags != 0 {
             self.expect_finality(c);
         }
+    }
+
+    /// A block on the tip naming the decision the tip cites with other bytes: signed again by
+    /// another set of the finalizers, or at another round, or with a byte changed past the TFC
+    /// hash. It is refused for good, and the tip stays. Its miner is its own, so no block offered
+    /// later has its hash.
+    fn recite(&mut self, c: &mut Choices) {
+        let cited = self.cite.points_at_block_hash();
+        let Some((block, height, round)) = self.decisions.iter().find(|(block, ..)| block.blake3_hash() == cited).cloned() else {
+            return self.extend(c);
+        };
+        let seeds: Vec<String> = self.scene.finalizers.iter().map(|&k| synthetic_finalizer_seed(k.into())).collect();
+        let seeds: Vec<&[u8]> = seeds.iter().map(|seed| seed.as_bytes()).collect();
+        let roster = self.scene.roster();
+        let resigned_at = |round: u32, mask: usize| {
+            let signers: Vec<&[u8]> = seeds.iter().enumerate().filter(|&(i, _)| mask & 1 << i != 0).map(|(_, &seed)| seed).collect();
+            signed_fat_pointer(&block, height, round, &roster, &signers, &VoteNamespace::NIL)
+        };
+        let full = (1 << seeds.len()) - 1;
+        let other_round = round + 1 + c.below(3) as u32;
+        let pointer = match c.below(3) {
+            0 => resigned_at(round, 1 + c.below(full - 1)),
+            1 => resigned_at(other_round, full),
+            _ => {
+                let mut bytes = self.cite.to_bytes();
+                let at = 32 + c.below(bytes.len() - 32);
+                bytes[at] ^= 1 << c.below(8);
+                FatPointerToTFC::try_from_bytes(&bytes).unwrap_or_else(|| resigned_at(other_round, full))
+            }
+        };
+        assert_eq!(pointer.points_at_block_hash(), cited);
+        assert_ne!(pointer, self.cite);
+
+        self.sides = self.sides.wrapping_add(1);
+        let miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([self.sides | 0x80; 20]));
+        let refused = cited_block(&mut self.scene.gen.clone(), &miner, &[], &pointer);
+        self.tf.push_instr_load_pow(&refused, SHOULD_FAIL);
+        self.tf.push_instr_expect_rejection_reason("names its parent's TFC with other bytes", 0);
+        self.tf.push_instr_expect_pow_tip(&self.scene.gen.tip.hash(), 0);
+        self.recited += 1;
     }
 
     /// The oldest mature coinbase no pending transaction spends.
@@ -2191,12 +2266,31 @@ impl EngineFuzz {
         // A decision is cited only while the writer can name it.
         if self.parent_known {
             self.citable = Some((self.parent.clone(), snapshot));
+            self.decisions.push((block.clone(), self.height, self.round));
         }
         self.height += 1;
         self.round = 0;
         self.round_start_tip = self.tip_height();
         self.tf.push_instr_expect_bft_step(self.height, 0, None, 0);
         self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
+    }
+
+    /// The node restarts, by exiting or aborting, just after a decision, with the engine in round
+    /// 0 of the next height. It comes back with its decided chain, and with the signing records of
+    /// the heights it voted in, so tenderlink is not held back, and enters the height again from
+    /// round 0, its timers starting now. Its mempool is empty.
+    fn restart(&mut self, c: &mut Choices) {
+        self.tf.push_instr_restart(c.below(2) == 0);
+        self.pending.clear();
+        self.chainable.clear();
+        self.expiring.clear();
+        self.held.clear();
+        self.tf.push_instr_expect_bft_restores(1, Some(false), 0);
+        self.tf.push_instr_expect_pos_chain_length(self.height as usize, 0);
+        self.round_ticks = 0;
+        self.round_start_tip = self.tip_height();
+        self.tick();
+        self.tf.push_instr_expect_bft_step(self.height, 0, None, 0);
     }
 
     /// Three ticks: what the node does with messages it was just sent. The engine applies its
@@ -2287,6 +2381,10 @@ impl EngineFuzz {
     }
 }
 
+/// Blocks every engine input generated in this process offered that name their parent's TFC with
+/// other bytes.
+static ENGINE_RECITED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let node_proposes_round_0 = c.below(2) == 0;
@@ -2310,14 +2408,14 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
         tf, scene, gens: Vec::new(), height: 1, round: 0, parent, snapshot: roster_height, next_fresh_peer: FRESH_PEERS_FROM, sides: 0,
         main, replay, replayed_to: 0, round_ticks: 0, chainable: Vec::new(), expiring: Vec::new(),
         key: TestKey::new(b"crosslink test miner"), pending: Vec::new(), held: Vec::new(), bonds_made: 0,
-        cite: FatPointerToTFC::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, fin: None,
+        cite: FatPointerToTFC::null(), cite_snapshot: 0, gen_cites: Vec::new(), citable: None, decisions: Vec::new(), recited: 0, fin: None,
         side_blocks: Vec::new(), next_stranger: STRANGERS_FROM, parent_known: true, round_start_tip: 0,
     };
     f.round_start_tip = f.tip_height();
     // BFT starts at the activation height the scene loaded up to.
     f.tick();
     for _ in 0..2 + c.below(10) {
-        match c.below(14) {
+        match c.below(15) {
             0..=2 => {
                 for _ in 0..1 + c.below(3) {
                     f.extend(c);
@@ -2330,9 +2428,26 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
             7 => f.bond(c),
             8 => f.garbage_packet(c),
             9 => f.fancy_tx(c),
-            _ => f.decide(c),
+            10 => f.recite(c),
+            _ => {
+                let height = f.height;
+                f.decide(c);
+                // Some restart just after a decision, the node having voted in it.
+                if f.height > height && c.unusual(16) {
+                    f.restart(c);
+                }
+            }
         }
     }
+    // Citations come late in an input, so half the inputs with a decision end on a recital.
+    if f.recited == 0 && !f.decisions.is_empty() && c.below(2) == 0 {
+        if f.cite == FatPointerToTFC::null() {
+            f.extend(c);
+        }
+        f.recite(c);
+    }
+    eprintln!("engine input: {} block(s) naming their parent's TFC with other bytes", f.recited);
+    ENGINE_RECITED.fetch_add(f.recited, std::sync::atomic::Ordering::Relaxed);
     f.tf.push_instr_expect_node_alive(0);
     f.tf.push_instr_expect_staking_replay_matches(0);
     f.expect_staking_totals();
@@ -2345,6 +2460,99 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
 fn crosslink_fuzz_directed_the_engine_decides_each_height_whatever_order_its_messages_arrive_in() {
     set_test_name(function_name!());
     test_bytes(generate_engine(&mut directed_choices()));
+}
+
+/// The node took bft1 with SUPPLIED_FINALIZER's certificate at one round, and a PoW block cites
+/// bft1 with that finalizer's certificate at a later round, which the node does not hold. A child
+/// naming bft1 with any other bytes is refused for good: the node's own certificate, a later round
+/// again, or a signature with a bit flipped. A child with the parent's bytes is taken, and so is
+/// the block the node mines from its own template, which must copy them. The draw picks the
+/// rounds, the children and their order, and whether FeaturenetUpgrade2 binds the pointer.
+#[test]
+fn crosslink_fuzz_directed_a_child_naming_its_parents_tfc_carries_its_parents_pointer_bytes() {
+    set_test_name(function_name!());
+    let mut c = directed_choices();
+    let (mut tf, network) = fat_pointer_binding_node((c.below(2) == 0).then_some(FAT_POINTER_BINDING_UPGRADE));
+    let miner = Address::decode(&network, "t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v").unwrap();
+    let mut gen = bonded_start(&mut tf, network);
+    let mut pow = vec![gen.tip.clone()];
+    for _ in 1..6 {
+        pow.push(gen.next_block(&miner));
+        tf.push_instr_load_pow(pow.last().unwrap(), 0);
+    }
+    let (pos_h, fat_ptr) = (&mut 0, &mut FatPointerToTFC::null());
+    push_decided_pos(&mut tf, &next_signed_pos_at_round(pos_h, fat_ptr, &pow[1..4], 0), 0);
+    let node_round = c.below(4) as u32;
+    let bft1 = next_signed_pos_at_round(pos_h, fat_ptr, &pow[2..5], node_round);
+    push_decided_pos(&mut tf, &bft1, 0);
+
+    let seed = synthetic_finalizer_seed(SUPPLIED_FINALIZER);
+    let at_round = |round: u32| signed_fat_pointer(&bft1.0.block, 1, round, &roster_of(&[seed.as_bytes()]), &[seed.as_bytes()], &VoteNamespace::NIL);
+    let parent_round = node_round + 1 + c.below(3) as u32;
+    let parents = at_round(parent_round);
+    assert_ne!(parents, bft1.0.fat_ptr);
+    gen.next_block(&miner);
+    let mut tip = point_tip_at_bft(&mut gen, &parents);
+    tf.push_instr_load_pow(&tip, 0);
+    tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+
+    let mut sides = 0u8;
+    for _ in 0..2 + c.below(4) {
+        if c.below(3) == 0 {
+            gen.next_block(&miner);
+            tip = point_tip_at_bft(&mut gen, &parents);
+            tf.push_instr_load_pow(&tip, 0);
+            tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+            continue;
+        }
+        let pointer = match c.below(3) {
+            0 => bft1.0.fat_ptr.clone(),
+            1 => at_round(parent_round + 1 + c.below(3) as u32),
+            _ => {
+                let mut signatures = parents.certificate.signatures().to_vec();
+                let body = signatures[0].body_mut();
+                let at = c.below(body.len());
+                body[at] ^= 1 << c.below(8);
+                let certificate = Certificate::from_parts(*parents.certificate.signer_bitmap(), signatures).expect("the same bitmap and count");
+                FatPointerToTFC { certificate, ..parents.clone() }
+            }
+        };
+        assert_eq!(pointer.points_at_block_hash(), parents.points_at_block_hash());
+        assert_ne!(pointer, parents);
+        sides += 1;
+        let side_miner = Address::Transparent(zcash_transparent::address::TransparentAddress::PublicKeyHash([sides | 0x80; 20]));
+        let mut side = gen.clone();
+        side.next_block(&side_miner);
+        let refused = point_tip_at_bft(&mut side, &pointer);
+        tf.push_instr_load_pow(&refused, SHOULD_FAIL);
+        tf.push_instr_expect_rejection_reason("names its parent's TFC with other bytes", 0);
+        tf.push_instr_expect_pow_tip(&tip.hash(), 0);
+    }
+
+    tf.push_instr_mine_from_template_into(1, 0);
+    tf.push_instr_expect_pow_tip_slot(1, 0);
+    tf.push_instr_expect_node_alive(0);
+    test_bytes(tf.write_to_bytes());
+}
+
+/// The engine generator offers blocks that name their parent's TFC with other bytes, which the
+/// node must refuse: counted over engine inputs from fresh seeds, written but not run.
+#[test]
+fn crosslink_fuzz_engine_inputs_offer_children_naming_the_parents_tfc_with_other_bytes() {
+    use std::hash::{BuildHasher, Hasher};
+
+    let seed: u64 = match std::env::var("CROSSLINK_FUZZ_SEED") {
+        Ok(seed) => seed.parse().expect("CROSSLINK_FUZZ_SEED is a number"),
+        Err(_) => std::collections::hash_map::RandomState::new().build_hasher().finish(),
+    };
+    eprintln!("fuzz seed {seed}");
+    let inputs = 48;
+    for i in 0..inputs {
+        generate_engine(&mut Choices::from_seed(seed.wrapping_add(i), 4096));
+    }
+    let recited = ENGINE_RECITED.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("{recited} block(s) naming their parent's TFC with other bytes over {inputs} engine inputs");
+    assert!(recited > 0, "seed {seed}: no engine input offered a block naming its parent's TFC with other bytes");
 }
 // ---- End of BFT through the engine ----
 
@@ -2412,7 +2620,7 @@ pub(crate) fn generate(c: &mut Choices) -> Vec<u8> {
             move_finalize(&mut g, c);
         }
         if restart_at == Some(k) {
-            move_restart(&mut g, c);
+            move_restart(&mut g, c, upgrades == 0);
         }
         let m = enabled[c.below(enabled.len())];
         m(&mut g, c);
@@ -2575,9 +2783,12 @@ const GUIDED_KEEP_SECS: f64 = 10.0;
 fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let exe = std::env::current_exe().expect("the test binary path");
     let log_file = std::fs::File::create(log).expect("child log creates");
+    // A restarting input's lives run here; its driver deletes it, but not if it is killed.
+    let lives = log.with_extension("lives");
     let mut child = std::process::Command::new(exe)
         .args(["fuzz::crosslink_fuzz_one", "--exact", "--ignored", "--nocapture"])
         .envs(envs.iter().map(|(name, value)| (*name, value.as_str())))
+        .env(super::TEST_LIVES_DIR_ENV, &lives)
         .stdout(log_file.try_clone().expect("log handle clones"))
         .stderr(log_file)
         .spawn()
@@ -2585,12 +2796,16 @@ fn run_child(envs: &[(&str, String)], log: &std::path::Path) -> Verdict {
     let start = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().expect("child status") {
+            let _ = std::fs::remove_dir_all(&lives);
             let text = std::fs::read_to_string(log).unwrap_or_default();
             return if status.success() && text.contains("Test done, shutting down") { Verdict::Pass } else { Verdict::Fail(signature(&text)) };
         }
         if start.elapsed().as_secs() >= CHILD_LIMIT_SECS {
             let _ = child.kill();
             let _ = child.wait();
+            // A life ends within half a second of its driver (`watch_the_driver`).
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = std::fs::remove_dir_all(&lives);
             return Verdict::Hang;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -3635,7 +3850,12 @@ fn crosslink_fuzz_census() {
             } else {
                 "pass"
             };
-            let doorway = if matches!(instr.kind, TFInstr::LOAD_POW | TFInstr::SUBMIT_TX) { instr.val[1] } else { 0 };
+            let doorway = match instr.kind {
+                TFInstr::LOAD_POW | TFInstr::SUBMIT_TX => instr.val[1],
+                // 1: blocks lost, 2: a new node config, 3: both (which the generator never writes).
+                TFInstr::RESTART => u64::from(instr.val[1] != 0) + 2 * u64::from(instr.data.size != 0),
+                _ => 0,
+            };
             *counts.entry((instr.kind as u8, doorway, outcome)).or_default() += 1;
             if instr.kind == TFInstr::EXPECT_BOND {
                 *bonds.entry(instr.val[1]).or_default() += 1;

@@ -84,14 +84,8 @@ fn check_version(version: u32) -> Result<(), &'static str> {
     }
 }
 
-impl Header {
-    /// Writes every field of the header but the fat pointer: the version through the Equihash
-    /// solution, the bytes a standard Equihash miner hashes.
-    #[allow(clippy::unwrap_in_result)]
-    pub fn zcash_serialize_without_fat_pointer<W: io::Write>(
-        &self,
-        mut writer: W,
-    ) -> Result<(), io::Error> {
+impl ZcashSerialize for Header {
+    fn zcash_serialize<W: io::Write>(&self, mut writer: W) -> Result<(), io::Error> {
         check_version(self.version).map_err(io::Error::other)?;
 
         writer.write_u32::<LittleEndian>(self.version)?;
@@ -111,32 +105,10 @@ impl Header {
     }
 }
 
-impl ZcashSerialize for Header {
-    /// From version 5 a header carries its fat pointer's `bft_info` (the TFC hash, height and
-    /// round) but not its signatures, which are its block's certificate section.
-    fn zcash_serialize<W: io::Write>(&self, mut writer: W) -> Result<(), io::Error> {
-        self.zcash_serialize_without_fat_pointer(&mut writer)?;
-
-        if self.logical_version() >= 5 {
-            writer.write_all(&self.bft_info.0)?;
-        }
-        // if logical_version >= 6 {
-        //     writer.write_all(&self.temp_command_buf.data)?;
-        // }
-        Ok(())
-    }
-}
-
 impl ZcashDeserialize for Header {
     fn zcash_deserialize<R: io::Read>(mut reader: R) -> Result<Self, SerializationError> {
         let version = reader.read_u32::<LittleEndian>()?;
         check_version(version).map_err(SerializationError::Parse)?;
-
-        let logical_version = if version & 0xffff_0000 != 0 {
-            version.reverse_bits()
-        } else {
-            version
-        };
 
         Ok(Header {
             version,
@@ -153,51 +125,8 @@ impl ZcashDeserialize for Header {
             difficulty_threshold: CompactDifficulty(reader.read_u32::<LittleEndian>()?),
             nonce: reader.read_32_bytes()?.into(),
             solution: equihash::Solution::zcash_deserialize(&mut reader)?,
-            bft_info: {
-                let mut bft_info = bft::BftInfo::NULL;
-                if logical_version >= 5 {
-                    reader.read_exact(&mut bft_info.0)?;
-                }
-                bft_info
-            },
-            // temp_command_buf: {
-            //     let mut buf = crate::block::CommandBuf::empty();
-            //     if logical_version >= 6 {
-            //         reader.read_exact(&mut buf.data)?
-            //     }
-            //     buf
-            // },
         })
     }
-}
-
-/// Writes `header`, then from its version 5 the certificate section `certificate`, the
-/// signatures of the fat pointer whose `bft_info` the header carries: the bytes a block starts
-/// with, before its transactions.
-pub fn write_header_and_certificate<W: io::Write>(
-    header: &Header,
-    certificate: &bft::Certificate,
-    mut writer: W,
-) -> Result<(), io::Error> {
-    header.zcash_serialize(&mut writer)?;
-    if header.logical_version() >= 5 {
-        certificate.write(&mut writer)?;
-    }
-    Ok(())
-}
-
-/// Reads what [`write_header_and_certificate`] wrote. A version 4 header has an empty
-/// certificate.
-pub fn read_header_and_certificate<R: io::Read>(
-    mut reader: R,
-) -> Result<(Header, bft::Certificate), SerializationError> {
-    let header = Header::zcash_deserialize(&mut reader)?;
-    let certificate = if header.logical_version() >= 5 {
-        bft::Certificate::read(&mut reader)?
-    } else {
-        bft::Certificate::EMPTY
-    };
-    Ok((header, certificate))
 }
 
 impl ZcashSerialize for CountedHeader {
@@ -228,14 +157,40 @@ impl ZcashDeserialize for CountedHeader {
     }
 }
 
+impl Block {
+    /// Write the header and citation together. The finalized block prefix on disk
+    /// has this same layout, including for blocks stored before the header split.
+    pub fn zcash_serialize_prefix<W: io::Write>(&self, mut writer: W) -> io::Result<()> {
+        self.header.zcash_serialize(&mut writer)?;
+        if self.header.logical_version() >= 5 {
+            self.fat_pointer_to_tfc.zcash_serialize(writer)?;
+        } else if self.fat_pointer_to_tfc != bft::FatPointerToTFC::null() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "legacy block with TFC citation"));
+        }
+        Ok(())
+    }
+
+    /// Read the complete block prefix. A missing required citation is an error,
+    /// even if the header itself is complete.
+    pub fn zcash_deserialize_prefix<R: io::Read>(
+        mut reader: R,
+    ) -> Result<(Arc<Header>, bft::FatPointerToTFC), SerializationError> {
+        let header = Arc::new(Header::zcash_deserialize(&mut reader)?);
+        let pointer = if header.logical_version() >= 5 {
+            bft::FatPointerToTFC::zcash_deserialize(reader)?
+        } else {
+            bft::FatPointerToTFC::null()
+        };
+        Ok((header, pointer))
+    }
+}
+
 impl ZcashSerialize for Block {
     fn zcash_serialize<W: io::Write>(&self, mut writer: W) -> Result<(), io::Error> {
         // All block structs are validated when they are parsed.
         // So we don't need to check MAX_BLOCK_BYTES here, until
         // we start generating our own blocks (see #483).
-        //
-        // The certificate section sits between the header and the transactions.
-        write_header_and_certificate(&self.header, &self.certificate, &mut writer)?;
+        self.zcash_serialize_prefix(&mut writer)?;
         self.transactions.zcash_serialize(&mut writer)?;
         Ok(())
     }
@@ -251,10 +206,10 @@ impl ZcashDeserialize for Block {
         //
         // If the limit is reached, we'll get an UnexpectedEof error
         let limited_reader = &mut reader.take(MAX_BLOCK_BYTES);
-        let (header, certificate) = read_header_and_certificate(&mut *limited_reader)?;
+        let (header, fat_pointer_to_tfc) = Self::zcash_deserialize_prefix(&mut *limited_reader)?;
         Ok(Block {
-            header: Arc::new(header),
-            certificate,
+            header,
+            fat_pointer_to_tfc,
             transactions: limited_reader.zcash_deserialize_into()?,
         })
     }

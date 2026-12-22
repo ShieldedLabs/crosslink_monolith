@@ -1,0 +1,14 @@
+[package]
+name = "crosslink-proof-hash"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The SIMD batch entry point is public but hidden from the API docs.
+# Pin it and test every optimized shape against the high-level API.
+blake3 = "=1.8.9"
+compact = { package = "crosslink-compact", path = "../compact" }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+crosslink-sme = { path = "../sme" }

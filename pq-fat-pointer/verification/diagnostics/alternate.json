@@ -1,0 +1,84 @@
+{
+  "alternateSource": "910e99eadc7fc74c0a94d954182f31c72026359cc3d1df8ddf81b95208f64fc3",
+  "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "binaries": {
+    "con-leche": "f10725348d4a829ab929ae0b8bec582b592f66f6b5eda584e39ccb1291506d51",
+    "con-ron": "418499ae77eb59c5fc4a06fbe610f3bb01ecee8f7c0a100ef61076f46fe4d787",
+    "lean4lean": "eacba7155e816b01819c3e25d9c6c94c3e7d0ab2a1f88dfaf34a32846b07b3f4",
+    "leanchecker": "63a6b5609ce29b9a237eeacde2f583bc23a12f7d24e1326c57768eb8b3471f3c",
+    "leanchecker-paranoid": "1f89030b593caa611166676e2977fdd31af54edfc04d995c704d0447dd6622c0",
+    "leanexport": "03c93e922b268a737fb3520b5dca95c05ee4b164477854c9c355a70c034b1fa7",
+    "nanoda_bin": "a2a52585fa60d08c86daf3ed33f9bd90b4412a0f37cb0e4cdab725b20c16c4e4"
+  },
+  "checkers": {
+    "con-leche": "accepted",
+    "con-ron": "accepted",
+    "lean4lean": "accepted",
+    "leanchecker": "accepted",
+    "leanchecker-paranoid": "accepted",
+    "nanoda_bin": "accepted"
+  },
+  "comparison": {
+    "addedDeclarations": [
+      "_private.ApplicationTrace.0.ApplicationTrace.identity_eval._simp_1_1"
+    ],
+    "alternateDeclarations": 5845,
+    "changedNamedProofs": [
+      "ApplicationTrace.identity_eval"
+    ],
+    "changedProofClosures": [
+      "ENC-03",
+      "HASH-04",
+      "HASH-08"
+    ],
+    "identicalMeanings": 58,
+    "identicalNamedStatements": 505,
+    "meaningDigests": "75f4f05d8c99cade1909f58f3b3ec37c96b685f030b92b79cef3044df6ff39a4",
+    "originalDeclarations": 5844,
+    "removedDeclarations": []
+  },
+  "format": {
+    "exporter": {
+      "name": "lean4export",
+      "version": "3.1.0"
+    },
+    "format": {
+      "version": "3.1.0"
+    },
+    "lean": {
+      "githash": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+      "version": "4.35.0"
+    }
+  },
+  "identicalChecks": {
+    "application.log": "3bc8a2d2ebb399ff960e3c994228c5b5d59f821b5b2d84bc25c456d39fc438ba",
+    "joint.log": "32b9840eaeca76748c439bdbb3d47721dd59101573a0e0897f8c5d648edd2b41",
+    "replay.log": "a9207e679a81c60a83267af8267c1b02f11fc227dd0823368c5e45d684fdfb9a",
+    "rosters.json": "e90abfb48d0a2568c828d56626f08609640eac3568797b149a2829c7c95deed1",
+    "rust/extraction.json": "db9cc8a2e5458dbc3d93d5e560b0eca8db28edbe3278cdb657374e14c7503d2a",
+    "vote.tsv": "db9e8b6ba985ae895682ef3be059d7b7abcf31a6f7ad79152020d7a9752b670a"
+  },
+  "originalSource": "bd3f4208944c696bade34b874dbdf9b3f78b9d85af69e0f20b6f0f2551d998fd",
+  "records": {
+    "axiom": 3,
+    "ctors": 815,
+    "def": 6036,
+    "opaque": 25,
+    "quot": 4,
+    "recs": 661,
+    "thm": 13672,
+    "types": 656
+  },
+  "retry": "98e2edc943cd5ec5c0a6de45e39d357be18ec87b773ff9d5a78d5544901b4265",
+  "roots": {
+    "def": 175,
+    "inductive": 36,
+    "theorem": 294
+  },
+  "sha256": "c4a8ea5bf1756f78787d8db3baaf84a2c6980464e5861efb5c050dacefc0da3b",
+  "surface": "2f539c0fcbd6c2a9e0ad57c72c9f5425a8b6aa102106f9c20832f9ad9d232f01"
+}

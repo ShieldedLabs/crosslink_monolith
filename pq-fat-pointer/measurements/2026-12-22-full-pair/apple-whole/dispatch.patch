@@ -1,0 +1,95 @@
+--- a/sme/src/lib.rs
++++ b/sme/src/lib.rs
+@@ -31,6 +31,17 @@
+ pub mod neon;
+
+ use std::sync::OnceLock;
++use std::sync::atomic::{AtomicUsize, Ordering};
++
++// Diagnostic build only. Count completed kernels after the per-worker
++// streaming-length guard. No instrumentation is linked in timed builds.
++static COMPLETED: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
++
++pub fn report_completed() {
++    let [hash, signer, ring, other, portable] =
++        COMPLETED.each_ref().map(|counter| counter.load(Ordering::Relaxed));
++    eprintln!("matrix completed: hash={hash} signer={signer} ring={ring} other={other} portable={portable}");
++}
+
+ /// Gates per group: the lanes of one `BMOPA` reduction.
+ pub const GROUP_GATES: usize = 32;
+@@ -234,7 +245,9 @@
+     assert_eq!(weights.len(), shape.weights_len());
+     assert_eq!(counts.len(), shape.counts_len());
+     if !available() {
+-        return portable_counts(shape, keys, tail, weights, counts);
++        portable_counts(shape, keys, tail, weights, counts);
++        COMPLETED[4].fetch_add(1, Ordering::Relaxed);
++        return;
+     }
+     // SAFETY: this worker supports the 64-byte streaming mode. The
+     // lengths were checked against the layouts the kernel walks,
+@@ -250,6 +263,13 @@
+             counts.as_mut_ptr(),
+         )
+     }
++    let slot = match shape.groups {
++        336 => 0,
++        119 => 1,
++        256 => 2,
++        _ => 3,
++    };
++    COMPLETED[slot].fetch_add(1, Ordering::Relaxed);
+ }
+
+ #[cfg(target_arch = "aarch64")]
+--- a/examples/full_pair.rs
++++ b/examples/full_pair.rs
+@@ -42,9 +42,12 @@
+                 .parse::<u8>()?;
+             ensure!(tier <= 2, "expected memory tier 0, 1 or 2");
+             set_low_memory(tier);
++            crosslink_engine::spans::Spans::install();
+             let start = Instant::now();
+             let parent = full::prove([&x, &y], [&p, &q])?;
+             let elapsed = start.elapsed().as_secs_f64();
++            crosslink_engine::spans::Spans::report("parent");
++            crosslink_sme::report_completed();
+             fs::write(out, &parent)?;
+             println!(
+                 "full_pair prove_s={elapsed:.6} parent_bytes={} public_bytes={}",
+--- a/upstream/crates/prover/pcs/src/whir.rs
++++ b/upstream/crates/prover/pcs/src/whir.rs
+@@ -187,6 +187,19 @@
+         Codeword::Whole(data, _) => Some(&data[..]),
+         _ => None,
+     };
++    match &codeword {
++        Codeword::Whole(data, _) => {
++            eprintln!("base completed: whole width={row_words} words={}", data.len());
++        }
++        Codeword::Prefix49(lead, body, _) => {
++            if let Codeword::Whole(data, _) = &**body {
++                eprintln!("base completed: split width={row_words} lead={} body={}", lead.len(), data.len());
++            } else {
++                eprintln!("base completed: split body not whole");
++            }
++        }
++        _ => eprintln!("base completed: unexpected layout"),
++    }
+     let merkle_tree = tracing::info_span!("Merkle").in_scope(|| tree.finish(kept));
+     let root = merkle_tree.root();
+
+--- a/upstream/crates/prover/pcs/src/ntt/encode.rs
++++ b/upstream/crates/prover/pcs/src/ntt/encode.rs
+@@ -143,6 +143,10 @@
+                     aligned[i][8..].copy_from_slice(value);
+                 }
+                 on_rows(start, aligned[..src.len()].as_flattened());
++                static FIRST_RETURN: std::sync::OnceLock<()> = std::sync::OnceLock::new();
++                FIRST_RETURN.get_or_init(|| {
++                    eprintln!("split callback returned: rows={}", src.len());
++                });
+             }
+         });
+         Codeword::Prefix49(lead, Box::new(part), Plan::new(log_d, 56, rate))

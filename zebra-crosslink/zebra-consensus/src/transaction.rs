@@ -580,23 +580,26 @@ where
 
             tracing::trace!(?tx_id, "got state UTXOs");
 
-            let mut async_checks = transaction_crypto_items(tx.as_ref(), nu, cached_ffi_transaction.clone())?
+            let async_checks = transaction_crypto_items(tx.as_ref(), nu, cached_ffi_transaction.clone())?
                 .into_async_checks(script_verifier);
 
-            let check_anchors_and_revealed_nullifiers_query = state
-                .clone()
-                .oneshot(zs::Request::CheckBestChainTipNullifiersAndAnchors(
+            // The async checks are lazy: nothing reaches a verifier until they are polled. Check
+            // nullifiers and anchors first, because returning early does not remove items that are
+            // already queued in a batch verifier, so a transaction the state rejects would still
+            // cost its proofs (upstream Zebra's GHSA-2wx4-g5cf-32pf). Include service readiness in
+            // the state deadline.
+            let response = tokio::time::timeout(
+                UTXO_LOOKUP_TIMEOUT,
+                state.clone().oneshot(zs::Request::CheckBestChainTipNullifiersAndAnchors(
                     unmined_tx.clone(),
-                ))
-                .map(|res| {
-                    assert!(
-                        res? == zs::Response::ValidBestChainTipNullifiersAndAnchors,
-                        "unexpected response to CheckBestChainTipNullifiersAndAnchors request"
-                    );
-                    Ok(())
-                });
-
-            async_checks.push(check_anchors_and_revealed_nullifiers_query);
+                )),
+            )
+            .await
+            .map_err(BoxError::from)??;
+            assert!(
+                response == zs::Response::ValidBestChainTipNullifiersAndAnchors,
+                "unexpected response to CheckBestChainTipNullifiersAndAnchors request"
+            );
 
             tracing::trace!(?tx_id, "awaiting async checks...");
 
@@ -1625,7 +1628,7 @@ fn verify_v4_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5 => Ok(()),
+        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
         NetworkUpgrade::ZFuture => Ok(()),
@@ -1668,7 +1671,7 @@ fn verify_v5_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5
+        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]
@@ -1701,7 +1704,7 @@ fn verify_v6_transaction_network_upgrade(
         | NetworkUpgrade::FeaturenetUpgrade2
         | NetworkUpgrade::FeaturenetUpgrade3
         | NetworkUpgrade::FeaturenetUpgrade4
-        | NetworkUpgrade::FeaturenetUpgrade5
+        | NetworkUpgrade::FeaturenetUpgrade5 | NetworkUpgrade::FeaturenetUpgrade6
         | NetworkUpgrade::Nu7 => Ok(()),
 
         #[cfg(zcash_unstable = "zfuture")]

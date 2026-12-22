@@ -1,0 +1,16 @@
+name = "blincsManual"
+version = "0.1.0"
+defaultTargets = ["flatManual"]
+
+[[require]]
+name = "verso"
+git = "https://github.com/leanprover/verso"
+rev = "d56e6c92d8606a5ae2baf18f0090ca6e82ca38e4"
+
+[[lean_exe]]
+name = "flatManual"
+root = "Main"
+supportInterpreter = true
+
+[[lean_lib]]
+name = "Manual"

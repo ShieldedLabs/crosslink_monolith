@@ -191,7 +191,7 @@ fn remaining_transaction_value_scales_linearly() {
 
     let block = Arc::new(Block {
         header: genesis.header,
-        certificate: zebra_chain::block::Certificate::EMPTY,
+        fat_pointer_to_tfc: genesis.fat_pointer_to_tfc,
         transactions,
     });
 

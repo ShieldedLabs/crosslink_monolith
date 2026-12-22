@@ -65,7 +65,7 @@ the genesis TFC the only one a block can name.
 ## Upgrading
 
 Crosslink is activated by a network upgrade, which also activates the transaction version that
-carries staking actions and the block header that carries a fat pointer. A node that has not
-upgraded does not parse a header with a fat pointer and rejects every block above $h_2$ that has
+carries staking actions and the block that carries a fat pointer. A node that has not
+upgraded does not parse a block with a fat pointer and rejects every block above $h_2$ that has
 one, so it stays on the chain that ends at $h_2$ and does not follow the upgraded network. The
 network upgrade's name and height are open; see [Deployment](../../zips/draft-shieldedlabs-crosslink-finality.md#deployment).

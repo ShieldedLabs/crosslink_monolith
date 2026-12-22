@@ -1,0 +1,57 @@
+[package]
+name = "crosslink-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["host-products"]
+host-products = ["verifier/host-clmul"]
+# Historical eight-seat guest experiment. The default CLI only has flat and merge.
+vm-prototype = []
+
+[dependencies]
+compact = { package = "crosslink-compact", path = "compact" }
+proof-hash = { package = "crosslink-proof-hash", path = "proof-hash" }
+crosslink-lean = { path = "../lean" }
+native-blake3 = { path = "../native-blake3" }
+pq-statement = { path = "../statement" }
+anyhow = "1"
+rayon = "1"
+tracing = "0.1"
+allocator = { path = "upstream/crates/allocator" }
+bincode = "1.3"
+lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
+primitives = { path = "upstream/crates/prover/primitives" }
+fiat_shamir_prover = { path = "upstream/crates/prover/fiat_shamir_prover" }
+verifier = { path = "upstream/crates/verifier" }
+isa = { path = "upstream/crates/isa" }
+zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+crosslink-metal = { path = "metal" }
+crosslink-sme = { path = "sme" }
+
+[patch."https://github.com/leanEthereum/leanVM.git"]
+lean_vm_core = { path = "upstream/crates/prover/lean_vm_core" }
+primitives = { path = "upstream/crates/prover/primitives" }
+fiat_shamir_prover = { path = "upstream/crates/prover/fiat_shamir_prover" }
+verifier = { path = "upstream/crates/verifier" }
+isa = { path = "upstream/crates/isa" }
+zkdsl_compiler = { path = "upstream/crates/zkdsl_compiler" }
+keccak256 = { path = "upstream/crates/keccak256" }
+pcs = { path = "upstream/crates/prover/pcs" }
+dispatch = { path = "upstream/crates/dispatch" }
+
+[dev-dependencies]
+crosslink-sme = { path = "sme" }
+pq-blincs = { path = "../blincs", features = ["fixtures"] }
+
+# Whole-program optimization is worth 16% of proving time on Apple Silicon,
+# so the release profile carries it. The release-lto name stays for scripts.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.release-lto]
+inherits = "release"

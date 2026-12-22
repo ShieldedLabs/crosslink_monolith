@@ -1,0 +1,125 @@
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -178,6 +178,32 @@
+             require(pow & mask == 0, VerifierError::GrindingNonce)?;
+         }
+         Ok(())
++    }
++
++    /// Expand in ascending order, using each available sibling before reading the proof.
++    fn merkle_level(&mut self, nodes: &[(u64, Digest)]) -> Result<Vec<(u64, Digest)>, VerifierError> {
++        let mut level = Vec::with_capacity(2 * nodes.len());
++        let mut i = 0;
++        while i < nodes.len() {
++            let (index, node) = nodes[i];
++            i += 1;
++            let peer = index ^ 1;
++            let sibling = if i < nodes.len() && nodes[i].0 == peer {
++                let value = nodes[i].1;
++                i += 1;
++                value
++            } else {
++                self.sibling()?
++            };
++            if index % 2 == 0 {
++                level.push((index, node));
++                level.push((peer, sibling));
++            } else {
++                level.push((peer, sibling));
++                level.push((index, node));
++            }
++        }
++        Ok(level)
+     }
+
+     /// The leaves at `queries` in a tree of `2^height` leaves, authenticated against `root`: each leaf is
+@@ -205,16 +231,7 @@
+         let mut nodes: Vec<(u64, Digest)> = leaves.iter().map(|(q, leaf)| (*q, hash_leaf(leaf))).collect();
+         let mut levels = Vec::with_capacity(height);
+         for _ in 0..height {
+-            let mut level = Vec::with_capacity(2 * nodes.len());
+-            let mut rest = nodes.iter().copied().peekable();
+-            while let Some((index, node)) = rest.next() {
+-                let sibling = match rest.next_if(|&(next, _)| next == index ^ 1) {
+-                    Some((_, sibling)) => sibling,
+-                    None => self.sibling()?,
+-                };
+-                let pair = [(index, node), (index ^ 1, sibling)];
+-                level.extend(if index % 2 == 0 { pair } else { [pair[1], pair[0]] });
+-            }
++            let level = self.merkle_level(&nodes)?;
+             nodes = level
+                 .chunks(2)
+                 .map(|pair| (pair[0].0 >> 1, hash_pair(&pair[0].1.0, &pair[1].1.0)))
+@@ -269,5 +286,70 @@
+     pub fn finish(self) -> Result<Read, VerifierError> {
+         require(self.proof.is_empty(), VerifierError::ProofNotConsumed)?;
+         Ok(self.read)
++    }
++}
++
++#[cfg(test)]
++mod merkle_level_tests {
++    use super::*;
++
++    // The previous iterator, kept only to check the translated, indexed walk.
++    fn reference(t: &mut Transcript<'_>, nodes: &[(u64, Digest)]) -> Result<Vec<(u64, Digest)>, VerifierError> {
++        let mut level = Vec::with_capacity(2 * nodes.len());
++        let mut rest = nodes.iter().copied().peekable();
++        while let Some((index, node)) = rest.next() {
++            let sibling = match rest.next_if(|&(next, _)| next == index ^ 1) {
++                Some((_, sibling)) => sibling,
++                None => t.sibling()?,
++            };
++            let pair = [(index, node), (index ^ 1, sibling)];
++            level.extend(if index % 2 == 0 { pair } else { [pair[1], pair[0]] });
++        }
++        Ok(level)
++    }
++
++    fn compare(indices: &[u64], bytes: &[u8], checked: bool) {
++        let nodes: Vec<_> = indices.iter().enumerate().map(|(j, &q)| (q, Digest([j as u8; 32]))).collect();
++        let iv = Digest([27; 32]);
++        let input = Digest([28; 32]);
++        let mut oracle = Transcript::new(bytes, iv, input, checked);
++        let mut actual = Transcript::new(bytes, iv, input, checked);
++        for t in [&mut oracle, &mut actual] {
++            t.next_scalar().unwrap();
++            t.sibling().unwrap();
++        }
++        let got = actual.merkle_level(&nodes);
++        let expected = reference(&mut oracle, &nodes);
++        assert_eq!(got, expected, "bytes={} indices={indices:?}", bytes.len());
++        assert_eq!(actual.proof, oracle.proof);
++        assert_eq!(actual.path_bytes(), oracle.path_bytes());
++        assert_eq!(actual.read, oracle.read);
++        assert_eq!(actual.checked(), oracle.checked());
++        assert_eq!(actual.sample(), oracle.sample());
++    }
++
++    #[test]
++    fn indexed_level_agrees_with_peekable() {
++        let bytes: Vec<u8> = (0..(56 + 32 * 226 + 1)).map(|j| (j * 113 + (j >> 8)) as u8).collect();
++        for checked in [false, true] {
++            for mask in 0..256u64 {
++                let positions: Vec<_> = (0..8u64).filter(|q| mask >> q & 1 != 0).collect();
++                for n in [0, 1, 31, 32, 33, 63, 64, 95, 96, 127, 128, 129] {
++                    compare(&positions, &bytes[..56 + n], checked);
++                }
++            }
++            let sparse: Vec<_> = (0..226u64).map(|i| 2 * i + i % 2).collect();
++            for depth in 0..=226 {
++                compare(&sparse, &bytes[..56 + 32 * depth], checked);
++                if depth != 0 {
++                    compare(&sparse, &bytes[..55 + 32 * depth], checked);
++                }
++            }
++            for positions in [&[u64::MAX - 1, u64::MAX, 0], &[1, 1, 0], &[0, 3, 2]] {
++                for n in 0..=97 {
++                    compare(positions, &bytes[..56 + n], checked);
++                }
++            }
++        }
+     }
+ }

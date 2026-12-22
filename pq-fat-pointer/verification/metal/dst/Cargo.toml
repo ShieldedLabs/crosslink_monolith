@@ -1,0 +1,13 @@
+# Verification only: a deterministic simulation of the Metal host orchestration.
+# Standard library only. No Metal, no GPU; builds and runs on Linux and macOS.
+[package]
+name = "metal-dst"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "dst"
+path = "src/main.rs"
+
+[workspace]

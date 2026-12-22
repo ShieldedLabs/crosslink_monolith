@@ -852,6 +852,7 @@ fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
         version: 1,
         height: zcash_primitives::bft::BftHeight(9),
         previous_block_fat_ptr: FatPointerToBftBlock::null(),
+        fat_pointer_history_root: [0; 32],
         headers: vec![],
         slashforks: vec![],
         do_not_include_until_bc_height: zcash_primitives::bft::BlockHeight64(0),

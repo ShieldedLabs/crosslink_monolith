@@ -15,6 +15,12 @@ type Result<T> = std::result::Result<T, Error>;
 /* EXTRACT:STEP */
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Vote { content: VoteContent } // signature bytes deliberately not modeled
+struct Header;
+mod observe {
+    use super::*;
+    pub fn signing_call(_: &Descriptor, _: VoteContent) {}
+    pub fn signed_vote(_: &str, _: &Vote) {}
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Descriptor {
     height: u64,
@@ -89,6 +95,9 @@ impl Store<'_> {
     fn descriptor(&self) -> Option<&Descriptor> { Some(&self.d) }
     fn config(&self) -> Option<&Config> { Some(&self.c) }
     fn own(&self, k: VoteKind) -> Option<&Vote> { self.own[k.index()].as_ref() }
+    fn publish_proposal(&mut self, _: &Descriptor, _: Header) -> Result<()> {
+        unreachable!("a vote commit cannot publish a proposal")
+    }
     fn write_descriptor(&mut self, d: &Descriptor) -> Result<()> {
         let a = self.c.audit;
         a.last_write.set(a.event());
@@ -138,7 +147,12 @@ impl Store<'_> {
         Ok(())
     }
 }
-trait Sink {}
+// This extraction checks durable signing order with participation enabled.
+trait Sink {
+    fn with_signing_permit<T>(&self, _: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T> {
+        sign()
+    }
+}
 struct NoSink;
 impl Sink for NoSink {}
 enum Target { All }
@@ -146,10 +160,16 @@ struct Engine<'a> { store: Store<'a>, me: usize, key: (), active: bool }
 impl Engine<'_> {
     fn c(&self) -> &Config { self.store.config().expect("sealed CONFIG") }
     fn d(&self) -> &Descriptor { self.store.descriptor().expect("initialized DESC") }
+    // Read-only tracing is disabled in the signing-order harness.
+    fn observe_before(&self, _: &Descriptor) -> Option<Descriptor> { None }
+    fn observe_change(&self, _: &Descriptor) {}
+    fn observe_signed(&self, _: &Vote) {}
+    fn observe_retention(&self, _: &str, _: Option<usize>) {}
     /* EXTRACT:CHECK */
     /* EXTRACT:CHECKPOINT */
     /* EXTRACT:PUBLICATION */
     /* EXTRACT:COMMIT */
+    /* EXTRACT:COMMIT_WITH_HEADER */
     /* EXTRACT:FINISH */
     /* EXTRACT:CURRENT */
     /* EXTRACT:OWN_CURRENT */
@@ -167,7 +187,7 @@ impl Engine<'_> {
     // Extracted check and finish surround the private slice as public callers must.
     fn guarded_materialize(&mut self, k: VoteKind) -> Result<()> {
         self.check()?;
-        let r = self.materialize(k);
+        let r = self.materialize(k, &NoSink);
         self.finish(r)
     }
     fn guarded_vote(&mut self, k: VoteKind, id: Option<Id>) -> Result<()> {

@@ -1,0 +1,61 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+WOTS recreation,8,prove,seconds,0.9147185,0.985384,3.8736,1,0
+WOTS recreation,8,prove,wall_s,0.984612668,1.04572556,2.809,1,0
+WOTS recreation,8,prove,peak_kib,2397870.0,2287096.0,-4.7899,8,0
+WOTS recreation,8,verify,seconds,0.236325,0.234845,0.4886,3,0
+WOTS recreation,8,verify,wall_s,0.240543947,0.24014839,0.5447,2,0
+WOTS recreation,8,verify,peak_kib,162652.0,163198.0,0.2831,4,0
+Lazy signer rows,24,prove,seconds,0.912521,0.9299265,1.7867,8,0
+Lazy signer rows,24,prove,wall_s,0.981923989,0.984348234,0.6894,11,0
+Lazy signer rows,24,prove,peak_kib,2396878.0,2189084.0,-8.8701,24,0
+Lazy signer rows,24,verify,seconds,0.239848,0.2376555,0.226,10,0
+Lazy signer rows,24,verify,wall_s,0.245207656,0.242368885,0.553,10,0
+Lazy signer rows,24,verify,peak_kib,162952.0,161156.0,-0.2423,14,0
+49-wide Intel NTT,12,prove,seconds,0.873559,0.957004,9.0159,1,0
+49-wide Intel NTT,12,prove,wall_s,0.947502413,1.023806966,8.2664,0,0
+49-wide Intel NTT,12,prove,peak_kib,2400476.0,2282988.0,-4.918,12,0
+49-wide Intel NTT,12,verify,seconds,0.232243,0.23155,1.4042,5,0
+49-wide Intel NTT,12,verify,wall_s,0.236553974,0.236047557,1.5832,5,0
+49-wide Intel NTT,12,verify,peak_kib,161660.0,163612.0,2.2333,4,0
+Polynomial correlation,10,prove,seconds,0.8833965,0.8738765,-2.8679,7,0
+Polynomial correlation,10,prove,wall_s,0.955409487,0.945627386,-2.8117,7,0
+Polynomial correlation,10,prove,peak_kib,2399794.0,2404444.0,-0.0253,5,0
+Polynomial correlation,10,verify,seconds,0.2422565,0.222918,-8.2064,10,0
+Polynomial correlation,10,verify,wall_s,0.247377464,0.227823183,-8.4143,10,0
+Polynomial correlation,10,verify,peak_kib,162804.0,162798.0,-0.3083,7,0
+Hankel over correlation,10,prove,seconds,0.8832615,0.872413,-0.5357,6,0
+Hankel over correlation,10,prove,wall_s,0.955440857,0.941816022,-0.7229,6,0
+Hankel over correlation,10,prove,peak_kib,2402512.0,2399018.0,-0.2157,7,0
+Hankel over correlation,10,verify,seconds,0.2288855,0.223048,-3.1597,8,0
+Hankel over correlation,10,verify,wall_s,0.23324093,0.22734242,-3.1233,8,0
+Hankel over correlation,10,verify,peak_kib,162602.0,162940.0,0.0478,4,0
+Reuse scratch,10,prove,seconds,0.9013375,0.9026825,-0.7382,6,0
+Reuse scratch,10,prove,wall_s,0.97033861,0.971997598,-0.4447,6,0
+Reuse scratch,10,prove,peak_kib,2399038.0,2375926.0,-1.1799,10,0
+Reuse scratch,10,verify,seconds,0.2415845,0.2353335,-2.2729,9,0
+Reuse scratch,10,verify,wall_s,0.246157645,0.240083071,-2.0302,9,0
+Reuse scratch,10,verify,peak_kib,163042.0,162920.0,-0.0577,5,0
+Defer upper signer rows,10,prove,seconds,0.8932485,0.8903595,-1.0608,6,0
+Defer upper signer rows,10,prove,wall_s,0.961092541,0.955200125,-1.4972,7,0
+Defer upper signer rows,10,prove,peak_kib,2391994.0,2287964.0,-4.3974,10,0
+Defer upper signer rows,10,verify,seconds,0.240142,0.2380235,-0.75,5,0
+Defer upper signer rows,10,verify,wall_s,0.245332166,0.242694662,-0.503,5,0
+Defer upper signer rows,10,verify,peak_kib,163546.0,163536.0,-0.1065,6,0
+Consecutive packs,10,prove,seconds,0.910993,0.8724545,-3.8292,7,0
+Consecutive packs,10,prove,wall_s,0.980704789,0.944984923,-4.0209,7,0
+Consecutive packs,10,prove,peak_kib,2403890.0,2390410.0,-0.4047,7,0
+Consecutive packs,10,verify,seconds,0.246208,0.243427,-0.5203,5,0
+Consecutive packs,10,verify,wall_s,0.251490901,0.248417123,-0.5057,6,0
+Consecutive packs,10,verify,peak_kib,162986.0,162602.0,-0.1615,5,0
+Shared operands,10,prove,seconds,0.896448,0.876897,-1.9493,7,0
+Shared operands,10,prove,wall_s,0.967076218,0.939357163,-2.782,9,0
+Shared operands,10,prove,peak_kib,2404786.0,2311234.0,-4.0075,10,0
+Shared operands,10,verify,seconds,0.2379045,0.2460835,0.4145,4,0
+Shared operands,10,verify,wall_s,0.242131217,0.250646971,0.4243,3,0
+Shared operands,10,verify,peak_kib,162052.0,163018.0,0.9045,3,0
+Flat delta planes,12,prove,seconds,1.7520785,1.722145,-2.1592,9,0
+Flat delta planes,12,prove,wall_s,1.839296924,1.805692517,-2.2839,9,0
+Flat delta planes,12,prove,peak_kib,4469882.0,4319476.0,-3.3795,12,0
+Flat delta planes,12,verify,seconds,0.0086485,0.008476,-3.3791,8,0
+Flat delta planes,12,verify,wall_s,0.010154637,0.010005295,-3.6538,8,0
+Flat delta planes,12,verify,peak_kib,28756.0,28756.0,0.0,0,12

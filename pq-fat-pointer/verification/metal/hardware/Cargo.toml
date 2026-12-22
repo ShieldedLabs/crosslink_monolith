@@ -1,0 +1,24 @@
+[package]
+name = "crosslink-metal-hardware"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Verification only: differential fuzzing of the Crosslink Metal kernels on Apple hardware"
+
+[[bin]]
+name = "fuzz"
+path = "src/main.rs"
+
+[dependencies]
+crosslink-metal = { path = "../../../engine/metal" }
+blake3 = "=1.8.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = "0.33"
+
+[profile.release]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

@@ -1,0 +1,141 @@
+Blake3Chunk checked 87 declarations
+MetalProgram checked 112 declarations
+MetalSource checked 27 declarations
+MetalCompression checked 150 declarations
+MetalChain checked 39 declarations
+MetalGrid checked 61 declarations
+Launch checked 74 declarations
+MetalHost checked 56 declarations
+MetalChain.source_exact : renderLines shader = metalLines
+MetalChain.text_exact : render shader = "\n".intercalate metalLines
+MetalChain.mix_eq (v : Blake3Chunk.Words) (k : Call) (x y : Blake3Chunk.Word) :
+  mix v k x y = Blake3Chunk.g v k.a k.b k.c k.d x y
+MetalChain.round_eq (v m : Blake3Chunk.Words) : runRound v m = Blake3Chunk.round v m
+MetalChain.rounds_eq (v m : Blake3Chunk.Words) : runRounds v m = Blake3Chunk.rounds 7 v m
+MetalChain.compress_eq (cv : Blake3Chunk.CV) (m : Blake3Chunk.Words) (flags : Blake3Chunk.Word) :
+  runCompress cv m flags = Blake3Chunk.compress cv m 0 0 64 flags
+MetalChain.run_eq (n : ℕ) (cv : Blake3Chunk.CV) (first : Bool) (bytes : Blake3Chunk.Bytes) (positive : 0 < n)
+  (size : List.length bytes = n * 64) : run n cv first bytes = Blake3Chunk.stream cv 16 first bytes 0
+MetalChain.resume_eq (k : ℕ) (cv : Blake3Chunk.CV) (first : Bool) (pre row : Blake3Chunk.Bytes)
+  (size : List.length pre = k * 64) (hasRow : 0 < List.length row) :
+  Blake3Chunk.stream cv 16 first (pre ++ row) 0 = Blake3Chunk.stream (resume k cv first pre) 16 (first && k == 0) row 0
+MetalChain.keyed_eq (key pre row : Blake3Chunk.Bytes) (k n : ℕ) (keySize : List.length key = 32)
+  (preSize : List.length pre = k * 64) (rowSize : List.length row = n * 64) (positive : 0 < n) (single : k + n ≤ 16) :
+  some (Blake3Chunk.write (run n (resume k (Blake3Chunk.load 8 key) true pre) (k == 0) row)) =
+    Blake3Chunk.keyed key (pre ++ row)
+MetalChain.parent_eq (key left right : Blake3Chunk.Bytes) (keySize : List.length key = 32) (lhs : List.length left = 32)
+  (rhs : List.length right = 32) :
+  some (Blake3Chunk.write (run 1 (Blake3Chunk.load 8 key) true (left ++ right))) = Blake3Chunk.keyed key (left ++ right)
+structure MetalChain.Grid : Type
+number of parameters: 0
+fields:
+  MetalChain.Grid.count : ℕ
+  MetalChain.Grid.blocks : ℕ
+  MetalChain.Grid.start : Bool
+  MetalChain.Grid.nonempty : 0 < self.count
+  MetalChain.Grid.positive : 0 < self.blocks
+  MetalChain.Grid.limit : self.blocks ≤ 8
+  MetalChain.Grid.capacity : self.count * self.blocks * 16 ≤ 2 ^ 32
+constructor:
+  MetalChain.Grid.mk (count blocks : ℕ) (start : Bool) (nonempty : 0 < count) (positive : 0 < blocks)
+    (limit : blocks ≤ 8) (capacity : count * blocks * 16 ≤ 2 ^ 32) : Grid
+MetalChain.Grid.base_eq (g : Grid) (tid : ℕ) (live : tid < g.count) :
+  g.base tid = tid * g.blocks * 16 ∧ g.base tid + g.blocks * 16 ≤ g.count * g.blocks * 16
+MetalChain.Grid.read_eq (g : Grid) (tid b j : ℕ) (live : tid < g.count) (bh : b < g.blocks) (jh : j < 16) :
+  g.readIndex tid b j = tid * g.blocks * 16 + 16 * b + j ∧
+    g.base tid ≤ g.readIndex tid b j ∧
+      g.readIndex tid b j < g.base tid + g.blocks * 16 ∧ g.readIndex tid b j < g.count * g.blocks * 16
+MetalChain.Grid.write_eq (g : Grid) (tid j : ℕ) (live : tid < g.count) (jh : j < 8) :
+  Grid.writeIndex tid j = tid * 8 + j ∧ Grid.writeIndex tid j < g.count * 8
+MetalChain.Grid.no_conflict (g : Grid) (a b i j : ℕ) (ha : a < g.count) (hb : b < g.count) (hi : i < 8) (hj : j < 8)
+  (same : Grid.writeIndex a i = Grid.writeIndex b j) : a = b ∧ i = j
+MetalChain.Grid.covered (g : Grid) (q : ℕ) (hq : q < g.count * 8) :
+  ∃ tid j, tid < g.count ∧ j < 8 ∧ Grid.writeIndex tid j = q
+MetalChain.Grid.inactive (g : Grid) (tid : ℕ) (cv : Blake3Chunk.CV) (data : Blake3Chunk.Bytes)
+  (representable : tid < 2 ^ 32) (past : g.count ≤ tid) : g.thread tid cv data = none
+MetalChain.Grid.active (g : Grid) (tid : ℕ) (cv : Blake3Chunk.CV) (data : Blake3Chunk.Bytes) (live : tid < g.count) :
+  g.thread tid cv data = some (run g.blocks cv g.start (g.row data tid))
+MetalChain.Grid.thread_keyed (g : Grid) (key pre data : Blake3Chunk.Bytes) (k tid : ℕ) (live : tid < g.count)
+  (size : g.count * (g.blocks * 64) ≤ List.length data) (keySize : List.length key = 32)
+  (preSize : List.length pre = k * 64) (single : k + g.blocks ≤ 16) (start : g.start = (k == 0)) :
+  Option.map Blake3Chunk.write (g.thread tid (resume k (Blake3Chunk.load 8 key) true pre) data) =
+    Blake3Chunk.keyed key (pre ++ g.row data tid)
+def MetalChain.Host.binds : Launch.CommandBuffer →
+  Grid → Aeneas.Std.U64 → Aeneas.Std.U64 → ℕ → ℕ → Aeneas.Std.Array Aeneas.Std.U32 8#usize → Prop :=
+fun c g input output src dst cv =>
+  c.input = input ∧
+    c.output = output ∧
+      ↑c.input_offset = src ∧
+        ↑c.output_offset = dst ∧
+          c.cv = cv ∧
+            ↑c.params.blocks = g.blocks ∧
+              (↑c.params.start = if g.start = true then 1 else 0) ∧ ↑c.params.count = g.count ∧ ↑c.threads = g.count
+def MetalChain.Host.launched : Launch.CommandBuffer → Blake3Chunk.Bytes → ℕ → Option Blake3Chunk.CV :=
+fun c data tid =>
+  if tid < ↑c.threads ∧ BitVec.toNat (Grid.u tid) < ↑c.params.count then
+    have m := BitVec.toNat (Grid.u tid * c.params.blocks.bv * 16);
+    have row := List.take (↑c.params.blocks * 64) (List.drop (↑c.input_offset + m * 4) data);
+    some (run (↑c.params.blocks) (Host.words c.cv) (↑c.params.start == 1) row)
+  else none
+def MetalChain.Host.correct : Launch.CommandBuffer →
+  Grid → Blake3Chunk.Bytes → Blake3Chunk.Bytes → Blake3Chunk.Bytes → ℕ → Prop :=
+fun c g key pre data src =>
+  (∀ tid < g.count,
+      Option.map Blake3Chunk.write (Host.launched c data tid) =
+        Blake3Chunk.keyed key (pre ++ g.row (List.drop src data) tid)) ∧
+    ∀ (tid : ℕ), g.count ≤ tid → Host.launched c data tid = none
+def MetalChain.Host.placed : Launch.CommandBuffer → Grid → ℕ → ℕ → Prop :=
+fun c g first capacity =>
+  ∀ (tid j : ℕ),
+    tid < g.count →
+      j < 8 →
+        have addr := ↑c.output_offset + Grid.writeIndex tid j * 4;
+        addr = (first + tid) * 32 + j * 4 ∧ addr + 4 ≤ capacity
+MetalChain.Host.dispatch (g : Grid) (ctx : Launch.Context) (input output : Aeneas.Std.U64) (src dst : Aeneas.Std.Usize)
+  (cv : Aeneas.Std.Array Aeneas.Std.U32 8#usize) (blocks : Aeneas.Std.Usize) (start : Bool) (count : Aeneas.Std.Usize)
+  (hb : ↑blocks = g.blocks) (hs : start = g.start) (hc : ↑count = g.count) :
+  Aeneas.Std.WP.spec (ctx.dispatch input src output dst cv blocks start count) fun c =>
+    Host.binds c g input output (↑src) (↑dst) cv
+MetalChain.Host.leaves (g : Grid) (t : Launch.Tree) (input : Aeneas.Std.U64) (offset first n : Aeneas.Std.Usize)
+  (len : ↑t.leaf.bytes = g.blocks * 64) (start : t.leaf.start = g.start) (count : ↑n = g.count)
+  (fits : ↑first * 32 ≤ Aeneas.Std.Usize.max) :
+  Aeneas.Std.WP.spec (t.leaves input offset first n) fun c =>
+    Host.binds c g input (↑t.buffers)[0] (↑offset) (↑first * 32) t.leaf.cv
+MetalChain.Host.parents (g : Grid) (t : Launch.Tree) (cv : Aeneas.Std.Array Aeneas.Std.U32 8#usize)
+  (nodes : Aeneas.Std.Usize) (one : g.blocks = 1) (start : g.start = true) (pairs : ↑nodes = g.count * 2) :
+  Aeneas.Std.WP.spec (t.parents cv nodes) fun c => Host.binds c g (↑t.buffers)[0] (↑t.buffers)[1] 0 0 cv
+MetalChain.Host.execution {c : Launch.CommandBuffer} {g : Grid} {input output : Aeneas.Std.U64} {src dst : ℕ}
+  {cv : Aeneas.Std.Array Aeneas.Std.U32 8#usize} (bound : Host.binds c g input output src dst cv)
+  (data : Blake3Chunk.Bytes) (tid : ℕ) (live : tid < g.count) :
+  Host.launched c data tid = g.thread tid (Host.words cv) (List.drop src data)
+MetalChain.Host.justified {c : Launch.CommandBuffer} {g : Grid} {input output : Aeneas.Std.U64} {src dst : ℕ}
+  {cv : Aeneas.Std.Array Aeneas.Std.U32 8#usize} (bound : Host.binds c g input output src dst cv)
+  (key pre data : Blake3Chunk.Bytes) (k : ℕ) (size : src + g.count * (g.blocks * 64) ≤ List.length data)
+  (keySize : List.length key = 32) (preSize : List.length pre = k * 64) (single : k + g.blocks ≤ 16)
+  (start : g.start = (k == 0)) (seed : Host.words cv = resume k (Blake3Chunk.load 8 key) true pre) :
+  Host.correct c g key pre data src
+MetalChain.Host.write_position {c : Launch.CommandBuffer} {g : Grid} {input output : Aeneas.Std.U64}
+  {src first capacity : ℕ} {cv : Aeneas.Std.Array Aeneas.Std.U32 8#usize}
+  (bound : Host.binds c g input output src (first * 32) cv) (room : (first + g.count) * 32 ≤ capacity) :
+  Host.placed c g first capacity
+MetalChain.Host.leaves_agree (g : Grid) (t : Launch.Tree) (input : Aeneas.Std.U64) (offset first n : Aeneas.Std.Usize)
+  (key pre data : Blake3Chunk.Bytes) (k capacity : ℕ) (len : ↑t.leaf.bytes = g.blocks * 64)
+  (start : t.leaf.start = g.start) (count : ↑n = g.count)
+  (inputSize : ↑offset + g.count * (g.blocks * 64) ≤ List.length data) (room : (↑first + g.count) * 32 ≤ capacity)
+  (fits : capacity ≤ Aeneas.Std.Usize.max) (keySize : List.length key = 32) (preSize : List.length pre = k * 64)
+  (single : k + g.blocks ≤ 16) (bit : g.start = (k == 0))
+  (seed : Host.words t.leaf.cv = resume k (Blake3Chunk.load 8 key) true pre) :
+  Aeneas.Std.WP.spec (t.leaves input offset first n) fun c =>
+    Host.binds c g input (↑t.buffers)[0] (↑offset) (↑first * 32) t.leaf.cv ∧
+      Host.correct c g key pre data ↑offset ∧ Host.placed c g (↑first) capacity
+MetalChain.Host.parents_agree (g : Grid) (t : Launch.Tree) (cv : Aeneas.Std.Array Aeneas.Std.U32 8#usize)
+  (nodes : Aeneas.Std.Usize) (key data : Blake3Chunk.Bytes) (capacity : ℕ) (one : g.blocks = 1) (start : g.start = true)
+  (pairs : ↑nodes = g.count * 2) (inputSize : ↑nodes * 32 ≤ List.length data) (room : g.count * 32 ≤ capacity)
+  (keySize : List.length key = 32) (seed : Host.words cv = Blake3Chunk.load 8 key) :
+  Aeneas.Std.WP.spec (t.parents cv nodes) fun c =>
+    Host.binds c g (↑t.buffers)[0] (↑t.buffers)[1] 0 0 cv ∧ Host.correct c g key [] data 0 ∧ Host.placed c g 0 capacity
+'MetalChain.source_exact' depends on axioms: [propext]
+'MetalChain.keyed_eq' depends on axioms: [propext, Quot.sound]
+'MetalChain.Grid.thread_keyed' depends on axioms: [propext, Quot.sound]
+'MetalChain.Host.leaves_agree' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MetalChain.Host.parents_agree' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -73,7 +73,10 @@ struct Descriptor {
     intents: [Option<VoteContent>; 3], proposal_intent: Option<()>, proposal_published: bool,
     entry: Option<CertKind>,
 }
-trait Sink {}
+// Model the default host policy. B4 stop races are checked by the runtime tests.
+trait Sink {
+    fn votes_for(&mut self, _: Proposal) -> bool { true }
+}
 struct Noop;
 impl Sink for Noop {}
 #[derive(Clone, Copy)]
@@ -95,6 +98,7 @@ impl Engine {
         self.own[k.index()].as_ref().filter(|v| v.content.round == self.d().round && v.content.height == self.d().height)
     }
     fn proposal(&self, s: SlotRef) -> Proposal { self.proposals[s.index] }
+    fn observe_approval(&self, _: SlotRef, _: bool) {}
     // These shims do not advance time or mutate rows. Successful write semantics.
     fn commit(&mut self, d: Descriptor) -> Result<()> { self.descriptor = d; Ok(()) }
     fn request_proposal(&mut self, _: &mut impl Sink) -> Result<()> { Ok(()) }
@@ -106,7 +110,7 @@ impl Engine {
     }
     // Models successful materialization only, not crypto/durable authority. Existing
     // current OWN with different intent is an error, as in production materialize.
-    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+    fn materialize(&mut self, k: VoteKind, _sink: &impl Sink) -> Result<()> {
         if self.me == usize::MAX { return Ok(()); }
         if let Some(content) = self.d().intents[k.index()] {
             if self.own_current(k).is_some_and(|v| v.content != content) { return Err(Error::Corrupt); }
@@ -132,6 +136,11 @@ impl Engine {
         self.drive(sink)
     }
     fn merge(&mut self, f: Frame<'_>) { @ROW_MERGE@ }
+    fn before_entry(&self) -> Option<String> { None }
+    fn observe_entry(&self, _: Option<String>) {}
+    fn before_timers(&self) -> Option<String> { None }
+    fn observe_timers(&self, _: &str, _: Option<String>, _: u64) {}
+    fn observe_stable(&self) {}
     fn post_timeout(&mut self, f: Frame<'_>, sink: &mut impl Sink) -> Result<()> {
         @POST_TIMEOUT@
         Ok(())
@@ -151,6 +160,8 @@ impl Engine {
     @ARM@
     @EXPIRED@
     @START@
+    @WITHHOLDS@
+    @POLKA_DUE@
     @DRIVE@
 }
 fn vote(s: usize, r: Round, k: VoteKind, id: Option<Id>) -> Vote {

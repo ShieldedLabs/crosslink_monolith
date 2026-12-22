@@ -1,0 +1,153 @@
+tableMul_eq : ∀ (v t : W), tableMul v t = mul v t
+'MetalNtt.tableMul_eq' depends on axioms: [propext, Quot.sound]
+mul_eq_ref : ∀ (v t : W), mul v t = refMul v t
+'MetalNtt.mul_eq_ref' depends on axioms: [propext, Quot.sound]
+tableMul_ref : ∀ (v t : W), tableMul v t = refMul v t
+'MetalNtt.tableMul_ref' depends on axioms: [propext, Quot.sound]
+bf8_layers : ∀ (x t : Nat → W) (q : Nat),
+  q < 8 → bf8 x t q = slab (fun b => t (3 + b)) 1 (slab (fun b => t (1 + b)) 2 (slab (fun x => t 0) 4 x)) q
+'MetalNtt.bf8_layers' depends on axioms: [propext, Quot.sound]
+bf4_layers : ∀ (x t : Nat → W) (q : Nat), q < 4 → bf4 x t q = slab (fun b => t (1 + b)) 1 (slab (fun x => t 0) 2 x) q
+'MetalNtt.bf4_layers' depends on axioms: [propext, Quot.sound]
+bf2_layers : ∀ (x t : Nat → W) (q : Nat), q < 2 → bf2 x t q = slab (fun x => t 0) 1 x q
+'MetalNtt.bf2_layers' depends on axioms: [propext, Quot.sound]
+refLayer_rows : ∀ (tw : Nat → W) (S d : Nat),
+  0 < d →
+    ∀ (buf : Nat → W) (Q o : Nat), o < S → refLayer tw (d * S) buf (Q * S + o) = slab tw d (fun q => buf (q * S + o)) Q
+'MetalNtt.refLayer_rows' depends on axioms: [propext, Quot.sound]
+pass3_eq : ∀ (T : Nat → Nat → W) (layer S : Nat),
+  0 < S →
+    ∀ (buf : Nat → W) (w : Nat),
+      pass3 T layer S buf w =
+        refLayer (T (layer + 2)) (1 * S) (refLayer (T (layer + 1)) (2 * S) (refLayer (T layer) (4 * S) buf)) w
+'MetalNtt.pass3_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+pass2_eq : ∀ (T : Nat → Nat → W) (layer S : Nat),
+  0 < S →
+    ∀ (buf : Nat → W) (w : Nat),
+      pass2 T layer S buf w = refLayer (T (layer + 1)) (1 * S) (refLayer (T layer) (2 * S) buf) w
+'MetalNtt.pass2_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+pass1_eq : ∀ (T : Nat → Nat → W) (layer S : Nat),
+  0 < S → ∀ (buf : Nat → W) (w : Nat), pass1 T layer S buf w = refLayer (T layer) (1 * S) buf w
+'MetalNtt.pass1_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+@word_eq : ∀ {p : Shape} (tg tid q : Nat), p.word tg tid q = (p.block tg * p.radix + q) * p.items + p.item tg tid
+'MetalNtt.word_eq' depends on axioms: [propext, Quot.sound]
+@word_lt : ∀ {p : Shape},
+  p.Valid → ∀ {tg tid q : Nat}, tg < p.grid → p.Active tg tid → q < p.radix → p.word tg tid q < p.total
+'MetalNtt.word_lt' depends on axioms: [propext, Classical.choice, Quot.sound]
+@word_inj : ∀ {p : Shape} {tg tid q tg' tid' q' : Nat},
+  tid < p.tgThreads →
+    tid' < p.tgThreads →
+      p.Active tg tid →
+        p.Active tg' tid' →
+          q < p.radix → q' < p.radix → p.word tg tid q = p.word tg' tid' q' → tg = tg' ∧ tid = tid' ∧ q = q'
+'MetalNtt.word_inj' depends on axioms: [propext, Quot.sound]
+@word_surj : ∀ {p : Shape},
+  p.Valid →
+    ∀ {w : Nat},
+      w < p.total → ∃ tg tid q, tg < p.grid ∧ tid < p.tgThreads ∧ q < p.radix ∧ p.Active tg tid ∧ p.word tg tid q = w
+'MetalNtt.word_surj' depends on axioms: [propext, Classical.choice, Quot.sound]
+@no_wrap : ∀ {p : Shape},
+  p.Valid →
+    1 ≤ p.layers →
+      p.total < 2 ^ 32 →
+        ∀ {tg tid : Nat},
+          tid < p.tgThreads →
+            p.n < 2 ^ 32 ∧ p.items < 2 ^ 32 ∧ p.tgsPerBlock < 2 ^ 32 ∧ p.grid < 2 ^ 32 ∧ p.item tg tid < 2 ^ 32
+'MetalNtt.no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound]
+start32_exact : ∀ (l : Nat),
+  l < 33 →
+    ∀ (layer : Nat),
+      layer < l →
+        (rowOf32 (BitVec.ofNat 32 l) (BitVec.ofNat 32 layer)).toNat = l - layer - 1 ∧
+          (rowStart32 (BitVec.ofNat 32 l) (BitVec.ofNat 32 (l - layer - 1))).toNat = rowStart l (l - layer - 1)
+'MetalNtt.start32_exact' depends on axioms: [propext]
+rows_chain : ∀ (l : Nat), l < 33 → ∀ (i : Nat), i < l → rowStart l (i + 1) = rowStart l i + (l - i)
+'MetalNtt.rows_chain' does not depend on any axioms
+rows_end : ∀ (l : Nat), l < 33 → rowStart l 0 = 0 ∧ rowStart l l = l * (l + 1) / 2
+'MetalNtt.rows_end' does not depend on any axioms
+rows_disjoint : ∀ (l : Nat),
+  l < 33 → ∀ (i' : Nat), i' < l → ∀ (i : Nat), i < i' → rowStart l i + (l - i) ≤ rowStart l i'
+'MetalNtt.rows_disjoint' does not depend on any axioms
+@twiddle_reads : ∀ {l layer j : Nat},
+  l < 33 →
+    layer < l →
+      j < layer →
+        rowStart l (l - layer - 1) < rowStart l (l - layer - 1) + 1 + j ∧
+          rowStart l (l - layer - 1) + 1 + j < rowStart l (l - layer - 1) + (l - (l - layer - 1)) ∧
+            rowStart l (l - layer - 1) + 1 + j < l * (l + 1) / 2
+'MetalNtt.twiddle_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
+plan_layers : ∀ (logD fuel layer : Nat),
+  logD - layer ≤ fuel →
+    List.flatMap (fun pass => List.range' pass.fst pass.snd) (plan logD layer fuel) = List.range' layer (logD - layer)
+'MetalNtt.plan_layers' depends on axioms: [propext, Quot.sound]
+gpu_eq_ref : ∀ (T : Nat → Nat → W) (n logD : Nat),
+  0 < n →
+    ∀ (fuel layer : Nat) (buf : Nat → W),
+      logD - layer ≤ fuel →
+        List.foldl (passStep T n logD) buf (plan logD layer fuel) =
+          List.foldl (refStep T n logD) buf (List.range' layer (logD - layer))
+'MetalNtt.gpu_eq_ref' depends on axioms: [propext, Classical.choice, Quot.sound]
+run_eq : ∀ (T : Nat → Nat → W) (n logD start : Nat),
+  0 < n → ∀ (buf : Nat → W), gpuRun T n logD start buf = refRun T n logD start buf
+'MetalNtt.run_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+@blit_ranges : ∀ {blk start b : Nat},
+  1 ≤ b →
+    b < 2 ^ start → blk ≤ b * blk ∧ b * blk + blk ≤ 2 ^ start * blk ∧ ∀ (b' : Nat), b < b' → b * blk + blk ≤ b' * blk
+'MetalNtt.blit_ranges' depends on axioms: [propext, Quot.sound]
+strided : ∀ (threads : Nat),
+  0 < threads →
+    ∀ (i : Nat),
+      ∃ tid k,
+        tid < threads ∧
+          i = tid + k * threads ∧ ∀ (tid' k' : Nat), tid' < threads → i = tid' + k' * threads → tid' = tid ∧ k' = k
+'MetalNtt.strided' depends on axioms: [propext, Quot.sound]
+@tile_slot : ∀ {rowWords i : Nat},
+  i < rowWords * 32 →
+    i % rowWords * 32 + i / rowWords < rowWords * 32 ∧ (rowWords ≤ 128 → i % rowWords * 32 + i / rowWords < 128 * 32)
+'MetalNtt.tile_slot' depends on axioms: [propext, Classical.choice, Quot.sound]
+out_value : ∀ (msg : Nat → W) (rows rowWords pad tg : Nat) {i : Nat},
+  i < rowWords * 32 →
+    outValue msg rows rowWords pad tg i =
+      if i % rowWords < pad then 0#64 else msg ((rowWords - 1 - i % rowWords) * rows + (tg * 32 + i / rowWords))
+'MetalNtt.out_value' depends on axioms: [propext, Classical.choice, Quot.sound]
+out_index : ∀ (rowWords tg i : Nat), outIndex rowWords tg i = tg * (32 * rowWords) + i
+'MetalNtt.out_index' depends on axioms: [propext, Quot.sound]
+@out_cover : ∀ {rows rowWords : Nat},
+  0 < rowWords →
+    rows % 32 = 0 →
+      (∀ (tg i : Nat), tg < rows / 32 → i < rowWords * 32 → outIndex rowWords tg i < rowWords * rows) ∧
+        (∀ (tg i tg' i' : Nat),
+            i < rowWords * 32 →
+              i' < rowWords * 32 → outIndex rowWords tg i = outIndex rowWords tg' i' → tg = tg' ∧ i = i') ∧
+          ∀ (w : Nat), w < rowWords * rows → ∃ tg i, tg < rows / 32 ∧ i < rowWords * 32 ∧ outIndex rowWords tg i = w
+'MetalNtt.out_cover' depends on axioms: [propext, Classical.choice, Quot.sound]
+@msg_read : ∀ {rows rowWords nLanes lane row : Nat},
+  nLanes ≤ rowWords →
+    lane < rowWords → ¬lane < rowWords - nLanes → row < rows → (rowWords - 1 - lane) * rows + row < nLanes * rows
+'MetalNtt.msg_read' depends on axioms: [propext, Quot.sound]
+@dense_lt : ∀ {U : Nat},
+  0 < U → ∀ {rows t : Nat} {last : Bool}, DenseWrites U rows t last → denseElem U t last < rows * (U + 1)
+'MetalSumcheck.dense_lt' depends on axioms: [propext, Classical.choice, Quot.sound]
+@dense_inj : ∀ {U : Nat},
+  0 < U →
+    ∀ {rows t t' : Nat} {last last' : Bool},
+      DenseWrites U rows t last →
+        DenseWrites U rows t' last' → denseElem U t last = denseElem U t' last' → t = t' ∧ last = last'
+'MetalSumcheck.dense_inj' depends on axioms: [propext, Quot.sound]
+@dense_surj : ∀ {U : Nat},
+  0 < U → ∀ {rows e : Nat}, e < rows * (U + 1) → ∃ t last, DenseWrites U rows t last ∧ denseElem U t last = e
+'MetalSumcheck.dense_surj' depends on axioms: [propext, Classical.choice, Quot.sound]
+@dense_reads : ∀ {U : Nat}, 0 < U → ∀ {rows t : Nat}, t < rows * U → (2 * (t / U) + 1) * U + t % U < 2 * rows * U
+'MetalSumcheck.dense_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
+per_lane : (keyBits + 31) / 32 = 9 ∧ keyBits / 32 = 8
+'MetalSumcheck.per_lane' does not depend on any axioms
+eight_words_miss_tail : ∀ (k lane : Nat), k < 8 → lane < 32 → 32 * k + lane < 256
+'MetalSumcheck.eight_words_miss_tail' depends on axioms: [propext, Quot.sound]
+nine_words_cover : ∀ (b : Nat), b < 260 → ∃ k lane, k < 9 ∧ lane < 32 ∧ b = 32 * k + lane ∧ 32 * k + lane < keyBits
+'MetalSumcheck.nine_words_cover' depends on axioms: [propext, Quot.sound]
+partial_bounds : ∀ (g k lane l i : Nat),
+  g < 4 →
+    l < 6 →
+      32 * k + lane < keyBits →
+        i < 260 * 6 → (32 * k + lane) * 6 + l < keyBits * 6 ∧ g * (keyBits * 6) + i < 4 * keyBits * 6
+'MetalSumcheck.partial_bounds' depends on axioms: [propext, Classical.choice, Quot.sound]

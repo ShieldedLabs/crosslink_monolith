@@ -93,7 +93,7 @@ impl Engine {
     }
     // These mocks expose what the extracted PC branch would ask to sign. They
     // deliberately do not claim persistence or cryptographic correctness.
-    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+    fn materialize(&mut self, k: VoteKind, _sink: &impl Sink) -> Result<()> {
         if self.me != usize::MAX {
             self.emitted.push(self.descriptor.intents[k as usize].unwrap());
         }

@@ -1,0 +1,25 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+Profile reservations,24,prove,seconds,0.729133,0.707536,-2.7861,18,0
+Profile reservations,24,prove,wall_s,0.78554741200000005,0.759243703,-3.1245,18,0
+Profile reservations,24,prove,peak_kib,2087154,2026198,-2.9255,24,0
+Profile reservations,24,verify,seconds,0.141872,0.1372505,-1.1197,16,0
+Profile reservations,24,verify,wall_s,0.14617015950000002,0.1422542985,-0.8097,15,0
+Profile reservations,24,verify,peak_kib,162666,162506,0.1975,10,0
+Regular reservations,24,prove,seconds,0.7764765,0.734931,-4.4302,19,0
+Regular reservations,24,prove,wall_s,0.829713336,0.788373768,-4.5270,20,0
+Regular reservations,24,prove,peak_kib,2084004,2023428,-2.9432,24,0
+Regular reservations,24,verify,seconds,0.2181795,0.2146825,-1.6631,14,0
+Regular reservations,24,verify,wall_s,0.222752916500000005,0.218874976000000015,-2.0942,14,0
+Regular reservations,24,verify,peak_kib,163010,162914,-0.1068,14,0
+Profile reservations repeat,24,prove,seconds,0.766979,0.7348755,-3.8331,20,0
+Profile reservations repeat,24,prove,wall_s,0.82430115750000005,0.78637234600000005,-4.0773,20,0
+Profile reservations repeat,24,prove,peak_kib,2084266,2021160,-2.7325,24,0
+Profile reservations repeat,24,verify,seconds,0.1427265,0.1449445,1.1628,10,0
+Profile reservations repeat,24,verify,wall_s,0.147909700,0.1501756565,1.4629,9,0
+Profile reservations repeat,24,verify,peak_kib,162948,163394,0.1728,11,0
+Regular reservations repeat,24,prove,seconds,0.7480185,0.720456,-3.5607,22,0
+Regular reservations repeat,24,prove,wall_s,0.80203633850000005,0.77106855250000005,-3.9355,22,0
+Regular reservations repeat,24,prove,peak_kib,2085570,2027060,-2.5404,24,0
+Regular reservations repeat,24,verify,seconds,0.2154795,0.215998,0.3091,11,0
+Regular reservations repeat,24,verify,wall_s,0.22004736550000001,0.220577765000000025,0.4467,10,0
+Regular reservations repeat,24,verify,peak_kib,163520,163642,0.0108,12,0

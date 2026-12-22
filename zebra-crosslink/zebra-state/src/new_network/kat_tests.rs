@@ -50,6 +50,7 @@ fn kat_block() -> TFC {
         version: 2,
         height: BftHeight(10),
         previous_block_fat_ptr: kat_fat_pointer(),
+        fat_pointer_history_root: [0; 32],
         headers: vec![BcBlockHeader {
             version: 4,
             prev_block: BlockHash([0x01; 32]),
@@ -59,7 +60,6 @@ fn kat_block() -> TFC {
             bits: 0x1f07_ffff,
             nonce: [0x04; 32],
             solution: vec![0x05; 3],
-            bft_info: zcash_primitives::bft::BftInfo::NULL,
         }],
         slashforks: vec![kat_slashfork()],
         do_not_include_until_bc_height: BlockHeight64(1234),

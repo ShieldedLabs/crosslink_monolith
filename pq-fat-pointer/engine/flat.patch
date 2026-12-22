@@ -1,0 +1,19 @@
+diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
+--- a/crates/verifier/src/lib.rs
++++ b/crates/verifier/src/lib.rs
+@@ -48,10 +48,12 @@
+     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_2, N_TABLES, OP_KECCAK, QKECCAK,
+     build_layout,
+ };
+-use multilinear::{dot, eq_eval, eq_kernel, multilinear_eval};
+-use ring_switch::{ring_switch, ring_switch_with, sample_map};
++pub use multilinear::eq_eval;
++use multilinear::{dot, eq_kernel, multilinear_eval};
++pub use ring_switch::ring_switch;
++use ring_switch::{ring_switch_with, sample_map};
+ use std::ops::Range;
+-use whir::verify_whir;
++pub use whir::verify_whir;
+
+ /// Why a proof was rejected.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]

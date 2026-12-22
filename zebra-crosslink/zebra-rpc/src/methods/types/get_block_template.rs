@@ -222,7 +222,7 @@ pub struct BlockTemplateResponse {
     #[serde(rename = "submitold")]
     #[getter(copy)]
     pub(crate) submit_old: Option<bool>,
-    /// New version 5 field for crosslink
+    /// The separately serialized block citation, immediately before the transaction count.
     #[serde(rename = "fat_pointer_to_bft_block")]
     pub fat_pointer_to_tfc: FatPointerToTFC,
 }
@@ -285,7 +285,8 @@ impl BlockTemplateResponse {
         #[cfg(test)] mempool_txs: Vec<(InBlockTxDependenciesDepth, VerifiedUnminedTx)>,
         submit_old: Option<bool>,
         fat_pointer_to_tfc: FatPointerToTFC,
-    ) -> Self {
+        history_root: Option<[u8; 32]>,
+    ) -> Result<Self, zebra_chain::block::CommitmentError> {
         // Determine the next block height.
         let height = chain_info
             .tip_height
@@ -362,7 +363,8 @@ impl BlockTemplateResponse {
             chain_info.chain_history_root,
             &mempool_txs,
             &fat_pointer_to_tfc,
-        );
+            history_root,
+        )?;
 
         // Convert difficulty
         let target = chain_info
@@ -382,7 +384,7 @@ impl BlockTemplateResponse {
             "creating template ... "
         );
 
-        BlockTemplateResponse {
+        Ok(BlockTemplateResponse {
             capabilities,
 
             version: ZCASH_BLOCK_VERSION + 2,
@@ -422,7 +424,7 @@ impl BlockTemplateResponse {
             submit_old,
 
             fat_pointer_to_tfc,
-        }
+        })
     }
 }
 

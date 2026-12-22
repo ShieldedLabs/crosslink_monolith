@@ -524,6 +524,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
     strs[TFInstr::EXPECT_BFT_STEP as usize] = "EXPECT_BFT_STEP";
     strs[TFInstr::EXPECT_BFT_SENT as usize] = "EXPECT_BFT_SENT";
     strs[TFInstr::EXPECT_BFT_PROPOSER as usize] = "EXPECT_BFT_PROPOSER";
+    strs[TFInstr::EXPECT_PROPOSAL_SNAPSHOT as usize] = "EXPECT_PROPOSAL_SNAPSHOT";
     strs[TFInstr::EXPECT_BFT_DROPPED as usize] = "EXPECT_BFT_DROPPED";
     strs[TFInstr::CLOCK_STEP_DURING as usize] = "CLOCK_STEP_DURING";
     strs[TFInstr::MEMPOOL_LAG as usize] = "MEMPOOL_LAG";
@@ -541,7 +542,7 @@ static TF_INSTR_KIND_STRS: [&str; TFInstr::COUNT as usize] = {
         retired_i += 1;
     }
 
-    const_assert!(TFInstr::COUNT == 46);
+    const_assert!(TFInstr::COUNT == 47);
     strs
 };
 
@@ -739,7 +740,9 @@ impl TFInstr {
     /// 1 ([`TF_BFT_EVIDENCE_LOGGED`]), the node's evidence log holds exactly `val[0]` lines
     /// instead, whatever the engine holds in memory.
     pub const EXPECT_BFT_EVIDENCE: TFInstrKind = 45;
-    pub const COUNT: TFInstrKind = 46;
+    /// Ask the host to propose. Data is the expected snapshot hash, empty for refusal.
+    pub const EXPECT_PROPOSAL_SNAPSHOT: TFInstrKind = 46;
+    pub const COUNT: TFInstrKind = 47;
 
     pub fn str_from_kind(kind: TFInstrKind) -> &'static str {
         let kind = kind as usize;
@@ -899,6 +902,9 @@ impl TFInstr {
             }
             Some(TestInstr::ExpectBftConflicts { count }) => str += &format!("{count}"),
             Some(TestInstr::ExpectBftEvidence { count, logged }) => str += &format!("{count}{}", if logged { " logged" } else { "" }),
+            Some(TestInstr::ExpectProposalSnapshot(hash)) => {
+                str += &hash.map_or_else(|| "-".to_string(), |h| h.to_string());
+            }
             Some(TestInstr::ExpectBftDropped { dropped, hash }) => {
                 str += &format!("{dropped}");
                 if let Some(hash) = hash {
@@ -1470,6 +1476,11 @@ impl TF {
         self.push_instr_ex(TFInstr::EXPECT_BFT_EVIDENCE, flags, &[0; 0], [count, TF_BFT_EVIDENCE_LOGGED])
     }
 
+    pub fn push_instr_expect_proposal_snapshot(&mut self, hash: Option<&ZebBlockHash>, flags: u32) {
+        let data = hash.map_or(&[][..], |hash| &hash.0[..]);
+        self.push_instr_ex(TFInstr::EXPECT_PROPOSAL_SNAPSHOT, flags, data, [0; 2])
+    }
+
     pub fn push_instr_expect_bft_dropped(&mut self, dropped: bool, hash: Option<&ZebBlockHash>, flags: u32) {
         let data = hash.map_or(&[][..], |hash| &hash.0[..]);
         self.push_instr_ex(TFInstr::EXPECT_BFT_DROPPED, flags, data, [u64::from(dropped), 0])
@@ -1839,7 +1850,7 @@ pub fn read_load_pos(bytes: &[u8], instr: &TFInstr) -> Option<(TFC, FatPointerTo
 }
 
 pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> {
-    const_assert!(TFInstr::COUNT == 46);
+    const_assert!(TFInstr::COUNT == 47);
     match instr.kind {
         TFInstr::LOAD_POW => {
             let data = instr.data_slice(bytes);
@@ -2013,6 +2024,10 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             packet: instr.data_slice(bytes).to_vec(),
             peer: instr.val[0],
         }),
+        TFInstr::EXPECT_PROPOSAL_SNAPSHOT => {
+            let data = instr.data_slice(bytes);
+            Some(TestInstr::ExpectProposalSnapshot(if data.is_empty() { None } else { Some(ZebBlockHash(data.try_into().ok()?)) }))
+        }
         TFInstr::EXPECT_BFT_DROPPED => {
             let data = instr.data_slice(bytes);
             let hash = if data.is_empty() { None } else { Some(ZebBlockHash(data.try_into().ok()?)) };
@@ -2104,6 +2119,7 @@ pub(crate) enum TestInstr {
     ExpectBftSent { kind: u64, height: u64, round: u32, value_id: Option<[u8; 32]> },
     ExpectBftCosigned { kind: u64, height: u64, round: u32, key_version: u64 },
     ExpectBftProposer { finalizer: u64, height: u64, round: u32 },
+    ExpectProposalSnapshot(Option<ZebBlockHash>),
     ExpectBftDropped { dropped: bool, hash: Option<ZebBlockHash> },
     ExpectBftConflicts { count: u64 },
     ExpectBftEvidence { count: u64, logged: bool },
@@ -2242,8 +2258,30 @@ pub(crate) async fn handle_instr(
 
         TestInstr::CallRpc { method, params } => match internal_handle.call.rpc_call.get() {
             None => test_check_outcome(false, false, "CALL_RPC: the node has no RPC implementation"),
-            Some(rpc_call) => match tokio::time::timeout(NODE_ANSWER_WAIT, rpc_call(method.clone(), params)).await {
-                Ok(Ok(result)) => test_check(flags, true, &format!("CALL_RPC {method}: result {result}")),
+            Some(rpc_call) => match tokio::time::timeout(NODE_ANSWER_WAIT, rpc_call(method.clone(), params.clone())).await {
+                Ok(Ok(result)) => {
+                    // Match the actual JSON-RPC response to the state read. Restrict
+                    // the test trace to wallet queries and public header fields.
+                    if matches!(method.as_str(), "getbestblockhash" | "getbestblockheightandhash"
+                            | "get_tfl_final_block_hash" | "get_tfl_final_block_height_and_hash"
+                            | "get_tfl_block_finality_from_hash" | "get_tfl_tx_finality_from_hash"
+                            | "notify_tfl_block_becomes_final_by_hash" | "notify_tfl_tx_becomes_final_by_hash"
+                            | "getblockheader") {
+                        network_trace::wallet::record(|| {
+                            let (Ok(args), Ok(mut reply)) = (
+                                serde_json::from_str::<serde_json::Value>(&params),
+                                serde_json::from_str::<serde_json::Value>(&result),
+                            ) else {
+                                return format!("InvalidRpc {method}");
+                            };
+                            if method == "getblockheader" {
+                                reply = serde_json::json!([reply["hash"], reply["height"], reply["confirmations"]]);
+                            }
+                            format!("Rpc {method} {args} {reply}")
+                        });
+                    }
+                    test_check(flags, true, &format!("CALL_RPC {method}: result {result}"));
+                }
                 Ok(Err(error)) => test_check(flags, false, &format!("CALL_RPC {method}: error {error}")),
                 Err(_) => test_check_outcome(false, false, &format!("CALL_RPC {method}: no verdict within {NODE_ANSWER_WAIT:?}")),
             },
@@ -2648,7 +2686,18 @@ pub(crate) async fn handle_instr(
             test_check(flags, lines == count, &format!("BFT evidence log {log:?}: expected {count} bundles, actually {lines}"));
         }
 
+        TestInstr::ExpectProposalSnapshot(expected) => {
+            sync_settle().await;
+            let answer = tokio::time::timeout(NODE_ANSWER_WAIT, zebra_state::new_network::bft::proposal_snapshot()).await;
+            match answer {
+                Ok(Ok(actual)) => test_check(flags, actual == expected, &format!("expected proposal {expected:?}, got {actual:?}")),
+                other => test_check_outcome(false, false, &format!("no proposal verdict: {other:?}")),
+            }
+        }
+
         TestInstr::ExpectBftDropped { dropped, hash } => {
+            // On restart the sync thread restores the in-memory flag from the durable record.
+            sync_settle().await;
             let in_memory = zebra_state::new_network::bft::bft_is_dropped();
             let answer = tokio::time::timeout(
                 NODE_ANSWER_WAIT,
@@ -3047,14 +3096,26 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
 
     let slashfork_schedule = zebra_chain::parameters::SlashForkSchedule::from_canonical(internal_handle.slashforks.clone());
     let mut replay = StakingReplay::new(internal_handle.network.genesis_hash().0, &slashfork_schedule, internal_handle.params.staking.slash_analysis_window());
+    // A burned bond's value stays in the pool it was burned in, so the pool check below needs
+    // the status each burned bond had before its burn.
+    let mut last_live_status = std::collections::HashMap::new();
+    // A reward bank a slash empties likewise stays in the finalizer rewards pool.
+    let mut burned_banks = 0u64;
     for (height, block) in blocks.iter().enumerate() {
         // Every block pays issuance: variable reward is disabled in Chain::push, and the stake
         // repair tool (stake_fixup.rs) replays with the same rule. If that changes, so must this.
         let pays_reward = true;
         let block_at = |at: zebra_chain::block::Height| blocks[at.0 as usize].clone();
         let height = zebra_chain::block::Height(height as u32);
-        if let Err(err) = replay.apply_block(&internal_handle.network, height, block, pays_reward, block_at) {
-            return (false, format!("staking replay: the chain does not replay at height {}: {err:?}", height.0));
+        match replay.apply_block(&internal_handle.network, height, block, pays_reward, block_at) {
+            Ok(Some(slash)) => burned_banks += slash.banks.iter().map(|(_, bank)| bank).sum::<u64>(),
+            Ok(None) => {}
+            Err(err) => return (false, format!("staking replay: the chain does not replay at height {}: {err:?}", height.0)),
+        }
+        for (key, (_bond, status)) in &replay.delegation_bonds {
+            if !matches!(status, BondStatusInChain::Burned) {
+                last_live_status.insert(*key, *status);
+            }
         }
     }
 
@@ -3114,8 +3175,45 @@ async fn staking_replay_matches(internal_handle: &NodeHandle) -> (bool, String) 
         }
     }
 
+    // Each staking pool holds exactly what its bonds or banks account for: value in a pool that
+    // no bond or bank backs was minted from nothing.
+    let (mut bonded, mut unbonded) = (0u64, 0u64);
+    for (key, (bond, status)) in &replay.delegation_bonds {
+        let status = match status {
+            BondStatusInChain::Burned => last_live_status.get(key).unwrap_or(status),
+            status => status,
+        };
+        match status {
+            BondStatusInChain::Active => bonded += u64::from(bond.amount),
+            BondStatusInChain::Unbonding { .. } => unbonded += u64::from(bond.amount),
+            BondStatusInChain::Withdrawn { .. } | BondStatusInChain::Burned => {}
+        }
+    }
+    let banked: u64 = replayed_banks.values().sum::<u64>() + burned_banks;
+    let pools = match tokio::time::timeout(NODE_ANSWER_WAIT, internal_handle.call.read_state(zebra_state::ReadRequest::TipPoolValues)).await {
+        Ok(Ok(zebra_state::ReadResponse::TipPoolValues { tip_hash, value_balance, .. })) => {
+            (Some(tip_hash) == blocks.last().map(|block| block.hash())).then_some(value_balance)
+        }
+        other => return (false, format!("staking replay: no verdict, the tip pools request answered {other:?}")),
+    };
+    let pools_checked = match pools {
+        Some(pools) => {
+            for (pool, in_pool, backed) in [
+                ("staking_bonded", u64::from(pools.staking_bonded_amount()), bonded),
+                ("staking_unbonded", u64::from(pools.staking_unbonded_amount()), unbonded),
+                ("finalizer_rewards", u64::from(pools.finalizer_rewards_amount()), banked),
+            ] {
+                if in_pool != backed {
+                    differences.push(format!("pool {pool}: the node's pool holds {in_pool}, the replayed bonds and banks account for {backed}"));
+                }
+            }
+            "pools checked"
+        }
+        None => "pools unchecked, the tip moved",
+    };
+
     let checked = format!(
-        "{} bonds, {} banks and {} hot keys over {} blocks",
+        "{} bonds, {} banks and {} hot keys over {} blocks, {pools_checked}",
         replay.delegation_bonds.len(),
         replayed_banks.len(),
         replay.hot_keys.len(),
@@ -4499,14 +4597,22 @@ fn resume_life() {
     *TEST_FAILED_INSTR_IDXS.lock().unwrap() = carry.failed;
     *TEST_NODE_VOTES.lock().unwrap() = carry.node_votes;
     *TEST_BLOCK_SLOTS.lock().unwrap() = carry.block_slots;
+    TEST_LIFE_START.store(carry.next_instr, std::sync::atomic::Ordering::Release);
+    *TEST_INSTR_C.lock().unwrap() = carry.next_instr;
+}
+
+/// Takes up the clock the lives before handed on, in a life after the first. Called before the node
+/// starts: a node reads the clock as it starts, the BFT engine entering its round, and a clock that
+/// moved on after that would run the round's timeouts out at once, as no restart does.
+pub fn resume_life_clock() {
+    let Some(dir) = test_life_dir() else { return };
+    let carry = read_life_carry(&dir);
     if carry.supplied_time != 0 {
         zebra_debug_time::supply_time(carry.supplied_time);
     }
     if let Some(nanos) = carry.instant_advanced_nanos {
         zebra_debug_time::advance_instant(Duration::from_nanos(nanos));
     }
-    TEST_LIFE_START.store(carry.next_instr, std::sync::atomic::Ordering::Release);
-    *TEST_INSTR_C.lock().unwrap() = carry.next_instr;
 }
 
 pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
@@ -4618,6 +4724,7 @@ mod tests {
             version: 0,
             height: BftHeight(1),
             previous_block_fat_ptr: FatPointerToTFC::null(),
+            fat_pointer_history_root: [0; 32],
             headers: Vec::new(),
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),

@@ -1,0 +1,85 @@
+M3-08 · Access to the proving request · 21 December 2026
+leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+Development with Leap passed, including OriginCases and OriginAudit.
+No compatibility issues on Lean 4.35.0.
+Three fresh stock builds of the final proofs produced identical declarations.
+Each started with no project build outputs and no Lake artifact restoration.
+Only the pinned dependency packages were shared. Neither used Leap outputs.
+Transitive axiom checks allowed only propext, Classical.choice and Quot.sound.
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatPublicView checked 37 declarations
+FlatService checked 56 declarations
+FlatSchedule checked 154 declarations
+FlatArchive checked 28 declarations
+FlatRouting checked 54 declarations
+FlatOnline checked 53 declarations
+FlatPaired checked 53 declarations
+FlatExternal checked 49 declarations
+FlatSelection checked 39 declarations
+FlatSelectedGame checked 27 declarations
+513 declarations from the nine new modules, including generated helpers.
+replaying OriginAudit with --fresh
+All three official kernel replays exited 0.
+
+Flat proof request checks
+All eight pinned v4 packets matched two fresh generations each, with and
+without a signed receipt. Rust verified both outputs and the pinned packet.
+For each of h10 and h11 the retained input was 6,886,852 bytes on the
+managed route and zero bytes on the outside route. Metadata is extra.
+Lean and Rust matched the public proof lengths and both receipt sizes.
+The observer checked truncated data, receipt order, private calls, repeats
+and altered statements. The one-signer case included a damaged signature
+and a simulated failure after a valid request. No nonce failure was observed.
+
+Overlapping requests
+Each case used four freshly proved and verified source batches.
+The two eligible requests selected 7 and 7 keys with overlap 6 on s8.
+They selected 896 and 896 with overlap 768 on h10.
+A omits the first eighth. B omits the last eighth.
+C changes the first stake. D changes the vote. Both are valid for their
+own statements. Neither filled the missing keys in the target.
+With only the target's public files and the supplied requests, Lean and
+Rust reconstructed the pinned 54,014-byte and 6,886,614-byte batches.
+Rust checked the compact equations. Lean checked the public projection
+and the full application witness. No general extraction theorem follows.
+
+Fixture interpreter memory
+The first adapter passed once and hit the 8 GiB address limit on a repeat
+of the 1,024-signer join. It retained all four large inputs and allowed
+six Lean workers with 128 MiB stacks. The revised test uses one worker
+with a 32 MiB stack and releases each control separately. No proof
+definition, Rust implementation, admission check or cap changed.
+A separate measured run used the pinned stock Lean interpreter, one
+process per test. RSS peaks from getrusage and sampled Linux VmPeak are in KiB.
+These figures describe the Lean test process, including mapped libraries.
+                    Peak RSS    VmPeak
+h10 request          4287860   6878252
+h11 request          4287892   6878252
+h10 overlap          4440964   6878252
+The full stock check reran all pairs and both joins from a fresh directory
+under the same per-process limit. All output digests matched.
+
+Separate application regression
+Eight Rust roster tests passed.
+Compared the caller, signed batch and proof roster on 13 inputs (4 matches, 9 rejections).
+Raw witnesses. Lean and Rust agree on 61 decisions (14 accepted, 47 rejected).
+Raw decisions include 12 malformed layouts rejected in Lean and Rust.
+The disclosed Lean plan matched direct verification on 28 decoded small witnesses.
+Checked 14 sparse vote cases (7 accepted, 7 rejected).
+Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.
+
+Digests of generated evidence
+ac9c315cfad9e87cf65b5aefdac24f2d91218d323bdf8c6c0b5fa9b4d5d76cab  declarations.txt
+e28d3ca56d2e6d8ba44aae940bd5524ba3f056788ecd45f359368c0677216b42  pairs.tsv
+6c5f9c98572d30a4994a2ce2d92585296fde5d3684b5c8982b8efa0fed3b1436  joins.tsv
+a3bc6b250bb6b4a0409b8c033ff9cd71f1a171aceb65cf8d90d2d9d1ebbcdba8  splits.sha256
+db9e8b6ba985ae895682ef3be059d7b7abcf31a6f7ad79152020d7a9752b670a  vote.tsv
+e90abfb48d0a2568c828d56626f08609640eac3568797b149a2829c7c95deed1  rosters.json

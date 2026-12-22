@@ -16,6 +16,7 @@ use std::hash::BuildHasherDefault;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
+use network_trace::snapshot::{Event as SnapshotEvent, SnapshotTrace};
 use tenderlink::{
     BftAddressMap, BlockValue, ConsensusCounts,
     RoundData, SortedRosterMember, TMState, TMStatus, TMStatusReason, TMStep, ValueId,
@@ -30,9 +31,10 @@ use zcash_primitives::block::{
 };
 use zcash_primitives::transaction::RosterMember;
 use zcash_protocol::consensus::{BranchId, NetworkUpgrade, Parameters as _};
+use zebra_chain::block::fat_pointer_history::{self as fp_history, History, Layer, Leaf};
 use zebra_chain::block::{Hash, Header, Height};
 use zebra_chain::parameters::Network;
-use zebra_chain::serialization::ZcashDeserialize;
+use zebra_chain::serialization::{ZcashDeserialize, ZcashSerialize};
 use zebra_chain::work::difficulty::CompactDifficulty;
 
 use super::ReadState;
@@ -42,11 +44,15 @@ use crate::service::finalized_state::{disk_format::AggregatedStakes, ZebraDb};
 use crate::service::write::WriteBlockWorkerTask;
 use crate::CrosslinkVerdict;
 
-/// The highest TFC version this node understands, and the one it proposes.
-pub const TFC_VERSION_LATEST: u32 = 2;
+/// The last TFC version before certificate histories.
+pub const TFC_VERSION_SLASHFORKS: u32 = 2;
+/// The version that commits to predecessor certificates.
+pub const TFC_VERSION_LATEST: u32 = 3;
 
-/// While set, this node proposes no new TFCs.
-pub static BFT_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Pause fresh proposals and serialize the change with signing any proposal already in flight.
+pub fn pause_proposals(pause: bool) {
+    PARTICIPATION.pause_proposals(pause);
+}
 
 /// How often the sync thread reports the gap between the bc tip and the last final block.
 const DIAGNOSTIC_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8000);
@@ -76,6 +82,8 @@ pub struct BftChain {
     /// reads an older one. A block with no headers is a placeholder left by out-of-order ingest
     /// and is never a valid pointer target.
     pub blocks: HeldBlocks,
+    /// The frontier committed by the tip. Rebuilt from admitted TFCs on restart.
+    certificate_history: Option<History>,
     /// Block hash -> 0-based height, for every decided height. Real blocks only; append-only, so
     /// entries are never invalidated. `blake3_hash()` re-serializes the whole block, so
     /// resolving a pointer by scanning costs ~150 MB of hashing at 9.5k blocks.
@@ -85,7 +93,7 @@ pub struct BftChain {
     /// genesis is decided.
     pub tip: Option<Arc<DecidedTip>>,
     /// The roster for the next height to decide: the stakes at the tip's snapshot, or the last
-    /// non-empty roster when those are empty (the ghost roster; see `apply_decision`).
+    /// positive-stake roster when the new aggregate has no positive power (see `apply_decision`).
     pub roster: Vec<RosterMember>,
     /// Who voted at each decided height, indexed like `blocks`: what checking that height's
     /// certificate needs. Heights with the same voting roster share one entry.
@@ -99,12 +107,54 @@ impl BftChain {
     pub fn new() -> Self {
         Self {
             blocks: HeldBlocks::new(),
+            certificate_history: None,
             hash_to_height: HashMap::default(),
             tip: None,
             roster: Vec::new(),
             voting_rosters: Vec::new(),
             is_activated: false,
         }
+    }
+
+    /// Resolve the cited TFC and its voting roster by the same decided index.
+    /// A valid certificate may differ from the one this node assembled locally.
+    pub(crate) fn history_leaf(&self, pointer: &FatPointerToTFC) -> Option<Leaf> {
+        let index = *self.hash_to_height.get(&pointer.points_at_block_hash())?;
+        if pointer.get_vote_template().height != index {
+            return None;
+        }
+        let roster = self.voting_rosters.get(index.index())?;
+        if !pointer.certificate.positions().all(|position| position < roster.roster.len()) {
+            return None;
+        }
+        Leaf::from_pointer(pointer)
+    }
+
+    /// The root of a proposal is independent of the votes it will receive.
+    /// Use the actual predecessor certificate carried by this proposal.
+    fn next_history(&self, network: &Network, parent: &FatPointerToTFC) -> Result<Option<History>, &'static str> {
+        let Some(tip) = &self.tip else { return Ok(None) };
+        let active = tip.final_snapshot.height.is_some_and(|h| fp_history::active(network, h));
+        if !active && self.certificate_history.is_none() {
+            return Ok(None);
+        }
+        if parent.points_at_block_hash() != tip.block_hash {
+            return Err("predecessor certificate does not name the BFT tip");
+        }
+        let leaf = self.history_leaf(parent).ok_or("invalid predecessor signer bitmap or height")?;
+        let mut history = self.certificate_history.clone().unwrap_or_else(|| History::new(Layer::Bft));
+        history.extend(Some(leaf)).map_err(|_| "invalid BFT history extension")?;
+        Ok(Some(history))
+    }
+
+    fn checked_history(&self, network: &Network, block: &TFC) -> Result<Option<History>, &'static str> {
+        let next = self.next_history(network, &block.previous_block_fat_ptr)?;
+        match &next {
+            None if block.version <= TFC_VERSION_SLASHFORKS && block.fat_pointer_history_root == [0; 32] => (),
+            Some(tree) if block.version == TFC_VERSION_LATEST && block.fat_pointer_history_root == tree.root() => (),
+            _ => return Err("wrong TFC version or predecessor history root"),
+        }
+        Ok(next)
     }
 
     /// The certificate of the newest decided block, or the null pointer before genesis.
@@ -130,11 +180,18 @@ impl BftChain {
             .unwrap_or_default()
     }
 
-    /// The snapshot of the last decided bft-block: what `Π_bft` has finalized, which is not
-    /// necessarily on this node's best chain and is never the node's own `fin` (Rule B1 of the Trailing Finality ZIP).
-    pub fn bft_final_snapshot(&self) -> Option<(Height, Hash)> {
-        self.tip.as_ref().and_then(|tip| tip.final_snapshot)
+    /// Rule B1. Only a chain without a decided genesis has no snapshot.
+    pub fn bft_final_snapshot(&self) -> Option<BftFinalSnapshot> {
+        self.tip.as_ref().map(|tip| tip.final_snapshot)
     }
+}
+
+/// The first header in a TFC names its parent by hash, even if Zebra discarded that branch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BftFinalSnapshot {
+    pub hash: Hash,
+    /// Known for live decisions. Historical replay may lack the corresponding PoW block.
+    pub height: Option<Height>,
 }
 
 /// The newest decided BFT height and everything that follows from it. A decision builds one and
@@ -146,10 +203,10 @@ pub struct DecidedTip {
     pub block_hash: TFCHash,
     /// The decided block's certificate: what miners cite for the tip.
     pub certificate: FatPointerToTFC,
-    /// The PoW block the newest decision with a known snapshot finalizes: a decision whose
-    /// snapshot this state no longer holds (a replay with BFT dropped) carries the last one
-    /// forward. `None` only when no snapshot was ever known.
-    pub final_snapshot: Option<(Height, Hash)>,
+    /// The PoW block named by this decision, independently of local finality.
+    pub final_snapshot: BftFinalSnapshot,
+    /// Last known snapshot height used to reconstruct the next roster during historical replay.
+    pub roster_watermark: Option<Height>,
     /// The roster tenderlink is handed for the next height, sorted.
     pub next_roster: Vec<SortedRosterMember>,
     /// Who votes on the next height, under which namespace and quorum rule: what a certificate
@@ -322,21 +379,36 @@ pub fn bft_chain() -> &'static RwLock<BftChain> {
     &BFT_CHAIN
 }
 
-/// PoW blocks needed to validate a received BFT proposal: its snapshot, or its parent's, each with
-/// when a validation last asked for it.
-///
-/// Tenderlink can deliver a proposal before the PoW synchronizer sees its snapshot. Keep the exact
-/// missing hashes here so the sync loop can request them directly instead of waiting for them to
-/// happen to appear in a peer's moving near-tip window.
-///
-/// Any proposer names any hash here, so the set is bounded: an entry expires unless a validation
-/// asks for it again within `MISSING_POW_BLOCK_FRESHNESS`, and it never holds more than
-/// `MAX_MISSING_POW_BLOCKS`. Tenderlink re-validates a proposal that failed on every tick while
-/// the network is still voting on it, so a hash stays wanted exactly as long as that. Blocks on
-/// the decided chain are kept in `DECIDED_MISSING_POW_BLOCKS` instead, which neither expires nor
-/// evicts.
-static MISSING_POW_BLOCKS: LazyLock<Mutex<HashMap<Hash, std::time::Instant>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A late validator or status callback must never refill either queue after B4.
+/// Check the stop condition and modify the queues under the same lock.
+#[derive(Default)]
+struct MissingBlocks {
+    /// Proposers can request arbitrary snapshots, so these requests expire and are bounded.
+    requested: HashMap<Hash, std::time::Instant>,
+    /// Only verified decisions and their ancestors qualify for the reorg-limit check.
+    /// They stay queued until found or until the node drops BFT.
+    decided: HashSet<Hash>,
+    /// The wait continues as a missing block is replaced by its parent.
+    waiting: Option<(std::time::Instant, std::time::Instant)>,
+    /// Why BFT stopped and when we last reported it. Only a resync clears the stop.
+    dropped: Option<(String, std::time::Instant)>,
+}
+
+static MISSING: LazyLock<Mutex<MissingBlocks>> = LazyLock::new(Default::default);
+
+fn mark_decided_missing(hash: Hash) {
+    let mut missing = MISSING.lock().unwrap();
+    if missing.dropped.is_none() {
+        missing.decided.insert(hash);
+    }
+}
+
+fn promote_requested_block(hash: Hash) {
+    let mut missing = MISSING.lock().unwrap();
+    if missing.requested.contains_key(&hash) {
+        missing.decided.insert(hash);
+    }
+}
 
 /// Thirty seconds is many BFT ticks and a few rounds; not measured against a live network.
 const MISSING_POW_BLOCK_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(30);
@@ -347,10 +419,11 @@ const MISSING_POW_BLOCK_FRESHNESS: std::time::Duration = std::time::Duration::fr
 const MAX_MISSING_POW_BLOCKS: usize = 16;
 
 fn needs_pow_block(hash: Hash) -> (TMStatus, TMStatusReason) {
-    if bft_is_dropped() {
+    let mut missing = MISSING.lock().unwrap();
+    if missing.dropped.is_some() {
         return (TMStatus::Fail, TMStatusReason::BftDropped);
     }
-    note_missing_pow_block(&mut MISSING_POW_BLOCKS.lock().unwrap(), hash, super::clock());
+    note_missing_pow_block(&mut missing.requested, hash, super::clock());
     (TMStatus::Fail, TMStatusReason::NeedsBlock { hash: zcash_primitives::block::BlockHash(hash.0) })
 }
 
@@ -393,19 +466,19 @@ pub(super) fn missing_pow_blocks(read_state: &ReadState) -> Vec<Hash> {
         }
     }
     // A dropped BFT is reported again every DROPPED_BFT_REPORT_INTERVAL.
-    if let Some((message, last_report)) = DROPPED_BFT.lock().unwrap().as_mut() {
+    let mut queues = MISSING.lock().unwrap();
+    if let Some((message, last_report)) = queues.dropped.as_mut() {
         if last_report.elapsed() >= DROPPED_BFT_REPORT_INTERVAL {
             tracing::error!("{message}");
             *last_report = std::time::Instant::now();
         }
         return Vec::new();
     }
-    let mut missing = MISSING_POW_BLOCKS.lock().unwrap();
-    retain_missing_pow_blocks(&mut missing, super::clock(), |hash| read_state.known_block(hash).is_some());
-    let mut decided = DECIDED_MISSING_POW_BLOCKS.lock().unwrap();
+    let MissingBlocks { requested: missing, decided, waiting, .. } = &mut *queues;
+    retain_missing_pow_blocks(missing, super::clock(), |hash| read_state.known_block(hash).is_some());
     decided.retain(|hash| read_state.known_block(*hash).is_none());
     metrics::gauge!("state.crosslink.bft_decided_missing_pow_blocks").set(decided.len() as f64);
-    let report = decided_missing_report(&mut DECIDED_MISSING_SINCE.lock().unwrap(), decided.len(), super::clock());
+    let report = decided_missing_report(waiting, decided.len(), super::clock());
     if let (Some(waited), Some(example)) = (report, decided.iter().next()) {
         tracing::warn!(
             "crosslink: BFT has waited {} min for {} PoW block(s) on the decided chain that no peer has \
@@ -416,11 +489,6 @@ pub(super) fn missing_pow_blocks(read_state: &ReadState) -> Vec<Hash> {
     }
     missing.keys().chain(decided.iter().filter(|hash| !missing.contains_key(*hash))).copied().collect()
 }
-
-/// While `DECIDED_MISSING_POW_BLOCKS` is not empty: since when, and when it was last reported.
-/// The set as a whole is timed, not each hash, because following previous-block hashes swaps one
-/// hash for its parent while the wait goes on.
-static DECIDED_MISSING_SINCE: Mutex<Option<(std::time::Instant, std::time::Instant)>> = Mutex::new(None);
 
 /// How long the decided chain has waited, when that is due to be reported again: every
 /// `DROPPED_BFT_REPORT_INTERVAL` while `missing` blocks are still missing, as a dropped BFT is.
@@ -442,43 +510,65 @@ fn decided_missing_report(
     Some(now.saturating_duration_since(*since))
 }
 
-/// PoW blocks this node lacks that are a decided snapshot or one of its ancestors.
-///
-/// A proposal alone puts a hash in `MISSING_POW_BLOCKS`, and one proposer can name any block. A
-/// hash enters this set only once the proposal naming it holds a decision's worth of precommits
-/// from this node's own roster, and from there only by following previous-block hashes. Every
-/// hash here is therefore on the chain that Π_bft decided, which is what makes it safe to drop
-/// BFT when one of them turns out to conflict with a committed block.
-static DECIDED_MISSING_POW_BLOCKS: LazyLock<Mutex<HashSet<Hash>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
-
-pub(super) fn is_decided_missing_pow_block(hash: Hash) -> bool {
-    DECIDED_MISSING_POW_BLOCKS.lock().unwrap().contains(&hash)
+pub(crate) fn is_decided_missing_pow_block(hash: Hash) -> bool {
+    MISSING.lock().unwrap().decided.contains(&hash)
 }
 
 /// Move the search for where the decided chain joins this node's chains from `hash` to its parent.
 pub(super) fn decided_missing_pow_block_needs_parent(hash: Hash, parent: Hash) {
-    let mut decided = DECIDED_MISSING_POW_BLOCKS.lock().unwrap();
-    decided.remove(&hash);
-    decided.insert(parent);
+    let mut queues = MISSING.lock().unwrap();
+    if queues.dropped.is_none() {
+        queues.decided.remove(&hash);
+        queues.decided.insert(parent);
+    }
 }
-
-/// Why this node stopped taking part in BFT, and when it last said so.
-///
-/// Following Π_bft's decision would take a reorganization below the committed tip, which one
-/// finalized database cannot do. The node stays on its own chain as proof of work with `fin`
-/// frozen, and only a resync brings it back (Rule B4 of the Trailing Finality ZIP).
-static DROPPED_BFT: LazyLock<Mutex<Option<(String, std::time::Instant)>>> =
-    LazyLock::new(|| Mutex::new(None));
 
 const DROPPED_BFT_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The running tenderlink task. Aborting it ends its network thread, which closes its socket.
+/// Close signing and network handoff synchronously, even if the task is in a poll
+/// that will finish after cancellation. A new process restores the stop from its DB.
+static PARTICIPATION: LazyLock<tenderlink::d28::runtime::Participation> =
+    LazyLock::new(tenderlink::d28::runtime::Participation::default);
+
+/// The running Tenderlink task, cancelled after its output has been disabled.
 static TENDERLINK_TASK: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
+
+/// Whether the runner still has a registered Tenderlink task at a trace boundary.
+pub(crate) fn has_tenderlink_task() -> bool {
+    TENDERLINK_TASK.lock().unwrap().is_some()
+}
 
 /// Whether this node has stopped taking part in BFT (see `drop_bft`).
 pub fn bft_is_dropped() -> bool {
-    DROPPED_BFT.lock().unwrap().is_some()
+    MISSING.lock().unwrap().dropped.is_some()
+}
+
+/// Recovery has an unresolved certified decision and has not yet shown it can resume safely.
+pub fn bft_is_suspended() -> bool {
+    PARTICIPATION.suspended()
+}
+
+/// An unapplied durable row has priority over any later parked decision.
+/// The active writer is the sole publisher of both tips.
+pub(crate) fn unresolved_decision(db: &ZebraDb) -> Option<TFCHash> {
+    if bft_is_suspended() {
+        if let Some(row) = BftHeight::try_from(next_height()).ok().and_then(|h| db.bft_decision(h)) {
+            return Some(row.block.blake3_hash());
+        }
+    }
+    db.bft_pending().map(|(_, hash)| hash)
+}
+
+/// Recheck on replay and before a changed PoW selection can advance fin.
+/// A permanent B4 stop can never be released here.
+pub(crate) fn resume_if_reconstructed(writer: &WriteBlockWorkerTask) {
+    if bft_is_suspended()
+        && !BftHeight::try_from(next_height()).is_ok_and(|h| writer.finalized_state.db.bft_history_from(h))
+        && writer.finalized_state.db.bft_pending().is_none()
+        && !writer.crosslink_at_commit_boundary()
+    {
+        PARTICIPATION.resume();
+    }
 }
 
 /// Stop BFT on this node because following Π_bft needs `decided`, a block on the decided chain
@@ -492,22 +582,36 @@ pub(crate) fn drop_bft(reason: String, decided: (Height, Hash), db: &ZebraDb) {
     if bft_is_dropped() {
         return;
     }
+    // Fence output before recording the conflict, including during the DB write.
+    PARTICIPATION.stop();
     if let Err(err) = db.write_crosslink_bft_dropped(decided.0, decided.1) {
-        // The drop goes ahead: the depth commit is never held back, so a node whose BFT has stalled stays a working proof-of-work node. A restart
-        // without the record resumes BFT below the missing snapshot, fetches the decided chain
-        // again, finds the same conflict, and drops BFT then.
+        network_trace::finality::record_stop_write_failure(decided.1);
         tracing::error!(
             "crosslink: could not record that BFT was dropped over block {} at height {}: {err}",
             decided.1, decided.0 .0,
         );
+        // A read may see a batch whose sync failed. It cannot establish that
+        // the marker will survive a crash, so do not cross the PoW boundary.
+        std::process::abort();
+    }
+    // A successful synced write must contain the exact conflict marker.
+    // Without it a restart could forget the stop after the PoW boundary.
+    if db.crosslink_bft_dropped() != Some(decided) {
+        tracing::error!(
+            "crosslink: stopping the node because the BFT stop record for block {} at \
+             height {} is not durable",
+            decided.1, decided.0 .0,
+        );
+        std::process::abort();
     }
     stop_bft(reason, db.path());
 }
 
 /// Stop BFT on this node, with `reason` in the standing report.
 fn stop_bft(reason: String, db_path: &std::path::Path) {
-    let mut dropped = DROPPED_BFT.lock().unwrap();
-    if dropped.is_some() {
+    PARTICIPATION.stop(); // Also reached directly during restore.
+    let mut queues = MISSING.lock().unwrap();
+    if queues.dropped.is_some() {
         return;
     }
     let message = format!(
@@ -517,10 +621,13 @@ fn stop_bft(reason: String, db_path: &std::path::Path) {
         crate::constants::MAX_BLOCK_REORG_HEIGHT, db_path.display(),
     );
     tracing::error!("{message}");
-    *dropped = Some((message, std::time::Instant::now()));
+    *queues = MissingBlocks {
+        dropped: Some((message, std::time::Instant::now())),
+        ..Default::default()
+    };
+    drop(queues);
     metrics::gauge!("state.crosslink.bft_dropped").set(1.0);
-    MISSING_POW_BLOCKS.lock().unwrap().clear();
-    DECIDED_MISSING_POW_BLOCKS.lock().unwrap().clear();
+    metrics::gauge!("state.crosslink.bft_decided_missing_pow_blocks").set(0.0);
     if let Some(task) = TENDERLINK_TASK.lock().unwrap().take() {
         task.abort();
     }
@@ -546,8 +653,8 @@ fn note_decided_missing_pow_blocks(bft_state: &TMState) {
             continue;
         }
         let threshold = tenderlink::decision_threshold(total_stake, round.strict_quorum);
-        if round.counts.yes_precommits >= threshold && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
-            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
+        if round.counts.yes_precommits >= threshold {
+            promote_requested_block(Hash(hash.0));
         }
     }
 }
@@ -736,6 +843,16 @@ pub async fn force_feed_tfc(block: Arc<TFC>, fat_pointer: FatPointerToTFC, impor
         return Err("new_network is not running".to_string());
     }
     rx.await.map_err(|_| "new_network dropped the force-feed reply".to_string())?
+}
+
+/// Ask the live proposal handler for a snapshot without signing or deciding the proposal.
+pub async fn proposal_snapshot() -> Result<Option<Hash>, String> {
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    if !send_request(BftRequest::Propose { reply }) {
+        return Err("new_network is not running".to_string());
+    }
+    let proposal = rx.await.map_err(|_| "new_network dropped the proposal reply".to_string())?;
+    Ok(proposal.map(|block| Hash(block.snapshot_block_hash().0)))
 }
 
 /// Whether `block` is valid on the current BFT chain: the check a proposal gets, answered at
@@ -960,11 +1077,11 @@ pub struct BftNetwork {
     pub seeds: Vec<tenderlink::stp::STPAddress>,
 }
 
-/// `header` as a TFC carries it: without its fat pointer (#540), which reads back as null.
+/// Translate the same Zcash header into the wallet representation carried by a TFC.
 pub fn bc_hdr_to_lrz(header: &Header) -> BcBlockHeader {
     let mut bytes = Vec::new();
-    header.zcash_serialize_without_fat_pointer(&mut bytes).unwrap();
-    BcBlockHeaderWrap::read_data_without_fat_pointer(&*bytes).unwrap()
+    header.zcash_serialize(&mut bytes).unwrap();
+    BcBlockHeaderWrap::read_data(&*bytes).unwrap()
 }
 
 /// The context-free proof-of-work checks for a carried bc-header: a well-formed difficulty
@@ -1183,7 +1300,7 @@ pub fn certificate_is_valid(fat_pointer: &FatPointerToTFC, bft_height: BftHeight
     let active = &voting.roster[..];
     let total_stake: u64 = active.iter().map(|member| member.stake).sum();
     if total_stake == 0 {
-        return fat_pointer.certificate.is_empty() && vote.round == 0;
+        return bft_height == BftHeight64(0) && fat_pointer.certificate.is_empty() && vote.round == 0;
     }
     let mut signed_stake: u64 = 0;
     for position in fat_pointer.certificate.positions() {
@@ -1300,6 +1417,20 @@ fn decided_round_data(
     round_data
 }
 
+/// Whether `child` names the TFC `parent` names with any other bytes: other signers, another
+/// round, anything. Two null pointers are equal, so a null child of a null parent is not.
+pub fn names_parents_tfc_with_other_bytes(parent: &FatPointerToTFC, child: &FatPointerToTFC) -> bool {
+    child.points_at_block_hash() == parent.points_at_block_hash() && child != parent
+}
+
+pub(crate) fn trace_pointer(pointer: &FatPointerToTFC) -> String {
+    if *pointer == FatPointerToTFC::null() {
+        "-".to_owned()
+    } else {
+        pointer.points_at_block_hash().to_string()
+    }
+}
+
 /// Whether a bc-block may carry `child_fat_pointer` given its parent's pointer, and whether it
 /// pays PoS issuance.
 ///
@@ -1341,6 +1472,13 @@ pub fn admit_fat_pointer(
     // block: the child reverts to no BFT pointer while its parent had one. A null pointer can
     // never be "as new or newer" than a real one, so this is a certain regression.
     if child_is_null && !parent_is_null {
+        return Some(CrosslinkVerdict::Reject);
+    }
+
+    // PERMANENT, decided purely from the two pointers' bytes: a block naming its parent's TFC
+    // carries its parent's pointer byte for byte. Pointers never go back, so on one chain every
+    // block naming a TFC is in one run, and every block of that run carries the same certificate.
+    if names_parents_tfc_with_other_bytes(parent_fat_pointer, child_fat_pointer) {
         return Some(CrosslinkVerdict::Reject);
     }
 
@@ -1512,17 +1650,27 @@ pub fn admit_fat_pointer(
 /// The parent block's own context always qualifies -- it satisfied Last Final Snapshot against
 /// the parent, and the template's chain contains the parent's -- so a template always has one.
 /// Falling back to it rather than to the null pointer also keeps the Extension rule satisfied,
-/// which reverting to null would not.
+/// which reverting to null would not. The walk stops at the parent's TFC and takes the parent's
+/// pointer bytes for it, since admission rejects a block naming its parent's TFC with any others.
 pub fn fat_pointer_for_template(
     chain: &BftChain,
     params: &ZcashCrosslinkParameters,
     read_state: &ReadState,
     proposed_pow_height: BlockHeight64,
-) -> FatPointerToTFC {
+    parent_hash: Option<Hash>,
+) -> Option<FatPointerToTFC> {
     let sigma = params.bc_confirmation_depth_sigma;
     let depth_required = !zcash_protocol::consensus::BlockHeight::try_from(proposed_pow_height)
         .is_ok_and(|height| read_state.network().is_nu_active(NetworkUpgrade::FeaturenetUpgrade5, height));
-    let parent_hash = read_state.best_tip().map(|(_, hash)| hash);
+    let parent_pointer = match parent_hash {
+        Some(hash) => read_state.any_chain_citation(hash)?,
+        None => FatPointerToTFC::null(),
+    };
+    let parent_index = if parent_pointer == FatPointerToTFC::null() {
+        None
+    } else {
+        chain.hash_to_height.get(&parent_pointer.points_at_block_hash()).map(|h| h.index())
+    };
     // Admission checks certificates from FeaturenetUpgrade2 on. A pointer handed out for a block
     // that is not the tip is the next block's previous-block pointer, which was checked only if
     // that block was proposed after the upgrade; one that fails would be refused for good.
@@ -1532,6 +1680,11 @@ pub fn fat_pointer_for_template(
     // Only the held blocks are tried. When none of them suits, the template is for a chain far
     // from the BFT tip, and it keeps its parent's pointer, as below.
     for (i, b) in chain.blocks.held().rev() {
+        // This node's certificate for the parent's TFC may hold other signatures than the
+        // parent's, which admission rejects for good, and anything older regresses.
+        if Some(i) == parent_index {
+            break;
+        }
         if b.headers.is_empty() || b.do_not_include_until_bc_height > proposed_pow_height {
             continue;
         }
@@ -1559,12 +1712,11 @@ pub fn fat_pointer_for_template(
         }
     }
     if let Some(one_based_height) = suitable_one_based_height {
-        return fat_pointer_to_block_at_height(chain, one_based_height).unwrap_or_else(FatPointerToTFC::null);
+        if let Some(pointer) = fat_pointer_to_block_at_height(chain, one_based_height) {
+            return Some(pointer);
+        }
     }
-    parent_hash
-        .and_then(|parent_hash| read_state.block_from_any_chain(parent_hash.into()))
-        .map(|parent| parent.fat_pointer())
-        .unwrap_or_else(FatPointerToTFC::null)
+    Some(parent_pointer)
 }
 
 /// How an imported decision is answered: `Ok` once stored, or why it was not. Tenderlink's own
@@ -1726,6 +1878,7 @@ fn next_height() -> BftHeight64 {
 /// bootstraps BFT from the bc-chain, and persists decisions.
 pub(super) struct BftRunner {
     rt: tokio::runtime::Handle,
+    snapshot_trace: Option<SnapshotTrace>,
     /// The writer's read view, for the D28 validator thread: it validates off this thread.
     read_state: ReadState,
     /// What judging a block depends on besides the chains; the D28 validator thread holds a copy.
@@ -1764,15 +1917,16 @@ pub(super) struct BftRunner {
     has_signing_image: bool,
     /// The lock on this node's D28 signing image (`d28_image::lock`), held from the start for as
     /// long as the node runs; `None` without a launch.
-    image_lock: Option<std::fs::File>,
+    image_lock: Option<Arc<std::fs::File>>,
+    task: Option<tokio::task::JoinHandle<()>>,
     /// The height `restore` stopped at, below stored rows it could not take in because this
     /// state lacked a snapshot: `feed_stored` takes them in, one by one, as they become the next
     /// height with their snapshot held. `None` once no stored row is left above the chain.
     stored_from: Option<BftHeight64>,
-    /// The height and certificate of the last fetched decision `fetch_window` found valid. A
-    /// decision waiting for its snapshot is fed again on every PoW commit, and its signatures need
-    /// checking only once there; the quorum check runs again before it is stored.
-    screened_certificate: Option<(BftHeight64, FatPointerToTFC)>,
+    /// A fetched or stored decision waiting for its snapshot is retried on
+    /// every PoW commit. Include the quorum requirement so a trusted legacy
+    /// import can never screen a peer's certificate.
+    screened_certificate: Option<(BftHeight64, bool, FatPointerToTFC)>,
 }
 
 /// How many blocks the best chain holds above `snapshot`, read from what a state answers: its
@@ -1866,6 +2020,23 @@ impl BftRules {
 
     /// `validate`, for a caller that already has the block's hash: hashing re-serializes it.
     fn validate_with_hash(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
+        let result = self.check_tfc(chain, read_state, new_block, new_block_hash);
+        network_trace::ancestry::record(|| {
+            let verdict = match &result {
+                (TMStatus::Pass, _) => "Accept",
+                (_, reason) if reason.may_pass_later() => "Defer",
+                _ => "Reject",
+            };
+            let parent = trace_pointer(&new_block.previous_block_fat_ptr);
+            let snapshot = new_block.headers.first().map_or_else(
+                || "-".to_owned(), |h| Hash(h.prev_block.0).to_string(),
+            );
+            format!("Check {new_block_hash} {parent} {snapshot} {verdict}")
+        });
+        result
+    }
+
+    fn check_tfc(&self, chain: &BftChain, read_state: &ReadState, new_block: &TFC, new_block_hash: TFCHash) -> (TMStatus, TMStatusReason) {
         let fail = (TMStatus::Fail, TMStatusReason::None);
 
         // A block already decided at its height is valid there. Tenderlink asks this while it
@@ -1944,8 +2115,8 @@ impl BftRules {
 
         // Without this cap one proposer could get a block above the version honest nodes
         // propose decided, after which every honest proposal fails the check above.
-        if new_block.version > TFC_VERSION_LATEST {
-            tracing::warn!("TFC version {} is above the latest known version {}", new_block.version, TFC_VERSION_LATEST);
+        if let Err(reason) = chain.checked_history(&self.network, new_block) {
+            tracing::warn!(reason, "invalid TFC certificate history");
             return fail;
         }
 
@@ -2153,7 +2324,7 @@ impl BftRules {
             .cloned()
             .collect();
         let do_not_include = scheduled_slashforks.last().map_or(BlockHeight64(0), |last| last.pow_activation_height);
-        let block = match TFC::new(params, TFC_VERSION_LATEST, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
+        let block = match TFC::new(params, TFC_VERSION_SLASHFORKS, BftHeight(0), FatPointerToTFC::null(), headers, scheduled_slashforks, do_not_include) {
             Ok(block) => block,
             Err(e) => {
                 tracing::error!("Unable to build the bootstrap genesis TFC: {:?}", e);
@@ -2210,6 +2381,28 @@ fn publish_tip(tip: &Arc<DecidedTip>) {
     });
 }
 
+/// Read the newest held TFC independently of the snapshot cached on the tip.
+/// The dropped-chain path already holds the chain lock when it publishes.
+fn trace_snapshot(trace: &mut SnapshotTrace, chain: &BftChain, event: SnapshotEvent) {
+    let Some(block) = chain.blocks.last() else {
+        tracing::error!("missing held decision after publication");
+        return;
+    };
+    let published = DECIDED_TIP.borrow().as_ref()
+        .map(|tip| (tip.block_hash, Some(tip.final_snapshot.hash)));
+    let result = trace.observe(
+        event,
+        block.height.0,
+        block.blake3_hash(),
+        Hash(block.headers[0].prev_block.0),
+        chain.bft_final_snapshot().map(|s| s.hash),
+        published,
+    );
+    if let Err(error) = result {
+        tracing::error!(%error, "cannot record BFT snapshot");
+    }
+}
+
 /// `tip` as tenderlink takes it.
 fn host_tip_of(tip: &DecidedTip) -> tenderlink::HostTip {
     tenderlink::HostTip {
@@ -2259,10 +2452,62 @@ const ASSUME_SYNC_THREAD_SOLE_WRITER: () = ();
 /// height to decide are the tip's, set once per decision; nothing derives them again.
 const ASSUME_NEXT_ROSTER_IS_THE_TIPS: () = ();
 
+fn traced_sequence(stakes: impl Iterator<Item = (PubKeyID, u64)>, canonical: bool) -> String {
+    let mut rows: Vec<_> = stakes.map(|(key, power)| {
+        let id = blake3::hash(&key.0).to_hex();
+        format!("{id}:{power}")
+    }).collect();
+    if rows.is_empty() {
+        return "-".to_owned();
+    }
+    if canonical {
+        rows.sort();
+    }
+    rows.join(",")
+}
+
+fn traced_stakes(stakes: impl Iterator<Item = (PubKeyID, u64)>) -> String {
+    traced_sequence(stakes, true)
+}
+
+fn traced_ranked(roster: &[SortedRosterMember]) -> String {
+    traced_sequence(roster.iter().map(|m| (m.pub_key, m.stake)), false)
+}
+
+/// Supply the raw public-key ordering independently of the stake sorter. Digest order
+/// and the byte-reversed Display representation both differ from the ZIP's key order.
+fn traced_key_order(stakes: &[RosterMember]) -> String {
+    if stakes.is_empty() {
+        return "-".to_owned();
+    }
+    let mut keys: Vec<_> = stakes.iter().map(|m| m.pub_key.0).collect();
+    keys.sort_unstable();
+    keys.iter().map(|k| blake3::hash(k).to_hex().to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// Capture the inputs under the block being processed, before any later lookup by TFC snapshot.
+pub(crate) fn trace_stake_inputs(
+    hash: Hash,
+    height: Height,
+    bonds: impl Iterator<Item = (PubKeyID, u64)>,
+    banks: impl Iterator<Item = (PubKeyID, u64)>,
+) {
+    network_trace::roster::record(|| format!("Block {hash} {} {} {}", height.0, traced_stakes(bonds), traced_stakes(banks)));
+}
+
+fn traced_roster(stakes: &[RosterMember]) -> String {
+    traced_stakes(stakes.iter().map(|member| (member.pub_key, member.voting_power)))
+}
+
+fn has_stake(stakes: &[RosterMember]) -> bool {
+    stakes.iter().any(|member| member.voting_power > 0)
+}
+
 /// Adds an admitted decision to `chain` in one step: the block and `voted`, the roster that voted
-/// on it; the stakes at its snapshot, or the previous roster carried forward when they are empty
+/// on it; the stakes at its snapshot, or the previous roster carried forward when none have power
 /// (the ghost roster); and a new tip holding the next height's roster, derived here and nowhere
-/// else. Checks nothing cryptographic: the caller admitted the decision.
+/// else. `None` stakes are allowed only when replaying an already dropped historical chain.
+/// Checks nothing cryptographic: the caller admitted the decision.
 #[allow(clippy::too_many_arguments)]
 fn apply_decision(
     chain: &mut BftChain,
@@ -2272,13 +2517,10 @@ fn apply_decision(
     block_hash: TFCHash,
     fat_pointer: FatPointerToTFC,
     voted: Arc<VotingRoster>,
-    stakes: Vec<RosterMember>,
-    final_snapshot: Option<(Height, Hash)>,
+    stakes: Option<Vec<RosterMember>>,
+    snapshot_height: Option<Height>,
 ) -> Arc<DecidedTip> {
     let () = ASSUME_ADMITTED_BEFORE_APPLY;
-    // Unknown only where `restore` replays a chain whose snapshot this state no longer holds (BFT
-    // dropped): the last one known stands, for the tip and for the next roster's watermark.
-    let final_snapshot = final_snapshot.or_else(|| chain.bft_final_snapshot());
     // `height` is the 0-based canonical height, i.e. the chain index directly.
     let height = BftHeight64::from(block.height);
     let insert_i = height.index();
@@ -2287,6 +2529,11 @@ fn apply_decision(
     assert!(links_to_tip(chain, &block), "validate passed, so the block links to the tip");
     assert!(insert_i == 0 || block.previous_block_hash() != TFCHash([0u8; 32]));
     assert!(!block.headers.is_empty());
+    let final_snapshot = BftFinalSnapshot { hash: Hash(block.snapshot_block_hash().0), height: snapshot_height };
+    let roster_before = network_trace::roster::enabled().then(|| traced_roster(&chain.roster));
+    let roster_source = roster_before.as_ref().map(|_| stakes.as_ref().map(|rows| traced_roster(rows)));
+    // Only roster reconstruction can carry a height forward. It never supplies the B1 snapshot.
+    let roster_watermark = snapshot_height.or_else(|| chain.tip.as_ref().and_then(|tip| tip.roster_watermark));
     assert_eq!(chain.voting_rosters.len(), insert_i, "voting_rosters is indexed like blocks");
     // Heights with the same voting roster share one entry.
     let voted = match chain.voting_rosters.last() {
@@ -2296,11 +2543,34 @@ fn apply_decision(
     chain.voting_rosters.push(voted);
     chain.hash_to_height.insert(block_hash, height);
     chain.blocks.push(block);
+    network_trace::citation::history(|| {
+        let held = chain.blocks.last().expect("just appended a TFC");
+        let snapshot = snapshot_height.map_or_else(|| "?".to_owned(), |h| h.0.to_string());
+        format!(
+            "BFT {} {block_hash} {snapshot} {} {} {} {}",
+            height.0, held.version, super::fin::trace_certificate(&held.previous_block_fat_ptr),
+            super::fin::trace_history(chain.certificate_history.as_ref()),
+            hex::encode(held.fat_pointer_history_root),
+        )
+    });
+    network_trace::citation::record(|| {
+        let held = chain.blocks.last().expect("just appended a TFC");
+        let parent = super::fin::pointer_id(&held.previous_block_fat_ptr);
+        format!("TFC {} {block_hash} {} {parent}", height.0, final_snapshot.hash)
+    });
+    network_trace::ancestry::record(|| {
+        let held = chain.blocks.last().expect("just appended a TFC");
+        let parent = trace_pointer(&held.previous_block_fat_ptr);
+        format!("Decide {block_hash} {parent} {}", final_snapshot.hash)
+    });
 
-    if !stakes.is_empty() {
-        chain.roster = stakes;
+    // VR1 counts only finalizers with positive stake, even in a mixed aggregate.
+    let mut positive = stakes.unwrap_or_default();
+    positive.retain(|member| member.voting_power > 0);
+    if !positive.is_empty() {
+        chain.roster = positive;
     } else {
-        // Zero aggregated stakes, having previously had real stake.
+        // No positive aggregated stake, having previously had real stake.
         //
         // This is legitimately reachable: unbonding every active bond drives total stake to
         // zero, and the chain has to keep running across that gap. Neither adopting the empty
@@ -2311,7 +2581,7 @@ fn apply_decision(
         // branch above replaces it wholesale. Carrying over is implicit: `roster` is deliberately
         // NOT written here.
         //
-        // A present but incorrect empty aggregate can still indicate a torn stake cache.
+        // A present but incorrect zero-stake aggregate can still indicate a torn stake cache.
         // Missing aggregates are refused before reaching here (except dropped historical replay).
         // `zebrad --fixup-db-stake` remains the offline repair path.
         if chain.roster.iter().any(|val| val.voting_power > 1) {
@@ -2331,7 +2601,29 @@ fn apply_decision(
     // already out of the roster that will vote on a slashfork block scheduled there.
     let next_bft_height = BftHeight64::from_index(chain.blocks.len());
     let (next_roster, next_voting) =
-        roster_for_bft_height(network, slashforks, &chain.roster, next_bft_height, final_snapshot.map(|(height, _)| height));
+        roster_for_bft_height(network, slashforks, &chain.roster, next_bft_height, roster_watermark);
+    if let (Some(before), Some(source)) = (roster_before, roster_source) {
+        network_trace::roster::record(|| {
+            // Flatten each rule into one entry per affected key. Keep the full schedule,
+            // including future and PoW-only rules, so replay determines eligibility itself.
+            let mut rules = Vec::new();
+            for rule in slashforks {
+                for key in &rule.terminated_finalizers {
+                    let id = blake3::hash(&key.0).to_hex();
+                    rules.push(format!("{}:{}:{id}", rule.bft_certificate_height.0, rule.pow_activation_height.0));
+                }
+            }
+            let schedule = if rules.is_empty() { "-".to_owned() } else { rules.join(",") };
+            let cap = network.crosslink_parameters().active_roster_max_n;
+            format!(
+                "Decision {} {block_hash} {} {} {} {} {schedule} {} {} {cap} {} {}",
+                height.0, final_snapshot.hash, source.as_deref().unwrap_or("?"), before,
+                traced_roster(&chain.roster), traced_ranked(&next_roster),
+                traced_key_order(&chain.roster), traced_ranked(&next_voting.roster),
+                traced_ranked(&chain.voting_rosters[insert_i].roster),
+            )
+        });
+    }
     // A decision no longer commits. It advances the final snapshot, which may name a block on a
     // chain that is not `bc_best`; `fin` moves only where the best chain changes, and only by the
     // Rule L1 of the Trailing Finality ZIP.
@@ -2340,6 +2632,7 @@ fn apply_decision(
         block_hash,
         certificate: fat_pointer,
         final_snapshot,
+        roster_watermark,
         next_roster,
         next_voting: Arc::new(next_voting),
     });
@@ -2480,7 +2773,7 @@ fn publish_decided_hot_keys(block_writer: &WriteBlockWorkerTask, own: Option<&te
 }
 
 /// The exact snapshot and its available aggregate, resolved together from the live writer.
-/// Empty stakes are a known zero-stake snapshot, never a missing aggregate.
+/// An empty aggregate or one with zero-power entries is known, unlike a missing aggregate.
 struct SnapshotRoster {
     final_snapshot: (Height, Hash),
     stakes: Vec<RosterMember>,
@@ -2498,6 +2791,10 @@ fn snapshot_height(block_writer: &WriteBlockWorkerTask, snapshot: Hash) -> Optio
 /// leave out more can leave a seat to a finalizer whose row holds its key's version alone, which
 /// then has no seat, and the roster is short of the one the full keys would give.
 const ASSUME_SLASH_FORKS_LEAVE_KEPT_KEYS_FOR_A_ROSTER: () = ();
+/// A dropped branch can contain several snapshots. The stored height belongs to just one.
+fn dropped_snapshot_height(writer: &WriteBlockWorkerTask, snapshot: Hash, dropped: (Height, Hash)) -> Option<Height> {
+    snapshot_height(writer, snapshot).or_else(|| (snapshot == dropped.1).then_some(dropped.0))
+}
 
 /// Resolve both facts from the same held chain, or from the finalized database. Only the sync
 /// thread writes either, so the result stays coherent through decision application. A cached
@@ -2546,8 +2843,8 @@ fn startup_rounds(db: &ZebraDb, voting_rosters: &[Arc<VotingRoster>], decided_n:
     rounds
 }
 
-/// Assumption: `restore` replays only rows this node's own `store_decision` wrote, so it checks
-/// their linkage and nothing else (no signature, certificate or block rule).
+/// Replay relies on this node's prior block validation. Check the stored
+/// pairing, linkage and signatures again before using a live voting roster.
 const ASSUME_REPLAY_ROWS_ARE_THIS_NODES: () = ();
 
 /// Assumption, kept by `store_decision`: `apply_decision` is given only decisions
@@ -2593,16 +2890,16 @@ fn report_conflicting_quorum(height: BftHeight64, stored: TFCHash, certificate: 
         seen_as: how.to_string(),
         other_signers,
     };
-    reported.push_back((conflict, certificate.clone()));
-    publish_conflicts(&reported);
-    *CONFLICTING_QUORUMS_LAST_REPORTED.lock().unwrap() = Some(std::time::Instant::now());
-    // The evidence outlives a restart. A write that fails loses only the evidence: the conflict
-    // is still reported, here and in the status.
+    // Sync the evidence before publishing the conflict. A storage failure must
+    // still leave the warning visible to the operator.
     if let (Some(db), Ok(db_height)) = (BFT_DB.read().unwrap().as_ref(), BftHeight::try_from(height)) {
         if let Err(err) = db.write_bft_conflicting_certificate(db_height, other, certificate) {
             tracing::error!("crosslink: could not store the certificate of the conflicting BFT quorum at height {height}: {err}");
         }
     }
+    reported.push_back((conflict, certificate.clone()));
+    publish_conflicts(&reported);
+    *CONFLICTING_QUORUMS_LAST_REPORTED.lock().unwrap() = Some(std::time::Instant::now());
     metrics::counter!("state.crosslink.bft_conflicting_quorums").increment(1);
     let seen = CONFLICTING_QUORUMS_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     RECENCY_STATUS.send_modify(|status| status.conflicting_quorums = seen);
@@ -2659,6 +2956,13 @@ struct PendingBootstrap {
     fat_pointer: FatPointerToTFC,
 }
 
+impl Drop for BftRunner {
+    fn drop(&mut self) {
+        // Also close output if the writer exits without awaiting shutdown.
+        self.cancel_task();
+    }
+}
+
 impl BftRunner {
     /// Restore the persisted chain and start tenderlink if it holds anything. Must run after
     /// genesis is committed: the restore resolves snapshots against the bc-chain.
@@ -2671,6 +2975,10 @@ impl BftRunner {
     ) -> Self {
         let mut runner = BftRunner {
             rt,
+            snapshot_trace: SnapshotTrace::from_env().unwrap_or_else(|error| {
+                tracing::error!(%error, "cannot start BFT snapshot trace");
+                None
+            }),
             read_state: read_state.clone(),
             rules: BftRules {
                 network: read_state.network().clone(),
@@ -2688,12 +2996,21 @@ impl BftRunner {
             start_floor: None,
             has_signing_image: false,
             image_lock: None,
+            task: None,
             stored_from: None,
             screened_certificate: None,
         };
         metrics::gauge!("state.crosslink.bft_dropped").set(0.0);
         *BFT_DB.write().unwrap() = Some(block_writer.finalized_state.db.clone());
-        crate::new_network::fin::load(&block_writer.finalized_state.db);
+        block_writer.restore_crosslink_fin();
+        // A pending certified decision constrains local finality even on a
+        // node that has no Tenderlink signing key to restore.
+        let db = &block_writer.finalized_state.db;
+        if runner.launch.is_none() && db.crosslink_bft_dropped().is_some() {
+            stop_bft("This database previously stopped BFT.".to_owned(), db.path());
+        } else if db.bft_pending().is_some() && db.crosslink_bft_dropped().is_none() {
+            PARTICIPATION.suspend();
+        }
         if let Some(launch) = runner.launch.as_ref() {
             let image_path = &launch.image_path;
             let lock = super::d28_image::lock(image_path).unwrap_or_else(|err| {
@@ -2701,7 +3018,7 @@ impl BftRunner {
             });
             // Either D28 file counts, whatever it holds: a damaged image is no fresh key.
             runner.has_signing_image = super::d28_image::exists(image_path);
-            runner.image_lock = Some(lock);
+            runner.image_lock = Some(Arc::new(lock));
         }
         // Before `restore` can start D28, and again once it has loaded the decided chain
         // (`start_from_tip`): a node restarted mid-rotation co-signs with the key its decided chain
@@ -2788,9 +3105,7 @@ impl BftRunner {
     }
 
     /// Takes in the rows `restore` stopped at, in order, each once it is the next height and its
-    /// snapshot is held. A height decided meanwhile from a peer rewrote its row, so the next height
-    /// is always read from the store. Stops for good at the first row that is missing or refused;
-    /// a missing snapshot or a parked decision only waits.
+    /// snapshot is held. Never overwrite an unresolved stored decision from a peer.
     pub(super) fn feed_stored(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) -> usize {
         let mut taken = 0;
         while self.stored_from.is_some() {
@@ -2798,6 +3113,12 @@ impl BftRunner {
             let decision = BftHeight::try_from(next).ok().and_then(|height| block_writer.finalized_state.db.bft_decision(height));
             let Some(StoredDecision { block, fat_pointer }) = decision else {
                 self.stored_from = None;
+                if BftHeight::try_from(next).is_ok_and(|h| block_writer.finalized_state.db.bft_history_from(h)) {
+                    tracing::error!("crosslink: incomplete or inconsistent stored BFT decision at height {next}, holding participation for repair");
+                    PARTICIPATION.suspend();
+                    return taken;
+                }
+                resume_if_reconstructed(block_writer);
                 return taken;
             };
             match self.store_decision(Source::Stored, &block, &fat_pointer, None, read_state, block_writer) {
@@ -2806,12 +3127,17 @@ impl BftRunner {
                     self.stored_from = None;
                     return taken;
                 }
-                Err(Refusal { kind: RefusalKind::NotYet, .. }) => return taken,
+                Err(Refusal { kind: RefusalKind::NotYet, .. }) => {
+                    self.stored_from = Some(next);
+                    PARTICIPATION.suspend();
+                    return taken;
+                }
                 Err(refusal) => {
-                    tracing::warn!(
-                        "crosslink: the stored BFT decision at height {next} cannot be taken in ({}); its height is decided from peers",
+                    tracing::error!(
+                        "crosslink: the stored BFT decision at height {next} failed replay ({}), holding participation for repair",
                         refusal.why,
                     );
+                    PARTICIPATION.suspend();
                     self.stored_from = None;
                     return taken;
                 }
@@ -2850,7 +3176,7 @@ impl BftRunner {
         // starts it. Start it from everything stored once nothing holds it back. Where BFT is
         // supplied, only once held back: tenderlink starts at construction there, and starting it
         // here would race later imports.
-        if self.launch.is_some()
+        if !bft_is_suspended() && self.launch.is_some()
             && (!self.rules.fetches_genesis() || self.spawn_deferred)
             && !self.catching_up
             && self.pending_bootstrap.is_none()
@@ -2876,16 +3202,23 @@ impl BftRunner {
             }
         }
 
-        if let Some(ParkedDecision { source, block, fat_pointer, reply }) = self.parked_decision.take() {
-            // With BFT dropped, the refusal answers the reply as it would have been answered.
-            let _ = self.store_decision(source, &block, &fat_pointer, reply, read_state, block_writer);
-            publish_parked_decision_height(self.parked_decision.as_ref().map(|parked| BftHeight64::from(parked.block.height)));
+        if self.stored_from.is_none() {
+            if let Some(ParkedDecision { source, block, fat_pointer, reply }) = self.parked_decision.take() {
+                // With BFT dropped, the refusal answers the reply as it would have been answered.
+                let result = self.store_decision(source, &block, &fat_pointer, reply, read_state, block_writer);
+                // A transient write failure leaves this decision outstanding.
+                // During recovery no signer is running to offer it again.
+                if matches!(result, Err(Refusal { kind: RefusalKind::NotYet, .. })) && !bft_is_dropped() {
+                    self.parked_decision = Some(ParkedDecision { source, block, fat_pointer, reply: None });
+                }
+                publish_parked_decision_height(self.parked_decision.as_ref().map(|parked| BftHeight64::from(parked.block.height)));
+            }
         }
 
         if self.next_diagnostic.elapsed() >= DIAGNOSTIC_INTERVAL {
             self.next_diagnostic = std::time::Instant::now();
-            let latest_final = BFT_CHAIN.read().unwrap().bft_final_snapshot();
-            if let (Some((tip_height, _)), Some((final_height, _))) = (read_state.best_tip(), latest_final) {
+            let latest_final = BFT_CHAIN.read().unwrap().bft_final_snapshot().and_then(|s| s.height);
+            if let (Some((tip_height, _)), Some(final_height)) = (read_state.best_tip(), latest_final) {
                 if tip_height < final_height {
                     tracing::info!("Our PoW tip is {} blocks away from the latest final block.", final_height - tip_height);
                 } else if tip_height - final_height > 512 {
@@ -2911,7 +3244,13 @@ impl BftRunner {
             BftRequest::Bounded { .. } => unreachable!("bounded requests are not nested"),
             BftRequest::Propose { reply } => {
                 if !reply.is_closed() {
-                    let _ = reply.send(if bft_is_dropped() { None } else { self.propose(read_state) });
+                    let mut candidate = None;
+                    let proposal = if bft_is_dropped() { None } else { self.propose(read_state, &mut candidate) };
+                    block_writer.trace_finality(network_trace::finality::Event::Proposal(
+                        candidate,
+                        proposal.as_ref().map(|block| Hash(block.snapshot_block_hash().0)),
+                    ));
+                    let _ = reply.send(proposal);
                 }
             }
             BftRequest::Validate { block, reply } => {
@@ -2932,8 +3271,8 @@ impl BftRunner {
         }
     }
 
-    fn propose(&self, read_state: &ReadState) -> Option<TFC> {
-        if BFT_PAUSE.load(std::sync::atomic::Ordering::Relaxed) {
+    fn propose(&self, read_state: &ReadState, candidate: &mut Option<Hash>) -> Option<TFC> {
+        if PARTICIPATION.proposals_paused() {
             return None;
         }
         let params = &self.rules.params;
@@ -2955,7 +3294,11 @@ impl BftRunner {
         let finality_candidate_height = Height(tip_height.0 - sigma as u32);
 
         let chain = BFT_CHAIN.read().unwrap();
-        let bft_final_snapshot = chain.bft_final_snapshot();
+        let final_height = match chain.bft_final_snapshot() {
+            None => None,
+            // A historical tip with an unknown height cannot justify a proposal.
+            Some(snapshot) => Some(snapshot.height?),
+        };
         // The parent bft-block's snapshot, for the Linearity check below. A parent carrying no
         // headers is a placeholder from out-of-order ingest and names no snapshot.
         let parent_snapshot_hash = chain
@@ -2967,15 +3310,16 @@ impl BftRunner {
         // re-adds the legacy +1 for v1 blocks (see TFC::zcash_serialize).
         let bft_height = BftHeight64::from_index(chain.blocks.len());
         let fat_ptr = chain.fat_pointer_to_tip();
+        let history = chain.next_history(&self.rules.network, &fat_ptr).ok()?;
         // Parent (current tip) do_not_include, carried forward so the value never regresses.
         let parent_do_not_include = chain.blocks.last().map_or(BlockHeight64(0), |p| p.do_not_include_until_bc_height);
         drop(chain);
 
-        let is_improved_final = bft_final_snapshot.map_or(true, |(h, _)| finality_candidate_height > h);
+        let is_improved_final = final_height.map_or(true, |h| finality_candidate_height > h);
         if !is_improved_final {
             tracing::info!(
                 "candidate block can't be final: height {}, final height: {:?}",
-                finality_candidate_height.0, bft_final_snapshot
+                finality_candidate_height.0, final_height
             );
             return None;
         }
@@ -2987,13 +3331,15 @@ impl BftRunner {
         // what block validity actually requires, so the departure costs finality speed rather
         // than validity.
         let finality_candidate_height = Height(
-            finality_candidate_height.0.min(bft_final_snapshot.map_or(u32::MAX, |(h, _)| h.0 + 40)),
+            finality_candidate_height.0.min(final_height.map_or(u32::MAX, |h| h.0 + 40)),
         );
 
         let Some(candidate_hash) = read_state.best_chain_block_hash(finality_candidate_height) else {
             tracing::info!("not proposing: no best-chain block at height {}", finality_candidate_height.0);
             return None;
         };
+
+        *candidate = Some(candidate_hash);
 
         // Strict Linearity (Trailing Finality ZIP): a proposal whose snapshot is not above the parent
         // bft-block's snapshot on its chain is invalid, so there is no point proposing it. The
@@ -3068,15 +3414,19 @@ impl BftRunner {
         // governs); otherwise the parent's carries forward so it never regresses (both as
         // `validate` requires).
         let do_not_include = scheduled_slashforks.last().map_or(parent_do_not_include, |last| last.pow_activation_height);
-        // Always propose the latest version: existing v1 blocks remain v1 (so their hashes and
-        // signatures are untouched), and `validate` caps every block at the latest version, so
-        // it is >= any parent's.
+        // The parent snapshot selects the upgrade, independently of the local best tip.
+        let version = if history.is_some() { TFC_VERSION_LATEST } else { TFC_VERSION_SLASHFORKS };
         let Ok(block_height) = BftHeight::try_from(bft_height) else {
             tracing::warn!("Unable to create TFC to propose: BFT height {bft_height} does not fit a block's u32 height");
             return None;
         };
-        match TFC::new(params, TFC_VERSION_LATEST, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
-            Ok(block) => Some(block),
+        match TFC::new(params, version, block_height, fat_ptr, headers, scheduled_slashforks, do_not_include) {
+            Ok(mut block) => {
+                if let Some(history) = history {
+                    block.fat_pointer_history_root = history.root();
+                }
+                Some(block)
+            }
             Err(e) => {
                 tracing::warn!("Unable to create TFC to propose, Error={:?}", e);
                 None
@@ -3085,9 +3435,27 @@ impl BftRunner {
     }
 
     /// Keep a final decision pending without changing the chain or publishing a next roster.
-    fn park_decision(&mut self, decision: ParkedDecision, reason: &str) -> Stored {
+    fn park_decision(&mut self, decision: ParkedDecision, reason: &str, db: &ZebraDb) -> Stored {
         let height = BftHeight64::from(decision.block.height);
         let block_hash = decision.block.blake3_hash();
+        let pending = (decision.block.height, block_hash);
+        match db.bft_pending() {
+            Some(saved) if saved == pending => {}
+            None => {
+                if let Err(err) = db.write_bft_pending(&decision.block, &decision.fat_pointer) {
+                    tracing::error!("crosslink: could not durably record pending BFT decision {block_hash}: {err}");
+                    std::process::abort();
+                }
+                if db.bft_pending() != Some(pending) {
+                    tracing::error!("crosslink: pending BFT decision {block_hash} was not recorded");
+                    std::process::abort();
+                }
+            }
+            Some(saved) => {
+                tracing::error!("crosslink: unresolved BFT decision {saved:?} was replaced by {pending:?}");
+                std::process::abort();
+            }
+        }
         if *PARKED_DECISION_HEIGHT.lock().unwrap() == Some(height) {
             tracing::debug!("decided TFC {block_hash} at height {height} is still parked: {reason}");
         } else {
@@ -3103,9 +3471,10 @@ impl BftRunner {
     /// which checks it gets and how some outcomes are answered (`Admission`); they run as one
     /// pipeline, and nothing is written until they pass. Then its row is written, it is applied to
     /// the chain in one step (`apply_decision`), and its tip published. A row that cannot be
-    /// written refuses the decision with nothing applied; it is taken when it comes again. Its
-    /// snapshot is not finalized here: a decision only moves the final snapshot (Rule F3 of the Trailing Finality ZIP). Only an
-    /// import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
+    /// written refuses the decision with nothing applied; it is taken when it comes again.
+    /// A decision can advance the BFT-final snapshot (Rule B1 of the Trailing Finality ZIP).
+    /// Local finality advances through the best chain under Rule L1.
+    /// Only an import has a `reply`, answered here whatever happens: `Ok`, or why it was refused.
     /// Tenderlink follows the published tip instead. Tenderlink's own decision can still panic
     /// here on a broken internal invariant; a conflict, block-rule failure or signature failure
     /// is reported, never a halt or a crash.
@@ -3118,7 +3487,10 @@ impl BftRunner {
         read_state: &ReadState,
         block_writer: &mut WriteBlockWorkerTask,
     ) -> Result<Stored, Refusal> {
-        let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster), Refusal> = 'admit: {
+        // Stored rows restore an earlier decision. Only sample new decisions,
+        // and emit a row only if this attempt reaches publication.
+        let before = if source == Source::Stored { None } else { block_writer.decision_state() };
+        let admitted: Result<(TFCHash, Arc<VotingRoster>, SnapshotRoster, Option<History>), Refusal> = 'admit: {
             if bft_is_dropped() {
                 break 'admit Err(Refusal::not_yet("BFT is dropped on this node".to_string()));
             }
@@ -3162,8 +3534,8 @@ impl BftRunner {
                     let () = ASSUME_REPLAY_ROWS_ARE_THIS_NODES;
                     (
                         CHECK_NAMES_BLOCK | CHECK_DECIDED_HEIGHT | CHECK_GENESIS_NOT_FETCHED | CHECK_ROSTER_STAKE
-                            | CHECK_CERTIFICATE_EARLY | CHECK_FITS_ROSTER | CHECK_BLOCK_RULES | CHECK_SIGNATURES
-                            | CHECK_QUORUM | CHECK_GENESIS_ROSTER,
+                            | CHECK_FITS_ROSTER | CHECK_BLOCK_RULES
+                            | CHECK_QUORUM * Admission::from(!voting.strict_quorum) | CHECK_GENESIS_ROSTER,
                         MARK_MISSING_SNAPSHOT,
                         "this node stored",
                     )
@@ -3181,6 +3553,29 @@ impl BftRunner {
 
             // Hashing re-serializes the block, so it is done once.
             let block_hash = block.blake3_hash();
+            if source != Source::Stored && self.stored_from.is_some() && bft_is_suspended() {
+                break 'admit Err(Refusal::not_yet("restoring an earlier stored BFT decision".to_string()));
+            }
+            // Only fully checked external decisions can repair the public history.
+            // Deterministic bootstrap genesis can also be reconstructed locally.
+            let db = &block_writer.finalized_state.db;
+            if source != Source::Stored && bft_is_suspended() && db.bft_history_from(block.height) {
+                let certified = matches!(source, Source::Fetched | Source::Imported { require_certificate: true });
+                let bootstrap = source == Source::Tenderlink && height == BftHeight64(0) && !self.rules.fetches_genesis();
+                if height != next_height() || !(certified || bootstrap) || !db.bft_repair_matches(block.height, block_hash) {
+                    break 'admit Err(Refusal::refused(format!("cannot establish the original BFT decision at height {height}")));
+                }
+            }
+            if let Some((pending_height, pending_hash)) = block_writer.finalized_state.db.bft_pending() {
+                if height >= BftHeight64::from(pending_height)
+                    && (block.height != pending_height || block_hash != pending_hash)
+                {
+                    break 'admit Err(Refusal::not_yet(format!(
+                        "recovering certified BFT decision {pending_hash} at height {} before another decision",
+                        pending_height.0,
+                    )));
+                }
+            }
             if does(CHECK_NAMES_BLOCK) && fat_pointer.points_at_block_hash() != block_hash {
                 break 'admit Err(fault(format!(
                     "Fat Pointer hash does not match block hash. fp: {} block: {}",
@@ -3224,7 +3619,7 @@ impl BftRunner {
             }
             // A decision at the next height is final already and waits only for its snapshot;
             // storing another one there would fork the chain under it.
-            if does(CHECK_PARKED) && self.parked_decision.is_some() {
+            if does(CHECK_PARKED) && source != Source::Stored && self.parked_decision.is_some() {
                 break 'admit Err(Refusal::not_yet("a decided TFC is waiting for its snapshot".to_string()));
             }
             // Judged by our bootstrap config, so not the sender's fault.
@@ -3246,17 +3641,28 @@ impl BftRunner {
                 }
                 break 'admit Err(Refusal::not_yet(format!("BFT height {height} has no stake in its roster")));
             }
-            // A decision that waits for its snapshot keeps its height in the sync loop's fetch
-            // window, and the loop asks nobody else for a height it holds. So before one may wait it
-            // must be a valid certificate for this height, which needs only what this node holds;
-            // otherwise any peer could hold a height with a block on a made-up snapshot. Checked once
-            // per decision, not on every PoW commit while it waits; `CHECK_QUORUM` checks it again
-            // before it is stored.
-            if does(CHECK_CERTIFICATE_EARLY) && self.screened_certificate.as_ref() != Some(&(height, fat_pointer.clone())) {
-                if !certificate_is_valid(fat_pointer, height, &voting) {
+            if does(CHECK_LINKS_TO_TIP) && !links_to_tip(&BFT_CHAIN.read().unwrap(), block) {
+                break 'admit Err(Refusal::refused(format!("the stored decision at BFT height {height} does not link to the decided tip")));
+            }
+            if does(CHECK_HEADERS) && block.headers.is_empty() {
+                break 'admit Err(Refusal::refused(format!("BFT height {height} is stored without headers")));
+            }
+            // Screen before occupying a fetch slot or marking a snapshot as
+            // decided. A corrupt row must go to repair even if its snapshot
+            // is missing. Recheck peer certificates before storing them.
+            let quorum = does(CHECK_QUORUM);
+            if does(CHECK_CERTIFICATE_EARLY) && !self.screened_certificate.as_ref()
+                .is_some_and(|(h, q, p)| *h == height && *q == quorum && p == fat_pointer)
+            {
+                let valid = if quorum {
+                    certificate_is_valid(fat_pointer, height, &voting)
+                } else {
+                    voting.signatures_are_valid(fat_pointer)
+                };
+                if !valid {
                     break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
-                self.screened_certificate = Some((height, fat_pointer.clone()));
+                self.screened_certificate = Some((height, quorum, fat_pointer.clone()));
             }
             // Nothing about it settles before its snapshot is committed. Checking that first keeps a
             // decision waiting in the fetch window from being verified again on every PoW commit.
@@ -3265,17 +3671,11 @@ impl BftRunner {
                 if snapshot_height(block_writer, snapshot).is_none() {
                     if does(MARK_MISSING_SNAPSHOT) {
                         // On the decided chain: fetched whatever height a peer alleges, and never expired.
-                        DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot);
+                        mark_decided_missing(snapshot);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(snapshot));
                     }
                     break 'admit Err(Refusal::not_yet(format!("the snapshot of BFT height {height} is not held yet")));
                 }
-            }
-            if does(CHECK_LINKS_TO_TIP) && !links_to_tip(&BFT_CHAIN.read().unwrap(), block) {
-                break 'admit Err(Refusal::refused(format!("the stored decision at BFT height {height} does not link to the decided tip")));
-            }
-            // `store_decision` stores no block without headers.
-            if does(CHECK_HEADERS) && block.headers.is_empty() {
-                break 'admit Err(Refusal::refused(format!("BFT height {height} is stored without headers")));
             }
             if does(CHECK_FITS_ROSTER) && !fat_pointer.certificate.fits_active_roster(&self.rules.params) {
                 break 'admit Err(Refusal::refused(format!(
@@ -3299,14 +3699,15 @@ impl BftRunner {
                             // The proposal holds a decision's worth of precommits, so the block it
                             // needs is on the decided chain: fetched whatever height a peer alleges,
                             // and BFT is dropped if it turns out to conflict with a committed block.
-                            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
+                            mark_decided_missing(Hash(hash.0));
+                            block_writer.trace_finality(network_trace::finality::Event::Need(Hash(hash.0)));
                         }
                         return Ok(self.park_decision(ParkedDecision {
                             source,
                             block: block.clone(),
                             fat_pointer: fat_pointer.clone(),
                             reply,
-                        }, &format!("{reason:?}")));
+                        }, &format!("{reason:?}"), &block_writer.finalized_state.db));
                     }
                     // A fetched decision waits in the fetch window; an import is answered at once.
                     TMStatus::Fail if reason.may_pass_later() => {
@@ -3333,11 +3734,11 @@ impl BftRunner {
             // height's namespace folded in, so they are verified with the same namespace. Without the
             // quorum check, a node would hand miners, as the tip's certificate, a pointer its own
             // admission refuses.
-            if does(CHECK_QUORUM) {
+            if source != Source::Stored && quorum {
                 if !certificate_is_valid(fat_pointer, height, &voting) {
                     break 'admit Err(Refusal::refused(format!("the fat pointer is not a valid certificate for BFT height {height}")));
                 }
-            } else if does(CHECK_SIGNATURES) && !voting.signatures_are_valid(fat_pointer) {
+            } else if source != Source::Stored && does(CHECK_SIGNATURES) && !voting.signatures_are_valid(fat_pointer) {
                 if does(FAULTS_ARE_BUGS) {
                     // Preserve the certificate and local context without accepting the decision.
                     // Tenderlink waits for a valid decided tip, as on a block-rule refusal.
@@ -3365,12 +3766,13 @@ impl BftRunner {
                     if snapshot_height(block_writer, snapshot_hash).is_none()
                         && (does(MARK_MISSING_SNAPSHOT) || does(PARK_UNSETTLED))
                     {
-                        DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(snapshot_hash);
+                        mark_decided_missing(snapshot_hash);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(snapshot_hash));
                     }
                     if does(PARK_UNSETTLED) {
                         return Ok(self.park_decision(ParkedDecision {
                             source, block: block.clone(), fat_pointer: fat_pointer.clone(), reply,
-                        }, &refusal.why));
+                        }, &refusal.why, &block_writer.finalized_state.db));
                     }
                     break 'admit Err(refusal);
                 }
@@ -3378,15 +3780,21 @@ impl BftRunner {
             // The stake at the genesis decision's snapshot is the next height's roster, so it must
             // have some, or BFT could never decide again (the bootstrap refuses to start tenderlink
             // on such a roster).
-            if does(CHECK_GENESIS_ROSTER) && height == BftHeight64(0) && snapshot.stakes.is_empty() {
+            if does(CHECK_GENESIS_ROSTER) && height == BftHeight64(0) && !has_stake(&snapshot.stakes) {
                 break 'admit Err(Refusal::refused(format!(
                     "the BFT genesis finalizes {}, where nothing is bonded, so BFT would have no roster",
                     snapshot.final_snapshot.1,
                 )));
             }
-            Ok((block_hash, voting, snapshot))
+            // Stored decisions bypass live block validation. Verify their exact
+            // predecessor histories too, before writing, publishing or resuming.
+            let history = match BFT_CHAIN.read().unwrap().checked_history(&self.rules.network, block) {
+                Ok(history) => history,
+                Err(reason) => break 'admit Err(Refusal::refused(format!("BFT height {height}: {reason}"))),
+            };
+            Ok((block_hash, voting, snapshot, history))
         };
-        let (block_hash, voted, snapshot) = match admitted {
+        let (block_hash, voted, snapshot, history) = match admitted {
             Ok(admitted) => admitted,
             Err(refusal) => {
                 if let Some(reply) = reply {
@@ -3399,8 +3807,10 @@ impl BftRunner {
         // The row first, outside the chain lock, so readers never wait on a disk write. A stored
         // row is the one it was read from. A crash after the row lands, while the snapshot is still
         // only in the non-finalized state, leaves a row whose snapshot the next run may not hold;
-        // `restore` resumes BFT below that row and decides it again.
-        if source != Source::Stored {
+        // `restore` holds output until that row and its successors are replayed.
+        if source != Source::Stored
+            || block_writer.finalized_state.db.bft_pending() == Some((block.height, block_hash))
+        {
             use std::sync::atomic::Ordering::SeqCst;
             let written = if FAILING_DECISION_WRITES.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
                 Err("a test made this write fail".to_string())
@@ -3429,9 +3839,10 @@ impl BftRunner {
 
         let tip = {
             let mut chain = BFT_CHAIN.write().unwrap();
+            chain.certificate_history = history;
             apply_decision(
                 &mut chain, &self.rules.network, self.rules.slashforks.rules(), block.clone(), block_hash, fat_pointer.clone(),
-                Arc::clone(&voted), snapshot.stakes, Some(snapshot.final_snapshot),
+                Arc::clone(&voted), Some(snapshot.stakes), Some(snapshot.final_snapshot.0),
             )
         };
         // The keys the next height co-signs, checks and refuses by, before tenderlink can take the
@@ -3443,11 +3854,33 @@ impl BftRunner {
         }
         let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
         publish_tip(&tip);
+        // A repair may have filled a hole below many durable decisions.
+        // Resume replay before authorizing any new output.
+        if source != Source::Stored && bft_is_suspended()
+            && BftHeight::try_from(next_height()).is_ok_and(|h| block_writer.finalized_state.db.bft_history_from(h))
+        {
+            self.stored_from = Some(next_height());
+        }
+        resume_if_reconstructed(block_writer);
+        if let Some(trace) = &mut self.snapshot_trace {
+            let event = if source == Source::Stored { SnapshotEvent::Restored } else { SnapshotEvent::Applied };
+            trace_snapshot(trace, &BFT_CHAIN.read().unwrap(), event);
+        }
+        if source == Source::Stored {
+            // The writer starts tracing at Boot, after initial replay. A
+            // later replay can change the tip without a new BFT decision.
+            block_writer.trace_finality(network_trace::finality::Event::Replay(Hash(block_hash.0)));
+        } else {
+            block_writer.trace_finality(network_trace::finality::Event::Decision);
+        }
+        if let Some(before) = before {
+            block_writer.trace_decision(before, &tip);
+        }
         if source == Source::Stored {
             tracing::debug!(name: "bft.certificate_restored", height = block.height.0);
             return Ok(Stored::Decided);
         }
-        let finalized_hash = tip.final_snapshot.map(|(_, hash)| tracing::field::display(hash));
+        let finalized_hash = tracing::field::display(tip.final_snapshot.hash);
         if source == Source::Tenderlink {
             tracing::info!(name: "bft.certificate_committed", height = block.height.0, finalized_hash);
             log_pq_stats(block.height.0, &fat_pointer, &voted, self.hot_keys.as_ref());
@@ -3464,8 +3897,7 @@ impl BftRunner {
     /// holds anything, at startup only. An empty store means no genesis is stored: BFT genesis is
     /// built once the PoW chain is at or above the activation height (see `tick`), which may
     /// already be the case. Each stored decision goes through `store_decision` as
-    /// `Source::Stored`; the first whose snapshot this state does not hold stops it, and BFT
-    /// resumes there.
+    /// `Source::Stored`. Hold output until every stored snapshot and roster is available.
     ///
     /// Rosters are recomputed from the bonds at each height's snapshot, never read back as
     /// stored bytes: a roster that disagreed with the stored votes would re-index every one of
@@ -3479,11 +3911,9 @@ impl BftRunner {
 
         // A tip past the activation height does not mean genesis was stored. Genesis is decided
         // at the start of a tick and the same tick's commit loop can carry the tip past
-        // activation, so a node stopped before the next tick has neither; so does one that lacks
-        // row 0, which hides every later row. Genesis is a
-        // pure function of the headers above h1 (`build_bootstrap_genesis`), so the first tick's
-        // `bootstrap` derives the same block this node would have stored, and rows above it are
-        // rewritten as catch-up decides them again.
+        // activation. On bootstrap networks the first tick can derive genesis
+        // from the headers above h1. A gap below later rows instead suspends
+        // participation until a matching repair can replay the stored suffix.
         if stored(BftHeight(0)).is_none() {
             if let (Some(activation_height), Some((tip, _))) =
                 (self.rules.params.bootstrap.activation_height(), read_state.best_tip())
@@ -3509,8 +3939,17 @@ impl BftRunner {
                 ),
                 block_writer.finalized_state.db.path(),
             );
-            self.load_dropped_chain(block_writer);
+            self.load_dropped_chain(block_writer, (dropped_height, dropped_hash));
             return;
+        }
+        if let Some(StoredDecision { block, fat_pointer }) = db.bft_pending_decision() {
+            PARTICIPATION.suspend();
+            tracing::warn!(
+                "crosslink: pausing BFT output and local finality while recovering certified TFC {} at height {}",
+                block.blake3_hash(), block.height.0,
+            );
+            publish_parked_decision_height(Some(BftHeight64::from(block.height)));
+            self.parked_decision = Some(ParkedDecision { source: Source::Tenderlink, block, fat_pointer, reply: None });
         }
 
         // Every stored decision comes in through `store_decision`, oldest first, as any other
@@ -3523,7 +3962,7 @@ impl BftRunner {
             // A decision's row is written before its snapshot is durable: the snapshot can still
             // be only in the non-finalized state, which a crash, a lost backup or a disabled one
             // does not bring back. The decision is still final; it is taken in once PoW sync has
-            // the snapshot again, or decided from peers.
+            // the snapshot again.
             let snapshot = BftHeight::try_from(decided_n).ok()
                 .and_then(|height| block_writer.finalized_state.db.bft_decision(height))
                 .map(|decision| Hash(decision.block.snapshot_block_hash().0));
@@ -3534,18 +3973,27 @@ impl BftRunner {
                 );
             }
         }
+        if block_writer.crosslink_at_commit_boundary() {
+            PARTICIPATION.suspend();
+            tracing::warn!("crosslink: recovering a fork at the reorganization boundary, holding BFT until the next PoW selection");
+        }
+        if bft_is_suspended() {
+            self.spawn_deferred = true;
+            publish_tenderlink_held(true);
+            return;
+        }
         let Some(tip) = BFT_CHAIN.read().unwrap().tip.clone() else { return };
         tracing::info!(
             "crosslink restore: resuming BFT at height {}, finalizing bc height {}",
-            decided_n, tip.final_snapshot.map_or(0, |(height, _)| height.0),
+            decided_n, tip.final_snapshot.height.expect("live decisions have a snapshot height").0,
         );
         self.start_from_tip(block_writer);
     }
 
     /// Loads a chain whose BFT was dropped before this node last stopped: nothing is decided from
     /// it, but bc-blocks cite it, so it is loaded whole, checking only that each decision links to
-    /// the one before. A snapshot this state no longer holds keeps the last one known.
-    fn load_dropped_chain(&mut self, block_writer: &WriteBlockWorkerTask) {
+    /// the one before. Each TFC still names its own snapshot.
+    fn load_dropped_chain(&mut self, block_writer: &WriteBlockWorkerTask, dropped: (Height, Hash)) {
         assert!(bft_is_dropped(), "historical fallback requires BFT to be permanently stopped");
         let slashforks = Arc::clone(&self.rules.slashforks);
         let slashforks = slashforks.rules();
@@ -3560,16 +4008,29 @@ impl BftRunner {
             // Historical-reference fallback ONLY: PoW blocks still cite this dropped chain.
             // BFT is stopped before replay; these carried rosters cannot authorize new decisions
             // or restart signing. Live/bootstrap/ordinary stored decisions must resolve both facts.
-            let (final_snapshot, stakes) = match snapshot_roster(block_writer, snapshot) {
-                Ok(held) => (Some(held.final_snapshot), held.stakes),
-                Err(_) => (snapshot_height(block_writer, snapshot).map(|height| (height, snapshot)), Vec::new()),
+            let (height, stakes) = match snapshot_roster(block_writer, snapshot) {
+                Ok(held) => (Some(held.final_snapshot.0), Some(held.stakes)),
+                Err(_) => (dropped_snapshot_height(block_writer, snapshot, dropped), None),
             };
             // Voted on by the roster the chain holds for its height, as when it was decided.
             let voted = next_voting(&chain, &self.rules.network, slashforks);
             let block_hash = block.blake3_hash();
-            let tip = apply_decision(&mut chain, &self.rules.network, slashforks, block, block_hash, fat_pointer, voted, stakes, final_snapshot);
+            // This path cannot sign. A missing snapshot must not fabricate
+            // a verified v3 frontier from the carried-forward fallback roster.
+            match chain.checked_history(&self.rules.network, &block) {
+                Ok(history) => chain.certificate_history = history,
+                Err(reason) => {
+                    tracing::warn!(reason, height = block.height.0,
+                        "cannot establish the dropped chain's certificate history, retaining verified prefix");
+                    break;
+                }
+            }
+            let tip = apply_decision(&mut chain, &self.rules.network, slashforks, block, block_hash, fat_pointer, voted, stakes, height);
             let () = ASSUME_TIP_PUBLISHED_AFTER_ROW;
             publish_tip(&tip);
+            if let Some(trace) = &mut self.snapshot_trace {
+                trace_snapshot(trace, &chain, SnapshotEvent::Dropped);
+            }
         }
     }
 
@@ -3667,6 +4128,11 @@ impl BftRunner {
     /// change. Dropping the launch on that path is what stops the caller retrying: genesis is
     /// already decided and stored, and `store_decision` refuses to store it twice.
     fn spawn_tenderlink(&mut self, roster: Vec<SortedRosterMember>, ingest: Vec<RoundData>, vote_namespace: VoteNamespace, _strict_quorum: bool) {
+        if bft_is_suspended() {
+            self.spawn_deferred = true;
+            publish_tenderlink_held(true);
+            return;
+        }
         if roster.is_empty() {
             tracing::error!(
                 "BFT height {} has an empty roster: no stake was bonded by the bootstrap roster height ({:?}). BFT will not run on this chain.",
@@ -3718,6 +4184,7 @@ impl BftRunner {
             initial_height.0, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
             network.transport, network.seeds,
         );
+        config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
         config.metrics = Some(Arc::clone(&D28_METRICS));
@@ -3805,7 +4272,10 @@ impl BftRunner {
             access: tenderlink::d28::runtime::AccessD28(Arc::new(publish_d28_status)),
             read_tip: tenderlink::ClosureToReadDecidedTip(Arc::new(host_tip)),
         };
+        // The backend can still be writing when the sync thread exits or aborts the task.
+        let image_lock = self.image_lock.clone().expect("a launch owns the signing image");
         let task = self.rt.spawn(async move {
+            let _image_lock = image_lock;
             if let Err(error) = tenderlink::d28::runtime::run(launch.hot_keys, backend, config, host).await {
                 publish_tenderlink_held(true);
                 tracing::error!(
@@ -3815,6 +4285,26 @@ impl BftRunner {
             }
         });
         *TENDERLINK_TASK.lock().unwrap() = Some(task.abort_handle());
+        self.task = Some(task);
+    }
+
+    fn cancel_task(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let task = self.task.take()?;
+        PARTICIPATION.shutdown();
+        TENDERLINK_TASK.lock().unwrap().take();
+        task.abort();
+        Some(task)
+    }
+
+    /// Finish any synchronous work before the writer releases the signing image.
+    pub(super) async fn shutdown(&mut self) {
+        if let Some(task) = self.cancel_task() {
+            if let Err(error) = task.await {
+                if !error.is_cancelled() {
+                    tracing::error!("Tenderlink task failed during shutdown: {error}");
+                }
+            }
+        }
     }
 }
 
@@ -3822,6 +4312,11 @@ impl BftRunner {
 /// No historical round bank or new chain-facing structure is introduced.
 fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
     use tenderlink::d28::{Status, Step};
+    if let Some(config) = snapshot.engine_config {
+        network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
+            traced_sequence(config.members().iter().map(|m| (PubKeyID(m.identity), m.weight)), false)
+        });
+    }
     let now_utc = chrono::Utc::now().timestamp();
     let active = &snapshot.roster[..snapshot.roster.len().min(snapshot.active_roster_max_n)];
     let finalizer_statuses = active.iter().enumerate().map(|(index, member)| {
@@ -3844,9 +4339,7 @@ fn publish_d28_status(snapshot: &tenderlink::d28::runtime::Snapshot<'_>, address
         // This is retained, fully verified decision evidence, not an untrusted
         // status or an incomplete certificate. Reuse the existing missing-block path.
         if let (Status::Invalid, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
-            if !bft_is_dropped() && MISSING_POW_BLOCKS.lock().unwrap().contains_key(&Hash(hash.0)) {
-                DECIDED_MISSING_POW_BLOCKS.lock().unwrap().insert(Hash(hash.0));
-            }
+            promote_requested_block(Hash(hash.0));
         }
         let stored = {
             let chain = BFT_CHAIN.read().unwrap();
@@ -3965,6 +4458,8 @@ mod tests {
         zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &[seed; 32], 0)
             .expect("hybrid keys derive from any seed")
     }
+
+    mod replay;
 
     fn test_bft_launch() -> BftLaunch {
         // Each launch has a directory of its own, kept to the end of the test process, since a
@@ -4092,16 +4587,17 @@ mod tests {
         ).expect("an ephemeral database opens")
     }
 
-    /// The hot key of each identity in `stakes`, at version 0, as a snapshot names it: the test
-    /// signing key's for its identity (`identity_of_key`), which signs these tests' votes, and for
-    /// any other identity a hybrid key derived from the identity's own bytes, which no test signs
-    /// with.
+    /// The hot key of each identity in `stakes`, at version 0, as a snapshot names it: a test hot
+    /// key's (`test_hot_key`, the signing key's among them) for its identity (`identity_of_key`),
+    /// which signs these tests' votes, and for any other identity a hybrid key derived from the
+    /// identity's own bytes, which no test signs with.
     fn published_hot_keys(stakes: &[(PubKeyID, u64)]) -> Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)> {
-        let signer = test_signing_key();
+        static SIGNERS: std::sync::OnceLock<Vec<zcash_primitives::bft::scheme::SecretKey>> = std::sync::OnceLock::new();
+        let signers = SIGNERS.get_or_init(|| (1..=32).map(test_hot_key).collect());
         stakes
             .iter()
             .map(|&(identity, _)| {
-                let hot_key = if identity == identity_of_key(&signer) {
+                let hot_key = if let Some(signer) = signers.iter().find(|signer| identity_of_key(signer) == identity) {
                     signer.public_key()
                 } else {
                     zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &identity.0, 0)
@@ -4119,6 +4615,89 @@ mod tests {
             .into_iter()
             .map(|(identity, published)| (identity, crate::service::finalized_state::disk_format::SnapshotHotKey::Kept(published)))
             .collect()
+    }
+
+    #[test]
+    fn pending_decision_warning_survives_reopen_until_decision_is_stored() {
+        let _init = zebra_test::init();
+        let temp = tempfile::tempdir().unwrap();
+        let config = crate::Config { cache_dir: temp.path().to_owned(), ..crate::Config::default() };
+        let mut block = test_block(2);
+        block.height = BftHeight(7);
+        let id = block.blake3_hash();
+        let open = || crate::service::finalized_state::FinalizedState::new(
+            &config,
+            &Network::Mainnet,
+            #[cfg(feature = "elasticsearch")]
+            false,
+        ).unwrap();
+        {
+            let db = open().db;
+            assert_eq!(db.crosslink_bft_dropped(), None);
+            let pointer = FatPointerToTFC::from_parts(id, BftHeight64(7), 0, Certificate::EMPTY);
+            db.write_bft_pending(&block, &pointer).unwrap();
+            assert_eq!(db.bft_pending(), Some((BftHeight(7), id)));
+        }
+        {
+            let db = open().db;
+            assert_eq!(db.bft_pending(), Some((BftHeight(7), id)));
+            assert_eq!(db.crosslink_bft_dropped(), None);
+            let parked = db.bft_pending_decision().unwrap();
+            assert_eq!(parked.block, block);
+            assert_eq!(parked.fat_pointer.points_at_block_hash(), id);
+            let mut other = test_block(3);
+            other.height = BftHeight(7);
+            let other_pointer = FatPointerToTFC::from_parts(other.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
+            db.write_bft_decision(BftHeight(7), &other, &other_pointer).unwrap();
+            assert_eq!(db.bft_pending(), Some((BftHeight(7), id)), "another TFC cannot clear the warning");
+            let pointer = FatPointerToTFC::from_parts(block.blake3_hash(), BftHeight64(7), 0, Certificate::EMPTY);
+            db.write_bft_decision(BftHeight(7), &block, &pointer).unwrap();
+            assert_eq!(db.bft_pending(), None);
+        }
+        let db = open().db;
+        assert_eq!(db.bft_pending(), None);
+        assert!(db.bft_decision(BftHeight(7)).is_some());
+    }
+
+    #[test]
+    fn host_pending_recovery_pauses_until_the_exact_decision_is_stored() {
+        isolated_host_test("host_pending_recovery_pauses_until_the_exact_decision_is_stored", || {
+            let _init = zebra_test::init();
+            let mut fixture = HostFixture::new(2);
+            fixture.aggregate(0, Some(host_stakes(10)));
+            let decision = fixture.decision(0, 0);
+            let id = decision.0.blake3_hash();
+            fixture.writer.finalized_state.db.write_bft_pending(&decision.0, &decision.1).unwrap();
+            fixture.runner = BftRunner::new(None, &crate::Config::default(), &fixture.read,
+                &mut fixture.writer, fixture.runtime.handle().clone());
+            assert!(bft_is_suspended());
+            assert!(!bft_is_dropped());
+            let mut other = decision.clone();
+            other.0.do_not_include_until_bc_height = BlockHeight64(1);
+            assert!(matches!(fixture.store(Source::Tenderlink, &other), Err(Refusal { kind: RefusalKind::NotYet, .. })));
+            assert!(bft_is_suspended());
+            assert_eq!(fixture.writer.finalized_state.db.bft_pending(), Some((BftHeight(0), id)));
+            // Restart with a configured engine. It must reconstruct the pending
+            // input before it starts the engine, even on a supplied network.
+            fixture.runner = BftRunner::new(Some(test_bft_launch()), &crate::Config::default(),
+                &fixture.read, &mut fixture.writer, fixture.runtime.handle().clone());
+            assert!(fixture.runner.parked_decision.is_some());
+            assert!(!has_tenderlink_task());
+            // After a transient failure there is no running engine to re-offer this
+            // decision. Retain it for the next tick without advancing either tip.
+            fail_decision_writes(1);
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert!(bft_is_suspended());
+            assert_eq!(decided_len(), 0);
+            assert_eq!(fixture.writer.finalized_state.db.bft_pending(), Some((BftHeight(0), id)));
+            assert!(fixture.runner.parked_decision.is_some());
+            fixture.runner.tick(&fixture.read, &mut fixture.writer);
+            assert_eq!(decided_len(), 1);
+            assert!(fixture.runner.parked_decision.is_none());
+            assert!(!bft_is_suspended());
+            assert_eq!(fixture.writer.finalized_state.db.bft_pending(), None);
+            assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_some());
+        });
     }
 
     /// Isolated lookup rows only: no network, votes, or full decision history is exercised.
@@ -4151,7 +4730,17 @@ mod tests {
         let pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64::from(block.height), 0, Certificate::EMPTY);
         let voted = next_voting(chain, &Network::Mainnet, &[]);
         Ok(apply_decision(chain, &Network::Mainnet, &[], block, block_hash, pointer, voted,
-            snapshot.stakes, Some(snapshot.final_snapshot)))
+            Some(snapshot.stakes), Some(snapshot.final_snapshot.0)))
+    }
+
+    #[test]
+    fn dropped_snapshot_height_requires_an_exact_hash() {
+        let _init_guard = zebra_test::init();
+        let writer = snapshot_test_writer(Some(Height(10)), None);
+        let dropped = (Height(13), hash(2));
+        assert_eq!(dropped_snapshot_height(&writer, hash(1), dropped), Some(Height(10)));
+        assert_eq!(dropped_snapshot_height(&writer, hash(2), dropped), Some(Height(13)));
+        assert_eq!(dropped_snapshot_height(&writer, hash(3), dropped), None);
     }
 
     /// The salt state file these tests' cold keys sign with.
@@ -4284,7 +4873,7 @@ mod tests {
         chain.roster = vec![RosterMember { pub_key: PubKeyID([9; 32]), voting_power: 10, hot_key: published_hot_keys(&[(PubKeyID([9; 32]), 10)]).pop().map(|(_, key)| key), ..Default::default() }];
         let tip = apply_snapshot_fixture(&mut chain, &writer).unwrap_or_else(|refusal| panic!("{}", refusal.why));
         assert_eq!(chain.blocks.len(), 1);
-        assert_eq!(tip.final_snapshot, Some((Height(10), hash(1))));
+        assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: hash(1), height: Some(Height(10)) });
         assert_eq!((chain.roster[0].pub_key, chain.roster[0].voting_power), (PubKeyID([9; 32]), 10));
         assert_eq!(tip.next_roster.len(), 1);
         assert_eq!((tip.next_roster[0].pub_key.0, tip.next_roster[0].stake), ([9; 32], 10));
@@ -4355,7 +4944,7 @@ mod tests {
 
         fn block(&self, height: u32, snapshot: u32) -> TFC {
             let sigma = u32::try_from(self.runner.rules.params.bc_confirmation_depth_sigma).unwrap();
-            TFC::new(&self.runner.rules.params, TFC_VERSION_LATEST, BftHeight(height),
+            TFC::new(&self.runner.rules.params, TFC_VERSION_SLASHFORKS, BftHeight(height),
                 BFT_CHAIN.read().unwrap().fat_pointer_to_tip(),
                 (snapshot + 1..=snapshot + sigma).map(|h| bc_hdr_to_lrz(&host_pow_block(h).header)).collect(),
                 Vec::new(), BlockHeight64(0)).unwrap()
@@ -4392,7 +4981,7 @@ mod tests {
             *BFT_CHAIN.write().unwrap() = BftChain::new();
             DECIDED_TIP.send_replace(None);
             publish_parked_decision_height(None);
-            DECIDED_MISSING_POW_BLOCKS.lock().unwrap().clear();
+            MISSING.lock().unwrap().decided.clear();
         }
     }
 
@@ -4483,6 +5072,11 @@ mod tests {
                 if source == Source::Stored {
                     assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 0);
                     assert_eq!(fixture.runner.stored_from, Some(BftHeight64(1)));
+                    assert!(bft_is_suspended());
+                    assert_eq!(unresolved_decision(&fixture.writer.finalized_state.db), Some(decision.0.blake3_hash()));
+                    let other = fixture.decision(1, 0);
+                    assert!(matches!(fixture.store(Source::Fetched, &other),
+                        Err(Refusal { kind: RefusalKind::NotYet, .. })));
                 } else {
                     match fixture.store(source, &decision) {
                         Ok(Stored::Parked) => assert_eq!(source, Source::Tenderlink),
@@ -4494,7 +5088,13 @@ mod tests {
                         _ => panic!("{source:?} did not wait for its aggregate"),
                     }
                 }
-                assert_eq!(fixture.writer.finalized_state.db.test_sequence_number(), before_rows);
+                if source == Source::Tenderlink {
+                    assert_eq!(fixture.writer.finalized_state.db.bft_pending(),
+                        Some((BftHeight(1), decision.0.blake3_hash())));
+                    assert!(fixture.writer.finalized_state.db.test_sequence_number() > before_rows);
+                } else {
+                    assert_eq!(fixture.writer.finalized_state.db.test_sequence_number(), before_rows);
+                }
                 {
                     let chain = BFT_CHAIN.read().unwrap();
                     assert_eq!(chain.blocks.len(), 1);
@@ -4506,7 +5106,7 @@ mod tests {
                 }
                 assert!(Arc::ptr_eq(DECIDED_TIP.borrow().as_ref().unwrap(), &previous));
                 assert_eq!(fixture.runner.parked_decision.is_some(), source == Source::Tenderlink);
-                assert!(!DECIDED_MISSING_POW_BLOCKS.lock().unwrap().contains(&host_pow_block(1).hash()),
+                assert!(!MISSING.lock().unwrap().decided.contains(&host_pow_block(1).hash()),
                     "a held block with missing aggregate is not repaired by fetching that block");
 
                 fixture.aggregate(1, Some(host_stakes(23)));
@@ -4517,6 +5117,7 @@ mod tests {
                 } else if source == Source::Stored {
                     assert_eq!(fixture.runner.feed_stored(&fixture.read, &mut fixture.writer), 1);
                     assert_eq!(fixture.runner.stored_from, None);
+                    assert!(!bft_is_suspended());
                 } else {
                     assert!(matches!(fixture.store(source, &decision), Ok(Stored::Decided)));
                 }
@@ -4524,6 +5125,7 @@ mod tests {
                 assert_eq!(BFT_CHAIN.read().unwrap().tip.as_ref().unwrap().next_roster[0].stake, 23);
                 assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, BftHeight64(1));
                 assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(1)).is_some());
+                assert_eq!(fixture.writer.finalized_state.db.bft_pending(), None);
                 if source == Source::Tenderlink {
                     fixture.runner.tick(&fixture.read, &mut fixture.writer);
                 } else if source == Source::Stored {
@@ -4566,7 +5168,7 @@ mod tests {
                 let chain = BFT_CHAIN.read().unwrap();
                 assert_eq!(chain.blocks.len(), 2);
                 let tip = chain.tip.as_ref().unwrap();
-                assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
+                assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: host_pow_block(1).hash(), height: Some(Height(1)) });
                 assert_eq!(chain.roster[0].voting_power, 10);
                 assert_eq!(tip.next_roster[0].stake, 10);
                 assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().block_hash, decision.0.blake3_hash());
@@ -4580,6 +5182,77 @@ mod tests {
             roster_height: 1,
             activation_height: crate::constants::MAX_BLOCK_REORG_HEIGHT + 2,
         }
+    }
+
+    #[test]
+    fn host_integration_restores_missing_fin_past_activation() {
+        isolated_host_test("host_integration_restores_missing_fin_past_activation", || {
+            let _init = zebra_test::init();
+            let bootstrap = host_bootstrap();
+            // The fixture opens a checkpointed database with no fin row or BFT decisions.
+            let fixture = HostFixture::with_bootstrap(bootstrap.activation_height().unwrap() + 1, bootstrap);
+            let db = &fixture.writer.finalized_state.db;
+            let roster = (Height(1), host_pow_block(1).hash());
+            assert_eq!(db.crosslink_fin(), Some(roster));
+            assert_eq!(crate::new_network::fin::fin(), Some(roster));
+
+            // A newer persisted marker takes precedence over the activation floor.
+            let later = (Height(2), host_pow_block(2).hash());
+            db.write_crosslink_fin(later.0, later.1).unwrap();
+            fixture.writer.restore_crosslink_fin();
+            assert_eq!(db.crosslink_fin(), Some(later));
+            assert_eq!(crate::new_network::fin::fin(), Some(later));
+        });
+    }
+
+    #[test]
+    fn signing_image_stays_locked_until_cancelled_task_exits() {
+        isolated_host_test("signing_image_stays_locked_until_cancelled_task_exits", || {
+            let _init = zebra_test::init();
+            let mut f = HostFixture::with_bootstrap(host_bootstrap().activation_height().unwrap(), host_bootstrap());
+            f.aggregate(1, Some(host_stakes(10)));
+            let (genesis, pointer) = f.runner.rules.build_bootstrap_genesis(&f.read).unwrap();
+            f.writer.finalized_state.db.write_bft_decision(BftHeight(0), &genesis, &pointer).unwrap();
+            let mut launch = test_bft_launch();
+            let path = launch.image_path.clone();
+            let keypair = tenderlink::stp::new_keypair_from_connect_magic1(super::super::CRYPTO_MAGIC).unwrap();
+            let transport = tenderlink::transport::SharedTransport::new(
+                vec![keypair.clone()], 0, None, (1_000_000, 512 * 1024, 8 << 20),
+            );
+            launch.network = Some(BftNetwork { transport, keypair, port: 0, seeds: vec![] });
+            let mut runner = BftRunner::new(Some(launch), &crate::Config::ephemeral(),
+                &f.read, &mut f.writer, f.runtime.handle().clone());
+            runner.catching_up = false;
+            runner.tick(&f.read, &mut f.writer);
+
+            // The single-thread runtime cannot poll the task until we enter it.
+            let task = runner.task.as_ref().unwrap().abort_handle();
+            drop(runner);
+            assert!(!task.is_finished());
+            assert!(super::super::d28_image::lock(&path).is_err());
+            f.runtime.block_on(async { tokio::task::yield_now().await });
+            assert!(task.is_finished());
+            assert!(super::super::d28_image::lock(&path).is_ok());
+            assert!(!super::super::d28_image::exists(&path));
+            assert!(!bft_is_dropped());
+        });
+    }
+
+    #[test]
+    fn stopped_bft_rejects_late_missing_block_requests() {
+        isolated_host_test("stopped_bft_rejects_late_missing_block_requests", || {
+            let hash = Hash([1; 32]);
+            needs_pow_block(hash);
+            promote_requested_block(hash);
+            assert!(is_decided_missing_pow_block(hash));
+            stop_bft("test".into(), std::path::Path::new("fixture"));
+            assert!(matches!(needs_pow_block(hash).1, TMStatusReason::BftDropped));
+            promote_requested_block(hash);
+            mark_decided_missing(hash);
+            decided_missing_pow_block_needs_parent(hash, Hash([2; 32]));
+            let queues = MISSING.lock().unwrap();
+            assert!(queues.decided.is_empty() && queues.requested.is_empty());
+        });
     }
 
     #[test]
@@ -4681,7 +5354,9 @@ mod tests {
                 assert!(fixture.runner.parked_decision.is_some());
                 assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), Some(BftHeight64(0)));
                 assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_none());
-                assert_eq!(fixture.writer.finalized_state.db.test_sequence_number(), before_rows);
+                assert_eq!(fixture.writer.finalized_state.db.bft_pending(),
+                    Some((BftHeight(0), fixture.runner.pending_bootstrap.as_ref().unwrap().genesis.blake3_hash())));
+                assert!(fixture.writer.finalized_state.db.test_sequence_number() > before_rows);
             }
             fixture.aggregate(1, Some(host_stakes(37)));
             fixture.runner.tick(&fixture.read, &mut fixture.writer);
@@ -4690,7 +5365,7 @@ mod tests {
             assert_eq!(*PARKED_DECISION_HEIGHT.lock().unwrap(), None);
             let tip = DECIDED_TIP.borrow().clone().unwrap();
             assert_eq!(tip.next_roster[0].stake, 37);
-            assert_eq!(tip.final_snapshot, Some((Height(1), host_pow_block(1).hash())));
+            assert_eq!(tip.final_snapshot, BftFinalSnapshot { hash: host_pow_block(1).hash(), height: Some(Height(1)) });
             assert!(fixture.writer.finalized_state.db.bft_decision(BftHeight(0)).is_some());
             fixture.runner.tick(&fixture.read, &mut fixture.writer);
             assert_eq!(decided_len(), 1);
@@ -4729,7 +5404,13 @@ mod tests {
             assert_eq!(finalized.final_snapshot, held.final_snapshot);
             assert!(finalized.stakes.is_empty());
             assert_eq!(fixture.writer.finalized_state.db.height(snapshot), Some(Height(1)));
-            let decision = fixture.decision(2, 1);
+
+            // Strict Linearity requires the next decision to extend the first snapshot.
+            // Keep exercising the finalized database as the source of the new snapshot.
+            let child = host_pow_block(2);
+            fixture.writer.handle_commit(child.clone().into()).unwrap();
+            fixture.writer.handle_crosslink_finalize(child.hash()).unwrap();
+            let decision = fixture.decision(2, 2);
             assert!(matches!(fixture.store(Source::Fetched, &decision), Ok(Stored::Decided)));
             assert_eq!(DECIDED_TIP.borrow().as_ref().unwrap().height, BftHeight64(2));
         });
@@ -4851,7 +5532,7 @@ mod tests {
                 None, &stale, &mut fixture.writer), Ok(Stored::Decided)));
             assert_eq!(decided_len(), 2);
             let chain = BFT_CHAIN.read().unwrap();
-            assert_eq!(chain.tip.as_ref().unwrap().final_snapshot, Some((Height(1), snapshot)));
+            assert_eq!(chain.tip.as_ref().unwrap().final_snapshot, BftFinalSnapshot { hash: snapshot, height: Some(Height(1)) });
             assert_eq!(chain.tip.as_ref().unwrap().next_roster[0].stake, 10);
         });
     }
@@ -4866,15 +5547,43 @@ mod tests {
             bits: 5,
             nonce: [6; 32],
             solution: vec![7; 1344],
-            bft_info: zcash_primitives::bft::BftInfo::NULL,
         };
         TFC {
             version,
             height: BftHeight(9),
             previous_block_fat_ptr: FatPointerToTFC::null(),
+            fat_pointer_history_root: [0; 32],
             headers: vec![header; 3],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: if version >= 2 { BlockHeight64(11) } else { BlockHeight64(0) },
+        }
+    }
+
+    #[test]
+    fn roster_excludes_only_during_each_slash_fork_window() {
+        let network = Network::new_regtest(Default::default());
+        let member = |id| RosterMember { pub_key: PubKeyID([id; 32]), voting_power: 10, ..Default::default() };
+        let stakes = [member(1), member(2), member(3)];
+        let rule = |start, activation, ids: &[u8]| SlashForkConfig {
+            bft_certificate_height: BftHeight64(start),
+            pow_activation_height: BlockHeight64(activation),
+            terminated_finalizers: ids.iter().map(|id| PubKeyID([*id; 32])).collect(),
+        };
+        let rules = [rule(2, 10, &[1, 2]), rule(u64::MAX, 15, &[3]), rule(3, 20, &[2])];
+        for (height, snapshot, expected) in [
+            (1, 9, vec![3, 2, 1]),
+            (2, 9, vec![3]),
+            (3, 9, vec![3]),
+            (3, 10, vec![3, 1]),
+            (4, 19, vec![3, 1]),
+            (4, 20, vec![3, 2, 1]),
+        ] {
+            let (eligible, voting) = roster_for_bft_height(
+                &network, &rules, &stakes, BftHeight64(height), Some(Height(snapshot)),
+            );
+            let keys = |roster: &[SortedRosterMember]| roster.iter().map(|m| m.pub_key.0[0]).collect::<Vec<_>>();
+            assert_eq!(keys(&eligible), expected, "BFT {height}, snapshot {snapshot}");
+            assert_eq!(keys(&voting.roster), expected);
         }
     }
 
@@ -4883,7 +5592,7 @@ mod tests {
     /// (`Source::Stored`), so there is no separate derivation to drift; one once did (a finalizer
     /// jailed a certificate early at a slashfork boundary). The steps cover changed stakes, empty
     /// stakes (the ghost roster carries the last forward), a watermark crossing FeaturenetUpgrade2
-    /// (the strict quorum starts), and an unknown snapshot (the last final snapshot stands).
+    /// (the strict quorum starts), and a missing block (only the roster watermark carries forward).
     #[test]
     fn deciding_a_chain_follows_the_roster_rules() {
         let network = Network::new_regtest(zebra_chain::parameters::testnet::RegtestParameters::from(
@@ -4896,9 +5605,9 @@ mod tests {
             hot_key: Some(zcash_primitives::bft::hot_key::PublishedHotKey { key_version: 0, hot_key: test_hot_key(k).public_key() }),
             ..Default::default()
         };
-        let final_at = |height: u32| Some((Height(height), Hash([height as u8; 32])));
+        let final_at = |height: u32| Some(Height(height));
         let steps = vec![
-            (vec![member(1, 10), member(2, 20)], final_at(40)),
+            (vec![member(1, 10), member(2, 20), member(6, 0)], final_at(40)),
             (Vec::new(), final_at(45)),
             (vec![member(2, 20), member(3, 30), member(4, 5)], final_at(50)),
             (vec![member(3, 30)], None),
@@ -4906,28 +5615,32 @@ mod tests {
         ];
         let mut chain = BftChain::new();
         let mut previous = FatPointerToTFC::null();
-        for (height, (stakes, final_snapshot)) in steps.into_iter().enumerate() {
+        for (height, (stakes, snapshot_height)) in steps.into_iter().enumerate() {
             let mut block = test_block(2);
             block.height = BftHeight(height as u32);
             block.previous_block_fat_ptr = previous;
+            let hash = Hash([height as u8; 32]);
+            block.headers[0].prev_block = BlockHash(hash.0);
             let block_hash = block.blake3_hash();
             let fat_pointer = FatPointerToTFC::from_parts(block_hash, BftHeight64(height as u64), 0, Certificate::EMPTY);
             previous = fat_pointer.clone();
             let voted = next_voting(&chain, &network, slashforks);
-            apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, stakes, final_snapshot);
+            apply_decision(&mut chain, &network, slashforks, block, block_hash, fat_pointer, voted, Some(stakes), snapshot_height);
+            assert_eq!(chain.bft_final_snapshot(), Some(BftFinalSnapshot { hash, height: snapshot_height }));
         }
 
         assert_eq!(chain.voting_rosters.len(), 5);
         let tip = chain.tip.clone().expect("five decisions");
         let keys = |voting: &VotingRoster| voting.roster.iter().map(|m| m.pub_key.0[0]).collect::<Vec<_>>();
         assert!(keys(&chain.voting_rosters[0]).is_empty(), "genesis is decided by the nil roster");
+        assert_eq!(keys(&chain.voting_rosters[1]), vec![2, 1], "zero stake confers no voting membership");
         let mut ghost = keys(&chain.voting_rosters[2]);
         ghost.sort();
         assert_eq!(ghost, vec![1, 2], "empty stakes at height 1's snapshot carry height 0's forward");
         assert!(!chain.voting_rosters[2].strict_quorum, "watermark 45: before FeaturenetUpgrade2");
         assert!(chain.voting_rosters[3].strict_quorum, "watermark 50: FeaturenetUpgrade2");
         assert!(chain.voting_rosters[4].strict_quorum, "an unknown snapshot keeps watermark 50");
-        assert_eq!(tip.final_snapshot, final_at(55));
+        assert_eq!(tip.roster_watermark, final_at(55));
         assert!(*tip.next_voting == *next_voting(&chain, &network, slashforks), "the tip holds the next height's roster");
     }
 
@@ -5106,6 +5819,128 @@ mod tests {
         }
     }
 
+    /// `names_parents_tfc_with_other_bytes` over random pairs of pointers on random rosters (one
+    /// to twelve members, random keys and stakes, either quorum rule): certificates over a few
+    /// TFCs, heights and rounds, by random signer sets, and the null pointer. A child is mostly
+    /// derived from its parent: the same bytes, the same TFC signed again by another valid quorum
+    /// or at another round, or a bit changed anywhere. The predicate must hold exactly when the two
+    /// name one TFC and their serialized bytes differ, so another TFC and an identical pointer
+    /// never trip it, and two valid certificates for one TFC always do.
+    ///
+    /// Every run draws a fresh seed (set `CROSSLINK_FUZZ_SEED` to replay one).
+    #[test]
+    fn a_child_naming_its_parents_tfc_must_carry_its_parents_pointer_bytes() {
+        use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+        use rand_chacha::ChaCha20Rng;
+
+        let seed: u64 = std::env::var("CROSSLINK_FUZZ_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| rand::thread_rng().next_u64());
+        eprintln!("CROSSLINK_FUZZ_SEED={seed}");
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let (mut identical, mut other_quorum, mut other_round, mut mangled, mut other_tfc, mut null_pair) = (0, 0, 0, 0, 0, 0);
+
+        for _ in 0..200 {
+            let strict = rng.gen_bool(0.5);
+            let namespace = namespace_for_bft_height(&[], BftHeight64(1), strict);
+            let n = rng.gen_range(1..=12);
+            let keys: Vec<zcash_primitives::bft::scheme::SecretKey> = (0..n)
+                .map(|_| {
+                    zcash_primitives::bft::scheme::SecretKey::derive(zcash_primitives::bft::hot_key::NODE_HOT_KEY_SCHEME, &rng.gen::<[u8; 32]>(), 0)
+                        .expect("hybrid keys derive from any seed")
+                })
+                .collect();
+            let stakes: Vec<RosterMember> = keys.iter().map(|key| keyed_stake(key, rng.gen_range(1..=1_000))).collect();
+            let roster = tenderlink_roster_for(&stakes, &HashSet::new());
+            let keys = in_roster_order(keys, &roster);
+            let total: u64 = roster.iter().map(|member| member.stake).sum();
+            let threshold = tenderlink::decision_threshold(total, strict);
+            let voting = VotingRoster { roster, vote_namespace: namespace, strict_quorum: strict };
+
+            // Roster-ordered signers with a quorum of stake when `quorum`, else any signers in
+            // any order.
+            let random_signers = |rng: &mut ChaCha20Rng, quorum: bool| -> Vec<usize> {
+                loop {
+                    let mut signers: Vec<usize> = (0..n).filter(|_| rng.gen_bool(0.7)).collect();
+                    if !quorum {
+                        if rng.gen_bool(0.2) {
+                            signers.shuffle(rng);
+                        }
+                        return signers;
+                    }
+                    if signers.iter().map(|&i| voting.roster[i].stake).sum::<u64>() >= threshold {
+                        return signers;
+                    }
+                }
+            };
+            let random_pointer = |rng: &mut ChaCha20Rng, tfc: u8, quorum: bool| -> FatPointerToTFC {
+                if tfc == 0 {
+                    return FatPointerToTFC::null();
+                }
+                let height = if quorum { 1 } else { rng.gen_range(0..4) };
+                let mut template = template(height, rng.gen_range(0..4u32) | 0x8000_0000);
+                template[..32].fill(tfc);
+                certificate(template, &keys, &random_signers(rng, quorum), &namespace)
+            };
+
+            for _ in 0..50 {
+                let parent_tfc = if rng.gen_bool(0.1) { 0 } else { rng.gen_range(1..=3u8) };
+                let quorum = rng.gen_bool(0.7);
+                let parent = random_pointer(&mut rng, parent_tfc, quorum);
+                let child = match rng.gen_range(0..6) {
+                    0 | 1 => parent.clone(),
+                    2 if parent_tfc != 0 => {
+                        let mut template = parent.vote_for_block_without_finalizer_public_key;
+                        if rng.gen_bool(0.5) {
+                            let round = u32::from_le_bytes(template[40..44].try_into().unwrap()) ^ (1 + rng.gen_range(0..3u32));
+                            template[40..44].copy_from_slice(&round.to_le_bytes());
+                            let signers: Vec<usize> = parent.certificate.positions().collect();
+                            certificate(template, &keys, &signers, &namespace)
+                        } else {
+                            certificate(template, &keys, &random_signers(&mut rng, quorum), &namespace)
+                        }
+                    }
+                    3 => {
+                        let mut bytes = parent.to_bytes();
+                        let at = rng.gen_range(0..bytes.len());
+                        bytes[at] ^= 1 << rng.gen_range(0..8);
+                        FatPointerToTFC::try_from_bytes(&bytes).unwrap_or_else(|| parent.clone())
+                    }
+                    _ => {
+                        let tfc = rng.gen_range(0..=3u8);
+                        random_pointer(&mut rng, tfc, quorum)
+                    }
+                };
+
+                let same_tfc = child.points_at_block_hash() == parent.points_at_block_hash();
+                let same_bytes = child.to_bytes() == parent.to_bytes();
+                let rejected = names_parents_tfc_with_other_bytes(&parent, &child);
+                assert_eq!(rejected, same_tfc && !same_bytes, "seed {seed}: parent {parent:?}, child {child:?}");
+                assert!(!names_parents_tfc_with_other_bytes(&child, &child), "seed {seed}: a pointer differs from itself");
+
+                let both_valid = certificate_is_valid(&parent, BftHeight64(1), &voting) && certificate_is_valid(&child, BftHeight64(1), &voting);
+                let same_vote = child.vote_for_block_without_finalizer_public_key == parent.vote_for_block_without_finalizer_public_key;
+                match (same_tfc, same_bytes) {
+                    _ if parent_tfc == 0 && child == FatPointerToTFC::null() => null_pair += 1,
+                    (true, true) => identical += 1,
+                    (true, false) if both_valid && same_vote => other_quorum += 1,
+                    (true, false) if both_valid => other_round += 1,
+                    (true, false) => mangled += 1,
+                    (false, _) => other_tfc += 1,
+                }
+                if same_tfc && !same_bytes && both_valid {
+                    assert!(rejected, "seed {seed}: two valid certificates for one TFC passed");
+                }
+            }
+        }
+        eprintln!("identical {identical}, another valid quorum {other_quorum}, another valid round {other_round}, other bytes {mangled}, another TFC {other_tfc}, both null {null_pair}");
+        assert!(
+            identical > 1_500 && other_quorum > 150 && other_round > 300 && mangled > 500 && other_tfc > 1_000 && null_pair > 50,
+            "seed {seed}: too few cases reached every path"
+        );
+    }
+
     /// 2f+1 and the strict quorum differ at seven of twelve, the deployed shape.
     #[test]
     fn certificate_is_valid_counts_by_the_heights_quorum() {
@@ -5140,6 +5975,34 @@ mod tests {
         assert_eq!(roster.len(), 1);
         assert_eq!(roster[0].pub_key, PubKeyID([1; 32]));
         assert_eq!((roster[0].hot_key.clone(), roster[0].key_version), (published.hot_key, 3));
+    }
+
+    #[test]
+    fn vr5_empty_roster_blocks_external_decisions() {
+        isolated_host_test("vr5_empty_roster_blocks_external_decisions", || {
+            let _init = zebra_test::init();
+            for source in [Source::Fetched, Source::Imported { require_certificate: true }] {
+                let mut fixture = HostFixture::new(1);
+                fixture.aggregate(0, Some(Vec::new()));
+                let genesis = fixture.decision(0, 0);
+                assert!(matches!(fixture.store(Source::Tenderlink, &genesis), Ok(Stored::Decided)));
+                let next = fixture.block(1, 1);
+                let pointer = FatPointerToTFC::from_parts(next.blake3_hash(), BftHeight64(1), 0, Certificate::EMPTY);
+                let refusal = fixture.store(source, &(next, pointer)).err().expect("an empty roster has no quorum");
+                assert!(refusal.why.contains("no stake"), "{source:?}: {}", refusal.why);
+                assert_eq!(decided_len(), 1);
+            }
+        });
+    }
+
+    #[test]
+    fn vr5_empty_roster_accepts_only_genesis() {
+        let nil = VotingRoster { roster: Vec::new(), vote_namespace: VoteNamespace::NIL, strict_quorum: false };
+        for height in [0, 1, 2] {
+            let h = BftHeight64(height);
+            let pointer = FatPointerToTFC::from_parts(TFCHash([7; 32]), h, 0, Certificate::EMPTY);
+            assert_eq!(certificate_is_valid(&pointer, h, &nil), height == 0, "BFT height {height}");
+        }
     }
 
     /// The nil roster decides only genesis: no signatures, round 0, commit bit set.
@@ -5225,7 +6088,6 @@ mod tests {
             difficulty_threshold,
             nonce: zebra_chain::fmt::HexDebug([0; 32]),
             solution: zebra_chain::work::equihash::Solution::for_proposal(),
-            bft_info: zcash_primitives::bft::BftInfo::NULL,
         }
     }
 

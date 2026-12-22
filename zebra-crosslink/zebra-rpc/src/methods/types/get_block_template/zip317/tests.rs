@@ -176,13 +176,12 @@ fn hundred_signer_hybrid_certificate_block_fits() {
     let mut block: Block = zebra_test::vectors::BLOCK_MAINNET_1_BYTES.zcash_deserialize_into().expect("parses");
     let mut header = (*block.header).clone();
     header.version = 6;
-    header.bft_info = pointer.bft_info();
     block.header = header.into();
-    block.certificate = pointer.certificate.clone();
+    block.fat_pointer_to_tfc = pointer.clone();
     let bytes = block.zcash_serialize_to_vec().expect("serializes");
     assert!((bytes.len() as u64) < MAX_BLOCK_BYTES);
     let parsed: Block = bytes.zcash_deserialize_into().expect("a block with the certificate parses");
-    assert_eq!(parsed.fat_pointer(), pointer);
+    assert_eq!(parsed.fat_pointer_to_tfc, pointer);
     assert_eq!(parsed, block);
 }
 

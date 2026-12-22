@@ -53,7 +53,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Extension rule.** The TFC a proof-of-work block's fat pointer names is at least as late in the BFT chain as the one its parent names. Defined in [Trailing Finality § Validity of proof-of-work blocks](zips/draft-shieldedlabs-crosslink-finality.md#validity-of-proof-of-work-blocks).
 
-**Fat pointer.** The field of a proof-of-work block that names a trailing finality certificate and carries the finalizer signatures that decided it. The block header carries the name; the signatures are a section of the block between the header and the transactions. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
+**Fat pointer.** The part of a proof-of-work block, outside its header, that names a trailing finality certificate and carries the finalizer signatures that decided it. Defined in [Trailing Finality § Fat pointer](zips/draft-shieldedlabs-crosslink-finality.md#fat-pointer). Code: `FatPointerToTFC`.
 
 **Final Agreement.** An assumption about the BFT protocol: any two decided TFCs that honest nodes have held lie on one chain. Defined in [Trailing Finality § Model and assumptions](zips/draft-shieldedlabs-crosslink-finality.md#the-bft-subprotocol).
 
@@ -141,7 +141,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Snapshot.** The proof-of-work block a trailing finality certificate finalizes: the parent of the first header it carries. Defined in [Trailing Finality § Snapshots and confirmation depth](zips/draft-shieldedlabs-crosslink-finality.md#snapshots-and-confirmation-depth). Code: `snapshot_block_hash`.
 
-**Sticky fork choice.** A node switches to a chain only if it contains the node's local finality and has more work than its best chain. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
+**Sticky fork choice.** A node applies Zcash fork choice only to eligible chains that contain the node's local finality. Defined in [Trailing Finality § Best chain](zips/draft-shieldedlabs-crosslink-finality.md#best-chain).
 
 **Staker.** A holder of a bond, who delegates its stake to a finalizer and may retarget or exit it. Also "delegator". See [The Five Component Model](concepts/five-component-model.md#stakers).
 

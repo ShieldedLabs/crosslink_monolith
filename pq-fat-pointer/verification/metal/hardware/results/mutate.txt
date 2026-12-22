@@ -1,0 +1,1 @@
+mutation check, seed 7, 600 cases per kernel: 2830 corrupted outputs were caught; 0 kernel executions slipped through

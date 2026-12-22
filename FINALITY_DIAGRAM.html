@@ -768,8 +768,8 @@
         <rect class="callout" x="690" y="40" width="380" height="120" rx="12" style="stroke:var(--fin)"/>
         <text class="label" x="710" y="68" style="fill:var(--fin)">Switch from current to new iff</text>
         <text class="formula" x="710" y="95">fin ⪯ new, and</text>
-        <text class="formula" x="710" y="118">work(new) &gt; work(current), or</text>
-        <text class="formula" x="710" y="141">equal work and greater tip hash</text>
+        <text class="formula" x="710" y="118">work(new) &gt; work(current)</text>
+        <text class="formula" x="710" y="141">Equal work keeps the current tip.</text>
 
         <rect class="callout" x="690" y="185" width="380" height="80" rx="12" style="stroke:var(--pow)"/>
         <text class="label" x="710" y="213" style="fill:var(--pow)">Q9: more work, contains fin = P5</text>
@@ -793,7 +793,7 @@
     <div class="rules">
       <div class="rule plain">
         <h3>Same as the finalized-prefix rule, with floor <code>fin</code></h3>
-        <p>Because the current chain always contains <code>fin</code>, pairwise switching selects the chain with the most work (then greatest tip hash) among chains containing <code>fin</code>. The eligible set shrinks each time <code>fin</code> advances.</p>
+        <p>Because the current chain always contains <code>fin</code>, pairwise switching selects the chain with the most work (first seen on equal work) among chains containing <code>fin</code>. The eligible set shrinks each time <code>fin</code> advances.</p>
       </div>
       <div class="rule advance">
         <h3>Local invariant: <code>fin ⪯ bc_best</code></h3>

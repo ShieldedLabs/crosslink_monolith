@@ -1,0 +1,13 @@
+[package]
+name = "pq-blincs-reference"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Compile the standalone BLINCS host reference without a proof backend.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+blake3 = "1.8"
+rayon = "1"

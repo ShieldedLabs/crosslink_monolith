@@ -572,6 +572,18 @@ pub struct Proposal<'a> {
     pub header: &'a Header,
     pub body: &'a [u8],
 }
+/// An immutable pair already checked at ingress. Only the engine constructs
+/// this so the store can install a received proposal without hashing a large
+/// body or verifying its signature twice.
+pub struct VerifiedProposal<'a> {
+    config: Id,
+    proposal: Proposal<'a>,
+}
+impl VerifiedProposal<'_> {
+    pub fn proposal(&self) -> Proposal<'_> {
+        self.proposal
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
     Ordinary,
@@ -604,6 +616,16 @@ pub struct ProposalTag {
 /// `acquire` requests a fresh local candidate; `retry` retries retained validity
 /// dependencies only on the persistent rho grid. Neither is a core await.
 pub trait Sink {
+    /// Run the local signer only while the host permits participation. None denotes
+    /// a proposal header. A paused host may return Stale before invoking a proposal
+    /// signer. This also covers recovery, ENTER and timeout votes for nil.
+    fn with_signing_permit<T>(&self, _kind: Option<VoteKind>, sign: impl FnOnce() -> Result<T>) -> Result<T>
+    where
+        Self: Sized,
+    {
+        sign()
+    }
+
     fn send(&mut self, target: Target, frame: Frame<'_>);
     fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>);
     fn acquire(&mut self, _tag: ProposalTag) {}
@@ -688,6 +710,18 @@ pub struct Descriptor {
     pub proposal_intent: Option<ProposalIntent>,
     pub proposal_published: bool,
 }
+impl Descriptor {
+    fn references(&self, i: usize) -> bool {
+        self.slot.is_some_and(|s| s.index == i)
+            || self.vc.is_some_and(|s| s.proposal.index == i)
+            || self.pending.is_some_and(|s| s.proposal.index == i)
+    }
+    fn reservation(&self) -> Option<usize> {
+        self.proposal_intent
+            .filter(|_| !self.proposal_published)
+            .map(|p| p.slot)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProposalIntent {
     pub content: ProposalContent,
@@ -718,8 +752,8 @@ pub struct ConfigMeta {
 /// `flush` must durably commit every prior write before signing or a checkpoint;
 /// `flush_publication` commits all publication/authority changes before output.
 /// Only validated countdown/grid progress may be omitted by the latter.
-/// `write_body` may tear on failure, but is only used on unreferenced slots;
-/// bodies precede header/intent/descriptor publication. `copy_body` copies a
+/// A body write may tear on failure only after clearing the old header.
+/// Bodies precede header/intent/descriptor publication. `copy_body` copies a
 /// retained body to an unreferenced slot without a core scratch body. A failed
 /// mutation or barrier forbids further signing/output until recovery.
 pub trait Storage {
@@ -775,9 +809,20 @@ pub trait Storage {
     fn write_descriptor(&mut self, d: &Descriptor) -> Result<()>;
     fn body(&self, slot: usize) -> &[u8];
     fn header(&self, slot: usize) -> Option<&Header>;
+    /// Replacing or copying bytes must clear the destination header in the
+    /// same write, including when the new bytes equal the old ones.
     fn write_body(&mut self, slot: usize, body: &[u8]) -> Result<()>;
     fn copy_body(&mut self, from: usize, to: usize) -> Result<()>;
+    /// Only accept a signed header matching the bytes in this free slot.
     fn write_header(&mut self, slot: usize, header: Header) -> Result<()>;
+    fn write_received(&mut self, slot: usize, checked: VerifiedProposal<'_>) -> Result<()> {
+        let p = checked.proposal();
+        self.write_body(slot, p.body)?;
+        self.write_header(slot, p.header.clone())
+    }
+    /// Publish an own proposal's signed header and its descriptor together.
+    /// Until then the slot holds only a body, even across a restart.
+    fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()>;
     fn region_header(&self, region: usize) -> Option<RegionHeader>;
     fn region_rows(&self, region: usize) -> &[Option<Vote>];
     fn write_region_row(&mut self, region: usize, row: usize, vote: Option<Vote>) -> Result<()>;
@@ -787,6 +832,18 @@ pub trait Storage {
     fn own_header(&self) -> Option<&Header>;
     fn write_own_header(&mut self, header: Header) -> Result<()>;
 }
+
+fn matches_body(store: &impl Storage, i: usize, h: &Header) -> bool {
+    store.config().is_some_and(|c| {
+        store
+            .descriptor()
+            .is_some_and(|d| d.height == h.content.height)
+            && store.body(i).len() <= c.max_body
+            && c.body_id(store.body(i)) == h.content.id
+            && h.verify(c)
+    })
+}
+
 /// Bounded reference storage and deterministic fail-before-write crash harness.
 /// Applications must replace this with durable storage before using real keys.
 #[derive(Clone)]
@@ -822,6 +879,16 @@ impl Default for MemoryStore {
     }
 }
 impl MemoryStore {
+    fn free_destination(&self, i: usize) -> Result<()> {
+        if i >= 3
+            || self
+                .descriptor()
+                .is_some_and(|d| d.references(i) || d.reservation() == Some(i))
+        {
+            return Err(Error::Corrupt);
+        }
+        Ok(())
+    }
     fn write(&mut self) -> Result<()> {
         if self.fail_at == Some(self.writes) {
             return Err(Error::Storage);
@@ -916,19 +983,23 @@ impl Storage for MemoryStore {
         self.headers[s].as_ref()
     }
     fn write_body(&mut self, s: usize, b: &[u8]) -> Result<()> {
+        self.free_destination(s)?;
         if b.len() > self.config().ok_or(Error::Config)?.max_body {
             return Err(Error::Invalid);
         }
         self.write()?;
+        self.headers[s] = None;
         self.bodies[s].clear();
         self.bodies[s].extend_from_slice(b);
         Ok(())
     }
     fn copy_body(&mut self, from: usize, to: usize) -> Result<()> {
-        self.write()?;
-        if from == to {
+        self.free_destination(to)?;
+        if from == to || from >= 3 {
             return Err(Error::Corrupt);
         }
+        self.write()?;
+        self.headers[to] = None;
         let [a, b, c] = &mut self.bodies;
         match (from, to) {
             (0, 1) => b.clone_from(a),
@@ -942,8 +1013,52 @@ impl Storage for MemoryStore {
         Ok(())
     }
     fn write_header(&mut self, s: usize, h: Header) -> Result<()> {
+        self.free_destination(s)?;
+        if !matches_body(self, s, &h) {
+            return Err(Error::Invalid);
+        }
         self.write()?;
         self.headers[s] = Some(h);
+        Ok(())
+    }
+    fn write_received(&mut self, s: usize, checked: VerifiedProposal<'_>) -> Result<()> {
+        let p = checked.proposal;
+        if !self
+            .descriptor()
+            .is_some_and(|d| d.config == checked.config && d.height == p.header.content.height)
+        {
+            return Err(Error::Corrupt);
+        }
+        self.write_body(s, p.body)?;
+        self.headers[s] = Some(p.header.clone());
+        Ok(())
+    }
+    fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {
+        let old = self.descriptor().ok_or(Error::Corrupt)?;
+        let s = old.reservation().ok_or(Error::Corrupt)?;
+        let c = self.config().ok_or(Error::Corrupt)?;
+        if s >= 3
+            || old.references(s)
+            || self.header(s).is_some()
+            || old.config != d.config
+            || old.height != d.height
+            || old.round != d.round
+            || d.round != header.content.round
+            || !d.proposal_published
+            || d.proposal_intent != old.proposal_intent
+            || d.proposal_intent.map(|p| p.content) != Some(header.content)
+            || self.own_header() != Some(&header)
+            || !matches_body(self, s, &header)
+            || d.slot
+                != Some(SlotRef {
+                    index: s,
+                    header: header.identity(c),
+                })
+        {
+            return Err(Error::Corrupt);
+        }
+        self.write_descriptor(d)?;
+        self.headers[s] = Some(header);
         Ok(())
     }
     fn region_header(&self, r: usize) -> Option<RegionHeader> {
@@ -1020,15 +1135,20 @@ pub struct Engine<S: Storage> {
     rx_refused: Vec<bool>,
     rx_weights: Vec<u64>,
     acquiring: bool,
-    /// Volatile, never stored: nonzero while the slot's body was installed
-    /// without an answer and the host check that install started has not
-    /// answered yet. Only the propose step looks at it, to vote on that one
-    /// answer instead of on the stored `Invalid`. The answer, a restart and a new
-    /// body in the slot clear it; it is never ended by the propose timeout. As a
-    /// backstop for a lost call it counts periodic ticks down from
-    /// `ASKING_TICKS`, so it cannot outlast two rho periods.
-    asking: [u8; 3],
+    /// A newly installed body awaits its first answer. Until then, the propose
+    /// step ignores the stored `Invalid` unless a voting deadline forces nil.
+    /// The answer, retirement or restart clears this volatile flag.
+    asking: [bool; 3],
 }
+#[derive(Clone, Copy, Debug)]
+enum BodyAllocation {
+    Candidate,
+    Current,
+    Decision,
+    #[cfg(test)]
+    Fixture,
+}
+
 impl<S: Storage> Engine<S> {
     /// Attach a sealed or empty store. Use `recover` for an existing DESC;
     /// `boot` rejects one so a restart cannot accidentally act as fresh INIT.
@@ -1059,7 +1179,7 @@ impl<S: Storage> Engine<S> {
             rx_refused: Vec::with_capacity(n + 1),
             rx_weights: Vec::with_capacity(n + 1),
             acquiring: false,
-            asking: [0; 3],
+            asking: [false; 3],
         })
     }
     pub fn emission(&self) -> Emission {
@@ -1129,10 +1249,25 @@ impl<S: Storage> Engine<S> {
         self.finish(r)
     }
     fn commit(&mut self, d: Descriptor) -> Result<()> {
-        self.store.write_descriptor(&d)
+        self.commit_with_header(d, None)
     }
-    fn commit_progress(&mut self, d: Descriptor) -> Result<()> {
-        self.store.write_progress_descriptor(&d)
+    fn commit_with_header(&mut self, d: Descriptor, header: Option<Header>) -> Result<()> {
+        let prior = self.observe_before(&d);
+        match header {
+            Some(h) => self.store.publish_proposal(&d, h)?,
+            None => self.store.write_descriptor(&d)?,
+        }
+        self.observe_retention("Commit", None);
+        if let Some(prior) = prior {
+            self.observe_change(&prior);
+        }
+        Ok(())
+    }
+    fn commit_progress(&mut self, d: Descriptor, elapsed: u64) -> Result<()> {
+        let prior = self.before_timers();
+        self.store.write_progress_descriptor(&d)?;
+        self.observe_timers("Tick", prior, elapsed);
+        Ok(())
     }
     fn finish<T>(&mut self, r: Result<T>) -> Result<T> {
         if matches!(r, Err(Error::Storage | Error::Corrupt | Error::Exhausted)) {
@@ -1215,6 +1350,7 @@ impl<S: Storage> Engine<S> {
         self.rx_positions.reserve(n + 1);
         self.rx_refused.reserve(n + 1);
         self.rx_weights.reserve(n + 1);
+        self.observe_height(height, config, tau);
         if tau == 0 {
             self.start(0, None, true, sink)?;
         }
@@ -1229,7 +1365,7 @@ impl<S: Storage> Engine<S> {
         self.replied.fill(false);
         self.selected.fill(None);
         self.acquiring = false;
-        self.asking = [0; 3];
+        self.asking = [false; 3];
     }
     fn proposal(&self, s: SlotRef) -> Proposal<'_> {
         Proposal {
@@ -1247,25 +1383,27 @@ impl<S: Storage> Engine<S> {
             votes: Votes::Rows(self.store.region_rows(r.index)),
         }
     }
-    fn slot_free(&self) -> Result<usize> {
-        (0..3).find(|i| !self.slot_used(*i)).ok_or(Error::Exhausted)
-    }
-    fn slot_used(&self, i: usize) -> bool {
+    fn slot_free(&self, site: BodyAllocation) -> Result<usize> {
         let d = self.d();
-        d.slot.is_some_and(|s| s.index == i)
-            || d.vc.is_some_and(|s| s.proposal.index == i)
-            || d.pending.is_some_and(|s| s.proposal.index == i)
-            || (!d.proposal_published && d.proposal_intent.is_some_and(|s| s.slot == i))
+        let reserved = d.reservation();
+        let slot = (0..3).find(|&i| Some(i) != reserved && !self.slot_referenced(i));
+        self.observe_body_slot(site, slot);
+        slot.ok_or(Error::Exhausted)
+    }
+    // An unused complete pair can be overwritten. Only live references
+    // qualify for sharing, and an unsigned reservation is always exclusive.
+    fn slot_referenced(&self, i: usize) -> bool {
+        self.d().references(i)
     }
     fn region_free(&self) -> Result<usize> {
         let d = self.d();
-        (0..4)
-            .find(|i| {
-                !d.entry.is_some_and(|r| r.index == *i)
-                    && !d.vc.is_some_and(|s| s.certificate.index == *i)
-                    && !d.pending.is_some_and(|s| s.certificate.index == *i)
-            })
-            .ok_or(Error::Exhausted)
+        let region = (0..4).find(|i| {
+            !d.entry.is_some_and(|r| r.index == *i)
+                && !d.vc.is_some_and(|s| s.certificate.index == *i)
+                && !d.pending.is_some_and(|s| s.certificate.index == *i)
+        });
+        self.observe_certificate_slot(region);
+        region.ok_or(Error::Exhausted)
     }
     fn current(&self, v: &Vote) -> bool {
         let d = self.d();
@@ -1296,7 +1434,7 @@ impl<S: Storage> Engine<S> {
             _ => {}
         }
     }
-    fn materialize(&mut self, k: VoteKind) -> Result<()> {
+    fn materialize(&mut self, k: VoteKind, sink: &impl Sink) -> Result<()> {
         if self.me == usize::MAX {
             // Observers also retain entry/lock transitions without signer output.
             return self.publication_checkpoint();
@@ -1319,8 +1457,14 @@ impl<S: Storage> Engine<S> {
                 // The complete intent/lock/evidence image must precede signing,
                 // not merely precede emission of the resulting OWN record.
                 self.checkpoint()?;
-                let v = Vote::try_sign(self.c(), &self.key, intent)?;
+                let v = sink.with_signing_permit(Some(k), || {
+                    observe::signing_call(self.d(), intent);
+                    let vote = Vote::try_sign(self.c(), &self.key, intent)?;
+                    observe::signed_vote("Signed", &vote);
+                    Ok(vote)
+                })?;
                 self.store.write_own(k, v.clone())?;
+                self.observe_signed(&v);
                 v
             }
         };
@@ -1356,7 +1500,7 @@ impl<S: Storage> Engine<S> {
             signer: self.me as u32,
         });
         self.commit(d)?;
-        self.materialize(k)?;
+        self.materialize(k, sink)?;
         let mut d = self.d().clone();
         match k {
             VoteKind::Prevote => d.step = Step::Prevote,
@@ -1374,6 +1518,7 @@ impl<S: Storage> Engine<S> {
             let Some(v) = self.own_current(k) else {
                 return Ok(());
             };
+            observe::signed_vote("Publish", v);
             sink.send(
                 target,
                 Frame {
@@ -1451,6 +1596,7 @@ impl<S: Storage> Engine<S> {
             }
         };
         let groups = group;
+        observe::signed_vote("Publish", v);
         sink.send(
             target,
             Frame {
@@ -1540,6 +1686,7 @@ impl<S: Storage> Engine<S> {
         sink: &mut impl Sink,
     ) -> Result<()> {
         self.c().check_round(round)?;
+        let prior = self.before_entry();
         let mut d = self.d().clone();
         d.round = round;
         d.step = Step::Propose;
@@ -1575,8 +1722,9 @@ impl<S: Storage> Engine<S> {
             self.replied.fill(false);
             self.acquiring = false;
         }
-        self.materialize(VoteKind::Enter)?;
+        self.materialize(VoteKind::Enter, sink)?;
         self.emit_vote(VoteKind::Enter, Target::All, sink)?;
+        self.observe_entry(prior);
         self.request_proposal(sink)?;
         Ok(())
     }
@@ -1638,15 +1786,17 @@ impl<S: Storage> Engine<S> {
         if body.len() > self.c().max_body {
             return Err(Error::Invalid);
         }
-        let slot = self.slot_free()?;
+        let slot = self.slot_free(BodyAllocation::Candidate)?;
         let (id, vr) = if let Some(vc) = self.d().vc {
             self.store.copy_body(vc.proposal.index, slot)?;
+            self.observe_retention("Copy", Some(slot));
             (
                 self.proposal(vc.proposal).header.content.id,
                 self.d().valid_round,
             )
         } else {
             self.store.write_body(slot, body)?;
+            self.observe_retention("Write", Some(slot));
             (self.c().body_id(body), None)
         };
         let content = ProposalContent {
@@ -1659,11 +1809,11 @@ impl<S: Storage> Engine<S> {
         let mut d = self.d().clone();
         d.proposal_intent = Some(ProposalIntent { content, slot });
         self.commit(d)?;
-        self.complete_proposal()?;
+        self.complete_proposal(sink)?;
         self.emit_proposal(Target::All, sink)?;
         self.drive(sink)
     }
-    fn complete_proposal(&mut self) -> Result<()> {
+    fn complete_proposal(&mut self, sink: &impl Sink) -> Result<()> {
         let Some(intent) = self.d().proposal_intent else {
             return Ok(());
         };
@@ -1692,12 +1842,18 @@ impl<S: Storage> Engine<S> {
             _ => {
                 // The body and proposal intent must be durable before signing.
                 self.checkpoint()?;
-                let h = Header::try_sign(self.c(), &self.key, content)?;
+                let h = match sink.with_signing_permit(None, || {
+                    Header::try_sign(self.c(), &self.key, content)
+                }) {
+                    // A pause can overtake validation or recovery. Keep the durable
+                    // intent reserved and let this round time out normally.
+                    Err(Error::Stale) => return Ok(()),
+                    result => result?,
+                };
                 self.store.write_own_header(h.clone())?;
                 h
             }
         };
-        self.store.write_header(intent.slot, header.clone())?;
         if let Some(vr) = content.valid_round {
             let Some(vc) = self.d().vc else {
                 return Err(Error::Corrupt);
@@ -1721,10 +1877,11 @@ impl<S: Storage> Engine<S> {
         d.next_generation = d.next_generation.checked_add(1).ok_or(Error::Exhausted)?;
         d.justified = content.valid_round.is_some();
         d.proposal_published = true;
-        self.commit(d)?;
+        self.commit_with_header(d, Some(header.clone()))?;
         // Guided emission is a no-op, but retained headers can be attested by
         // the transport and body tags can escape through host validation.
         self.publication_checkpoint()?;
+        self.observe_proposed(header.content, intent.slot);
         self.acquiring = false;
         Ok(())
     }
@@ -1810,6 +1967,7 @@ pub use atomic::AtomicBlockStore;
 mod checked_body;
 mod core;
 mod metrics;
+mod observe;
 mod recovery;
 #[cfg(test)]
 mod tests;

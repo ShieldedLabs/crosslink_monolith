@@ -1981,6 +1981,40 @@ pub fn wake_sync_loop_now() {
     wake_sync_thread_now();
 }
 
+/// The mining switch version at template acquisition. Never mark changes seen on
+/// this receiver. Even a quick off/on cycle must retire work from the old session.
+#[derive(Clone, Debug)]
+pub struct MiningSession(tokio::sync::watch::Receiver<bool>);
+
+impl MiningSession {
+    pub fn new(enabled: &tokio::sync::watch::Receiver<bool>) -> Self {
+        Self(enabled.clone())
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.if_current(|| ()).is_some()
+    }
+
+    /// The read guard excludes a switch change until the synchronous handoff finishes.
+    pub fn if_current<T>(&self, handoff: impl FnOnce() -> T) -> Option<T> {
+        let enabled = self.0.borrow();
+        (*enabled && !enabled.has_changed()).then(handoff)
+    }
+}
+
+#[test]
+fn mining_switch_fences_work_even_after_reenable() {
+    let (switch, mut enabled) = tokio::sync::watch::channel(true);
+    let old = MiningSession::new(&enabled);
+    assert_eq!(old.if_current(|| 1), Some(1));
+    switch.send_replace(false);
+    assert!(!old.is_current());
+    switch.send_replace(true);
+    enabled.borrow_and_update();
+    assert!(old.if_current(|| panic!("stale block submitted")).is_none());
+    assert!(MiningSession::new(&enabled).is_current());
+}
+
 /// Submit a block to new_network and wait for its verdict.
 ///
 /// Applies backpressure rather than dropping: nothing re-submits a miner's solved block, so a
@@ -1989,7 +2023,16 @@ pub async fn submit_block_to_new_network(
     block: std::sync::Arc<Block>,
     timeout: std::time::Duration,
 ) -> Result<IngestOutcome, String> {
-    submit_to_new_network(block, false, timeout).await
+    submit_to_new_network(block, false, timeout, None).await
+}
+
+/// Internal mining shares the RPC admission path, with one final check after backpressure.
+pub async fn submit_mined_block(
+    block: std::sync::Arc<Block>,
+    timeout: std::time::Duration,
+    session: &MiningSession,
+) -> Result<IngestOutcome, String> {
+    submit_to_new_network(block, false, timeout, Some(session)).await
 }
 
 /// Submit a block the caller vouches for, such as one from a chain prefix this node exported
@@ -2004,13 +2047,14 @@ pub async fn submit_trusted_block_to_new_network(
     block: std::sync::Arc<Block>,
     timeout: std::time::Duration,
 ) -> Result<IngestOutcome, String> {
-    submit_to_new_network(block, true, timeout).await
+    submit_to_new_network(block, true, timeout, None).await
 }
 
 async fn submit_to_new_network(
     block: std::sync::Arc<Block>,
     trusted: bool,
     timeout: std::time::Duration,
+    session: Option<&MiningSession>,
 ) -> Result<IngestOutcome, String> {
     let Some(tx) = BLOCK_SUBMISSION_SENDER.get() else {
         return Err("new_network is not running".to_string());
@@ -2023,7 +2067,12 @@ async fn submit_to_new_network(
     };
 
     let (reply, rx) = tokio::sync::oneshot::channel();
-    permit.send(BlockSubmission { block, reply, trusted });
+    let send = || permit.send(BlockSubmission { block, reply, trusted });
+    if let Some(session) = session {
+        session.if_current(send).ok_or("mining session ended")?;
+    } else {
+        send();
+    }
     wake_sync_thread_now();
 
     match tokio::time::timeout(timeout, rx).await {
@@ -2344,7 +2393,6 @@ pub fn sync(
         initial_peer_addresses.push(address);
     }
 
-    #[cfg(feature = "seed-trace")]
     let seed_capture = match network_trace::Capture::from_env(&initial_peer_addresses) {
         Ok(capture) => capture,
         Err(error) => {
@@ -2352,7 +2400,6 @@ pub fn sync(
             None
         }
     };
-    #[cfg(feature = "seed-trace")]
     if let Some(capture) = &seed_capture {
         shared_transport.set_seed_trace(capture.observer());
     }
@@ -2375,9 +2422,9 @@ pub fn sync(
         });
     }
     // BFT restores its persisted chain against the bc-chain, so this runs after genesis is in.
+    let lifetime = block_writer.begin_finality_trace();
     let mut bft_runner = bft::BftRunner::new(bft, config, &read_state, &mut block_writer, rt.clone());
-    #[cfg(feature = "fork-trace")]
-    block_writer.start_fork_trace();
+    block_writer.start_fork_trace(lifetime);
     let mut bft_startup_hold_until = bft_runner.spawn_deferred.then(|| clock() + BFT_STARTUP_HOLD);
     let crosslink_params = read_state.network().crosslink_parameters();
 
@@ -2396,7 +2443,6 @@ pub fn sync(
 
     let mut peer_rng = rand::thread_rng();
     let mut peer_manager = PeerManager::new(local_address, initial_peer_addresses, peer_rng.gen());
-    #[cfg(feature = "seed-trace")]
     if let Some(capture) = &seed_capture {
         peer_manager.set_seed_trace(capture.observer());
     }
@@ -2669,7 +2715,10 @@ pub fn sync(
             }
             // Heights past u32 cannot be stored, so nothing is there to send.
             let Ok(from_height) = zcash_primitives::bft::BftHeight::try_from(zcash_primitives::bft::BftHeight64(from)) else { continue };
-            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count.into(), bft_sync::DECISIONS_MESSAGE_BUDGET);
+            // During recovery, never serve a corrupt row or its unverified successors.
+            let available = bft::decided_len().saturating_sub(from);
+            let count = u64::from(count).min(available) as u32;
+            let decisions = block_writer.finalized_state.db.bft_decisions(from_height, count, bft_sync::DECISIONS_MESSAGE_BUDGET);
             if decisions.is_empty() {
                 continue;
             }
@@ -3940,11 +3989,13 @@ pub fn sync(
                                 (height, hash),
                                 &block_writer.finalized_state.db,
                             );
+                            block_writer.trace_finality(network_trace::finality::Event::Conflict(hash));
                         }
                         drop_block!(hash, "Block at height {} is already finalized", height.0);
                         continue 'process_packets;
                     } else if read_state.known_block(parent_hash).is_none() {
                         bft::decided_missing_pow_block_needs_parent(hash, parent_hash);
+                        block_writer.trace_finality(network_trace::finality::Event::Need(parent_hash));
                     }
                 } else if !height_is_alleged {
                     // Deferred height checks for a by-hash request (see `height_is_alleged`).
@@ -4251,8 +4302,8 @@ pub fn sync(
                     Ok(cheap.clone())
                 } else {
                     let res = (verify_fns.check_header)(&block_arc.header, &network, block::Height(height), zebra_debug_time::now(), check_pow)
-                        .map_err(|err| ("header", err))
-                        .and_then(|()| (verify_fns.check_body)(&block_arc, &network, block::Height(height)).map_err(|err| ("body", err)))
+                        .map_err(|err| ("header", err, false))
+                        .and_then(|()| (verify_fns.check_body)(&block_arc, &network, block::Height(height)).map_err(|err| ("body", err, false)))
                         // Only the commitment binds the fat pointer to the proof of work, so
                         // check it before the gate and transaction verification (#303). Without
                         // this, a valid block with a swapped pointer costs a full verification.
@@ -4261,7 +4312,11 @@ pub fn sync(
                                 .block_commitment_is_valid_for_parent(&block_arc)
                                 .map(|()| cheap)
                                 // Debug, to match the text a commit failure reports.
-                                .map_err(|err| ("commitment", BlockVerifyError { msg: format!("{err:?}"), misbehavior_score: 0 }))
+                                .map_err(|err| {
+                                    let defer = matches!(err, crate::ValidateContextError::InvalidBlockCommitment(
+                                        block::CommitmentError::UnavailablePointerHistory));
+                                    ("commitment", BlockVerifyError { msg: format!("{err:?}"), misbehavior_score: 0 }, defer)
+                                })
                         });
                     if let Ok(cheap) = &res {
                         fate.cheap_checks = Some(cheap.clone());
@@ -4269,21 +4324,12 @@ pub fn sync(
                     res
                 };
                 match cheap_result {
-                    Err((phase, err)) => Err((phase, err, false)),
+                    Err(outcome) => Err(outcome),
                     Ok(cheap) => {
-                        // Crosslink fat-pointer gate, mirroring the state service's version
-                        // (:CrosslinkGate in service.rs). Three-way:
-                        //   None        -> the parent's pointer or the referenced TFC is
-                        //                  not resolvable yet. Reversible, but per the agreed
-                        //                  policy we fail rather than defer: an internal retry
-                        //                  queue is unbounded in time, and the network layer
-                        //                  re-offers the block anyway.
-                        //   Some(false) -> permanently invalid.
-                        //   Some(true)  -> proceed.
-                        let child_fat_pointer = block_arc.fat_pointer();
-                        let parent_fat_pointer = read_state
-                            .block_from_any_chain(parent_hash.into())
-                            .map(|parent| parent.fat_pointer());
+                        // Hold unresolved pointers for retry. Only a permanent rejection
+                        // drops the block and its descendants.
+                        let child_fat_pointer = block_arc.fat_pointer_to_tfc.clone();
+                        let parent_fat_pointer = read_state.any_chain_citation(parent_hash);
 
                         // Signatures dominate the Display form and never matter for "why is this
                         // stuck" -- hash + ovd + count is enough to identify the pointer.
@@ -4292,35 +4338,41 @@ pub fn sync(
                             format!("{{hash:{} ovd:{} sigs:{}}}", hex::encode(&v[0..32]), hex::encode(&v[32..]), fp.certificate.len())
                         };
 
-                        let (gate, defer_msg) = if let Some(parent_fp) = parent_fat_pointer {
-                            let msg = format!("child fp {} / parent fp {} not resolvable yet", fp_brief(&child_fat_pointer), fp_brief(&parent_fp));
-                            (bft::admit_fat_pointer(&bft::bft_chain().read().unwrap(), &crosslink_params, &read_state, parent_hash, &parent_fp, &child_fat_pointer, block::Height(height)), msg)
+                        let (gate, defer_msg) = if let Some(parent_fp) = &parent_fat_pointer {
+                            let msg = format!("child fp {} / parent fp {} not resolvable yet", fp_brief(&child_fat_pointer), fp_brief(parent_fp));
+                            (bft::admit_fat_pointer(&bft::bft_chain().read().unwrap(), &crosslink_params, &read_state, parent_hash, parent_fp, &child_fat_pointer, block::Height(height)), msg)
                         } else {
-                            // known_block() saw the parent but block_from_any_chain() did not;
+                            // known_block() saw the parent but its citation is unavailable;
                             // the two views disagreeing is itself worth seeing in the log.
-                            (None, format!("parent header {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
+                            (None, format!("parent citation {parent_hash} not found (child fp {})", fp_brief(&child_fat_pointer)))
                         };
 
-                        // @Todo: this rejects on the REVERSIBLE answer, which costs re-downloads.
-                        //
-                        // `None` means "not resolvable yet" and is explicitly documented as
-                        // reversible; `Some(false)` is permanent. We currently fail on both.
-                        // Measured on a fresh sync to height 62: 108 rejections across 20
-                        // distinct blocks -- ~5.4 network re-downloads per affected block --
-                        // while every other verification phase rejected nothing at all.
-                        //
-                        // The real fix is not to re-check the gate later, but for new_network to
-                        // sync the BFT chain itself. Then it knows when each fat pointer becomes
-                        // resolvable and can submit blocks in dependency order, so the gate never
-                        // sees an unresolvable pointer and this whole class of retry disappears
-                        // by construction. Accepting the redundant traffic until then: it costs
-                        // apparent sync speed but keeps this path simple.
+                        network_trace::ancestry::record(|| {
+                            let verdict = match &gate {
+                                None => "Defer",
+                                Some(crate::CrosslinkVerdict::Reject) => "Reject",
+                                Some(crate::CrosslinkVerdict::Accept { .. }) => "Accept",
+                            };
+                            let previous = parent_fat_pointer.as_ref()
+                                .map_or_else(|| "?".to_owned(), bft::trace_pointer);
+                            let cited = bft::trace_pointer(&child_fat_pointer);
+                            format!("Gate {hash} {parent_hash} {previous} {cited} {verdict}")
+                        });
+
                         match gate {
                             // Reversible: the TFC has not arrived. Hold the block and
                             // re-check next tick rather than dropping and re-downloading it.
                             None => Err(("crosslink", BlockVerifyError { msg: defer_msg, misbehavior_score: 0 }, true)),
                             // Permanent, per the gate's own documentation. Drop it.
-                            Some(crate::CrosslinkVerdict::Reject) => Err(("crosslink", BlockVerifyError { msg: "fat pointer regressed, is too early, or does not carry a valid certificate".to_string(), misbehavior_score: 0 }, false)),
+                            Some(crate::CrosslinkVerdict::Reject) => {
+                                let msg = match &parent_fat_pointer {
+                                    Some(parent_fp) if bft::names_parents_tfc_with_other_bytes(parent_fp, &child_fat_pointer) => {
+                                        "fat pointer names its parent's TFC with other bytes than its parent's pointer"
+                                    }
+                                    _ => "fat pointer regressed, is too early, or does not carry a valid certificate",
+                                };
+                                Err(("crosslink", BlockVerifyError { msg: msg.to_string(), misbehavior_score: 0 }, false))
+                            }
                             // `pos_payout` travels with the block to `Chain::push`: the gate is the
                             // only place that resolves the certificate and what it finalizes.
                             Some(crate::CrosslinkVerdict::Accept { pos_payout }) => {
@@ -4543,6 +4595,7 @@ pub fn sync(
             sync_wakes.wait(loop_start + woken_tick_min, idle_until, &mut bft_runner, &read_state, &mut block_writer);
         }
     }
+    rt.block_on(bft_runner.shutdown());
     rt.block_on(block_writer.finish_backup());
     tracing::info!("NewNet: writer stopped after completing in-flight commits");
 }

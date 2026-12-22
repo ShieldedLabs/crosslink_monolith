@@ -1,0 +1,5 @@
+# device Apple M4 Max seed 20261223 cases 1000 kernel dense_rows
+kernel	executed	refused	fallback	failed	skipped
+dense_rows	958	18	24	0	0
+transpose	958	18	24	0	0
+note	transpose: bit planes observed exactly through identity tables	328

@@ -20,11 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   versions of the rest, whatever slash forks a node is configured with; a roster built from it is
   the one every finalizer's full key would give while slash forks leave out at most a roster's
   worth of those finalizers.
-- The state database format is 35.0.0: finalizer addresses are 48-byte zfinv2 addresses, a
-  stored block's certificate is a signer bitmap and tagged signatures, and a roster snapshot row
-  holds the hot keys of the first twice the roster size of finalizers with a usable key, in roster
-  order and whatever slash forks the node is configured with, and the key versions of the others.
-  A 34.x or older database is not opened or converted; the node starts a new one and resyncs.
+- The state database format is 35.1.0: finalizer addresses are 48-byte zfinv2 addresses, a
+  stored block's fat pointer is its fixed part, a signer bitmap and tagged signatures, a roster
+  snapshot row holds the hot keys of the first twice the roster size of finalizers with a usable
+  key, in roster order and whatever slash forks the node is configured with, and the key versions
+  of the others, and the `pow_certificate_history` column family holds the proof-of-work
+  certificate history's roots by height and its frontier. A 34.x or older database is not opened
+  or converted; the node starts a new one and resyncs.
 - D28's signing image, `tenderlink_d28.img` and `tenderlink_d28.journal` beside the seed, is the
   finalizer's only signing state; `tenderlink.wal` is no longer used, and its records are not
   moved out of the state. A running node holds `tenderlink_d28.lock` beside them locked, so two
@@ -168,6 +170,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Crosslink now excludes zero-stake finalizers when a snapshot also contains positive stakes.
+  If nobody has stake, the previous voting stakes still carry forward.
+- After the reorganization limit stops BFT, a restart preserves the snapshot named by the
+  newest held TFC. Local finality stays fixed as proof of work continues.
+- Crosslink finalizes the roster block when the best chain reaches activation, even before a
+  block cites a certificate. On startup, a node past activation fills in a missing marker.
 - Tenderlink signs nothing below the highest height in its WAL at a height it holds no record of.
   The WAL keeps only its last 64 heights, so a node resumed with its key and WAL while its chain
   is behind, as `import-chain --keep-identity` leaves it, could otherwise sign again at a height

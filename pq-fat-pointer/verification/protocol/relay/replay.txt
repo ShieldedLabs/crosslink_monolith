@@ -1,0 +1,35 @@
+M3-08 flat relay study, 21 December 2026
+leap 4.35-0.10 (3ca30cd36e, Lean 4.35.0, artifact format c59a1479)
+Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+Development under Leap passed. No compatibility issues on pinned Lean 4.35.0.
+Separate stock build, empty project output, Lake artifact restoration disabled.
+Transitive checks allowed only propext, Classical.choice and Quot.sound.
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatComposition checked 9 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+replaying RelayAudit with --fresh
+Official kernel replay exit code 0.
+
+Eight Rust roster tests passed.
+Compared the caller, signed batch and proof roster on 13 inputs (4 matches, 9 rejections).
+Raw witnesses. Lean and Rust agree on 61 decisions (14 accepted, 47 rejected).
+Raw decisions include 12 malformed layouts rejected in Lean and Rust.
+The disclosed Lean plan matched direct verification on 28 decoded small witnesses.
+Checked 14 sparse vote cases (7 accepted, 7 rejected).
+Verified both 1,024-signature witnesses h10 and h11 against the pinned digests.
+Rust verified all eight existing and v4 fixture pairs, including both full votes.
+Each checked v4 roster plus separate signature slots reproduced the original signed input.
+Lean and Rust agreed on all 152 routing cases (8 inputs, 19 cases per input).
+All 8 test vectors were reused from the M3 run and checked against pinned digests.
+The test harness receives signatures separately. No public-only extraction is claimed.
+
+Digests of generated evidence
+db9e8b6ba985ae895682ef3be059d7b7abcf31a6f7ad79152020d7a9752b670a  vote.tsv
+e90abfb48d0a2568c828d56626f08609640eac3568797b149a2829c7c95deed1  rosters.json
+00cf847619bf2533c9324518633b1465da3fe368e6d6e3009cf72dc921052119  audit.log
+e972409815d657fb16a89ebf97fa5a15f029b039875165ec8065d88abe7e3d5a  relay-results.txt

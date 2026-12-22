@@ -69,6 +69,9 @@ const DATABASE_FORMAT_VERSION: u64 = 35;
 /// - breaking changes with compatibility code in all supported Zebra versions.
 ///
 /// Version history:
+/// - 35.1.0: Adds the `pow_certificate_history` column family: PoW certificate roots by height
+///   and the current frontier. The upgrade starts with an empty history, so older blocks need no
+///   backfill. Created empty when the database is opened.
 /// - 35.0.0: an `aggregated_stakes_by_hash` row keeps the key of the first
 ///   `2 * active_roster_max_n` finalizers with a usable key in roster order, whatever slash forks
 ///   the node is configured with, and only the version of every other one with a key. The bytes
@@ -129,7 +132,7 @@ const DATABASE_FORMAT_VERSION: u64 = 35;
 ///   the current width). New CFs are created and the wider records are read in place when the
 ///   database is opened, so this is a major bump that is restorable from the previous major
 ///   database format version (no resync, no data migration).
-const DATABASE_FORMAT_MINOR_VERSION: u64 = 0;
+const DATABASE_FORMAT_MINOR_VERSION: u64 = 1;
 
 /// The database format patch version, incremented each time the on-disk database format has a
 /// significant format compatibility fix.

@@ -21,7 +21,7 @@ use crate::{
 /// - Validates that BeginDelegationUnbonding references existing active bonds created at least
 ///   the network's staking action delay earlier
 /// - Validates that WithdrawDelegationBond references existing unbonding bonds unbonded at least
-///   the network's staking action delay earlier, and from FeaturenetUpgrade3 (once a withdrawal
+///   the network's staking action delay earlier, and from FeaturenetUpgrade4 (once a withdrawal
 ///   finality rule is selected) on a chain that has finalized far enough past the unbonding
 /// - Validates that RetargetDelegationBond references existing active bonds
 pub fn validate_delegation_bonds(
@@ -30,9 +30,30 @@ pub fn validate_delegation_bonds(
     finalized_state: &ZebraDb,
 ) -> Result<(), ValidateContextError> {
     let mut in_block = InBlockBonds::default();
-    for (transaction, transaction_hash) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()) {
+    for (index, (transaction, transaction_hash)) in semantically_verified.block.transactions.iter().zip(semantically_verified.transaction_hashes.iter()).enumerate() {
         if let Some(staking_action) = transaction.staking_action() {
-            in_block.apply(staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state)?;
+            let result = in_block.apply(staking_action, *transaction_hash, semantically_verified.height, non_finalized_chain, finalized_state);
+            network_trace::staking::record(|| {
+                let block = semantically_verified;
+                let header = &block.block.header;
+                let tx = TxId::from(*transaction_hash);
+                let a = staking_action;
+                let key = blake3::hash(&a.bond_key().0);
+                let chain_id = non_finalized_chain.network().genesis_hash().0;
+                let from = a.from_finalizer_address().map_or_else(|| "-".into(), |x| blake3::hash(&x.identity(&chain_id).0).to_string());
+                let target = blake3::hash(&a.target_finalizer(&chain_id).0);
+                let spends = a.spends().map_or_else(|| "-".into(), |id| id.to_string());
+                // Distinguish a null citation from a check that was never made. A
+                // second withdrawal in this block can reuse the first calculation.
+                let candidate = match in_block.chain_finalized_height.get() {
+                    None => "unread".to_owned(),
+                    Some(None) => "-".to_owned(),
+                    Some(Some(height)) => height.0.to_string(),
+                };
+                format!("Action {} {} {} {index} {tx} {:?} {key} {from} {target} {} {spends} {candidate} {}",
+                        block.hash, header.previous_block_hash, block.height.0, a.kind(), a.amount_zats(), result.is_ok())
+            });
+            result?;
         }
     }
 
@@ -92,7 +113,9 @@ struct InBlockBonds {
 pub(crate) fn chain_finalized_height(chain: Option<&Chain>, finalized_state: &ZebraDb) -> Option<zebra_chain::block::Height> {
     let sigma = finalized_state.network().crosslink_parameters().bc_confirmation_depth_sigma;
     let bft = crate::new_network::bft::bft_chain().read().unwrap();
-    crate::new_network::fin::chain_candidate(&bft, chain, finalized_state, sigma).map(|(height, _)| height)
+    crate::new_network::fin::chain_candidate(
+        &bft, chain, finalized_state, sigma, network_trace::citation::Lookup::Withdrawal,
+    ).map(|(height, _)| height)
 }
 
 /// The current txid of `bond`, which `chain` holds if it is given and the finalized state
@@ -675,7 +698,7 @@ fn validate_withdrawal_finality(
 
 /// Validates WithdrawDelegationBond: ensures the bond exists, is unbonding, was unbonded at least
 /// the network's staking action delay before `height`, and the amount matches. With `finality`
-/// given (from FeaturenetUpgrade3, once a rule is selected), the chain must also have finalized
+/// given (from FeaturenetUpgrade4, once a rule is selected), the chain must also have finalized
 /// far enough past the unbonding; see [`validate_withdrawal_finality`].
 fn validate_bond_for_withdrawal(
     bond_key: BondKey,
@@ -1162,9 +1185,8 @@ mod tests {
     }
 
     /// A slashfork's activation empties each slashed finalizer's reward bank along with burning
-    /// the bonds on it (#297). Afterwards the finalizer has no stake, and its bank can't be
-    /// converted into a fresh bond outside the burn set. Another finalizer's bank is untouched,
-    /// and the value stays in the pools.
+    /// the bonds on it (#297). The burn leaves pool totals unchanged. Later commission
+    /// funds a conversion under the ordinary balance rules.
     #[test]
     fn slash_activation_empties_the_slashed_finalizers_bank() {
         use crate::service::finalized_state::zebra_db::delegation::aggregate_stakes;
@@ -1226,6 +1248,17 @@ mod tests {
         assert_eq!(invalid_in_order(&[convert(SLASHED)], height, &chain, &finalized_state.db), vec![0]);
         assert_eq!(invalid_in_order(&[convert(OTHER)], height, &chain, &finalized_state.db), Vec::<usize>::new());
         assert_eq!(chain.chain_value_pools.finalizer_rewards_amount(), Amount::<zebra_chain::amount::NonNegative>::try_from(2000u64).unwrap());
+
+        // Only the new credit is available, regardless of the prior balance.
+        const EMPTY: PubKeyID = PubKeyID([9; 32]);
+        let empty_burn = chain.apply_slash_burns(&finalized_state.db, &[EMPTY], Height(1));
+        assert!(empty_burn.banks.is_empty());
+        for key in [SLASHED, EMPTY] {
+            chain.finalizer_rewards.insert(key, 99);
+            assert_eq!(invalid_in_order(&[convert(key)], height, &chain, &finalized_state.db), vec![0]);
+            chain.finalizer_rewards.insert(key, 100);
+            assert!(invalid_in_order(&[convert(key)], height, &chain, &finalized_state.db).is_empty());
+        }
     }
 
     /// A certificate is taken only while its identity has stake: an active bond targeting it, or a

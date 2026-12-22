@@ -8,17 +8,16 @@ use thiserror::Error;
 use crate::{
     fmt::HexDebug,
     parameters::Network,
-    serialization::{sha256d, TrustedPreallocate, MAX_HEADERS_PER_MESSAGE},
+    serialization::{TrustedPreallocate, MAX_HEADERS_PER_MESSAGE},
     work::{difficulty::CompactDifficulty, equihash::Solution},
 };
 
 
-use super::{merkle, Commitment, CommitmentError, Hash, Height, BFT_INFO_SIZE};
+use super::{merkle, Commitment, CommitmentError, Hash, Height};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 use proptest_derive::Arbitrary;
 pub use zcash_primitives::transaction::CommandBuf;
-use zcash_primitives::bft;
 
 /// `CommandBuf` wrapped so it can be stored in a header and serialized as its text.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -107,12 +106,6 @@ pub struct Header {
     /// The Equihash solution.
     pub solution: Solution,
 
-    /// The `bft_info` of the Crosslink fat pointer to the TFC this block cites: the TFC hash,
-    /// height and round. The pointer's signatures are the block's
-    /// [certificate](super::Block::certificate).
-    pub bft_info: bft::BftInfo,
-    // A command string used during development.
-    // pub temp_command_buf: CommandBuf2,
 }
 
 
@@ -166,32 +159,26 @@ impl Header {
         Commitment::from_bytes(*self.commitment_bytes, network, height)
     }
 
-    /// Compute the hash of this header: `sha256d` over the header without its fat pointer, the
-    /// hash a standard Equihash miner computes and the one the difficulty filter compares.
+    /// The block hash is SHA256d of this complete Zcash header.
     pub fn hash(&self) -> Hash {
         Hash::from(self)
     }
 
     /// The version as serialization reads it: bit-reversed if any of its upper 16 bits is set.
     pub fn logical_version(&self) -> u32 {
-        if self.version & 0xffff_0000 != 0 {
-            self.version.reverse_bits()
-        } else {
-            self.version
-        }
+        zcash_primitives::block::logical_block_version(self.version)
     }
 
-    /// The serialized size of a block header on Mainnet and Testnet (except Regtest), in bytes,
-    /// from version 5: the fields before the nonce, the 32-byte nonce, the length-prefixed
-    /// solution and the fat pointer's `bft_info`. A version 4 header has no `bft_info`, and the
-    /// pointer's signatures are the block's certificate section, outside the header.
+    /// The serialized size of a block header on Mainnet and Testnet (except Regtest), in bytes:
+    /// the fields before the nonce, the 32-byte nonce, and the length-prefixed solution.
     pub const SERIALIZED_SIZE: usize =
-        Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE + BFT_INFO_SIZE;
+        Solution::INPUT_LENGTH + 32 + Solution::SERIALIZED_SIZE;
 
-    /// The serialized size of a block header on Regtest, in bytes, from version 5:
-    /// [`Self::SERIALIZED_SIZE`] with Regtest's shorter Equihash solution.
-    pub const REGTEST_SERIALIZED_SIZE: usize =
-        Solution::INPUT_LENGTH + 32 + Solution::REGTEST_SERIALIZED_SIZE + BFT_INFO_SIZE;
+    /// The serialized size of a block header on Regtest, in bytes:
+    /// the fields before the nonce, the 32-byte nonce, and the length-prefixed solution.
+    pub const REGTEST_SERIALIZED_SIZE: usize = Solution::INPUT_LENGTH
+        + 32
+        + Solution::REGTEST_SERIALIZED_SIZE;
 
     /// Returns the size of a serialized block header on `network`, in bytes.
     ///
@@ -217,7 +204,6 @@ pub struct CountedHeader {
     /// The header for a block
     pub header: Arc<Header>,
 }
-
 
 /// The Zcash accepted block version.
 ///

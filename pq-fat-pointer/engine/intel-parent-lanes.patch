@@ -1,0 +1,174 @@
+--- a/crates/prover/pcs/src/ntt/encode.rs
++++ b/crates/prover/pcs/src/ntt/encode.rs
+@@ -55,13 +55,16 @@
+     BeforeDeep(Words, Plan),
+     /// No buffer: each row is recomputed from the message of this many lane-major lanes.
+     Nothing(Plan, usize),
++    // The low 48 message lanes share the ordinary gathered passes. The
++    // last lane is the first nonzero field after seven implicit zeros.
++    Prefix49(Words, Box<Codeword>, Plan),
+ }
+
+ impl Codeword {
+     /// The plan of the encode.
+     pub(crate) fn plan(&self) -> &Plan {
+         match self {
+-            Self::Whole(_, plan) | Self::BeforeDeep(_, plan) | Self::Nothing(plan, _) => plan,
++            Self::Whole(_, plan) | Self::BeforeDeep(_, plan) | Self::Nothing(plan, _) | Self::Prefix49(_, _, plan) => plan,
+         }
+     }
+ }
+@@ -88,6 +91,63 @@
+         );
+     }
+
++    /// Encode one lane without running every butterfly on a one-word SIMD tail.
++    /// Until the last three layers, butterfly distances are multiples of eight
++    /// words. Regard adjacent octets as rows of eight lanes. Only the buffer
++    /// geometry shrinks: layer and block numbers still use the full NTT table.
++    pub(super) fn encode_split_lead(&self, tail: &[F64], rate: usize) -> Words {
++        let log_d = self.log_domain_size();
++        assert!(log_d >= 3 && rate <= log_d - 3);
++        assert_eq!(tail.len(), 1 << (log_d - rate));
++        let plan = Plan::new(log_d - 3, 8, rate);
++        let mut lead = Words::zeroed(1 << log_d);
++        let mut win = Window::new(&mut lead, 8, 0);
++        let mut src = Source::Rows(tail);
++        for (layer, g) in plan.gathered() {
++            GatheredPass::new(&plan, &win, layer, g, src.take()).run(self, &mut win);
++        }
++
++        // With no gathered pass each sub-block is a replica of the message.
++        let from = (plan.deep_start == rate).then_some(tail);
++        parallel::chunks_mut(&mut lead, plan.sub_len(), |sub, words| {
++            let start = plan.deep_start;
++            self.run_layers(words, from, plan.log_d, 8, start, start, sub, None);
++            let first = sub << plan.log_sub();
++            for (i, row) in words.as_chunks_mut::<8>().0.iter_mut().enumerate() {
++                let tw = self.radix8(plan.log_d, first + i);
++                super::kernels::radix8_schedule(|top, bot, k| {
++                    let v = row[bot];
++                    let u = row[top] + v * tw[k];
++                    row[top] = u;
++                    row[bot] = u + v;
++                });
++            }
++        });
++        lead
++    }
++
++    pub(super) fn encode_split49(&self, msg: &[F64], rate: usize, on_rows: &RowSink<'_>) -> Codeword {
++        let log_d = self.log_domain_size();
++        let rows = 1usize << (log_d - rate);
++        let (body, tail) = msg.split_at(48 * rows);
++        let lead = self.encode_split_lead(tail, rate);
++        let part = self.encode_lane_major(body, 48, 48, rate, Keep::BeforeDeep, &|row, words| {
++            const TILE: usize = 128;
++            let (chunks, rest) = words.as_chunks::<48>();
++            assert!(rest.is_empty());
++            let mut aligned = [[F64::ZERO; 56]; TILE];
++            for (j, src) in chunks.chunks(TILE).enumerate() {
++                let start = row + j * TILE;
++                for (i, value) in src.iter().enumerate() {
++                    aligned[i][7] = lead[start + i];
++                    aligned[i][8..].copy_from_slice(value);
++                }
++                on_rows(start, aligned[..src.len()].as_flattened());
++            }
++        });
++        Codeword::Prefix49(lead, Box::new(part), Plan::new(log_d, 56, rate))
++    }
++
+     /// Encode a lane-major message, handing `on_rows` every finished block, and keep what `keep` asks for.
+     ///
+     /// - The result equals `transpose_lane_major` into block 0 followed by the in-place encode.
+@@ -135,6 +195,12 @@
+         {
+             return codeword;
+         }
++        if cfg!(all(target_os = "linux", target_arch = "x86_64", target_feature = "avx2"))
++            && keep == Keep::BeforeDeep && n_lanes == 49 && num_ntts == 56
++            && log_d == 21 && log_inv_rate == 1 && crate::whir::low_memory() == 0
++        {
++            return self.encode_split49(msg, log_inv_rate, on_rows);
++        }
+         let by_halves = keep == Keep::Nothing && Plan::new(log_d, num_ntts, log_inv_rate).rebuilds_from_lanes();
+         let defer_deep = keep != Keep::Whole;
+         // The cosets one pass holds: half of them when the opening rebuilds the rows, and
+--- a/crates/prover/pcs/src/ntt/kernels.rs
++++ b/crates/prover/pcs/src/ntt/kernels.rs
+@@ -56,7 +56,7 @@
+ ///
+ /// The twiddles are breadth-first, as in [`butterfly_interleaved_fused_3layer`].
+ #[inline(always)]
+-fn radix8_schedule(mut butterfly: impl FnMut(usize, usize, usize)) {
++pub(super) fn radix8_schedule(mut butterfly: impl FnMut(usize, usize, usize)) {
+     butterfly(0, 4, 0);
+     butterfly(1, 5, 0);
+     butterfly(2, 6, 0);
+--- a/crates/prover/pcs/src/ntt/tests.rs
++++ b/crates/prover/pcs/src/ntt/tests.rs
+@@ -59,6 +59,44 @@
+     }
+ }
+
++#[test]
++fn split_lead_matches_scalar_including_the_full_parent_domain() {
++    let mut rng = StdRng::seed_from_u64(0x49_08);
++    for (log_d, rate) in [(4usize, 1usize), (10, 2), (15, 1), (21, 1)] {
++        let ntt = AdditiveNttF64::standard(log_d);
++        let lane: Vec<F64> = (0..(1 << (log_d - rate))).map(|_| rng.random()).collect();
++        let mut want = lane.repeat(1 << rate);
++        forward_scalar_from_layer(&ntt, &mut want, 1, rate);
++        let got = ntt.encode_split_lead(&lane, rate);
++        assert_eq!(&*got, want.as_slice(), "log_d={log_d}, rate={rate}");
++    }
++}
++
++#[test]
++fn split49_delivers_padded_rows_and_reopens_the_same_words() {
++    let (log_d, rate) = (13usize, 1usize);
++    let ntt = AdditiveNttF64::standard(log_d);
++    let rows = 1 << (log_d - rate);
++    let mut rng = StdRng::seed_from_u64(0x49_56);
++    let msg: Vec<F64> = (0..49 * rows).map(|_| rng.random()).collect();
++    let mut want = vec![F64::ZERO; 56 << log_d];
++    for (k, lane) in msg.chunks_exact(rows).enumerate() {
++        for (row, word) in want[..56 * rows].chunks_exact_mut(56).zip(lane) {
++            row[55 - k] = *word;
++        }
++    }
++    ntt.encode_interleaved_in_place(&mut want, 56, rate);
++    let mut seen = vec![F64(u64::MAX); want.len()];
++    let kept = ntt.encode_split49(&msg, rate, &sink_into(&mut seen, 56));
++    assert_eq!(seen, want);
++    let positions = [0, 7, 8, 127, 127, 128, 255, 256, rows - 1, rows, 2 * rows - 1];
++    let opened = ntt.rows(&kept, &msg, &positions);
++    assert_eq!(opened.len(), 56 * positions.len());
++    for (row, i) in opened.chunks_exact(56).zip(positions) {
++        assert_eq!(row, &want[i * 56..][..56]);
++    }
++}
++
+ /// Covers every basis pair, short and full-width twiddles, and a scalar tail.
+ #[test]
+ fn forward_butterfly_mixed_twiddles_match_scalar() {
+--- a/crates/prover/pcs/src/ntt/openings.rs
++++ b/crates/prover/pcs/src/ntt/openings.rs
+@@ -72,6 +72,16 @@
+         assert_eq!(codeword.plan().log_d, self.log_domain_size());
+         match *codeword {
+             Codeword::Whole(ref words, plan) => gather_rows(words, plan.num_ntts, positions),
++            Codeword::Prefix49(ref lead, ref body, _) => {
++                let packed = self.rows(body, &[], positions);
++                assert_eq!(packed.len(), 48 * positions.len());
++                let mut rows = vec![F64::ZERO; 56 * positions.len()];
++                for ((dst, &i), src) in rows.chunks_exact_mut(56).zip(positions).zip(packed.chunks_exact(48)) {
++                    dst[7] = lead[i];
++                    dst[8..].copy_from_slice(src);
++                }
++                rows
++            },
+             Codeword::BeforeDeep(ref words, plan) => {
+                 let sub_len = plan.sub_len();
+                 // A kept message is every sub-block: each is a replica of it.

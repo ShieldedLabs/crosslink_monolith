@@ -1,5 +1,10 @@
 use super::*;
 use ed25519_zebra::{SigningKey, VerificationKeyBytes};
+mod agreement;
+mod retention;
+mod rounds;
+mod signing;
+
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))
 }
@@ -214,6 +219,9 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         }
         fn write_header(&mut self, slot: usize, header: Header) -> Result<()> {
             self.inner.write_header(slot, header)
+        }
+        fn publish_proposal(&mut self, d: &Descriptor, header: Header) -> Result<()> {
+            self.inner.publish_proposal(d, header)
         }
         fn region_header(&self, region: usize) -> Option<RegionHeader> {
             self.inner.region_header(region)
@@ -951,6 +959,126 @@ fn same_id_different_header_pending_never_aliases() {
     assert_ne!(d.slot.unwrap().index, d.pending.unwrap().proposal.index);
     assert_eq!(e.proposal(d.pending.unwrap().proposal).header, &second);
 }
+/// Host eligibility is rechecked for each block vote. A later yes can
+/// authorize adoption after a nil precommit. A decision never needs a yes.
+#[test]
+fn host_veto_and_late_approval_have_distinct_effects() {
+    #[derive(Default)]
+    struct Policy {
+        yes: bool,
+        decisions: Vec<Id>,
+    }
+    impl Sink for Policy {
+        fn send(&mut self, _: Target, _: Frame<'_>) {}
+        fn votes_for(&mut self, _: Proposal<'_>) -> bool {
+            self.yes
+        }
+        fn decided(&mut self, _: u64, p: Proposal<'_>, _: Group<'_>) {
+            self.decisions.push(p.header.content.id);
+        }
+    }
+    let c = config([1; 4]);
+    let body = b"proposal";
+    let h = header(&c, 0, None, body);
+    let id = h.content.id;
+    for approve_late in [false, true] {
+        let (mut e, _) = engine(&c, 1, 4, 0);
+        let mut policy = Policy::default();
+        let p = Proposal { header: &h, body };
+        e.receive(ordinary(None, Some(p), &[]), Some(Status::Valid), &mut policy)
+            .unwrap();
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.elapse(c.timeouts.propose, &mut policy).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
+        let others = |kind, value| [0, 2, 3].map(|i| vote(&c, i, 0, kind, value));
+        let prevotes = others(VoteKind::Prevote, Some(id));
+        let polka = [Group {
+            kind: CertKind::Polka { round: 0, id },
+            votes: Votes::Dense(&prevotes),
+        }];
+        e.receive(ordinary(None, None, &polka), None, &mut policy).unwrap();
+        assert!(e.own_current(VoteKind::Precommit).is_none());
+        e.elapse(c.timeouts.prevote, &mut policy).unwrap();
+        assert_eq!(e.own_current(VoteKind::Precommit).unwrap().content.id, None);
+        assert!(e.d().vc.is_none());
+
+        policy.yes = approve_late;
+        e.elapse(1, &mut policy).unwrap();
+        assert_eq!(e.d().valid_round, approve_late.then_some(0));
+        assert!(e.d().locked_id.is_none());
+        let pcs = others(VoteKind::Precommit, (!approve_late).then_some(id));
+        let row = [Group {
+            kind: CertKind::Row { round: 0, kind: VoteKind::Precommit },
+            votes: Votes::Dense(&pcs),
+        }];
+        e.receive(ordinary(None, None, &row), None, &mut policy).unwrap();
+        if approve_late {
+            e.elapse(c.timeouts.precommit, &mut policy).unwrap();
+            let proposed = e.d().proposal_intent.unwrap().content;
+            assert_eq!((proposed.id, proposed.valid_round), (id, Some(0)));
+        } else {
+            assert_eq!(policy.decisions, vec![id]);
+        }
+    }
+}
+
+/// Exercise the local lock comparison even on combinations of certificates
+/// that cannot coexist under the honest-quorum assumption.
+#[test]
+fn reproposal_checks_prior_round_against_the_lock() {
+    let c = config([1; 4]);
+    for (body, prior, certified, status, expected) in [
+        (b"A", 0, true, Status::Valid, false),
+        (b"A", 1, true, Status::Valid, true),
+        (b"A", 2, true, Status::Valid, true),
+        (b"B", 0, true, Status::Valid, true),
+        (b"A", 2, false, Status::Valid, false),
+        (b"A", 2, false, Status::Invalid, false),
+    ] {
+        let (mut e, mut out) = engine(&c, 0, 4, 0);
+        let polka = |r, id| [1, 2, 3].map(|i| vote(&c, i, r, VoteKind::Prevote, Some(id)));
+        let b = header(&c, 1, None, b"B");
+        let id = b.content.id;
+        let votes = polka(1, id);
+        let group = [Group {
+            kind: CertKind::Polka { round: 1, id },
+            votes: Votes::Dense(&votes),
+        }];
+        let proposal = Proposal { header: &b, body: b"B" };
+        e.receive(ordinary(None, Some(proposal), &group), Some(Status::Valid), &mut out)
+            .unwrap();
+        assert_eq!((e.d().locked_id, e.d().locked_round), (Some(id), Some(1)));
+
+        let entries = [1, 2].map(|i| vote(&c, i, 3, VoteKind::Enter, None));
+        let jump = [Group {
+            kind: CertKind::Jump { round: 3 },
+            votes: Votes::Dense(&entries),
+        }];
+        e.receive(ordinary(None, None, &jump), None, &mut out).unwrap();
+        let h = header(&c, 3, Some(prior), body);
+        let proof = polka(prior, h.content.id);
+        let groups = [Group {
+            kind: CertKind::Polka { round: prior, id: h.content.id },
+            votes: Votes::Dense(&proof),
+        }];
+        let p = Proposal { header: &h, body };
+        e.receive(
+            ordinary(None, Some(p), if certified { &groups } else { &[] }),
+            Some(status),
+            &mut out,
+        )
+        .unwrap();
+        if !certified && status == Status::Valid {
+            assert_eq!(e.d().step, Step::Propose);
+            assert!(e.own_current(VoteKind::Prevote).is_none());
+            e.elapse(c.timeouts.at(0, 3).unwrap(), &mut out).unwrap();
+        }
+        let pv = e.own_current(VoteKind::Prevote).unwrap();
+        assert_eq!(pv.content.id, expected.then_some(h.content.id));
+        assert_eq!((e.d().locked_id, e.d().locked_round), (Some(id), Some(1)));
+    }
+}
+
 #[test]
 fn form_b_waits_then_late_polka_updates_valid_without_second_precommit() {
     let c = config([1; 4]);
@@ -2057,14 +2185,14 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 
     use super::super::durable::{DurableStore, Limits, image_size};
     use std::{cell::RefCell, rc::Rc};
-    const LIMITS: Limits = Limits {
+    pub(super) const LIMITS: Limits = Limits {
         max_members: 4,
         max_body: 1024,
     };
 
     // Atomic old-or-new fault model; not a claim of physical fsync durability.
     #[derive(Clone, Default)]
-    struct Disk(Rc<RefCell<DiskState>>);
+    pub(super) struct Disk(Rc<RefCell<DiskState>>);
     #[derive(Default)]
     struct DiskState {
         block: Option<Vec<u8>>,
@@ -2343,35 +2471,33 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
     }
 
     #[test]
-    fn propose_timeout_does_not_end_the_in_flight_check() {
+    fn propose_timeout_prevotes_nil_before_the_first_answer() {
         let c = short_propose_config();
         let (mut e, mut o) = engine(&c, 1, 4, 0);
         let h = header(&c, 0, None, b"slow");
-        // Install just after a tick, so two ticks lie 10 and 20 ahead.
         e.elapse(1, &mut o).unwrap();
         e.receive(proposal_frame(&h, b"slow"), None, &mut o).unwrap();
-        e.elapse(5, &mut o).unwrap();
-        assert!(
-            e.own_current(VoteKind::Prevote).is_none(),
-            "the propose timeout passed, but the node holding the whole proposal votes on the answer"
-        );
+        e.elapse(1, &mut o).unwrap();
+        assert!(e.own_current(VoteKind::Prevote).is_none());
+        e.elapse(1, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
         e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
-        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, Some(h.content.id));
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
     }
 
     #[test]
-    fn a_lost_check_lapses_to_no_within_two_ticks() {
-        let c = short_propose_config();
+    fn an_unanswered_check_waits_past_two_ticks_until_rule_6() {
+        let c = config([1; 4]);
         let (mut e, mut o) = engine(&c, 1, 4, 0);
         let h = header(&c, 0, None, b"lost");
         e.elapse(1, &mut o).unwrap();
         e.receive(proposal_frame(&h, b"lost"), None, &mut o).unwrap();
         e.elapse(9, &mut o).unwrap(); // first tick
         assert!(e.own_current(VoteKind::Prevote).is_none());
-        e.elapse(10, &mut o).unwrap(); // second tick: lapsed, "no"
-        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, None);
-        // The late answer still counts for lines 36/49.
+        e.elapse(10, &mut o).unwrap(); // second tick leaves the check pending
+        assert!(e.own_current(VoteKind::Prevote).is_none());
         e.validity(e.body_tag(e.d().slot.unwrap()), Status::Valid, &mut o).unwrap();
+        assert_eq!(e.own_current(VoteKind::Prevote).unwrap().content.id, Some(h.content.id));
         assert_eq!(e.d().statuses[e.d().slot.unwrap().index], Status::Valid);
     }
 

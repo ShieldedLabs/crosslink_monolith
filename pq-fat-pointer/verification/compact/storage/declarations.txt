@@ -1,0 +1,333 @@
+Projected checked 197 declarations
+"Flat hash rounds 4–7, retained transposed witness"
+def FatPointer.HashRounds.Projected.width : FatPointer.HashRounds.Projected.Round → ℕ :=
+fun x =>
+  match x with
+  | FatPointer.HashRounds.Projected.Round.r4 => 16
+  | FatPointer.HashRounds.Projected.Round.r5 => 32
+  | FatPointer.HashRounds.Projected.Round.r6 => 64
+  | FatPointer.HashRounds.Projected.Round.r7 => 128
+def FatPointer.HashRounds.Projected.span : FatPointer.HashRounds.Projected.Round → ℕ :=
+fun x =>
+  match x with
+  | FatPointer.HashRounds.Projected.Round.r7 => 4
+  | x => 2
+def FatPointer.HashRounds.Projected.outputs : FatPointer.HashRounds.Projected.Round → ℕ :=
+fun x =>
+  match x with
+  | FatPointer.HashRounds.Projected.Round.r4 => 4
+  | FatPointer.HashRounds.Projected.Round.r5 => 2
+  | x => 1
+def FatPointer.HashRounds.Projected.decode : ℕ → Option FatPointer.HashRounds.Projected.Round :=
+fun x =>
+  match x with
+  | 16 => some FatPointer.HashRounds.Projected.Round.r4
+  | 32 => some FatPointer.HashRounds.Projected.Round.r5
+  | 64 => some FatPointer.HashRounds.Projected.Round.r6
+  | 128 => some FatPointer.HashRounds.Projected.Round.r7
+  | x => none
+def FatPointer.HashRounds.Projected.source : FatPointer.HashRounds.Projected.Column64 → ℕ → Bool :=
+fun p t => BitVec.getLsbD (p (t / 64)) (t % 64)
+def FatPointer.HashRounds.Projected.scalar : FatPointer.HashRounds.Projected.Round →
+  FatPointer.HashRounds.Projected.Column64 → ℕ → ℕ → Bool :=
+fun r p j i =>
+  FatPointer.HashRounds.Projected.source p (FatPointer.HashRounds.Projected.first r j i) ^^
+    FatPointer.HashRounds.Projected.source p
+      (FatPointer.HashRounds.Projected.first r j i + FatPointer.HashRounds.Projected.width r)
+def FatPointer.HashRounds.Projected.pack16 : FatPointer.HashRounds.Projected.U →
+  FatPointer.HashRounds.Projected.U → FatPointer.HashRounds.Projected.U :=
+fun x y => (x ^^^ x >>> 16) &&& 281470681808895 ||| (y ^^^ y <<< 16) &&& 18446462603027742720
+def FatPointer.HashRounds.Projected.pack32 : FatPointer.HashRounds.Projected.U →
+  FatPointer.HashRounds.Projected.U → FatPointer.HashRounds.Projected.U :=
+fun x y => (x ^^^ x >>> 32) &&& 4294967295 ||| (y ^^^ y <<< 32) &&& 18446744069414584320
+def FatPointer.HashRounds.Projected.packed : FatPointer.HashRounds.Projected.Round →
+  FatPointer.HashRounds.Projected.Column64 → ℕ → ℕ → Bool :=
+fun r p j i =>
+  match r with
+  | FatPointer.HashRounds.Projected.Round.r4 =>
+    (FatPointer.HashRounds.Projected.pack16 (p 0) (p 1) >>> (16 * (j / 2))).getLsbD (32 * (j % 2) + i)
+  | FatPointer.HashRounds.Projected.Round.r5 =>
+    (FatPointer.HashRounds.Projected.pack32 (p 0) (p 1) >>> (32 * j)).getLsbD i
+  | FatPointer.HashRounds.Projected.Round.r6 => BitVec.getLsbD (p 0 ^^^ p 1 ^^^ 0#64) i
+  | FatPointer.HashRounds.Projected.Round.r7 =>
+    have k := i / 64;
+    BitVec.getLsbD (p k ^^^ p (k + 2) ^^^ 0#64) (i % 64)
+def FatPointer.HashRounds.Projected.checked : (FatPointer.HashRounds.Projected.Round →
+    FatPointer.HashRounds.Projected.Column64 → ℕ → ℕ → Bool) →
+  ℕ → Array FatPointer.HashRounds.Projected.U → ℕ → ℕ → Option Bool :=
+fun reader w words j i =>
+  match FatPointer.HashRounds.Projected.decode w with
+  | none => none
+  | some r =>
+    if
+        words.size = FatPointer.HashRounds.Projected.span r ∧
+          j < FatPointer.HashRounds.Projected.outputs r ∧ i < FatPointer.HashRounds.Projected.width r then
+      some (reader r (fun k => words[k]?.getD 0) j i)
+    else none
+FatPointer.HashRounds.Projected.geometry (r : FatPointer.HashRounds.Projected.Round) :
+  FatPointer.HashRounds.Projected.decode (FatPointer.HashRounds.Projected.width r) = some r ∧
+    FatPointer.HashRounds.Projected.outputs r =
+        FatPointer.HashRounds.Projected.span r * 32 / FatPointer.HashRounds.Projected.width r ∧
+      2 * FatPointer.HashRounds.Projected.width r * FatPointer.HashRounds.Projected.outputs r =
+          FatPointer.HashRounds.Projected.span r * 64 ∧
+        FatPointer.HashRounds.Projected.width r > 0 ∧ FatPointer.HashRounds.Projected.outputs r > 0
+FatPointer.HashRounds.Projected.bits16 (p : FatPointer.HashRounds.Projected.Column64) (s q i : ℕ) (hs : s < 2)
+  (hq : q < 2) (hi : i < 16) :
+  (FatPointer.HashRounds.Projected.pack16 (p 0) (p 1) >>> (16 * s)).getLsbD (32 * q + i) =
+    BitVec.getLsbD (p s ^^^ p s >>> 16) (32 * q + i)
+FatPointer.HashRounds.Projected.bits32 (p : FatPointer.HashRounds.Projected.Column64) (s i : ℕ) (hs : s < 2)
+  (hi : i < 32) :
+  (FatPointer.HashRounds.Projected.pack32 (p 0) (p 1) >>> (32 * s)).getLsbD i = BitVec.getLsbD (p s ^^^ p s >>> 32) i
+FatPointer.HashRounds.Projected.packed_eq (r : FatPointer.HashRounds.Projected.Round)
+  (p : FatPointer.HashRounds.Projected.Column64) (j i : ℕ) (hj : j < FatPointer.HashRounds.Projected.outputs r)
+  (hi : i < FatPointer.HashRounds.Projected.width r) :
+  FatPointer.HashRounds.Projected.packed r p j i = FatPointer.HashRounds.Projected.scalar r p j i
+FatPointer.HashRounds.Projected.checked_eq :
+  FatPointer.HashRounds.Projected.checked FatPointer.HashRounds.Projected.packed =
+    FatPointer.HashRounds.Projected.checked FatPointer.HashRounds.Projected.scalar
+FatPointer.HashRounds.Projected.bounds (r : FatPointer.HashRounds.Projected.Round) (j i : ℕ)
+  (hj : j < FatPointer.HashRounds.Projected.outputs r) (hi : i < FatPointer.HashRounds.Projected.width r) :
+  FatPointer.HashRounds.Projected.first r j i / 64 < FatPointer.HashRounds.Projected.span r ∧
+    (FatPointer.HashRounds.Projected.first r j i + FatPointer.HashRounds.Projected.width r) / 64 <
+        FatPointer.HashRounds.Projected.span r ∧
+      (r = FatPointer.HashRounds.Projected.Round.r4 → 16 * (j / 2) < 64 ∧ 32 * (j % 2) + i + 16 * (j / 2) < 64) ∧
+        (r = FatPointer.HashRounds.Projected.Round.r5 → 32 * j < 64 ∧ i + 32 * j < 64) ∧
+          (r = FatPointer.HashRounds.Projected.Round.r7 → i / 64 < 2 ∧ i / 64 + 2 < 4)
+FatPointer.HashRounds.Projected.keys16 (p : FatPointer.HashRounds.Projected.Column64) (s q b : Fin 2) :
+  (BitVec.extractLsb' (8 * (4 * ↑q + ↑b)) 8 (FatPointer.HashRounds.Projected.pack16 (p 0) (p 1) >>> (16 * ↑s))).toFin =
+    FatPointer.Buckets.deltaByte (32 * ↑q) (p ↑s) b
+FatPointer.HashRounds.Projected.keys32 (p : FatPointer.HashRounds.Projected.Column64) (s : Fin 2) (b : Fin 4) :
+  (BitVec.extractLsb' (8 * ↑b) 8 (FatPointer.HashRounds.Projected.pack32 (p 0) (p 1) >>> (32 * ↑s))).toFin =
+    FatPointer.Buckets.deltaByte 0 (p ↑s) b
+FatPointer.HashRounds.Projected.wide_keys {n : ℕ} (lo hi : FatPointer.Buckets.Tile n) (byte : Fin (n * 8))
+  (g : Fin 64) :
+  FatPointer.Buckets.column (fun k i => lo k i ^^^ hi k i) (fun x x_1 => 0) byte g =
+    FatPointer.Buckets.column lo hi byte g
+def FatPointer.HashRounds.Projected.active : FatPointer.HashRounds.Projected.Cache →
+  ℕ → FatPointer.HashRounds.FieldWires.Bits :=
+fun c t b => FatPointer.HashRounds.Projected.source (c b) t
+def FatPointer.HashRounds.Projected.projected : FatPointer.HashRounds.Projected.Round →
+  FatPointer.HashRounds.Projected.Cache → ℕ → ℕ → FatPointer.HashRounds.FieldWires.Bits :=
+fun r c j i b => FatPointer.HashRounds.Projected.packed r (c b) j i
+FatPointer.HashRounds.Projected.inputs (r : FatPointer.HashRounds.Projected.Round)
+  (c : FatPointer.HashRounds.Projected.Cache) (j i : ℕ) (hj : j < FatPointer.HashRounds.Projected.outputs r)
+  (hi : i < FatPointer.HashRounds.Projected.width r) :
+  FatPointer.HashRounds.Projected.projected r c j i =
+    FatPointer.HashRounds.FieldWires.add
+      (FatPointer.HashRounds.Projected.active c (FatPointer.HashRounds.Projected.first r j i))
+      (FatPointer.HashRounds.Projected.active c
+        (FatPointer.HashRounds.Projected.first r j i + FatPointer.HashRounds.Projected.width r))
+FatPointer.HashRounds.Projected.cancel (r : FatPointer.HashRounds.Projected.Round)
+  (c : FatPointer.HashRounds.Projected.Cache) (j i : ℕ) (hj : j < FatPointer.HashRounds.Projected.outputs r)
+  (hi : i < FatPointer.HashRounds.Projected.width r) (f : FatPointer.HashRounds.FieldWires.Bits → Bool → Bool)
+  (lin : FatPointer.HashRounds.FieldWires.Linear f) :
+  f (FatPointer.HashRounds.Projected.projected r c j i) false =
+    (f (FatPointer.HashRounds.Projected.active c (FatPointer.HashRounds.Projected.first r j i)) true ^^
+      f
+        (FatPointer.HashRounds.Projected.active c
+          (FatPointer.HashRounds.Projected.first r j i + FatPointer.HashRounds.Projected.width r))
+        true)
+FatPointer.HashRounds.Projected.operands_eq (r : FatPointer.HashRounds.Projected.Round)
+  (c : FatPointer.HashRounds.Projected.Cache) (j i : ℕ) (hj : j < FatPointer.HashRounds.Projected.outputs r)
+  (hi : i < FatPointer.HashRounds.Projected.width r) (g : FatPointer.HashRounds.Gate) :
+  FatPointer.HashRounds.Projected.operands g (FatPointer.HashRounds.Projected.projected r c j i) false =
+    have x :=
+      FatPointer.HashRounds.Projected.operands g
+        (FatPointer.HashRounds.Projected.active c (FatPointer.HashRounds.Projected.first r j i)) true;
+    have y :=
+      FatPointer.HashRounds.Projected.operands g
+        (FatPointer.HashRounds.Projected.active c
+          (FatPointer.HashRounds.Projected.first r j i + FatPointer.HashRounds.Projected.width r))
+        true;
+    (x.1 ^^ y.1, x.2 ^^ y.2)
+def FatPointer.HashRounds.Projected.side : {K : Type} →
+  [Field K] →
+    (r : FatPointer.HashRounds.Projected.Round) →
+      FatPointer.HashRounds.Projected.Cache →
+        ℕ → ℕ → (Fin (FatPointer.HashRounds.Projected.width r) → K) → FatPointer.HashRounds.Row K :=
+fun {K} [Field K] r c j offset u g =>
+  have term := fun i =>
+    FatPointer.HashRounds.load
+      (FatPointer.HashRounds.FieldWires.raw
+        (FatPointer.HashRounds.Projected.active c (FatPointer.HashRounds.Projected.first r j ↑i + offset)) true)
+      g;
+  { x := ∑ i, u i * (term i).x, y := ∑ i, u i * (term i).y, z := ∑ i, u i * (term i).z }
+def FatPointer.HashRounds.Projected.weighted : {K : Type} →
+  [Field K] →
+    (r : FatPointer.HashRounds.Projected.Round) →
+      FatPointer.HashRounds.Projected.Cache →
+        ℕ → (Fin (FatPointer.HashRounds.Projected.width r) → K) → (FatPointer.HashRounds.Gate → K) → K :=
+fun {K} [Field K] r c j u w =>
+  ∑ g,
+    if ↑g.1 < 336 then
+      w g *
+        ((∑ i,
+            u i *
+              FatPointer.HashRounds.embed
+                (FatPointer.HashRounds.FieldWires.select g FatPointer.Blake3.Wire.x
+                  (FatPointer.HashRounds.Projected.projected r c j ↑i) false)) *
+          ∑ i,
+            u i *
+              FatPointer.HashRounds.embed
+                (FatPointer.HashRounds.FieldWires.select g FatPointer.Blake3.Wire.y
+                  (FatPointer.HashRounds.Projected.projected r c j ↑i) false))
+    else 0
+FatPointer.HashRounds.Projected.curvature_eq {K : Type} [Field K] (two : 1 + 1 = 0)
+  (r : FatPointer.HashRounds.Projected.Round) (c : FatPointer.HashRounds.Projected.Cache) (j : ℕ)
+  (hj : j < FatPointer.HashRounds.Projected.outputs r) (u : Fin (FatPointer.HashRounds.Projected.width r) → K)
+  (w : FatPointer.HashRounds.Gate → K) :
+  FatPointer.HashRounds.Projected.weighted r c j u w =
+    FatPointer.HashRounds.curvature w (FatPointer.HashRounds.Projected.side r c j 0 u)
+      (FatPointer.HashRounds.Projected.side r c j (FatPointer.HashRounds.Projected.width r) u)
+FatPointer.HashRounds.Projected.group_address (r : FatPointer.HashRounds.Projected.Round) (planes t i : ℕ)
+  (ht : t < FatPointer.HashRounds.Projected.live r planes) (hi : i < FatPointer.HashRounds.Projected.width r) :
+  t / FatPointer.HashRounds.Projected.outputs r < FatPointer.HashRounds.Projected.groups r planes ∧
+    t % FatPointer.HashRounds.Projected.outputs r < FatPointer.HashRounds.Projected.outputs r ∧
+      64 * (t / FatPointer.HashRounds.Projected.outputs r * FatPointer.HashRounds.Projected.span r) +
+            FatPointer.HashRounds.Projected.first r (t % FatPointer.HashRounds.Projected.outputs r) i =
+          FatPointer.HashRounds.Projected.first r t i ∧
+        FatPointer.HashRounds.Projected.first r t i + FatPointer.HashRounds.Projected.width r < 64 * planes
+FatPointer.HashRounds.Projected.flat_shape (r : FatPointer.HashRounds.Projected.Round) :
+  1024 * 561 = 64 * 8976 ∧
+    8976 % FatPointer.HashRounds.Projected.span r = 0 ∧
+      2 * FatPointer.HashRounds.Projected.width r * FatPointer.HashRounds.Projected.live r 8976 = 1024 * 561 ∧
+        FatPointer.HashRounds.Projected.live r 8976 ≤ 2 ^ 20 / (2 * FatPointer.HashRounds.Projected.width r) ∧
+          8976 * 11904 * 8 ≥ 1024 * 561 / 256 * (11904 + 1) * 24
+def FatPointer.HashRounds.Projected.window : FatPointer.HashRounds.Projected.Round →
+  FatPointer.HashRounds.Projected.Cache → ℕ → FatPointer.HashRounds.Projected.Cache :=
+fun r c group b k => c b (group * FatPointer.HashRounds.Projected.span r + k)
+FatPointer.HashRounds.Projected.side_window {K : Type} [Field K] (r : FatPointer.HashRounds.Projected.Round)
+  (c : FatPointer.HashRounds.Projected.Cache) (planes t : ℕ) (ht : t < FatPointer.HashRounds.Projected.live r planes)
+  (offset : ℕ) (u : Fin (FatPointer.HashRounds.Projected.width r) → K) :
+  FatPointer.HashRounds.Projected.side r
+      (FatPointer.HashRounds.Projected.window r c (t / FatPointer.HashRounds.Projected.outputs r))
+      (t % FatPointer.HashRounds.Projected.outputs r) offset u =
+    FatPointer.HashRounds.Projected.side r c t offset u
+def FatPointer.HashRounds.Projected.late : {K : Type} →
+  [Field K] →
+    (r : FatPointer.HashRounds.Projected.Round) →
+      FatPointer.HashRounds.Projected.Cache →
+        ℕ → ℕ → (Fin (FatPointer.HashRounds.Projected.width r) → K) → (FatPointer.HashRounds.Gate → K) → K :=
+fun {K} [Field K] r c planes t u w =>
+  if t < FatPointer.HashRounds.Projected.live r planes then
+    FatPointer.HashRounds.Projected.weighted r
+      (FatPointer.HashRounds.Projected.window r c (t / FatPointer.HashRounds.Projected.outputs r))
+      (t % FatPointer.HashRounds.Projected.outputs r) u w
+  else 0
+def FatPointer.HashRounds.Projected.paddedSide : {K : Type} →
+  [Field K] →
+    (r : FatPointer.HashRounds.Projected.Round) →
+      FatPointer.HashRounds.Projected.Cache →
+        ℕ → ℕ → ℕ → (Fin (FatPointer.HashRounds.Projected.width r) → K) → FatPointer.HashRounds.Row K :=
+fun {K} [Field K] r c planes t offset u =>
+  if FatPointer.HashRounds.Projected.first r t 0 < 64 * planes then FatPointer.HashRounds.Projected.side r c t offset u
+  else fun x => { x := 0, y := 0, z := 0 }
+FatPointer.HashRounds.Projected.complete_groups (r : FatPointer.HashRounds.Projected.Round) (planes t : ℕ)
+  (h : planes % FatPointer.HashRounds.Projected.span r = 0) :
+  (t < FatPointer.HashRounds.Projected.live r planes ↔ FatPointer.HashRounds.Projected.first r t 0 < 64 * planes) ∧
+    (t < FatPointer.HashRounds.Projected.live r planes ↔
+      FatPointer.HashRounds.Projected.first r (t + 1) 0 ≤ 64 * planes)
+FatPointer.HashRounds.Projected.late_eq {K : Type} [Field K] (two : 1 + 1 = 0)
+  (r : FatPointer.HashRounds.Projected.Round) (c : FatPointer.HashRounds.Projected.Cache) (planes t : ℕ)
+  (h : planes % FatPointer.HashRounds.Projected.span r = 0) (u : Fin (FatPointer.HashRounds.Projected.width r) → K)
+  (w : FatPointer.HashRounds.Gate → K) :
+  FatPointer.HashRounds.Projected.late r c planes t u w =
+    FatPointer.HashRounds.curvature w (FatPointer.HashRounds.Projected.paddedSide r c planes t 0 u)
+      (FatPointer.HashRounds.Projected.paddedSide r c planes t (FatPointer.HashRounds.Projected.width r) u)
+def FatPointer.HashRounds.Projected.word64 : (FatPointer.HashRounds.FieldWires.Bits → Bool → Bool) →
+  Bool → (FatPointer.HashRounds.BitIndex → FatPointer.HashRounds.Projected.U) → FatPointer.HashRounds.Projected.U :=
+fun f v input => BitVec.cast ⋯ (BitVec.ofBoolListLE (List.ofFn fun i => f (fun b => BitVec.getLsbD (input b) ↑i) v))
+def FatPointer.HashRounds.Projected.register : FatPointer.HashRounds.Projected.Round →
+  FatPointer.HashRounds.Projected.Column64 → ℕ → FatPointer.HashRounds.Projected.U :=
+fun r p k =>
+  match r with
+  | FatPointer.HashRounds.Projected.Round.r4 => FatPointer.HashRounds.Projected.pack16 (p 0) (p 1)
+  | FatPointer.HashRounds.Projected.Round.r5 => FatPointer.HashRounds.Projected.pack32 (p 0) (p 1)
+  | FatPointer.HashRounds.Projected.Round.r6 => p 0 ^^^ p 1
+  | FatPointer.HashRounds.Projected.Round.r7 => p k ^^^ p (k + 2)
+def FatPointer.HashRounds.Projected.address : FatPointer.HashRounds.Projected.Round → ℕ → ℕ → ℕ × ℕ :=
+fun r j i =>
+  match r with
+  | FatPointer.HashRounds.Projected.Round.r4 => (0, 16 * (j / 2) + (32 * (j % 2) + i))
+  | FatPointer.HashRounds.Projected.Round.r5 => (0, 32 * j + i)
+  | FatPointer.HashRounds.Projected.Round.r6 => (0, i)
+  | FatPointer.HashRounds.Projected.Round.r7 => (i / 64, i % 64)
+FatPointer.HashRounds.Projected.addressed (r : FatPointer.HashRounds.Projected.Round)
+  (p : FatPointer.HashRounds.Projected.Column64) (j i : ℕ) :
+  BitVec.getLsbD (FatPointer.HashRounds.Projected.register r p (FatPointer.HashRounds.Projected.address r j i).1)
+      (FatPointer.HashRounds.Projected.address r j i).2 =
+    FatPointer.HashRounds.Projected.packed r p j i
+FatPointer.HashRounds.Projected.coverage (r : FatPointer.HashRounds.Projected.Round) (k b : ℕ)
+  (hk : k < FatPointer.HashRounds.Projected.span r / 2) (hb : b < 64) :
+  ∃! ji,
+    ji.1 < FatPointer.HashRounds.Projected.outputs r ∧
+      ji.2 < FatPointer.HashRounds.Projected.width r ∧ FatPointer.HashRounds.Projected.address r ji.1 ji.2 = (k, b)
+def FatPointer.HashRounds.Projected.wireColumn : FatPointer.HashRounds.Projected.Cache →
+  (FatPointer.HashRounds.FieldWires.Bits → Bool → Bool) → FatPointer.HashRounds.Projected.Column64 :=
+fun c f k => FatPointer.HashRounds.Projected.word64 f true fun b => c b k
+FatPointer.HashRounds.Projected.wire_source (c : FatPointer.HashRounds.Projected.Cache)
+  (f : FatPointer.HashRounds.FieldWires.Bits → Bool → Bool) (t : ℕ) :
+  FatPointer.HashRounds.Projected.source (FatPointer.HashRounds.Projected.wireColumn c f) t =
+    f (FatPointer.HashRounds.Projected.active c t) true
+def FatPointer.HashRounds.Projected.postWire : FatPointer.HashRounds.Projected.Round →
+  FatPointer.HashRounds.Projected.Cache →
+    (FatPointer.HashRounds.FieldWires.Bits → Bool → Bool) → ℕ → FatPointer.HashRounds.Projected.U :=
+fun r c f k =>
+  FatPointer.HashRounds.Projected.word64 f false fun b => FatPointer.HashRounds.Projected.register r (c b) k
+FatPointer.HashRounds.Projected.postWire_eq (r : FatPointer.HashRounds.Projected.Round)
+  (c : FatPointer.HashRounds.Projected.Cache) (f : FatPointer.HashRounds.FieldWires.Bits → Bool → Bool)
+  (lin : FatPointer.HashRounds.FieldWires.Linear f) (k : ℕ) (hk : k < FatPointer.HashRounds.Projected.span r / 2) :
+  FatPointer.HashRounds.Projected.postWire r c f k =
+    FatPointer.HashRounds.Projected.register r (FatPointer.HashRounds.Projected.wireColumn c f) k
+FatPointer.HashRounds.Projected.registers (r : FatPointer.HashRounds.Projected.Round)
+  (c : FatPointer.HashRounds.Projected.Cache) (g : FatPointer.HashRounds.Gate) (k : ℕ)
+  (hk : k < FatPointer.HashRounds.Projected.span r / 2) :
+  (FatPointer.HashRounds.Projected.postWire r c (FatPointer.HashRounds.FieldWires.select g FatPointer.Blake3.Wire.x) k,
+      FatPointer.HashRounds.Projected.postWire r c (FatPointer.HashRounds.FieldWires.select g FatPointer.Blake3.Wire.y)
+        k) =
+    (FatPointer.HashRounds.Projected.register r
+        (FatPointer.HashRounds.Projected.wireColumn c
+          (FatPointer.HashRounds.FieldWires.select g FatPointer.Blake3.Wire.x))
+        k,
+      FatPointer.HashRounds.Projected.register r
+        (FatPointer.HashRounds.Projected.wireColumn c
+          (FatPointer.HashRounds.FieldWires.select g FatPointer.Blake3.Wire.y))
+        k)
+FatPointer.HashRounds.Projected.carry_gate (g : FatPointer.HashRounds.Gate) :
+  ↑(finProdFinEquiv g) = 32 * ↑g.1 + ↑g.2 ∧ (↑(finProdFinEquiv g) < 10752 ↔ ↑g.1 < 336)
+FatPointer.HashRounds.Projected.post16 (c : FatPointer.HashRounds.Projected.Cache)
+  (f : FatPointer.HashRounds.FieldWires.Bits → Bool → Bool) (lin : FatPointer.HashRounds.FieldWires.Linear f)
+  (s q b : Fin 2) :
+  (BitVec.extractLsb' (8 * (4 * ↑q + ↑b)) 8
+        (FatPointer.HashRounds.Projected.postWire FatPointer.HashRounds.Projected.Round.r4 c f 0 >>> (16 * ↑s))).toFin =
+    FatPointer.Buckets.deltaByte (32 * ↑q) (FatPointer.HashRounds.Projected.wireColumn c f ↑s) b
+FatPointer.HashRounds.Projected.post32 (c : FatPointer.HashRounds.Projected.Cache)
+  (f : FatPointer.HashRounds.FieldWires.Bits → Bool → Bool) (lin : FatPointer.HashRounds.FieldWires.Linear f)
+  (s : Fin 2) (b : Fin 4) :
+  (BitVec.extractLsb' (8 * ↑b) 8
+        (FatPointer.HashRounds.Projected.postWire FatPointer.HashRounds.Projected.Round.r5 c f 0 >>> (32 * ↑s))).toFin =
+    FatPointer.Buckets.deltaByte 0 (FatPointer.HashRounds.Projected.wireColumn c f ↑s) b
+FatPointer.HashRounds.Projected.postWide (r : FatPointer.HashRounds.Projected.Round)
+  (hr : r = FatPointer.HashRounds.Projected.Round.r6 ∨ r = FatPointer.HashRounds.Projected.Round.r7)
+  (c : FatPointer.HashRounds.Projected.Cache) (f : Fin 64 → FatPointer.HashRounds.FieldWires.Bits → Bool → Bool)
+  (lin : ∀ (g : Fin 64), FatPointer.HashRounds.FieldWires.Linear (f g))
+  (byte : Fin (FatPointer.HashRounds.Projected.span r / 2 * 8)) (g : Fin 64) :
+  FatPointer.Buckets.column (fun k i => FatPointer.HashRounds.Projected.postWire r c (f i) ↑k) (fun x x_1 => 0) byte g =
+    FatPointer.Buckets.column (fun k i => FatPointer.HashRounds.Projected.wireColumn c (f i) ↑k)
+      (fun k i => FatPointer.HashRounds.Projected.wireColumn c (f i) (↑k + FatPointer.HashRounds.Projected.span r / 2))
+      byte g
+def FatPointer.HashRounds.Projected.bucket : Bool →
+  FatPointer.HashRounds.Projected.Limbs → List FatPointer.HashRounds.Projected.U :=
+fun aligned a => if aligned = true then [a 0, a 1, a 2, a 2] else [a 0, a 1, a 2]
+def FatPointer.HashRounds.Projected.accumulate : List FatPointer.HashRounds.Projected.U →
+  FatPointer.HashRounds.Projected.Limbs → List FatPointer.HashRounds.Projected.U :=
+fun dst a => List.zipWith (fun x1 x2 => x1 ^^^ x2) dst (FatPointer.HashRounds.Projected.bucket true a)
+FatPointer.HashRounds.Projected.bucket_step (aligned : Bool) (x y : FatPointer.HashRounds.Projected.Limbs) :
+  FatPointer.HashRounds.Projected.accumulate (FatPointer.HashRounds.Projected.bucket aligned x) y =
+    FatPointer.HashRounds.Projected.bucket aligned fun i => x i ^^^ y i
+FatPointer.HashRounds.Projected.bucket_read (aligned : Bool) (x : FatPointer.HashRounds.Projected.Limbs)
+  (updates : List FatPointer.HashRounds.Projected.Limbs) :
+  List.take 3
+      (List.foldl FatPointer.HashRounds.Projected.accumulate (FatPointer.HashRounds.Projected.bucket aligned x)
+        updates) =
+    FatPointer.HashRounds.Projected.bucket false (List.foldl (fun a b i => a i ^^^ b i) x updates)

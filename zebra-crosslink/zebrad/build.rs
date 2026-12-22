@@ -2,6 +2,10 @@
 
 use vergen_git2::{CargoBuilder, Emitter, Git2Builder, RustcBuilder};
 
+#[cfg(windows)]
+#[path = "../../packaging/icon.rs"]
+mod icon;
+
 /// Process entry point for `zebrad`'s build script
 #[allow(clippy::print_stderr)]
 fn main() {
@@ -13,7 +17,8 @@ fn main() {
     // run on a Windows host too, and cosmo's ld cannot take a Windows resource.
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_icon_resource();
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        icon::generate(manifest.parent().unwrap().parent().unwrap());
     }
     let mut emitter = Emitter::default();
     // Dependency instructions run nested `cargo metadata`, which cannot resolve
@@ -94,30 +99,6 @@ fn emit_blincs_source() {
         })
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=CROSSLINK_BLINCS_SOURCE={source}");
-}
-
-// Explorer, pinned shortcuts and the taskbar read RT_GROUP_ICON out of the binary; the
-// GUI's runtime icon covers only a window that is already open. Compiling the resource
-// needs rc.exe from the Windows SDK, so a missing one warns instead of failing.
-#[cfg(windows)]
-fn embed_icon_resource() {
-    use std::{env, fs, path::PathBuf};
-
-    let repo_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-        .parent()
-        .and_then(|p| p.parent())
-        .unwrap()
-        .to_path_buf();
-    let ico = repo_root.join("packaging/icons/zebra-crosslink.ico");
-    println!("cargo:rerun-if-changed={}", ico.display());
-
-    let rc = PathBuf::from(env::var("OUT_DIR").unwrap()).join("app_icon.rc");
-    let ico = ico.display().to_string().replace('\\', "/");
-    fs::write(&rc, format!("1 ICON \"{}\"\n", ico)).unwrap();
-
-    if let Err(err) = embed_resource::compile(&rc, embed_resource::NONE).manifest_optional() {
-        println!("cargo:warning=application icon not embedded: {err}");
-    }
 }
 
 /// Build zebrad again, once per architecture, and fuse the two ELFs into one

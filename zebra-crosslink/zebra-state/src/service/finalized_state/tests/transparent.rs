@@ -117,7 +117,7 @@ fn intra_block_self_spend_chain_in_finalized_state() {
         .expect("DUMMY_HEADER deserializes");
     let block = Arc::new(Block {
         header: Arc::new(header),
-        certificate: zebra_chain::block::Certificate::EMPTY,
+        fat_pointer_to_tfc: block::FatPointerToTFC::null(),
         transactions: vec![t0.clone(), t1.clone()],
     });
     let transaction_hashes: Arc<[_]> = block.transactions.iter().map(|tx| tx.hash()).collect();

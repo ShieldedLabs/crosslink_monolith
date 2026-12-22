@@ -8,27 +8,17 @@ Finality and Fork Choice](../../guides/finality-and-fork-choice.md) draws the re
 
 ## Sticky fork choice
 
-A node holds a best chain and a local finality, $\mathsf{fin}$: the block it treats as final. The
-best chain always contains $\mathsf{fin}$. When another valid chain comes into view, the node
-switches to it exactly when the chain contains $\mathsf{fin}$ and has more work than the best chain.
-Between chains of equal work the node keeps the one it saw first, as Zcash nodes do. In words, the
-node never follows a chain that excludes the block it treats as final, and never follows one that
-has no more work than its own.
+A node keeps track of its best chain and the block it treats as final, $\mathsf{fin}$. It applies
+Zcash fork choice only to eligible chains that contain $\mathsf{fin}$. Two nodes that see the same
+chains in a different order can finalize different blocks and choose different best chains.
 
-The best chain is therefore the chain with the most work among those that contain $\mathsf{fin}$.
-The rule is temporal. Its result depends on $\mathsf{fin}$, which is the node's own memory, so two
-nodes that see the same chains in a different order can rest on different chains until one chain
-that contains both of their local finalities has more work than the other.
+Under F2, a BFT decision cannot directly change the best chain. A node waiting for a missing TFC
+can finish checking a block when the TFC arrives. If the chain becomes eligible, the node applies
+the same Zcash fork-choice rules to it.
 
-A BFT decision never changes the best chain directly. It can change which block a fat pointer
-names, and so the candidate of a chain, below.
-
-Proof of work keeps choosing the chain. The BFT chain only raises a floor, and only to blocks the
-node's own work-selected chain has buried $\sigma$ deep, so a decision never causes a switch. The
-rule differs from following the most work alone only where a heavier chain excludes $\mathsf{fin}$.
-Following the most work alone would let a node abandon a block it has reported as final, so a node
-refuses such a chain and gives up its own liveness for as long as that chain dominates. While the
-BFT chain stalls, $\mathsf{fin}$ stays where it is and selection above it is plain most-work.
+The node refuses any chain that would make it abandon a block it has reported as final, even if that
+chain dominates and the node gives up its own liveness. While the BFT chain stalls, $\mathsf{fin}$
+stays where it is and Zcash fork choice continues above it.
 
 ## How local finality moves
 
@@ -131,9 +121,8 @@ rarely binds in practice.
   $\mathsf{fin}$ moves up to its candidate, and the node never again switches to a chain without it.
 - A side chain carries newer decisions. The node syncs it anyway, tracking the bonds along it,
   because it needs them for the roster ([Finality and Ledger State](finality-and-ledger-state.md)).
-  By Linearity the side chain contains $\mathsf{fin}$, so it stays eligible. If it ever has more
-  work than the best chain, the node switches on work alone and $\mathsf{fin}$ then moves to that
-  chain's candidate.
+  By Linearity the side chain contains $\mathsf{fin}$. If Zcash fork choice selects that chain,
+  the node switches and checks whether its candidate advances $\mathsf{fin}$.
 - A heavier chain forks below $\mathsf{fin}$. The node refuses it, whatever its work.
 
 ## What the rule does and costs
@@ -153,9 +142,9 @@ Two situations show how the rule behaves.
 
 **A partition in which one side finalizes.** Side A holds enough stake for the BFT chain to decide
 and moves $\mathsf{fin}$ past the fork point. Side B does not. After the partition heals, A-side
-nodes never switch to B's chain, whatever its work. B-side nodes switch to A's chain once it has
-more work than theirs, since it contains their $\mathsf{fin}$, and until then the nodes stay split
-along the partition. B's blocks cannot move B-side $\mathsf{fin}$ past the fork point using A's
+nodes never switch to B's chain, whatever its work. A's chain contains $\mathsf{fin}$ for each
+B-side node, so they can switch to it when Zcash fork choice selects it. Until then the nodes stay
+split along the partition. B's blocks cannot move B-side $\mathsf{fin}$ past the fork point using A's
 decisions, since they cannot name them. Linearity keeps later snapshots on A's branch. How many
 nodes land on each side depends on how stake and hash rate are distributed across the partition.
 
@@ -163,8 +152,8 @@ nodes land on each side depends on how stake and hash rate are distributed acros
 the fork point and a heavier branch does not. A node that processes the lighter branch first, for
 example while syncing, moves $\mathsf{fin}$ into it and then refuses the heavier branch. A node that
 processes the heavier branch first keeps $\mathsf{fin}$ at or below the fork and switches to the
-lighter branch once it has more work. Under Linearity no later snapshot is on the heavier branch
-past the fork point.
+lighter branch when Zcash fork choice selects it. Under Linearity no later snapshot is on the
+heavier branch past the fork point.
 
 ### The reorganization limit
 

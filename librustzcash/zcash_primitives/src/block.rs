@@ -113,19 +113,8 @@ impl BlockHash {
 
     pub fn from_header_data(data: &BlockHeaderData) -> Self {
         let mut hash_writer = sha256d_writer::Writer::default();
-        // The hash leaves out the fat pointer, which the block commitment binds (#417).
-        BlockHeader::write_data_without_fat_pointer(data, &mut hash_writer)
-            .expect("Sha256dWriter is infallible");
-        let res = BlockHash(hash_writer.finish());
-
-        { // check against prev method @Temporary
-            let mut raw = vec![];
-            BlockHeader::write_data_without_fat_pointer(data, &mut raw).unwrap();
-            let check = BlockHash(Sha256::digest(Sha256::digest(&raw)).into());
-            debug_assert_eq!(check, res);
-        }
-
-        res
+        BlockHeader::write_data(data, &mut hash_writer).expect("Sha256dWriter is infallible");
+        BlockHash(hash_writer.finish())
     }
 }
 
@@ -144,6 +133,15 @@ impl Deref for BlockHeader {
     }
 }
 
+/// Interpret the block version consistently with Zebra, including bit-reversed versions.
+pub fn logical_block_version(version: u32) -> u32 {
+    if version & 0xffff_0000 != 0 {
+        version.reverse_bits()
+    } else {
+        version
+    }
+}
+
 /// The information contained in a Zcash block header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockHeaderData {
@@ -155,12 +153,14 @@ pub struct BlockHeaderData {
     pub bits: u32,
     pub nonce: [u8; 32],
     pub solution: Vec<u8>,
-    /// The `bft_info` of the Crosslink fat pointer to the TFC this block cites. The pointer's
-    /// signatures are the block's [certificate](Block::certificate), not the header's.
-    pub bft_info: bft::BftInfo,
 }
 
 impl BlockHeaderData {
+    /// Crosslink's block body starts with a citation from logical version 5.
+    pub fn has_crosslink_body(&self) -> bool {
+        logical_block_version(self.version as u32) >= 5
+    }
+
     pub fn freeze(self) -> io::Result<BlockHeader> {
         Ok(BlockHeader::from_data(self))
     }
@@ -181,16 +181,8 @@ impl BlockHeader {
         self.hash
     }
 
-    pub fn read_data<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
-        Self::read_data_with(reader, true)
-    }
-
-    /// Reads what [`Self::write_data_without_fat_pointer`] wrote; the `bft_info` comes back null.
-    pub fn read_data_without_fat_pointer<R: Read>(reader: R) -> io::Result<BlockHeaderData> {
-        Self::read_data_with(reader, false)
-    }
-
-    fn read_data_with<R: Read>(mut reader: R, with_fat_pointer: bool) -> io::Result<BlockHeaderData> {
+    /// Reads one bare Zcash header, stopping after the Equihash solution.
+    pub fn read_data<R: Read>(mut reader: R) -> io::Result<BlockHeaderData> {
         let version = reader.read_i32_le()?;
 
         let mut prev_block = BlockHash([0; 32]);
@@ -210,13 +202,6 @@ impl BlockHeader {
 
         let solution = Vector::read(&mut reader, |r| r.read_u8())?;
 
-        // A header carries its fat pointer's `bft_info` only; the signatures are the block's
-        // certificate section, which `Block::read` reads after it.
-        let mut bft_info = bft::BftInfo::NULL;
-        if with_fat_pointer {
-            reader.read_exact(&mut bft_info.0)?;
-        }
-
         Ok(BlockHeaderData {
             version,
             prev_block,
@@ -226,12 +211,11 @@ impl BlockHeader {
             bits,
             nonce,
             solution,
-            bft_info,
         })
     }
 
-    /// Writes the header without its fat pointer: the bytes a standard Equihash miner hashes.
-    pub fn write_data_without_fat_pointer<W: Write>(
+    /// Writes exactly the bytes hashed by the miner.
+    pub fn write_data<W: Write>(
         data: &BlockHeaderData,
         mut writer: W,
     ) -> io::Result<()> {
@@ -243,15 +227,6 @@ impl BlockHeader {
         writer.write_u32_le(data.bits)?;
         writer.write_all(&data.nonce)?;
         Vector::write(&mut writer, &data.solution, |w, b| w.write_u8(*b))?; // TODO: is this different from writer.write_a
-
-        Ok(())
-    }
-
-    /// Writes the header with its fat pointer's `bft_info`. The pointer's signatures are not the
-    /// header's: a block carries them in its certificate section.
-    pub fn write_data<W: Write>(data: &BlockHeaderData, mut writer: W) -> io::Result<()> {
-        Self::write_data_without_fat_pointer(data, &mut writer)?;
-        writer.write_all(&data.bft_info.0)?;
 
         Ok(())
     }
@@ -269,9 +244,7 @@ impl BlockHeader {
 #[derive(Debug)]
 pub struct Block {
     header: BlockHeader,
-    /// The signatures of the fat pointer whose `bft_info` the header carries: the certificate
-    /// section, between the header and the transactions.
-    certificate: bft::Certificate,
+    fat_pointer_to_tfc: bft::FatPointerToTFC,
     vtx: NonEmpty<Transaction>,
     claimed_height: BlockHeight,
 }
@@ -282,7 +255,11 @@ impl Block {
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
         let header = BlockHeader::read(&mut reader)?;
-        let certificate = bft::Certificate::read(&mut reader)?;
+        let fat_pointer_to_tfc = if header.has_crosslink_body() {
+            bft::FatPointerToTFC::zcash_deserialize(&mut reader)?
+        } else {
+            bft::FatPointerToTFC::null()
+        };
 
         // Instead of using `Vector::read`, we manually read the length, so we can then
         // individually read the coinbase transaction before the rest.
@@ -385,7 +362,7 @@ impl Block {
 
         Ok(Self {
             header,
-            certificate,
+            fat_pointer_to_tfc,
             vtx,
             claimed_height,
         })
@@ -394,7 +371,9 @@ impl Block {
     /// Writes the block to the given writer.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.header.write(&mut writer)?;
-        self.certificate.write(&mut writer)?;
+        if self.header.has_crosslink_body() {
+            self.fat_pointer_to_tfc.zcash_serialize(&mut writer)?;
+        }
         Vector::write_nonempty(&mut writer, &self.vtx, |w, tx| tx.write(w))?;
         Ok(())
     }
@@ -407,19 +386,24 @@ impl Block {
     #[cfg(feature = "test-dependencies")]
     pub fn from_parts(
         header: BlockHeader,
-        certificate: bft::Certificate,
+        fat_pointer_to_tfc: bft::FatPointerToTFC,
         vtx: NonEmpty<Transaction>,
         claimed_height: BlockHeight,
     ) -> Self {
         Block {
             header,
-            certificate,
+            fat_pointer_to_tfc,
             vtx,
             claimed_height,
         }
     }
 
-    /// Breaks this block into its component parts for further processing.
+    /// Returns the citation carried by this block. Pre-Crosslink blocks have a null pointer.
+    pub fn fat_pointer_to_tfc(&self) -> &bft::FatPointerToTFC {
+        &self.fat_pointer_to_tfc
+    }
+
+    /// Returns the header and transactions, discarding the Crosslink citation.
     pub fn into_parts(self) -> (BlockHeader, NonEmpty<Transaction>) {
         (self.header, self.vtx)
     }
@@ -427,17 +411,6 @@ impl Block {
     /// Returns the block's header.
     pub fn header(&self) -> &BlockHeader {
         &self.header
-    }
-
-    /// Returns the block's certificate section: the signatures of the fat pointer whose
-    /// `bft_info` the header carries.
-    pub fn certificate(&self) -> &bft::Certificate {
-        &self.certificate
-    }
-
-    /// Returns the fat pointer the block cites: its header's `bft_info` with its certificate.
-    pub fn fat_pointer_to_tfc(&self) -> bft::FatPointerToTFC {
-        self.header.bft_info.with_certificate(self.certificate.clone())
     }
 
     /// Returns the block's transactions, in consensus order (the order they are encoded
@@ -464,7 +437,7 @@ impl Block {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, BlockHeader};
+    use super::{Block, BlockHeader, Digest, Sha256};
     use crate::bft::{
         scheme, BftHeight64, BftInfo, Certificate, PubKeyID, TFCHash, Vote, VoteNamespace,
         VOTE_SIGNATURE_CONTEXT,
@@ -473,9 +446,9 @@ mod tests {
     use zcash_protocol::consensus::MAIN_NETWORK;
 
     /// Zcash mainnet block 415,000 as upstream Zcash encodes it: its header (the first
-    /// [`HEADER_415000_LEN`] bytes), then its one transaction, the coinbase. Crosslink reads
-    /// neither whole block nor header in this form, so [`crosslink_block_415000`] builds a
-    /// Crosslink block from these parts.
+    /// [`HEADER_415000_LEN`] bytes), then its one transaction, the coinbase. A header below
+    /// version 5 carries no fat pointer, so Crosslink reads this block as it is, and
+    /// [`crosslink_block_415000`] builds a Crosslink block from its parts.
     const BLOCK_MAINNET_415000: [u8; 1640] = [
         0x04, 0x00, 0x00, 0x00, 0x52, 0x74, 0xb4, 0x3b, 0x9e, 0x4a, 0xd8, 0xf4, 0x3e, 0x93, 0xf7,
         0x84, 0x63, 0xd2, 0x4d, 0xcf, 0xe5, 0x31, 0xae, 0xb4, 0x71, 0x98, 0x19, 0xf4, 0xf9, 0x7f,
@@ -589,10 +562,8 @@ mod tests {
         0x00, 0x00, 0x00, 0x00, 0x00,
     ];
 
-    /// The length of mainnet block 415,000's header: a Crosslink header without its fat pointer.
+    /// The length of mainnet block 415,000's header, a Zcash header, as a Crosslink header is.
     const HEADER_415000_LEN: usize = 1487;
-    /// The length of a Crosslink header: the above, then the fat pointer's `bft_info`.
-    const CROSSLINK_HEADER_LEN: usize = HEADER_415000_LEN + crate::bft::BFT_INFO_SIZE;
     const HASH_415000: &str = "0000000001ab37793ce771262b2ffa082519aa3fe891250a1adb43baaf856168";
 
     /// The precommit the test block's fat pointer cites, without its signer.
@@ -629,11 +600,11 @@ mod tests {
         PubKeyID(key.public_key().ed25519_part())
     }
 
-    /// A Crosslink block, and the certificate it carries. Its proof of work and coinbase are
-    /// mainnet block 415,000's ([`BLOCK_MAINNET_415000`]), so its hash and height are known: the
-    /// header's first [`HEADER_415000_LEN`] bytes, then the `bft_info` of [`cited_vote`], then a
-    /// certificate section of [`signers`]' tagged signatures of that vote, then 415,000's
-    /// transactions. The signatures are deterministic, so the bytes are the same on every run.
+    /// A Crosslink block, and the certificate it carries. Its coinbase is mainnet block
+    /// 415,000's ([`BLOCK_MAINNET_415000`]), so its height is known: that block's header with
+    /// version 5, then its fat pointer, the `bft_info` of [`cited_vote`] and a certificate of
+    /// [`signers`]' tagged signatures of that vote, then 415,000's transactions. The signatures
+    /// are deterministic, so the bytes are the same on every run.
     fn crosslink_block_415000() -> (Vec<u8>, Certificate) {
         let signed = signers().into_iter().map(|(position, key)| {
             let vote = Vote { validator_address: identity(&key), ..cited_vote() };
@@ -644,6 +615,7 @@ mod tests {
         let certificate = Certificate::from_signers(signed).unwrap();
 
         let mut bytes = BLOCK_MAINNET_415000[..HEADER_415000_LEN].to_vec();
+        bytes[..4].copy_from_slice(&5u32.to_le_bytes());
         bytes.extend_from_slice(&cited_bft_info().0);
         certificate.write(&mut bytes).unwrap();
         bytes.extend_from_slice(&BLOCK_MAINNET_415000[HEADER_415000_LEN..]);
@@ -652,35 +624,55 @@ mod tests {
 
     #[test]
     fn header_read_write() {
-        let (block_bytes, _) = crosslink_block_415000();
-        let header_bytes = &block_bytes[..CROSSLINK_HEADER_LEN];
+        let header_mainnet_415000 = &BLOCK_MAINNET_415000[..HEADER_415000_LEN];
 
-        let header = BlockHeader::read(header_bytes).unwrap();
-        // The hash leaves out the fat pointer, so it is mainnet 415,000's.
+        let header = BlockHeader::read(header_mainnet_415000).unwrap();
         assert_eq!(format!("{}", header.hash()), HASH_415000);
-        assert_eq!(header.bft_info, cited_bft_info());
-        let mut encoded = Vec::with_capacity(header_bytes.len());
+        let mut encoded = Vec::with_capacity(header_mainnet_415000.len());
         header.write(&mut encoded).unwrap();
-        assert_eq!(header_bytes, &encoded[..]);
+        assert_eq!(header_mainnet_415000, &encoded[..]);
     }
 
     #[test]
     fn block_read_write() {
-        let (block_bytes, certificate) = crosslink_block_415000();
-
-        let block = Block::read(&block_bytes[..], &MAIN_NETWORK).unwrap();
+        let block = Block::read(&BLOCK_MAINNET_415000[..], &MAIN_NETWORK).unwrap();
         assert_eq!(format!("{}", block.header().hash()), HASH_415000);
         assert_eq!(block.claimed_height(), 415000.into());
         assert_eq!(block.vtx().len(), 1);
-        assert_eq!(block.certificate(), &certificate);
-        assert_eq!(block.certificate().positions().collect::<Vec<_>>(), [0, 5, 9]);
-        let schemes: Vec<_> = block.certificate().signatures().iter().map(|s| s.scheme()).collect();
+        assert_eq!(block.fat_pointer_to_tfc(), &crate::bft::FatPointerToTFC::null());
+
+        let mut encoded = Vec::with_capacity(BLOCK_MAINNET_415000.len());
+        block.write(&mut encoded).unwrap();
+        assert_eq!(&BLOCK_MAINNET_415000[..], &encoded[..]);
+    }
+
+    /// A header of version 5 is still a Zcash header, hashed whole; its block carries the fat
+    /// pointer between the header and the transactions.
+    #[test]
+    fn crosslink_block_read_write() {
+        let (block_bytes, certificate) = crosslink_block_415000();
+
+        let block = Block::read(&block_bytes[..], &MAIN_NETWORK).unwrap();
+        let header_bytes = &block_bytes[..HEADER_415000_LEN];
+        let mut encoded_header = Vec::with_capacity(HEADER_415000_LEN);
+        block.header().write(&mut encoded_header).unwrap();
+        assert_eq!(header_bytes, &encoded_header[..]);
+        let mut sha256d = [0u8; 32];
+        sha256d.copy_from_slice(&Sha256::digest(Sha256::digest(header_bytes)));
+        assert_eq!(block.header().hash().0, sha256d);
+        assert_eq!(block.claimed_height(), 415000.into());
+        assert_eq!(block.vtx().len(), 1);
+        assert_eq!(block.fat_pointer_to_tfc().bft_info(), cited_bft_info());
+        let certificate_read = &block.fat_pointer_to_tfc().certificate;
+        assert_eq!(certificate_read, &certificate);
+        assert_eq!(certificate_read.positions().collect::<Vec<_>>(), [0, 5, 9]);
+        let schemes: Vec<_> = certificate_read.signatures().iter().map(|s| s.scheme()).collect();
         assert_eq!(
             schemes,
             [scheme::Scheme::MlDsa44Ed25519, scheme::Scheme::Ed25519, scheme::Scheme::MlDsa44Ed25519]
         );
 
-        // The certificate read back certifies the header's `bft_info` under the signers' keys.
+        // The certificate read back certifies the pointer's `bft_info` under the signers' keys.
         let roster: Vec<(usize, PubKeyID, scheme::PublicKey)> = signers()
             .iter()
             .map(|(position, key)| (*position, identity(key), key.public_key()))

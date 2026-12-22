@@ -1,0 +1,81 @@
+/* The document remains legible without custom fonts or a network. */
+:root {
+  --verso-text-font-family: system-ui, sans-serif;
+  --verso-structure-font-family: system-ui, sans-serif;
+  --verso-code-font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --verso-text-color: #162d37;
+  --verso-code-color: #122e39;
+  --verso-structure-color: #122e39;
+  --verso-toc-background-color: #f4f6f4;
+  --verso-toc-border-color: #c6d2d1;
+  --verso-content-max-width: 49rem;
+}
+body, main { background: #fffefa; }
+main section { min-width: 0; }
+main .content-wrapper { max-width: 54rem; margin-inline: auto; padding: 1.7rem 2.4rem 6rem; }
+main .titlepage h1 {
+  text-align: left;
+  font-size: clamp(2rem, 4.3vw, 3.3rem);
+  line-height: 1.08;
+  letter-spacing: -.055em;
+  margin-bottom: .65em;
+}
+main .titlepage { border-top: 4px solid #ee5927; padding-top: .4rem; }
+main section h2 { line-height: 1.14; font-size: 1.84rem; margin: 2em 0 .8em; letter-spacing: -.033em; }
+main section h3 {
+  line-height: 1.25;
+  font-size: 1.36rem;
+  margin: 2em 0 .8em;
+  padding-top: 1.15em;
+  border-top: 1px solid #c8d3d0;
+  letter-spacing: -.022em;
+}
+main p, main li { font-size: 1.025rem; line-height: 1.66; overflow-wrap: anywhere; }
+main pre {
+  font: .865rem/1.6 var(--verso-code-font-family);
+  color: #112f39;
+  background: #ecf2f0;
+  padding: 1.1rem 1.25rem;
+  border-radius: 6px;
+  border-left: 3px solid #146b63;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+main p code, main li code { font-size: .9em; overflow-wrap: anywhere; }
+main a, main a:visited, main a code { color: #00685e; text-underline-offset: .17em; }
+main a:hover, main a:focus-visible { color: #ae380c; }
+h2[id], h3[id] { scroll-margin-top: 4rem; padding-right: 1.45rem; position: relative; }
+main .permalink-widget.inline {
+  opacity: 1; display: inline-block; position: absolute; right: 0;
+  bottom: .15em; width: 1.35rem; margin: 0; text-align: right; font-size: 1rem;
+}
+main .permalink-widget.inline > a { position: static; font: 600 1.14rem/1.15 monospace; text-decoration: none; }
+nav #meta-links { padding-bottom: 1rem; }
+nav #meta-links a, nav #meta-links a:visited { color: #00685e; }
+#toc .split-toc td a, #toc #meta-links a { display: block; line-height: 1.4; padding-block: .25rem; }
+#toc label.toggle-split-toc { min-height: 1.6rem; cursor: pointer; }
+#toc .split-toc:has(input.toggle-split-toc:not(:checked)) table { display: none; }
+button#toggle-toc-click { border: 0; background: transparent; }
+#toggle-toc-click:focus-visible, #toc label:has(:focus-visible), #toc a:focus-visible {
+  outline: 3px solid #007795; outline-offset: -2px;
+}
+@media screen and (max-width: 700px) {
+  #toc:not(:has(#toggle-toc:checked)) { visibility: hidden; }
+  #toc .split-toc td a, #toc #meta-links a { padding-block: .55rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #toc, #toggle-toc-click, #toggle-toc-click .line { transition: none; }
+}
+@media (max-width: 660px) {
+  main .content-wrapper { padding: 1.3rem 1rem 3rem; }
+  main section h2 { font-size: 1.5rem; }
+  main section h3 { font-size: 1.25rem; }
+  main p, main li { font-size: 1rem; }
+  main pre { font-size: .77rem; padding: .85rem; }
+}
+@media print {
+  header, #toc, #toggle-toc-click, .toc-resize-handle, .permalink-widget { display: none !important; }
+  body, .with-toc, main { display: block !important; overflow: visible !important; height: auto !important; }
+  main .content-wrapper { padding: 0; max-width: unset; }
+  h1, h2, h3 { break-after: avoid; }
+}

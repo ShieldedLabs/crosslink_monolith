@@ -137,7 +137,11 @@ fn format_upgrades(
         )),
         // Backfills the FlyClient history tree nodes of already-finalized blocks.
         Box::new(add_flyclient_nodes::Upgrade),
-    ] as [Box<dyn DiskFormatUpgrade>; 13])
+        Box::new(no_migration::NoMigration::new(
+            "add pow_certificate_history column family",
+            Version::new(35, 1, 0),
+        )),
+    ] as [Box<dyn DiskFormatUpgrade>; 14])
         .into_iter()
         .filter(move |upgrade| upgrade.version() > min_version())
 }

@@ -1,0 +1,1413 @@
+Wiring checked 168 declarations
+FullStaging checked 299 declarations
+FullTensor checked 257 declarations
+FullPacked checked 155 declarations
+FullCorrelation checked 85 declarations
+FullPackOp checked 94 declarations
+FullProjection checked 32 declarations
+FullTranslation checked 388 declarations
+FullAlign checked 61 declarations
+FullTopWeights checked 68 declarations
+FullSplit checked 260 declarations
+FullEmission checked 150 declarations
+"REC-12  Full parent placement and disjoint addressing"
+structure Compact.Staging.Storage (s : Compact.Staging.Shape) (bs : List Compact.Staging.Band) : Prop
+number of parameters: 2
+fields:
+  Compact.Staging.Storage.separated : List.Pairwise Compact.Staging.Band.apart bs
+  Compact.Staging.Storage.enoughRows : ∀ b ∈ bs, s.rows b.child ≤ b.padded
+  Compact.Staging.Storage.columns : ∀ (c : Compact.Staging.Child), Compact.Staging.ordered c 0 bs = true
+constructor:
+  Compact.Staging.Storage.mk {s : Compact.Staging.Shape} {bs : List Compact.Staging.Band}
+    (separated : List.Pairwise Compact.Staging.Band.apart bs) (enoughRows : ∀ b ∈ bs, s.rows b.child ≤ b.padded)
+    (columns : ∀ (c : Compact.Staging.Child), Compact.Staging.ordered c 0 bs = true) : Compact.Staging.Storage s bs
+structure Compact.Staging.Placed (s : Compact.Staging.Shape) (l : Compact.Staging.Layout) : Prop
+number of parameters: 2
+parents:
+  Compact.Staging.Placed.toStorage : Compact.Staging.Storage s l.bands
+fields:
+  Compact.Staging.Storage.separated : List.Pairwise Compact.Staging.Band.apart l.bands
+  Compact.Staging.Storage.enoughRows : ∀ b ∈ l.bands, s.rows b.child ≤ b.padded
+  Compact.Staging.Storage.columns : ∀ (c : Compact.Staging.Child), Compact.Staging.ordered c 0 l.bands = true
+  Compact.Staging.Placed.enoughColumns : ∀ (c : Compact.Staging.Child), s.words c ≤ Compact.Staging.capacity c l.bands
+  Compact.Staging.Placed.bandBounds : ∀ b ∈ l.bands, b.stop ≤ l.limit ∧ (b.stop ≤ l.top ∨ l.stop ≤ b.offset)
+  Compact.Staging.Placed.topBound : l.stop ≤ l.limit
+  Compact.Staging.Placed.hashBound : 3 * l.stride * 64 ≤ l.start
+  Compact.Staging.Placed.callBound : l.calls ≤ l.stride
+constructor:
+  Compact.Staging.Placed.mk {s : Compact.Staging.Shape} {l : Compact.Staging.Layout}
+    (toStorage : Compact.Staging.Storage s l.bands)
+    (enoughColumns : ∀ (c : Compact.Staging.Child), s.words c ≤ Compact.Staging.capacity c l.bands)
+    (bandBounds : ∀ b ∈ l.bands, b.stop ≤ l.limit ∧ (b.stop ≤ l.top ∨ l.stop ≤ b.offset)) (topBound : l.stop ≤ l.limit)
+    (hashBound : 3 * l.stride * 64 ≤ l.start) (callBound : l.calls ≤ l.stride) : Compact.Staging.Placed s l
+field notation resolution order:
+  Compact.Staging.Placed, Compact.Staging.Storage
+def Compact.Staging.Padding : Compact.Staging.Shape → Compact.Staging.Layout → ℕ → Prop :=
+fun s l i =>
+  (∀ b ∈ l.bands, b.contains i → s.rows b.child ≤ b.row i ∨ s.words b.child ≤ b.col i) ∧
+    (l.contains i → i - l.top < l.start ∧ (3 * l.stride * 64 ≤ i - l.top ∨ l.calls ≤ (i - l.top) / 64 % l.stride))
+def Compact.Staging.reconcile : Compact.Staging.Shape →
+  Compact.Staging.Rows →
+    Compact.Staging.Layout → Compact.Staging.Layout → Compact.Staging.Top → Compact.Staging.Stack :=
+fun s x guess actual t =>
+  if Compact.Staging.keep s guess actual then Compact.Staging.overlay actual t (Compact.Staging.store s x guess.bands)
+  else Compact.Staging.ordinary s (Compact.Staging.restore s guess.bands x) actual t
+Compact.Staging.no_alias {bs : List Compact.Staging.Band} (sep : List.Pairwise Compact.Staging.Band.apart bs)
+  {a b : Compact.Staging.Band} (ha : a ∈ bs) (hb : b ∈ bs) {r j u k : ℕ} (hr : r < a.padded) (hj : j < a.width)
+  (hu : u < b.padded) (hk : k < b.width) (e : a.pos r j = b.pos u k) : a = b ∧ r = u ∧ j = k
+Compact.Staging.copied_perm {xs ys : List Compact.Staging.Band} (h : xs.Perm ys) (c : Compact.Staging.Child) (n : ℕ) :
+  Compact.Staging.copied c n xs = Compact.Staging.copied c n ys
+Compact.Staging.stored_iff (c : Compact.Staging.Child) (n : ℕ) {bs : List Compact.Staging.Band}
+  (h : Compact.Staging.ordered c 0 bs = true) : Compact.Staging.copied c n bs = n ↔ n ≤ Compact.Staging.capacity c bs
+Compact.Staging.store_sorted (s : Compact.Staging.Shape) (x : Compact.Staging.Rows)
+  {bs sorted : List Compact.Staging.Band} (sep : List.Pairwise Compact.Staging.Band.apart bs) (p : bs.Perm sorted) :
+  Compact.Staging.store s x sorted = Compact.Staging.pack s x bs
+Compact.Staging.read_stored {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {bs : List Compact.Staging.Band}
+  (safe : Compact.Staging.Storage s bs) {c : Compact.Staging.Child} {r k : ℕ} (hr : r < s.rows c) (hk : k < s.words c)
+  (done : Compact.Staging.copied c (s.words c) bs = s.words c) :
+  Compact.Staging.read (Compact.Staging.store s x bs) c r k bs = x c r k
+Compact.Staging.restored_word {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {bs : List Compact.Staging.Band}
+  (safe : Compact.Staging.Storage s bs) {c : Compact.Staging.Child} {r k : ℕ} (hr : r < s.rows c) (hk : k < s.words c) :
+  Compact.Staging.restore s bs x c r k = x c r k
+Compact.Staging.repack {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {guess : List Compact.Staging.Band}
+  (safe : Compact.Staging.Storage s guess) (actual : List Compact.Staging.Band) :
+  Compact.Staging.pack s (Compact.Staging.restore s guess x) actual = Compact.Staging.pack s x actual
+Compact.Staging.reconcile_eq {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {guess : Compact.Staging.Layout}
+  (actual : Compact.Staging.Layout) (t : Compact.Staging.Top) (safe : Compact.Staging.Storage s guess.bands) :
+  Compact.Staging.reconcile s x guess actual t = Compact.Staging.ordinary s x actual t
+Compact.Staging.band_position {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {l : Compact.Staging.Layout}
+  (t : Compact.Staging.Top) (ok : Compact.Staging.Placed s l) {b : Compact.Staging.Band} (hb : b ∈ l.bands) {r k : ℕ}
+  (hr : r < b.padded) (hk : k < b.width) :
+  b.pos r k < l.limit ∧
+    Compact.Staging.ordinary s x l t (b.pos r k) =
+      if r < s.rows b.child ∧ b.first + k < s.words b.child then x b.child r (b.first + k) else 0
+Compact.Staging.read_final {s : Compact.Staging.Shape} (x : Compact.Staging.Rows)
+  {guess actual : Compact.Staging.Layout} (t : Compact.Staging.Top) (safe : Compact.Staging.Storage s guess.bands)
+  (ok : Compact.Staging.Placed s actual) {c : Compact.Staging.Child} {r k : ℕ} (hr : r < s.rows c)
+  (hk : k < s.words c) :
+  Compact.Staging.read (Compact.Staging.reconcile s x guess actual t) c r k actual.bands = x c r k
+Compact.Staging.tile_address (tiles strip i lane w : ℕ) :
+  ((strip * tiles + i) * 8 + lane) * 64 + w = (strip * (tiles * 8) + (8 * i + lane)) * 64 + w
+Compact.Staging.hash_position {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {l : Compact.Staging.Layout}
+  (t : Compact.Staging.Top) (ok : Compact.Staging.Placed s l) {a i w : ℕ} (ha : a < 3) (hi : i < l.stride)
+  (hw : w < 64) :
+  have p := l.top + ((a * l.stride + i) * 64 + w);
+  p < l.limit ∧ Compact.Staging.ordinary s x l t p = if i < l.calls then t.strip a i w else 0
+Compact.Staging.arithmetic_position {s : Compact.Staging.Shape} (x : Compact.Staging.Rows) {l : Compact.Staging.Layout}
+  (t : Compact.Staging.Top) (ok : Compact.Staging.Placed s l) {j : ℕ} (hj : j < l.words) :
+  l.top + (l.start + j) < l.limit ∧ Compact.Staging.ordinary s x l t (l.top + (l.start + j)) = t.arithmetic j
+Compact.Staging.staged_padding_zero {s : Compact.Staging.Shape} (x : Compact.Staging.Rows)
+  {guess actual : Compact.Staging.Layout} (t : Compact.Staging.Top) (safe : Compact.Staging.Storage s guess.bands)
+  (ok : Compact.Staging.Placed s actual) {i : ℕ} (pad : Compact.Staging.Padding s actual i) :
+  Compact.Staging.reconcile s x guess actual t i = 0
+Compact.Staging.strip_padding {s : Compact.Staging.Shape} (x : Compact.Staging.Rows)
+  {guess actual : Compact.Staging.Layout} (safe : Compact.Staging.Storage s guess.bands)
+  (ok : Compact.Staging.Placed s actual) (io carry : ℕ → ℕ → UInt64) (arithmetic : Compact.Staging.Stack) {i w : ℕ}
+  (hi : i < actual.stride) (lo : 58 ≤ w) (hw : w < 64) :
+  Compact.Staging.reconcile s x guess actual (Compact.Staging.packedTop io carry arithmetic)
+      (actual.top + ((2 * actual.stride + i) * 64 + w)) =
+    0
+Compact.Staging.Full.predicted : Compact.Staging.Placed Compact.Staging.Full.shape Compact.Staging.Full.prediction
+Compact.Staging.Full.actual : Compact.Staging.Placed Compact.Staging.Full.shape Compact.Staging.Full.fixture
+Compact.Staging.Full.direct :
+  Compact.Staging.keep Compact.Staging.Full.shape Compact.Staging.Full.prediction Compact.Staging.Full.fixture
+Compact.Staging.Full.same (x : Compact.Staging.Rows) (t : Compact.Staging.Top) :
+  Compact.Staging.overlay Compact.Staging.Full.fixture t
+      (Compact.Staging.store Compact.Staging.Full.shape x Compact.Staging.Full.prediction.bands) =
+    Compact.Staging.ordinary Compact.Staging.Full.shape x Compact.Staging.Full.fixture t
+Compact.Staging.Full.all_rows (x : Compact.Staging.Rows) (t : Compact.Staging.Top) (c : Compact.Staging.Child) {r k : ℕ}
+  (hr : r < 1024) (hk : k < 19564) :
+  Compact.Staging.read
+      (Compact.Staging.overlay Compact.Staging.Full.fixture t
+        (Compact.Staging.store Compact.Staging.Full.shape x Compact.Staging.Full.prediction.bands))
+      c r k Compact.Staging.Full.bands =
+    x c r k
+Compact.Staging.Full.padding (x : Compact.Staging.Rows) (t : Compact.Staging.Top) {i : ℕ}
+  (pad : Compact.Staging.Padding Compact.Staging.Full.shape Compact.Staging.Full.fixture i) :
+  Compact.Staging.overlay Compact.Staging.Full.fixture t
+      (Compact.Staging.store Compact.Staging.Full.shape x Compact.Staging.Full.prediction.bands) i =
+    0
+Compact.Staging.Geometry.predicted :
+  Compact.Staging.Geometry.build Compact.Staging.Full.shape 32768 2097152 = some Compact.Staging.Full.prediction
+Compact.Staging.Geometry.actual :
+  Compact.Staging.Geometry.build Compact.Staging.Full.shape 30194 2003128 = some Compact.Staging.Full.fixture
+'Compact.Staging.reconcile_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Staging.Geometry.actual' does not depend on any axioms
+'Compact.Staging.Full.all_rows' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Staging.Full.padding' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-11  Full parent selector factors and accumulation"
+def Compact.Tensor.dense : {F : Type} → [CommSemiring F] → F → F → F → F → Compact.Tensor.Weights F :=
+fun {F} [CommSemiring F] e rho beta mix =>
+  have base := mix * e;
+  have a := base * rho;
+  { a := a, b := base * beta, c := a * (beta * beta) }
+def Compact.Tensor.factors : {F : Type} → [CommSemiring F] → F → F → F → F → F → F → Compact.Tensor.Factors F :=
+fun {F} [CommSemiring F] eHi rHi p rLo beta mix =>
+  have base := mix * eHi;
+  have x := base * rHi;
+  { x := x, y := base * beta, z := x * (beta * beta), w := rLo * p, p := p }
+def Compact.Tensor.coefficient : {F : Type} →
+  [CommSemiring F] → Compact.Tensor.Context F → Compact.Tensor.Target → Compact.Tensor.Port → F :=
+fun {F} [CommSemiring F] ctx t x =>
+  match x with
+  | Compact.Tensor.Port.zero => 0
+  | Compact.Tensor.Port.one => Compact.Tensor.pick t Compact.Tensor.Target.bias
+  | Compact.Tensor.Port.localWire i => Compact.Tensor.pick t (Compact.Tensor.Target.localWire i)
+  | Compact.Tensor.Port.hash i => Compact.Tensor.pick t (Compact.Tensor.Target.stack (ctx.hash + i))
+  | Compact.Tensor.Port.aux i => Compact.Tensor.pick t (Compact.Tensor.Target.stack (ctx.start + i))
+  | Compact.Tensor.Port.wide i =>
+    have j := ctx.start + i;
+    Compact.Tensor.pick t (Compact.Tensor.Target.stack j) +
+        ctx.y * Compact.Tensor.pick t (Compact.Tensor.Target.stack (j + 1)) +
+      ctx.y * ctx.y * Compact.Tensor.pick t (Compact.Tensor.Target.stack (j + 2))
+def Compact.Tensor.dispatch : {F : Type} →
+  [CommSemiring F] →
+    Compact.Tensor.Context F →
+      Compact.Tensor.Acc F → Compact.Tensor.Gate → Compact.Tensor.Factors F → Compact.Tensor.Acc F :=
+fun {F} [CommSemiring F] ctx dst g f =>
+  if g.a = Compact.Tensor.Port.zero ∧ g.b = Compact.Tensor.Port.zero then Compact.Tensor.send ctx dst g.c (f.z * f.w)
+  else
+    if g.a = g.b ∧ g.b = g.c then Compact.Tensor.send ctx dst g.a f.merged else Compact.Tensor.three ctx dst g f.weights
+def Compact.Tensor.pointStep : {F : Type} →
+  [CommSemiring F] →
+    Compact.Tensor.Context F →
+      List F → List F → F → F → ℕ → Compact.Tensor.Acc F → Compact.Tensor.Gate → Compact.Tensor.Acc F :=
+fun {F} [CommSemiring F] ctx p r beta mix i dst g =>
+  Compact.Tensor.dispatch ctx dst g (Compact.Tensor.factored p r (min p.length 9) i beta mix)
+Compact.Tensor.expand {F : Type} [CommSemiring F] (eHi rHi p rLo beta mix : F) :
+  (Compact.Tensor.factors eHi rHi p rLo beta mix).weights = Compact.Tensor.dense (eHi * p) (rHi * rLo) beta mix
+Compact.Tensor.merge {F : Type} [CommSemiring F] (f : Compact.Tensor.Factors F) :
+  f.merged = f.weights.a + f.weights.b + f.weights.c
+Compact.Tensor.split_eq {F : Type} [CommSemiring F] (p : List F) {d : ℕ} (h : d ≤ p.length) (i : ℕ) :
+  FatPointer.Wiring.eqWeight p i =
+    FatPointer.Wiring.eqWeight (List.drop d p) (i / 2 ^ d) * FatPointer.Wiring.eqWeight (List.take d p) (i % 2 ^ d)
+Compact.Tensor.weights_eq {F : Type} [CommSemiring F] {p r : List F} (same : r.length = p.length) {d : ℕ}
+  (h : d ≤ p.length) (i : ℕ) (beta mix : F) :
+  (Compact.Tensor.factored p r d i beta mix).weights = Compact.Tensor.reference p r i beta mix
+Compact.Tensor.coordinates {n d len i : ℕ} (hd : d ≤ len) (cap : n ≤ 2 ^ len) (hi : i < n) :
+  have width := 2 ^ d;
+  have block := i / width;
+  have lane := i % width;
+  block < 2 ^ (len - d) ∧ lane < min width (n - block * width) ∧ block * width + lane = i
+Compact.Tensor.live_gate {block lane n d : ℕ} (valid : lane < min (2 ^ d) (n - block * 2 ^ d)) :
+  have i := block * 2 ^ d + lane;
+  i < n ∧ i / 2 ^ d = block ∧ i % 2 ^ d = lane
+Compact.Tensor.dispatch_eq {F : Type} [CommSemiring F] (ctx : Compact.Tensor.Context F) (dst : Compact.Tensor.Acc F)
+  (g : Compact.Tensor.Gate) (f : Compact.Tensor.Factors F) :
+  Compact.Tensor.dispatch ctx dst g f = Compact.Tensor.three ctx dst g f.weights
+Compact.Tensor.tape {F : Type} [CommSemiring F] (ctx : Compact.Tensor.Context F) {p r : List F}
+  (same : r.length = p.length) (beta mix : F) (dst : Compact.Tensor.Acc F) (gs : List Compact.Tensor.Gate) :
+  Compact.Tensor.run (Compact.Tensor.pointStep ctx p r beta mix) 0 dst gs =
+    Compact.Tensor.run (Compact.Tensor.denseStep ctx p r beta mix) 0 dst gs
+Compact.Tensor.finish {F : Type} [CommSemiring F] {A : Type} (tail : Compact.Tensor.Acc F → A)
+  (ctx : Compact.Tensor.Context F) {p r : List F} (same : r.length = p.length) (beta mix : F)
+  (dst : Compact.Tensor.Acc F) (gs : List Compact.Tensor.Gate) :
+  tail (Compact.Tensor.run (Compact.Tensor.pointStep ctx p r beta mix) 0 dst gs) =
+    tail (Compact.Tensor.run (Compact.Tensor.denseStep ctx p r beta mix) 0 dst gs)
+Compact.Tensor.serial_entry {F : Type} [CommSemiring F] (p : List F) {i : ℕ} (hi : i < 2 ^ p.length) :
+  (Compact.Tensor.serial p)[i]? = some (FatPointer.Wiring.eqWeight p i)
+Compact.Tensor.loaded {F : Type} [CommSemiring F] {p r : List F} (same : r.length = p.length) {i d : ℕ}
+  (hd : d ≤ p.length) (hi : i < 2 ^ p.length) (beta mix : F) :
+  Compact.Tensor.load p r d i beta mix = some (Compact.Tensor.factored p r d i beta mix)
+Compact.Tensor.dense_serial {F : Type} [CommSemiring F] {p r : List F} (same : r.length = p.length) {i d : ℕ}
+  (hd : d ≤ p.length) (hi : i < 2 ^ p.length) (beta mix : F) :
+  Option.map Compact.Tensor.Factors.weights (Compact.Tensor.load p r d i beta mix) = do
+    let e ← (Compact.Tensor.serial p)[i]?
+    let rho ← (Compact.Tensor.serial r)[i]?
+    pure (Compact.Tensor.dense e rho beta mix)
+Compact.Tensor.checked_eq {F : Type} [CommSemiring F] (ctx : Compact.Tensor.Context F) {p r : List F}
+  (same : r.length = p.length) (beta mix : F) (dst : Compact.Tensor.Acc F) (gs : List Compact.Tensor.Gate) {i : ℕ}
+  (cap : i + gs.length ≤ 2 ^ p.length) :
+  Compact.Tensor.checked ctx p r beta mix i dst gs =
+    some (Compact.Tensor.run (Compact.Tensor.denseStep ctx p r beta mix) i dst gs)
+'Compact.Tensor.checked_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Tensor.weights_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Tensor.live_gate' depends on axioms: [propext, Quot.sound]
+'Compact.Tensor.finish' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-10  Packed row coverage and Merkle leaf framing"
+structure Compact.Packed.Shape.Valid (g : Compact.Packed.Shape) : Prop
+number of parameters: 1
+fields:
+  Compact.Packed.Shape.Valid.tiles : 0 < g.tiles
+  Compact.Packed.Shape.Valid.step : 0 < g.step
+  Compact.Packed.Shape.Valid.batch : 0 < g.batch
+  Compact.Packed.Shape.Valid.width : 0 < g.width
+  Compact.Packed.Shape.Valid.divides : g.batch ∣ g.step
+constructor:
+  Compact.Packed.Shape.Valid.mk {g : Compact.Packed.Shape} (tiles : 0 < g.tiles) (step : 0 < g.step)
+    (batch : 0 < g.batch) (width : 0 < g.width) (divides : g.batch ∣ g.step) : g.Valid
+def Compact.Packed.Live : Compact.Packed.Shape → Compact.Packed.Visit → Prop :=
+fun g v => v.tile < g.tiles ∧ v.task < g.tasks ∧ v.lane < g.batch ∧ v.col < g.width
+structure Compact.Packed.Exact {A : Type} (live : A → Prop) (address : A → ℕ) (visit : ℕ → A) (length : ℕ) : Prop
+number of parameters: 5
+fields:
+  Compact.Packed.Exact.forward : ∀ (v : A), live v → address v < length ∧ visit (address v) = v
+  Compact.Packed.Exact.backward : ∀ i < length, live (visit i) ∧ address (visit i) = i
+constructor:
+  Compact.Packed.Exact.mk {A : Type} {live : A → Prop} {address : A → ℕ} {visit : ℕ → A} {length : ℕ}
+    (forward : ∀ (v : A), live v → address v < length ∧ visit (address v) = v)
+    (backward : ∀ i < length, live (visit i) ∧ address (visit i) = i) : Compact.Packed.Exact live address visit length
+def Compact.Packed.source : Compact.Packed.Shape → Compact.Packed.Visit → ℕ :=
+fun g v => (g.width - 1 - v.col) * g.rows + (v.task * g.batch + v.tile * g.step) + v.lane
+def Compact.Packed.stage : Compact.Packed.Shape → Compact.Packed.Visit → ℕ :=
+fun g v => v.tile * (g.batch * g.width) + (v.lane * g.width + v.col)
+def Compact.Packed.drain : Compact.Packed.Shape → ℕ → Compact.Packed.Write → ℕ :=
+fun g first w =>
+  ((first + w.block) * g.rows + w.v.task * g.batch - first * g.rows) * g.width + w.v.tile * (g.step * g.width) +
+    (w.v.lane * g.width + w.v.col)
+Compact.Packed.Exact.unique {A : Type} {live : A → Prop} {address : A → ℕ} {visit : ℕ → A} {length : ℕ}
+  (ok : Compact.Packed.Exact live address visit length) {i : ℕ} (hi : i < length) :
+  ∃ v, live v ∧ address v = i ∧ ∀ (w : A), live w → address w = i → w = v
+Compact.Packed.source_exact {g : Compact.Packed.Shape} (h : g.Valid) :
+  Compact.Packed.Exact (Compact.Packed.Live g) (Compact.Packed.source g) (Compact.Packed.sourceVisit g)
+    (g.width * g.rows)
+Compact.Packed.stage_exact {g : Compact.Packed.Shape} (h : g.Valid) {t : ℕ} (ht : t < g.tasks) :
+  Compact.Packed.Exact (fun v => Compact.Packed.Live g v ∧ v.task = t) (Compact.Packed.stage g)
+    (Compact.Packed.stageVisit g t) g.stageWords
+Compact.Packed.burst {g : Compact.Packed.Shape} (h : g.Valid) {v : Compact.Packed.Visit}
+  (hv : Compact.Packed.Live g v) :
+  v.task * g.batch + g.batch ≤ g.step ∧ v.task * g.batch + v.tile * g.step + g.batch ≤ g.rows
+Compact.Packed.fill_word {g : Compact.Packed.Shape} (h : g.Valid) {v : Compact.Packed.Visit}
+  (hv : Compact.Packed.Live g v) (words : ℕ → UInt64) :
+  Compact.Packed.fill g words v.task (Compact.Packed.stage g v) =
+    words ((g.width - 1 - v.col) * g.rows + Compact.Packed.row g v)
+Compact.Packed.transpose_agreement {g : Compact.Packed.Shape} (h : g.Valid) {v : Compact.Packed.Visit}
+  (hv : Compact.Packed.Live g v) (words : ℕ → UInt64) (pad : ℕ) :
+  Compact.Packed.fill g words v.task (Compact.Packed.stage g v) =
+    Compact.Packed.transpose g words pad (Compact.Packed.row g v) (pad + v.col)
+Compact.Packed.transpose_zero (g : Compact.Packed.Shape) (words : ℕ → UInt64) (pad r c : ℕ) (hc : c < pad) :
+  Compact.Packed.transpose g words pad r c = 0
+Compact.Packed.drain_address (g : Compact.Packed.Shape) (first : ℕ) (w : Compact.Packed.Write) :
+  Compact.Packed.drain g first w = w.block * g.blockWords + (Compact.Packed.row g w.v * g.width + w.v.col)
+Compact.Packed.drain_exact {g : Compact.Packed.Shape} (h : g.Valid) (first blocks : ℕ) :
+  Compact.Packed.Exact (Compact.Packed.Active g blocks) (Compact.Packed.drain g first) (Compact.Packed.drainVisit g)
+    (blocks * g.blockWords)
+Compact.Packed.disjoint_ranges {g : Compact.Packed.Shape} (h : g.Valid) (first : ℕ) {blocks lo hi : ℕ}
+  {v w : Compact.Packed.Write} (hv : Compact.Packed.Active g blocks v) (hw : Compact.Packed.Active g blocks w)
+  (split : lo ≤ hi) (left : v.v.task < lo) (right : hi ≤ w.v.task) :
+  Compact.Packed.drain g first v ≠ Compact.Packed.drain g first w
+Compact.Packed.worker_coverage {g : Compact.Packed.Shape} (h : g.Valid) (first blocks : ℕ) (worker : ℕ → ℕ) {i : ℕ}
+  (hi : i < blocks * g.blockWords) :
+  ∃ owner,
+    (∃ w, Compact.Packed.Active g blocks w ∧ Compact.Packed.drain g first w = i ∧ worker w.v.task = owner) ∧
+      ∀ (w : Compact.Packed.Write),
+        Compact.Packed.Active g blocks w → Compact.Packed.drain g first w = i → worker w.v.task = owner
+Compact.Packed.drain_word {g : Compact.Packed.Shape} (h : g.Valid) (first : ℕ) {blocks : ℕ} (buf : ℕ → ℕ → ℕ → UInt64)
+  {w : Compact.Packed.Write} (hw : Compact.Packed.Active g blocks w) :
+  Compact.Packed.stage g w.v < g.stageWords ∧
+    Compact.Packed.drain g first w < blocks * g.blockWords ∧
+      Compact.Packed.drained g buf (Compact.Packed.drain g first w) = buf w.block w.v.task (Compact.Packed.stage g w.v)
+Compact.Packed.Leaf.geometry :
+  Compact.Packed.Leaf.zeroBlocks = 1 ∧
+    Compact.Packed.Leaf.imageBytes = 448 ∧
+      Compact.Packed.Leaf.rowBytes = 392 ∧
+        Compact.Packed.Leaf.imageBytes - Compact.Packed.Leaf.rowBytes = 56 ∧ Compact.Packed.Leaf.imageBytes = 56 * 8
+Compact.Packed.Leaf.initialized : Compact.Packed.Leaf.Clean fun x => 0
+Compact.Packed.Leaf.extend_bounds (i : Fin 448)
+  (data : Compact.Packed.Leaf.imageBytes - Compact.Packed.Leaf.rowBytes ≤ ↑i) :
+  have j := ↑i - (Compact.Packed.Leaf.imageBytes - Compact.Packed.Leaf.rowBytes);
+  j < Compact.Packed.Leaf.rowBytes ∧ j / 8 < 49 ∧ j % 8 < 8
+Compact.Packed.Leaf.clean_after {old : Compact.Packed.Leaf.Image} (h : Compact.Packed.Leaf.Clean old)
+  (r : Compact.Packed.Leaf.Row) : Compact.Packed.Leaf.Clean (Compact.Packed.Leaf.extend old r)
+Compact.Packed.Leaf.same_image {old : Compact.Packed.Leaf.Image} (h : Compact.Packed.Leaf.Clean old)
+  (r : Compact.Packed.Leaf.Row) : Compact.Packed.Leaf.extend old r = Compact.Packed.Leaf.direct r
+Compact.Packed.Leaf.hasher {A : Type} (hash : ℕ → Compact.Packed.Leaf.Image → A) {old : Compact.Packed.Leaf.Image}
+  (h : Compact.Packed.Leaf.Clean old) (r : Compact.Packed.Leaf.Row) :
+  hash Compact.Packed.Leaf.zeroBlocks (Compact.Packed.Leaf.extend old r) = hash 1 (Compact.Packed.Leaf.direct r)
+Compact.Packed.Leaf.full_prefix {old : Compact.Packed.Leaf.Image} (h : Compact.Packed.Leaf.Clean old)
+  (r : Compact.Packed.Leaf.Row) (i : Fin 512) :
+  Compact.Packed.Leaf.leaf (Compact.Packed.Leaf.extend old r) i =
+    if ↑i < 120 then 0 else r ((↑i - 120) / 8) ((↑i - 120) % 8)
+Compact.Packed.Full.dimensions :
+  Compact.Packed.Full.five.rows = 1048576 ∧
+    Compact.Packed.Full.six.rows = 1048576 ∧
+      Compact.Packed.Full.five.tasks = 4096 ∧
+        Compact.Packed.Full.six.tasks = 2048 ∧
+          Compact.Packed.Full.five.batch * Compact.Packed.Full.five.width = 392 ∧
+            Compact.Packed.Full.six.batch * Compact.Packed.Full.six.width = 392 ∧
+              Compact.Packed.Full.five.stageWords = 12544 ∧
+                Compact.Packed.Full.six.stageWords = 25088 ∧
+                  Compact.Packed.Full.five.stageWords * 8 = 98 * 1024 ∧
+                    Compact.Packed.Full.six.stageWords * 8 = 196 * 1024 ∧
+                      Compact.Packed.Full.five.blockWords = 51380224 ∧
+                        Compact.Packed.Full.six.blockWords = 51380224 ∧
+                          2 * Compact.Packed.Full.five.blockWords = 102760448 ∧
+                            2 * Compact.Packed.Full.six.blockWords = 102760448 ∧
+                              2 * Compact.Packed.Full.five.blockWords * 8 = 784 * 1024 * 1024 ∧
+                                2 * Compact.Packed.Full.five.rows * 56 * 8 = 896 * 1024 * 1024 ∧
+                                  2 * Compact.Packed.Full.five.rows * (56 - 49) * 8 = 112 * 1024 * 1024
+Compact.Packed.Full.full_windows (first : ℕ) :
+  Compact.Packed.Exact (Compact.Packed.Active Compact.Packed.Full.five 2)
+      (Compact.Packed.drain Compact.Packed.Full.five first) (Compact.Packed.drainVisit Compact.Packed.Full.five)
+      102760448 ∧
+    Compact.Packed.Exact (Compact.Packed.Active Compact.Packed.Full.six 2)
+      (Compact.Packed.drain Compact.Packed.Full.six first) (Compact.Packed.drainVisit Compact.Packed.Full.six) 102760448
+'Compact.Packed.source_exact' depends on axioms: [propext, Quot.sound]
+'Compact.Packed.stage_exact' depends on axioms: [propext, Quot.sound]
+'Compact.Packed.drain_exact' depends on axioms: [propext, Quot.sound]
+'Compact.Packed.worker_coverage' depends on axioms: [propext, Quot.sound]
+'Compact.Packed.Leaf.hasher' depends on axioms: [propext, Quot.sound]
+'Compact.Packed.Leaf.full_prefix' depends on axioms: [propext, Quot.sound]
+'Compact.Packed.Full.full_windows' depends on axioms: [propext, Quot.sound]
+"REC-12  Signer transpose by polynomial correlation"
+def Compact.Correlation.lane : {F : Type} → [CommSemiring F] → List F → ℕ → ℕ → F :=
+fun {F} [CommSemiring F] p z k => if z ≤ k ∧ k < z + 2 ^ p.length then FatPointer.Wiring.eqWeight p (k - z) else 0
+def Compact.Correlation.coeff : {F : Type} → [CommSemiring F] → List F → ℕ → (ℕ → F) → ℕ → F :=
+fun {F} [CommSemiring F] p n w k => ∑ j ∈ Finset.range n, Compact.Correlation.lane p (n - 1 - j) k * w j
+def Compact.Correlation.update : {F : Type} → [CommSemiring F] → ℕ → F → (ℕ → F) → ℕ → F :=
+fun {F} [CommSemiring F] s r a k => a k + r * (a k + if s ≤ k then a (k - s) else 0)
+Compact.Correlation.initial {F : Type} [CommSemiring F] (n : ℕ) (w : ℕ → F) (k : ℕ) :
+  Compact.Correlation.coeff [] n w k = if k < n then w (n - 1 - k) else 0
+Compact.Correlation.lane_step {F : Type} [CommSemiring F] (p : List F) (z k : ℕ) (r : F) :
+  Compact.Correlation.lane (p ++ [r]) z k = Compact.Correlation.update (2 ^ p.length) r (Compact.Correlation.lane p z) k
+Compact.Correlation.coeff_step {F : Type} [CommSemiring F] (p : List F) (n : ℕ) (w : ℕ → F) (k : ℕ) (r : F) :
+  Compact.Correlation.coeff (p ++ [r]) n w k =
+    Compact.Correlation.update (2 ^ p.length) r (Compact.Correlation.coeff p n w) k
+Compact.Correlation.tail_zero {F : Type} [CommSemiring F] (p : List F) {n k : ℕ} (w : ℕ → F)
+  (hk : n + 2 ^ p.length - 1 ≤ k) : Compact.Correlation.coeff p n w k = 0
+def Compact.Correlation.frontier : {F : Type} → (ℕ → F) → (ℕ → F) → ℕ → ℕ → F :=
+fun {F} old new cut j => if cut ≤ j then new j else old j
+Compact.Correlation.descend {F : Type} [CommSemiring F] (p : List F) (n : ℕ) (w : ℕ → F) (r : F) {k : ℕ}
+  (live : 2 ^ p.length ≤ k) :
+  have state :=
+    Compact.Correlation.frontier (Compact.Correlation.coeff p n w) (Compact.Correlation.coeff (p ++ [r]) n w) (k + 1);
+  have v := state k + r * (state k + state (k - 2 ^ p.length));
+  (fun j => if j = k then v else state j) =
+    Compact.Correlation.frontier (Compact.Correlation.coeff p n w) (Compact.Correlation.coeff (p ++ [r]) n w) k
+Compact.Correlation.prefix_update {F : Type} [CommSemiring F] (p : List F) (n : ℕ) (w : ℕ → F) (r : F) {k : ℕ}
+  (hk : k < 2 ^ p.length) :
+  Compact.Correlation.coeff (p ++ [r]) n w k = Compact.Correlation.coeff p n w k + r * Compact.Correlation.coeff p n w k
+def Compact.Correlation.corrected : {F : Type} → [CommSemiring F] → List F → ℕ → (ℕ → F) → Bool → ℕ → F :=
+fun {F} [CommSemiring F] p n w edge k =>
+  Compact.Correlation.coeff p n w k +
+    if edge = true then FatPointer.Wiring.eqWeight p 0 * Compact.Correlation.coeff [] n w k else 0
+def Compact.Correlation.term : {F : Type} → [CommSemiring F] → List F → ℕ → (ℕ → F) → Bool → ℕ → ℕ → F :=
+fun {F} [CommSemiring F] p n w edge k j =>
+  if edge = true ∧ k = n - 1 - j then 0 else Compact.Correlation.lane p (n - 1 - j) k * w j
+Compact.Correlation.remove_first {F : Type} [CommSemiring F] (two : ∀ (x : F), x + x = 0) (p : List F) (n : ℕ)
+  (w : ℕ → F) (edge : Bool) (k : ℕ) :
+  Compact.Correlation.corrected p n w edge k = ∑ j ∈ Finset.range n, Compact.Correlation.term p n w edge k j
+structure Compact.Correlation.Slice (width n start low len : ℕ) (edge : Bool) : Prop
+number of parameters: 6
+fields:
+  Compact.Correlation.Slice.live : start < n
+  Compact.Correlation.Slice.valid : low < width
+  Compact.Correlation.Slice.begins : start = 0 ∨ low = 0 ∨ edge = true ∧ low = 1
+  Compact.Correlation.Slice.ordinary : edge = true → low ≠ 0
+  Compact.Correlation.Slice.length : len = min (width - low) (n - start)
+constructor:
+  Compact.Correlation.Slice.mk {width n start low len : ℕ} {edge : Bool} (live : start < n) (valid : low < width)
+    (begins : start = 0 ∨ low = 0 ∨ edge = true ∧ low = 1) (ordinary : edge = true → low ≠ 0)
+    (length : len = min (width - low) (n - start)) : Compact.Correlation.Slice width n start low len edge
+def Compact.Correlation.direct : {F : Type} → [CommSemiring F] → List F → (ℕ → F) → ℕ → ℕ → ℕ → F :=
+fun {F} [CommSemiring F] p w start low len =>
+  ∑ j ∈ Finset.range len, FatPointer.Wiring.eqWeight p (low + j) * w (start + j)
+Compact.Correlation.lookup {F : Type} [CommSemiring F] (two : ∀ (x : F), x + x = 0) (p : List F) (w : ℕ → F)
+  {n start low len : ℕ} {edge : Bool} (h : Compact.Correlation.Slice (2 ^ p.length) n start low len edge) :
+  n - 1 + low - start < n + 2 ^ p.length - 1 ∧
+    Compact.Correlation.corrected p n w edge (n - 1 + low - start) = Compact.Correlation.direct p w start low len
+Compact.Correlation.predecessor {F : Type} [CommSemiring F] (p : List F) (w : ℕ → F) (start : ℕ) :
+  FatPointer.Wiring.eqWeight p 0 * w start = Compact.Correlation.direct p w start 0 1
+Compact.Correlation.next_slice {width n row start : ℕ} {edge : Bool} (hw : 0 < width) (live : start < n) :
+  have low := (row * n + start) % width;
+  have len := if edge = true ∧ low = 0 then 1 else min (width - low) (n - start);
+  0 < len ∧
+    start + len ≤ n ∧
+      (start + len < n → (row * n + (start + len)) % width = 0 ∨ edge = true ∧ (row * n + (start + len)) % width = 1)
+Compact.Correlation.scale {F : Type} [CommSemiring F] (p q : List F) (w : ℕ → F) (block start low len : ℕ)
+  (fits : low + len ≤ 2 ^ p.length) (mix beta signer : F) :
+  mix * FatPointer.Wiring.eqWeight q block * beta * signer * Compact.Correlation.direct p w start low len =
+    mix * beta * signer *
+      ∑ j ∈ Finset.range len, FatPointer.Wiring.eqWeight (p ++ q) (block * 2 ^ p.length + (low + j)) * w (start + j)
+'Compact.Correlation.coeff_step' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Correlation.descend' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Correlation.lookup' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Correlation.predecessor' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Correlation.scale' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-11  Witness-only packing of consecutive narrow auxiliary words"
+def Compact.PackOp.accepts : {n : ℕ} → Bool → ℕ → ℕ → (Fin n → Compact.PackOp.Wire) → Bool :=
+fun {n} witness owner first ws =>
+  witness && decide (2 ≤ n) && decide (n ≤ 64) &&
+    (List.finRange n).all fun j =>
+      decide ((ws j).id &&& 3758096384 = 1073741824) && decide (Compact.PackOp.index (ws j) = first + ↑j) &&
+        decide ((ws j).owner = owner)
+structure Compact.PackOp.Eligible {n : ℕ} (witness : Bool) (owner first : ℕ) (ws : Fin n → Compact.PackOp.Wire) : Prop
+number of parameters: 5
+fields:
+  Compact.PackOp.Eligible.mode : witness = true
+  Compact.PackOp.Eligible.lower : 2 ≤ n
+  Compact.PackOp.Eligible.upper : n ≤ 64
+  Compact.PackOp.Eligible.narrow : ∀ (j : Fin n), (ws j).id &&& 3758096384 = 1073741824
+  Compact.PackOp.Eligible.consecutive : ∀ (j : Fin n), Compact.PackOp.index (ws j) = first + ↑j
+  Compact.PackOp.Eligible.same : ∀ (j : Fin n), (ws j).owner = owner
+constructor:
+  Compact.PackOp.Eligible.mk {n : ℕ} {witness : Bool} {owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire}
+    (mode : witness = true) (lower : 2 ≤ n) (upper : n ≤ 64)
+    (narrow : ∀ (j : Fin n), (ws j).id &&& 3758096384 = 1073741824)
+    (consecutive : ∀ (j : Fin n), Compact.PackOp.index (ws j) = first + ↑j)
+    (same : ∀ (j : Fin n), (ws j).owner = owner) : Compact.PackOp.Eligible witness owner first ws
+def Compact.PackOp.packed : ℕ → ℕ → List Compact.PackOp.Entry :=
+fun first n => List.ofFn fun j => (first + ↑j, Compact.PackOp.shift ↑j)
+def Compact.PackOp.expanded : {n : ℕ} → (Fin n → Compact.PackOp.Wire) → List Compact.PackOp.Entry :=
+fun {n} ws => List.ofFn fun j => (Compact.PackOp.index (ws j), 2 ^ ↑j)
+def Compact.PackOp.packPass : {F : Type} →
+  [CommSemiring F] →
+    Compact.Tensor.Context F → (ℕ → F) → F → Compact.Tensor.Acc F → List Compact.PackOp.Entry → Compact.Tensor.Acc F :=
+fun {F} [CommSemiring F] ctx decode w dst xs => List.foldl (Compact.PackOp.step ctx decode w) dst xs
+def Compact.PackOp.reversePass : {F : Type} →
+  [CommSemiring F] →
+    Compact.Tensor.Context F → (ℕ → F) → F → Compact.Tensor.Acc F → List Compact.PackOp.Entry → Compact.Tensor.Acc F :=
+fun {F} [CommSemiring F] ctx decode w dst xs => List.foldr (fun e a => Compact.PackOp.step ctx decode w a e) dst xs
+Compact.PackOp.accepts_iff {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} :
+  Compact.PackOp.accepts witness owner first ws = true ↔ Compact.PackOp.Eligible witness owner first ws
+Compact.PackOp.reconstructed {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool}
+  (h : Compact.PackOp.Eligible witness owner first ws) (j : Fin n) : (ws j).id.toNat = 1073741824 ||| first + ↑j
+Compact.PackOp.index_bound (x : Compact.PackOp.Wire) : Compact.PackOp.index x < 2 ^ 29
+Compact.PackOp.addresses {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool}
+  (h : Compact.PackOp.Eligible witness owner first ws) :
+  Compact.PackOp.index (ws ⟨0, ⋯⟩) = first ∧
+    first + n ≤ 2 ^ 29 ∧
+      (UInt32.ofNat first).toNat = first ∧
+        (UInt8.ofNat n).toNat = n ∧ Function.Injective fun j => Compact.PackOp.index (ws j)
+Compact.PackOp.shift_exact {j : ℕ} (hj : j < 64) : Compact.PackOp.shift j = 2 ^ j
+Compact.PackOp.ordered {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool}
+  (h : Compact.PackOp.Eligible witness owner first ws) : Compact.PackOp.packed first n = Compact.PackOp.expanded ws
+Compact.PackOp.columns {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F : Type}
+  [CommSemiring F] (h : Compact.PackOp.Eligible witness owner first ws) (decode values : ℕ → F) :
+  Compact.PackOp.eval decode values (Compact.PackOp.packed first n) =
+    Compact.PackOp.eval decode values (Compact.PackOp.expanded ws)
+Compact.PackOp.assignment {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F B : Type}
+  [CommSemiring F] [CommSemiring B] (h : Compact.PackOp.Eligible witness owner first ws) (embed : B →+* F)
+  (decode values : ℕ → B) :
+  embed (Compact.PackOp.eval decode values (Compact.PackOp.packed first n)) =
+    Compact.PackOp.eval (⇑embed ∘ decode) (⇑embed ∘ values) (Compact.PackOp.expanded ws)
+Compact.PackOp.transpose {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F : Type}
+  [CommSemiring F] (h : Compact.PackOp.Eligible witness owner first ws) (ctx : Compact.Tensor.Context F)
+  (decode : ℕ → F) (w : F) (dst : Compact.Tensor.Acc F) :
+  Compact.PackOp.packPass ctx decode w dst (Compact.PackOp.packed first n) =
+    Compact.PackOp.reversePass ctx decode w dst (Compact.PackOp.expanded ws)
+Compact.PackOp.affine {F : Type} [CommSemiring F] (ctx : Compact.Tensor.Context F) (decode : ℕ → F) (w : F)
+  (dst : Compact.Tensor.Acc F) (xs : List Compact.PackOp.Entry) (t : Compact.Tensor.Target) :
+  Compact.PackOp.packPass ctx decode w dst xs t =
+    dst t + w * Compact.PackOp.eval decode (fun i => Compact.Tensor.coefficient ctx t (Compact.Tensor.Port.aux i)) xs
+Compact.PackOp.polynomial {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F : Type}
+  [CommSemiring F] (h : Compact.PackOp.Eligible witness owner first ws) (decode values : ℕ → F) :
+  Compact.PackOp.eval decode values (Compact.PackOp.packed first n) = ∑ j, values (first + ↑j) * decode (2 ^ ↑j)
+Compact.PackOp.weight_at {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F : Type}
+  [CommSemiring F] (h : Compact.PackOp.Eligible witness owner first ws) (ctx : Compact.Tensor.Context F)
+  (decode : ℕ → F) (w : F) (dst : Compact.Tensor.Acc F) (j : Fin n) :
+  have t := Compact.Tensor.Target.stack (ctx.start + (first + ↑j));
+  Compact.PackOp.packPass ctx decode w dst (Compact.PackOp.packed first n) t = dst t + w * decode (2 ^ ↑j)
+Compact.PackOp.elsewhere {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F : Type}
+  [CommSemiring F] (h : Compact.PackOp.Eligible witness owner first ws) (ctx : Compact.Tensor.Context F)
+  (decode : ℕ → F) (w : F) (dst : Compact.Tensor.Acc F) (t : Compact.Tensor.Target)
+  (outside : ∀ (j : Fin n), t ≠ Compact.Tensor.Target.stack (ctx.start + (first + ↑j))) :
+  Compact.PackOp.packPass ctx decode w dst (Compact.PackOp.packed first n) t = dst t
+Compact.PackOp.gate_order (before after : List Compact.PackOp.Op) (xs : List Compact.PackOp.Entry) (start width : ℕ) :
+  Compact.PackOp.equations (before ++ [Compact.PackOp.Op.pack start width] ++ after) =
+      Compact.PackOp.equations before ++ Compact.PackOp.equations after ∧
+    Compact.PackOp.equations (before ++ Compact.PackOp.chain xs ++ after) =
+      Compact.PackOp.equations before ++ Compact.PackOp.equations after
+Compact.PackOp.replace {n owner first : ℕ} {ws : Fin n → Compact.PackOp.Wire} {witness : Bool} {F B : Type}
+  [CommSemiring F] [CommSemiring B] (ok : Compact.PackOp.accepts witness owner first ws = true) (embed : B →+* F)
+  (base input : ℕ → B) (values : ℕ → F) (ctx : Compact.Tensor.Context F) (w : F) (dst : Compact.Tensor.Acc F)
+  (before : List Compact.PackOp.Op) (next : F → F → Compact.Tensor.Acc F → List Compact.PackOp.Op) :
+  Compact.PackOp.equations
+      (before ++ [Compact.PackOp.Op.pack first n] ++
+        next (embed (Compact.PackOp.eval base input (Compact.PackOp.packed first n)))
+          (Compact.PackOp.eval (⇑embed ∘ base) values (Compact.PackOp.packed first n))
+          (Compact.PackOp.packPass ctx (⇑embed ∘ base) w dst (Compact.PackOp.packed first n))) =
+    Compact.PackOp.equations
+      (before ++ Compact.PackOp.chain (Compact.PackOp.expanded ws) ++
+        next (Compact.PackOp.eval (⇑embed ∘ base) (⇑embed ∘ input) (Compact.PackOp.expanded ws))
+          (Compact.PackOp.eval (⇑embed ∘ base) values (Compact.PackOp.expanded ws))
+          (Compact.PackOp.reversePass ctx (⇑embed ∘ base) w dst (Compact.PackOp.expanded ws)))
+'Compact.PackOp.reconstructed' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.PackOp.assignment' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.PackOp.weight_at' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.PackOp.elsewhere' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.PackOp.replace' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-11  Projecting committed lanes with binary matrices"
+def Compact.Projection.address : ℕ → ℕ → ℕ → ℕ → ℕ :=
+fun n h j i => j + 4 * (i + n * h)
+def Compact.Projection.direct : {K : Type} → [CommSemiring K] → K → K → List K → List K → (ℕ → K) → K :=
+fun {K} [CommSemiring K] a b lo hi input =>
+  ∑ x ∈ Finset.range (2 ^ hi.length * (2 ^ lo.length * 4)),
+    FatPointer.Wiring.eqWeight ([a, b] ++ (lo ++ hi)) x * input x
+def Compact.Projection.inner : {K : Type} → [CommSemiring K] → List K → (ℕ → K) → ℕ → ℕ → K :=
+fun {K} [CommSemiring K] lo input h j =>
+  ∑ i ∈ Finset.range (2 ^ lo.length),
+    FatPointer.Wiring.eqWeight lo i * input (Compact.Projection.address (2 ^ lo.length) h j i)
+def Compact.Projection.recover : ℕ → ℕ → ℕ → ℕ → ℕ :=
+fun n same keys weights =>
+  ((same + keys) % Compact.Projection.modulus +
+          (weights + Compact.Projection.modulus - n) % Compact.Projection.modulus) %
+        Compact.Projection.modulus /
+      2 %
+    2
+def Compact.Projection.matrix : {K : Type} →
+  [CommSemiring K] → ℕ → (ℕ → Bool) → (Fin 192 → K) → (ℕ → Fin 192 → Bool) → K :=
+fun {K} [CommSemiring K] n p basis w => ∑ c, (Compact.Projection.tile n p fun i => w i c) • basis c
+def Compact.Projection.packed : {K : Type} →
+  [CommSemiring K] → K → K → List K → List K → (ℕ → Bool) → (Fin 192 → K) → (ℕ → Fin 192 → Bool) → K :=
+fun {K} [CommSemiring K] a b lo hi key basis w =>
+  Compact.Projection.project a b hi fun h j =>
+    Compact.Projection.matrix (2 ^ lo.length) (fun i => key (Compact.Projection.address (2 ^ lo.length) h j i)) basis w
+Compact.Projection.coordinates {n i j : ℕ} (h : ℕ) (hj : j < 4) (hi : i < n) :
+  Compact.Projection.address n h j i % 4 = j ∧
+    Compact.Projection.address n h j i / 4 % n = i ∧ Compact.Projection.address n h j i / 4 / n = h
+Compact.Projection.weight {K : Type} [CommSemiring K] (a b : K) (lo hi : List K) (h j i : ℕ) (hj : j < 4)
+  (hi' : i < 2 ^ lo.length) :
+  FatPointer.Wiring.eqWeight ([a, b] ++ (lo ++ hi)) (Compact.Projection.address (2 ^ lo.length) h j i) =
+    FatPointer.Wiring.eqWeight ([a, b] ++ hi) (4 * h + j) * FatPointer.Wiring.eqWeight lo i
+Compact.Projection.regroup {K : Type} [CommSemiring K] (a b : K) (lo hi : List K) (input : ℕ → K) :
+  Compact.Projection.direct a b lo hi input = Compact.Projection.project a b hi (Compact.Projection.inner lo input)
+Compact.Projection.count_le (n : ℕ) (p : ℕ → Bool) : Compact.Projection.count n p ≤ n
+Compact.Projection.correction (n : ℕ) (p q : ℕ → Bool) :
+  (Compact.Projection.count n fun i => p i == q i) + Compact.Projection.count n p + Compact.Projection.count n q =
+    n + 2 * Compact.Projection.count n fun i => p i && q i
+Compact.Projection.parity (n : ℕ) (limit : n < Compact.Projection.modulus) (p q : ℕ → Bool) :
+  Compact.Projection.recover n (Compact.Projection.count n fun i => p i == q i) (Compact.Projection.count n p)
+      (Compact.Projection.count n q) =
+    (Compact.Projection.count n fun i => p i && q i) % 2
+Compact.Projection.tile_decodes {K : Type} [CommSemiring K] (n : ℕ) (limit : n < Compact.Projection.modulus)
+  (p q : ℕ → Bool) (x : K) (two : x + x = 0) :
+  Compact.Projection.tile n p q • x = ∑ i ∈ Finset.range n, if (p i && q i) = true then x else 0
+Compact.Projection.matrix_sum {K : Type} [CommSemiring K] (n : ℕ) (limit : n < Compact.Projection.modulus)
+  (p : ℕ → Bool) (basis : Fin 192 → K) (w : ℕ → Fin 192 → Bool) (two : ∀ (x : K), x + x = 0) :
+  Compact.Projection.matrix n p basis w =
+    ∑ i ∈ Finset.range n, if p i = true then Compact.Projection.decode basis (w i) else 0
+Compact.Projection.full_lane {K : Type} [CommSemiring K] (a b : K) (lo hi : List K) (key : ℕ → Bool)
+  (basis : Fin 192 → K) (w : ℕ → Fin 192 → Bool) (two : ∀ (x : K), x + x = 0)
+  (length : 2 ^ lo.length < Compact.Projection.modulus)
+  (enc : ∀ i < 2 ^ lo.length, Compact.Projection.decode basis (w i) = FatPointer.Wiring.eqWeight lo i) :
+  Compact.Projection.packed a b lo hi key basis w =
+    Compact.Projection.direct a b lo hi fun i => if key i = true then 1 else 0
+'Compact.Projection.coordinates' depends on axioms: [propext, Quot.sound]
+'Compact.Projection.parity' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Projection.full_lane' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-11  Full signer extension sharing, translated bits and folded products"
+def Compact.Translation.key : Compact.Translation.Template → ℕ → Compact.Translation.Key :=
+fun t x =>
+  match t.node x with
+  | Compact.Translation.Node.add i j => Compact.Translation.Key.sum i j
+  | x_1 => Compact.Translation.Key.direct x
+structure Compact.Translation.Assignment (t : Compact.Translation.Template) (F : Type) [Field F] : Type
+number of parameters: 3
+fields:
+  Compact.Translation.Assignment.v : ℕ → Compact.Translation.Row → F
+  Compact.Translation.Assignment.literal : ∀ (x : ℕ) (d : Bool),
+      t.node x = Compact.Translation.Node.lit d →
+        ∀ (r : Compact.Translation.Row), self.v x r = Compact.Translation.digit d
+  Compact.Translation.Assignment.link : ∀ (x p : ℕ),
+      t.node x = Compact.Translation.Node.port p →
+        16 ≤ p → p < 60 → ∃ k, ∀ (r : Compact.Translation.Row), self.v x r = k
+  Compact.Translation.Assignment.count : ∀ (x p off j : ℕ),
+      t.node x = Compact.Translation.Node.port p →
+        Compact.Translation.head p = some (off, j) →
+          ∀ (r : Compact.Translation.Row), self.v x r = Compact.Translation.digit (Compact.Translation.counter r off j)
+  Compact.Translation.Assignment.add : ∀ (x y z : ℕ),
+      t.node z = Compact.Translation.Node.add x y →
+        ∀ (r : Compact.Translation.Row), self.v z r = self.v x r + self.v y r
+  Compact.Translation.Assignment.product : ∀ (x y z : ℕ),
+      t.single x y z → ∀ (r : Compact.Translation.Row), self.v x r * self.v y r = self.v z r
+constructor:
+  Compact.Translation.Assignment.mk {t : Compact.Translation.Template} {F : Type} [Field F]
+    (v : ℕ → Compact.Translation.Row → F)
+    (literal :
+      ∀ (x : ℕ) (d : Bool),
+        t.node x = Compact.Translation.Node.lit d →
+          ∀ (r : Compact.Translation.Row), v x r = Compact.Translation.digit d)
+    (link :
+      ∀ (x p : ℕ),
+        t.node x = Compact.Translation.Node.port p → 16 ≤ p → p < 60 → ∃ k, ∀ (r : Compact.Translation.Row), v x r = k)
+    (count :
+      ∀ (x p off j : ℕ),
+        t.node x = Compact.Translation.Node.port p →
+          Compact.Translation.head p = some (off, j) →
+            ∀ (r : Compact.Translation.Row), v x r = Compact.Translation.digit (Compact.Translation.counter r off j))
+    (add :
+      ∀ (x y z : ℕ),
+        t.node z = Compact.Translation.Node.add x y → ∀ (r : Compact.Translation.Row), v z r = v x r + v y r)
+    (product : ∀ (x y z : ℕ), t.single x y z → ∀ (r : Compact.Translation.Row), v x r * v y r = v z r) :
+    Compact.Translation.Assignment t F
+inductive Compact.Translation.Exact : Compact.Translation.Template → ℕ → Prop
+number of parameters: 1
+constructors:
+Compact.Translation.Exact.literal : ∀ {t : Compact.Translation.Template} {x : ℕ} {d : Bool},
+  t.node x = Compact.Translation.Node.lit d → Compact.Translation.Exact t x
+Compact.Translation.Exact.counterBit : ∀ {t : Compact.Translation.Template} {x p off j : ℕ},
+  t.node x = Compact.Translation.Node.port p →
+    Compact.Translation.head p = some (off, j) → Compact.Translation.Exact t x
+Compact.Translation.Exact.diagonal : ∀ {t : Compact.Translation.Template} {x : ℕ},
+  t.node x = Compact.Translation.Node.aux → t.single x x x → Compact.Translation.Exact t x
+Compact.Translation.Exact.add : ∀ {t : Compact.Translation.Template} {x y z : ℕ},
+  t.node z = Compact.Translation.Node.add x y →
+    Compact.Translation.Exact t x → Compact.Translation.Exact t y → Compact.Translation.Exact t z
+Compact.Translation.Exact.product : ∀ {t : Compact.Translation.Template} {x y z : ℕ},
+  t.node z = Compact.Translation.Node.aux →
+    t.single x y z → Compact.Translation.Exact t x → Compact.Translation.Exact t y → Compact.Translation.Exact t z
+inductive Compact.Translation.Small : Compact.Translation.Template → ℕ → Prop
+number of parameters: 1
+constructors:
+Compact.Translation.Small.bit : ∀ {t : Compact.Translation.Template} {x : ℕ},
+  Compact.Translation.Exact t x → Compact.Translation.Small t x
+Compact.Translation.Small.common : ∀ {t : Compact.Translation.Template} {x p : ℕ},
+  t.node x = Compact.Translation.Node.port p → 16 ≤ p → p < 60 → Compact.Translation.Small t x
+Compact.Translation.Small.add : ∀ {t : Compact.Translation.Template} {x y z : ℕ},
+  t.node z = Compact.Translation.Node.add x y →
+    Compact.Translation.Small t x → Compact.Translation.Small t y → Compact.Translation.Small t z
+structure Compact.Translation.Layout (t : Compact.Translation.Template) (n m : ℕ) : Type
+number of parameters: 3
+fields:
+  Compact.Translation.Layout.input : Fin n → ℕ
+  Compact.Translation.Layout.slot : Fin n → Fin m
+  Compact.Translation.Layout.pick : Fin m → Fin n
+  Compact.Translation.Layout.short : Fin m → Bool
+  Compact.Translation.Layout.same : ∀ (i : Fin n),
+      Compact.Translation.key t (self.input (self.pick (self.slot i))) = Compact.Translation.key t (self.input i)
+  Compact.Translation.Layout.tagged : ∀ (j : Fin m),
+      self.short j = true → Compact.Translation.Small t (self.input (self.pick j))
+constructor:
+  Compact.Translation.Layout.mk {t : Compact.Translation.Template} {n m : ℕ} (input : Fin n → ℕ) (slot : Fin n → Fin m)
+    (pick : Fin m → Fin n) (short : Fin m → Bool)
+    (same : ∀ (i : Fin n), Compact.Translation.key t (input (pick (slot i))) = Compact.Translation.key t (input i))
+    (tagged : ∀ (j : Fin m), short j = true → Compact.Translation.Small t (input (pick j))) :
+    Compact.Translation.Layout t n m
+structure Compact.Translation.Representation (F : Type) [Field F] : Type
+number of parameters: 2
+fields:
+  Compact.Translation.Representation.words : F → Compact.Translation.Words
+  Compact.Translation.Representation.faithful : Function.Injective self.words
+  Compact.Translation.Representation.zero : self.words 0 = { c0 := 0, c1 := 0, c2 := 0 }
+  Compact.Translation.Representation.one : self.words 1 = { c0 := 1, c1 := 0, c2 := 0 }
+  Compact.Translation.Representation.add : ∀ (x y : F), self.words (x + y) = (self.words x).xor (self.words y)
+constructor:
+  Compact.Translation.Representation.mk {F : Type} [Field F] (words : F → Compact.Translation.Words)
+    (faithful : Function.Injective words) (zero : words 0 = { c0 := 0, c1 := 0, c2 := 0 })
+    (one : words 1 = { c0 := 1, c1 := 0, c2 := 0 }) (add : ∀ (x y : F), words (x + y) = (words x).xor (words y)) :
+    Compact.Translation.Representation F
+def Compact.Translation.product : {F : Type} →
+  [Field F] → Bool → F → Compact.Translation.Delta F → Compact.Translation.Delta F → F :=
+fun {F} [Field F] dot w x y =>
+  have scale := if dot = true then 1 else w;
+  match x, y with
+  | Compact.Translation.Delta.wide u, Compact.Translation.Delta.wide v => u * v * scale
+  | Compact.Translation.Delta.wide u, Compact.Translation.Delta.bit v => Compact.Translation.mask v u * scale
+  | Compact.Translation.Delta.bit u, Compact.Translation.Delta.wide v => Compact.Translation.mask u v * scale
+  | Compact.Translation.Delta.bit u, Compact.Translation.Delta.bit v => Compact.Translation.mask (u && v) scale
+def Compact.Translation.flatten : {F : Type} →
+  {n : ℕ} → List (Compact.Translation.Chunk F n) → List (F × Compact.Translation.Gate n) :=
+fun {F} {n} x => List.brecOn x Compact.Translation.flatten._f
+def Compact.Translation.admitted : Compact.Translation.Geometry → Bool :=
+fun g =>
+  g.enabled && decide (g.rows = 1024) && decide (g.ports = 91 + 4 * 561) && decide (g.common = (16, 60)) &&
+              decide (g.counters = [(60, 68), (70, 78), (80, 88)]) &&
+            decide (g.gates ≤ 32767) &&
+          decide (g.wide % 2 = 0) &&
+        decide (g.small % 2 = 0) &&
+      decide (g.wide + g.small ≤ 2 * g.gates) &&
+    decide (g.wide < 2 * g.gates)
+Compact.Translation.identity {F : Type} [Field F] {t : Compact.Translation.Template}
+  (a : Compact.Translation.Assignment t F) (r : Compact.Translation.Row) {x y : ℕ}
+  (h : Compact.Translation.key t x = Compact.Translation.key t y) : a.v x r = a.v y r
+Compact.Translation.exact_value {F : Type} [Field F] {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) {x : ℕ} (h : Compact.Translation.Exact t x)
+  (r : Compact.Translation.Row) : ∃ d, a.v x r = Compact.Translation.digit d
+Compact.Translation.small_value {F : Type} [Field F] {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) {x : ℕ}
+  (h : Compact.Translation.Small t x) :
+  ∃ k, ∀ (r : Compact.Translation.Row), ∃ d, a.v x r = k + Compact.Translation.digit d
+Compact.Translation.offset {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m)
+  (i : Fin n) :
+  ∃ c, ∀ (r : Compact.Translation.Row), a.v (l.input i) r = Compact.Translation.stored b a l (l.slot i) r + c
+Compact.Translation.fold_offset {F : Type} [Field F] (b : Compact.Translation.Basis F) (z x y c : F) :
+  Compact.Translation.fold z (x + c) (y + c) = Compact.Translation.fold z x y + c
+Compact.Translation.propagate {F : Type} [Field F] (b : Compact.Translation.Basis F) {u v : Compact.Translation.Row → F}
+  {c : F} (h : ∀ (r : Compact.Translation.Row), u r = v r + c) (p : Compact.Translation.Tree F) :
+  Compact.Translation.read u p = Compact.Translation.read v p + c
+Compact.Translation.difference {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m)
+  (p q : Compact.Translation.Tree F) (i : Fin n) :
+  Compact.Translation.reduced b a l p q i = Compact.Translation.dense a l p q i
+Compact.Translation.limb_mask (bit : Bool) (x : UInt64) : Compact.Translation.limb bit x = if bit = true then x else 0
+Compact.Translation.byte_ops (u v : Bool) :
+  Compact.Translation.byte u ^^^ Compact.Translation.byte v = Compact.Translation.byte (u ^^ v) ∧
+    Compact.Translation.byte u &&& Compact.Translation.byte v = Compact.Translation.byte (u && v) ∧
+      -(Compact.Translation.byte u).toUInt64 = -if u = true then 1 else 0
+Compact.Translation.low_byte {F : Type} [Field F] (e : Compact.Translation.Representation F) (x : F) :
+  ((e.words x).c0 &&& 1).toUInt8 = Compact.Translation.byte ((Compact.Translation.basis e).low x)
+Compact.Translation.mask_words {F : Type} [Field F] (e : Compact.Translation.Representation F) (d : Bool) (z : F) :
+  e.words (Compact.Translation.mask d z) = Compact.Translation.masked d (e.words z)
+Compact.Translation.promotion_words {F : Type} [Field F] (e : Compact.Translation.Representation F) (x y : Bool)
+  (z : F) :
+  e.words (Compact.Translation.promote z x y) =
+    Compact.Translation.liftBytes (Compact.Translation.byte x) (Compact.Translation.byte y) (e.words z)
+Compact.Translation.promoted_slot {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m)
+  (j : Fin m) (hs : l.short j = true) (x y : Compact.Translation.Row) (z : F) :
+  have value := a.v (l.input (l.pick j));
+  Compact.Translation.promote z (b.low (value x)) (b.low (value y)) =
+    Compact.Translation.read (Compact.Translation.stored b a l j)
+      (Compact.Translation.Tree.branch z (Compact.Translation.Tree.row x) (Compact.Translation.Tree.row y))
+Compact.Translation.first_eq {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m)
+  (x y : Compact.Translation.Row) (i : Fin n) :
+  Compact.Translation.value (Compact.Translation.first b a l x y i) =
+    Compact.Translation.dense a l (Compact.Translation.Tree.row x) (Compact.Translation.Tree.row y) i
+Compact.Translation.product_eq {F : Type} [Field F] (dot : Bool) (w : F) (x y : Compact.Translation.Delta F) :
+  Compact.Translation.product dot w x y =
+    Compact.Translation.value x * Compact.Translation.value y * if dot = true then 1 else w
+Compact.Translation.all_terms {F : Type} [Field F] {n : ℕ} (d : Fin n → Compact.Translation.Delta F)
+  (xs : List (Compact.Translation.Chunk F n)) :
+  Compact.Translation.grouped d xs =
+    Compact.Translation.scalar (Compact.Translation.value ∘ d) (Compact.Translation.flatten xs)
+Compact.Translation.route_eq {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m)
+  (p q : Compact.Translation.Tree F) :
+  Compact.Translation.value ∘ Compact.Translation.route b a l p q = Compact.Translation.dense a l p q
+Compact.Translation.quadratic {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template}
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m)
+  (p q : Compact.Translation.Tree F) (xs : List (Compact.Translation.Chunk F n)) (lifts : List F) :
+  Compact.Translation.grouped (Compact.Translation.route b a l p q) xs + lifts.sum =
+    Compact.Translation.scalar (Compact.Translation.dense a l p q) (Compact.Translation.flatten xs) + lifts.sum
+Compact.Translation.role_guard (g : Compact.Translation.Geometry) (h : Compact.Translation.admitted g = true) :
+  g.enabled = true ∧ g.rows = 1024 ∧ g.ports = 2335 ∧ g.common = (16, 60) ∧ g.counters = [(60, 68), (70, 78), (80, 88)]
+Compact.Translation.addresses (g : Compact.Translation.Geometry) (h : Compact.Translation.admitted g = true)
+  (i : Fin (2 * g.gates)) (j : Fin (g.wide + g.small)) :
+  (UInt16.ofNat ↑i).toNat = ↑i ∧
+    (UInt16.ofNat ↑j).toNat = ↑j ∧ (↑j < g.wide ∨ ↑j - g.wide < g.small ∧ g.wide + (↑j - g.wide) = ↑j)
+Compact.Translation.slot_address {t : Compact.Translation.Template} (g : Compact.Translation.Geometry)
+  (h : Compact.Translation.admitted g = true) (l : Compact.Translation.Layout t (2 * g.gates) (g.wide + g.small))
+  (partition : ∀ (j : Fin (g.wide + g.small)), l.short j = true ↔ g.wide ≤ ↑j) (i : Fin (2 * g.gates)) :
+  have k := UInt16.ofNat ↑(l.slot i);
+  (UInt16.ofNat ↑(l.pick (l.slot i))).toNat = ↑(l.pick (l.slot i)) ∧
+    if l.short (l.slot i) = true then k.toNat - g.wide < g.small ∧ g.wide + (k.toNat - g.wide) = ↑(l.slot i)
+    else k.toNat = ↑(l.slot i) ∧ k.toNat < g.wide
+Compact.Translation.fallback {α : Type} (g : Compact.Translation.Geometry) (candidate : Option α) (ordinary : α)
+  (h : Compact.Translation.admitted g = false ∨ candidate = none) :
+  Compact.Translation.choose g candidate ordinary = ordinary
+Compact.Translation.partial_rows {α : Type} (g : Compact.Translation.Geometry) (candidate : Option α) (ordinary : α)
+  (h : g.rows ≠ 1024) : Compact.Translation.choose g candidate ordinary = ordinary
+Compact.Translation.adaptive {F : Type} [Field F] {n m : ℕ} {t : Compact.Translation.Template} {S : Type}
+  (step : S → F → S) (initial : S) (queries : List (S → Compact.Translation.Request F n))
+  (b : Compact.Translation.Basis F) (a : Compact.Translation.Assignment t F) (l : Compact.Translation.Layout t n m) :
+  Compact.Translation.replay step (Compact.Translation.candidate b a l) initial queries =
+    Compact.Translation.replay step (Compact.Translation.ordinary a l) initial queries
+'Compact.Translation.small_value' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Translation.promotion_words' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Translation.slot_address' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Translation.quadratic' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Translation.adaptive' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-11  Alignment weights and slice reduction"
+def Compact.Align.Row.bit : Compact.Align.Row → ℕ → Bool :=
+fun e i =>
+  if i < 64 then e.x.toNat.testBit i else if i < 128 then e.y.toNat.testBit (i - 64) else e.z.toNat.testBit (i - 128)
+def Compact.Align.Row.head : Compact.Align.Row → ℕ :=
+fun e => e.x.toNat ||| e.y.toNat <<< 64
+def Compact.Align.byte : ℕ → ℕ → UInt8 :=
+fun v j => UInt8.ofNat (v >>> (8 * j))
+def Compact.Align.foldBytes : {F : Type} → [CommSemiring F] → ℕ → ℕ → (ℕ → F) → F :=
+fun {F} [CommSemiring F] n v b =>
+  ∑ j ∈ Finset.range n,
+    ∑ k ∈ Finset.range 8, if (Compact.Align.byte v j).toNat.testBit k = true then b (8 * j + k) else 0
+def Compact.Align.phi : {F : Type} → [CommSemiring F] → Compact.Align.Row → (ℕ → F) → F :=
+fun {F} [CommSemiring F] e basis => ∑ i ∈ Finset.range 192, if e.bit i = true then basis i else 0
+def Compact.Align.packed : {F : Type} → [CommSemiring F] → Compact.Align.Row → (ℕ → F) → F → F :=
+fun {F} [CommSemiring F] e basis mix =>
+  (Compact.Align.foldBytes 16 e.head fun i => mix * basis i) +
+    Compact.Align.foldBytes 8 e.z.toNat fun i => mix * basis (128 + i)
+def Compact.Align.block : ℕ → ℕ → ℕ → List ℕ :=
+fun width n j => List.map (fun i => j * width + i) (List.range (min width (n - j * width)))
+def Compact.Align.blocks : ℕ → ℕ → List (List ℕ) :=
+fun width n => List.map (Compact.Align.block width n) (List.range ((n + width - 1) / width))
+def Compact.Align.contribution : {F : Type} → [CommSemiring F] → (ℕ → UInt64) → (ℕ → F) → Fin 64 → ℕ → F :=
+fun {F} [CommSemiring F] words weights j i => if (words i).toNat.testBit ↑j = true then weights i else 0
+def Compact.Align.workers : {F : Type} → [CommSemiring F] → List (List ℕ) → (ℕ → F) → F :=
+fun {F} [CommSemiring F] order f => (List.map (fun chunk => (List.map f chunk).sum) order).sum
+def Compact.Align.serialSlices : {F : Type} → [CommSemiring F] → ℕ → (ℕ → UInt64) → (ℕ → F) → Fin 64 → F :=
+fun {F} [CommSemiring F] n words weights j => (List.map (Compact.Align.contribution words weights j) (List.range n)).sum
+def Compact.Align.sliceOutput : {F : Type} →
+  [CommSemiring F] → ℕ → (ℕ → UInt64) → (ℕ → F) → List (List ℕ) → Fin 64 → F :=
+fun {F} [CommSemiring F] n words weights order =>
+  if n ≤ 2048 then Compact.Align.serialSlices n words weights
+  else fun j => Compact.Align.workers order (Compact.Align.contribution words weights j)
+def Compact.Align.direct : {F : Type} →
+  [CommSemiring F] → ℕ → (F → Compact.Align.Row) → (ℕ → F) → (ℕ → F) → F → F → List (Compact.Align.Write F) :=
+fun {F} [CommSemiring F] n encode eq basis mix z =>
+  List.map (fun i => (i, mix * Compact.Align.phi (encode (eq i)) basis, mix * z * eq i)) (List.range n)
+def Compact.Align.emit : {F : Type} →
+  [CommSemiring F] → ℕ → (F → Compact.Align.Row) → (ℕ → F) → (ℕ → F) → F → F → List (Compact.Align.Write F) :=
+fun {F} [CommSemiring F] n encode eq basis mix z =>
+  if n < 1024 then Compact.Align.direct n encode eq basis mix z
+  else
+    List.map (fun i => (i, Compact.Align.packed (encode (eq i)) basis mix, mix * z * eq i))
+      (Compact.Align.blocks 64 n).flatten
+Compact.Align.head_fits (e : Compact.Align.Row) : e.head < 2 ^ 128
+Compact.Align.head_bit (e : Compact.Align.Row) {i : ℕ} (hi : i < 128) : e.head.testBit i = e.bit i
+Compact.Align.byte_bit (v j : ℕ) {k : ℕ} (hk : k < 8) : (Compact.Align.byte v j).toNat.testBit k = v.testBit (8 * j + k)
+Compact.Align.fold_bits {F : Type} [CommSemiring F] (n v : ℕ) (b : ℕ → F) :
+  Compact.Align.foldBytes n v b = ∑ i ∈ Finset.range (8 * n), if v.testBit i = true then b i else 0
+Compact.Align.mixed_eq {F : Type} [CommSemiring F] (e : Compact.Align.Row) (basis : ℕ → F) (mix : F) :
+  Compact.Align.packed e basis mix = mix * Compact.Align.phi e basis
+Compact.Align.block_prefix (width n count : ℕ) :
+  (List.map (Compact.Align.block width n) (List.range count)).flatten = List.range (min n (count * width))
+Compact.Align.coverage {width : ℕ} (hw : 0 < width) (n : ℕ) : (Compact.Align.blocks width n).flatten = List.range n
+Compact.Align.slices {F : Type} [CommSemiring F] (n : ℕ) (words : ℕ → UInt64) (weights : ℕ → F) (j : Fin 64)
+  {order : List (List ℕ)} (h : order.Perm (Compact.Align.blocks 2048 n)) :
+  Compact.Align.workers order (Compact.Align.contribution words weights j) =
+    (List.map (Compact.Align.contribution words weights j) (List.range n)).sum
+Compact.Align.slice_output {F : Type} [CommSemiring F] (n : ℕ) (words : ℕ → UInt64) (weights : ℕ → F)
+  {order : List (List ℕ)} (h : 2048 < n → order.Perm (Compact.Align.blocks 2048 n)) :
+  Compact.Align.sliceOutput n words weights order = Compact.Align.serialSlices n words weights
+Compact.Align.emitted {F : Type} [CommSemiring F] (n : ℕ) (encode : F → Compact.Align.Row) (eq basis : ℕ → F)
+  (mix z : F) : Compact.Align.emit n encode eq basis mix z = Compact.Align.direct n encode eq basis mix z
+Compact.Align.forward {F : Type} [CommSemiring F] {A : Type} (step : A → Compact.Align.Write F → A) (state : A) (n : ℕ)
+  (encode : F → Compact.Align.Row) (eq basis : ℕ → F) (mix z : F) :
+  List.foldl step state (Compact.Align.emit n encode eq basis mix z) =
+    List.foldl step state (Compact.Align.direct n encode eq basis mix z)
+'Compact.Align.head_fits' depends on axioms: [propext, Quot.sound]
+'Compact.Align.mixed_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Align.slice_output' depends on axioms: [propext, Quot.sound]
+'Compact.Align.forward' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-11  Factored top-level selector weights"
+def Compact.TopWeights.lookup : {F : Type} → [CommSemiring F] → List F → ℕ → ℕ → Option F :=
+fun {F} [CommSemiring F] p d i =>
+  have low := Compact.Tensor.serial (List.take d p);
+  have high := Compact.Tensor.serial (List.drop d p);
+  do
+  let w ← low[i &&& low.length - 1]?
+  if high.length = 1 then pure w
+    else do
+      let h ← high[i >>> d]?
+      pure (w * h)
+def Compact.TopWeights.Valid : {F : Type} → [CommSemiring F] → Compact.TopWeights.Row F → Prop :=
+fun {F} [CommSemiring F] x =>
+  match x with
+  | Compact.TopWeights.Row.equality z => 0 * 0 = z
+  | x => True
+def Compact.TopWeights.raw : {F : Type} → [CommSemiring F] → Compact.TopWeights.Row F → Compact.TopWeights.Triple F :=
+fun {F} [CommSemiring F] x =>
+  match x with
+  | Compact.TopWeights.Row.pad => (0, 0, 0)
+  | Compact.TopWeights.Row.equality z => (0, 0, z)
+  | Compact.TopWeights.Row.bit v => if v = true then (1, 1, 1) else (0, 0, 0)
+  | Compact.TopWeights.Row.data x y z => (x, y, z)
+def Compact.TopWeights.denseRow : {F : Type} →
+  [CommSemiring F] → F → Compact.TopWeights.Row F → Compact.TopWeights.Triple F :=
+fun {F} [CommSemiring F] w r =>
+  match Compact.TopWeights.raw r with
+  | (x, y, z) => (w * x, y, w * z)
+def Compact.TopWeights.projected : {F : Type} →
+  [CommSemiring F] → List F → ℕ → Compact.TopWeights.Row F → Option (Compact.TopWeights.Triple F) :=
+fun {F} [CommSemiring F] p i x =>
+  match x with
+  | Compact.TopWeights.Row.pad => some (0, 0, 0)
+  | Compact.TopWeights.Row.equality z => some (0, 0, 0)
+  | Compact.TopWeights.Row.bit v => do
+    let w ← Compact.TopWeights.lookup p (min p.length 9) i
+    pure (if v = true then (w, 1, w) else (0, 0, 0))
+  | Compact.TopWeights.Row.data x y z => do
+    let w ← Compact.TopWeights.lookup p (min p.length 9) i
+    pure (x * w, y, z * w)
+def Compact.TopWeights.visits : ℕ → ℕ → ℕ :=
+fun gates log => if gates ≤ 4096 then 2 ^ log else (gates + 255) / 256 * 256
+Compact.TopWeights.lookup_eq {F : Type} [CommSemiring F] (p : List F) {d i : ℕ} (hd : d ≤ p.length)
+  (hi : i < 2 ^ p.length) : Compact.TopWeights.lookup p d i = some (FatPointer.Wiring.eqWeight p i)
+Compact.TopWeights.dense_eq {F : Type} [CommSemiring F] (p : List F) {i : ℕ} (hi : i < 2 ^ p.length) :
+  Compact.TopWeights.lookup p (min p.length 9) i = (Compact.Tensor.serial p)[i]?
+Compact.TopWeights.row_eq {F : Type} [CommSemiring F] (p : List F) {i : ℕ} (hi : i < 2 ^ p.length)
+  (r : Compact.TopWeights.Row F) (h : Compact.TopWeights.Valid r) :
+  Compact.TopWeights.projected p i r = some (Compact.TopWeights.denseRow (FatPointer.Wiring.eqWeight p i) r)
+Compact.TopWeights.rows_eq {F : Type} [CommSemiring F] (p : List F) {n : ℕ} (cap : n ≤ 2 ^ p.length)
+  (rows : ℕ → Compact.TopWeights.Row F) (ok : ∀ i < n, Compact.TopWeights.Valid (rows i)) :
+  List.map (fun i => Compact.TopWeights.projected p i (rows i)) (List.range n) =
+    List.map (fun i => some (Compact.TopWeights.denseRow (FatPointer.Wiring.eqWeight p i) (rows i))) (List.range n)
+Compact.TopWeights.visits_fit {gates log : ℕ} (cap : gates ≤ 2 ^ log) :
+  gates ≤ Compact.TopWeights.visits gates log ∧ Compact.TopWeights.visits gates log ≤ 2 ^ log
+'Compact.TopWeights.visits_fit' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.TopWeights.dense_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.TopWeights.rows_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+"REC-10  Layout and padding of the 48 plus 1 level-zero lanes"
+def Compact.SplitLanes.Zeroes : {m n : ℕ} → Compact.SplitLanes.Transform m n → Prop :=
+fun {m n} T => (T fun x => 0) = fun x => 0
+def Compact.SplitLanes.input : (m : ℕ) → ℕ → ℕ → Compact.SplitLanes.Words → ℕ → Compact.SplitLanes.Col m :=
+fun m width pad msg c => if c < pad then fun x => 0 else Compact.SplitLanes.lane m msg (width + pad - 1 - c)
+def Compact.SplitLanes.encode : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n → ℕ → ℕ → Compact.SplitLanes.Words → Fin n → Compact.SplitLanes.Row :=
+fun {m n} T width pad msg q c => T (Compact.SplitLanes.input m width pad msg c) q
+def Compact.SplitLanes.write : ℕ →
+  ℕ → Compact.SplitLanes.Row → Compact.SplitLanes.Row → Compact.SplitLanes.Row → Compact.SplitLanes.Row :=
+fun pad high old lead body c =>
+  if c < pad then old c else if c < pad + high then lead (c - pad) else body (c - (pad + high))
+Compact.SplitLanes.suffix_lane {m : ℕ} (msg : Compact.SplitLanes.Words) (low b : ℕ) :
+  Compact.SplitLanes.lane m (Compact.SplitLanes.suffix m low msg) b = Compact.SplitLanes.lane m msg (low + b)
+Compact.SplitLanes.split_bounds (m low high j : ℕ) :
+  j < (low + high) * m ↔ j < low * m ∨ low * m ≤ j ∧ j - low * m < high * m
+Compact.SplitLanes.input_bound (m width pad c : ℕ) (hc : pad ≤ c) (hu : c < pad + width) (i : Fin m) :
+  (width + pad - 1 - c) * m + ↑i < width * m
+Compact.SplitLanes.transpose (g : Compact.Packed.Shape) (msg : Compact.SplitLanes.Words) (pad c : ℕ) (i : Fin g.rows) :
+  Compact.SplitLanes.input g.rows g.width pad msg c i = Compact.Packed.transpose g msg pad (↑i) c
+Compact.SplitLanes.join_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T)
+  (msg : Compact.SplitLanes.Words) (q : Fin n) (low high pad : ℕ) (old : Compact.SplitLanes.Row)
+  (ok : Compact.SplitLanes.Clean pad old) (c : ℕ) (hc : c < pad + high + low) :
+  Compact.SplitLanes.write pad high old (Compact.SplitLanes.encode T high 0 (Compact.SplitLanes.suffix m low msg) q)
+      (Compact.SplitLanes.encode T low 0 msg q) c =
+    Compact.SplitLanes.encode T (low + high) pad msg q c
+def Compact.SplitLanes.grouped : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n → Fin n → Compact.SplitLanes.Words → List ℕ → Compact.SplitLanes.Row :=
+fun {m n} T q msg x =>
+  List.brecOn (motive := fun x => Compact.SplitLanes.Words → Compact.SplitLanes.Row) x
+    (Compact.SplitLanes.grouped._f T q) msg
+Compact.SplitLanes.grouped_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T)
+  (q : Fin n) (msg : Compact.SplitLanes.Words) (sizes : List ℕ) (c : ℕ) (hc : c < sizes.sum) :
+  Compact.SplitLanes.grouped T q msg sizes c = Compact.SplitLanes.encode T sizes.sum 0 msg q c
+def Compact.SplitLanes.chain : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n → List (Compact.SplitLanes.Phase n) → Compact.SplitLanes.Transform m n :=
+fun {m n} seed steps x => Compact.SplitLanes.run steps (seed x)
+def Compact.SplitLanes.layer : {n : ℕ} →
+  (Fin n → Fin n) → (Fin n → Fin n) → (Fin n → UInt64 → UInt64 → UInt64) → Compact.SplitLanes.Phase n :=
+fun {n} left right op x r => op r (x (left r)) (x (right r))
+Compact.SplitLanes.layer_zero {n : ℕ} (left right : Fin n → Fin n) (op : Fin n → UInt64 → UInt64 → UInt64)
+  (h : ∀ (r : Fin n), op r 0 0 = 0) : Compact.SplitLanes.Zeroes (Compact.SplitLanes.layer left right op)
+Compact.SplitLanes.chain_zero {m n : ℕ} (seed : Compact.SplitLanes.Transform m n)
+  (steps : List (Compact.SplitLanes.Phase n)) (hs : Compact.SplitLanes.Zeroes seed)
+  (h : ∀ s ∈ steps, Compact.SplitLanes.Zeroes s) : Compact.SplitLanes.Zeroes (Compact.SplitLanes.chain seed steps)
+def Compact.SplitLanes.resume : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n →
+    List (Compact.SplitLanes.Phase n) → ℕ → ℕ → ℕ → Compact.SplitLanes.Words → Fin n → Compact.SplitLanes.Row :=
+fun {m n} seed steps cut width pad msg q c =>
+  have saved := Compact.SplitLanes.encode (Compact.SplitLanes.chain seed (List.take cut steps)) width pad msg;
+  Compact.SplitLanes.run (List.drop cut steps) (fun r => saved r c) q
+Compact.SplitLanes.resume_eq {m n : ℕ} (seed : Compact.SplitLanes.Transform m n)
+  (steps : List (Compact.SplitLanes.Phase n)) (cut width pad : ℕ) (msg : Compact.SplitLanes.Words) (q : Fin n) :
+  Compact.SplitLanes.resume seed steps cut width pad msg q =
+    Compact.SplitLanes.encode (Compact.SplitLanes.chain seed steps) width pad msg q
+def Compact.SplitLanes.install : Compact.SplitLanes.Row → UInt64 → Compact.SplitLanes.Row → Compact.SplitLanes.Row :=
+fun old head body c => if c < 7 then old c else if c = 7 then head else body (c - 8)
+def Compact.SplitLanes.extra : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n → Compact.SplitLanes.Words → Fin n → UInt64 :=
+fun {m n} T msg q => Compact.SplitLanes.encode T 1 0 (Compact.SplitLanes.suffix m 48 msg) q 0
+def Compact.SplitLanes.split49 : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n →
+    Compact.SplitLanes.Words → Fin n → Compact.SplitLanes.Row → Compact.SplitLanes.Row :=
+fun {m n} T msg q old =>
+  Compact.SplitLanes.install old (Compact.SplitLanes.extra T msg q) (Compact.SplitLanes.encode T 48 0 msg q)
+Compact.SplitLanes.split49_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T)
+  (msg : Compact.SplitLanes.Words) (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old)
+  (c : ℕ) (hc : c < 56) : Compact.SplitLanes.split49 T msg q old c = Compact.SplitLanes.encode T 49 7 msg q c
+Compact.SplitLanes.layout {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (msg : Compact.SplitLanes.Words) (q : Fin n)
+  (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) :
+  Compact.SplitLanes.Clean 7 (Compact.SplitLanes.split49 T msg q old) ∧
+    Compact.SplitLanes.split49 T msg q old 7 = T (Compact.SplitLanes.lane m msg 48) q ∧
+      ∀ (i : Fin 48), Compact.SplitLanes.split49 T msg q old (8 + ↑i) = T (Compact.SplitLanes.lane m msg (47 - ↑i)) q
+Compact.SplitLanes.row_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T)
+  (msg : Compact.SplitLanes.Words) (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) :
+  Compact.SplitLanes.words 56 (Compact.SplitLanes.split49 T msg q old) =
+    Compact.SplitLanes.words 56 (Compact.SplitLanes.encode T 49 7 msg q)
+def Compact.SplitLanes.update : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n →
+    Compact.SplitLanes.Words → Compact.SplitLanes.Tile → List (Fin n) → Compact.SplitLanes.Tile :=
+fun {m n} T msg old positions i =>
+  match positions[i]? with
+  | some q => Compact.SplitLanes.split49 T msg q (old i)
+  | none => old i
+Compact.SplitLanes.update_ready {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (msg : Compact.SplitLanes.Words)
+  (old : Compact.SplitLanes.Tile) (ok : Compact.SplitLanes.Ready old) (positions : List (Fin n)) :
+  Compact.SplitLanes.Ready (Compact.SplitLanes.update T msg old positions)
+def Compact.SplitLanes.stream : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n →
+    Compact.SplitLanes.Words → Compact.SplitLanes.Tile → List (List (Fin n)) → List (List UInt64) :=
+fun {m n} T msg old x =>
+  List.brecOn (motive := fun x => Compact.SplitLanes.Tile → List (List UInt64)) x (Compact.SplitLanes.stream._f T msg)
+    old
+Compact.SplitLanes.emit_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T)
+  (msg : Compact.SplitLanes.Words) (old : Compact.SplitLanes.Tile) (ok : Compact.SplitLanes.Ready old)
+  (positions : List (Fin n)) :
+  Compact.SplitLanes.emit (Compact.SplitLanes.update T msg old positions) positions.length =
+    List.map (fun q => Compact.SplitLanes.words 56 (Compact.SplitLanes.encode T 49 7 msg q)) positions
+Compact.SplitLanes.stream_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T)
+  (msg : Compact.SplitLanes.Words) (old : Compact.SplitLanes.Tile) (ok : Compact.SplitLanes.Ready old)
+  (batches : List (List (Fin n))) :
+  Compact.SplitLanes.stream T msg old batches =
+    List.map (fun q => Compact.SplitLanes.words 56 (Compact.SplitLanes.encode T 49 7 msg q)) batches.flatten
+def Compact.SplitLanes.opened : {m n : ℕ} →
+  Compact.SplitLanes.Transform m n →
+    List (Compact.SplitLanes.Phase n) → ℕ → Compact.SplitLanes.Words → List (Fin n) → List (List UInt64) :=
+fun {m n} seed steps cut msg positions =>
+  have packed := List.map (Compact.SplitLanes.resume seed steps cut 48 0 msg) positions;
+  List.zipWith
+    (fun q body =>
+      Compact.SplitLanes.words 56
+        (Compact.SplitLanes.install (fun x => 0) (Compact.SplitLanes.extra (Compact.SplitLanes.chain seed steps) msg q)
+          body))
+    positions packed
+Compact.SplitLanes.opened_eq {m n : ℕ} (seed : Compact.SplitLanes.Transform m n)
+  (steps : List (Compact.SplitLanes.Phase n)) (cut : ℕ)
+  (zero : Compact.SplitLanes.Zeroes (Compact.SplitLanes.chain seed steps)) (msg : Compact.SplitLanes.Words)
+  (positions : List (Fin n)) :
+  Compact.SplitLanes.opened seed steps cut msg positions =
+    List.map
+      (fun q =>
+        Compact.SplitLanes.words 56 (Compact.SplitLanes.encode (Compact.SplitLanes.chain seed steps) 49 7 msg q))
+      positions
+Compact.SplitLanes.returned_lengths {m n : ℕ} (seed : Compact.SplitLanes.Transform m n)
+  (steps : List (Compact.SplitLanes.Phase n)) (cut : ℕ)
+  (zero : Compact.SplitLanes.Zeroes (Compact.SplitLanes.chain seed steps)) (msg : Compact.SplitLanes.Words)
+  (positions : List (Fin n)) :
+  (List.map (fun q => Compact.SplitLanes.words 48 (Compact.SplitLanes.resume seed steps cut 48 0 msg q))
+            positions).flatten.length =
+      48 * positions.length ∧
+    (Compact.SplitLanes.opened seed steps cut msg positions).flatten.length = 56 * positions.length
+Compact.SplitLanes.same_rows {m n : ℕ} (seed : Compact.SplitLanes.Transform m n)
+  (steps : List (Compact.SplitLanes.Phase n)) (cut : ℕ)
+  (zero : Compact.SplitLanes.Zeroes (Compact.SplitLanes.chain seed steps)) (msg : Compact.SplitLanes.Words)
+  (batches : List (List (Fin n))) :
+  Compact.SplitLanes.stream (Compact.SplitLanes.chain seed steps) msg Compact.SplitLanes.blank batches =
+    Compact.SplitLanes.opened seed steps cut msg batches.flatten
+def Compact.SplitLanes.live : ℕ → ℕ → Compact.SplitLanes.Slot → Prop :=
+fun tile count s => s.2 < Compact.SplitLanes.size tile count s.1
+def Compact.SplitLanes.atSlot : ℕ → Compact.SplitLanes.Slot → ℕ :=
+fun tile s => s.1 * tile + s.2
+def Compact.SplitLanes.locate : ℕ → ℕ → Compact.SplitLanes.Slot :=
+fun tile i => (i / tile, i % tile)
+structure Compact.Packed.Exact {A : Type} (live : A → Prop) (address : A → ℕ) (visit : ℕ → A) (length : ℕ) : Prop
+number of parameters: 5
+fields:
+  Compact.Packed.Exact.forward : ∀ (v : A), live v → address v < length ∧ visit (address v) = v
+  Compact.Packed.Exact.backward : ∀ i < length, live (visit i) ∧ address (visit i) = i
+constructor:
+  Compact.Packed.Exact.mk {A : Type} {live : A → Prop} {address : A → ℕ} {visit : ℕ → A} {length : ℕ}
+    (forward : ∀ (v : A), live v → address v < length ∧ visit (address v) = v)
+    (backward : ∀ i < length, live (visit i) ∧ address (visit i) = i) : Compact.Packed.Exact live address visit length
+Compact.SplitLanes.tiles_exact (tile count : ℕ) (ht : 0 < tile) :
+  Compact.Packed.Exact (Compact.SplitLanes.live tile count) (Compact.SplitLanes.atSlot tile)
+    (Compact.SplitLanes.locate tile) count
+Compact.SplitLanes.whole_tiles (tile blocks : ℕ) (ht : 0 < tile) :
+  Compact.Packed.Exact (fun s => s.1 < blocks ∧ s.2 < tile) (Compact.SplitLanes.atSlot tile)
+    (Compact.SplitLanes.locate tile) (blocks * tile)
+def Compact.SplitLanes.Full.maxGather : ℕ → ℕ :=
+fun w =>
+  have small := Compact.SplitLanes.Full.fit (2 ^ 15);
+  if max (21 - small) (Compact.SplitLanes.Full.parallelLog w) ≤ 1 + small then small
+  else Compact.SplitLanes.Full.fit (2 ^ 17)
+def Compact.SplitLanes.Full.deepStart : ℕ → ℕ :=
+fun w =>
+  have deep :=
+    if 21 - 1 ≤ Compact.SplitLanes.Full.fit (2 ^ 18) then Compact.SplitLanes.Full.fit (2 ^ 18)
+    else Compact.SplitLanes.Full.maxGather w;
+  max (max (21 - deep) (Compact.SplitLanes.Full.parallelLog w)) 1
+def Compact.SplitLanes.Full.taskLog : ℕ → ℕ :=
+fun w =>
+  max (21 - Compact.SplitLanes.Full.deepStart w)
+    (min (Compact.SplitLanes.Full.maxGather w) (21 - Compact.SplitLanes.Full.parallelLog w))
+Compact.SplitLanes.Full.plan (w : ℕ) :
+  Compact.SplitLanes.Full.maxGather w = 11 ∧
+    10 ≤ Compact.SplitLanes.Full.deepStart w ∧
+      Compact.SplitLanes.Full.deepStart w ≤ 13 ∧
+        Compact.SplitLanes.Full.taskLog w = 21 - Compact.SplitLanes.Full.deepStart w ∧
+          8 ≤ Compact.SplitLanes.Full.taskLog w ∧ Compact.SplitLanes.Full.taskLog w ≤ 11
+Compact.SplitLanes.Full.callbacks (w : ℕ) :
+  Compact.Packed.Exact
+      (fun s => s.1 < 2 ^ (21 - Compact.SplitLanes.Full.taskLog w) ∧ s.2 < 2 ^ (Compact.SplitLanes.Full.taskLog w - 7))
+      (Compact.SplitLanes.atSlot (2 ^ (Compact.SplitLanes.Full.taskLog w - 7)))
+      (Compact.SplitLanes.locate (2 ^ (Compact.SplitLanes.Full.taskLog w - 7))) 16384 ∧
+    Compact.Packed.Exact (fun s => s.1 < 16384 ∧ s.2 < 128) (Compact.SplitLanes.atSlot 128)
+      (Compact.SplitLanes.locate 128) (2 ^ 21)
+Compact.SplitLanes.Full.callback_shape (w : ℕ) (s : Compact.SplitLanes.Slot)
+  (hs : s.1 < 2 ^ (21 - Compact.SplitLanes.Full.taskLog w) ∧ s.2 < 2 ^ (Compact.SplitLanes.Full.taskLog w - 7)) :
+  have first := s.1 * 2 ^ Compact.SplitLanes.Full.taskLog w + s.2 * 128;
+  first = Compact.SplitLanes.atSlot (2 ^ (Compact.SplitLanes.Full.taskLog w - 7)) s * 128 ∧
+    Compact.SplitLanes.size 128 (2 ^ Compact.SplitLanes.Full.taskLog w) s.2 = 128 ∧
+      first % 128 = 0 ∧ first + 128 ≤ 2 ^ 21 ∧ 128 = 2 ^ 7 ∧ 2 ^ 4 ≤ 128 ∧ 128 % min 128 256 = 0
+Compact.SplitLanes.Full.dimensions :
+  48 * 2 ^ 20 = 50331648 ∧
+    49 * 2 ^ 20 = 51380224 ∧
+      48 * 2 ^ 21 * 8 = 768 * 2 ^ 20 ∧
+        2 ^ 21 * 8 = 16 * 2 ^ 20 ∧
+          49 * 2 ^ 21 * 8 = 784 * 2 ^ 20 ∧ 56 * 2 ^ 21 * 8 = 896 * 2 ^ 20 ∧ 128 * 56 * 8 = 57344 ∧ 64 * 8 = 512
+Compact.SplitLanes.active_word {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (msg : Compact.SplitLanes.Words)
+  (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) (j : ℕ) (hj : j < 49) :
+  Compact.SplitLanes.split49 T msg q old (7 + j) = T (Compact.SplitLanes.lane m msg (48 - j)) q
+def Compact.SplitLanes.foldOrder : Compact.SplitLanes.Row → Fin 64 → UInt64 :=
+fun r i => if ↑i < 49 then r (7 + (48 - ↑i)) else 0
+Compact.SplitLanes.fold_order {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (msg : Compact.SplitLanes.Words)
+  (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) (i : Fin 64) :
+  Compact.SplitLanes.foldOrder (Compact.SplitLanes.split49 T msg q old) i =
+    if ↑i < 49 then T (Compact.SplitLanes.lane m msg ↑i) q else 0
+def Compact.SplitLanes.byte : UInt64 → ℕ → UInt8 :=
+fun x j => (x >>> UInt64.ofNat (8 * j)).toUInt8
+def Compact.SplitLanes.image : Compact.SplitLanes.Row → Compact.Packed.Leaf.Image :=
+fun r i => Compact.SplitLanes.byte (r (↑i / 8)) (↑i % 8)
+Compact.SplitLanes.image_eq {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (msg : Compact.SplitLanes.Words)
+  (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) :
+  Compact.SplitLanes.image (Compact.SplitLanes.split49 T msg q old) =
+    Compact.Packed.Leaf.direct (Compact.SplitLanes.payload T msg q)
+Compact.SplitLanes.full_leaf {m n : ℕ} (T : Compact.SplitLanes.Transform m n) (msg : Compact.SplitLanes.Words)
+  (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) (i : Fin 512) :
+  Compact.Packed.Leaf.leaf (Compact.SplitLanes.image (Compact.SplitLanes.split49 T msg q old)) i =
+    if ↑i < 120 then 0
+    else Compact.SplitLanes.byte (T (Compact.SplitLanes.lane m msg (48 - (↑i - 120) / 8)) q) ((↑i - 120) % 8)
+Compact.SplitLanes.hash_input {m n : ℕ} {A : Type} (hash : ℕ → Compact.Packed.Leaf.Image → A)
+  (T : Compact.SplitLanes.Transform m n) (zero : Compact.SplitLanes.Zeroes T) (msg : Compact.SplitLanes.Words)
+  (q : Fin n) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) :
+  hash Compact.Packed.Leaf.zeroBlocks (Compact.SplitLanes.image (Compact.SplitLanes.split49 T msg q old)) =
+    hash 1 (Compact.SplitLanes.image (Compact.SplitLanes.encode T 49 7 msg q))
+"REC-10  Grouped transform of the final lane over the full domain"
+def Compact.SplitLanes.Octets.butterfly : Compact.SplitLanes.Octets.Product →
+  UInt64 → UInt64 → UInt64 → UInt64 × UInt64 :=
+fun mul u v t =>
+  have next := u ^^^ mul v t;
+  (next, v ^^^ next)
+Compact.SplitLanes.Octets.orientation (mul : Compact.SplitLanes.Octets.Product) (u v t : UInt64) :
+  (have x := u ^^^ mul v t;
+    (x, x ^^^ v)) =
+    Compact.SplitLanes.Octets.butterfly mul u v t
+def Compact.SplitLanes.Octets.top : ℕ → ℕ → ℕ :=
+fun h p => p / h / 2 * 2 * h + p % h
+def Compact.SplitLanes.Octets.pass : Compact.SplitLanes.Octets.Product →
+  ℕ → Compact.SplitLanes.Words → Compact.SplitLanes.Words → Compact.SplitLanes.Words :=
+fun mul h tw x p =>
+  have a := Compact.SplitLanes.Octets.top h p;
+  have y := Compact.SplitLanes.Octets.butterfly mul (x a) (x (a + h)) (tw (p / h / 2));
+  if p / h % 2 = 0 then y.1 else y.2
+def Compact.SplitLanes.Octets.lane8 : Compact.SplitLanes.Words → Fin 8 → Compact.SplitLanes.Words :=
+fun x i r => x (r * 8 + ↑i)
+Compact.SplitLanes.Octets.coords (h r : ℕ) (i : Fin 8) :
+  (r * 8 + ↑i) / (h * 8) = r / h ∧ (r * 8 + ↑i) % (h * 8) = r % h * 8 + ↑i
+Compact.SplitLanes.Octets.pass_lane (mul : Compact.SplitLanes.Octets.Product) (h : ℕ) (tw x : Compact.SplitLanes.Words)
+  (i : Fin 8) :
+  Compact.SplitLanes.Octets.lane8 (Compact.SplitLanes.Octets.pass mul (h * 8) tw x) i =
+    Compact.SplitLanes.Octets.pass mul h tw (Compact.SplitLanes.Octets.lane8 x i)
+def Compact.SplitLanes.Octets.sweep : Compact.SplitLanes.Octets.Product →
+  Compact.SplitLanes.Octets.Table → ℕ → ℕ → List ℕ → Compact.SplitLanes.Words → Compact.SplitLanes.Words :=
+fun mul tw domain depth x x_1 =>
+  List.brecOn (motive := fun x => Compact.SplitLanes.Words → Compact.SplitLanes.Words) x
+    (Compact.SplitLanes.Octets.sweep._f mul tw domain depth) x_1
+Compact.SplitLanes.Octets.early (mul : Compact.SplitLanes.Octets.Product) (tw : Compact.SplitLanes.Octets.Table) (d : ℕ)
+  (ls : List ℕ) (ok : ∀ l ∈ ls, l < d) (x : Compact.SplitLanes.Words) (i : Fin 8) :
+  Compact.SplitLanes.Octets.lane8 (Compact.SplitLanes.Octets.sweep mul tw (d + 3) (d + 3) ls x) i =
+    Compact.SplitLanes.Octets.sweep mul tw (d + 3) d ls (Compact.SplitLanes.Octets.lane8 x i)
+Compact.SplitLanes.Octets.replicas (d rate : ℕ) (hr : rate ≤ d) (msg : Compact.SplitLanes.Words) (i : Fin 8) :
+  Compact.SplitLanes.Octets.lane8 (fun p => msg (p % 2 ^ (d + 3 - rate))) i = fun r =>
+    Compact.SplitLanes.Octets.lane8 msg i (r % 2 ^ (d - rate))
+Compact.SplitLanes.Octets.confined (mul : Compact.SplitLanes.Octets.Product) (h : ℕ) (hh : h = 4 ∨ h = 2 ∨ h = 1)
+  (tw : Compact.SplitLanes.Words) (b : ℕ) (x row : Compact.SplitLanes.Words) (eq : ∀ i < 8, row i = x (b * 8 + i))
+  (i : ℕ) (hi : i < 8) :
+  Compact.SplitLanes.Octets.localPass mul h tw b row i = Compact.SplitLanes.Octets.pass mul h tw x (b * 8 + i)
+def Compact.SplitLanes.Octets.schedule : List Compact.SplitLanes.Octets.Op :=
+[(0, 4, 0), (1, 5, 0), (2, 6, 0), (3, 7, 0), (0, 2, 1), (1, 3, 1), (4, 6, 2), (5, 7, 2), (0, 1, 3), (2, 3, 4),
+  (4, 5, 5), (6, 7, 6)]
+def Compact.SplitLanes.Octets.update : Compact.SplitLanes.Octets.Product →
+  Compact.SplitLanes.Words → Compact.SplitLanes.Words → Compact.SplitLanes.Octets.Op → Compact.SplitLanes.Words :=
+fun mul ts x op i =>
+  match op with
+  | (a, b, k) =>
+    if i = a then (Compact.SplitLanes.Octets.butterfly mul (x a) (x b) (ts k)).1
+    else if i = b then (Compact.SplitLanes.Octets.butterfly mul (x a) (x b) (ts k)).2 else x i
+def Compact.SplitLanes.Octets.finish : Compact.SplitLanes.Octets.Product →
+  Compact.SplitLanes.Words → Compact.SplitLanes.Words → Compact.SplitLanes.Words :=
+fun mul ts x => List.foldl (Compact.SplitLanes.Octets.update mul ts) x Compact.SplitLanes.Octets.schedule
+def Compact.SplitLanes.Octets.ordered : Compact.SplitLanes.Octets.Table → ℕ → ℕ → UInt64 :=
+fun tw b k =>
+  if k = 0 then tw 2 b else if k < 3 then tw 1 (b * 2 + (k - 1)) else if k < 7 then tw 0 (b * 4 + (k - 3)) else 0
+Compact.SplitLanes.Octets.scheduled (mul : Compact.SplitLanes.Octets.Product) (tw : Compact.SplitLanes.Octets.Table)
+  (b : ℕ) (x : Compact.SplitLanes.Words) (i : ℕ) (hi : i < 8) :
+  Compact.SplitLanes.Octets.finish mul (Compact.SplitLanes.Octets.ordered tw b) x i =
+    Compact.SplitLanes.Octets.localThree mul tw b x i
+Compact.SplitLanes.Octets.finish_eq (mul : Compact.SplitLanes.Octets.Product) (tw : Compact.SplitLanes.Octets.Table)
+  (b : ℕ) (x row : Compact.SplitLanes.Words) (eq : ∀ i < 8, row i = x (b * 8 + i)) (i : ℕ) (hi : i < 8) :
+  Compact.SplitLanes.Octets.finish mul (Compact.SplitLanes.Octets.ordered tw b) row i =
+    Compact.SplitLanes.Octets.finalThree mul tw x (b * 8 + i)
+def Compact.SplitLanes.Octets.scalar : Compact.SplitLanes.Octets.Product →
+  Compact.SplitLanes.Octets.Table → ℕ → ℕ → Compact.SplitLanes.Words → Compact.SplitLanes.Words :=
+fun mul tw d rate msg =>
+  Compact.SplitLanes.Octets.sweep mul tw (d + 3) (d + 3) (List.range' rate (d + 3 - rate))
+    (Compact.SplitLanes.Octets.replicated d rate msg)
+def Compact.SplitLanes.Octets.groupedRow : Compact.SplitLanes.Octets.Product →
+  Compact.SplitLanes.Octets.Table → ℕ → ℕ → Compact.SplitLanes.Words → ℕ → Compact.SplitLanes.Words :=
+fun mul tw d rate msg b i =>
+  if hi : i < 8 then
+    Compact.SplitLanes.Octets.sweep mul tw (d + 3) d (List.range' rate (d - rate))
+      (fun r => Compact.SplitLanes.Octets.lane8 msg ⟨i, hi⟩ (r % 2 ^ (d - rate))) b
+  else 0
+Compact.SplitLanes.Octets.scalar_eq (mul : Compact.SplitLanes.Octets.Product) (tw : Compact.SplitLanes.Octets.Table)
+  (d rate : ℕ) (hr : rate ≤ d) (msg : Compact.SplitLanes.Words) :
+  Compact.SplitLanes.Octets.scalar mul tw d rate msg =
+    Compact.SplitLanes.Octets.finalThree mul tw
+      (Compact.SplitLanes.Octets.sweep mul tw (d + 3) (d + 3) (List.range' rate (d - rate))
+        (Compact.SplitLanes.Octets.replicated d rate msg))
+Compact.SplitLanes.Octets.grouped_finish (mul : Compact.SplitLanes.Octets.Product)
+  (tw : Compact.SplitLanes.Octets.Table) (d rate : ℕ) (hr : rate ≤ d) (msg : Compact.SplitLanes.Words) (b : ℕ)
+  (i : Fin 8) :
+  Compact.SplitLanes.Octets.finish mul (Compact.SplitLanes.Octets.ordered tw b)
+      (Compact.SplitLanes.Octets.groupedRow mul tw d rate msg b) ↑i =
+    Compact.SplitLanes.Octets.scalar mul tw d rate msg (b * 8 + ↑i)
+Compact.SplitLanes.Octets.subblocks (d start : ℕ) (hs : start ≤ d) :
+  Compact.Packed.Exact (fun s => s.1 < 2 ^ start ∧ s.2 < 2 ^ (d - start)) (Compact.SplitLanes.atSlot (2 ^ (d - start)))
+      (Compact.SplitLanes.locate (2 ^ (d - start))) (2 ^ d) ∧
+    Compact.Packed.Exact (fun s => s.1 < 2 ^ d ∧ s.2 < 8) (Compact.SplitLanes.atSlot 8) (Compact.SplitLanes.locate 8)
+      (2 ^ (d + 3))
+def Compact.SplitLanes.Octets.span : Compact.SplitLanes.Words → ℕ → ℕ → UInt64 :=
+fun basis x x_1 =>
+  Nat.brecOn (motive := fun x => Compact.SplitLanes.Words → ℕ → UInt64) x Compact.SplitLanes.Octets.span._f basis x_1
+def Compact.SplitLanes.Octets.table : ℕ → Compact.SplitLanes.Octets.Table → Compact.SplitLanes.Octets.Table :=
+fun d basis r => Compact.SplitLanes.Octets.span (fun i => basis r (i + 1)) (d + 3 - r - 1)
+def Compact.SplitLanes.Octets.radix8 : ℕ → Compact.SplitLanes.Octets.Table → ℕ → Compact.SplitLanes.Words :=
+fun d basis b =>
+  have tw := Compact.SplitLanes.Octets.table d basis;
+  have a := tw 1 (b * 2);
+  have c := tw 0 (b * 4);
+  have u := basis 1 1;
+  have v := basis 0 1;
+  have w := basis 0 2;
+  fun k =>
+  match k with
+  | 0 => tw 2 b
+  | 1 => a
+  | 2 => a ^^^ u
+  | 3 => c
+  | 4 => c ^^^ v
+  | 5 => c ^^^ w
+  | 6 => c ^^^ v ^^^ w
+  | x => 0
+Compact.SplitLanes.Octets.radix8_eq (d : ℕ) (basis : Compact.SplitLanes.Octets.Table) (b : ℕ) :
+  Compact.SplitLanes.Octets.radix8 d basis b =
+    Compact.SplitLanes.Octets.ordered (Compact.SplitLanes.Octets.table d basis) b
+def Compact.SplitLanes.Octets.lead : Compact.SplitLanes.Octets.Product →
+  Compact.SplitLanes.Octets.Table → ℕ → ℕ → Compact.SplitLanes.Words → Compact.SplitLanes.Words :=
+fun mul basis d rate msg q =>
+  have b := q / 8;
+  Compact.SplitLanes.Octets.finish mul (Compact.SplitLanes.Octets.radix8 d basis b)
+    (Compact.SplitLanes.Octets.groupedRow mul (Compact.SplitLanes.Octets.table d basis) d rate msg b) (q % 8)
+Compact.SplitLanes.Octets.lead_eq (mul : Compact.SplitLanes.Octets.Product) (basis : Compact.SplitLanes.Octets.Table)
+  (d rate : ℕ) (hr : rate ≤ d) (msg : Compact.SplitLanes.Words) :
+  Compact.SplitLanes.Octets.lead mul basis d rate msg =
+    Compact.SplitLanes.Octets.scalar mul (Compact.SplitLanes.Octets.table d basis) d rate msg
+def Compact.SplitLanes.Octets.asTransform : (m n : ℕ) →
+  (Compact.SplitLanes.Words → Compact.SplitLanes.Words) → Compact.SplitLanes.Transform m n :=
+fun m n f x q => f (fun k => if h : k < m then x ⟨k, h⟩ else 0) ↑q
+Compact.SplitLanes.Octets.scalar_zero (mul : Compact.SplitLanes.Octets.Product) (hm : ∀ (t : UInt64), mul 0 t = 0)
+  (tw : Compact.SplitLanes.Octets.Table) (d rate m n : ℕ) :
+  Compact.SplitLanes.Zeroes (Compact.SplitLanes.Octets.asTransform m n (Compact.SplitLanes.Octets.scalar mul tw d rate))
+Compact.SplitLanes.Octets.install_eq (mul : Compact.SplitLanes.Octets.Product) (hm : ∀ (t : UInt64), mul 0 t = 0)
+  (basis : Compact.SplitLanes.Octets.Table) (d rate : ℕ) (hr : rate ≤ d) (msg : Compact.SplitLanes.Words)
+  (q : Fin (2 ^ (d + 3))) (old : Compact.SplitLanes.Row) (ok : Compact.SplitLanes.Clean 7 old) :
+  have apply := Compact.SplitLanes.Octets.asTransform (2 ^ (d + 3 - rate)) (2 ^ (d + 3));
+  have ref := apply (Compact.SplitLanes.Octets.scalar mul (Compact.SplitLanes.Octets.table d basis) d rate);
+  have single := apply (Compact.SplitLanes.Octets.lead mul basis d rate);
+  Compact.SplitLanes.words 56
+      (Compact.SplitLanes.install old (Compact.SplitLanes.extra single msg q)
+        (Compact.SplitLanes.encode ref 48 0 msg q)) =
+    Compact.SplitLanes.words 56 (Compact.SplitLanes.encode ref 49 7 msg q)
+"REC-11  Direct placement of shared signer operands in publication order"
+structure Compact.Emission.Layout.Valid (p : Compact.Emission.Layout) (n : ℕ) : Prop
+number of parameters: 2
+fields:
+  Compact.Emission.Layout.Valid.wide : p.wide.Nodup
+  Compact.Emission.Layout.Valid.small : p.small.Nodup
+  Compact.Emission.Layout.Valid.disjoint : ∀ x ∈ p.small, x ∉ p.wide
+  Compact.Emission.Layout.Valid.source : ∀ x ∈ p.picks, x < 2 * n
+  Compact.Emission.Layout.Valid.capacity : p.picks.length ≤ 2 * n
+  Compact.Emission.Layout.Valid.gates : n ≤ 32767
+constructor:
+  Compact.Emission.Layout.Valid.mk {p : Compact.Emission.Layout} {n : ℕ} (wide : p.wide.Nodup) (small : p.small.Nodup)
+    (disjoint : ∀ x ∈ p.small, x ∉ p.wide) (source : ∀ x ∈ p.picks, x < 2 * n) (capacity : p.picks.length ≤ 2 * n)
+    (gates : n ≤ 32767) : p.Valid n
+def Compact.Emission.pad : {α : Type} → List α → List α :=
+fun {α} xs => if h : xs.length % 2 = 1 then xs ++ [xs.getLast ⋯] else xs
+Compact.Emission.pad_size {α : Type} (xs : List α) :
+  (Compact.Emission.pad xs).length = xs.length + xs.length % 2 ∧ (Compact.Emission.pad xs).length % 2 = 0
+Compact.Emission.pad_map {α β : Type} (xs : List α) (f : α → β) :
+  Compact.Emission.pad (List.map f xs) = List.map f (Compact.Emission.pad xs)
+Compact.Emission.low_exact (x : Compact.Emission.Word) :
+  Compact.Emission.low x = if x.1.toNat.testBit 0 = true then 1 else 0
+def Compact.Emission.Layout.compile : Compact.Emission.Layout → ℕ → ℕ :=
+fun p => List.foldl Compact.Emission.Layout.insert (fun x => Compact.Emission.Layout.skip) p.picks.zipIdx
+def Compact.Emission.Layout.wire : Compact.Emission.Layout → ℕ → ℕ :=
+fun p i => (p.compile i).toUInt16.toNat
+Compact.Emission.Layout.odd_copy {xs : List ℕ} (odd : xs.length % 2 = 1) :
+  have i := xs.length;
+  ∃ (h : i < (Compact.Emission.pad xs).length), List.idxOf (Compact.Emission.pad xs)[i] (Compact.Emission.pad xs) < i
+Compact.Emission.Layout.repeated {xs : List ℕ} (unique : xs.Nodup) {i : ℕ}
+  (valid : i < (Compact.Emission.pad xs).length)
+  (again : List.idxOf (Compact.Emission.pad xs)[i] (Compact.Emission.pad xs) ≠ i) :
+  i + 1 = (Compact.Emission.pad xs).length ∧
+    i ≠ 0 ∧ (Compact.Emission.pad xs)[i - 1]? = some (Compact.Emission.pad xs)[i]
+Compact.Emission.Layout.destination_size {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) {x : ℕ}
+  (hx : x ∈ p.picks) :
+  p.destination x < p.picks.length ∧
+    p.destination x < Compact.Emission.Layout.skip ∧ (p.destination x).toUInt16.toNat = p.destination x
+Compact.Emission.Layout.compiled {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) : p.compile = p.destination
+Compact.Emission.Layout.wire_eq {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) : p.wire = p.destination
+Compact.Emission.Layout.distinct {p : Compact.Emission.Layout} {x y : ℕ} (same : p.destination x = p.destination y)
+  (live : p.destination x ≠ Compact.Emission.Layout.skip) : x = y
+Compact.Emission.Layout.wide_slot {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) (i : ℕ)
+  (hi : i < p.wide.length) : p.destination p.wide[i] = i ∧ i < p.cut
+Compact.Emission.Layout.small_slot {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) (i : ℕ)
+  (hi : i < p.small.length) : p.destination p.small[i] = p.cut + i
+inductive Compact.Emission.Interleave : List (List Compact.Emission.Ticket) → List Compact.Emission.Ticket → Prop
+number of parameters: 0
+constructors:
+Compact.Emission.Interleave.done : ∀ {qs : List (List Compact.Emission.Ticket)},
+  qs.flatten = [] → Compact.Emission.Interleave qs []
+Compact.Emission.Interleave.issue : ∀ {before after : List (List Compact.Emission.Ticket)}
+  {q : List Compact.Emission.Ticket} {e : Compact.Emission.Ticket} {out : List Compact.Emission.Ticket},
+  Compact.Emission.Interleave (before ++ q :: after) out →
+    Compact.Emission.Interleave (before ++ (e :: q) :: after) (e :: out)
+def Compact.Emission.queues : ℕ → List (List Compact.Emission.Gate) → List (List Compact.Emission.Ticket) :=
+fun start x =>
+  List.brecOn (motive := fun x => ℕ → List (List Compact.Emission.Ticket)) x Compact.Emission.queues._f start
+Compact.Emission.queues_flatten (start : ℕ) (gs : List (List Compact.Emission.Gate)) :
+  (Compact.Emission.queues start gs).flatten = gs.flatten.zipIdx start
+Compact.Emission.operand_order {gs : List (List Compact.Emission.Gate)} {out : List Compact.Emission.Ticket}
+  (steps : Compact.Emission.Interleave (Compact.Emission.queues 0 gs) out) :
+  (List.flatMap Compact.Emission.operands out).Perm (Compact.Emission.dense gs.flatten).zipIdx
+Compact.Emission.coverage {gs : List (List Compact.Emission.Gate)} {out : List Compact.Emission.Ticket}
+  (steps : Compact.Emission.Interleave (Compact.Emission.queues 0 gs) out) :
+  (List.map Prod.snd (List.flatMap Compact.Emission.operands out)).Perm (List.range (2 * gs.flatten.length)) ∧
+    (List.map Prod.snd (List.flatMap Compact.Emission.operands out)).Nodup
+def Compact.Emission.Layout.scatterAt : Compact.Emission.Layout →
+  (ℕ → ℕ) → Compact.Emission.Store → Compact.Emission.Operand → Compact.Emission.Store :=
+fun p route s e =>
+  have d := route e.2;
+  if d < p.cut then { wide := fun i => if i = d then e.1 else s.wide i, small := s.small }
+  else
+    if d ≠ Compact.Emission.Layout.skip then
+      { wide := s.wide, small := fun i => if i = d - p.cut then Compact.Emission.low e.1 else s.small i }
+    else s
+Compact.Emission.Layout.skipped {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) (s : Compact.Emission.Store)
+  (e : Compact.Emission.Operand) (unused : e.2 ∉ p.picks) : p.scatter s e = s
+Compact.Emission.Layout.read_write (p : Compact.Emission.Layout) (s : Compact.Emission.Store)
+  (e : Compact.Emission.Operand) (i : ℕ) (live : i < Compact.Emission.Layout.skip) :
+  p.observe (p.scatter s e) i = if i = p.destination e.2 then p.render e.1 i else p.observe s i
+Compact.Emission.Layout.stored {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n) (xs : List Compact.Emission.Word)
+  (len : xs.length = 2 * n) (events : List Compact.Emission.Operand) (order : events.Perm xs.zipIdx)
+  (s : Compact.Emission.Store) (x : ℕ) (hx : x ∈ p.picks) :
+  p.observe (List.foldl p.scatter s events) (p.destination x) =
+    p.render (Compact.Emission.Layout.source xs x) (p.destination x)
+def Compact.Emission.Layout.gather : Compact.Emission.Layout →
+  List Compact.Emission.Gate → Compact.Emission.Layout.Output :=
+fun p gs =>
+  have v := Compact.Emission.Layout.source (Compact.Emission.dense gs);
+  (List.map v (Compact.Emission.pad p.wide), List.map (Compact.Emission.low ∘ v) (Compact.Emission.pad p.small))
+def Compact.Emission.Layout.finish : Compact.Emission.Layout →
+  Compact.Emission.Store → Compact.Emission.Layout.Output :=
+fun p s =>
+  (Compact.Emission.pad (List.map s.wide (List.range p.wide.length)),
+    Compact.Emission.pad (List.map s.small (List.range p.small.length)))
+def Compact.Emission.Layout.emit : Compact.Emission.Layout →
+  List Compact.Emission.Ticket → Compact.Emission.Store → Compact.Emission.Layout.Output :=
+fun p events s => p.finish (List.foldl (p.scatterAt p.wire) s (List.flatMap Compact.Emission.operands events))
+Compact.Emission.Layout.same_arrays {p : Compact.Emission.Layout} {n : ℕ} (h : p.Valid n)
+  (gs : List Compact.Emission.Gate) (len : gs.length = n) (events : List Compact.Emission.Operand)
+  (order : events.Perm (Compact.Emission.dense gs).zipIdx) (s : Compact.Emission.Store) :
+  p.finish (List.foldl p.scatter s events) = p.gather gs
+Compact.Emission.Layout.emit_eq {p : Compact.Emission.Layout} {gs : List (List Compact.Emission.Gate)}
+  {out : List Compact.Emission.Ticket} (h : p.Valid gs.flatten.length)
+  (steps : Compact.Emission.Interleave (Compact.Emission.queues 0 gs) out) (s : Compact.Emission.Store) :
+  p.emit out s = p.gather gs.flatten
+'Compact.Emission.Layout.compiled' depends on axioms: [propext, Quot.sound]
+'Compact.Emission.coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Emission.Layout.emit_eq' depends on axioms: [propext, Classical.choice, Quot.sound]

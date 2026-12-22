@@ -76,6 +76,7 @@ pub const STATE_COLUMN_FAMILIES_IN_CODE: &[&str] = &[
     "hash_by_height",
     "height_by_hash",
     "block_header_by_height",
+    "pow_certificate_history",
     // Transactions
     "tx_by_loc",
     "hash_by_tx_loc",
@@ -401,10 +402,20 @@ impl FinalizedState {
                 //
                 // TODO: run this CPU-intensive cryptography in a parallel rayon
                 // thread, if it shows up in profiles
+                let pointer_history = if block::fat_pointer_history::active(&self.network(), checkpoint_verified.height) {
+                    check::pow_history(
+                        &self.network(), &self.db, None, block.header.previous_block_hash,
+                        checkpoint_verified.height, &block.fat_pointer_to_tfc,
+                        check::PointerSource::Live(&crate::new_network::bft::bft_chain().read().unwrap()),
+                    ).map_err(ValidateContextError::from)?
+                } else {
+                    None
+                };
                 check::block_commitment_is_valid_for_chain_history(
                     block.clone(),
                     &self.network(),
                     &history_tree,
+                    pointer_history.as_deref(),
                 )?;
 
                 // Update the history tree.
@@ -431,6 +442,7 @@ impl FinalizedState {
                 let treestate = Treestate {
                     note_commitment_trees,
                     history_tree,
+                    pointer_history,
                 };
 
                 let height = checkpoint_verified.height;

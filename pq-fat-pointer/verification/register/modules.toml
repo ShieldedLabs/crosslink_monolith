@@ -1,0 +1,76 @@
+# Every local module belongs to exactly one group. The 39 original modules
+# inherit their dispositions from ../baseline.toml.
+[application]
+FlatRosterComparison = "Literal equality of the proof roster and the membership of a caller-checked, disclosed batch."
+FlatStatement = "Public fields, little-endian codecs, admissible rosters and the strict stake rule."
+RosterEncoding = "Relate abstract positions and typed rosters to complete statement bytes and proof prefixes."
+FlatApplication = "Vote messages, roster digest, signatures and the application witness relation."
+FlatWitness = "Executable decision on raw witnesses, with a theorem for both outcomes."
+WitnessEncoding = "Compositional fixed fields, optional values and ordered rows with exact prefix and suffix laws."
+DisclosedVote = "The two input arrays, exact raw batch encoding, decision and relation to application truth."
+FlatExistence = "An honest mathematical witness at every roster size and well-formed vote."
+FlatMasks = "Model actual signatures for arbitrary nonempty selections and prove the exact weighted boundary."
+ApplicationHash = "Single-chunk, domain-separated BLAKE3 input and output conventions."
+Blake3Chunk = "Independent prelude-only definition of BLAKE3 for keyed windows and key derivation."
+Blake3Agreement = "All-input agreement between direct G rounds and compression gates, indexed blocks and streaming bytes."
+SignatureLayout = "Fixed-width signature fields, typed tree addresses, offsets and counters."
+SignatureSpec = "Raw BLINCS-128 signature verification on 32-byte application messages."
+WotsPlacement = "Standalone equations for WOTS-MT chain assignments, using increasing positions."
+WotsAgreement = "The greedy decoder gives the unique chain assignment for each sixteen-byte node."
+
+RosterCommitment = "When two ordered rosters give the same root under an explicit local hash premise."
+SignedQuorum = "Strict threshold, stake bounds, unique keys and intersection for two signed quorums."
+
+[trace]
+HashTranscript = "Ordered compression requests and uniquely determined disclosed wire constraints."
+ApplicationTrace = "Vote and roster reconstruction from BLAKE3 requests."
+SignatureTrace = "Exactly 561 dependent BLAKE3 calls per complete signature."
+FlatTrace = "Full witness and disclosed constraints agree. No compact protocol is used."
+Blake3Application = "Every application hash call stays in the supported domain. Direct compression reproduces all disclosed responses."
+
+[signing]
+SignatureEncoding = "Encode all signature fields and recover them byte for byte."
+SignatureChains = "Signing domains, WOTS-MT disclosures and endpoint equations."
+SignatureTree = "Bottom-up binary authentication paths for honest signatures."
+SignatureSigning = "Uncached key generation and signing equations for testable inputs."
+SignatureCorrectness = "Verify honest signatures. No unforgeability claim."
+
+[contract]
+FlatContract = "Proposed proof format, mathematical honesty and public verification interface."
+FlatRefinement = "Proposed total acceptance, rejection and resource requirements."
+FlatGames = "Proposed classical and quantum security experiments and conditional implications."
+FlatGoals = "Named top-level goals for reviewers. The concrete protocol remains open."
+FlatExecution = "Exact equivalence of honest and adversarial events assuming bounded format and verifier correspondence."
+
+FlatAuthority = "Conditional composition of extraction, roster binding and signature provenance."
+
+FlatEndorsement = "Lifetime use counts and the marked stake outside a caller-supplied compromise set."
+FlatBitmap = "Conditional authorisation when the submitted bitmap is not known in advance."
+FlatLog = "Additional contract when new signing events can occur before submission."
+FlatCopies = "Consequences of the proposed strict extraction rule for replayed certificates."
+FlatPublic = "Structural eligibility and comparison with public fields supplied by the caller."
+FlatMessages = "Separate the signed message, the exact vote and other uses of an enrolled key in authorisation."
+FlatCoverage = "Nonvacuity and joint completeness for one honest generation and two candidate verifiers."
+FlatAccountability = "A single joint opening and authoritative vote log for a caller’s observation, conditional on the security and implementation premises."
+FlatComparison = "Two separate flat observations under a common roster and one bound on the union of compromised keys."
+FlatSimulation = "Sufficient distribution and resource conditions for transferring security between experiments of the same model."
+
+[admission]
+RosterSpec = "Byte predicate for decoded statement and disclosed roster."
+RosterReference = "Independent Lean admission algorithm."
+RosterConformance = "Lean admission correctness, including rejection and suffix handling."
+PilotDecoded = "Auxiliary byte predicate shared with the extraction project."
+PilotBridge = "Equivalence of auxiliary and common byte predicates."
+Admission = "Joint correctness and agreement of the two admission paths."
+
+[extraction]
+RustRoster = "Generated Lean model of the portable Rust prefix checker."
+"Pilot.Read" = "Byte conversions, indexing, key equality and bit numbering."
+"Pilot.Header" = "Control flow of header validation."
+"Pilot.Rows" = "Positive stake and duplicate-key loops."
+"Pilot.Tally" = "Exact sums, bounds and selected count."
+Pilot = "Portable prefix postcondition, totality and consumed length bounds."
+
+[examples]
+RosterExamples = "Synthetic acceptance and rejection examples for admission."
+ApplicationHashVectors = "BLAKE3 sample inputs and independently published expected values."

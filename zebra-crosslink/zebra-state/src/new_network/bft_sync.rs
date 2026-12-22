@@ -175,13 +175,13 @@ mod tests {
             bits: 5,
             nonce: [6; 32],
             solution: vec![7; 1344],
-            bft_info: zcash_primitives::bft::BftInfo::NULL,
         };
         let block = TFC {
             version: 2,
             // Heights fit u32 in these tests.
             height: BftHeight(height as u32),
             previous_block_fat_ptr: FatPointerToTFC::null(),
+            fat_pointer_history_root: [0; 32],
             headers: vec![header; 4],
             slashforks: Vec::new(),
             do_not_include_until_bc_height: BlockHeight64(0),
@@ -219,6 +219,9 @@ mod tests {
             assert_eq!(read_bft_decisions(&packet[1..cut]), None, "cut at {cut}");
         }
         let mut trailing = packet.clone();
+        trailing.push(0);
+        assert_eq!(read_bft_decisions(&trailing[1..]), None);
+        // Even a zero-count trailer from the old decision format is extra data.
         trailing.push(0);
         assert_eq!(read_bft_decisions(&trailing[1..]), None);
 
@@ -291,8 +294,8 @@ mod tests {
 
     fn any_header() -> impl Strategy<Value = BcBlockHeader> {
         let solution = prop_oneof![proptest::collection::vec(any::<u8>(), 0..40), Just(vec![7; 1344])];
-        (any::<i32>(), bytes::<32>(), bytes::<32>(), bytes::<32>(), any::<u32>(), any::<u32>(), bytes::<32>(), solution, any_fat_pointer()).prop_map(
-            |(version, prev_block, merkle_root, final_sapling_root, time, bits, nonce, solution, fat_pointer)| BcBlockHeader {
+        (any::<i32>(), bytes::<32>(), bytes::<32>(), bytes::<32>(), any::<u32>(), any::<u32>(), bytes::<32>(), solution).prop_map(
+            |(version, prev_block, merkle_root, final_sapling_root, time, bits, nonce, solution)| BcBlockHeader {
                 version,
                 prev_block: BlockHash(prev_block),
                 merkle_root,
@@ -301,7 +304,6 @@ mod tests {
                 bits,
                 nonce,
                 solution,
-                bft_info: fat_pointer.bft_info(),
             },
         )
     }
@@ -313,8 +315,17 @@ mod tests {
 
     /// A version 2 block (what this node proposes) with 1..`max_headers` headers.
     fn any_block(max_headers: usize) -> impl Strategy<Value = TFC> {
-        (any::<u32>(), any_fat_pointer(), proptest::collection::vec(any_header(), 1..max_headers), proptest::collection::vec(any_slashfork(), 0..3), any::<u64>()).prop_map(
-            |(height, previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height)| TFC { version: 2, height: BftHeight(height), previous_block_fat_ptr, headers, slashforks, do_not_include_until_bc_height: BlockHeight64(do_not_include_until_bc_height) },
+        (any::<u32>(), any_fat_pointer(), proptest::collection::vec(any_header(), 1..max_headers),
+         proptest::collection::vec(any_slashfork(), 0..3), any::<u64>(), proptest::option::of(bytes::<32>())).prop_map(
+            |(height, previous_block_fat_ptr, headers, slashforks, bound, history)| TFC {
+                version: if history.is_some() { 3 } else { 2 },
+                height: BftHeight(height),
+                previous_block_fat_ptr,
+                fat_pointer_history_root: history.unwrap_or_default(),
+                headers,
+                slashforks,
+                do_not_include_until_bc_height: BlockHeight64(bound),
+            },
         )
     }
 
@@ -446,6 +457,7 @@ mod tests {
         fn decisions_round_trip_at_any_heights(decisions in any_decisions(6, 5)) {
             let packet = encode(&decisions);
             prop_assert_eq!(packet[0], PACKET_TYPE_BFT_DECISIONS);
+            // The parent pointer and decision certificate must both round-trip exactly.
             prop_assert_eq!(read_bft_decisions(&packet[1..]), Some(decisions));
         }
 

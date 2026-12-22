@@ -1,0 +1,11 @@
+[package]
+name = "blincs-roster"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "rust_roster"
+
+[profile.release]
+overflow-checks = true

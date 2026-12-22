@@ -75,8 +75,13 @@ impl<S: Storage> Engine<S> {
             {
                 return Err(Error::Corrupt);
             }
+            // A previous version could attach a decision to a reserved
+            // slot. Resuming signing would replace the decision's header
+            // even when both proposals happen to have identical bytes.
             if !d.proposal_published
-                && (self.store.body(i.slot).len() > self.c().max_body
+                && (self.slot_referenced(i.slot)
+                    || self.store.header(i.slot).is_some()
+                    || self.store.body(i.slot).len() > self.c().max_body
                     || self.c().body_id(self.store.body(i.slot)) != p.id)
             {
                 return Err(Error::Corrupt);

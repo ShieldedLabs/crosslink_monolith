@@ -1,0 +1,22 @@
+[package]
+name = "native-blake3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+blake3 = "1.8"
+rayon = "1"
+verifier = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
+keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
+fiat_shamir_prover = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
+pcs = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
+primitives = { git = "https://github.com/leanEthereum/leanVM.git", rev = "029b584a0d74aa62dd1868b7aabda2a5ed406f16" }
+packed-verifier = { path = "vendor/verifier" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+crosslink-metal = { path = "../engine/metal" }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+crosslink-sme = { path = "../engine/sme" }

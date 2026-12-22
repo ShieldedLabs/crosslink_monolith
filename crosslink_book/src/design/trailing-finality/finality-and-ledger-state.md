@@ -17,11 +17,11 @@ Two relations hold. Local finality is always on the best chain, and under Linear
 agreement of the BFT chain it is at or below the BFT-final snapshot, because it is at or below the
 snapshot of some decided TFC and those snapshots lie on one chain.
 
-The BFT-final snapshot is what a decision of the finalizers has finalized. It may lie on a chain the
-node does not consider best, for any length of time, and the node reaches it only by switching to
-that chain on work alone. Local finality is what the node itself treats as final. It reaches the
-BFT-final snapshot only through the node's own best chain: a block that names the decision must be
-on that chain, and the snapshot must be $\sigma$ deep on it.
+The BFT-final snapshot is what a decision of the finalizers has finalized. It can remain off the
+node's best chain indefinitely. The node switches to the chain containing the snapshot only when
+Zcash fork choice selects it. Local finality is what the node itself treats as final. It reaches
+the BFT-final snapshot only through the node's own best chain. A block that names the decision must
+be on that chain, and the snapshot must be $\sigma$ deep on it.
 
 No quantity of the protocol lies between the best tip and local finality. A block above local
 finality is confirmed to a proof-of-work depth and is not final.

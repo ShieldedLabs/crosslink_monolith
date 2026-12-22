@@ -1,0 +1,146 @@
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -226,13 +226,7 @@
+         let mut positions = queries.to_vec();
+         positions.sort_unstable();
+         positions.dedup();
+-        let mut leaves = Vec::with_capacity(positions.len());
+-        for position in positions {
+-            let mut leaf = vec![K::ZERO; leaf_words - row_words];
+-            let (row, _) = self.back(8 * row_words)?.as_chunks();
+-            leaf.extend(row.iter().map(|&word| K(u64::from_le_bytes(word))));
+-            leaves.push((position, leaf));
+-        }
++        let leaves = self.merkle_leaves(positions, row_words, leaf_words)?;
+         // Level by level, ascending, every node the paths climb through beside its sibling, read where no path gives it.
+         let mut nodes: Vec<(u64, Digest)> = leaves.iter().map(|(q, leaf)| (*q, hash_leaf(leaf))).collect();
+         let mut levels = Vec::with_capacity(height);
+@@ -288,6 +282,39 @@
+         })
+     }
+
++    /// Decode full words in wire order. A successful back read always
++    /// supplies a whole number of words.
++    fn merkle_words(leaf: &mut Vec<K>, mut row: &[u8]) {
++        while row.len() >= 8 {
++            let (part, rest) = row.split_at(8);
++            let mut word = [0; 8];
++            word.copy_from_slice(part);
++            leaf.push(K(u64::from_le_bytes(word)));
++            row = rest;
++        }
++    }
++
++    fn merkle_leaves(
++        &mut self,
++        positions: Vec<u64>,
++        row_words: usize,
++        leaf_words: usize,
++    ) -> Result<Vec<(u64, Vec<K>)>, VerifierError> {
++        let mut leaves = Vec::with_capacity(positions.len());
++        let mut i = 0;
++        while i < positions.len() {
++            let padding = leaf_words - row_words;
++            let bytes = 8 * row_words;
++            let mut leaf = Vec::with_capacity(leaf_words);
++            leaf.resize(padding, K::ZERO);
++            let row = self.back(bytes)?;
++            Self::merkle_words(&mut leaf, row);
++            leaves.push((positions[i], leaf));
++            i += 1;
++        }
++        Ok(leaves)
++    }
++
+     /// The cursors meet, nothing of the proof left unread: what the walk read.
+     pub fn finish(self) -> Result<Read, VerifierError> {
+         require(self.proof.is_empty(), VerifierError::ProofNotConsumed)?;
+@@ -356,6 +383,87 @@
+                     compare(positions, &bytes[..56 + n], checked);
+                 }
+             }
++        }
++    }
++}
++
++#[cfg(test)]
++mod merkle_leaf_tests {
++    use super::*;
++
++    // The pre-extraction iterator and its as_chunks decoding.
++    fn reference(
++        t: &mut Transcript<'_>,
++        positions: Vec<u64>,
++        row_words: usize,
++        leaf_words: usize,
++    ) -> Result<Vec<(u64, Vec<K>)>, VerifierError> {
++        let mut leaves = Vec::with_capacity(positions.len());
++        for position in positions {
++            let mut leaf = vec![K::ZERO; leaf_words - row_words];
++            let (row, _) = t.back(8 * row_words)?.as_chunks();
++            leaf.extend(row.iter().map(|&word| K(u64::from_le_bytes(word))));
++            leaves.push((position, leaf));
++        }
++        Ok(leaves)
++    }
++
++    fn compare(keys: &[u64], words: usize, width: usize, bytes: &[u8], checked: bool) {
++        let new = || Transcript::new(bytes, Digest([41; 32]), Digest([47; 32]), checked);
++        let (mut actual, mut oracle) = (new(), new());
++        for t in [&mut actual, &mut oracle] {
++            t.next_scalar().unwrap();
++            t.sibling().unwrap();
++        }
++        let got = actual.merkle_leaves(keys.to_vec(), words, width);
++        let expected = reference(&mut oracle, keys.to_vec(), words, width);
++        assert_eq!(got, expected, "bytes={} words={words} width={width}", bytes.len());
++        if let Ok(leaves) = got {
++            let mut end = bytes.len() - 32;
++            for (q, leaf) in leaves {
++                let start = end - 8 * words;
++                assert_eq!(leaf.len(), width);
++                assert!(leaf[..width - words].iter().all(|&w| w == K::ZERO));
++                let wire: Vec<_> = leaf[width - words..].iter().flat_map(|w| w.to_bytes()).collect();
++                assert_eq!(wire, bytes[start..end], "position={q}");
++                end = start;
++            }
++        }
++        assert_eq!(actual.proof, oracle.proof);
++        assert_eq!(actual.path_bytes(), oracle.path_bytes());
++        assert_eq!(actual.read, oracle.read);
++        assert_eq!(actual.checked(), oracle.checked());
++        assert_eq!(actual.sample(), oracle.sample());
++    }
++
++    #[test]
++    fn indexed_leaves_preserve_wire_and_cursors() {
++        let bytes: Vec<u8> = (0..(57 + 8 * 64 * 226)).map(|j| (j * 139 + (j >> 8)) as u8).collect();
++        let sparse: Vec<_> = (0..226u64).map(|q| 2 * q + q % 2).collect();
++        for checked in [false, true] {
++            compare(&[], usize::MAX, 0, &bytes[..56], checked);
++            for words in 0..=64 {
++                let keys = &[u64::MAX, 2, 2, 0];
++                let full = 8 * words * keys.len();
++                for n in [0, 1, 7, 8, full.saturating_sub(1), full, full + 1] {
++                    for width in [words, 64] {
++                        compare(keys, words, width, &bytes[..56 + n], checked);
++                    }
++                }
++            }
++            for n in 0..=8 * 48 * 3 {
++                compare(&sparse[..3], 48, 64, &bytes[..56 + n], checked);
++            }
++            for n in [bytes.len() - 2, bytes.len() - 1, bytes.len()] {
++                compare(&sparse, 64, 64, &bytes[..n], checked);
++            }
++        }
++        for n in 0..=8 * 64 + 7 {
++            let mut decoded = vec![K(9)];
++            Transcript::merkle_words(&mut decoded, &bytes[..n]);
++            assert_eq!(decoded[0], K(9));
++            let wire: Vec<_> = decoded[1..].iter().flat_map(|w| w.to_bytes()).collect();
++            assert_eq!(wire, bytes[..n / 8 * 8]);
+         }
+     }
+ }

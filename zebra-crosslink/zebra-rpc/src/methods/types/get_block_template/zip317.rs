@@ -19,6 +19,7 @@ use zebra_chain::{
     amount::Amount,
     block::{self, max_block_bytes_at, merkle, FatPointerToTFC, Height, ZCASH_BLOCK_VERSION},
     parameters::Network,
+    serialization::ZcashSerialize,
     transaction::{self, zip317::BLOCK_UNPAID_ACTION_LIMIT, VerifiedUnminedTx},
     work::{difficulty::CompactDifficulty, equihash::Solution},
 };
@@ -192,9 +193,9 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
         .collect()
 }
 
-/// Returns the number of bytes a block uses outside its transaction data: the block header,
-/// which on Crosslink carries the fat pointer's `bft_info`, the certificate section with the
-/// pointer's signatures, and the transaction count.
+/// Returns the number of bytes a block uses outside its transaction data: the block header, on
+/// Crosslink the fat pointer after it (its `bft_info` and its certificate with the signatures),
+/// and the transaction count.
 ///
 /// Transaction selection must leave this much of the height's limit ([`max_block_bytes_at`]) free.
 /// A block over that limit is refused by every node, including the one that produced it, so it
@@ -204,7 +205,7 @@ pub fn remove_with_dependents(selected: Vec<SelectedMempoolTx>, invalid: &[usize
 /// signature is about 2.5 KB), so it is measured here; the header's size is fixed.
 fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
     // The header `proposal_block_from_template` builds from this template. Every field except
-    // the solution and the fat pointer has a fixed size, and `Solution::for_proposal` is at
+    // the solution has a fixed size, and `Solution::for_proposal` is at
     // least as large as any solution a miner can find.
     let header = block::Header {
         version: ZCASH_BLOCK_VERSION + 2,
@@ -218,16 +219,15 @@ fn non_transaction_block_bytes(fat_pointer: &FatPointerToTFC) -> usize {
         difficulty_threshold: CompactDifficulty(0),
         nonce: [0; 32].into(),
         solution: Solution::for_proposal(),
-        bft_info: fat_pointer.bft_info(),
     };
 
-    let mut header_bytes = Vec::new();
-    block::write_header_and_certificate(&header, &fat_pointer.certificate, &mut header_bytes)
+    let header_bytes = header
+        .zcash_serialize_to_vec()
         .expect("header with a valid version serializes");
 
     // A block within `MAX_BLOCK_BYTES` cannot hold 65536 transactions, so the transaction
     // count never occupies more than three bytes.
-    header_bytes.len() + 3
+    header_bytes.len() + fat_pointer.to_bytes().len() + 3
 }
 
 /// Returns a fee-weighted index and the total weight of `transactions`.

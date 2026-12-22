@@ -398,8 +398,7 @@ mod tests {
                     match item {
                         ChainPrefixItem::Pow(block) => {
                             let cited = block
-                                .header
-                                .bft_info
+                                .fat_pointer_to_tfc
                                 .points_at_block_hash()
                                 .0;
                             if prefix

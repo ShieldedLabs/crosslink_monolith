@@ -21,12 +21,12 @@ use zebra_chain::{parameters::NetworkUpgrade, transaction::SigHash};
 
 use crate::{error::TransactionError, BoxError};
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tower::Service;
 use tower_batch_control::{Batch, BatchControl, RequestWeight};
 use tower_fallback::Fallback;
 
-use super::spawn_fifo;
+use super::{spawn_fifo, FALLBACK_PERMITS};
 
 #[cfg(test)]
 mod tests;
@@ -217,7 +217,7 @@ impl Service<Item> for OrchardFallback {
     }
 
     fn call(&mut self, item: Item) -> Self::Future {
-        Verifier::verify_single_spawning(item, self.vk).boxed()
+        Verifier::verify_single_spawning(item, self.vk, FALLBACK_PERMITS.clone()).boxed()
     }
 }
 
@@ -327,7 +327,7 @@ pub fn orchard_v5_verifier_for(network_upgrade: NetworkUpgrade) -> &'static Veri
         // by using a version 5 transaction". Verifying these under the NU6.2 fixed key would both
         // reject honest proofs (different key) and fail to enforce the restriction.
         Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4
-        | FeaturenetUpgrade5 | Nu7 => {
+        | FeaturenetUpgrade5 | FeaturenetUpgrade6 | Nu7 => {
             &VERIFIER_NU6_3_ONWARD
         }
 
@@ -359,7 +359,7 @@ pub fn orchard_verifying_key_for(network_upgrade: NetworkUpgrade) -> &'static It
         | Nu6 | Nu6_1 => &VERIFYING_KEY_PRE_NU6_2,
         Nu6_2 => &VERIFYING_KEY_NU6_2,
         Nu6_3 | FeaturenetUpgrade1 | FeaturenetUpgrade2 | FeaturenetUpgrade3 | FeaturenetUpgrade4
-        | FeaturenetUpgrade5 | Nu7 => {
+        | FeaturenetUpgrade5 | FeaturenetUpgrade6 | Nu7 => {
             &VERIFYING_KEY_NU6_3_ONWARD
         }
         #[cfg(zcash_unstable = "zfuture")]
@@ -494,9 +494,20 @@ impl Verifier {
     async fn verify_single_spawning(
         item: Item,
         vk: &'static ItemVerifyingKey,
+        permits: Arc<Semaphore>,
     ) -> Result<(), BoxError> {
+        // Security: see `FALLBACK_PERMITS`, which `permits` is outside tests.
+        let permit = permits.acquire_owned().await?;
+
         // Correctness: Do CPU-intensive work on a dedicated thread, to avoid blocking other futures.
-        if spawn_fifo(move || item.verify_single(vk)).await? {
+        // The job holds the permit, because dropping this future doesn't cancel the job.
+        let is_valid = spawn_fifo(move || {
+            let _permit = permit;
+            item.verify_single(vk)
+        })
+        .await?;
+
+        if is_valid {
             Ok(())
         } else {
             Err(TransactionError::Halo2VerificationFailed.into())

@@ -1,0 +1,201 @@
+--- a/src/flat/full/rows.rs
++++ b/src/flat/full/rows.rs
+@@ -10,0 +11,19 @@
++
++// At the second lift n/4 rows need one ordinary buffer. At the fourth
++// lift n/16 rows also need four binary buffers. Together these use the
++// n/2 extension buffers consumed by the first fold. Binary tiles have
++// 64 columns and stay intact, including a possible partial final tile.
++type Lifts = [Vec<[F; 2]>; 5];
++
++fn recycle_lifts(n: usize, wide: usize, ordinary: usize, packed: usize) -> bool {
++    DIRECT && n == 1024 && ordinary <= wide && packed.div_ceil(4 * 64) <= wide / 64
++}
++
++fn shared_capacity(g: Group, i: usize, wide: usize, small: usize, packed: usize) -> usize {
++    let extra = if recycle_lifts(g.rows, wide, g.narrow - packed, packed) {
++        0
++    } else {
++        g.ext_capacity(i, packed) - (g.gates - g.bits - g.narrow)
++    };
++    wide + extra + if i < g.rows / 2 { small } else { 0 }
++}
+@@ -146,5 +165,7 @@
+-        let mut reserve = group.ext_capacity(i, row.pairs.len()) - dense.len();
+-        if i < group.rows / 2 {
+-            reserve += self.small.len();
+-        }
+-        let mut packed = Vec::with_capacity(self.picks.len() + reserve);
++        let mut packed = Vec::with_capacity(shared_capacity(
++            group,
++            i,
++            self.picks.len(),
++            self.small.len(),
++            row.pairs.len(),
++        ));
+@@ -319,0 +341 @@
++    lifts: Option<Box<Lifts>>,
+@@ -326,0 +349,23 @@
++    // Only the upper base operands are still needed for the second
++    // lift. Take ownership of the dead extension allocations, clearing
++    // their lengths before publishing any newly interpolated values.
++    fn transfer_lifts(rows: &mut [Self]) {
++        let n = rows.len();
++        let (low, high) = rows.split_at_mut(n / 2);
++        let mut free = high.iter_mut().map(|row| {
++            let mut buf = std::mem::take(&mut row.ext);
++            buf.clear();
++            buf
++        });
++        for (i, row) in low[..n / 4].iter_mut().enumerate() {
++            row.lifts = Some(Box::new(std::array::from_fn(|k| {
++                if k == 0 || i < n / 16 {
++                    free.next().unwrap()
++                } else {
++                    Vec::new()
++                }
++            })));
++        }
++        assert_eq!(free.len(), 0);
++    }
++
+@@ -471,5 +516,3 @@
+-            for i in layout.width()..a.ext.len() {
+-                let x = &mut a.ext[i];
+-                let y = &mut b.ext[i];
+-                fold(x, &c.ext[i]);
+-                fold(y, &d.ext[i]);
++            let mut term = |x: &mut [F; 2], y: &mut [F; 2], u: &[F; 2], v: &[F; 2]| {
++                fold(x, u);
++                fold(y, v);
+@@ -477,0 +521,18 @@
++            };
++            // The second lift has no previous lifted terms. Thereafter
++            // all four rows have matching parts in the original order.
++            if first.is_none()
++                && let Some(ax) = &mut a.lifts
++            {
++                let by = b.lifts.as_mut().unwrap();
++                let cu = c.lifts.as_ref().unwrap();
++                let dv = d.lifts.as_ref().unwrap();
++                for k in 0..ax.len() {
++                    for i in 0..ax[k].len() {
++                        term(&mut ax[k][i], &mut by[k][i], &cu[k][i], &dv[k][i]);
++                    }
++                }
++            } else {
++                for i in layout.width()..a.ext.len() {
++                    term(&mut a.ext[i], &mut b.ext[i], &c.ext[i], &d.ext[i]);
++                }
+@@ -523,0 +585,2 @@
++        let ax = a.lifts.as_mut().map_or(&mut a.ext, |v| &mut v[0]);
++        let by = b.lifts.as_mut().map_or(&mut b.ext, |v| &mut v[0]);
+@@ -527,2 +590,2 @@
+-            a.ext.push(x);
+-            b.ext.push(y);
++            ax.push(x);
++            by.push(y);
+@@ -797 +860,7 @@
+-            for ((u, v), weights) in left.iter().zip(right).zip(self.weights.chunks(64)) {
++            let tiles = self.weights.len().div_ceil(4 * 64);
++            for (j, ((u, v), weights)) in left
++                .iter()
++                .zip(right)
++                .zip(self.weights.chunks(64))
++                .enumerate()
++            {
+@@ -799,0 +869,8 @@
++                let ax = a
++                    .lifts
++                    .as_mut()
++                    .map_or(&mut a.ext, |v| &mut v[1 + j / tiles]);
++                let by = b
++                    .lifts
++                    .as_mut()
++                    .map_or(&mut b.ext, |v| &mut v[1 + j / tiles]);
+@@ -801,2 +878,2 @@
+-                    a.ext.push([x[k], y[k]]);
+-                    b.ext.push([r[k], s[k]]);
++                    ax.push([x[k], y[k]]);
++                    by.push([r[k], s[k]]);
+@@ -902,0 +980,3 @@
++    let recycle = shared.is_some_and(|p| {
++        recycle_lifts(n, p.picks.len(), ordinary.len() - wide.len(), packed.len())
++    });
+@@ -969,0 +1050,2 @@
++        } else if recycle {
++            Products::transfer_lifts(&mut rows);
+@@ -1224,0 +1307,61 @@
++
++    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
++    #[test]
++    fn recycled_lifts_match_contiguous_rows_and_transcript() -> Result<()> {
++        // Three full tiles and one singleton force every binary buffer
++        // to participate. Arbitrary wide, ordinary and translated entries
++        // exercise the two folds before the binary lift as well.
++        let (wide, small, ordinary, packed) = (64, 2, 7, 193);
++        let g = Group {
++            rows: 1024,
++            gates: wide + small + ordinary + packed + 1,
++            narrow: ordinary + packed,
++            bits: 1,
++            ..Default::default()
++        };
++        assert!(recycle_lifts(g.rows, wide, ordinary, packed));
++        assert!(!recycle_lifts(512, wide, ordinary, packed));
++        assert!(!recycle_lifts(g.rows, wide, wide + 1, packed));
++        assert!(!recycle_lifts(g.rows, wide, ordinary, 4 * wide + 1));
++        assert_eq!(shared_capacity(g, 0, wide, small, packed), wide + small);
++        assert_eq!(shared_capacity(g, 512, wide, small, packed), wide);
++        let layout = Shared::from_keys(
++            (0..wide + small).map(|i| [2 * i, 2 * i + 1].map(|k| (k, i >= wide))),
++        )
++        .unwrap();
++        let mut ps = ProverState::from_label(b"recycled signer lifts");
++        let mut rows = Vec::new();
++        for i in 0..g.rows {
++            let mut ext: Vec<[F; 2]> = (0..wide).map(|_| [ps.sample(), ps.sample()]).collect();
++            for j in 0..small {
++                let k = F::new(347 + j as u64, 91, 16);
++                ext.push([k + F::from(F64(((i >> j) & 1) as u64)), k]);
++            }
++            rows.push(Products {
++                ext,
++                base: (0..ordinary)
++                    .map(|_| [F64(ps.sample().c0), F64(ps.sample().c0)])
++                    .collect(),
++                pairs: (0..packed)
++                    .map(|j| (((i * 457 + j * 131) >> (j % 11)) & 3) as u8)
++                    .collect(),
++                bits: vec![(i & 1) as u8],
++                ..Default::default()
++            });
++        }
++        let flags: Vec<_> = (0..g.narrow).map(|j| j >= ordinary).collect();
++        let u = ps.sample_vec(10);
++        let mut rho = ps.sample_vec(g.gates);
++        rho[7..21].fill(ps.sample());
++        let run = |rows, shared| {
++            let mut ps = ProverState::from_label(b"recycled signer transcript");
++            let point = prove_rows(&mut ps, rows, &u, &rho, &flags, &[7..21], shared);
++            (point, ps.into_proof())
++        };
++        let expected = run(rows.clone(), None);
++        for (i, row) in rows.iter_mut().enumerate() {
++            let _ = layout.pack(row, g, i)?;
++        }
++        assert_eq!(run(rows, Some(&layout)), expected);
++        Ok(())
++    }
+@@ -1669,0 +1813 @@
++                    lifts: None,
+--- a/src/flat/full/rows/emission.rs
++++ b/src/flat/full/rows/emission.rs
+@@ -71,5 +71,2 @@
+-        let mut reserve = g.ext_capacity(index, packed) - plan.destinations.len();
+-        if index < g.rows / 2 {
+-            reserve += plan.small;
+-        }
+-        self.ext.reserve_exact(plan.wide + reserve);
++        self.ext
++            .reserve_exact(shared_capacity(g, index, plan.wide, plan.small, packed));

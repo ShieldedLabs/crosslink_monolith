@@ -1,0 +1,1388 @@
+--- a/Admission.lean
++++ b/Admission.lean
+@@ -75,7 +75,7 @@
+     RustRoster.prefix_len (asSlice s hs) (asSlice p hp) ⦃ r => ∀ used : Nat,
+       let valid := ∃ (st : Statement) (rows : Roster st) (rest : Bytes),
+         s = st.encode ∧ p = rosterBytes rows ++ rest ∧
+-        Admissible st rows ∧ used = 52 * st.seats.val + 80 * st.signers.card ∧
++        Admissible st rows ∧ used = 56 * st.seats.val + 80 * st.signers.card ∧
+         80 * st.signers.card ≤ rest.length ∧ p.length ≤ 1048576
+       (r.val = used ∧ 0 < used ↔ valid) ∧
+         (RosterReference.check s p = some used ↔ valid) ⦄ := by
+@@ -89,11 +89,11 @@
+     Hint and suffix contents are unconstrained. Proof verification is separate. -/
+ theorem on_witness {s : Statement} {w : Witness s} (valid : ValidFatPointer s w)
+     (tail : Bytes) (slots : 80 * s.signers.card ≤ tail.length)
+-    (cap : 52 * s.seats.val + tail.length ≤ 1048576)
++    (cap : 56 * s.seats.val + tail.length ≤ 1048576)
+     (hs : s.encode.length ≤ Usize.max)
+     (hp : (rosterBytes w.roster ++ tail).length ≤ Usize.max) :
+     RustRoster.prefix_len (asSlice s.encode hs) (asSlice (rosterBytes w.roster ++ tail) hp)
+-      ⦃ r => r.val = 52 * s.seats.val + 80 * s.signers.card ∧
++      ⦃ r => r.val = 56 * s.seats.val + 80 * s.signers.card ∧
+         RosterReference.check s.encode (rosterBytes w.roster ++ tail) = some r.val ⦄ := by
+   have h := (admits_iff s w.roster tail _).mpr ⟨valid.admission, rfl, slots, cap⟩
+   apply spec_mono (rust_bytes _ _ hs hp)
+@@ -132,7 +132,7 @@
+       omega
+     simp [RustPilot.partition, RosterReference.admit, no, zero]
+   · have pos := Nat.pos_of_ne_zero zero
+-    have bound : 52 * Pilot.u16 s 76 ≤ k := by
++    have bound : 56 * Pilot.u16 s 76 ≤ k := by
+       obtain ⟨_, _, _, _, _, _, _, _, _, _, size, _⟩ := (ok k).mpr ⟨rfl, pos⟩
+       omega
+     have hit := (lengths k).mpr ⟨rfl, pos⟩
+--- a/CompactAgreement.lean
++++ b/CompactAgreement.lean
+@@ -14,7 +14,7 @@
+ open Aeneas Aeneas.Std Aeneas.Std.WP RustPilot
+ open FlatSpec FlatContract FlatProtocol
+
+-variable {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List Event → Prop}
++variable {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
+
+ def observe (m : Result Bool) : Outcome :=
+   match m.match with
+@@ -45,7 +45,7 @@
+   have p : r.proof.length ≤ 1048576 := h.2.2.1
+   subst c
+   have bound : 1048576 ≤ Usize.max := by scalar_tac
+-  change 4 ≤ Usize.max ∧ 1 ≤ Usize.max ∧ 4 ≤ Usize.max ∧
++  change 5 ≤ Usize.max ∧ 1 ≤ Usize.max ∧ 4 ≤ Usize.max ∧
+     r.statement.length ≤ Usize.max ∧ r.proof.length ≤ Usize.max
+   omega
+
+--- a/CompactFrame.lean
++++ b/CompactFrame.lean
+@@ -4,7 +4,7 @@
+ public import RosterEncoding
+
+ /-!
+-An independent v4 reader for public requests. It compares two four-byte
++An independent v5 reader for public requests. It compares two four-byte
+ words, checks the little-endian length, and returns the exact suffix. No
+ Aeneas imports, witness or proof-generation routines enter the decision.
+ -/
+@@ -17,7 +17,7 @@
+   decide (s = 238 ∧ p ≤ 1048576 ∧ 12 ≤ p)
+
+ def configOK (c : Config) : Bool :=
+-  decide (c.version = 4 ∧ c.profile = 1 ∧ c.parameters = [1, 1, 0, 0])
++  decide (c.version = 5 ∧ c.profile = 1 ∧ c.parameters = [1, 1, 0, 0])
+
+ theorem config_iff (c : Config) : configOK c = true ↔ c = cfg := by
+   cases c
+@@ -25,13 +25,13 @@
+   exact (Config.mk.injEq ..).symm.to_iff
+
+ def unframe (p : Bytes) : Option Bytes :=
+-  if 12 ≤ p.length ∧ p.take 4 = [67,70,80,4] ∧ (p.drop 4).take 4 = [1,1,0,0] ∧
++  if 12 ≤ p.length ∧ p.take 4 = [67,70,80,5] ∧ (p.drop 4).take 4 = [1,1,0,0] ∧
+       RosterSpec.read p 8 4 = p.length - 12
+   then some (p.drop 12)
+   else none
+
+ theorem frame_encoding (b : Body) :
+-    encode b = [67,70,80,4] ++ ([1,1,0,0] ++ (littleEndian 4 b.1.val ++ b.2.val)) :=
++    encode b = [67,70,80,5] ++ ([1,1,0,0] ++ (littleEndian 4 b.1.val ++ b.2.val)) :=
+   rfl
+
+ private theorem decompose (p : Bytes) :
+@@ -77,7 +77,7 @@
+       have bytes : littleEndian 4 n.val = (p.drop 8).take 4 :=
+         congrArg Subtype.val ((unsigned 4).apply_symm_apply field)
+       rw [frame_encoding]
+-      change p = [67,70,80,4] ++ ([1,1,0,0] ++ (littleEndian 4 n.val ++ p.drop 12))
++      change p = [67,70,80,5] ++ ([1,1,0,0] ++ (littleEndian 4 n.val ++ p.drop 12))
+       rw [bytes, ← a, ← b]
+       exact decompose p
+     · simp
+--- a/CompactDriver.lean
++++ b/CompactDriver.lean
+@@ -14,7 +14,7 @@
+ open FlatSpec FlatContract FlatProtocol
+
+ set_option maxHeartbeats 1500000
+-variable {K T : Type} {k : RustRoster.Kernel K T} {rel : T → List Event → Prop}
++variable {K T : Type} {k : RustRoster.Kernel K T} {rel : TapeRelation T}
+
+ def admitted (backend : RustRoster.Kernel K T) (st data : Slice U8) : Result Bool := do
+   let parts ← RustRoster.admit st data
+@@ -67,7 +67,7 @@
+     exact admitted_spec laws st d (by rw [part, body.2.property, Nat.add_comm]; exact size)
+
+ /-- The complete extracted driver on arbitrary inputs. For any backend
+-    obeying the three declared laws, this is a total-correctness theorem. -/
++    obeying the two declared laws, this is a total-correctness theorem. -/
+ theorem driver (laws : Laws k rel) (v f : Usize) (params st proof : Slice U8) :
+     RustRoster.verify k v f params st proof ⦃ b =>
+       b = verify (config v f params) ⟨bytes st, bytes proof⟩ ⦄ := by
+--- a/CompactKernels.lean
++++ b/CompactKernels.lean
+@@ -1,10 +1,9 @@
+ module
+
+-public import CompactReference
+-public import CompactRoot
++public import StandardTree
+
+ /-!
+-Specify the three remaining primitives separately, including complete
++Specify the two remaining primitives separately, including complete
+ failure behavior and event order. An executable Lean instance discharges
+ all obligations. Any other implementation, including a native Rust one,
+ has to establish them for itself.
+@@ -15,53 +14,40 @@
+ open Aeneas Aeneas.Std Aeneas.Std.Result Aeneas.Std.WP RustPilot
+ open FlatSpec FlatProtocol FlatContract
+
+-/-- Every reachable call has these properties by the extracted admission proof.
+-    There is no hypothesis that a hint, transcript or algebra check succeeds. -/
+-structure Input where
+-  st : Slice U8
+-  rows : Slice U8
+-  hints : Slice U8
+-  tail : Slice U8
+-  s : Statement
+-  r : Roster s
+-  statement : bytes st = s.encode
+-  roster : bytes rows = rosterBytes r
+-  admissible : Admissible s r
+-  count : (bytes hints).length = 80 * s.signers.card
+-  size : (bytes rows ++ bytes hints ++ bytes tail).length + 12 ≤ cap
++variable {K T : Type}
+
+-def Input.events (i : Input) :=
+-  readEvents i.s.encode (rosterBytes i.r) (bytes i.hints) (bytes i.tail)
+-
+-variable {K T : Type}
++/-- A backend can retain the submitted proof suffix when it replays the
++    equations. The native instance can relate that copy to its exact source.
++    Lean uses the events directly and ignores the extra index. -/
++abbrev TapeRelation (T : Type) := Bytes → T → List Event → Prop
+
+ def Reads (rel : T → List Event → Prop) (out : Option T) (expected : Option (List Event)) : Prop :=
+   match out with
+   | none => expected = none
+   | some t => ∃ events, expected = some events ∧ rel t events
+
++/-- Prefix hashing ends at the seed. The remaining callback reads
++    transcript events from this value, signer count and proof suffix. -/
++def readFrom (count : Nat) (seed tail : Bytes) : Option (List Event) :=
++  replay count (Hash.hash "FS/init" (Hash.domain marker ++ seed)) tail
++
++theorem input_cap (i : Input) : (Standard.contents (i.st,i.rows,i.hints)).length ≤ 1048576 := by
++  have signers : i.s.signers.card ≤ i.s.seats.val := by simpa using Finset.card_le_univ i.s.signers
++  have bound := i.admissible.size.2
++  rw [Standard.contents, List.length_append, List.length_append, i.count,
++    i.statement, i.s.encode_length, i.roster, roster_length]
++  omega
++
+ /-- A backend may use a different event representation. Failure or divergence
+     in any of these calls can never stand for a negative Boolean. -/
+-structure Laws (k : RustRoster.Kernel K T) (rel : T → List Event → Prop) : Prop where
+-  digest (i : Input) :
+-    k.root i.rows ⦃ d => rootBytes d = (rosterDigest i.r).val ⦄
+-  reader (i : Input) (root : rosterDigest i.r = i.s.rosterRoot) :
+-    k.read i.st i.rows i.hints i.tail ⦃ out => Reads rel out i.events ⦄
++structure Laws (k : RustRoster.Kernel K T) (rel : TapeRelation T) : Prop where
++  reader (i : Input) (root : rosterDigest i.r = i.s.rosterRoot)
++      (n : Usize) (seed : Root) (hn : n.val = i.s.signers.card)
++      (hs : rootBytes seed = Hash.hash "flat/input" (Standard.contents (i.st,i.rows,i.hints))) :
++    k.read n seed i.tail ⦃ out => Reads (rel (bytes i.tail)) out i.events ⦄
+   algebra (i : Input) (root : rosterDigest i.r = i.s.rosterRoot)
+-      (t : T) (es : List Event) (rd : i.events = some es) (repr : rel t es) :
++      (t : T) (es : List Event) (rd : i.events = some es) (repr : rel (bytes i.tail) t es) :
+     k.equations i.st i.rows i.hints t ⦃ b => b = equations i.s i.r (bytes i.hints) es ⦄
+-
+-def hashRows (n : Nat) (rows : Bytes) : Digest :=
+-  match ((Disclosed.Codec.field memberWire).vector n).read rows with
+-  | some (r, []) => rosterDigest r
+-  | _ => padding
+-
+-theorem hashRows_correct (s : Statement) (r : Roster s) :
+-    hashRows ((rosterBytes r).length / 52) (rosterBytes r) = rosterDigest r := by
+-  rw [roster_length s r, Nat.mul_div_cancel_left _ (by decide)]
+-  have read := ((FlatRelay.Payload.members s).law (rosterBytes r) r []).mpr (by simp)
+-  unfold FlatRelay.Payload.members at read
+-  simp only [hashRows, read]
+
+ def runEquations (st rows hints : Bytes) (events : List Event) : Bool := Id.run do
+   let some s := decodeStatement st | return false
+@@ -73,39 +59,45 @@
+   simp [runEquations, (decode_iff s.encode s).mpr rfl, decodeRows_encoded]
+
+ /-- A real, executable interpretation for every call in the extracted
+-    Rust driver. This instance uses Lean for all three cryptographic stages. -/
++    Rust driver. This instance uses Lean for the transcript and the equations. -/
+ def leanKernel : RustRoster.Kernel Unit (List Event) where
+-  root rows := ok (asRoot (hashRows ((bytes rows).length / 52) (bytes rows)))
+-  read st rows hs tail := ok (readEvents (bytes st) (bytes rows) (bytes hs) (bytes tail))
++  read n seed tail := ok (readFrom n.val (rootBytes seed) (bytes tail))
+   equations st rows hs es := ok (runEquations (bytes st) (bytes rows) (bytes hs) es)
+
+-theorem lean_laws : Laws leanKernel Eq where
+-  digest i := by simp only [leanKernel, spec_ok, root_bytes, i.roster, hashRows_correct]
+-  reader i _ := by
+-    simp only [leanKernel, spec_ok, i.roster, i.statement]
+-    change Reads Eq i.events i.events
++theorem lean_laws : Laws leanKernel (fun _ => Eq) where
++  reader i _ n seed hn hs := by
++    have count : (bytes i.hints).length / 80 = i.s.signers.card := by rw [i.count]; omega
++    have h : readFrom n.val (rootBytes seed) (bytes i.tail) = i.events := by
++      rw [hs, Standard.contents, i.statement, i.roster, Input.events, readEvents, count, hn]
++      rfl
++    simp only [leanKernel, spec_ok, h]
+     cases i.events <;> simp [Reads]
+   algebra i _ t es _ repr := by
+     simp only [leanKernel, spec_ok, i.statement, i.roster, repr, runEquations_correct]
+
+ def complete (k : RustRoster.Kernel K T) (st rows hs tail : Slice U8) : Result Bool := do
+-  let root ← k.root rows
++  let root ← RustRoster.standard_root rows
+   let yes ← RustRoster.matches_root st root
+   if yes then
+-    let events ← k.read st rows hs tail
+-    match events with
++    let value ← RustRoster.statement_hash st rows hs
++    match value with
+     | none => ok false
+-    | some t => k.equations st rows hs t
++    | some seed =>
++      let count ← hs.len / 80#usize
++      let events ← k.read count seed tail
++      match events with
++      | none => ok false
++      | some t => k.equations st rows hs t
+   else ok false
+
+-theorem complete_spec {k : RustRoster.Kernel K T} {rel : T → List Event → Prop}
++theorem complete_spec {k : RustRoster.Kernel K T} {rel : TapeRelation T}
+     (laws : Laws k rel) (i : Input) :
+     complete k i.st i.rows i.hints i.tail ⦃ b =>
+       b = finish (bytes i.st) (bytes i.rows) (bytes i.hints) (bytes i.tail) ⦄ := by
+   have len : i.st.val.length = 238 := by rw [← bytes_length, i.statement, i.s.encode_length]
+   rw [i.statement, i.roster, finish_encoded]
+   unfold complete
+-  apply spec_bind (laws.digest i)
++  apply spec_bind (Standard.digest i)
+   intro root digest
+   apply spec_bind (compare_root _ _ len)
+   intro good hg
+@@ -116,9 +108,16 @@
+   · rename_i yes
+     have matchRoot := iff.mp yes
+     rw [ite_eq_left matchRoot]
+-    apply spec_bind (laws.reader i matchRoot)
++    apply spec_bind (Standard.statement_hash i.st i.rows i.hints (input_cap i))
++    rintro _ ⟨seed,rfl,hs⟩
++    step as ⟨n,hn⟩
++    have count : n.val = i.s.signers.card := by
++      have len := i.count
++      rw [bytes_length] at len
++      scalar_tac
++    apply spec_bind (laws.reader i matchRoot n seed count hs)
+     intro out read
+-    change Reads rel out (readEvents i.s.encode (rosterBytes i.r) _ _) at read
++    change Reads (rel (bytes i.tail)) out (readEvents i.s.encode (rosterBytes i.r) _ _) at read
+     cases out with
+     | none =>
+       simp only [Reads] at read
+--- a/CompactLengths.lean
++++ b/CompactLengths.lean
+@@ -104,7 +104,7 @@
+ /-- Logical verification goals in this instruction model. A separate
+     simulation of compiled code is needed for real resource guarantees. -/
+ theorem goals {K T : Type} {k : RustRoster.Kernel K T}
+-    {rel : T → List Event → Prop} (laws : Laws k rel)
++    {rel : TapeRelation T} (laws : Laws k rel)
+     (later : Config → Request → Resources) :
+     VerifierGoals candidate reference (run k) (cost later) 16 5 :=
+   ⟨reference_refines, portable_refines laws _, reject later⟩
+--- a/CompactPortable.lean
++++ b/CompactPortable.lean
+@@ -2,7 +2,7 @@
+
+ public import CompactFrame
+ public import Admission
+-public import RustCompact
++public import RustRoster
+
+ /-!
+ Total correctness of the compact header, including integer conversions and
+@@ -57,7 +57,7 @@
+   unfold RustRoster.supported
+   dsimp only
+   split
+-  · have hv : v.val = 4 := by scalar_tac
++  · have hv : v.val = 5 := by scalar_tac
+     split
+     · have hf : f.val = 1 := by scalar_tac
+       split
+@@ -79,7 +79,7 @@
+         simp [spec_ok, configOK, config, ne]
+     · have hf : f.val ≠ 1 := by scalar_tac
+       simp [spec_ok, configOK, config, hf]
+-  · have hv : v.val ≠ 4 := by scalar_tac
++  · have hv : v.val ≠ 5 := by scalar_tac
+     simp [spec_ok, configOK, config, hv]
+
+ /-- The Rust reader returns a subslice on precisely the canonical frames,
+@@ -95,14 +95,14 @@
+   have large : 12 ≤ (bytes p).length := by simpa using big
+   apply spec_bind (word _ _ (by scalar_tac))
+   intro w0 hw0
+-  have a : w0.val = 72369731 ↔ (bytes p).take 4 = [67,70,80,4] := by
++  have a : w0.val = 89146947 ↔ (bytes p).take 4 = [67,70,80,5] := by
+     rw [hw0]
+-    exact word_eq (bytes p) 0 ⟨[67,70,80,4], rfl⟩ (by omega)
++    exact word_eq (bytes p) 0 ⟨[67,70,80,5], rfl⟩ (by omega)
+   split
+-  · have bad : w0.val ≠ 72369731 := by scalar_tac
++  · have bad : w0.val ≠ 89146947 := by scalar_tac
+     simp [spec_ok, unframe, ← a, bad]
+   rename_i same0
+-  have good : w0.val = 72369731 := by simpa using same0
++  have good : w0.val = 89146947 := by simpa using same0
+   apply spec_bind (word _ _ (by scalar_tac))
+   intro w1 hw1
+   have b : w1.val = 257 ↔ ((bytes p).drop 4).take 4 = [1,1,0,0] := by
+--- a/DisclosedVote.lean
++++ b/DisclosedVote.lean
+@@ -18,7 +18,7 @@
+
+ abbrev Row := Member × Option Signature
+
+-/-- The member encoding already includes exactly 48 key bytes and 4 stake
++/-- The member encoding already includes exactly 48 key bytes and 8 stake
+     bytes. The row records the key length and tags a missing or present
+     signature. A present signature has an additional 8-byte length. -/
+ def row : Codec Row :=
+@@ -34,7 +34,7 @@
+   cases σ <;> rfl
+
+ theorem row_length (m : Member) (σ : Option Signature) :
+-    (row.encode (m, σ)).length = 61 + if σ.isSome then 6664 else 0 := by
++    (row.encode (m, σ)).length = 65 + if σ.isSome then 6664 else 0 := by
+   rw [row_bytes]
+   have hm := (memberWire m).property
+   cases σ with
+@@ -65,10 +65,10 @@
+   rfl
+
+ theorem batch_length (w : Witness s) (ok : ValidFatPointer s w) :
+-    ((batch s).encode w).length = 214 + 61 * s.seats.val + 6664 * s.signers.card := by
++    ((batch s).encode w).length = 214 + 65 * s.seats.val + 6664 * s.signers.card := by
+   have len : (header s).length = 214 := by simp [header]
+   have size : ∀ i : Fin s.seats.val,
+-      (row.encode (rows s w i)).length = 61 + if i ∈ s.signers then 6664 else 0 := by
++      (row.encode (rows s w i)).length = 65 + if i ∈ s.signers then 6664 else 0 := by
+     intro i
+     change (row.encode (w.roster i, w.signatureAt i)).length = _
+     simp only [row_length, ok.selected_iff i]
+@@ -78,7 +78,7 @@
+   simp [Nat.mul_comm, Nat.add_assoc]
+
+ theorem batch_max (w : Witness s) (ok : ValidFatPointer s w) :
+-    ((batch s).encode w).length ≤ 6886614 := by
++    ((batch s).encode w).length ≤ 6890710 := by
+   have n := ok.admission.size.2
+   have k : s.signers.card ≤ s.seats.val := by
+     simpa using Finset.card_le_univ s.signers
+@@ -183,13 +183,13 @@
+     exact ⟨t, w, h⟩
+
+ theorem size_of_acceptance {st data : Bytes} (h : check st data = true) :
+-    st.length = 238 ∧ data.length ≤ 6886614 := by
++    st.length = 238 ∧ data.length ≤ 6890710 := by
+   obtain ⟨t, w, rfl, rfl, ok⟩ := (check_iff ..).mp h
+   exact ⟨t.encode_length, batch_max t w ok⟩
+
+ /-- The upper bound on the disclosed bytes is reached by an honest vote. -/
+ theorem full_nonempty :
+-    ∃ st data : Bytes, st.length = 238 ∧ data.length = 6886614 ∧ check st data = true := by
++    ∃ st data : Bytes, st.length = 238 ∧ data.length = 6890710 ∧ check st data = true := by
+   obtain ⟨t, w, size, all, ok⟩ := valid_nonempty
+   have valid := (checkWitness_iff ..).mp ok
+   refine ⟨t.encode, (batch t).encode w, t.encode_length, ?_,
+@@ -199,7 +199,7 @@
+ /-- File I/O stays in the adapter. Once the two arrays exist, check their
+     lengths before allocating the corresponding lists. -/
+ def checkArrays (st data : ByteArray) : Bool :=
+-  if st.size = 238 ∧ data.size ≤ 6886614 then check st.data.toList data.data.toList else false
++  if st.size = 238 ∧ data.size ≤ 6890710 then check st.data.toList data.data.toList else false
+
+ theorem checkArrays_eq (st data : ByteArray) :
+     checkArrays st data = check st.data.toList data.data.toList := by
+--- a/FatPointer.lean
++++ b/FatPointer.lean
+@@ -30,12 +30,12 @@
+   simp only [siblings, decide_eq_true_eq] at h
+   omega
+
+-def maxStake : ℕ := 2 ^ 32 - 1
++def maxStake : ℕ := 2 ^ 64 - 1
+
+ /-- Bounds sufficient both for the machine arithmetic and for field comparisons. -/
+ theorem products_fit {signed total : ℕ}
+     (hs : signed ≤ total) (ht : total ≤ 1024 * maxStake) :
+-    2 * total < 2 ^ 44 ∧ 3 * signed < 2 ^ 44 ∧ 2 ^ 44 < (2 ^ 64 : ℕ) := by
++    2 * total < 2 ^ 76 ∧ 3 * signed < 2 ^ 76 ∧ 2 ^ 76 < (2 ^ 128 : ℕ) := by
+   unfold maxStake at ht
+   omega
+
+@@ -112,13 +112,13 @@
+ /-- Every merge preserves the bounds required by its parent. -/
+ theorem merge_bounds {s₁ t₁ s₂ t₂ w : ℕ} (hw : w ≤ 512)
+     (a : s₁ ≤ t₁ ∧ t₁ ≤ w * maxStake) (b : s₂ ≤ t₂ ∧ t₂ ≤ w * maxStake) :
+-    s₁ + s₂ ≤ t₁ + t₂ ∧ t₁ + t₂ ≤ 2 * w * maxStake ∧ t₁ + t₂ < 2 ^ 42 := by
++    s₁ + s₂ ≤ t₁ + t₂ ∧ t₁ + t₂ ≤ 2 * w * maxStake ∧ t₁ + t₂ < 2 ^ 74 := by
+   unfold maxStake at *
+   omega
+
+ /-- Checked independently of the shape predicate. For a valid pair of siblings
+     the caller supplies a common width and two bounded child totals. -/
+-def mergeCircuit (hp : 2 ^ 45 < p) (w : ℕ) (hw : w ≤ 512) :
++def mergeCircuit (hp : 2 ^ 77 < p) (w : ℕ) (hw : w ≤ 512) :
+     FormalAssertion (F p) Merge where
+   main m := do
+     m.signed === m.s₁ + m.s₂
+@@ -142,11 +142,11 @@
+     · apply ZMod.val_injective p
+       rw [ZMod.val_add_of_lt (by omega), h_spec.2.1]
+
+-/-- No modular reduction occurs in either argument of the 44-bit comparator. -/
+-private theorem scaled (hp : 2 ^ 45 < p) (s t : F p)
++/-- No modular reduction occurs in either argument of the 76-bit comparator. -/
++private theorem scaled (hp : 2 ^ 77 < p) (s t : F p)
+     (h : s.val ≤ t.val ∧ t.val ≤ 1024 * maxStake) :
+     (t + t).val = 2 * t.val ∧ (s + s + s).val = 3 * s.val ∧
+-    (t + t).val < 2 ^ 44 ∧ (s + s + s).val ≤ 2 ^ 44 := by
++    (t + t).val < 2 ^ 76 ∧ (s + s + s).val ≤ 2 ^ 76 := by
+   obtain ⟨ht, hs, _⟩ := products_fit h.1 h.2
+   have ht' : t.val + t.val < p := by omega
+   have hs' : s.val + s.val < p := by omega
+@@ -158,8 +158,8 @@
+
+ variable [Fact (p > 2)]
+
+-def quorumCircuit (hp : 2 ^ 45 < p) : FormalCircuit (F p) fieldPair field where
+-  main := fun (s, t) => Circomlib.LessThan.circuit 44 hp (t + t, s + s + s)
++def quorumCircuit (hp : 2 ^ 77 < p) : FormalCircuit (F p) fieldPair field where
++  main := fun (s, t) => Circomlib.LessThan.circuit 76 hp (t + t, s + s + s)
+   Assumptions := fun (s, t) => s.val ≤ t.val ∧ t.val ≤ 1024 * maxStake
+   Spec := fun (s, t) out => out = if quorum s.val t.val then 1 else 0
+   soundness := by
+--- a/FlatApplication.lean
++++ b/FlatApplication.lean
+@@ -34,8 +34,8 @@
+ def Vote.message (v : Vote) (key : Octets 48) : Digest :=
+   ⟨ApplicationHash.keyed v.identity.val key.val, ApplicationHash.keyed_length ..⟩
+
+-/-- The commitment widens the 32-bit stake to eight little-endian bytes.
+-    The public proof prefix uses only four bytes for the same stake. -/
++/-- The leaf and the disclosed proof row both use the same 48-byte key
++    and eight little-endian stake bytes. -/
+ def Member.leafInput (m : Member) : Bytes :=
+   m.key.val ++ littleEndian 8 m.stake.val
+
+--- a/FlatExistence.lean
++++ b/FlatExistence.lean
+@@ -20,7 +20,7 @@
+ structure Materials (n : Unsigned 2) where
+   seed : Fin n.val → Seed
+   random : Fin n.val → Digest
+-  weight : Fin n.val → Unsigned 4
++  weight : Fin n.val → Unsigned 8
+
+ namespace Materials
+ variable {n : Unsigned 2} (m : Materials n) (v : Vote) (mask : Octets 128)
+@@ -145,16 +145,16 @@
+
+ /-- Three voters. The first two sign, with weights t and one. The third
+     withholds a unit of stake. The root is recomputed after every change. -/
+-def exampleRoster (t : Unsigned 4) : Materials 3 :=
++def exampleRoster (t : Unsigned 8) : Materials 3 :=
+   { sample 3 with weight := fun i => if i.val = 0 then t else 1 }
+
+-def request (v : Vote) (t : Unsigned 4) : Statement :=
++def request (v : Vote) (t : Unsigned 8) : Statement :=
+   (exampleRoster t).statement v (firstBits 2)
+
+-def submitted (v : Vote) (t : Unsigned 4) : Witness (request v t) :=
++def submitted (v : Vote) (t : Unsigned 8) : Witness (request v t) :=
+   (exampleRoster t).witness v (firstBits 2)
+
+-theorem stakes (v : Vote) (t : Unsigned 4) :
++theorem stakes (v : Vote) (t : Unsigned 8) :
+     signedStake (submitted v t).roster = t.val + 1 ∧
+       totalStake (submitted v t).roster = t.val + 2 := by
+   have bits (i : Fin 3) : (request v t).selected i.val = true ↔ i.val < 2 :=
+@@ -163,15 +163,15 @@
+   · unfold signedStake Statement.signers
+     rw [Finset.sum_filter]
+     change (∑ i : Fin 3, if (request v t).selected i.val then
+-      (if i.val = 0 then t else (1 : Unsigned 4)).val else 0) = _
++      (if i.val = 0 then t else (1 : Unsigned 8)).val else 0) = _
+     rw [Fin.sum_univ_three]
+     simp only [bits]
+     rfl
+-  · change (∑ i : Fin 3, (if i.val = 0 then t else (1 : Unsigned 4)).val) = _
++  · change (∑ i : Fin 3, (if i.val = 0 then t else (1 : Unsigned 8)).val) = _
+     rw [Fin.sum_univ_three]
+     rfl
+
+-theorem valid_iff (v : Vote) (ok : v.wellFormed) (t : Unsigned 4) :
++theorem valid_iff (v : Vote) (ok : v.wellFormed) (t : Unsigned 8) :
+     ValidFatPointer (request v t) (submitted v t) ↔ 1 < t.val := by
+   obtain ⟨signed, total⟩ := stakes v t
+   constructor
+@@ -187,7 +187,7 @@
+       change i < 3
+       omega
+     · intro i
+-      change 0 < (if i.val = 0 then t else (1 : Unsigned 4)).val
++      change 0 < (if i.val = 0 then t else (1 : Unsigned 8)).val
+       split
+       · omega
+       · decide
+--- a/FlatMasks.lean
++++ b/FlatMasks.lean
+@@ -16,7 +16,7 @@
+ open FlatContract SignatureSpec.Signing
+
+ namespace MaskExample
+-variable (s : Statement) (weight : Unsigned 4)
++variable (s : Statement) (weight : Unsigned 8)
+
+ /-- The mathematical example keys come from `sample`. Give each selected
+     position the indicated weight, and every other position one unit. -/
+@@ -79,7 +79,7 @@
+   · exact fun h => ⟨⟨h.vote, h.size.1, h.size.2, h.highBits⟩, gate.mp h.quorum⟩
+   · rintro ⟨⟨vote, lo, hi, clean⟩, enough⟩
+     refine ⟨vote, ⟨lo, hi⟩, clean, ?_, distinct s weight, gate.mpr enough⟩
+-    change ∀ i : Fin s.seats.val, 0 < (if i ∈ s.signers then weight else (1 : Unsigned 4)).val
++    change ∀ i : Fin s.seats.val, 0 < (if i ∈ s.signers then weight else (1 : Unsigned 8)).val
+     intro i
+     split
+     · exact positive
+@@ -93,7 +93,7 @@
+     ¬ ValidFatPointer (statement s 2046) (witness s 2046) ∧
+       ValidFatPointer (statement s 2047) (witness s 2047) := by
+   rw [valid_iff _ _ (by decide), valid_iff _ _ (by decide), one, size]
+-  exact ⟨fun h => (by decide : ¬ 2 * (1024 - 1) < 1 * (2046 : Unsigned 4).val) h.2,
++  exact ⟨fun h => (by decide : ¬ 2 * (1024 - 1) < 1 * (2046 : Unsigned 8).val) h.2,
+     ok, by decide⟩
+
+ /-- All representable nonempty selections can meet quorum on *some*
+@@ -116,7 +116,7 @@
+     refine ⟨ok, ?_⟩
+     have := Finset.card_pos.mpr selected
+     have := ok.2.2.1
+-    have val : (2047 : Unsigned 4).val = 2047 := by decide
++    have val : (2047 : Unsigned 8).val = 2047 := by decide
+     rw [val]
+     omega
+
+--- a/FlatPayload.lean
++++ b/FlatPayload.lean
+@@ -45,7 +45,7 @@
+       Finset.sum_add_distrib, ← Finset.sum_filter]
+   simp [Nat.mul_comm]
+
+-def rosterPrefix (s : Statement) (b : Body) := b.2.val.take (52 * s.seats.val)
++def rosterPrefix (s : Statement) (b : Body) := b.2.val.take (56 * s.seats.val)
+
+ private theorem prefix_eq {s : Statement} {b : Body} {r : Roster s} {hs tail : Bytes}
+     (layout : b.2.val = rosterBytes r ++ hs ++ tail) :
+--- a/FlatProtocol.lean
++++ b/FlatProtocol.lean
+@@ -31,7 +31,7 @@
+ def Profile.config (p : Profile) : Config :=
+   ⟨p.version.toNat, p.profile.toNat, [p.suite, p.profile, 0, 0]⟩
+
+-def enabledProfile : Profile := ⟨4, 1, 1⟩
++def enabledProfile : Profile := ⟨5, 1, 1⟩
+ def marker : Bytes := enabledProfile.tag
+ def cfg : Config := enabledProfile.config
+
+@@ -150,7 +150,7 @@
+   ((levels g).map fun v => v.count * (8*v.words + 32*v.depth)).sum
+
+ def estimate (n k : Nat) : Nat :=
+-  12 + 52*n + 80*k + frontBytes (shape k) + maxPathBytes (shape k)
++  12 + 56*n + 80*k + frontBytes (shape k) + maxPathBytes (shape k)
+
+ /- Keyed BLAKE3 with both output halves and a tree for the public seed.
+    The M2 application hash only needed single chunks and low halves. -/
+@@ -1199,7 +1199,7 @@
+     (ok : Delivered ctx c r) :
+     ∃ s : Statement, r.statement = s.encode ∧ ctx.Matches s ∧ Eligible s ∧
+       ∃! rows : Roster s,
+-        (r.proof.drop 12).take (52*s.seats.val) = rosterBytes rows ∧
++        (r.proof.drop 12).take (56*s.seats.val) = rosterBytes rows ∧
+         rosterDigest rows = ctx.rosterRoot ∧ Admissible s rows := by
+   obtain ⟨⟨s,pinned⟩,accepted⟩ := ok
+   obtain ⟨bytes,header,signers,pins⟩ := (ctx.read_iff s _).mp pinned
+@@ -1212,7 +1212,7 @@
+       rw [List.length_append, (unsigned 4 b.fst).property]
+       rfl
+     rw [← size, List.drop_left]
+-  have actual : (r.proof.drop 12).take (52*s.seats.val) = rosterBytes rows := by
++  have actual : (r.proof.drop 12).take (56*s.seats.val) = rosterBytes rows := by
+     rw [payload, parts, List.append_assoc, ← roster_length s rows, List.take_left]
+   refine ⟨s,bytes,pins,⟨header,signers⟩,rows,⟨actual,digest.trans pins.2.2.1,adm⟩,?_⟩
+   intro other h
+--- a/FlatPublicView.lean
++++ b/FlatPublicView.lean
+@@ -3,7 +3,7 @@
+ public import FlatPayload
+
+ /-!
+-# M3-08. A view of the public v4 verifier
++# M3-08. A view of the public v5 verifier
+
+ An observer sees only the two public byte strings. We use the M3 decoder,
+ schedule and algebra predicates directly to identify their public events.
+@@ -29,7 +29,7 @@
+   let events ← transcript s.signers.card (s.encode ++ (rosterBytes r ++ h.val)) tail
+   return ⟨r, h, events⟩
+
+-/-- A v4 projection with length checks. Even a successful projection can still fail the
++/-- A v5 projection with length checks. Even a successful projection can still fail the
+     eligibility, roster, digest or algebra checks. No external event list,
+     private messages or inferred witness enter this computation. -/
+ def inspect (r : Request) : Option Observation := do
+@@ -98,7 +98,7 @@
+     x = y :=
+   Option.some.inj (((inspect_iff ..).mpr hx).symm.trans ((inspect_iff ..).mpr hy))
+
+-/-- Exactly the remaining checks from the existing v4 specification. -/
++/-- Exactly the remaining checks from the existing v5 specification. -/
+ def Pass (o : Observation) : Prop :=
+   Eligible o.1 ∧ Admissible o.1 o.2.rows ∧ rosterDigest o.2.rows = o.1.rosterRoot ∧
+     (Algebra.equations Algebra.tables (shape o.1.signers.card) o.1 o.2.rows o.2.hints.val).run
+--- a/FlatRelay.lean
++++ b/FlatRelay.lean
+@@ -50,8 +50,8 @@
+     witness happens to open it too. This does not assume unique signatures. -/
+ theorem reply_size {s : Statement} {reply : Reply} (ok : ValidReply s.encode reply) :
+     ∃ bytes, reply = some bytes ∧
+-      bytes.length = 214 + 61 * s.seats.val + 6664 * s.signers.card ∧
+-      bytes.length ≤ 6886614 := by
++      bytes.length = 214 + 65 * s.seats.val + 6664 * s.signers.card ∧
++      bytes.length ≤ 6890710 := by
+   obtain ⟨bytes, rfl, h⟩ := ok
+   obtain ⟨t, w, same, rfl, valid⟩ := (Disclosed.check_iff ..).mp h
+   obtain rfl := Statement.encode_injective same
+@@ -61,7 +61,7 @@
+     keys, stakes and lengths. It is neither a proof size nor a RAM bound. -/
+ theorem full_reply {s : Statement} {reply : Reply} (n : s.seats.val = 1024)
+     (k : s.signers.card = 1024) (ok : ValidReply s.encode reply) :
+-    ∃ bytes, reply = some bytes ∧ bytes.length = 6886614 := by
++    ∃ bytes, reply = some bytes ∧ bytes.length = 6890710 := by
+   obtain ⟨b, eq, len, _⟩ := reply_size ok
+   exact ⟨b, eq, by rw [len, k, n]⟩
+
+@@ -170,9 +170,9 @@
+     (h : KnowledgeSoundness E B rule ε δ) : AllTrue S c :=
+   (soundness_iff fmt covered h.2.1).mp h.sound
+
+-/-- At the concrete v4 profile, a successful extraction must be able to
++/-- At the concrete v5 profile, a successful extraction must be able to
+     account for a batch that passes the independent raw-witness checker. -/
+-theorem v4_truth {cl : Claim m FlatProtocol.candidate FlatProtocol.cfg}
++theorem v5_truth {cl : Claim m FlatProtocol.candidate FlatProtocol.cfg}
+     (h : Secure cl) (covered : CoversPairs cl.experiment cl.budget) :
+     ∀ r, Accepts FlatProtocol.candidate FlatProtocol.cfg r →
+       ∃ bytes, Disclosed.check r.statement bytes = true := by
+--- a/FlatRoster.lean
++++ b/FlatRoster.lean
+@@ -15,7 +15,7 @@
+   height : ℕ
+   precommit : Bool
+   key : ℕ → ℕ
+-  stake : ℕ → Fin (2^32)
++  stake : ℕ → Fin (2^64)
+   bitmap : ℕ → Fin (2^32)
+
+ /-- The bit numbering used by Context::selected. -/
+@@ -116,13 +116,13 @@
+   rw [← hs, Finset.card_filter]
+   exact count_words r 32 le_rfl
+
+-/-- The two u64 counters, modeled with explicit modular addition. -/
++/-- The two u128 counters, modeled with explicit modular addition. -/
+ def scan (r : Input) (n : ℕ) : ℕ × ℕ :=
+   (List.range n).foldl (fun (s, t) i =>
+-    ((s + if selected r i then (r.stake i).val else 0) % 2^64,
+-     (t + (r.stake i).val) % 2^64)) (0,0)
+-
+-/-- Every prefix of a well-sized roster fits in u64, including zero-stake
++    ((s + if selected r i then (r.stake i).val else 0) % 2^128,
++     (t + (r.stake i).val) % 2^128)) (0,0)
++
++/-- Every prefix of a well-sized roster fits in u128, including zero-stake
+     entries before they are rejected. The selected stake is a subset sum. -/
+ theorem scan_exact (r : Input) (n : ℕ) (hn : n ≤ 1024) :
+     (scan r n).1 = (∑ i ∈ Finset.range n, if selected r i then (r.stake i).val else 0) ∧
+@@ -133,17 +133,17 @@
+   | succ k ih =>
+     obtain ⟨hs, ht, le, bound⟩ := ih (by omega)
+     have step : scan r (k+1) =
+-        (((scan r k).1 + if selected r k then (r.stake k).val else 0) % 2^64,
+-         ((scan r k).2 + (r.stake k).val) % 2^64) := by
++        (((scan r k).1 + if selected r k then (r.stake k).val else 0) % 2^128,
++         ((scan r k).2 + (r.stake k).val) % 2^128) := by
+       simp only [scan, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+-    have h : (r.stake k).val < 2^32 := (r.stake k).isLt
++    have h : (r.stake k).val < 2^64 := (r.stake k).isLt
+     unfold FatPointer.maxStake at *
+     rw [step, Finset.sum_range_succ, Finset.sum_range_succ, ← hs, ← ht]
+     simp only
+     have sub : (if selected r k then (r.stake k).val else 0) ≤ (r.stake k).val := by
+       split <;> omega
+-    rw [Nat.mod_eq_of_lt (show (scan r k).1 + (if selected r k then (r.stake k).val else 0) < 2^64 from by omega),
+-        Nat.mod_eq_of_lt (show (scan r k).2 + (r.stake k).val < 2^64 from by omega)]
++    rw [Nat.mod_eq_of_lt (show (scan r k).1 + (if selected r k then (r.stake k).val else 0) < 2^128 from by omega),
++        Nat.mod_eq_of_lt (show (scan r k).2 + (r.stake k).val < 2^128 from by omega)]
+     omega
+
+ theorem scan_full (r : Input) (cap : r.seats ≤ 1024) :
+@@ -154,7 +154,7 @@
+
+ theorem no_overflow (r : Input) (cap : r.seats ≤ 1024) :
+     signed r ≤ total r ∧ total r ≤ 1024 * FatPointer.maxStake ∧
+-    2 * total r < 2^64 ∧ 3 * signed r < 2^64 := by
++    2 * total r < 2^128 ∧ 3 * signed r < 2^128 := by
+   obtain ⟨_, _, le, bound⟩ := scan_exact r _ cap
+   obtain ⟨hs, ht⟩ := scan_full r cap
+   rw [hs, ht] at le
+@@ -230,10 +230,10 @@
+   rw [count_eq r ((cleanBitmap_iff r).mpr h.inRange) h.cap]
+   exact (Finset.card_image_of_injOn (fun i hi j hj => h.signerKeys i hi j hj)).symm
+
+-/-- The 52-byte roster entries and 80-byte per-signer hints fit in the
++/-- The 56-byte roster entries and 80-byte per-signer hints fit in the
+     expected public prefix even for a fully signed 1,024-seat roster. -/
+ theorem prefix_bound {r : Input} (clean : cleanBitmap r) (cap : r.seats ≤ 1024) :
+-    52*r.seats + 80*count r ≤ 135168 := by
++    56*r.seats + 80*count r ≤ 139264 := by
+   have card := Finset.card_le_card (Finset.filter_subset (selected r ·) (Finset.range r.seats))
+   rw [Finset.card_range] at card
+   rw [count_eq r clean cap, signers]
+@@ -249,7 +249,7 @@
+ open Clean in
+ /-- The scan satisfies the assumptions of the existing Clean comparator.
+     Its specification equals the acceptance threshold on the finite sets. -/
+-theorem clean_quorum {p : ℕ} [Fact p.Prime] [Fact (p > 2)] (hp : 2^45 < p)
++theorem clean_quorum {p : ℕ} [Fact p.Prime] [Fact (p > 2)] (hp : 2^77 < p)
+     (r : Input) (cap : r.seats ≤ 1024) :
+     let input : F p × F p := (↑(scan r r.seats).1, ↑(scan r r.seats).2)
+     (FatPointer.quorumCircuit hp).Assumptions input ∧
+--- a/FlatRosterComparison.lean
++++ b/FlatRosterComparison.lean
+@@ -162,7 +162,7 @@
+
+ /-- The byte-array driver tests all three sizes before constructing lists. -/
+ def checkArrays (ctx : Caller) (st data proof : ByteArray) : Option (Bytes × Bytes) :=
+-  if st.size = 238 ∧ data.size ≤ 6886614 ∧ proof.size ≤ 1048576 then
++  if st.size = 238 ∧ data.size ≤ 6890710 ∧ proof.size ≤ 1048576 then
+     check ctx st.data.toList data.data.toList proof.data.toList
+   else none
+
+--- a/FlatStatement.lean
++++ b/FlatStatement.lean
+@@ -75,7 +75,7 @@
+
+ structure Member where
+   key : Octets 48
+-  stake : Unsigned 4
++  stake : Unsigned 8
+
+ def voteWire : Vote ≃ Octets 76 :=
+   let layout := fields (octets 32) (fields (octets 32) (fields (unsigned 8) (unsigned 4)))
+@@ -91,8 +91,8 @@
+     left_inv s := by simp
+     right_inv b := by simp }
+
+-def memberWire : Member ≃ Octets 52 :=
+-  let layout := fields (octets 48) (unsigned 4)
++def memberWire : Member ≃ Octets 56 :=
++  let layout := fields (octets 48) (unsigned 8)
+   { toFun m := layout (m.key, m.stake)
+     invFun b := let (key, stake) := layout.symm b; ⟨key, stake⟩
+     left_inv m := by simp
+--- a/FlatWitness.lean
++++ b/FlatWitness.lean
+@@ -64,9 +64,9 @@
+     This theorem does not assert that the suffix verifies. -/
+ theorem ValidFatPointer.admits (h : ValidFatPointer s w)
+     (tail : Bytes) (room : 80 * s.signers.card ≤ tail.length)
+-    (cap : 52 * s.seats.val + tail.length ≤ 1048576) :
++    (cap : 56 * s.seats.val + tail.length ≤ 1048576) :
+     RosterSpec.Admits s.encode (rosterBytes w.roster ++ tail)
+-      (52 * s.seats.val + 80 * s.signers.card) :=
++      (56 * s.seats.val + 80 * s.signers.card) :=
+   (admits_iff s w.roster tail _).mpr ⟨h.admission, rfl, room, cap⟩
+
+ end FlatSpec
+--- a/Pilot/Read.lean
++++ b/Pilot/Read.lean
+@@ -27,10 +27,16 @@
+   have := byte_lt s (i+1)
+   omega
+
+-theorem stake_lt (s : List UInt8) (i : Nat) : stake s i < 4294967296 := by
+-  unfold stake u32
+-  have := u16_lt s (52 * i + 48)
+-  have := u16_lt s (52 * i + 48 + 2)
++theorem u32_lt (s : List UInt8) (i : Nat) : u32 s i < 4294967296 := by
++  unfold u32
++  have := u16_lt s i
++  have := u16_lt s (i+2)
++  omega
++
++theorem stake_lt (s : List UInt8) (i : Nat) : stake s i < 18446744073709551616 := by
++  unfold stake u64
++  have := u32_lt s (56 * i + 48)
++  have := u32_lt s (56 * i + 48 + 4)
+   omega
+
+ theorem u16_at_spec (s : Slice U8) (i : Usize) (h : i.val + 1 < s.val.length) :
+@@ -48,26 +54,40 @@
+   simp [u16, byte_eq s _ (by omega : i.val < s.val.length), byte_eq s _ h,
+     hr, h', hm, hy', hy, hx, hj]
+
++theorem u32_at_spec (s : Slice U8) (i : Usize) (h : i.val + 4 ≤ s.val.length) :
++    RustRoster.u32_at s i ⦃ r => r.val = u32 (bytes s) i.val ⦄ := by
++  unfold RustRoster.u32_at
++  apply spec_bind (u16_at_spec _ _ (by omega))
++  intro lo low
++  have lb := u16_lt (bytes s) i.val
++  step as ⟨j, hj⟩
++  apply spec_bind (u16_at_spec _ _ (by omega))
++  intro hi high
++  have hb := u16_lt (bytes s) j.val
++  step as ⟨a, ha⟩
++  step as ⟨r, hr⟩
++  simp only [u32, hr, ha, high, low, hj]
++
+ theorem stake_spec (p : Slice U8) (i : Usize) (hi : i.val < 1024)
+-    (hp : 52 * i.val + 52 ≤ p.val.length) :
++    (hp : 56 * i.val + 56 ≤ p.val.length) :
+     RustRoster.stake p i ⦃ r => r.val = stake (bytes p) i.val ⦄ := by
+   unfold RustRoster.stake
+   step as ⟨base, hb⟩
+   step as ⟨off, ho⟩
+-  apply spec_bind (u16_at_spec _ _ (by omega))
++  apply spec_bind (u32_at_spec _ _ (by omega))
+   intro lo hl
+-  have hlb := u16_lt (bytes p) off.val
++  have hlb := u32_lt (bytes p) off.val
+   apply spec_bind (UScalar.cast_inBounds_spec _ _ (by scalar_tac))
+   intro x hx
+   step as ⟨off', ho'⟩
+-  apply spec_bind (u16_at_spec _ _ (by omega))
++  apply spec_bind (u32_at_spec _ _ (by omega))
+   intro high hh
+-  have hhb := u16_lt (bytes p) off'.val
++  have hhb := u32_lt (bytes p) off'.val
+   apply spec_bind (UScalar.cast_inBounds_spec _ _ (by scalar_tac))
+   intro y hy
+   step as ⟨m, hm⟩
+   step as ⟨r, hr⟩
+-  simp [stake, u32, hr, hx, hm, hy, hh, hl, ho', ho, hb]
++  simp [stake, u64, hr, hx, hm, hy, hh, hl, ho', ho, hb]
+
+ theorem selected_spec (s : Slice U8) (i : Usize) (hs : s.val.length = 238)
+     (hi : i.val < 1024) :
+--- a/Pilot/Rows.lean
++++ b/Pilot/Rows.lean
+@@ -16,9 +16,9 @@
+ set_option maxHeartbeats 1000000
+
+ private theorem same_key_loop_spec (p : Slice U8) (i j k : Usize)
+-    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 52 * i.val + 52 ≤ p.val.length) :
++    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 56 * i.val + 56 ≤ p.val.length) :
+     RustRoster.same_key_loop p i j k ⦃ b => (b = true ↔ ∀ r, k.val ≤ r → r < 48 →
+-        byte (bytes p) (52 * i.val + r) = byte (bytes p) (52 * j.val + r)) ⦄ := by
++        byte (bytes p) (56 * i.val + r) = byte (bytes p) (56 * j.val + r)) ⦄ := by
+   unfold RustRoster.same_key_loop
+   split
+   · have hk : k.val < 48 := by scalar_tac
+@@ -29,7 +29,7 @@
+     step as ⟨v, hv⟩
+     step as ⟨b, hb⟩
+     have eq : a = b ↔
+-        byte (bytes p) (52 * i.val + k.val) = byte (bytes p) (52 * j.val + k.val) := by
++        byte (bytes p) (56 * i.val + k.val) = byte (bytes p) (56 * j.val + k.val) := by
+       rw [byte_eq _ _ (by omega), byte_eq _ _ (by omega)]
+       constructor
+       · intro e
+@@ -62,14 +62,14 @@
+ decreasing_by scalar_decr_tac
+
+ theorem same_key_spec (p : Slice U8) (i j : Usize)
+-    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 52 * i.val + 52 ≤ p.val.length) :
++    (hi : i.val < 1024) (hj : j.val < i.val) (hp : 56 * i.val + 56 ≤ p.val.length) :
+     RustRoster.same_key p i j ⦃ b => (b = true ↔ sameKey (bytes p) i.val j.val) ⦄ := by
+   apply spec_mono (same_key_loop_spec p i j 0#usize hi hj hp)
+   intro b h
+   simpa [sameKey] using h
+
+ private theorem fresh_key_loop_spec (p : Slice U8) (i j : Usize)
+-    (hi : i.val < 1024) (hp : 52 * i.val + 52 ≤ p.val.length) :
++    (hi : i.val < 1024) (hp : 56 * i.val + 56 ≤ p.val.length) :
+     RustRoster.fresh_key_loop p i j ⦃ b => (b = true ↔
+       ∀ r, j.val ≤ r → r < i.val → ¬ sameKey (bytes p) i.val r) ⦄ := by
+   unfold RustRoster.fresh_key_loop
+@@ -101,7 +101,7 @@
+ decreasing_by scalar_decr_tac
+
+ theorem fresh_key_spec (p : Slice U8) (i : Usize)
+-    (hi : i.val < 1024) (hp : 52 * i.val + 52 ≤ p.val.length) :
++    (hi : i.val < 1024) (hp : 56 * i.val + 56 ≤ p.val.length) :
+     RustRoster.fresh_key p i ⦃ b => (b = true ↔
+         ∀ j < i.val, ¬ sameKey (bytes p) i.val j) ⦄ := by
+   apply spec_mono (fresh_key_loop_spec p i 0#usize hi hp)
+@@ -109,7 +109,7 @@
+   simpa using h
+
+ private theorem valid_rows_loop_spec (p : Slice U8) (n i : Usize)
+-    (hn : n.val ≤ 1024) (hp : 52 * n.val ≤ p.val.length) :
++    (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length) :
+     RustRoster.valid_rows_loop p n i ⦃ b => (b = true ↔
+       ∀ r, i.val ≤ r → r < n.val → stake (bytes p) r ≠ 0 ∧
+         ∀ j < r, ¬ sameKey (bytes p) r j) ⦄ := by
+@@ -154,7 +154,7 @@
+ /-- The two row checks are equivalent to positive stake and pairwise
+     distinct public keys across the whole roster, including non-signers. -/
+ theorem valid_rows_spec (p : Slice U8) (n : Usize)
+-    (hn : n.val ≤ 1024) (hp : 52 * n.val ≤ p.val.length) :
++    (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length) :
+     RustRoster.valid_rows p n ⦃ b => (b = true ↔
+        ((∀ i < n.val, stake (bytes p) i ≠ 0) ∧
+         ∀ i < n.val, ∀ j < i, ¬ sameKey (bytes p) i j)) ⦄ := by
+--- a/Pilot/Tally.lean
++++ b/Pilot/Tally.lean
+@@ -13,7 +13,7 @@
+
+ /-- Bounds remain valid even for unselected positions and maximum stakes. -/
+ theorem totals_bound (s p : List UInt8) (n : Nat) :
+-    signed s p n ≤ total p n ∧ total p n ≤ n * 4294967295 ∧ count s n ≤ n := by
++    signed s p n ≤ total p n ∧ total p n ≤ n * 18446744073709551615 ∧ count s n ≤ n := by
+   induction n with
+   | zero => simp [signed, total, count]
+   | succ n ih =>
+@@ -24,8 +24,8 @@
+
+ set_option maxHeartbeats 1000000 in
+ theorem tally_loop_spec (s p : Slice U8) (n : Usize)
+-    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 52 * n.val ≤ p.val.length)
+-    (t a : U64) (c i : Usize) (hi : i.val ≤ n.val)
++    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length)
++    (t a : U128) (c i : Usize) (hi : i.val ≤ n.val)
+     (ht : t.val = total (bytes p) i.val)
+     (ha : a.val = signed (bytes s) (bytes p) i.val)
+     (hc : c.val = count (bytes s) i.val) :
+@@ -69,12 +69,12 @@
+ decreasing_by all_goals scalar_decr_tac
+
+ theorem tally_spec (s p : Slice U8) (n : Usize)
+-    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 52 * n.val ≤ p.val.length) :
++    (hs : s.val.length = 238) (hn : n.val ≤ 1024) (hp : 56 * n.val ≤ p.val.length) :
+     RustRoster.tally s p n ⦃ x y z =>
+       x.val = total (bytes p) n.val ∧
+       y.val = signed (bytes s) (bytes p) n.val ∧
+       z.val = count (bytes s) n.val ⦄ := by
+-  exact tally_loop_spec s p n hs hn hp 0#u64 0#u64 0#usize 0#usize
++  exact tally_loop_spec s p n hs hn hp 0#u128 0#u128 0#usize 0#usize
+     (by simp) (by simp [total]) (by simp [signed]) (by simp [count])
+
+ end RustPilot
+--- a/Pilot.lean
++++ b/Pilot.lean
+@@ -82,7 +82,7 @@
+     obtain ⟨_, hplen, _, _, _, _, _, _, _, _, hk, hlen⟩ := had
+     rw [bytes_length] at hlen
+     omega
+-  have hp' : 52 * n.val ≤ p.val.length := by scalar_tac
++  have hp' : 56 * n.val ≤ p.val.length := by scalar_tac
+   apply spec_bind (clean_tail_spec s n hs)
+   intro clean hcl
+   split
+@@ -122,7 +122,7 @@
+   have hq : 3 * signed (bytes s) (bytes p) n.val > 2 * total (bytes p) n.val := by scalar_tac
+   step as ⟨hints, hhints⟩
+   step as ⟨used, hu⟩
+-  have heq : used.val = 52 * n.val + 80 * count (bytes s) n.val := by omega
++  have heq : used.val = 56 * n.val + 80 * count (bytes s) n.val := by omega
+   split
+   · have h : p.val.length < used.val := by scalar_tac
+     apply reject
+@@ -174,9 +174,9 @@
+ theorem prefix_len_bounds (s p : Slice U8) :
+     RustRoster.prefix_len s p ⦃ r =>
+       r.val = 0 ∨
+-      (132 ≤ r.val ∧ r.val ≤ 135168 ∧ r.val ≤ p.val.length ∧
++      (136 ≤ r.val ∧ r.val ≤ 139264 ∧ r.val ≤ p.val.length ∧
+        ∃ rows hints : List UInt8,
+-         rows.length = 52 * u16 (bytes s) 76 ∧
++         rows.length = 56 * u16 (bytes s) 76 ∧
+          hints.length = 80 * count (bytes s) (u16 (bytes s) 76) ∧
+          r.val = rows.length + hints.length ∧
+          bytes p = rows ++ hints ++ (bytes p).drop r.val ∧
+@@ -194,9 +194,9 @@
+     have := zero_voters (bytes s) (bytes p) n none
+     omega
+   have hbound := (totals_bound (bytes s) (bytes p) n).2.2
+-  let rows := ((bytes p).take r.val).take (52 * n)
+-  let hints := ((bytes p).take r.val).drop (52 * n)
+-  have hrows : rows.length = 52 * n := by
++  let rows := ((bytes p).take r.val).take (56 * n)
++  let hints := ((bytes p).take r.val).drop (56 * n)
++  have hrows : rows.length = 56 * n := by
+     simp only [rows, List.length_take]
+     omega
+   have hhints : hints.length = 80 * count (bytes s) n := by
+@@ -269,7 +269,7 @@
+ def partition (s p : List UInt8) (used : Nat) :
+     Option (List UInt8 × List UInt8 × List UInt8) :=
+   if used = 0 then none else
+-    let width := 52 * u16 s 76
++    let width := 56 * u16 s 76
+     some ((p.take used).take width, (p.take used).drop width, p.drop used)
+
+ /-- A correct offset is sufficient to justify both Rust slice operations.
+@@ -294,7 +294,7 @@
+   intro i hi
+   have size : i.val = u16 (bytes s) 76 := by simpa using hi
+   step as ⟨width, product⟩
+-  have cut : width.val = 52 * u16 (bytes s) 76 := by scalar_tac
++  have cut : width.val = 56 * u16 (bytes s) 76 := by scalar_tac
+   step as ⟨rows, hints, _, _, front, back⟩
+   refine ⟨used.val, right, ?_⟩
+   simp only [readParts, partition, Nat.ne_of_gt pos, ↓reduceIte, bytes, front, back,
+--- a/PilotBridge.lean
++++ b/PilotBridge.lean
+@@ -38,6 +38,13 @@
+   rw [read_succ, read_succ, read_two]
+   simp only [Pilot.u32, Pilot.u16, Nat.add_assoc, show 1+1 = (2 : Nat) by rfl,
+     show 1+2 = (3 : Nat) by rfl]
++  omega
++
++theorem read_eight (i : Nat) : read s i 8 = Pilot.u64 s i := by
++  rw [read_succ, read_succ, read_succ, read_succ, read_four]
++  unfold Pilot.u64
++  conv => rhs; lhs; rw [← read_four, read_succ, read_succ, read_succ, read_succ]
++  simp only [RosterSpec.read, List.take_zero, le, Nat.add_assoc, show 1+(1+(1+1)) = (4 : Nat) by rfl]
+   omega
+
+ theorem read_nonzero (i w : Nat) :
+@@ -127,9 +134,9 @@
+
+ theorem stake (i : Nat) :
+     ((input s p).stake i).val = Pilot.stake p i := by
+-  have hm : read p (52*i+48) 4 < 2^32 := read_lt p _ 4
++  have hm : read p (56*i+48) 8 < 2^64 := read_lt p _ 8
+   simp only [input, Fin.ofNat, Nat.mod_eq_of_lt hm]
+-  exact read_four p _
++  exact read_eight p _
+
+ theorem keys (i j : Nat) :
+     (input s p).key i = (input s p).key j ↔ Pilot.sameKey p i j :=
+--- a/PilotDecoded.lean
++++ b/PilotDecoded.lean
+@@ -20,9 +20,10 @@
+ instance (s : List UInt8) (i : Nat) : Decidable (selected s i) := by
+   unfold selected
+   infer_instance
+-def stake (p : List UInt8) (i : Nat) : Nat := u32 p (52 * i + 48)
++def u64 (b : List UInt8) (j : Nat) : Nat := u32 b j + 4294967296 * u32 b (j + 4)
++def stake (p : List UInt8) (i : Nat) : Nat := u64 p (56 * i + 48)
+ def sameKey (p : List UInt8) (i j : Nat) : Prop :=
+-  ∀ k < 48, byte p (52 * i + k) = byte p (52 * j + k)
++  ∀ k < 48, byte p (56 * i + k) = byte p (56 * j + k)
+ def signed (s p : List UInt8) (n : Nat) : Nat :=
+   ∑ i ∈ Finset.range n, if selected s i then stake p i else 0
+ def total (p : List UInt8) (n : Nat) : Nat := ∑ i ∈ Finset.range n, stake p i
+@@ -38,6 +39,6 @@
+   0 < n ∧ n ≤ 1024 ∧ (∀ i, n ≤ i → i < 1024 → ¬ selected s i) ∧
+   (∀ i < n, stake p i ≠ 0) ∧ (∀ i < n, ∀ j < i, ¬ sameKey p i j) ∧
+   3 * signed s p n > 2 * total p n ∧
+-  used = 52 * n + 80 * count s n ∧ used ≤ p.length
++  used = 56 * n + 80 * count s n ∧ used ≤ p.length
+
+ end Pilot
+--- a/RosterConformance.lean
++++ b/RosterConformance.lean
+@@ -40,6 +40,10 @@
+ private theorem word_val (bs : List UInt8) (offset : Nat) :
+     (Fin.ofNat (2 ^ 32) (RosterSpec.read bs offset 4)).val = RosterSpec.read bs offset 4 := by
+   rw [Fin.val_ofNat, Nat.mod_eq_of_lt (show RosterSpec.read bs offset 4 < 2 ^ 32 from read_lt bs offset 4)]
++
++private theorem stake_val (bs : List UInt8) (offset : Nat) :
++    (Fin.ofNat (2 ^ 64) (RosterSpec.read bs offset 8)).val = RosterSpec.read bs offset 8 := by
++  rw [Fin.val_ofNat, Nat.mod_eq_of_lt (show RosterSpec.read bs offset 8 < 2 ^ 64 from read_lt bs offset 8)]
+
+ /-- Every addressable bit agrees with 32-bit word selection, including
+     the transitions between words and the last bit of the bitmap. -/
+@@ -67,24 +71,24 @@
+ /-- The specification's fields at position `i`, retaining the raw key
+     bytes until the row region is known to be complete. -/
+ private def expected (s p : List UInt8) (i : Nat) : Row :=
+-  { key := (p.drop (52 * i)).take 48
++  { key := (p.drop (56 * i)).take 48
+     stake := ((input s p).stake i).val
+     signer := FlatRoster.selected (input s p) i }
+
+ private theorem rows_eq (s p : List UInt8) (n start : Nat) (cap : start + n ≤ 1024) :
+-    rows s start (p.drop (52 * start)) n = (List.range' start n).map (expected s p) := by
++    rows s start (p.drop (56 * start)) n = (List.range' start n).map (expected s p) := by
+   induction n generalizing start with
+   | zero => rfl
+   | succ n ih =>
+     rw [rows, List.range'_succ, List.map_cons, List.drop_drop, List.drop_drop,
+       ← Nat.mul_succ, ih _ (by omega), marked_eq s p start (by omega), little_eq]
+-    simp only [expected, input, word_val]
+-    rfl
+-
+-private theorem keys_iff (s p : List UInt8) (n : Nat) (room : 52 * n ≤ p.length) :
++    simp only [expected, input, stake_val]
++    rfl
++
++private theorem keys_iff (s p : List UInt8) (n : Nat) (room : 56 * n ≤ p.length) :
+     (((List.range n).map (expected s p)).map Row.key).Nodup ↔
+       ∀ i < n, ∀ j < n, (input s p).key i = (input s p).key j → i = j := by
+-  have len (i : Nat) (hi : i < n) : ((p.drop (52 * i)).take 48).length = 48 := by
++  have len (i : Nat) (hi : i < n) : ((p.drop (56 * i)).take 48).length = 48 := by
+     rw [List.length_take, List.length_drop]
+     omega
+   rw [List.map_map, List.nodup_map_iff_inj_on List.nodup_range]
+@@ -100,9 +104,9 @@
+   rw [le_injective ((len i hi).trans (len j hj).symm)]
+
+ private theorem admitRows_iff (s p : List UInt8) (used : Nat)
+-    (cap : (input s p).seats ≤ 1024) (room : 52 * (input s p).seats ≤ p.length) :
++    (cap : (input s p).seats ≤ 1024) (room : 56 * (input s p).seats ≤ p.length) :
+     let r := input s p
+-    let stop := 52 * r.seats + 80 * (FlatRoster.signers r).card
++    let stop := 56 * r.seats + 80 * (FlatRoster.signers r).card
+     admitRows (rows s 0 p r.seats) p.length = some used ↔
+       ((∀ i < r.seats, 0 < (r.stake i).val) ∧
+        (∀ i < r.seats, ∀ j < r.seats, r.key i = r.key j → i = j)) ∧
+@@ -155,7 +159,7 @@
+     exact ⟨len, limit, ⟨pos, cap, vote, ht, clean, stakes, keys, strict⟩,
+       endpos.symm, endpos ▸ fits⟩
+   · rintro ⟨len, limit, valid, endpos, fits⟩
+-    have room : 52 * (input statement proof).seats ≤ proof.length := by omega
++    have room : 56 * (input statement proof).seats ≤ proof.length := by omega
+     exact ⟨⟨len, limit⟩, ⟨valid.positive, valid.cap, room, valid.nonGenesis,
+       valid.precommit, valid.inRange⟩,
+       (admitRows_iff statement proof used valid.cap room).mpr
+@@ -178,7 +182,7 @@
+   constructor
+   · rintro ⟨k, ok, eq⟩
+     have valid := (check_iff ..).mp ok
+-    let n := 52 * (input s p).seats
++    let n := 56 * (input s p).seats
+     have bound : n ≤ k := by
+       unfold n
+       exact valid.2.2.2.1.symm ▸ Nat.le_add_right _ _
+--- a/RosterEncoding.lean
++++ b/RosterEncoding.lean
+@@ -69,7 +69,7 @@
+   simp only [RosterReference.marked, Statement.selected, List.getD_eq_getElem?_getD, ← eq]
+
+ /-- Each disclosed row has fixed width, including each unselected row. -/
+-theorem roster_length : (rosterBytes r).length = 52 * s.seats.val := by
++theorem roster_length : (rosterBytes r).length = 56 * s.seats.val := by
+   rw [rosterBytes, List.length_flatten, List.map_ofFn, List.sum_ofFn]
+   simp only [Function.comp_apply, (memberWire _).property]
+   simp [Nat.mul_comm]
+@@ -84,9 +84,9 @@
+   have h := List.take_left (l₁ := head.val) (l₂ := rest)
+   rwa [head.property] at h
+
+-private theorem split_row {n : Nat} (entries : Fin n → Octets 52)
++private theorem split_row {n : Nat} (entries : Fin n → Octets 56)
+     (i : Fin n) (rest : Bytes) :
+-    ∃ after, ((List.ofFn fun j => (entries j).val).flatten ++ rest).drop (52 * i.val) =
++    ∃ after, ((List.ofFn fun j => (entries j).val).flatten ++ rest).drop (56 * i.val) =
+       (entries i).val ++ after := by
+   induction n with
+   | zero => exact Fin.elim0 i
+@@ -103,21 +103,21 @@
+     (RosterSpec.input s.encode (rosterBytes r ++ tail)).key i.val =
+       RosterSpec.le (r i).key.val := by
+   obtain ⟨after, h⟩ := split_row (fun j => memberWire (r j)) i tail
+-  change RosterSpec.le (((rosterBytes r ++ tail).drop (52 * i.val)).take 48) = _
+-  change (rosterBytes r ++ tail).drop (52 * i.val) =
+-    ((r i).key.val ++ littleEndian 4 (r i).stake.val) ++ after at h
++  change RosterSpec.le (((rosterBytes r ++ tail).drop (56 * i.val)).take 48) = _
++  change (rosterBytes r ++ tail).drop (56 * i.val) =
++    ((r i).key.val ++ littleEndian 8 (r i).stake.val) ++ after at h
+   rw [h, List.append_assoc, take (r i).key]
+
+ theorem stake_eq (i : Fin s.seats.val) :
+     ((RosterSpec.input s.encode (rosterBytes r ++ tail)).stake i.val).val =
+       (r i).stake.val := by
+   obtain ⟨after, h⟩ := split_row (fun j => memberWire (r j)) i tail
+-  change (rosterBytes r ++ tail).drop (52 * i.val) =
+-    ((r i).key.val ++ littleEndian 4 (r i).stake.val) ++ after at h
+-  have eq : RosterSpec.read (rosterBytes r ++ tail) (52*i.val + 48) 4 = (r i).stake.val := by
++  change (rosterBytes r ++ tail).drop (56 * i.val) =
++    ((r i).key.val ++ littleEndian 8 (r i).stake.val) ++ after at h
++  have eq : RosterSpec.read (rosterBytes r ++ tail) (56*i.val + 48) 8 = (r i).stake.val := by
+     rw [RosterSpec.read, ← List.drop_drop, h, List.append_assoc]
+     exact field 48 (r i).key.val (r i).stake after (r i).key.property
+-  simp only [RosterSpec.input, Fin.ofNat, eq, Nat.mod_eq_of_lt (show (r i).stake.val < 2^32 from
++  simp only [RosterSpec.input, Fin.ofNat, eq, Nat.mod_eq_of_lt (show (r i).stake.val < 2^64 from
+     (r i).stake.isLt)]
+
+ /-- The two ways of computing the total range over the same positions. -/
+@@ -208,8 +208,8 @@
+ theorem admits_iff (used : Nat) :
+     RosterSpec.Admits s.encode (rosterBytes r ++ tail) used ↔
+     Admissible s r ∧
+-    used = 52 * s.seats.val + 80 * s.signers.card ∧
+-    80 * s.signers.card ≤ tail.length ∧ 52 * s.seats.val + tail.length ≤ 1048576 := by
++    used = 56 * s.seats.val + 80 * s.signers.card ∧
++    80 * s.signers.card ≤ tail.length ∧ 56 * s.seats.val + tail.length ≤ 1048576 := by
+   rw [RosterSpec.Admits, valid_iff, seats_eq, List.length_append, roster_length]
+   constructor
+   · rintro ⟨_, len, valid, eq, fit⟩
+@@ -219,19 +219,19 @@
+     rw [count_eq _ _ valid.size.2]
+     exact ⟨s.encode_length, len, valid, eq, by omega⟩
+
+-private theorem split_fields (p : Bytes) (n : Nat) (h : 52*n ≤ p.length) :
++private theorem split_fields (p : Bytes) (n : Nat) (h : 56*n ≤ p.length) :
+     ∃ (rows : Fin n → Member) (rest : Bytes),
+       p = (List.ofFn fun i => (memberWire (rows i)).val).flatten ++ rest := by
+   induction n generalizing p with
+   | zero => exact ⟨Fin.elim0, p, by simp⟩
+   | succ n ih =>
+-    let head : Octets 52 := ⟨p.take 52, by rw [List.length_take]; omega⟩
+-    obtain ⟨rows, rest, eq⟩ := ih (p.drop 52) (by rw [List.length_drop]; omega)
++    let head : Octets 56 := ⟨p.take 56, by rw [List.length_take]; omega⟩
++    obtain ⟨rows, rest, eq⟩ := ih (p.drop 56) (by rw [List.length_drop]; omega)
+     refine ⟨Fin.cases (memberWire.symm head) rows, rest, ?_⟩
+     simp only [List.ofFn_succ, Fin.cases_zero, Fin.cases_succ,
+       Equiv.apply_symm_apply, List.flatten_cons, List.append_assoc]
+     rw [← eq]
+-    exact (List.take_append_drop 52 p).symm
++    exact (List.take_append_drop 56 p).symm
+
+ /-- There is only one typed interpretation of the roster prefix. -/
+ theorem roster_unique {a b : Roster s} {xs ys : Bytes}
+@@ -259,7 +259,7 @@
+     RosterSpec.Admits statement proof used ↔
+       ∃ (st : Statement) (rows : Roster st) (rest : Bytes),
+         statement = st.encode ∧ proof = rosterBytes rows ++ rest ∧
+-        Admissible st rows ∧ used = 52 * st.seats.val + 80 * st.signers.card ∧
++        Admissible st rows ∧ used = 56 * st.seats.val + 80 * st.signers.card ∧
+         80 * st.signers.card ≤ rest.length ∧ proof.length ≤ 1048576 := by
+   constructor
+   · intro h
+@@ -267,7 +267,7 @@
+     have he : statement = st.encode := by
+       unfold Statement.encode st
+       rw [Equiv.apply_symm_apply]
+-    have room : 52 * st.seats.val ≤ proof.length := by
++    have room : 56 * st.seats.val ≤ proof.length := by
+       have z := h.2.2.2.1
+       rw [he, seats_eq] at z
+       have := h.2.2.2.2
+--- a/RosterReference.lean
++++ b/RosterReference.lean
+@@ -26,15 +26,15 @@
+   stake : Nat
+   signer : Bool
+
+-/-- Walk the roster in order, consuming 52 bytes per row. The caller checks
++/-- Walk the roster in order, consuming 56 bytes per row. The caller checks
+     the entire row region fits before entering this loop. -/
+ def rows (statement : List UInt8) (start : Nat) (proof : List UInt8) : Nat → List Row
+   | 0 => []
+   | n + 1 =>
+     { key := proof.take 48
+-      stake := little ((proof.drop 48).take 4)
++      stake := little ((proof.drop 48).take 8)
+       signer := marked statement start } ::
+-      rows statement (start + 1) (proof.drop 52) n
++      rows statement (start + 1) (proof.drop 56) n
+
+ /-- Return the end of the opaque hints if all stake and key checks pass.
+     Keys are compared as byte strings, including those of non-signers. -/
+@@ -43,7 +43,7 @@
+     let signers := entries.filter Row.signer
+     let total := (entries.map Row.stake).sum
+     let signed := (signers.map Row.stake).sum
+-    let used := 52 * entries.length + 80 * signers.length
++    let used := 56 * entries.length + 80 * signers.length
+     if 2 * total < 3 * signed ∧ used ≤ proofSize then some used else none
+   else none
+
+@@ -55,7 +55,7 @@
+   let size := proof.length
+   if statement.length = 238 ∧ size ≤ 1048576 then
+     let n := little ((statement.drop 76).take 2)
+-    if 0 < n ∧ n ≤ 1024 ∧ 52 * n ≤ size ∧
++    if 0 < n ∧ n ≤ 1024 ∧ 56 * n ≤ size ∧
+         0 < little ((statement.drop 64).take 8) ∧
+         (statement.getD 75 0).toNat.testBit 7 ∧ clearAfter statement n then
+       admitRows (rows statement 0 proof n) size
+@@ -67,7 +67,7 @@
+ def admit (s p : List UInt8) :
+     Option (List UInt8 × List UInt8 × List UInt8) :=
+   (check s p).map fun used =>
+-    let width := 52 * little ((s.drop 76).take 2)
++    let width := 56 * little ((s.drop 76).take 2)
+     (p.take width, (p.drop width).take (used - width), p.drop used)
+
+ end RosterReference
+--- a/RosterSpec.lean
++++ b/RosterSpec.lean
+@@ -31,8 +31,8 @@
+   seats := read statement 76 2
+   height := read statement 64 8
+   precommit := (read statement 72 4).testBit 31
+-  key := fun i => read proof (52*i) 48
+-  stake := fun i => Fin.ofNat _ (read proof (52*i+48) 4)
++  key := fun i => read proof (56*i) 48
++  stake := fun i => Fin.ofNat _ (read proof (56*i+48) 8)
+   bitmap := fun w => Fin.ofNat _ (read statement (78+4*w) 4)
+
+ /-- A bounded proof buffer, a complete statement, an admissible ordered
+@@ -40,7 +40,7 @@
+ def Admits (statement proof : List UInt8) (used : Nat) : Prop :=
+   statement.length = 238 ∧ proof.length ≤ 1048576 ∧
+   FlatRoster.Valid (input statement proof) ∧
+-  used = 52 * (input statement proof).seats +
++  used = 56 * (input statement proof).seats +
+          80 * (FlatRoster.signers (input statement proof)).card ∧
+   used ≤ proof.length
+
+@@ -77,6 +77,6 @@
+     ends after one entire hint for each selected roster position. -/
+ def Parts (s p rows hints body : List UInt8) : Prop :=
+   Admits s p (rows.length + hints.length) ∧
+-  rows.length = 52 * (input s p).seats ∧ p = rows ++ hints ++ body
++  rows.length = 56 * (input s p).seats ∧ p = rows ++ hints ++ body
+
+ end RosterSpec
+--- a/SignedQuorum.lean
++++ b/SignedQuorum.lean
+@@ -54,8 +54,8 @@
+   omega
+
+ theorem Admissible.bounds {r : Roster s} (h : Admissible s r) :
+-    signedStake r ≤ totalStake r ∧ totalStake r ≤ 1024 * (2^32 - 1) ∧
+-    2 * totalStake r < 2^64 ∧ 3 * signedStake r < 2^64 := by
++    signedStake r ≤ totalStake r ∧ totalStake r ≤ 1024 * (2^64 - 1) ∧
++    2 * totalStake r < 2^128 ∧ 3 * signedStake r < 2^128 := by
+   have cap := (valid_iff s r []).mpr h
+   have limits := FlatRoster.no_overflow _ cap.cap
+   rw [total_eq, signed_eq _ _ _ h.size.2] at limits

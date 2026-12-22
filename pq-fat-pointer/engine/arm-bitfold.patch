@@ -1,0 +1,60 @@
+diff --git a/crates/prover/primitives/src/bit_fold.rs b/crates/prover/primitives/src/bit_fold.rs
+index 45805ec..63e9bda 100644
+--- a/crates/prover/primitives/src/bit_fold.rs
++++ b/crates/prover/primitives/src/bit_fold.rs
+@@ -871,12 +871,13 @@ mod neon {
+         out: &mut [F192; BLOCK],
+     ) {
+         assert_eq!(tables.len(), 24 * CHUNKS);
+-        // `bytes[o][p]`: byte `o` of row `p`'s sum.
+-        let mut bytes = [[0u8; BLOCK]; 24];
+-        // SAFETY: NEON is available (the contract), and every load and store stays inside its 16- or 64-byte array.
++        // Keep each limb contiguous while transposing 16 byte rows at a time.
++        let mut limbs = [[0u64; BLOCK]; 3];
++        // SAFETY: NEON is available. Inputs are loaded in bounds in 16-byte
++        // units. Each output store writes exactly one two-word chunk of a limb.
+         unsafe {
+             let mask = vdupq_n_u8(0x0f);
+-            for k in 0..3 {
++            for (k, limb) in limbs.iter_mut().enumerate() {
+                 for h in 0..2 {
+                     let mut acc = [[vdupq_n_u8(0); 2]; 8];
+                     for (col, tables) in cols.iter().zip(tables.as_chunks::<24>().0) {
+@@ -889,17 +890,31 @@ mod neon {
+                             }
+                         }
+                     }
+-                    for (i, acc) in acc.iter().enumerate() {
+-                        let row = &mut bytes[8 * k + i][32 * h..];
+-                        vst1q_u8(row.as_mut_ptr(), acc[0]);
+-                        vst1q_u8(row[16..].as_mut_ptr(), acc[1]);
++                    // Interleave adjacent byte planes, then pairs of halfwords,
++                    // then pairs of words. Each vector now holds two u64 rows.
++                    for (half, rows) in limb[32 * h..][..32].as_chunks_mut::<16>().0.iter_mut().enumerate() {
++                        let v = acc.map(|pair| pair[half]);
++                        for (j, dst) in rows.as_chunks_mut::<2>().0.iter_mut().enumerate() {
++                            let zip8 =
++                                |a, b| vreinterpretq_u16_u8(if j < 4 { vzip1q_u8(a, b) } else { vzip2q_u8(a, b) });
++                            let zip16 = |a, b| {
++                                vreinterpretq_u32_u16(if j & 2 == 0 { vzip1q_u16(a, b) } else { vzip2q_u16(a, b) })
++                            };
++                            let low = zip16(zip8(v[0], v[1]), zip8(v[2], v[3]));
++                            let high = zip16(zip8(v[4], v[5]), zip8(v[6], v[7]));
++                            let words = if j & 1 == 0 {
++                                vzip1q_u32(low, high)
++                            } else {
++                                vzip2q_u32(low, high)
++                            };
++                            vst1q_u64(dst.as_mut_ptr(), vreinterpretq_u64_u32(words));
++                        }
+                     }
+                 }
+             }
+         }
+         for (p, o) in out.iter_mut().enumerate() {
+-            let limb = |k: usize| u64::from_le_bytes(std::array::from_fn(|i| bytes[8 * k + i][p]));
+-            *o = F192::new(limb(0), limb(1), limb(2));
++            *o = F192::new(limbs[0][p], limbs[1][p], limbs[2][p]);
+         }
+     }
+ }

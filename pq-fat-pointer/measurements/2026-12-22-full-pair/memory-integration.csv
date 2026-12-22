@@ -1,0 +1,19 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+Full integrated,24,prove,seconds,0.8165145,0.753055,-7.6649,24,0
+Full integrated,24,prove,wall_s,0.883505291,0.80832558,-8.585,24,0
+Full integrated,24,prove,peak_kib,2400966.0,2197652.0,-8.317,24,0
+Full integrated,24,verify,seconds,0.22475,0.210269,-6.5385,23,0
+Full integrated,24,verify,wall_s,0.229121483,0.215288277,-6.5354,23,0
+Full integrated,24,verify,peak_kib,163348.0,163378.0,0.0539,11,0
+Contraction and transform trial,24,prove,seconds,0.7633875,0.7587235,-0.5562,16,0
+Contraction and transform trial,24,prove,wall_s,0.821086772,0.814743908,-0.7009,16,0
+Contraction and transform trial,24,prove,peak_kib,2196604.0,2198726.0,-0.0487,13,0
+Contraction and transform trial,24,verify,seconds,0.2156545,0.212034,-1.2494,15,0
+Contraction and transform trial,24,verify,wall_s,0.220774613,0.216740824,-1.1646,16,0
+Contraction and transform trial,24,verify,peak_kib,163492.0,162930.0,-0.4288,16,0
+Flat transposed,24,prove,seconds,1.6022335,1.586703,-0.7879,18,0
+Flat transposed,24,prove,wall_s,1.685665214,1.669613002,-0.7349,18,0
+Flat transposed,24,prove,peak_kib,4495224.0,3818114.0,-15.0978,24,0
+Flat transposed,24,verify,seconds,0.008635,0.008502,-1.7394,14,0
+Flat transposed,24,verify,wall_s,0.010340887,0.009988565,-4.985,16,0
+Flat transposed,24,verify,peak_kib,28628.0,28628.0,0.0,0,24

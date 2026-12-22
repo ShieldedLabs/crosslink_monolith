@@ -1,0 +1,3 @@
+device,runs_per_case,median_flat_1024_s,median_merge_2x1024_ms
+Intel Core i7-13700HX laptop,24,1.738,78.1025
+Apple M4 Pro (CircleCI),36,1.4818,70.4315

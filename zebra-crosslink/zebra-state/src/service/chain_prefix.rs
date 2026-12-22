@@ -135,8 +135,7 @@ impl ChainPrefix {
                     .filter_map(|block| {
                         index.get(
                             &block
-                                .header
-                                .bft_info
+                                .fat_pointer_to_tfc
                                 .points_at_block_hash(),
                         )
                     })
@@ -174,8 +173,7 @@ impl ChainPrefix {
         for (height, block) in self.blocks.iter().enumerate() {
             if let Some(&cited) = index.get(
                 &block
-                    .header
-                    .bft_info
+                    .fat_pointer_to_tfc
                     .points_at_block_hash(),
             ) {
                 while next <= cited && next < kept {

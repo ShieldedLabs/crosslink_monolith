@@ -73,7 +73,7 @@ impl From<VerifyBlockError> for BlockVerifyError {
 /// The header-only checks: proof of work, difficulty, and header time.
 ///
 /// Split out from the body checks so a caller reassembling a block from the network can run
-/// these on the first fragment — the header is 1487 bytes — and drop a bad-PoW block without
+/// these on the first fragment and drop a bad-PoW block without
 /// downloading the rest. Everything after this point is protected by proof-of-work cost.
 ///
 /// `alleged_height` is the height claimed by whoever supplied the block. It is NOT trusted
@@ -135,6 +135,7 @@ pub fn block_check_body(
     header_height: Height,
 ) -> Result<CheapBlockChecks, BlockVerifyError> {
     let hash = block.hash();
+    check::fat_pointer_fits_active_roster(block, network, &hash).map_err(VerifyBlockError::from)?;
 
     // First: the certificate follows the header, and bounding its signatures needs nothing else.
     check::fat_pointer_fits_active_roster(block, network, &hash).map_err(VerifyBlockError::from)?;

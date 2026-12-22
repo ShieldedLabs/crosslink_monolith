@@ -1,0 +1,67 @@
+FlatProtocol checked 530 declarations
+FlatFeasibility checked 41 declarations
+FlatFeasibility.draws (v : FlatProtocol.Level) (c : FlatProtocol.Cursor) (lo : 0 < v.depth) (hi : v.depth ≤ 64)
+  (positive : v.count > 0) :
+  ∃ qs t,
+    StateT.run (FlatProtocol.positions v) c = some (qs, t) ∧
+      t.ground = none ∧ qs.length = v.count ∧ ∀ q ∈ qs, q < 2 ^ v.depth
+FlatFeasibility.current_sampling {k : ℕ} (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (w : FlatProtocol.Honest.Writer) :
+  StateT.run (FlatProtocol.Honest.sampleRows v) w = none ↔ ∀ n < 2 ^ 64, FlatProtocol.Honest.hit w.sponge n = false
+FlatFeasibility.level_checks {k : ℕ} (lo : 1 ≤ k) (hi : k ≤ 1024) :
+  18 ≤ (FlatProtocol.shape k).mu ∧
+    (FlatProtocol.shape k).mu ≤ 27 ∧
+      FlatProtocol.levels (FlatProtocol.shape k) ≠ [] ∧
+        (FlatProtocol.levels (FlatProtocol.shape k)).length =
+            (FlatFeasibility.directCounts (FlatProtocol.shape k).mu).length ∧
+          (∀ v ∈ FlatProtocol.levels (FlatProtocol.shape k), FlatFeasibility.usable v = true) ∧
+            (∀ v ∈ FlatFeasibility.directLevels (FlatProtocol.shape k), FlatFeasibility.usable v = true) ∧
+              24 * (FlatProtocol.levels (FlatProtocol.shape k)).length ≤ FlatProtocol.frontBytes (FlatProtocol.shape k)
+FlatFeasibility.direct_draws {k : ℕ} (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatFeasibility.directLevels (FlatProtocol.shape k)) (s : FlatProtocol.Sponge) :
+  ∃ qs t,
+    StateT.run (FlatProtocol.positions v) { front := [], back := [], sponge := s } = some (qs, t) ∧
+      t.ground = none ∧ qs.length = v.count ∧ ∀ q ∈ qs, q < 2 ^ v.depth
+FlatFeasibility.estimated_sizes {k n : ℕ} (lo : 1 ≤ k) (members : k ≤ n) (hi : n ≤ 1024) :
+  FlatProtocol.estimate n k ≤ 533116 ∧ FlatFeasibility.directEstimate n k ≤ 591140 ∧ 591140 < FlatProtocol.cap
+FlatFeasibility.full :
+  FlatProtocol.estimate 1024 1024 = 533116 ∧
+    FlatFeasibility.directEstimate 1024 1024 = 591140 ∧
+      (List.map FlatProtocol.Level.count (FlatProtocol.levels (FlatProtocol.shape 1024))).sum = 354 ∧
+        (List.map FlatProtocol.Level.count (FlatFeasibility.directLevels (FlatProtocol.shape 1024))).sum = 407
+FlatFeasibility.forwarded {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {error loss : ENNReal}
+  (h : FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict error loss) (a : E.Program)
+  (active : ∃ z, FlatContract.InScope E B a z) :
+  ∃ e,
+    ∀ (z : E.Auxiliary),
+      FlatContract.InScope E B a z →
+        (E.jointCost a e z).fits B.extractor ∧
+          ∀ (r : FlatContract.Request),
+            FlatContract.Accepts S c r →
+              (∀ x ∈ (E.run a z).support, x.request = r) →
+                1 ≤
+                  (E.joint a e z).toOuterMeasure
+                        {x | x.publicOutput.request = r ∧ FlatContract.Opens r.statement x.opening} +
+                      error +
+                    loss
+FlatFeasibility.combine {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {loss fresh copies : ENNReal}
+  (live : FlatContract.Live E B) (limits : fresh + copies + loss < 1)
+  (split :
+    ∀ (a : E.Program),
+      (∃ z, FlatContract.InScope E B a z) →
+        ∃ e,
+          ∀ (z : E.Auxiliary),
+            FlatContract.InScope E B a z →
+              (E.jointCost a e z).fits B.extractor ∧
+                FlatContract.Close (E.run a z) (PMF.map FlatContract.Joint.publicOutput (E.joint a e z)) loss ∧
+                  (E.joint a e z).toOuterMeasure
+                        {x | FlatContract.ExtractionFailure E FlatContract.ReplayRule.issuedOnly z x} ≤
+                      fresh ∧
+                    (E.joint a e z).toOuterMeasure
+                        {x |
+                          x.publicOutput.request ∈ E.history z ∧
+                            ¬FlatContract.Opens x.publicOutput.request.statement x.opening} ≤
+                      copies) :
+  FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict (fresh + copies) loss

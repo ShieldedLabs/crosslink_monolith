@@ -144,3 +144,67 @@ async fn orchard_verifier_routing_selects_the_correct_key() {
         "v6 Orchard/Ironwood must route to the NU6.3 verifier"
     );
 }
+
+/// A fallback verification doesn't start while all the fallback permits are taken, and its queued
+/// job keeps its permit after its future is dropped. So the items of failed batches can't all be
+/// queued on the Rayon pool, and nest until a thread's stack overflows (upstream Zebra's
+/// GHSA-64rh-c68m-hq57).
+#[tokio::test]
+async fn fallback_verifications_are_bounded() {
+    use std::{sync::Barrier, time::Duration};
+    use tokio::sync::Semaphore;
+
+    let (bundle, sighash) = pre_nu6_2_bundle_and_sighash();
+    let threads = rayon::current_num_threads();
+    // Fallbacks in other tests use the global permits, so this test counts its own.
+    let fallback_permits = Arc::new(Semaphore::new(threads));
+
+    let permits = fallback_permits
+        .acquire_many(threads.try_into().expect("thread count fits in u32"))
+        .await
+        .expect("semaphore is never closed");
+
+    let mut verification = Box::pin(super::Verifier::verify_single_spawning(
+        Item::new(bundle.clone(), sighash),
+        &VERIFYING_KEY_PRE_NU6_2,
+        fallback_permits.clone(),
+    ));
+
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), &mut verification).await.is_err(),
+        "a fallback verification must wait while all the permits are taken"
+    );
+
+    drop(permits);
+
+    verification.await.expect("a valid proof verifies once a permit is available");
+
+    // A transaction's other checks drop its verification futures when one of them fails, so a
+    // queued job must keep its permit. Keep every Rayon thread busy, so the job stays queued.
+    let started = Arc::new(Barrier::new(threads + 1));
+    let release = Arc::new(Barrier::new(threads + 1));
+    for _ in 0..threads {
+        let (started, release) = (started.clone(), release.clone());
+        rayon::spawn(move || {
+            started.wait();
+            release.wait();
+        });
+    }
+    started.wait();
+
+    let mut queued = Box::pin(super::Verifier::verify_single_spawning(
+        Item::new(bundle, sighash),
+        &VERIFYING_KEY_PRE_NU6_2,
+        fallback_permits.clone(),
+    ));
+    assert!(futures::poll!(&mut queued).is_pending());
+    drop(queued);
+    let available_permits = fallback_permits.available_permits();
+    release.wait();
+
+    assert_eq!(
+        available_permits,
+        threads - 1,
+        "a queued verification keeps its permit after its future is dropped"
+    );
+}

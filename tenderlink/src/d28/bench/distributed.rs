@@ -292,6 +292,7 @@ fn body(
             version: 2,
             height: zcash_primitives::bft::BftHeight(height),
             previous_block_fat_ptr: parent,
+            fat_pointer_history_root: [0; 32],
             headers: lengths.into_iter().enumerate()
                 .map(|(i, bytes)| padded_header(height, i, bytes))
                 .collect(),

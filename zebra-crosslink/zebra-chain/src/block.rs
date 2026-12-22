@@ -25,6 +25,7 @@ mod header;
 mod height;
 mod serialize;
 
+pub mod fat_pointer_history;
 pub mod genesis;
 pub mod merkle;
 
@@ -35,9 +36,10 @@ pub mod tests;
 
 pub use commitment::{
     ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, Commitment, CommitmentError,
-    block_commitments_at, block_commitments_from_certificate_digest, certificate_digest_at,
-    fat_pointer_commitment, fat_pointer_digest, fat_pointer_digest_at, fat_pointer_signatures_digest,
-    uses_bft_info_commitment, BFT_INFO_SIZE, CHAIN_HISTORY_ACTIVATION_RESERVED,
+    block_commitments_at, block_commitments_from_opening, fat_pointer_commitment,
+    fat_pointer_commitment_from_parts, fat_pointer_digest, fat_pointer_digest_at,
+    fat_pointer_signatures_digest, fat_pointer_signers_digest, uses_bft_info_commitment,
+    FatPointerOpening, BFT_INFO_SIZE, CHAIN_HISTORY_ACTIVATION_RESERVED,
 };
 pub use hash::Hash;
 pub use header::{
@@ -45,10 +47,7 @@ pub use header::{
     Header, ZCASH_BLOCK_VERSION,
 };
 pub use height::{Height, HeightDiff, TryIntoHeight};
-pub use serialize::{
-    max_block_bytes_at, read_header_and_certificate, write_header_and_certificate, SerializedBlock,
-    FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES,
-};
+pub use serialize::{max_block_bytes_at, SerializedBlock, FEATURENET_SMALL_BLOCK_BYTES, MAX_BLOCK_BYTES};
 
 #[cfg(any(test, feature = "proptest-impl"))]
 pub use arbitrary::LedgerState;
@@ -64,10 +63,9 @@ pub use zcash_primitives::bft::{TFC, TFCAndFatPointerToIt, BftBootstrap, BftInfo
 pub struct Block {
     /// The block header, containing block metadata.
     pub header: Arc<Header>,
-    /// The signatures of the fat pointer whose `bft_info` the header carries: the certificate
-    /// section, which a block from header version 5 carries between its header and its
-    /// transactions.
-    pub certificate: Certificate,
+    /// The TFC citation carried after the header, before the transaction count.
+    /// Logical block versions below 5 have an implicit null citation.
+    pub fat_pointer_to_tfc: FatPointerToTFC,
     /// The block transactions.
     pub transactions: Vec<Arc<Transaction>>,
 }
@@ -105,12 +103,6 @@ impl Block {
     /// Compute the hash of this block.
     pub fn hash(&self) -> Hash {
         Hash::from(self)
-    }
-
-    /// The fat pointer this block carries: its header's `bft_info`, certified by its
-    /// certificate.
-    pub fn fat_pointer(&self) -> FatPointerToTFC {
-        self.header.bft_info.with_certificate(self.certificate.clone())
     }
 
     /// Get the parsed block [`Commitment`] for this block.

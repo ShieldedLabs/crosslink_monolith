@@ -207,6 +207,9 @@ impl From<&BTreeMap<Height, NetworkUpgrade>> for ConfiguredActivationHeights {
                 NetworkUpgrade::FeaturenetUpgrade5 => {
                     &mut configured_activation_heights.featurenet_upgrade_5
                 }
+                NetworkUpgrade::FeaturenetUpgrade6 => {
+                    &mut configured_activation_heights.featurenet_upgrade_6
+                }
                 NetworkUpgrade::Nu7 => &mut configured_activation_heights.nu7,
                 #[cfg(zcash_unstable = "zfuture")]
                 NetworkUpgrade::ZFuture => &mut configured_activation_heights.zfuture,
@@ -405,6 +408,9 @@ pub struct ConfiguredActivationHeights {
     /// Activation height for the `FeaturenetUpgrade5` network upgrade.
     #[serde(rename = "FeaturenetUpgrade5")]
     pub featurenet_upgrade_5: Option<u32>,
+    /// Activation height for the `FeaturenetUpgrade6` network upgrade.
+    #[serde(rename = "FeaturenetUpgrade6")]
+    pub featurenet_upgrade_6: Option<u32>,
     /// Activation height for `NU7` network upgrade.
     #[serde(rename = "NU7")]
     pub nu7: Option<u32>,
@@ -435,6 +441,7 @@ impl ConfiguredActivationHeights {
             featurenet_upgrade_3,
             featurenet_upgrade_4,
             featurenet_upgrade_5,
+            featurenet_upgrade_6,
             nu7,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
@@ -471,6 +478,7 @@ impl ConfiguredActivationHeights {
             featurenet_upgrade_3,
             featurenet_upgrade_4,
             featurenet_upgrade_5,
+            featurenet_upgrade_6,
             nu7,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
@@ -483,13 +491,13 @@ impl ConfiguredActivationHeights {
     ///
     /// A config file written before an upgrade existed lists every height but its own, and
     /// without the default its node would never activate the upgrade. `FeaturenetUpgrade2` to
-    /// `FeaturenetUpgrade5` stay unscheduled until `TESTNET_FEATURENET_UPGRADE_2_HEIGHT` to
-    /// `TESTNET_FEATURENET_UPGRADE_5_HEIGHT` name a height.
+    /// `FeaturenetUpgrade6` stay unscheduled until `TESTNET_FEATURENET_UPGRADE_2_HEIGHT` to
+    /// `TESTNET_FEATURENET_UPGRADE_6_HEIGHT` name a height.
     pub fn with_default_featurenet_upgrade(mut self) -> Self {
         use zcash_protocol::consensus::{
             TESTNET_FEATURENET_UPGRADE_1_HEIGHT, TESTNET_FEATURENET_UPGRADE_2_HEIGHT,
             TESTNET_FEATURENET_UPGRADE_3_HEIGHT, TESTNET_FEATURENET_UPGRADE_4_HEIGHT,
-            TESTNET_FEATURENET_UPGRADE_5_HEIGHT,
+            TESTNET_FEATURENET_UPGRADE_5_HEIGHT, TESTNET_FEATURENET_UPGRADE_6_HEIGHT,
         };
         let fits_between = |height: u32, before: Option<u32>, after: Option<u32>| {
             before.is_some_and(|n| n < height) && after.map_or(true, |n| n > height)
@@ -504,6 +512,7 @@ impl ConfiguredActivationHeights {
                     .or(self.featurenet_upgrade_3)
                     .or(self.featurenet_upgrade_4)
                     .or(self.featurenet_upgrade_5)
+                    .or(self.featurenet_upgrade_6)
                     .or(nu7),
             )
         {
@@ -517,6 +526,7 @@ impl ConfiguredActivationHeights {
                     self.featurenet_upgrade_3
                         .or(self.featurenet_upgrade_4)
                         .or(self.featurenet_upgrade_5)
+                        .or(self.featurenet_upgrade_6)
                         .or(nu7),
                 )
             {
@@ -530,7 +540,7 @@ impl ConfiguredActivationHeights {
                     self.featurenet_upgrade_2
                         .or(self.featurenet_upgrade_1)
                         .or(nu6_3),
-                    self.featurenet_upgrade_4.or(self.featurenet_upgrade_5).or(nu7),
+                    self.featurenet_upgrade_4.or(self.featurenet_upgrade_5).or(self.featurenet_upgrade_6).or(nu7),
                 )
             {
                 self.featurenet_upgrade_3 = Some(height);
@@ -544,7 +554,7 @@ impl ConfiguredActivationHeights {
                         .or(self.featurenet_upgrade_2)
                         .or(self.featurenet_upgrade_1)
                         .or(nu6_3),
-                    self.featurenet_upgrade_5.or(nu7),
+                    self.featurenet_upgrade_5.or(self.featurenet_upgrade_6).or(nu7),
                 )
             {
                 self.featurenet_upgrade_4 = Some(height);
@@ -559,10 +569,26 @@ impl ConfiguredActivationHeights {
                         .or(self.featurenet_upgrade_2)
                         .or(self.featurenet_upgrade_1)
                         .or(nu6_3),
-                    nu7,
+                    self.featurenet_upgrade_6.or(nu7),
                 )
             {
                 self.featurenet_upgrade_5 = Some(height);
+            }
+        }
+        if let Some(height) = TESTNET_FEATURENET_UPGRADE_6_HEIGHT {
+            if self.featurenet_upgrade_6.is_none()
+                && fits_between(
+                    height,
+                    self.featurenet_upgrade_5
+                        .or(self.featurenet_upgrade_4)
+                        .or(self.featurenet_upgrade_3)
+                        .or(self.featurenet_upgrade_2)
+                        .or(self.featurenet_upgrade_1)
+                        .or(nu6_3),
+                    nu7,
+                )
+            {
+                self.featurenet_upgrade_6 = Some(height);
             }
         }
         self
@@ -765,6 +791,7 @@ impl ParametersBuilder {
             featurenet_upgrade_3,
             featurenet_upgrade_4,
             featurenet_upgrade_5,
+            featurenet_upgrade_6,
             nu7,
             #[cfg(zcash_unstable = "zfuture")]
             zfuture,
@@ -799,6 +826,7 @@ impl ParametersBuilder {
                 .chain(featurenet_upgrade_3.into_iter().map(|h| (h, FeaturenetUpgrade3)))
                 .chain(featurenet_upgrade_4.into_iter().map(|h| (h, FeaturenetUpgrade4)))
                 .chain(featurenet_upgrade_5.into_iter().map(|h| (h, FeaturenetUpgrade5)))
+                .chain(featurenet_upgrade_6.into_iter().map(|h| (h, FeaturenetUpgrade6)))
                 .chain(nu7.into_iter().map(|h| (h, Nu7)));
 
             #[cfg(zcash_unstable = "zfuture")]

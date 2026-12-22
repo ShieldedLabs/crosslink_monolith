@@ -1,0 +1,16 @@
+[package]
+name = "pq-blincs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+fixtures = ["dep:blake3", "dep:reference"]
+
+[dependencies]
+blake3 = { version = "1.8", optional = true }
+reference = { path = "reference", package = "pq-blincs-reference", optional = true }
+
+[dev-dependencies]
+blake3 = "1.8"
+reference = { path = "reference", package = "pq-blincs-reference" }

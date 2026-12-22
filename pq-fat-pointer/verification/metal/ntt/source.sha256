@@ -1,0 +1,4 @@
+4abd932a02eae13b1113f646a83aa10c77f1c171786b6c6783966c0eebecf961  engine/metal/src/ntt.metal
+47b8cce7c9da31524c77c9063558d44241ec3c39a5bbf5a4c323afb062e18839  engine/metal/src/ntt.rs
+1bbd838865c8f9e22c73c96aa2ef04f5c86a11e91025f2eb93eac6db589ad23d  engine/metal/src/sumcheck.metal
+926417d1b9208dd8d94a37d253b79980af48266a4c8d5eb81fccec9d5e2139a7  engine/metal/src/sumcheck.rs

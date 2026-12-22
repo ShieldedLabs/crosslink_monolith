@@ -468,11 +468,10 @@ pub fn scan_full_block_detects_outputs<T: ShieldedPoolTester>(
         bits: 0,
         nonce: [0; 32],
         solution: vec![],
-        bft_info: zcash_primitives::bft::BftInfo::NULL,
     }
     .freeze()
     .unwrap();
-    let block = Block::from_parts(header, zcash_primitives::bft::Certificate::EMPTY, NonEmpty::singleton(tx), h);
+    let block = Block::from_parts(header, zcash_primitives::bft::FatPointerToTFC::null(), NonEmpty::singleton(tx), h);
 
     let prior_block_metadata = BlockMetadata::from_parts(
         h - 1,

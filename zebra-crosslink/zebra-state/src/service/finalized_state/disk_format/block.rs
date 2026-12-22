@@ -5,8 +5,6 @@
 //! [`crate::constants::state_database_format_version_in_code()`] must be incremented
 //! each time the database format (column, serialization, etc) changes.
 
-use std::sync::Arc;
-
 use zebra_chain::{
     block::{self, Height},
     serialization::{ZcashDeserializeInto, ZcashSerialize},
@@ -207,35 +205,21 @@ impl TransactionLocation {
 
 // Block and transaction trait impls
 
-/// A block's header and its certificate section, which the state stores under the block's
-/// height: the bytes a block starts with, before its transactions.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredHeader {
-    /// The block's header.
-    pub header: Arc<block::Header>,
-    /// The block's [certificate](block::Block::certificate).
-    pub certificate: block::Certificate,
-}
-
-impl IntoDisk for StoredHeader {
+impl IntoDisk for block::Header {
     type Bytes = Vec<u8>;
 
     fn as_bytes(&self) -> Self::Bytes {
-        let mut bytes = Vec::new();
-        block::write_header_and_certificate(&self.header, &self.certificate, &mut bytes)
-            .expect("serialization to vec doesn't fail");
-        bytes
+        self.zcash_serialize_to_vec()
+            .expect("serialization to vec doesn't fail")
     }
 }
 
-impl FromDisk for StoredHeader {
+impl FromDisk for block::Header {
     fn from_bytes(bytes: impl AsRef<[u8]>) -> Self {
-        let (header, certificate) = block::read_header_and_certificate(bytes.as_ref())
-            .expect("deserialization format should match the serialization format used by IntoDisk");
-        StoredHeader {
-            header: Arc::new(header),
-            certificate,
-        }
+        bytes
+            .as_ref()
+            .zcash_deserialize_into()
+            .expect("deserialization format should match the serialization format used by IntoDisk")
     }
 }
 

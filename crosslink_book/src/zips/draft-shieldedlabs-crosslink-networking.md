@@ -474,10 +474,16 @@ message (type byte 0x44) for its finalized tip, the tip of the chain it no longe
 | Field | Size (bytes) | Type | Meaning |
 |---|---|---|---|
 | Height | 4 | unsigned integer | The height of the tip. 0 means that the sender has no proof to offer, and nothing follows. |
-| Header | variable | length and header | A 4-byte length and the block header of the tip in its consensus serialization. |
+| Header | variable | length, header and opening | A 4-byte length, then the block header of the tip in its consensus serialization, then its opening. |
 | Authorizing data root | 32 | byte string | The block's authorizing data root, which the header commits to together with the history tree root. |
 | Root count | 1 | unsigned integer | The number of history trees that lead to the tip: one for each network upgrade at or after the first that has a history tree, as of ZIP 221. |
 | Roots | variable | length and node | For each tree, a 2-byte length and the root node in the serialization of ZIP 221 for that upgrade. |
+
+The opening is what the header's block commitments take of the block beyond the header. Where the
+block commits to a certificate history, it is that history's 32-byte root. Otherwise, for a header
+of version 5 or above, it is 92 bytes: the fat pointer's fixed part, its bitmap, and the 32-byte
+digest of the rest of the fat pointer that the block commitments take
+[^crosslink-finality-block-commitments]. For an earlier header it is empty.
 
 A receiver checks the claim before it asks for any sample: that there is one root for each upgrade,
 that each root covers exactly the heights of its upgrade's tree, that the header carries valid proof
@@ -513,7 +519,8 @@ The prover answers with a proof message (type byte 0x46), on the bulk channel:
 | Count | 2 | unsigned integer | The number of samples; 0 if the prover cannot prove that tip. |
 | Samples | variable | samples | Each as below. |
 
-A sample is the block's height (4 bytes), its header (a 4-byte length and the serialization), its
+A sample is the block's height (4 bytes), its header (a 4-byte length, the serialization and the
+opening, as in a tip), its
 authorizing data root (32 bytes), its leaf (a 2-byte length and the node), and a path (a 1-byte
 count and that many nodes, each a 2-byte length and the node).
 
@@ -771,6 +778,8 @@ TODO: How does a node on Mainnet find its first peers: by configured addresses a
 [^crosslink-finality-encoding-of-a-trailing-finality-certificate]: [Draft ZIP: Crosslink: Trailing Finality, section "Encoding of a trailing finality certificate"](draft-shieldedlabs-crosslink-finality.md#encoding-of-a-trailing-finality-certificate)
 
 [^crosslink-finality-fat-pointer]: [Draft ZIP: Crosslink: Trailing Finality, section "Fat pointer"](draft-shieldedlabs-crosslink-finality.md#fat-pointer)
+
+[^crosslink-finality-block-commitments]: [Draft ZIP: Crosslink: Trailing Finality, section "Block commitments"](draft-shieldedlabs-crosslink-finality.md#block-commitments)
 
 [^crosslink-finality-conflicting-trailing-finality-certificates]: [Draft ZIP: Crosslink: Trailing Finality, section "Conflicting trailing finality certificates"](draft-shieldedlabs-crosslink-finality.md#conflicting-trailing-finality-certificates)
 

@@ -1,0 +1,36 @@
+{
+  "aeneas": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "RustOuter",
+    "-loops-to-rec",
+    "-warnings-as-errors",
+    "-abort-on-error",
+    "-no-progress-bar"
+  ],
+  "charon": [
+    "--sysroot",
+    "default",
+    "--preset=aeneas"
+  ],
+  "model": "663f5120e646c2fe1f1502f12abfe6a493e3cbc851b6de8d5ad77eb5c9619b6b",
+  "outer_rs": "970cfb37a5f604485f48a36dd92c564f0d04d2348b61410a81ec9cfc1deda2a2",
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "rust": [
+    "--crate-type",
+    "lib",
+    "--crate-name",
+    "rust_outer",
+    "--edition",
+    "2024",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "overflow-checks=yes",
+    "rust_outer.rs"
+  ],
+  "scope": "Complete v5/outer.rs module with cfg(test) disabled, excluding the caller"
+}

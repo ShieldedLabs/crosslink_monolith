@@ -1,0 +1,37 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+Vectorized 48 + 1 lanes,16,prove,seconds,0.7675225,0.76665,0.8225,8,0
+Vectorized 48 + 1 lanes,16,prove,wall_s,0.821428174,0.824446141,2.2373,6,0
+Vectorized 48 + 1 lanes,16,prove,peak_kib,2195362,2084028,-4.9523,16,0
+Vectorized 48 + 1 lanes,16,verify,seconds,0.2159745,0.217855,-0.4259,8,0
+Vectorized 48 + 1 lanes,16,verify,wall_s,0.220177632,0.2230325705,-0.5701,9,0
+Vectorized 48 + 1 lanes,16,verify,peak_kib,163290,163896,0.4142,7,0
+Direct signer rows,16,prove,seconds,0.7734245,0.7698845,0.5932,7,0
+Direct signer rows,16,prove,wall_s,0.82966274,0.826392503,0.4700,8,0
+Direct signer rows,16,prove,peak_kib,2195544,2195642,-0.2979,11,0
+Direct signer rows,16,verify,seconds,0.217525,0.217861,-0.4939,10,0
+Direct signer rows,16,verify,wall_s,0.2218336445,0.2232545725,-0.5762,9,0
+Direct signer rows,16,verify,peak_kib,163516,163152,-0.0526,8,0
+Both changes,16,prove,seconds,0.778695,0.7584745,-2.5129,14,0
+Both changes,16,prove,wall_s,0.835081921,0.8131952705,-2.3498,13,0
+Both changes,16,prove,peak_kib,2193610,2086368,-5.1618,16,0
+Both changes,16,verify,seconds,0.2222255,0.2164695,-2.6661,13,0
+Both changes,16,verify,wall_s,0.227311608,0.2209875095,-2.5481,11,0
+Both changes,16,verify,peak_kib,163454,163458,0.3643,7,0
+Both with profile builds,16,prove,seconds,0.7606575,0.7406475,-2.6387,13,0
+Both with profile builds,16,prove,wall_s,0.8197888745,0.8015316585,-2.2822,13,0
+Both with profile builds,16,prove,peak_kib,2193400,2079462,-5.2820,16,0
+Both with profile builds,16,verify,seconds,0.146216,0.142492,-3.1515,12,0
+Both with profile builds,16,verify,wall_s,0.1511920345,0.1478664915,-3.1848,13,0
+Both with profile builds,16,verify,peak_kib,163862,163678,-0.2288,10,0
+Confirmation release,32,prove,seconds,0.786222,0.774036,-1.4890,22,0
+Confirmation release,32,prove,wall_s,0.8443145455,0.8323976815,-1.3384,21,0
+Confirmation release,32,prove,peak_kib,2197886,2084418,-5.1698,32,0
+Confirmation release,32,verify,seconds,0.221224,0.2170625,-1.5597,22,0
+Confirmation release,32,verify,wall_s,0.225647384,0.2222531945,-1.4053,21,0
+Confirmation release,32,verify,peak_kib,162898,163662,0.0856,15,0
+Confirmation profile builds,32,prove,seconds,0.758398,0.7424905,-1.8064,25,0
+Confirmation profile builds,32,prove,wall_s,0.8158080405,0.7998763125,-1.9517,25,0
+Confirmation profile builds,32,prove,peak_kib,2194846,2082264,-4.9172,32,0
+Confirmation profile builds,32,verify,seconds,0.145173,0.139231,-4.1822,23,0
+Confirmation profile builds,32,verify,wall_s,0.150100167,0.1445488025,-4.0051,23,0
+Confirmation profile builds,32,verify,peak_kib,162656,162898,0.2453,15,0

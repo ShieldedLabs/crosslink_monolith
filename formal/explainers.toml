@@ -1,0 +1,970 @@
+# Keys are property or obligation IDs from properties.toml.
+# A predicate refers to an artifact on the parent property and a TLA+ operator.
+[FC-S011]
+explanation = """
+Zebra can fetch a missing snapshot. The situation changes when it knows that reaching
+the snapshot would require replacing a block it can no longer remove. At that point the
+node must stop participating in BFT and keep its current fin while PoW continues.
+
+If saving that stop fails, the process aborts before committing the conflicting block.
+On restart the marker might be missing. The node holds the signer, queued messages and
+fin while replaying an unresolved decision or waiting at the last reversible fork.
+Reaching the limit in normal operation still allows switching branches."""
+example = """
+                    ┌─ A ── A2 ── A3    best
+common ancestor H ──┤
+                    └─ B                decided snapshot
+
+With a limit of two, switching from A2 to B is still possible.
+Switching from A3 to B would require replacing three blocks."""
+python = """
+if previous_conflict or confirmed_irreversible_conflict:
+    assert permanently_stopped or recovery_hold
+    assert not tenderlink_running
+    assert not new_decision
+    assert fin_after == fin_before
+    assert not signatures_after_stop
+    assert not handoffs_after_stop
+else:
+    assert not permanently_stopped"""
+
+[P-026]
+predicate = "Signing predicates#SignOnce"
+next = "P-059"
+explanation = """
+Alice prevotes for block A at height 100, round 3. She can send the vote again, even after
+a restart. If she also signs a prevote for B or nil in that same slot, she has equivocated.
+Two conflicting quorums could then count her stake.
+
+Check one validator key at a time. The height, round and phase identify the slot. A precommit
+or a prevote in a later round belongs to a different slot. Other rules, including the lock
+rules, still govern what Alice may sign there."""
+example = """
+First vote    Height 100 · Round 3 · Prevote A
+
+Second vote in the same slot
+  Prevote A      Same choice
+  Prevote B      Conflict
+  Prevote nil    Conflict
+
+Different slot
+  Precommit B    Check the precommit rules
+  Round 4        Check the lock rules"""
+python = '''
+def sign_once(signed):
+    for a in signed:
+        for b in signed:
+            if (a.height == b.height
+                    and a.round == b.round
+                    and a.phase == b.phase):
+                assert a.value == b.value
+'''
+
+[P-059]
+next = "P-060"
+explanation = """
+Alice runs a finalizer. If two processes can sign with her key, each can faithfully
+save its own choice and still disagree with the other. P-026 assumes a single signing
+authority for each key.
+
+Zebra locks a separate file beside the signing image. A second process using that
+directory cannot acquire the lock while the first holds it. A copy on another machine
+has its own lock. Keeping one active copy of the key is an operator responsibility."""
+example = """
+One signing directory     Only the lock holder can proceed
+Two independent copies    Each has its own lock"""
+
+[P-060]
+predicate = "Signing predicates#WriteBeforeSigning"
+next = "P-061"
+explanation = """
+Imagine Alice signs a prevote for A and crashes before saving her choice. On restart she
+could see B first and sign a conflicting prevote. Saving her intention before calling the
+signer closes that gap, even if she crashes before the signature comes back.
+
+Here, saved is the durable checkpoint and current is the state in memory. The checkpoint
+must also contain the current lock, which can constrain Alice’s choices in later rounds."""
+example = """
+Choose A
+   ↓
+Save the intent and current lock
+   ↓
+Call the signer
+   ↓
+Crash before saving the signature
+   ↓
+Recovery still knows Alice chose A"""
+python = '''
+def write_before_signing(saved, current, vote):
+    assert saved.config == current.config
+    assert saved.height == current.height
+    assert saved.round == current.round
+    assert saved.lock == current.lock
+    assert vote.height == saved.height
+    assert vote.round == saved.round
+    assert vote in saved.intents
+'''
+
+[P-061]
+predicate = "Signing predicates#WriteBeforeSigning"
+next = "P-062"
+explanation = """
+Can one call to the engine sign two votes? Yes. Suppose Alice has 7 of 10 voting units.
+She saves her intention to prevote nil and crashes before signing. When she restarts,
+she signs the prevote. It carries enough weight for a quorum, so the same recovery call
+also leads to a nil precommit.
+
+P-060 applies twice. Even though both votes are for nil, the prevote intent gives Alice
+no permission to sign the precommit. A repeated send of the prevote uses its existing
+signature. It needs no new signer call.
+
+Checking what reached disk is only part of the job. A precommit saved without a
+preceding prevote could pass this storage check but fail the voting rules (P-109)."""
+example = """
+Restore the saved prevote intent
+  ↓
+Sign the prevote                Check P-060
+  ↓
+Send the same prevote twice     One signature
+  ↓
+Save the precommit intent       Omitting this step must fail
+  ↓
+Sign the precommit              Check P-060 again"""
+python = '''
+def authorize_calls(calls):
+    for call in calls:
+        write_before_signing(call.latest_checkpoint, call.current, call.vote)
+'''
+
+[P-062]
+predicate = "Signing predicates#PersistBeforePublication"
+next = "P-063"
+explanation = """
+If Alice crashes immediately after sending her vote, she should be able to resend the
+same signed vote without calling the signer again. P-060 preserves her choice. P-062
+also preserves the signature that went out.
+
+The pilot checks each handoff to the runtime, including replays. It compares a fingerprint
+of the signature with the saved record so the trace can omit the raw signature bytes."""
+example = """
+Save the voting intention       P-060
+   ↓
+Sign the vote
+   ↓
+Save the signed vote            P-062
+   ↓
+Hand it to the runtime
+   ↓
+After restart, reuse the saved vote"""
+python = '''
+def persist_before_publication(saved, vote, fingerprint):
+    assert vote.height == saved.height
+    assert vote.round == saved.round
+    assert vote in saved.intents
+    assert {"vote": vote, "digest": fingerprint} in saved.own
+'''
+
+[P-063]
+predicate = "Signing predicates#RestoreChoices"
+next = "P-064"
+explanation = """
+On restart, Alice must recover exactly the signing state that survived on disk. Compare
+the validator configuration, height, round, lock, voting intentions and signed votes.
+Equality here covers those fields of the checkpoint.
+
+A storage error can arrive after a write has taken effect. The test backend independently
+decodes the stored bytes so the checker can tell which state Alice should recover."""
+example = """
+What survived          What Alice can do
+
+Intent for A only      Finish signing A
+Intent + signed A      Reuse signed A
+
+Both preserve the choice of A."""
+python = '''
+def restore_choices(saved, recovered):
+    assert recovered == saved
+'''
+
+[P-064]
+predicate = "Signing predicates#NoRetiredSigning"
+next = "P-065"
+explanation = """
+Alice saves her round 1 prevote. She moves to round 2, crashes and restarts.
+Two delayed round 1 prevotes arrive. Can Alice now sign a round 1 precommit?
+
+It depends on what reached disk. Once round 2 is durable, round 1 is closed forever.
+Even signing the same round 1 vote again is forbidden. Sending an existing signature
+does not call the signer. P-062 separately checks whether a send is allowed.
+
+A new height starts at round 0. It retires every round at the previous height.
+This assumes recovery reads the latest surviving bytes. P-065 covers rollback."""
+example = """
+Last durable position     May Alice sign at height 4, round 1?
+
+Height 4, round 1         Yes, if the voting rules allow it
+Height 4, round 2         No, even if the write returned an error
+Height 5, round 0         No, all of height 4 is retired"""
+python = '''
+def no_retired_signing(events):
+    latest = None
+    for event in events:
+        if event.kind in {"Persist", "Applied"}:
+            position = (event.image.height, event.image.round)
+            latest = position if latest is None else max(latest, position)
+        elif event.kind in {"Call", "Signed"} and latest is not None:
+            assert (event.vote.height, event.vote.round) >= latest
+'''
+
+[P-065]
+next = "P-066"
+explanation = """
+Alice saves round 1, then round 2. After a normal restart, the latest durable record
+tells her that round 1 has ended. P-064 checks that she never signs there again.
+
+An older backup can have a valid checksum and belong to the right key. The backup
+alone cannot tell Alice that a newer record once existed. P-026 assumes storage never
+rolls back an acknowledged write. Recovery from a stale backup remains an open policy
+question. Until resolved, the signing checks assume that no rollback occurs."""
+example = """
+Round 2 write interrupted    Either complete record may survive
+Round 2 write confirmed      Round 1 must stay retired
+Old backup restored          The latest-record assumption no longer holds"""
+
+[P-066]
+predicate = "Checkpoint predicate#AtomicCheckpoint"
+next = "P-067"
+explanation = """
+Alice saves her round and her vote together. Power fails halfway through the update.
+On restart, she must get a whole record. Combining the new round with the old vote
+could make her act on a decision she never made.
+
+Zebra writes the changes to a journal first. If the main file is only partly updated,
+recovery can finish the update from the journal. The rule checks the record Alice
+gets back after recovery. Once the save reports success, only the new record is safe.
+For the very first save, the old state is an empty store."""
+example = """
+Old record     Round 1, vote A
+New record     Round 2, vote B
+
+Interrupted    Round 1 with A or round 2 with B
+Confirmed      Round 2 with B
+Never          Round 1 with B or round 2 with A"""
+python = '''
+def atomic_checkpoint(old, proposed, confirmed, recovered):
+    if confirmed:
+        return recovered == proposed
+    return recovered in (old, proposed)
+'''
+
+[P-067]
+predicate = "Image predicate#ImageAdmission"
+next = "P-068"
+explanation = """
+Alice restarts. Her saved file must belong to her key. If Bob's file appears in its
+place, Alice must stop, even if the contents are intact. Starting with an empty record
+could let her sign a second, conflicting vote.
+
+Zebra keeps a journal of changes. A complete journal for Alice can repair a partial
+write. If the journal itself is torn, Zebra ignores it and checks the remaining image.
+Tenderlink checks the recovered contents before returning the store. This assumes a
+successful sync survives a crash.
+
+If both files are gone, the loader sees an empty store. An existing key may already
+have signed votes. The proposed startup policy requires explicit initialization for
+a fresh key and keeps an existing key silent after total loss until safe recovery.
+The current image check ends before that decision."""
+example = """
+Both files absent                 Empty store, prior signing unknown
+Bob's checkpoint                   Reject
+Alice's intact file, torn journal  Load
+Damaged file, matching repair      Load after repair
+Damaged file, torn journal         Reject"""
+python = '''
+def image_admission(header, journal, intact, result):
+    if header == "Absent" and journal == "Absent":
+        return result == "Empty"
+    if header == "Ours" and journal in {"Absent", "Torn", "Ours"} and intact:
+        return result == "Load"
+    return result == "Reject"
+'''
+
+[P-068]
+predicate = "Signing predicates#StopOnWriteError"
+explanation = """
+Alice tries to save a vote for A. The disk reports an error. The old record may still be
+there, or the new one may already have landed. Alice cannot safely infer which one she has.
+
+The failed engine must stop. A new engine can reopen storage and recover the surviving
+state. P-063 checks the contents of that recovery. P-068 checks that no signer call,
+signed vote or publication intervened. The other voting rules still apply afterwards."""
+example = """
+Write fails
+  ├─ Old bytes remain
+  └─ New bytes landed
+
+Either way, stop the engine.
+
+Error → Sign                    Forbidden
+Error → Publish                 Forbidden
+Error → Restore → Sign          Passes P-068
+Error → Restore → Publish       Passes P-068"""
+python = '''
+def stop_on_write_error(events):
+    stopped = False
+    for event in events:
+        if event.kind == "WriteError":
+            stopped = True
+        elif event.kind == "Restore":
+            stopped = False
+        elif event.kind in {"Call", "Signed", "Publish"}:
+            assert not stopped
+'''
+
+[P-071]
+predicate = "Voting predicates#VoteTableBound"
+next = "P-072"
+explanation = """
+Alice has two slots in the active tally at one height and round. One holds her
+prevote and the other holds her precommit. A vote for nil fills a slot too.
+
+If Alice sends her prevote again, the node still keeps one row. Even when a quorum
+allows a different vote to replace it, the new vote goes in the same slot. For N
+validators there are at most 2N active rows. A frame or certificate can carry other
+copies of those votes outside the tally."""
+example = """
+Alice prevotes for A          1 row
+Alice repeats that prevote    1 row
+Alice precommits nil          2 rows
+Bob prevotes for A            3 rows"""
+python = '''
+def vote_table_bound(weights_by_signer, table):
+    slots = set()
+    for vote in table:
+        if vote.signer not in weights_by_signer or vote.phase not in {"V", "C"}:
+            return False
+        slots.add((vote.signer, vote.phase))
+    return len(slots) == len(table)
+'''
+
+[P-072]
+predicate = "Retention predicates#PoolBound"
+next = "P-073"
+explanation = """
+Tenderlink has three places to keep block bodies. It may need the current proposal,
+an earlier proposal backed by prevotes, and a block awaiting a final decision.
+Two roles can point to the same stored proposal.
+
+When the node prepares its own proposal, it writes the body before signing the header.
+That space is reserved even if signing pauses. The current proposal and an unsigned
+reservation cannot both belong to this round under an exclusive honest signing key.
+The current proposal must come from the designated proposer. If this node is that
+proposer, peers can only relay its signature after publication.
+
+An incoming replacement releases the current slot first. A new decision needs a slot
+only when no decision is pending. A local proposal starts without a current proposal
+or a reservation. Each leaves room for one more body. This depends on preserving
+published signing state across restarts.
+
+The model numbers positions from one. Zero means an absent role or a failed allocation."""
+example = """
+Body slots
+  1   Retained valid proposal from an earlier round
+  2   Proposal awaiting a signature
+  3   Free
+
+A delayed decision can occupy slot 3. With the pool full, the next operation
+must share a complete proposal or release a role before it needs a new slot."""
+python = '''
+def pool_bound(pool, roles, intent, published, result):
+    slots = {1, 2, 3} if pool == "Body" else {1, 2, 3, 4}
+    held = set(roles) - {0}
+    if intent and not published:
+        held.add(intent)
+    if not held <= slots:
+        return False
+    free = slots - held
+    if not free:
+        return pool == "Body" and result == 0
+    return result in free
+'''
+
+[P-073]
+predicate = "Retention predicates#ReferenceIntegrity"
+explanation = """
+Tenderlink has three places to store proposals. Each can be empty, hold a body awaiting
+a signature, or hold a block and its matching signed header. This applies even to a slot
+that nobody is using.
+
+Suppose a node reuses A’s slot for B and pauses before signing B. Writing B must remove
+A’s header immediately. If a decision for A arrives, the node must find another complete
+copy of A or store it elsewhere.
+
+Two roles can share one exact signed proposal. The same block proposed in a later round
+has a different header. A certificate for the first round belongs with the first header.
+
+On restart, an obsolete header on an unreferenced slot can be discarded. If a live
+decision overlaps an unpublished reservation, the node stops before signing."""
+example = """
+                            Slot 1                Slot 2
+Before reuse                Complete A, round 0   Empty
+Signing B pauses            Reserved B            Empty
+Decision for A arrives      Reserved B            Complete A, round 0
+Signing B resumes           Complete B, round 1   Complete A, round 0
+
+The last two headers must stay separate even if A and B have identical bytes."""
+python = '''
+def reference_integrity(image):
+    bodies = dict(enumerate(image.bodies, start=1))
+    regions = dict(enumerate(image.regions, start=1))
+    if len(bodies) != 3:
+        return False
+    for b in bodies.values():
+        if b.header:
+            if not (b.signed and b.height == image.height and b.round):
+                return False
+            if not b.value or b.value != b.body:
+                return False
+        elif b.signed or b.value or b.height or b.round:
+            return False
+
+    # Zero means absent. A real round or digest has a nonzero label.
+    p = image.intent
+    if p.slot and not p.published:
+        b = bodies.get(p.slot)
+        if not b or b.header or not b.body or b.body != p.value:
+            return False
+
+    for ref in image.proposals:
+        b = bodies.get(ref.slot)
+        if not b or not b.header or b.header != ref.header:
+            return False
+        if ref.kind == "Current" and b.round != image.round:
+            return False
+        if ref.kind == "Polka" and b.round != image.validRound:
+            return False
+        if ref.kind != "Current" and not any(
+            c.kind == ref.kind and c.proposal == ref.slot for c in image.certificates
+        ):
+            return False
+
+    for ref in image.certificates:
+        c = regions.get(ref.slot)
+        if not c or not c.verified or not (ref.digest == c.digest == c.recomputed):
+            return False
+        if c.count != c.rows or ref.kind != c.kind:
+            return False
+        if ref.kind == "Entry":
+            if c.round != image.round:
+                return False
+        else:
+            if not any(p.kind == ref.kind and p.slot == ref.proposal for p in image.proposals):
+                return False
+            b = bodies[ref.proposal]
+            if c.value != b.body or c.round != b.round:
+                return False
+    return True
+'''
+
+[P-069]
+next = "P-074"
+explanation = """
+Draw the checkpoint as four adjacent byte ranges. The first holds metadata. The next
+three each hold one proposal body. Check every boundary before writing anything.
+A correct total size alone would miss two overlapping regions."""
+python = '''
+def layout_ok(regions, size):
+    end = 0
+    for start, stop in regions:
+        if start != end or not start < stop <= size:
+            return False
+        end = stop
+    return len(regions) == 4 and end == size
+'''
+
+[P-074]
+next = "P-075"
+explanation = """
+Version 2 reserves a fixed prefix, room for every configured member and three full
+body slots. The formula counts the logical image. Journals, filesystem allocation
+and heap memory are separate costs."""
+example = """
+4 members × 556 bytes     2,224
+Fixed prefix              4,096
+3 bodies × 1,024 bytes    3,072
+Total                     9,392 bytes"""
+
+[P-075]
+explanation = """
+Check arithmetic where a result changes a decision. A wrapped voting sum can turn
+a minority into a quorum. A wrapped deadline can expire immediately. A wrapped
+offset can alias a different slot. For each case, compare Rust with mathematical
+integers and check the specified rejection or saturation behavior at the boundary."""
+
+[P-076]
+next = "P-077"
+explanation = """
+Give every network resource a unit and a limit. A limit of 100 connections says
+little about memory if each peer can queue messages forever. Count records, tasks
+and bytes as peers arrive, slow down and disappear."""
+
+[P-077]
+next = "P-105"
+explanation = """
+Pause the consumer and keep producing. At capacity the producer must wait or shed
+work according to policy. Count the bytes still held by workers after a dequeue.
+Then disconnect the peer and check that its reservations are returned."""
+
+[P-105]
+next = "P-106"
+explanation = """
+Two callers can ask to dial the same seed. They should share one locally tracked
+attempt for that connection key. A timed-out attempt can still have packets in
+flight. Its eventual callback must identify the old attempt.
+
+The seed picker runs before ordinary discovery and bypasses its two-dial limit.
+The transport still shares outbound and pending slots across both consumers. A
+full pool can refuse even the first seed. NET-S001 assumes available capacity.
+Coalescing alone gives no deadline or guarantee of eventual service."""
+
+[P-078]
+next = "P-079"
+explanation = """
+The host checks a proposal asynchronously. Before using the answer, match the
+exact signed header, the BFT height and this acquisition of the body. Several
+retries can belong to one acquisition. An answer for a retired acquisition must
+never update a new one."""
+python = '''
+def matches(answer, live):
+    return (live is not None
+            and answer.height == live.height
+            and answer.signed_header == live.signed_header
+            and answer.generation == live.generation)
+'''
+
+[P-079]
+next = "P-080"
+explanation = """
+The engine asks about A in slot 2, releases the slot, then reacquires A in slot 2.
+The old answer might arrive after reacquisition. Slot number, header and bytes
+can all match. The new generation distinguishes the two requests."""
+
+[P-080]
+explanation = """
+A worker may finish height 12 after the engine enters height 13. Poll the worker
+to free the channel, discard the retired answer and leave height 13 unchanged."""
+
+[P-081]
+next = "P-082"
+explanation = """
+Termination concerns one height. The proof needs a shared round, a suitable proposer,
+a proposal that can satisfy the locks, and a host that can validate it in time.
+Each condition can fail independently. State the clock, delivery, service and
+honest voting weight assumptions before combining the arguments."""
+
+[P-082]
+next = "P-083"
+explanation = """
+Alice learns that Bob has entered round 8. Catching up to 8 helps only if enough
+honest weight stays in the same round long enough to exchange proposals and votes.
+The existing fixed-target catch-up check covers just one part of that argument."""
+
+[P-083]
+next = "P-084"
+explanation = """
+List the proposers for the rounds that actually have sufficient overlap. Frequent
+honest proposers in short rounds do not help. If selection is random, distinguish a
+probability-one result from a guarantee within a particular number of rounds."""
+
+[P-084]
+next = "P-085"
+explanation = """
+A validator locked on A needs suitable evidence to support a different proposal.
+The honest proposer must learn which value and proof can satisfy enough validators.
+Getting a turn without that evidence can still produce another nil round."""
+
+[P-085]
+explanation = """
+A vote can miss its deadline while waiting to submit a check, inside the host,
+or waiting for the runtime to collect the answer. The extra two-tick wait limit
+used to force a nil prevote even with time left on the real deadline.
+
+Within a height the worker now rotates through own, current and pending work.
+A continuously ready role can be overtaken by at most two new admissions. A prior
+call may still be running. If a call never returns there is no time bound."""
+example = """
+Proposal arrives       100 ms
+Check takes          1,100 ms
+Answer ready         1,200 ms
+Voting deadline      2,000 ms
+The answer can count if processed before expiry."""
+python = '''
+def service_bound(call_through_poll, wait_for_schedule):
+    # One outstanding call, at most two new competitors, then this job.
+    return 4 * call_through_poll + 3 * wait_for_schedule
+'''
+
+[P-086]
+next = "P-090"
+explanation = """
+Alice decides height 20 while Bob is synchronizing through height 19. Bob must
+eventually receive 20 whether it arrives in the live stream, in a historical batch,
+or just as he switches from one to the other. Test a gap at that handover."""
+
+[P-087]
+next = "FC-L001"
+explanation = """
+Count changes to the height of the decided PoW snapshot. The number of TFCs can
+grow while the snapshots stay at the same height. The growth claim asks whether
+the snapshots eventually get past any fixed target under the stated conditions."""
+
+[FC-L001]
+next = "P-092"
+explanation = """
+The BFT snapshot can advance while the best PoW tip still cites an older TFC.
+For local growth, check that usable citations arrive and the node advances fin.
+A permanent stop under B4 intentionally freezes that marker."""
+
+[P-088]
+next = "P-089"
+explanation = """
+A certificate names a proposal by its digest. A returning node still needs the
+exact bytes to validate it. Cover the case where the live proposer has already
+discarded the body and only historical storage can supply it."""
+
+[P-089]
+explanation = """
+A receiver can have the body but lack enough matching votes. Lose one transmission,
+let a peer repair the gap and check that the receiver can verify a quorum for the
+right height, round and value. An acknowledgement alone cannot establish this."""
+
+[FC-S002]
+next = "FC-S003"
+explanation = """
+Before comparing work, the node needs a branch it can actually switch to.
+The branch must keep fin and fit the rollback limit. The two tests are independent.
+A missing PoW block by itself does not establish a B4 conflict."""
+example = """
+Current tip 249, fin 100, rollback limit 99
+
+Fork at 150   replaces  99 blocks   eligible if it wins fork choice
+Fork at 149   replaces 100 blocks   outside rollback capacity
+Fork at 120   replaces 129 blocks   still contains fin
+
+If BFT has decided a shared snapshot at 100, none of those alternatives alone
+forces a B4 stop. Issue #79 concerns the separate deep PoW reorganization policy."""
+python = """
+fits = old_tip.height - fork_point.height <= limit
+keeps_fin = fin is None or fin in incoming
+if fits and keeps_fin and zcash_prefers(incoming, old):
+    best = incoming.tip"""
+
+[FC-S003]
+next = "FC-S011"
+explanation = """
+When the best tip changes, read its TFC citation. The snapshot tells us how far BFT
+has reached on that chain. The confirmation depth limits how far local finality can
+advance. Take the earlier of those two blocks. Keep the current marker if that choice
+would move it backwards. A B4 stop freezes the marker."""
+example = """
+best tip 126, snapshot 122, confirmation depth 3
+The two bounds are 122 and 123. The candidate is block 122.
+An existing fin at 120 can advance to 122. One at 123 stays at 123."""
+python = """
+if changed_best and can_follow_bft and pointer is not NULL:
+    candidate = earlier_on_this_branch(snapshot, tip_minus_sigma)
+    if ancestor_or_equal(fin, candidate):
+        fin = candidate"""
+
+[FC-S020]
+next = "FC-S003"
+explanation = """
+Two valid groups of signers can certify the same TFC. Knowing the TFC hash is enough to
+identify the snapshot, but it does not tell you which certificate a particular block carried.
+Ask for the block by hash. Compare the certificate that passed the commitment check with the
+one used on that branch, including after restart. A withdrawal uses its own parent.
+
+A null citation is a known fact about a block. When the node lacks a citation it has no
+answer yet. Treating those cases identically could make an incomplete read look conclusive."""
+example = """
+parent ─┬─ A, quorum X for TFC 1
+        └─ B, quorum Y for TFC 1 ── B2 ── B3 ── B4    best
+
+TFC 1 ──── TFC 2, parent certificate X, snapshot B
+
+The PoW branch through B uses Y. The BFT chain uses X. Both refer to TFC 1.
+The PoW and BFT Merkle roots track each sequence independently."""
+python = """
+if available:
+    assert owner == requested_block
+    assert returned == bound_certificate
+else:
+    assert returned is UNAVAILABLE
+
+if returned is NULL:
+    assert candidate is NONE
+elif returned is UNAVAILABLE or snapshot is UNAVAILABLE:
+    assert candidate is UNAVAILABLE
+else:
+    assert candidate == earlier_on_this_branch(snapshot, tip_minus_sigma)"""
+
+[FC-S021]
+next = "FC-S020"
+explanation = """
+A PoW block appends the certificate it actually cites. Its sibling can cite the
+same TFC with a different signer set, so the siblings have different roots.
+Repeating the same certificate keeps the root. When TFC 2 is decided, its BFT
+root appends the certificate for TFC 1 that TFC 2 carries. That may be the
+certificate on the losing PoW sibling. Each tree has its own hash domain.
+
+The header commitment is H(history root || auth root || crosslink), where
+crosslink is H(PoW fat-pointer history root || ZERO_32). Each leaf hashes
+the TFC digest, height, round, signer bitmap and ordered signature digest.
+A missing citation cannot silently turn into a null citation."""
+example = """
+             A cites TFC 1 with signers X
+parent ──────┤
+             B cites TFC 1 with signers Y ── B2 ── B3
+
+TFC 1 ── TFC 2 carries X, even if B wins.
+PoW(A) has X. PoW(B3) has Y. BFT(TFC 2) has X."""
+python = """
+def pow_step(parent_history, citation):
+    if citation is NULL:
+        assert not parent_history
+        return parent_history
+    if parent_history and citation == parent_history[-1]:
+        return parent_history
+    assert not parent_history or citation.height > parent_history[-1].height
+    return parent_history + [citation]
+
+def bft_step(parent_history, certificate_in_successor):
+    assert certificate_in_successor is not NULL
+    if parent_history:
+        assert certificate_in_successor.height == parent_history[-1].height + 1
+    return parent_history + [certificate_in_successor]
+
+crosslink = H(pow_history_root + ZERO_32)
+block_commitment = H(history_root + auth_root + crosslink)"""
+
+[SYNC-S001]
+next = "P-090"
+explanation = """
+Suppose a validator stored decisions through height 3. A restart loses the PoW
+snapshot for height 3. The validator can still rebuild heights 0 to 2. Starting
+an engine now would treat height 3 as undecided. Hold signing and sends until
+the missing snapshot returns and the exact saved decision can be replayed.
+
+A corrupt certificate needs a different response. Reject it before treating
+its snapshot as decided. A peer can supply a checked replacement for the
+original decision. It cannot supply the validator's private signing history.
+A permanent B4 stop remains in force even when all the TFCs are readable."""
+python = """
+for old, new in zip(live, restored):
+    assert old.tfc == new.tfc and old.snapshot == new.snapshot
+    if not stopped:
+        assert old.roster == new.roster
+assert len(restored) <= len(live)
+if len(restored) < len(live):
+    assert stopped or suspended
+if stopped or suspended:
+    assert not engine_running and not output"""
+
+[P-090]
+next = "P-099"
+explanation = """
+Freeze the target at height 100 while the rest of the network advances. A returning
+node should reconstruct the same prefix as a node that ran continuously. Compare
+the snapshot, roster and any restrictions on signing before it rejoins. Progress
+towards a moving target additionally requires enough throughput."""
+
+[P-091]
+next = "P-106"
+explanation = """
+Eventual fairness says a continuously eligible job gets a turn. Bounded fairness
+also says how long it may wait, measured in admissions or time. Look for a peer,
+source, validator request or sync job that remains ready while others keep winning.
+A bound on turns becomes a clock bound only when each turn has a time bound."""
+
+[P-106]
+next = "NET-L001"
+explanation = """
+Occupy every dial slot with other addresses. A seed can be due forever if replacement
+traffic takes each newly free slot. Check the admission policy and the retry timer
+separately. Reserved capacity is one possible remedy to evaluate."""
+
+[NET-L001]
+next = "NET-S002"
+explanation = """
+A node can send a fresh handshake every 90 seconds forever and never connect.
+Recovery additionally requires a reachable seed, a fair opportunity to dial,
+delivery of the handshake and successful authentication. A callback can also
+establish the session. NET-S001 checks only the deadline for another attempt."""
+
+[NET-S002]
+explanation = """
+Alice reconnects while the old connection still has a delayed close, packet and
+timer queued. None may change the replacement session's identity, buffers or
+state. Matching only Alice's address is insufficient."""
+python = '''
+def accept_event(live, event):
+    return (live is not None
+            and event.peer == live.peer
+            and event.session == live.session)
+'''
+
+[NET-R001]
+next = "NET-R002"
+explanation = """
+Issue #342 asks what happens when one source monopolizes requests.
+One peer advertises useful evidence but never answers. A second peer has it.
+After the first request expires, can the second peer get a turn? Track the
+request through processing, including capacity, retries and source selection.
+A memory bound alone leaves this question open."""
+
+[NET-R002]
+explanation = """
+The node can have many connections yet hear just one view of the chain. State how
+many peers can be hostile and how an independent source stays discoverable. Then
+check whether that source can still connect and supply useful data."""
+
+[P-092]
+explanation = """
+Start after a miner includes the transaction. Suppose its block stays on the best
+chain while later blocks accumulate. Can validators keep that block outside the
+finalized prefix indefinitely? Admission to the mempool and PoW inclusion are
+separate questions."""
+
+[P-093]
+next = "P-094"
+explanation = """
+Keep both signed messages and the voting context. Two different prevotes by one
+key at the same height and round are evidence. A conflicting pair of proposals
+by the designated proposer needs its own check."""
+
+[P-094]
+explanation = """
+A duplicated vote, a prevote followed by a precommit, and votes at different
+rounds can all be legitimate. Test that an evidence checker rejects each as an
+accusation and verifies both signatures in the same domain."""
+
+[P-095]
+next = "P-096"
+explanation = """
+Start the latency clock at inclusion and stop it when this node's fin covers the
+block. A worst-case bound assumes limits on service times. A percentile needs a
+distribution or a measured sample. Record the assumptions and sample size."""
+
+[P-096]
+next = "P-097"
+explanation = """
+A short burst can look fast while a queue is growing. Compare work arriving and
+completing over sustained intervals. Track both decision throughput and the gap
+between the PoW tip and fin."""
+
+[P-097]
+next = "P-098"
+explanation = """
+Count application bytes, repair traffic and actual wire bytes separately.
+Changing roster size changes both message sizes and the number of recipients.
+State loss assumptions before estimating retries."""
+
+[P-098]
+next = "P-099"
+explanation = """
+Cost per frame and total CPU cost answer different questions. Count work done
+before rejection, then multiply by a justified arrival rate or measure it
+directly under load. Include signature checks that produce no accepted vote."""
+
+[P-099]
+explanation = """
+Fix a starting gap and a target height. Measure download, verification, replay
+and time waiting for shared resources. Repeat while live traffic competes for
+those resources. Eventual catch-up leaves elapsed time unspecified."""
+
+[P-107]
+next = "P-108"
+explanation = """
+Replay the same initial checkpoint, frames, timer events and ordered host replies
+twice. Compare the complete next state and the ordered effects after every step.
+A replay can end at the same tip while having signed an extra vote on the way."""
+python = '''
+def replay(state, inputs, step):
+    for event in inputs:
+        state, effects = step(state, event)
+        yield state, effects
+'''
+
+[P-108]
+next = "P-109"
+explanation = """
+Start with a prevote quorum for A. The abstract transition requires the appropriate
+lock and precommit together. Compare the engine's next lock and actual outbound
+vote to that transition. Add the next transition only after this pair agrees."""
+
+[P-109]
+next = "P-110"
+explanation = """
+For each claim, record what was compared. A trace checks observed executions.
+A differential test feeds two implementations the same inputs. A bounded model
+covers a stated finite space. A proof establishes a theorem under its hypotheses.
+A proof about a model still needs an argument connecting it to Rust."""
+
+[P-110]
+explanation = """
+If a tracing probe skips the very vote that violates a rule, replay may pass.
+Observe calls independently, compare identities and order, and deliberately
+remove, duplicate or alter events. Replay the same inputs with tracing disabled
+to check that observing the engine leaves its decisions and effects unchanged."""
+
+[P-115]
+next = "P-116"
+explanation = """
+The activation burn empties the old lockbox before transactions run. Commission
+credited afterward belongs to the ordinary balance. A terminated finalizer can
+convert it on the same terms as any other finalizer."""
+example = """
+Block 42, before actions     Burn old balance
+Block 42, during actions     Conversion refused with zero funds
+Block 42, after actions      Credit new commission
+Block 43, during actions     Same conversion succeeds"""
+
+[P-116]
+explanation = """
+A bond active at the end of a block can only unbond in a later block. The calendar
+and withdrawal delay therefore rule out an exit before activation for bonds in
+the slash window. The block just before the window can also be too late. W1
+establishes sufficiency and leaves the protocol window unchanged."""
+
+[P-117]
+next = "P-118"
+explanation = """
+The proposed response lets a wallet identify the transaction, its containing
+block if any, the selected tip and the local finality marker together with
+status and depth. Today a caller may need a separate header lookup for depth."""
+
+[P-118]
+next = "P-119"
+explanation = """
+A transaction is in block A5. During a request the node switches to B5 and
+finalizes B5. Combining the old lookup with the new marker can falsely finalize
+the transaction. Read both block identities and all derived fields from one view."""
+
+[P-119]
+next = "P-120"
+explanation = """
+Many confirmations can accumulate during a BFT stall. A wallet must wait for the
+node's final status. Showing confirmation depth separately helps users see that
+PoW is still progressing."""
+python = '''
+def permitted_final_label(node_status, wallet_says_final):
+    return not wallet_says_final or node_status == "Final"
+'''
+
+[P-120]
+explanation = """
+The proposed policy hides finality during initial synchronization and retains
+the release checkpoint safeguard. Once those conditions hold, a stalled node can
+still show established finality alongside its sync and freshness indicators.
+The draft and current TLA+ gate instead use the age of fin to suppress reporting.
+The recency threshold remains open."""

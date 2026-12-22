@@ -1,0 +1,164 @@
+FlatProtocol checked 530 declarations
+FlatRelay checked 25 declarations
+FlatAdvice checked 80 declarations
+FlatComposition checked 9 declarations
+FlatIssuance checked 126 declarations
+FlatObservation checked 35 declarations
+FlatPayload checked 27 declarations
+FlatRelay.read_iff (st : FlatSpec.Bytes) (reply : FlatRelay.Reply) :
+  FlatContract.Opens st (FlatRelay.readReply st reply) ↔ FlatRelay.ValidReply st reply
+FlatRelay.full_reply {s : FlatSpec.Statement} {reply : FlatRelay.Reply} (n : ↑s.seats = 1024)
+  (k : s.signers.card = 1024) (ok : FlatRelay.ValidReply s.encode reply) :
+  ∃ bytes, reply = some bytes ∧ List.length bytes = 6886614
+FlatRelay.soundness_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {ε : ENNReal} (fmt : FlatContract.Format S)
+  (covered : FlatRelay.CoversPairs E B) (lt : ε < 1) : FlatContract.ComputationalSoundness E B ε ↔ FlatRelay.AllTrue S c
+FlatRelay.binding_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {E : FlatContract.Experiment m S c} {B : FlatContract.Budget m} {ε : ENNReal} (fmt : FlatContract.Format S)
+  (covered : FlatRelay.CoversAlternatives E B) (lt : ε < 1) :
+  FlatContract.StatementBinding E B ε ↔ FlatRelay.UniqueStatement S c
+FlatRelay.v4_truth {m : FlatContract.Model} {cl : FlatContract.Claim m FlatProtocol.candidate FlatProtocol.cfg}
+  (h : FlatContract.Secure cl) (covered : FlatRelay.CoversPairs cl.experiment cl.budget) (r : FlatContract.Request) :
+  FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg r →
+    ∃ bytes, FlatSpec.Disclosed.check r.statement bytes = true
+FlatRelay.fits_max {r : FlatContract.Request} (fits : FlatRelay.FitsPrior r) :
+  (FlatRelay.bill r).fits (FlatRelay.copyCost 1048814)
+FlatRelay.covers_public {m : FlatContract.Model} {B : FlatContract.Budget m} (S : FlatContract.System)
+  (c : FlatContract.Config) (R : FlatRelay.Readers m) (fits : (FlatRelay.copyCost 1048814).fits B.adversary) :
+  FlatRelay.CoversPairs (FlatRelay.prior (FlatRelay.arbitraryPrior S c) R) B
+FlatRelay.strict_iff {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {B : FlatContract.Budget m} {R : FlatRelay.Readers m} {P : FlatRelay.Source S c} {ε δ : ENNReal}
+  (possible : ∃ r, P.allowed r ∧ (FlatRelay.bill r).fits B.adversary) (lt : ε + δ < 1) :
+  FlatContract.KnowledgeSoundness (FlatRelay.prior P R) B FlatContract.ReplayRule.strict ε δ ↔
+    FlatRelay.PublicOpening P R B ε
+FlatRelay.v4_issued {m : FlatContract.Model} {B : FlatContract.Budget m} {ε δ : ENNReal} (R : FlatRelay.Readers m)
+  (fits : (FlatRelay.copyCost 1048814).fits B.adversary)
+  (complete : FlatContract.Complete FlatProtocol.candidate FlatProtocol.cfg 0) (lt : ε + δ < 1) :
+  FlatContract.KnowledgeSoundness (FlatRelay.prior (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg) R) B
+      FlatContract.ReplayRule.strict ε δ ↔
+    FlatRelay.PublicOpening (FlatRelay.priorIssue FlatProtocol.candidate FlatProtocol.cfg) R B ε
+FlatRelay.PublicSlice.necessary {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {B : FlatContract.Budget m} {R : FlatRelay.Readers m} {P : FlatRelay.Source S c} {ε δ : ENNReal}
+  {E : FlatContract.Experiment m S c} (v : FlatRelay.PublicSlice P R E B)
+  (possible : ∃ r, P.allowed r ∧ (FlatRelay.bill r).fits B.adversary)
+  (strict : FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict ε δ) :
+  FlatRelay.PublicOpening P R B (ε + δ)
+FlatRelay.issued_control {m : FlatContract.Model} (S : FlatContract.System) (c : FlatContract.Config)
+  (B : FlatContract.Budget m) (possible : ∃ r, FlatContract.Issuable S c r ∧ (FlatRelay.bill r).fits B.adversary)
+  (cost :
+    ∀ (r : FlatContract.Request),
+      FlatContract.Issuable S c r →
+        (FlatRelay.bill r).fits B.adversary →
+          (FlatRelay.plus (FlatRelay.bill r) ((FlatRelay.silent m).cost () r)).fits B.extractor) :
+  have experiment := FlatRelay.prior (FlatRelay.priorIssue S c) (FlatRelay.silent m);
+  FlatContract.KnowledgeSoundness experiment B FlatContract.ReplayRule.issuedOnly 0 0 ∧
+    ∀ (err loss : ENNReal), ¬FlatContract.KnowledgeSoundness experiment B FlatContract.ReplayRule.strict err loss
+FlatRelay.after_public {m : FlatContract.Model} {R : FlatRelay.Readers m} (e : R.Code)
+  (p : PMF FlatContract.Submission) : PMF.map FlatContract.Joint.publicOutput (FlatRelay.after R e p) = p
+FlatRelay.after_bound {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {R : FlatRelay.Readers m} {ε : ENNReal} (fmt : FlatContract.Format S) (E : FlatContract.Experiment m S c)
+  (z : E.Auxiliary) (e : R.Code) (p : PMF FlatContract.Submission)
+  (opens :
+    ∀ (r : FlatContract.Request),
+      FlatContract.Accepts S c r → (R.run e r).toOuterMeasure {x | ¬FlatRelay.ValidReply r.statement x} ≤ ε) :
+  (FlatRelay.after R e p).toOuterMeasure {x | FlatContract.ExtractionFailure E FlatContract.ReplayRule.strict z x} ≤ ε
+FlatRelay.from_reader {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {R : FlatRelay.Readers m} {B : FlatContract.Budget m} {E : FlatContract.Experiment m S c} {ε : ENNReal}
+  (fmt : FlatContract.Format S) (live : FlatContract.Live E B) (copies : (FlatRelay.copyCost 1048814).fits B.adversary)
+  (post : FlatRelay.CanPostprocess E B R) (lt : ε < 1)
+  (reader : FlatRelay.PublicOpening (FlatRelay.arbitraryPrior S c) R B ε) :
+  FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict ε 0
+FlatRelay.reader_equivalence {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {R : FlatRelay.Readers m} {B : FlatContract.Budget m} {E : FlatContract.Experiment m S c} {ε : ENNReal}
+  (fmt : FlatContract.Format S) (live : FlatContract.Live E B) (copies : (FlatRelay.copyCost 1048814).fits B.adversary)
+  (slice : FlatRelay.PublicSlice (FlatRelay.arbitraryPrior S c) R E B) (post : FlatRelay.CanPostprocess E B R)
+  (lt : ε < 1) :
+  FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict ε 0 ↔
+    FlatRelay.PublicOpening (FlatRelay.arbitraryPrior S c) R B ε
+FlatRelay.hit {log : List FlatRelay.Entry} {r : FlatContract.Request} {a : FlatRelay.Entry}
+  (found : FlatRelay.lookup log r = some a) : a ∈ log ∧ a.request = r
+FlatRelay.no_future {log : List FlatRelay.Entry} {f : FlatRelay.Frame} (ready : f.past ≤ log.length)
+  (future : List FlatRelay.Entry) : FlatRelay.finish (log ++ future) f = FlatRelay.finish log f
+FlatRelay.unobserved {log : List FlatRelay.Entry} {f : FlatRelay.Frame}
+  (absent : ∀ a ∈ List.take f.past log, a.request ≠ f.submission.request) :
+  FlatRelay.finish log f = FlatRelay.deliver f.submission f.fallback
+FlatRelay.replayed {log : List FlatRelay.Entry} {f : FlatRelay.Frame} {a : FlatRelay.Entry}
+  (found : FlatRelay.seen log f = some a) :
+  FlatContract.Opens f.submission.request.statement (FlatRelay.finish log f).opening ↔
+    FlatRelay.ValidReply a.request.statement a.reply
+FlatRelay.lifetime {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config} {n l : ℕ}
+  (E : FlatContract.Experiment m S c) (z : E.Auxiliary) (p : PMF (FlatRelay.Session n l)) {record : Fin n → ENNReal}
+  {fresh : Fin l → ENNReal} (entries : ∀ (i : Fin n), p.toOuterMeasure (FlatRelay.BadEntry S c i) ≤ record i)
+  (unseen : ∀ (j : Fin l), p.toOuterMeasure (FlatRelay.BadFresh S c j) ≤ fresh j) :
+  p.toOuterMeasure (FlatRelay.AnyFailure E z) ≤ ∑ i, record i + ∑ j, fresh j
+FlatRelay.full_payload {a : FlatRelay.Entry} {s : FlatSpec.Statement} (same : a.request.statement = s.encode)
+  (n : ↑s.seats = 1024) (k : s.signers.card = 1024) (ok : FlatRelay.ValidReply a.request.statement a.reply) :
+  FlatRelay.entryBytes a = 6886852 + List.length a.request.proof
+FlatRelay.Account.pays {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {B : FlatContract.Budget m} {E : FlatContract.Experiment m S c} {n l : ℕ} {a : E.Program} {e : E.Extractor}
+  {z : E.Auxiliary} (t : FlatRelay.Account E a e z n l) (cap : (E.jointCost a e z).fits B.extractor)
+  {s : FlatRelay.Session n l} (supported : s ∈ t.law.support) {x : FlatRelay.Entry} (stored : x ∈ s.log) :
+  8 * FlatRelay.entryBytes x ≤ B.extractor.storageBits ∧ FlatRelay.entryBytes x ≤ B.extractor.steps
+FlatRelay.strict_of_session {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config}
+  {B : FlatContract.Budget m} {E : FlatContract.Experiment m S c} {n l : ℕ} {δ : ENNReal} (live : FlatContract.Live E B)
+  {record : Fin n → ENNReal} {fresh : Fin l → ENNReal} (lt : ∑ i, record i + ∑ j, fresh j + δ < 1)
+  (realise :
+    ∀ (a : E.Program),
+      (∃ z, FlatContract.InScope E B a z) →
+        ∃ e,
+          ∀ (z : E.Auxiliary),
+            FlatContract.InScope E B a z →
+              ∃ t,
+                (E.jointCost a e z).fits B.extractor ∧
+                  FlatContract.Close (E.run a z) (PMF.map t.report t.law) δ ∧
+                    (∀ (i : Fin n), t.law.toOuterMeasure (FlatRelay.BadEntry S c i) ≤ record i) ∧
+                      ∀ (j : Fin l), t.law.toOuterMeasure (FlatRelay.BadFresh S c j) ≤ fresh j) :
+  FlatContract.KnowledgeSoundness E B FlatContract.ReplayRule.strict (∑ i, record i + ∑ j, fresh j) δ
+FlatRelay.public_only (pairs : List FlatContract.Request) :
+  FlatRelay.journal (List.map FlatRelay.Observation.publicPair pairs) = []
+FlatRelay.observed_iff (xs : List FlatRelay.Observation) (r : FlatContract.Request) :
+  (∃ a, FlatRelay.lookup (FlatRelay.journal xs) r = some a) ↔
+    ∃ input, FlatRelay.Observation.provingCall r input ∈ xs ∧ FlatSpec.Disclosed.check r.statement input = true
+FlatRelay.observed_opens {earlier : List FlatRelay.Observation} {f : FlatRelay.Frame} {input : FlatSpec.Bytes}
+  (ready : f.past = (FlatRelay.journal earlier).length)
+  (visible : FlatRelay.Observation.provingCall f.submission.request input ∈ earlier)
+  (valid : FlatSpec.Disclosed.check f.submission.request.statement input = true) (later : List FlatRelay.Observation) :
+  FlatContract.Opens f.submission.request.statement (FlatRelay.finish (FlatRelay.journal (earlier ++ later)) f).opening
+FlatRelay.checked_lifetime {m : FlatContract.Model} {S : FlatContract.System} {c : FlatContract.Config} {n l : ℕ}
+  (E : FlatContract.Experiment m S c) (z : E.Auxiliary) (p : PMF (FlatRelay.Session n l))
+  (built : ∀ s ∈ p.support, ∃ xs, s.log = FlatRelay.journal xs) {fresh : Fin l → ENNReal}
+  (unseen : ∀ (j : Fin l), p.toOuterMeasure (FlatRelay.BadFresh S c j) ≤ fresh j) :
+  p.toOuterMeasure (FlatRelay.AnyFailure E z) ≤ ∑ j, fresh j
+FlatRelay.Payload.accepted_rows {req : FlatContract.Request}
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg req) :
+  ∃ s b,
+    req.statement = s.encode ∧
+      req.proof = FlatProtocol.encode b ∧
+        ∃! r,
+          FlatRelay.Payload.rosterPrefix s b = FlatSpec.rosterBytes r ∧
+            FlatSpec.Admissible s r ∧ FlatSpec.rosterDigest r = s.rosterRoot
+FlatRelay.Payload.made_rows {emit : FlatProtocol.Emit} {s : FlatSpec.Statement} {w : FlatSpec.Witness s}
+  {b : FlatProtocol.Body} (made : FlatProtocol.make emit FlatProtocol.cfg s w = some b) :
+  FlatRelay.Payload.rosterPrefix s b = FlatSpec.rosterBytes w.roster
+FlatRelay.Payload.issued_fragment {req : FlatContract.Request}
+  (issued : FlatContract.Issuable FlatProtocol.candidate FlatProtocol.cfg req) :
+  ∃ s w,
+    req.statement = s.encode ∧
+      FlatSpec.ValidFatPointer s w ∧
+        List.length (FlatRelay.Payload.fragment s w) = ↑s.seats + 6656 * s.signers.card ∧
+          FlatRelay.Payload.assemble req (FlatRelay.Payload.fragment s w) =
+              some ((FlatSpec.Disclosed.batch s).encode w) ∧
+            FlatRelay.ValidReply req.statement (FlatRelay.Payload.assemble req (FlatRelay.Payload.fragment s w))
+FlatRelay.Payload.opening_rows {req : FlatContract.Request} {reply : FlatRelay.Reply}
+  (ok : FlatContract.Accepts FlatProtocol.candidate FlatProtocol.cfg req)
+  (valid : FlatRelay.ValidReply req.statement reply) :
+  ∃ s b r w,
+    req.statement = s.encode ∧
+      req.proof = FlatProtocol.encode b ∧
+        FlatRelay.Payload.rosterPrefix s b = FlatSpec.rosterBytes r ∧
+          FlatSpec.Admissible s r ∧
+            FlatSpec.rosterDigest r = s.rosterRoot ∧
+              reply = some ((FlatSpec.Disclosed.batch s).encode w) ∧
+                FlatSpec.ValidFatPointer s w ∧
+                  (w.roster = r ∧ FlatRelay.Payload.assemble req (FlatRelay.Payload.fragment s w) = reply ∨
+                    w.roster ≠ r ∧ FlatSpec.rosterDigest w.roster = FlatSpec.rosterDigest r)

@@ -11,11 +11,13 @@ node, key, database, peer, or network service is changed or used.
 bodies of the following methods from `tenderlink/src/d28.rs` into the template
 `signing_order.rs.in`:
 
-* `check` (975–983), `checkpoint` (986–992),
-  `publication_checkpoint` (995–1001), `commit` (1002–1004),
-  and generic `finish` (1008–1013);
-* `current` and `own_current` (1144–1150);
-* `materialize` (1173–1203) and `vote` (1204–1243).
+* `check`, `checkpoint`, `publication_checkpoint`, `commit`, `commit_with_header`
+  and generic `finish`
+* `current` and `own_current`
+* `materialize` and `vote`
+
+The harness checks votes only. It asserts that a vote commit never calls
+`publish_proposal`. The archived results below refer to the original extraction.
 
 The actual `Error`, `VoteKind`, `VoteKind::index`, `VoteContent`, and `Step`
 definitions are also copied. Heights and rounds are production `u64`, signer

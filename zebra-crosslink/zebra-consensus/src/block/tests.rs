@@ -80,8 +80,8 @@ static INVALID_COINBASE_TRANSCRIPT: Lazy<
 
     // Test 1: Empty transaction
     let block1 = Block {
+        fat_pointer_to_tfc: zebra_chain::block::FatPointerToTFC::null(),
         header: header.clone().into(),
-        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions: Vec::new(),
     };
 
@@ -92,8 +92,8 @@ static INVALID_COINBASE_TRANSCRIPT: Lazy<
         .unwrap();
     transactions.push(tx);
     let block2 = Block {
+        fat_pointer_to_tfc: zebra_chain::block::FatPointerToTFC::null(),
         header: header.into(),
-        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions,
     };
 
@@ -479,8 +479,8 @@ fn funding_stream_validation_failure() -> Result<(), Report> {
     // Build new block
     let transactions: Vec<Arc<zebra_chain::transaction::Transaction>> = vec![Arc::new(tx)];
     let block = Block {
+        fat_pointer_to_tfc: block.fat_pointer_to_tfc.clone(),
         header: block.header.clone(),
-        certificate: zebra_chain::block::Certificate::EMPTY,
         transactions,
     };
 
@@ -919,15 +919,19 @@ mod proof_of_work_hash {
             }));
             let mut header = header;
             header.version = version;
-            header.bft_info = pointer.bft_info();
             header.difficulty_threshold = network.target_difficulty_limit().to_compact();
             let threshold = network.target_difficulty_limit();
             let height = Height(height);
             let hash = header.hash();
             let compared = hash;
-            let mut swapped = header.clone();
-            swapped.bft_info = other_pointer.bft_info();
-            prop_assert_eq!(swapped.hash(), hash);
+            let mut block = zebra_chain::block::Block {
+                header: std::sync::Arc::new(header.clone()),
+                fat_pointer_to_tfc: pointer,
+                transactions: Vec::new(),
+            };
+            prop_assert_eq!(block.hash(), hash);
+            block.fat_pointer_to_tfc = other_pointer;
+            prop_assert_eq!(block.hash(), hash);
 
             let result = check::difficulty_is_valid(&header, &network, &height, &hash);
             prop_assert_eq!(result.is_ok(), compared <= threshold, "{:?}", result);

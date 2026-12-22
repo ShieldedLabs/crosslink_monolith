@@ -26,7 +26,6 @@ use std::{
 use futures::future::FutureExt;
 use tower::{util::BoxService, Service, ServiceExt};
 use tracing::{instrument, Instrument, Span};
-use derivative::Derivative;
 
 #[cfg(any(test, feature = "proptest-impl"))]
 use tower::buffer::Buffer;
@@ -73,6 +72,7 @@ mod queued_blocks;
 pub(crate) mod read;
 pub mod stake_fixup;
 pub mod staking_replay;
+mod staking_trace;
 mod traits;
 pub mod write;
 
@@ -105,8 +105,7 @@ pub use self::traits::{ReadState, State};
 ///
 /// To quickly get the latest block, use [`LatestChainTip`] or [`ChainTipChange`].
 /// They can read the latest block directly, without queueing any requests.
-#[derive(Derivative)]
-#[derivative(Debug)]
+#[derive(Debug)]
 pub(crate) struct StateService {
     // Configuration
     //
@@ -639,6 +638,29 @@ impl ReadStateService {
         })
     }
 
+    /// Look up this exact block's body citation, including on a losing branch.
+    /// An unavailable block is distinct from a block with a null citation.
+    pub fn any_chain_citation(&self, id: block::Hash) -> Option<block::FatPointerToTFC> {
+        self.non_finalized_state_receiver.with_watch_data(|state| {
+            state.chain_iter()
+                .find_map(|chain| chain.block(id.into()).map(|b| b.block.fat_pointer_to_tfc.clone()))
+                .or_else(|| self.db.block_prefix(id.into()).map(|(_, pointer)| pointer))
+        })
+    }
+
+    fn pow_history(
+        &self,
+        bft: &crate::new_network::bft::BftChain,
+        parent: block::Hash,
+        height: block::Height,
+        pointer: &block::FatPointerToTFC,
+    ) -> Result<Option<Arc<block::fat_pointer_history::History>>, block::CommitmentError> {
+        self.non_finalized_state_receiver.with_watch_data(|state| {
+            let held = state.chain_iter().find_map(|chain| chain.block(parent.into()));
+            check::pow_history(&self.network, &self.db, held, parent, height, pointer, check::PointerSource::Live(bft))
+        })
+    }
+
     /// Run the commit step's block commitment check early, on the history tree as of `block`'s
     /// parent (#303).
     ///
@@ -657,7 +679,19 @@ impl ReadStateService {
                 .or_else(|| (self.db.finalized_tip_hash() == parent_hash).then(|| self.db.history_tree()))
         });
         let Some(history_tree) = history_tree else { return Ok(()) };
-        check::block_commitment_is_valid_for_chain_history(block.clone(), &self.network, &history_tree)
+        let height = block.coinbase_height().ok_or_else(||
+            block::CommitmentError::MissingBlockHeight { block_hash: block.hash() })?;
+        let pointer_history = if block::fat_pointer_history::active(&self.network, height) {
+            self.pow_history(
+                &crate::new_network::bft::bft_chain().read().unwrap(),
+                parent_hash, height, &block.fat_pointer_to_tfc,
+            )?
+        } else {
+            None
+        };
+        check::block_commitment_is_valid_for_chain_history(
+            block.clone(), &self.network, &history_tree, pointer_history.as_deref(),
+        )
     }
 
     /// The network this state is for.
@@ -782,6 +816,21 @@ impl ReadStateService {
     /// Gets a clone of the latest non-finalized state from the `non_finalized_state_receiver`
     fn latest_non_finalized_state(&self) -> NonFinalizedState {
         self.non_finalized_state_receiver.cloned_watch_data()
+    }
+
+    /// Both wallet status methods need a marker sampled around the same chain
+    /// snapshot. The writer can publish the marker before its matching chain.
+    fn status_view(
+        &self,
+    ) -> std::io::Result<(NonFinalizedState, Option<(block::Height, block::Hash)>)> {
+        use crate::new_network::fin;
+
+        fin::sample_status_view(
+            fin::fin,
+            || self.latest_non_finalized_state(),
+            |chain, marker| fin::marker_on_best(chain, &self.db, marker),
+        )
+        .ok_or_else(|| std::io::Error::other("could not sample a consistent Crosslink finality view"))
     }
 
     /// Gets a clone of the latest, best non-finalized chain from the `non_finalized_state_receiver`
@@ -1170,16 +1219,28 @@ impl Service<ReadRequest> for ReadStateService {
                 state.is_ancestor_of(ancestor, descendant),
             )),
 
-            ReadRequest::CrosslinkFatPointerToBftChainTip(proposed_pow_height) => {
+            ReadRequest::CrosslinkFatPointerToBftChainTip(requested) => {
+                use zcash_primitives::bft::BlockHeight64;
+                let tip = state.best_tip();
+                if requested.is_some() && requested != tip {
+                    return Err("mining parent changed while preparing the template".into());
+                }
+                let height = requested.map(|(height, _)| height.next()).transpose()?;
                 let chain = crate::new_network::bft::bft_chain().read().unwrap();
-                Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(
-                    crate::new_network::bft::fat_pointer_for_template(
-                        &chain,
-                        &state.network.crosslink_parameters(),
-                        &state,
-                        proposed_pow_height,
-                    ),
-                ))
+                let pointer = crate::new_network::bft::fat_pointer_for_template(
+                    &chain,
+                    &state.network.crosslink_parameters(),
+                    &state,
+                    height.map_or(BlockHeight64(u64::MAX), BlockHeight64::from),
+                    tip.map(|(_, hash)| hash),
+                ).ok_or("template parent citation unavailable")?;
+                let history_root = match (requested, height) {
+                    (Some((_, parent)), Some(height)) => state
+                        .pow_history(&chain, parent, height, &pointer)?
+                        .map(|tree| tree.root()),
+                    _ => None,
+                };
+                Ok(ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root })
             }
 
             // Used by the chain prefix export, which writes the result to a file.
@@ -1232,27 +1293,29 @@ impl Service<ReadRequest> for ReadStateService {
             }
 
             ReadRequest::CrosslinkBlockFinality(hash) => {
-                Ok(ReadResponse::CrosslinkBlockFinality(
-                    crate::new_network::fin::block_finality(
-                        &state.latest_non_finalized_state(),
-                        &state.db,
-                        hash,
-                    ),
-                ))
+                let (selected, marker) = state.status_view()?;
+                let answer = crate::new_network::fin::block_finality_with_marker(
+                    &selected, &state.db, hash, marker,
+                );
+                Ok(ReadResponse::CrosslinkBlockFinality(answer))
             }
 
             ReadRequest::CrosslinkTxFinality(hash) => {
-                // One read of the best chain answers both halves: which block mined the
-                // transaction, and where that block sits relative to `fin`.
-                let non_finalized_state = state.latest_non_finalized_state();
+                let (non_finalized_state, marker) = state.status_view()?;
                 let mined = read::mined_transaction(
                     non_finalized_state.best_chain().cloned(),
                     &state.db,
                     hash,
                 );
-                Ok(ReadResponse::CrosslinkTxFinality(
-                    mined.map(|tx| crate::new_network::fin::finality_at_height(tx.height)),
-                ))
+                if mined.is_none() {
+                    network_trace::wallet::record(|| {
+                        let tip = read::best_tip(&non_finalized_state, &state.db);
+                        let best = tip.map_or_else(|| "-".to_owned(), |(_, id)| id.to_string());
+                        format!("Tx {hash} {best} unread - - None")
+                    });
+                }
+                let answer = mined.map(|tx| crate::new_network::fin::mined_finality(hash, &tx, marker));
+                Ok(ReadResponse::CrosslinkTxFinality(answer))
             }
 
             ReadRequest::CrosslinkIsActivated => Ok(ReadResponse::CrosslinkIsActivated(

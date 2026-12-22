@@ -248,14 +248,16 @@ pub struct TFC {
     pub height: BftHeight,
     /// Hash of the previous TFC.
     pub previous_block_fat_ptr: FatPointerToTFC,
+    /// Version 3 appends the BFT certificate root through the predecessor.
+    /// Earlier versions omit it and use zero internally.
+    pub fat_pointer_history_root: [u8; 32],
     /// The PoW Headers
     ///
     /// Exactly σ headers, deepest first: the confirmations built on top of the snapshot
     /// (see [snapshot_block_hash](TFC::snapshot_block_hash)). The snapshot is not among
     /// them; it is `headers[0]`'s parent, named by hash.
     ///
-    /// A carried header is serialized without its fat pointer, so the field is null on every
-    /// TFC that was read or built with [TFC::new], and is never hashed or signed.
+    /// Carried headers end at the Equihash solution, as on the PoW chain.
     // @Zooko: PoPoW?
     pub headers: Vec<BcBlockHeader>,
     /// The user-led slashfork rules activated by this block, in canonical schedule
@@ -297,9 +299,7 @@ impl TFC {
         writer.write_u32::<LittleEndian>(0)?;
         writer.write_u32::<LittleEndian>(self.headers.len().try_into().unwrap())?;
         for header in &self.headers {
-            // A carried header leaves out its fat pointer (#540): its hash does too, so the
-            // bytes here are all that the header's proof of work and linkage need.
-            BcBlockHeaderWrap::write_data_without_fat_pointer(header, &mut writer)?;
+            BcBlockHeaderWrap::write_data(header, &mut writer)?;
         }
         // Version 2 tail. Earlier versions end here, so their serialization (and
         // hence hash and signatures) is unchanged.
@@ -312,6 +312,12 @@ impl TFC {
         } else {
             assert!(self.slashforks.is_empty());
             assert!(self.do_not_include_until_bc_height == BlockHeight64(0));
+        }
+        if self.version >= 3 {
+            writer.write_all(&self.fat_pointer_history_root)?;
+        } else if self.fat_pointer_history_root != [0; 32] {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                "a legacy TFC cannot carry a history root"));
         }
         Ok(())
     }
@@ -349,7 +355,7 @@ impl TFC {
         }
         let mut array = Vec::new();
         for _ in 0..header_count {
-            array.push(BcBlockHeaderWrap::read_data_without_fat_pointer(&mut reader)?);
+            array.push(BcBlockHeaderWrap::read_data(&mut reader)?);
         }
 
         // Version 2 tail; see zcash_serialize. Earlier versions default to NIL.
@@ -365,10 +371,15 @@ impl TFC {
             (Vec::new(), BlockHeight64(0))
         };
 
+        let mut fat_pointer_history_root = [0; 32];
+        if version >= 3 {
+            reader.read_exact(&mut fat_pointer_history_root)?;
+        }
         Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
+            fat_pointer_history_root,
             headers: array,
             slashforks,
             do_not_include_until_bc_height,
@@ -431,14 +442,11 @@ impl TFC {
             return Err(InvalidTFC::IncorrectConfirmationDepth { expected, actual });
         }
         assert!(version >= 2 || (slashforks.is_empty() && do_not_include_until_bc_height == BlockHeight64(0)));
-        let mut headers = headers;
-        for header in &mut headers {
-            header.bft_info = BftInfo::NULL;
-        }
         Ok(TFC {
             version,
             height,
             previous_block_fat_ptr,
+            fat_pointer_history_root: [0; 32],
             headers,
             slashforks,
             do_not_include_until_bc_height,
@@ -1119,14 +1127,13 @@ impl Default for HashKeys {
     }
 }
 
-/// The size of a fat pointer's `bft_info`, what a PoW header carries of it: the 76-byte vote it
-/// certifies without the signer's 32-byte identity, so the TFC hash (32), height (8) and round
-/// (4).
+/// The size of a fat pointer's `bft_info`: the 76-byte vote it certifies without the signer's
+/// 32-byte identity, so the TFC hash (32), height (8) and round (4).
 pub const BFT_INFO_SIZE: usize = 76 - 32;
 
 /// A fat pointer's `bft_info`: the vote it certifies without the signer's identity, so the TFC
 /// hash (32 bytes), height (u64 LE) and round with the precommit bit as its top bit (u32 LE). A
-/// PoW header carries this, and its block's certificate section carries the signatures.
+/// fat pointer is this, followed by its certificate.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BftInfo(pub [u8; BFT_INFO_SIZE]);
 
@@ -1344,8 +1351,7 @@ impl Certificate {
         SIGNER_BITMAP_LEN + self.signatures.iter().map(|signature| signature.as_bytes().len()).sum::<usize>()
     }
 
-    /// Writes the certificate section a block carries between its header and its transactions,
-    /// and a fat pointer after its `bft_info`.
+    /// Writes the certificate a fat pointer carries after its `bft_info`.
     pub fn write<W: std::io::Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
         writer.write_all(&self.signers)?;
         for signature in &self.signatures {
@@ -1440,7 +1446,7 @@ impl FatPointerToTFC {
         BftInfo::NULL.with_certificate(Certificate::EMPTY)
     }
 
-    /// What a block header carries of this pointer: everything but its signatures.
+    /// Everything of this pointer but its certificate.
     pub fn bft_info(&self) -> BftInfo {
         BftInfo(self.vote_for_block_without_finalizer_public_key)
     }

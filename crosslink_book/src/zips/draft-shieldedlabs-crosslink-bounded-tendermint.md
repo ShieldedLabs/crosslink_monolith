@@ -384,9 +384,13 @@ TODO: The tags, version and context strings of the status, the frame and the hel
 
 $\mathsf{valid}(v)$ is validity as defined by the validity of trailing finality certificates
 [^crosslink-finality-validity-of-trailing-finality-certificates]:
-the same question for every validator. For a finalizer a value is valid, invalid, or not yet determinable because it lacks a block the question needs; $\mathsf{valid}(v)$ holds only in the first case. A finding of valid or of invalid
-is final. Not yet determinable is not: the finalizer judges the value again, at its own pace, until it is determined. So a value can pass from not yet determinable to valid or to invalid, and never from valid to anything else.
-A finalizer that cannot accept a proposal now, because it is invalid or not yet determinable, prevotes nil at once, without waiting for the propose timer, and may still lock on, adopt or decide the value if it is later found valid.
+the same question for every validator. A finalizer's finding is valid or invalid; a value that
+needs a block the finalizer lacks is invalid for now. Only a finding of valid is final. A finding of
+invalid is not: the finalizer asks again, at its own pace, until the round ends. So a value can pass
+from invalid to valid, and never from valid to anything else.
+While in the propose step, a finalizer awaiting its first finding for a proposal follows rule 6
+if either timer expires. An invalid finding in that step causes an immediate nil prevote.
+A later valid finding can still enable the finalizer to lock on, adopt or decide the value.
 
 $\mathsf{votes}(v)$ is the voting rule for trailing finality certificates
 [^crosslink-finality-voting-on-trailing-finality-certificates]. It depends on the finalizer's own
@@ -395,9 +399,10 @@ precommit and adoption of a valid value for a value, never for nil, and never of
 keeps no answer. While it answers no, the finalizer acts as if the messages that call for the vote
 had not yet arrived: it casts no vote for the value, and the step's timeout casts nil.
 
-A finalizer votes for at most one value in a round, the value of the proposal it holds for that
-round; every other vote of the round is nil. It sends at most one prevote and one precommit per
-round and never takes one back.
+A finalizer sends at most one prevote and one precommit per round and never takes either back.
+Each non-nil vote names the value of the proposal the finalizer holds at the time it casts that
+vote. If the proposal is replaced between the prevote and the precommit, the two votes may name
+different values.
 
 ## Rounds and steps
 
@@ -454,10 +459,12 @@ expiry of the prevote timer, precommit nil.
 **10. Next round.** When the precommit timer has expired and a quorum of any precommits is counted,
 start round $r + 1$; the quorum is its round-skip certificate.
 
-**11. Round synchronisation.** Let $t_i$ be the highest round among the validly signed round entry
-votes, prevotes and precommits of height $h$ held from $F_i$, $F_i$ not the finalizer itself. If
-some $r' > r$ has $\mathsf{witness}(\{i : t_i \ge r'\})$, start the greatest such $r'$ at once, in
-any step; those votes are its round-jump certificate.
+**11. Round synchronisation.** For each ordinary frame received at height $h$, let $t_i$ be the
+highest round among the validly signed round entry votes, prevotes and precommits in that frame
+from $F_i$, excluding the receiving finalizer itself. If some $r' > r$ has
+$\mathsf{witness}(\{i : t_i \ge r'\})$, start the greatest such $r'$ at once, in any step. The
+votes in that frame form its round-jump certificate. Votes received in separate frames need not be
+combined for this rule.
 
 **12. Decision.** See [Decisions](#decisions). It applies in any step and round.
 
@@ -484,16 +491,15 @@ resend is the identical bytes, never a new signature.
 
 A finalizer decides $v$ at height $h$ when it holds a proposal of some round $\rho$ with value $v$,
 $\mathsf{valid}(v)$, and a precommit certificate for $v$ in round $\rho$: from precommits it counts
-in round $\rho$, or from a decision message. It does not ask $\mathsf{votes}$. If $v$ is not yet
-determinable when the certificate completes, the finalizer judges it again until it is determined
-and decides on the first finding of valid; an earlier answer that was not valid never stops a
-decision. The TFC for $h$ is $v$. The finalizer then signs nothing at $h$, clears its lock and valid
+in round $\rho$, or from a decision message. It does not ask $\mathsf{votes}$. If $v$ is invalid
+when the certificate completes, the finalizer asks again and decides on the first finding of
+valid; an earlier finding of invalid never stops a decision. The TFC for $h$ is $v$. The finalizer then signs nothing at $h$, clears its lock and valid
 value, and starts $h + 1$.
 
 A node that took no part decides from a decision message: the proposal is accepted as in
 [Proposals](#proposals) (of any round), the precommits are signed under the namespace of $h$ by
-distinct roster members whose power is a quorum, and $v$ is valid; if $v$ is not yet determinable
-the node waits and takes no position.
+distinct roster members whose power is a quorum, and $v$ is valid; while $v$ is invalid the node
+asks again and takes no position.
 
 The fat pointer of the TFC is built from the precommit certificate: the TFC hash, $h$, $\rho$ and
 the certificate's signatures in roster order, with a bitmap that names their signers by roster
@@ -552,11 +558,13 @@ $K_i$:
 
 A receiver ignores a hello whose signature does not verify, whose identity is its own, or whose
 identity and hot key are not those of a member of the voting roster, and ignores every BFT message
-from a connection that has not sent an acceptable hello. It accepts one connection per roster member
-and ignores a second. A finalizer
+from a connection that has not sent an acceptable hello. When several connections prove the same
+roster member, it uses the one with the lexicographically smallest handshake hash and ignores BFT
+messages on the others. A finalizer
 sends its hello on each new connection and again from time to time. It sends BFT messages to proved
 roster peers, SHOULD hold connections to as many roster members as it can, and counts a vote
-whenever its signature verifies, whichever peer sent it. A finalizer that wants its address hidden
+whenever its signature verifies, whichever proved roster peer sent it on its selected connection.
+A finalizer that wants its address hidden
 from the public network SHOULD connect to the network through a relay it controls.
 
 TODO: The context string of the hello signature.
@@ -715,8 +723,6 @@ TODO: Name the network upgrade and its ZIP.
 TODO: Link the reference implementation.
 
 TODO: The post-quantum hot keys, and the encoding of messages under them, are not implemented as specified.
-
-TODO: Rule 11 acts only on votes that arrive together in one message, such as a round-jump certificate, not on votes gathered across messages.
 
 TODO: A re-proposal that cannot be accepted yet is voted nil before its prevote certificate arrives.
 

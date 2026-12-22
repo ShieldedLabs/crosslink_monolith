@@ -26,6 +26,11 @@ struct Memory {
     encode_error: Option<Error>,
     encodes: std::cell::Cell<u8>,
 }
+// Trace I/O is outside the extracted flush control proof.
+mod observe {
+    pub fn signing_image(_: &str, _: &super::Memory) {}
+    pub fn write_error() {}
+}
 struct ImageCache { canonical: bool, bodies: [BodyCache; 3] }
 struct Timer;
 impl Timer { fn start(&self) {} }

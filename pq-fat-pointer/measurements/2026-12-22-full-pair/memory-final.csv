@@ -1,0 +1,19 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+Flat integrated,32,prove,seconds,1.57367,1.5691815,-0.2334,21,0
+Flat integrated,32,prove,wall_s,1.654489906,1.64783869,-0.4105,21,0
+Flat integrated,32,prove,peak_kib,4483702.0,3796504.0,-15.1493,32,0
+Flat integrated,32,verify,seconds,0.0088415,0.008639,-3.8791,19,0
+Flat integrated,32,verify,wall_s,0.01061285,0.010213964,-7.5055,19,0
+Flat integrated,32,verify,peak_kib,28720.0,28720.0,0.0,0,32
+Flat change on parent,24,prove,seconds,0.766429,0.763389,-0.7094,14,0
+Flat change on parent,24,prove,wall_s,0.822926453,0.817998167,-0.8772,15,0
+Flat change on parent,24,prove,peak_kib,2198064.0,2196718.0,-0.0831,13,0
+Flat change on parent,24,verify,seconds,0.216735,0.215242,-1.5101,15,0
+Flat change on parent,24,verify,wall_s,0.22173365,0.220068737,-1.1627,16,0
+Flat change on parent,24,verify,peak_kib,163296.0,163418.0,0.119,11,0
+Final combined on parent,24,prove,seconds,0.8295945,0.7720315,-6.9279,24,0
+Final combined on parent,24,prove,wall_s,0.897546336,0.827701862,-7.8126,24,0
+Final combined on parent,24,prove,peak_kib,2399104.0,2196616.0,-8.378,24,0
+Final combined on parent,24,verify,seconds,0.2316525,0.2139415,-7.7359,23,0
+Final combined on parent,24,verify,wall_s,0.23645496,0.218282296,-7.7631,23,0
+Final combined on parent,24,verify,peak_kib,162908.0,163122.0,-0.0356,13,0

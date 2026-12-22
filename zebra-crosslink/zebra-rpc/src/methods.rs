@@ -59,7 +59,7 @@ use tracing::Instrument;
 
 use zcash_address::{unified::Encoding, TryFromAddress};
 use zcash_protocol::consensus::{self, Parameters};
-use zcash_primitives::bft::{BlockHeight64, FatPointerToTFC, FinalizerAddress, PubKeyID, ScanInfo};
+use zcash_primitives::bft::{FatPointerToTFC, FinalizerAddress, PubKeyID, ScanInfo};
 use zcash_primitives::transaction::StakeTxId;
 
 use zebra_chain::{
@@ -1392,6 +1392,89 @@ where
         (rpc_impl, rpc_tx_queue_task_handle)
     }
 
+    /// Internal mining supplies the session of its template. External RPC submissions
+    /// are independent of the internal miner switch.
+    pub async fn submit_block_with_session(
+        &self,
+        HexData(block_bytes): HexData,
+        session: Option<&zebra_state::new_network::MiningSession>,
+    ) -> Result<SubmitBlockResponse> {
+        // The block deserializer reads at most `MAX_BLOCK_BYTES` and reports anything longer
+        // as a truncated block. Checking the length first names the real problem.
+        if block_bytes.len() > zebra_chain::block::MAX_BLOCK_BYTES as usize {
+            tracing::warn!(
+                block_bytes = block_bytes.len(),
+                max_block_bytes = zebra_chain::block::MAX_BLOCK_BYTES,
+                "submit block failed: serialized block is over the block size limit"
+            );
+
+            return Ok(SubmitBlockErrorResponse::Rejected.into());
+        }
+
+        let block: Block = match block_bytes.zcash_deserialize_into() {
+            Ok(block_bytes) => block_bytes,
+            Err(error) => {
+                tracing::info!(
+                    ?error,
+                    "submit block failed: block bytes could not be deserialized into a structurally valid block"
+                );
+
+                return Ok(SubmitBlockErrorResponse::Rejected.into());
+            }
+        };
+
+        let height = block
+            .coinbase_height()
+            .ok_or_error(0, "coinbase height not found")?;
+        let block_hash = block.hash();
+
+        // Submitted blocks go through new_network, the same path network-sourced blocks take,
+        // so there is one admission point and one set of verification rules. new_network applies
+        // backpressure rather than dropping: nothing re-submits a solved block.
+        let block = Arc::new(block);
+        let timeout = std::time::Duration::from_secs(10);
+        let outcome = match session {
+            Some(session) => zebra_state::new_network::submit_mined_block(block, timeout, session).await,
+            None => zebra_state::new_network::submit_block_to_new_network(block, timeout).await,
+        };
+
+        match outcome {
+            Ok(zebra_state::new_network::IngestOutcome::Committed(hash)) => {
+                tracing::info!(?hash, ?height, "submit block accepted");
+
+                self.gbt
+                    .advertise_mined_block(hash, height)
+                    .map_error_with_prefix(0, "failed to send mined block to gossip task")?;
+
+                Ok(SubmitBlockResponse::Accepted)
+            }
+
+            Ok(zebra_state::new_network::IngestOutcome::Known { location, height }) => {
+                // TODO (#5487): a side-chain block is Inconclusive rather than Duplicate -- the
+                // distinction matters to miners, who want to be on the best chain. The location
+                // is carried here now, so that can be refined without more plumbing.
+                tracing::info!(?block_hash, ?height, ?location, "submit block already known");
+                Ok(SubmitBlockErrorResponse::Duplicate.into())
+            }
+
+            Ok(zebra_state::new_network::IngestOutcome::Failed { reason, .. }) => {
+                tracing::info!(?block_hash, ?height, ?reason, "submit block failed verification");
+                Ok(SubmitBlockErrorResponse::Rejected.into())
+            }
+
+            // Held until its parent or a BFT decision arrives; it may still commit.
+            Ok(zebra_state::new_network::IngestOutcome::Pending { reason }) => {
+                tracing::info!(?block_hash, ?height, ?reason, "submit block held in the commit queue");
+                Ok(SubmitBlockErrorResponse::Inconclusive.into())
+            }
+
+            Err(error) => {
+                tracing::warn!(?block_hash, ?height, ?error, "submit block could not be ingested");
+                Ok(SubmitBlockErrorResponse::Rejected.into())
+            }
+        }
+    }
+
     /// Returns a reference to the configured network.
     pub fn network(&self) -> &Network {
         &self.network
@@ -2202,10 +2285,10 @@ where
         let ret = self
             .read_state
             .clone()
-            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64(u64::MAX)))
+            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(None))
             .await;
-        if let Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fat_pointer)) = ret {
-            Some(fat_pointer)
+        if let Ok(ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, .. }) = ret {
+            Some(pointer)
         } else {
             tracing::error!(?ret, "Bad tfl service return.");
             None
@@ -3537,18 +3620,14 @@ where
                     // ancestor-extending template carries a real pointer, so a null here produces
                     // a block that can never be committed. The miner would re-mine that same
                     // template forever and the chain would deadlock at that height.
-                    let fat_pointer = {
-                        let ret = self
-                            .read_state
-                            .clone()
-                            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(
-                                BlockHeight64::from(next_height),
-                            ))
-                            .await;
-                        match ret {
-                            Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
-                            _ => zcash_primitives::bft::FatPointerToTFC::null(),
-                        }
+                    let (fat_pointer, history_root) = match self.read_state.clone()
+                        .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(Some((
+                            chain_info.tip_height, chain_info.tip_hash,
+                        ))))
+                        .await.map_misc_error()?
+                    {
+                        ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (pointer, history_root),
+                        _ => unreachable!("unmatched template citation response"),
                     };
 
                     // Upstream returns this empty provisional block on EVERY tip change. That is a
@@ -3592,7 +3671,8 @@ where
                         vec![],
                         submit_old,
                         fat_pointer,
-                    )
+                        history_root,
+                    ).map_misc_error()?
                     .into())
                 }
 
@@ -3631,16 +3711,14 @@ where
         // transactions cannot use.
         let height = chain_info.tip_height.next().map_misc_error()?;
 
-        let fat_pointer = {
-            let ret = self
-                .read_state
-                .clone()
-                .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(BlockHeight64::from(height)))
-                .await;
-            match ret {
-                Ok(ReadResponse::CrosslinkFatPointerToBftChainTip(fp)) => fp,
-                _ => zcash_primitives::bft::FatPointerToTFC::null(),
-            }
+        let (fat_pointer, history_root) = match self.read_state.clone()
+            .oneshot(ReadRequest::CrosslinkFatPointerToBftChainTip(Some((
+                chain_info.tip_height, chain_info.tip_hash,
+            ))))
+            .await.map_misc_error()?
+        {
+            ReadResponse::CrosslinkFatPointerToBftChainTip { pointer, history_root } => (pointer, history_root),
+            _ => unreachable!("unmatched template citation response"),
         };
 
         // Randomly select some mempool transactions.
@@ -3722,88 +3800,17 @@ where
             mempool_txs,
             submit_old,
             fat_pointer,
-        )
+            history_root,
+        ).map_misc_error()?
         .into())
     }
 
     async fn submit_block(
         &self,
-        HexData(block_bytes): HexData,
+        data: HexData,
         _parameters: Option<SubmitBlockParameters>,
     ) -> Result<SubmitBlockResponse> {
-        // The block deserializer reads at most `MAX_BLOCK_BYTES` and reports anything longer
-        // as a truncated block. Checking the length first names the real problem.
-        if block_bytes.len() > zebra_chain::block::MAX_BLOCK_BYTES as usize {
-            tracing::warn!(
-                block_bytes = block_bytes.len(),
-                max_block_bytes = zebra_chain::block::MAX_BLOCK_BYTES,
-                "submit block failed: serialized block is over the block size limit"
-            );
-
-            return Ok(SubmitBlockErrorResponse::Rejected.into());
-        }
-
-        let block: Block = match block_bytes.zcash_deserialize_into() {
-            Ok(block_bytes) => block_bytes,
-            Err(error) => {
-                tracing::info!(
-                    ?error,
-                    "submit block failed: block bytes could not be deserialized into a structurally valid block"
-                );
-
-                return Ok(SubmitBlockErrorResponse::Rejected.into());
-            }
-        };
-
-        let height = block
-            .coinbase_height()
-            .ok_or_error(0, "coinbase height not found")?;
-        let block_hash = block.hash();
-
-        // Submitted blocks go through new_network, the same path network-sourced blocks take,
-        // so there is one admission point and one set of verification rules. new_network applies
-        // backpressure rather than dropping: nothing re-submits a solved block.
-        let outcome = zebra_state::new_network::submit_block_to_new_network(
-            Arc::new(block),
-            std::time::Duration::from_secs(10),
-        )
-        .await;
-
-        match outcome {
-            Ok(zebra_state::new_network::IngestOutcome::Committed(hash)) => {
-                tracing::info!(?hash, ?height, "submit block accepted");
-
-                self.gbt
-                    .advertise_mined_block(hash, height)
-                    .map_error_with_prefix(0, "failed to send mined block to gossip task")?;
-
-                Ok(SubmitBlockResponse::Accepted)
-            }
-
-            Ok(zebra_state::new_network::IngestOutcome::Known { location, height }) => {
-                // TODO (#5487): a side-chain block is Inconclusive rather than Duplicate -- the
-                // distinction matters to miners, who want to be on the best chain. The location
-                // is carried here now, so that can be refined without more plumbing.
-                tracing::info!(?block_hash, ?height, ?location, "submit block already known");
-                Ok(SubmitBlockErrorResponse::Duplicate.into())
-            }
-
-            Ok(zebra_state::new_network::IngestOutcome::Failed { reason, .. }) => {
-                tracing::info!(?block_hash, ?height, ?reason, "submit block failed verification");
-                Ok(SubmitBlockErrorResponse::Rejected.into())
-            }
-
-            // Held until its parent or a BFT decision arrives; it may still commit.
-            Ok(zebra_state::new_network::IngestOutcome::Pending { reason }) => {
-                tracing::info!(?block_hash, ?height, ?reason, "submit block held in the commit queue");
-                Ok(SubmitBlockErrorResponse::Inconclusive.into())
-            }
-
-            Err(error) => {
-                tracing::warn!(?block_hash, ?height, ?error, "submit block could not be ingested");
-                Ok(SubmitBlockErrorResponse::Rejected.into())
-            }
-        }
+        self.submit_block_with_session(data, None).await
     }
 
     async fn get_mining_info(&self) -> Result<GetMiningInfoResponse> {

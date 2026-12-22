@@ -40,6 +40,7 @@ MARKERS = {
     "CHECKPOINT": "pub fn checkpoint(",
     "PUBLICATION": "pub fn publication_checkpoint(",
     "COMMIT": "fn commit(&mut self, d: Descriptor)",
+    "COMMIT_WITH_HEADER": "fn commit_with_header(",
     "FINISH": "fn finish<T>(",
     "CURRENT": "fn current(&self, v: &Vote)",
     "OWN_CURRENT": "fn own_current(",

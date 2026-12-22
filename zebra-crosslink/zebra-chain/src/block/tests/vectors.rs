@@ -103,8 +103,8 @@ fn chain_value_pool_change_propagates_transaction_value_balance_errors() {
         .zcash_deserialize_into()
         .expect("dummy header should deserialize");
     let block = Block {
+        fat_pointer_to_tfc: crate::block::FatPointerToTFC::null(),
         header: Arc::new(header),
-        certificate: crate::block::Certificate::EMPTY,
         transactions: vec![Arc::new(coinbase)],
     };
 
@@ -190,17 +190,12 @@ fn blockheader_serialization() {
 }
 
 /// Checks that [`Header::serialized_size`] matches the actual size of serialized headers
-/// on every network: exactly, from version 5, whatever signatures its fat pointer has, and less
-/// the `bft_info` for version 4.
+/// on every network.
 #[test]
 fn blockheader_serialized_size() {
-    use crate::block::BFT_INFO_SIZE;
-
     let _init_guard = zebra_test::init();
 
-    // `BLOCKS` contains Mainnet and Testnet blocks, whose headers have the same size: version 4,
-    // so without the `bft_info` a header carries from version 5.
-    let v4_header_size = Header::serialized_size(&Network::Mainnet) - BFT_INFO_SIZE;
+    let v4_header_size = Header::serialized_size(&Network::Mainnet);
     for block in zebra_test::vectors::BLOCKS.iter() {
         let mut header = block[..v4_header_size]
             .zcash_deserialize_into::<Header>()
@@ -209,17 +204,11 @@ fn blockheader_serialized_size() {
         let serialized_header = header
             .zcash_serialize_to_vec()
             .expect("blockheader test vector should serialize");
-        assert_eq!(serialized_header.len(), v4_header_size, "a version-4 header has no bft_info");
 
-        // From version 5 the header carries the bft_info and none of the signatures, so its size
-        // is fixed however many its block's certificate has.
-        let mut v6 = header.clone();
-        v6.version = 6;
-        v6.bft_info = crate::block::arbitrary::fat_pointer_with_signatures(3).bft_info();
         assert_eq!(
-            v6.zcash_serialize_to_vec().expect("serializes").len(),
+            serialized_header.len(),
             Header::serialized_size(&Network::Mainnet),
-            "a version-6 header is Header::serialized_size on Mainnet, whatever its block's certificate"
+            "a version-4 header should be Header::serialized_size on Mainnet"
         );
 
         // Regtest headers only differ in the size of the Equihash solution.
@@ -234,8 +223,8 @@ fn blockheader_serialized_size() {
 
         assert_eq!(
             serialized_header.len(),
-            Header::serialized_size(&Network::new_regtest(Default::default())) - BFT_INFO_SIZE,
-            "a version-4 header should be Header::serialized_size on Regtest, less the bft_info"
+            Header::serialized_size(&Network::new_regtest(Default::default())),
+            "a version-4 header should be Header::serialized_size on Regtest"
         );
     }
 }
@@ -639,15 +628,15 @@ fn fat_pointer_digest_of_null_reproduces_the_zip_244_commitment() {
     }
 }
 
-/// A header's `bft_info` and the certificate's digest give the commitment its whole pointer gives,
-/// before and after FeaturenetUpgrade2 and FeaturenetUpgrade5, for the null pointer, a pointer
-/// with signatures, and a null `bft_info` with signatures; and the digest is `S` exactly where the
-/// block commits beside ZIP 244.
+/// A pointer's opening (its `bft_info`, signer bitmap and digest) gives the commitment the whole
+/// pointer gives, before and after FeaturenetUpgrade2 and FeaturenetUpgrade5, for the null
+/// pointer, a pointer with signatures, and a null `bft_info` with signatures; and the digest is
+/// `S` exactly where the block commits beside ZIP 244.
 #[test]
-fn a_certificate_digest_gives_the_commitment_the_whole_pointer_gives() {
+fn a_pointer_opening_gives_the_commitment_the_whole_pointer_gives() {
     use crate::{
         block::{
-            block_commitments_at, block_commitments_from_certificate_digest, certificate_digest_at,
+            block_commitments_at, block_commitments_from_opening, FatPointerOpening,
             fat_pointer_signatures_digest, uses_bft_info_commitment, FatPointerToTFC,
         },
         parameters::testnet::{ConfiguredActivationHeights, RegtestParameters},
@@ -670,14 +659,15 @@ fn a_certificate_digest_gives_the_commitment_the_whole_pointer_gives() {
     let auth = [4; 32].into();
     for pointer in [FatPointerToTFC::null(), signed, null_named] {
         for height in [Height(5), Height(10), Height(19), Height(20), Height(21)] {
-            let digest = certificate_digest_at(&network, height, &pointer);
+            let opening = FatPointerOpening::at(&network, height, &pointer);
+            assert_eq!(FatPointerOpening::from_bytes(&opening.to_bytes()), opening);
             assert_eq!(
-                block_commitments_from_certificate_digest(&network, height, &history, &auth, &pointer.bft_info(), &digest),
-                block_commitments_at(&network, height, &history, &auth, &pointer),
+                Ok(block_commitments_from_opening(&network, height, &history, &auth, &opening)),
+                block_commitments_at(&network, height, &history, &auth, &pointer, None),
                 "{pointer} at {height:?}",
             );
             if uses_bft_info_commitment(&network, height, &pointer) {
-                assert_eq!(digest, fat_pointer_signatures_digest(&pointer));
+                assert_eq!(opening.digest, fat_pointer_signatures_digest(&pointer));
             }
         }
     }

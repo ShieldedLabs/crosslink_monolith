@@ -262,7 +262,7 @@ fn scan_bft_history_against_featurenet_upgrade_2_rules() {
                 failures.push("pow-missing", format!("PoW {pow_height}: no block in the finalized state"));
                 continue;
             };
-            let pointer = &pow_block.fat_pointer();
+            let pointer = &pow_block.fat_pointer_to_tfc;
             if *pointer == FatPointerToTFC::null() {
                 failures.push("pow-null", format!("PoW {pow_height}: null pointer"));
                 continue;

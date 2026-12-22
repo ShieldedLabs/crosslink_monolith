@@ -640,7 +640,12 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         chain_history_root,
         &[],
         block_template.fat_pointer_to_tfc(),
-    );
+        block_template.default_roots().fat_pointer_history_root().as_ref().map(|hex_root| {
+            let mut root: [u8; 32] = hex::decode(hex_root).unwrap().try_into().unwrap();
+            root.reverse();
+            root
+        }),
+    ).expect("the template supplies the commitment for its upgrade");
 
     let block_template = BlockTemplateResponse::new(
         block_template.capabilities().clone(),
@@ -707,7 +712,12 @@ async fn nu6_funding_streams_and_coinbase_balance() -> Result<()> {
         chain_history_root,
         &[],
         block_template.fat_pointer_to_tfc(),
-    );
+        block_template.default_roots().fat_pointer_history_root().as_ref().map(|hex_root| {
+            let mut root: [u8; 32] = hex::decode(hex_root).unwrap().try_into().unwrap();
+            root.reverse();
+            root
+        }),
+    ).expect("the template supplies the commitment for its upgrade");
 
     let block_template = BlockTemplateResponse::new(
         block_template.capabilities().clone(),
