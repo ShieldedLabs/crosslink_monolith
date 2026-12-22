@@ -219,6 +219,13 @@ fn times_y(w: F) -> F {
     F::new(w.c2, w.c0 ^ w.c2, w.c1)
 }
 
+/// Signer dot products can share selectors. A top-level segment has
+/// exactly one independent equality weight per gate index.
+pub(super) enum Selector<'a> {
+    Dense(&'a [F]),
+    Point(&'a [F]),
+}
+
 impl Tape {
     fn factor(&mut self, k: F) -> u32 {
         let i = self.factors.len();
@@ -372,7 +379,7 @@ impl Tape {
 
     /// Distribute the random terminal gate weights back to stack words.
     /// The constant contribution moves to the claim in characteristic two.
-    pub fn transpose(&self, dst: &mut Accum, selector: &[F], point: &[F], beta: F, mix: F) {
+    pub fn transpose(&self, dst: &mut Accum, selector: Selector<'_>, point: &[F], beta: F, mix: F) {
         let mut local = vec![F::ZERO; self.linear.len()];
         let mut bias = F::ZERO;
         let mut send = |local: &mut [F], id: Id, w: F| {
@@ -398,22 +405,63 @@ impl Tape {
         let (lo, hi) = point.split_at(point.len().min(9));
         let low = eq_table_serial(lo);
         let high = eq_table_serial(hi);
-        assert_eq!(low.len() * high.len(), selector.len());
-        assert!(self.gates.len() <= selector.len());
-        for ((gates, weights), e) in self
-            .gates
-            .chunks(low.len())
-            .zip(selector.chunks(low.len()))
-            .zip(high)
-        {
-            let scale = mix * e;
-            for ((&[a, b, c], &rho), &p) in gates.iter().zip(weights).zip(&low) {
-                let base = scale * p;
-                let wa = base * rho;
-                let [wb, wc] = primitives::field::mul2([base, wa], [beta, sq]);
-                send(&mut local, a, wa);
-                send(&mut local, b, wb);
-                send(&mut local, c, wc);
+        assert!(self.gates.len() <= low.len() * high.len());
+        match selector {
+            Selector::Dense(selector) => {
+                assert_eq!(low.len() * high.len(), selector.len());
+                for ((gates, weights), e) in self
+                    .gates
+                    .chunks(low.len())
+                    .zip(selector.chunks(low.len()))
+                    .zip(high)
+                {
+                    let scale = mix * e;
+                    for ((&[a, b, c], &rho), &p) in gates.iter().zip(weights).zip(&low) {
+                        let base = scale * p;
+                        let wa = base * rho;
+                        let [wb, wc] = primitives::field::mul2([base, wa], [beta, sq]);
+                        send(&mut local, a, wa);
+                        send(&mut local, b, wb);
+                        send(&mut local, c, wc);
+                    }
+                }
+            }
+            Selector::Point(selector) => {
+                // For index (i, j) write E = E_lo[i] E_hi[j] for the gate
+                // point and R = R_lo[i] R_hi[j] for the selector. The three
+                // coefficients are mix * E * (R, beta, R * beta^2). Keep
+                // only their factors, including for a partial last block.
+                assert!(self.dots.is_empty());
+                assert_eq!(selector.len(), point.len());
+                let (l, h) = selector.split_at(lo.len());
+                let mut weighted = eq_table_serial(l);
+                for (w, &p) in weighted.iter_mut().zip(&low) {
+                    *w *= p;
+                }
+                for ((gates, e), r) in self
+                    .gates
+                    .chunks(low.len())
+                    .zip(high)
+                    .zip(eq_table_serial(h))
+                {
+                    let base = mix * e;
+                    let x = base * r;
+                    let y = base * beta;
+                    let z = x * sq;
+                    for ((&[a, b, c], &w), &p) in gates.iter().zip(&weighted).zip(&low) {
+                        if a == CONST && b == CONST {
+                            send(&mut local, c, z * w);
+                        } else if a == b && b == c {
+                            let [xz, by] = primitives::field::mul2([x + z, y], [w, p]);
+                            send(&mut local, a, xz + by);
+                        } else {
+                            let [ax, by] = primitives::field::mul2([x, y], [w, p]);
+                            send(&mut local, a, ax);
+                            send(&mut local, b, by);
+                            send(&mut local, c, z * w);
+                        }
+                    }
+                }
             }
         }
         for (i, &op) in self.linear.iter().enumerate().rev() {
@@ -1133,6 +1181,54 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn factored_top_transpose_matches_dense_selectors() -> Result<()> {
+        let f = |i: u64| F::new(i.wrapping_mul(53), i.rotate_left(61), i ^ 117);
+        for n in [1, 7, 511, 512, 513, 1024, 8123] {
+            let b = Builder::new(Mode::Verify);
+            let x = b.word(17);
+            let y = b.element(f(42));
+            let port = b.port(1, false, f(9));
+            for i in 0..n {
+                match i % 6 {
+                    0 => (y + port.scale(f(i))).equal(b.num(i)),
+                    1 => b.gate(x, x, x),
+                    2 => b.gate(x, y, port),
+                    3 => b.gate(b.one(), x, b.one()),
+                    4 => b.gate(y, y, y),
+                    _ => b.gate(x.scale(f(i)), y, b.k(f(57))),
+                }
+            }
+            let tape = b.take()?;
+            let log = n.next_power_of_two().ilog2() as u64;
+            let point: Vec<_> = (0..log).map(|i| f(i + 1)).collect();
+            let selectors = [
+                (0..log).map(|i| f(i + 23)).collect(),
+                vec![F::ZERO; log as usize],
+                vec![F::ONE; log as usize],
+            ];
+            for selector in selectors {
+                for (beta, mix) in [(f(11), f(13)), (F::ZERO, F::ONE), (F::ONE, F::ZERO)] {
+                    let run = |sel| {
+                        let mut out = Accum {
+                            hash: 2,
+                            start: 7,
+                            weights: vec![f(87); 15],
+                            target: f(4),
+                        };
+                        tape.transpose(&mut out, sel, &point, beta, mix);
+                        (out.target, out.weights)
+                    };
+                    assert_eq!(
+                        run(Selector::Dense(&eq_table_serial(&selector))),
+                        run(Selector::Point(&selector))
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn basis_weights_match_generic_multiplication() {
         for bit in 0..192 {

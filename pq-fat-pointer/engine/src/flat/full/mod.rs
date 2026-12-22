@@ -222,20 +222,15 @@ impl Pair<'_> {
 /// relay inputs. The circuit independently enforces the normalized relation.
 pub fn prove(public: [&[u8]; 2], children: [&[u8]; 2]) -> Result<Vec<u8>> {
     let statements = statements(public)?;
-    ensure!(
-        compact::check_children::<v5::Native>(
-            5,
-            1,
-            &[1, 1, 0, 0],
-            public[0],
-            children[0],
-            public[1],
-            children[1]
-        ),
-        "invalid child proof"
-    );
-    let first = advice(&statements[0], children[0])?;
-    let second = advice(&statements[1], children[1])?;
+    // Same two v5 predicates as compact::check_children. Only a verified
+    // child can reach its advice parser. Preserve the caller's order even
+    // when the right-hand worker completes first.
+    let checked = |i: usize| {
+        ensure!(v5::verify(public[i], children[i]), "invalid child proof");
+        advice(&statements[i], children[i])
+    };
+    let (left, right) = rayon::join(|| checked(0), || checked(1));
+    let (first, second) = (left?, right?);
     let pair = Pair {
         statements,
         advice: Some([first, second]),
@@ -293,6 +288,31 @@ pub fn verify_for(
 mod tests {
     use super::*;
     use proof::Program;
+
+    #[test]
+    fn relay_checks_both_children_before_assigning_a_parent() -> Result<()> {
+        let (st, child) = equations::tests::pair()?;
+        let public = wire::encode(&st);
+        let mut changed = child.clone();
+        changed[v5::HEADER] ^= 1;
+        let short = &child[..child.len() - 1];
+        for bad in [changed.as_slice(), short, &[]] {
+            for packets in [[child.as_slice(), bad], [bad, child.as_slice()]] {
+                assert!(!compact::check_children::<v5::Native>(
+                    5,
+                    1,
+                    &[1, 1, 0, 0],
+                    &public,
+                    packets[0],
+                    &public,
+                    packets[1]
+                ));
+                let failure = prove([&public; 2], packets).unwrap_err();
+                assert_eq!(failure.to_string(), "invalid child proof");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn complete_pair_without_child_data_at_verifier() -> Result<()> {

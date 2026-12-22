@@ -836,7 +836,7 @@ pub(super) fn reduce(
         weights: vec![F::ZERO; g.ports + g.width()],
         target: F::ZERO,
     };
-    tape.transpose(&mut a, &rho, &p, beta, F::ONE);
+    tape.transpose(&mut a, arith::Selector::Dense(&rho), &p, beta, F::ONE);
     let (ports, internal) = a.weights.split_at(g.ports);
     let eq = eq_table_serial(&r);
     let (direct, implicit) = ports.split_at(wired);

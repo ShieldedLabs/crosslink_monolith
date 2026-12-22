@@ -63,7 +63,13 @@ impl Claims<'_> {
         for t in self.pending.drain(..) {
             a.hash = t.hash;
             a.start = t.start;
-            t.tape.transpose(a, &t.selector, &t.point, t.beta, t.mix);
+            t.tape.transpose(
+                a,
+                arith::Selector::Point(&t.selector),
+                &t.point,
+                t.beta,
+                t.mix,
+            );
         }
         (a.hash, a.start) = saved;
     }
@@ -203,14 +209,15 @@ impl Session<'_, '_> {
         let (rho, point, last, beta, mix, out, queue) = match self {
             Self::Prepare => unreachable!(),
             Self::Write(ps, out, claims) => {
-                let rho = primitives::multilinear::eq_table(&ps.sample_vec(log));
+                let selector = ps.sample_vec(log);
+                let rho = primitives::multilinear::eq_table(&selector);
                 let src = std::mem::take(&mut tape.rows);
                 assert_eq!(src.len(), tape.gates.len());
                 let point = compact_top_layer(ps, &mut claims.scratch, &src, &rho);
                 let Triple { x, y, z } = claims.scratch[0];
                 ps.add_scalars(&[x, y, z]);
                 (
-                    rho,
+                    selector,
                     point,
                     [x, y, z],
                     ps.sample(),
@@ -220,7 +227,7 @@ impl Session<'_, '_> {
                 )
             }
             Self::Read(t, out, _) => {
-                let rho = eq_table_serial(&samples(t, log));
+                let rho = samples(t, log);
                 let (point, claim) = gkr::read_layer(t, log, F::ZERO)?;
                 let [x, y, z] =
                     [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?].map(from_scalar);
@@ -249,7 +256,7 @@ impl Session<'_, '_> {
                 start: out.start,
             });
         } else {
-            tape.transpose(out, &rho, &point, beta, mix);
+            tape.transpose(out, arith::Selector::Point(&rho), &point, beta, mix);
         }
         Ok(())
     }
@@ -589,7 +596,15 @@ impl Layout {
             .max(self.size.words)
             .next_power_of_two();
         assert!(start <= self.start);
-        let mut weights = vec![F::ZERO; 2 * start];
+        let mut weights = if start >= 1 << 17 {
+            (0..2 * start)
+                .into_par_iter()
+                .with_min_len(32 * 1024)
+                .map(|_| F::ZERO)
+                .collect::<Vec<_>>()
+        } else {
+            vec![F::ZERO; 2 * start]
+        };
         for (&index, w) in offsets.iter().zip(eq_table_serial(point)) {
             for j in 0..4 {
                 weights[start + index + j] += w * delta[j];
