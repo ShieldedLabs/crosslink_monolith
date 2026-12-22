@@ -14,6 +14,13 @@ existing pinned certificates, including the 2-child and 8-child parents.
 The differential leaf test compares the indexed reader with the prior
 iterator in both transcript modes and exercises truncation and padding.
 
+The 42 decision cases agreed between independent Lean, the translated
+driver with four backends and native Rust. Eight full Rust transcript
+records matched the independent Lean reconstruction byte for byte.
+The storage check used the pinned leaf checkpoint source. That keeps
+the native input binaries and snapshot on the same revision during the
+separate Metal recovery merge.
+
 SHA-256
 3627ae3d5b2b098137afeb3f1ae8018ee7e7a063723c817c78bdd3e8ca211e7d  declarations.txt
 dcbb52b76db411c784bfbef2fe56edcb3d6791d6edc8eb3564f6ec111d7bfa87  stock model manifest
