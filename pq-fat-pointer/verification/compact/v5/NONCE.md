@@ -431,3 +431,14 @@ The [domain correspondence](WhirDomain.lean) covers the checked field
 calculation on the translated operations. The complete public verifier
 decision still requires correspondence for the pre-WHIR reduction,
 which includes GKR, packed opening and signature linking.
+
+## Typed WHIR claim storage
+
+The standalone checked host stores delayed OOD and query claims in two
+typed records. The extracted append, count, direct lookup and activation
+loops preserve the ordered claim lists and their challenges. Aeneas
+also checks the vector movement used to extend and rotate query
+coordinates. The bridge proves agreement with the independent fold for
+every supported state, including repeated queries and the inactive
+prefix. These definitions compose into the checked suffix that reaches
+transcript exhaustion.

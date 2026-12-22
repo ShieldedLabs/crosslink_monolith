@@ -30,7 +30,7 @@ structure whir.WhirConfig where
   queries : Slice Std.Usize
 
 /-- [rust_dispatch::whir::checked_host::Host]
-    Source: 'whir/checked_host.rs', lines 15:0-20:1 -/
+    Source: 'whir/checked_host.rs', lines 10:0-15:1 -/
 structure whir.checked_host.Host where
   transcript : typed.Transcript
   evaluate_basis : typed.Basis

@@ -36,8 +36,8 @@ def driver (b : Basis) : WhirFlow.Reader Table where
     reply s (fun xs => xs) (transcript.Transcript.merkle s.tape root d qs.deref w l)
   batch first rows xs ws := RustCheckedRows.checked_rows.batch (WhirFold.adapter State)
     first rows.deref xs.deref ws.deref
-  glue_ood s t start z := append s ⟨t,start,.ood z⟩
-  glue_queries s t start n qs ws := append s ⟨t,start,.queries n qs ws⟩
+  glue_ood s t start z := append s ⟨t,start,.Ood z⟩
+  glue_queries s t start n qs ws := append s ⟨t,start,.Queries n qs ws⟩
   check_rows first mu xs alphas qs ys := do
     let good ← RustCheckedFold.checked_fold.check_rows first mu xs.deref alphas.deref qs.deref ys.deref
     ok (if good then .Ok () else .Err .WhirFinalQuery)

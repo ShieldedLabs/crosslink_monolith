@@ -36,10 +36,10 @@ theorem restore (xs : Point) (good : ValidPoint n xs) :
 theorem pushOOD (now : Ready p n s pt ds es) (space : ds.length < 12)
     (t : E) (start : Usize) (z : VectorE)
     (offset : start.val = pt.length) (size : pt.length + (point z).length = n) :
-    ∃ weight u, append s ⟨t,start,.ood z⟩ = ok u ∧
+    ∃ weight u, append s ⟨t,start,.Ood z⟩ = ok u ∧
       (∀ xs, ValidPoint n xs → scalar (weight xs) = Algebra.eq (point z) (xs.drop start.val)) ∧
       Ready p n u pt (ds ++ [(t,weight)]) es := by
-  let c : Claim := ⟨t,start,.ood z⟩
+  let c : Claim := ⟨t,start,.Ood z⟩
   have valid : c.valid n := ⟨by simpa [c,Body.width,offset,point] using size,trivial⟩
   obtain ⟨u,call,next⟩ := push now space c valid
   refine ⟨c.value,u,call,?_,next⟩
@@ -52,11 +52,11 @@ theorem pushQueries (now : Ready p n s pt ds es) (space : ds.length < 12)
     (q : Query) (v : FlatProtocol.Level) (offset : start.val = pt.length)
     (size : pt.length + mu.val = n) (rem : mu.val = v.remaining)
     (indices : WhirBatch.indices qs = q.indices) (weights : Powers ws q) :
-    ∃ weight u, append s ⟨t,start,.queries mu qs ws⟩ = ok u ∧
+    ∃ weight u, append s ⟨t,start,.Queries mu qs ws⟩ = ok u ∧
       (∀ xs, ValidPoint n xs → scalar (weight xs) =
         poly (q.indices.map (column (normalizers v.remaining) · (xs.drop start.val))) q.mix) ∧
       Ready p n u pt (ds ++ [(t,weight)]) es := by
-  let c : Claim := ⟨t,start,.queries mu qs ws⟩
+  let c : Claim := ⟨t,start,.Queries mu qs ws⟩
   have valid : c.valid n := by
     refine ⟨by rw [show c.start.val = pt.length from offset]; exact size,by
       change mu.val < 64 ∧ qs.val.length = ws.val.length
