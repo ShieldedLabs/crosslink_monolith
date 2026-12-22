@@ -50,7 +50,7 @@ use primitives::{
 };
 use rayon::prelude::*;
 use std::time::Instant;
-use verifier::{Digest, Transcript};
+use verifier::{Digest, E, Transcript};
 use wiring::{CALLS, Path};
 
 const LABEL: &[u8] = b"Crosslink BLINCS128 flat WHIR BLAKE3 v3";
@@ -635,6 +635,27 @@ fn reduce<'a>(
     reduce_stack(&ctx, tail, domain(rate), ctx.seed)
 }
 
+fn batch_slice<T>(a: E, ring: E, values: &[T], read: impl Fn(&T) -> E) -> E {
+    let mut remaining = values.len();
+    let mut sum = E::ZERO;
+    while remaining != 0 {
+        remaining -= 1;
+        sum = a * (sum + read(&values[remaining]));
+    }
+    ring + sum
+}
+
+fn claim_eq(left: &[E], right: &[E]) -> E {
+    assert_eq!(left.len(), right.len());
+    let mut result = E::ONE;
+    let mut i = 0;
+    while i < left.len() {
+        result *= E::ONE + left[i] + right[i];
+        i += 1;
+    }
+    result
+}
+
 fn read_sumcheck(t: &mut Transcript<'_>, log: usize) -> Result<Reduction> {
     let rho = from_scalar(t.sample());
     let mut selector = Vec::with_capacity(log);
@@ -674,13 +695,9 @@ fn reduce_stack<'a, C: Circuit>(
     claims.push((z, ood));
     let (target, weight) = verifier::ring_switch(point, &slices, &mut t);
     let a = t.sample();
-    let target = batch_claims(a, target, claims.iter().map(|c| c.1));
+    let target = batch_slice(a, target, &claims, |c| c.1);
     let basis = move |x: &[verifier::E]| {
-        batch_claims(
-            a,
-            weight(x),
-            claims.iter().map(|(p, _)| verifier::eq_eval(p, x)),
-        )
+        batch_slice(a, weight(x), &claims, |(p, _)| claim_eq(p, x))
     };
     Ok(Opening {
         transcript: t,
