@@ -32,10 +32,10 @@ For a committed Boolean gate `x² = x`, the signer fold keeps the sum of the squ
 
 ## Active priorities
 
-1. Optimise full 2-to-1 generation on Intel under the 8 GiB limit. Test the complete parent and verify separately, including changed inputs. Preserve independently checked evidence for the baseline and each reported revision.
-2. Exercise the same proof and determinism checks on Linux ARM64. Keep development-board measurements separate from public results.
-3. Preserve the verified Apple M4 Pro results as a CPU regression check. Test Metal execution separately.
-4. Continue the independent Lean implementation, Charon and Aeneas correspondence, and official kernel replay. The [Metal questions](../../metal/README.md#audit-queue) remain pending. Keep arbitrary fan-in deferred.
+1. Target a median below **1 second on Intel** for two full 1,024-signer proofs under the 8 GiB limit. Compare builds on the same inputs in alternating order, isolate timed runs from other heavy work, and independently verify every parent. Preserve the checked baseline when an experiment does not hold up.
+2. Target a median below **500 ms on Apple M4**. Investigate SME and SME2 for the full parent, record actual instruction-path dispatch and compare with the CPU fallback on the same hardware. Preserve the verified M4 Pro result with its exact source revision. Keep Linux ARM64 development measurements separate.
+3. Continue the independent Lean verifier, Charon and Aeneas correspondence, and official kernel replay. Retain separate evidence for accelerated kernels, host dispatch, and hardware execution. All seven [Metal questions](../../metal/README.md#audit-queue) remain pending, starting at M7-01.
+4. Revisit an arbitrary number of fat pointers later. The current public inputs remain two ordered statements and the expected configuration. No larger fan-in, parent-as-child topology or alternative public commitment has been selected.
 
 ## Reproduce
 
