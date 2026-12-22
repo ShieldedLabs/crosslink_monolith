@@ -1,6 +1,6 @@
 module
 
-public import FullParent
+public import CompactInput
 
 /-!
 Translate the roster commitment traversal, including padding to a power of
@@ -158,50 +158,5 @@ theorem digest (law : HashLaws k) (i : Input) :
   have bound : 2 ^ Nat.clog 2 i.s.seats.val ≤ 2^10 :=
     Nat.pow_le_pow_right (by decide) (Nat.clog_le_of_le_pow cap.2)
   exact subtree k law i _ 0#usize w e (by scalar_tac)
-
-/-- Replace only the roster computation. The two other backend functions
-    can share a private representation of their transcript. -/
-def install {K T : Type} (old : RustRoster.Kernel K T) : RustRoster.Kernel K T :=
-  { old with root := RustRoster.roster_root k }
-
-variable {K T : Type} {base : RustRoster.Kernel K T} {rel : T → List Event → Prop}
-
-/-- The old backend's digest function is unused. Its law is deliberately
-    absent from the premises. -/
-theorem laws (hash : HashLaws k)
-    (reader : ∀ (i : Input), rosterDigest i.r = i.s.rosterRoot →
-      base.read i.st i.rows i.hints i.tail ⦃ out => Reads rel out i.events ⦄)
-    (algebra : ∀ (i : Input), rosterDigest i.r = i.s.rosterRoot →
-      ∀ (t : T) (es : List Event), i.events = some es → rel t es →
-      base.equations i.st i.rows i.hints t ⦃ b => b = equations i.s i.r (bytes i.hints) es ⦄) :
-    Laws (install k base) rel :=
-  ⟨digest k hash, reader, algebra⟩
-
-/-- Single-block application hashes from the independent specification. -/
-def referenceHash : RustRoster.RosterHash Unit where
-  leaf row := ok (asRoot ⟨ApplicationHash.derive leafDomain (bytes row),
-    ApplicationHash.derive_length ..⟩)
-  node left right := ok (asRoot ⟨ApplicationHash.derive branchDomain
-    (rootBytes left ++ rootBytes right), ApplicationHash.derive_length ..⟩)
-
-theorem reference_laws : HashLaws referenceHash where
-  leaf row x eq := by simp only [referenceHash, spec_ok, root_bytes, eq, Member.leaf]
-  node a b x y l r := by simp only [referenceHash, spec_ok, root_bytes, l, r, branch]
-
-def interpreted := install referenceHash leanKernel
-
-theorem interpreted_laws : Laws interpreted Eq :=
-  laws referenceHash (base := leanKernel) reference_laws lean_laws.reader lean_laws.algebra
-
-theorem mixed (v f : Usize) (params expected : Slice U8) (pin : Bool) (st proof : Slice U8) :
-    RustRoster.verify_for interpreted v f params expected pin st proof ⦃ yes =>
-      yes = true ↔ CallerCheck.Intended (bytes expected) pin
-        (config v f params) ⟨bytes st,bytes proof⟩ ⦄ :=
-  CallerCheck.verify_for interpreted_laws v f params expected pin st proof
-
-theorem children (v f : Usize) (args s p t q : Slice U8) :
-    RustRoster.check_children interpreted v f args s p t q ⦃ yes =>
-      yes = true ↔ Pair.Relation (config v f args) ⟨bytes s, bytes t⟩ ⟨bytes p, bytes q⟩ ⦄ :=
-  Pair.translated interpreted_laws v f args s p t q
 
 end Compact.Portable.Tree

@@ -16,12 +16,18 @@ The parent proves the complete v5 verifier twice. A relay receives two public fl
 
 | Statement | What to review |
 | --- | --- |
-| [`Child`, `Relation` and `Claim`](declarations.txt#L291) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
+| [`Child`, `Relation` and `Claim`](declarations.txt#L292) | Each independent standalone verification under the same expected configuration. No child proof is needed to express the final public claim. |
 | `ordered`, `lengths`, `both_admitted` | Injectivity of raw concatenation for equal-length statements, exact child caps and separate ordered admissions against caller-selected chain contexts. Digest binding is a separate requirement. |
 | `child_opening`, `Opening.serializable`, `claim_iff` | Equivalence to normalized witnesses, including serialization, full transcript consumption, both sets of equations and size bounds. This establishes the target for a circuit implementation. |
-| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on three backend laws. The Lean backend meets those laws. Native Rust still needs its own proof. |
+| `translated` and `mixed` | Equivalence to the extracted Rust pair checker, conditional on the [transcript and algebra contracts](declarations.txt#L114). The executable Lean backend satisfies both. Their native Rust proofs are still open. |
 
-Read the [complete statements](declarations.txt#L277) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+Read the [complete statements](declarations.txt#L278) and [proofs](FullPair.lean) together. The existence of an opening is insufficient by itself to establish aggregate unforgeability.
+
+## Roster hash in the relay
+
+The [portable verifier](../../../engine/compact/src/lib.rs) computes the commitment itself before reading the transcript. [The compression proof](StandardMix.lean) covers the low eight output words for arbitrary block words, key, length, counter and flags. [Byte conversion and derive-key](StandardBlock.lean) cover each single-block call. [The two roster domains](StandardRoster.lean) bind the exact row bytes or ordered pair of child digests. Together these [discharge the roster hash assumptions](declarations.txt#L471) of the [tree traversal](RosterTree.lean). Every input reaching that step has already passed the admission checks.
+
+This result covers the translated Rust implementation used by the flat verifier. Correspondence of the parent circuit’s hash constraints and the native transcript has to be established independently.
 
 ## Recipient checks
 
@@ -29,7 +35,7 @@ Read the [complete statements](declarations.txt#L277) and [proofs](FullPair.lean
 
 | Declarations | What is checked |
 | --- | --- |
-| [`profile`, `Accepts`, `Law`](declarations.txt#L350) | The marker, complete suffix, size bounds and the precise remaining body premise. |
+| [`profile`, `Accepts`, `Law`](declarations.txt#L351) | The marker, complete suffix, size bounds and the precise remaining body premise. |
 | `translated_payload`, `translated` | Every representable input either fails framing or passes the entire body with the statements in the original order. Only the body contract can establish cryptographic acceptance and exact internal consumption. |
 | `translated_for`, `pinned_children` | Each expected context and optional bitmap restriction is enforced independently. If the two-child claim holds, each child then meets its own standalone caller policy. This conditional theorem does not derive the claim from the parent body. |
 | `lengths` | Every accepted parent supplies exactly 476 bytes of public statements, in addition to its bounded packet. |

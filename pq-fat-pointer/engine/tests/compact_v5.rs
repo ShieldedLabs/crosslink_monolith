@@ -262,7 +262,6 @@ fn flat_and_parent_consume_the_exact_submitted_bytes() {
 
 #[test]
 fn translated_roster_tree_agrees_with_independent_member_tree() {
-    use compact::Kernel;
     use wire::Member;
     let members = (0..1024u64)
         .map(|i| {
@@ -280,7 +279,7 @@ fn translated_roster_tree_agrees_with_independent_member_tree() {
         })
         .collect::<Vec<_>>();
     let mut rows = members.iter().flat_map(|m| m.wire()).collect::<Vec<_>>();
-    let digest = v5::Native::root;
+    let digest = compact::standard_root;
     for count in [
         1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
         511, 512, 513, 768, 1001, 1023, 1024,

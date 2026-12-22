@@ -70,7 +70,7 @@ pub(super) fn parse<'a>(st: &Statement, data: &'a [u8]) -> Result<(Instance, &'a
     ensure!(data.len() <= MAX_BYTES - HEADER, "oversize child payload");
     let (rows, hints, tail) = compact::admit(&wire::encode(st), data)
         .ok_or_else(|| anyhow::anyhow!("invalid v5 prefix"))?;
-    ensure!(Native::root(rows) == st.roster, "wrong roster");
+    ensure!(compact::standard_root(rows) == st.roster, "wrong roster");
     Ok((instance(st, rows, hints)?, tail))
 }
 
@@ -165,24 +165,8 @@ pub struct Tape {
 /// the schedule and the equations against identical submitted bytes.
 pub struct Native;
 
-impl compact::RosterHash for Native {
-    fn leaf(row: &[u8]) -> [u8; 32] {
-        row.try_into()
-            .map(proof_hash::roster_leaf)
-            .unwrap_or_default()
-    }
-
-    fn node(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
-        proof_hash::roster_node(&left, &right)
-    }
-}
-
 impl Kernel for Native {
     type Tape = Tape;
-
-    fn root(rows: &[u8]) -> [u8; 32] {
-        compact::roster_root::<Self>(rows)
-    }
 
     fn read(st: &[u8], rows: &[u8], hints: &[u8], tail: &[u8]) -> Option<Tape> {
         let values = walk(st, rows, hints, tail).ok()?;

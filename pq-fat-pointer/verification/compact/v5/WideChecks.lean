@@ -1,6 +1,6 @@
 module
 
-public import RosterTree
+public import FullParent
 public import Blake3Application
 public import FlatPublicView
 

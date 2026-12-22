@@ -124,11 +124,21 @@ open Compact Compact.Portable
 #check Compact.Portable.Tree.admitted_rows
 #check Compact.Portable.Tree.subtree
 #check Compact.Portable.Tree.digest
-#check Compact.Portable.Tree.laws
-#check Compact.Portable.Tree.reference_laws
-#check Compact.Portable.Tree.interpreted_laws
-#check Compact.Portable.Tree.mixed
-#check Compact.Portable.Tree.children
 #print axioms Compact.Portable.Tree.digest
-#print axioms Compact.Portable.Tree.children
-#print axioms Compact.Portable.Tree.mixed
+
+#check Compact.Portable.Standard.mix
+#check Compact.Portable.Standard.round
+#check Compact.Portable.Standard.permute
+#check Compact.Portable.Standard.rounds
+#check Compact.Portable.Standard.compress
+#check Compact.Portable.Standard.padded
+#check Compact.Portable.Standard.load
+#check Compact.Portable.Standard.write
+#check Compact.Portable.Standard.single
+#check Compact.Portable.Standard.derive
+#check Compact.Portable.Standard.join
+#check Compact.Portable.Standard.hash_laws
+#check Compact.Portable.Standard.digest
+#print axioms Compact.Portable.Standard.compress
+#print axioms Compact.Portable.Standard.derive
+#print axioms Compact.Portable.Standard.digest
