@@ -13,12 +13,12 @@ use crate::components::With;
 
 /// Namespace shared by the chain cache and the default durable seed location.
 // A build uses the same chain name for both locations.
-// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261102"; // @Nightly
-pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
+pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_nightly_20261222"; // @Nightly
+// pub(crate) const CHAIN_DIRECTORY: &str = "crosslink_featurenet_20261001"; // @Featurenet
 
 /// An earlier name of this chain's cache, which `migrate-seed` renames to `CHAIN_DIRECTORY`.
-// pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = None; // @Nightly
-pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = Some("crosslink_featurenet_20260929_staking3d"); // @Featurenet
+pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = None; // @Nightly
+// pub(crate) const OLD_CHAIN_DIRECTORY: Option<&str> = Some("crosslink_featurenet_20260929_staking3d"); // @Featurenet
 
 /// Centralized, case-insensitive suffix-based deny-list to ban setting config fields with
 /// environment variables if those config field names end with any of these suffixes.
@@ -311,11 +311,9 @@ impl ZebradConfig {
                 // Nightly builds reach the nightly nodes and use the nightly network magic below: a
                 // build uses either every @Nightly line or every @Featurenet line.
                 network_initial_peers: vec![
-                    // "[::ffff:45.32.186.234]:12001:-fCmrBqp:dUhGUdCw0vhbhDOKINxDDkk93RHBRRuJuW2EY0zJHyU".to_owned(), // @Nightly
-                    // "[::ffff:64.177.122.73]:12001:-fCmrBqp:_DrOHtqUAEtbYadBv2Dt5OzNqbtT07tDZ9iyddSqFgw".to_owned(), // @Nightly
-                    "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4".to_owned(), // @Featurenet
-                    "[::ffff:70.34.220.94]:12001:-fCmrBqp:CgjQzIjxFknQOJfxKP4H5adl3uzGfAN1D0219Q3JSyw".to_owned(), // @Featurenet
-                    "[::ffff:64.177.44.176]:12001:-fCmrBqp:jY7963HX-GzMkOhi1c7kxmeKXC4juGhwY2l4NlQheBs".to_owned(), // @Featurenet
+                    // "[::ffff:45.63.75.9]:12001:-fCmrBqp:-w4ArAa4esTUBjgig6xIQJ4N8DlwL5aufGMcDPGzPE4".to_owned(), // @Featurenet
+                    // "[::ffff:70.34.220.94]:12001:-fCmrBqp:CgjQzIjxFknQOJfxKP4H5adl3uzGfAN1D0219Q3JSyw".to_owned(), // @Featurenet
+                    // "[::ffff:64.177.44.176]:12001:-fCmrBqp:jY7963HX-GzMkOhi1c7kxmeKXC4juGhwY2l4NlQheBs".to_owned(), // @Featurenet
                 ],
                 ..Default::default()
             },
@@ -323,18 +321,16 @@ impl ZebradConfig {
             network: zebra_network::config::Config {
                 initial_testnet_peers: {
                     let mut peers = indexmap::IndexSet::new();
-                    // peers.insert("45.32.186.234:8233".to_owned()); // @Nightly
-                    // peers.insert("64.177.122.73:8233".to_owned()); // @Nightly
-                    peers.insert("45.63.75.9:8233".to_owned()); // @Featurenet
-                    peers.insert("70.34.220.94:8233".to_owned()); // @Featurenet
-                    peers.insert("64.177.44.176:8233".to_owned()); // @Featurenet
+                    // peers.insert("45.63.75.9:8233".to_owned()); // @Featurenet
+                    // peers.insert("70.34.220.94:8233".to_owned()); // @Featurenet
+                    // peers.insert("64.177.44.176:8233".to_owned()); // @Featurenet
                     peers
                 },
 
                 network: testnet::Parameters::build()
                     // .with_network_name("Crosslink_Nightly_0")
-                    // .with_network_magic(magics::CROSSLINK_NIGHTLYNET) // @Nightly
-                    .with_network_magic(magics::CROSSLINK_FEATURENET) // @Featurenet
+                    .with_network_magic(magics::CROSSLINK_NIGHTLYNET) // @Nightly
+                    // .with_network_magic(magics::CROSSLINK_FEATURENET) // @Featurenet
                     .expect("Crosslink testnet magic is not a reserved value")
                     .with_slow_start_interval(Height(0))
                     // Tail Confirmation checks carried headers against ThresholdBits, which a

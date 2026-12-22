@@ -2089,6 +2089,22 @@ fn fetch_decided_round(height: BftHeight64, active_roster_max_n: usize) -> Optio
 static DECIDED_TIP: LazyLock<tokio::sync::watch::Sender<Option<Arc<DecidedTip>>>> =
     LazyLock::new(|| tokio::sync::watch::channel(None).0);
 
+/// The finalizers who would vote if the next decision named our best PoW tip, and that tip. It
+/// holds every stake change already mined, so it shows a finalizer joining the roster before any
+/// decision seats it.
+static NEXT_ROSTER: Mutex<Option<(Hash, Arc<[PubKeyID]>)>> = Mutex::new(None);
+
+fn publish_next_roster(rules: &BftRules, read_state: &ReadState, block_writer: &WriteBlockWorkerTask) {
+    let Some((height, hash)) = read_state.best_tip() else { return };
+    if NEXT_ROSTER.lock().unwrap().as_ref().is_some_and(|(at, _)| *at == hash) {
+        return;
+    }
+    let Ok(snapshot) = snapshot_roster(block_writer, hash) else { return };
+    let bft_height = BftHeight64::from_index(decided_len()).next();
+    let (_, voting) = roster_for_bft_height(&rules.network, rules.slashforks.rules(), &snapshot.stakes, bft_height, Some(height));
+    *NEXT_ROSTER.lock().unwrap() = Some((hash, voting.roster.iter().map(|m| m.pub_key).collect()));
+}
+
 /// Notified at each published decided tip: how the STP visualizer feed learns of a new BFT
 /// decision without polling.
 pub fn decided_tip_rx() -> tokio::sync::watch::Receiver<Option<Arc<DecidedTip>>> {
@@ -2754,6 +2770,8 @@ impl BftRunner {
 
     /// Work that runs at the start of every tick.
     pub(super) fn tick(&mut self, read_state: &ReadState, block_writer: &mut WriteBlockWorkerTask) {
+        publish_next_roster(&self.rules, read_state, block_writer);
+
         // Tenderlink is not running but decisions are stored: held back while catching up or below
         // a height its key signed at before D28 or an import loads, or the genesis (or more)
         // arrived from peers or an import before bootstrap could decide it, so bootstrap never
@@ -3761,6 +3779,9 @@ impl BftRunner {
         config.participation = PARTICIPATION.clone();
         config.max_bft_addresses = launch.max_bft_addresses;
         config.payload_mode = launch.payload_mode;
+        config.next_roster = tenderlink::d28::runtime::NextRoster(Arc::new(|| {
+            NEXT_ROSTER.lock().unwrap().as_ref().map_or_else(|| Arc::from([]), |(_, roster)| Arc::clone(roster))
+        }));
         let image_path = launch.image_path.clone();
         let backend = match super::d28_image::D28ImageFile::open(
             &image_path,

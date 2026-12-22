@@ -113,10 +113,10 @@ pub struct Policy {
 impl Policy {
     /// The rule from FeaturenetUpgrade1 on.
     pub const FU1: Policy =
-        Policy { roster_n: 12, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
+        Policy { roster_n: 100, commission: Commission::RosterByStake, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
     /// The rule before FeaturenetUpgrade1.
     pub const LEGACY: Policy =
-        Policy { roster_n: 12, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
+        Policy { roster_n: 100, commission: Commission::PerBondToRosterTarget, bank_earns: BankEarns::RosterOnly, rate_cap: None, min_stake: None, idle_bank_counts: true, compound_period: None, participation: Participation::Ignored };
 
     /// How much of `pool` the earners are paid when `earning` zats earn; the rest is burned.
     pub fn payable(&self, pool: u64, earning: u128) -> u64 {

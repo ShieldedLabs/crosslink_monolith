@@ -705,9 +705,9 @@ TODO: Byte encoding of the signer positions and the signatures under the post-qu
 ### Block header encoding
 
 The block header is a Zcash block header (§ 7.6 ‘Block Header Encoding and Consensus’
-[^protocol-blockheader]): its Equihash input followed by its Equihash solution. It holds no fat
-pointer, and a miner's hardware sees the same input as for Zcash. The block carries its fat pointer
-outside the header, and the block commitments field binds the two. The fat pointer counts against
+[^protocol-blockheader]): its Equihash input followed by its Equihash solution, so a miner's
+hardware sees the same input as for Zcash. The block carries its fat pointer beside the header, and
+the block commitments field binds the two. The fat pointer counts against
 the block size limit as Zcash defines it, as any other serialized byte of the block.
 
 A block that carries no fat pointer holds the null fat pointer, so by Extension it can follow only a
@@ -1209,7 +1209,7 @@ TODO: Encoding of the bootstrap configuration, which depends on the post-quantum
 | $\sigma$ | TODO | 4 |
 | $P$ | TODO | 10,368 |
 | $D$ | TODO | 3,456 |
-| Roster size | TODO | 12 |
+| Roster size | TODO | 100 |
 | $h_0$, $h_1$, $h_2$ | See Activation stages. | 20,736, 34,560, 36,288 |
 
 TODO: What are the Mainnet values of $\sigma$, $P$, $D$ and the roster size, and how large is the gap $h_2 - h_1$, given that the test network's gap is half a staking day?
@@ -1294,9 +1294,9 @@ The headers a TFC carries are the proposer's best chain at proposal time, and pr
 orphan them afterwards. They show every validator that the snapshot had $\sigma$ confirmations when
 the proposal was made, and tell the validator which blocks to fetch. A validator can check the work and the
 difficulty of the tail before it fetches anything. Showing the headers lets a proposer propose its
-own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. A header holds
-no fat pointer, so a TFC does not grow with the signatures of older TFCs, which would put a
-certificate inside each of its successors.
+own best chain at once, without guessing which blocks the validators hold; that improves the trade between finalization latency and security. A carried
+header is a Zcash header, so a TFC does not grow with the signatures of older TFCs, which would put
+a certificate inside each of its successors.
 
 The order of validation matters because a validator that fetched and validated blocks before it
 checked the work behind them could be made to spend unbounded effort. A TFC's rules that read only

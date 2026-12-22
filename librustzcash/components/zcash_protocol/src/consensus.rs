@@ -513,20 +513,25 @@ impl Parameters for MainNetwork {
 }
 
 /// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade1`].
-pub const TESTNET_FEATURENET_UPGRADE_1_HEIGHT: u32 = 55_296;
+pub const TESTNET_FEATURENET_UPGRADE_1_HEIGHT: u32 = 2; // @Nightly
+// pub const TESTNET_FEATURENET_UPGRADE_1_HEIGHT: u32 = 55_296; // @Featurenet
 
 /// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade2`].
-pub const TESTNET_FEATURENET_UPGRADE_2_HEIGHT: Option<u32> = Some(165_000);
+pub const TESTNET_FEATURENET_UPGRADE_2_HEIGHT: Option<u32> = Some(3); // @Nightly
+// pub const TESTNET_FEATURENET_UPGRADE_2_HEIGHT: Option<u32> = Some(165_000); // @Featurenet
 
 /// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade3`].
-pub const TESTNET_FEATURENET_UPGRADE_3_HEIGHT: Option<u32> = Some(189_000);
+pub const TESTNET_FEATURENET_UPGRADE_3_HEIGHT: Option<u32> = Some(4); // @Nightly
+// pub const TESTNET_FEATURENET_UPGRADE_3_HEIGHT: Option<u32> = Some(189_000); // @Featurenet
 
 /// The Crosslink testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade4`].
-pub const TESTNET_FEATURENET_UPGRADE_4_HEIGHT: Option<u32> = Some(213_000);
+pub const TESTNET_FEATURENET_UPGRADE_4_HEIGHT: Option<u32> = Some(5); // @Nightly
+// pub const TESTNET_FEATURENET_UPGRADE_4_HEIGHT: Option<u32> = Some(213_000); // @Featurenet
 
 /// Testnet activation height of [`NetworkUpgrade::FeaturenetUpgrade5`], or `None` while
 /// unscheduled.
-pub const TESTNET_FEATURENET_UPGRADE_5_HEIGHT: Option<u32> = None;
+pub const TESTNET_FEATURENET_UPGRADE_5_HEIGHT: Option<u32> = Some(6); // @Nightly
+// pub const TESTNET_FEATURENET_UPGRADE_5_HEIGHT: Option<u32> = None; // @Featurenet
 
 /// The certificate-history upgrade is opt-in pending a network schedule.
 pub const TESTNET_FEATURENET_UPGRADE_6_HEIGHT: Option<u32> = None;

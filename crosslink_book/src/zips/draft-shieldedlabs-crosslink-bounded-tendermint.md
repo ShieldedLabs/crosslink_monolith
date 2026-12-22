@@ -550,13 +550,13 @@ $K_i$:
 | Finalizer key | 32 | Ed25519 public key | The hot key of the sender. |
 | Signature | 64 | Ed25519 signature | By that key over the 32-byte BLAKE3 key derivation, under a context string, of the connection's 64-byte handshake hash (the transport of Crosslink: Network Protocol [^crosslink-networking-transport]). |
 
-A receiver ignores a hello whose signature does not verify, whose key is its own, or whose key is
-not a member of the voting roster, and ignores every BFT message from a connection that has not sent
-an acceptable hello. When several connections prove the same roster key, it uses the one with the
-lexicographically smallest handshake hash and ignores BFT messages on the others. A finalizer
-sends its hello on each new connection and again from time to time. It sends BFT messages to proved
-roster peers, SHOULD hold connections to as many roster members as it can, and counts a vote
-whenever its signature verifies, whichever proved roster peer sent it on its selected connection.
+A receiver ignores a hello whose signature does not verify or whose key is its own, and ignores every
+BFT message from a connection that has not proved the key of a member of the voting roster. When
+several connections prove the same roster key, it uses the one with the lexicographically smallest
+handshake hash and ignores BFT messages on the others. A finalizer sends its hello on each new
+connection and again from time to time. It sends BFT messages to proved roster peers, SHOULD hold
+connections to as many roster members as it can, and counts a vote whenever its signature verifies,
+whichever proved roster peer sent it on its selected connection.
 A finalizer that wants its address hidden
 from the public network SHOULD connect to the network through a relay it controls.
 

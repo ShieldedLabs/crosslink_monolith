@@ -721,16 +721,16 @@ pub const PROTOTYPE_PARAMETERS: ZcashCrosslinkParameters = ZcashCrosslinkParamet
         // heights fall within the reorg limit of each other. The @Nightly heights give stakers five
         // staking days (heights 300 to 969) before the roster is fixed, then start BFT. A build
         // uses either every @Nightly line or every @Featurenet line.
-        // staking_height: 300, // @Nightly
-        // roster_height: 970, // @Nightly
-        // activation_height: 1_100, // @Nightly
-        staking_height: 2 * crate::transaction::STAKING_PERIOD, // @Featurenet
-        roster_height: 3 * crate::transaction::STAKING_PERIOD // @Featurenet
-            + crate::transaction::STAKING_DAY_WINDOW,
-        activation_height: 7 * crate::transaction::STAKING_PERIOD / 2, // @Featurenet
+        staking_height: 300, // @Nightly
+        roster_height: 970, // @Nightly
+        activation_height: 1_100, // @Nightly
+        // staking_height: 2 * crate::transaction::STAKING_PERIOD, // @Featurenet
+        // roster_height: 3 * crate::transaction::STAKING_PERIOD // @Featurenet
+        //     + crate::transaction::STAKING_DAY_WINDOW,
+        // activation_height: 7 * crate::transaction::STAKING_PERIOD / 2, // @Featurenet
     },
     staking: PROTOTYPE_STAKING,
-    active_roster_max_n: 12,
+    active_roster_max_n: 100,
 };
 const _: () = assert!(PROTOTYPE_PARAMETERS.active_roster_is_valid(), "the prototype roster cap must fit a fat pointer");
 const _: () = assert!(
