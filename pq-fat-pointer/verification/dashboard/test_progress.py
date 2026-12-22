@@ -120,6 +120,7 @@ class DesignRecord(unittest.TestCase):
                                  "sponge": "TapeSponge.squeeze_exact",
                                  "buffer": "TapeBufferReader.begin_exact",
                                  "nonce": "TapeBufferReader.nonce_slot",
+                                 "physical": "PhysicalKernel.kernel_agreement",
                                  "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
             line = int(current["anchors"][key].removeprefix("L"))
             self.assertIn(declaration, printed[line - 1])
@@ -128,11 +129,11 @@ class DesignRecord(unittest.TestCase):
         self.assertIn("exactly two", current["recursion"]["REC-02"]["decision"])
         self.assertIn("complete roster", current["recursion"]["REC-06"]["decision"])
         self.assertIn("inside", current["recursion"]["REC-09"]["decision"])
-        self.assertEqual(current["fullDeclarations"], 1607)
+        self.assertEqual(current["fullDeclarations"], 2017)
         self.assertEqual(current["storageAnchor"], "L230")
-        self.assertEqual((current["modules"], current["declarations"]), (85, 5961))
+        self.assertEqual((current["modules"], current["declarations"]), (89, 6150))
         self.assertEqual([len(current["recursion"][code]["models"])
-                          for code in ("REC-10", "REC-11", "REC-12")], [1, 6, 2])
+                          for code in ("REC-10", "REC-11", "REC-12")], [3, 7, 2])
         full = (progress.V / "recursion/full/declarations.txt").read_text().splitlines()
         for code in ("REC-10", "REC-11", "REC-12"):
             for model in current["recursion"][code]["models"]:

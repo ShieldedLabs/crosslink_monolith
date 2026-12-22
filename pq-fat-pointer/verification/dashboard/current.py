@@ -71,12 +71,12 @@ def current(packets: dict) -> dict:
         raise ValueError("Missing full model questions")
     anchors = [item["anchor"] for row in recursive.values() for item in row.get("models", [])]
     headers = [f"L{i}" for i, line in enumerate(full, 1) if re.match(r'^"REC-\d+  ', line)]
-    if len(headers) != 9 or sorted(anchors) != sorted(headers):
+    if len(headers) != 12 or sorted(anchors) != sorted(headers):
         raise ValueError("Each checked full-parent topic needs exactly one review link")
     full_counts = re.findall(r"^(\w+) checked (\d+) declarations$", "\n".join(full), re.M)
     if (set(dict(full_counts)) != {"Wiring", "FullStaging", "FullTensor", "FullPacked",
                                   "FullCorrelation", "FullPackOp", "FullProjection",
-                                  "FullTranslation", "FullAlign", "FullTopWeights"}
+                                  "FullTranslation", "FullAlign", "FullTopWeights", "FullSplit", "FullEmission"}
             or len(dict(full_counts)) != len(full_counts)):
         raise ValueError("Check the full model module list")
     for row in (ROOT / "metal/README.md").read_text().splitlines():
@@ -95,6 +95,7 @@ def current(packets: dict) -> dict:
                         (ROOT / "compact/v5/declarations.txt").read_text(), re.M)
     required = {"FullPair", "FullParent", "TapeCursor", "TapeScalar", "TapeDigest", "TapeOod",
                 "TapeSchedule", "TapeSponge", "TapeBuffer", "TapeBufferReader",
+                "PhysicalTape", "PhysicalRoute", "PhysicalChecks", "PhysicalKernel",
                 "RosterTree", "RustRoster", "StandardMix",
                 "StandardBlock", "StandardRoster", "StandardParts", "StandardChunk", "StandardTree"}
     if not required <= dict(counts).keys() or len(dict(counts)) != len(counts):
@@ -114,6 +115,7 @@ def current(packets: dict) -> dict:
                          "sponge": "Compact.Portable.TapeSponge.squeeze_exact ",
                          "buffer": "Compact.Portable.TapeBufferReader.begin_exact ",
                          "nonce": "Compact.Portable.TapeBufferReader.nonce_slot ",
+                         "physical": "Compact.Portable.PhysicalKernel.kernel_agreement ",
                          "contracts": "structure Compact.Portable.Laws "}.items():
         index, = [n for n, line in enumerate(printed, 1) if line.startswith(prefix)]
         anchors[name] = f"L{index}"

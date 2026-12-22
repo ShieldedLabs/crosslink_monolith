@@ -41,7 +41,7 @@ output=$(mktemp -d)
 python3 -B -m unittest dashboard.test_render dashboard.test_progress
 python3 -B -m dashboard.progress "$m2" --out "$output/verification"
 python3 -B -m dashboard.checksums "$output/verification" \
-    --expect 471372ebba1a313330943cbb4c60fc390725147e820dc27a974ae211a5cd1e2e
+    --expect fe867f4253ea36ff229187a6dff9293081887fd18ada3f3d6f81bac10b2ca654
 ```
 
 The generator checks the input against the original [M2 release digests](../RESULTS.md#reproduction-record) before copying any files. It verifies that the register matches this checkout, the pinned design records match the summaries and the source references resolve. It changes the page, stylesheet and navigation script and adds the graph, its data file and the original checksums. All other artifacts, including 5,844 Lean terms, the signed examples table, all worksheets, their ZIP and the manual, must be identical. The refreshed checksum covers both the old evidence and the new interface. This is a presentation check. The [protocol replay](../protocol/README.md), [feasibility replay](../protocol/feasibility/README.md), [relay study](../protocol/relay/README.md), [public verifier comparison](../protocol/public-access/README.md), [proving request checks](../protocol/issuance/README.md) and [issuedOnly replay](../protocol/issued-only/README.md#reproduction) have their own instructions.
@@ -50,8 +50,8 @@ The generator checks the input against the original [M2 release digests](../RESU
 | --- | --- |
 | Original `m2-checksums.txt` | `c80d6aba6fa522a11b982bc52aa2315448837f245e3ec3ac3d5cc96db713765c` |
 | Unchanged `register.json` | `e74b6ed06ff8f18f46273df35bd80bc0bc0390cb3d136442698b524a905a6249` |
-| Added `progress.json` | `6d81859af90b5251b0f178647132d648db8981e51cec0ddf0b0dedaf16095433` |
-| Current `checksums.txt` | `471372ebba1a313330943cbb4c60fc390725147e820dc27a974ae211a5cd1e2e` |
+| Added `progress.json` | `45e3c67d1f2f26183b8ef2296df5270859020b833898812a7e85a35425528d4d` |
+| Current `checksums.txt` | `fe867f4253ea36ff229187a6dff9293081887fd18ada3f3d6f81bac10b2ca654` |
 
 The browser tests require `playwright-core` and compatible Chromium and Firefox installations. Use `CHROMIUM_BIN` and `FIREFOX_BIN` to specify executable paths if needed.
 

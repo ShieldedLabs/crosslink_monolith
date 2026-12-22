@@ -103,9 +103,9 @@ const server = http.createServer((req,res) => {
     assert.equal(protocol.length,9);
     assert.equal(Object.keys(rec).length,14);
     await show("#current",".current-status");
-    assert.equal(await page.locator(".evidence-levels article").count(),20);
+    assert.equal(await page.locator(".evidence-levels article").count(),21);
     const levels=page.locator(".evidence-levels");
-    for (const key of ["pair","parent","digest","seed","cursor","scalar","root","opening","schedule","sponge","buffer","nonce","contracts"]) {
+    for (const key of ["pair","parent","digest","seed","cursor","scalar","root","opening","schedule","sponge","buffer","nonce","physical","contracts"]) {
       const anchor=progress.current.anchors[key];
       assert.equal(await levels.locator('a[href$="/compact/v5/declarations.txt#'+anchor+'"]').count(),1);
     }
@@ -113,7 +113,7 @@ const server = http.createServer((req,res) => {
     const seed=levels.locator("article").filter({hasText:"Statement hash"});
     assert.match(await seed.innerText(),/rejection above 1 MiB/);
     assert.equal(await seed.locator('a[href$="/compact/v5/declarations.txt#'+progress.current.anchors.seed+'"]').count(),1);
-    const requests=levels.locator('article').filter({hasText:"Four verifier paths"});
+    const requests=levels.locator('article').filter({hasText:"Five verifier paths"});
     assert.ok((await requests.innerText()).includes(progress.current.cases+" identical requests"));
     assert.equal(await requests.locator('a[href$="/compact/v5/replay.txt"]').count(),1);
     assert.match(await page.locator(".status-callout").innerText(),/Full recursion runs on CPU/);
