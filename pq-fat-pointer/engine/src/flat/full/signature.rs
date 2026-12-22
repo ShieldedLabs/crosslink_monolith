@@ -2,7 +2,7 @@
 //! child verifier's challenges. The public schedule visits 561 rows per
 //! signature. Only conditional copies and counter values depend on hints.
 use super::*;
-use arith::{Group, Mode, Source, Tape};
+use arith::{Dot, Group, Mode, Source, Tape};
 use equations::Links;
 use roster::Path;
 
@@ -24,28 +24,43 @@ impl<'a> Weights<'a> {
     }
 }
 
+// A Rayon worker reuses these eleven field-pair buffers across its
+// signer rows. No wire identity or builder reference outlives a row.
+type Scratch = [Vec<[F; 2]>; 11];
+
 /// The destinations' diagonal terms, fixed values and copied-source
 /// terms are accumulated separately. A span [i,j) is represented by two
 /// endpoints since addition and subtraction coincide in this field.
 struct Sums<'a> {
-    counters: Vec<(W<'a>, W<'a>)>,
-    diagonal: [Vec<(W<'a>, W<'a>)>; 4],
-    copied: [Vec<(W<'a>, W<'a>)>; 4],
-    path_copy: Vec<(W<'a>, W<'a>)>,
-    path_side: Vec<(W<'a>, W<'a>)>,
+    counters: Dot<'a>,
+    diagonal: [Dot<'a>; 4],
+    copied: [Dot<'a>; 4],
+    path_copy: Dot<'a>,
+    path_side: Dot<'a>,
     fixed: [W<'a>; 18],
     own: [W<'a>; 19],
     pairs: [W<'a>; 4],
     quads: [W<'a>; 2],
 }
 impl<'a> Sums<'a> {
-    fn new(b: &'a Builder) -> Self {
+    fn new(b: &'a Builder, scratch: &'a mut Scratch) -> Self {
+        let [ct, side, path, d0, d1, d2, d3, c0, c1, c2, c3] = scratch;
         Self {
-            counters: Vec::with_capacity(CALLS),
-            diagonal: std::array::from_fn(|i| Vec::with_capacity(if i == 0 { 312 } else { 48 })),
-            copied: std::array::from_fn(|i| Vec::with_capacity(if i == 0 { 332 } else { 68 })),
-            path_copy: Vec::with_capacity(206),
-            path_side: Vec::with_capacity(206),
+            counters: Dot::new(b, ct, CALLS),
+            diagonal: [
+                Dot::new(b, d0, 312),
+                Dot::new(b, d1, 48),
+                Dot::new(b, d2, 48),
+                Dot::new(b, d3, 48),
+            ],
+            copied: [
+                Dot::new(b, c0, 332),
+                Dot::new(b, c1, 68),
+                Dot::new(b, c2, 68),
+                Dot::new(b, c3, 68),
+            ],
+            path_copy: Dot::new(b, path, 206),
+            path_side: Dot::new(b, side, 206),
             fixed: [b.zero(); 18],
             own: [b.zero(); 19],
             pairs: [b.zero(); 4],
@@ -61,17 +76,13 @@ impl<'a> Sums<'a> {
         self.pairs[slot] = self.pairs[slot] + source;
     }
     fn terminal(mut self, b: &'a Builder, l: &Links<'a>) -> W<'a> {
-        self.fixed[12] = self.fixed[12] + b.products(&self.counters);
-        let side = b.products(&self.path_side);
-        let copy = b.products(&self.path_copy);
+        self.fixed[12] = self.fixed[12] + self.counters.product(b);
+        let side = self.path_side.product(b);
+        let copy = self.path_copy.product(b);
         self.pair(0, side, copy);
         self.pair(1, side, copy);
         for i in 0..4 {
-            self.pair(
-                i,
-                b.products(&self.diagonal[i]),
-                b.products(&self.copied[i]),
-            );
+            self.pair(i, self.diagonal[i].product(b), self.copied[i].product(b));
         }
         let mut diagonal = b.zero();
         let mut result = b.dot(&self.fixed, &l.columns) * l.multiplier;
@@ -160,24 +171,13 @@ impl<'a> Schedule<'a, '_> {
     /// of the step counts. Only seven low index bits and one carry can
     /// change across 89 rows. A zero-length chain has no copied head.
     fn heads(&mut self, start: usize, ds: &wots::Schedule<'a>) {
-        let b = self.b;
-        let (mut bits, [h0, h1]) = self.heads[(start - 201) / 118];
         assert!(matches!(start, 201 | 319 | 437));
-        for (c, &[a, u, v, w]) in ds.y.iter().enumerate() {
-            let digit = [a + u + v + w, u + w, w];
-            let mut carry = b.zero();
-            for (i, x) in bits.iter_mut().enumerate() {
-                let y = digit.get(i).copied().unwrap_or_else(|| b.zero());
-                let old = *x;
-                *x = old + y + carry;
-                carry = carry + (old + carry) * (y + carry);
-            }
-            carry.is_zero();
-            let high = bits[7].choose(h0, h1);
-            let source = high * b.eq_eval(&self.low, &bits[..7]);
+        let (bits, high) = self.heads[(start - 201) / 118];
+        let sources = wots::heads(self.b, ds, bits, high, &self.low);
+        for (c, source) in sources.into_iter().enumerate() {
             let dest = start + wots::STEPS + c / 4;
-            self.sums.diagonal[c % 4].push((self.d[dest], a));
-            self.sums.copied[c % 4].push((self.r[dest], source * a));
+            self.sums.diagonal[c % 4].push((self.d[dest], ds.y[c][0]));
+            self.sums.copied[c % 4].push((self.r[dest], source));
         }
     }
 
@@ -294,7 +294,27 @@ fn row(
     factors: &factors::Factors,
     index: usize,
 ) -> Result<(Group, F, Vec<F64>, Tape)> {
-    let b = Builder::row(mode, limit);
+    row_with_scratch(
+        Builder::row(mode, limit, index, None),
+        limit,
+        key,
+        sources,
+        factors,
+        index,
+        &mut Scratch::default(),
+    )
+}
+
+fn row_with_scratch(
+    b: Builder,
+    limit: Group,
+    key: [u64; 4],
+    sources: &[Source],
+    factors: &factors::Factors,
+    index: usize,
+    scratch: &mut Scratch,
+) -> Result<(Group, F, Vec<F64>, Tape)> {
+    let mode = b.mode();
     let mut next = 0usize;
     let mut read = |wide: bool| {
         let source = sources[next];
@@ -323,7 +343,7 @@ fn row(
         )
     });
     let [r, e, d, prev] = factors.row(&b, index, next + 1);
-    let mut sums = Sums::new(&b);
+    let mut sums = Sums::new(&b, scratch);
     Schedule {
         b: &b,
         next: 0,
@@ -340,7 +360,7 @@ fn row(
     assert_eq!(next, sources.len());
     let value = result.value();
     result.equal(b.port(next, true, value));
-    let tape = b.take()?;
+    let mut tape = b.take()?;
     let data = b.finish()?;
     ensure!(data.size.calls == 0, "compression in signature template");
     let group = Group {
@@ -349,7 +369,7 @@ fn row(
         words: data.size.words,
         gates: data.size.gates,
         narrow: if mode == Mode::Row {
-            tape.products.base.len()
+            tape.products.finish_base()?
         } else {
             tape.gate_kinds().filter(|&v| v == rows::Kind::Base).count()
         },
@@ -365,6 +385,177 @@ fn row(
     Ok((group, value, data.words, tape))
 }
 
+pub(super) struct Plan<'a> {
+    offset: W<'a>,
+    key: [u64; 4],
+    inputs: Vec<Vec<Source>>,
+    factors: factors::Factors,
+    group: Group,
+    template: Tape,
+}
+#[derive(Default)]
+pub(super) struct Assignments {
+    binary: Vec<bool>,
+    block: Vec<Vec<F64>>,
+    table: arith::Cache,
+}
+impl<'a> Plan<'a> {
+    pub fn new(b: &'a Builder, l: &Links<'a>, key: [u64; 4], paths: &[Path<'a>]) -> Result<Self> {
+        let weights = Weights::new(b, l);
+        let factors = factors::Factors::new(b, &l.random, &l.point);
+        let inputs = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| external(b, l, &weights, p, i))
+            .collect::<Vec<_>>();
+        let shape = Group {
+            rows: paths.len(),
+            ..Default::default()
+        };
+        let (group, _, _, mut template) = row(Mode::Verify, shape, key, &inputs[0], &factors, 0)?;
+        if cfg!(all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "gfni"
+        )) && b.values()
+            && group.rows >= 128
+        {
+            template.binary = template.binary_products(group.words, &inputs);
+        }
+        Ok(Self {
+            offset: l.offset,
+            key,
+            inputs,
+            factors,
+            group,
+            template,
+        })
+    }
+
+    fn assign(&self) -> Result<Assignments> {
+        let Self {
+            group,
+            key,
+            inputs,
+            factors,
+            ..
+        } = self;
+        let mask = rows::Mask::new(&self.template.binary, group.narrow)?;
+        let mut a = Assignments {
+            binary: self.template.binary.clone(),
+            ..Default::default()
+        };
+        a.block.resize_with(inputs.len(), Vec::new);
+        a.table.values.resize(inputs.len(), F::ZERO);
+        a.table
+            .rows
+            .resize_with(inputs.len(), rows::Products::default);
+        // A task reuses scratch for several assignments. The three public
+        // positions written by each worker stay in their original order.
+        inputs
+            .par_iter()
+            .zip_eq(a.block.par_iter_mut())
+            .zip_eq(a.table.values.par_iter_mut())
+            .zip_eq(a.table.rows.par_iter_mut())
+            .enumerate()
+            .with_min_len(4)
+            .try_for_each_init(
+                Scratch::default,
+                |scratch, (i, (((src, dst), terminal), products))| -> Result<()> {
+                    let b = Builder::row(Mode::Row, *group, i, mask.as_ref());
+                    let (_, value, words, tape) =
+                        row_with_scratch(b, *group, *key, src, factors, i, scratch)?;
+                    *dst = words;
+                    *terminal = value;
+                    *products = tape.products;
+                    Ok(())
+                },
+            )?;
+        Ok(a)
+    }
+    pub fn finish(
+        self,
+        b: &'a Builder,
+        session: &mut Session<'_, '_>,
+        earlier: Option<Assignments>,
+    ) -> Result<()> {
+        let Assignments {
+            block,
+            table,
+            binary,
+        } = if b.mode() == Mode::Witness {
+            match earlier {
+                Some(a) => a,
+                None => self.assign()?,
+            }
+        } else {
+            Assignments::default()
+        };
+        let Self {
+            group,
+            template,
+            mut inputs,
+            factors,
+            mut offset,
+            ..
+        } = self;
+        ensure!(binary == template.binary, "signer routing mismatch");
+        if b.mode() == Mode::Witness {
+            ensure!(
+                block.len() == group.rows
+                    && table.rows.len() == group.rows
+                    && table.values.len() == group.rows,
+                "incomplete signer assignment"
+            );
+        }
+        for (i, src) in inputs.iter_mut().enumerate() {
+            let term = b.element(if b.mode() == Mode::Witness {
+                table.values[i]
+            } else {
+                F::ZERO
+            });
+            offset = offset + term;
+            src.push(term.source());
+        }
+        let index = b.group(group, block, table);
+        offset.is_zero();
+        session.flush(b)?;
+        if b.mode() == Mode::Witness {
+            b.record(proof::Step::Signers(group, template, inputs, factors));
+            Ok(())
+        } else {
+            rows::reduce(
+                session,
+                index,
+                group,
+                template,
+                Vec::new(),
+                inputs,
+                &factors,
+            )
+        }
+    }
+}
+
+// Numeric assignments need the same field values but no circuit addresses.
+// Use the already parsed child values to start them while the main builder
+// establishes their constraints. Only the main builder emits proof steps.
+pub(super) fn preview(a: &Advice<'_>) -> Result<Assignments> {
+    let b = Builder::new(Mode::Row);
+    let path = |p: &wiring::Path| Path {
+        pk: p.pk.map(|v| b.word(v)),
+        digest: p.digest.map(|v| b.word(v)),
+        messages: p.messages.map(|pair| pair.map(|v| b.word(v))),
+    };
+    let paths = a.ctx.paths.iter().map(path).collect::<Vec<_>>();
+    let seed = hash::constant(&b, &a.ctx.seed.0);
+    let mut reader = Reader::new(&b, Some(&a.tape), seed, a.prefix.len());
+    let opening = equations::begin(&mut reader, &equations::Layout(paths.len()));
+    b.take()?;
+    Plan::new(&b, &opening.links, a.ctx.key, &paths)?.assign()
+}
+
+#[cfg(test)]
 pub(super) fn check<'a>(
     b: &'a Builder,
     session: &mut Session<'_, '_>,
@@ -372,49 +563,123 @@ pub(super) fn check<'a>(
     key: [u64; 4],
     paths: &[Path<'a>],
 ) -> Result<()> {
-    let weights = Weights::new(b, l);
-    let factors = factors::Factors::new(b, &l.random, &l.point);
-    let mut inputs = paths
-        .iter()
-        .enumerate()
-        .map(|(i, p)| external(b, l, &weights, p, i))
-        .collect::<Vec<_>>();
+    Plan::new(b, l, key, paths)?.finish(b, session, None)
+}
+
+/// Independently evaluate the verifier's template on the assigned words.
+/// Give every equation a distinct bucket, including each grouped dot,
+/// so no two failed checks can cancel. Check operand cache order too.
+#[cfg(test)]
+#[test]
+fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
+    let b = Builder::new(Mode::Witness);
+    let field = |i: usize| {
+        let x = i as u64 + 1;
+        b.element(F::new(x * 43, x * x, x ^ 0x8174))
+    };
+    let l = Links {
+        random: (0..20).map(field).collect(),
+        point: (20..40).map(field).collect(),
+        columns: std::array::from_fn(|i| field(40 + i)),
+        last: (58..76).map(field).collect(),
+        multiplier: field(76),
+        offset: b.zero(),
+    };
+    let weights = Weights::new(&b, &l);
+    let factors = factors::Factors::new(&b, &l.random, &l.point);
+    let key = [0, 123, u64::MAX, 1];
     let shape = Group {
-        rows: paths.len(),
+        rows: 1024,
         ..Default::default()
     };
-    let (group, _, _, template) = row(Mode::Verify, shape, key, &inputs[0], &factors, 0)?;
-    let mut block = Vec::new();
-    let mut table = arith::Cache::default();
-    if b.mode() == Mode::Witness {
-        let assignments = inputs
-            .par_iter()
-            .enumerate()
-            .map(|(i, src)| row(Mode::Row, group, key, src, &factors, i))
-            .collect::<Result<Vec<_>>>()?;
-        for (_, value, words, tape) in assignments {
-            table.values.push(value);
-            block.push(words);
-            table.rows.push(tape.products);
+    let blank = Path {
+        pk: [b.zero(); 6],
+        digest: [b.zero(); 4],
+        messages: [[b.zero(); 2]; 3],
+    };
+    // Equal product counts do not suffice if the assignment would
+    // route a different set of gates to the packed fold.
+    let mut plan = Plan::new(&b, &l, key, std::slice::from_ref(&blank))?;
+    plan.template.binary = plan
+        .template
+        .binary_products(plan.group.words, &plan.inputs);
+    let mut altered = plan.assign()?;
+    let i = altered.binary.iter().position(|&v| v).unwrap();
+    let j = altered.binary.iter().position(|&v| !v).unwrap();
+    altered.binary.swap(i, j);
+    let err = plan
+        .finish(&b, &mut Session::Prepare, Some(altered))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "signer routing mismatch");
+    let blank = external(&b, &l, &weights, &blank, 0);
+    let (g, _, _, tape) = row(Mode::Verify, shape, key, &blank, &factors, 0)?;
+    let buckets = tape.selectors((0..g.gates).map(|i| F::new(i as u64, 0, 0)).collect());
+    for index in [0usize, 1, 1023] {
+        let seed = 0xa867_b1ca_98ed_0347u64.wrapping_mul(index as u64 + 1);
+        let path = Path {
+            pk: std::array::from_fn(|j| b.word(seed.rotate_left(j as u32))),
+            digest: std::array::from_fn(|j| b.word(seed.rotate_right(j as u32))),
+            messages: [
+                [b.word(0); 2],
+                [b.word(u64::MAX); 2],
+                [b.word(seed), b.word(!seed)],
+            ],
+        };
+        let src = external(&b, &l, &weights, &path, index);
+        let (_, value, words, cache) = row(Mode::Row, g, key, &src, &factors, index)?;
+        // The streaming split must preserve both operand orders, the
+        // complete witness and the terminal of the dense assignment.
+        let flags = tape.binary_products(g.words, std::slice::from_ref(&src));
+        let packed = flags.iter().filter(|&&v| v).count();
+        assert!(packed > 0 && packed < g.narrow);
+        let mask = rows::Mask::new(&flags, g.narrow)?;
+        let direct = Builder::row(Mode::Row, g, index, mask.as_ref());
+        let (_, terminal, assigned, direct) = row_with_scratch(
+            direct,
+            g,
+            key,
+            &src,
+            &factors,
+            index,
+            &mut Scratch::default(),
+        )?;
+        let mut reference = cache.products.clone();
+        reference.compact(&flags, packed)?;
+        assert_eq!(terminal, value);
+        assert_eq!(assigned, words);
+        assert_eq!(direct.products, reference);
+        let mut ports = src.iter().map(|w| w.v).collect::<Vec<_>>();
+        ports.push(value);
+        for block in factors.row(&b, index, 0) {
+            ports.extend(block.into_iter().map(W::value));
+        }
+        let cols = words
+            .into_iter()
+            .map(|x| F::new(x.0, 0, 0))
+            .collect::<Vec<_>>();
+        let gates = tape.evaluate(&ports, &cols, F::ONE);
+        let mut bits = cache.products.bits.into_iter();
+        let mut base = cache.products.base.into_iter();
+        let mut ext = cache.products.ext.into_iter();
+        let mut residuals = vec![F::ZERO; g.gates];
+        for ((gate, kind), bucket) in gates.into_iter().zip(tape.gate_kinds()).zip(&buckets) {
+            let pair = match kind {
+                rows::Kind::Bit => [F::new(bits.next().unwrap() as u64, 0, 0); 2],
+                rows::Kind::Base => base.next().unwrap().map(|x| F::new(x.0, 0, 0)),
+                rows::Kind::Ext => ext.next().unwrap(),
+            };
+            assert_eq!(
+                pair,
+                [gate.x, gate.y],
+                "row {index}, equation {}",
+                bucket.c0
+            );
+            residuals[bucket.c0 as usize] += gate.x * gate.y + gate.z;
+        }
+        assert_eq!((bits.len(), base.len(), ext.len()), (0, 0, 0));
+        for (i, r) in residuals.into_iter().enumerate() {
+            assert_eq!(r, F::ZERO, "row {index}, equation {i}");
         }
     }
-    let index = b.group(group, block, table);
-    let (values, rows) = if let Session::Write(_, _, claims) = session {
-        let cached = std::mem::take(&mut claims.tables[index]);
-        (cached.values, cached.rows)
-    } else if b.mode() == Mode::Witness {
-        (b.terminals(index), Vec::new())
-    } else {
-        (vec![F::ZERO; paths.len()], Vec::new())
-    };
-    let mut terminal = l.offset;
-    for (src, v) in inputs.iter_mut().zip(values) {
-        let term = b.element(v);
-        terminal = terminal + term;
-        src.push(term.source());
-    }
-    terminal.is_zero();
-
-    session.flush(b)?;
-    rows::reduce(session, index, group, template, rows, inputs, &factors)
+    Ok(())
 }

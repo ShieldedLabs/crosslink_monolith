@@ -16,10 +16,10 @@
 //! security accounting, separate from correctness on honest assignments.
 use super::*;
 
-fn slices(words: &[W<'_>], weights: &[F]) -> [F; 64] {
+fn slices(words: &[arith::Source], weights: &[F]) -> [F; 64] {
     let mut out = [F::ZERO; 64];
     for (&w, &e) in words.iter().zip(weights) {
-        let mut bits = w.base();
+        let mut bits = w.v.c0;
         while bits != 0 {
             out[bits.trailing_zeros() as usize] += e;
             bits &= bits - 1;
@@ -41,20 +41,36 @@ fn apply(v: F, basis: &[F]) -> F {
 
 pub(super) fn check(session: &mut Session<'_, '_>, words: &[W<'_>], low: &[W<'_>]) -> Result<()> {
     assert_eq!(low.len(), words.len());
+    let b = words[0].builder();
+    if b.values() {
+        ensure!(
+            words
+                .iter()
+                .zip(low)
+                .all(|(&w, &v)| w.base() & 0xffff == v.base()),
+            "incorrect BLAKE3 word split"
+        );
+    }
+    if b.mode() == arith::Mode::Count {
+        return Ok(());
+    }
+    let to_ports = |ws: &[W<'_>]| ws.iter().copied().map(W::source).collect::<Vec<_>>();
+    let (words, low) = (to_ports(words), to_ports(low));
+    if b.mode() == arith::Mode::Witness {
+        b.record(proof::Step::Align(words, low));
+        return Ok(());
+    }
+    reduce(session, &words, &low)
+}
+
+pub(super) fn reduce(
+    session: &mut Session<'_, '_>,
+    words: &[arith::Source],
+    low: &[arith::Source],
+) -> Result<()> {
     let n = words.len().next_power_of_two().ilog2() as usize;
     let (eq, s, basis, z, mix, out) = match session {
-        Session::Prepare => {
-            if words[0].builder().values() {
-                ensure!(
-                    words
-                        .iter()
-                        .zip(low)
-                        .all(|(&w, &v)| w.base() & 0xffff == v.base()),
-                    "incorrect BLAKE3 word split"
-                );
-            }
-            return Ok(());
-        }
+        Session::Prepare => unreachable!(),
         Session::Write(ps, out, _) => {
             let eq = eq_table_serial(&ps.sample_vec(n));
             let s = slices(words, &eq);
@@ -89,8 +105,8 @@ pub(super) fn check(session: &mut Session<'_, '_>, words: &[W<'_>], low: &[W<'_>
     out.target += mix * (packed + z * lo);
     let low_mix = mix * z;
     for ((&w, &v), e) in words.iter().zip(low).zip(eq) {
-        w.source().forward(out, mix * apply(e, &basis));
-        v.source().forward(out, low_mix * e);
+        w.forward(out, mix * apply(e, &basis));
+        v.forward(out, low_mix * e);
     }
     Ok(())
 }

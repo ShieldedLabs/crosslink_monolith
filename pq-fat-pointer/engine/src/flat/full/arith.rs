@@ -15,7 +15,6 @@ use std::{
 pub(super) enum Mode {
     Count,
     Witness,
-    Prove,
     /// Generate assignments of a fixed row without rebuilding the linear tape.
     Row,
     Verify,
@@ -44,6 +43,20 @@ impl Group {
     pub fn width(self) -> usize {
         self.words.next_power_of_two()
     }
+
+    // Ordinary products lift in round three on the first quarter of
+    // rows. Binary products lift in round five on the first sixteenth.
+    fn ext_capacity(self, index: usize, packed: usize) -> usize {
+        let padded = self.rows.next_power_of_two();
+        let mut n = self.gates - self.bits - self.narrow;
+        if padded >= 8 && index < padded / 4 {
+            n += self.narrow - packed;
+        }
+        if padded >= 32 && index < padded / 16 {
+            n += packed;
+        }
+        n
+    }
 }
 
 #[derive(Default)]
@@ -60,6 +73,7 @@ pub(super) struct Data {
     pub uppers: Vec<usize>,
     pub blocks: Vec<Vec<Vec<F64>>>,
     pub tables: Vec<Cache>,
+    pub steps: Vec<proof::Step>,
 }
 
 // IDs of auxiliary words are relative to the start of the arithmetic area.
@@ -111,6 +125,14 @@ pub(super) struct Tape {
     dots: Vec<std::ops::Range<usize>>,
     pub rows: Vec<Triple>,
     pub products: rows::Products,
+    pub binary: Vec<bool>,
+}
+
+// Multiplication by the extension generator in the same basis as
+// F192x8::mul_y. The relation y³ = y + 1 needs only one XOR.
+#[inline(always)]
+fn times_y(w: F) -> F {
+    F::new(w.c2, w.c0 ^ w.c2, w.c1)
 }
 
 impl Tape {
@@ -156,6 +178,79 @@ impl Tape {
         })
     }
 
+    // Project the same disjoint product ranges onto the extension
+    // operands. Filtering out bit and base gates preserves their order.
+    pub fn extension_dots(&self) -> Vec<std::ops::Range<usize>> {
+        let mut kinds = self.gate_kinds();
+        let mut ext = 0;
+        let mut cursor = 0;
+        let mut dots = Vec::with_capacity(self.dots.len());
+        for range in &self.dots {
+            let mut count = |n| {
+                kinds
+                    .by_ref()
+                    .take(n)
+                    .filter(|&k| k == rows::Kind::Ext)
+                    .count()
+            };
+            ext += count(range.start - cursor);
+            let start = ext;
+            ext += count(range.len());
+            if ext > start + 1 {
+                dots.push(start..ext);
+            }
+            cursor = range.end;
+        }
+        dots
+    }
+
+    // Predict which base products have two Boolean inputs using only
+    // public wiring. A sum of bits is a bit in characteristic two, as is
+    // a product of bits. The prover also checks the actual operands before
+    // packing. This classification never changes a gate or a gate weight.
+    pub fn binary_products(&self, words: usize, inputs: &[Vec<Source>]) -> Vec<bool> {
+        // The eight low head bits of every WOTS layer arrive as public
+        // constant ports. Classify them from the sources, without assuming
+        // the offsets of any particular layout or reading private values.
+        let mut ports = vec![true; inputs.first().map_or(0, Vec::len)];
+        for row in inputs {
+            assert_eq!(row.len(), ports.len());
+            for (bit, src) in ports.iter_mut().zip(row) {
+                *bit &= src.id == CONST && (src.v == F::ZERO || src.v == F::ONE);
+            }
+        }
+        let binary = |id: Id, aux: &[bool], local: &[bool]| match id.0 & KIND {
+            AUX => !id.wide() && aux[id.index()],
+            LOCAL => local[id.index()],
+            HASH => !id.wide() && ports.get(id.index()).copied().unwrap_or(false),
+            _ => id == CONST || id == ONE,
+        };
+        let mut aux = vec![false; words];
+        let mut local = Vec::with_capacity(self.linear.len());
+        let mut flags = Vec::new();
+        for &[x, y, z] in &self.gates {
+            if Id::is_bit([x, y, z]) {
+                aux[x.index()] = true;
+            } else if !x.wide() && !y.wide() {
+                for id in [x, y] {
+                    while id.local() && local.len() <= id.index() {
+                        let value = match self.linear[local.len()] {
+                            Linear::Add(a, b) => binary(a, &aux, &local) && binary(b, &aux, &local),
+                            _ => false,
+                        };
+                        local.push(value);
+                    }
+                }
+                let both = binary(x, &aux, &local) && binary(y, &aux, &local);
+                if both && z.0 & (KIND | WIDE) == AUX {
+                    aux[z.index()] = true;
+                }
+                flags.push(both);
+            }
+        }
+        flags
+    }
+
     // An affine map commutes with the row fold if each constant is
     // multiplied by the mass of the active rows. This evaluates the
     // template only once at the final folded assignment.
@@ -167,7 +262,7 @@ impl Tape {
                 LOCAL => local[i],
                 HASH => ports[i],
                 AUX if id.wide() => {
-                    columns[i] + columns[i + 1] * F::Y + columns[i + 2] * F::new(0, 0, 1)
+                    columns[i] + times_y(columns[i + 1]) + times_y(times_y(columns[i + 2]))
                 }
                 AUX => columns[i],
                 _ if id == ONE => active,
@@ -200,26 +295,42 @@ impl Tape {
             let i = id.index();
             match id.0 & KIND {
                 LOCAL => local[i] += w,
-                HASH => dst.weights[i] += w,
+                HASH => dst.weights[dst.hash + i] += w,
                 AUX => {
                     let j = dst.start + i;
                     dst.weights[j] += w;
                     if id.wide() {
-                        dst.weights[j + 1] += w * F::Y;
-                        dst.weights[j + 2] += w * F::new(0, 0, 1);
+                        dst.weights[j + 1] += times_y(w);
+                        dst.weights[j + 2] += times_y(times_y(w));
                     }
                 }
                 _ if id == ONE => bias += w,
                 _ => debug_assert_eq!(id, CONST),
             }
         };
+        // Stream contiguous blocks of the equality table. Only the
+        // public point and gate index determine this factorization.
         let sq = beta * beta;
-        for ((&[a, b, c], &e), &rho) in self.gates.iter().zip(point).zip(selector) {
-            let base = mix * e;
-            let wa = base * rho;
-            send(&mut local, a, wa);
-            send(&mut local, b, base * beta);
-            send(&mut local, c, wa * sq);
+        let (lo, hi) = point.split_at(point.len().min(9));
+        let low = eq_table_serial(lo);
+        let high = eq_table_serial(hi);
+        assert_eq!(low.len() * high.len(), selector.len());
+        assert!(self.gates.len() <= selector.len());
+        for ((gates, weights), e) in self
+            .gates
+            .chunks(low.len())
+            .zip(selector.chunks(low.len()))
+            .zip(high)
+        {
+            let scale = mix * e;
+            for ((&[a, b, c], &rho), &p) in gates.iter().zip(weights).zip(&low) {
+                let base = scale * p;
+                let wa = base * rho;
+                let [wb, wc] = primitives::field::mul2([base, wa], [beta, sq]);
+                send(&mut local, a, wa);
+                send(&mut local, b, wb);
+                send(&mut local, c, wc);
+            }
         }
         for (i, &op) in self.linear.iter().enumerate().rev() {
             let w = local[i];
@@ -237,6 +348,7 @@ impl Tape {
 }
 
 pub(super) struct Accum {
+    pub hash: usize,
     pub start: usize,
     pub weights: Vec<F>,
     pub target: F,
@@ -256,11 +368,11 @@ impl Source {
                 let i = out.start + self.id.index();
                 out.weights[i] += w;
                 if self.id.wide() {
-                    out.weights[i + 1] += w * F::Y;
-                    out.weights[i + 2] += w * F::new(0, 0, 1);
+                    out.weights[i + 1] += times_y(w);
+                    out.weights[i + 2] += times_y(times_y(w));
                 }
             }
-            HASH => out.weights[self.id.index()] += w,
+            HASH => out.weights[out.hash + self.id.index()] += w,
             _ => {
                 assert_eq!(self.id, CONST);
                 out.target += w * self.v;
@@ -298,6 +410,79 @@ pub(super) struct W<'a> {
     v: F,
 }
 
+// A signer dot contains an extension operand in each term. The verifier
+// records full wire identities. An assignment needs their values only,
+// which fit directly in the layout consumed by the row reducer.
+pub(super) enum Dot<'a> {
+    Symbolic(Vec<(W<'a>, W<'a>)>),
+    Assigned {
+        owner: &'a Builder,
+        epoch: u32,
+        values: &'a mut Vec<[F; 2]>,
+        sum: primitives::field::F192Unreduced,
+    },
+}
+
+impl<'a> Dot<'a> {
+    pub fn new(owner: &'a Builder, values: &'a mut Vec<[F; 2]>, n: usize) -> Self {
+        if owner.mode == Mode::Row {
+            values.clear();
+            values.reserve_exact(n);
+            Self::Assigned {
+                owner,
+                epoch: owner.state.borrow().epoch,
+                values,
+                sum: primitives::field::F192Unreduced::ZERO,
+            }
+        } else {
+            Self::Symbolic(Vec::with_capacity(n))
+        }
+    }
+
+    pub fn push(&mut self, (x, y): (W<'a>, W<'a>)) {
+        match self {
+            Self::Symbolic(v) => v.push((x, y)),
+            Self::Assigned {
+                owner,
+                epoch,
+                values,
+                sum,
+            } => {
+                x.check(owner, *epoch);
+                y.check(owner, *epoch);
+                assert!(x.wide() || y.wide());
+                *sum ^= x.v.mul_unreduced(y.v);
+                values.push([x.v, y.v]);
+            }
+        }
+    }
+
+    pub fn product(&self, b: &'a Builder) -> W<'a> {
+        match self {
+            Self::Symbolic(v) => b.products(v),
+            Self::Assigned {
+                owner,
+                epoch,
+                values,
+                sum,
+            } => {
+                assert!(std::ptr::eq(*owner, b));
+                if values.is_empty() {
+                    return b.zero();
+                }
+                // Publish each complete dot in circuit order, including
+                // every summand, even those with zero operands.
+                let mut s = b.state.borrow_mut();
+                assert_eq!(s.epoch, *epoch);
+                s.tape.products.ext.extend_from_slice(values);
+                s.data.size.gates += values.len();
+                drop(s);
+                b.element(sum.reduce())
+            }
+        }
+    }
+}
+
 impl Builder {
     pub fn new(mode: Mode) -> Self {
         Self {
@@ -305,26 +490,93 @@ impl Builder {
             state: RefCell::default(),
         }
     }
-    pub fn row(mode: Mode, group: Group) -> Self {
+    pub fn row(mode: Mode, group: Group, index: usize, mask: Option<&rows::Mask>) -> Self {
         let b = Self::new(mode);
         if mode == Mode::Row {
             let mut state = b.state.borrow_mut();
-            state.tape.products.base.reserve_exact(group.narrow);
+            let packed = state.tape.products.reserve_base(group.narrow, mask);
             state
                 .tape
                 .products
                 .ext
-                .reserve_exact(group.gates - group.bits);
+                .reserve_exact(group.ext_capacity(index, packed));
             state.tape.products.bits.reserve_exact(group.bits);
-            drop(state);
-
-            b.state.borrow_mut().data.words.reserve_exact(group.words);
+            state.data.words.reserve_exact(group.words);
         }
         b
     }
-    pub fn terminals(&self, index: usize) -> Vec<F> {
-        self.state.borrow().data.tables[index].values.clone()
+    /// Append a fixed subcircuit's assignment in row order. The symbolic
+    /// template still defines every wire and check. This is available only
+    /// to the prover and must produce the same words and product operands.
+    #[track_caller]
+    pub(super) fn assign_row(&self, f: impl FnOnce(&mut Vec<F64>, &mut rows::Products) -> bool) {
+        assert!(self.mode == Mode::Row);
+        let s = &mut *self.state.borrow_mut();
+        let p = &mut s.tape.products;
+        if !f(&mut s.data.words, p) && s.failure.is_none() {
+            s.failure = Some((s.data.size.gates, Location::caller()));
+        }
+        s.data.size.words = s.data.words.len();
+        s.data.size.gates = p.bits.len() + p.narrow() + p.ext.len();
     }
+    /// Carry a computed extension value into another row expression.
+    /// Just as in W::add, local IDs can alias in assignment mode.
+    pub(super) fn row_local(&self, value: F) -> W<'_> {
+        assert!(self.mode == Mode::Row);
+        self.wire(Id::new(LOCAL, 0, true), value)
+    }
+    pub fn record(&self, step: proof::Step) {
+        assert!(self.mode == Mode::Witness);
+        self.state.borrow_mut().data.steps.push(step);
+    }
+    // The next segment can be synthesized while signer assignments are
+    // being generated. The only allocations still needed here are the
+    // three committed limbs per terminal. Its addresses are determined
+    // before the values are known. No placeholder enters a gate.
+    pub fn tail(&self, words: usize, f: impl FnOnce() -> Result<()>) -> Result<Data> {
+        assert!(self.mode == Mode::Witness);
+        let head = self.state.take();
+        {
+            let mut tail = self.state.borrow_mut();
+            tail.epoch = head.epoch + 1;
+            tail.data.size.words = head.data.size.words + words;
+            tail.data.size.calls = head.data.size.calls;
+        }
+        let done = f();
+        let tail = self.state.replace(head);
+        done?;
+        ensure!(
+            tail.first == tail.data.size.gates && tail.failure.is_none(),
+            "unclosed witness tail"
+        );
+        Ok(tail.data)
+    }
+
+    pub fn append_tail(&self, tail: Data) -> Result<()> {
+        let mut state = self.state.borrow_mut();
+        ensure!(
+            tail.tables.is_empty() && tail.blocks.is_empty(),
+            "unexpected tail assignment"
+        );
+        ensure!(
+            state.data.size.calls + tail.calls.len() == tail.size.calls
+                && state.data.size.words + tail.words.len() == tail.size.words,
+            "incorrect witness tail offsets"
+        );
+        state.epoch += tail.size.segments as u32;
+        state.first += tail.size.gates;
+        let d = &mut state.data;
+        d.size.calls = tail.size.calls;
+        d.size.words = tail.size.words;
+        d.size.segments += tail.size.segments;
+        d.size.gates += tail.size.gates;
+        d.uppers.extend(tail.uppers);
+        d.words.extend(tail.words);
+        d.calls.extend(tail.calls);
+        d.steps.extend(tail.steps);
+        Ok(())
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -342,10 +594,10 @@ impl Builder {
         self.wire(Id::new(HASH, pos, wide), value)
     }
     pub fn values(&self) -> bool {
-        matches!(self.mode, Mode::Witness | Mode::Prove | Mode::Row)
+        matches!(self.mode, Mode::Witness | Mode::Row)
     }
     fn recording(&self) -> bool {
-        matches!(self.mode, Mode::Prove | Mode::Verify)
+        matches!(self.mode, Mode::Witness | Mode::Verify)
     }
     fn wire(&self, id: Id, v: F) -> W<'_> {
         W {
@@ -390,6 +642,17 @@ impl Builder {
         self.alloc(v, true)
     }
     pub fn bit(&self, bit: bool) -> W<'_> {
+        if self.mode == Mode::Row {
+            // One committed word and one diagonal gate, with the same bit
+            // in all three slots. Record them in one borrow of the state.
+            let mut s = self.state.borrow_mut();
+            let id = Id::new(AUX, s.data.size.words, false);
+            s.data.words.push(F64(bit as u64));
+            s.tape.products.bits.push(bit as u8);
+            s.data.size.words += 1;
+            s.data.size.gates += 1;
+            return self.wire(id, F::new(bit as u64, 0, 0));
+        }
         let w = self.word(bit as u64);
         // The only two values of a Rust bool already satisfy this equation.
         self.term(w, w, w, false);
@@ -406,6 +669,27 @@ impl Builder {
         assert!(matches!(self.mode, Mode::Verify | Mode::Row));
         if pairs.is_empty() {
             return self.zero();
+        }
+        if self.mode == Mode::Row {
+            use primitives::field::F192Unreduced as Acc;
+            // The output of a dot is wide. Its remaining summands have a
+            // zero constant as their third input. Neither form is a bit
+            // gate, even when the two product operands are the same bit.
+            let mut s = self.state.borrow_mut();
+            let mut sum = Acc::ZERO;
+            for &(x, y) in pairs {
+                x.check(self, s.epoch);
+                y.check(self, s.epoch);
+                sum ^= x.v.mul_unreduced(y.v);
+                if x.wide() || y.wide() {
+                    s.tape.products.ext.push([x.v, y.v]);
+                } else {
+                    s.tape.products.push_base([F64(x.v.c0), F64(y.v.c0)]);
+                }
+            }
+            s.data.size.gates += pairs.len();
+            drop(s);
+            return self.element(sum.reduce());
         }
         let mut value = F::ZERO;
         for &(x, y) in pairs {
@@ -453,11 +737,11 @@ impl Builder {
                 // This is a Boolean assignment or a checked a² = a gate.
                 s.tape.products.bits.push(a.v.c0 as u8);
             } else if !a.wide() && !b.wide() {
-                s.tape.products.base.push([F64(a.v.c0), F64(b.v.c0)]);
+                s.tape.products.push_base([F64(a.v.c0), F64(b.v.c0)]);
             } else {
                 s.tape.products.ext.push([a.v, b.v]);
             }
-        } else if self.mode == Mode::Prove {
+        } else if self.mode == Mode::Witness {
             s.tape.rows.push(Triple {
                 x: a.v,
                 y: b.v,
@@ -676,6 +960,17 @@ impl<'a> W<'a> {
 impl Builder {
     pub fn pack<'a>(&'a self, bits: &[W<'a>]) -> W<'a> {
         assert!(bits.len() <= 64);
+        // Only assigned bit words qualify. Keep constants, nonbinary
+        // values, the empty sum and singletons on the general path.
+        if self.mode == Mode::Row && bits.len() >= 2 {
+            let packed = bits.iter().enumerate().try_fold(0u64, |v, (j, w)| {
+                (w.id.0 & (KIND | WIDE) == AUX && w.v.c0 <= 1 && std::ptr::eq(w.c, self))
+                    .then_some(v | (w.v.c0 << j))
+            });
+            if let Some(v) = packed {
+                return self.wire(Id::new(LOCAL, 0, false), F::new(v, 0, 0));
+            }
+        }
         bits.iter().enumerate().fold(self.zero(), |v, (j, &bit)| {
             v + bit.scale(F::new(1 << j, 0, 0))
         })
@@ -741,6 +1036,143 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn basis_weights_match_generic_multiplication() {
+        for bit in 0..192 {
+            let mut limbs = [0_u64; 3];
+            limbs[bit / 64] = 1_u64 << (bit % 64);
+            let w = F::new(limbs[0], limbs[1], limbs[2]);
+            assert_eq!(times_y(w), w * F::Y);
+            assert_eq!(times_y(times_y(w)), w * F::new(0, 0, 1));
+        }
+    }
+    #[test]
+    fn compact_dots_reuse_scratch_and_match_wire_products() -> Result<()> {
+        let mut buffer = Vec::new();
+        for n in [0, 1, 561, 0, 17] {
+            let run = |buf: Option<&mut Vec<[F; 2]>>| -> Result<_> {
+                let b = Builder::new(Mode::Row);
+                let pairs = (0..n)
+                    .map(|i| {
+                        let x = b.port(i, true, F::new(i as u64, 41, 72));
+                        let y = b.word(i as u64);
+                        match i % 3 {
+                            0 => (x, y),
+                            1 => (y, x),
+                            _ => (x + y, x),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let z = if let Some(slot) = buf {
+                    let mut dot = Dot::new(&b, slot, n);
+                    for pair in pairs {
+                        dot.push(pair);
+                    }
+                    dot.product(&b)
+                } else {
+                    b.products(&pairs)
+                };
+                z.equal(z);
+                let value = z.value();
+                let p = b.take()?.products;
+                let a = b.finish()?;
+                Ok((value, a.size, a.words, p.bits, p.base, p.ext))
+            };
+            assert_eq!(run(Some(&mut buffer))?, run(None)?);
+            assert_eq!(buffer.len(), n);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_rows_that_lift_base_products_reserve_extension_space() {
+        for (rows, grown) in [
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 2),
+            (8, 2),
+            (9, 4),
+            (512, 128),
+            (513, 256),
+            (1023, 256),
+            (1024, 256),
+        ] {
+            let g = Group {
+                rows,
+                gates: 23,
+                bits: 5,
+                narrow: 11,
+                ..Default::default()
+            };
+            for i in 0..rows {
+                assert_eq!(g.ext_capacity(i, 0), if i < grown { 18 } else { 7 });
+                let deferred = rows.next_power_of_two() >= 32 && i < rows.next_power_of_two() / 16;
+                assert_eq!(
+                    g.ext_capacity(i, 8),
+                    7 + if i < grown { 3 } else { 0 } + if deferred { 8 } else { 0 }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn assigned_bit_packs_and_dots_match_gate_by_gate() -> Result<()> {
+        let run = |fast: bool| -> Result<_> {
+            let b = Builder::new(Mode::Row);
+            let mut values = Vec::new();
+            for n in 0..=64 {
+                let mut bits = (0..n)
+                    .map(|i| {
+                        let value = 0xc392_12fe_b509_98adu64 >> i & 1 != 0;
+                        if fast {
+                            b.bit(value)
+                        } else {
+                            let w = b.word(value as u64);
+                            b.term(w, w, w, false);
+                            w
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let pack = |xs: &[W<'_>]| {
+                    if fast {
+                        b.pack(xs).value()
+                    } else {
+                        xs.iter()
+                            .enumerate()
+                            .fold(b.zero(), |v, (j, &x)| v + x.scale(F::new(1 << j, 0, 0)))
+                            .value()
+                    }
+                };
+                values.push(pack(&bits));
+                let x = b.port(0, true, F::new(1, 2, 3));
+                let y = b.port(1, false, F::new(789, 0, 0));
+                let mut pairs = vec![(x, y), (x + y, x), (b.one(), y)];
+                pairs.extend(bits.iter().map(|&w| (w, w)));
+                let dot = if fast {
+                    b.products(&pairs)
+                } else {
+                    let out = b.element(pairs.iter().map(|(u, v)| u.value() * v.value()).sum());
+                    for (i, &(u, v)) in pairs.iter().enumerate() {
+                        b.term(u, v, if i == 0 { out } else { b.zero() }, false);
+                    }
+                    out
+                };
+                values.push(dot.value());
+                if n >= 2 {
+                    bits[1] = b.word(u64::MAX);
+                    values.push(pack(&bits));
+                }
+            }
+            let p = b.take()?.products;
+            let a = b.finish()?;
+            Ok((values, a.size, a.words, p.bits, p.base, p.ext))
+        };
+        assert_eq!(run(true)?, run(false)?);
+        Ok(())
+    }
+
     #[test]
     fn grouped_products_get_exactly_one_distinct_selector_each() -> Result<()> {
         let b = Builder::new(Mode::Verify);

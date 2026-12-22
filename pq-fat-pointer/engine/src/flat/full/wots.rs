@@ -35,6 +35,64 @@ fn binomial_powers() -> &'static [[F64; 24]; 64] {
     &POWERS
 }
 
+// The rank subcircuit has no outgoing wires. Its state and every selected
+// flag are binary, so the prover can compute them with XOR and AND and
+// record the product inputs directly. Retain each constraint check.
+fn assign_rank<'a>(b: &'a Builder, subset: &[W<'a>], k: usize, bits: &[W<'a>]) {
+    b.assign_row(|words, p| {
+        let mut valid = true;
+        let mut state = [0u64; 24];
+        state[0] = 1;
+        let mut code = F64::ONE;
+        let table = binomial_powers();
+        for (i, &yes) in subset.iter().enumerate() {
+            let yes = yes.base();
+            if i >= k {
+                p.push_base([F64(state[k]), F64(yes)]);
+                valid &= state[k] & yes == 0;
+            }
+            let mut term = F64::ONE;
+            let first = k.saturating_sub(subset.len() - i) + 1;
+            for j in (first..=k.min(i + 1)).rev() {
+                let take = state[j - 1] & yes;
+                // At the first position state[0] is the constant one.
+                if i != 0 {
+                    p.push_base([F64(state[j - 1]), F64(yes)]);
+                    words.push(F64(take));
+                }
+                state[j] ^= take;
+                state[j - 1] ^= take;
+                term.0 ^= take.wrapping_neg() & (table[i][j].0 ^ 1);
+            }
+            // The first term is one, leaving code constant until i = 1.
+            if i >= 2 {
+                p.push_base([code, term]);
+                code = code * term;
+                words.push(code);
+            } else {
+                code = term;
+            }
+        }
+        valid &= state[k] == 1;
+        p.push_base([F64::ZERO; 2]); // state[k].equal(one)
+        let mut g = F64::G;
+        let mut value = F64::ONE;
+        for (i, &bit) in bits.iter().enumerate() {
+            let term = F64(1 ^ (bit.base().wrapping_neg() & (g.0 ^ 1)));
+            if i != 0 {
+                p.push_base([value, term]);
+                value = value * term;
+                words.push(value);
+            } else {
+                value = term;
+            }
+            g = g * g;
+        }
+        p.push_base([F64::ZERO; 2]); // code.equal(value)
+        valid && code == value
+    });
+}
+
 fn rank<'a>(b: &'a Builder, subset: &[W<'a>], k: usize, bits: &[W<'a>]) {
     let mut state = [b.zero(); 24];
     state[0] = b.one();
@@ -66,7 +124,7 @@ fn rank<'a>(b: &'a Builder, subset: &[W<'a>], k: usize, bits: &[W<'a>]) {
     code.equal(value);
 }
 
-fn digits<'a>(b: &'a Builder, msg: [W<'a>; 2], advice: [u8; 64]) -> Digits<'a> {
+fn digits<'a>(b: &'a Builder, msg: [W<'a>; 2], advice: [u8; 64], numeric: bool) -> Digits<'a> {
     let bits = msg.map(|v| v.bits::<64>());
     let y: Digits<'_> = advice.map(|n| std::array::from_fn(|j| b.bit(j < usize::from(n))));
     for row in &y {
@@ -94,7 +152,12 @@ fn digits<'a>(b: &'a Builder, msg: [W<'a>; 2], advice: [u8; 64]) -> Digits<'a> {
             packed.equal(b.pack(&subset));
             subset
         };
-        rank(b, &subset, k, &bits.as_flattened()[start..start + width]);
+        let field = &bits.as_flattened()[start..start + width];
+        if numeric {
+            assign_rank(b, &subset, k, field);
+        } else {
+            rank(b, &subset, k, field);
+        }
         start += width;
     }
     y
@@ -141,15 +204,52 @@ fn label_table() -> &'static Labels {
     &TABLE
 }
 
-/// Append d consecutive labels to four binary polynomials. Each polynomial
-/// holds two columns of the eight-bit counter. The four threshold bits turn
-/// the variable shift and the block contents into fixed linear expressions.
-fn labels<'a>(
-    b: &'a Builder,
-    y: &Digits<'a>,
-    advice: [u8; STEPS],
-) -> ([W<'a>; STEPS], [W<'a>; STEPS]) {
-    let bits = advice.map(|byte| std::array::from_fn::<_, 8, _>(|i| b.bit(byte >> i & 1 != 0)));
+// Each flag is a bit assigned by Builder::bit. Applying its mask to the
+// three limbs is equivalent to scaling by zero or one in the extension.
+fn select(bit: W<'_>, v: F) -> F {
+    let m = bit.base().wrapping_neg();
+    F::new(v.c0 & m, v.c1 & m, v.c2 & m)
+}
+
+fn assign_streams(b: &Builder, y: &Digits<'_>, bits: &[[W<'_>; 8]; STEPS]) {
+    let Labels { powers, deltas } = label_table();
+    b.assign_row(|words, p| {
+        let mut streams = [F::ZERO; 4];
+        for (c, row) in y.iter().enumerate().rev() {
+            let mut shift = F::ONE;
+            let mut blocks = [F::ZERO; 4];
+            for (j, &take) in row.iter().enumerate() {
+                shift += select(take, powers[j] + powers[j + 1]);
+                for i in 0..4 {
+                    blocks[i] += select(take, deltas[c][j][i]);
+                }
+            }
+            for i in 0..4 {
+                // Multiplication by the initial constant zero is folded.
+                if c != 63 {
+                    p.ext.push([streams[i], shift]);
+                    let product = streams[i] * shift;
+                    words.extend(product.to_limbs().map(F64));
+                    blocks[i] += product;
+                }
+                streams[i] = blocks[i];
+            }
+        }
+        let mut valid = true;
+        for (i, stream) in streams.into_iter().enumerate() {
+            let mut supplied = F::ZERO;
+            for (j, row) in bits.iter().enumerate() {
+                supplied +=
+                    select(row[2 * i], powers[j]) + select(row[2 * i + 1], powers[j + STEPS]);
+            }
+            p.push_base([F64::ZERO; 2]); // supplied.equal(stream)
+            valid &= supplied == stream;
+        }
+        valid
+    });
+}
+
+fn check_streams<'a>(b: &'a Builder, y: &Digits<'a>, bits: &[[W<'a>; 8]; STEPS]) {
     let Labels { powers, deltas } = label_table();
     let mut streams = [b.zero(); 4];
     // Process chains in reverse, prepending steps 4-d through 3 in order.
@@ -173,6 +273,23 @@ fn labels<'a>(
             }));
         supplied.equal(stream);
     }
+}
+
+/// Append d consecutive labels to four binary polynomials. Each polynomial
+/// holds two columns of the eight-bit counter. The four threshold bits turn
+/// the variable shift and the block contents into fixed linear expressions.
+fn labels<'a>(
+    b: &'a Builder,
+    y: &Digits<'a>,
+    advice: [u8; STEPS],
+    numeric: bool,
+) -> ([W<'a>; STEPS], [W<'a>; STEPS]) {
+    let bits = advice.map(|byte| std::array::from_fn::<_, 8, _>(|i| b.bit(byte >> i & 1 != 0)));
+    if numeric {
+        assign_streams(b, y, &bits);
+    } else {
+        check_streams(b, y, &bits);
+    }
     (
         bits.map(|row| b.pack(&row)),
         bits.map(|row| row[0] * row[1]),
@@ -195,14 +312,145 @@ fn sequence(ds: [u8; 64]) -> [u8; STEPS] {
 pub(super) fn schedule<'a>(b: &'a Builder, msg: [W<'a>; 2]) -> Schedule<'a> {
     let advice =
         crosslink_lean::wots_digits(msg[0].base() as u128 | ((msg[1].base() as u128) << 64));
-    let y = digits(b, msg, advice);
-    let (counters, last) = labels(b, &y, sequence(advice));
+    let numeric = b.mode() == arith::Mode::Row;
+    let y = digits(b, msg, advice, numeric);
+    let (counters, last) = labels(b, &y, sequence(advice), numeric);
     Schedule { y, counters, last }
+}
+
+fn check_heads<'a>(
+    b: &'a Builder,
+    y: &Digits<'a>,
+    mut bits: [W<'a>; 8],
+    [h0, h1]: [W<'a>; 2],
+    low: &[W<'a>; 7],
+) -> [W<'a>; 64] {
+    std::array::from_fn(|c| {
+        let [a, u, v, w] = y[c];
+        let digit = [a + u + v + w, u + w, w];
+        let mut carry = b.zero();
+        for (i, x) in bits.iter_mut().enumerate() {
+            let y = digit.get(i).copied().unwrap_or_else(|| b.zero());
+            let old = *x;
+            *x = old + y + carry;
+            carry = carry + (old + carry) * (y + carry);
+        }
+        carry.is_zero();
+        let high = bits[7].choose(h0, h1);
+        let source = high * b.eq_eval(low, &bits[..7]);
+        source * a
+    })
+}
+
+fn assign_heads<'a>(
+    b: &'a Builder,
+    y: &Digits<'a>,
+    bits: [W<'a>; 8],
+    high: [W<'a>; 2],
+    low: &[W<'a>; 7],
+) -> [W<'a>; 64] {
+    let mut bits = bits.map(W::base);
+    let [h0, h1] = high.map(W::value);
+    let mut values = [F::ZERO; 64];
+    b.assign_row(|words, p| {
+        let mut valid = true;
+        for (c, flags) in y.iter().enumerate() {
+            let [a, u, v, w] = flags.map(W::base);
+            let digit = [a ^ u ^ v ^ w, u ^ w, w];
+            let mut carry = 0;
+            for (i, x) in bits.iter_mut().enumerate() {
+                let y = digit.get(i).copied().unwrap_or(0);
+                let lhs = *x ^ carry;
+                let rhs = y ^ carry;
+                *x = lhs ^ y;
+                let product = lhs & rhs;
+                p.push_base([F64(lhs), F64(rhs)]);
+                words.push(F64(product));
+                carry ^= product;
+            }
+            valid &= carry == 0;
+            p.push_base([F64::ZERO; 2]); // carry.is_zero()
+            let mut mul = |x: F, y: F| {
+                p.ext.push([x, y]);
+                let z = x * y;
+                words.extend(z.to_limbs().map(F64));
+                z
+            };
+            let upper = h0 + mul(F::new(bits[7], 0, 0), h0 + h1);
+            // The symbolic fold starts at one, folding its first product.
+            let factor = |i: usize| low[i].value() + F::new(1 ^ bits[i], 0, 0);
+            let eq = (1..7).fold(factor(0), |acc, i| mul(acc, factor(i)));
+            let source = mul(upper, eq);
+            values[c] = mul(source, F::new(a, 0, 0));
+        }
+        valid
+    });
+    values.map(|v| b.row_local(v))
+}
+
+pub(super) fn heads<'a>(
+    b: &'a Builder,
+    ds: &Schedule<'a>,
+    bits: [W<'a>; 8],
+    high: [W<'a>; 2],
+    low: &[W<'a>; 7],
+) -> [W<'a>; 64] {
+    if b.mode() == arith::Mode::Row {
+        assign_heads(b, &ds.y, bits, high, low)
+    } else {
+        check_heads(b, &ds.y, bits, high, low)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_wots_matches_symbolic_assignment() -> Result<()> {
+        for m in [
+            0,
+            1,
+            u128::MAX,
+            1 << 57,
+            1 << 92,
+            1 << 116,
+            0x1710babe_9181add8_6783a5e2_fdb0195d,
+        ] {
+            let ds = crosslink_lean::wots_digits(m);
+            let build = |numeric, message: u128, ordered| -> Result<_> {
+                let b = Builder::new(arith::Mode::Row);
+                let msg = [b.word(message as u64), b.word((message >> 64) as u64)];
+                let y = digits(&b, msg, ds, numeric);
+                let (counters, last) = labels(&b, &y, ordered, numeric);
+                let offset = (m & 127) as u64;
+                let bits = std::array::from_fn(|i| b.port(i, false, F::new(offset >> i & 1, 0, 0)));
+                let high = std::array::from_fn(|i| b.port(8 + i, true, F::new(51, i as u64, 0)));
+                let low = std::array::from_fn(|i| b.port(10 + i, true, F::new(i as u64, 93, 456)));
+                let heads = if numeric {
+                    assign_heads(&b, &y, bits, high, &low)
+                } else {
+                    check_heads(&b, &y, bits, high, &low)
+                };
+                let output = (
+                    counters.map(W::base),
+                    last.map(W::base),
+                    heads.map(W::value),
+                );
+                let p = b.take()?.products;
+                let a = b.finish()?;
+                Ok((output, a.size, a.words, p.bits, p.base, p.ext))
+            };
+            let mut ordered = sequence(ds);
+            assert_eq!(build(true, m, ordered)?, build(false, m, ordered)?);
+            for i in [0, 57, 92, 116] {
+                assert!(build(true, m ^ (1 << i), ordered).is_err());
+            }
+            ordered[88] ^= 0x81;
+            assert!(build(true, m, ordered).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn fixed_encoding_domains() {
@@ -260,15 +508,15 @@ mod tests {
         for bit in [0, 56, 57, 91, 92, 115, 116, 127] {
             let b = Builder::new(arith::Mode::Witness);
             let m = 1u128 << bit;
-            digits(&b, [b.word(m as u64), b.word((m >> 64) as u64)], ds);
+            digits(&b, [b.word(m as u64), b.word((m >> 64) as u64)], ds, false);
             assert!(b.take().is_err());
         }
         for i in [0, 1, 44, 88] {
             let b = Builder::new(arith::Mode::Witness);
-            let y = digits(&b, [b.word(0); 2], ds);
+            let y = digits(&b, [b.word(0); 2], ds, false);
             let mut v = sequence(ds);
             v[i] ^= 0x81;
-            labels(&b, &y, v);
+            labels(&b, &y, v, false);
             assert!(b.take().is_err());
         }
     }

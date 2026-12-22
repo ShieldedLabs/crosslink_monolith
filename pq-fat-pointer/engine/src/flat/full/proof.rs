@@ -37,7 +37,50 @@ pub(super) struct Claims<'q> {
     pub bands: &'q [Vec<Band>; 2],
     pub q: &'q [F64],
     pub points: Vec<pcs::StackClaim>,
-    pub tables: Vec<arith::Cache>,
+    pending: Vec<Transpose>,
+}
+
+struct Transpose {
+    tape: arith::Tape,
+    selector: Vec<F>,
+    point: Vec<F>,
+    beta: F,
+    mix: F,
+    hash: usize,
+    start: usize,
+}
+
+impl Claims<'_> {
+    /// Top-level terminal weights enter only the final dot product. Add
+    /// them while other workers are folding signer rows. Each segment
+    /// retains the offsets of the child that generated it.
+    pub fn apply_pending(&mut self, a: &mut Accum) {
+        let saved = (a.hash, a.start);
+        for t in self.pending.drain(..) {
+            a.hash = t.hash;
+            a.start = t.start;
+            t.tape.transpose(a, &t.selector, &t.point, t.beta, t.mix);
+        }
+        (a.hash, a.start) = saved;
+    }
+}
+
+/// Challenge-independent data recorded as we build the witness. The verifier
+/// still synthesizes the public circuit independently. The prover visits
+/// these steps in exactly that order, sampling challenges only on replay.
+pub(super) enum Step {
+    Top(arith::Tape),
+    Align(Vec<arith::Source>, Vec<arith::Source>),
+    Signers(
+        arith::Group,
+        arith::Tape,
+        Vec<Vec<arith::Source>>,
+        factors::Factors,
+    ),
+    Next {
+        hash: usize,
+        words: usize,
+    },
 }
 
 pub(super) enum Session<'a, 't> {
@@ -46,45 +89,79 @@ pub(super) enum Session<'a, 't> {
     Read(&'a mut Transcript<'t>, &'a mut Accum, &'a mut Claims<'t>),
 }
 
-// The top segments have many more gates than a packed hash layer.
-// Reduce adjacent pairs in disjoint buffers until the small serial tail.
-// Field sums are exact, so the order of worker reductions is immaterial.
-fn top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>) -> Vec<F> {
-    let mut point = Vec::new();
-    let mut next = Vec::new();
-    while rows.len() >= 1 << 15 {
-        let (xy, delta, z) = rows
-            .par_chunks_exact(2)
-            .with_min_len(2048)
-            .map(|p| {
-                let (l, r) = (p[0], p[1]);
-                (
-                    l.x.mul_unreduced(l.y),
-                    (l.x + r.x).mul_unreduced(l.y + r.y),
-                    l.z,
-                )
-            })
-            .reduce(
-                || (Acc::ZERO, Acc::ZERO, F::ZERO),
-                |(a, b, c), (d, e, f)| (a ^ d, b ^ e, c + f),
-            );
-        ps.add_scalars(&[xy.reduce() + z, delta.reduce()]);
-        let t = ps.sample();
-        point.push(t);
-        rows.par_chunks_exact(2)
-            .with_min_len(2048)
-            .map(|p| {
-                let (l, r) = (p[0], p[1]);
-                let [x, y] = primitives::field::mul2([t; 2], [l.x + r.x, l.y + r.y]);
-                Triple {
-                    x: l.x + x,
-                    y: l.y + y,
-                    z: l.z + t * (l.z + r.z),
-                }
-            })
-            .collect_into_vec(&mut next);
-        std::mem::swap(rows, &mut next);
+// The same low-bit-first fold as gkr::prove_layer. A block owns both
+// members of every pair until its live prefix contains just one triple.
+// Apply each sampled challenge and compute the next two coefficients while
+// that block is hot. A suffix of zero blocks stays zero after every fold.
+fn weighted_top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>, rho: &[F]) -> Vec<F> {
+    const BLOCK: usize = 256;
+    const SERIAL: usize = 4096;
+
+    #[inline(always)]
+    fn fold(l: Triple, r: Triple, t: F) -> Triple {
+        let [x, y] = primitives::field::mul2([t; 2], [l.x + r.x, l.y + r.y]);
+        Triple {
+            x: l.x + x,
+            y: l.y + y,
+            z: l.z + t * (l.z + r.z),
+        }
     }
+
+    fn weight(rows: &mut [Triple], rho: &[F]) {
+        for (g, &w) in rows.iter_mut().zip(rho) {
+            [g.x, g.z] = primitives::field::mul2([g.x, g.z], [w; 2]);
+        }
+    }
+
+    assert_eq!(rho.len(), rows.len().next_power_of_two());
+    let mut point = Vec::new();
+    if rows.len() <= SERIAL {
+        weight(rows, rho);
+    } else {
+        rows.resize(rows.len().next_multiple_of(BLOCK), Triple::default());
+        let blocks = rows.len() / BLOCK;
+        let mut live = BLOCK;
+        while live > 1 && blocks * live > SERIAL {
+            let previous = point.last().copied();
+            let (xy, delta, z) = rows
+                .par_chunks_exact_mut(BLOCK)
+                .enumerate()
+                .map(|(block, part)| {
+                    if let Some(t) = previous {
+                        for i in 0..live {
+                            part[i] = fold(part[2 * i], part[2 * i + 1], t);
+                        }
+                    } else {
+                        weight(part, &rho[block * BLOCK..]);
+                    }
+                    let (mut xy, mut delta, mut z) = (Acc::ZERO, Acc::ZERO, F::ZERO);
+                    for &[l, r] in part[..live].as_chunks::<2>().0 {
+                        xy ^= l.x.mul_unreduced(l.y);
+                        delta ^= (l.x + r.x).mul_unreduced(l.y + r.y);
+                        z += l.z;
+                    }
+                    (xy, delta, z)
+                })
+                .reduce(
+                    || (Acc::ZERO, Acc::ZERO, F::ZERO),
+                    |(a, b, c), (d, e, f)| (a ^ d, b ^ e, c + f),
+                );
+            ps.add_scalars(&[xy.reduce() + z, delta.reduce()]);
+            point.push(ps.sample());
+            live /= 2;
+        }
+        // Consume the final sampled challenge while rejoining the blocks.
+        // Each destination precedes the next unread input.
+        let t = *point.last().unwrap();
+        for block in 0..blocks {
+            for i in 0..live {
+                let pair = block * BLOCK + 2 * i;
+                rows[block * live + i] = fold(rows[pair], rows[pair + 1], t);
+            }
+        }
+        rows.truncate(blocks * live);
+    }
+    rows.resize(rows.len().next_power_of_two(), Triple::default());
     point.extend(gkr::prove_layer::<1>(ps, rows));
     point
 }
@@ -94,29 +171,35 @@ impl Session<'_, '_> {
     /// The challenge mixing its three terminals and the challenge adding
     /// that claim to the earlier segments follow all three terminals.
     pub fn flush(&mut self, b: &Builder) -> Result<()> {
-        let mut tape = b.take()?;
-        if matches!(self, Self::Prepare) {
-            return Ok(());
+        let tape = b.take()?;
+        if b.mode() == Mode::Witness {
+            b.record(Step::Top(tape));
+        } else if matches!(self, Self::Read(..)) {
+            self.segment(tape)?;
         }
+        Ok(())
+    }
+
+    fn segment(&mut self, mut tape: arith::Tape) -> Result<()> {
         let n = tape.gates.len().next_power_of_two();
         let log = n.ilog2() as usize;
-        let (rho, point, last, beta, mix, out) = match self {
+        let (rho, point, last, beta, mix, out, queue) = match self {
             Self::Prepare => unreachable!(),
-            Self::Write(ps, out, _) => {
-                let rho = eq_table_serial(&ps.sample_vec(log));
+            Self::Write(ps, out, claims) => {
+                let rho = primitives::multilinear::eq_table(&ps.sample_vec(log));
                 let mut rows = std::mem::take(&mut tape.rows);
-                rows.par_iter_mut()
-                    .zip(&rho)
-                    .with_min_len(4096)
-                    .for_each(|(g, &w)| {
-                        g.x *= w;
-                        g.z *= w;
-                    });
-                rows.resize(n, Triple::default());
-                let point = top_layer(ps, &mut rows);
+                let point = weighted_top_layer(ps, &mut rows, &rho);
                 let Triple { x, y, z } = rows[0];
                 ps.add_scalars(&[x, y, z]);
-                (rho, point, [x, y, z], ps.sample(), ps.sample(), out)
+                (
+                    rho,
+                    point,
+                    [x, y, z],
+                    ps.sample(),
+                    ps.sample(),
+                    out,
+                    Some(&mut claims.pending),
+                )
             }
             Self::Read(t, out, _) => {
                 let rho = eq_table_serial(&samples(t, log));
@@ -131,12 +214,25 @@ impl Session<'_, '_> {
                     from_scalar(t.sample()),
                     from_scalar(t.sample()),
                     out,
+                    None,
                 )
             }
         };
         let [x, y, z] = last;
         out.target += mix * (x + beta * (y + beta * z));
-        tape.transpose(out, &rho, &eq_table_serial(&point), beta, mix);
+        if let Some(queue) = queue {
+            queue.push(Transpose {
+                tape,
+                selector: rho,
+                point,
+                beta,
+                mix,
+                hash: out.hash,
+                start: out.start,
+            });
+        } else {
+            tape.transpose(out, &rho, &point, beta, mix);
+        }
         Ok(())
     }
 }
@@ -233,6 +329,101 @@ impl Layout {
         })
     }
 
+    /// Write the packed hash, top arithmetic and signer assignments directly
+    /// into their committed positions. Only gaps and padding need clearing.
+    fn witness(
+        &self,
+        calls: &[Call],
+        words: &[F64],
+        blocks: &[Vec<Vec<F64>>],
+    ) -> Result<pcs::Words> {
+        use std::mem::MaybeUninit;
+
+        const CHUNK: usize = 128 * 1024;
+        fn zero(out: &mut [MaybeUninit<F64>]) {
+            if out.len() <= CHUNK {
+                out.fill(MaybeUninit::new(F64::ZERO));
+            } else {
+                out.par_chunks_mut(CHUNK)
+                    .for_each(|chunk| chunk.fill(MaybeUninit::new(F64::ZERO)));
+            }
+        }
+
+        ensure!(
+            calls.len() == self.active() && words.len() == self.size.words,
+            "incomplete top witness"
+        );
+        // A band can precede the top region or occupy its unused alignment
+        // tail. Only reserve the actual top extent, then walk physical order.
+        let mut regions = vec![(self.top, self.start + words.len(), None)];
+        ensure!(blocks.len() <= self.bands.len(), "extra signer witness");
+        for (i, bands) in self.bands.iter().enumerate() {
+            let group = self.size.groups[i];
+            let rows = blocks.get(i).map(Vec::as_slice).unwrap_or_default();
+            ensure!(
+                rows.len() == group.rows && rows.iter().all(|r| r.len() == group.words),
+                "incomplete signer witness"
+            );
+            for &band in bands {
+                let end = (band.first + band.width).min(group.words);
+                regions.push((band.offset, band.span(group), Some((band, end, rows))));
+            }
+        }
+        regions.sort_unstable_by_key(|r| r.0);
+        let fill = |mut out: &mut [MaybeUninit<F64>]| -> Result<()> {
+            let mut cursor = 0;
+            for (offset, len, band) in regions {
+                ensure!(offset >= cursor, "overlapping witness regions");
+                let (gap, rest) = out.split_at_mut(offset - cursor);
+                zero(gap);
+                let (dst, tail) = rest.split_at_mut(len);
+                if let Some((band, end, rows)) = band {
+                    let (active, inactive) = dst.split_at_mut(rows.len() * band.width);
+                    active
+                        .par_chunks_mut(band.width)
+                        .zip_eq(rows.par_iter())
+                        .for_each(|(row, src)| {
+                            let (data, pad) = row.split_at_mut(end - band.first);
+                            data.write_copy_of_slice(&src[band.first..end]);
+                            pad.fill(MaybeUninit::new(F64::ZERO));
+                        });
+                    zero(inactive);
+                } else {
+                    let stride = self.groups() << self.block_log();
+                    let (prefix, arithmetic) = dst.split_at_mut(self.start);
+                    let (hash, padding) = prefix.split_at_mut(3 * stride * 64);
+                    let (tiles, remainder) = hash.as_chunks_mut::<TILE_WORDS>();
+                    assert!(remainder.is_empty());
+                    let (a, bc) = tiles.split_at_mut(stride / 8);
+                    let (b, c) = bc.split_at_mut(stride / 8);
+                    a.par_iter_mut()
+                        .zip_eq(b)
+                        .zip_eq(c)
+                        .enumerate()
+                        .try_for_each(|(i, ((a, b), c))| {
+                            fill_tile(i, calls.len(), &|k| &calls[k], [a, b, c])
+                        })?;
+                    zero(padding);
+                    arithmetic
+                        .par_chunks_mut(CHUNK)
+                        .zip_eq(words.par_chunks(CHUNK))
+                        .for_each(|(dst, src)| {
+                            dst.write_copy_of_slice(src);
+                        });
+                }
+                cursor = offset + len;
+                out = tail;
+            }
+            zero(out);
+            Ok(())
+        };
+        // SAFETY: successive splits consume every gap and region, then zero
+        // the remainder. Each band fills whole rows and its inactive tail.
+        // The top fills three equal strips via fill_tile, pads the prefix,
+        // and copies all arithmetic words. Errors free the allocation unread.
+        unsafe { pcs::Words::try_filled(self.shape.committed_len(), fill) }
+    }
+
     fn accumulate(&self, offsets: &[usize], point: &[F], upper: [F; 4], delta: [F; 4]) -> Accum {
         let start = (64 * self.size.calls)
             .max(self.size.words)
@@ -245,6 +436,7 @@ impl Layout {
             }
         }
         Accum {
+            hash: 0,
             start,
             weights,
             target: upper.into_iter().zip(delta).map(|(x, w)| x * w).sum(),
@@ -259,48 +451,61 @@ struct Lane<'a> {
     offset: usize,
     base: &'a [F64],
     weights: &'a mut [F],
-    values: Vec<F>,
+    // Initially the high half of the weights. The first fold consumes
+    // each weight before replacing it with the lifted base-field value.
+    values: &'a mut [F],
 }
 
 impl Lane<'_> {
-    fn round(&self, width: usize, first: bool) -> (Acc, Acc) {
-        let (lo, hi) = self.weights.split_at(width);
+    fn round(&self) -> (Acc, Acc) {
+        let width = self.weights.len();
         (0..width)
             .into_par_iter()
             .with_min_len(4096)
             .map(|i| {
-                let x = lo[i];
-                let y = hi[i];
-                if first {
-                    let v = self.base.get(i).copied().unwrap_or_default();
-                    let u = self.base.get(i + width).copied().unwrap_or_default();
-                    (x.mul_base_unreduced(v), (x + y).mul_base_unreduced(v + u))
-                } else {
-                    let v = self.values[i];
-                    let u = self.values[i + width];
-                    (x.mul_unreduced(v), (x + y).mul_unreduced(v + u))
-                }
+                let x = self.weights[i];
+                let y = self.values[i];
+                let v = self.base.get(i).copied().unwrap_or_default();
+                let u = self.base.get(i + width).copied().unwrap_or_default();
+                (x.mul_base_unreduced(v), (x + y).mul_base_unreduced(v + u))
             })
             .reduce(|| (Acc::ZERO, Acc::ZERO), |(a, b), (c, d)| (a ^ c, b ^ d))
     }
 
-    fn fold(&mut self, width: usize, first: bool, t: F) {
-        let (lo, hi) = self.weights.split_at_mut(width);
-        let (left, right) = self.values.split_at_mut(width);
-        lo.par_iter_mut()
-            .zip_eq(left)
+    // Fold both halves of the next high-bit pair, accumulating that
+    // round's coefficients before the folded entries leave the core.
+    fn fold_round(&mut self, width: usize, first: bool, t: F) -> (Acc, Acc) {
+        let (weights, high_w) = self.weights.split_at_mut(width);
+        let (values, high_v) = self.values.split_at_mut(width);
+        let fold = |i: usize, w: &mut F, v: &mut F| {
+            if first {
+                *w += t * (*w + *v);
+                let x = self.base.get(i).copied().unwrap_or_default();
+                let y = self.base.get(i + width).copied().unwrap_or_default();
+                *v = F::new(x.0, 0, 0) + t.mul_base(x + y);
+            } else {
+                let [dw, dv] = primitives::field::mul2([t; 2], [*w + high_w[i], *v + high_v[i]]);
+                *w += dw;
+                *v += dv;
+            }
+        };
+        if width == 1 {
+            fold(0, &mut weights[0], &mut values[0]);
+            return (Acc::ZERO, Acc::ZERO);
+        }
+        let half = width / 2;
+        let (x, y) = weights.split_at_mut(half);
+        let (v, u) = values.split_at_mut(half);
+        (x, y, v, u)
+            .into_par_iter()
             .enumerate()
-            .with_min_len(4096)
-            .for_each(|(i, (w, v))| {
-                *w += t * (*w + hi[i]);
-                if first {
-                    let x = self.base.get(i).copied().unwrap_or_default();
-                    let y = self.base.get(i + width).copied().unwrap_or_default();
-                    *v = F::new(x.0, 0, 0) + t.mul_base(x + y);
-                } else {
-                    *v += t * (*v + right[i]);
-                }
-            });
+            .with_min_len(2048)
+            .map(|(i, (x, y, v, u))| {
+                fold(i, x, v);
+                fold(i + half, y, u);
+                (x.mul_unreduced(*v), (*x + *y).mul_unreduced(*v + *u))
+            })
+            .reduce(|| (Acc::ZERO, Acc::ZERO), |(a, b), (c, d)| (a ^ c, b ^ d))
     }
 }
 
@@ -313,29 +518,32 @@ fn dot_claim(
     let n = a.start;
     let (head, tail) = a.weights.split_at_mut(n);
     let mut width = n / 2;
-    let mut lanes = [head, tail].map(|weights| Lane {
-        offset: ctx.top,
-        base: &q[ctx.top..],
-        weights,
-        values: vec![F::ZERO; width],
+    let mut lanes = [head, tail].map(|weights| {
+        let (weights, values) = weights.split_at_mut(width);
+        Lane {
+            offset: ctx.top,
+            base: &q[ctx.top..],
+            weights,
+            values,
+        }
     });
     lanes[1].offset += ctx.start;
     lanes[1].base = &q[lanes[1].offset..];
     let mut point = Vec::with_capacity(n.ilog2() as usize);
     let mut target = a.target;
+    let [left, right] = &mut lanes;
+    let mut msg = rayon::join(|| left.round(), || right.round());
     while width != 0 {
         let first = point.is_empty();
-        let [left, right] = &mut lanes;
-        let ((s1, c1), (s2, c2)) =
-            rayon::join(|| left.round(width, first), || right.round(width, first));
+        let ((s1, c1), (s2, c2)) = msg;
         let (s, c) = ((s1 ^ s2).reduce(), (c1 ^ c2).reduce());
         ps.add_scalars(&[s, c]);
         let t = ps.sample();
         target = s + t * (target + c + t * c);
         point.push(t);
-        rayon::join(
-            || left.fold(width, first, t),
-            || right.fold(width, first, t),
+        msg = rayon::join(
+            || left.fold_round(width, first, t),
+            || right.fold_round(width, first, t),
         );
         width /= 2;
     }
@@ -399,37 +607,12 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         uppers,
         blocks,
         tables,
+        steps,
     } = prepare(p, Mode::Witness)?;
     let ctx = Layout::new(size)?;
     let stride = ctx.groups() << ctx.block_log();
-    // The opener consumes a Words buffer. Allocate it once and clear it
-    // in parallel so every gap and every inactive row stays zero.
-    // SAFETY: par_chunks_mut partitions the entire output, including any
-    // final partial chunk. Every chunk is initialized before returning.
-    let mut q = unsafe {
-        pcs::Words::filled(ctx.shape.committed_len(), |out| {
-            out.par_chunks_mut(128 * 1024)
-                .for_each(|chunk| chunk.fill(std::mem::MaybeUninit::new(F64::ZERO)));
-        })
-    };
-    let stack = witness_with(ctx.active(), stride, |i| &calls[i])?;
-    q[ctx.top..ctx.top + stack.len()].copy_from_slice(&stack);
-    drop((stack, calls));
-    q[ctx.top + ctx.start..][..size.words].copy_from_slice(&words);
-    drop(words);
-    for (i, rows) in blocks.into_iter().enumerate() {
-        let group = size.groups[i];
-        ensure!(group.rows == rows.len(), "incomplete signer witness");
-        for band in &ctx.bands[i] {
-            let end = (band.first + band.width).min(group.words);
-            q[band.offset..][..band.span(group)]
-                .par_chunks_mut(band.width)
-                .zip(rows.par_iter())
-                .for_each(|(dst, row)| {
-                    dst[..end - band.first].copy_from_slice(&row[band.first..end]);
-                });
-        }
-    }
+    let q = ctx.witness(&calls, &words, &blocks)?;
+    drop((calls, words, blocks));
     if trace {
         eprintln!(
             "full_pair {size:?} mu={} lanes={}",
@@ -487,15 +670,43 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         upper,
         std::array::from_fn(|_| ps.sample()),
     );
-    let b = Builder::new(Mode::Prove);
     let mut claims = Claims {
         bands: &ctx.bands,
         q: &q,
-        tables,
+        pending: Vec::new(),
         points: Vec::new(),
     };
-    p.synthesize(&b, &mut Session::Write(&mut ps, &mut a, &mut claims))?;
-    ensure!(b.finish()?.size == size, "different arithmetic layout");
+    let start = a.start;
+    let mut groups = tables.into_iter().enumerate();
+    let mut count = 0;
+    for step in steps {
+        let mut s = Session::Write(&mut ps, &mut a, &mut claims);
+        match step {
+            Step::Top(tape) => {
+                count += 1;
+                s.segment(tape)?;
+            }
+            Step::Align(words, low) => align::reduce(&mut s, &words, &low)?,
+            Step::Signers(g, tape, inputs, factors) => {
+                let (i, table) = groups
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing signer assignments"))?;
+                ensure!(size.groups[i] == g, "different signer layout");
+                rows::reduce(&mut s, i, g, tape, table.rows, inputs, &factors)?;
+            }
+            Step::Next { hash, words } => {
+                a.hash = hash;
+                a.start = start + words;
+            }
+        }
+    }
+    ensure!(
+        count == size.segments && groups.next().is_none(),
+        "different arithmetic layout"
+    );
+    claims.apply_pending(&mut a);
+    a.start = start;
+    a.hash = 0;
     if low_memory() > 0 {
         allocator::release();
     }
@@ -536,7 +747,7 @@ pub(super) fn verify(p: &impl Program, iv: Digest, seed: Digest, packet: &[u8]) 
     let mut claims = Claims {
         bands: &ctx.bands,
         q: &[],
-        tables: Vec::new(),
+        pending: Vec::new(),
         points: Vec::new(),
     };
     p.synthesize(&b, &mut Session::Read(&mut t, &mut a, &mut claims))?;
@@ -592,6 +803,81 @@ mod layout_tests {
     use super::*;
 
     #[test]
+    fn fused_linear_matches_dense_transcript_and_both_openings() -> Result<()> {
+        let state = || ProverState::new(Digest([13; 32]).words(), Digest([37; 32]).words());
+        for (n, present) in [(64usize, 0), (1024, 1024), (32768, 20481)] {
+            let mut size = Size {
+                calls: 1,
+                words: n,
+                ..Default::default()
+            };
+            if n > 1024 {
+                size.groups[0].rows = 64;
+                size.groups[0].words = 8192;
+            }
+            let ctx = Layout::new(size)?;
+            let offsets = [ctx.top, ctx.top + ctx.start];
+            let q: Vec<_> = (0..offsets[1] + present)
+                .map(|i| F64((i as u64 + 7).wrapping_mul(0x9e3779b97f4a7c15)))
+                .collect();
+            let weights: Vec<_> = (0..2 * n as u64)
+                .map(|i| F::new(1 + i, 19 * i, i * i + 11))
+                .collect();
+
+            // Lift the two complete lanes into extension values, including
+            // the implicit zeros, and materialize every high-bit-first fold.
+            let mut rows = [0, 1].map(|lane| {
+                (0..n)
+                    .map(|i| {
+                        let v = q.get(offsets[lane] + i).copied().unwrap_or_default();
+                        (weights[lane * n + i], F::new(v.0, 0, 0))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let target = rows.iter().flatten().map(|&(w, v)| w * v).sum();
+            let (mut dense, mut fused) = (state(), state());
+            let mut point = Vec::new();
+            while rows[0].len() > 1 {
+                let width = rows[0].len() / 2;
+                let (mut s, mut c) = (F::ZERO, F::ZERO);
+                for row in &rows {
+                    for i in 0..width {
+                        let ((x, v), (y, u)) = (row[i], row[i + width]);
+                        s += x * v;
+                        c += (x + y) * (v + u);
+                    }
+                }
+                dense.add_scalars(&[s, c]);
+                let t = dense.sample();
+                point.push(t);
+                for row in &mut rows {
+                    for i in 0..width {
+                        let ((x, v), (y, u)) = (row[i], row[i + width]);
+                        row[i] = (x + t * (x + y), v + t * (v + u));
+                    }
+                    row.truncate(width);
+                }
+            }
+            point.reverse();
+            dense.add_scalars(&[rows[0][0].1, rows[1][0].1]);
+            let expected = [0, 1].map(|lane| pcs::StackClaim::Point {
+                offset: offsets[lane],
+                low_point: point.clone(),
+                value: rows[lane][0].1,
+            });
+            let a = Accum {
+                hash: 0,
+                start: n,
+                weights,
+                target,
+            };
+            assert_eq!(dot_claim(&mut fused, &q, &ctx, a)?, expected);
+            assert_eq!(fused.into_proof(), dense.into_proof(), "lane length {n}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parallel_layer_replays_every_serial_message_and_terminal() {
         let state = || ProverState::new(Digest([11; 32]).words(), Digest([29; 32]).words());
         for log in [0, 14, 15, 16, 17] {
@@ -613,6 +899,81 @@ mod layout_tests {
             assert_eq!([x, y, z], [expected[0].x, expected[0].y, expected[0].z]);
             assert_eq!(parallel.into_proof(), serial.into_proof());
         }
+    }
+
+    #[test]
+    fn direct_witness_matches_zeroed_stack_at_every_word() -> Result<()> {
+        let mut shifted_top = false;
+        let mut reused_tail = false;
+        for (n, count, groups) in [
+            (1, 0, [(0, 0), (0, 0)]),
+            (9, 129, [(3, 1031), (6, 1283)]),
+            (33, 20001, [(63, 8193), (5, 1025)]),
+            (2049, 147019, [(2, 4096), (9, 723)]),
+        ] {
+            let mut size = Size {
+                calls: n,
+                words: count,
+                ..Default::default()
+            };
+            let mut blocks: Vec<Vec<Vec<F64>>> = Vec::new();
+            for (i, (rows, width)) in groups.into_iter().enumerate() {
+                size.groups[i].rows = rows;
+                size.groups[i].words = width;
+                if rows != 0 {
+                    blocks.push(
+                        (0..rows)
+                            .map(|r| {
+                                (0..width)
+                                    .map(|j| F64((((i + 1) << 24) + (r << 16) + j + 1) as u64))
+                                    .collect()
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            let ctx = Layout::new(size)?;
+            shifted_top |= ctx.top != 0;
+            let stride = ctx.groups() << ctx.block_log();
+            let mut calls: Vec<Call> = (0..n)
+                .map(|i| {
+                    let input: [u32; 28] = std::array::from_fn(|j| (29 * i + j + 1) as u32);
+                    let mut c = [0; 36];
+                    c[..28].copy_from_slice(&input);
+                    c[28..].copy_from_slice(&native_blake3::compress(&input));
+                    c
+                })
+                .collect();
+            let words: Vec<_> = (0..count).map(|i| F64(i as u64 + 1)).collect();
+
+            // Reference implementation: clear the whole buffer, then copy
+            // from a separately checked hash stack and each active row.
+            let mut expected = vec![F64::ZERO; ctx.shape.committed_len()];
+            let stack = witness_with(n, stride, |i| &calls[i])?;
+            expected[ctx.top..][..stack.len()].copy_from_slice(&stack);
+            expected[ctx.top + ctx.start..][..count].copy_from_slice(&words);
+            for (i, rows) in blocks.iter().enumerate() {
+                for &band in &ctx.bands[i] {
+                    reused_tail |= band.offset > ctx.top && band.offset < ctx.top + 2 * ctx.start;
+                    let end = (band.first + band.width).min(size.groups[i].words);
+                    for (r, row) in rows.iter().enumerate() {
+                        let src = &row[band.first..end];
+                        expected[band.offset + r * band.width..][..src.len()].copy_from_slice(src);
+                    }
+                }
+            }
+            let actual = ctx.witness(&calls, &words, &blocks)?;
+            assert_eq!(actual.len(), expected.len());
+            assert_eq!(
+                actual.iter().zip(&expected).position(|(a, b)| a != b),
+                None,
+                "first mismatched word with {n} calls"
+            );
+            calls[n - 1][28] ^= 1;
+            assert!(ctx.witness(&calls, &words, &blocks).is_err());
+        }
+        assert!(shifted_top && reused_tail);
+        Ok(())
     }
 
     #[test]
@@ -658,5 +1019,43 @@ mod layout_tests {
         }
         assert!(reused);
         Ok(())
+    }
+
+    fn top_layer(ps: &mut ProverState, rows: &mut Vec<Triple>) -> Vec<F> {
+        let units = vec![F::ONE; rows.len().next_power_of_two()];
+        weighted_top_layer(ps, rows, &units)
+    }
+
+    #[test]
+    fn implicit_padding_matches_a_dense_serial_layer() {
+        let state = || ProverState::new(Digest([73; 32]).words(), Digest([5; 32]).words());
+        for n in [0, 1, 3, 4095, 4096, 4097, 8194, 16385, 32767, 65539] {
+            let mut rows: Vec<_> = (0..n)
+                .map(|i: u64| Triple {
+                    x: F::new(i, i * 43, 999),
+                    y: F::new(1 << (i % 64), 5, i + 11),
+                    z: F::new(i + 7, 1, i * i + 97),
+                })
+                .collect();
+            let mut expected = rows.clone();
+            expected.resize(rows.len().next_power_of_two(), Triple::default());
+            let (mut serial, mut parallel) = (state(), state());
+            let log = expected.len().ilog2() as usize;
+            let dense = eq_table_serial(&serial.sample_vec(log));
+            let rho = primitives::multilinear::eq_table(&parallel.sample_vec(log));
+            for (g, &w) in expected.iter_mut().zip(&dense) {
+                g.x *= w;
+                g.z *= w;
+            }
+            assert_eq!(
+                weighted_top_layer(&mut parallel, &mut rows, &rho),
+                gkr::prove_layer::<1>(&mut serial, &mut expected),
+                "point for {n} gates",
+            );
+            assert_eq!(rows.len(), 1);
+            let Triple { x, y, z } = rows[0];
+            assert_eq!([x, y, z], [expected[0].x, expected[0].y, expected[0].z]);
+            assert_eq!(parallel.into_proof(), serial.into_proof(), "{n} gates");
+        }
     }
 }
