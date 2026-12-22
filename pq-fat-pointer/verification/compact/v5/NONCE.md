@@ -265,3 +265,12 @@ derives the exact level history from the native sibling reads. It includes the
 remaining suffix, preserved transcript state and rejection when a sibling read
 is short. The native hash implementation and the outer Merkle opening still
 need to be linked to this result.
+
+## Native first-pass control
+
+[The first-pass controller](NativeWalk.lean) composes the extracted nonce,
+query positions, layer dispatch and read-log propagation. It also relates
+the native front and back storage to the independent reader, including a
+physical read that crosses the front budget. The theorem takes the initial
+transcript and the Merkle opening operation as parameters. The second pass
+and the production caller need separate correspondence proofs.

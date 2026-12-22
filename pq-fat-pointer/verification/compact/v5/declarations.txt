@@ -41,8 +41,12 @@ FlatRosterComparison checked 26 declarations
 FlatStatement checked 116 declarations
 FlatTrace checked 17 declarations
 FlatWitness checked 20 declarations
+FrontIntro checked 63 declarations
+FrontLaw checked 22 declarations
+FrontNonce checked 6 declarations
 FrontOod checked 33 declarations
 FrontReader checked 26 declarations
+FrontStorage checked 6 declarations
 FullPair checked 71 declarations
 FullParent checked 58 declarations
 GeometryKernel checked 12 declarations
@@ -82,9 +86,17 @@ MerkleTape checked 38 declarations
 MerkleVisit checked 22 declarations
 MerkleWindow checked 18 declarations
 MerkleWords checked 24 declarations
+NativeBack checked 20 declarations
 NativeClimb checked 45 declarations
+NativeHandoff checked 64 declarations
+NativeOpening checked 19 declarations
+NativeOuter checked 33 declarations
 NativeParents checked 34 declarations
+NativePhase checked 47 declarations
+NativePositions checked 48 declarations
 NativeSchedule checked 24 declarations
+NativeWalk checked 56 declarations
+NonceQueries checked 3 declarations
 OuterPlan checked 42 declarations
 OuterRoute checked 29 declarations
 PathCheck checked 41 declarations
@@ -117,6 +129,8 @@ ReadCapture checked 44 declarations
 ReadCompare checked 24 declarations
 ReadLayout checked 29 declarations
 ReadLogs checked 40 declarations
+ReadMove checked 31 declarations
+ReadPreserve checked 12 declarations
 ReaderBack checked 45 declarations
 ReaderBatch checked 51 declarations
 ReaderDecode checked 88 declarations
@@ -5708,3 +5722,489 @@ Compact.Portable.ReaderMerkle.native_climb (t : ReaderNonce.T) (bound : ReaderTr
             (ReaderMerkle.nodes ↑top) (ReaderMerkle.images levels)
 'Compact.Portable.ReaderMerkle.native_parents' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.ReaderMerkle.native_climb' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native first-pass controllers and malformed suffix handling"
+def Compact.Portable.FrontReader.Law : ℕ → FrontReader.Op → FlatProtocol.Walk Unit → Prop :=
+fun cost op walk =>
+  ∀ (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (left : ℕ),
+    FrontReader.State t c →
+      TapeSchedule.Ready (cost + left) c →
+        Aeneas.Std.WP.spec (op t) fun out => FrontReader.Matches t left (StateT.run walk c) out
+Compact.Portable.FrontReader.body_exact (g : FlatProtocol.Shape) (h : IntroRoute.Fits g) :
+  FrontReader.Law (FrontReader.prefixCost g) (FrontReader.body g h) (TapeSchedule.body g)
+Compact.Portable.FrontReader.prelude_exact (g : FlatProtocol.Shape) (fits : IntroRoute.Fits g)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8) (iv seed : Root) (n : Aeneas.Std.Usize) (hn : ↑n = g.mu) (mode : Bool) :
+  Aeneas.Std.WP.spec (FrontReader.prelude g fits p iv seed n mode) fun out =>
+    FrontReader.PreludeExit g iv seed p mode out
+Compact.Portable.FrontReader.nonce (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (left : ℕ) (s : FrontReader.State t c)
+  (q : TapeSchedule.Ready (24 + left) c) (checked : t.checked = true) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.grind_check t 17#u32) fun out =>
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err a => StateT.run FlatProtocol.grind c = none
+    | Aeneas.Std.core.result.Result.Ok a =>
+      ∃ d,
+        StateT.run FlatProtocol.grind c = some ((), d) ∧
+          FrontReader.State out.2 d ∧ FrontReader.Kept t out.2 ∧ (left ≤ List.length d.front ∨ d.back = [])
+def Compact.Portable.ReadStore.Paths : FlatSpec.Bytes → ReaderNonce.T → FlatProtocol.Cursor → Prop :=
+fun tail t c =>
+  ∃ front,
+    StateT.run (ReadStore.saved c.events.reverse) tail =
+        some ((ReadStore.view t.read).openings, front ++ RustPilot.bytes t.proof) ∧
+      front.length = ReadStore.used c
+structure Compact.Portable.ReadStore.Move (c d : FlatProtocol.Cursor) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.ReadStore.Move.unread : ∃ lead, c.front = lead ++ d.front
+  Compact.Portable.ReadStore.Move.back : d.back = c.back
+  Compact.Portable.ReadStore.Move.size : ReadStore.used c + List.length c.front = ReadStore.used d + List.length d.front
+  Compact.Portable.ReadStore.Move.same : ReadStore.saved d.events.reverse = ReadStore.saved c.events.reverse
+constructor:
+  Compact.Portable.ReadStore.Move.mk {c d : FlatProtocol.Cursor} (unread : ∃ lead, c.front = lead ++ d.front)
+    (back : d.back = c.back) (size : ReadStore.used c + List.length c.front = ReadStore.used d + List.length d.front)
+    (same : ReadStore.saved d.events.reverse = ReadStore.saved c.events.reverse) : ReadStore.Move c d
+Compact.Portable.ReadStore.Move.keep {tail : FlatSpec.Bytes} {t u : ReaderNonce.T} {c d : FlatProtocol.Cursor}
+  (h : ReadStore.Move c d) (before : ReaderNonce.Window t c) (after : ReaderNonce.Window u d)
+  (same : (ReadStore.view t.read).openings = (ReadStore.view u.read).openings) (seen : ReadStore.Paths tail t c) :
+  ReadStore.Paths tail u d
+Compact.Portable.ReadStore.Paths.done {tail : FlatSpec.Bytes} {t : ReaderNonce.T} {c : FlatProtocol.Cursor}
+  (store : ReadStore.Paths tail t c) (scalars : ReadStore.Tracks t c) (empty : RustPilot.bytes t.proof = []) :
+  ReadStore.capture tail c.events.reverse = some (ReadStore.view t.read)
+Compact.Portable.ReadStore.prelude_paths (g : FlatProtocol.Shape) (fits : IntroRoute.Fits g)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8) (iv seed : Root) (n : Aeneas.Std.Usize) (hn : ↑n = g.mu) (mode : Bool) :
+  Aeneas.Std.WP.spec (FrontReader.prelude g fits p iv seed n mode) fun out =>
+    FrontReader.PreludeExit g iv seed p mode out ∧
+      match out.1 with
+      | Aeneas.Std.core.result.Result.Err a => True
+      | Aeneas.Std.core.result.Result.Ok a =>
+        ∃ z, FrontReader.State out.2 z ∧ ReadStore.Paths (RustPilot.bytes p) out.2 z
+def Compact.Portable.NativePositions.adapter : RustGeometry.Sampler ReaderNonce.T :=
+{
+  sample_words := fun t => do
+    let (x, u) ← RustNonce.transcript.Transcript.sample t
+    Aeneas.Std.Result.ok ((x.c0, x.c1, x.c2), u) }
+structure Compact.Portable.NativePositions.Exact (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (v : FlatProtocol.Level)
+  (qs : PositionLoop.Buffer) (u : ReaderNonce.T) : Prop
+number of parameters: 5
+fields:
+  Compact.Portable.NativePositions.Exact.depth : 0 < v.depth ∧ v.depth ≤ 64
+  Compact.Portable.NativePositions.Exact.run : StateT.run (FlatProtocol.positions v) c =
+      some (PositionLoop.indices qs, NativePositions.after v c)
+  Compact.Portable.NativePositions.Exact.state : FrontReader.State u (NativePositions.after v c)
+  Compact.Portable.NativePositions.Exact.frame : ReaderTranscript.SampleFrame t u
+  Compact.Portable.NativePositions.Exact.size : (↑qs).length = v.count
+  Compact.Portable.NativePositions.Exact.range : ∀ i ∈ PositionLoop.indices qs, i < 2 ^ v.depth
+constructor:
+  Compact.Portable.NativePositions.Exact.mk {t : ReaderNonce.T} {c : FlatProtocol.Cursor} {v : FlatProtocol.Level}
+    {qs : PositionLoop.Buffer} {u : ReaderNonce.T} (depth : 0 < v.depth ∧ v.depth ≤ 64)
+    (run : StateT.run (FlatProtocol.positions v) c = some (PositionLoop.indices qs, NativePositions.after v c))
+    (state : FrontReader.State u (NativePositions.after v c)) (frame : ReaderTranscript.SampleFrame t u)
+    (size : (↑qs).length = v.count) (range : ∀ i ∈ PositionLoop.indices qs, i < 2 ^ v.depth) :
+    NativePositions.Exact t c v qs u
+Compact.Portable.NativePositions.sample_words (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (s : FrontReader.State t c) :
+  Aeneas.Std.WP.spec (NativePositions.adapter.sample_words t) fun out =>
+    StateT.run FlatProtocol.challenge c = some (PositionLoop.scalar out.1, TapeOod.advance c) ∧
+      FrontReader.State out.2 (TapeOod.advance c) ∧
+        ReaderTranscript.SampleFrame t out.2 ∧
+          out.2.sponge.ground = none ∧ ∀ (x : RustNonce.field.E), t.sponge.ground = some x → out.1 = ReaderNonce.limbs x
+Compact.Portable.NativePositions.signers (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (s : FrontReader.State t c) :
+  ∃ d n qs u,
+    ↑d = v.depth ∧
+      ↑n = v.count ∧
+        RustGeometry.positions NativePositions.adapter t d n =
+            Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok qs, u) ∧
+          NativePositions.Exact t c v qs u ∧
+            8 * (↑qs).length ≤ 1808 ∧
+              u.sponge.ground = none ∧
+                ∀ (remaining : ℕ),
+                  remaining ≤ List.length c.front ∨ c.back = [] →
+                    TapeSchedule.Ready remaining (NativePositions.after v c)
+Compact.Portable.NativePositions.invalid_depth (v : FlatProtocol.Level) (d n : Aeneas.Std.Usize) (hd : ↑d = v.depth)
+  (bad : ¬(0 < v.depth ∧ v.depth ≤ 64)) (t : ReaderNonce.T) (c : FlatProtocol.Cursor) :
+  RustGeometry.positions NativePositions.adapter t d n =
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err RustGeometry.PositionError.Depth, t) ∧
+    StateT.run (FlatProtocol.positions v) c = none
+Compact.Portable.NativePositions.zero (d : Aeneas.Std.Usize) (pos : 0 < ↑d) (width : ↑d ≤ 64) (t : ReaderNonce.T) :
+  Aeneas.Std.WP.spec (RustGeometry.positions NativePositions.adapter t d 0#usize) fun out =>
+    ∃ qs, out = (Aeneas.Std.core.result.Result.Ok qs, t) ∧ ↑qs = []
+Compact.Portable.ReadStore.opening_queries (tail : FlatSpec.Bytes) (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (left k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024) (v : FlatProtocol.Level)
+  (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (s : FrontReader.State t c)
+  (q : TapeSchedule.Ready (24 + left) c) (enabled : t.checked = true) (p : ReadStore.Paths tail t c) :
+  Aeneas.Std.WP.spec (RustNonce.transcript.Transcript.grind_check t 17#u32) fun out =>
+    match out.1 with
+    | Aeneas.Std.core.result.Result.Err a => StateT.run FlatProtocol.grind c = none
+    | Aeneas.Std.core.result.Result.Ok a =>
+      ∃ z d n qs u,
+        StateT.run FlatProtocol.grind c = some ((), z) ∧
+          ↑d = v.depth ∧
+            ↑n = v.count ∧
+              RustGeometry.positions NativePositions.adapter out.2 d n =
+                  Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok qs, u) ∧
+                NativePositions.Exact out.2 z v qs u ∧
+                  TapeSchedule.Ready left (NativePositions.after v z) ∧
+                    ReadStore.Paths tail u (NativePositions.after v z)
+Compact.Portable.ReadStore.opening_call (r : ReadStore.OpeningReader)
+  (positionError : RustGeometry.PositionError → RustNonce.TranscriptVerifierError) (t z u : ReaderNonce.T)
+  (d n w pad : Aeneas.Std.Usize) (qs : PositionLoop.Buffer) (root : Root) (last : Bool)
+  (grind :
+    RustNonce.transcript.Transcript.grind_check t 17#u32 =
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok (), z))
+  (positions :
+    RustGeometry.positions NativePositions.adapter z d n =
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok qs, u)) :
+  RustPhase.opening (ReadStore.withNativeOpening r positionError) t root d n w pad last = do
+    let a ← if last = true then Aeneas.Std.Result.ok u else (ReadStore.withNativeOpening r positionError).draw_one u
+    r.open a root d qs w pad
+Compact.Portable.ReadStore.nonce_rejection (r : ReadStore.OpeningReader)
+  (positionError : RustGeometry.PositionError → RustNonce.TranscriptVerifierError) (t z : ReaderNonce.T)
+  (d n w pad : Aeneas.Std.Usize) (root : Root) (last : Bool) (e : RustNonce.TranscriptVerifierError)
+  (grind :
+    RustNonce.transcript.Transcript.grind_check t 17#u32 =
+      Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, z)) :
+  RustPhase.opening (ReadStore.withNativeOpening r positionError) t root d n w pad last =
+    Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, z)
+Compact.Portable.ReadStore.final_draw (r : ReadStore.OpeningReader)
+  (positionError : RustGeometry.PositionError → RustNonce.TranscriptVerifierError) (tail : FlatSpec.Bytes)
+  (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (left : ℕ) (s : FrontReader.State t c)
+  (ready : TapeSchedule.Ready left c) (p : ReadStore.Paths tail t c) (last : Bool) :
+  Aeneas.Std.WP.spec
+    (if last = true then Aeneas.Std.Result.ok t else (ReadStore.withNativeOpening r positionError).draw_one t) fun u =>
+    have d := if last = true then c else TapeOod.advance c;
+    FrontReader.State u d ∧ ReadStore.Paths tail u d ∧ TapeSchedule.Ready left d
+structure Compact.Portable.NativeHandoff.Hooks (E : Type) : Type
+number of parameters: 1
+fields:
+  Compact.Portable.NativeHandoff.Hooks.error : RustNonce.TranscriptVerifierError → E
+  Compact.Portable.NativeHandoff.Hooks.geometry : RustGeometry.PositionError → E
+  Compact.Portable.NativeHandoff.Hooks.open : ReaderNonce.T →
+      Root →
+        Aeneas.Std.Usize →
+          PositionLoop.Buffer →
+            Aeneas.Std.Usize →
+              Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit E × ReaderNonce.T)
+constructor:
+  Compact.Portable.NativeHandoff.Hooks.mk {E : Type} (error : RustNonce.TranscriptVerifierError → E)
+    (geometry : RustGeometry.PositionError → E)
+    («open» :
+      ReaderNonce.T →
+        Root →
+          Aeneas.Std.Usize →
+            PositionLoop.Buffer →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit E × ReaderNonce.T)) :
+    NativeHandoff.Hooks E
+def Compact.Portable.NativeHandoff.reader : {E : Type} →
+  NativeHandoff.Hooks E → RustPhase.Reader ReaderNonce.T E Root PositionLoop.Buffer :=
+fun {E} h =>
+  { rounds := fun t n w => NativeHandoff.carry h.error (RustIntro.rounds FrontReader.introReader t n w),
+    values := fun t n => NativeHandoff.carry h.error (FrontReader.introReader.values t n),
+    block := fun t n => NativeHandoff.carry h.error (RustRoster.read_ood FrontReader.openingReader t n),
+    nonce := fun t bits => NativeHandoff.carry h.error (RustNonce.transcript.Transcript.grind_check t bits),
+    positions := fun t d n => NativeHandoff.carry h.geometry (RustGeometry.positions NativePositions.adapter t d n),
+    draw_one := fun t => RustIntro.draw FrontReader.introReader t 1#usize, «open» := h.open }
+structure Compact.Portable.NativeHandoff.Before (v : FlatProtocol.Level) (left : ℕ) (t : ReaderNonce.T)
+  (c : FlatProtocol.Cursor) (qs : PositionLoop.Buffer) (u : ReaderNonce.T) (z : FlatProtocol.Cursor) : Prop
+number of parameters: 7
+fields:
+  Compact.Portable.NativeHandoff.Before.run : StateT.run (NativeHandoff.prepare v) c = some (PositionLoop.indices qs, z)
+  Compact.Portable.NativeHandoff.Before.state : FrontReader.State u z
+  Compact.Portable.NativeHandoff.Before.kept : FrontReader.Kept t u
+  Compact.Portable.NativeHandoff.Before.ready : TapeSchedule.Ready left z
+  Compact.Portable.NativeHandoff.Before.clear : u.sponge.ground = none
+  Compact.Portable.NativeHandoff.Before.move : ReadStore.Move c z
+  Compact.Portable.NativeHandoff.Before.front : z.front = List.drop 24 c.front
+  Compact.Portable.NativeHandoff.Before.size : (↑qs).length = v.count
+  Compact.Portable.NativeHandoff.Before.storage : 8 * (↑qs).length ≤ 1808
+  Compact.Portable.NativeHandoff.Before.range : ∀ i ∈ PositionLoop.indices qs, i < 2 ^ v.depth
+constructor:
+  Compact.Portable.NativeHandoff.Before.mk {v : FlatProtocol.Level} {left : ℕ} {t : ReaderNonce.T}
+    {c : FlatProtocol.Cursor} {qs : PositionLoop.Buffer} {u : ReaderNonce.T} {z : FlatProtocol.Cursor}
+    (run : StateT.run (NativeHandoff.prepare v) c = some (PositionLoop.indices qs, z)) (state : FrontReader.State u z)
+    (kept : FrontReader.Kept t u) (ready : TapeSchedule.Ready left z) (clear : u.sponge.ground = none)
+    (move : ReadStore.Move c z) (front : z.front = List.drop 24 c.front) (size : (↑qs).length = v.count)
+    (storage : 8 * (↑qs).length ≤ 1808) (range : ∀ i ∈ PositionLoop.indices qs, i < 2 ^ v.depth) :
+    NativeHandoff.Before v left t c qs u z
+def Compact.Portable.NativeHandoff.Handoff : {E : Type} →
+  NativeHandoff.Hooks E →
+    FlatProtocol.Level →
+      ℕ →
+        ReaderNonce.T →
+          FlatProtocol.Cursor →
+            Root →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize →
+                  Aeneas.Std.Usize → Aeneas.Std.Result (Aeneas.Std.core.result.Result Unit E × ReaderNonce.T) → Prop :=
+fun {E} h v left t c root d w p result =>
+  (∃ e u,
+      RustNonce.transcript.Transcript.grind_check t 17#u32 =
+          Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, u) ∧
+        StateT.run (NativeHandoff.prepare v) c = none ∧
+          result = Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err (h.error e), u)) ∨
+    ∃ qs u z, NativeHandoff.Before v left t c qs u z ∧ result = h.open u root d qs w p
+Compact.Portable.NativeHandoff.native (h : NativeHandoff.Hooks RustNonce.TranscriptVerifierError) (raw : h.error = id) :
+  NativeHandoff.reader h = ReadStore.withNativeOpening (NativeHandoff.reader h) h.geometry
+Compact.Portable.NativeHandoff.signers {E : Type} (h : NativeHandoff.Hooks E) (k : ℕ) (lo : 1 ≤ k) (hi : k ≤ 1024)
+  (v : FlatProtocol.Level) (member : v ∈ FlatProtocol.levels (FlatProtocol.shape k)) (d n : Aeneas.Std.Usize)
+  (hd : ↑d = v.depth) (hn : ↑n = v.count) (w p : Aeneas.Std.Usize) (root : Root) (t : ReaderNonce.T)
+  (c : FlatProtocol.Cursor) (left : ℕ) (s : FrontReader.State t c) (q : TapeSchedule.Ready (24 + left) c)
+  (checked : t.checked = true) :
+  NativeHandoff.Handoff h v left t c root d w p (RustPhase.opening (NativeHandoff.reader h) t root d n w p v.final)
+Compact.Portable.NativeHandoff.Before.paths {v : FlatProtocol.Level} {left : ℕ} {t u : ReaderNonce.T}
+  {c z : FlatProtocol.Cursor} {qs : PositionLoop.Buffer} {tail : FlatSpec.Bytes}
+  (h : NativeHandoff.Before v left t c qs u z) (state : FrontReader.State t c) (saved : ReadStore.Paths tail t c) :
+  ReadStore.Paths tail u z
+structure Compact.Portable.NativePhase.At (tail : FlatSpec.Bytes) (left : ℕ) (t : ReaderNonce.T)
+  (c : FlatProtocol.Cursor) : Prop
+number of parameters: 4
+fields:
+  Compact.Portable.NativePhase.At.state : FrontReader.State t c
+  Compact.Portable.NativePhase.At.ready : TapeSchedule.Ready left c
+  Compact.Portable.NativePhase.At.checked : t.checked = true
+  Compact.Portable.NativePhase.At.limit : List.length c.front ≤ left
+  Compact.Portable.NativePhase.At.capacity : (↑t.read.openings).length + left / 24 ≤ Aeneas.Std.Usize.max
+  Compact.Portable.NativePhase.At.paths : left ≤ List.length c.front → ReadStore.Paths tail t c
+constructor:
+  Compact.Portable.NativePhase.At.mk {tail : FlatSpec.Bytes} {left : ℕ} {t : ReaderNonce.T} {c : FlatProtocol.Cursor}
+    (state : FrontReader.State t c) (ready : TapeSchedule.Ready left c) (checked : t.checked = true)
+    (limit : List.length c.front ≤ left) (capacity : (↑t.read.openings).length + left / 24 ≤ Aeneas.Std.Usize.max)
+    (paths : left ≤ List.length c.front → ReadStore.Paths tail t c) : NativePhase.At tail left t c
+def Compact.Portable.NativePhase.Exit : {E A X : Type} →
+  FlatSpec.Bytes →
+    ℕ → Prop → (A → X) → Option (X × FlatProtocol.Cursor) → Aeneas.Std.core.result.Result A E × ReaderNonce.T → Prop :=
+fun {E A X} tail left short encode want out =>
+  match out.1 with
+  | Aeneas.Std.core.result.Result.Err a => want = none
+  | Aeneas.Std.core.result.Result.Ok a =>
+    ∃ d,
+      NativePhase.At tail left out.2 d ∧
+        (want = some (encode a, d) ∨ want = none ∧ List.length d.front < left) ∧ (short → List.length d.front < left)
+def Compact.Portable.NativePhase.Check : {E A X : Type} →
+  FlatSpec.Bytes → ℕ → (A → X) → PhasePlan.Op ReaderNonce.T E A → FlatProtocol.Walk X → Prop :=
+fun {E A X} tail cost encode op walk =>
+  ∀ (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (left : ℕ),
+    NativePhase.At tail (cost + left) t c →
+      Aeneas.Std.WP.spec (op t) fun out =>
+        NativePhase.Exit tail left (List.length c.front < cost + left) encode (StateT.run walk c) out
+def Compact.Portable.NativePhase.OpenRows : {E : Type} →
+  NativeHandoff.Hooks E → FlatSpec.Bytes → FlatProtocol.Level → Prop :=
+fun {E} h tail v =>
+  ∀ (root : Root) (d w p : Aeneas.Std.Usize),
+    ↑d = v.depth →
+      ↑w = v.words →
+        (↑p = if (v.folds == 6) = true then 64 else v.words) →
+          ∀ (left : ℕ) (t : ReaderNonce.T) (c : FlatProtocol.Cursor) (qs : PositionLoop.Buffer),
+            NativePhase.At tail left t c →
+              t.sponge.ground = none →
+                (↑t.read.openings).length + left / 24 + 1 ≤ Aeneas.Std.Usize.max →
+                  (↑qs).length = v.count →
+                    (∀ i ∈ PositionLoop.indices qs, i < 2 ^ v.depth) →
+                      Aeneas.Std.WP.spec (h.open t root d qs w p) fun out =>
+                        NativePhase.Exit tail left (List.length c.front < left) id
+                          (StateT.run
+                            (FlatProtocol.openRows v (NativePhase.digest root) (v.folds == 6) (PositionLoop.indices qs))
+                            c)
+                          out
+Compact.Portable.NativePhase.Check.seq {E A B X Y : Type} {tail : FlatSpec.Bytes} {n m : ℕ}
+  {f : PhasePlan.Op ReaderNonce.T E A} {g : A → PhasePlan.Op ReaderNonce.T E B} {read : FlatProtocol.Walk X}
+  {next : X → FlatProtocol.Walk Y} {encode : A → X} {pack : B → Y} (a : NativePhase.Check tail n encode f read)
+  (b : ∀ (x : A), NativePhase.Check tail m pack (g x) (next (encode x))) :
+  NativePhase.Check tail (n + m) pack (PhasePlan.chain f g) (read >>= next)
+Compact.Portable.NativePhase.opening {E : Type} (h : NativeHandoff.Hooks E) (g : FlatProtocol.Shape) (small : g.mu ≤ 30)
+  (v : FlatProtocol.Level) (member : v ∈ FlatProtocol.levels g) (tail : FlatSpec.Bytes)
+  (rows : NativePhase.OpenRows h tail v) (root : Root) (d n w p : Aeneas.Std.Usize) (hd : ↑d = v.depth)
+  (hn : ↑n = v.count) (hw : ↑w = v.words) (hp : ↑p = if (v.folds == 6) = true then 64 else v.words) :
+  NativePhase.Check tail 24 id (PhasePlan.opening (NativeHandoff.reader h) root d n w p v.final)
+    (NativePhase.authenticate v (NativePhase.digest root))
+Compact.Portable.NativePhase.run {E : Type} (h : NativeHandoff.Hooks E) (g : FlatProtocol.Shape) (small : g.mu ≤ 30)
+  (v : FlatProtocol.Level) (member : v ∈ FlatProtocol.levels g) (tail : FlatSpec.Bytes)
+  (rows : NativePhase.OpenRows h tail v) (root : Root) (data : RustLevel.Schedule) (n : Aeneas.Std.Usize)
+  (agree : PhasePlan.Matches v data n) :
+  NativePhase.Check tail (NativePhase.cost v) (Option.map NativePhase.digest)
+    (fun t => RustPhase.run (NativeHandoff.reader h) t root data n) (NativePhase.step v (NativePhase.digest root))
+def Compact.Portable.NativeOuter.adapter : {E : Type} →
+  NativeHandoff.Hooks E → E → RustOuter.Reader ReaderNonce.T E Root RustLevel.Schedule :=
+fun {E} h bad =>
+  {
+    schedule := fun t mu lanes i length count => do
+      let data ← RustLevel.schedule mu lanes i length count
+      match data with
+        | none => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err bad, t)
+        | some d => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok d, t),
+    phase := fun t root data count => RustPhase.run (NativeHandoff.reader h) t root data count }
+def Compact.Portable.NativeOuter.Authenticates : {E : Type} →
+  NativeHandoff.Hooks E → FlatSpec.Bytes → FlatProtocol.Shape → Prop :=
+fun {E} h tail g => ∀ v ∈ FlatProtocol.levels g, NativePhase.OpenRows h tail v
+Compact.Portable.NativeOuter.indexed {E : Type} (h : NativeHandoff.Hooks E) (bad : E) (tail : FlatSpec.Bytes)
+  (g : FlatProtocol.Shape) (mu lanes : Aeneas.Std.Usize) (hm : ↑mu = g.mu) (hw : ↑lanes = g.lanes)
+  (range : 18 ≤ g.mu ∧ g.mu ≤ 30) (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64) (rows : NativeOuter.Authenticates h tail g)
+  (xs : List (ℕ × ℕ)) (valid : ∀ x ∈ xs, x ∈ (FlatProtocol.queries g.mu).zipIdx) (root : Root) :
+  NativePhase.Check tail (NativeOuter.total (NativeOuter.views g xs)) (fun x => ())
+    (OuterPlan.indexed (NativeOuter.adapter h bad) mu lanes (FlatProtocol.queries g.mu).length xs root)
+    (TapeSchedule.levelsWalk TapeOod.opening (NativeOuter.views g xs) (NativePhase.digest root))
+Compact.Portable.NativeOuter.run {E : Type} (h : NativeHandoff.Hooks E) (bad : E) (tail : FlatSpec.Bytes)
+  (g : FlatProtocol.Shape) (mu lanes : Aeneas.Std.Usize) (hm : ↑mu = g.mu) (hw : ↑lanes = g.lanes)
+  (range : 18 ≤ g.mu ∧ g.mu ≤ 30) (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64) (rows : NativeOuter.Authenticates h tail g)
+  (counts : Aeneas.Std.Slice Aeneas.Std.Usize) (same : OuterPlan.numbers counts = FlatProtocol.queries g.mu)
+  (root : Root) :
+  NativePhase.Check tail (FrontReader.remaining g) (fun x => ())
+    (fun t => RustOuter.run (NativeOuter.adapter h bad) t root mu lanes counts)
+    (TapeSchedule.levelsWalk TapeOod.opening (FlatProtocol.levels g) (NativePhase.digest root))
+Compact.Portable.NativeOuter.signers {E : Type} (h : NativeHandoff.Hooks E) (bad : E) (tail : FlatSpec.Bytes) (k : ℕ)
+  (lo : 1 ≤ k) (hi : k ≤ 1024) (mu lanes : Aeneas.Std.Usize) (hm : ↑mu = (FlatProtocol.shape k).mu)
+  (hw : ↑lanes = (FlatProtocol.shape k).lanes) (rows : NativeOuter.Authenticates h tail (FlatProtocol.shape k)) :
+  ∃ counts,
+    RustWhirConfig.whir.whir_queries mu 1#usize = Aeneas.Std.Result.ok (some counts) ∧
+      ∀ (root : Root),
+        NativePhase.Check tail (FrontReader.remaining (FlatProtocol.shape k)) (fun x => ())
+          (fun t => RustOuter.run (NativeOuter.adapter h bad) t root mu lanes counts)
+          (TapeSchedule.levelsWalk TapeOod.opening (FlatProtocol.levels (FlatProtocol.shape k))
+            (NativePhase.digest root))
+def Compact.Portable.NativeWalk.header : Root →
+  Root →
+    Aeneas.Std.Slice Aeneas.Std.U8 →
+      Aeneas.Std.Usize →
+        Aeneas.Std.Usize → Aeneas.Std.Usize → Aeneas.Std.Usize → Aeneas.Std.Result (ReaderTranscript.Reply Root) :=
+fun iv seed p log high groups mu => do
+  let (a, t) ← FrontReader.first iv seed p mu true
+  match a with
+    | Aeneas.Std.core.result.Result.Err e => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, t)
+    | Aeneas.Std.core.result.Result.Ok root => do
+      let (b, u) ← RustIntro.run FrontReader.introReader t log high groups
+      match b with
+        | Aeneas.Std.core.result.Result.Err e => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Err e, u)
+        | Aeneas.Std.core.result.Result.Ok a => Aeneas.Std.Result.ok (Aeneas.Std.core.result.Result.Ok root, u)
+def Compact.Portable.NativeWalk.checked : {E : Type} →
+  NativeHandoff.Hooks E →
+    E →
+      Root →
+        Root →
+          Aeneas.Std.Slice Aeneas.Std.U8 →
+            Aeneas.Std.Usize →
+              Aeneas.Std.Usize →
+                Aeneas.Std.Usize →
+                  Aeneas.Std.Usize →
+                    Aeneas.Std.Usize →
+                      Aeneas.Std.Slice Aeneas.Std.Usize → Aeneas.Std.Result (Option RustNonce.transcript.Read) :=
+fun {E} h bad iv seed p log high groups mu lanes counts => do
+  let (opening, t) ← NativeWalk.header iv seed p log high groups mu
+  match opening with
+    | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+    | Aeneas.Std.core.result.Result.Ok root => do
+      let (out, u) ← RustOuter.run (NativeOuter.adapter h bad) t root mu lanes counts
+      match out with
+        | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+        | Aeneas.Std.core.result.Result.Ok a => NativeWalk.finish u
+def Compact.Portable.NativeWalk.finish : ReaderNonce.T → Aeneas.Std.Result (Option RustNonce.transcript.Read) :=
+fun t => do
+  let r ← RustNonce.transcript.Transcript.finish t
+  match r with
+    | Aeneas.Std.core.result.Result.Err a => Aeneas.Std.Result.ok none
+    | Aeneas.Std.core.result.Result.Ok x => Aeneas.Std.Result.ok (some x)
+def Compact.Portable.NativeWalk.first : {E : Type} →
+  NativeHandoff.Hooks E →
+    E →
+      Root →
+        Aeneas.Std.Usize →
+          Root → Aeneas.Std.Slice Aeneas.Std.U8 → Aeneas.Std.Result (Option RustNonce.transcript.Read) :=
+fun {E} h bad iv n seed p => do
+  let geometry ← RustGeometry.shape n
+  match geometry with
+    | none => Aeneas.Std.Result.ok none
+    | some (log, fst, groups, high, mu, lanes) => do
+      let table ← RustWhirConfig.whir.whir_queries mu 1#usize
+      match table with
+        | none => Aeneas.Std.Result.ok none
+        | some counts => NativeWalk.checked h bad iv seed p log high groups mu lanes counts
+Compact.Portable.NativeWalk.capacity (g : FlatProtocol.Shape) (range : 18 ≤ g.mu ∧ g.mu ≤ 30)
+  (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64) : FrontReader.remaining g / 24 ≤ Aeneas.Std.Usize.max
+Compact.Portable.NativeWalk.limit (g : FlatProtocol.Shape) (p : Aeneas.Std.Slice Aeneas.Std.U8) (iv seed : Root)
+  (d : FlatSpec.Bytes) (c : FlatProtocol.Cursor)
+  (run : StateT.run (FrontReader.reference g) (ReaderTranscript.initial g iv seed p) = some (d, c)) :
+  List.length c.front ≤ FrontReader.remaining g
+Compact.Portable.NativeWalk.finish_exact (tail : FlatSpec.Bytes) (t : ReaderNonce.T) (c : FlatProtocol.Cursor)
+  (a : NativePhase.At tail 0 t c) :
+  Aeneas.Std.WP.spec (NativeWalk.finish t) fun out =>
+    Reads (ReadStore.represents ReadStore.capture tail) out (TapeOod.finish (some ((), c)))
+Compact.Portable.NativeWalk.checked_exact {E : Type} (h : NativeHandoff.Hooks E) (bad : E) (iv seed : Root)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8) (g : FlatProtocol.Shape) (fits : IntroRoute.Fits g)
+  (range : 18 ≤ g.mu ∧ g.mu ≤ 30) (width : 1 ≤ g.lanes ∧ g.lanes ≤ 64) (log high groups mu lanes : Aeneas.Std.Usize)
+  (hl : ↑log = g.logCalls) (hh : ↑high = g.highLog) (hg : ↑groups = g.groups) (hm : ↑mu = g.mu) (hw : ↑lanes = g.lanes)
+  (counts : Aeneas.Std.Slice Aeneas.Std.Usize) (same : OuterPlan.numbers counts = FlatProtocol.queries g.mu)
+  (rows : NativeOuter.Authenticates h (RustPilot.bytes p) g) :
+  Aeneas.Std.WP.spec (NativeWalk.checked h bad iv seed p log high groups mu lanes counts) fun out =>
+    Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes p)) out
+      (TapeOod.finish (StateT.run (FlatProtocol.schedule g) (ReaderTranscript.initial g iv seed p)))
+Compact.Portable.NativeWalk.first_exact {E : Type} (h : NativeHandoff.Hooks E) (bad : E) (iv : Root)
+  (ivEq : rootBytes iv = FlatProtocol.Hash.domain FlatProtocol.marker) (n : Aeneas.Std.Usize) (seed : Root)
+  (p : Aeneas.Std.Slice Aeneas.Std.U8)
+  (auth : 1 ≤ ↑n → ↑n ≤ 1024 → NativeOuter.Authenticates h (RustPilot.bytes p) (FlatProtocol.shape ↑n)) :
+  Aeneas.Std.WP.spec (NativeWalk.first h bad iv n seed p) fun out =>
+    Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes p)) out
+      (readFrom (↑n) (rootBytes seed) (RustPilot.bytes p))
+Compact.Portable.NativeWalk.first_corresponds {E : Type} (h : NativeHandoff.Hooks E) (bad : E) (iv : Root)
+  (ivEq : rootBytes iv = FlatProtocol.Hash.domain FlatProtocol.marker)
+  (auth :
+    ∀ (k : ℕ),
+      1 ≤ k →
+        k ≤ 1024 →
+          ∀ (p : Aeneas.Std.Slice Aeneas.Std.U8),
+            NativeOuter.Authenticates h (RustPilot.bytes p) (FlatProtocol.shape k))
+  (n : Aeneas.Std.Usize) (seed : Root) (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (NativeSchedule.replay n seed p) fun es =>
+    Aeneas.Std.WP.spec (NativeWalk.first h bad iv n seed p) fun out =>
+      Reads (ReadStore.represents ReadStore.capture (RustPilot.bytes p)) out es
+'Compact.Portable.NativePositions.signers' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativePositions.invalid_depth' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativePositions.zero' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeHandoff.native' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeHandoff.signers' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativePhase.Check.seq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativePhase.run' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeOuter.signers' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeWalk.finish_exact' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeWalk.first_corresponds' depends on axioms: [propext, Classical.choice, Quot.sound]
+structure Compact.Portable.NativeBack.Frame (t u : ReaderNonce.T) : Prop
+number of parameters: 2
+fields:
+  Compact.Portable.NativeBack.Frame.sponge : u.sponge = t.sponge
+  Compact.Portable.NativeBack.Frame.scalars : u.read.scalars = t.read.scalars
+  Compact.Portable.NativeBack.Frame.mode : u.checked = t.checked
+  Compact.Portable.NativeBack.Frame.balance : ↑t.path_bytes + (RustPilot.bytes t.proof).length =
+      ↑u.path_bytes + (RustPilot.bytes u.proof).length
+  Compact.Portable.NativeBack.Frame.added : (↑u.read.openings).length = (↑t.read.openings).length + 1
+constructor:
+  Compact.Portable.NativeBack.Frame.mk {t u : ReaderNonce.T} (sponge : u.sponge = t.sponge)
+    (scalars : u.read.scalars = t.read.scalars) (mode : u.checked = t.checked)
+    (balance : ↑t.path_bytes + (RustPilot.bytes t.proof).length = ↑u.path_bytes + (RustPilot.bytes u.proof).length)
+    (added : (↑u.read.openings).length = (↑t.read.openings).length + 1) : NativeBack.Frame t u
+Compact.Portable.NativeBack.Frame.state {t u : ReaderNonce.T} {c d : FlatProtocol.Cursor} (f : NativeBack.Frame t u)
+  (s : FrontReader.State t c) (unread : RustPilot.bytes u.proof = d.front ++ List.reverse d.back)
+  (shrink : (RustPilot.bytes u.proof).length ≤ (RustPilot.bytes t.proof).length) (sponge : d.sponge = c.sponge)
+  (ground : d.ground = c.ground)
+  (events : List.flatMap ReadStore.wordsOf d.events.reverse = List.flatMap ReadStore.wordsOf c.events.reverse) :
+  FrontReader.State u d
+Compact.Portable.NativeBack.aligned {E : Type} {tail : FlatSpec.Bytes} {left : ℕ} {t u : ReaderNonce.T}
+  {c d : FlatProtocol.Cursor} (a : NativePhase.At tail left t c) (f : NativeBack.Frame t u)
+  (slot : (↑t.read.openings).length + left / 24 + 1 ≤ Aeneas.Std.Usize.max)
+  (unread : RustPilot.bytes u.proof = c.front ++ List.reverse d.back) (front : d.front = c.front)
+  (back : List.length d.back ≤ List.length c.back) (sponge : d.sponge = c.sponge) (ground : d.ground = c.ground)
+  (events : List.flatMap ReadStore.wordsOf d.events.reverse = List.flatMap ReadStore.wordsOf c.events.reverse)
+  (paths : left ≤ List.length d.front → ReadStore.Paths tail u d) {want : Option (Unit × FlatProtocol.Cursor)}
+  (ok : want = some ((), d)) :
+  NativePhase.Exit tail left (List.length c.front < left) id want (Aeneas.Std.core.result.Result.Ok (), u)
+Compact.Portable.NativeBack.crossed {E : Type} {tail : FlatSpec.Bytes} {left : ℕ} {t u : ReaderNonce.T}
+  {c : FlatProtocol.Cursor} (a : NativePhase.At tail left t c) (f : NativeBack.Frame t u)
+  (slot : (↑t.read.openings).length + left / 24 + 1 ≤ Aeneas.Std.Usize.max)
+  (short : (RustPilot.bytes u.proof).length < List.length c.front) {want : Option (Unit × FlatProtocol.Cursor)}
+  (stop : want = none) :
+  NativePhase.Exit tail left (List.length c.front < left) id want (Aeneas.Std.core.result.Result.Ok (), u)
+Compact.Portable.NativeBack.short_rejected {E : Type} {tail : FlatSpec.Bytes} {left : ℕ} {t : ReaderNonce.T}
+  {c : FlatProtocol.Cursor} {A X : Type} {encode : A → X} {op : PhasePlan.Op ReaderNonce.T E A}
+  {walk : FlatProtocol.Walk X} (continuation : NativePhase.Check tail left encode op walk)
+  (a : NativePhase.At tail left t c) (short : List.length c.front < left) :
+  Aeneas.Std.WP.spec (op t) fun out => ∃ e, out.1 = Aeneas.Std.core.result.Result.Err e ∧ StateT.run walk c = none
+'Compact.Portable.NativeBack.aligned' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeBack.crossed' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.NativeBack.short_rejected' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -1,3 +1,21 @@
+Native first-pass control
+Base 442cf98d plus this checkpoint.
+
+Fresh stock Lean 4.35.0 rebuilt the workspace and replayed WideAudit
+with leanchecker --fresh. The stock audit matches the Leap development
+audit across 210 modules and 10,736 declarations. The first-pass
+controller theorem takes the transcript initialization and the native
+Merkle opening result as premises.
+
+The full agreement suite on base 442cf98d matched all 42 decisions
+and eight complete native storage records.
+
+SHA-256
+2b29e023a5108d3925bd78bbf85dabd1ee9de976253456a1017663caeeb567bc  declarations.txt
+b2904be29d42b259502ab68cc23c0bcbbe0b5c5df950fcc9ca98fe82c9555eaf  front36-stock/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  front36-stock/replay.log
+e3b9f0d2fa952f662a80951fc9e6d599745ac60e76fb7d844e8b52a78a67bdba  climb34-agree/agreement.log
+
 Native shared-level Merkle traversal
 Base 9b692b5f plus this checkpoint.
 

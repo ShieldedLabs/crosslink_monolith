@@ -1200,3 +1200,75 @@ open Compact Compact.Portable
 #check ReaderMerkle.native_climb
 #print axioms ReaderMerkle.native_parents
 #print axioms ReaderMerkle.native_climb
+
+#eval "Native first-pass controllers and malformed suffix handling"
+-- V5 first-pass control, including the exact native one-slice reader.
+#print FrontReader.Law
+#check FrontReader.body_exact
+#check FrontReader.prelude_exact
+#check FrontReader.nonce
+#print ReadStore.Paths
+#print ReadStore.Move
+#check ReadStore.Move.keep
+#check ReadStore.Paths.done
+#check ReadStore.prelude_paths
+#print NativePositions.adapter
+#print NativePositions.Exact
+#check NativePositions.sample_words
+#check NativePositions.signers
+#check NativePositions.invalid_depth
+#check NativePositions.zero
+#check ReadStore.opening_queries
+#check ReadStore.opening_call
+#check ReadStore.nonce_rejection
+#check ReadStore.final_draw
+#print NativeHandoff.Hooks
+#print NativeHandoff.reader
+#print NativeHandoff.Before
+#print NativeHandoff.Handoff
+#check NativeHandoff.native
+#check NativeHandoff.signers
+#check NativeHandoff.Before.paths
+-- Delayed failure on a truncated back read is permitted only with
+-- a strict deficit, which must survive every subsequent native success.
+#print NativePhase.At
+#print NativePhase.Exit
+#print NativePhase.Check
+#print NativePhase.OpenRows
+#check NativePhase.Check.seq
+#check NativePhase.opening
+#check NativePhase.run
+#print NativeOuter.adapter
+#print NativeOuter.Authenticates
+#check NativeOuter.indexed
+#check NativeOuter.run
+#check NativeOuter.signers
+#print NativeWalk.header
+#print NativeWalk.checked
+#print NativeWalk.finish
+#print NativeWalk.first
+#check NativeWalk.capacity
+#check NativeWalk.limit
+#check NativeWalk.finish_exact
+#check NativeWalk.checked_exact
+#check NativeWalk.first_exact
+#check NativeWalk.first_corresponds
+#print axioms NativePositions.signers
+#print axioms NativePositions.invalid_depth
+#print axioms NativePositions.zero
+#print axioms NativeHandoff.native
+#print axioms NativeHandoff.signers
+#print axioms NativePhase.Check.seq
+#print axioms NativePhase.run
+#print axioms NativeOuter.signers
+#print axioms NativeWalk.finish_exact
+#print axioms NativeWalk.first_corresponds
+-- Ordinary and crossing back reads, with no assumption of honest bytes.
+#print NativeBack.Frame
+#check NativeBack.Frame.state
+#check NativeBack.aligned
+#check NativeBack.crossed
+#check NativeBack.short_rejected
+#print axioms NativeBack.aligned
+#print axioms NativeBack.crossed
+#print axioms NativeBack.short_rejected

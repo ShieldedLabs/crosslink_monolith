@@ -12,6 +12,8 @@ public import FrontOod
 public import RootHistory
 public import MerkleRebuild
 public import NativeClimb
+public import NativeWalk
+public import NativeBack
 public import RelayTape
 public import Blake3Application
 public import FlatPublicView
