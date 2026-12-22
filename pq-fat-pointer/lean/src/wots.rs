@@ -18,32 +18,41 @@ const BINOMIAL: [[u64; 24]; 64] = {
     c
 };
 
-pub fn digits(mut digest: u128) -> [u8; 64] {
-    let mut out = [4; 64];
-    let mut available = 64;
-    for (d, (count, bits)) in [(23, 57), (14, 35), (12, 24), (9, 12)]
-        .into_iter()
-        .enumerate()
-    {
-        let mut rank = (digest & ((1 << bits) - 1)) as u64;
-        digest >>= bits;
-        let mut pos = available;
-        let mut k = count;
-        for slot in out.iter_mut().rev().filter(|v| **v == 4) {
-            pos -= 1;
-            let term = BINOMIAL[pos][k];
+fn place(out: &mut [u8; 64], mut available: usize, digit: u8, mut k: usize, mut rank: u64) {
+    let mut j = 64;
+    while k > 0 && j > 0 {
+        j -= 1;
+        if out[j] == 4 {
+            available -= 1;
+            let term = BINOMIAL[available][k];
             if term <= rank {
                 rank -= term;
-                *slot = d as u8;
+                out[j] = digit;
                 k -= 1;
-                if k == 0 {
-                    break;
-                }
             }
         }
-        debug_assert_eq!((rank, k), (0, 0));
-        available -= count;
     }
+    debug_assert_eq!((rank, k), (0, 0));
+}
+
+pub fn digits(digest: u128) -> [u8; 64] {
+    let mut out = [4; 64];
+    place(&mut out, 64, 0, 23, (digest & ((1 << 57) - 1)) as u64);
+    place(
+        &mut out,
+        41,
+        1,
+        14,
+        ((digest >> 57) & ((1 << 35) - 1)) as u64,
+    );
+    place(
+        &mut out,
+        27,
+        2,
+        12,
+        ((digest >> 92) & ((1 << 24) - 1)) as u64,
+    );
+    place(&mut out, 15, 3, 9, (digest >> 116) as u64);
     out
 }
 
