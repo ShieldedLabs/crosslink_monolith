@@ -121,6 +121,10 @@ class DesignRecord(unittest.TestCase):
                                  "buffer": "TapeBufferReader.begin_exact",
                                  "nonce": "TapeBufferReader.nonce_slot",
                                  "physical": "PhysicalKernel.kernel_agreement",
+                                 "geometry": "ReaderGeometry.shape_exact",
+                                 "controls": "CompositeKernel.kernel_agreement",
+                                 "childReplay": "Pair.Relay.exact_events",
+                                 "orderedClaim": "Pair.Relay.claim",
                                  "parent": "Parent.profile", "contracts": "Portable.Laws"}.items():
             line = int(current["anchors"][key].removeprefix("L"))
             self.assertIn(declaration, printed[line - 1])
@@ -131,7 +135,7 @@ class DesignRecord(unittest.TestCase):
         self.assertIn("inside", current["recursion"]["REC-09"]["decision"])
         self.assertEqual(current["fullDeclarations"], 2017)
         self.assertEqual(current["storageAnchor"], "L230")
-        self.assertEqual((current["modules"], current["declarations"]), (89, 6150))
+        self.assertEqual((current["modules"], current["declarations"]), (108, 6958))
         self.assertEqual([len(current["recursion"][code]["models"])
                           for code in ("REC-10", "REC-11", "REC-12")], [3, 7, 2])
         full = (progress.V / "recursion/full/declarations.txt").read_text().splitlines()

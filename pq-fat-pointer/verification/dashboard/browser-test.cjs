@@ -103,9 +103,9 @@ const server = http.createServer((req,res) => {
     assert.equal(protocol.length,9);
     assert.equal(Object.keys(rec).length,14);
     await show("#current",".current-status");
-    assert.equal(await page.locator(".evidence-levels article").count(),21);
+    assert.equal(await page.locator(".evidence-levels article").count(),25);
     const levels=page.locator(".evidence-levels");
-    for (const key of ["pair","parent","digest","seed","cursor","scalar","root","opening","schedule","sponge","buffer","nonce","physical","contracts"]) {
+    for (const key of ["pair","parent","digest","seed","cursor","scalar","root","opening","schedule","sponge","buffer","nonce","physical","geometry","controls","childReplay","orderedClaim","contracts"]) {
       const anchor=progress.current.anchors[key];
       assert.equal(await levels.locator('a[href$="/compact/v5/declarations.txt#'+anchor+'"]').count(),1);
     }

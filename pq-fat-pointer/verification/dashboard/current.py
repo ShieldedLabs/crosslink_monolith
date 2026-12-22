@@ -96,6 +96,10 @@ def current(packets: dict) -> dict:
     required = {"FullPair", "FullParent", "TapeCursor", "TapeScalar", "TapeDigest", "TapeOod",
                 "TapeSchedule", "TapeSponge", "TapeBuffer", "TapeBufferReader",
                 "PhysicalTape", "PhysicalRoute", "PhysicalChecks", "PhysicalKernel",
+                "RustGeometry", "ReaderGeometry", "PositionBits", "ReaderPositions", "PositionRoute",
+                "GeometryKernel", "RustLevel", "ReaderLevel", "LevelPlan", "RustIntro",
+                "IntroPlan", "IntroRoute", "RustPhase", "PhasePlan", "PhaseRoute", "PhaseAdapter",
+                "Controller", "CompositeKernel", "RelayTape",
                 "RosterTree", "RustRoster", "StandardMix",
                 "StandardBlock", "StandardRoster", "StandardParts", "StandardChunk", "StandardTree"}
     if not required <= dict(counts).keys() or len(dict(counts)) != len(counts):
@@ -116,6 +120,10 @@ def current(packets: dict) -> dict:
                          "buffer": "Compact.Portable.TapeBufferReader.begin_exact ",
                          "nonce": "Compact.Portable.TapeBufferReader.nonce_slot ",
                          "physical": "Compact.Portable.PhysicalKernel.kernel_agreement ",
+                         "geometry": "Compact.Portable.ReaderGeometry.shape_exact ",
+                         "controls": "Compact.Portable.CompositeKernel.kernel_agreement ",
+                         "childReplay": "Compact.Pair.Relay.exact_events ",
+                         "orderedClaim": "Compact.Pair.Relay.claim ",
                          "contracts": "structure Compact.Portable.Laws "}.items():
         index, = [n for n, line in enumerate(printed, 1) if line.startswith(prefix)]
         anchors[name] = f"L{index}"
