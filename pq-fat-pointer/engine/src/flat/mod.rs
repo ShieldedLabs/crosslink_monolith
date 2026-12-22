@@ -635,6 +635,26 @@ fn reduce<'a>(
     reduce_stack(&ctx, tail, domain(rate), ctx.seed)
 }
 
+fn read_sumcheck(t: &mut Transcript<'_>, log: usize) -> Result<Reduction> {
+    let rho = from_scalar(t.sample());
+    let mut selector = Vec::with_capacity(log);
+    while selector.len() < log {
+        selector.push(from_scalar(t.sample()));
+    }
+    let mut reduction = Reduction::new(rho, selector);
+    let mut remaining = log;
+    while remaining != 0 {
+        let coefficients = [
+            from_scalar(t.next_scalar()?),
+            from_scalar(t.next_scalar()?),
+            from_scalar(t.next_scalar()?),
+        ];
+        reduction.round(coefficients, from_scalar(t.sample()))?;
+        remaining -= 1;
+    }
+    Ok(reduction)
+}
+
 fn reduce_stack<'a, C: Circuit>(
     ctx: &C,
     tail: &'a [u8],
@@ -646,11 +666,7 @@ fn reduce_stack<'a, C: Circuit>(
     let root = t.next_digest()?;
     let z = t.samples(shape.mu);
     let ood = t.next_scalar()?;
-    let mut r = Reduction::new(from_scalar(t.sample()), samples(&mut t, ctx.log()));
-    for _ in 0..ctx.log() {
-        let c = [t.next_scalar()?, t.next_scalar()?, t.next_scalar()?].map(from_scalar);
-        r.round(c, from_scalar(t.sample()))?;
-    }
+    let r = read_sumcheck(&mut t, ctx.log())?;
     let opening = super::gkr::verify_scaled(&mut t, &r, active_weight(&r.point, ctx.active()))?;
     let (point, slices) = packing::verify(&mut t, ctx, &opening)?;
     let (link_point, value) = ctx.verify_links(&mut t)?;
