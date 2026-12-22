@@ -4335,9 +4335,35 @@ category = "Networking"
 title = "Eclipse resilience"
 origin = "Codex proposal"
 requirement = """
-With a reachable honest source and explicit limits on hostile peers, peer selection and
-resource allocation must preserve an opportunity to obtain independent data."""
+Bootstrap from a reachable honest configured seed. During normal operation keep discovering
+peers at a minimum frequency, increasing effort as connectivity or diversity deteriorates.
+After a loss of connectivity, assume an independent discovery source eventually supplies a
+reachable honest peer. Under that assumption, peer admission and scheduling must give that
+peer an opportunity to connect and provide useful data.
+
+Reserve configurable pending and outbound capacity for multiple distinct configured seeds,
+and rotate fairly among them. Track discovery provenance and prefer diversity across
+authenticated keys, IP prefixes and sources. Keys and prefixes do not establish independent
+control. Allow temporary exceptions under limited connectivity and keep seeking diverse
+replacements. Preserve healthy connections and reserve room to explore better peers.
+
+Give ordinary peers and authenticated finalizers separate policies and minimum budgets
+under global limits. Persist bounded, diverse peer identities, addresses and last successes.
+Reauthenticate on reconnect, expire stale records, refresh them and retain seed discovery.
+Transient sessions do not survive restart. Report connectivity, diversity, seed reachability
+and freshness alongside sync status. Low diversity alone must not suspend the node."""
+limitation = """
+Agreed policy pending implementation and verification. Model deterministic progress under
+eventual honest reachability separately from probabilistic eclipse resilience. Guided
+delivery's bounded fresh request evaluation depends on useful service for every ordered
+correct pair during its service window. Check that premise before selecting a topology.
+Discovery intervals and capacity defaults remain open. Strict per-source caps are undecided
+and ASN diversity is bookmarked."""
 review_with = ["P-076", "P-091", "NET-L001"]
+
+[candidate.artifacts]
+"Guided delivery service premise" = "tenderlink/D28-PROOF.md"
+"Peer discovery" = "zebra-crosslink/peer-networking/src/discovery.rs"
 
 [[candidate]]
 id = "P-092"
@@ -4506,18 +4532,18 @@ source = "formal/consensus/spec/Slashing.tla"
 [[candidate]]
 id = "P-117"
 category = "Safety"
-title = "WL1 · Unified wallet status"
+title = "WL1 · Complete wallet status"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-Return the queried identity, block or transaction status, confirmations, best and fin with
-their block identities in one RPC. A mempool transaction has no containing block. Notify
-only after storing the marker."""
+Expose the queried identity, block or transaction status, confirmations, best and fin with
+their block identities in a coherent response. A mempool transaction has no containing
+block. Notify only after storing the marker. Leave the API shape to the implementation."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-118"]
 review_with = ["FC-S018"]
 limitation = """
-Proposed unified response. Dev obtains depth separately. The existing model and probes
-cover only part of this interface."""
+Agreed design. A unified RPC is preferred for Zebra. Dev obtains depth separately and the
+existing model and probes cover only part of the intended response."""
 
 [[candidate]]
 id = "P-118"
@@ -4529,6 +4555,9 @@ All returned fields, including status, identities, confirmations, best and fin, 
 from one coherent view that existed during the request, even across a reorganization."""
 source = "formal/consensus/spec/Wallet.tla"
 review_with = ["FC-S001", "FC-S018"]
+limitation = """
+Agreed design. Existing checks cover a coherent best tip and fin, including a transaction
+status regression. Linearizability across all response fields remains to be verified."""
 
 [[candidate]]
 id = "P-119"
@@ -4536,13 +4565,14 @@ category = "Safety"
 title = "WL3 · Confirmation and finality"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-A wallet MUST NOT infer finality from depth or mark a transaction final unless the node
-reports it final. It SHOULD show confirmation depth separately."""
+A wallet MUST NOT infer finality from confirmation depth. It SHOULD show depth separately.
+Distinguish local finality reported by the node from independently verified TFC certification."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-117"]
 limitation = """
-The current model checks exact displayed depth. The proposed distinction between the
-mandatory finality check and the recommended depth display needs a separate review."""
+Agreed design. The current model checks exact displayed depth and the node-reported final
+label. The independent certification path needs its own evidence and does not establish a
+particular node's local finality."""
 
 [[candidate]]
 id = "P-120"
@@ -4550,11 +4580,14 @@ category = "Safety"
 title = "WL4 · Reporting during sync and stalls"
 origin = "Trailing Finality draft ZIP"
 requirement = """
-Suppress finality during initial sync and retain the release checkpoint safeguard.
-Afterward, report established finality even during a BFT stall with explicit sync and
-freshness indicators."""
+Initially suppress finality until best contains the release checkpoint, fin is at or above
+it, the sync service is ready and the PoW best tip is fresh. Remember readiness across
+restarts and revalidate it after restore, corruption recovery or a checkpoint change.
+Reset readiness when the database is deleted. After the gate opens, report established
+and newly verified finality during BFT stalls, disconnection and catch-up with explicit
+sync and freshness indicators."""
 source = "formal/consensus/spec/Wallet.tla"
 prerequisites = ["P-117"]
 limitation = """
-Proposed policy. The current draft and model gate disclosure on the timestamp of fin. The
-node does not implement the full gate. SYNC_RECENCY remains undecided."""
+Agreed policy pending ZIP, model and node alignment. The current draft and model use the
+timestamp of fin. The exact PoW best-tip freshness threshold remains bookmarked."""
