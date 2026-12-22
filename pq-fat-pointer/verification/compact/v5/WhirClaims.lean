@@ -1,6 +1,6 @@
 module
 import all TapeBufferReader
-public import WhirColumns
+public import WhirDomain
 public import WhirDecision
 
 /-! First-order lowering of the two boxed callbacks in checked_host.rs.
@@ -58,10 +58,26 @@ def append (s : State) (c : Claim) : Result State := do
 
 def count (s : State) : Result Usize := ok s.host.len
 
+/-- Model the erased closure dispatch. The query branch calls the
+    translated native induced_weight on the same point suffix. -/
+def Claim.invoke (c : Claim) (xs : VectorE) : Result E :=
+  match c.body with
+  | .ood z => ok (eqWords z.val (xs.val.drop c.start.val))
+  | .queries n qs ws => WhirDomain.applyQueries n qs ws xs c.start
+
+theorem Claim.invoke_ok (c : Claim) (xs : VectorE) (fits : c.body.fits) :
+    c.invoke xs = ok (c.evaluate xs.val) := by
+  cases c with
+  | mk scalar start body =>
+    cases body with
+    | ood _ => rfl
+    | queries n qs ws => exact WhirDomain.application n fits.1 qs ws xs start
+
 def lookup (s : State) (i : Usize) (xs : VectorE) : Result (E × E) := do
   let c ← s.host.index_usize i
   if c.start.val ≤ xs.val.length ∧ xs.val.length - c.start.val = c.body.width then
-    ok (c.factor,c.evaluate xs.val)
+    let y ← c.invoke xs
+    ok (c.factor,y)
   else fail .panic
 
 variable {n : Nat} {s : State} {ds : List Pending} {xs : VectorE}
@@ -74,13 +90,13 @@ theorem lookup_ok (h : kept n s.host ds) (good : ValidPoint n (point xs)) (i : U
     lookup s i xs = ok (entry (point xs) d) := by
   rw [←h.1,List.getElem?_map] at get
   obtain ⟨c,hc,rfl⟩ := Option.map_eq_some_iff.mp get
-  have width := (h.2 c (List.mem_of_getElem? hc)).1
+  obtain ⟨width,valid⟩ := h.2 c (List.mem_of_getElem? hc)
   have size : xs.val.length = n := by simpa [point] using good.1
   have fits : c.start.val ≤ xs.val.length ∧ xs.val.length - c.start.val = c.body.width := by omega
   obtain ⟨pos,eq⟩ := List.getElem?_eq_some_iff.mp hc
   obtain ⟨z,access,returned⟩ := TapeBufferReader.found (Vec.index_usize_spec s.host i pos)
   rw [returned,eq] at access
-  simp only [lookup,access,bind_ok,ite_eq_left fits,entry,Claim.pending,Claim.value,point,
+  simp only [lookup,access,bind_ok,ite_eq_left fits,c.invoke_ok xs valid,entry,Claim.pending,Claim.value,point,
     List.map_map,Function.comp_def,ofScalar_scalar,List.map_id_fun',id_eq]
 
 theorem append_ok (h : kept n s.host ds) (space : ds.length < 12)

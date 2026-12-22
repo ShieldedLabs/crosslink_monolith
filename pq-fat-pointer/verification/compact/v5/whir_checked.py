@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the checked standalone WHIR controller, folding, batching and final checks."""
+"""Regenerate the checked standalone WHIR controller, folding, batching, reads, columns and final checks."""
 import argparse
 import json
 import os
@@ -19,11 +19,37 @@ from extract import check_backend, digest, output, require, run, verify_tools  #
 PINS = {
     "whir.rs": "9a2a1e068ae560c7e8a02f6f2f998caabeaee0fc2e865edc25487f4599deb90e",
     "whir/checked.rs": "f6abbf51af963ad309da043181be50c0ff55d94b459d2f15d4c9a8e8b615e548",
-    "whir/checked_host.rs": "b98959465ac06e6b72134efff0fab03e20835a317b7d3ba7dbc0d8f1c8e26096",
+    "whir/checked_host.rs": "a3655ecb3507f96db1507c80a6bd6ae92a4e52798346d807fb53890d4e4bfb01",
+    "whir/checked_domain.rs": "4e309a0500e5e14d450ebb5ddef4d4e2035978d22352f453229e32ab1b075107",
+    "whir/checked_reads.rs": "501de553fead097c39a553e4e2a0f9b41cb897bb3d76e94dc57505bcaddbd41d",
+    "transcript.rs": "21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809",
     "whir/checked_fold.rs": "20b4db699d7ccaef2f3f7fec46d4bfcd67b9b1f8c63d8af41bb14575ac36e3f5",
     "whir/checked_rows.rs": "bb94b649e4a01ddd173ef23d010fbc693d77f11909134e6e38ad93b289e728a1",
     "field.rs": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
 }
+
+
+# Signature-only declarations used to type-check calls in checked_reads.rs.
+# The actual transcript is pinned above and extracted separately by nonce.py.
+# FunsExternal links each method to that extraction, including the returned
+# state on errors. Charon excludes all three stub bodies.
+READ_ROOT = """\
+mod field;
+mod transcript;
+pub use transcript::VerifierError;
+mod checked_reads;
+"""
+READ_DECLARATIONS = """\
+// Type-checking declarations only. Neither body nor layout is translated.
+use crate::field::E;
+pub struct Transcript;
+pub struct VerifierError;
+impl Transcript {
+    pub fn next_scalar(&mut self) -> Result<E, VerifierError> { unreachable!() }
+    pub fn next_scalars(&mut self, _n: usize) -> Result<Vec<E>, VerifierError> { unreachable!() }
+    pub fn sample(&mut self) -> E { unreachable!() }
+}
+"""
 
 
 def translate(root, profile, module, namespace):
@@ -42,14 +68,21 @@ def translate(root, profile, module, namespace):
         require(line == b"pub const QUERY_GRINDING_BITS: u32 = 17;\n", "Grinding constant drift")
         Path("lib.rs").write_bytes(line + b"mod checked;\n")
     else:
-        # The separately extracted field is bound by the two External modules.
+        # checked_domain includes the complete portable field call graph.
+        # The other modules use bridges to their separate field extraction.
         Path("field.rs").write_bytes((VERIFIER / "field.rs").read_bytes())
         Path("lib.rs").write_text(f"mod field;\nmod {module};\n")
         sources.append("field.rs")
-        charon += ["--opaque", "crate::field"]
+        if module != "checked_domain":
+            charon += ["--opaque", "crate::field"]
         if module == "checked_fold":
             # Expose the actual u64 newtype for native .0 accesses.
             charon += ["--include", "crate::field::K"]
+        elif module == "checked_reads":
+            Path("lib.rs").write_text(READ_ROOT)
+            Path("transcript.rs").write_text(READ_DECLARATIONS)
+            sources.append("transcript.rs")
+            charon += ["--include", "crate::field::E", "--opaque", "crate::transcript"]
     rust = ["--crate-type", "lib", "--crate-name", crate, "--edition", "2024",
             "--target", profile["target"]["triple"], *flags["rustc"], "lib.rs"]
     names = output("rustc", *rust, "--emit=dep-info=-").splitlines()
@@ -62,7 +95,10 @@ def translate(root, profile, module, namespace):
     run("aeneas", *lean, "-dest", ".", llbc)
     original = {p.name: digest(p) for p in sorted(directory.glob("*.lean"))}
     expected = {"Types.lean", "Funs.lean"}
-    if module != "checked":
+    if module == "checked_domain":
+        # The only omitted builtin is u64::reverse_bits from RustField.
+        expected.add("FunsExternal_Template.lean")
+    elif module != "checked":
         expected |= {"TypesExternal_Template.lean", "FunsExternal_Template.lean"}
     require(set(original) == expected, "Unexpected generated files")
     dest = root / namespace
@@ -86,11 +122,13 @@ def check(work, emit):
     for path, pin in PINS.items():
         require(digest(VERIFIER / path) == pin, f"Unreviewed source {path}")
     stages = [("checked", "RustChecked"), ("checked_rows", "RustCheckedRows"),
-              ("checked_fold", "RustCheckedFold")]
+              ("checked_fold", "RustCheckedFold"), ("checked_reads", "RustCheckedReads"),
+              ("checked_domain", "RustCheckedDomain")]
     models = [f"{ns}/{kind}.lean" for _, ns in stages for kind in ("Types", "Funs")]
-    links = [f"{ns}/{kind}External.lean" for _, ns in stages[1:] for kind in ("Types", "Funs")]
+    links = [f"{ns}/{kind}External.lean" for _, ns in stages[1:]
+             for kind in ("Types", "Funs") if (ns, kind) != ("RustCheckedDomain", "Types")]
     evidence = {
-        "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch and residual checks",
+        "scope": "Checked standalone WHIR generic controller, query weights, row folds, batch, quadratic reads, query sampling, domain weights and residual checks",
         "sources": PINS,
         "projector_sha256": digest(__file__),
         "profile_sha256": digest(RUST / "extraction.toml"),

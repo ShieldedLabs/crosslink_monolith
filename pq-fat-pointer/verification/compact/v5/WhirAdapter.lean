@@ -1,14 +1,15 @@
 module
-public import WhirRounds
-public import WhirIndex
+public import WhirPolynomialReads
+public import WhirQueryReads
 public import WhirDeliver
 
 /-! Adapter for the Reader trait in checked_host.rs.
     The state keeps the real RustNonce transcript, the complete vector of
     folds, and a separate record of the delayed weight closures. The
-    adapter is a source-review boundary. In particular the positions loop
-    here is the equivalent v5 geometry loop, and the count-three sumcheck
-    and vector concatenation wrappers are hand composed. -/
+    trait dispatch, field type conversions and vector concatenation remain
+    source-review boundaries. The three-coefficient branch and low-first
+    query loop call the translated RustCheckedReads helpers directly.
+    The checked controller only asks for count three. -/
 @[expose] public section
 namespace Compact.Portable.WhirFlow
 open Aeneas Aeneas.Std Result WP RustPilot alloc.vec ScalarBridge RustNonce
@@ -53,12 +54,11 @@ def collect (xs : List E) : Result VectorE :=
 def loop (s : Session X) (claim : E) (count n : Usize) :
     Result (core.result.Result (VectorE × E) Error × Session X) := do
   if count = 3#usize then
-    let (out,u) ← repeated n.val s.tape claim
+    let (out,u) ← RustCheckedReads.checked_reads.quadratic s.tape (RustCheckedReads.field.pack claim) n
     match out with
     | .Err err => ok (.Err err,s.update u)
     | .Ok (xs,y) =>
-      let zs ← collect xs
-      ok (.Ok (zs,y),s.update u)
+      ok (.Ok (WhirPolynomial.asPoint xs,RustCheckedReads.field.unpack y),s.update u)
   else fail .panic
 
 def extend (s : Session X) (xs : VectorE) : Result (Usize × Session X) := do
@@ -77,10 +77,8 @@ def read (r : Reader X) : Reader X :=
     next_scalars := fun s n => reply s vector (transcript.Transcript.next_scalars s.tape n)
     grind_check := fun s n => reply s id (transcript.Transcript.grind_check s.tape n)
     sample_queries := fun s d n => do
-      let (out,t) ← RustGeometry.positions NativePositions.adapter s.tape d n
-      match out with
-      | .Ok qs => ok (qs,s.update t)
-      | .Err _ => fail .panic
+      let (qs,t) ← RustCheckedReads.checked_reads.queries s.tape d n
+      ok (qs,s.update t)
     sample := fun s => do
       let (x,t) ← transcript.Transcript.sample s.tape
       ok (element x,s.update t)

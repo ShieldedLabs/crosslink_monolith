@@ -415,3 +415,19 @@ keeps the stronger `NativeEquations.SecondLaw` available for evaluating
 the second pass in isolation. The wrapper proof alone makes no claim
 about the optimized reduction, host callback implementations, compiler,
 runtime resource failures or cryptographic security.
+
+## Checked WHIR dispatch and native domain operations
+
+[The dispatch correspondence](NativeSecond.lean) relates the selected
+standalone WHIR branch to the checked host, including the final transcript
+exhaustion and the exact read returned to the v5 outer verifier.
+[The initial reduction theorem](NativeInitialExit.lean) connects the first
+digest, OOD challenges, and scalar to the same authenticated observation
+sequence.
+
+The standalone host uses extracted counted loops for scalar rounds,
+query positions, inverse, normalizers, and weighted query columns.
+The [domain correspondence](WhirDomain.lean) covers the checked field
+calculation on the translated operations. The complete public verifier
+decision still requires correspondence for the pre-WHIR reduction,
+which includes GKR, packed opening and signature linking.

@@ -837,3 +837,12 @@ The live source projections matched the replayed model byte for byte.
 2421278621955270ba4bb44618132e4f59c8635a89db33d749146e8eb153ea65  whir46b-stock/model.sha256
 6723ca0b76bb928f4933dc526e88672bac4c20c6f0a1d259e5692a201d300e79  whir46b-stock/audit.log
 edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir46b-stock/replay.log
+
+Native checked WHIR dispatch, physical reads and domain arithmetic
+393 modules and 15,041 declarations checked without Leap.
+replaying WideAudit with --fresh
+The native release accepted all eight pinned flat proofs under the 8 GiB cap.
+910d0564f9136b6a21e54092f1d7e28153f26e30b0272e48a1d3cc4cc275dccd  whir47d-stock/model.sha256
+aed5d19b291bd2ee29029ccd6a70facd0da3d3f169306138d26bb6be0a10dcf4  whir47d-stock/audit.log
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  whir47d-stock/replay.log
+f18c09ea725608506e13e72117228ed3c6ffe6bd84be1f8d5f147286d8170666  whir47-native.log

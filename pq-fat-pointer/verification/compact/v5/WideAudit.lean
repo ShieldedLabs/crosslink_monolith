@@ -1673,3 +1673,107 @@ open Compact Compact.Portable
 #check WhirGlue.glue
 #check WhirGlue.execute
 #check WhirGlue.checked
+
+
+#eval "Projected standalone WHIR branch, second-pass suffix and exported entry"
+#print RustDispatch.whir.verify_whir
+#print RustDispatch.whir.walk_whir
+#print RustDispatch.whir.checked.run
+#print RustDispatch.typed.derive_config
+#print NativeExit.verifyWhir
+#print NativeExit.callbacks
+#print NativeExit.start
+#check NativeExit.recorded_cost
+#check NativeExit.prefix_bytes
+#check NativeExit.active
+#check NativeExit.prepare
+#check NativeExit.config
+#check NativeExit.enter
+#check NativeExit.dispatch
+#check NativeExit.suffix
+#check NativeExit.law
+#check NativeExit.standalone
+#check NativeExit.accepts
+#check NativeExit.delivered
+#print axioms NativeExit.recorded_cost
+#print axioms NativeExit.prefix_bytes
+#print axioms NativeExit.active
+#print axioms NativeExit.prepare
+#print axioms NativeExit.config
+#print axioms NativeExit.enter
+#print axioms NativeExit.dispatch
+#print axioms NativeExit.suffix
+#print axioms NativeExit.law
+#print axioms NativeExit.standalone
+#print axioms NativeExit.accepts
+#print axioms NativeExit.delivered
+
+
+#eval "Initial native digest, OOD and checked front continuation"
+#print NativeInitial.Segment
+#print NativeInitial.Live
+#print NativeInitial.Pending
+#print NativeInitial.Observed
+#print NativeInitial.remaining
+#check NativeInitial.Segment.follow
+#check NativeInitial.draws
+#check NativeInitial.values
+#check NativeInitial.rounds
+#check NativeInitial.body
+#check NativeInitial.Live.move
+#check NativeInitial.Pending.done
+#check NativeInitial.Pending.digest
+#check NativeInitial.Pending.value
+#check NativeInitial.Pending.sample
+#check NativeInitial.Pending.samples
+#check NativeInitial.Pending.scalars
+#check NativeInitial.Pending.drawn
+#check NativeInitial.Pending.values
+#check NativeInitial.start
+#check NativeInitial.segment
+#check NativeInitial.Observed.pending
+#check NativeInitial.read
+#check NativeInitial.draw_events
+#check NativeInitial.Observed.pull
+#check NativeInitial.Observed.reduce
+#check NativeInitial.Observed.finish
+#print axioms NativeInitial.Segment.follow
+#print axioms NativeInitial.draws
+#print axioms NativeInitial.values
+#print axioms NativeInitial.rounds
+#print axioms NativeInitial.body
+#print axioms NativeInitial.Live.move
+#print axioms NativeInitial.Pending.done
+#print axioms NativeInitial.Pending.digest
+#print axioms NativeInitial.Pending.value
+#print axioms NativeInitial.Pending.sample
+#print axioms NativeInitial.Pending.samples
+#print axioms NativeInitial.Pending.scalars
+#print axioms NativeInitial.Pending.drawn
+#print axioms NativeInitial.Pending.values
+#print axioms NativeInitial.start
+#print axioms NativeInitial.segment
+#print axioms NativeInitial.Observed.pending
+#print axioms NativeInitial.read
+#print axioms NativeInitial.draw_events
+#print axioms NativeInitial.Observed.pull
+#print axioms NativeInitial.Observed.reduce
+#print axioms NativeInitial.Observed.finish
+
+-- Checked domain helper from whir/checked_domain.rs and its reachable portable field routines.
+#check RustCheckedDomain.checked_domain.inverse
+#check RustCheckedDomain.checked_domain.normalizers
+#check RustCheckedDomain.checked_domain.induced_weight
+#check WhirDomain.spread_same
+#check WhirDomain.reduce_same
+#check WhirDomain.clmul_same
+#check WhirDomain.square_ok
+#check WhirDomain.e_mul_k
+#check WhirDomain.inverse
+#check WhirDomain.normalizers
+#check WhirDomain.column
+#check WhirDomain.induced
+#check WhirDomain.application
+#print WhirGlue.Claim.invoke
+#check WhirGlue.Claim.invoke_ok
+#check WhirGlue.lookup_ok

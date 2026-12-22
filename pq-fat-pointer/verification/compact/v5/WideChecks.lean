@@ -8,6 +8,8 @@ public import NativeOutcomes
 public import NativeEquations
 public import NativeEntry
 public import NativeOpeningLaw
+public import NativeSecond
+public import NativeInitialExit
 public import WhirGlue
 public import NativeCaller
 

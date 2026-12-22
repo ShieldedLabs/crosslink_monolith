@@ -29,14 +29,11 @@ theorem sumcheck (h : At (image p held) p.first s pt ds es)
       point xs = rs.map Round.t ∧ (point xs).length = n.val ∧
       scalar f = fold rs (scalar claim) ∧ At (image p held) p.first t pt ds rest := by
   obtain ⟨len,rfl⟩ := layers spec
-  obtain ⟨xs,y,u,run,xsEq,foldEq,next⟩ :=
-    repeated_ok s.tape claim rs p rest h.ready.2.2
-  have size : xs.length = n.val := by rw [←List.length_map (f := scalar),xsEq,List.length_map,len]
-  obtain ⟨zs,packed,words⟩ := collect_ok xs (by rw [size]; scalar_tac)
-  rw [len] at run
-  have samples : point zs = rs.map Round.t := by rw [point,words,xsEq]
-  refine ⟨zs,y,s.update u,?_,samples,by simp [samples,len],foldEq,changed h next⟩
-  simp only [loop,ite_true,run,packed,bind_ok,uncurry_apply_pair]
+  obtain ⟨xs,y,u,run,samples,foldEq,next⟩ :=
+    WhirPolynomial.replay s.tape claim n rs p rest len h.ready.2.2
+  refine ⟨WhirPolynomial.asPoint xs,y,s.update u,?_,samples,by simp [samples,len],
+    foldEq,changed h next⟩
+  simp only [loop,ite_true,run,bind_ok,uncurry_apply_pair,WhirPolynomial.unpack_pack]
 
 theorem extend_ok (h : At (image p held) p.first s pt ds es) (xs : VectorE)
     (size : pt.length + (point xs).length ≤ 30) :
@@ -87,7 +84,7 @@ theorem reads (k : Nat) (lo : 1 ≤ k) (hi : k ≤ 1024)
     simp only [driver,WhirFold.driver,WhirBatch.native,read,reply,call,bind_ok,uncurry_apply_pair,id]
   · intro s pt ds es depth count v q rest h member bound spec hd hc
     obtain ⟨qs,u,call,same,after⟩ :=
-      positions _ small v member q h.ready.2.2 spec bound depth count hd hc
+      WhirLocations.replay _ small v member q h.ready.2.2 spec bound depth count hd hc
     refine ⟨qs,s.update u,?_,same,changed h after⟩
     simp only [driver,WhirFold.driver,WhirBatch.native,read,call,bind_ok,uncurry_apply_pair]
   · intro s pt ds x rest h

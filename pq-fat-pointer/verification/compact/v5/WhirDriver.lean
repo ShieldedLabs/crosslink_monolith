@@ -26,10 +26,8 @@ def driver (b : Basis) : WhirFlow.Reader Table where
   next_scalars s n := reply s vector (transcript.Transcript.next_scalars s.tape n)
   grind_check s n := reply s id (transcript.Transcript.grind_check s.tape n)
   sample_queries s d n := do
-    let (out,t) ← RustGeometry.positions NativePositions.adapter s.tape d n
-    match out with
-    | .Ok qs => ok (qs,s.update t)
-    | .Err _ => fail .panic
+    let (qs,t) ← RustCheckedReads.checked_reads.queries s.tape d n
+    ok (qs,s.update t)
   sample s := do
     let (x,t) ← transcript.Transcript.sample s.tape
     ok (element x,s.update t)
