@@ -34,7 +34,8 @@ def link(dest, source):
 
 def sandbox(root):
     # Keep Cargo's workspace paths intact. Only the two copied source trees are editable.
-    for name in ("librustzcash", "clay-rs", "crosslink-visualizer-link", "crosslink-wallet"):
+    for name in ("librustzcash", "clay-rs", "crosslink-visualizer-link", "crosslink-wallet",
+                 "crosslink_zkp", "crosslink_zkp_epoch", "nova-snark"):
         link(root / name, ROOT / name)
     for name in ("tenderlink", "zebra-crosslink"):
         dest = root / name
@@ -87,7 +88,11 @@ def run(cases, out):
     if not mutations:
         raise ValueError("empty mutation list")
     with tempfile.TemporaryDirectory(prefix="crosslink-seed-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp) / "repo"
+        root.mkdir()
+        # Epoch's pinned checkout sits beside the repository. Keep that relative path valid
+        # in this temporary copy, including when Cargo inspects every workspace member.
+        link(Path(tmp) / "epoch_measure", ROOT.parent / "epoch_measure")
         sandbox(root)
         results = [attempt(root, out, cases)]
         if results[0]["outcome"] != "passed":
