@@ -27,6 +27,9 @@ impl<'a> Weights<'a> {
 // A Rayon worker reuses these eleven field-pair buffers across its
 // signer rows. No wire identity or builder reference outlives a row.
 type Scratch = [Vec<[F; 2]>; 11];
+// The terminal publishes the counters, two path sums, then a diagonal
+// and a copied-source sum for each column pair.
+const DOT_WIDTHS: [usize; 11] = [CALLS, 206, 206, 312, 332, 48, 68, 48, 68, 48, 68];
 
 /// The destinations' diagonal terms, fixed values and copied-source
 /// terms are accumulated separately. A span [i,j) is represented by two
@@ -44,23 +47,30 @@ struct Sums<'a> {
 }
 impl<'a> Sums<'a> {
     fn new(b: &'a Builder, scratch: &'a mut Scratch) -> Self {
-        let [ct, side, path, d0, d1, d2, d3, c0, c1, c2, c3] = scratch;
+        let mut buffers = scratch.iter_mut().enumerate();
+        let dots = DOT_WIDTHS.map(|n| {
+            let (i, buf) = buffers.next().unwrap();
+            Dot::new(b, buf, n, i)
+        });
+        let [
+            counters,
+            path_side,
+            path_copy,
+            d0,
+            c0,
+            d1,
+            c1,
+            d2,
+            c2,
+            d3,
+            c3,
+        ] = dots;
         Self {
-            counters: Dot::new(b, ct, CALLS),
-            diagonal: [
-                Dot::new(b, d0, 312),
-                Dot::new(b, d1, 48),
-                Dot::new(b, d2, 48),
-                Dot::new(b, d3, 48),
-            ],
-            copied: [
-                Dot::new(b, c0, 332),
-                Dot::new(b, c1, 68),
-                Dot::new(b, c2, 68),
-                Dot::new(b, c3, 68),
-            ],
-            path_copy: Dot::new(b, path, 206),
-            path_side: Dot::new(b, side, 206),
+            counters,
+            diagonal: [d0, d1, d2, d3],
+            copied: [c0, c1, c2, c3],
+            path_copy,
+            path_side,
             fixed: [b.zero(); 18],
             own: [b.zero(); 19],
             pairs: [b.zero(); 4],
@@ -369,6 +379,7 @@ fn row_with_scratch(
     result.equal(b.port(next, true, value));
     let mut tape = b.take()?;
     let data = b.finish()?;
+    tape.products.finish_emission()?;
     ensure!(data.size.calls == 0, "compression in signature template");
     let group = Group {
         rows: limit.rows,
@@ -478,6 +489,14 @@ impl<'a> Plan<'a> {
         } = self;
         let mask = rows::Mask::new(&self.template.binary, group.narrow)?;
         let shared = self.template.shared.as_ref();
+        let emit = if rows::DIRECT {
+            shared.and_then(|layout| {
+                rows::Emission::compile(layout, &self.template, *group, &DOT_WIDTHS)
+            })
+        } else {
+            None
+        };
+        let repack = shared.filter(|_| emit.is_none());
         let mut a = Assignments {
             binary: self.template.binary.clone(),
             shared: self.template.shared.clone(),
@@ -491,7 +510,7 @@ impl<'a> Plan<'a> {
         let output =
             output.unwrap_or_else(|| (0..inputs.len()).map(|_| proof::Slots::default()).collect());
         ensure!(
-            output.len() == inputs.len(),
+            output.len() == inputs.len() && inputs.len() == group.rows,
             "incorrect assignment row count"
         );
         // A task reuses scratch for several assignments. The three public
@@ -515,7 +534,8 @@ impl<'a> Plan<'a> {
                         i,
                         mask.as_ref(),
                         std::mem::take(buf),
-                        shared.map(|_| std::mem::take(dense)),
+                        repack.map(|_| std::mem::take(dense)),
+                        emit.as_ref(),
                     );
                     let (_, value, words, tape) =
                         row_with_scratch(b, *group, *key, src, factors, i, scratch)?;
@@ -526,7 +546,7 @@ impl<'a> Plan<'a> {
                     }
                     *terminal = value;
                     *products = tape.products;
-                    if let Some(layout) = shared {
+                    if let Some(layout) = repack {
                         *dense = layout.pack(products, *group, i)?;
                     }
                     Ok(())
@@ -713,8 +733,15 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         shared.picks.len(),
         shared.small.len()
     );
+    let emit = rows::Emission::compile(&shared, &tape, g, &DOT_WIDTHS).unwrap();
+    let mut wrong = DOT_WIDTHS;
+    wrong.swap(0, 1);
+    assert!(rows::Emission::compile(&shared, &tape, g, &wrong).is_none());
+    assert!(
+        rows::Emission::compile(&shared, &tape, Group { rows: 1023, ..g }, &DOT_WIDTHS).is_none()
+    );
     let mut first_delta = None;
-    for index in [0usize, 1, 1023] {
+    for index in [0usize, 1, 63, 64, 255, 256, 511, 512, 1023] {
         let seed = 0xa867_b1ca_98ed_0347u64.wrapping_mul(index as u64 + 1);
         let path = Path {
             pk: std::array::from_fn(|j| b.word(seed.rotate_left(j as u32))),
@@ -751,6 +778,32 @@ fn assigned_signer_rows_match_every_template_equation() -> Result<()> {
         assert_eq!(direct.products, reference);
         let mut retained = reference;
         let original = shared.pack(&mut retained, g, index)?;
+        if rows::DIRECT {
+            let emitted = Builder::row_reusing(
+                Mode::Row,
+                g,
+                index,
+                mask.as_ref(),
+                Vec::new(),
+                None,
+                Some(&emit),
+            );
+            let (_, terminal, assigned, emitted) = row_with_scratch(
+                emitted,
+                g,
+                key,
+                &src,
+                &factors,
+                index,
+                &mut Scratch::default(),
+            )?;
+            assert_eq!(terminal, value);
+            assert_eq!(assigned, words);
+            assert_eq!(
+                emitted.products, retained,
+                "direct extension emission at signer {index}"
+            );
+        }
         let delta = shared.offsets(&retained, &original);
         if let Some(expected) = &first_delta {
             assert_eq!(&delta, expected);

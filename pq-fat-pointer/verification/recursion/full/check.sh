@@ -40,6 +40,15 @@ cargo test --locked --release --offline --test parent_frame
 cargo test --locked --release --offline --lib gkr::tests -- --test-threads=1
 CROSSLINK_FULL_FIXTURES="$cases" cargo test --locked --release --offline --lib flat::full:: \
     -- --include-ignored --test-threads=1 --nocapture
+# The parent patch also has an independent scalar transform oracle.
+# This checkout is disposable. Cargo may update the upstream workspace
+# lockfile to include local path dependencies applied by setup.sh.
+(
+    cd upstream
+    cargo test --release --offline -p pcs --lib -- ntt::tests:: --test-threads=1 | tee "$work/ntt.log"
+    grep -q 'split_lead_matches_scalar_including_the_full_parent_domain ... ok' "$work/ntt.log"
+    grep -q 'split49_delivers_padded_rows_and_reopens_the_same_words ... ok' "$work/ntt.log"
+)
 cd "$work/recipient"
 exe="$CARGO_TARGET_DIR/release/examples/full_pair"
 export _RJEM_MALLOC_CONF=retain:false,narenas:4 CROSSLINK_LOW_MEMORY=2

@@ -667,16 +667,23 @@ pub(super) enum Dot<'a> {
         owner: &'a Builder,
         epoch: u32,
         values: &'a mut Vec<[F; 2]>,
+        emit: Option<std::ops::Range<usize>>,
+        n: usize,
         sum: primitives::field::F192Unreduced,
     },
 }
 
 impl<'a> Dot<'a> {
-    pub fn new(owner: &'a Builder, values: &'a mut Vec<[F; 2]>, n: usize) -> Self {
+    pub fn new(owner: &'a Builder, values: &'a mut Vec<[F; 2]>, n: usize, index: usize) -> Self {
         if owner.mode == Mode::Row {
             values.clear();
-            values.reserve_exact(n);
+            let emit = owner.state.borrow().tape.products.dot_range(index);
+            if emit.is_none() {
+                values.reserve_exact(n);
+            }
             Self::Assigned {
+                emit,
+                n,
                 owner,
                 epoch: owner.state.borrow().epoch,
                 values,
@@ -694,13 +701,27 @@ impl<'a> Dot<'a> {
                 owner,
                 epoch,
                 values,
+                emit,
+                n: _,
                 sum,
             } => {
                 x.check(owner, *epoch);
                 y.check(owner, *epoch);
                 assert!(x.wide() || y.wide());
                 *sum ^= x.v.mul_unreduced(y.v);
-                values.push([x.v, y.v]);
+                if rows::DIRECT
+                    && let Some(range) = emit
+                {
+                    let i = range.next().expect("too many extension dot terms");
+                    owner
+                        .state
+                        .borrow_mut()
+                        .tape
+                        .products
+                        .emit_term(i, [x.v, y.v]);
+                } else {
+                    values.push([x.v, y.v]);
+                }
             }
         }
     }
@@ -712,18 +733,27 @@ impl<'a> Dot<'a> {
                 owner,
                 epoch,
                 values,
+                emit,
+                n,
                 sum,
             } => {
                 assert!(std::ptr::eq(*owner, b));
-                if values.is_empty() {
+                if emit.is_none() && values.is_empty() {
                     return b.zero();
                 }
                 // Publish each complete dot in circuit order, including
                 // every summand, even those with zero operands.
                 let mut s = b.state.borrow_mut();
                 assert_eq!(s.epoch, *epoch);
-                s.tape.products.ext.extend_from_slice(values);
-                s.data.size.gates += values.len();
+                if rows::DIRECT
+                    && let Some(range) = emit
+                {
+                    s.tape.products.publish_dot(range, *n);
+                    s.data.size.gates += n;
+                } else {
+                    s.tape.products.ext.extend_from_slice(values);
+                    s.data.size.gates += values.len();
+                }
                 drop(s);
                 b.element(sum.reduce())
             }
@@ -739,7 +769,7 @@ impl Builder {
         }
     }
     pub fn row(mode: Mode, group: Group, index: usize, mask: Option<&rows::Mask>) -> Self {
-        Self::row_reusing(mode, group, index, mask, Vec::new(), None)
+        Self::row_reusing(mode, group, index, mask, Vec::new(), None, None)
     }
     pub fn row_reusing(
         mode: Mode,
@@ -748,12 +778,20 @@ impl Builder {
         mask: Option<&rows::Mask>,
         mut words: Vec<F64>,
         dense: Option<Vec<[F; 2]>>,
+        emit: Option<&std::sync::Arc<rows::Emission>>,
     ) -> Self {
         let b = Self::new(mode);
         if mode == Mode::Row {
             let mut state = b.state.borrow_mut();
             let packed = state.tape.products.reserve_base(group.narrow, mask);
-            if let Some(mut buf) = dense {
+            if rows::DIRECT
+                && let Some(plan) = emit
+            {
+                state
+                    .tape
+                    .products
+                    .begin_emission(plan, group, index, packed);
+            } else if let Some(mut buf) = dense {
                 // This assignment is temporary. Only its packed successor
                 // needs to reserve space for later base-to-extension lifts.
                 buf.clear();
@@ -785,7 +823,7 @@ impl Builder {
             s.failure = Some((s.data.size.gates, Location::caller()));
         }
         s.data.size.words = s.data.words.len();
-        s.data.size.gates = p.bits.len() + p.narrow() + p.ext.len();
+        s.data.size.gates = p.bits.len() + p.narrow() + p.ext_count();
     }
     /// Carry a computed extension value into another row expression.
     /// Just as in W::add, local IDs can alias in assignment mode.
@@ -966,7 +1004,7 @@ impl Builder {
                 y.check(self, s.epoch);
                 sum ^= x.v.mul_unreduced(y.v);
                 if x.wide() || y.wide() {
-                    s.tape.products.ext.push([x.v, y.v]);
+                    s.tape.products.push_ext([x.v, y.v]);
                 } else {
                     s.tape.products.push_base([F64(x.v.c0), F64(y.v.c0)]);
                 }
@@ -1026,7 +1064,7 @@ impl Builder {
             } else if !a.wide() && !b.wide() {
                 s.tape.products.push_base([F64(a.v.c0), F64(b.v.c0)]);
             } else {
-                s.tape.products.ext.push([a.v, b.v]);
+                s.tape.products.push_ext([a.v, b.v]);
             }
         }
     }
@@ -1469,7 +1507,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 let z = if let Some(slot) = buf {
-                    let mut dot = Dot::new(&b, slot, n);
+                    let mut dot = Dot::new(&b, slot, n, 0);
                     for pair in pairs {
                         dot.push(pair);
                     }

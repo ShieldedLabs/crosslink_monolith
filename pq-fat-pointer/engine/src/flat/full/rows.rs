@@ -5,6 +5,10 @@ use super::*;
 use arith::{Accum, Group, Source, Tape};
 use primitives::field::{F192Unreduced as Acc, mul2};
 
+mod emission;
+pub(super) use emission::Emission;
+pub(super) const DIRECT: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Ext,
@@ -312,6 +316,7 @@ pub(super) struct Products {
     // Only present during assignment. OR the full-width operands so
     // a high bit in either one rejects the row before it can be used.
     routing: Option<(Mask, u64)>,
+    emission: Option<(std::sync::Arc<Emission>, usize)>,
     pairs: Vec<u8>,
     translated: Vec<[u8; 2]>,
     pub bits: Vec<u8>,
@@ -1262,11 +1267,27 @@ mod tests {
                 ..Default::default()
             }
         };
+        let emit = Emission::compile(&layout, &Tape::default(), group, &[]).unwrap();
+        let mut invalid = layout.clone();
+        invalid.small[0][0] = invalid.picks[0][0];
+        assert!(Emission::compile(&invalid, &Tape::default(), group, &[]).is_none());
+        invalid.small[0][0] = u16::MAX;
+        assert!(Emission::compile(&invalid, &Tape::default(), group, &[]).is_none());
+        let mut short = Products::default();
+        short.begin_emission(&emit, group, 0, 0);
+        assert!(short.finish_emission().is_err());
         for pattern in 0..64u64 {
             let mut a = row(pattern, 3);
             let mut b = row(pattern >> 3, 7);
             let dense_a = layout.pack(&mut a, group, 0)?;
             let dense_b = layout.pack(&mut b, group, 512)?;
+            let mut direct = Products::default();
+            direct.begin_emission(&emit, group, 0, 0);
+            for &pair in &dense_a {
+                direct.push_ext(pair);
+            }
+            direct.finish_emission()?;
+            assert_eq!(direct, a);
             let delta = FirstDeltas::new(&a, &b);
             let scalar = |i: usize| {
                 let [x, y] = dense_a[i];
@@ -1645,6 +1666,7 @@ mod tests {
                 .iter()
                 .map(|row| Products {
                     routing: None,
+                    emission: None,
                     translated: Vec::new(),
                     pairs: Vec::new(),
                     base: row[5..9]

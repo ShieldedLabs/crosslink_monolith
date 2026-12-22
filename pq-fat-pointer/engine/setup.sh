@@ -75,3 +75,6 @@ if ! patch_applied tape-digest.patch; then
     fi
     apply_once tape-digest.patch
 fi
+
+# Keep 48 full lanes and one extra lane for large tier-zero Intel parents.
+apply_once intel-parent-lanes.patch

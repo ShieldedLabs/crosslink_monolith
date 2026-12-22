@@ -73,6 +73,30 @@ The [summary](memory-next.csv), [192 individual observations](memory-next-runs.c
 * Separating 48 lanes from the last lane saved 110 MiB in median peak RSS. It increased median paired proving time by 0.46% and verification by 0.43%. This form stays experimental.
 * Using the private transcript buffer translated with Charon and Aeneas had negligible impact on peak memory. In the parent run the median paired changes were +0.88% in proving and +0.10% in verification. Median flat proving times were 1.609 s and 1.612 s. This work improves correspondence coverage. We claim no memory or speed benefit from it.
 
+## Intel parent with direct signer storage and a split commitment
+
+The [six comparisons](memory-candidates.csv) cover [256 fresh processes that produced proofs](memory-candidates-runs.csv). Each used the same pinned full inputs. The [executable hashes](memory-candidates-pins.csv) identify the binaries. The reference was built from [3b441953](https://github.com/ShieldedLabs/crosslink_monolith/tree/3b4419531333e4114e5671a3fd942c4bf13ef134/pq-fat-pointer) with the same compiler settings as the candidate. Both arms of the profile experiment used [the same four training pairs](../../verification/recursion/full/profile-pair.sh). We alternated both prover order and which verifier checked the candidate file first. The [checker](check_memory.py) recomputes the medians from the records, including the counts and order checks. No timed run was discarded.
+
+Two changes operate at different points in the lifetime of the parent witness.
+
+* The [transform](../../engine/intel-parent-lanes.patch) stores 48 lanes and one extra lane for a full tier-zero CPU commitment on Linux x86-64 with AVX2. The last lane gets its own transform in groups of eight. The other 48 share an ordinary pass. The 56-word row exists briefly in a tile for hashing or is reconstructed at each requested position. This removes seven resident zero words for each of 2,097,152 rows, exactly 112 MiB of backing storage. The hash input still contains all seven zeros in the original order. The [layout and grouped transform proofs](../../verification/recursion/full/FullSplit.lean) describe which indices must agree.
+* [Signer rows](../../engine/src/flat/full/rows/emission.rs) use the template to write the first occurrence of a selected operand into its final array. Every occurrence still contributes to the computation. Each dot product writes terms in order, even when several products advance together. Each odd array duplicates its final coordinate. The [Lean model](../../verification/recursion/full/FullEmission.lean) covers this ordering and the low-bit conversion. Other platforms and unsupported templates retain the original gather. The extra lane optimization and direct storage are independent of the public proof format.
+
+The first 16 pairs per comparison tested each change alone and the combination. Proving was 0.82% slower for the lane split alone and 0.59% slower for direct storage alone, by median paired change. The combination was 2.51% faster in the ordinary release and 2.64% faster in the profile build. We repeated the combined comparisons on the same executables with 32 new pairs each, reversing which comparison ran first.
+
+| Confirmation medians | Ordinary reference | Ordinary combined | Profile reference | Profile combined |
+| --- | ---: | ---: | ---: | ---: |
+| Proving | 786.22 ms | 774.04 ms | 758.40 ms | 742.49 ms |
+| Prover wall | 844.31 ms | 832.40 ms | 815.81 ms | 799.88 ms |
+| Peak prover RSS | 2,146.4 MiB | 2,035.6 MiB | 2,143.4 MiB | 2,033.5 MiB |
+| Verification | 221.22 ms | 217.06 ms | 145.17 ms | 139.23 ms |
+| Verifier wall | 225.65 ms | 222.25 ms | 150.10 ms | 144.55 ms |
+| Verifier RSS | 159.1 MiB | 159.8 MiB | 158.8 MiB | 159.1 MiB |
+
+* In the confirmation runs, the median paired changes for proving, verification and peak prover RSS were −1.49%, −1.56% and −5.17% for ordinary builds. For profile builds the changes were −1.81%, −4.18% and −4.92%. The combined prover used less memory in every pair across both windows. The paired medians for verifier RSS increased slightly in confirmation, by 0.09% and 0.25%.
+* The verifier algorithm is unchanged. On each candidate file we measured both executables as well. The median paired change comparing readers on that same file was +0.34% for the ordinary build and −1.59% for the profile build in confirmation. Variation in runtime and code placement can affect the result. There is no evidence here of an algorithmic improvement in verification.
+* Pooling all 48 matched pairs per build, the large saving in time was at commitment. It was faster in 45 of 48 comparisons for each build, by a paired median 7.23% in the ordinary build and 6.88% with the profile. The profile build's overall median proving time was 742.02 ms. The combined profile prover beat its reference 38 times in 48. Across the 96 combined pairs, every candidate proof was exactly 309,580 bytes and the ordered statements added 476 bytes. Independent readers checked every result. These are fixed-input observations. No flat or Apple speed claim follows from the Intel parent changes.
+
 ## Earlier screens from this investigation
 
 The [individual screens](memory-screen.csv) and [combined trials](memory-combinations.csv) include held candidates. Each table has [raw screen trials](memory-screen-runs.csv), [screen pins](memory-screen-pins.csv), [combined trials](memory-combinations-runs.csv) and [combined pins](memory-combinations-pins.csv). Rebuilding WOTS values, deferring signer rows and using an unpadded 49-lane Intel transform cost time. Two flat alternatives cut memory but lost on paired proving time in 24-pair repeats. Their changes of +2.65% and +0.28% led to keeping both out of the default path.

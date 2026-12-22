@@ -54,6 +54,8 @@ On compatible Apple CPUs the prover can also use [SME2](../../../engine/SME.md#f
 
 See the [Intel and Apple v5 trials](../../../measurements/2026-12-22-v5/README.md) for the independent checks, timings and memory measurements on the same proof bytes.
 
+For large tier-zero Intel parents the [split transform](../../../engine/intel-parent-lanes.patch) keeps the 49 active lanes and restores all padding before hashing and opening. [Direct assignment](../../../engine/src/flat/full/rows/emission.rs) writes selected signer operands to their final arrays. The [separate memory study](../../../measurements/2026-12-22-full-pair/MEMORY.md#intel-parent-with-direct-signer-storage-and-a-split-commitment) includes the individual changes, both confirmations and the timings of the independent readers. See the [new review questions](REVIEW.md#rec-10-and-the-intel-commitment) for the precise scope of the Lean claims.
+
 ## Active priorities
 
 1. Maintain a median below **1 second on Intel** for two full 1,024-signer proofs under the 8 GiB limit. Compare builds on the same inputs in alternating order, isolate timed runs from other heavy work, and independently verify every parent. Preserve the checked baseline when an experiment does not hold up.

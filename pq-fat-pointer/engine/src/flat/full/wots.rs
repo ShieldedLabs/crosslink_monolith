@@ -230,7 +230,7 @@ fn assign_streams(b: &Builder, y: &Digits<'_>, bits: &[[W<'_>; 8]; STEPS]) {
             for i in 0..4 {
                 // Multiplication by the initial constant zero is folded.
                 if c != 63 {
-                    p.ext.push([streams[i], shift]);
+                    p.push_ext([streams[i], shift]);
                     let product = streams[i] * shift;
                     words.extend(product.to_limbs().map(F64));
                     blocks[i] += product;
@@ -378,7 +378,7 @@ fn assign_heads<'a>(
             valid &= carry == 0;
             p.push_base([F64::ZERO; 2]); // carry.is_zero()
             let mut mul = |x: F, y: F| {
-                p.ext.push([x, y]);
+                p.push_ext([x, y]);
                 let z = x * y;
                 words.extend(z.to_limbs().map(F64));
                 z

@@ -8,6 +8,8 @@ import FullProjection
 import FullTranslation
 import FullAlign
 import FullTopWeights
+import FullSplit
+import FullEmission
 
 open Lean
 
@@ -16,7 +18,7 @@ open Lean
 run_cmd do
   let env ← getEnv
   let allowed := [``propext, ``Classical.choice, ``Quot.sound]
-  for mod in [`Wiring, `FullStaging, `FullTensor, `FullPacked, `FullCorrelation, `FullPackOp, `FullProjection, `FullTranslation, `FullAlign, `FullTopWeights] do
+  for mod in [`Wiring, `FullStaging, `FullTensor, `FullPacked, `FullCorrelation, `FullPackOp, `FullProjection, `FullTranslation, `FullAlign, `FullTopWeights, `FullSplit, `FullEmission] do
     let some idx := env.getModuleIdx? mod | throwError "Missing module {mod}"
     let mut count : Nat := 0
     for info in env.header.moduleData[idx.toNat]!.constants do
@@ -284,3 +286,124 @@ run_cmd do
 #print axioms Compact.TopWeights.visits_fit
 #print axioms Compact.TopWeights.dense_eq
 #print axioms Compact.TopWeights.rows_eq
+
+#eval "REC-10  Layout and padding of the 48 plus 1 level-zero lanes"
+#print Compact.SplitLanes.Zeroes
+#print Compact.SplitLanes.input
+#print Compact.SplitLanes.encode
+#print Compact.SplitLanes.write
+#check Compact.SplitLanes.suffix_lane
+#check Compact.SplitLanes.split_bounds
+#check Compact.SplitLanes.input_bound
+#check Compact.SplitLanes.transpose
+#check Compact.SplitLanes.join_eq
+#print Compact.SplitLanes.grouped
+#check Compact.SplitLanes.grouped_eq
+#print Compact.SplitLanes.chain
+#print Compact.SplitLanes.layer
+#check Compact.SplitLanes.layer_zero
+#check Compact.SplitLanes.chain_zero
+#print Compact.SplitLanes.resume
+#check Compact.SplitLanes.resume_eq
+#print Compact.SplitLanes.install
+#print Compact.SplitLanes.extra
+#print Compact.SplitLanes.split49
+#check Compact.SplitLanes.split49_eq
+#check Compact.SplitLanes.layout
+#check Compact.SplitLanes.row_eq
+#print Compact.SplitLanes.update
+#check Compact.SplitLanes.update_ready
+#print Compact.SplitLanes.stream
+#check Compact.SplitLanes.emit_eq
+#check Compact.SplitLanes.stream_eq
+#print Compact.SplitLanes.opened
+#check Compact.SplitLanes.opened_eq
+#check Compact.SplitLanes.returned_lengths
+#check Compact.SplitLanes.same_rows
+#print Compact.SplitLanes.live
+#print Compact.SplitLanes.atSlot
+#print Compact.SplitLanes.locate
+#print Compact.Packed.Exact
+#check Compact.SplitLanes.tiles_exact
+#check Compact.SplitLanes.whole_tiles
+#print Compact.SplitLanes.Full.maxGather
+#print Compact.SplitLanes.Full.deepStart
+#print Compact.SplitLanes.Full.taskLog
+#check Compact.SplitLanes.Full.plan
+#check Compact.SplitLanes.Full.callbacks
+#check Compact.SplitLanes.Full.callback_shape
+#check Compact.SplitLanes.Full.dimensions
+#check Compact.SplitLanes.active_word
+#print Compact.SplitLanes.foldOrder
+#check Compact.SplitLanes.fold_order
+#print Compact.SplitLanes.byte
+#print Compact.SplitLanes.image
+#check Compact.SplitLanes.image_eq
+#check Compact.SplitLanes.full_leaf
+#check Compact.SplitLanes.hash_input
+#eval "REC-10  Grouped transform of the final lane over the full domain"
+#print Compact.SplitLanes.Octets.butterfly
+#check Compact.SplitLanes.Octets.orientation
+#print Compact.SplitLanes.Octets.top
+#print Compact.SplitLanes.Octets.pass
+#print Compact.SplitLanes.Octets.lane8
+#check Compact.SplitLanes.Octets.coords
+#check Compact.SplitLanes.Octets.pass_lane
+#print Compact.SplitLanes.Octets.sweep
+#check Compact.SplitLanes.Octets.early
+#check Compact.SplitLanes.Octets.replicas
+#check Compact.SplitLanes.Octets.confined
+#print Compact.SplitLanes.Octets.schedule
+#print Compact.SplitLanes.Octets.update
+#print Compact.SplitLanes.Octets.finish
+#print Compact.SplitLanes.Octets.ordered
+#check Compact.SplitLanes.Octets.scheduled
+#check Compact.SplitLanes.Octets.finish_eq
+#print Compact.SplitLanes.Octets.scalar
+#print Compact.SplitLanes.Octets.groupedRow
+#check Compact.SplitLanes.Octets.scalar_eq
+#check Compact.SplitLanes.Octets.grouped_finish
+#check Compact.SplitLanes.Octets.subblocks
+#print Compact.SplitLanes.Octets.span
+#print Compact.SplitLanes.Octets.table
+#print Compact.SplitLanes.Octets.radix8
+#check Compact.SplitLanes.Octets.radix8_eq
+#print Compact.SplitLanes.Octets.lead
+#check Compact.SplitLanes.Octets.lead_eq
+#print Compact.SplitLanes.Octets.asTransform
+#check Compact.SplitLanes.Octets.scalar_zero
+#check Compact.SplitLanes.Octets.install_eq
+
+#eval "REC-11  Direct placement of shared signer operands in publication order"
+#print Compact.Emission.Layout.Valid
+#print Compact.Emission.pad
+#check Compact.Emission.pad_size
+#check Compact.Emission.pad_map
+#check Compact.Emission.low_exact
+#print Compact.Emission.Layout.compile
+#print Compact.Emission.Layout.wire
+#check Compact.Emission.Layout.odd_copy
+#check Compact.Emission.Layout.repeated
+#check Compact.Emission.Layout.destination_size
+#check Compact.Emission.Layout.compiled
+#check Compact.Emission.Layout.wire_eq
+#check Compact.Emission.Layout.distinct
+#check Compact.Emission.Layout.wide_slot
+#check Compact.Emission.Layout.small_slot
+#print Compact.Emission.Interleave
+#print Compact.Emission.queues
+#check Compact.Emission.queues_flatten
+#check Compact.Emission.operand_order
+#check Compact.Emission.coverage
+#print Compact.Emission.Layout.scatterAt
+#check Compact.Emission.Layout.skipped
+#check Compact.Emission.Layout.read_write
+#check Compact.Emission.Layout.stored
+#print Compact.Emission.Layout.gather
+#print Compact.Emission.Layout.finish
+#print Compact.Emission.Layout.emit
+#check Compact.Emission.Layout.same_arrays
+#check Compact.Emission.Layout.emit_eq
+#print axioms Compact.Emission.Layout.compiled
+#print axioms Compact.Emission.coverage
+#print axioms Compact.Emission.Layout.emit_eq

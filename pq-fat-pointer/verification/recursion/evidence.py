@@ -35,7 +35,7 @@ def check_names(audit: Path, output: str) -> None:
     if audit.name == "FullAudit.lean":
         prefixes = tuple(f"Compact.{ns}." for ns in (
             "Staging", "Tensor", "Packed", "Correlation", "PackOp", "Projection",
-            "Translation", "Align", "TopWeights",
+            "Translation", "Align", "TopWeights", "SplitLanes", "Emission",
         ))
     section = ""
     for kind, arg in re.findall(r"^#(eval|print|check) (.+)$", audit.read_text(), re.M):
