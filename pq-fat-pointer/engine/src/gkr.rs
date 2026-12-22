@@ -61,12 +61,14 @@ pub(super) fn read_layer(
     mut claim: F,
 ) -> Result<(Vec<F>, F), VerifierError> {
     let mut point = Vec::with_capacity(log);
-    for _ in 0..log {
+    let mut remaining = log;
+    while remaining != 0 {
         let a = from_scalar(t.next_scalar()?);
         let c = from_scalar(t.next_scalar()?);
         let r = from_scalar(t.sample());
         claim = a + r * (claim + c + r * c);
         point.push(r);
+        remaining -= 1;
     }
     Ok((point, claim))
 }
