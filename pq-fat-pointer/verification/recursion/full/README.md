@@ -22,6 +22,8 @@ The [source](../../../engine/src/flat/full/) shares the same program for proving
 
 ## Prover work sharing
 
+The prover allocates one aligned buffer for the complete commitment. Workers initialize every chunk to zero, including any tail. The packed rows, arithmetic words and signer bands then overwrite their allocated ranges. The WHIR opening takes ownership of that same buffer. Its lane evaluations and verifier are unchanged.
+
 The witness and shape passes prepare the two children independently. Appending the second child's data shifts its high-output word offsets by the first child's arithmetic width. The transcript passes keep the original order. Large arithmetic segments fold adjacent pairs in parallel and finish with the same serial reduction as the small segments. The public WOTS label coefficients are shared across signers. A generated product and an assigned Boolean are computed once. Both still enter the constraint tape.
 
 For a committed Boolean gate `x² = x`, the signer fold keeps the sum of the squared operands weighted by their original gate selectors. In characteristic two, folding two rows at `t` updates the sum by adding `t²` times the sum of their two values. The identity applies to zero padding as well. Only three identical narrow auxiliary IDs select this path. Temporary linear expressions in the witness pass can share IDs. The final gate evaluation and transpose include every individual bit gate.

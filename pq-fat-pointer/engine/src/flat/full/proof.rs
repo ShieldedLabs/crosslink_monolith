@@ -402,7 +402,16 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
     } = prepare(p, Mode::Witness)?;
     let ctx = Layout::new(size)?;
     let stride = ctx.groups() << ctx.block_log();
-    let mut q = vec![F64::ZERO; ctx.shape.committed_len()];
+    // The opener consumes a Words buffer. Allocate it once and clear it
+    // in parallel so every gap and every inactive row stays zero.
+    // SAFETY: par_chunks_mut partitions the entire output, including any
+    // final partial chunk. Every chunk is initialized before returning.
+    let mut q = unsafe {
+        pcs::Words::filled(ctx.shape.committed_len(), |out| {
+            out.par_chunks_mut(128 * 1024)
+                .for_each(|chunk| chunk.fill(std::mem::MaybeUninit::new(F64::ZERO)));
+        })
+    };
     let stack = witness_with(ctx.active(), stride, |i| &calls[i])?;
     q[ctx.top..ctx.top + stack.len()].copy_from_slice(&stack);
     drop((stack, calls));
@@ -497,7 +506,7 @@ pub(super) fn prove(p: &impl Program, iv: Digest, seed: Digest) -> Result<Vec<u8
         allocator::release();
     }
     mark("linear");
-    pcs::open(&mut ps, commitment, q, &points, &ring);
+    pcs::open_with_lanes(&mut ps, commitment, q, &points, &ring, None);
     mark("opening");
     Ok(ps.into_proof())
 }
