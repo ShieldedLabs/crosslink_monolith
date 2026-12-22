@@ -1151,6 +1151,43 @@ fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
     assert!(installed(Some(0), &bare), "the decided chain carries only the roster's version");
 }
 
+/// A refused proposal meets Rule 6: a node whose decided chain carries the proposer's version-1
+/// key leaves out the bare old-key header, so it holds no proposal, casts no prevote before the
+/// propose deadline, and prevotes nil at it. With the co-signed header (control) the node installs
+/// it and prevotes for its value before the deadline, and the deadline changes nothing.
+#[test]
+fn a_refused_proposal_is_not_installed_and_the_node_prevotes_nil_at_the_deadline() {
+    let (keys, c) = rotating_roster();
+    let bytes = block(2, 3).zcash_serialize_to_vec().unwrap();
+    let proposer = c.proposer(3, 0);
+    assert_ne!(proposer, 0, "a peer proposes");
+    let content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
+    let bare = Header::try_sign(&c, &keys[proposer], content).unwrap();
+    let cosigned = Header::try_sign(&c, &newest_at(proposer as u8, 1), content).unwrap();
+    let propose = c.timeouts().propose;
+    assert!(propose > 1);
+    for (header, refused) in [(&bare, true), (&cosigned, false)] {
+        let mine = rotating_roster().0.swap_remove(0);
+        let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
+        let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
+        e.init(&c, 3, 0, &mut s).unwrap();
+        let watch = mine.watch();
+        watch.set_published_hot_keys(3, [(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
+        let header = header.with_verified_cosig(&c, watch);
+        e.receive(ordinary(None, Some(Proposal { header: &header, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
+        assert_eq!(e.view().unwrap().slot.is_none(), refused, "installed exactly when not refused (refused: {refused})");
+        assert_eq!(watch.proposals_refused() > 0, refused);
+        let own_prevote = |e: &Engine<MemoryStore>| e.prevotes()[0].as_ref().map(|v| (v.content.round, v.content.id));
+        e.elapse(propose - 1, &mut s).unwrap();
+        let before = if refused { None } else { Some((0, Some(content.id))) };
+        assert_eq!(own_prevote(&e), before, "before the propose deadline (refused: {refused})");
+        e.elapse(1, &mut s).unwrap();
+        let at = if refused { (0, None) } else { (0, Some(content.id)) };
+        assert_eq!(own_prevote(&e), Some(at), "at the propose deadline (refused: {refused})");
+        assert_eq!(e.view().unwrap().slot.is_none(), refused, "the deadline installs nothing");
+    }
+}
+
 /// A certificate the node assembles while every other member rotates reaches quorum from their
 /// co-signed votes, and exports without the co-signatures, verifying under the roster's keys as
 /// the chain checks it.
