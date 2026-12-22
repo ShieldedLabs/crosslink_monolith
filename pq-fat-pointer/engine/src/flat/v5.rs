@@ -26,15 +26,13 @@ mod phase;
 const _: () = assert!(decode::BYTES == wire::STATEMENT);
 const _: () = assert!(geometry::CALLS_PER_SIGNER == CALLS);
 
-pub const MARKER: [u8; 8] = *b"CFP\x05\x01\x01\0\0";
+pub const MARKER: [u8; 8] = compact::V5_MARKER;
 pub const HEADER: usize = 12;
 pub const RATE: usize = 1;
 const PARAMETERS: [u8; 4] = [1, 1, 0, 0];
 
 pub(super) fn iv() -> Digest {
-    Digest(proof_hash::label(
-        &[b"Crosslink flat WHIR BLAKE3".as_slice(), &MARKER].concat(),
-    ))
+    Digest(compact::v5_initial_domain())
 }
 
 // The field-to-struct mapping is checked against the existing bincode codec.

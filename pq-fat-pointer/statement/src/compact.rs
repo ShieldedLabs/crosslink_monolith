@@ -72,8 +72,11 @@ pub fn encode(st: &Statement) -> [u8; STATEMENT] {
     out[64..72].copy_from_slice(&v.height.to_le_bytes());
     out[72..76].copy_from_slice(&v.round.to_le_bytes());
     out[76..78].copy_from_slice(&c.seats.to_le_bytes());
-    for (word, slot) in c.bitmap.iter().zip(out[78..206].chunks_exact_mut(4)) {
-        slot.copy_from_slice(&word.to_le_bytes());
+    let mut i = 0;
+    while i < c.bitmap.len() {
+        let start = 78 + i * 4;
+        out[start..start + 4].copy_from_slice(&c.bitmap[i].to_le_bytes());
+        i += 1;
     }
     out[206..].copy_from_slice(&st.roster);
     out

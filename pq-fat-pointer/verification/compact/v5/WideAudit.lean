@@ -1183,3 +1183,597 @@ open Compact Compact.Portable
 
 #check ReadStore.capture_leaves
 #print axioms ReadStore.capture_leaves
+
+#eval "Native reconstruction and commitment comparison"
+#check ReaderPaths.supported
+#print axioms ReaderPaths.supported
+#check RootDecision.digest_eq
+#check RootDecision.compare_bytes
+#check RootDecision.compare_frontier
+#check RootDecision.checked_history
+#print axioms RootDecision.digest_eq
+#print axioms RootDecision.compare_bytes
+#print axioms RootDecision.checked_history
+
+#eval "Native traversal and exact sibling consumption"
+#check ReaderMerkle.native_parents
+#check ReaderMerkle.native_climb
+#print axioms ReaderMerkle.native_parents
+#print axioms ReaderMerkle.native_climb
+
+#eval "Native first-pass controllers and malformed suffix handling"
+-- V5 first-pass control, including the exact native one-slice reader.
+#print FrontReader.Law
+#check FrontReader.body_exact
+#check FrontReader.prelude_exact
+#check FrontReader.nonce
+#print ReadStore.Paths
+#print ReadStore.Move
+#check ReadStore.Move.keep
+#check ReadStore.Paths.done
+#check ReadStore.prelude_paths
+#print NativePositions.adapter
+#print NativePositions.Exact
+#check NativePositions.sample_words
+#check NativePositions.signers
+#check NativePositions.invalid_depth
+#check NativePositions.zero
+#check ReadStore.opening_queries
+#check ReadStore.opening_call
+#check ReadStore.nonce_rejection
+#check ReadStore.final_draw
+#print NativeHandoff.Hooks
+#print NativeHandoff.reader
+#print NativeHandoff.Before
+#print NativeHandoff.Handoff
+#check NativeHandoff.native
+#check NativeHandoff.signers
+#check NativeHandoff.Before.paths
+-- Delayed failure on a truncated back read is permitted only with
+-- a strict deficit, which must survive every subsequent native success.
+#print NativePhase.At
+#print NativePhase.Exit
+#print NativePhase.Check
+#print NativePhase.OpenRows
+#check NativePhase.Check.seq
+#check NativePhase.opening
+#check NativePhase.run
+#print NativeOuter.adapter
+#print NativeOuter.Authenticates
+#check NativeOuter.indexed
+#check NativeOuter.run
+#check NativeOuter.signers
+#print NativeWalk.header
+#print NativeWalk.checked
+#print NativeWalk.finish
+#print NativeWalk.first
+#check NativeWalk.capacity
+#check NativeWalk.limit
+#check NativeWalk.finish_exact
+#check NativeWalk.checked_exact
+#check NativeWalk.first_exact
+#check NativeWalk.first_corresponds
+#print axioms NativePositions.signers
+#print axioms NativePositions.invalid_depth
+#print axioms NativePositions.zero
+#print axioms NativeHandoff.native
+#print axioms NativeHandoff.signers
+#print axioms NativePhase.Check.seq
+#print axioms NativePhase.run
+#print axioms NativeOuter.signers
+#print axioms NativeWalk.finish_exact
+#print axioms NativeWalk.first_corresponds
+-- Ordinary and crossing back reads, with no assumption of honest bytes.
+#print NativeBack.Frame
+#check NativeBack.Frame.state
+#check NativeBack.aligned
+#check NativeBack.crossed
+#check NativeBack.short_rejected
+#print axioms NativeBack.aligned
+#print axioms NativeBack.crossed
+#print axioms NativeBack.short_rejected
+
+#eval "Native first pass with portable hash calls"
+#check TapeSponge.v5_iv
+#check ReaderMerkle.parent_wire
+#check ReaderLeaves.native_leaf
+#check ReaderOpening.first_checked
+#print axioms TapeSponge.v5_iv
+#print axioms ReaderMerkle.parent_wire
+#print axioms ReaderLeaves.native_leaf
+#print axioms ReaderOpening.first_checked
+-- Checked standalone WHIR equation path. Controller dispatch is universal.
+-- The arithmetic theorem lists the remaining callback and tape boundaries.
+#print RustChecked.checked.Reader
+#print WhirDispatch.plan
+#check WhirDispatch.signers
+#check WhirDimensions.dimensions
+#check WhirDimensions.step
+#print WhirArithmetic.Field
+#check WhirArithmetic.Field.native
+#check WhirArithmetic.update
+#print WhirArithmetic.Tracks
+#check WhirArithmetic.append_pair
+#print WhirArithmetic.Lookup
+#check WhirArithmetic.terminal_weight
+#check WhirReads.start
+#check WhirReads.Query.reads
+#check WhirReads.next
+#check WhirReads.last
+#print WhirHost.Image
+#print WhirHost.Prefix
+#print WhirHost.At
+#print WhirHost.Tape
+#print WhirHost.Reads
+#print WhirHost.Batching
+#print WhirHost.Equations
+#print RustCheckedRows.checked_rows.Row
+#print WhirPowers.series
+#check WhirPowers.powers
+#check WhirPowers.batch
+#print WhirBatch.Cell
+#print WhirBatch.Opened
+#print WhirBatch.RowLaw
+#print WhirBatch.native
+#print WhirBatch.shapeImage
+#check WhirBatch.from_rows
+#check WhirHost.begin_level
+#check WhirHost.advance_one
+#check WhirHost.close_exact
+#print WhirHost.Agrees
+#check WhirHost.equations
+#check WhirHost.Agrees.stored
+#check WhirHost.signers
+#check WhirHost.start
+#check WhirHost.checked_suffix
+
+#eval "Extracted v5 first-pass caller and successful tape copy"
+#print RustWalk.v5.iv
+#print RustWalk.v5.Solver.Insts.Rust_walkV5BindingReplayRead.walk
+#print RustWalk.v5.Native.Insts.Rust_walkKernelTapeRead.read
+#print RustWalk.typed.outer.run
+#check NativeCaller.walk_eq
+#check NativeCaller.walk_checked
+#check NativeCaller.read_exact
+#check NativeCaller.admitted
+#check NativeCaller.binding_eq
+#check NativeCaller.remaining
+#print axioms NativeCaller.walk_eq
+#print axioms NativeCaller.walk_checked
+#print axioms NativeCaller.read_exact
+#print axioms NativeCaller.admitted
+#print axioms NativeCaller.binding_eq
+#print axioms NativeCaller.remaining
+-- Full checked standalone row fold, including width and order.
+#print WhirFold.packed
+#print WhirFold.adjacent
+#check WhirFold.mle_spec
+#check WhirFold.contract
+#check WhirFold.pairs
+#check WhirFold.lanes
+#check WhirFold.folded
+#check WhirFold.ordered
+#print WhirFold.adapter
+#check WhirFold.row
+#check WhirFold.signers
+#eval "First-pass Rust adapters and the OOD restoration functions"
+#print RustAdapters.OodReader
+#print RustAdapters.oodReader
+#print RustAdapters.read_ood
+#print NativeAdapters.restored
+#print NativeAdapters.restoredDraw
+#check NativeAdapters.root_back
+#check NativeAdapters.draw_back
+#check NativeAdapters.value_back
+#check NativeAdapters.opening_reader
+#check NativeAdapters.ood_read
+#check NativeAdapters.intro_reader
+#check NativeAdapters.sampler_eq
+#check NativeAdapters.positions
+#check NativeAdapters.phase_reader
+#check NativeAdapters.outer_reader
+#print axioms NativeAdapters.root_back
+#print axioms NativeAdapters.draw_back
+#print axioms NativeAdapters.value_back
+#print axioms NativeAdapters.ood_read
+#print axioms NativeAdapters.intro_reader
+#print axioms NativeAdapters.phase_reader
+#print axioms NativeAdapters.outer_reader
+-- Structural correspondence of the complete pass to the equation suffix.
+#print WhirTape.Delta
+#check WhirTape.rounds_two
+#check WhirTape.parse_draws
+#check WhirTape.parse_values
+#check WhirTape.parse_layer
+#check WhirTape.clean_body
+#check WhirTape.picked
+#check WhirTape.answered
+#print WhirTape.Observed
+#print WhirTape.Authorized
+#check WhirTape.capture
+#check WhirTape.Capture.events
+#check WhirTape.advance
+#check WhirTape.close
+#check WhirTape.suffix
+#print WhirTape.Starts
+#check WhirTape.split
+#print WhirTape.Plan
+#print WhirTape.Observes
+#check WhirTape.first
+#check WhirTape.reject_iff
+#print WhirTape.image
+#check WhirTape.checked
+-- Complete checked v5 final-row decision and pure host equations.
+#check WhirFold.reduce
+#check WhirFold.eval_size
+#check WhirFold.eval_ok
+#check WhirFold.inverse
+#check WhirFold.root_at
+#check WhirFold.norms
+#check WhirFold.factor_order
+#check WhirFold.table_index
+#check WhirFold.doubled
+#check WhirFold.monomials
+#check WhirFold.expected_spec
+#check WhirFold.expected
+#check WhirFold.mismatch
+#check WhirFold.check
+#print WhirHost.Glue
+#print WhirFold.driver
+#check WhirFold.equations
+
+#eval "Decoded statement, v5 context and concrete native constructor"
+#print RustInstance.v5.decode_statement
+#print RustInstance.statement.Context.check
+#print RustInstance.statement.derive
+#print RustInstance.v5.instance
+#print NativeInstance.Matches
+#check NativeInstance.dimensions
+#check NativeInstance.decode_fields
+#check NativeInstance.decode_eq
+#check NativeInstance.decode_encoded
+#check NativeInstance.top_clear
+#check NativeInstance.context
+#check NativeInstance.le16
+#check NativeInstance.le32
+#check NativeInstance.identity
+#check NativeInstance.words_key
+#check NativeInstance.bitmap_loop
+#check NativeInstance.encode
+#check NativeInstance.paths
+#check NativeInstance.wire
+#check NativeInstance.key
+#check NativeInstance.admitted
+#check NativeInstance.unique
+#check NativeInstance.exact_ctx
+#check NativeInstance.build
+#print axioms NativeInstance.dimensions
+#print axioms NativeInstance.decode_fields
+#print axioms NativeInstance.decode_eq
+#print axioms NativeInstance.decode_encoded
+#print axioms NativeInstance.top_clear
+#print axioms NativeInstance.context
+#print axioms NativeInstance.le16
+#print axioms NativeInstance.le32
+#print axioms NativeInstance.identity
+#print axioms NativeInstance.words_key
+#print axioms NativeInstance.bitmap_loop
+#print axioms NativeInstance.encode
+#print axioms NativeInstance.paths
+#print axioms NativeInstance.wire
+#print axioms NativeInstance.key
+#print axioms NativeInstance.admitted
+#print axioms NativeInstance.unique
+#print axioms NativeInstance.exact_ctx
+#print axioms NativeInstance.build
+
+#eval "Native solver and equation call with one open reduction callback"
+#print RustEquations.SecondPass
+#print RustEquations.v5.Solver.Insts.Rust_equationsV5BindingReplayReadStatementInstance.solve
+#print RustEquations.v5.Native.Insts.Rust_equationsKernelTapeRead.equations
+#print NativeEquations.ops
+#print NativeEquations.SecondLaw
+#check NativeEquations.solve_eq
+#check NativeEquations.equations_eq
+#check NativeEquations.read_eq
+#check NativeEquations.read_exact
+#check NativeEquations.contracts
+#check NativeEquations.laws
+#check NativeEquations.agreement
+#print axioms NativeEquations.solve_eq
+#print axioms NativeEquations.equations_eq
+#print axioms NativeEquations.read_eq
+#print axioms NativeEquations.read_exact
+#print axioms NativeEquations.contracts
+#print axioms NativeEquations.laws
+#print axioms NativeEquations.agreement
+
+#check Compact.Portable.NativeCaller.read_none_iff
+#check Compact.Portable.NativeCaller.read_some_iff
+
+#eval "Public v5 verification and expected-context entry points"
+#print RustEntry.v5.PARAMETERS
+#print RustEntry.v5.verify
+#print RustEntry.v5.verify_for
+#print RustEntry.toRoster
+#check NativeEntry.parameters
+#check NativeEntry.fixed
+#check NativeEntry.methods
+#check NativeEntry.verify_eq
+#check NativeEntry.verify_for_eq
+#check NativeEntry.reject_lengths
+#check NativeEntry.gate
+#check NativeEntry.pinned
+#check NativeEntry.contextual_iff
+#check NativeEntry.reject_for_lengths
+#check NativeEntry.standalone
+#check NativeEntry.accepts
+#check NativeEntry.delivered
+#print axioms NativeEntry.parameters
+#print axioms NativeEntry.fixed
+#print axioms NativeEntry.methods
+#print axioms NativeEntry.verify_eq
+#print axioms NativeEntry.verify_for_eq
+#print axioms NativeEntry.reject_lengths
+#print axioms NativeEntry.gate
+#print axioms NativeEntry.pinned
+#print axioms NativeEntry.contextual_iff
+#print axioms NativeEntry.reject_for_lengths
+#print axioms NativeEntry.standalone
+#print axioms NativeEntry.accepts
+#print axioms NativeEntry.delivered
+
+#eval "Projected v5 equation pass and checked opening interface"
+#print RustExit.Opening
+#print RustExit.Callbacks
+#print RustExit.v5.read_equations
+#print NativeReduce.reduce
+#print NativeReached.Law
+#print NativeExit.Applies
+#print NativeExit.Opening
+#print NativeExit.Reduction
+#print NativeExit.Reduce
+#print NativeExit.Suffix
+#check NativeReduce.factor
+#check NativeReduce.from_instance
+#check NativeReduce.events
+#check NativeReduce.result
+#print axioms NativeReduce.factor
+#print axioms NativeReduce.from_instance
+#print axioms NativeReduce.events
+#print axioms NativeReduce.result
+#check NativeReached.of_total
+#check NativeReached.contracts
+#check NativeReached.laws
+#check NativeReached.standalone
+#check NativeReached.accepts
+#check NativeReached.delivered
+#print axioms NativeReached.of_total
+#print axioms NativeReached.contracts
+#print axioms NativeReached.laws
+#print axioms NativeReached.standalone
+#print axioms NativeReached.accepts
+#print axioms NativeReached.delivered
+#check NativeExit.roundtrip
+#check NativeExit.iv
+#check NativeExit.entry
+#check NativeExit.finish_exact
+#check NativeExit.reject
+#check NativeExit.complete
+#check NativeExit.ordinary
+#check NativeExit.reached
+#print axioms NativeExit.roundtrip
+#print axioms NativeExit.iv
+#print axioms NativeExit.entry
+#print axioms NativeExit.finish_exact
+#print axioms NativeExit.reject
+#print axioms NativeExit.complete
+#print axioms NativeExit.ordinary
+#print axioms NativeExit.reached
+
+
+-- Exact second-pass cursor and native front callbacks on the checked stream.
+#print WhirFlow.Step
+#print WhirFlow.Flow
+#check WhirFlow.Flow.events
+#print WhirFlow.Active
+#print WhirFlow.Input
+#print WhirFlow.Progress
+#check WhirFlow.Progress.seen
+#check WhirFlow.Progress.room
+#check WhirFlow.travelPositions
+#check WhirFlow.travelVisit
+#print WhirFlow.Bound
+#check WhirFlow.distinct
+#check WhirTape.anchored
+#check WhirTape.trace
+#check WhirTape.completed
+#print WhirFlow.Prepared
+#check WhirFlow.first
+#check WhirFlow.initial
+#check WhirFlow.Prepared.ready
+#check WhirFlow.Progress.finish
+#check WhirFlow.agreement
+#check WhirFlow.digest
+#check WhirFlow.value
+#check WhirFlow.sample
+#check WhirFlow.nonce
+#check WhirFlow.sequence
+#check WhirFlow.layers
+#check WhirFlow.vector_agreement
+#check WhirFlow.samples
+#check WhirFlow.scalars
+
+
+-- WHIR response rows and identical challenge order for the adapter.
+#check WhirFlow.cells
+#check WhirFlow.deliver
+#check WhirFlow.merkle
+#print WhirFlow.chunks
+#check WhirFlow.responds
+#check WhirFlow.Flow.challenges
+#check WhirFlow.positions
+#print WhirFlow.quadratic
+#check WhirFlow.quadratic_ok
+#print WhirFlow.one
+#print WhirFlow.repeated
+#check WhirFlow.repeated_ok
+#print WhirFlow.Session
+#print WhirFlow.image
+#print WhirFlow.reply
+#print WhirFlow.collect
+#print WhirFlow.loop
+#print WhirFlow.extend
+#print WhirFlow.read
+#print WhirFlow.driver
+#check WhirFlow.sumcheck
+#check WhirFlow.extend_ok
+#check WhirFlow.reads
+#print WhirFlow.finish
+#print WhirFlow.suffix
+#print WhirFlow.Decision
+#check WhirFlow.agreed_finish
+#check WhirFlow.checked
+
+
+-- Stored claim offsets, actual query weights and final basis rotation.
+#print WhirGlue.word
+#check WhirGlue.word_product
+#check WhirGlue.product_base
+#check WhirGlue.product_eq
+#check WhirGlue.advance_eq
+#print WhirGlue.inverse
+#check WhirGlue.inverse_eq
+#print WhirGlue.triangular
+#check WhirGlue.host_start
+#check WhirGlue.interpreted
+#print WhirGlue.coordinates
+#check WhirGlue.domain
+#print WhirGlue.factors
+#check WhirGlue.atColumn_eq
+#print WhirGlue.induced
+#check WhirGlue.induced_eq
+#print WhirGlue.Body
+#print WhirGlue.Claim
+#print WhirGlue.Claim.valid
+#print WhirGlue.Claim.evaluate
+#print WhirGlue.kept
+#print WhirGlue.lookup
+#check WhirGlue.lookup_ok
+#check WhirGlue.append_ok
+#check WhirGlue.pushOOD
+#check WhirGlue.pushQueries
+#print WhirGlue.Applies
+#print WhirGlue.rotate
+#check WhirGlue.rotation
+#check WhirGlue.initial_ok
+#check WhirGlue.full_ok
+#print WhirGlue.driver
+#check WhirGlue.driver_eq
+#check WhirGlue.glue
+#check WhirGlue.execute
+#check WhirGlue.checked
+
+
+#eval "Projected standalone WHIR branch, second-pass suffix and exported entry"
+#print RustDispatch.whir.verify_whir
+#print RustDispatch.whir.walk_whir
+#print RustDispatch.whir.checked.run
+#print RustDispatch.typed.derive_config
+#print NativeExit.verifyWhir
+#print NativeExit.callbacks
+#print NativeExit.start
+#check NativeExit.recorded_cost
+#check NativeExit.prefix_bytes
+#check NativeExit.active
+#check NativeExit.prepare
+#check NativeExit.config
+#check NativeExit.enter
+#check NativeExit.dispatch
+#check NativeExit.suffix
+#check NativeExit.law
+#check NativeExit.standalone
+#check NativeExit.accepts
+#check NativeExit.delivered
+#print axioms NativeExit.recorded_cost
+#print axioms NativeExit.prefix_bytes
+#print axioms NativeExit.active
+#print axioms NativeExit.prepare
+#print axioms NativeExit.config
+#print axioms NativeExit.enter
+#print axioms NativeExit.dispatch
+#print axioms NativeExit.suffix
+#print axioms NativeExit.law
+#print axioms NativeExit.standalone
+#print axioms NativeExit.accepts
+#print axioms NativeExit.delivered
+
+
+#eval "Initial native digest, OOD and checked front continuation"
+#print NativeInitial.Segment
+#print NativeInitial.Live
+#print NativeInitial.Pending
+#print NativeInitial.Observed
+#print NativeInitial.remaining
+#check NativeInitial.Segment.follow
+#check NativeInitial.draws
+#check NativeInitial.values
+#check NativeInitial.rounds
+#check NativeInitial.body
+#check NativeInitial.Live.move
+#check NativeInitial.Pending.done
+#check NativeInitial.Pending.digest
+#check NativeInitial.Pending.value
+#check NativeInitial.Pending.sample
+#check NativeInitial.Pending.samples
+#check NativeInitial.Pending.scalars
+#check NativeInitial.Pending.drawn
+#check NativeInitial.Pending.values
+#check NativeInitial.start
+#check NativeInitial.segment
+#check NativeInitial.Observed.pending
+#check NativeInitial.read
+#check NativeInitial.draw_events
+#check NativeInitial.Observed.pull
+#check NativeInitial.Observed.reduce
+#check NativeInitial.Observed.finish
+#print axioms NativeInitial.Segment.follow
+#print axioms NativeInitial.draws
+#print axioms NativeInitial.values
+#print axioms NativeInitial.rounds
+#print axioms NativeInitial.body
+#print axioms NativeInitial.Live.move
+#print axioms NativeInitial.Pending.done
+#print axioms NativeInitial.Pending.digest
+#print axioms NativeInitial.Pending.value
+#print axioms NativeInitial.Pending.sample
+#print axioms NativeInitial.Pending.samples
+#print axioms NativeInitial.Pending.scalars
+#print axioms NativeInitial.Pending.drawn
+#print axioms NativeInitial.Pending.values
+#print axioms NativeInitial.start
+#print axioms NativeInitial.segment
+#print axioms NativeInitial.Observed.pending
+#print axioms NativeInitial.read
+#print axioms NativeInitial.draw_events
+#print axioms NativeInitial.Observed.pull
+#print axioms NativeInitial.Observed.reduce
+#print axioms NativeInitial.Observed.finish
+
+-- Checked domain helper from whir/checked_domain.rs and its reachable portable field routines.
+#check RustCheckedDomain.checked_domain.inverse
+#check RustCheckedDomain.checked_domain.normalizers
+#check RustCheckedDomain.checked_domain.induced_weight
+#check WhirDomain.spread_same
+#check WhirDomain.reduce_same
+#check WhirDomain.clmul_same
+#check WhirDomain.square_ok
+#check WhirDomain.e_mul_k
+#check WhirDomain.inverse
+#check WhirDomain.normalizers
+#check WhirDomain.column
+#check WhirDomain.induced
+#check WhirDomain.application
+#print WhirGlue.Claim.invoke
+#check WhirGlue.Claim.invoke_ok
+#check WhirGlue.lookup_ok

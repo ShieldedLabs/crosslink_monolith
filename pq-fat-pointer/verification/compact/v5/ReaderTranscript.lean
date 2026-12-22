@@ -29,7 +29,7 @@ theorem start (p : Slice U8) (iv seed : Root) (checked : Bool) :
     (TapeSponge.init_hash (rootBytes iv) (rootBytes seed) (by simp [rootBytes]) (by simp [rootBytes]))
   obtain ⟨b,buffer,rep⟩ := found (reset z.1)
   rw [chain] at rep
-  simp [transcript.Transcript.new,transcript.Sponge.new,proof_hash.Transcript.new,
+  simp [transcript.Transcript.new,transcript.Sponge.new,compact.verifier_tape_init,init_eq,proof_hash.Transcript.new,
     hashEq,buffer,transcript.Read.Insts.CoreDefaultDefault.default,
     RustNonce.alloc.vec.Vec.Insts.CoreDefaultDefault.default,spec_ok,Started,
     alloc.vec.Vec.new,rep]

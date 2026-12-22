@@ -1,0 +1,6 @@
+Stock Lean 4.35.0 rebuilt the extraction and replayed all declarations.
+Checked axiom dependencies of 46 declarations across 6 modules
+replaying Batch.Audit with --fresh
+A release build accepted all eight pinned flat packets under the 8 GiB cap.
+e21e9e21b59abc4738b73f04774fdad1730fa849af9eed29e6522a8537b760e3  stock3.log
+34e89fc57e3529cbfecf5f35a5f5910f043075f82b5470f1ef5c900458dec3a1  flat-fixtures.log

@@ -1,6 +1,7 @@
 """Compile unmodified extraction with one additional, kernel-checked csimp import."""
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,7 +23,22 @@ def check_c(stock, emitted):
     expected = add_once(stock, header, b" import LinearSlice")
     old = b"lp_aeneas_Aeneas_Std_core_slice_Slice_split__at___redArg"
     new = b"l_Compact_LinearSlice_splitAt___redArg"
-    require(stock.count(old) == 11 and stock.count(b"= " + old + b"(") == 10,
+    callers = (
+        b"admit___lam__1", b"admit___lam__4", b"payload___lam__1",
+        b"keyed__chunk___lam__5", b"subtree___redArg___lam__6",
+        b"subtree___redArg___lam__5", b"parent__payload___lam__1",
+        b"tape__front", b"tape__back___lam__1", b"tape__squeeze___redArg___lam__3",
+        b"verifier__get__word___lam__3", b"verifier__get__word___lam__4",
+    )
+    actual = []
+    caller = None
+    for line in stock.splitlines():
+        match = re.fullmatch(rb"LEAN_EXPORT lean_object\* lp_FatPointer_RustRoster_(\w+)\([^;]*\)\{", line)
+        if match:
+            caller = match[1]
+        if b"= " + old + b"(" in line:
+            actual.append(caller)
+    require(tuple(actual) == callers and stock.count(old) == len(callers) + 1,
             "review immutable split_at call sites after an extraction or compiler update")
     expected = expected.replace(old, new)
     for prefix in (b"runtime_", b""):
@@ -34,7 +50,7 @@ def check_c(stock, emitted):
         ):
             expected = add_once(expected, block, block.replace(b"aeneas_Aeneas", b"LinearSlice"))
     require(expected == emitted, "unexpected changes outside the split_at calls and new import")
-    print("Checked the proved replacement at all 10 immutable split_at calls.")
+    print(f"Checked the proved replacement at all {len(callers)} immutable split_at calls.")
     print("Stock C SHA-256", sha256(stock).hexdigest())
     print("Diagnostic C SHA-256", sha256(emitted).hexdigest())
 

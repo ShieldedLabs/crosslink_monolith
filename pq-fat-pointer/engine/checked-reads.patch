@@ -1,0 +1,154 @@
+diff --git a/crates/verifier/src/whir/checked_host.rs b/crates/verifier/src/whir/checked_host.rs
+--- a/crates/verifier/src/whir/checked_host.rs
++++ b/crates/verifier/src/whir/checked_host.rs
+@@ -1,6 +1,9 @@
+ //! The checked v5 standalone opening uses the same transcript, row access,
+ //! field operations and delayed weights as the shared merge verifier.
+-use super::{GluedClaim, checked::Reader, induced_weight, sample_queries};
++#[path = "checked_reads.rs"]
++mod checked_reads;
++
++use super::{GluedClaim, checked::Reader, induced_weight};
+ use crate::field::{E, K};
+ use crate::hash::Digest;
+ use crate::multilinear::eq_eval;
+@@ -38,7 +41,11 @@
+     type Rows = Vec<Vec<K>>;
+ 
+     fn sumcheck(&mut self, claim: E, count: usize, vars: usize) -> Result<(Vec<E>, E), VerifierError> {
+-        sumcheck(self.transcript, claim, count, &vec![None; vars])
++        if count == 3 {
++            checked_reads::quadratic(self.transcript, claim, vars)
++        } else {
++            sumcheck(self.transcript, claim, count, &vec![None; vars])
++        }
+     }
+     fn extend(&mut self, xs: &Vec<E>) -> usize {
+         self.folds.extend(xs);
+@@ -60,7 +67,7 @@
+         self.transcript.grind_check(bits)
+     }
+     fn sample_queries(&mut self, depth: usize, count: usize) -> Vec<u64> {
+-        sample_queries(self.transcript, depth, count)
++        checked_reads::queries(self.transcript, depth, count)
+     }
+     fn sample(&mut self) -> E {
+         self.transcript.sample()
+@@ -140,6 +147,47 @@
+     use super::super::checked_rows;
+     use super::*;
+     use crate::field::{powers, random_e};
++
++    #[test]
++    fn checked_positions_match_shared_verifier() {
++        for depth in 1..=63 {
++            let batch = 192 / depth;
++            for n in [0, 1, batch - 1, batch, batch + 1, 225, 226] {
++                for cached in [false, true] {
++                    let new = || {
++                        let data = if cached { &[0; 24][..] } else { &[] };
++                        let mut t = Transcript::new(data, Digest([7; 32]), Digest([13; 32]), !cached);
++                        if cached {
++                            t.grind_check(17).unwrap();
++                        }
++                        t
++                    };
++                    let (mut old, mut actual) = (new(), new());
++                    let expected = super::super::sample_queries(&mut old, depth, n);
++                    assert_eq!(checked_reads::queries(&mut actual, depth, n), expected);
++                    assert_eq!(old.sample(), actual.sample());
++                    assert_eq!(old.finish(), actual.finish());
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn checked_rounds_match_shared_verifier_including_truncations() {
++        let data: Vec<_> = (0..=48 * 6).map(|i| (37 * i + 29) as u8).collect();
++        let claim = E::new(75, 0x67ab, u64::MAX);
++        for n in 0..=6 {
++            for end in 0..=data.len() {
++                let new = || Transcript::new(&data[..end], Digest([7; 32]), Digest([13; 32]), true);
++                let (mut old, mut actual) = (new(), new());
++                let expected = sumcheck(&mut old, claim, 3, &vec![None; n]);
++                assert_eq!(checked_reads::quadratic(&mut actual, claim, n), expected);
++                assert_eq!(old.scalars_read(), actual.scalars_read());
++                assert_eq!(old.sample(), actual.sample());
++                assert_eq!(old.finish(), actual.finish());
++            }
++        }
++    }
+ 
+     #[test]
+     fn checked_batch_matches_iterator_order() {
+diff --git a/crates/verifier/src/whir/checked_reads.rs b/crates/verifier/src/whir/checked_reads.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/verifier/src/whir/checked_reads.rs
+@@ -0,0 +1,65 @@
++//! Translatable read operations for the checked standalone controller.
++//! The shared verifier retains the generic sumcheck for other message
++//! widths and the original position loop as independent test references.
++
++use crate::VerifierError;
++use crate::field::E;
++use crate::transcript::Transcript;
++
++/// Three coefficients, with no equality factors, in transcript order.
++/// Keep the separate singleton tail read and the reverse Horner order.
++pub(super) fn quadratic(t: &mut Transcript, mut claim: E, n: usize) -> Result<(Vec<E>, E), VerifierError> {
++    let mut point = Vec::with_capacity(n);
++    let mut i = 0;
++    while i < n {
++        let a = t.next_scalar()?;
++        let c = t.next_scalars(1)?[0];
++        let middle = claim + (E::ZERO + c);
++        let x = t.sample();
++        point.push(x);
++        let high = E::ZERO * x + c;
++        let low = high * x + middle;
++        claim = low * x + a;
++        i += 1;
++    }
++    Ok((point, claim))
++}
++
++/// A complete group fits in the low and high limbs. A u128 mask also
++/// keeps a width of 64 well-defined with checked shifts.
++#[inline]
++fn window(lo: u64, hi: u64, shift: usize, depth: usize) -> u64 {
++    let pair = (lo as u128) + ((hi as u128) << 64);
++    ((pair >> shift) & ((1u128 << depth) - 1)) as u64
++}
++
++#[inline]
++fn position(x: E, depth: usize, chunk: usize) -> u64 {
++    let start = chunk * depth;
++    if start < 64 {
++        window(x.c0, x.c1, start, depth)
++    } else if start < 128 {
++        window(x.c1, x.c2, start - 64, depth)
++    } else {
++        window(x.c2, 0, start - 128, depth)
++    }
++}
++
++/// The checked schedule fixes 1 <= depth <= 25. Every full or partial
++/// batch consumes exactly one challenge, including a cached challenge.
++pub(super) fn queries(t: &mut Transcript, depth: usize, count: usize) -> Vec<u64> {
++    assert!(depth != 0 && depth <= 64);
++    let batch = 192 / depth;
++    let mut out = Vec::with_capacity(count);
++    while out.len() < count {
++        let x = t.sample();
++        let left = count - out.len();
++        let size = if left < batch { left } else { batch };
++        let mut chunk = 0;
++        while chunk < size {
++            out.push(position(x, depth, chunk));
++            chunk += 1;
++        }
++    }
++    out
++}

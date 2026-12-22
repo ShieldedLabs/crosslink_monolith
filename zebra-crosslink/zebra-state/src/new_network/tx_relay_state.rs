@@ -127,10 +127,13 @@ impl Bucket {
         Self { milli: burst * 1000, at: now }
     }
     fn refill(&mut self, now: Instant, per_sec: u64, burst: u64) {
-        let ms = now.saturating_duration_since(self.at).as_millis() as u64;
+        let ms = u64::try_from(now.saturating_duration_since(self.at).as_millis())
+            .unwrap_or(u64::MAX);
         // per_sec tokens a second is per_sec thousandths a millisecond.
         self.milli = self.milli.saturating_add(ms.saturating_mul(per_sec)).min(burst * 1000);
-        self.at = now;
+        // Keep time below one millisecond for the next call. Moving straight
+        // to now could prevent refills when requests arrive more often than that.
+        self.at += Duration::from_millis(ms);
     }
     fn take(&mut self, cost: u64, now: Instant, per_sec: u64, burst: u64) -> bool {
         self.refill(now, per_sec, burst);
@@ -198,10 +201,17 @@ struct DeliveryFailures {
 
 impl DeliveryFailures {
     fn current(&mut self, now: Instant) -> u32 {
-        let halvings = now.saturating_duration_since(self.halved_at).as_secs() / DELIVERY_FAILURES_HALVE_EVERY.as_secs();
+        let elapsed = now.saturating_duration_since(self.halved_at).as_secs();
+        let interval = DELIVERY_FAILURES_HALVE_EVERY.as_secs();
+        let halvings = elapsed / interval;
         if halvings > 0 {
-            self.count >>= halvings.min(31);
-            self.halved_at = now;
+            self.count = if halvings >= u64::from(u32::BITS) {
+                0
+            } else {
+                self.count >> halvings
+            };
+            // Retain the incomplete interval so polling does not postpone decay.
+            self.halved_at += Duration::from_secs(elapsed - elapsed % interval);
         }
         self.count
     }
@@ -893,6 +903,52 @@ mod tests {
     use crate::new_network::tx_relay::read_tx_status;
     use crate::new_network::PACKET_TYPE_TX_STATUS;
     use zebra_chain::transaction::Hash;
+
+    #[test]
+    fn token_refill_preserves_partial_milliseconds() {
+        let now = Instant::now();
+        let mut frequent = Bucket { milli: 0, at: now };
+        let mut single = Bucket { milli: 0, at: now };
+        for step in 1..=10 {
+            frequent.refill(now + Duration::from_micros(100 * step), 1_000, 10);
+        }
+        single.refill(now + Duration::from_millis(1), 1_000, 10);
+        assert_eq!(single.tokens(), 1);
+        assert_eq!(frequent.tokens(), single.tokens());
+    }
+
+    #[test]
+    fn status_rate_limit_refills_during_frequent_requests() {
+        let now = Instant::now();
+        let mut relay = TxRelay::default();
+        for n in 0..STATUSES_IN_BURST {
+            assert!(!relay.on_status(peer(1), vec![(id(n as u32), 10)], now).is_empty());
+        }
+        let mut accepted = 0;
+        for step in 1..=10_000 {
+            let at = now + Duration::from_micros(100 * step);
+            if !relay.on_status(peer(1), vec![(id(100 + step as u32), 10)], at).is_empty() {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, STATUSES_IN_PER_SEC);
+    }
+
+    #[test]
+    fn failure_decay_preserves_partial_intervals() {
+        let now = Instant::now();
+        let mut failures = DeliveryFailures { count: 8, halved_at: now };
+        assert_eq!(failures.current(now + Duration::from_secs(599)), 4);
+        assert_eq!(failures.current(now + Duration::from_secs(600)), 2);
+        assert_eq!(failures.halved_at, now + Duration::from_secs(600));
+    }
+
+    #[test]
+    fn failure_decay_exhausts_all_counter_bits() {
+        let now = Instant::now();
+        let mut failures = DeliveryFailures { count: u32::MAX, halved_at: now };
+        assert_eq!(failures.current(now + 32 * DELIVERY_FAILURES_HALVE_EVERY), 0);
+    }
 
     fn peer(n: u16) -> ConnectionKey {
         ConnectionKey { ip: std::net::Ipv6Addr::LOCALHOST, port: n, key_15_bits: 0 }

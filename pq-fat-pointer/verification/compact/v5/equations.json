@@ -1,0 +1,105 @@
+{
+  "handwritten": {
+    "RustEquations/FunsExternal.lean": "84d830aa7004325e3c7b95c11af07b6f8ebb72b629c22a22eaa0d95aa2e65d17",
+    "RustEquations/TypesExternal.lean": "0768db7e4de0fd0a5699d43a4666bb8d4a00c39e3dd838550f8284e3f4a6e548"
+  },
+  "model": {
+    "RustEquations/Funs.lean": "31c59e25c4afacb9ccc11afeb743199eecb37378ce49efa61ed9b104b26d0b52",
+    "RustEquations/Types.lean": "20f68a85616fd64ad6589e81446e2ab26fa97cc458ae670564adc7956b2ccbee"
+  },
+  "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
+  "projector_sha256": "2794e96347be2a4246244178e395fd0a5970a8a9164681c8be402f6713b5d914",
+  "scope": "Pinned v5 two-pass equations callers with explicit imported methods",
+  "translation": {
+    "aeneas": [
+      "-backend",
+      "lean",
+      "-namespace",
+      "RustEquations",
+      "-loops-to-rec",
+      "-warnings-as-errors",
+      "-abort-on-error",
+      "-no-progress-bar",
+      "-split-files",
+      "-all-computable"
+    ],
+    "charon": [
+      "--sysroot",
+      "default",
+      "--preset=aeneas",
+      "--start-from",
+      "crate::v5",
+      "--opaque",
+      "crate::typed"
+    ],
+    "inputs": {
+      "lib.rs": {
+        "full": "cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578",
+        "path": "compact/src/lib.rs",
+        "projection": "5f1f7fa7bdba006fc881818b61b579d32e283c101463dd4653882a4c70e67716",
+        "retained": [
+          [
+            177,
+            182
+          ]
+        ]
+      },
+      "v5.rs": {
+        "full": "60fd3b1352356ad2b169c293a70e5034db857353c2957426f041845ed65fe7bf",
+        "path": "src/flat/v5.rs",
+        "projection": "42d546573dd895d58f85a30769f5d5438eda5435512aebcacc28145750684129",
+        "retained": [
+          [
+            5,
+            6
+          ],
+          [
+            8,
+            8
+          ],
+          [
+            10,
+            10
+          ],
+          [
+            205,
+            246
+          ]
+        ]
+      },
+      "v5/binding.rs": {
+        "full": "0c2d94b2dc29c2eba57e9377cc70c80db2606f9b67ee5159a9fcc67cee0a94c3",
+        "path": "src/flat/v5/binding.rs",
+        "projection": "0aa3cef8d07cfebdd68f526c21754770df20cf9882743930a0ac5301e6bee508",
+        "retained": [
+          [
+            5,
+            44
+          ]
+        ]
+      }
+    },
+    "llbc": "2730e413b573cbc275f34f587b4267eaeb7bc6f5052df67e3ec4376d6a477c0a",
+    "raw": {
+      "Funs.lean": "f8dd375021384b921c3d5f7f2df1ae95749dfc63d861826e9d90cebf8cfa7d62",
+      "FunsExternal_Template.lean": "6c8d997fcf92a4df65286baf82ff2f37ef3d052f440bf8405fe44366ec93056a",
+      "Types.lean": "20f68a85616fd64ad6589e81446e2ab26fa97cc458ae670564adc7956b2ccbee",
+      "TypesExternal_Template.lean": "cb2cae41bf509dfa78bd93e4e671fb8894fa3cec63dd2cb9058fccd453219431"
+    },
+    "rust": [
+      "--crate-type",
+      "lib",
+      "--crate-name",
+      "rust_equations",
+      "--edition",
+      "2024",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "overflow-checks=yes",
+      "lib.rs"
+    ]
+  }
+}

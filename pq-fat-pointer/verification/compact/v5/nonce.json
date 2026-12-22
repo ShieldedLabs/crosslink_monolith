@@ -1,14 +1,14 @@
 {
   "handwritten": {
-    "RustNonce/FunsExternal.lean": "d215d822426c33d44c05c6c3d1c9695b93a64e0f4f08cf5dffc4ba2d6c4b330d",
-    "RustNonce/TypesExternal.lean": "82fc3c957854456f2bf77b9336832da1c0fd725876cf66834e284c3b075b5951"
+    "RustNonce/FunsExternal.lean": "ad9de47dc415e221198ab7ff4aa0c937bc5f5bfa2703ae9842e651546bbf6421",
+    "RustNonce/TypesExternal.lean": "9e8e69e60e45795ca137bacbdbf8fc71a00303d06aca2b90a484dec530f37c1f"
   },
   "model": {
-    "RustNonce/Funs.lean": "92f9dd780f85a602fa7395fa3f0fd1a21eca638aacff1a62979aeb6f28fc85e5",
-    "RustNonce/Types.lean": "0747b90c9e3b4b1abaff5b639746d36c971d82059122441d07aec8c76e39570c"
+    "RustNonce/Funs.lean": "d4a5a7d6dc4beed620640ec96b4c101f201f7ca718457cc3b391254c276d97cf",
+    "RustNonce/Types.lean": "52ddb5346902d7d1e07007c848170f3b8b7fd5a40880d73ef5ee88abb4621f02"
   },
   "profile_sha256": "c526bcbbda3ed964cc41d615f8d19435f9adfe95bcc04dc5b897135eb7ed9bac",
-  "projector_sha256": "8811171f9087dcf45c16a446df4c23645cf4f718ff7bc380dcaf4c29e54b69c6",
+  "projector_sha256": "e905a016d6df9900990a2bcfcfe4c8e40e266cdd3e69dbfadac06f5e7405dde0",
   "scope": "Pinned verifier transcript items with explicit compact and proof_hash contracts",
   "translation": {
     "aeneas": [
@@ -29,6 +29,8 @@
       "--preset=aeneas",
       "--start-from",
       "crate::transcript",
+      "--start-from",
+      "crate::merkle::hash_leaf",
       "--opaque",
       "crate::proof_hash",
       "--opaque",
@@ -44,9 +46,9 @@
     ],
     "inputs": {
       "compact.rs": {
-        "full": "b86457f9d7bfd9be2839b83c90b6903233607c3d1ebc128cc4cf77a0d742517e",
+        "full": "cc3f3773ddf0b4f572c9a6a19d8348014558f4d3dc227690dff0fe3311a31578",
         "path": "compact/src/lib.rs",
-        "projection": "a3a94c11ae7f2805a574ec70d7b3e3ebf2f58aa2783e100bc8cf9997c49c563b",
+        "projection": "b53ed011dfe2ccd6404fa99e344660fd2c8e5b75f35cbff53cdb9d904dcb573e",
         "retained": [
           [
             8,
@@ -69,11 +71,11 @@
       "field.rs": {
         "full": "bb8c840cf2df91a749200678ebbcc495dc735fb4bac64be4176fd00cadb3cae6",
         "path": "upstream/crates/verifier/src/field.rs",
-        "projection": "132b18a0809aac4ead3a720eaaf5f1970e4dd4f27935e50bc534c447036e0a22",
+        "projection": "3409002ca58e8fb9fe13b2517117c8e58f811ffbf201d00b4c48fa447a2e1ea3",
         "retained": [
           [
             75,
-            80
+            87
           ],
           [
             112,
@@ -140,24 +142,24 @@
         ]
       },
       "merkle.rs": {
-        "full": "dbceaf976d885451ff1f3e05330c258249dcd972c47b6e3bc6365ea573f3a5d9",
+        "full": "1fa758beca5c421e249d81b6f8b9f53109cf2c5828cf7a3190ea6b97ebf96dc9",
         "path": "upstream/crates/verifier/src/merkle.rs",
-        "projection": "0a5e0a0e7daf6ea8137080b176c0caf60d43787316b77d5e97ed44d51ad42de9",
+        "projection": "62387119de132b45627f02766d7e153fd7c00059013e1b8f4b3ae427e80d7b92",
         "retained": [
           [
             3,
-            3
+            4
           ],
           [
-            20,
-            27
+            6,
+            48
           ]
         ]
       },
       "proof_hash.rs": {
         "full": "f45aa7b478af91fc4179589810b83743e976c47b4a7d2238776beedffe9495dc",
         "path": "proof-hash/src/lib.rs",
-        "projection": "beea16bed3734a8c004eb6e85fa050929da53a32c96e09bfa49718484413e19f",
+        "projection": "90153e078e4a237c981f0234e5101adfa2cf281f40a7051cf04fd5cf6e6492b6",
         "retained": [
           [
             9,
@@ -190,43 +192,47 @@
         ]
       },
       "transcript.rs": {
-        "full": "69b718e42c46f6a20ad373c4fb98cb081bff8c9b1a576d6c50ad2b1887ca001c",
+        "full": "21868fbef3e48ba2a8e8f742e4fe993b4088e4292dcb95facc91fca078ae4809",
         "path": "upstream/crates/verifier/src/transcript.rs",
-        "projection": "178b9d570ba91534ba7e46425d82522366f0e5110ebfa697d924660ff9c141bd",
+        "projection": "85d285e2efb7f355320f5e39106ad3bb6bb3b8660b5d5c302815cb87ce5cc78b",
         "retained": [
           [
             10,
-            11
+            12
           ],
           [
             14,
             17
           ],
           [
-            23,
-            55
+            22,
+            25
           ],
           [
-            64,
-            187
+            38,
+            69
           ],
           [
-            189,
-            213
+            78,
+            201
           ],
           [
-            285,
-            323
+            203,
+            247
+          ],
+          [
+            271,
+            451
           ]
         ]
       }
     },
-    "llbc": "207b805614abce73c23afedc1110ab4277f3a5ea029a14aee3e0ed2a8821ef89",
+    "llbc": "e7585344d4faad3257e410aaa1f0d87058769126a13680867251d56cef02ffe0",
     "raw": {
-      "Funs.lean": "2dccbbf0753ef1de0632849bef53f73d3c4d9158d257d626ba65d5d4f5ad9bf0",
-      "FunsExternal_Template.lean": "d4b726e8afc3faae932c4676f4d56eaa7157b5d31eace484343b62b2c0a31c8d",
-      "Types.lean": "74dee63922413c7db98df913af75900e9c937bfc8efa0454a1ec299627ce8342",
-      "TypesExternal_Template.lean": "87821f74ee4c0ce2a1a1b39406da4ccee439e732399907f557678bc34cd87985"
+      "Funs.lean": "d1ea708490d31bc3281f34308a0a5dc73034ae1382e42f722e22eb5297cdc03b",
+      "FunsExternal_Template.lean": "60aedf4338ff1fbf3a376e01fe1a495312b7b5cd3af8964d16dc6ebccf4dfedf",
+      "Types.lean": "e41297bedd8b77d2d049fed1e0e605df21ef05d8950fb376856f49529aeb752d",
+      "TypesExternal_Template.lean": "429cb076cbd59df40e7c962abfd47b9d0e1eedcbc1a8a805f2651afd5cad3c3e"
     },
     "rust": [
       "--crate-type",

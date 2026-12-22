@@ -1515,4 +1515,250 @@ def tape_absorb
        tape_push state1 slot
   else tape_push state slot
 
+/-- [rust_roster::keyed_small_xof]:
+    Source: 'src/lib.rs', lines 819:0-826:1
+    Visibility: public -/
+def keyed_small_xof
+  (label : Slice Std.U8) (bytes : Slice Std.U8) :
+  Result (Option ((Array Std.U8 32#usize) × (Array Std.U8 32#usize)))
+  := do
+  let i := Slice.len label
+  if i > 32#usize
+  then ok none
+  else
+    let i1 := Slice.len bytes
+    if i1 > 1024#usize
+    then ok none
+    else
+      let key ← domain_key label
+      let s ← lift (Array.to_slice (Std.Array.empty Std.U8))
+      let s1 ← lift (Array.to_slice (Std.Array.empty Std.U8))
+      let i2 := Slice.len bytes
+      let (low, high) ←
+        keyed_chunk key (bytes, s, s1) 0#usize i2 0#u32 24#u32
+      let a ← write low
+      let a1 ← write high
+      ok (some (a, a1))
+
+/-- [rust_roster::whir_parent]:
+    Source: 'src/lib.rs', lines 829:0-835:1
+    Visibility: public -/
+def whir_parent
+  (left : Array Std.U8 32#usize) (right : Array Std.U8 32#usize) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let bytes ← join left right
+  let s ←
+    lift (Array.to_slice
+      (Array.make 22#usize [
+        67#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        47#u8, 118#u8, 51#u8, 47#u8, 87#u8, 72#u8, 73#u8, 82#u8, 47#u8, 110#u8,
+        111#u8, 100#u8, 101#u8
+        ]))
+  let s1 ← lift (Array.to_slice bytes)
+  let o ← keyed_small_xof s s1
+  match o with
+  | none => fail panic
+  | some p => let (low, _) := p
+              ok low
+
+/-- [rust_roster::whir_leaf]:
+    Source: 'src/lib.rs', lines 838:0-843:1
+    Visibility: public -/
+def whir_leaf
+  (bytes : Slice Std.U8) : Result (Option (Array Std.U8 32#usize)) := do
+  let s ←
+    lift (Array.to_slice
+      (Array.make 22#usize [
+        67#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        47#u8, 118#u8, 51#u8, 47#u8, 87#u8, 72#u8, 73#u8, 82#u8, 47#u8, 108#u8,
+        101#u8, 97#u8, 102#u8
+        ]))
+  let o ← keyed_small_xof s bytes
+  match o with
+  | none => ok none
+  | some p => let (low, _) := p
+              ok (some low)
+
+/-- [rust_roster::verifier_transcript_init]:
+    Source: 'src/lib.rs', lines 846:0-852:1
+    Visibility: public -/
+def verifier_transcript_init
+  (iv : Array Std.U8 32#usize) (seed : Array Std.U8 32#usize) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let bytes ← join iv seed
+  let s ←
+    lift (Array.to_slice
+      (Array.make 20#usize [
+        67#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        47#u8, 118#u8, 51#u8, 47#u8, 70#u8, 83#u8, 47#u8, 105#u8, 110#u8,
+        105#u8, 116#u8
+        ]))
+  let s1 ← lift (Array.to_slice bytes)
+  let o ← keyed_small_xof s s1
+  match o with
+  | none => fail panic
+  | some p => let (low, _) := p
+              ok low
+
+/-- [rust_roster::verifier_transcript_step]:
+    Source: 'src/lib.rs', lines 854:0-856:1
+    Visibility: public -/
+def verifier_transcript_step
+  (bytes : Slice Std.U8) :
+  Result (Option ((Array Std.U8 32#usize) × (Array Std.U8 32#usize)))
+  := do
+  let s ←
+    lift (Array.to_slice
+      (Array.make 20#usize [
+        67#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        47#u8, 118#u8, 51#u8, 47#u8, 70#u8, 83#u8, 47#u8, 115#u8, 116#u8,
+        101#u8, 112#u8
+        ]))
+  keyed_small_xof s bytes
+
+/-- [rust_roster::VerifierStep]
+    Source: 'src/lib.rs', lines 858:0-858:20 -/
+@[reducible]
+def VerifierStep := Unit
+
+/-- [rust_roster::{impl rust_roster::TapeXof for rust_roster::VerifierStep}::output]:
+    Source: 'src/lib.rs', lines 860:4-865:5
+    Visibility: public -/
+def VerifierStep.Insts.Rust_rosterTapeXof.output
+  (frame : Slice Std.U8) :
+  Result ((Array Std.U8 32#usize) × (Array Std.U8 32#usize))
+  := do
+  let o ← verifier_transcript_step frame
+  match o with
+  | none => fail panic
+  | some pair => ok pair
+
+/-- Trait implementation: [rust_roster::{impl rust_roster::TapeXof for rust_roster::VerifierStep}]
+    Source: 'src/lib.rs', lines 859:0-866:1 -/
+@[reducible]
+def VerifierStep.Insts.Rust_rosterTapeXof : TapeXof VerifierStep := {
+  output := VerifierStep.Insts.Rust_rosterTapeXof.output
+}
+
+/-- [rust_roster::verifier_tape_init]:
+    Source: 'src/lib.rs', lines 868:0-870:1
+    Visibility: public -/
+def verifier_tape_init
+  (iv : Array Std.U8 32#usize) (seed : Array Std.U8 32#usize) :
+  Result TapeBuffer
+  := do
+  let a ← verifier_transcript_init iv seed
+  tape_buffer a
+
+/-- [rust_roster::verifier_tape_absorb]:
+    Source: 'src/lib.rs', lines 872:0-874:1
+    Visibility: public -/
+def verifier_tape_absorb
+  (state : TapeBuffer) (slot : Array Std.U8 32#usize) : Result TapeBuffer := do
+  tape_absorb VerifierStep.Insts.Rust_rosterTapeXof state slot
+
+/-- [rust_roster::verifier_tape_squeeze]:
+    Source: 'src/lib.rs', lines 876:0-878:1
+    Visibility: public -/
+def verifier_tape_squeeze
+  (state : TapeBuffer) : Result ((Array Std.U8 32#usize) × TapeBuffer) := do
+  tape_squeeze VerifierStep.Insts.Rust_rosterTapeXof state
+
+/-- [rust_roster::verifier_put_word]:
+    Source: 'src/lib.rs', lines 880:0-884:1 -/
+def verifier_put_word
+  (data : Array Std.U8 32#usize) (start : Std.Usize) (word : Std.U64) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut data)
+  let ((s1, tail), split_at_mut_back) ← core.slice.Slice.split_at_mut s start
+  let ((out, s2), split_at_mut_back1) ←
+    core.slice.Slice.split_at_mut tail 8#usize
+  let a ← lift (core.num.U64.to_le_bytes word)
+  let s3 ← lift (Array.to_slice a)
+  let out1 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 out s3
+  let tail1 := split_at_mut_back1 (out1, s2)
+  let s4 := split_at_mut_back (s1, tail1)
+  ok (to_slice_mut_back s4)
+
+/-- [rust_roster::verifier_slot]:
+    Source: 'src/lib.rs', lines 886:0-893:1
+    Visibility: public -/
+def verifier_slot
+  (a : Std.U64) (b : Std.U64) (c : Std.U64) (tag : Std.U64) :
+  Result (Array Std.U8 32#usize)
+  := do
+  let out := Array.repeat 32#usize 0#u8
+  let out1 ← verifier_put_word out 0#usize a
+  let out2 ← verifier_put_word out1 8#usize b
+  let out3 ← verifier_put_word out2 16#usize c
+  verifier_put_word out3 24#usize tag
+
+/-- [rust_roster::verifier_get_word]:
+    Source: 'src/lib.rs', lines 895:0-901:1 -/
+def verifier_get_word
+  (data : Array Std.U8 32#usize) (start : Std.Usize) : Result Std.U64 := do
+  let s ← lift (Array.to_slice data)
+  let (_, tail) ← core.slice.Slice.split_at s start
+  let (word, _) ← core.slice.Slice.split_at tail 8#usize
+  let out := Array.repeat 8#usize 0#u8
+  let (s1, to_slice_mut_back) ← lift (Array.to_slice_mut out)
+  let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s1 word
+  let out1 := to_slice_mut_back s2
+  ok (core.num.U64.from_le_bytes out1)
+
+/-- [rust_roster::verifier_words]:
+    Source: 'src/lib.rs', lines 903:0-906:1
+    Visibility: public -/
+def verifier_words
+  (bytes : Array Std.U8 32#usize) : Result (Array Std.U64 4#usize) := do
+  let i ← verifier_get_word bytes 0#usize
+  let i1 ← verifier_get_word bytes 8#usize
+  let i2 ← verifier_get_word bytes 16#usize
+  let i3 ← verifier_get_word bytes 24#usize
+  ok (Array.make 4#usize [ i, i1, i2, i3 ])
+
+/-- [rust_roster::V5_MARKER]
+    Source: 'src/lib.rs', lines 908:0-908:55
+    Visibility: public -/
+@[global_simps, irreducible]
+def V5_MARKER : Array Std.U8 8#usize :=
+  Array.make 8#usize [ 67#u8, 70#u8, 80#u8, 5#u8, 1#u8, 1#u8, 0#u8, 0#u8 ]
+
+/-- [rust_roster::v5_initial_domain]:
+    Source: 'src/lib.rs', lines 910:0-920:1
+    Visibility: public -/
+def v5_initial_domain : Result (Array Std.U8 32#usize) := do
+  let input := Array.repeat 34#usize 0#u8
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut input)
+  let ((head, tail), split_at_mut_back) ←
+    core.slice.Slice.split_at_mut s 26#usize
+  let s1 ←
+    lift (Array.to_slice
+      (Array.make 26#usize [
+        67#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        32#u8, 102#u8, 108#u8, 97#u8, 116#u8, 32#u8, 87#u8, 72#u8, 73#u8,
+        82#u8, 32#u8, 66#u8, 76#u8, 65#u8, 75#u8, 69#u8, 51#u8
+        ]))
+  let head1 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 head s1
+  let s2 ← lift (Array.to_slice V5_MARKER)
+  let tail1 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 tail s2
+  let s3 ←
+    lift (Array.to_slice
+      (Array.make 19#usize [
+        67#u8, 114#u8, 111#u8, 115#u8, 115#u8, 108#u8, 105#u8, 110#u8, 107#u8,
+        47#u8, 118#u8, 51#u8, 47#u8, 100#u8, 111#u8, 109#u8, 97#u8, 105#u8,
+        110#u8
+        ]))
+  let s4 := split_at_mut_back (head1, tail1)
+  let input1 := to_slice_mut_back s4
+  let s5 ← lift (Array.to_slice input1)
+  let o ← keyed_small_xof s3 s5
+  match o with
+  | none => fail panic
+  | some p => let (low, _) := p
+              ok low
+
 end RustRoster

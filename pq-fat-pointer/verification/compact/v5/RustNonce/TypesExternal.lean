@@ -9,4 +9,6 @@ abbrev proof_hash.Transcript := Compact.Portable.TapeBuffer.Buffer
 structure core.array.iter.IntoIter (α : Type) (_n : Aeneas.Std.Usize) where
   remaining : List α
 
+abbrev compact.TapeBuffer := RustRoster.TapeBuffer
+
 end RustNonce

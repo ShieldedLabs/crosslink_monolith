@@ -5,16 +5,28 @@ use super::super::gkr::{prove_layer, read_layer};
 use super::*;
 use native_blake3::engine::Triple;
 
+fn packed_coefficients(calls: &[F], words: &[F], groups: usize, high_log: usize) -> Vec<F> {
+    let len = 1 << high_log;
+    let populated = 3 * groups;
+    assert!(populated <= len);
+    let mut coeff = Vec::with_capacity(len);
+    while coeff.len() < populated {
+        let i = coeff.len();
+        coeff.push(calls[i % groups] * words[i / groups]);
+    }
+    while coeff.len() < len {
+        coeff.push(F::ZERO);
+    }
+    coeff
+}
+
 fn coefficients(ctx: &impl HashLayout, opening: &verifier::BlakeOpening) -> (Vec<F>, Vec<F>) {
     let point: Vec<F> = opening.point.iter().copied().map(from_scalar).collect();
     let mut low = point[..6].to_vec();
     low.extend(&point[8..8 + ctx.block_log()]);
     let words = eq_table_serial(&point[6..8]);
     let calls = eq_table_serial(&point[8 + ctx.block_log()..]);
-    let mut coeff = vec![F::ZERO; 1 << ctx.high_log()];
-    for i in 0..3 * ctx.groups() {
-        coeff[i] = calls[i % ctx.groups()] * words[i / ctx.groups()];
-    }
+    let coeff = packed_coefficients(&calls, &words, ctx.groups(), ctx.high_log());
     (low, coeff)
 }
 

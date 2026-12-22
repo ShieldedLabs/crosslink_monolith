@@ -38,6 +38,8 @@ Lean proof. The physical Mac results above predate this change. Rerun the
 hardware suite on the changed host before extending those claims. The
 size checks and device memory limits in items 5–6 remain separate.
 
+**Hardware rerun at `f4b2f0389`.** The fuzzer and 40 full-proof comparisons pass on the changed host, and 471 proofs with a Metal allocation, copy, registration or completion forced to fail on the device (321 at 256 signatures, 150 at 1,024) all came out byte for byte the CPU proof and verified. See [the recovered host](hardware/README.md#the-recovered-host-and-forced-failures). An injected completion failure is a report of failure for a command that completed, so wrong data left by a failing GPU is still untested on hardware.
+
 ## Host findings at e4003a047
 
 These were found by the simulation and by the proofs' hypotheses, confirmed by reading the source, and left as they are. None is a wrong accepted proof: `prove_with` verifies every flat proof before returning it, so corrupted GPU output gives a refused proof or a crash. That containment rests on the proof system's soundness, which nothing here establishes.
