@@ -1,5 +1,5 @@
 // Offline differential harness for the exact extracted library artifact.
-use rust_roster::{tape_back, tape_front, tape_scalar};
+use rust_roster::{tape_back, tape_front, tape_root, tape_scalar, tape_sibling};
 use std::io::{self, Write};
 
 type Reader = fn(&[u8], usize) -> Option<(&[u8], &[u8])>;
@@ -35,6 +35,33 @@ fn main() -> io::Result<()> {
             }
             out.write_all(&rest.len().to_le_bytes())?;
             out.write_all(rest)?;
+
+            out.write_all(&[3, mode])?;
+            out.write_all(&len.to_le_bytes())?;
+            if let Some((digest, (low, high), rest)) = tape_root(&data) {
+                out.write_all(&[1])?;
+                out.write_all(&digest)?;
+                for (a, b, c) in [low, high] {
+                    for word in [a, b, c] {
+                        out.write_all(&word.to_le_bytes())?;
+                    }
+                }
+                out.write_all(&rest.len().to_le_bytes())?;
+                out.write_all(rest)?;
+            } else {
+                out.write_all(&[0])?;
+            }
+
+            out.write_all(&[4, mode])?;
+            out.write_all(&len.to_le_bytes())?;
+            if let Some((digest, rest)) = tape_sibling(&data) {
+                out.write_all(&[1])?;
+                out.write_all(&digest)?;
+                out.write_all(&rest.len().to_le_bytes())?;
+                out.write_all(rest)?;
+            } else {
+                out.write_all(&[0])?;
+            }
         }
         for n in [0, 1, 8, 16, 24, 32, 384, 432, 512, len, len + 1, usize::MAX] {
             for (direction, f) in [(0u8, tape_front as Reader), (1, tape_back)] {

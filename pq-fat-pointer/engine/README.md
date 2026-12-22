@@ -68,8 +68,9 @@ hardware path to the verifier after the BLAKE3 changes. The
 [GPU Merkle patch](gpu-merkle.patch) keeps each codeword in a page-aligned
 buffer and hashes its leaves on the Apple GPU through the
 [metal crate](metal/src/lib.rs); see [GPU.md](GPU.md).
-The [transcript patch](tape-cursor.patch) uses the two [portable readers](compact/src/lib.rs)
-for front and back reads in both checked verification and replay.
+The [cursor](tape-cursor.patch), [scalar](tape-scalar.patch) and
+[digest](tape-digest.patch) patches route verification and replay through the
+[portable readers](compact/src/lib.rs).
 See [proof transport](../verification/compact/v5/FULL.md#proof-transport) for the exact scope.
 [SME.md](SME.md) describes the first sumcheck rounds on the Arm matrix unit, and its kernel's Z3 proof.
 `--low-memory 1` or `2` trades time for memory (4.4, 2.7 or 2.1 GiB for 1,024 signatures); ARM64.md has the tables.

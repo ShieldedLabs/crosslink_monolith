@@ -1307,4 +1307,63 @@ def tape_scalar
       | some p2 => let (c, rest2) := p2
                    ok (some (a, b, c), rest2)
 
+/-- [rust_roster::tape_digest]:
+    Source: 'src/lib.rs', lines 679:0-683:1 -/
+def tape_digest (bytes : Slice Std.U8) : Result (Array Std.U8 32#usize) := do
+  let digest := Array.repeat 32#usize 0#u8
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut digest)
+  let s1 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s bytes
+  ok (to_slice_mut_back s1)
+
+/-- [rust_roster::tape_root]:
+    Source: 'src/lib.rs', lines 690:0-707:1
+    Visibility: public -/
+def tape_root
+  (proof : Slice Std.U8) :
+  Result (Option ((Array Std.U8 32#usize) × ((Std.U64 × Std.U64 × Std.U64)
+    × (Std.U64 × Std.U64 × Std.U64)) × (Slice Std.U8)))
+  := do
+  let o ← tape_front proof 32#usize
+  match o with
+  | none => ok none
+  | some p =>
+    let (bytes, rest) := p
+    let o1 ← tape_word bytes
+    match o1 with
+    | none => ok none
+    | some p1 =>
+      let (a, tail) := p1
+      let o2 ← tape_word tail
+      match o2 with
+      | none => ok none
+      | some p2 =>
+        let (b, tail1) := p2
+        let o3 ← tape_word tail1
+        match o3 with
+        | none => ok none
+        | some p3 =>
+          let (c, tail2) := p3
+          let o4 ← tape_word tail2
+          match o4 with
+          | none => ok none
+          | some p4 =>
+            let (d, _) := p4
+            let a1 ← tape_digest bytes
+            ok (some (a1, ((a, b, 0#u64), (c, d, 0#u64)), rest))
+
+/-- [rust_roster::tape_sibling]:
+    Source: 'src/lib.rs', lines 711:0-716:1
+    Visibility: public -/
+def tape_sibling
+  (proof : Slice Std.U8) :
+  Result (Option ((Array Std.U8 32#usize) × (Slice Std.U8)))
+  := do
+  let o ← tape_back proof 32#usize
+  match o with
+  | none => ok none
+  | some p =>
+    let (bytes, rest) := p
+    let a ← tape_digest bytes
+    ok (some (a, rest))
+
 end RustRoster

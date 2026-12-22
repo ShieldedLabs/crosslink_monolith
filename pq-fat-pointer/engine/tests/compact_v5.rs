@@ -426,3 +426,76 @@ fn native_scalar_preserves_consumption_and_nonce_width() {
         assert_eq!(tape.finish().unwrap().scalars, vec![value]);
     }
 }
+
+#[test]
+fn native_digest_observes_ordered_halves_across_sponge_rollover() {
+    use verifier::{Digest, E, Transcript, VerifierError};
+
+    let iv = Digest([0x41; 32]);
+    let public = Digest([0x73; 32]);
+    let root = Digest(std::array::from_fn(|i| (i * 113 + 5) as u8));
+    let (low, high) = root.halves();
+    for checked in [true, false] {
+        for len in 0..32 {
+            let mut tape = Transcript::new(&root.0[..len], iv, public, checked);
+            assert_eq!(tape.next_digest(), Err(VerifierError::ProofExhausted));
+            assert_eq!(tape.scalars_read(), 0);
+            assert_eq!(tape.finish().is_ok(), len == 0);
+        }
+        for n in 0..=4 {
+            let mut encoded = E::new(1, 2, 3).to_bytes().repeat(n);
+            let mut expanded = encoded.clone();
+            encoded.extend_from_slice(&root.0);
+            expanded.extend_from_slice(&low.to_bytes());
+            expanded.extend_from_slice(&high.to_bytes());
+            let mut tape = Transcript::new(&encoded, iv, public, checked);
+            let mut reference = Transcript::new(&expanded, iv, public, checked);
+            assert_eq!(tape.next_scalars(n), reference.next_scalars(n));
+            assert_eq!(tape.next_digest(), Ok(root));
+            assert_eq!(reference.next_scalars(2), Ok(vec![low, high]));
+            assert_eq!(tape.sample(), reference.sample());
+            assert_eq!(tape.finish().unwrap(), reference.finish().unwrap());
+        }
+    }
+}
+
+#[test]
+fn native_sibling_is_atomic_and_preserves_orientation() {
+    use verifier::{Digest, Transcript, VerifierError};
+
+    let iv = Digest([0; 32]);
+    let row = 0x1234_5678_9abc_def0_u64.to_le_bytes();
+    let leaf = proof_hash::leaf(&row);
+    let sibling: [u8; 32] = std::array::from_fn(|i| (i * 71 + 19) as u8);
+    for checked in [true, false] {
+        for index in [0, 1] {
+            let root = Digest(if index == 0 {
+                proof_hash::hash_pair(&leaf, &sibling)
+            } else {
+                proof_hash::hash_pair(&sibling, &leaf)
+            });
+            for len in 0..=32 {
+                let wire = [&sibling[..len], &row].concat();
+                let mut tape = Transcript::new(&wire, iv, iv, checked);
+                let opened = tape.merkle(root, 1, &[index, index], 1, 1);
+                if len < 32 {
+                    assert_eq!(opened, Err(VerifierError::ProofExhausted));
+                    assert_eq!(tape.path_bytes(), 8);
+                    assert_eq!(tape.finish().is_ok(), len == 0);
+                } else {
+                    assert_eq!(opened.unwrap().len(), 2);
+                    assert_eq!(tape.path_bytes(), 40);
+                    let mut empty = Transcript::new(&[], iv, iv, checked);
+                    assert_eq!(tape.sample(), empty.sample());
+                    let read = tape.finish().unwrap();
+                    assert!(read.scalars.is_empty());
+                    assert_eq!(read.openings[0].len(), 2);
+                    for path in &read.openings[0] {
+                        assert_eq!(path.leaf_index, index);
+                        assert_eq!(path.siblings, vec![sibling]);
+                    }
+                }
+            }
+        }
+    }
+}

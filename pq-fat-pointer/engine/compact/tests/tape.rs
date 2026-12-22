@@ -1,4 +1,4 @@
-use rust_roster::{tape_back, tape_front, tape_scalar};
+use rust_roster::{tape_back, tape_front, tape_root, tape_scalar, tape_sibling};
 
 #[test]
 fn scalars_match_three_successive_little_endian_words() {
@@ -85,6 +85,25 @@ fn interleaving_matches_the_pre_split_reference() {
                     &wire[40..424]
                 ]
             );
+        }
+    }
+}
+
+#[test]
+fn digest_reads_match_both_ends_and_little_endian_halves() {
+    let data: Vec<u8> = (0..1032).map(|i| (i * 113 + 5) as u8).collect();
+    let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap());
+    for offset in 0..8 {
+        for len in 0..=1024 {
+            let p = &data[offset..offset + len];
+            let root = p.split_first_chunk::<32>().map(|(d, rest)| {
+                let a = (word(&d[..8]), word(&d[8..16]), 0);
+                let b = (word(&d[16..24]), word(&d[24..]), 0);
+                (*d, (a, b), rest)
+            });
+            let sibling = p.split_last_chunk::<32>().map(|(rest, d)| (*d, rest));
+            assert_eq!(tape_root(p), root);
+            assert_eq!(tape_sibling(p), sibling);
         }
     }
 }

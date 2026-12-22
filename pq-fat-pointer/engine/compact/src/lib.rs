@@ -673,3 +673,44 @@ pub fn tape_scalar(proof: &[u8]) -> (Option<(u64, u64, u64)>, &[u8]) {
     };
     (Some((a, b, c)), rest)
 }
+
+/// Called only after an exact 32-byte read.
+#[inline]
+fn tape_digest(bytes: &[u8]) -> [u8; 32] {
+    let mut digest = [0; 32];
+    digest.copy_from_slice(bytes);
+    digest
+}
+
+/// Root bytes, the two padded scalar observations in wire order, and the unread window.
+pub type TapeRoot<'a> = ([u8; 32], ((u64, u64, u64), (u64, u64, u64)), &'a [u8]);
+
+/// A root read is atomic. Unlike a truncated scalar, a short root consumes nothing.
+#[inline]
+pub fn tape_root(proof: &[u8]) -> Option<TapeRoot<'_>> {
+    let Some((bytes, rest)) = tape_front(proof, 32) else {
+        return None;
+    };
+    let Some((a, tail)) = tape_word(bytes) else {
+        return None;
+    };
+    let Some((b, tail)) = tape_word(tail) else {
+        return None;
+    };
+    let Some((c, tail)) = tape_word(tail) else {
+        return None;
+    };
+    let Some((d, _)) = tape_word(tail) else {
+        return None;
+    };
+    Some((tape_digest(bytes), ((a, b, 0), (c, d, 0)), rest))
+}
+
+/// A Merkle sibling is read from the back in its original byte order.
+#[inline]
+pub fn tape_sibling(proof: &[u8]) -> Option<([u8; 32], &[u8])> {
+    let Some((bytes, rest)) = tape_back(proof, 32) else {
+        return None;
+    };
+    Some((tape_digest(bytes), rest))
+}

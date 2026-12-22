@@ -1,5 +1,5 @@
 import CompactAgreement
-import TapeScalar
+import TapeDigest
 
 open Compact.Portable RustPilot FlatSpec
 open TapeCursor
@@ -18,7 +18,8 @@ def main (args : List String) : IO Unit := do
           if mode == 0 then b else if mode == 1 then 255 else
           if mode == 2 && i < 8 then b else 0
         if hd : data.length ≤ Aeneas.Std.Usize.max then
-          let action := RustRoster.tape_scalar (packedSlice data hd)
+          let slice := packedSlice data hd
+          let action := RustRoster.tape_scalar slice
           let .ok result := Aeneas.Std.Result.match action
             | throw (IO.userError "translated scalar failed or diverged")
           let got := TapeScalar.decode result
@@ -29,8 +30,27 @@ def main (args : List String) : IO Unit := do
             | some x => 1 :: littleEndian 24 (TapeScalar.pack x)
           output := output ++ (([2,UInt8.ofNat mode] : Bytes) ++ littleEndian 8 len ++
                               value ++ littleEndian 8 got.2.length ++ got.2).toArray
-          count := count + 1
-        else throw (IO.userError "unrepresentable scalar input")
+          let .ok root := Aeneas.Std.Result.match (RustRoster.tape_root slice)
+            | throw (IO.userError "translated root failed or diverged")
+          let decoded := root.map TapeDigest.rootBytes
+          unless decoded == TapeDigest.rootModel data do
+            throw (IO.userError s!"root mismatch {len} {mode}")
+          let rootBody : Bytes := match decoded with
+            | none => [0]
+            | some (d,(a,b),rest) =>
+              [1] ++ d ++ TapeDigest.slot a ++ TapeDigest.slot b ++ littleEndian 8 rest.length ++ rest
+          output := output ++ (([3,UInt8.ofNat mode] : Bytes) ++ littleEndian 8 len ++ rootBody).toArray
+          let .ok sibling := Aeneas.Std.Result.match (RustRoster.tape_sibling slice)
+            | throw (IO.userError "translated sibling failed or diverged")
+          let fromBack := sibling.map TapeDigest.siblingBytes
+          unless fromBack == cutBack data 32 do
+            throw (IO.userError s!"sibling mismatch {len} {mode}")
+          let backBody : Bytes := match fromBack with
+            | none => [0]
+            | some (d,rest) => [1] ++ d ++ littleEndian 8 rest.length ++ rest
+          output := output ++ (([4,UInt8.ofNat mode] : Bytes) ++ littleEndian 8 len ++ backBody).toArray
+          count := count + 3
+        else throw (IO.userError "unrepresentable input")
       for n in [0, 1, 8, 16, 24, 32, 384, 432, 512, len, len+1, Aeneas.Std.Usize.max] do
         if hn : n ≤ Aeneas.Std.Usize.max then
           let w := machine n hn

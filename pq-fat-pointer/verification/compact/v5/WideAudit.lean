@@ -188,3 +188,24 @@ open Compact Compact.Portable
 #print axioms TapeScalar.exact_read
 #print axioms TapeScalar.nonce_width
 #print axioms TapeScalar.read_scalar
+
+#eval "Native digest transport, observation order and Merkle siblings"
+#print TapeDigest.rootModel
+#print TapeDigest.rootBytes
+#print TapeDigest.siblingBytes
+#print TapeDigest.halves
+#print TapeDigest.slot
+#print TapeDigest.padded
+#check TapeDigest.copy_digest
+#check TapeDigest.root
+#check TapeDigest.sibling
+#check TapeDigest.short
+#check TapeDigest.ordered_slots
+#check TapeDigest.read_root
+#check TapeDigest.read_sibling
+#print axioms TapeDigest.root
+#print axioms TapeDigest.sibling
+#print axioms TapeDigest.short
+#print axioms TapeDigest.ordered_slots
+#print axioms TapeDigest.read_root
+#print axioms TapeDigest.read_sibling

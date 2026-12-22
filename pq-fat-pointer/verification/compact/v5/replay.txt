@@ -1,3 +1,40 @@
+Native digest reads · 22 December 2026 UTC
+Base 25b3f333fbbee288562d4574659ba1ec5c8389ce plus this checkpoint.
+The native commitment and path readers use the translated 32-byte
+digest helper. The model proves the exact root and sibling bytes, unread
+suffix, rejection of all lengths below 32, and the order and zero padding
+of the two little-endian root halves fed to the sponge. Authentication,
+the sponge, the caller schedule and the full decision remain separate
+correspondence obligations.
+
+The Leap development audit matched a new stock Lean 4.35.0 build after
+refreshing the development workspace's module list. Charon and Aeneas
+regenerated the Rust translation. The stock build used no Leap artifacts
+and checked 5,353 declarations in 80 local modules. The complete dependency
+closure passed leanchecker --fresh on WideAudit. The independent Lean
+reader, translated Rust and native Rust agreed on all 864 tape cases
+and on 42 compact decisions, including the accepted one-signer proof.
+
+Four tape tests, ten compact integration tests, 46 full-parent tests
+and 11 partial v3 comparisons passed. All three full parents reproduced
+the pinned bytes. Separate recipients accepted the ordered inputs and
+rejected reversals. These checks confer no human audit sign-off.
+
+SHA-256
+5e172d9a60a6f7f2906d7f0bdbd1f607426c769d04a8337c7cbaff00ffdf7203  engine/tape-digest.patch
+39f659b0edb1e12b9ef0a5b8924d28840f148c9c5940c4b21cbd4f0be3b779c8  engine/compact/src/lib.rs
+783d452e40b271993d5315fe3eca104dd8750b1aa69ab7c5059be3bbb0380cc3  verification/recursion/upstream-active.sha256
+b60f93a85c0dfb6c60a78c8f5e2f24c8498db80912dfdff7c7710f783b57fc52  verification/compact/v5/TapeDigest.lean
+72991484e2222d7711badba3231a0864765df130c4db27a2b283ff7ff66c38a4  verification/compact/v5/RustRoster.lean
+eaec6f28c63e541ef2d35828aee3c00dda58c85be09a0d5e92850c4a17700660  check/audit.log
+67c6548f2e9e352a54424abf98e1af44192c3d7e167998634ece2e0ab900d5dd  check/model.sha256
+edf907d533498808ba2b47037065d14079fff544c84ff78fa7400d792ce6db8f  check/replay.log
+83c2e5745438971399e3e8ead7c55205827af78c923526ab7bce8e974cd9d9d3  check/extraction/evidence.json
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/lean.bin
+30616daf73ab29416d4b39d8c4f7b233b0e2c32cb67f87bf84cb809321ae074b  tape/rust.bin
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  mixed.tsv
+093829291178acfc70126f586cb961691186adf29fa92388a690eed7c8102690  decisions.tsv
+
 Native scalar reads · 22 December 2026 UTC
 Base 56791262276a6190a3a2e10300f83707bb024de3 plus this checkpoint.
 The native reader now uses the extracted helper to read three

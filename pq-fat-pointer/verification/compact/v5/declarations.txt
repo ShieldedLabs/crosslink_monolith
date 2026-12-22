@@ -55,7 +55,7 @@ RosterEncoding checked 35 declarations
 RosterReference checked 26 declarations
 RosterSpec checked 23 declarations
 RosterTree checked 57 declarations
-RustRoster checked 297 declarations
+RustRoster checked 301 declarations
 SignatureChains checked 97 declarations
 SignatureCorrectness checked 20 declarations
 SignatureEncoding checked 73 declarations
@@ -72,6 +72,7 @@ StandardParts checked 65 declarations
 StandardRoster checked 47 declarations
 StandardTree checked 68 declarations
 TapeCursor checked 102 declarations
+TapeDigest checked 43 declarations
 TapeScalar checked 51 declarations
 Unrank checked 59 declarations
 WideChecks checked 11 declarations
@@ -621,3 +622,68 @@ Compact.Portable.TapeScalar.read_scalar (p : Aeneas.Std.Slice Aeneas.Std.U8) (c 
 'Compact.Portable.TapeScalar.exact_read' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeScalar.nonce_width' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Compact.Portable.TapeScalar.read_scalar' depends on axioms: [propext, Classical.choice, Quot.sound]
+"Native digest transport, observation order and Merkle siblings"
+def Compact.Portable.TapeDigest.rootModel : FlatSpec.Bytes →
+  Option (FlatSpec.Bytes × (TapeScalar.Limbs × TapeScalar.Limbs) × FlatSpec.Bytes) :=
+fun p =>
+  Option.map
+    (fun x =>
+      match x with
+      | (d, rest) => (d, TapeDigest.halves d, rest))
+    (TapeCursor.cutFront p 32)
+def Compact.Portable.TapeDigest.rootBytes : TapeDigest.Root →
+  FlatSpec.Bytes × (TapeScalar.Limbs × TapeScalar.Limbs) × FlatSpec.Bytes :=
+fun r =>
+  (RustPilot.bytes (Aeneas.Std.Array.to_slice r.1), (TapeDigest.triple r.2.1.1, TapeDigest.triple r.2.1.2),
+    RustPilot.bytes r.2.2)
+def Compact.Portable.TapeDigest.siblingBytes : TapeDigest.Digest × Aeneas.Std.Slice Aeneas.Std.U8 →
+  FlatSpec.Bytes × FlatSpec.Bytes :=
+fun r => (RustPilot.bytes (Aeneas.Std.Array.to_slice r.1), RustPilot.bytes r.2)
+def Compact.Portable.TapeDigest.halves : FlatSpec.Bytes → TapeScalar.Limbs × TapeScalar.Limbs :=
+fun d =>
+  ((FlatProtocol.low 8 d, FlatProtocol.low 8 (List.drop 8 d), 0), FlatProtocol.low 8 (List.drop 16 d),
+    FlatProtocol.low 8 (List.drop 24 d), 0)
+def Compact.Portable.TapeDigest.slot : TapeScalar.Limbs → FlatSpec.Bytes :=
+fun x => FlatSpec.littleEndian 8 x.1 ++ FlatSpec.littleEndian 8 x.2.1 ++ FlatSpec.littleEndian 8 x.2.2
+def Compact.Portable.TapeDigest.padded : FlatSpec.Bytes → FlatSpec.Bytes :=
+fun part => part ++ List.replicate 8 0
+Compact.Portable.TapeDigest.copy_digest (p : Aeneas.Std.Slice Aeneas.Std.U8) (size : (RustPilot.bytes p).length = 32) :
+  Aeneas.Std.WP.spec (RustRoster.tape_digest p) fun d => RustPilot.bytes d.to_slice = RustPilot.bytes p
+Compact.Portable.TapeDigest.root (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.tape_root p) fun out =>
+    Option.map TapeDigest.rootBytes out = TapeDigest.rootModel (RustPilot.bytes p)
+Compact.Portable.TapeDigest.sibling (p : Aeneas.Std.Slice Aeneas.Std.U8) :
+  Aeneas.Std.WP.spec (RustRoster.tape_sibling p) fun out =>
+    Option.map TapeDigest.siblingBytes out = TapeCursor.cutBack (RustPilot.bytes p) 32
+Compact.Portable.TapeDigest.short (p : Aeneas.Std.Slice Aeneas.Std.U8) (size : (RustPilot.bytes p).length < 32) :
+  (Aeneas.Std.WP.spec (RustRoster.tape_root p) fun out => out = none) ∧
+    Aeneas.Std.WP.spec (RustRoster.tape_sibling p) fun out => out = none
+Compact.Portable.TapeDigest.ordered_slots (d : FlatSpec.Bytes) (size : List.length d = 32) :
+  TapeDigest.slot (TapeDigest.halves d).1 = TapeDigest.padded (List.take 16 d) ∧
+    TapeDigest.slot (TapeDigest.halves d).2 = TapeDigest.padded (List.drop 16 d)
+Compact.Portable.TapeDigest.read_root (p : Aeneas.Std.Slice Aeneas.Std.U8) (c : FlatProtocol.Cursor)
+  (window : RustPilot.bytes p = c.front ++ List.reverse c.back) (budget : 32 ≤ List.length c.front) :
+  Aeneas.Std.WP.spec (RustRoster.tape_root p) fun out =>
+    ∃ d a b next,
+      Option.map TapeDigest.rootBytes out = some (d, (a, b), next.front ++ List.reverse next.back) ∧
+        List.length d = 32 ∧
+          StateT.run FlatProtocol.readRoot c = some (d, next) ∧
+            next.events = FlatProtocol.Event.digest d :: c.events ∧
+              next.sponge = FlatProtocol.absorb (FlatProtocol.absorb c.sponge (TapeDigest.slot a)) (TapeDigest.slot b) ∧
+                next.back = c.back ∧ next.ground = c.ground
+Compact.Portable.TapeDigest.read_sibling (p : Aeneas.Std.Slice Aeneas.Std.U8) (c : FlatProtocol.Cursor)
+  (window : RustPilot.bytes p = c.front ++ List.reverse c.back) (budget : 32 ≤ List.length c.back) :
+  Aeneas.Std.WP.spec (RustRoster.tape_sibling p) fun out =>
+    ∃ d next,
+      Option.map TapeDigest.siblingBytes out = some (d, next.front ++ List.reverse next.back) ∧
+        List.length d = 32 ∧
+          StateT.run (FlatProtocol.takeBack 32) c = some (d, next) ∧
+            next =
+              { front := c.front, back := List.drop 32 c.back, sponge := c.sponge, events := c.events,
+                ground := c.ground }
+'Compact.Portable.TapeDigest.root' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeDigest.sibling' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeDigest.short' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeDigest.ordered_slots' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeDigest.read_root' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Compact.Portable.TapeDigest.read_sibling' depends on axioms: [propext, Classical.choice, Quot.sound]
