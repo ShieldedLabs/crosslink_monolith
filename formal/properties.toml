@@ -4098,6 +4098,15 @@ and the required behavior on overflow for weights, counters, deadlines, lengths 
 offsets."""
 source = "tenderlink/formal/MACHINE_ARITHMETIC.md"
 review_with = ["P-069", "TL-V001", "TL-S005", "TL-S009", "TL-S010", "P-071", "P-076", "P-095", "P-098"]
+limitation = """
+Targeted Rust regressions check stale-tip height differences, excluded subtree index
+overflow, fractional token refills and failure-score decay boundaries. General arithmetic
+coverage and system reproduction of the constructed boundary schedules remain open."""
+
+[candidate.artifacts]
+"Peer arithmetic regressions" = "zebra-crosslink/zebra-state/src/new_network/tx_relay_state.rs"
+"Subtree range regression" = "zebra-crosslink/zebra-state/src/service/read/tests/vectors.rs"
+"Read snapshot regression" = "zebra-crosslink/zebra-state/src/service/finalized_state/zebra_db/block/tests.rs"
 
 [[candidate]]
 id = "P-076"

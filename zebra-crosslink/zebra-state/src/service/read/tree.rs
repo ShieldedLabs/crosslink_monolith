@@ -196,7 +196,10 @@ where
 
     let start_index = match range.start_bound().cloned() {
         Included(start_index) => start_index,
-        Excluded(start_index) => (start_index.0 + 1).into(),
+        Excluded(start_index) => match start_index.0.checked_add(1) {
+            Some(next) => next.into(),
+            None => return BTreeMap::new(),
+        },
         Unbounded => 0.into(),
     };
 
