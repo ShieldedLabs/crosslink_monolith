@@ -50,6 +50,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for item in ("candidate", "reference", "cases", "output"):
         parser.add_argument(item, type=Path)
+    parser.add_argument("--reference-first", action="store_true",
+                        help="replay the initial experiment with the reference reader first")
     parser.add_argument("--runs", type=int, default=16)
     parser.add_argument("--threads", type=int, default=12)
     args = parser.parse_args()
@@ -84,7 +86,8 @@ def main():
             bench.require(bench.digest(path / "proof.v5") == pins["h10.v5"], "Wrong proof")
             readers = [("verify", binary)]
             if binary != baseline:
-                readers.insert(0, ("reference_verify", baseline))
+                # Alternate which verifier reads the newly written file first.
+                readers.insert(0 if args.reference_first else i % 2, ("reference_verify", baseline))
             for key, reader in readers:
                 stats[key] = run(path, key, [reader, "verify", "st", "proof.v5"])
                 if i == 0:

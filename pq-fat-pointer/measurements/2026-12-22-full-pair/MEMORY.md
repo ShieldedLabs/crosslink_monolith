@@ -35,8 +35,10 @@ export _RJEM_MALLOC_CONF=retain:false,narenas:4
 python3 -B verification/recursion/full/bench.py "$candidate/full_pair" "$cases" "$out/pair" \
   --compare "$reference/full_pair" --threads 12 --tier 0 --runs 24
 python3 -B measurements/2026-12-22-full-pair/flat_memory.py "$candidate/compact_v5" \
-  "$fast_without_flat/compact_v5" "$cases" "$out/flat" --threads 12 --runs 32
+  "$fast_without_flat/compact_v5" "$cases" "$out/flat" --threads 12 --runs 32 --reference-first
 ```
+
+The original flat run always invoked the independent reference reader first. The `--reference-first` switch reproduces this. Omit the switch for new measurements to alternate which verifier runs first as well as which prover runs first.
 
 For the diagnostic builds, use a disposable copy of the prepared engine and its upstream directory. Place an empty `.scratch-profile` in that engine and run `python3 -B measurements/2026-12-22-full-pair/instrument.py "$scratch/engine"` once. Compile with `CARGO_PROFILE_RELEASE_LTO=false` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8`. Collect the `mem,` lines on stderr. Take the medians per phase and compare against [the allocation table](intel-lifetimes.csv).
 
@@ -62,6 +64,14 @@ The [allocation snapshots](intel-lifetimes.csv) came from separate instrumented 
 
 * The flat job formerly held both inputs of each of 10,752 carry gates. The new storage holds 11,904 transposed 64-bit words per 64 calls. The four early rounds use worker-local scratch. Later rounds recover both needed operands from XOR differences of the transposed words, with a zero suffix where a fold needs padding. At 8,976 groups this saves 657.42 MiB of backing storage. The allocation trace shows that reduction from workspace reservation through the hash stage. The process total also includes allocator and worker activity.
 * The flat dispatch requires x86-64 AVX2 and GFNI, the ordinary memory tier and exactly 574,464 active calls. Other shapes, other targets and reduced-memory modes use their existing paths. The two-children workload has only 30,194 active hash calls. The guard test and the direct dense transcript comparison run in [the full check](../../verification/recursion/full/check.sh).
+
+## Follow-up experiments
+
+The [summary](memory-next.csv), [192 individual observations](memory-next-runs.csv) and [executable and proof digests](memory-next-pins.csv) cover four experiments with 24 pairs each. For each comparison the first build alternated, and each candidate output passed an independent verifier.
+
+* The compiler profile trained on four other ordered pairs cut parent proving time by a median 2.61% per pair and verification by 35.97%. It reused the same statement pool, so the result measures a specific workload.
+* Separating 48 lanes from the last lane saved 110 MiB in median peak RSS. It increased median paired proving time by 0.46% and verification by 0.43%. This form stays experimental.
+* Using the private transcript buffer translated with Charon and Aeneas had negligible impact on peak memory. In the parent run the median paired changes were +0.88% in proving and +0.10% in verification. Median flat proving times were 1.609 s and 1.612 s. This work improves correspondence coverage. We claim no memory or speed benefit from it.
 
 ## Earlier screens from this investigation
 

@@ -72,5 +72,5 @@ def check(stem):
 
 
 if __name__ == "__main__":
-    for experiment in ["screen", "combinations", "ablation", "integration", "final"]:
+    for experiment in ["screen", "combinations", "ablation", "integration", "final", "next"]:
         check("memory-" + experiment)

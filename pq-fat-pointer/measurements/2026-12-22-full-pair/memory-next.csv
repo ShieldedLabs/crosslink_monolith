@@ -1,0 +1,25 @@
+change,pairs,process,metric,reference_median,candidate_median,median_paired_change_pct,pairs_lower,pairs_equal
+Intel profile build,24,prove,seconds,0.747315,0.727935,-2.6058,22,0
+Intel profile build,24,prove,wall_s,0.802745699,0.783753473,-2.3991,21,0
+Intel profile build,24,prove,peak_kib,2203200.0,2198790.0,-0.2976,17,0
+Intel profile build,24,verify,seconds,0.210706,0.135162,-35.9691,24,0
+Intel profile build,24,verify,wall_s,0.214756733,0.139941013,-35.2983,24,0
+Intel profile build,24,verify,peak_kib,163362.0,163012.0,-0.1721,13,0
+Split transform,24,prove,seconds,0.7568525,0.758025,0.4562,9,0
+Split transform,24,prove,wall_s,0.812355443,0.813973729,0.1679,10,0
+Split transform,24,prove,peak_kib,2197184.0,2084364.0,-5.1976,24,0
+Split transform,24,verify,seconds,0.21216,0.2124275,0.4338,10,0
+Split transform,24,verify,wall_s,0.217474853,0.218032753,0.4921,10,0
+Split transform,24,verify,peak_kib,163230.0,163248.0,-0.1675,14,0
+Extracted buffer,24,prove,seconds,0.7627165,0.7670195,0.8846,9,0
+Extracted buffer,24,prove,wall_s,0.82063309,0.824687675,0.6527,10,0
+Extracted buffer,24,prove,peak_kib,2198338.0,2197566.0,-0.2265,15,0
+Extracted buffer,24,verify,seconds,0.213536,0.21316,0.0986,11,0
+Extracted buffer,24,verify,wall_s,0.217769181,0.217701061,0.0274,11,0
+Extracted buffer,24,verify,peak_kib,162984.0,162834.0,0.0246,11,0
+Flat extracted buffer,24,prove,seconds,1.6085355,1.6114675,1.0011,10,0
+Flat extracted buffer,24,prove,wall_s,1.6918559,1.696404449,1.3014,10,0
+Flat extracted buffer,24,prove,peak_kib,3796574.0,3796224.0,-0.0017,14,0
+Flat extracted buffer,24,verify,seconds,0.008576,0.0086705,-4.2328,13,0
+Flat extracted buffer,24,verify,wall_s,0.010115326,0.010201231,-2.2718,14,0
+Flat extracted buffer,24,verify,peak_kib,28776.0,28776.0,0.0,0,24
