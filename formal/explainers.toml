@@ -505,7 +505,13 @@ Time arithmetic also needs to preserve remainders. Ten polls 100 microseconds
 apart must refill the same tokens as one poll after a millisecond. A failure
 score that halves every five minutes must halve at minute ten even if it was
 last read one second earlier. The targeted Rust tests cover these boundaries;
-their system-level impact under actual node scheduling remains to be established."""
+their system-level impact under actual node scheduling remains to be established.
+
+A requested maximum can exceed the number of entries that remain. Block-locator
+reads must clamp that limit to the sampled chain tip without wrapping the end
+height. The directed Rust test checks both hashes and headers, stop blocks and
+tip intersections. Current node callers use small fixed limits, so this is an
+API boundary regression rather than a demonstrated peer-triggered failure."""
 
 [P-076]
 next = "P-077"

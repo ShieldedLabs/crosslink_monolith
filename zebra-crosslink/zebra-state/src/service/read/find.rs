@@ -405,10 +405,13 @@ where
 
     // Now find the start and maximum heights
     let (start_height, max_height) = match intersection_height {
+        Some(intersection_height) if intersection_height >= chain_tip_height => return EMPTY_RANGE,
         // start after the intersection_height, and return max_len hashes or headers
+        // A large limit can exceed the remaining height space. The result is
+        // still bounded by the sampled chain tip below.
         Some(intersection_height) => (
             Height(intersection_height.0 + 1),
-            Height(intersection_height.0 + max_len),
+            Height(intersection_height.0.saturating_add(max_len)),
         ),
         // start at genesis, and return max_len hashes or headers
         None => (Height(0), Height(max_len - 1)),
