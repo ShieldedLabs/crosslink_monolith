@@ -499,7 +499,13 @@ explanation = """
 Check arithmetic where a result changes a decision. A wrapped voting sum can turn
 a minority into a quorum. A wrapped deadline can expire immediately. A wrapped
 offset can alias a different slot. For each case, compare Rust with mathematical
-integers and check the specified rejection or saturation behavior at the boundary."""
+integers and check the specified rejection or saturation behavior at the boundary.
+
+Time arithmetic also needs to preserve remainders. Ten polls 100 microseconds
+apart must refill the same tokens as one poll after a millisecond. A failure
+score that halves every five minutes must halve at minute ten even if it was
+last read one second earlier. The targeted Rust tests cover these boundaries;
+their system-level impact under actual node scheduling remains to be established."""
 
 [P-076]
 next = "P-077"

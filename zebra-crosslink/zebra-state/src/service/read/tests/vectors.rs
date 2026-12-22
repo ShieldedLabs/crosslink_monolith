@@ -433,6 +433,20 @@ fn new_ephemeral_db() -> ZebraDb {
     .expect("opening an ephemeral database should succeed")
 }
 
+/// An excluded uppermost index defines an empty range.
+#[test]
+fn subtree_reads_above_last_index_are_empty() {
+    use std::ops::Bound::{Excluded, Unbounded};
+    use crate::service::read::{ironwood_subtrees, orchard_subtrees, sapling_subtrees};
+
+    let _init_guard = zebra_test::init();
+    let db = new_ephemeral_db();
+    let range = (Excluded(NoteCommitmentSubtreeIndex(u16::MAX)), Unbounded);
+    assert!(sapling_subtrees(None::<Arc<Chain>>, &db, range).is_empty());
+    assert!(orchard_subtrees(None::<Arc<Chain>>, &db, range).is_empty());
+    assert!(ironwood_subtrees(None::<Arc<Chain>>, &db, range).is_empty());
+}
+
 /// Test that AnyChainBlock can find blocks by hash and height.
 #[tokio::test(flavor = "multi_thread")]
 async fn any_chain_block_test() -> Result<()> {
