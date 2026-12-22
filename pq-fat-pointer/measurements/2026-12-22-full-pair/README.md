@@ -68,3 +68,9 @@ python3 -B verification/recursion/full/bench.py /absolute/candidate/full_pair \
     /absolute/v5-fixtures /absolute/new-output --compare /absolute/reference/full_pair \
     --runs 6 --threads 6 --tier 0
 ```
+
+## Next Apple CPU experiments
+
+The [offline Apple comparison](apple-whole/README.md) prepares a compact 49-lane control and a split 48+1 candidate. A separate mode compares 128-row and 256-row tiles on the split path. Use the profile-guided mode to compare trained executables against each other. This package records actual dispatch, checks all ordered outputs and keeps instrumented binaries out of the timed runs.
+
+Neither change is enabled in the engine. The portable checks exercised both widths and retention modes on Linux. The driver and parser tests include synthetic records. No M4 measurement of these two changes is available yet. The [20-run confirmation](../2026-12-22-v5/README.md#apple) remains the measured result.

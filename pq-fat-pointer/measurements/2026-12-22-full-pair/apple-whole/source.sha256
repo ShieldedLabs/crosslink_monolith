@@ -1,0 +1,5 @@
+66db6ca810fe989f8745f824deac6ccd092f50540f71c0825545ba4bc2a70730  sme/src/lib.rs
+d5fa565e9f3501643e520bed0aabe21037e36bfe819378684e3c4250b0bd7f96  examples/full_pair.rs
+ca789b1047b76d5b959e1f95581c0aeaaf019a5755240b21e36cb3f15c6e26c1  upstream/crates/prover/pcs/src/whir.rs
+b5b655b4cd3d8afd6f44f54470d99c77b23f3f734f93c4dec86d75894d17131a  upstream/crates/prover/pcs/src/ntt/encode.rs
+58ac8035f8e9435188ce18448be70f5bbc0fda04d5ece71f84d7db8790752f7e  upstream/crates/prover/pcs/src/ntt/tests.rs
