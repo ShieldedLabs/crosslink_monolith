@@ -1,12 +1,7 @@
 //! Support for legacy transparent addresses and scripts.
 
 use core::fmt;
-use corez::io::{self, Read, Write};
 
-use zcash_address::{ToAddress, TryFromAddress, ZcashAddress};
-use zcash_protocol::consensus::NetworkType;
-
-use zcash_encoding::Vector;
 use zcash_script::{
     op,
     script::{self, Evaluable},
@@ -58,25 +53,6 @@ impl PartialEq for Script {
 }
 
 impl Eq for Script {}
-
-impl Script {
-    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let script = Vector::read(&mut reader, |r| {
-            let mut bytes = [0; 1];
-            r.read_exact(&mut bytes).map(|_| bytes[0])
-        })?;
-        Ok(Script(script::Code(script)))
-    }
-
-    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        Vector::write(&mut writer, &self.0.0, |w, e| w.write_all(&[*e]))
-    }
-
-    /// Returns the length of this script as encoded (including the initial CompactSize).
-    pub fn serialized_size(&self) -> usize {
-        Vector::serialized_size_of_u8_vec(&self.0.0)
-    }
-}
 
 impl From<script::FromChain> for Script {
     fn from(value: script::FromChain) -> Self {
@@ -197,34 +173,6 @@ impl TransparentAddress {
     #[cfg(feature = "transparent-inputs")]
     pub(crate) fn from_pubkey_bytes(pubkey: &[u8; 33]) -> Self {
         TransparentAddress::PublicKeyHash(hash160::hash(pubkey))
-    }
-
-    /// Encodes this transparent address for the given network type.
-    pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
-        match self {
-            TransparentAddress::PublicKeyHash(data) => {
-                ZcashAddress::from_transparent_p2pkh(net, *data)
-            }
-            TransparentAddress::ScriptHash(data) => ZcashAddress::from_transparent_p2sh(net, *data),
-        }
-    }
-}
-
-impl TryFromAddress for TransparentAddress {
-    type Error = ();
-
-    fn try_from_transparent_p2pkh(
-        _net: NetworkType,
-        data: [u8; 20],
-    ) -> Result<Self, zcash_address::ConversionError<Self::Error>> {
-        Ok(TransparentAddress::PublicKeyHash(data))
-    }
-
-    fn try_from_transparent_p2sh(
-        _net: NetworkType,
-        data: [u8; 20],
-    ) -> Result<Self, zcash_address::ConversionError<Self::Error>> {
-        Ok(TransparentAddress::ScriptHash(data))
     }
 }
 

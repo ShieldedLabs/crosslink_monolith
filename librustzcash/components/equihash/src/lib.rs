@@ -7,18 +7,31 @@
 //! verify solutions for any valid `(n, k)` parameters, as long as the row indices are no
 //! larger than 32 bits (that is, `ceiling(((n / (k + 1)) + 1) / 8) <= 4`).
 //!
+//! ## Scope
+//!
+//! This crate provides:
+//!
+//! - the verification of an Equihash solution for a given input and nonce
+//!   ([`is_valid_solution`]);
+//! - an Equihash solver, when the `solver` feature flag is enabled.
+//!
+//! This crate does not provide the block header type, or the encoding of a block header.
+//! The `zcash_primitives` crate provides both.
+//!
+//! This crate depends on no other crate in this workspace.
+//!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
 #![cfg_attr(feature = "std", doc = document_features::document_features!())]
 //!
 //! References
 //! ==========
-//! - [Section 7.6.1: Equihash.] Zcash Protocol Specification, version 2020.1.10 or later.
+//! - [Equihash.] Zcash Protocol Specification, version 2020.1.10 or later.
 //! - Alex Biryukov and Dmitry Khovratovich.
 //!   [*Equihash: Asymmetric Proof-of-Work Based on the Generalized Birthday Problem.*][BK16]
 //!   NDSS ’16.
 //!
-//! [Section 7.6.1: Equihash.]: https://zips.z.cash/protocol/protocol.pdf#equihash
-//! [BK16]: https://www.internetsociety.org/sites/default/files/blogs-media/equihash-asymmetric-proof-of-work-based-generalized-birthday-problem.pdf
+//! [Equihash.]: https://zips.z.cash/protocol/protocol.pdf#equihash
+//! [BK16]: https://www.ndss-symposium.org/wp-content/uploads/2017/09/equihash-asymmetric-proof-of-work-based-generalized-birthday-problem.pdf
 
 // Catch documentation errors caused by code changes.
 #![deny(rustdoc::broken_intra_doc_links)]
@@ -32,6 +45,7 @@ extern crate std;
 #[macro_use]
 extern crate alloc;
 
+mod leaf_hash;
 mod minimal;
 mod params;
 mod verify;

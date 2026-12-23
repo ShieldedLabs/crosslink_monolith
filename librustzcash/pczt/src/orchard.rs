@@ -16,21 +16,27 @@ use {
         Address, Note, ValuePool,
         bundle::BundleVersion,
         note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho},
-        note_encryption::{CompactAction, IronwoodDomain, OrchardDomain, OrchardNoteEncryption},
+        note_encryption::{
+            COMPACT_NOTE_SIZE, CompactAction, CompactNoteCiphertextBytes, IronwoodDomain,
+            NoteBytesData, NoteCiphertextBytes, OrchardDomain, OrchardNoteEncryption,
+        },
         value::{NoteValue, ValueCommitTrapdoor, ValueCommitment},
     },
     ff::PrimeField,
     zcash_note_encryption::{
-        COMPACT_NOTE_SIZE, Domain, ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes, ShieldedOutput,
+        Domain, EphemeralKeyBytes, ShieldedOutput, note_bytes::NoteBytes,
         try_output_recovery_with_pkd_esk,
     },
     zcash_protocol::consensus::{BranchId, OrchardProtocolRevision},
 };
 
 use crate::{
-    common::{Global, Zip32Derivation},
+    common::{Global, SecretKeyBytes, Zip32Derivation},
     roles::combiner::{merge_map, merge_optional},
 };
+
+#[cfg(feature = "unstable-pczt-v3")]
+pub(crate) mod v3;
 
 #[cfg(not(feature = "orchard"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +94,7 @@ pub struct Bundle {
     ///
     /// - This is `None` until it is set by the IO Finalizer.
     /// - The Transaction Extractor uses this to produce the binding signature.
-    pub(crate) bsk: Option<[u8; 32]>,
+    pub(crate) bsk: Option<SecretKeyBytes>,
 }
 
 /// The default Orchard bundle flags: both spends and outputs enabled (bits 0 and
@@ -105,6 +111,12 @@ pub(crate) const IRONWOOD_SPENDS_OUTPUTS_AND_CROSS_ADDRESS_ENABLED: u8 = 0b0000_
 pub(crate) const MEMO_SIZE: usize = 512;
 
 pub(crate) const DEFAULT_ANCHOR: [u8; 32] = [0; 32];
+
+/// Decodes a `(magnitude, is_negative)` value sum, reading a negative zero as zero
+/// as ZIP 374 requires of a decoder that accepts it.
+fn decode_value_sum((magnitude, is_negative): (u64, bool)) -> (u64, bool) {
+    (magnitude, is_negative && magnitude != 0)
+}
 
 /// The canonical empty Orchard-pool bundle: the form the Orchard slot of a PCZT takes
 /// when it carries no Orchard-protocol data. The Creator, the v1 decoder, and the v2
@@ -154,39 +166,20 @@ impl fmt::Display for MemoPlaintextError {
     }
 }
 
-/// The result of parsing a logical Orchard-protocol bundle (Orchard or Ironwood) via
-/// [`Bundle::into_parsed_with_version`] or one of its siblings.
-///
-/// Carries the bundle's original wire `anchor` alongside the parsed form, so that
-/// [`Parsed::reserialize`] can restore it after an operation that does not itself
-/// change the anchor, even though parsing may have substituted a placeholder for it
-/// (see [ZIP 374: Anchors and pre-authorization](https://zips.z.cash/zip-0374#anchors-and-pre-authorization)).
-#[cfg(feature = "orchard")]
-pub(crate) struct Parsed {
-    pub(crate) bundle: orchard::pczt::Bundle,
-    pub(crate) wire_anchor: Option<[u8; 32]>,
-}
-
-#[cfg(feature = "orchard")]
-impl Parsed {
-    /// Serializes the parsed bundle back into its wire representation, using
-    /// [`Self::wire_anchor`] as the result's `anchor` in place of any placeholder
-    /// substituted while parsing.
-    ///
-    /// Must not be used after an operation that legitimately changes the anchor;
-    /// such operations should set `wire_anchor` to the new value first.
-    pub(crate) fn reserialize(self) -> Bundle {
-        Bundle {
-            anchor: self.wire_anchor,
-            ..Bundle::serialize_from(self.bundle)
-        }
-    }
-}
-
-/// Shared fixtures for hand-crafting Orchard-protocol PCZT test data.
-#[cfg(all(test, feature = "orchard"))]
+/// Shared fixtures and proptest strategies for Orchard-protocol PCZT test data.
+#[cfg(test)]
 pub(crate) mod testing {
-    #[cfg(any(feature = "prover", all(feature = "signer", feature = "io-finalizer")))]
+    #[cfg(feature = "unstable-pczt-v3")]
+    use {
+        super::Bundle,
+        crate::common::{SecretKeyBytes, testing::arb_bytes},
+        proptest::{option, prelude::*},
+    };
+
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
     use {
         super::{Action, EncCiphertext, Output, Spend},
         alloc::collections::BTreeMap,
@@ -197,6 +190,7 @@ pub(crate) mod testing {
     /// Derives a valid Orchard value commitment encoding for the given value and
     /// trapdoor, so that hand-crafted `Action`s pass the structural validity check
     /// applied when parsing (regardless of anchor consistency, which is unrelated).
+    #[cfg(feature = "orchard")]
     pub(crate) fn value_commitment(value: u64, rcv: [u8; 32]) -> [u8; 32] {
         let rcv = orchard::value::ValueCommitTrapdoor::from_bytes(rcv)
             .into_option()
@@ -209,7 +203,10 @@ pub(crate) mod testing {
     /// Derives a valid, randomized `rk` encoding (a curve point, unlike an arbitrary
     /// byte string) so that hand-crafted `Spend`s pass the structural validity check
     /// applied when parsing.
-    #[cfg(any(feature = "prover", all(feature = "signer", feature = "io-finalizer")))]
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
     pub(crate) fn randomized_verification_key() -> [u8; 32] {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let ask = orchard::keys::SpendAuthorizingKey::from(&sk);
@@ -222,7 +219,10 @@ pub(crate) mod testing {
 
     /// A structurally valid dummy Orchard action with no witness (so it is exempt
     /// from anchor-consistency checks), for use as a base in hand-crafted test PCZTs.
-    #[cfg(any(feature = "prover", all(feature = "signer", feature = "io-finalizer")))]
+    #[cfg(all(
+        feature = "orchard",
+        any(feature = "io-finalizer", feature = "prover", feature = "signer")
+    ))]
     pub(crate) fn dummy_action() -> Action {
         Action {
             cv_net: Some(value_commitment(0, [3; 32])),
@@ -256,6 +256,27 @@ pub(crate) mod testing {
             },
             rcv: None,
         }
+    }
+
+    /// A bundle with no actions whose remaining fields vary around `empty`, the canonical
+    /// empty bundle for its slot. The flags keep only bits that `empty` sets.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub(crate) fn arb_actionless_bundle(empty: Bundle) -> impl Strategy<Value = Bundle> {
+        (
+            any::<u8>(),
+            any::<(u64, bool)>(),
+            option::of(prop::array::uniform(any::<u8>())),
+            option::of(arb_bytes()),
+            option::of(prop::array::uniform(any::<u8>()).prop_map(SecretKeyBytes::new)),
+        )
+            .prop_map(move |(flags, value_sum, anchor, zkproof, bsk)| Bundle {
+                flags: flags & empty.flags,
+                value_sum,
+                anchor,
+                zkproof,
+                bsk,
+                ..empty.clone()
+            })
     }
 }
 
@@ -352,25 +373,37 @@ fn recover_memo_plaintext_from_ciphertext_and_action(
     note_version: NoteVersion,
 ) -> Option<MemoPlaintext> {
     struct OutputRecoveryData {
-        cmx: [u8; 32],
+        cmx: ExtractedNoteCommitment,
         ephemeral_key: [u8; 32],
-        enc_ciphertext: [u8; ENC_CIPHERTEXT_SIZE],
+        enc_ciphertext: NoteCiphertextBytes,
     }
 
-    impl<D> ShieldedOutput<D, ENC_CIPHERTEXT_SIZE> for OutputRecoveryData
+    impl<D> ShieldedOutput<D> for OutputRecoveryData
     where
-        D: Domain<ExtractedCommitmentBytes = [u8; 32]>,
+        D: Domain<
+                ExtractedCommitment = ExtractedNoteCommitment,
+                NoteCiphertextBytes = NoteCiphertextBytes,
+                CompactNoteCiphertextBytes = CompactNoteCiphertextBytes,
+            >,
     {
         fn ephemeral_key(&self) -> EphemeralKeyBytes {
             EphemeralKeyBytes(self.ephemeral_key)
         }
 
-        fn cmstar_bytes(&self) -> [u8; 32] {
-            self.cmx
+        fn cmstar(&self) -> &ExtractedNoteCommitment {
+            &self.cmx
         }
 
-        fn enc_ciphertext(&self) -> &[u8; ENC_CIPHERTEXT_SIZE] {
-            &self.enc_ciphertext
+        fn enc_ciphertext(&self) -> Option<&NoteCiphertextBytes> {
+            Some(&self.enc_ciphertext)
+        }
+
+        fn enc_ciphertext_compact(&self) -> CompactNoteCiphertextBytes {
+            NoteBytesData(
+                self.enc_ciphertext.0[..COMPACT_NOTE_SIZE]
+                    .try_into()
+                    .expect("COMPACT_NOTE_SIZE <= ENC_CIPHERTEXT_SIZE"),
+            )
         }
     }
 
@@ -380,7 +413,13 @@ fn recover_memo_plaintext_from_ciphertext_and_action(
         output: &OutputRecoveryData,
     ) -> Option<MemoPlaintext>
     where
-        D: Domain<Note = Note, Memo = [u8; MEMO_SIZE], ExtractedCommitmentBytes = [u8; 32]>,
+        D: Domain<
+                Note = Note,
+                Memo = [u8; MEMO_SIZE],
+                ExtractedCommitment = ExtractedNoteCommitment,
+                NoteCiphertextBytes = NoteCiphertextBytes,
+                CompactNoteCiphertextBytes = CompactNoteCiphertextBytes,
+            >,
     {
         let pk_d = D::get_pk_d(note);
         let esk = D::derive_esk(note)?;
@@ -390,7 +429,7 @@ fn recover_memo_plaintext_from_ciphertext_and_action(
     }
 
     let enc_ciphertext = match &action.output.enc_ciphertext {
-        EncCiphertext::Encrypted(ciphertext) => ciphertext.as_slice().try_into().ok()?,
+        EncCiphertext::Encrypted(ciphertext) => NoteCiphertextBytes::from_slice(ciphertext)?,
         // we return None here to avoid excess sets or clone operations, as the caller need not do anything in this case.
         EncCiphertext::MemoPlaintext(_) => return None,
     };
@@ -410,10 +449,9 @@ fn recover_memo_plaintext_from_ciphertext_and_action(
     let nullifier = Option::from(Nullifier::from_bytes(&action.spend.nullifier))?;
     // Memo recovery is best-effort and should not resolve redacted fields.
     // Callers that want redacted `cmx` restored should use `resolve_fields`.
-    let cmx_bytes = action.output.cmx?;
-    let cmx = Option::from(ExtractedNoteCommitment::from_bytes(&cmx_bytes))?;
+    let cmx = Option::from(ExtractedNoteCommitment::from_bytes(&action.output.cmx?))?;
     let output = OutputRecoveryData {
-        cmx: cmx_bytes,
+        cmx,
         ephemeral_key: action.output.ephemeral_key,
         enc_ciphertext,
     };
@@ -421,7 +459,9 @@ fn recover_memo_plaintext_from_ciphertext_and_action(
         nullifier,
         cmx,
         EphemeralKeyBytes(action.output.ephemeral_key),
-        output.enc_ciphertext[..COMPACT_NOTE_SIZE].try_into().ok()?,
+        output.enc_ciphertext.0[..COMPACT_NOTE_SIZE]
+            .try_into()
+            .ok()?,
     );
 
     match note_version {
@@ -595,7 +635,7 @@ pub struct Spend {
     /// - This is required by the IO Finalizer, and is cleared by it once used.
     /// - Signers MUST reject PCZTs that contain `dummy_sk` values.
     #[getset(get = "pub")]
-    pub(crate) dummy_sk: Option<[u8; 32]>,
+    pub(crate) dummy_sk: Option<SecretKeyBytes>,
 
     /// Proprietary fields related to the note being spent.
     #[getset(get = "pub")]
@@ -694,7 +734,7 @@ pub mod v1 {
         value_sum: (u64, bool),
         anchor: [u8; 32],
         zkproof: Option<Vec<u8>>,
-        bsk: Option<[u8; 32]>,
+        bsk: Option<crate::common::SecretKeyBytes>,
     }
 
     /// Information about an Orchard action within a transaction.
@@ -724,7 +764,7 @@ pub mod v1 {
         witness: Option<(u32, [[u8; 32]; 32])>,
         alpha: Option<[u8; 32]>,
         zip32_derivation: Option<Zip32Derivation>,
-        dummy_sk: Option<[u8; 32]>,
+        dummy_sk: Option<crate::common::SecretKeyBytes>,
         proprietary: BTreeMap<String, Vec<u8>>,
     }
 
@@ -796,7 +836,7 @@ pub mod v1 {
                     .map(super::Action::from)
                     .collect(),
                 flags: bundle.flags,
-                value_sum: bundle.value_sum,
+                value_sum: super::decode_value_sum(bundle.value_sum),
                 anchor,
                 note_version: NoteVersion::V2,
                 zkproof: bundle.zkproof,
@@ -925,7 +965,7 @@ pub(crate) mod v2 {
 
     /// A serializable representation of Orchard note plaintext versions.
     #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-    enum SerializedNoteVersion {
+    pub(super) enum SerializedNoteVersion {
         V2,
         V3,
     }
@@ -957,7 +997,7 @@ pub(crate) mod v2 {
         anchor: Option<[u8; 32]>,
         note_version: SerializedNoteVersion,
         zkproof: Option<Vec<u8>>,
-        bsk: Option<[u8; 32]>,
+        bsk: Option<crate::common::SecretKeyBytes>,
     }
 
     /// Information about an Orchard action within a transaction.
@@ -989,7 +1029,7 @@ pub(crate) mod v2 {
         witness: Option<(u32, [[u8; 32]; 32])>,
         alpha: Option<[u8; 32]>,
         zip32_derivation: Option<crate::common::Zip32Derivation>,
-        dummy_sk: Option<[u8; 32]>,
+        dummy_sk: Option<crate::common::SecretKeyBytes>,
         proprietary: BTreeMap<String, Vec<u8>>,
     }
 
@@ -1040,7 +1080,7 @@ pub(crate) mod v2 {
                     .map(Action::into_logical)
                     .collect::<Result<Vec<_>, _>>()?,
                 flags: self.flags,
-                value_sum: self.value_sum,
+                value_sum: super::decode_value_sum(self.value_sum),
                 anchor: self.anchor,
                 note_version: self.note_version.into(),
                 zkproof: self.zkproof,
@@ -1361,7 +1401,7 @@ pub(crate) mod v2 {
                     cmx: Some(ExtractedNoteCommitment::from(note.commitment()).to_bytes()),
                     ephemeral_key: OrchardDomain::epk_bytes(encryptor.epk()).0,
                     enc_ciphertext: EncCiphertext::Encrypted(
-                        encryptor.encrypt_note_plaintext().to_vec(),
+                        encryptor.encrypt_note_plaintext().0.to_vec(),
                     ),
                     out_ciphertext: Vec::new(),
                     recipient: Some(recipient.to_raw_address_bytes()),
@@ -1374,6 +1414,121 @@ pub(crate) mod v2 {
                 },
                 rcv: None,
             }
+        }
+
+        /// A fabricated same-address output, of the shape [ZIP 326] requires: a
+        /// zero-valued note addressed to the spent note's own receiver, whose
+        /// `enc_ciphertext` is bytes that do not decrypt to it rather than an
+        /// encryption of the note plaintext. `recipient`, `value`, and `rseed` stay
+        /// explicit, `user_address` is absent, and the note commitment is unchanged.
+        ///
+        /// [ZIP 326]: https://zips.z.cash/zip-0326#fabricatedsame-addressoutputsandrandomizednoteciphertexts
+        #[cfg(feature = "orchard")]
+        fn fabricated_same_address_action() -> LogicalAction {
+            let mut nullifier = [0; 32];
+            nullifier[0] = 1;
+            let rho = Option::from(Rho::from_bytes(&nullifier)).unwrap();
+            let (_, rseed) = (0u8..)
+                .find_map(|i| {
+                    let mut rseed = [0; 32];
+                    rseed[0] = i;
+                    Option::from(RandomSeed::from_bytes(rseed, &rho)).map(|parsed| (rseed, parsed))
+                })
+                .unwrap();
+            let recipient = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap())
+                .address_at(0u32, Scope::External);
+            let value = NoteValue::from_raw(0);
+            let note = Option::from(Note::from_parts(
+                recipient,
+                value,
+                rho,
+                rseed,
+                NoteVersion::V2,
+            ))
+            .unwrap();
+
+            // Only the ephemeral key is taken from the encryptor; the ciphertext itself
+            // is replaced with bytes that trial-decryption cannot recover a note from.
+            let encryptor = OrchardNoteEncryption::new(None, note, [0; MEMO_SIZE]);
+            let mut enc_ciphertext = encryptor.encrypt_note_plaintext().0.to_vec();
+            enc_ciphertext.fill(0xab);
+
+            LogicalAction {
+                cv_net: Some([0; 32]),
+                spend: Spend {
+                    nullifier,
+                    rk: [2; 32],
+                    spend_auth_sig: None,
+                    recipient: None,
+                    value: None,
+                    rho: None,
+                    rseed: None,
+                    fvk: None,
+                    witness: None,
+                    alpha: None,
+                    zip32_derivation: None,
+                    dummy_sk: None,
+                    proprietary: BTreeMap::new(),
+                },
+                output: Output {
+                    cmx: Some(ExtractedNoteCommitment::from(note.commitment()).to_bytes()),
+                    ephemeral_key: OrchardDomain::epk_bytes(encryptor.epk()).0,
+                    enc_ciphertext: EncCiphertext::Encrypted(enc_ciphertext),
+                    out_ciphertext: Vec::new(),
+                    recipient: Some(recipient.to_raw_address_bytes()),
+                    value: Some(value.inner()),
+                    rseed: Some(*note.rseed().as_bytes()),
+                    ock: None,
+                    zip32_derivation: None,
+                    user_address: None,
+                    proprietary: BTreeMap::new(),
+                },
+                rcv: None,
+            }
+        }
+
+        /// Compaction leaves a fabricated same-address output's randomized ciphertext
+        /// byte-identical: it cannot be decrypted, so there is no memo plaintext to
+        /// stand in for it, and re-encrypting the note would not reproduce it. The
+        /// derivable `cmx` is still compacted, since the note itself is ordinary.
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn resolvable_field_compaction_retains_randomized_ciphertext() {
+            let mut action = fabricated_same_address_action();
+            let original_enc_ciphertext = action.output.enc_ciphertext.clone();
+
+            action.compact_resolvable_fields(NoteVersion::V2);
+
+            assert_eq!(action.output.enc_ciphertext, original_enc_ciphertext);
+            assert_eq!(action.output.cmx, None);
+        }
+
+        /// Resolving a bundle carrying a fabricated same-address output succeeds and
+        /// leaves the randomized ciphertext untouched, so a round trip through the
+        /// compact signer view does not corrupt it.
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn resolve_fields_preserves_randomized_ciphertext() {
+            let action = fabricated_same_address_action();
+            let original_enc_ciphertext = action.output.enc_ciphertext.clone();
+            let mut bundle = LogicalBundle {
+                actions: vec![action],
+                flags: ORCHARD_SPENDS_AND_OUTPUTS_ENABLED,
+                value_sum: (0, false),
+                anchor: None,
+                note_version: NoteVersion::V2,
+                zkproof: None,
+                bsk: None,
+            };
+            bundle.actions[0].output.cmx = None;
+
+            bundle.resolve_fields().unwrap();
+
+            assert_eq!(
+                bundle.actions[0].output.enc_ciphertext,
+                original_enc_ciphertext
+            );
+            assert!(bundle.actions[0].output.cmx.is_some());
         }
 
         #[cfg(feature = "orchard")]
@@ -1411,6 +1566,7 @@ pub(crate) mod v2 {
                 .serialize()
                 .len();
             let redacted = Redactor::new(pczt)
+                .expect("valid PCZT")
                 .redact_orchard_with(|mut orchard| {
                     orchard.redact_actions(|mut action| {
                         action
@@ -1552,6 +1708,54 @@ pub(crate) mod v2 {
                 crate::orchard::v1::Bundle::try_from(bundle),
                 Err(crate::EncodingError::RequiresV2)
             ));
+        }
+
+        #[cfg(feature = "unstable-pczt-v3")]
+        #[test]
+        fn v3_rejects_unresolved_action_fields() {
+            let complete = logical_bundle(Some([5; 32]), Some([6; 32]));
+            let mut missing_cv = complete.clone();
+            missing_cv.actions[0].cv_net = None;
+            let mut missing_cmx = complete.clone();
+            missing_cmx.actions[0].output.cmx = None;
+            let mut missing_ciphertext = complete;
+            missing_ciphertext.actions[0].output.enc_ciphertext =
+                EncCiphertext::MemoPlaintext(MemoPlaintext::from_memo([0; MEMO_SIZE]));
+            for bundle in [missing_cv, missing_cmx, missing_ciphertext] {
+                assert!(matches!(
+                    crate::orchard::v3::Bundle::try_from(bundle),
+                    Err(crate::EncodingError::UnresolvedOrchardFields)
+                ));
+            }
+        }
+
+        #[cfg(all(feature = "unstable-pczt-v3", feature = "orchard"))]
+        #[test]
+        fn v3_expands_compact_action_fields_without_changing_the_encoding() {
+            let mut action = decryptable_action_with_memo([0; MEMO_SIZE]);
+            action.spend.value = Some(200_000);
+            action.rcv = Some([3; 32]);
+            action.cv_net = Some(super::super::testing::value_commitment(100_000, [3; 32]));
+            let complete = LogicalBundle {
+                actions: vec![action],
+                ..EMPTY_ORCHARD
+            };
+            let mut compact = complete.clone();
+            compact.actions[0].compact_resolvable_fields(NoteVersion::V2);
+            assert!(compact.actions[0].cv_net.is_none());
+            assert!(compact.actions[0].output.cmx.is_none());
+            assert!(matches!(
+                compact.actions[0].output.enc_ciphertext,
+                EncCiphertext::MemoPlaintext(_)
+            ));
+
+            let expanded = crate::orchard::v3::Bundle::try_from(compact).unwrap();
+            let expected = crate::orchard::v3::Bundle::try_from(complete.clone()).unwrap();
+            assert_eq!(
+                postcard::to_allocvec(&expanded).unwrap(),
+                postcard::to_allocvec(&expected).unwrap()
+            );
+            assert_eq!(LogicalBundle::from(expanded), complete);
         }
 
         #[test]
@@ -1817,11 +2021,24 @@ pub enum ParseError {
     /// The operation requires the bundle's `anchor` to be set, but it was absent.
     ///
     /// For a v6 transaction, an Updater can resolve this by setting the anchor; see
-    /// [ZIP 374: Anchors and pre-authorization](https://zips.z.cash/zip-0374#anchors-and-pre-authorization).
+    /// [ZIP 374: Anchors and pre-authorization](https://zips.z.cash/zip-0374#anchorsandpre-authorization).
     MissingAnchor,
     /// The bundle's remaining fields were structurally invalid.
     Bundle(orchard::pczt::ParseError),
 }
+
+#[cfg(feature = "orchard")]
+impl core::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingAnchor => f.write_str("missing Orchard-protocol anchor"),
+            Self::Bundle(error) => error.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl core::error::Error for ParseError {}
 
 #[cfg(feature = "orchard")]
 impl From<orchard::pczt::ParseError> for ParseError {
@@ -1832,38 +2049,48 @@ impl From<orchard::pczt::ParseError> for ParseError {
 
 /// Errors that can occur while checking that an Orchard-protocol bundle's spend
 /// witnesses are consistent with its anchor.
-#[cfg(all(feature = "orchard", feature = "prover"))]
+#[cfg(feature = "orchard")]
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum AnchorConsistencyError {
-    /// A non-zero-valued spend has a `witness` but is missing other note data required
+pub(crate) enum AnchorConsistencyError {
+    /// A spend has a `witness` but is missing note data required
     /// to compute its Merkle path root.
     IncompleteSpendData,
     /// A non-zero-valued spend's `witness` does not root to the given anchor.
     WitnessDoesNotRootToAnchor,
 }
 
-/// Checks that every non-zero-valued spend in `bundle` whose `witness` is present has a
-/// Merkle path that roots to `anchor` (\[ZIP 374\] "Anchors and pre-authorization").
+/// Checks that the present spend witnesses of an Orchard-protocol bundle root to the
+/// anchor of the bundle (\[ZIP 374\] "Anchors and pre-authorization").
 ///
-/// Zero-valued spends are skipped, as their Merkle paths are not checked by the Orchard
-/// circuit.
+/// - Preconditions: none.
+/// - Inputs: `bundle` is the parsed bundle to check.
+/// - Outputs: `Ok(())` if the anchor of `bundle` is deferred, or if the witness of each
+///   spend of non-zero value is absent or roots the spent note to the anchor. The Orchard
+///   circuit does not check the Merkle path of a spend of zero value, so the check skips
+///   such spends. Otherwise, one of these errors:
+///   - [`AnchorConsistencyError::IncompleteSpendData`] if a spend has a witness but
+///     lacks the note data that computes the root;
+///   - [`AnchorConsistencyError::WitnessDoesNotRootToAnchor`] if a witness roots the
+///     spent note to a different anchor.
+/// - Side effects: none.
 ///
-/// [ZIP 374]: https://zips.z.cash/zip-0374#anchors-and-pre-authorization
-#[cfg(all(feature = "orchard", feature = "prover"))]
+/// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
+#[cfg(feature = "orchard")]
 pub(crate) fn verify_witnesses_root_to_anchor(
     bundle: &orchard::pczt::Bundle,
-    anchor: orchard::Anchor,
 ) -> Result<(), AnchorConsistencyError> {
+    let Some(anchor) = *bundle.anchor() else {
+        return Ok(());
+    };
     for action in bundle.actions() {
         let spend = action.spend();
 
         let Some(witness) = spend.witness() else {
             continue;
         };
-        let Some(value) = spend.value() else {
-            continue;
-        };
+        let value = spend
+            .value()
+            .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         if value.inner() == 0 {
             continue;
         }
@@ -1878,7 +2105,7 @@ pub(crate) fn verify_witnesses_root_to_anchor(
             .rseed()
             .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
 
-        let note = orchard::Note::from_parts(recipient, *value, rho, rseed, *spend.note_version())
+        let note = orchard::Note::from_parts(recipient, value, rho, rseed, *spend.note_version())
             .into_option()
             .ok_or(AnchorConsistencyError::IncompleteSpendData)?;
         let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
@@ -1992,7 +2219,7 @@ impl Output {
         .ok_or(orchard::pczt::ParseError::InvalidEncCiphertext)?;
         let encryptor = OrchardNoteEncryption::new(None, note, memo);
         let ephemeral_key = OrchardDomain::epk_bytes(encryptor.epk()).0;
-        let enc_ciphertext = encryptor.encrypt_note_plaintext().to_vec();
+        let enc_ciphertext = encryptor.encrypt_note_plaintext().0.to_vec();
 
         if ephemeral_key != self.ephemeral_key {
             return Err(orchard::pczt::ParseError::InvalidEncCiphertext);
@@ -2065,7 +2292,7 @@ impl Bundle {
     pub(crate) fn into_ironwood_parsed(
         self,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_with_version(BundleVersion::ironwood_v3(), anchor_requirement)
     }
 
@@ -2076,7 +2303,7 @@ impl Bundle {
     pub(crate) fn into_ironwood_parsed_preverified_for_signing(
         self,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_with_version_preverified_for_signing(
             BundleVersion::ironwood_v3(),
             anchor_requirement,
@@ -2086,6 +2313,11 @@ impl Bundle {
     /// Parses this bundle with the given bundle version, deriving each spend's
     /// `FullViewingKey` from its wire `fvk` bytes.
     ///
+    /// An absent wire anchor yields a bundle whose anchor is deferred
+    /// ([ZIP 374](https://zips.z.cash/zip-0374)).
+    /// Returns [`ParseError::MissingAnchor`] if the anchor is absent and
+    /// `anchor_requirement` does not permit that for this bundle.
+    ///
     /// Callers should prefer [`Bundle::resolve_fields`] before parsing, so
     /// derivations happen once for all uses. This method still resolves
     /// fields defensively for direct callers.
@@ -2094,13 +2326,18 @@ impl Bundle {
         self,
         bundle_version: BundleVersion,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_inner(bundle_version, anchor_requirement, false)
     }
 
     /// Parses this bundle with the given bundle version for a preverified signing
     /// pass, skipping each spend's `FullViewingKey` derivation (an expensive step the
     /// spend authorization signature does not depend on).
+    ///
+    /// An absent wire anchor yields a bundle whose anchor is deferred
+    /// ([ZIP 374](https://zips.z.cash/zip-0374)).
+    /// Returns [`ParseError::MissingAnchor`] if the anchor is absent and
+    /// `anchor_requirement` does not permit that for this bundle.
     ///
     /// Callers should prefer [`Bundle::resolve_fields`] before parsing, so
     /// derivations happen once for all uses. This method still resolves
@@ -2116,7 +2353,7 @@ impl Bundle {
         self,
         bundle_version: BundleVersion,
         anchor_requirement: crate::common::AnchorRequirement,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.into_parsed_inner(bundle_version, anchor_requirement, true)
     }
 
@@ -2128,12 +2365,13 @@ impl Bundle {
         bundle_version: BundleVersion,
         anchor_requirement: crate::common::AnchorRequirement,
         preverified: bool,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<orchard::pczt::Bundle, ParseError> {
         self.resolve_fields()?;
-        let wire_anchor = self.anchor;
-        let anchor = anchor_requirement
-            .resolve(wire_anchor, self.actions.is_empty())
-            .ok_or(ParseError::MissingAnchor)?;
+        if self.anchor.is_none()
+            && !anchor_requirement.permits_absent_anchor(self.actions.is_empty())
+        {
+            return Err(ParseError::MissingAnchor);
+        }
 
         // We parse actions through a helper that is specifically `#[inline(never)]`.
         // This is because if this gets inlined in a loop (e.g. `.map(..).collect()`),
@@ -2168,7 +2406,7 @@ impl Bundle {
                     action.spend.witness,
                     action.spend.alpha,
                     spend_zip32_derivation,
-                    action.spend.dummy_sk,
+                    action.spend.dummy_sk.as_ref().map(|sk| *sk.expose_secret()),
                     note_version,
                     action.spend.proprietary,
                 )
@@ -2185,7 +2423,7 @@ impl Bundle {
                     action.spend.witness,
                     action.spend.alpha,
                     spend_zip32_derivation,
-                    action.spend.dummy_sk,
+                    action.spend.dummy_sk.as_ref().map(|sk| *sk.expose_secret()),
                     note_version,
                     action.spend.proprietary,
                 )
@@ -2238,20 +2476,15 @@ impl Bundle {
             actions.push(parse_action_inner(action, note_version, preverified)?);
         }
 
-        let bundle = orchard::pczt::Bundle::parse(
+        Ok(orchard::pczt::Bundle::parse(
             actions,
             self.flags,
             bundle_version,
             self.value_sum,
-            anchor,
+            self.anchor,
             self.zkproof,
-            self.bsk,
-        )?;
-
-        Ok(Parsed {
-            bundle,
-            wire_anchor,
-        })
+            self.bsk.as_ref().map(|bsk| *bsk.expose_secret()),
+        )?)
     }
 
     #[allow(dead_code)]
@@ -2314,14 +2547,15 @@ impl Bundle {
                         dummy_sk: action
                             .spend()
                             .dummy_sk()
-                            .map(|dummy_sk| *dummy_sk.to_bytes()),
+                            .as_ref()
+                            .map(|dummy_sk| SecretKeyBytes::new(*dummy_sk.to_bytes())),
                         proprietary: spend.proprietary().clone(),
                     },
                     output: Output {
                         cmx: Some(output.cmx().to_bytes()),
                         ephemeral_key: output.encrypted_note().epk_bytes,
                         enc_ciphertext: EncCiphertext::Encrypted(
-                            output.encrypted_note().enc_ciphertext.to_vec(),
+                            output.encrypted_note().enc_ciphertext.0.to_vec(),
                         ),
                         out_ciphertext: output.encrypted_note().out_ciphertext.to_vec(),
                         recipient: action
@@ -2353,22 +2587,21 @@ impl Bundle {
             let (magnitude, sign) = bundle.value_sum().magnitude_sign();
             (magnitude, matches!(sign, orchard::value::Sign::Negative))
         };
-        // A bundle built with its anchor deferred to proving time (ZIP 374) carries the
-        // empty-tree root purely as a placeholder; emit the anchor as ABSENT, for the
-        // Updater role to install before proving.
-        let anchor = (!bundle.anchor_deferred()).then(|| bundle.anchor().to_bytes());
-
         Self {
             actions,
             flags: bundle.flag_byte(),
             value_sum,
-            anchor,
+            // A deferred anchor (ZIP 374) is absent on the wire.
+            anchor: bundle.anchor().map(|anchor| anchor.to_bytes()),
             note_version,
             zkproof: bundle
                 .zkproof()
                 .as_ref()
                 .map(|zkproof| zkproof.as_ref().to_vec()),
-            bsk: bundle.bsk().as_ref().map(|bsk| bsk.into()),
+            bsk: bundle
+                .bsk()
+                .as_ref()
+                .map(|bsk| SecretKeyBytes::new(bsk.to_bytes())),
         }
     }
 }

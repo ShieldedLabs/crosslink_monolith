@@ -76,7 +76,8 @@ fn sign_round_and_apply(
         // The wallet keeps the id to match the signed PCZT back; the bytes go to the signer.
         let (id, bytes) = unsigned_tx.into_parts();
         let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
-        let signed = sign_pczt(unsigned, ask).expect("the signer authorizes the transaction");
+        let signed = sign_pczt(ChaCha8Rng::seed_from_u64(0), unsigned, ask)
+            .expect("the signer authorizes the transaction");
         assert!(state.apply_signature(id, signed.serialize().expect("serializes the signed PCZT")));
     }
 }
@@ -289,7 +290,7 @@ fn migration_scenarios_end_to_end() {
 
         // Every scenario's quanta fit one run (within the per-run note cap).
         assert!(
-            sc.expected_transfers <= MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
+            sc.expected_transfers <= MIGRATION_MAX_PREPARED_NOTES_PER_RUN.get(),
             "{}: quanta fit one run",
             sc.label
         );
@@ -473,7 +474,7 @@ fn total_keystone_rounds_evolve_across_runs() {
         // per-run sum (rounds cannot span runs).
         for run in est.runs() {
             assert!(run.crossings() >= 1);
-            assert!(run.crossings() <= MIGRATION_MAX_PREPARED_NOTES_PER_RUN);
+            assert!(run.crossings() <= MIGRATION_MAX_PREPARED_NOTES_PER_RUN.get());
         }
         let summed: usize = est
             .runs()

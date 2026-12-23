@@ -158,7 +158,7 @@ fn assert_transfers_spend_their_producers_notes(
     // Every action nullifier of each committed preparation transaction: the set of rhos its
     // outputs can carry.
     let mint_actions = |tx: &zcash_pool_migration::engine::MigrationTransaction| -> Vec<[u8; 32]> {
-        pczt::Pczt::parse(tx.pczt())
+        pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
             .expect("the stored PCZT parses")
             .orchard()
             .actions()
@@ -423,8 +423,9 @@ fn commits_the_whole_migration_in_one_pass() {
     for tx in state.transactions() {
         // ONE signing phase: everything is signed at commit, before anything mines.
         assert_eq!(tx.state(), MigrationTxState::Signed, "signed at commit");
-        assert!(!tx.pczt().is_empty());
-        let parsed = pczt::Pczt::parse(tx.pczt()).expect("the stored PCZT parses");
+        assert!(!tx.pczt().expect("the transaction is built").is_empty());
+        let parsed = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+            .expect("the stored PCZT parses");
         // Anchors are deferred (ZIP 374): every stored PCZT carries ABSENT anchors, and the
         // pre-signature commits to the stored canonical expiry for the drawn schedule.
         assert!(parsed.orchard().anchor().is_none());
@@ -491,7 +492,7 @@ fn commits_a_multi_layer_migration_in_one_pass() {
     assert_eq!(state.transactions().len(), prep_count + transfer_count);
     for tx in state.transactions() {
         assert_eq!(tx.state(), MigrationTxState::Signed, "signed at commit");
-        assert!(!tx.pczt().is_empty());
+        assert!(!tx.pczt().expect("the transaction is built").is_empty());
     }
     let layer0_ids: Vec<_> = state
         .transactions()
@@ -517,7 +518,10 @@ fn commits_a_multi_layer_migration_in_one_pass() {
     // layer 0 first; layer 1 only once layer 0 mines; the transfers only once the whole preparation
     // mines.
     let mut state = state;
-    let config = AdvanceConfig::new(ReorgSettleDepth::new(10));
+    let config = AdvanceConfig::new(
+        ReorgSettleDepth::new(10),
+        zcash_pool_migration::scheduling::BlockSpacing::UNIFORM,
+    );
     // A height past every scheduled broadcast (so each transaction is due, not blocked on the
     // schedule) but within every expiry window (so none is expired and offered for rebuild): the
     // latest scheduled height. This exercises the dependency-ordering walk, not schedule
@@ -656,6 +660,7 @@ fn external_signing_batches_by_action_budget() {
         for unsigned_tx in session {
             let (id, bytes) = unsigned_tx.into_parts();
             let signed = sign_pczt(
+                &mut rng,
                 pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses"),
                 &ask,
             )
@@ -699,14 +704,16 @@ fn every_committed_transaction_has_a_derivable_txid() {
     let mut seen: Vec<TxId> = Vec::new();
     for tx in state.transactions() {
         assert_eq!(tx.state(), MigrationTxState::Signed, "signed, not proved");
-        let parsed = pczt::Pczt::parse(tx.pczt()).expect("the stored PCZT parses");
+        let parsed = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+            .expect("the stored PCZT parses");
         assert!(
             parsed.orchard().anchor().is_none(),
             "the anchor is still deferred, which is the point",
         );
         let txid = pczt_txid(&parsed).expect("a signed migration PCZT yields its txid");
         assert_eq!(
-            stored_pczt_txid(tx.pczt()).expect("and so do the stored bytes"),
+            stored_pczt_txid(tx.pczt().expect("the transaction is built"))
+                .expect("and so do the stored bytes"),
             txid,
             "the bytes-level helper agrees with the parsed one",
         );
@@ -750,10 +757,18 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
             .iter()
             .find(|t| t.id() == victim)
             .expect("the row is stored")
-            .pczt(),
+            .pczt()
+            .expect("the transaction is built"),
     )
     .expect("the stored PCZT yields its txid");
-    state.set_transaction_proved(victim, state.transactions()[0].pczt().to_vec(), None);
+    state.set_transaction_proved(
+        victim,
+        state.transactions()[0]
+            .pczt()
+            .expect("the transaction is built")
+            .to_vec(),
+        None,
+    );
     assert_eq!(
         state
             .transactions()
@@ -773,7 +788,10 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
         &mut backend,
         &mut state,
         DuenessTargets::at(BlockHeight::from_u32(TARGET_HEIGHT + 10)),
-        &AdvanceConfig::new(ReorgSettleDepth::new(10)),
+        &AdvanceConfig::new(
+            ReorgSettleDepth::new(10),
+            zcash_pool_migration::scheduling::BlockSpacing::UNIFORM,
+        ),
         &mut rng,
     )
     .expect("the mock store never fails");

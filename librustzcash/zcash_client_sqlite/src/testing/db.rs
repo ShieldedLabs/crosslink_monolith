@@ -6,6 +6,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaChaRng;
 use rusqlite::Connection;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::time::Duration;
 use std::{
     collections::{HashMap, HashSet},
@@ -54,11 +55,19 @@ use crate::{
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::TransparentAddressMetadata,
-    ::transparent::{address::TransparentAddress, bundle::OutPoint, keys::NonHardenedChildIndex},
-    core::ops::Range,
+    ::transparent::{address::TransparentAddress, bundle::OutPoint},
+    zcash_address::unified::PqP2shReceiver,
     zcash_client_backend::fees::StandardFeeRule,
-    zcash_keys::keys::transparent::gap_limits::GapLimits,
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::transparent::{
+            NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits, pq::PqKeyIndex,
+        },
+    },
 };
+
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::transparent::zip48;
 
 /// Tuesday, 25 February 2025 00:00:00Z (the day the clock code was added).
 const TEST_EPOCH_SECONDS_OFFSET: Duration = Duration::from_secs(1740441600);
@@ -205,6 +214,15 @@ pub struct TestDbFactory {
 }
 
 impl TestDbFactory {
+    /// Constructs a factory that applies only the given migration targets and their dependencies.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn for_migrations(target_migrations: Vec<Uuid>) -> Self {
+        Self {
+            target_migrations: Some(target_migrations),
+            ..Self::default()
+        }
+    }
+
     /// Constructs a factory for tests that require a database file.
     pub fn file_backed() -> Self {
         Self {

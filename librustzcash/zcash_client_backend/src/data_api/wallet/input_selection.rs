@@ -7,9 +7,10 @@ use {
         proposal::{Step, StepOutput, StepOutputIndex},
     },
     std::convert::Infallible,
-    transparent::{address::TransparentAddress, bundle::OutPoint, keys::TransparentKeyScope},
+    transparent::bundle::OutPoint,
+    zcash_keys::keys::transparent::TransparentKeyScope,
     zcash_primitives::transaction::fees::{
-        transparent as transparent_fees, transparent::InputSize, zip317::P2PKH_STANDARD_INPUT_SIZE,
+        transparent as transparent_fees, transparent::InputSize,
     },
     zcash_protocol::constants::MAX_BLOCK_BYTES,
     zip321::Payment,
@@ -23,12 +24,19 @@ use std::{
     fmt::{self, Debug, Display},
 };
 
-use transparent::bundle::TxOut;
+use transparent::{
+    address::TransparentAddress,
+    bundle::{TxOut, pq},
+};
 use zcash_address::{ConversionError, ZcashAddress};
-use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
 use zcash_primitives::transaction::{
     TxVersion,
-    fees::{FeeRule, zip317::P2PKH_STANDARD_OUTPUT_SIZE},
+    fees::{
+        FeeRule,
+        transparent::{OutputView, PQ_OUTPUT_DUST_THRESHOLD},
+        zip317::P2PKH_STANDARD_OUTPUT_SIZE,
+    },
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -43,9 +51,11 @@ use crate::{
         InputSource, MaxSpendMode, ReceivedNotes, SimpleNoteRetention, TargetValue,
         anchor_retention::PoolMigrationParams, wallet::TargetHeight,
     },
-    fees::{ChangeError, ChangeStrategy, EphemeralBalance, TransactionBalance, sapling},
+    fees::{
+        ChangeError, ChangeStrategy, DustAction, EphemeralBalance, TransactionBalance, sapling,
+    },
     proposal::{Proposal, ProposalError, ShieldedInputs},
-    wallet::WalletTransparentOutput,
+    wallet::{ReceivedNote, WalletTransparentOutput},
 };
 
 pub use crate::data_api::locking::{LockFilter, LockedInputPolicy};
@@ -54,6 +64,53 @@ use super::ConfirmationsPolicy;
 
 #[cfg(feature = "orchard")]
 use crate::{data_api::wallet::ironwood_active_at, fees::orchard as orchard_fees};
+
+/// Returns whether a transaction mined at `target_height` can pay a PQ receiver, which needs a
+/// version 7 transaction.
+fn pq_receivers_supported<P: consensus::Parameters>(
+    params: &P,
+    target_height: TargetHeight,
+) -> bool {
+    TxVersion::V7.valid_in_branch(consensus::BranchId::for_height(
+        params,
+        BlockHeight::from(target_height),
+    ))
+}
+
+/// A transparent payment of a proposed transaction, as its fee computation sees it.
+#[derive(Debug)]
+struct TransparentPayment {
+    value: Zatoshis,
+    serialized_size: usize,
+}
+
+impl TransparentPayment {
+    /// A payment of `value` to the legacy transparent address `address`.
+    fn legacy(value: Zatoshis, address: &TransparentAddress) -> Self {
+        Self {
+            value,
+            serialized_size: TxOut::new(value, address.script().into()).serialized_size(),
+        }
+    }
+
+    /// A payment of `value` to a post-quantum P2SH receiver.
+    fn pq(value: Zatoshis) -> Self {
+        Self {
+            value,
+            serialized_size: pq::OUTPUT_BYTES,
+        }
+    }
+}
+
+impl OutputView for TransparentPayment {
+    fn value(&self) -> Zatoshis {
+        self.value
+    }
+
+    fn serialized_size(&self) -> usize {
+        self.serialized_size
+    }
+}
 
 /// The type of errors that may be produced in input selection.
 #[derive(Debug)]
@@ -75,8 +132,10 @@ pub enum InputSelectorError<DbErrT, SelectorErrT, ChangeErrT, N> {
         available: Zatoshis,
         required: Zatoshis,
     },
-    /// The data source does not have enough information to choose an expiry height
-    /// for the transaction.
+    /// The data source has no target height or no anchor height for the transaction:
+    /// [`WalletRead::get_target_and_anchor_heights`] returned `None`.
+    ///
+    /// [`WalletRead::get_target_and_anchor_heights`]: crate::data_api::WalletRead::get_target_and_anchor_heights
     SyncRequired,
 }
 
@@ -201,6 +260,10 @@ pub trait InputSelector {
     /// account's transparent UTXOs may additionally be spent. Spending transparent funds, or
     /// combining notes across shielded pools, reduces privacy, so the caller must opt in
     /// explicitly by naming the permitted sources.
+    ///
+    /// When `proposed_version` is `Some`, the proposal must be buildable at that version. When it
+    /// is `None`, the implementation may record on the proposal a version that its outputs
+    /// require (see [`Proposal::proposed_version`]).
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
     fn propose_transaction<ParamsT, ChangeT>(
@@ -358,6 +421,25 @@ pub enum GreedyInputSelectorError {
     UnsupportedAddress(Box<UnifiedAddress>),
     /// Support for transparent-source-only (TEX) addresses requires the transparent-inputs feature.
     UnsupportedTexAddress,
+    /// The change strategy reported insufficient funds with a requirement that the inputs it
+    /// was given already cover, breaking the contract of [`ChangeStrategy::compute_balance`].
+    RequirementCovered {
+        /// The requirement the change strategy reported.
+        required: Zatoshis,
+        /// The value of the inputs it was given.
+        available: Zatoshis,
+    },
+    /// The change strategy reported as dust an input it was not given, or no input at all,
+    /// breaking the contract of [`ChangeStrategy::compute_balance`].
+    DustInputsNotGiven,
+    /// The data source returned a note it was asked to exclude, breaking the contract of
+    /// [`InputSource::select_spendable_notes`] or
+    /// [`InputSource::select_single_spendable_note`].
+    ExcludedNoteSelected,
+    /// The data source returned a note from a pool it was not asked to select from, breaking
+    /// the contract of [`InputSource::select_spendable_notes`] or
+    /// [`InputSource::select_single_spendable_note`].
+    UnrequestedPoolSelected,
 }
 
 impl fmt::Display for GreedyInputSelectorError {
@@ -376,6 +458,33 @@ impl fmt::Display for GreedyInputSelectorError {
                 write!(
                     f,
                     "Support for transparent-source-only (TEX) addresses requires the transparent-inputs feature."
+                )
+            }
+            GreedyInputSelectorError::RequirementCovered {
+                required,
+                available,
+            } => write!(
+                f,
+                "The change strategy required {} of inputs worth {}, which already cover it.",
+                u64::from(*required),
+                u64::from(*available)
+            ),
+            GreedyInputSelectorError::DustInputsNotGiven => {
+                write!(
+                    f,
+                    "The change strategy reported as dust an input it was not given, or none at all."
+                )
+            }
+            GreedyInputSelectorError::ExcludedNoteSelected => {
+                write!(
+                    f,
+                    "The data source returned a note that input selection asked it to exclude."
+                )
+            }
+            GreedyInputSelectorError::UnrequestedPoolSelected => {
+                write!(
+                    f,
+                    "The data source returned a note from a pool that input selection did not ask for."
                 )
             }
         }
@@ -636,16 +745,20 @@ impl TransparentSpendPolicy {
     /// Spends non-coinbase UTXOs only from the specified transparent addresses, intentionally
     /// linking them.
     pub fn from_addresses(taddrs: NonEmpty<TransparentAddress>) -> Self {
-        Self {
-            source: TransparentSource::FromAddresses(NonEmptyBTreeSet::from_nonempty(taddrs)),
-            coinbase: CoinbasePolicy::NonCoinbase,
-        }
+        Self::from_receivers(taddrs.map(TransparentReceiver::from))
     }
 
     /// Spends non-coinbase UTXOs only from a single transparent address.
     pub fn from_one_address(taddr: TransparentAddress) -> Self {
+        Self::from_addresses(NonEmpty::singleton(taddr))
+    }
+
+    /// Spends non-coinbase UTXOs only from the specified legacy or post-quantum receivers,
+    /// intentionally linking them.
+    pub fn from_receivers(receivers: NonEmpty<TransparentReceiver>) -> Self {
+        let receivers = NonEmptyBTreeSet::from_nonempty(receivers);
         Self {
-            source: TransparentSource::FromAddresses(NonEmptyBTreeSet::singleton(taddr)),
+            source: TransparentSource::FromAddresses(receivers),
             coinbase: CoinbasePolicy::NonCoinbase,
         }
     }
@@ -666,9 +779,8 @@ impl TransparentSpendPolicy {
         self.coinbase
     }
 
-    /// Returns the explicit list of transparent addresses UTXOs may be drawn from, or `None` if
-    /// any of the account's transparent receivers are permitted.
-    fn address_allow_list(&self) -> Option<Vec<TransparentAddress>> {
+    /// Returns the explicit list of receivers, or `None` if any account receiver is permitted.
+    fn address_allow_list(&self) -> Option<Vec<TransparentReceiver>> {
         match &self.source {
             TransparentSource::FromAddresses(addrs) => Some(addrs.iter().copied().collect()),
             TransparentSource::AnyAccountAddr => None,
@@ -683,8 +795,8 @@ pub enum TransparentSource {
     /// Any transparent receiver belonging to the account. The proposer chooses which, potentially
     /// linking them.
     AnyAccountAddr,
-    /// Only the specified transparent addresses.
-    FromAddresses(NonEmptyBTreeSet<TransparentAddress>),
+    /// Only the specified legacy or post-quantum receivers.
+    FromAddresses(NonEmptyBTreeSet<TransparentReceiver>),
 }
 
 /// An [`InputSelector`] implementation that uses a greedy strategy to select between available
@@ -767,11 +879,10 @@ impl<DbT> GreedyInputSelector<DbT> {
         &self,
         wallet_db: &DbT,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         confirmations_policy: ConfirmationsPolicy,
         account: <DbT as InputSource>::AccountId,
-        // The list used to filter addresses.
-        // If `None`, any address is allowed.
-        address_allow_list: Option<&[TransparentAddress]>,
+        address_allow_list: Option<&[TransparentReceiver]>,
         // Which coinbase outputs are eligible for selection.
         coinbase: CoinbaseFilter,
         transaction_request: &TransactionRequest,
@@ -822,15 +933,17 @@ impl<DbT> GreedyInputSelector<DbT> {
         // proposal and spending it would recreate the conflict that locking exists to prevent; the
         // `PreferUnlocked`/`PreferLocked` overrides let a caller draw through a lock it recognizes
         // (e.g. its own pool-migration PCZTs).
+        let max_inputs = shielding_max_inputs(self.shielding_block_space_percent, tx_version);
         Ok(wallet_db
             .select_spendable_transparent_outputs(
                 account,
                 target_height,
+                tx_version,
                 confirmations_policy,
                 coinbase,
                 address_allow_list,
                 target_value,
-                shielding_max_inputs(self.shielding_block_space_percent),
+                max_inputs,
                 &StandardFeeRule::Zip317,
                 LockFilter::Policy(locked_input_policy),
             )
@@ -845,9 +958,12 @@ impl<DbT> GreedyInputSelector<DbT> {
 /// given the configured fraction of a block's space (as an integer percentage) that its
 /// inputs may occupy. Used to bound both shielding transactions and the transparent gather
 /// for general (non-shielding) transfers.
+///
+/// The bound counts each input at the standard P2PKH input size for `tx_version`.
 #[cfg(feature = "transparent-inputs")]
-fn shielding_max_inputs(block_space_percent: u32) -> usize {
-    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100) / P2PKH_STANDARD_INPUT_SIZE
+pub(crate) fn shielding_max_inputs(block_space_percent: u32, tx_version: TxVersion) -> usize {
+    (MAX_BLOCK_BYTES.saturating_mul(block_space_percent as usize) / 100)
+        / transparent_fees::standard_p2pkh_input_size(tx_version)
 }
 
 impl<DbT> Default for GreedyInputSelector<DbT> {
@@ -901,6 +1017,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         #[cfg(not(feature = "orchard"))]
         let _ = orchard_supported;
 
+        let pq_supported = pq_receivers_supported(params, target_height);
+        let mut pays_pq_receiver = false;
         let mut transparent_outputs = vec![];
         let mut sapling_outputs = vec![];
         #[cfg(feature = "orchard")]
@@ -934,7 +1052,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             match recipient_address {
                 Address::Transparent(addr) => {
                     payment_pools.insert(*idx, PoolType::TRANSPARENT);
-                    transparent_outputs.push(TxOut::new(payment_amount, addr.script().into()));
+                    transparent_outputs.push(TransparentPayment::legacy(payment_amount, &addr));
                 }
                 #[cfg(feature = "transparent-inputs")]
                 Address::Tex(data) => {
@@ -1002,23 +1120,62 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         continue;
                     }
 
-                    if let Some(addr) = addr.transparent() {
-                        payment_pools.insert(*idx, PoolType::TRANSPARENT);
-                        transparent_outputs.push(TxOut::new(payment_amount, addr.script().into()));
-                        continue;
+                    match addr.transparent() {
+                        Some(TransparentReceiver::Legacy(taddr)) => {
+                            payment_pools.insert(*idx, PoolType::TRANSPARENT);
+                            transparent_outputs
+                                .push(TransparentPayment::legacy(payment_amount, taddr));
+                            continue;
+                        }
+                        // A post-quantum P2SH receiver can be paid only by a version 7
+                        // transaction; before that version is valid, the receiver is unusable.
+                        Some(TransparentReceiver::PqP2sh(_)) if pq_supported => {
+                            if let Some(v) = proposed_version
+                                && v != TxVersion::V7
+                            {
+                                return Err(ProposalError::PqReceiverRequiresV7(v).into());
+                            }
+                            if payment_amount < PQ_OUTPUT_DUST_THRESHOLD
+                                && change_strategy.dust_output_policy().action()
+                                    == DustAction::Reject
+                            {
+                                return Err(ProposalError::PqPaymentBelowDustThreshold {
+                                    payment_index: *idx,
+                                    value: payment_amount,
+                                }
+                                .into());
+                            }
+                            payment_pools.insert(*idx, PoolType::TRANSPARENT);
+                            transparent_outputs.push(TransparentPayment::pq(payment_amount));
+                            pays_pq_receiver = true;
+                            continue;
+                        }
+                        _ => {}
                     }
 
                     return Err(InputSelectorError::Selection(
-                        GreedyInputSelectorError::UnsupportedAddress(Box::new(addr)),
+                        GreedyInputSelectorError::UnsupportedAddress(addr),
                     ));
                 }
             }
         }
 
+        let tx_version = proposed_version
+            .or(pays_pq_receiver.then_some(TxVersion::V7))
+            .unwrap_or_else(|| {
+                TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
+            });
+
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent_inputs = vec![];
         #[cfg(feature = "transparent-inputs")]
         let mut amount_at_transparent_gather = Zatoshis::ZERO;
+        #[cfg(feature = "transparent-inputs")]
+        let address_allow_list = spend_policy
+            .transparent()
+            .and_then(TransparentSpendPolicy::address_allow_list);
+        #[cfg(feature = "transparent-inputs")]
+        let address_allow_list = address_allow_list.as_deref();
         #[cfg(feature = "transparent-inputs")]
         let mut transparent_inputs = match spend_policy.transparent() {
             None => {
@@ -1026,14 +1183,15 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 Vec::new()
             }
             Some(transparent) => {
-                let address_allow_list = transparent.address_allow_list();
+                let coinbase = CoinbaseFilter::from(transparent.coinbase());
                 self.gather_transparent::<ChangeT>(
                     wallet_db,
                     target_height,
+                    tx_version,
                     confirmations_policy,
                     account,
-                    address_allow_list.as_deref(),
-                    transparent.coinbase().into(),
+                    address_allow_list,
+                    coinbase,
                     &transaction_request,
                     &mut amount_at_transparent_gather,
                     spend_policy.locked_input_policy(),
@@ -1048,7 +1206,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         let mut transparent_dust: BTreeSet<OutPoint> = BTreeSet::new();
 
         let mut shielded_inputs = ReceivedNotes::empty();
-        let mut prior_available = Zatoshis::ZERO;
         let mut amount_required = Zatoshis::ZERO;
         let mut exclude: Vec<DbT::NoteRef> = vec![];
 
@@ -1083,14 +1240,30 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         // which case input selection reports `InsufficientFunds`.
         pool_preference.retain(|pool| spend_policy.permits_shielded(*pool));
 
-        // This loop is guaranteed to terminate because on each iteration we check that the amount
-        // of funds selected is strictly increasing. The loop will either return a successful
-        // result or the wallet will eventually run out of funds to select.
+        // Every pass that continues advances a bounded measure. After `InsufficientFunds` the
+        // requirement exceeds the value the balance was computed over, so the next selection,
+        // trimmed to the pools in use, is worth more. After `DustInputs` a note the change
+        // strategy was given is excluded, which happens at most once per note since the data
+        // source never returns an excluded note, or a transparent input is pruned. Transparent
+        // inputs are re-gathered only at a higher bound. The arms return an error when the
+        // change strategy reports none of these, since the next pass would repeat this one,
+        // and the check at the bottom returns `InsufficientFunds` when the data source offers
+        // no more value toward the requirement.
         loop {
+            // `balance_input_value` is the value of the selected notes in the pools in use: the
+            // value the balance below is computed over, and the one the check at the bottom
+            // measures the next selection against.
             #[cfg(not(feature = "orchard"))]
             let sapling_bundle_required = true;
+            #[cfg(not(feature = "orchard"))]
+            let balance_input_value = shielded_inputs.total_value()?;
             #[cfg(feature = "orchard")]
-            let (sapling_bundle_required, orchard_bundle_required, ironwood_bundle_required) = {
+            let (
+                sapling_bundle_required,
+                orchard_bundle_required,
+                ironwood_bundle_required,
+                balance_input_value,
+            ) = {
                 // Trim the selected notes to the pools that are actually needed: the first
                 // pool (in `pool_preference` order) whose selected notes cover the required
                 // amount is spent alone; otherwise pools are accumulated in preference order
@@ -1108,11 +1281,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         .expect("all shielded pools are present in pool_values")
                 };
 
-                let use_pools: Vec<ShieldedPool> = if let Some(single) = pool_preference
+                let (use_pools, trimmed_value) = if let Some(single) = pool_preference
                     .iter()
                     .find(|p| value_of(**p) >= amount_required)
                 {
-                    vec![*single]
+                    (vec![*single], value_of(*single))
                 } else {
                     let mut running = Zatoshis::ZERO;
                     let mut used = vec![];
@@ -1124,13 +1297,14 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             .ok_or(GreedyInputSelectorError::Balance(BalanceError::Overflow))?;
                         used.push(*pool);
                     }
-                    used
+                    (used, running)
                 };
 
                 (
                     use_pools.contains(&ShieldedPool::Sapling),
                     use_pools.contains(&ShieldedPool::Orchard),
                     use_pools.contains(&ShieldedPool::Ironwood),
+                    trimmed_value,
                 )
             };
 
@@ -1179,7 +1353,13 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             let selected_input_ids = selected_input_ids.cloned().collect::<Vec<_>>();
 
             let wallet_meta = change_strategy
-                .fetch_wallet_meta(wallet_db, account, target_height, &selected_input_ids)
+                .fetch_wallet_meta(
+                    params,
+                    wallet_db,
+                    account,
+                    target_height,
+                    &selected_input_ids,
+                )
                 .map_err(InputSelectorError::DataSource)?;
 
             #[cfg(not(feature = "transparent-inputs"))]
@@ -1218,6 +1398,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         .compute_balance::<_, DbT::NoteRef>(
                             params,
                             target_height,
+                            tx_version,
                             anchor_height,
                             zip318,
                             &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
@@ -1230,9 +1411,25 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             Some(EphemeralBalance::Input(Zatoshis::ZERO)),
                             &wallet_meta,
                         ) {
-                        Err(ChangeError::InsufficientFunds { required, .. }) => required,
+                        Err(ChangeError::InsufficientFunds { required, .. })
+                            if required.is_positive() =>
+                        {
+                            required
+                        }
+                        // The zero-valued input covers no requirement but zero.
+                        Err(ChangeError::InsufficientFunds { required, .. }) => {
+                            return Err(InputSelectorError::Selection(
+                                GreedyInputSelectorError::RequirementCovered {
+                                    required,
+                                    available: Zatoshis::ZERO,
+                                },
+                            ));
+                        }
+                        // No input was supplied, so none can be named as dust.
                         Err(ChangeError::DustInputs { .. }) => {
-                            unreachable!("no inputs were supplied")
+                            return Err(InputSelectorError::Selection(
+                                GreedyInputSelectorError::DustInputsNotGiven,
+                            ));
                         }
                         Err(other) => return Err(InputSelectorError::Change(other)),
                         Ok(_) => Zatoshis::ZERO, // shouldn't happen
@@ -1243,6 +1440,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     let tr1_balance = change_strategy.compute_balance::<_, DbT::NoteRef>(
                         params,
                         target_height,
+                        tx_version,
                         anchor_height,
                         zip318,
                         &[] as &[WalletTransparentOutput<<DbT as InputSource>::AccountId>],
@@ -1291,7 +1489,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             // set, either by re-gathering with a corrected value bound (`InsufficientFunds`)
             // or by pruning dust (`DustInputs`). A changed transparent input set is a valid
             // form of progress in its own right (distinct from the shielded-note progress
-            // tracked by `prior_available`/`new_available` below): without this, an account
+            // tracked by `balance_input_value`/`new_available` below): without this, an account
             // with no spendable shielded notes at all (or none beyond what's already
             // excluded) would spuriously report `InsufficientFunds` on the very next check
             // below, even though the changed transparent input set might already be
@@ -1303,12 +1501,17 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             let transparent_inputs_changed = false;
             #[cfg(feature = "transparent-inputs")]
             let mut transparent_inputs_changed = false;
+            // Set when the change strategy names as dust a shielded note it was given. The next
+            // selection lacks that note and may be worth less than this one, yet it has not
+            // been balanced, so this too is progress.
+            let mut shielded_dust_excluded = false;
 
             // In the ZIP 320 case, this is the balance for transaction 0, taking into account
             // the ephemeral output.
             let tr0_balance = change_strategy.compute_balance(
                 params,
                 target_height,
+                tx_version,
                 anchor_height,
                 zip318,
                 &transparent_inputs,
@@ -1362,6 +1565,13 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             },
                         ),
                     )
+                    // A payment to a PQ receiver needs a version 7 transaction, which no
+                    // network upgrade suggests by default.
+                    .map(|proposal| {
+                        proposal.with_proposed_version(
+                            proposed_version.or(pays_pq_receiver.then_some(TxVersion::V7)),
+                        )
+                    })
                     .map_err(InputSelectorError::Proposal);
                 }
                 Err(ChangeError::DustInputs {
@@ -1374,6 +1584,19 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     mut ironwood,
                     ..
                 }) => {
+                    // A named note the change strategy was given leaves the next selection once
+                    // excluded; one it was not given breaks the strategy's contract.
+                    let named = sapling.iter();
+                    #[cfg(feature = "orchard")]
+                    let named = named.chain(orchard.iter()).chain(ironwood.iter());
+                    let mut other_named = false;
+                    for note in named {
+                        if selected_input_ids.contains(note) {
+                            shielded_dust_excluded = true;
+                        } else {
+                            other_named = true;
+                        }
+                    }
                     exclude.append(&mut sapling);
                     #[cfg(feature = "orchard")]
                     exclude.append(&mut orchard);
@@ -1382,6 +1605,11 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     #[cfg(feature = "transparent-inputs")]
                     {
                         let len_before = transparent_inputs.len();
+                        other_named |= transparent.iter().any(|outpoint| {
+                            !transparent_inputs
+                                .iter()
+                                .any(|input| input.outpoint() == outpoint)
+                        });
                         transparent_dust.extend(transparent);
                         transparent_inputs.retain(|i| !transparent_dust.contains(i.outpoint()));
                         // Pruning dust changes the balance computation, so give the loop a
@@ -1391,8 +1619,25 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             transparent_inputs_changed = true;
                         }
                     }
+                    // With no given input named, the next selection would be the one just
+                    // balanced.
+                    if other_named || (!shielded_dust_excluded && !transparent_inputs_changed) {
+                        return Err(InputSelectorError::Selection(
+                            GreedyInputSelectorError::DustInputsNotGiven,
+                        ));
+                    }
                 }
                 Err(ChangeError::InsufficientFunds { required, .. }) => {
+                    // A requirement the inputs already cover cannot be met by selecting more.
+                    let available = available_value(balance_input_value, &transparent_inputs)?;
+                    if required <= available {
+                        return Err(InputSelectorError::Selection(
+                            GreedyInputSelectorError::RequirementCovered {
+                                required,
+                                available,
+                            },
+                        ));
+                    }
                     amount_required = required;
                     // The initial transparent-input gather was bounded by the payouts
                     // alone, but `required` includes the fee. If the bound was too
@@ -1403,20 +1648,25 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     if let Some(transparent) = spend_policy.transparent()
                         && required > amount_at_transparent_gather
                     {
-                        let address_allow_list = transparent.address_allow_list();
+                        let coinbase = CoinbaseFilter::from(transparent.coinbase());
+                        let target_value = TargetValue::AtLeast(required);
+                        let max_inputs =
+                            shielding_max_inputs(self.shielding_block_space_percent, tx_version);
+                        let lock_filter = LockFilter::Policy(spend_policy.locked_input_policy());
                         // Honor the caller's `SpendPolicy::locked_input_policy`, as at the
                         // initial gather above.
                         transparent_inputs = wallet_db
                             .select_spendable_transparent_outputs(
                                 account,
                                 target_height,
+                                tx_version,
                                 confirmations_policy,
-                                transparent.coinbase().into(),
-                                address_allow_list.as_deref(),
-                                TargetValue::AtLeast(required),
-                                shielding_max_inputs(self.shielding_block_space_percent),
+                                coinbase,
+                                address_allow_list,
+                                target_value,
+                                max_inputs,
                                 &StandardFeeRule::Zip317,
-                                LockFilter::Policy(spend_policy.locked_input_policy()),
+                                lock_filter,
                             )
                             .map_err(InputSelectorError::DataSource)?
                             .into_iter()
@@ -1482,20 +1732,73 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     .map_err(InputSelectorError::DataSource)?,
             };
 
+            // The loop rests on the data source selecting from the pools asked for and
+            // withholding excluded notes: a note outside those pools is never balanced yet
+            // counts below, and a note named as dust and returned again would be named again.
+            check_selection(&shielded_inputs, &pool_preference, &exclude)?;
+
+            // Loop again only when selection offers more value than the balance above was
+            // computed over, a given shielded note was excluded, or the transparent input set
+            // changed this iteration.
             let new_available = shielded_inputs.total_value()?;
-            if new_available <= prior_available && !transparent_inputs_changed {
+            if new_available <= balance_input_value
+                && !transparent_inputs_changed
+                && !shielded_dust_excluded
+            {
                 return Err(InputSelectorError::InsufficientFunds {
                     required: amount_required,
-                    available: new_available,
+                    available: available_value(balance_input_value, &transparent_inputs)?,
                 });
-            } else {
-                // If the set of selected shielded notes has grown, or the transparent
-                // input set changed this iteration, we will loop again and see whether
-                // we now have enough funds.
-                prior_available = new_available;
             }
         }
     }
+}
+
+/// Returns the value input selection reports as available: the shielded value a balance was
+/// computed over plus the transparent inputs it was given.
+fn available_value<AccountId>(
+    shielded: Zatoshis,
+    transparent_inputs: &[WalletTransparentOutput<AccountId>],
+) -> Result<Zatoshis, BalanceError> {
+    let transparent = transparent_inputs
+        .iter()
+        .map(|input| input.value())
+        .sum::<Option<Zatoshis>>()
+        .ok_or(BalanceError::Overflow)?;
+    (shielded + transparent).ok_or(BalanceError::Overflow)
+}
+
+/// Checks a selection against the contract of [`InputSource`]: it holds no note from a pool
+/// outside `sources` and no note in `exclude`.
+fn check_selection<NoteRef: PartialEq>(
+    notes: &ReceivedNotes<NoteRef>,
+    sources: &[ShieldedPool],
+    exclude: &[NoteRef],
+) -> Result<(), GreedyInputSelectorError> {
+    fn check_pool<NoteRef: PartialEq, NoteT>(
+        notes: &[ReceivedNote<NoteRef, NoteT>],
+        pool: ShieldedPool,
+        sources: &[ShieldedPool],
+        exclude: &[NoteRef],
+    ) -> Result<(), GreedyInputSelectorError> {
+        if !notes.is_empty() && !sources.contains(&pool) {
+            return Err(GreedyInputSelectorError::UnrequestedPoolSelected);
+        }
+        if notes
+            .iter()
+            .any(|note| exclude.contains(note.internal_note_id()))
+        {
+            return Err(GreedyInputSelectorError::ExcludedNoteSelected);
+        }
+        Ok(())
+    }
+    check_pool(notes.sapling(), ShieldedPool::Sapling, sources, exclude)?;
+    #[cfg(feature = "orchard")]
+    {
+        check_pool(notes.orchard(), ShieldedPool::Orchard, sources, exclude)?;
+        check_pool(notes.ironwood(), ShieldedPool::Ironwood, sources, exclude)?;
+    }
+    Ok(())
 }
 
 /// Returns the shielded pools from which the greedy input selector may spend at the
@@ -1704,17 +2007,21 @@ where
         .clone()
         .convert_if_network(params.network_type())?;
 
-    // A recipient that can only receive funds via a transparent output — a bare
-    // transparent address, or a unified address with no shielded receiver — is paid
-    // directly from the proposed transaction. TEX recipients are excluded: their
-    // payment is delivered by the ephemeral second step, which carries its own
-    // payment pool assignment.
-    let pays_transparent_directly = match &recipient_address {
-        Address::Transparent(_) => true,
-        Address::Unified(addr) => {
-            addr.has_transparent() && !(addr.has_sapling() || addr.has_orchard())
-        }
-        _ => false,
+    // A recipient with no selected shielded delivery pool is paid directly through its
+    // transparent receiver, if available. TEX recipients are excluded: their payment is
+    // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
+    // version 7 transaction; before that version is valid, the receiver is unusable.
+    let (pays_transparent_directly, pays_pq_receiver) = match &recipient_address {
+        Address::Transparent(_) => (true, false),
+        Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
+            Some(TransparentReceiver::Legacy(_)) => (true, false),
+            Some(TransparentReceiver::PqP2sh(_)) => {
+                let supported = pq_receivers_supported(params, target_height);
+                (supported, supported)
+            }
+            None => (false, false),
+        },
+        _ => (false, false),
     };
     if pays_transparent_directly {
         payment_pools.insert(0, PoolType::Transparent);
@@ -1729,7 +2036,7 @@ where
         && let Address::Unified(addr) = &recipient_address
     {
         return Err(InputSelectorError::Selection(
-            GreedyInputSelectorError::UnsupportedAddress(Box::new(addr.clone())),
+            GreedyInputSelectorError::UnsupportedAddress(addr.clone()),
         ));
     }
 
@@ -1744,7 +2051,6 @@ where
                 sapling_output_count,
                 orchard_action_count,
                 ironwood_action_count,
-                0,
             )
             .map(|fee| (fee, None)),
         Address::Transparent(_) => fee_rule
@@ -1757,7 +2063,6 @@ where
                 sapling_output_count,
                 orchard_action_count,
                 ironwood_action_count,
-                0,
             )
             .map(|fee| (fee, None)),
         Address::Unified(_) => fee_rule
@@ -1765,16 +2070,15 @@ where
                 params,
                 BlockHeight::from(target_height),
                 [],
-                if pays_transparent_directly {
-                    vec![P2PKH_STANDARD_OUTPUT_SIZE]
+                pays_transparent_directly.then_some(if pays_pq_receiver {
+                    pq::OUTPUT_BYTES
                 } else {
-                    vec![]
-                },
+                    P2PKH_STANDARD_OUTPUT_SIZE
+                }),
                 spendable_notes.sapling().len(),
                 sapling_output_count,
                 orchard_action_count,
                 ironwood_action_count,
-                0,
             )
             .map(|fee| (fee, None)),
         // Paying a TEX recipient requires a second, purely transparent transaction that
@@ -1797,15 +2101,22 @@ where
                 sapling_output_count,
                 orchard_action_count,
                 ironwood_action_count,
-                0,
             )
             .and_then(|tr0_fee| {
                 let tr1_fee = fee_rule.fee_required(
                     params,
                     BlockHeight::from(target_height),
-                    [InputSize::Known(P2PKH_STANDARD_INPUT_SIZE)],
+                    // A TEX payment does not set a proposed version, so the second
+                    // transaction uses the version suggested at the target height.
+                    [InputSize::Legacy(
+                        transparent_fees::standard_p2pkh_input_size(
+                            TxVersion::suggested_for_height(
+                                params,
+                                BlockHeight::from(target_height),
+                            ),
+                        ),
+                    )],
                     [P2PKH_STANDARD_OUTPUT_SIZE],
-                    0,
                     0,
                     0,
                     0,
@@ -1839,6 +2150,16 @@ where
             required: (total_fee_required + Zatoshis::const_from_u64(1))
                 .unwrap_or(Zatoshis::const_from_u64(MAX_MONEY)),
         })?;
+
+    // Sending the maximum has no change strategy, and so no dust policy to relax this rule.
+    if pays_pq_receiver && total_to_recipient < PQ_OUTPUT_DUST_THRESHOLD {
+        return Err(InputSelectorError::Proposal(
+            ProposalError::PqPaymentBelowDustThreshold {
+                payment_index: 0,
+                value: total_to_recipient,
+            },
+        ));
+    }
 
     // when the recipient of the send max operation is a TEX address this is the
     // amount that will be needed to send the max available amount accounting the
@@ -1908,6 +2229,7 @@ where
                 tr1_payment_pools: BTreeMap::from_iter([(0, PoolType::Transparent)]),
             }),
     )
+    .map(|proposal| proposal.with_proposed_version(pays_pq_receiver.then_some(TxVersion::V7)))
     .map_err(InputSelectorError::Proposal)
 }
 
@@ -1972,7 +2294,7 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
         .expect("removing payments from a TransactionRequest preserves validity");
 
         let mut steps = vec![];
-        steps.push(Step::from_parts(
+        let step0 = Step::from_parts(
             &[],
             tr0,
             payment_pools,
@@ -1984,11 +2306,12 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
             false,
             #[cfg(feature = "orchard")]
             ironwood_active,
-        )?);
+        )?;
+        steps.push(step0);
 
         let tr1 =
             TransactionRequest::new(ephemeral_step.tr1_payments).expect("valid by construction");
-        steps.push(Step::from_parts(
+        let step1 = Step::from_parts(
             &steps,
             tr1,
             ephemeral_step.tr1_payment_pools,
@@ -2000,7 +2323,8 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
             false,
             #[cfg(feature = "orchard")]
             ironwood_active,
-        )?);
+        )?;
+        steps.push(step1);
 
         return Proposal::multi_step(
             fee_rule.clone(),
@@ -2024,6 +2348,37 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
         #[cfg(feature = "orchard")]
         ironwood_active,
     )
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl<DbT: InputSource> GreedyInputSelector<DbT> {
+    /// Returns the transparent outputs at `source_addrs` that
+    /// [`ShieldingSelector::propose_shielding`] draws upon: those that `confirmations_policy`,
+    /// `output_filter` and this selector's locked-input policy admit, at most as many as fit in
+    /// its share of a block, the most valuable first.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn shielding_inputs<ChangeErrT>(
+        &self,
+        wallet_db: &DbT,
+        source_addrs: &[TransparentAddress],
+        target_height: TargetHeight,
+        tx_version: TxVersion,
+        confirmations_policy: ConfirmationsPolicy,
+        output_filter: CoinbaseFilter,
+    ) -> Result<
+        Vec<WalletTransparentOutput<()>>,
+        InputSelectorError<DbT::Error, GreedyInputSelectorError, ChangeErrT, Infallible>,
+    > {
+        gather_shielding_inputs::<DbT, ChangeErrT>(
+            wallet_db,
+            source_addrs,
+            target_height,
+            confirmations_policy,
+            output_filter,
+            shielding_max_inputs(self.shielding_block_space_percent, tx_version),
+            &self.locked_input_policy,
+        )
+    }
 }
 
 #[cfg(feature = "transparent-inputs")]
@@ -2053,18 +2408,17 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         ParamsT: consensus::Parameters,
         ChangeT: ChangeStrategy<MetaSource = Self::InputSource>,
     {
-        let mut transparent_inputs = gather_shielding_inputs::<DbT, ChangeT::Error>(
+        let mut transparent_inputs = self.shielding_inputs::<ChangeT::Error>(
             wallet_db,
             source_addrs,
             target_height,
+            TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
             confirmations_policy,
             output_filter,
-            shielding_max_inputs(self.shielding_block_space_percent),
-            &self.locked_input_policy,
         )?;
 
         let wallet_meta = change_strategy
-            .fetch_wallet_meta(wallet_db, to_account, target_height, &[])
+            .fetch_wallet_meta(params, wallet_db, to_account, target_height, &[])
             .map_err(InputSelectorError::DataSource)?;
 
         let balance = compute_shielding_balance_with_dust_retry::<DbT, ChangeT, ParamsT>(
@@ -2131,6 +2485,7 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
         // of transparent inputs; `gather_shielding_inputs` applies the more restrictive of the two,
         // keeping the highest-value UTXOs first. When `limit` is `Some(0)` this empties the set, and
         // the subsequent `InsufficientFunds` check fires; this is the documented behavior.
+        let tx_version = TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
         let transparent_inputs = gather_shielding_inputs::<DbT, FeeRuleT::Error>(
             wallet_db,
             source_addrs,
@@ -2139,9 +2494,10 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
             // as coinbase txs require 100, which will be enforced by note selection.
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::CoinbaseOnly,
-            limit
-                .unwrap_or(usize::MAX)
-                .min(shielding_max_inputs(self.shielding_block_space_percent)),
+            limit.unwrap_or(usize::MAX).min(shielding_max_inputs(
+                self.shielding_block_space_percent,
+                tx_version,
+            )),
             &self.locked_input_policy,
         )?;
 
@@ -2200,13 +2556,12 @@ impl<DbT: InputSource> ShieldingSelector for GreedyInputSelector<DbT> {
                 BlockHeight::from(target_height),
                 transparent_inputs
                     .iter()
-                    .map(transparent_fees::InputView::serialized_size),
+                    .map(|input| transparent_fees::InputView::serialized_size(input, tx_version)),
                 std::iter::empty::<usize>(),
                 0,
                 sapling_output_count,
                 orchard_action_count,
                 ironwood_action_count,
-                0,
             )
             // The `InputSelectorError::Change` variant is the only existing
             // carrier capable of holding an arbitrary fee-rule error
@@ -2310,9 +2665,14 @@ where
     // `GreedyInputSelector::with_locked_input_policy`): by default (`Exclude`) a locked output is
     // never drawn upon, since it belongs to another in-flight proposal and spending it would
     // recreate the conflict that locking exists to prevent.
+    let source_receivers = source_addrs
+        .iter()
+        .copied()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
     let mut utxos = wallet_db
         .get_spendable_transparent_outputs_for_addresses(
-            source_addrs,
+            &source_receivers,
             target_height,
             confirmations_policy,
             output_filter,
@@ -2333,19 +2693,17 @@ where
     });
     utxos.truncate(max_inputs);
 
-    // We use `recipient_key_scope()` and `recipient_address()` from the returned outputs to
-    // determine the set of input addresses and which of them are ephemeral, rather than querying
-    // the wallet again per address.
+    // Use each output's receiver and key scope to recognize ephemeral inputs.
     let ephemeral_addrs = utxos
         .iter()
         .filter_map(|utxo| {
             (utxo.recipient_key_scope() == Some(TransparentKeyScope::EPHEMERAL))
-                .then_some(utxo.recipient_address())
+                .then_some(utxo.recipient())
         })
         .collect::<BTreeSet<_>>();
     let input_addrs = utxos
         .iter()
-        .map(|utxo| utxo.recipient_address())
+        .map(|utxo| utxo.recipient())
         .collect::<BTreeSet<_>>();
 
     // Funds may be spent from at most one ephemeral address at a time. If there are no
@@ -2410,7 +2768,7 @@ where
         }
         Address::Unified(ua) if ua.has_sapling() => Ok(PoolType::SAPLING),
         Address::Unified(ua) => Err(InputSelectorError::Selection(
-            GreedyInputSelectorError::UnsupportedAddress(Box::new(ua)),
+            GreedyInputSelectorError::UnsupportedAddress(ua),
         )),
         Address::Transparent(_) | Address::Tex(_) => Err(InputSelectorError::Proposal(
             ProposalError::ShieldingRequiresShieldedRecipient,
@@ -2521,10 +2879,11 @@ where
     change_strategy.compute_balance(
         params,
         target_height,
+        TxVersion::suggested_for_height(params, BlockHeight::from(target_height)),
         anchor_height,
         zip318,
         transparent_inputs,
-        &[] as &[TxOut],
+        &[] as &[TxOut<Zatoshis>],
         &sapling::EmptyBundleView,
         #[cfg(feature = "orchard")]
         &empty_orchard_view,
@@ -2537,16 +2896,22 @@ where
 
 #[cfg(all(test, feature = "transparent-inputs"))]
 mod tests {
+    use zcash_primitives::transaction::TxVersion;
+
     use super::shielding_max_inputs;
 
     #[test]
     fn shielding_max_inputs_from_block_space_percent() {
-        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / P2PKH_STANDARD_INPUT_SIZE
-        //            = (2_000_000 * percent / 100) / 150
-        assert_eq!(shielding_max_inputs(0), 0);
-        assert_eq!(shielding_max_inputs(1), 133); // 20_000 / 150
-        assert_eq!(shielding_max_inputs(10), 1333); // 200_000 / 150
-        assert_eq!(shielding_max_inputs(100), 13333); // 2_000_000 / 150
+        // max_inputs = (MAX_BLOCK_BYTES * percent / 100) / the standard P2PKH input size
+        for version in [TxVersion::V5, TxVersion::V6] {
+            assert_eq!(shielding_max_inputs(0, version), 0);
+            assert_eq!(shielding_max_inputs(1, version), 133); // 20_000 / 150
+            assert_eq!(shielding_max_inputs(10, version), 1333); // 200_000 / 150
+            assert_eq!(shielding_max_inputs(100, version), 13333); // 2_000_000 / 150
+        }
+        assert_eq!(shielding_max_inputs(1, TxVersion::V7), 132); // 20_000 / 151
+        assert_eq!(shielding_max_inputs(10, TxVersion::V7), 1324); // 200_000 / 151
+        assert_eq!(shielding_max_inputs(100, TxVersion::V7), 13245); // 2_000_000 / 151
     }
 }
 
@@ -2622,5 +2987,979 @@ mod spend_policy_tests {
             policy.locked_input_policy(),
             &LockedInputPolicy::PreferLocked(owners)
         );
+    }
+}
+
+#[cfg(test)]
+mod greedy_selection_tests {
+    use ::sapling::zip32::ExtendedSpendingKey;
+    use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
+    use zcash_protocol::consensus::{Network, NetworkUpgrade, Parameters};
+    use zip321::Payment;
+
+    use super::*;
+    use crate::{
+        data_api::{anchor_retention::AnchorRetentionInterval, testing::FixedNotes},
+        fees::{DustOutputPolicy, zip317::SingleOutputChangeStrategy},
+    };
+
+    /// The account the fixture serves.
+    const ACCOUNT: u32 = 0;
+    /// More selections than any of these tests makes before the selector stops; a run that
+    /// reaches it is looping over the same selection.
+    const SELECTION_LIMIT: usize = 4;
+
+    /// A payment that a Sapling note of `SAPLING_NOTE_VALUE` covers alone, with change under
+    /// the ZIP 317 dust threshold.
+    const PAYMENT_VALUE: Zatoshis = Zatoshis::const_from_u64(47_000);
+    /// The value of a Sapling note that covers `PAYMENT_VALUE` alone.
+    const SAPLING_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(60_000);
+    const SAPLING_NOTE_ID: u32 = 0;
+
+    /// How a proposal failed.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Failure {
+        InsufficientFunds {
+            available: Zatoshis,
+            required: Zatoshis,
+        },
+        Selection(GreedyInputSelectorError),
+    }
+
+    fn standard_strategy() -> SingleOutputChangeStrategy<Zip317FeeRule, FixedNotes> {
+        SingleOutputChangeStrategy::new(
+            Zip317FeeRule::standard(),
+            None,
+            ShieldedPool::Sapling,
+            DustOutputPolicy::default(),
+        )
+    }
+
+    /// Proposes a payment of `payment` to a Sapling address from `wallet` with
+    /// `change_strategy` under the default spend policy, returning the ids of the notes spent,
+    /// or how the proposal failed.
+    fn propose_payment<S>(
+        wallet: &FixedNotes,
+        payment: Zatoshis,
+        change_strategy: &S,
+    ) -> Result<Vec<u32>, Failure>
+    where
+        S: ChangeStrategy<MetaSource = FixedNotes>,
+        S::Error: Debug,
+    {
+        propose_payment_under(wallet, payment, change_strategy, &SpendPolicy::default())
+    }
+
+    /// Proposes a payment of `payment` to a Sapling address from `wallet` with
+    /// `change_strategy` under `spend_policy`, returning the ids of the notes spent, or how
+    /// the proposal failed.
+    fn propose_payment_under<S>(
+        wallet: &FixedNotes,
+        payment: Zatoshis,
+        change_strategy: &S,
+        spend_policy: &SpendPolicy,
+    ) -> Result<Vec<u32>, Failure>
+    where
+        S: ChangeStrategy<MetaSource = FixedNotes>,
+        S::Error: Debug,
+    {
+        let params = Network::TestNetwork;
+        let anchor_height = params
+            .activation_height(NetworkUpgrade::Nu5)
+            .expect("NU5 is active on testnet");
+        let (_, recipient) = ExtendedSpendingKey::master(&[])
+            .expect("the master key of the empty seed is valid")
+            .default_address();
+        let recipient = Address::from(recipient).to_zcash_address(&params);
+        let request = TransactionRequest::new(vec![Payment::without_memo(recipient, payment)])
+            .expect("a single payment is a valid request");
+
+        GreedyInputSelector::new()
+            .propose_transaction(
+                &params,
+                wallet,
+                TargetHeight::from(anchor_height + 1),
+                anchor_height,
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                ConfirmationsPolicy::default(),
+                ACCOUNT,
+                request,
+                change_strategy,
+                spend_policy,
+                None,
+            )
+            .map(|proposal| {
+                proposal
+                    .steps()
+                    .iter()
+                    .flat_map(|step| step.shielded_inputs())
+                    .flat_map(|inputs| inputs.notes().iter().map(|n| *n.internal_note_id()))
+                    .collect()
+            })
+            .map_err(|e| match e {
+                InputSelectorError::InsufficientFunds {
+                    available,
+                    required,
+                } => Failure::InsufficientFunds {
+                    available,
+                    required,
+                },
+                InputSelectorError::Selection(e) => Failure::Selection(e),
+                other => panic!("unexpected input selection error: {other:?}"),
+            })
+    }
+
+    /// The scenario in which the change from the preferred pool's note alone would be dust, so
+    /// a standard change strategy draws on a note in another pool as well.
+    #[cfg(feature = "orchard")]
+    mod across_pools {
+        use super::*;
+
+        /// The value of the Orchard note, which does not cover the payment alone.
+        const ORCHARD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(20_000);
+        const ORCHARD_NOTE_ID: u32 = 1;
+
+        /// The Orchard note is listed first, so a selection that reaches the Sapling note
+        /// holds both, as a source that orders notes by value returns them.
+        fn two_pool_notes() -> FixedNotes {
+            FixedNotes::new(&[
+                (ShieldedPool::Orchard, ORCHARD_NOTE_ID, ORCHARD_NOTE_VALUE),
+                (ShieldedPool::Sapling, SAPLING_NOTE_ID, SAPLING_NOTE_VALUE),
+            ])
+            .with_selection_limit(SELECTION_LIMIT)
+        }
+
+        #[test]
+        fn a_standard_strategy_spends_both_notes_at_a_dust_shortfall() {
+            assert_eq!(
+                propose_payment(&two_pool_notes(), PAYMENT_VALUE, &standard_strategy()),
+                Ok(vec![SAPLING_NOTE_ID, ORCHARD_NOTE_ID])
+            );
+        }
+
+        #[test]
+        fn a_source_returning_a_pool_not_asked_for_is_a_contract_violation() {
+            // Only Sapling may be spent, yet every selection returns the Orchard note too.
+            let wallet = two_pool_notes().ignoring_sources();
+            let spend_policy = SpendPolicy::shielded_pools([ShieldedPool::Sapling]);
+
+            assert_eq!(
+                propose_payment_under(&wallet, PAYMENT_VALUE, &standard_strategy(), &spend_policy),
+                Err(Failure::Selection(
+                    GreedyInputSelectorError::UnrequestedPoolSelected
+                ))
+            );
+        }
+    }
+
+    /// The scenario in which the change strategy names a selected Sapling note as dust.
+    mod dust_exclusion {
+        // The fixture is pre-Revision-2 (no NU7 activation), where the fee is the 5000-zatoshi constant.
+        #![allow(deprecated)]
+
+        use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
+        use zcash_protocol::value::COIN;
+
+        use super::*;
+
+        /// A note of exactly the marginal fee, which the ZIP 317 change strategy reports as
+        /// uneconomic once the transaction has more spends than outputs, counting the change
+        /// output.
+        const DUST_NOTE_VALUE: Zatoshis = MARGINAL_FEE;
+        /// The value of each of the two notes that fund the payment. One of them, even with
+        /// the dust note, falls short of a payment of this value plus its fee; both together
+        /// cover it.
+        const FUNDING_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN);
+        const DUST_NOTE_ID: u32 = 0;
+        const FIRST_FUNDING_NOTE_ID: u32 = 1;
+        const SECOND_FUNDING_NOTE_ID: u32 = 2;
+
+        /// The ZIP 317 fee of a transaction with two logical actions.
+        fn two_action_fee() -> Zatoshis {
+            (MARGINAL_FEE + MARGINAL_FEE).expect("no overflow")
+        }
+
+        /// A dust note followed by the two funding notes, in selection order.
+        fn dust_then_funding_notes() -> FixedNotes {
+            FixedNotes::new(&[
+                (ShieldedPool::Sapling, DUST_NOTE_ID, DUST_NOTE_VALUE),
+                (
+                    ShieldedPool::Sapling,
+                    FIRST_FUNDING_NOTE_ID,
+                    FUNDING_NOTE_VALUE,
+                ),
+                (
+                    ShieldedPool::Sapling,
+                    SECOND_FUNDING_NOTE_ID,
+                    FUNDING_NOTE_VALUE,
+                ),
+            ])
+            .with_selection_limit(SELECTION_LIMIT)
+        }
+
+        #[test]
+        fn excluding_a_dust_note_retries_the_remaining_selection() {
+            assert_eq!(
+                propose_payment(
+                    &dust_then_funding_notes(),
+                    FUNDING_NOTE_VALUE,
+                    &standard_strategy()
+                ),
+                Ok(vec![FIRST_FUNDING_NOTE_ID, SECOND_FUNDING_NOTE_ID])
+            );
+        }
+
+        #[test]
+        fn excluding_a_dust_note_still_reports_a_real_shortfall() {
+            let funding_value = (FUNDING_NOTE_VALUE + FUNDING_NOTE_VALUE).expect("no overflow");
+            // Two spends and one output cost the ZIP 317 minimum of two logical actions, so
+            // the funding notes fall one marginal fee short of the payment and its fee.
+            // Spending the dust note as well adds one marginal fee of value and one of fee,
+            // so nothing covers the payment.
+            let payment = (funding_value - MARGINAL_FEE).expect("no underflow");
+
+            assert_eq!(
+                propose_payment(&dust_then_funding_notes(), payment, &standard_strategy()),
+                Err(Failure::InsufficientFunds {
+                    available: funding_value,
+                    required: (payment + two_action_fee()).expect("no overflow"),
+                })
+            );
+        }
+
+        #[test]
+        fn a_source_returning_an_excluded_note_is_a_contract_violation() {
+            // Every selection returns all three notes, so the dust note comes back after
+            // being excluded.
+            let wallet = dust_then_funding_notes().ignoring_exclude();
+
+            assert_eq!(
+                propose_payment(&wallet, FUNDING_NOTE_VALUE, &standard_strategy()),
+                Err(Failure::Selection(
+                    GreedyInputSelectorError::ExcludedNoteSelected
+                ))
+            );
+        }
+    }
+
+    /// Change strategies that break the contract of `ChangeStrategy::compute_balance`.
+    mod contract_violations {
+        use transparent::bundle::OutPoint;
+        use zcash_primitives::transaction::fees::{
+            transparent as transparent_fees,
+            zip317::{FeeError as Zip317FeeError, FeeRule as Zip317FeeRule},
+        };
+
+        use super::*;
+        #[cfg(feature = "orchard")]
+        use crate::fees::orchard::InputView as _;
+        use crate::fees::{DustOutputPolicy, MetaSource, sapling::InputView as _};
+
+        /// A single Sapling note that covers the payment.
+        fn single_sapling_note() -> FixedNotes {
+            FixedNotes::new(&[(ShieldedPool::Sapling, SAPLING_NOTE_ID, SAPLING_NOTE_VALUE)])
+                .with_selection_limit(SELECTION_LIMIT)
+        }
+
+        /// The total value of the shielded inputs a change strategy was given.
+        fn given_value<NoteRefT>(
+            sapling: &impl sapling::BundleView<NoteRefT>,
+            #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+            #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        ) -> Zatoshis {
+            let given = sapling.inputs().iter().map(|input| input.value());
+            #[cfg(feature = "orchard")]
+            let given = given
+                .chain(orchard.inputs().iter().map(|input| input.value()))
+                .chain(ironwood.inputs().iter().map(|input| input.value()));
+            given.sum::<Option<Zatoshis>>().expect("no overflow")
+        }
+
+        /// A change strategy that reports the payment as its requirement whatever it is
+        /// given, as one that forgot the fee would: once the inputs cover the payment, the
+        /// requirement no longer exceeds them.
+        struct FeeBlindStrategy {
+            fee_rule: Zip317FeeRule,
+            dust_output_policy: DustOutputPolicy,
+        }
+
+        impl ChangeStrategy for FeeBlindStrategy {
+            type FeeRule = Zip317FeeRule;
+            type Error = Zip317FeeError;
+            type MetaSource = FixedNotes;
+            type AccountMetaT = ();
+
+            fn fee_rule(&self) -> &Self::FeeRule {
+                &self.fee_rule
+            }
+
+            fn dust_output_policy(&self) -> &DustOutputPolicy {
+                &self.dust_output_policy
+            }
+
+            fn fetch_wallet_meta<P: consensus::Parameters>(
+                &self,
+                _params: &P,
+                _meta_source: &Self::MetaSource,
+                _account: <Self::MetaSource as MetaSource>::AccountId,
+                _target_height: TargetHeight,
+                _exclude: &[<Self::MetaSource as MetaSource>::NoteRef],
+            ) -> Result<Self::AccountMetaT, <Self::MetaSource as MetaSource>::Error> {
+                Ok(())
+            }
+
+            fn compute_balance<P: consensus::Parameters, NoteRefT: Clone>(
+                &self,
+                _params: &P,
+                _target_height: TargetHeight,
+                _tx_version: TxVersion,
+                _anchor_height: BlockHeight,
+                _zip318: &PoolMigrationParams,
+                _transparent_inputs: &[impl transparent_fees::InputView],
+                _transparent_outputs: &[impl transparent_fees::OutputView],
+                sapling: &impl sapling::BundleView<NoteRefT>,
+                #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+                #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+                _ephemeral_balance: Option<EphemeralBalance>,
+                _wallet_meta: &Self::AccountMetaT,
+            ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
+                Err(ChangeError::InsufficientFunds {
+                    available: given_value(
+                        sapling,
+                        #[cfg(feature = "orchard")]
+                        orchard,
+                        #[cfg(feature = "orchard")]
+                        ironwood,
+                    ),
+                    required: PAYMENT_VALUE,
+                })
+            }
+        }
+
+        /// A change strategy that reports the payment as its requirement when given nothing,
+        /// and a `DustInputs` error otherwise: naming every Sapling input it was given when
+        /// `names_given`, plus the transparent outpoints in `transparent`, which it is never
+        /// given.
+        struct DustNamingStrategy {
+            fee_rule: Zip317FeeRule,
+            dust_output_policy: DustOutputPolicy,
+            names_given: bool,
+            transparent: Vec<OutPoint>,
+        }
+
+        impl ChangeStrategy for DustNamingStrategy {
+            type FeeRule = Zip317FeeRule;
+            type Error = Zip317FeeError;
+            type MetaSource = FixedNotes;
+            type AccountMetaT = ();
+
+            fn fee_rule(&self) -> &Self::FeeRule {
+                &self.fee_rule
+            }
+
+            fn dust_output_policy(&self) -> &DustOutputPolicy {
+                &self.dust_output_policy
+            }
+
+            fn fetch_wallet_meta<P: consensus::Parameters>(
+                &self,
+                _params: &P,
+                _meta_source: &Self::MetaSource,
+                _account: <Self::MetaSource as MetaSource>::AccountId,
+                _target_height: TargetHeight,
+                _exclude: &[<Self::MetaSource as MetaSource>::NoteRef],
+            ) -> Result<Self::AccountMetaT, <Self::MetaSource as MetaSource>::Error> {
+                Ok(())
+            }
+
+            fn compute_balance<P: consensus::Parameters, NoteRefT: Clone>(
+                &self,
+                _params: &P,
+                _target_height: TargetHeight,
+                _tx_version: TxVersion,
+                _anchor_height: BlockHeight,
+                _zip318: &PoolMigrationParams,
+                _transparent_inputs: &[impl transparent_fees::InputView],
+                _transparent_outputs: &[impl transparent_fees::OutputView],
+                sapling: &impl sapling::BundleView<NoteRefT>,
+                #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+                #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+                _ephemeral_balance: Option<EphemeralBalance>,
+                _wallet_meta: &Self::AccountMetaT,
+            ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
+                let given = given_value(
+                    sapling,
+                    #[cfg(feature = "orchard")]
+                    orchard,
+                    #[cfg(feature = "orchard")]
+                    ironwood,
+                );
+                if given == Zatoshis::ZERO {
+                    Err(ChangeError::InsufficientFunds {
+                        available: given,
+                        required: PAYMENT_VALUE,
+                    })
+                } else {
+                    let sapling = if self.names_given {
+                        sapling
+                            .inputs()
+                            .iter()
+                            .map(|input| input.note_id().clone())
+                            .collect()
+                    } else {
+                        vec![]
+                    };
+                    Err(ChangeError::DustInputs {
+                        transparent: self.transparent.clone(),
+                        sapling,
+                        #[cfg(feature = "orchard")]
+                        orchard: vec![],
+                        #[cfg(feature = "orchard")]
+                        ironwood: vec![],
+                    })
+                }
+            }
+        }
+
+        #[test]
+        fn a_requirement_the_inputs_cover_is_a_contract_violation() {
+            let change_strategy = FeeBlindStrategy {
+                dust_output_policy: DustOutputPolicy::default(),
+                fee_rule: Zip317FeeRule::standard(),
+            };
+
+            assert_eq!(
+                propose_payment(&single_sapling_note(), PAYMENT_VALUE, &change_strategy),
+                Err(Failure::Selection(
+                    GreedyInputSelectorError::RequirementCovered {
+                        required: PAYMENT_VALUE,
+                        available: SAPLING_NOTE_VALUE,
+                    }
+                ))
+            );
+        }
+
+        #[test]
+        fn dust_inputs_naming_nothing_is_a_contract_violation() {
+            let change_strategy = DustNamingStrategy {
+                dust_output_policy: DustOutputPolicy::default(),
+                fee_rule: Zip317FeeRule::standard(),
+                names_given: false,
+                transparent: vec![],
+            };
+
+            assert_eq!(
+                propose_payment(&single_sapling_note(), PAYMENT_VALUE, &change_strategy),
+                Err(Failure::Selection(
+                    GreedyInputSelectorError::DustInputsNotGiven
+                ))
+            );
+        }
+
+        #[cfg(feature = "transparent-inputs")]
+        #[test]
+        fn dust_inputs_naming_an_input_not_given_is_a_contract_violation() {
+            let change_strategy = DustNamingStrategy {
+                dust_output_policy: DustOutputPolicy::default(),
+                fee_rule: Zip317FeeRule::standard(),
+                names_given: true,
+                transparent: vec![OutPoint::new([0; 32], 0)],
+            };
+
+            assert_eq!(
+                propose_payment(&single_sapling_note(), PAYMENT_VALUE, &change_strategy),
+                Err(Failure::Selection(
+                    GreedyInputSelectorError::DustInputsNotGiven
+                ))
+            );
+        }
+    }
+
+    /// Payments to a post-quantum P2SH receiver, on Testnet.
+    mod pq_receiver {
+        use assert_matches::assert_matches;
+        use transparent::address::TransparentAddress;
+        use zcash_address::{
+            ToAddress as _,
+            unified::{
+                Address as EncodedUa, Encoding as _, PqP2shReceiver, PqScheme, Receiver, Revision,
+                Uitem,
+            },
+        };
+        use zcash_primitives::transaction::fees::zip317::marginal_fee;
+
+        use super::*;
+        use crate::data_api::testing::FixedNotesError;
+
+        #[cfg(feature = "transparent-inputs")]
+        use zcash_primitives::transaction::fees::transparent::testing::{
+            NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES,
+        };
+
+        /// A payment that the Sapling note covers, with change above the dust threshold.
+        const PAYMENT: Zatoshis = Zatoshis::const_from_u64(10_000);
+
+        fn sapling_note() -> FixedNotes {
+            FixedNotes::new(&[(ShieldedPool::Sapling, SAPLING_NOTE_ID, SAPLING_NOTE_VALUE)])
+                .with_selection_limit(SELECTION_LIMIT)
+        }
+
+        fn strategy(action: DustAction) -> SingleOutputChangeStrategy<Zip317FeeRule, FixedNotes> {
+            SingleOutputChangeStrategy::new(
+                Zip317FeeRule::standard(),
+                None,
+                ShieldedPool::Sapling,
+                DustOutputPolicy::new(action, None),
+            )
+        }
+
+        /// A unified address whose only receiver is a post-quantum P2SH receiver of `scheme`.
+        fn pq_address(scheme: PqScheme) -> ZcashAddress {
+            let receiver = PqP2shReceiver::from_parts(scheme, [0x5a; 32]);
+            Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
+                #[cfg(feature = "orchard")]
+                None,
+                receiver,
+                None,
+                None,
+            )))
+            .to_zcash_address(&Network::TestNetwork)
+        }
+
+        /// A unified address whose only receiver is a Bonsai post-quantum P2SH receiver.
+        fn pq_only_address() -> ZcashAddress {
+            pq_address(PqScheme::BONSAI)
+        }
+
+        fn orchard_pq_address() -> ZcashAddress {
+            let orchard_bytes = {
+                #[cfg(feature = "orchard")]
+                {
+                    let sk: ::orchard::keys::SpendingKey =
+                        Option::from(::orchard::keys::SpendingKey::from_bytes([0x2a; 32])).unwrap();
+                    ::orchard::keys::FullViewingKey::from(&sk)
+                        .address_at(0u32, zip32::Scope::External)
+                        .to_raw_address_bytes()
+                }
+                #[cfg(not(feature = "orchard"))]
+                {
+                    [1; 43]
+                }
+            };
+            let ua = EncodedUa::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Receiver::Orchard(orchard_bytes)),
+                    Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
+                        PqScheme::BONSAI,
+                        [0x5a; 32],
+                    ))),
+                ],
+            )
+            .unwrap();
+            ZcashAddress::from_unified(Network::TestNetwork.network_type(), ua)
+        }
+
+        type ProposalResult = Result<
+            Proposal<Zip317FeeRule, u32>,
+            InputSelectorError<
+                FixedNotesError,
+                GreedyInputSelectorError,
+                <Zip317FeeRule as FeeRule>::Error,
+                u32,
+            >,
+        >;
+
+        /// Proposes a payment of `value` to `recipient` from the Sapling note, with a target
+        /// height at the activation of `upgrade`.
+        fn propose(
+            recipient: ZcashAddress,
+            value: Zatoshis,
+            action: DustAction,
+            upgrade: NetworkUpgrade,
+            proposed_version: Option<TxVersion>,
+        ) -> ProposalResult {
+            propose_with_memo(recipient, value, None, action, upgrade, proposed_version)
+        }
+
+        fn propose_with_memo(
+            recipient: ZcashAddress,
+            value: Zatoshis,
+            memo: Option<MemoBytes>,
+            action: DustAction,
+            upgrade: NetworkUpgrade,
+            proposed_version: Option<TxVersion>,
+        ) -> ProposalResult {
+            let params = Network::TestNetwork;
+            let target_height = params
+                .activation_height(upgrade)
+                .expect("the upgrade activates on testnet");
+            let request = TransactionRequest::new(vec![
+                Payment::new(recipient, Some(value), memo, None, None, vec![]).unwrap(),
+            ])
+            .unwrap();
+
+            GreedyInputSelector::new().propose_transaction(
+                &params,
+                &sapling_note(),
+                TargetHeight::from(target_height),
+                target_height - 1,
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                ConfirmationsPolicy::default(),
+                ACCOUNT,
+                request,
+                &strategy(action),
+                &SpendPolicy::default(),
+                proposed_version,
+            )
+        }
+
+        fn fee(proposal: &Proposal<Zip317FeeRule, u32>) -> Zatoshis {
+            proposal.steps().head.balance().fee_required()
+        }
+
+        #[cfg(feature = "transparent-inputs")]
+        #[test]
+        fn explicit_pq_source_is_used_in_initial_and_retry_gathers() {
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let target_height = TargetHeight::from(nu8);
+            let payment_value = Zatoshis::const_from_u64(1_000_000);
+            let recipient = TransparentAddress::PublicKeyHash([7; 20]);
+            let recipient_address = Address::Transparent(recipient).to_zcash_address(&params);
+            let payment = Payment::without_memo(recipient_address, payment_value);
+            let request = TransactionRequest::new(vec![payment]).unwrap();
+
+            let commitment = [0x5a; pq::COMMITMENT_BYTES];
+            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let make_pq_input = |index, value| {
+                let outpoint = OutPoint::new([1; 32], index);
+                let coin = pq::Output::new(
+                    value,
+                    pq::Scheme::BONSAI,
+                    pq::Commitment::from_bytes(commitment),
+                );
+                WalletTransparentOutput::from_pq_parts(
+                    outpoint,
+                    coin,
+                    receiver,
+                    None,
+                    Some(ACCOUNT),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .with_known_input_size(SINGLE_KEY_INPUT_BYTES)
+            };
+            let fee = (marginal_fee(&params, nu8) * (2 * NU8_SINGLE_KEY_INPUT_ACTIONS)).unwrap();
+            let first = make_pq_input(0, payment_value);
+            let second = make_pq_input(1, fee);
+
+            let legacy_outpoint = OutPoint::new([2; 32], 0);
+            let legacy_value = (payment_value + fee).unwrap();
+            let legacy_coin = TxOut::new(legacy_value, recipient.script().into());
+            let legacy = WalletTransparentOutput::from_parts(
+                legacy_outpoint,
+                legacy_coin,
+                None,
+                Some(ACCOUNT),
+                None,
+                None,
+            )
+            .unwrap();
+            let wallet = FixedNotes::new(&[]).with_transparent_outputs(vec![
+                legacy,
+                first.clone(),
+                second.clone(),
+            ]);
+
+            let receiver = TransparentReceiver::from(receiver);
+            let source = TransparentSpendPolicy::from_receivers(NonEmpty::singleton(receiver));
+            let spend_policy = SpendPolicy::shielded_pools([]).with_transparent(source);
+            let zip318 = PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            );
+            let change_strategy = strategy(DustAction::Reject);
+            let proposal = GreedyInputSelector::new()
+                .propose_transaction(
+                    &params,
+                    &wallet,
+                    target_height,
+                    nu8 - 1,
+                    &zip318,
+                    ConfirmationsPolicy::MIN,
+                    ACCOUNT,
+                    request,
+                    &change_strategy,
+                    &spend_policy,
+                    Some(TxVersion::V7),
+                )
+                .unwrap();
+            let exp_allow_list = Some(vec![receiver]);
+            assert_eq!(
+                wallet.transparent_gathers(),
+                [exp_allow_list.clone(), exp_allow_list]
+            );
+            let selected = proposal.steps().head.transparent_inputs();
+            assert_eq!(
+                selected,
+                &[first.redact_account_data(), second.redact_account_data()]
+            );
+        }
+
+        #[test]
+        fn a_payment_to_a_pq_receiver_is_a_v7_transparent_payment() {
+            let proposal = propose(
+                pq_only_address(),
+                PAYMENT,
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+            assert_eq!(
+                proposal.steps().head.payment_pools().get(&0),
+                Some(&PoolType::TRANSPARENT)
+            );
+        }
+
+        #[test]
+        fn a_pq_receiver_of_an_unknown_scheme_is_still_paid() {
+            let proposal = propose(
+                pq_address(PqScheme::from_u8(0xff)),
+                PAYMENT,
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn an_orchard_receiver_is_preferred_to_a_pq_receiver() {
+            let sk: ::orchard::keys::SpendingKey =
+                Option::from(::orchard::keys::SpendingKey::from_bytes([0x2a; 32]))
+                    .expect("the fixed bytes are a valid spending key");
+            let orchard =
+                ::orchard::keys::FullViewingKey::from(&sk).address_at(0u32, zip32::Scope::External);
+            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5a; 32]);
+            let recipient = Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
+                Some(orchard),
+                receiver,
+                None,
+                None,
+            )))
+            .to_zcash_address(&Network::TestNetwork);
+
+            let proposal = propose(
+                recipient,
+                PAYMENT,
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap();
+
+            assert_ne!(
+                proposal.steps().head.payment_pools().get(&0),
+                Some(&PoolType::TRANSPARENT)
+            );
+            assert_eq!(proposal.proposed_version(), None);
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn orchard_pq_memo_is_rejected_when_pq_is_selected() {
+            let recipient = orchard_pq_address();
+            assert!(recipient.can_receive_memo());
+            assert_matches!(
+                propose_with_memo(
+                    recipient,
+                    PAYMENT,
+                    Some(MemoBytes::empty()),
+                    DustAction::Reject,
+                    NetworkUpgrade::Nu8,
+                    None,
+                ),
+                Err(InputSelectorError::Proposal(ProposalError::Zip321(
+                    zip321::Zip321Error::TransparentMemo(0)
+                )))
+            );
+        }
+
+        #[test]
+        fn direct_step_rejects_transparent_assigned_memo_at_its_payment_index() {
+            let request = TransactionRequest::from_indexed(BTreeMap::from([(
+                7,
+                Payment::new(
+                    orchard_pq_address(),
+                    Some(PAYMENT),
+                    Some(MemoBytes::empty()),
+                    None,
+                    None,
+                    vec![],
+                )
+                .unwrap(),
+            )]))
+            .unwrap();
+            assert_matches!(
+                crate::proposal::Step::<u32>::from_parts(
+                    &[],
+                    request,
+                    BTreeMap::from([(7, PoolType::TRANSPARENT)]),
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    TransactionBalance::new(vec![], Zatoshis::ZERO).unwrap(),
+                    false,
+                    #[cfg(feature = "orchard")]
+                    false,
+                ),
+                Err(ProposalError::Zip321(zip321::Zip321Error::TransparentMemo(
+                    7
+                )))
+            );
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn send_max_rejects_memo_on_orchard_pq_when_pq_is_selected() {
+            let params = Network::TestNetwork;
+            let target_height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            assert_matches!(
+                propose_send_max(
+                    &params,
+                    &sapling_note(),
+                    &Zip317FeeRule::standard(),
+                    ACCOUNT,
+                    &[ShieldedPool::Sapling],
+                    TargetHeight::from(target_height),
+                    target_height - 1,
+                    MaxSpendMode::Everything,
+                    ConfirmationsPolicy::default(),
+                    orchard_pq_address(),
+                    Some(MemoBytes::empty()),
+                    &LockedInputPolicy::Exclude,
+                ),
+                Err(InputSelectorError::Proposal(ProposalError::Zip321(
+                    zip321::Zip321Error::TransparentMemo(0)
+                )))
+            );
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn orchard_pq_memo_is_accepted_for_shielded_delivery() {
+            let proposal = propose_with_memo(
+                orchard_pq_address(),
+                PAYMENT,
+                Some(MemoBytes::empty()),
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                proposal.steps().head.payment_pools().get(&0),
+                Some(&PoolType::IRONWOOD)
+            );
+        }
+
+        #[test]
+        fn a_pq_output_costs_two_transparent_actions() {
+            // A 42-byte PQ output is two 34-byte units of ZIP 317, where a P2PKH output is one.
+            let legacy = Address::Transparent(TransparentAddress::PublicKeyHash([7; 20]))
+                .to_zcash_address(&Network::TestNetwork);
+            let pq_fee = fee(&propose(
+                pq_only_address(),
+                PAYMENT,
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap());
+            let legacy_fee = fee(&propose(
+                legacy,
+                PAYMENT,
+                DustAction::Reject,
+                NetworkUpgrade::Nu8,
+                None,
+            )
+            .unwrap());
+
+            let nu8 = Network::TestNetwork
+                .activation_height(NetworkUpgrade::Nu8)
+                .expect("NU8 activates on testnet");
+            assert_eq!(
+                Some(pq_fee),
+                legacy_fee + marginal_fee(&Network::TestNetwork, nu8)
+            );
+        }
+
+        #[test]
+        fn a_version_other_than_v7_cannot_pay_a_pq_receiver() {
+            assert!(matches!(
+                propose(
+                    pq_only_address(),
+                    PAYMENT,
+                    DustAction::Reject,
+                    NetworkUpgrade::Nu8,
+                    Some(TxVersion::V6),
+                ),
+                Err(InputSelectorError::Proposal(
+                    ProposalError::PqReceiverRequiresV7(TxVersion::V6)
+                ))
+            ));
+        }
+
+        #[test]
+        fn a_pq_receiver_is_unusable_before_nu8() {
+            assert!(matches!(
+                propose(
+                    pq_only_address(),
+                    PAYMENT,
+                    DustAction::Reject,
+                    NetworkUpgrade::Nu7,
+                    None,
+                ),
+                Err(InputSelectorError::Selection(
+                    GreedyInputSelectorError::UnsupportedAddress(_)
+                ))
+            ));
+        }
+
+        #[test]
+        fn a_dust_payment_to_a_pq_receiver_follows_the_dust_policy() {
+            let dust = (PQ_OUTPUT_DUST_THRESHOLD - Zatoshis::const_from_u64(1)).unwrap();
+            let propose_value = |value, action| {
+                propose(pq_only_address(), value, action, NetworkUpgrade::Nu8, None)
+            };
+
+            assert!(matches!(
+                propose_value(dust, DustAction::Reject),
+                Err(InputSelectorError::Proposal(
+                    ProposalError::PqPaymentBelowDustThreshold {
+                        payment_index: 0,
+                        value,
+                    }
+                )) if value == dust
+            ));
+            assert!(propose_value(dust, DustAction::AllowDustChange).is_ok());
+            assert!(propose_value(dust, DustAction::AddDustToFee).is_ok());
+            assert!(propose_value(PQ_OUTPUT_DUST_THRESHOLD, DustAction::Reject).is_ok());
+        }
     }
 }

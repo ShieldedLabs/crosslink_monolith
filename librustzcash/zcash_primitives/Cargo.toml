@@ -1,7 +1,7 @@
 [package]
 name = "zcash_primitives"
 description = "Rust implementations of the Zcash primitives"
-version = "0.30.0"
+version = "0.32.0"
 authors = [
     "Jack Grigg <jack@z.cash>",
     "Kris Nuttycombe <kris@electriccoin.co>"
@@ -77,8 +77,6 @@ proptest = { workspace = true, optional = true }
 transparent.workspace = true
 
 # - Transparent inputs
-block-buffer.workspace = true # remove after edition2024 upgrade
-crypto-common.workspace = true # remove after edition2024 upgrade
 #   - `SecretKey` and `PublicKey` types exposed
 secp256k1 = { workspace = true, optional = true }
 
@@ -104,14 +102,14 @@ features = ["pre-zip-212"]
 
 [dev-dependencies]
 bls12_381.workspace = true
-chacha20poly1305 = "0.10"
 criterion.workspace = true
 incrementalmerkletree = { workspace = true, features = ["legacy-api", "test-dependencies"] }
 proptest.workspace = true
 assert_matches.workspace = true
+rand = { workspace = true, features = ["sys_rng"] }
 rand_xorshift.workspace = true
 serde_json.workspace = true
-transparent = { workspace = true, features = ["test-dependencies"] }
+transparent = { workspace = true, features = ["test-dependencies", "pq-verification"] }
 sapling = { workspace = true, features = ["test-dependencies"] }
 orchard = { workspace = true, features = ["test-dependencies"] }
 zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
@@ -120,11 +118,16 @@ zip32.workspace = true
 libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["std", "mldsa44"] }
 # BLINCS signing for the cold-key tests, as `cold-signing` enables it.
 blincs = { git = "https://github.com/servil-software-factory/blincs", rev = "27445c6005f8f8a7702078a77452e01ce71db865" }
+zpq-blake2-160 = { version = "0.4", default-features = false, features = ["sign"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+## Enables carrying explicit V7 fee and ZIP 233 amounts through PCZT construction.
+## This API accompanies the unstable PCZT v3 encoding.
+unstable-pczt-v3 = []
+
 default = ["multicore", "std", "circuits"]
 std = [
     "document-features",
@@ -133,15 +136,15 @@ std = [
     "orchard/std",
     "transparent/std",
 ]
-zip-233 = []
 
-## Enables creating proofs
+## Enables creating shielded proofs.
 circuits = ["orchard/circuit", "sapling/circuit"]
 
-## Enables multithreading support for creating proofs.
-multicore = ["orchard/multicore", "sapling/multicore"]
+## Enables multithreading support for creating proofs and for generating
+## high-volume Bonsai keys.
+multicore = ["orchard/multicore", "sapling/multicore", "transparent/multicore"]
 
-## Enables spending transparent notes with the transaction builder.
+## Enables spending transparent notes.
 transparent-inputs = [
     "transparent/transparent-inputs",
     "dep:secp256k1",
@@ -183,6 +186,11 @@ name = "note_decryption"
 harness = false
 # Needs `sapling::prover::mock`, which sapling gates behind its `circuit` feature.
 required-features = ["circuits"]
+
+[[bench]]
+name = "transaction_codec"
+harness = false
+required-features = ["test-dependencies"]
 
 [badges]
 maintenance = { status = "actively-developed" }

@@ -5,7 +5,6 @@ use schemerz_rusqlite::RusqliteMigration;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use zcash_primitives::transaction::builder::DEFAULT_TX_EXPIRY_DELTA;
 use zcash_protocol::consensus;
 
 use crate::wallet::init::WalletMigrationError;
@@ -31,7 +30,7 @@ use {
     transparent::address::TransparentAddress,
     zcash_client_backend::data_api::DecryptedTransaction,
     zcash_keys::encoding::AddressCodec,
-    zcash_primitives::transaction::Transaction,
+    zcash_primitives::transaction::{Transaction, coinbase::is_coinbase},
     zcash_protocol::{
         TxId,
         consensus::{BlockHeight, BranchId},
@@ -45,6 +44,10 @@ pub(super) const DEPENDENCIES: &[Uuid] = &[
     spend_key_available::MIGRATION_ID,
     nullifier_map::MIGRATION_ID,
 ];
+
+/// The default transaction expiry delta, in blocks, that the wallet used when this migration was
+/// written. It is pinned so that the migration's effect does not change with later defaults.
+const PRE_NU7_DEFAULT_TX_EXPIRY_DELTA: u32 = 40;
 
 pub(super) struct Migration<P> {
     pub(super) _params: P,
@@ -108,7 +111,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
              SET target_height = expiry_height - :default_expiry_delta
              WHERE expiry_height > :default_expiry_delta
              AND created IS NOT NULL",
-            named_params![":default_expiry_delta": DEFAULT_TX_EXPIRY_DELTA],
+            named_params![":default_expiry_delta": PRE_NU7_DEFAULT_TX_EXPIRY_DELTA],
         )?;
 
         // Populate the enhancement queues with any transparent history information that we don't
@@ -140,7 +143,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     for (txout, output_index) in tx
                         .transparent_bundle()
                         .iter()
-                        .flat_map(|b| b.vout.iter())
+                        .flat_map(|b| b.vout().iter())
                         .zip(0u32..)
                     {
                         if let Some(address) = txout.recipient_address() {
@@ -256,12 +259,12 @@ fn queue_transparent_input_retrieval<AccountId>(
     d_tx: &DecryptedTransaction<Transaction, AccountId>,
 ) -> Result<(), SqliteClientError> {
     if let Some(b) = d_tx.tx().transparent_bundle()
-        && !b.is_coinbase()
+        && !is_coinbase(d_tx.tx())
     {
         // queue the transparent inputs for enhancement
         queue_tx_retrieval(
             conn,
-            b.vin.iter().map(|txin| *txin.prevout().txid()),
+            b.vin().iter().map(|txin| TxId::from_bytes(*txin.prevout().hash())),
             Some(tx_ref),
         )?;
     }
@@ -323,6 +326,9 @@ fn queue_tx_retrieval(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod released_expiry_delta_tests;
 
 #[cfg(test)]
 mod tests {
@@ -392,21 +398,18 @@ mod tests {
             BranchId::Nu5,
             0,
             12345678.into(),
-            #[cfg(all(zcash_unstable = "nu7", feature = "zip-233"))]
-            Zatoshis::ZERO,
-            Some(transparent::bundle::Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vout: vec![TxOut::new(
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
                     Zatoshis::const_from_u64(10_000),
                     TransparentAddress::PublicKeyHash([7; 20]).script().into(),
                 )],
-                authorization: transparent::bundle::Authorized,
-            }),
+                transparent::bundle::Authorized,
+            )),
             None,
             None,
             None,
-            None,
-        ));
+        ).unwrap());
 
         // Check that we can apply this migration.
         WalletMigrator::new()

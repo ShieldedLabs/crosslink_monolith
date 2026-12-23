@@ -12,25 +12,78 @@
 //!   - SignatureHash algorithm
 //!   - Signatures (RedJubjub / RedPallas)
 //!   - A source of randomness.
+//!
+//! # Confirming a V7 transaction
+//!
+//! A signer that requests user confirmation must display a nonzero
+//! `Global::zip233_amount()` explicitly as an amount removed from circulation.
+//! Outputs and `Global::fee()` do not include this amount. This crate exposes
+//! the values but does not implement a wallet's confirmation interface.
+//!
+//! # Outputs a Signer must tolerate
+//!
+//! A zero-valued Orchard-protocol output whose `enc_ciphertext` does not decrypt is
+//! well-formed. A Signer MUST classify it as a tolerable dummy output, and MUST NOT
+//! reconstruct an expected ciphertext and reject the mismatch.
+//!
+//! After NU6.3 every Orchard-pool action is subject to the same-address restriction, so
+//! spending in the Orchard pool pairs each real spend with a fabricated zero-valued
+//! output addressed to the spent note's own receiver. That output's `enc_ciphertext` is
+//! random bytes rather than an encryption of the note plaintext ([ZIP 326]): a real
+//! encryption would trial-decrypt under the receiver's incoming viewing key in the same
+//! action that carries the spend's nullifier, letting any holder of that key link the
+//! nullifier to the address and so detect the spend.
+//!
+//! Such an output carries explicit `recipient`, `value`, and `rseed` fields but no
+//! `user_address`, so a Signer reads a value of zero and recovers nothing from the
+//! ciphertext. The note and its commitment are unaffected, so `cmx` is derived and
+//! checked as for any other output.
+//!
+//! # Signing before the anchor and witnesses are known
+//!
+//! For v6 and later transaction formats, a Signer MAY sign a spend whose `witness` is
+//! absent, in a bundle whose `anchor` is absent ([ZIP 374]).
+//!
+//! A v6 txid digest excludes shielded anchors, committing them in the authorizing-data
+//! digest instead, and a witness never enters the transaction. The sighash therefore
+//! binds every economically meaningful field — nullifiers, value commitments, outputs,
+//! and value balances — while the anchor, witnesses, and proofs govern only whether the
+//! transaction can be mined, not what it does once it is. They are installed by
+//! [`Updater`] before proving.
+//!
+//! This is what allows a chain of transactions to be signed in one session, before the
+//! parent whose outputs they spend has been mined or even broadcast. A Signer's user
+//! interface should be able to convey that a batch contains transactions spending the
+//! outputs of an in-batch, not-yet-mined parent.
+//!
+//! For v5 the sighash commits to the anchor, so it must be present before signing.
+//!
+//! [ZIP 326]: https://zips.z.cash/zip-0326#fabricatedsame-addressoutputsandrandomizednoteciphertexts
+//! [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
+//! [`Updater`]: crate::roles::updater::Updater
 
 use alloc::vec::Vec;
 
-use blake2b_simd::Hash as Blake2bHash;
 use orchard::primitives::redpallas;
-use rand_core::OsRng;
+use rand_core::{CryptoRng, Rng};
 
-use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE};
-use zcash_primitives::transaction::{
-    TransactionData, TxDigests, sighash::SignableInput, txid::TxIdDigester,
+use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy};
+use zcash_primitives::transaction::sighash::V7SignatureContext;
+
+#[cfg(feature = "unstable-pczt-v3")]
+use ::transparent::{
+    builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+    bundle::pq::bonsai,
+    sighash::SighashType,
 };
 
 use crate::{
-    ExtractError, ParsedPczt, Pczt,
+    ExtractError, ParsedPczt, Pczt, PcztSighashData,
     common::{
         FLAG_HAS_SIGHASH_SINGLE, FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE,
         FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE, Global,
     },
-    sighash,
+    precompute_sighash_data,
 };
 
 pub use crate::EffectsOnly;
@@ -117,21 +170,144 @@ pub fn extract_orchard_spend_auth_signatures(pczt: &Pczt) -> Vec<SpendAuthSignat
 
 pub struct Signer {
     global: Global,
-    transparent: transparent::pczt::Bundle,
+    transparent: transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
     sapling: crate::sapling::Parsed,
-    orchard: crate::orchard::Parsed,
-    ironwood: crate::orchard::Parsed,
+    orchard: ::orchard::pczt::Bundle,
+    ironwood: ::orchard::pczt::Bundle,
     empty_ironwood: Option<crate::orchard::Bundle>,
     /// Cached across multiple signatures.
-    tx_data: TransactionData<EffectsOnly>,
-    txid_parts: TxDigests<Blake2bHash>,
-    shielded_sighash: [u8; 32],
-    secp: secp256k1::Secp256k1<secp256k1::All>,
+    sighash_data: PcztSighashData,
+    shielded_sighash: Option<[u8; 32]>,
+    transparent_sighash_policy: SighashPolicy,
 }
 
 impl Signer {
+    /// Computes the variant 0 digest of the PQ input at `index`. The body's
+    /// commitment is checked before exposing a digest that could be signed.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn pq_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
+        if !self.transparent_sighash_policy().permits(SighashType::ALL) {
+            return Err(Error::TransparentSign(
+                transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL),
+            ));
+        }
+        let input = self
+            .transparent
+            .pq_inputs()
+            .get(index)
+            .ok_or(Error::InvalidIndex)?;
+        input.single_key().map_err(Error::PqVerify)?;
+        let PcztSighashData::V7(data) = &self.sighash_data else {
+            return Err(Error::UnsupportedPqTransaction);
+        };
+        data.signature_hash(&V7SignatureContext::Pq { index })
+            .map(|digest| *digest.as_ref())
+            .map_err(ExtractError::Sighash)
+            .map_err(Error::from)
+    }
+
+    /// Adds a separately produced Bonsai signature, verifying it under the
+    /// input's single key and its V7 digest before storing it.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn append_pq_signature(
+        &mut self,
+        index: usize,
+        signature: bonsai::Signature,
+    ) -> Result<(), Error> {
+        let digest = self.pq_sighash(index)?;
+        self.transparent
+            .pq_inputs_mut()
+            .get_mut(index)
+            .ok_or(Error::InvalidIndex)?
+            .append_signature(digest, signature)
+            .map_err(Error::TransparentSign)?;
+        self.global.freeze_modifications();
+        Ok(())
+    }
+
+    /// Signs every PQ input in one atomic batch with a [`PqSigner`].
+    ///
+    /// An empty PQ input list is an error, not a successful signing. A missing
+    /// key is an error for this all-input operation. Use
+    /// [`Self::sign_pq_indices`] to sign only inputs for which the signer has keys.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn sign_pq<S: PqSigner>(&mut self, signer: &S) -> Result<(), PqSigningError<S::Error>> {
+        let indices: Vec<_> = (0..self.transparent.pq_inputs().len()).collect();
+        self.sign_pq_indices(&indices, signer)
+    }
+
+    /// Signs the selected PQ input indices in one atomic batch. The indices
+    /// must be distinct and nonempty; other PQ inputs are left untouched.
+    /// All selected bodies and digests are checked before requesting signatures.
+    /// A missing key, incorrect signature count, or invalid signature rejects
+    /// the entire batch without storing any signatures.
+    #[cfg(feature = "unstable-pczt-v3")]
+    pub fn sign_pq_indices<S: PqSigner>(
+        &mut self,
+        indices: &[usize],
+        signer: &S,
+    ) -> Result<(), PqSigningError<S::Error>> {
+        if indices.is_empty() {
+            return Err(PqSigningError::NoInputsSelected);
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        let mut requests = Vec::with_capacity(indices.len());
+        for &index in indices {
+            if !seen.insert(index) {
+                return Err(PqSigningError::DuplicateInput(index));
+            }
+            let input = self
+                .transparent
+                .pq_inputs()
+                .get(index)
+                .ok_or(PqSigningError::Pczt(Error::InvalidIndex))?;
+            let key = input.single_key().map_err(PqSigningError::InvalidBody)?;
+            let digest = self.pq_sighash(index).map_err(PqSigningError::Pczt)?;
+            requests.push(PqSigningRequest::new(key, digest));
+        }
+        let signatures = match signer.sign(&requests).map_err(PqSigningError::Signer)? {
+            PqSigningOutcome::Signed(signatures) if signatures.len() == requests.len() => {
+                signatures
+            }
+            PqSigningOutcome::Signed(_) => return Err(PqSigningError::WrongSignatureCount),
+            PqSigningOutcome::MissingKey(index) => return Err(PqSigningError::MissingKey(index)),
+        };
+        for (&index, (request, signature)) in indices.iter().zip(requests.iter().zip(&signatures)) {
+            if !request
+                .public_key()
+                .verify(request.signature_digest(), signature)
+            {
+                return Err(PqSigningError::InvalidSignature(index));
+            }
+        }
+        for (&index, signature) in indices.iter().zip(signatures) {
+            self.append_pq_signature(index, signature)
+                .map_err(PqSigningError::Pczt)?;
+        }
+        Ok(())
+    }
+
     /// Instantiates the Signer role with the given PCZT.
+    ///
+    /// Returns [`Error::Extract`] if the transaction version, branch, v7 expiry
+    /// height or signature counts are unsupported, the shielded deltas of a v7
+    /// transaction violate their pool-specific bounds, or a bundle cannot be
+    /// extracted.
+    ///
+    /// With `pq-key-request`, this removes every answer to a request for ZIP 333 public
+    /// keys that the PCZT holds, because this signer did not write them.
     pub fn new(pczt: Pczt) -> Result<Self, Error> {
+        #[cfg(feature = "pq-key-request")]
+        let pczt = {
+            let mut pczt = pczt;
+            crate::pq_key_request::redact_responses(&mut pczt.global);
+            pczt
+        };
+        pczt.validate().map_err(ExtractError::InvalidPczt)?;
+        pczt.validate_signer_keys()
+            .map_err(ExtractError::InvalidPczt)?;
+        pczt.validate_v7_shielded_deltas()
+            .map_err(ExtractError::InvalidPczt)?;
         let anchor_requirement =
             crate::common::AnchorRequirement::for_pre_authorization(pczt.global.tx_version);
         let empty_ironwood = pczt
@@ -153,12 +329,21 @@ impl Signer {
                 t.extract_effects()
                     .map_err(ExtractError::TransparentExtract)
             },
-            |s| s.extract_effects().map_err(ExtractError::SaplingExtract),
-            |o| o.extract_effects().map_err(ExtractError::OrchardExtract),
-            |i| i.extract_effects().map_err(ExtractError::IronwoodExtract),
+            |s| {
+                crate::extract_sapling_effects(s, anchor_requirement)
+                    .map_err(ExtractError::SaplingExtract)
+            },
+            |o| {
+                crate::extract_orchard_effects(o, anchor_requirement)
+                    .map_err(ExtractError::OrchardExtract)
+            },
+            |i| {
+                crate::extract_orchard_effects(i, anchor_requirement)
+                    .map_err(ExtractError::IronwoodExtract)
+            },
         )?;
-        let txid_parts = tx_data.digest(TxIdDigester);
-        let shielded_sighash = sighash(&tx_data, &SignableInput::Shielded, &txid_parts);
+        let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
+        let shielded_sighash = sighash_data.shared_shielded_sighash()?;
 
         Ok(Self {
             global,
@@ -167,19 +352,117 @@ impl Signer {
             orchard,
             ironwood,
             empty_ironwood,
-            tx_data,
-            txid_parts,
+            sighash_data,
             shielded_sighash,
-            secp: secp256k1::Secp256k1::new(),
+            transparent_sighash_policy: SighashPolicy::ALL_ONLY,
         })
+    }
+
+    /// Sets the sighash policy that this Signer applies to transparent inputs.
+    ///
+    /// The default is [`SighashPolicy::ALL_ONLY`]; see [`SighashPolicy`] for why the
+    /// sighash type a counterparty placed in the PCZT is only used if this Signer’s own
+    /// policy permits it.
+    ///
+    /// Version 7 variant 0 signatures support only `SIGHASH_ALL`. A policy that permits
+    /// it is therefore applied as [`SighashPolicy::ALL_ONLY`]; a policy that does not is
+    /// applied as [`SighashPolicy::EMPTY`], under which every input is refused.
+    pub fn with_transparent_sighash_policy(mut self, sighash_policy: SighashPolicy) -> Self {
+        self.transparent_sighash_policy = sighash_policy;
+        self
+    }
+
+    /// Returns the policy applied to transparent inputs.
+    fn transparent_sighash_policy(&self) -> SighashPolicy {
+        if self.global.is_v7() {
+            crate::roles::v7_sighash_policy(self.transparent_sighash_policy)
+        } else {
+            self.transparent_sighash_policy
+        }
     }
 
     /// Calculates the signature digest that must be signed to authorize shielded spends.
     ///
+    /// This is the shared digest used by version 5 and version 6 transactions, where
+    /// every shielded bundle, Spend, action and binding signature signs the same value.
+    /// Version 7 signs each shielded Spend, action and binding signature over its own
+    /// digest; use [`Self::sapling_sighash`], [`Self::orchard_sighash`] or
+    /// [`Self::ironwood_sighash`] for those.
+    ///
     /// This can be used to produce a signature externally suitable for passing to e.g.
-    /// [`Self::apply_orchard_signature`].}
-    pub fn shielded_sighash(&self) -> [u8; 32] {
-        self.shielded_sighash
+    /// [`Self::apply_orchard_signature`].
+    ///
+    /// Returns [`Error::NoSharedShieldedSighash`] for version 7.
+    pub fn shielded_sighash(&self) -> Result<[u8; 32], Error> {
+        self.shielded_sighash.ok_or(Error::NoSharedShieldedSighash)
+    }
+
+    /// Calculates the signature digest that must be signed to authorize the Sapling Spend
+    /// at `index`.
+    ///
+    /// Before version 7 this is the shared shielded digest; version 7 signs each Spend
+    /// over its own index. This can be used to produce a signature externally suitable
+    /// for passing to [`Self::apply_sapling_signature`].
+    ///
+    /// Returns an error if `index` is invalid for this PCZT.
+    pub fn sapling_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
+        if index >= self.sapling.bundle.spends().len() {
+            return Err(Error::InvalidIndex);
+        }
+        if let PcztSighashData::V7(data) = &self.sighash_data {
+            return data
+                .signature_hash(&V7SignatureContext::SaplingSpend { index })
+                .map(|hash| *hash.as_ref())
+                .map_err(ExtractError::Sighash)
+                .map_err(Error::from);
+        }
+        self.shielded_sighash()
+    }
+
+    /// Calculates the signature digest that must be signed to authorize the Orchard action
+    /// at `index`.
+    ///
+    /// Before version 7 this is the shared shielded digest; version 7 signs each action
+    /// over its own index and pool. This can be used to produce a signature externally
+    /// suitable for passing to [`Self::apply_orchard_signature`] or
+    /// [`Self::apply_orchard_spend_auth_signature`].
+    ///
+    /// Returns an error if `index` is invalid for this PCZT.
+    pub fn orchard_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
+        if index >= self.orchard.actions().len() {
+            return Err(Error::InvalidIndex);
+        }
+        if let PcztSighashData::V7(data) = &self.sighash_data {
+            return data
+                .signature_hash(&V7SignatureContext::OrchardAction { index })
+                .map(|hash| *hash.as_ref())
+                .map_err(ExtractError::Sighash)
+                .map_err(Error::from);
+        }
+        self.shielded_sighash()
+    }
+
+    /// Calculates the signature digest that must be signed to authorize the Ironwood action
+    /// at `index`.
+    ///
+    /// Before version 7 this is the shared shielded digest; version 7 signs each action
+    /// over its own index and pool. This can be used to produce a signature externally
+    /// suitable for passing to [`Self::apply_ironwood_signature`] or
+    /// [`Self::apply_orchard_spend_auth_signature`].
+    ///
+    /// Returns an error if `index` is invalid for this PCZT.
+    pub fn ironwood_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
+        if index >= self.ironwood.actions().len() {
+            return Err(Error::InvalidIndex);
+        }
+        if let PcztSighashData::V7(data) = &self.sighash_data {
+            return data
+                .signature_hash(&V7SignatureContext::IronwoodAction { index })
+                .map(|hash| *hash.as_ref())
+                .map_err(ExtractError::Sighash)
+                .map_err(Error::from);
+        }
+        self.shielded_sighash()
     }
 
     /// Calculates the signature digest that must be signed to authorize the transparent
@@ -187,6 +470,10 @@ impl Signer {
     ///
     /// This can be used to produce a signature externally suitable for passing to e.g.
     /// [`Self::append_transparent_signature`].}
+    ///
+    /// Whoever signs the returned sighash is authorizing whatever it commits to, so the
+    /// consistency of the input and the acceptability of its sighash type are checked
+    /// here, exactly as they are when this Signer produces the signature itself.
     ///
     /// Returns an error if `index` is invalid for this PCZT.
     pub fn transparent_sighash(&self, index: usize) -> Result<[u8; 32], Error> {
@@ -196,13 +483,15 @@ impl Signer {
             .get(index)
             .ok_or(Error::InvalidIndex)?;
 
-        input.with_signable_input(index, |signable_input| {
-            Ok(sighash(
-                &self.tx_data,
-                &SignableInput::Transparent(signable_input),
-                &self.txid_parts,
-            ))
-        })
+        input
+            .with_signable_input_with_sighash_policy(
+                index,
+                |input| self.sighash_data.transparent_sighash(input),
+                self.transparent_sighash_policy(),
+            )
+            .map_err(Error::TransparentSign)?
+            .map_err(ExtractError::Sighash)
+            .map_err(Error::from)
     }
 
     /// Signs the transparent spend at the given index with the given spending key.
@@ -215,12 +504,18 @@ impl Signer {
         index: usize,
         sk: &secp256k1::SecretKey,
     ) -> Result<(), Error> {
-        self.generate_or_append_transparent_signature(index, |input, tx_data, txid_parts, secp| {
-            input.sign(
+        let sighash_policy = self.transparent_sighash_policy();
+        self.generate_or_append_transparent_signature(index, |input, sighash_data| {
+            input.try_sign_with_sighash_policy(
                 index,
-                |input| sighash(tx_data, &SignableInput::Transparent(input), txid_parts),
+                |input| {
+                    sighash_data
+                        .transparent_sighash(input)
+                        .map_err(ExtractError::Sighash)
+                        .map_err(Error::from)
+                },
                 sk,
-                secp,
+                sighash_policy,
             )
         })
     }
@@ -235,12 +530,18 @@ impl Signer {
         index: usize,
         signature: secp256k1::ecdsa::Signature,
     ) -> Result<(), Error> {
-        self.generate_or_append_transparent_signature(index, |input, tx_data, txid_parts, secp| {
-            input.append_signature(
+        let sighash_policy = self.transparent_sighash_policy();
+        self.generate_or_append_transparent_signature(index, |input, sighash_data| {
+            input.try_append_signature_with_sighash_policy(
                 index,
-                |input| sighash(tx_data, &SignableInput::Transparent(input), txid_parts),
+                |input| {
+                    sighash_data
+                        .transparent_sighash(input)
+                        .map_err(ExtractError::Sighash)
+                        .map_err(Error::from)
+                },
                 signature,
-                secp,
+                sighash_policy,
             )
         })
     }
@@ -252,11 +553,9 @@ impl Signer {
     ) -> Result<(), Error>
     where
         F: FnOnce(
-            &mut transparent::pczt::Input,
-            &TransactionData<EffectsOnly>,
-            &TxDigests<Blake2bHash>,
-            &secp256k1::Secp256k1<secp256k1::All>,
-        ) -> Result<(), transparent::pczt::SignerError>,
+            &mut transparent::pczt::Input<zcash_protocol::value::Zatoshis>,
+            &PcztSighashData,
+        ) -> Result<(), Error>,
     {
         let input = self
             .transparent
@@ -264,11 +563,13 @@ impl Signer {
             .get_mut(index)
             .ok_or(Error::InvalidIndex)?;
 
-        // Check consistency of the input being signed.
-        // TODO
+        // The consistency of the input being signed, and the acceptability of its sighash
+        // type, are checked by the `zcash_transparent` methods that `f` calls. They are
+        // enforced there rather than here because `crate::roles::low_level_signer` hands
+        // out the transparent bundle and calls those methods directly.
 
         // Generate or apply the signature.
-        f(input, &self.tx_data, &self.txid_parts, &self.secp).map_err(Error::TransparentSign)?;
+        f(input, &self.sighash_data)?;
 
         // Update transaction modifiability:
         // - If the Signer added a signature that does not use `SIGHASH_ANYONECANPAY`, the
@@ -303,13 +604,16 @@ impl Signer {
     /// It is the caller's responsibility to perform any semantic validity checks on the
     /// PCZT (for example, comfirming that the change amounts are correct) before calling
     /// this method.
-    pub fn sign_sapling(
+    ///
+    /// `rng` provides the randomness for the signature.
+    pub fn sign_sapling<R: Rng + CryptoRng>(
         &mut self,
+        rng: R,
         index: usize,
         ask: &sapling::keys::SpendAuthorizingKey,
     ) -> Result<(), Error> {
         self.generate_or_apply_sapling_signature(index, |spend, shielded_sighash| {
-            spend.sign(shielded_sighash, ask, OsRng)
+            spend.sign(shielded_sighash, ask, rng)
         })
     }
 
@@ -332,6 +636,7 @@ impl Signer {
     where
         F: FnOnce(&mut sapling::pczt::Spend, [u8; 32]) -> Result<(), sapling::pczt::SignerError>,
     {
+        let sighash = self.sapling_sighash(index)?;
         let spend = self
             .sapling
             .bundle
@@ -351,13 +656,11 @@ impl Signer {
         .map_err(Error::SaplingVerify)?;
 
         // Generate or apply the signature.
-        f(spend, self.shielded_sighash).map_err(Error::SaplingSign)?;
+        f(spend, sighash).map_err(Error::SaplingSign)?;
 
         // Update transaction modifiability: all transaction effects have been committed
         // to by the signature.
-        self.global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-            | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-            | FLAG_SHIELDED_MODIFIABLE);
+        self.global.freeze_modifications();
 
         Ok(())
     }
@@ -369,13 +672,16 @@ impl Signer {
     /// It is the caller's responsibility to perform any semantic validity checks on the
     /// PCZT (for example, comfirming that the change amounts are correct) before calling
     /// this method.
-    pub fn sign_orchard(
+    ///
+    /// `rng` provides the randomness for the signature.
+    pub fn sign_orchard<R: Rng + CryptoRng>(
         &mut self,
+        rng: R,
         index: usize,
         ask: &orchard::keys::SpendAuthorizingKey,
     ) -> Result<(), Error> {
         self.generate_or_apply_orchard_signature(index, |spend, shielded_sighash| {
-            spend.sign(shielded_sighash, ask, OsRng)
+            spend.sign(shielded_sighash, ask, rng)
         })
     }
 
@@ -422,9 +728,9 @@ impl Signer {
     where
         F: FnOnce(&mut orchard::pczt::Action, [u8; 32]) -> Result<(), orchard::pczt::SignerError>,
     {
+        let sighash = self.orchard_sighash(index)?;
         let action = self
             .orchard
-            .bundle
             .actions_mut()
             .get_mut(index)
             .ok_or(Error::InvalidIndex)?;
@@ -442,13 +748,11 @@ impl Signer {
         .map_err(Error::OrchardVerify)?;
 
         // Generate or apply the signature.
-        f(action, self.shielded_sighash).map_err(Error::OrchardSign)?;
+        f(action, sighash).map_err(Error::OrchardSign)?;
 
         // Update transaction modifiability: all transaction effects have been committed
         // to by the signature.
-        self.global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-            | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-            | FLAG_SHIELDED_MODIFIABLE);
+        self.global.freeze_modifications();
 
         Ok(())
     }
@@ -460,13 +764,16 @@ impl Signer {
     /// It is the caller's responsibility to perform any semantic validity checks on the
     /// PCZT (for example, comfirming that the change amounts are correct) before calling
     /// this method.
-    pub fn sign_ironwood(
+    ///
+    /// `rng` provides the randomness for the signature.
+    pub fn sign_ironwood<R: Rng + CryptoRng>(
         &mut self,
+        rng: R,
         index: usize,
         ask: &orchard::keys::SpendAuthorizingKey,
     ) -> Result<(), Error> {
         self.generate_or_apply_ironwood_signature(index, |spend, shielded_sighash| {
-            spend.sign(shielded_sighash, ask, OsRng)
+            spend.sign(shielded_sighash, ask, rng)
         })
     }
 
@@ -489,9 +796,9 @@ impl Signer {
     where
         F: FnOnce(&mut orchard::pczt::Action, [u8; 32]) -> Result<(), orchard::pczt::SignerError>,
     {
+        let sighash = self.ironwood_sighash(index)?;
         let action = self
             .ironwood
-            .bundle
             .actions_mut()
             .get_mut(index)
             .ok_or(Error::InvalidIndex)?;
@@ -509,15 +816,36 @@ impl Signer {
         .map_err(Error::IronwoodVerify)?;
 
         // Generate or apply the signature.
-        f(action, self.shielded_sighash).map_err(Error::IronwoodSign)?;
+        f(action, sighash).map_err(Error::IronwoodSign)?;
 
         // Update transaction modifiability: all transaction effects have been committed
         // to by the signature.
-        self.global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-            | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-            | FLAG_SHIELDED_MODIFIABLE);
+        self.global.freeze_modifications();
 
         Ok(())
+    }
+
+    /// Answers the request for ZIP 333 public keys that the PCZT holds.
+    ///
+    /// - Preconditions: none.
+    /// - Inputs: `answer` returns the public key of a requested origin, or `None` if the
+    ///   signer does not hold the key or does not disclose it.
+    /// - Outputs: `Ok(())`, or an error if the request is malformed or its network is
+    ///   unsupported. On an error, the PCZT is unchanged.
+    /// - Side effects: removes the answers of an earlier call. Then calls `answer` once
+    ///   for each requested origin, in canonical order, and stores each returned key.
+    ///   [`Signer::new`] has already removed the answers that the PCZT held before.
+    ///
+    /// Deliver the result directly to the wallet over an authenticated channel:
+    /// the PCZT does not authenticate these answers.
+    #[cfg(feature = "pq-key-request")]
+    pub fn answer_pq_key_requests(
+        &mut self,
+        answer: impl FnMut(
+            &crate::pq_key_request::RequestedPqKey,
+        ) -> Option<::transparent::bundle::pq::bonsai::PublicKey>,
+    ) -> Result<(), crate::pq_key_request::Error> {
+        crate::pq_key_request::answer_requests(&mut self.global, answer)
     }
 
     /// Finishes the Signer role, returning the updated PCZT.
@@ -529,27 +857,30 @@ impl Signer {
             orchard,
             ironwood,
             empty_ironwood,
-            tx_data: _,
-            txid_parts: _,
+            sighash_data: _,
             shielded_sighash: _,
-            secp: _,
+            transparent_sighash_policy: _,
         } = self;
 
         Pczt {
             global,
             transparent: crate::transparent::Bundle::serialize_from(transparent),
             sapling: sapling.reserialize(),
-            orchard: orchard.reserialize(),
-            ironwood: empty_ironwood.unwrap_or_else(|| ironwood.reserialize()),
+            orchard: crate::orchard::Bundle::serialize_from(orchard),
+            ironwood: empty_ironwood
+                .unwrap_or_else(|| crate::orchard::Bundle::serialize_from(ironwood)),
         }
     }
 }
 
 /// Errors that can occur while creating signatures for a PCZT.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     Extract(crate::ExtractError),
     InvalidIndex,
+    /// The transaction uses distinct per-signature digests, not a shared shielded digest.
+    NoSharedShieldedSighash,
     IronwoodSign(orchard::pczt::SignerError),
     IronwoodVerify(orchard::pczt::VerifyError),
     OrchardSign(orchard::pczt::SignerError),
@@ -557,6 +888,35 @@ pub enum Error {
     SaplingSign(sapling::pczt::SignerError),
     SaplingVerify(sapling::pczt::VerifyError),
     TransparentSign(transparent::pczt::SignerError),
+    /// The PQ coin's body is absent, inconsistent, or unsupported.
+    #[cfg(feature = "unstable-pczt-v3")]
+    PqVerify(transparent::pczt::VerifyError),
+    /// A PQ signature cannot be made on a pre-V7 transaction.
+    #[cfg(feature = "unstable-pczt-v3")]
+    UnsupportedPqTransaction,
+}
+
+/// Errors while asking a Bonsai key holder to sign the PQ input list.
+#[cfg(feature = "unstable-pczt-v3")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PqSigningError<E> {
+    /// No inputs were selected for signing.
+    NoInputsSelected,
+    /// The same input was selected more than once.
+    DuplicateInput(usize),
+    /// The PQ body is absent, inconsistent, or unsupported.
+    InvalidBody(transparent::pczt::VerifyError),
+    /// The PCZT cannot supply a valid signature digest.
+    Pczt(Error),
+    /// The external signer failed.
+    Signer(E),
+    /// The external signer does not hold the key for this request's position in the selected list.
+    MissingKey(usize),
+    /// The signer returned the wrong number of signatures.
+    WrongSignatureCount,
+    /// The signature for this input does not verify.
+    InvalidSignature(usize),
 }
 
 impl From<crate::ExtractError> for Error {
@@ -565,17 +925,258 @@ impl From<crate::ExtractError> for Error {
     }
 }
 
+impl From<transparent::pczt::SignerError> for Error {
+    fn from(error: transparent::pczt::SignerError) -> Self {
+        Error::TransparentSign(error)
+    }
+}
+
 #[cfg(all(test, feature = "io-finalizer", feature = "orchard"))]
 mod tests {
+    use alloc::collections::BTreeMap;
     use ff::{Field, PrimeField};
     use pasta_curves::pallas;
-    use zcash_protocol::consensus::BranchId;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use super::Signer;
     use crate::{
         orchard::{Action, Spend},
         roles::{creator::Creator, io_finalizer::IoFinalizer, updater::Updater},
     };
+
+    #[test]
+    fn legacy_sighash_accessors_reject_missing_spends_and_actions() {
+        /// No expiry or keys are needed to check an empty bundle's bounds.
+        const EXPIRY_DISABLED: u32 = 0;
+        /// Mainnet's registered coin type.
+        const COIN_TYPE: u32 = 133;
+        for branch in [BranchId::Nu6, BranchId::Nu7] {
+            let pczt = Creator::new(
+                branch.into(),
+                EXPIRY_DISABLED,
+                COIN_TYPE,
+                Some([0; 32]),
+                Some([0; 32]),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+            let signer = Signer::new(pczt).unwrap();
+            assert!(signer.shielded_sighash().is_ok());
+            for index in [0, usize::MAX] {
+                assert!(matches!(
+                    signer.sapling_sighash(index),
+                    Err(super::Error::InvalidIndex)
+                ));
+                assert!(matches!(
+                    signer.orchard_sighash(index),
+                    Err(super::Error::InvalidIndex)
+                ));
+                assert!(matches!(
+                    signer.ironwood_sighash(index),
+                    Err(super::Error::InvalidIndex)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_action_sighashes_are_shared_only_for_existing_indices() {
+        /// No expiry or keys are needed to check the one-action bundle's bounds.
+        const EXPIRY_DISABLED: u32 = 0;
+        /// Mainnet's registered coin type.
+        const COIN_TYPE: u32 = 133;
+        let mut pczt = Creator::new(BranchId::Nu7.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.orchard
+            .actions
+            .push(crate::orchard::testing::dummy_action());
+        pczt.ironwood
+            .actions
+            .push(crate::orchard::testing::dummy_action());
+        let signer = Signer::new(pczt).unwrap();
+        assert_eq!(
+            signer.orchard_sighash(0).unwrap(),
+            signer.shielded_sighash().unwrap()
+        );
+        assert_eq!(
+            signer.ironwood_sighash(0).unwrap(),
+            signer.shielded_sighash().unwrap()
+        );
+        assert!(matches!(
+            signer.orchard_sighash(1),
+            Err(super::Error::InvalidIndex)
+        ));
+        assert!(matches!(
+            signer.ironwood_sighash(1),
+            Err(super::Error::InvalidIndex)
+        ));
+    }
+
+    #[test]
+    fn v7_shared_sighash_is_fallible_without_panicking() {
+        /// No expiry or keys are needed to check the version contract.
+        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
+        /// Mainnet's registered coin type.
+        const COIN_TYPE: u32 = 133;
+        let pczt = Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE)
+            .unwrap()
+            .build()
+            .unwrap();
+        let signer = Signer::new(pczt).unwrap();
+        assert!(matches!(
+            signer.shielded_sighash(),
+            Err(super::Error::NoSharedShieldedSighash)
+        ));
+        assert!(matches!(
+            signer.sapling_sighash(0),
+            Err(super::Error::InvalidIndex)
+        ));
+        assert!(matches!(
+            signer.orchard_sighash(0),
+            Err(super::Error::InvalidIndex)
+        ));
+        assert!(matches!(
+            signer.ironwood_sighash(0),
+            Err(super::Error::InvalidIndex)
+        ));
+    }
+
+    #[test]
+    fn v7_external_signatures_reject_wrong_digests_without_mutation() {
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        let sapling_key = sapling::zip32::ExtendedSpendingKey::master(&[7; 32]).unwrap();
+        let sapling_rsk = sapling_key.expsk().ask().randomize(&jubjub::Fr::ONE);
+        let sapling_rk = redjubjub::VerificationKey::from(&sapling_rsk);
+        let spend = crate::sapling::Spend {
+            cv: sapling::value::ValueCommitment::derive(
+                sapling::value::NoteValue::from_raw(0),
+                sapling::value::ValueCommitTrapdoor::random(UnwrapErr(SysRng)),
+            )
+            .to_bytes(),
+            nullifier: [2; 32],
+            rk: sapling_rk.into(),
+            zkproof: None,
+            spend_auth_sig: None,
+            recipient: None,
+            value: None,
+            rcm: None,
+            rseed: None,
+            rcv: None,
+            proof_generation_key: Some((
+                sapling_key.expsk().proof_generation_key().ak().to_bytes(),
+                sapling_key.expsk().proof_generation_key().nsk().to_bytes(),
+            )),
+            witness: None,
+            alpha: None,
+            zip32_derivation: None,
+            dummy_ask: None,
+            proprietary: BTreeMap::new(),
+        };
+        pczt.sapling.spends.extend([spend.clone(), spend]);
+        pczt.orchard.actions.extend([
+            crate::orchard::testing::dummy_action(),
+            crate::orchard::testing::dummy_action(),
+        ]);
+        pczt.ironwood.actions.extend([
+            crate::orchard::testing::dummy_action(),
+            crate::orchard::testing::dummy_action(),
+        ]);
+        let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
+        for bundle in [&mut pczt.orchard, &mut pczt.ironwood] {
+            for action in &mut bundle.actions {
+                action.spend.fvk = Some(orchard::keys::FullViewingKey::from(&sk).to_bytes());
+            }
+        }
+        let baseline = Signer::new(pczt.clone()).unwrap().finish();
+        let mut signer = Signer::new(pczt).unwrap();
+        let own = signer.sapling_sighash(0).unwrap();
+        let sibling = signer.sapling_sighash(1).unwrap();
+        assert_ne!(own, sibling);
+        let signature = sapling_rsk.sign(UnwrapErr(SysRng), &sibling);
+        let error = signer.apply_sapling_signature(0, signature).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                super::Error::SaplingSign(sapling::pczt::SignerError::InvalidExternalSignature)
+            ),
+            "{error:?}"
+        );
+        let rejected = signer.finish();
+        assert!(rejected.sapling.spends[0].spend_auth_sig.is_none());
+        assert_eq!(
+            rejected.sapling.spends[1].spend_auth_sig,
+            baseline.sapling.spends[1].spend_auth_sig
+        );
+        #[cfg(feature = "unstable-pczt-v3")]
+        assert_eq!(
+            rejected.serialize().unwrap(),
+            baseline.clone().serialize().unwrap()
+        );
+
+        let rsk = orchard::keys::SpendAuthorizingKey::from(&sk).randomize(&pallas::Scalar::ONE);
+        for pool in [orchard::ValuePool::Orchard, orchard::ValuePool::Ironwood] {
+            let mut signer = Signer::new(baseline.clone()).unwrap();
+            let (own, wrong) = match pool {
+                orchard::ValuePool::Orchard => (
+                    signer.orchard_sighash(0).unwrap(),
+                    signer.ironwood_sighash(0).unwrap(),
+                ),
+                orchard::ValuePool::Ironwood => (
+                    signer.ironwood_sighash(0).unwrap(),
+                    signer.orchard_sighash(0).unwrap(),
+                ),
+            };
+            assert_ne!(own, wrong);
+            let signature = super::SpendAuthSignature::from_parts(
+                pool,
+                0,
+                (&rsk.sign(UnwrapErr(SysRng), &wrong)).into(),
+            );
+            let error = signer
+                .apply_orchard_spend_auth_signature(&signature)
+                .unwrap_err();
+            assert!(matches!(
+                (pool, error),
+                (
+                    orchard::ValuePool::Orchard,
+                    super::Error::OrchardSign(orchard::pczt::SignerError::InvalidExternalSignature)
+                ) | (
+                    orchard::ValuePool::Ironwood,
+                    super::Error::IronwoodSign(
+                        orchard::pczt::SignerError::InvalidExternalSignature
+                    )
+                )
+            ));
+            let rejected = signer.finish();
+            assert_eq!(rejected.orchard, baseline.orchard);
+            assert_eq!(rejected.ironwood, baseline.ironwood);
+            #[cfg(feature = "unstable-pczt-v3")]
+            assert_eq!(
+                rejected.serialize().unwrap(),
+                baseline.clone().serialize().unwrap()
+            );
+            let mut signer = Signer::new(baseline.clone()).unwrap();
+            let signature = super::SpendAuthSignature::from_parts(
+                pool,
+                0,
+                (&rsk.sign(UnwrapErr(SysRng), &own)).into(),
+            );
+            signer
+                .apply_orchard_spend_auth_signature(&signature)
+                .unwrap();
+        }
+        let mut signer = Signer::new(baseline).unwrap();
+        signer
+            .apply_sapling_signature(0, sapling_rsk.sign(UnwrapErr(SysRng), &own))
+            .unwrap();
+    }
 
     /// Builds a fully-dummy (zero-valued, freshly-random-key) Ironwood action, whose
     /// spend the IO Finalizer signs itself via `dummy_sk`. This lets the IO Finalizer
@@ -589,7 +1190,7 @@ mod tests {
         Action {
             spend: Spend {
                 alpha: Some(alpha.to_repr()),
-                dummy_sk: Some(*sk.to_bytes()),
+                dummy_sk: Some(crate::common::SecretKeyBytes::new(*sk.to_bytes())),
                 ..base.spend
             },
             rcv: Some([3; 32]),
@@ -597,47 +1198,603 @@ mod tests {
         }
     }
 
-    /// [ZIP 374] "Anchors and pre-authorization" requires that, for a v6 transaction,
-    /// signing (including the IO Finalizer's dummy-spend signing) works even while a
-    /// shielded bundle's anchor is absent. The Ironwood bundle here is built by
-    /// hand (rather than via the transaction builder, which requires a concrete
-    /// anchor up front to add any spend) specifically to exercise that state; the
-    /// full sign-then-prove-then-extract pipeline is covered by the end-to-end
-    /// Ironwood tests, whose transaction builder requires the anchor to be set at the
-    /// point the spend is added.
+    /// [ZIP 374] permits signing before the authorizing anchor is supplied.
+    /// The effects of a bundle whose anchor is absent carry no anchor.
     ///
-    /// [ZIP 374]: https://zips.z.cash/zip-0374#anchors-and-pre-authorization
+    /// [ZIP 374]: https://zips.z.cash/zip-0374#anchorsandpre-authorization
     #[test]
     fn io_finalizer_and_signer_succeed_with_absent_ironwood_anchor() {
+        /// A height below the lock-time threshold.
+        const EXPIRY_HEIGHT: u32 = 100;
+        /// Mainnet's registered coin type.
+        const COIN_TYPE: u32 = 133;
+        let creators = core::iter::once(
+            Creator::new(BranchId::Nu6_3.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
+        );
+        let creators = creators.chain(core::iter::once(
+            Creator::new_v7(
+                BranchId::Nu8,
+                BlockHeight::from_u32(EXPIRY_HEIGHT),
+                COIN_TYPE,
+            )
+            .unwrap(),
+        ));
+        #[cfg(zcash_unstable = "nutachyon")]
+        let creators = creators.chain(core::iter::once(
+            Creator::new(
+                BranchId::NuTachyon.into(),
+                EXPIRY_HEIGHT,
+                COIN_TYPE,
+                None,
+                None,
+            )
+            .unwrap(),
+        ));
+        for creator in creators {
+            let mut pczt = creator.build().unwrap();
+            pczt.ironwood.actions.push(dummy_action());
+
+            assert!(pczt.ironwood.anchor.is_none());
+
+            let pczt = IoFinalizer::new(pczt)
+                .finalize_io(UnwrapErr(SysRng))
+                .unwrap();
+            assert!(pczt.ironwood.anchor.is_none());
+            assert!(pczt.ironwood.bsk.is_some());
+            // The IO Finalizer signs and clears the dummy spending key.
+            assert!(pczt.ironwood.actions[0].spend.dummy_sk.is_none());
+            assert!(pczt.ironwood.actions[0].spend.spend_auth_sig.is_some());
+            let effects = pczt.clone().into_effects().unwrap();
+            assert!(effects.ironwood_bundle().unwrap().anchor().is_none());
+
+            // `Signer::new` computes the shielded sighash and extracts transaction
+            // effects; this must succeed with the anchor still absent (a v6 sighash
+            // does not commit to it).
+            let signer = Signer::new(pczt).unwrap();
+            let pczt = signer.finish();
+            assert!(pczt.ironwood.anchor.is_none());
+
+            // The anchor may now be set by an Updater, at any point before the Prover
+            // runs; nothing about signing required it to be present.
+            let anchor = orchard::Anchor::empty_tree();
+            let pczt = Updater::new(pczt)
+                .expect("valid PCZT")
+                .set_ironwood_anchor(anchor)
+                .unwrap()
+                .finish();
+            assert_eq!(pczt.ironwood.anchor, Some(anchor.to_bytes()));
+        }
+    }
+
+    /// [ZIP 326] requires the zero-valued output fabricated for a real Orchard-pool
+    /// spend to carry a randomized `enc_ciphertext` instead of an encryption to the
+    /// spent note's receiver. Such an output is well-formed: the Signer role neither
+    /// decrypts it nor reconstructs an expected ciphertext to compare it against, so
+    /// signing succeeds and the ciphertext reaches the finished PCZT byte-identical.
+    ///
+    /// [ZIP 326]: https://zips.z.cash/zip-0326#fabricatedsame-addressoutputsandrandomizednoteciphertexts
+    #[test]
+    fn signer_tolerates_fabricated_output_with_randomized_ciphertext() {
+        use orchard::{
+            keys::{FullViewingKey, Scope},
+            note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
+            note_encryption::OrchardNoteEncryption,
+            value::NoteValue,
+        };
+
+        let mut action = dummy_action();
+
+        // The fabricated output is addressed to a real receiver and carries explicit
+        // `recipient`, `value` and `rseed` fields, so its note commitment is ordinary.
+        let rho = Option::from(Rho::from_bytes(&action.spend.nullifier)).unwrap();
+        let rseed = (0u8..)
+            .find_map(|i| {
+                let mut bytes = [0; 32];
+                bytes[0] = i;
+                Option::from(RandomSeed::from_bytes(bytes, &rho))
+            })
+            .unwrap();
+        let recipient =
+            FullViewingKey::from(&orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap())
+                .address_at(0u32, Scope::External);
+        let value = NoteValue::from_raw(0);
+        let note = Option::from(orchard::Note::from_parts(
+            recipient,
+            value,
+            rho,
+            rseed,
+            NoteVersion::V3,
+        ))
+        .unwrap();
+
+        // Only the ephemeral key comes from the encryptor; the ciphertext is replaced
+        // with bytes that trial-decryption cannot recover a note from.
+        let encryptor = OrchardNoteEncryption::new(None, note, [0; 512]);
+        let mut randomized_ciphertext = encryptor.encrypt_note_plaintext().0.to_vec();
+        randomized_ciphertext.fill(0xab);
+
+        action.output.cmx = Some(ExtractedNoteCommitment::from(note.commitment()).to_bytes());
+        action.output.ephemeral_key =
+            <orchard::note_encryption::IronwoodDomain as zcash_note_encryption::Domain>::epk_bytes(
+                encryptor.epk(),
+            )
+            .0;
+        action.output.recipient = Some(recipient.to_raw_address_bytes());
+        action.output.value = Some(value.inner());
+        action.output.rseed = Some(*note.rseed().as_bytes());
+        action.output.user_address = None;
+        action.output.enc_ciphertext =
+            crate::orchard::EncCiphertext::Encrypted(randomized_ciphertext.clone());
+
         let mut pczt = Creator::new(BranchId::Nu6_3.into(), 100, 133, None, None)
             .unwrap()
             .build()
             .unwrap();
-        pczt.ironwood.actions.push(dummy_action());
+        pczt.ironwood.actions.push(action);
 
-        assert!(pczt.ironwood.anchor.is_none());
+        let pczt = IoFinalizer::new(pczt)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let pczt = Signer::new(pczt).unwrap().finish();
 
-        let pczt = IoFinalizer::new(pczt).finalize_io().unwrap();
-        assert!(pczt.ironwood.anchor.is_none());
-        assert!(pczt.ironwood.bsk.is_some());
-        // The IO Finalizer signs and clears the dummy spending key.
-        assert!(pczt.ironwood.actions[0].spend.dummy_sk.is_none());
-        assert!(pczt.ironwood.actions[0].spend.spend_auth_sig.is_some());
+        assert_eq!(
+            pczt.ironwood.actions[0].output.enc_ciphertext,
+            crate::orchard::EncCiphertext::Encrypted(randomized_ciphertext)
+        );
+        assert_eq!(pczt.ironwood.actions[0].output.value, Some(0));
+    }
+}
 
-        // `Signer::new` computes the shielded sighash and extracts transaction
-        // effects; this must succeed with the anchor still absent (a v6 sighash
-        // does not commit to it).
-        let signer = Signer::new(pczt).unwrap();
-        let pczt = signer.finish();
-        assert!(pczt.ironwood.anchor.is_none());
+/// Version 7 variant 0 transparent signatures support only `SIGHASH_ALL`, so the Signer
+/// refuses any other sighash type even under [`SighashPolicy::ANY`].
+#[cfg(all(
+    test,
+    feature = "io-finalizer",
+    feature = "spend-finalizer",
+    feature = "tx-extractor"
+))]
+mod v7_policy_tests {
+    use alloc::{collections::BTreeMap, vec};
 
-        // The anchor may now be set by an Updater, at any point before the Prover
-        // runs; nothing about signing required it to be present.
-        let anchor = orchard::Anchor::empty_tree();
-        let pczt = Updater::new(pczt)
-            .set_ironwood_anchor(anchor)
+    use ::transparent::sighash::{SighashPolicy, SighashType};
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use ripemd::Ripemd160;
+    use sha2::{Digest, Sha256};
+    use zcash_primitives::transaction::sighash::SighashError;
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
+
+    use super::{Error, Signer};
+    use crate::{
+        Pczt,
+        roles::{
+            creator::Creator, io_finalizer::IoFinalizer, spend_finalizer::SpendFinalizer,
+            tx_extractor::TransactionExtractor,
+        },
+        transparent,
+    };
+
+    /// A version 7 PCZT with one P2PKH input of the given sighash type, spendable by the
+    /// returned key.
+    fn pczt_with_p2pkh_input(sighash_type: SighashType) -> (Pczt, secp256k1::SecretKey) {
+        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let pubkey = sk.public_key().serialize();
+        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
+
+        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
+        script_pubkey.extend_from_slice(&hash160);
+        script_pubkey.extend_from_slice(&[0x88, 0xac]);
+
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
             .unwrap()
-            .finish();
-        assert_eq!(pczt.ironwood.anchor, Some(anchor.to_bytes()));
+            .build()
+            .unwrap();
+        pczt.transparent.inputs.push(transparent::Input {
+            prevout_txid: [1; 32],
+            prevout_index: 0,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            script_sig: None,
+            value: 1_000,
+            script_pubkey,
+            redeem_script: None,
+            partial_signatures: BTreeMap::new(),
+            sighash_type: sighash_type.encode(),
+            bip32_derivation: BTreeMap::new(),
+            ripemd160_preimages: BTreeMap::new(),
+            sha256_preimages: BTreeMap::new(),
+            hash160_preimages: BTreeMap::from([(hash160, pubkey.to_vec())]),
+            hash256_preimages: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        });
+        pczt.transparent.outputs.push(transparent::Output {
+            value: 500,
+            script_pubkey: vec![0x51],
+            redeem_script: None,
+            bip32_derivation: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        #[cfg(feature = "unstable-pczt-v3")]
+        {
+            pczt.global.fee = Some(zcash_protocol::value::Zatoshis::const_from_u64(500));
+        }
+        (pczt, sk)
+    }
+
+    fn assert_rejected(policy: SighashPolicy, sighash_type: SighashType) {
+        let (pczt, sk) = pczt_with_p2pkh_input(sighash_type);
+        let pczt = IoFinalizer::new(pczt)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let mut signer = Signer::new(pczt)
+            .unwrap()
+            .with_transparent_sighash_policy(policy);
+
+        fn disallowed<T>(result: Result<T, Error>) -> bool {
+            matches!(
+                result,
+                Err(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(_)
+                ))
+            )
+        }
+
+        assert!(disallowed(signer.transparent_sighash(0)));
+
+        assert!(disallowed(signer.sign_transparent(0, &sk)));
+
+        let signature = secp256k1::ecdsa::sign(secp256k1::Message::from_digest([0; 32]), &sk);
+        assert!(disallowed(
+            signer.append_transparent_signature(0, signature)
+        ));
+    }
+
+    /// A policy excluding `ALL`, built on top of the empty policy.
+    fn non_all_policy() -> SighashPolicy {
+        SighashPolicy::EMPTY.permitting(SighashType::NONE)
+    }
+
+    #[test]
+    fn v7_signer_rejects_non_all_sighash_under_any() {
+        assert_rejected(SighashPolicy::ANY, SighashType::NONE);
+    }
+
+    #[test]
+    fn v7_signer_rejects_non_all_sighash_under_all_only() {
+        assert_rejected(SighashPolicy::ALL_ONLY, SighashType::NONE);
+    }
+
+    #[test]
+    fn v7_signer_rejects_all_sighash_under_empty() {
+        assert_rejected(SighashPolicy::EMPTY, SighashType::ALL);
+    }
+
+    #[test]
+    fn v7_signer_rejects_all_sighash_under_non_all_policy() {
+        assert_rejected(non_all_policy(), SighashType::ALL);
+    }
+
+    #[test]
+    fn v7_callback_context_must_match_the_transaction_and_spent_coin() {
+        let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
+        let signer = Signer::new(pczt.clone()).unwrap();
+        let changes: [fn(&mut transparent::Input); 4] = [
+            |input| input.prevout_index += 1,
+            |input| input.sequence = Some(0),
+            |input| input.value += 1,
+            |input| input.script_pubkey[3] ^= 1,
+        ];
+        for change in changes {
+            let mut other = pczt.clone();
+            change(&mut other.transparent.inputs[0]);
+            let transparent = other.transparent.into_parsed().unwrap();
+            let result = transparent.inputs()[0]
+                .with_signable_input(0, |input| signer.sighash_data.transparent_sighash(input))
+                .unwrap();
+            assert_eq!(
+                result,
+                Err(SighashError::TransparentInputMismatch { index: 0 })
+            );
+        }
+    }
+
+    /// The Signer produces a transparent signature over the version 7 per-input digest,
+    /// and the Spend Finalizer accepts it.
+    #[test]
+    fn v7_signer_signs_transparent_over_the_v7_digest() {
+        let (pczt, sk) = pczt_with_p2pkh_input(SighashType::ALL);
+        let pczt = IoFinalizer::new(pczt)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let mut signer = Signer::new(pczt).unwrap();
+        let sighash = signer.transparent_sighash(0).unwrap();
+        signer.sign_transparent(0, &sk).unwrap();
+        let pczt = signer.finish();
+
+        let pubkey = sk.public_key().serialize();
+        let signature = pczt.transparent.inputs[0].partial_signatures[&pubkey].clone();
+        let (hash_type, der) = signature.split_last().unwrap();
+        assert_eq!(*hash_type, SighashType::ALL.encode());
+        secp256k1::ecdsa::Signature::from_der(der)
+            .unwrap()
+            .verify(secp256k1::Message::from_digest(sighash), &sk.public_key())
+            .expect("the signature verifies over the Signer's version 7 digest");
+
+        let pczt = SpendFinalizer::new(pczt)
+            .with_sighash_policy(SighashPolicy::ANY)
+            .finalize_spends()
+            .unwrap();
+        assert!(pczt.transparent.inputs[0].script_sig.is_some());
+
+        let tx = TransactionExtractor::new(pczt)
+            .extract(UnwrapErr(SysRng))
+            .unwrap();
+        assert!(tx.transparent_bundle().is_some());
+    }
+
+    /// An externally produced transparent signature is applied over the same version 7
+    /// per-input digest that the Signer exposes.
+    #[test]
+    fn v7_signer_applies_external_transparent_signature_over_the_v7_digest() {
+        let (pczt, sk) = pczt_with_p2pkh_input(SighashType::ALL);
+        let pczt = IoFinalizer::new(pczt)
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap();
+        let mut signer = Signer::new(pczt).unwrap();
+        let sighash = signer.transparent_sighash(0).unwrap();
+        let signature = secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &sk);
+        signer.append_transparent_signature(0, signature).unwrap();
+        let pczt = signer.finish();
+
+        let pczt = SpendFinalizer::new(pczt)
+            .with_sighash_policy(SighashPolicy::ANY)
+            .finalize_spends()
+            .unwrap();
+        assert!(pczt.transparent.inputs[0].script_sig.is_some());
+    }
+
+    #[cfg(feature = "unstable-pczt-v3")]
+    #[test]
+    fn pq_subset_rejects_empty_and_invalid_selection_before_signer_call() {
+        struct NeverSign;
+        impl ::transparent::builder::PqSigner for NeverSign {
+            type Error = core::convert::Infallible;
+
+            fn sign(
+                &self,
+                _: &[::transparent::builder::PqSigningRequest],
+            ) -> Result<::transparent::builder::PqSigningOutcome, Self::Error> {
+                panic!("invalid selection must not reach the signer")
+            }
+        }
+
+        let (pczt, _) = pczt_with_p2pkh_input(SighashType::ALL);
+        let mut signer = Signer::new(pczt).unwrap();
+        assert!(matches!(
+            signer.sign_pq(&NeverSign),
+            Err(super::PqSigningError::NoInputsSelected)
+        ));
+        assert!(matches!(
+            signer.sign_pq_indices(&[], &NeverSign),
+            Err(super::PqSigningError::NoInputsSelected)
+        ));
+        assert!(matches!(
+            signer.sign_pq_indices(&[0], &NeverSign),
+            Err(super::PqSigningError::Pczt(Error::InvalidIndex))
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "unstable-pczt-v3"))]
+mod pq_security_tests {
+    use alloc::{collections::BTreeMap, vec};
+
+    use ::transparent::{
+        builder::{PqSigner, PqSigningOutcome, PqSigningRequest},
+        bundle::pq::{Commitment, SIGNING_CONTEXT, bonsai},
+        sighash::{SighashPolicy, SighashType},
+    };
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zpq_blake2_160::{KeyMode, SigningKey};
+
+    use super::{Error, Signer};
+    use crate::{
+        ExtractError, ValidationError,
+        roles::creator::Creator,
+        transparent::{PqInput, PqOutput},
+    };
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_seed(KeyMode::Regular, &mut [seed; 40], [seed + 1; 20])
+    }
+
+    fn input(index: u32, key: &SigningKey) -> PqInput {
+        let body = bonsai::PublicKey::from_array(key.public_key()).single_key_body();
+        PqInput {
+            prevout_txid: [index as u8 + 1; 32],
+            prevout_index: index,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: 1,
+            format: 0,
+            scheme: 1,
+            commitment: *Commitment::from_body(&body).as_bytes(),
+            body: Some(body.to_vec()),
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    fn pczt() -> (crate::Pczt, SigningKey, SigningKey) {
+        let first = key(3);
+        let second = key(5);
+        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        pczt.transparent.pq_inputs = vec![input(0, &first), input(1, &second)];
+        pczt.transparent.pq_outputs.push(PqOutput {
+            value: 2,
+            format: 0,
+            scheme: 1,
+            commitment: [7; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        (pczt, first, second)
+    }
+
+    struct OnlySecond(SigningKey);
+
+    impl PqSigner for OnlySecond {
+        type Error = core::convert::Infallible;
+
+        fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+            if let Some(position) = requests
+                .iter()
+                .position(|request| request.public_key().as_bytes() != &self.0.public_key())
+            {
+                return Ok(PqSigningOutcome::MissingKey(position));
+            }
+            Ok(PqSigningOutcome::Signed(
+                requests
+                    .iter()
+                    .map(|request| {
+                        bonsai::Signature::from_bytes(
+                            &self
+                                .0
+                                .sign(request.signature_digest(), SIGNING_CONTEXT)
+                                .unwrap(),
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+            ))
+        }
+    }
+
+    #[test]
+    fn pq_signer_refuses_disallowed_all_before_exposing_digest_or_calling_signer() {
+        struct NeverSign;
+        impl PqSigner for NeverSign {
+            type Error = core::convert::Infallible;
+
+            fn sign(&self, _: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+                panic!("disallowed sighash must not reach the external signer")
+            }
+        }
+
+        let (pczt, _, second) = pczt();
+        for policy in [
+            SighashPolicy::EMPTY,
+            SighashPolicy::EMPTY.permitting(SighashType::NONE),
+        ] {
+            let mut signer = Signer::new(pczt.clone())
+                .unwrap()
+                .with_transparent_sighash_policy(policy);
+            assert!(matches!(
+                signer.pq_sighash(1),
+                Err(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+                ))
+            ));
+            let digest = Signer::new(pczt.clone()).unwrap().pq_sighash(1).unwrap();
+            let signature =
+                bonsai::Signature::from_bytes(&second.sign(&digest, SIGNING_CONTEXT).unwrap())
+                    .unwrap();
+            assert!(matches!(
+                signer.append_pq_signature(1, signature),
+                Err(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+                ))
+            ));
+            assert!(matches!(
+                signer.sign_pq_indices(&[1], &NeverSign),
+                Err(super::PqSigningError::Pczt(Error::TransparentSign(
+                    ::transparent::pczt::SignerError::DisallowedSighashType(SighashType::ALL)
+                )))
+            ));
+            assert_eq!(
+                signer.finish().serialize().unwrap(),
+                pczt.clone().serialize().unwrap()
+            );
+        }
+        assert!(
+            Signer::new(pczt)
+                .unwrap()
+                .with_transparent_sighash_policy(SighashPolicy::ANY)
+                .pq_sighash(1)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn selected_pq_input_can_be_signed_by_partial_key_holder() {
+        let (pczt, _, second) = pczt();
+        let mut signer = Signer::new(pczt).unwrap();
+        let digest = signer.pq_sighash(1).unwrap();
+        let holder = OnlySecond(second);
+        assert!(matches!(
+            signer.sign_pq(&holder),
+            Err(super::PqSigningError::MissingKey(0))
+        ));
+        signer.sign_pq_indices(&[1], &holder).unwrap();
+        let signed = signer.finish();
+        assert!(
+            signed.transparent.pq_inputs[0]
+                .partial_signatures
+                .is_empty()
+        );
+        let signature = &signed.transparent.pq_inputs[1].partial_signatures[&holder.0.public_key()];
+        let signature = bonsai::Signature::from_bytes(signature).unwrap();
+        assert!(bonsai::PublicKey::from_array(holder.0.public_key()).verify(&digest, &signature));
+        assert_eq!(signed.global.tx_modifiable, 0);
+    }
+
+    #[test]
+    fn externally_supplied_output_body_must_match_before_signing() {
+        let (mut pczt, _, _) = pczt();
+        pczt.transparent.pq_outputs[0].body = Some(vec![0x51]);
+        assert!(matches!(
+            Signer::new(pczt.clone()),
+            Err(Error::Extract(ExtractError::InvalidPczt(
+                ValidationError::InvalidPqOutputBody(0)
+            )))
+        ));
+        assert!(matches!(
+            crate::roles::low_level_signer::Signer::new(pczt),
+            Err(ValidationError::InvalidPqOutputBody(0))
+        ));
+
+        let mut metadata_only = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
+            .unwrap()
+            .build()
+            .unwrap();
+        metadata_only.transparent.pq_outputs.push(PqOutput {
+            value: 0,
+            format: 0,
+            scheme: 1,
+            commitment: [7; 32],
+            body: Some(vec![0x51]),
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        });
+        assert!(matches!(
+            Signer::new(metadata_only.clone()),
+            Err(Error::Extract(ExtractError::InvalidPczt(
+                ValidationError::InvalidPqOutputBody(0)
+            )))
+        ));
+        assert!(matches!(
+            crate::roles::low_level_signer::Signer::new(metadata_only),
+            Err(ValidationError::InvalidPqOutputBody(0))
+        ));
     }
 }

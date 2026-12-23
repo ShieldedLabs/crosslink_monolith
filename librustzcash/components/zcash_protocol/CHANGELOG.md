@@ -10,6 +10,153 @@ workspace.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-13
+
+This release sets the NU8 mainnet activation height to 3685000.
+
+### Added
+- `core::error::Error` for `zcash_protocol::value::BalanceError` without `std`.
+- `zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT`
+- `zcash_protocol::consensus::{default_tx_expiry_delta,
+  OVERWINTER_DEFAULT_TX_EXPIRY_DELTA, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
+  NU7_DEFAULT_TX_EXPIRY_DELTA}`
+- `zcash_protocol::zip318::REFERENCE_BLOCK_SPACING`
+- `zcash_protocol::consensus::{NetworkUpgrade::Nu8, BranchId::Nu8}`. NU8
+  activates at height `3685000` on `MainNetwork` and at height `4726000` on
+  `TestNetwork`.
+- `zcash_protocol::consensus::BranchId::supports_v7_transactions`
+- `zcash_protocol::local_consensus::LocalNetwork::{new, activating_through}`
+- `zcash_protocol::local_consensus::ActivationOrderError`
+- `zcash_protocol::local_consensus::testing::arb_local_network`
+
+### Changed
+- Migrated to `zcash_encoding 0.6.0`.
+- MSRV is now 1.91.
+- `zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID}` are now
+  available without `zcash_unstable="nutachyon"`.
+- `zcash_protocol::constants::V7_VERSION_GROUP_ID` changes from the placeholder
+  `0x74616368` to the assigned ZIP 248 identifier `0x8787A320`.
+- `zcash_protocol::TxId::from_hex` now returns
+  `Result<TxId, zcash_encoding::ReverseHexError>` instead of `Option<TxId>`.
+- `zcash_protocol::consensus::Parameters` now documents the requirement that
+  network upgrades activate in the order of
+  `zcash_protocol::consensus::UPGRADES_IN_ORDER`. The results of functions
+  that take consensus parameters are unspecified for an implementation that
+  violates it.
+- The fields of `zcash_protocol::local_consensus::LocalNetwork` are no longer
+  public, so that a `LocalNetwork` always activates its network upgrades in
+  order.
+  - Construct one with `LocalNetwork::new`, which takes activation steps in
+    place of one height per upgrade. A step `(upgrade, height)` activates at
+    `height` every upgrade up to and including `upgrade` that no earlier step
+    activates, so a struct literal that set each field to `Some` becomes one
+    step per upgrade, and upgrades that shared a height need only one step.
+  - In place of struct update syntax, `LocalNetwork::activating_through`
+    activates further upgrades on an existing network.
+  - Read an activation height with
+    `Parameters::activation_height(NetworkUpgrade)` in place of a field.
+  - A set of heights in which a later upgrade activates below an earlier one,
+    or without it, can no longer be expressed.
+
+### Deprecated
+- `zcash_protocol::zip318::BlockSpacing::nu7_activation`. Use
+  `Parameters::activation_height(NetworkUpgrade::Nu7)` instead.
+
+### Removed
+- `zcash_protocol::consensus::{SECONDS_PER_BLOCK, BLOCKS_PER_HOUR}` (deprecated
+  in 0.11.0). Use `zcash_protocol::consensus::pow_target_spacing` or
+  `zcash_protocol::consensus::target_time_between` instead.
+- The address and key encoding prefix constants in
+  `zcash_protocol::constants::{mainnet, testnet, regtest}` (deprecated in
+  0.11.0). Use the constants of the same names in
+  `zcash_address::constants::{mainnet, testnet, regtest}` or
+  `zcash_keys::constants::{mainnet, testnet, regtest}`:
+  - `HRP_SAPLING_EXTENDED_SPENDING_KEY`, `HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY`
+  - `HRP_SAPLING_PAYMENT_ADDRESS`
+  - `HRP_TEX_ADDRESS`
+  - `HRP_UNIFIED_ADDRESS`, `HRP_UNIFIED_FVK`, `HRP_UNIFIED_IVK`
+  - `B58_SPROUT_ADDRESS_PREFIX`, `B58_PUBKEY_ADDRESS_PREFIX`,
+    `B58_SCRIPT_ADDRESS_PREFIX`, `B58_SECRET_KEY_PREFIX`
+- All `zcash_protocol::consensus::NetworkConstants` methods except `coin_type`
+  (deprecated in 0.11.0). Use the functions of the same names in
+  `zcash_address::constants` or `zcash_keys::constants`, passing
+  `params.network_type()`.
+
+## [0.11.0] - 2026-10-21
+
+This release sets the NU7 mainnet activation height to 3543405.
+
+### Added
+- `zcash_protocol::consensus::UPGRADES_IN_ORDER`
+- `zcash_protocol::consensus::NU7_POW_TARGET_SPACING_RATIO`
+- `zcash_protocol::consensus::{PRE_BLOSSOM_POW_TARGET_SPACING,
+  POST_BLOSSOM_POW_TARGET_SPACING, POST_NU7_POW_TARGET_SPACING}`
+- `zcash_protocol::consensus::{pow_target_spacing, target_time_between}`
+- `zcash_protocol::consensus::{NetworkUpgrade::Nu7, BranchId::Nu7}` and
+  `zcash_protocol::local_consensus::LocalNetwork::nu7` are now available
+  without the `--cfg zcash_unstable="nu7"` configuration flag.
+- `zcash_protocol::zip318::{AnchorGrid, BlockSpacing}`
+- `zcash_protocol::zip318::PoolMigrationConstants::anchor_grid`
+
+### Changed
+- MSRV is now 1.89
+- Migrated to `incrementalmerkletree 0.9` and `incrementalmerkletree-testing 0.4`
+  (under the `test-dependencies` feature).
+- `BranchId::height_bounds` and `height_range` now match `for_height` for local
+  schedules with skipped or out-of-order upgrades.
+- `BranchId::Nu7` now maps to and from the consensus branch ID `0x77190AD9`
+  (was the placeholder `0xFFFFFFFF`).
+- `TestNetwork` now activates NU7 at height `4465026`, and the mainnet
+  activation height has been set for `BranchId::Nu7`.
+- The ZIP 318 durations (the delay distributions, `AnchorBucketInterval`, and the
+  expiry modulus and window) are now numbers of reference blocks, which are
+  scaled by `NU7_POW_TARGET_SPACING_RATIO` at heights from NU7 activation.
+- `zcash_protocol::zip318::expiry_height` takes a `&BlockSpacing` argument, and
+  from NU7 activation uses an expiry modulus of `3 * EXPIRY_MODULUS` blocks.
+- `zcash_protocol::zip318::PoolMigrationConstants` has a new required method,
+  `block_spacing`. `canonical_expiry` and `is_canonical_expiry` use it.
+
+### Removed
+- `zcash_protocol::zip318::AnchorBucketInterval::{is_boundary,
+  boundary_at_or_below, boundary_at_or_above}`. Use the methods of the same
+  names on `AnchorGrid`.
+
+### Deprecated
+- `zcash_protocol::consensus::{SECONDS_PER_BLOCK, BLOCKS_PER_HOUR}`. The target
+  block spacing depends on the block height; use
+  `zcash_protocol::consensus::pow_target_spacing` or
+  `zcash_protocol::consensus::target_time_between` instead.
+- The address encoding prefix constants in
+  `zcash_protocol::constants::{mainnet, testnet, regtest}`. Use the constants
+  of the same names in `zcash_address::constants::{mainnet, testnet, regtest}`:
+  - `HRP_SAPLING_PAYMENT_ADDRESS`
+  - `HRP_TEX_ADDRESS`
+  - `HRP_UNIFIED_ADDRESS`, `HRP_UNIFIED_FVK`, `HRP_UNIFIED_IVK`
+  - `B58_SPROUT_ADDRESS_PREFIX`, `B58_PUBKEY_ADDRESS_PREFIX`,
+    `B58_SCRIPT_ADDRESS_PREFIX`
+- The key encoding prefix constants in
+  `zcash_protocol::constants::{mainnet, testnet, regtest}`. Use the constants
+  of the same names in `zcash_keys::constants::{mainnet, testnet, regtest}`:
+  - `HRP_SAPLING_EXTENDED_SPENDING_KEY`, `HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY`
+  - `B58_SECRET_KEY_PREFIX`
+- All `zcash_protocol::consensus::NetworkConstants` methods except `coin_type`.
+  Use the functions of the same names in `zcash_address::constants` (for
+  address encodings) or `zcash_keys::constants` (for key encodings), which take
+  a `NetworkType`. A caller holding consensus parameters passes
+  `params.network_type()`.
+
+## [0.10.6] - 2026-09-04
+
+### Added
+- Experimental NuTachyon support. Every item listed here is available **only**
+  under the `--cfg zcash_unstable="nutachyon"` configuration flag, and is absent
+  from a default build:
+  - `zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID}`
+  - `zcash_protocol::consensus::{NetworkUpgrade::NuTachyon, BranchId::NuTachyon}`
+  - `zcash_protocol::local_consensus::LocalNetwork::nu_tachyon`
+
+## [0.10.5] - 2026-08-18
+
 ### Added
 - `constants::{mainnet, testnet, regtest}::HRP_FINALIZER_ADDRESS`
 - `TxId::as_hex`, an encoder producing the canonical byte-reversed display

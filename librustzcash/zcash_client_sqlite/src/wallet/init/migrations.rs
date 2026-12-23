@@ -121,6 +121,7 @@ migration_modules!(
     add_transparent_receiver_address_index,
     add_transparent_value_index,
     add_utxo_account,
+    address_reservation_expiry,
     addresses_table,
     ensure_default_transparent_address,
     ensure_orchard_ua_receiver,
@@ -130,6 +131,7 @@ migration_modules!(
     fix_broken_commitment_trees,
     fix_transparent_received_outputs,
     fix_v_transactions_expired_unmined,
+    fix_v_transactions_multi_account_totals,
     full_account_ids,
     initial_setup,
     ironwood_pool_code_views,
@@ -141,14 +143,19 @@ migration_modules!(
     orchard_ironwood_broadcast_binding,
     orchard_ironwood_migration_anchor_interval,
     orchard_ironwood_migration_history,
+    orchard_ironwood_migration_planned_state,
     orchard_ironwood_migration_txid_blob,
     orchard_ironwood_migration_tables,
+    orchard_ironwood_migration_transfer_change,
     orchard_ironwood_migration_unsatisfiability,
     orchard_note_version,
     orchard_received_notes,
     orchard_shardtree,
+    pq_external_addresses,
     received_notes_nullable_nf,
     receiving_key_scopes,
+    repair_funding_attribution,
+    restore_ua_transparent_receivers,
     sapling_memo_consistency,
     sent_notes_to_internal,
     shardtree_support,
@@ -158,6 +165,9 @@ migration_modules!(
     support_legacy_sqlite,
     support_zcashd_wallet_import,
     transparent_gap_limit_handling,
+    transparent_spend_locator_map,
+    transparent_tx_address_observations,
+    transparent_utxo_queue_backfill,
     tree_retained_checkpoints,
     tx_observation_height,
     tx_retrieval_queue,
@@ -177,23 +187,29 @@ migration_modules!(
     v_transactions_transparent_history,
     v_migration_transactions,
     v_transactions_zip318_kind,
+    v_tx_outputs_diversifier_index,
     v_tx_outputs_key_scopes,
     v_tx_outputs_return_addrs,
     v_tx_outputs_transparent_addresses,
     v_tx_outputs_use_legacy_false,
     wallet_summaries,
+    witness_settled_height,
     witness_stabilized_notes,
     zip318_classification,
+    zip48_account_descriptors,
 );
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod utxo_queue_backfill_tests;
 
 use std::{rc::Rc, sync::Mutex};
 
-use rand_core::RngCore;
-use rusqlite::{OptionalExtension, named_params};
+use rand_core::Rng;
+use rusqlite::named_params;
 use schemerz_rusqlite::RusqliteMigration;
 use secrecy::SecretVec;
 use uuid::Uuid;
-use zcash_address::unified::{Encoding as _, Ufvk};
+use zcash_address::unified::{Encoding as _, Ufvk, Uivk};
 use zcash_protocol::consensus;
 
 use crate::util::Clock;
@@ -203,13 +219,16 @@ use super::WalletMigrationError;
 pub(super) fn all_migrations<
     P: consensus::Parameters + 'static,
     C: Clock + Clone + 'static,
-    R: RngCore + Clone + 'static,
+    R: Rng + Clone + 'static,
 >(
     params: &P,
     clock: C,
     rng: R,
     seed: Option<Rc<SecretVec<u8>>>,
 ) -> Vec<Box<dyn RusqliteMigration<Error = WalletMigrationError>>> {
+    // Edges implied by transitivity may be omitted. A node whose parents cannot be reached by a
+    // drawn edge names them in `(<- parent, ...)`.
+    //
     //                                   initial_setup
     //                                   /           \
     //                          utxos_table         ufvk_support
@@ -232,56 +251,101 @@ pub(super) fn all_migrations<
     //   |   v_sapling_shard_unscanned_ranges    \           |       v_tx_outputs_use_legacy_false           |
     //   |                    |                   \          |                     |                         |
     //   |            wallet_summaries             \         |      v_transactions_shielding_balance         /
-    //   \                    \                     \        |                     |                        /
-    //    \                    \                     \       |      v_transactions_note_uniqueness         /
-    //     \                    \                     \      |        /                                   /
-    //      \                    `------------------- full_account_ids                                   /
-    //       \                                        /               \                                 /
-    //        \                         orchard_received_notes        spend_key_available              /
-    //         \                            /          \                      /                       /
-    //          \     ensure_orchard_ua_receiver     utxos_to_txos           /                       /
-    //           \                          \              |                /                       /
-    //            \                          \     ephemeral_addresses     /                       /
-    //             \                          \            |              /                       /
-    //              `----------------------------- tx_retrieval_queue ---------------------------'
-    //                                                  /    \
-    //                              support_legacy_sqlite    tx_retrieval_queue_expiry ----------------.
-    //                                 /              \                                                 \
-    //            fix_broken_commitment_trees         add_account_uuids                                  \
-    //                       /                                /        \                                  \
-    //    fix_bad_change_flagging      transparent_gap_limit_handling   v_transactions_additional_totals   \
-    //                       \                       |                      /                               \
-    //                        \      ensure_default_transparent_address    /                                 \
-    //                         \                     |                    /                                   \
-    //                          `---- fix_transparent_received_outputs --'                                     \
-    //                                    /         /           \                                              |
-    //                                   /         /             \                                             |
-    //                                  /         /               \                                            |
-    //           support_zcashd_wallet_import    /             fix_v_transactions_expired_unmined              |
-    //                \                         /                    /        |         \                      |
-    //                 \      tx_observation_height                 /         |          \                     |
-    //                  \                       \                  /          |           \                    /
-    //                   \                   add_transaction_trust_marker     |  v_tx_outputs_return_addrs    /
-    //                    \                       \                           |                     /        /
-    //                     \                       \         v_received_output_spends_account      /        /
-    //                      \                       \               /                             /        /
-    //                       `------------------- account_delete_cascade ---------------------------------'
-    //                              /               /                  |              \
-    //     add_transparent_value_index  v_tx_outputs_key_scopes  standalone_p2sh    witness_stabilized_notes
-    //                                     /        |             /            \
-    //                               ivk_item_cache |            /           orchard_note_version
-    //                             .----------------'           /                  \
-    //                             |  add_transparent_receiver_address_index        \
-    //                             |               |                                 \
-    //                             |      standalone_address               ironwood_received_notes ----------------
-    //                             |                                        /         |          \                  \
-    //                             |                     ironwood_pool_code_views     |      note_locking  fix_bad_ironwood_change_flagging
-    //                             |                             |          \         |
-    //                             |                             |           \ v_address_uses_ironwood
-    //                             |                             |            \
-    //                             |              v_transactions_pool_crossing \
-    //                             `------------------------------------------- v_tx_outputs_transparent_addresses
+    //   \              /     \                     \        |                     |                        /
+    //  / \            /       \                     \       |      v_transactions_note_uniqueness         /
+    //  |  \          /         \                     \      |        /                                   /
+    //  |   \        /           `------------------- full_account_ids                                   /
+    //  |    \      /                                 /               \                                 /
+    //  |     \    /                    orchard_received_notes        spend_key_available              /
+    //  |      \  /                         /          \                      /                       /
+    //  |       \.    ensure_orchard_ua_receiver     utxos_to_txos           /                       /
+    //  |       .\                          \              |                /                       /
+    //  |      /  \                          \     ephemeral_addresses     /                       /
+    //  |     /    \                          \            |              /                       /
+    //  |     |     `----------------------------- tx_retrieval_queue ---------------------------'
+    //  |     |                                         /    \      \---------------------------------------.
+    //  |     |                                        /      \      \                                       \
+    //  |     |                     support_legacy_sqlite    tx_retrieval_queue_expiry ----------------.    transparent_spend_locator_map
+    //  |     |                        /              \                                                 \
+    //  |     |   fix_broken_commitment_trees         add_account_uuids                                  \
+    //  |     .              /                                /        \                                  \
+    //  | fix_bad_change_flagging      transparent_gap_limit_handling   v_transactions_additional_totals   \
+    //  |     .              \                       |                      /                               \
+    //  |     |               \      ensure_default_transparent_address    /                                 \
+    //  |     |                \                     |                    /                                   \
+    //  |     |                 `---- fix_transparent_received_outputs --'                                     \
+    //  |     |                           /         /           \                                              |
+    //  |     |                          /         /             \                                             |
+    //  |     |                         /         /               \                                            |
+    //  |     |  support_zcashd_wallet_import    /             fix_v_transactions_expired_unmined              |
+    //  |     |       \                         /                    /        |         \                      |
+    //  |     |        \      tx_observation_height                 /         |          \                     |
+    //  |     .         \                       \                  /          |           \                    /
+    // orchard_shardtree \                   add_transaction_trust_marker     |  v_tx_outputs_return_addrs    /
+    //  |     .           \                       \                           |                     /        /
+    //  |     |            \                       \         v_received_output_spends_account      /        /
+    // ironwood_shardtree   \                       \               /                             /        /
+    //      \                `------------------- account_delete_cascade ---------------------------------'
+    //       \                      /               /                 |               \
+    //        \                    /               /                  |                \
+    //         \                  /               /                   |                 \
+    //        witness_stabilized_notes    v_tx_outputs_key_scopes  standalone_p2sh      add_transparent_value_index
+    //               /            |          /        |             /            \
+    //  tree_retained_checkpoints |   ivk_item_cache  |            /      orchard_note_version
+    //                            |                   |           /                \
+    //                            |  .----------------'          /                  \
+    //                            |  |                          /                    \
+    //                            |  |  add_transparent_receiver_address_index        \
+    //                     .------'  |               |                                 \
+    //                    /          |      standalone_address               ironwood_received_notes -----------------------------------------.
+    //                   /           |               |                         / /        |        \                                          |
+    //                  /            |      restore_ua_transparent_receivers  / /         |         \                                         |
+    //                 /             |                                       / /          |          \                                        |
+    //                /              |         .----------------------------' /           |           \                                       |
+    //               /               |        /                              /            |            \                                      |
+    //               |               |   note_locking      ironwood_pool_code_views       |   fix_bad_ironwood_change_flagging                |
+    //               |               |   /    |                      |         \          |                                                   |
+    //               |  ------------.|.-'     |                      |          \  v_address_uses_ironwood                     orchard_ironwood_migration_tables
+    //               | /             |        |                      |           \                                                            |
+    //    witness_settled_height     |        |                      |            \                                                           |
+    //                               |        |                      |             |                                                          |
+    //                               |  tx_status_observation_intent |             |                                                          |
+    //                               |                               |             |                                                          |
+    //                               `------ v_tx_outputs_transparent_addresses    |                                         orchard_ironwood_migration_anchor_interval
+    //                                                        |                    |                                                          |
+    //                                         v_tx_outputs_diversifier_index      |                                                          |
+    //                                                                             \                                                          |
+    //                                                                        v_transactions_pool_crossing                                    |
+    //                                                                                     |                           orchard_ironwood_migration_unsatisfiability
+    //                                                                           zip318_classification                                        |
+    //                                                                                     |                               orchard_ironwood_migration_history
+    //                                                                        v_transactions_zip318_kind                                      |
+    //                                                                            /                    \                   orchard_ironwood_broadcast_binding
+    //                                                                           /                      \                                     |
+    //                                                                          /                        \                orchard_ironwood_migration_txid_blob
+    //                                                                         /                          \                  /                 \
+    //                                                                        /                          v_migration_transactions               \
+    //                                                                       /                            /                                     |
+    //                                                                   fix_v_transactions_multi_account_totals                                |
+    //                                                                                                    \                                     |
+    //                                                                                                     `--- orchard_ironwood_migration_transfer_change
+    //                                                                                                                               |
+    //                                                                                                           orchard_ironwood_migration_planned_state
+    //                                                                                                                               |
+    //                                                                                                              transparent_tx_address_observations
+    //                                                                                                                               |
+    //                                                                                                                   repair_funding_attribution
+    //                                                                                                                               |
+    //                                                                                                                   zip48_account_descriptors
+    //                                                                                                                               |
+    //                                                                                                                transparent_utxo_queue_backfill
+    //                                                                                                                               |
+    //                                                                                                                  address_reservation_expiry
+    //                                                                                                                               |
+    //                                                                                                                     pq_external_addresses
     //
+    // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
+    // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
     let rng = Rc::new(Mutex::new(rng));
     vec![
         Box::new(initial_setup::Migration {}),
@@ -388,6 +452,7 @@ pub(super) fn all_migrations<
         Box::new(v_address_uses_ironwood::Migration),
         Box::new(v_transactions_pool_crossing::Migration),
         Box::new(zip318_classification::Migration),
+        Box::new(transparent_spend_locator_map::Migration),
         Box::new(v_transactions_zip318_kind::Migration),
         Box::new(orchard_ironwood_migration_tables::Migration),
         Box::new(tree_retained_checkpoints::Migration),
@@ -395,13 +460,44 @@ pub(super) fn all_migrations<
         Box::new(tx_status_observation_intent::Migration),
         Box::new(orchard_ironwood_migration_anchor_interval::Migration),
         Box::new(v_tx_outputs_transparent_addresses::Migration),
+        Box::new(v_tx_outputs_diversifier_index::Migration),
         Box::new(orchard_ironwood_migration_unsatisfiability::Migration),
         Box::new(orchard_ironwood_migration_history::Migration),
         Box::new(orchard_ironwood_broadcast_binding::Migration),
         Box::new(orchard_ironwood_migration_txid_blob::Migration),
         Box::new(v_migration_transactions::Migration),
         Box::new(standalone_address::Migration),
+        Box::new(fix_v_transactions_multi_account_totals::Migration),
+        Box::new(zip48_account_descriptors::Migration),
+        Box::new(restore_ua_transparent_receivers::Migration {
+            params: params.clone(),
+        }),
+        Box::new(witness_settled_height::Migration {
+            _params: params.clone(),
+        }),
+        Box::new(orchard_ironwood_migration_transfer_change::Migration),
+        Box::new(orchard_ironwood_migration_planned_state::Migration),
+        Box::new(transparent_tx_address_observations::Migration {
+            _params: params.clone(),
+        }),
+        Box::new(repair_funding_attribution::Migration {
+            params: params.clone(),
+        }),
+        Box::new(transparent_utxo_queue_backfill::Migration),
+        Box::new(address_reservation_expiry::Migration),
+        Box::new(pq_external_addresses::Migration),
     ]
+}
+
+/// Constructs the attribution repair migration, for tests that drive it directly.
+#[cfg(test)]
+pub(crate) fn repair_funding_attribution_migration<P>(
+    params: P,
+) -> impl RusqliteMigration<Error = WalletMigrationError>
+where
+    P: consensus::Parameters,
+{
+    repair_funding_attribution::Migration { params }
 }
 
 /// All states of the migration DAG that have been exposed in a public crate release, in
@@ -661,41 +757,92 @@ pub(super) fn verify_network_compatibility<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
 ) -> Result<(), WalletMigrationError> {
-    // Ensure that the `ufvk_support` migration has been applied; if it hasn't, we won't be able to
-    // validate that the UFVKs in the wallet correspond to the network type that the wallet is
-    // being migrated for.
-    let has_ufvk = conn
-        .query_row(
-            &format!(
-                "SELECT 1 FROM {} WHERE id = :migration_id",
-                super::MIGRATIONS_TABLE
-            ),
-            named_params![":migration_id": &ufvk_support::MIGRATION_ID.as_bytes()[..]],
-            |row| row.get::<_, bool>(0),
-        )
-        .optional()?
-        == Some(true);
+    // This check runs before any not-yet-applied migrations for the current library version,
+    // so the `accounts` table may be in any of its historical shapes, or absent entirely
+    // (prior to `initial_setup`). Probe its actual columns directly, rather than keying off
+    // the id of the migration that happened to introduce them, so the check states its real
+    // precondition and stays correct across future migration reorganizations. Querying
+    // `pragma_table_info` for a nonexistent table simply returns no rows, so a wallet with no
+    // `accounts` table yet is handled the same way as one that has the table but lacks the
+    // column.
+    let has_column = |name: &str| -> Result<bool, WalletMigrationError> {
+        Ok(conn
+            .prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = :name")?
+            .exists(named_params![":name": name])?)
+    };
+    let has_ufvk = has_column("ufvk")?;
+    let has_uivk = has_column("uivk")?;
 
-    if has_ufvk {
-        let mut fvks_stmt = conn.prepare("SELECT ufvk FROM accounts")?;
+    let network_name = |n| match n {
+        consensus::NetworkType::Main => "mainnet",
+        consensus::NetworkType::Test => "testnet",
+        consensus::NetworkType::Regtest => "regtest",
+    };
+    let mismatch_err = |account_id: i64, key_kind: &str, network: consensus::NetworkType| {
+        WalletMigrationError::CorruptedData(format!(
+            "Network type mismatch: account {account_id} {key_kind} is for {} but attempting to initialize for {}.",
+            network_name(network),
+            network_name(params.network_type())
+        ))
+    };
+
+    if has_uivk {
+        // `ufvk` may be NULL for accounts imported by UIVK; `uivk` is otherwise always
+        // present for such accounts. Validate the network of whichever key the account
+        // actually stores a value for, preferring the UFVK when both are available.
+        let mut stmt = conn.prepare("SELECT id, ufvk, uivk FROM accounts")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let account_id: i64 = row.get(0)?;
+            let ufvk_parsed = row
+                .get::<_, Option<String>>(1)?
+                .map(|ufvk_str| {
+                    let (network, _, _) = Ufvk::decode(&ufvk_str).map_err(|e| {
+                        WalletMigrationError::CorruptedData(format!(
+                            "Unable to parse UFVK for account {account_id}: {e}"
+                        ))
+                    })?;
+                    Ok::<_, WalletMigrationError>((network, "UFVK"))
+                })
+                .transpose()?;
+
+            let uivk_parsed = row
+                .get::<_, Option<String>>(2)?
+                .map(|uivk_str| {
+                    let (network, _, _) = Uivk::decode(&uivk_str).map_err(|e| {
+                        WalletMigrationError::CorruptedData(format!(
+                            "Unable to parse UIVK for account {account_id}: {e}"
+                        ))
+                    })?;
+                    Ok::<_, WalletMigrationError>((network, "UIVK"))
+                })
+                .transpose()?;
+
+            let (network, key_kind) =
+                ufvk_parsed
+                    .or(uivk_parsed)
+                    .ok_or(WalletMigrationError::CorruptedData(
+                        "account has neither a UFVK nor a UIVK".to_string(),
+                    ))?;
+
+            if network != params.network_type() {
+                return Err(mismatch_err(account_id, key_kind, network));
+            }
+        }
+    } else if has_ufvk {
+        let mut fvks_stmt = conn.prepare("SELECT account, ufvk FROM accounts")?;
         let mut rows = fvks_stmt.query([])?;
         while let Some(row) = rows.next()? {
-            let ufvk_str = row.get::<_, String>(0)?;
-            let (network, _) = Ufvk::decode(&ufvk_str).map_err(|e| {
-                WalletMigrationError::CorruptedData(format!("Unable to parse UFVK: {e}"))
+            let account_id: i64 = row.get(0)?;
+            let ufvk_str = row.get::<_, String>(1)?;
+            let (network, _, _) = Ufvk::decode(&ufvk_str).map_err(|e| {
+                WalletMigrationError::CorruptedData(format!(
+                    "Unable to parse UFVK for account {account_id}: {e}"
+                ))
             })?;
 
             if network != params.network_type() {
-                let network_name = |n| match n {
-                    consensus::NetworkType::Main => "mainnet",
-                    consensus::NetworkType::Test => "testnet",
-                    consensus::NetworkType::Regtest => "regtest",
-                };
-                return Err(WalletMigrationError::CorruptedData(format!(
-                    "Network type mismatch: account UFVK is for {} but attempting to initialize for {}.",
-                    network_name(network),
-                    network_name(params.network_type())
-                )));
+                return Err(mismatch_err(account_id, "UFVK", network));
             }
         }
     }
@@ -705,21 +852,31 @@ pub(super) fn verify_network_compatibility<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     // Used only by the orchard-gated note-generation strategies below.
     #[cfg(feature = "orchard")]
     use proptest::{prelude::any, prop_compose};
-    use rusqlite::Connection;
+    use rusqlite::{Connection, named_params};
     use secrecy::Secret;
     use tempfile::NamedTempFile;
     use uuid::Uuid;
-    use zcash_protocol::consensus::Network;
+    use zcash_keys::keys::{UnifiedAddressRequest, UnifiedIncomingViewingKey, UnifiedSpendingKey};
+    use zcash_protocol::consensus::{BlockHeight, Network, NetworkUpgrade, Parameters};
+
+    #[cfg(feature = "transparent-inputs")]
+    use zcash_keys::{
+        address::TransparentReceiver, encoding::AddressCodec as _,
+        keys::transparent::NonHardenedChildIndex,
+    };
 
     use crate::{
         WalletDb,
         testing::db::{test_clock, test_rng},
-        wallet::init::WalletMigrator,
+        wallet::{
+            encoding::{KeyScope, ReceiverFlags, encode_diversifier_index_be},
+            init::WalletMigrator,
+        },
     };
     use schemerz::Migration;
 
@@ -753,6 +910,60 @@ pub(crate) mod tests {
         let runtime_ids: HashSet<Uuid> = migrations.iter().map(|m| m.id()).collect();
         let listed_ids: HashSet<Uuid> = super::ALL_MIGRATION_IDS.iter().copied().collect();
         assert_eq!(runtime_ids, listed_ids);
+    }
+
+    /// A migration that runs the wallet's own code over stored data reads the schema as the whole
+    /// migration graph leaves it, so its place in the order of application must be fixed against
+    /// every other migration. Each other migration must therefore be one that it depends on,
+    /// directly or through other migrations, or one that depends on it in the same way.
+    ///
+    /// A migration that is neither may be applied on either side of it, and the wallet code then
+    /// runs against a schema that lacks that migration whenever it is applied afterwards. This
+    /// is the state in which a newly added leaf migration leaves the graph, until the leaf is
+    /// added to the dependencies of the migrations checked here.
+    #[test]
+    fn migrations_running_wallet_code_are_ordered_against_every_migration() {
+        let migrations =
+            super::all_migrations(&Network::TestNetwork, test_clock(), test_rng(), None);
+        let dependencies: HashMap<Uuid, HashSet<Uuid>> = migrations
+            .iter()
+            .map(|m| (m.id(), m.dependencies()))
+            .collect();
+
+        // The migrations that `id` depends on, directly or through other migrations. Each step
+        // moves from a set of migrations to the union of their dependencies, and the dependency
+        // graph is acyclic, so the steps end at an empty set.
+        let transitive_dependencies = |id: Uuid| -> HashSet<Uuid> {
+            std::iter::successors(Some(dependencies[&id].clone()), |reached| {
+                let next: HashSet<Uuid> = reached
+                    .iter()
+                    .flat_map(|dependency| dependencies[dependency].iter().copied())
+                    .collect();
+                (!next.is_empty()).then_some(next)
+            })
+            .flatten()
+            .collect()
+        };
+
+        for id in [
+            super::transparent_tx_address_observations::MIGRATION_ID,
+            super::repair_funding_attribution::MIGRATION_ID,
+        ] {
+            let applied_before = transitive_dependencies(id);
+            let unordered: Vec<Uuid> = dependencies
+                .keys()
+                .copied()
+                .filter(|other| {
+                    *other != id
+                        && !applied_before.contains(other)
+                        && !transitive_dependencies(*other).contains(&id)
+                })
+                .collect();
+            assert!(
+                unordered.is_empty(),
+                "migration {id} neither depends on nor is depended on by {unordered:?}",
+            );
+        }
     }
 
     /// A synthetic set of Orchard note payload values, for exercising migrations that touch the
@@ -916,5 +1127,250 @@ pub(crate) mod tests {
             Ok(_)
         );
         // We don't ensure that the migration state changed, because it may not have.
+    }
+
+    /// A UIVK-only account (one imported without a UFVK, e.g. via an incoming viewing key)
+    /// stores `NULL` in the `accounts.ufvk` column. `verify_network_compatibility` must fall
+    /// back to checking the network of the account's `uivk` in that case, rather than choking
+    /// on the `NULL` `ufvk` as it did prior to this fix.
+    ///
+    /// The wallet is migrated only to the most recent published release, then given the rows
+    /// that release stores for a view-only UIVK import. The subsequent `init_or_migrate` call
+    /// therefore still has migrations to apply, which must also tolerate the `NULL` `ufvk`.
+    ///
+    /// Those rows are written as raw SQL rather than by calling `wallet::add_account`.
+    /// Applying the current `add_account` to a historical schema is a combination no wallet
+    /// is ever in: an application migrates to the current schema before it performs any
+    /// wallet operation. It also fails as soon as a runtime path reached from `add_account`
+    /// touches a table that a later migration introduces. All this test needs from
+    /// `add_account` is the data state it leaves behind, so the fixture writes that state
+    /// directly.
+    #[test]
+    fn uivk_only_account_is_network_compatible() {
+        let data_file = NamedTempFile::new().unwrap();
+        let mut db_data = WalletDb::for_path(
+            data_file.path(),
+            Network::TestNetwork,
+            test_clock(),
+            test_rng(),
+        )
+        .unwrap();
+
+        let seed = [0xab; 32];
+        WalletMigrator::new()
+            .with_seed(Secret::new(seed.to_vec()))
+            .ignore_seed_relevance()
+            .init_or_migrate_to(&mut db_data, super::V_0_22_0_RC6)
+            .unwrap();
+
+        let uivk =
+            UnifiedSpendingKey::from_seed(&Network::TestNetwork, &seed, zip32::AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+                .to_unified_incoming_viewing_key();
+
+        let birthday_height = Network::TestNetwork
+            .activation_height(NetworkUpgrade::Sapling)
+            .unwrap();
+
+        let account_id = insert_uivk_only_account(
+            &db_data.conn,
+            *Uuid::new_v4().as_bytes(),
+            &uivk,
+            &Network::TestNetwork,
+            birthday_height,
+        );
+
+        // The account's default Unified Address is the only `addresses` row that
+        // `add_account` writes for a UIVK-only account: a UIVK carries a single transparent
+        // receiver instead of an extended pubkey, so no transparent gap addresses can be
+        // derived from it. The row is part of the fixture because `standalone_address`, one
+        // of the migrations still pending at V_0_22_0_RC6, rebuilds the `addresses` table
+        // and copies every existing row through tightened CHECK constraints.
+        let (address, d_idx) = uivk
+            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap();
+
+        // Mirrors the transparent bookkeeping in `wallet::upsert_address`, which upholds the
+        // `addresses` table's transparent-index consistency constraint.
+        #[cfg(feature = "transparent-inputs")]
+        let (transparent_child_index, cached_transparent_receiver_address) = match (
+            NonHardenedChildIndex::try_from(d_idx).ok(),
+            address.transparent().and_then(TransparentReceiver::legacy),
+        ) {
+            (Some(idx), Some(receiver)) => (
+                Some(idx.index()),
+                Some(receiver.encode(&Network::TestNetwork)),
+            ),
+            _ => (None, None),
+        };
+        #[cfg(not(feature = "transparent-inputs"))]
+        let (transparent_child_index, cached_transparent_receiver_address): (
+            Option<u32>,
+            Option<String>,
+        ) = (None, None);
+
+        db_data
+            .conn
+            .execute(
+                "INSERT INTO addresses (
+                     account_id, key_scope, diversifier_index_be, address,
+                     transparent_child_index, cached_transparent_receiver_address,
+                     exposed_at_height, receiver_flags
+                 )
+                 VALUES (
+                     :account_id, :key_scope, :diversifier_index_be, :address,
+                     :transparent_child_index, :cached_transparent_receiver_address,
+                     :exposed_at_height, :receiver_flags
+                 )",
+                named_params![
+                    ":account_id": account_id,
+                    ":key_scope": KeyScope::EXTERNAL.encode(),
+                    ":diversifier_index_be": &encode_diversifier_index_be(d_idx)[..],
+                    ":address": address.encode(&Network::TestNetwork),
+                    ":transparent_child_index": transparent_child_index,
+                    ":cached_transparent_receiver_address": cached_transparent_receiver_address,
+                    ":exposed_at_height": u32::from(birthday_height),
+                    ":receiver_flags": ReceiverFlags::from(&address).bits(),
+                ],
+            )
+            .unwrap();
+
+        // Re-running the migrator is exactly what a wallet upgrade does; it must succeed
+        // rather than failing with an `InvalidColumnType` error on the NULL `ufvk`, and the
+        // migrations still pending since V_0_22_0_RC6 must not choke on it either.
+        assert_matches!(
+            WalletMigrator::new()
+                .with_seed(Secret::new(seed.to_vec()))
+                .ignore_seed_relevance()
+                .init_or_migrate(&mut db_data),
+            Ok(())
+        );
+    }
+
+    /// Pins the `has_ufvk`-but-not-`has_uivk` branch of `verify_network_compatibility`
+    /// against a wallet actually carrying an account row in that era's shape, rather than
+    /// only against empty databases. At `V_0_9_0`, `accounts` predates `full_account_ids`:
+    /// `account` is the primary key and `ufvk` is the sole (non-nullable) viewing key column;
+    /// `uivk` does not exist yet. Migrating such a wallet the rest of the way to the current
+    /// schema exercises `full_account_ids` carrying real account data across the shape
+    /// change, immediately after the pre-existing branch has validated it.
+    #[test]
+    fn ufvk_only_account_predating_uivk_column_migrates() {
+        let data_file = NamedTempFile::new().unwrap();
+        let mut db_data = WalletDb::for_path(
+            data_file.path(),
+            Network::TestNetwork,
+            test_clock(),
+            test_rng(),
+        )
+        .unwrap();
+
+        let seed = [0xab; 32];
+        WalletMigrator::new()
+            .with_seed(Secret::new(seed.to_vec()))
+            .ignore_seed_relevance()
+            .init_or_migrate_to(&mut db_data, super::V_0_9_0)
+            .unwrap();
+
+        let ufvk =
+            UnifiedSpendingKey::from_seed(&Network::TestNetwork, &seed, zip32::AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key();
+        db_data
+            .conn
+            .execute(
+                "INSERT INTO accounts (account, ufvk, birthday_height) VALUES (0, :ufvk, 0)",
+                named_params![":ufvk": ufvk.encode(&Network::TestNetwork).unwrap()],
+            )
+            .unwrap();
+
+        assert_matches!(
+            WalletMigrator::new()
+                .with_seed(Secret::new(seed.to_vec()))
+                .ignore_seed_relevance()
+                .init_or_migrate(&mut db_data),
+            Ok(())
+        );
+    }
+
+    /// Inserts the `accounts` row that `wallet::add_account` writes for an
+    /// [`AccountPurpose::ViewOnly`](zcash_client_backend::data_api::AccountPurpose) UIVK
+    /// import: `account_kind = 1` (imported), no HD derivation metadata, no spend key, and a
+    /// `NULL` `ufvk`. Returns the new row's `id`.
+    ///
+    /// Writing the row directly gives these tests control over the two things `add_account`
+    /// fixes for them: the network the stored `uivk` is encoded for (`add_account` always
+    /// uses the wallet's own [`consensus::Parameters`]), and the schema version the row is
+    /// written against. The IVK-cache and birthday-tree-size columns are left `NULL`; nothing
+    /// under test reads them, so this is not a faithful general-purpose account fixture.
+    fn insert_uivk_only_account(
+        conn: &Connection,
+        uuid: [u8; 16],
+        uivk: &UnifiedIncomingViewingKey,
+        uivk_network: &Network,
+        birthday_height: BlockHeight,
+    ) -> i64 {
+        conn.query_row(
+            "INSERT INTO accounts (
+                 name, uuid, account_kind, ufvk, uivk, has_spend_key, birthday_height
+             )
+             VALUES (:name, :uuid, :account_kind, NULL, :uivk, 0, :birthday_height)
+             RETURNING id",
+            named_params![
+                ":name": "uivk-only",
+                ":uuid": &uuid[..],
+                ":account_kind": 1,
+                ":uivk": uivk.encode(uivk_network).unwrap(),
+                ":birthday_height": u32::from(birthday_height),
+            ],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    /// A UIVK-only account whose stored `uivk` was encoded for a different network must still
+    /// be caught by `verify_network_compatibility`, exactly as a `ufvk`-bearing account is.
+    #[test]
+    fn uivk_only_account_network_mismatch_is_rejected() {
+        let data_file = NamedTempFile::new().unwrap();
+        let mut db_data = WalletDb::for_path(
+            data_file.path(),
+            Network::TestNetwork,
+            test_clock(),
+            test_rng(),
+        )
+        .unwrap();
+
+        let seed = [0xab; 32];
+        WalletMigrator::new()
+            .with_seed(Secret::new(seed.to_vec()))
+            .ignore_seed_relevance()
+            .init_or_migrate(&mut db_data)
+            .unwrap();
+
+        // Encode the account's `uivk` for mainnet while the wallet itself is testnet.
+        let uivk =
+            UnifiedSpendingKey::from_seed(&Network::MainNetwork, &seed, zip32::AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+                .to_unified_incoming_viewing_key();
+        insert_uivk_only_account(
+            &db_data.conn,
+            [7; 16],
+            &uivk,
+            &Network::MainNetwork,
+            BlockHeight::from_u32(0),
+        );
+
+        assert_matches!(
+            WalletMigrator::new()
+                .with_seed(Secret::new(seed.to_vec()))
+                .ignore_seed_relevance()
+                .init_or_migrate(&mut db_data),
+            Err(schemerz::MigratorError::Adapter(
+                super::WalletMigrationError::CorruptedData(msg)
+            )) if msg.contains("UIVK")
+        );
     }
 }

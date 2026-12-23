@@ -9,7 +9,7 @@ use zcash_address::{
 };
 use zcash_client_backend::data_api::AccountSource;
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{ReceiverRequirement, ReceiverRequirements},
 };
 use zcash_protocol::{PoolType, ShieldedPool, consensus::NetworkType, memo::MemoBytes};
@@ -18,9 +18,8 @@ use zip32::DiversifierIndex;
 use {
     super::transparent::SchedulingError,
     std::time::{Duration, SystemTime},
-    transparent::keys::TransparentKeyScope,
     zcash_client_backend::data_api::TransparentKeyOrigin,
-    zcash_keys::keys::AddressGenerationError,
+    zcash_keys::keys::{AddressGenerationError, transparent::TransparentKeyScope},
 };
 
 use crate::error::SqliteClientError;
@@ -112,7 +111,8 @@ pub(crate) fn decode_epoch_seconds(i: i64) -> Result<SystemTime, SchedulingError
 /// implementation of the `WalletWrite` trait.
 ///
 /// This extends the [`zip32::Scope`] type to include the custom scope used to generate keys for
-/// ephemeral transparent addresses.
+/// ephemeral transparent addresses, the scope of imported standalone transparent addresses, and
+/// the external post-quantum scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum KeyScope {
     /// A key scope corresponding to a [`zip32::Scope`].
@@ -120,7 +120,7 @@ pub(crate) enum KeyScope {
     /// An ephemeral transparent address, which is derived from an account's transparent
     /// [`AccountPubKey`] with the BIP 44 path `change` level index set to the value `2`.
     ///
-    /// [`AccountPubKey`]: transparent::keys::AccountPubKey
+    /// [`AccountPubKey`]: zcash_keys::keys::transparent::AccountPubKey
     Ephemeral,
     /// A transparent address that is logically associated with an account (i.e. funds
     /// controlled by the correponding secret key contribute to that account's balance)
@@ -128,18 +128,29 @@ pub(crate) enum KeyScope {
     /// This scope is used to represent the situation where a standalone spending key has been
     /// imported into a wallet and associated with an account for balance purposes.
     Foreign,
+    /// The external scope of post-quantum keys: scope 0 of the key derivation in [ZIP 333].
+    /// Rows in this scope hold one post-quantum P2SH receiver each, at a key index that
+    /// equals their diversifier index.
+    ///
+    /// [ZIP 333]: https://zips.z.cash/zip-0333
+    PqExternal,
 }
 
 impl KeyScope {
     pub(crate) const EXTERNAL: KeyScope = KeyScope::Zip32(zip32::Scope::External);
     pub(crate) const INTERNAL: KeyScope = KeyScope::Zip32(zip32::Scope::Internal);
 
+    /// Returns the code that the wallet database stores for this key scope.
+    ///
+    /// A non-negative code is the BIP 44 `change`-level index of the transparent keys in the
+    /// scope. A scope that has no BIP 44 `change`-level index has a negative code.
     pub(crate) fn encode(&self) -> i64 {
         match self {
             KeyScope::Zip32(zip32::Scope::External) => 0i64,
             KeyScope::Zip32(zip32::Scope::Internal) => 1i64,
             KeyScope::Ephemeral => 2i64,
             KeyScope::Foreign => -1i64,
+            KeyScope::PqExternal => -2i64,
         }
     }
 
@@ -149,6 +160,7 @@ impl KeyScope {
             1i64 => Ok(KeyScope::INTERNAL),
             2i64 => Ok(KeyScope::Ephemeral),
             -1i64 => Ok(KeyScope::Foreign),
+            -2i64 => Ok(KeyScope::PqExternal),
             other => Err(SqliteClientError::CorruptedData(format!(
                 "Invalid key scope code: {other}"
             ))),
@@ -160,20 +172,23 @@ impl KeyScope {
         match self {
             KeyScope::Zip32(scope) => Some(TransparentKeyScope::from(*scope)),
             KeyScope::Ephemeral => Some(TransparentKeyScope::custom(2).expect("valid scope")),
-            KeyScope::Foreign => None,
+            KeyScope::Foreign | KeyScope::PqExternal => None,
         }
     }
 
+    /// Returns the origin of a transparent key in this scope, or `None` for
+    /// [`KeyScope::PqExternal`], which has no [`TransparentKeyOrigin`].
     #[cfg(feature = "transparent-inputs")]
-    pub(crate) fn as_key_origin(&self) -> TransparentKeyOrigin {
+    pub(crate) fn as_key_origin(&self) -> Option<TransparentKeyOrigin> {
         match self {
-            KeyScope::Zip32(scope) => TransparentKeyOrigin::Derived {
+            KeyScope::Zip32(scope) => Some(TransparentKeyOrigin::Derived {
                 scope: TransparentKeyScope::from(*scope),
-            },
-            KeyScope::Ephemeral => TransparentKeyOrigin::Derived {
+            }),
+            KeyScope::Ephemeral => Some(TransparentKeyOrigin::Derived {
                 scope: TransparentKeyScope::custom(2).expect("valid scope"),
-            },
-            KeyScope::Foreign => TransparentKeyOrigin::Imported,
+            }),
+            KeyScope::Foreign => Some(TransparentKeyOrigin::Imported),
+            KeyScope::PqExternal => None,
         }
     }
 }
@@ -212,7 +227,7 @@ impl TryFrom<KeyScope> for zip32::Scope {
     fn try_from(value: KeyScope) -> Result<Self, Self::Error> {
         match value {
             KeyScope::Zip32(scope) => Ok(scope),
-            KeyScope::Ephemeral | KeyScope::Foreign => Err(()),
+            KeyScope::Ephemeral | KeyScope::Foreign | KeyScope::PqExternal => Err(()),
         }
     }
 }
@@ -231,11 +246,24 @@ bitflags! {
         const SAPLING = 0b00000100;
         /// The associated address can receive Orchard outputs.
         const ORCHARD = 0b00001000;
+        /// The associated address holds a post-quantum P2SH receiver, as specified in
+        /// [ZIP 273].
+        ///
+        /// [ZIP 273]: https://zips.z.cash/zip-0273
+        const PQ_P2SH = 0b00010000;
     }
 }
 
 impl ReceiverFlags {
-    pub(crate) fn required(request: ReceiverRequirements) -> Self {
+    /// The flags of the transparent receiver types, of which an address has at most one.
+    pub(crate) const TRANSPARENT: ReceiverFlags = ReceiverFlags::P2PKH.union(ReceiverFlags::P2SH);
+
+    /// Returns the flags that an address satisfying `request` must all have, and the flags of
+    /// which it must have at least one ([`ReceiverFlags::UNKNOWN`] if there is no such
+    /// requirement).
+    ///
+    /// A required transparent receiver may be either P2PKH or P2SH.
+    pub(crate) fn required(request: ReceiverRequirements) -> (Self, Self) {
         let mut flags = ReceiverFlags::UNKNOWN;
         if matches!(request.orchard(), ReceiverRequirement::Require) {
             flags |= ReceiverFlags::ORCHARD;
@@ -243,10 +271,14 @@ impl ReceiverFlags {
         if matches!(request.sapling(), ReceiverRequirement::Require) {
             flags |= ReceiverFlags::SAPLING;
         }
-        if matches!(request.p2pkh(), ReceiverRequirement::Require) {
-            flags |= ReceiverFlags::P2PKH;
+        if matches!(request.pq_p2sh(), ReceiverRequirement::Require) {
+            flags |= ReceiverFlags::PQ_P2SH;
         }
-        flags
+        let any_of = match request.p2pkh() {
+            ReceiverRequirement::Require => ReceiverFlags::TRANSPARENT,
+            ReceiverRequirement::Allow | ReceiverRequirement::Omit => ReceiverFlags::UNKNOWN,
+        };
+        (flags, any_of)
     }
 
     pub(crate) fn omitted(request: ReceiverRequirements) -> Self {
@@ -258,7 +290,10 @@ impl ReceiverFlags {
             flags |= ReceiverFlags::SAPLING;
         }
         if matches!(request.p2pkh(), ReceiverRequirement::Omit) {
-            flags |= ReceiverFlags::P2PKH;
+            flags |= ReceiverFlags::TRANSPARENT;
+        }
+        if matches!(request.pq_p2sh(), ReceiverRequirement::Omit) {
+            flags |= ReceiverFlags::PQ_P2SH;
         }
         flags
     }
@@ -270,13 +305,16 @@ impl From<&UnifiedAddress> for ReceiverFlags {
     fn from(value: &UnifiedAddress) -> Self {
         let mut flags = ReceiverFlags::UNKNOWN;
         match value.transparent() {
-            Some(PublicKeyHash(_)) => {
+            Some(TransparentReceiver::Legacy(PublicKeyHash(_))) => {
                 flags |= ReceiverFlags::P2PKH;
             }
-            Some(ScriptHash(_)) => {
+            Some(TransparentReceiver::Legacy(ScriptHash(_))) => {
                 flags |= ReceiverFlags::P2SH;
             }
-            _ => {}
+            Some(TransparentReceiver::PqP2sh(_)) => {
+                flags |= ReceiverFlags::PQ_P2SH;
+            }
+            None => {}
         }
         if value.has_sapling() {
             flags |= ReceiverFlags::SAPLING;
@@ -298,7 +336,7 @@ impl From<&Address> for ReceiverFlags {
                 PublicKeyHash(_) => ReceiverFlags::P2PKH,
                 ScriptHash(_) => ReceiverFlags::P2SH,
             },
-            Address::Unified(ua) => ReceiverFlags::from(ua),
+            Address::Unified(ua) => ReceiverFlags::from(ua.as_ref()),
             Address::Tex(_) => ReceiverFlags::P2PKH,
         }
     }
@@ -325,6 +363,7 @@ impl TryFromAddress for ReceiverFlags {
                 Receiver::Sapling(_) => result |= ReceiverFlags::SAPLING,
                 Receiver::P2pkh(_) => result |= ReceiverFlags::P2PKH,
                 Receiver::P2sh(_) => result |= ReceiverFlags::P2SH,
+                Receiver::PqP2sh(_) => result |= ReceiverFlags::PQ_P2SH,
                 Receiver::Unknown { .. } => {}
             }
         }
@@ -383,9 +422,50 @@ pub(crate) fn encode_legacy_account_index(
 
 #[cfg(test)]
 mod tests {
-    use zcash_protocol::{PoolType, ShieldedPool};
+    use zcash_address::{
+        TryFromAddress,
+        unified::{self, Encoding as _, PqP2shReceiver, PqScheme, Revision, Uitem},
+    };
+    use zcash_keys::{address::UnifiedAddress, keys::ReceiverRequirements};
+    use zcash_protocol::{PoolType, ShieldedPool, consensus::NetworkType};
 
-    use super::{parse_pool_code, pool_code};
+    use super::{KeyScope, ReceiverFlags, parse_pool_code, pool_code};
+
+    #[cfg(feature = "transparent-inputs")]
+    use zcash_keys::keys::transparent::TransparentKeyScope;
+
+    const KEY_SCOPES: [KeyScope; 5] = [
+        KeyScope::EXTERNAL,
+        KeyScope::INTERNAL,
+        KeyScope::Ephemeral,
+        KeyScope::Foreign,
+        KeyScope::PqExternal,
+    ];
+
+    #[test]
+    fn key_scope_round_trips() {
+        for key_scope in KEY_SCOPES {
+            assert_eq!(KeyScope::decode(key_scope.encode()).unwrap(), key_scope);
+        }
+        assert_eq!(KeyScope::PqExternal.encode(), -2);
+        assert!(zip32::Scope::try_from(KeyScope::PqExternal).is_err());
+        #[cfg(feature = "transparent-inputs")]
+        {
+            assert_eq!(KeyScope::PqExternal.as_transparent(), None);
+            assert_eq!(KeyScope::PqExternal.as_key_origin(), None);
+        }
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn non_negative_key_scope_code_is_the_bip44_change_level_index() {
+        for key_scope in KEY_SCOPES {
+            let scope_at_code = u32::try_from(key_scope.encode())
+                .ok()
+                .and_then(TransparentKeyScope::custom);
+            assert_eq!(key_scope.as_transparent(), scope_at_code);
+        }
+    }
 
     #[test]
     fn pool_code_round_trips() {
@@ -409,5 +489,39 @@ mod tests {
         ];
         let unique: std::collections::BTreeSet<_> = codes.iter().collect();
         assert_eq!(unique.len(), codes.len(), "pool codes must be distinct");
+    }
+
+    #[test]
+    fn address_with_pq_p2sh_receiver_has_pq_p2sh_flag() {
+        let container = unified::Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(unified::Receiver::PqP2sh(
+                PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5A; 32]),
+            ))],
+        )
+        .unwrap();
+
+        assert_eq!(
+            ReceiverFlags::try_from_unified(NetworkType::Main, container.clone()).ok(),
+            Some(ReceiverFlags::PQ_P2SH)
+        );
+        let ua = UnifiedAddress::try_from(container).unwrap();
+        assert_eq!(ReceiverFlags::from(&ua), ReceiverFlags::PQ_P2SH);
+    }
+
+    #[test]
+    fn pq_p2sh_requirement_maps_to_pq_p2sh_flag() {
+        let (required, _) = ReceiverFlags::required(ReceiverRequirements::PQ_P2SH_ONLY);
+        assert!(required.contains(ReceiverFlags::PQ_P2SH));
+        assert!(
+            !ReceiverFlags::omitted(ReceiverRequirements::PQ_P2SH_ONLY)
+                .contains(ReceiverFlags::PQ_P2SH)
+        );
+
+        // Every request without a post-quantum requirement omits the receiver.
+        assert!(
+            ReceiverFlags::omitted(ReceiverRequirements::ALLOW_ALL)
+                .contains(ReceiverFlags::PQ_P2SH)
+        );
     }
 }

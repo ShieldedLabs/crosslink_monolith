@@ -132,6 +132,30 @@ pub(super) const INDEX_ACCOUNTS_P2PKH_IVK: &str =
 pub(super) const INDEX_ACCOUNTS_P2SH_IVK: &str =
     r#"CREATE UNIQUE INDEX accounts_p2sh_ivk ON accounts (p2sh_ivk_item_cache)"#;
 
+/// Stores the [ZIP 48] full viewing key of each account that was imported as a ZIP 48
+/// transparent multisig account.
+///
+/// Such an account's `ufvk` has a P2SH viewing key item as its only item. That item omits the
+/// key origin (fingerprint and derivation path) of each participant's key, which is retained
+/// here.
+///
+/// ### Columns
+///
+/// - `account_id`: the ZIP 48 account.
+/// - `multipath_descriptor`: the full viewing key serialized as a [BIP 389] multipath
+///   descriptor, as produced by `zip48::FullViewingKey::multipath_descriptor`. Arbitrary BIP 389
+///   multipath descriptors are not supported, only the subset accepted by
+///   `zip48::FullViewingKey::parse_multipath_descriptor`.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+/// [BIP 389]: https://github.com/bitcoin/bips/blob/master/bip-0389.mediawiki
+pub(super) const TABLE_ZIP48_ACCOUNT_DESCRIPTORS: &str = r#"
+CREATE TABLE zip48_account_descriptors (
+    account_id INTEGER NOT NULL PRIMARY KEY
+        REFERENCES accounts(id) ON DELETE CASCADE,
+    multipath_descriptor TEXT NOT NULL
+)"#;
+
 /// Stores addresses that have been generated from accounts in the wallet.
 ///
 /// ### Columns
@@ -139,8 +163,10 @@ pub(super) const INDEX_ACCOUNTS_P2SH_IVK: &str =
 /// - `account_id`: the account whose IVK was used to derive this address.
 /// - `diversifier_index_be`: the diversifier index at which this address was derived.
 ///   This may be null for imported standalone addresses.
-/// - `key_scope`: the BIP 44 change-level index at which this address was derived, or `-1`
-///   for imported standalone transparent addresses (P2PKH or P2SH).
+/// - `key_scope`: the BIP 44 change-level index at which this address was derived, or a
+///   negative value for an address that has no BIP 44 change-level index: `-1` for imported
+///   standalone transparent addresses (P2PKH or P2SH), and `-2` for the external scope of
+///   post-quantum keys.
 /// - `address`: The Unified, Sapling, or transparent address. For Unified and Sapling addresses,
 ///   only external-key scoped addresses should be stored in this table; for purely transparent
 ///   addresses, this may be an internal-scope (change) address, so that we can provide
@@ -184,6 +210,15 @@ pub(super) const INDEX_ACCOUNTS_P2SH_IVK: &str =
 /// - `imported_transparent_receiver_script`: The serialized redeem script for an imported
 ///   standalone P2SH address. When present, `cached_transparent_receiver_address` holds the P2SH
 ///   address derived from this script. This is only set for imported addresses (key_scope = -1).
+/// - `reservation_expiry_height`: for an internal-scope or ephemeral-scope address that the
+///   wallet reserved, the expiry height of the transaction that reserved it, which is positive.
+///   NULL means that the reservation is never released. The wallet ignores this column on
+///   other rows.
+/// - `pq_key_index`: for a row in the external post-quantum key scope (`key_scope = -2`), the
+///   [ZIP 333] key index of its receiver, which equals its diversifier index. NULL on every
+///   other row.
+/// - `cached_pq_p2sh_receiver`: for a row with `key_scope = -2`, the post-quantum P2SH receiver
+///   of `address`: the scheme byte followed by the 32-byte commitment. NULL on every other row.
 ///
 /// At most one of `imported_transparent_receiver_pubkey` and
 /// `imported_transparent_receiver_script` may be set. An imported row (key_scope = -1) with
@@ -192,6 +227,7 @@ pub(super) const INDEX_ACCOUNTS_P2SH_IVK: &str =
 /// them unless the corresponding pubkey or redeem script is subsequently imported.
 ///
 /// [`ReceiverFlags`]: crate::wallet::encoding::ReceiverFlags
+/// [ZIP 333]: https://zips.z.cash/zip-0333
 pub(super) const TABLE_ADDRESSES: &str = r#"
 CREATE TABLE "addresses" (
     id INTEGER NOT NULL PRIMARY KEY,
@@ -207,9 +243,13 @@ CREATE TABLE "addresses" (
     transparent_receiver_next_check_time INTEGER,
     imported_transparent_receiver_pubkey BLOB,
     imported_transparent_receiver_script BLOB,
+    reservation_expiry_height INTEGER CHECK (reservation_expiry_height > 0),
+    pq_key_index INTEGER,
+    cached_pq_p2sh_receiver BLOB,
     UNIQUE (account_id, key_scope, diversifier_index_be),
     UNIQUE (imported_transparent_receiver_pubkey),
     UNIQUE (imported_transparent_receiver_script),
+    UNIQUE (cached_pq_p2sh_receiver),
     CONSTRAINT ck_addr_transparent_index_consistency CHECK (
         (transparent_child_index IS NULL OR diversifier_index_be < x'0000000F00000000000000')
         AND (
@@ -241,6 +281,28 @@ CREATE TABLE "addresses" (
     ),
     CONSTRAINT ck_addr_foreign_or_diversified CHECK (
         (diversifier_index_be IS NULL) == (key_scope = -1)
+    ),
+    CONSTRAINT ck_addr_pq_consistency CHECK (
+        (
+            -- a post-quantum (key_scope = -2) row has an integer key index below 2^31
+            -- that equals its diversifier index, a 33-byte receiver, and no
+            -- transparent receiver
+            key_scope = -2
+            AND typeof(pq_key_index) = 'integer'
+            AND pq_key_index >= 0 AND pq_key_index < 2147483648
+            AND typeof(diversifier_index_be) = 'blob'
+            AND hex(diversifier_index_be) = printf('%022X', pq_key_index)
+            AND typeof(cached_pq_p2sh_receiver) = 'blob'
+            AND length(cached_pq_p2sh_receiver) = 33
+            AND transparent_child_index IS NULL
+            AND cached_transparent_receiver_address IS NULL
+        )
+        OR (
+            -- no other row has either post-quantum column
+            key_scope != -2
+            AND pq_key_index IS NULL
+            AND cached_pq_p2sh_receiver IS NULL
+        )
     )
 )"#;
 pub(super) const INDEX_ADDRESSES_ACCOUNTS: &str = r#"
@@ -262,6 +324,10 @@ CREATE INDEX idx_addresses_pubkeys ON addresses (
 pub(super) const INDEX_ADDRESSES_T_INDICES: &str = r#"
 CREATE INDEX idx_addresses_t_indices ON addresses (
     transparent_child_index ASC
+)"#;
+pub(super) const INDEX_ADDRESSES_PQ_INDICES: &str = r#"
+CREATE INDEX idx_addresses_pq_indices ON addresses (
+    pq_key_index ASC
 )"#;
 
 /// Stores information about every block that the wallet has scanned.
@@ -400,9 +466,9 @@ CREATE TABLE "sapling_received_notes" (
     recipient_key_scope INTEGER,
     address_id INTEGER
         REFERENCES addresses(id) ON DELETE CASCADE,
-    witness_stabilized INTEGER NOT NULL DEFAULT 0,
     lock_expiry_height INTEGER,
     lock_owner BLOB,
+    witness_settled_height INTEGER,
     UNIQUE (transaction_id, output_index)
 )"#;
 pub(super) const INDEX_SAPLING_RECEIVED_NOTES_ACCOUNT: &str = r#"
@@ -417,9 +483,9 @@ pub(super) const INDEX_SAPLING_RECEIVED_NOTES_TX: &str = r#"
 CREATE INDEX idx_sapling_received_notes_tx ON sapling_received_notes (
     transaction_id ASC
 )"#;
-pub(super) const INDEX_SAPLING_RECEIVED_NOTES_WITNESS_STABILIZED: &str = r#"
-CREATE INDEX idx_sapling_received_notes_witness_stabilized ON sapling_received_notes (
-    witness_stabilized
+pub(super) const INDEX_SAPLING_RECEIVED_NOTES_WITNESS_SETTLED_HEIGHT: &str = r#"
+CREATE INDEX idx_sapling_received_notes_witness_settled_height ON sapling_received_notes (
+    witness_settled_height
 )"#;
 
 /// A junction table between received Sapling notes and the transactions that spend them.
@@ -494,10 +560,10 @@ CREATE TABLE "orchard_received_notes" (
     recipient_key_scope INTEGER,
     address_id INTEGER
         REFERENCES addresses(id) ON DELETE CASCADE,
-    witness_stabilized INTEGER NOT NULL DEFAULT 0,
     note_version INTEGER NOT NULL DEFAULT 2,
     lock_expiry_height INTEGER,
     lock_owner BLOB,
+    witness_settled_height INTEGER,
     UNIQUE (transaction_id, action_index)
 )"#;
 pub(super) const INDEX_ORCHARD_RECEIVED_NOTES_ACCOUNT: &str = r#"
@@ -512,9 +578,9 @@ pub(super) const INDEX_ORCHARD_RECEIVED_NOTES_TX: &str = r#"
 CREATE INDEX idx_orchard_received_notes_tx ON orchard_received_notes (
     transaction_id ASC
 )"#;
-pub(super) const INDEX_ORCHARD_RECEIVED_NOTES_WITNESS_STABILIZED: &str = r#"
-CREATE INDEX idx_orchard_received_notes_witness_stabilized ON orchard_received_notes (
-    witness_stabilized
+pub(super) const INDEX_ORCHARD_RECEIVED_NOTES_WITNESS_SETTLED_HEIGHT: &str = r#"
+CREATE INDEX idx_orchard_received_notes_witness_settled_height ON orchard_received_notes (
+    witness_settled_height
 )"#;
 
 /// A junction table between received Orchard notes and the transactions that spend them.
@@ -570,10 +636,10 @@ CREATE TABLE ironwood_received_notes (
     recipient_key_scope INTEGER,
     address_id INTEGER
         REFERENCES addresses(id) ON DELETE CASCADE,
-    witness_stabilized INTEGER NOT NULL DEFAULT 0,
     note_version INTEGER NOT NULL,
     lock_expiry_height INTEGER,
     lock_owner BLOB,
+    witness_settled_height INTEGER,
     UNIQUE (transaction_id, action_index)
 )";
 pub(super) const INDEX_IRONWOOD_RECEIVED_NOTES_ACCOUNT: &str = "
@@ -588,9 +654,9 @@ pub(super) const INDEX_IRONWOOD_RECEIVED_NOTES_TX: &str = "
 CREATE INDEX idx_ironwood_received_notes_tx ON ironwood_received_notes (
     transaction_id ASC
 )";
-pub(super) const INDEX_IRONWOOD_RECEIVED_NOTES_WITNESS_STABILIZED: &str = "
-CREATE INDEX idx_ironwood_received_notes_witness_stabilized ON ironwood_received_notes (
-    witness_stabilized
+pub(super) const INDEX_IRONWOOD_RECEIVED_NOTES_WITNESS_SETTLED_HEIGHT: &str = "
+CREATE INDEX idx_ironwood_received_notes_witness_settled_height ON ironwood_received_notes (
+    witness_settled_height
 )";
 
 /// A junction table between received Ironwood notes and the transactions that spend them.
@@ -727,9 +793,12 @@ CREATE TABLE orchard_ironwood_migration_prep_direct_funding (
 /// disagree is rejected as corrupt. `broadcast_failure_at` is the chain tip an application
 /// observed from a node that REJECTED a broadcast of this transaction, standing until the engine
 /// adjudicates that rejection against the wallet's own view, and independent of the
-/// unsatisfiability columns in both directions. Dependencies are edges in
-/// `orchard_ironwood_migration_transaction_deps`, and the real-spend nullifiers cached from the
-/// stored PCZT are rows of `orchard_ironwood_migration_spend_nullifiers`.
+/// unsatisfiability columns in both directions. `orchard_change` is the zatoshi value the
+/// transaction returns to the Orchard pool as change, `NULL` when it produces none (which
+/// every row stored before the column existed reads as). `pczt` is `NULL` exactly while `state`
+/// is `planned` (the transaction is not yet built), and a planned row has no `txid`. Dependencies
+/// are edges in `orchard_ironwood_migration_transaction_deps`, and the real-spend nullifiers
+/// cached from the stored PCZT are rows of `orchard_ironwood_migration_spend_nullifiers`.
 pub(super) const TABLE_ORCHARD_IRONWOOD_MIGRATION_TRANSACTIONS: &str = "
 CREATE TABLE orchard_ironwood_migration_transactions (
     migration_id INTEGER NOT NULL REFERENCES orchard_ironwood_migrations(id) ON DELETE CASCADE,
@@ -738,7 +807,7 @@ CREATE TABLE orchard_ironwood_migration_transactions (
     kind_layer INTEGER,
     kind_index INTEGER,
     kind_crossing INTEGER,
-    pczt BLOB NOT NULL,
+    pczt BLOB,
     scheduled_height INTEGER NOT NULL,
     expiry_height INTEGER NOT NULL,
     anchor_boundary INTEGER,
@@ -749,7 +818,10 @@ CREATE TABLE orchard_ironwood_migration_transactions (
     unsatisfiable_at INTEGER,
     unsatisfiable_kind TEXT,
     broadcast_failure_at INTEGER,
-    PRIMARY KEY (migration_id, transfer_id)
+    orchard_change INTEGER,
+    PRIMARY KEY (migration_id, transfer_id),
+    CHECK ((state = 'planned') = (pczt IS NULL)),
+    CHECK (state <> 'planned' OR txid IS NULL)
 )";
 /// The dependency edges between migration transactions: `transfer_id` depends on
 /// `depends_on_transfer_id`, in `ordinal` order. Both columns are ordinals within the migration
@@ -896,6 +968,13 @@ CREATE INDEX idx_transparent_received_output_spends_transaction_id ON transparen
 /// to the wallet is detected after the transaction that spends it has been processed,
 /// the spend can also be recorded as part of the process of adding the output to
 /// [`TABLE_TRANSPARENT_RECEIVED_OUTPUTS`].
+///
+/// It is one of three tables that carry transparent involvement the wallet cannot yet act on.
+/// This one and [`TABLE_TRANSPARENT_SPEND_LOCATOR_MAP`] are keyed by outpoint and answer "which
+/// transaction spent this output", differing only in how the spending transaction is named;
+/// [`TABLE_TRANSPARENT_TX_ADDRESS_OBSERVATIONS`] is keyed by address and answers "which stored
+/// transactions name this address", which is the question a key arriving later asks and neither
+/// of the other two can answer.
 pub(super) const TABLE_TRANSPARENT_SPEND_MAP: &str = r#"
 CREATE TABLE "transparent_spend_map" (
     spending_transaction_id INTEGER NOT NULL
@@ -1223,7 +1302,19 @@ CREATE TABLE ironwood_tree_retained_checkpoints (
 
 /// Stores the [`ScanPriority`] for all block ranges in the wallet's view of the chain.
 ///
+/// The ranges never overlap. Every write to the queue keeps these invariants for the blocks
+/// from the wallet birthday to the chain tip:
+///
+/// - Exactly one range covers each block.
+/// - No range that covers one of these blocks is `Ignored`.
+///
+/// Code that asks whether such a block is scanned can therefore check that no range above
+/// `Scanned` priority covers it. Below the wallet birthday the queue can differ:
+/// [`WalletWrite::prune_scan_queue_below`] can relabel ranges there as `Ignored` or remove
+/// them, and blocks below the wallet birthday never need a scan.
+///
 /// [`ScanPriority`]: zcash_client_backend::data_api::scanning::ScanPriority
+/// [`WalletWrite::prune_scan_queue_below`]: zcash_client_backend::data_api::WalletWrite::prune_scan_queue_below
 pub(super) const TABLE_SCAN_QUEUE: &str = "
 CREATE TABLE scan_queue (
     block_range_start INTEGER NOT NULL,
@@ -1282,6 +1373,100 @@ CREATE TABLE nullifier_map (
 )";
 pub(super) const INDEX_NF_MAP_LOCATOR_IDX: &str =
     r#"CREATE INDEX nf_map_locator_idx ON nullifier_map(block_height, tx_index)"#;
+
+/// A map from spent transparent outpoints to the transaction that spent them.
+///
+/// This is the transparent counterpart of [`TABLE_NULLIFIER_MAP`], and exists for the same
+/// reason: an outpoint observed being spent while scanning a range `Y..Z` may spend an output
+/// the wallet has not yet discovered, and the spend must be recoverable once it is.
+///
+/// It is distinct from [`TABLE_TRANSPARENT_SPEND_MAP`], which records the same relation for a
+/// spending transaction the wallet stores. Block scanning observes spending transactions with
+/// no wallet involvement, for which no [`TABLE_TRANSACTIONS`] row exists or should be created,
+/// so the spending transaction is identified by its locator in [`TABLE_TX_LOCATOR_MAP`].
+///
+/// Both it and [`TABLE_TRANSPARENT_SPEND_MAP`] are keyed by outpoint, and rows here do not
+/// survive below the fully scanned height; [`TABLE_TRANSPARENT_TX_ADDRESS_OBSERVATIONS`] completes
+/// the three by keying the wallet's stored transactions on the addresses they name, so that a key
+/// added later can be checked against them.
+///
+/// The `prevout_uniq` constraint holds because an outpoint can be spent at most once on a given
+/// chain; a competing spend belongs to a fork, and the entry for it is removed with the locator
+/// when the reorg is processed.
+pub(super) const TABLE_TRANSPARENT_SPEND_LOCATOR_MAP: &str = r#"
+CREATE TABLE transparent_spend_locator_map (
+    prevout_txid BLOB NOT NULL,
+    prevout_output_index INTEGER NOT NULL,
+    block_height INTEGER NOT NULL,
+    tx_index INTEGER NOT NULL,
+    CONSTRAINT tx_locator
+        FOREIGN KEY (block_height, tx_index)
+        REFERENCES tx_locator_map(block_height, tx_index)
+        ON DELETE CASCADE
+        ON UPDATE RESTRICT,
+    CONSTRAINT prevout_uniq UNIQUE (prevout_txid, prevout_output_index)
+)"#;
+pub(super) const INDEX_TRANSPARENT_SPEND_LOCATOR_IDX: &str = r#"CREATE INDEX transparent_spend_locator_idx ON transparent_spend_locator_map (
+    block_height,
+    tx_index
+)"#;
+
+/// A map from each transparent address named by a wallet-involved transaction to that
+/// transaction, in both involvement directions.
+///
+/// Wallet recognition is the join of the wallet's stored transactions with its address book.
+/// Checking a transaction against the book at the moment the transaction is stored maintains
+/// only one side of that join; this table maintains the other, by recording involvement with
+/// addresses the wallet does not control at the time of observation, so that an address added
+/// later — by account import, by a standalone receiver import, or by gap-limit advancement —
+/// can be checked against everything already seen.
+///
+/// It is the durable, address-keyed complement to the two outpoint-keyed spend maps.
+/// [`TABLE_TRANSPARENT_SPEND_MAP`] and [`TABLE_TRANSPARENT_SPEND_LOCATOR_MAP`] resolve
+/// out-of-order discovery of a spend whose output the wallet learns of later, and the latter is
+/// pruned below the fully-scanned height; neither can answer "which stored transactions name
+/// this address", which is the question a newly added key asks.
+///
+/// Rows are written for a transaction only once the wallet has determined that the transaction
+/// involves it, so the table is bounded by the wallet's own transaction history. Every write is
+/// an idempotent upsert on the primary key, because the same transaction is observed at
+/// differing fidelity as it is discovered: compact block scanning supplies output rows only (a
+/// `CompactTxIn` carries no `scriptSig`, hence no address), while full block data and stored raw
+/// transactions supply both directions.
+///
+/// ### Columns
+/// - `transaction_id`: the transaction whose transparent data names the address.
+/// - `involvement`: the kind of transparent item the row describes. `0` means an output that
+///   pays the address. `1` means an input whose `scriptSig` reveals the address. Each row
+///   describes exactly one item, so the two values are exclusive. An address that a transaction
+///   both pays and spends from has one row for each item.
+/// - `item_index`: the index of the output within `vout`, or of the input within `vin`.
+/// - `address`: the transparent address, encoded for the wallet's network.
+/// - `value_zat`: the value paid to the address, for output rows; `NULL` for input rows.
+/// - `prevout_txid`, `prevout_output_index`: the outpoint that the input spends, for input rows;
+///   `NULL` for output rows.
+pub(super) const TABLE_TRANSPARENT_TX_ADDRESS_OBSERVATIONS: &str = r#"
+CREATE TABLE transparent_tx_address_observations (
+    transaction_id INTEGER NOT NULL
+        REFERENCES transactions(id_tx) ON DELETE CASCADE,
+    involvement INTEGER NOT NULL,
+    item_index INTEGER NOT NULL,
+    address TEXT NOT NULL,
+    value_zat INTEGER,
+    prevout_txid BLOB,
+    prevout_output_index INTEGER,
+    PRIMARY KEY (transaction_id, involvement, item_index),
+    CONSTRAINT involvement_data_consistency CHECK (
+        (involvement = 0 AND value_zat IS NOT NULL
+            AND prevout_txid IS NULL AND prevout_output_index IS NULL)
+        OR (involvement = 1 AND value_zat IS NULL
+            AND prevout_txid IS NOT NULL AND prevout_output_index IS NOT NULL)
+    )
+) WITHOUT ROWID"#;
+pub(super) const INDEX_TRANSPARENT_TX_ADDRESS_OBSERVATIONS_ADDRESS: &str = r#"
+CREATE INDEX transparent_tx_address_observations_address ON transparent_tx_address_observations (
+    address
+)"#;
 
 //
 // Internal tables
@@ -1416,12 +1601,33 @@ pub(super) fn view_migration_transactions() -> String {
 /// time, or raw bytes; `account_balance_delta` is minus the transaction's fee, every real output
 /// being internal to the account). `v_transactions` itself is unchanged; a consumer opts into
 /// the merged feed by reading this view instead.
+///
+/// Every column reference names its source table, CTE, or subquery alias. SQLite resolves a
+/// bare name against the input columns before the output aliases, so a bare name can bind a
+/// joined table's column of the same name instead of the projection it appears to repeat.
 pub(super) const VIEW_TRANSACTIONS_WITH_PENDING_MIGRATIONS: &str = "
 CREATE VIEW v_transactions_with_pending_migrations AS
-SELECT account_uuid, mined_height, txid, tx_index, expiry_height, raw, account_balance_delta,
-       total_spent, total_received, fee_paid, has_change, sent_note_count, received_note_count,
-       memo_count, block_time, expired_unmined, spent_note_count, is_shielding,
-       pool_crossing_value, trust_status, zip318_kind
+SELECT v_transactions.account_uuid           AS account_uuid,
+       v_transactions.mined_height           AS mined_height,
+       v_transactions.txid                   AS txid,
+       v_transactions.tx_index               AS tx_index,
+       v_transactions.expiry_height          AS expiry_height,
+       v_transactions.raw                    AS raw,
+       v_transactions.account_balance_delta  AS account_balance_delta,
+       v_transactions.total_spent            AS total_spent,
+       v_transactions.total_received         AS total_received,
+       v_transactions.fee_paid               AS fee_paid,
+       v_transactions.has_change             AS has_change,
+       v_transactions.sent_note_count        AS sent_note_count,
+       v_transactions.received_note_count    AS received_note_count,
+       v_transactions.memo_count             AS memo_count,
+       v_transactions.block_time             AS block_time,
+       v_transactions.expired_unmined        AS expired_unmined,
+       v_transactions.spent_note_count       AS spent_note_count,
+       v_transactions.is_shielding           AS is_shielding,
+       v_transactions.pool_crossing_value    AS pool_crossing_value,
+       v_transactions.trust_status           AS trust_status,
+       v_transactions.zip318_kind            AS zip318_kind
 FROM v_transactions
 UNION ALL
 SELECT vmt.account_uuid          AS account_uuid,
@@ -1448,6 +1654,12 @@ SELECT vmt.account_uuid          AS account_uuid,
        vmt.zip318_kind           AS zip318_kind
 FROM v_migration_transactions vmt";
 
+/// The history of transactions that affect the balance of each account in the wallet. The parent
+/// module's documentation describes the columns.
+///
+/// Every column reference names its source table, CTE, or subquery alias. SQLite resolves a
+/// bare name against the input columns before the output aliases, so a bare name can bind a
+/// joined table's column of the same name instead of the projection it appears to repeat.
 pub(super) const VIEW_TRANSACTIONS: &str = "
 CREATE VIEW v_transactions AS
 WITH
@@ -1456,7 +1668,7 @@ notes AS (
     SELECT ro.account_id              AS account_id,
            ro.transaction_id          AS transaction_id,
            ro.pool                    AS pool,
-           id_within_pool_table,
+           ro.id_within_pool_table    AS id_within_pool_table,
            ro.value                   AS value,
            ro.value                   AS received_value,
            0                          AS spent_value,
@@ -1486,7 +1698,7 @@ notes AS (
     SELECT ro.account_id              AS account_id,
            ros.transaction_id         AS transaction_id,
            ro.pool                    AS pool,
-           id_within_pool_table,
+           ro.id_within_pool_table    AS id_within_pool_table,
            -ro.value                  AS value,
            0                          AS received_value,
            ro.value                   AS spent_value,
@@ -1509,12 +1721,14 @@ notes AS (
 -- received value in but spent nothing from is a pool that value crossed into from
 -- elsewhere, which is what `pool_crossings` below is built on.
 notes_by_pool AS (
-    SELECT account_id, transaction_id, pool,
-           SUM(spent_note_count)                   AS spent_note_count,
-           SUM(received_count + change_note_count) AS received_note_count,
-           SUM(received_value)                     AS received_value
+    SELECT notes.account_id                                     AS account_id,
+           notes.transaction_id                                 AS transaction_id,
+           notes.pool                                           AS pool,
+           SUM(notes.spent_note_count)                          AS spent_note_count,
+           SUM(notes.received_count + notes.change_note_count)  AS received_note_count,
+           SUM(notes.received_value)                            AS received_value
     FROM notes
-    GROUP BY account_id, transaction_id, pool
+    GROUP BY notes.account_id, notes.transaction_id, notes.pool
 ),
 -- Obtain a count of the notes that the wallet created in each transaction,
 -- not counting change notes.
@@ -1532,7 +1746,10 @@ sent_note_counts AS (
     FROM sent_notes
     LEFT JOIN v_received_outputs ro ON sent_notes.id = ro.sent_note_id
     WHERE COALESCE(ro.is_change, 0) = 0
-    GROUP BY account_id, sent_notes.transaction_id
+    -- Group by the SENDING account. A bare `account_id` here binds `ro.account_id`, the
+    -- receiving account, because SQLite resolves a GROUP BY name against the input columns
+    -- before the output aliases.
+    GROUP BY sent_notes.from_account_id, sent_notes.transaction_id
 ),
 -- Identifies the transactions that are wallet-internal transfers moving an account's own
 -- funds between shielded pools, and reports the value that crossed. `crossing_value` is
@@ -1660,7 +1877,8 @@ GROUP BY notes.account_id, notes.transaction_id
 ///   or `NULL` for wallet-internal outputs.
 /// - `diversifier_index_be`: The big-endian representation of the diversifier index (or, for
 ///   transparent addresses, the BIP 44 change-level index of the derivation path) of the receiving
-///   address. This will be `NULL` for outgoing transaction outputs.
+///   address. This will be `NULL` for outputs that were not received at one of the wallet's
+///   diversified addresses (in particular, for outputs sent to external recipients).
 /// - `value`: The value of the output, in zatoshis.
 /// - `is_change`: `0` for outgoing outputs and outputs received at external-facing addresses, `1`
 ///   for outputs received at wallet-internal addresses. This represents a best-effort judgement
@@ -1672,8 +1890,9 @@ GROUP BY notes.account_id, notes.transaction_id
 ///   shielded output and the memo was received by the wallet, sent by the wallet or was able to be
 ///   decrypted with the wallet's outgoing viewing key.
 /// - `recipient_key_scope`: the ZIP 32 key scope of the key that received or decrypted this
-///   output, encoded as `0` for external scope, `1` for internal scope, and `2` for ephemeral
-///   scope.
+///   output, encoded as `0` for external scope, `1` for internal scope, `2` for ephemeral
+///   scope, `-1` for an imported standalone transparent address, and `-2` for the external
+///   post-quantum scope.
 pub(super) const VIEW_TX_OUTPUTS: &str = "
 CREATE VIEW v_tx_outputs AS
 WITH unioned AS (
@@ -1748,6 +1967,7 @@ SELECT
         MAX(CASE WHEN is_sent_row THEN to_address END),
         MAX(CASE WHEN NOT is_sent_row THEN to_address END)
     )                           AS to_address,
+    MAX(diversifier_index_be)   AS diversifier_index_be,
     MAX(value)                  AS value,
     MAX(is_change)              AS is_change,
     MAX(memo)                   AS memo,
@@ -1999,25 +2219,29 @@ GROUP BY
 pub(super) const VIEW_ADDRESS_USES: &str = "
 CREATE VIEW v_address_uses AS
     SELECT orn.address_id, orn.account_id, orn.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM orchard_received_notes orn
     JOIN addresses a ON a.id = orn.address_id
     JOIN transactions t ON t.id_tx = orn.transaction_id
 UNION
     SELECT irn.address_id, irn.account_id, irn.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM ironwood_received_notes irn
     JOIN addresses a ON a.id = irn.address_id
     JOIN transactions t ON t.id_tx = irn.transaction_id
 UNION
     SELECT srn.address_id, srn.account_id, srn.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM sapling_received_notes srn
     JOIN addresses a ON a.id = srn.address_id
     JOIN transactions t ON t.id_tx = srn.transaction_id
 UNION
     SELECT tro.address_id, tro.account_id, tro.transaction_id, t.mined_height,
-           a.key_scope, a.diversifier_index_be, a.transparent_child_index
+           a.key_scope, a.diversifier_index_be, a.transparent_child_index,
+           a.pq_key_index
     FROM transparent_received_outputs tro
     JOIN addresses a ON a.id = tro.address_id
     JOIN transactions t ON t.id_tx = tro.transaction_id";
@@ -2030,8 +2254,9 @@ pub(super) const VIEW_ADDRESS_FIRST_USE: &str = "
         key_scope,
         diversifier_index_be,
         transparent_child_index,
+        pq_key_index,
         MIN(mined_height) AS first_use_height
     FROM v_address_uses
     GROUP BY
         address_id, account_id, key_scope,
-        diversifier_index_be, transparent_child_index";
+        diversifier_index_be, transparent_child_index, pq_key_index";

@@ -8,9 +8,9 @@ use zcash_protocol::bft::{BondKey, BondSalt};
 /// bond.
 ///
 /// `Debug` is redacted because staking actions are logged with `{:?}` nearby. Otherwise plain
-/// bytes with no wipe on drop, like `orchard::keys::SpendingKey`: in this stack the layer that
-/// holds a secret owns destroying it, which is why seeds reach `zcash_keys` and
-/// `zcash_client_backend` as `SecretVec` while the derivation functions just borrow `&[u8]`.
+/// bytes with no wipe on drop: the layer that holds a secret owns destroying it, which is why
+/// seeds reach `zcash_keys` and `zcash_client_backend` as `SecretVec` while the derivation
+/// functions just borrow `&[u8]`.
 #[derive(Clone)]
 #[repr(transparent)]
 pub struct BondSpendingKey([u8; 32]);
