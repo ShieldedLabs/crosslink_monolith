@@ -159,7 +159,8 @@ pub fn conventional_fee_weight_ratio(
 }
 
 /// Returns the conventional actions for `transaction`, `max(logical_actions, GRACE_ACTIONS)`,
-/// as defined by [ZIP-317], with the post-quantum input sizing of [ZIP-273].
+/// as defined by [ZIP-317], with the post-quantum input sizing of [ZIP-273]. A staking action is
+/// one logical action.
 ///
 /// [ZIP-273]: https://zips.z.cash/zip-0273#fees
 /// [ZIP-317]: https://zips.z.cash/zip-0317#fee-calculation
@@ -232,7 +233,8 @@ pub fn conventional_actions(transaction: &Transaction) -> u32 {
         + 2 * n_join_split
         + max(n_spends_sapling, n_outputs_sapling)
         + n_actions_orchard
-        + n_actions_ironwood;
+        + n_actions_ironwood
+        + usize::from(transaction.staking_action().is_some());
     let logical_actions: u32 = logical_actions
         .try_into()
         .expect("transaction items are limited by serialized size limit");
