@@ -98,6 +98,11 @@ cosmo-build = { version = "9", optional = true }
 embed-resource = "3"
 
 [features]
+default = [
+    # @Nightly: This chain runs Ed25519 + ML-DSA-44 hot keys, and removing the next line selects BLINCS.
+    "expensive-signatures",
+]
+
 # Off by default so headless builds skip all of this
 audio = ["dep:lewton"]
 

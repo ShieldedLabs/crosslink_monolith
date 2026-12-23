@@ -184,6 +184,8 @@ The rules are those of Algorithm 1 of [^tendermint], with these differences, eac
 - thresholds are in voting power (quorum; and for round synchronisation, witness weight);
 - a value is valid, and a finalizer votes for it, as under [Validity and the voting
   rule](#validity-and-the-voting-rule);
+- a finalizer counts prevotes and precommits of its current round only, so the votes it holds are
+  bounded;
 - a proposal that re-proposes a value from an earlier round carries the prevote certificate that
   justifies it;
 - finalizers announce each round they enter with a round entry vote;

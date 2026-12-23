@@ -36,6 +36,21 @@ A node that believes the peer with the highest claimed tip downloads forever fro
 
 The proof only chooses where block downloads start. It never makes a block valid, because every block is validated fully when it arrives, and a peer whose proof or blocks do not verify is dropped. It does not check difficulty adjustment: a sound check needs the blocks before each sample proven against the same root, which roughly triples a proof and buys little, since a forged proof only delays a node's downloads from honest peers until the honest chain outgrows the claim. A node does not download from a peer that proves a chain conflicting with its own finalized chain, even a heavier one.
 
+The same samples help a node that syncs from nothing against a long-range attack, in which someone who holds the old keys of finalizers that have since withdrawn signs a second chain of TFCs from an old height. Old keys can be bought or stolen, but work has to be done again, so as long as one peer serves the honest chain, a forger must also show about as much work as that chain has. The asking node draws the offsets at random after the peer has named its chain, so the peer cannot prepare for them and a few dozen samples are enough.
+
+Crosslink can also use samples of cryptographic strength, whose offsets come from a hash of the chain itself, so that one proof convinces anyone who reads it. Combined with a recursive zero-knowledge proof of the finalizers' signatures, they make a compact bundle which shows that a majority of the hash power and a majority of the stake approve of a particular proof-of-work chain and chain of TFCs. A slim node, which keeps little of either chain, could start from such a bundle, and a fully validating node may have uses for it too. The bundle is still to be specified, under [Proof of both chains](../zips/draft-shieldedlabs-crosslink-finality.md#proof-of-both-chains) in the Trailing Finality ZIP.
+
+<details>
+<summary>Alternatives and questions: proofs of chain work</summary>
+
+- **Why not ask every peer and follow the majority?** Peers are cheap to create, so an attacker can be most of them. Work is costly to forge, so one honest peer is enough to expose a chain with less of it.
+- **Why not download all the headers and add up their work?** That works, but the headers of a long chain are a large download from a peer that has shown nothing yet. A few dozen samples settle which peers are worth it.
+- **Why two kinds of sample?** A node that talks to its peer picks the offsets itself, so the peer has one chance to guess them. A proof that is passed around has its offsets fixed by a hash, and a forger can try many chains in private until the offsets suit it, so it needs more samples.
+- **Does this stop every long-range attack?** It does not. Two chains of TFCs over the same proof-of-work chain show the same work, and a node whose every peer is hostile sees only the forger's chain. The issue [Long-range attack mitigation](https://github.com/ShieldedLabs/crosslink_monolith/issues/542) tracks these cases.
+- **Would the bundle replace validation?** A full node still validates every block. The bundle would tell it which chain to validate first.
+
+</details>
+
 ## BFT messages and finalizer identity
 
 A finalizer's votes, proposals and statuses travel as BFT-family messages, specified in the [BFT Protocol ZIP](../zips/draft-shieldedlabs-crosslink-bft-protocol.md#wire-encoding) and explained in [BFT Protocol](./bft-protocol.md). A proposal is at most about a megabyte, a few hundred times the size of a vote. It travels whole inside one frame on the bulk channel, so the receiver checks its hash once, and the proposer signs only its header, so a receiver can tell who proposed before reading the body.

@@ -1,9 +1,9 @@
 #!/bin/bash
 # net4.sh's four-node network, post-quantum (PoC, local branch pq-poc): each finalizer's identity
 # is derived from its BLINCS cold key and intent secret, and it holds a seat only with a hot-key certificate, and every vote,
-# proposal and certificate signature is a hot-key signature of the binaries' scheme: BLINCS, or
-# with HOT_SCHEME=hybrid, for binaries built with the feature expensive-signatures, Ed25519 and
-# ML-DSA-44 together. Each wallet publishes its node's version-0 hot key before the roster
+# proposal and certificate signature is a hot-key signature of the binaries' scheme: Ed25519 and
+# ML-DSA-44 together, or with HOT_SCHEME=blincs, for binaries built without their default feature
+# expensive-signatures, BLINCS. Each wallet publishes its node's version-0 hot key before the roster
 # height; once BFT decides, node 3 rotates to version 1 (2 if version 1's certificate reaches no
 # miner, reported as a relay stall) and the run watches it co-sign, switch and keep deciding.
 # Node 3's rotation goes through the offline cold signer: the node prepares the cold sign request
@@ -53,7 +53,7 @@ COLD_SIGNER=${COLD_SIGNER:-$ROOT/target/release-iter/crosslink-cold-signer}
 source "$HERE/net4.sh"
 FUND=1000000                        # wallet 0 -> wallets 1 and 3, for their certificates' fees
 ROTATE=3                            # the node that rotates its hot key
-HOT_SCHEME=${HOT_SCHEME:-blincs}    # the binaries' hot-key scheme, with its tag and tagged signature length
+HOT_SCHEME=${HOT_SCHEME:-hybrid}   # the binaries' hot-key scheme, with its tag and tagged signature length
 case $HOT_SCHEME in
   blincs) HOT_TAG=4; HOT_SIG_BYTES=6657;;
   hybrid) HOT_TAG=3; HOT_SIG_BYTES=2485;;

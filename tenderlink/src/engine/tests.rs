@@ -4,6 +4,17 @@ mod agreement;
 mod retention;
 mod rounds;
 mod signing;
+mod signer_errors;
+
+mod refinement_pilot;
+mod refinement_pilot_buffered;
+mod refinement_pilot_callbacks;
+mod refinement_pilot_cases;
+mod refinement_pilot_models;
+#[path = "../../../formal/consensus/p108_pilot/model_tests.rs"]
+mod refinement_pilot_reference;
+mod refinement_pilot_replay;
+mod refinement_pilot_rounds;
 
 fn keys() -> [SigningKey; 4] {
     std::array::from_fn(|i| SigningKey::from([i as u8 + 1; 32]))

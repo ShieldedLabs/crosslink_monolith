@@ -43,6 +43,17 @@ A holder can redelegate a bond to another finalizer at any time. A redelegate mo
 
 Every action on an existing bond names the bond's current transaction, the one that created it or last acted on it, in the manner of a spent output. Without this, a redelegate from one finalizer to another and back would make the first redelegate valid again.
 
+<details>
+<summary>Alternatives and questions: naming the current transaction</summary>
+
+- **Why not a sequence number in each bond?** A counter would stop replays too, at the cost of a field in the bond's record. If a wallet's view of the bond is out of date, a number does not say which history the action was signed for. Naming a transaction does, and a conflict then looks like any double spend.
+- **Why not make the bond an ordinary output?** An output has a fixed value, and a bond's value grows in every block without a transaction. The bond therefore has a record of its own, and borrows from outputs the rule that a thing is spent once.
+- **Why is a signature needed as well?** The bond key's signature says who authorizes the action. The named transaction says which state of the bond the signature is for.
+- **What if two actions name the same transaction?** The first in block order takes effect. The second then names a transaction that is not the bond's current one, and is invalid.
+- **What happens in a reorganization?** An action whose named transaction is gone from the chain is invalid until that transaction is mined again.
+
+</details>
+
 ## The staking calendar
 
 Time is divided into staking periods, and the first window of each period is a staking day. On the test network a staking day is 24 hours and a period is three days. Creating, unbonding and withdrawing are valid only in a staking day. This batches them with all other staking activity, so the timing of an action says less about who made it.

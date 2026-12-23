@@ -240,6 +240,22 @@ impl<B: AtomicBlockStore> DurableStore<B> {
         self.poisoned
     }
 
+    // Observe working state without flushing or changing the image cache.
+    #[cfg(test)]
+    pub(super) fn test_working_state(&self) -> Result<(Vec<u8>, [bool; 4])> {
+        let mut image = vec![0; image_size(self.limits)?];
+        encode(&self.memory, self.limits, &mut image)?;
+        Ok((
+            image,
+            [
+                self.buffered,
+                self.dirty,
+                self.publication_dirty,
+                self.poisoned,
+            ],
+        ))
+    }
+
     /// Discard every cached byte, including unflushed writes, and return the
     /// backend for a fresh load. This never performs I/O.
     pub fn into_backend(self) -> B {

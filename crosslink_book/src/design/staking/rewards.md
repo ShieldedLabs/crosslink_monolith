@@ -16,6 +16,18 @@ Call the part of the block subsidy that is left after the funding streams the re
 
 Staking is rewarded for the mechanism as a whole, never for particular finalizer or miner behaviour. The staking share is paid whatever the state of finality: no vote, certificate or finality gap enters it. The staking share is withheld from the coinbase, so no miner can claim it. Destruction of funds is reserved for a slash fork, which users start when they judge that a staker aided or was negligent in an attack.
 
+A miner gets no separate reward for including a new trailing finality certificate (TFC). Its share is the same whether its block names a newly decided TFC or the one its parent names.
+
+<details>
+<summary>Alternatives and questions: paying miners for certificates</summary>
+
+- **Why not pay the first block that names a new TFC?** That block would be worth more than its neighbours, which gives other miners a reason to replace it instead of building on it. The payment would also have to come out of someone else's share.
+- **Why not require every block to name the newest TFC?** Nodes cannot agree on when a miner first saw a decision, so they could not agree on which blocks broke the rule. Naming the parent's TFC is therefore always valid.
+- **Then why would a miner include one?** It costs next to nothing, honest miners do it by default, and finality makes the coins a miner earns more useful. As an incentive this is weak.
+- **What if some miners leave them out?** One block that names the newest TFC is enough, because every block after it must name one at least as late. Only miners who dominate the best chain can hold finality back (see [The finality gap](../trailing-finality/finality-and-ledger-state.md#the-finality-gap)).
+
+</details>
+
 Rewards come from a fixed share of each block's subsidy and are divided among whatever stake exists, so there is no guaranteed yield: the more stake, the less each bond earns. The two halving splits round in favour of the larger part, the miner and the bond pool.
 
 ## Bonds always earn

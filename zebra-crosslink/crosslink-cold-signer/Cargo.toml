@@ -7,6 +7,11 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
+default = [
+    # @Nightly: This chain runs Ed25519 + ML-DSA-44 hot keys, and removing the next line selects BLINCS.
+    "expensive-signatures",
+]
+
 # For a network whose nodes are built with zebrad's feature of the same name.
 expensive-signatures = ["zcash_primitives/expensive-signatures"]
 
