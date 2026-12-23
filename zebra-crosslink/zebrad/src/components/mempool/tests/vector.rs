@@ -762,6 +762,7 @@ async fn mempool_verified_transactions_for_block_disabled_returns_empty() {
             _tx_verifier,
             _recent_syncs,
             _mempool_transaction_receiver,
+            _block_writer,
         ) = setup(&network, u64::MAX, true).await;
         assert!(!service.is_enabled());
         let transaction = network
@@ -2228,7 +2229,7 @@ async fn mempool_records_the_tip_height_each_transaction_was_verified_on() -> Re
     mempool.enable(&mut recent_syncs).await;
 
     // Move the tip to block 1, so that the recorded height isn't the genesis block's.
-    block_writer.commit_checkpoint_verified(block1.into())?;
+    block_writer.commit_checkpoint_verified(block1.into()).unwrap();
     chain_tip_change
         .wait_for_tip_change()
         .await
@@ -3610,7 +3611,7 @@ async fn invalid_verdicts_report_state_dependence_and_legacy_misbehavior() -> Re
     }
     assert_eq!(
         report.map(|report| (report.addr, report.score)),
-        Some((PeerSocketAddr::from(legacy_addr), 100)),
+        Some((zn::PeerSocketAddr::from(legacy_addr), 100)),
         "a legacy peer is reported for an invalid proof"
     );
 
@@ -3773,7 +3774,7 @@ async fn conflicting_pushed_transaction_is_refused_before_verification() -> Resu
     let mut outputs = conflicting.outputs();
     outputs[0].value = Amount::try_from(new_value)?;
     conflicting.set_outputs(outputs);
-    let conflicting = UnminedTx::from(conflicting);
+    let conflicting = UnminedTx::from(Arc::new(conflicting));
     assert_ne!(conflicting.id, in_mempool.transaction.id);
 
     for source in [Some(PeerSource::Stp([5; 32])), None] {
@@ -3843,7 +3844,7 @@ async fn transaction_verified_again_after_a_reset_keeps_out_conflicts() -> Resul
         let mut outputs = conflicting.outputs();
         outputs[0].value = Amount::try_from(new_value).expect("a valid value");
         conflicting.set_outputs(outputs);
-        let conflicting = UnminedTx::from(conflicting);
+        let conflicting = UnminedTx::from(Arc::new(conflicting));
         assert_ne!(conflicting.id, transaction.transaction.id);
         conflicting
     };

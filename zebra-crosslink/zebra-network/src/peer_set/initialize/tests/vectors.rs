@@ -3182,7 +3182,9 @@ async fn legacy_network_off_neither_listens_nor_connects() {
     // A peer we control, listed as an initial peer: it must never be dialled.
     let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer_addr = peer.local_addr().unwrap();
-    let listen_port = random_known_port();
+    let free_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen_port = free_listener.local_addr().unwrap().port();
+    drop(free_listener);
     let config = Config {
         listen_addr: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), listen_port),
         network: Network::Mainnet,

@@ -167,7 +167,7 @@ where
                 if let Some(expected_hash) = self.pending_initial_scan.pop_front() {
                     assert_eq!(*hash, expected_hash, "responses must be scanned in order");
 
-                    if location.is_none() || location.is_some_and(|known| known.location == zs::KnownBlockLocation::Queue) {
+                    if location.is_none() || location.as_ref().is_some_and(|known| known.location == zs::KnownBlockLocation::Queue) {
                         self.pending_initial_scan.clear();
                     }
                 }

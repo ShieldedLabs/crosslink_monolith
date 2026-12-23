@@ -1,6 +1,6 @@
 //! Fixed test vectors for the non-finalized state.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use zebra_chain::{
     amount::{Amount, NonNegative},

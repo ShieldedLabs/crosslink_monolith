@@ -6,7 +6,7 @@ use std::{collections::HashSet, net::SocketAddr, str::FromStr, sync::Arc, time::
 
 use futures::{FutureExt, Stream};
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
-use tower::{buffer::Buffer, builder::ServiceBuilder, util::BoxService, ServiceExt};
+use tower::{buffer::Buffer, builder::ServiceBuilder, util::BoxService, Service, ServiceExt};
 use tracing::{Instrument, Span};
 
 use zebra_chain::{
@@ -138,6 +138,7 @@ async fn empty_mempool_requests_return_empty_inventory() {
         _chain_tip_change,
         sync_gossip_task_handle,
         tx_gossip_task_handle,
+        _block_writer,
     ) = setup(false).await;
 
     let response = timeout(
@@ -245,6 +246,7 @@ async fn inbound_transactions_by_id_request_is_capped() {
         _chain_tip_change,
         sync_gossip_task_handle,
         tx_gossip_task_handle,
+        _block_writer,
     ) = setup(false).await;
 
     // A request for twice the cap, all for transactions the mempool doesn't have.

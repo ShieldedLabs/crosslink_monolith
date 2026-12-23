@@ -5294,7 +5294,7 @@ mod tests {
         // Two forks from the finalized tip: block 3, and block 3 with a bond to the identity, funded
         // by block 1's mature coinbase.
         let coinbase = &host_pow_block(1).transactions[0];
-        let (index, funding) = coinbase.outputs().iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
+        let (index, funding) = coinbase.outputs().into_iter().enumerate().max_by_key(|(_, output)| u64::from(output.value)).unwrap();
         assert!(u64::from(funding.value) >= 1000);
         let bond = Arc::new(Transaction::test_v7_with_staking(
             zebra_chain::parameters::NetworkUpgrade::Crosslink,

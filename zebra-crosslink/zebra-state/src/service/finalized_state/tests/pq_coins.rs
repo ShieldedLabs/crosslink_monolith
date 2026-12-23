@@ -60,7 +60,7 @@ pub(super) fn coinbase_tx(height: Height, zatoshis: i64) -> Arc<Transaction> {
 
 /// Returns a child of `parent` with `transactions`. The first transaction must be a coinbase.
 pub(super) fn child_block(parent: &Block, transactions: Vec<Arc<Transaction>>) -> Arc<Block> {
-    let mut header = *parent.header;
+    let mut header = (*parent.header).clone();
     header.previous_block_hash = parent.hash();
 
     Arc::new(Block {

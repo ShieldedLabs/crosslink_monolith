@@ -1,6 +1,8 @@
 //! Fixed test vectors for state contextual validation checks.
 
-use zebra_chain::serialization::ZcashDeserializeInto;
+use zebra_chain::{
+    block::ChainHistoryBlockTxAuthCommitmentHash, serialization::ZcashDeserializeInto,
+};
 
 use super::super::*;
 
@@ -605,7 +607,7 @@ fn reserve_funded_payouts_follow_reissuance_and_parent() -> Result<(), BoxError>
     let reserve = Amount::<NonNegative>::try_from(10_000_000_000u64)?;
     let mut parent_pools = ValueBalance::zero();
     parent_pools.set_nsm_amount(reserve);
-    let header = zebra_test::vectors::DUMMY_HEADER.zcash_deserialize_into()?;
+    let header: block::Header = zebra_test::vectors::DUMMY_HEADER.zcash_deserialize_into()?;
     let outpoint = transparent::OutPoint::from_usize(TransactionHash([0; 32]), 0);
     let utxos = HashMap::from([(
         outpoint,
@@ -631,7 +633,7 @@ fn reserve_funded_payouts_follow_reissuance_and_parent() -> Result<(), BoxError>
         LockTime::unlocked(),
     ));
     let make_block = |height, miner, grant| Block {
-        header: Arc::new(header),
+        header: Arc::new(header.clone()),
         fat_pointer_to_tfc: zebra_chain::block::FatPointerToTFC::null(),
         transactions: vec![
             Arc::new(Transaction::test_v1(

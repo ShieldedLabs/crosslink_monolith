@@ -427,7 +427,7 @@ mod finalizer_address_tests {
             std::iter::empty(),
             std::iter::empty(),
         );
-        chain.blocks.insert(block.height, block);
+        chain.blocks.insert(block.height, Arc::new(block));
         Arc::new(chain)
     }
 

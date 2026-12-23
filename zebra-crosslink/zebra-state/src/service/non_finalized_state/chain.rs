@@ -3611,7 +3611,7 @@ mod staking_pool_fuzz {
                     let (block, treestate, bond_rewards, commissions, burns, bank_burns, burned_value, unbonding_amounts) = chain.pop_root();
                     let height = block.height;
                     let finalized = FinalizedBlock::from_contextually_verified(
-                        block,
+                        Arc::unwrap_or_clone(block),
                         treestate,
                         DeferredPoolBalanceChange::zero(),
                         bond_rewards,

@@ -362,7 +362,7 @@ fn staking_transaction(
     );
 
     VerifiedUnminedTx::new(
-        tx.into(),
+        std::sync::Arc::new(tx).into(),
         Amount::try_from(1_000_000).expect("valid amount"),
         0,
         0,
