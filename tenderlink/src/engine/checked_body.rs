@@ -3,7 +3,7 @@
 //! This is neither a proposal/header certificate nor application validity. It
 //! is never serialized: recovery checks the stored bytes through the ordinary
 //! core path. Only bounded runtime owners may retain clones of this handle.
-use super::{Config, Error, Id, Result};
+use super::{BftHeight64, Config, Error, Id, Result};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -25,14 +25,14 @@ pub(super) fn hash_work() -> (usize, usize) {
 #[derive(Clone)]
 pub(super) struct CheckedBody {
     config: Id,
-    height: u64,
+    height: BftHeight64,
     id: Id,
     // Arc<Vec> transfers an assembly allocation without copying it. No mutable
     // access or Arc is exposed, so a checked allocation can never be changed.
     bytes: Arc<Vec<u8>>,
 }
 impl CheckedBody {
-    pub(super) fn new(config: &Config, height: u64, id: Id, bytes: Vec<u8>) -> Result<Self> {
+    pub(super) fn new(config: &Config, height: BftHeight64, id: Id, bytes: Vec<u8>) -> Result<Self> {
         if bytes.len() > config.max_body() {
             return Err(Error::Invalid);
         }
@@ -51,7 +51,7 @@ impl CheckedBody {
     pub(super) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
-    pub(super) fn matches(&self, config: &Config, height: u64, id: Id) -> bool {
+    pub(super) fn matches(&self, config: &Config, height: BftHeight64, id: Id) -> bool {
         self.config == config.hash()
             && self.height == height
             && self.id == id
@@ -88,15 +88,15 @@ mod tests {
         let bytes = vec![7; 512];
         let allocation = bytes.as_ptr();
         let id = c.body_id(&bytes);
-        let body = CheckedBody::new(&c, 4, id, bytes).unwrap();
+        let body = CheckedBody::new(&c, BftHeight64(4), id, bytes).unwrap();
         let copy = body.clone();
         assert_eq!(body.bytes().as_ptr(), allocation);
         assert_eq!(copy.bytes().as_ptr(), allocation);
-        assert!(body.matches(&c, 4, id));
-        assert!(!body.matches(&c, 5, id));
-        assert!(!body.matches(&c, 4, [0; 32]));
-        assert!(!body.matches(&config(2, false), 4, id));
-        assert!(!body.matches(&config(1, true), 4, id));
+        assert!(body.matches(&c, BftHeight64(4), id));
+        assert!(!body.matches(&c, BftHeight64(5), id));
+        assert!(!body.matches(&c, BftHeight64(4), [0; 32]));
+        assert!(!body.matches(&config(2, false), BftHeight64(4), id));
+        assert!(!body.matches(&config(1, true), BftHeight64(4), id));
     }
 
     #[test]
@@ -105,11 +105,11 @@ mod tests {
             let c = config(1, crosslink);
             let bytes = vec![9; 512];
             let id = c.body_id(&bytes);
-            assert!(CheckedBody::new(&c, 4, id, bytes).is_ok());
-            assert!(CheckedBody::new(&c, 4, id, vec![8; 512]).is_err());
+            assert!(CheckedBody::new(&c, BftHeight64(4), id, bytes).is_ok());
+            assert!(CheckedBody::new(&c, BftHeight64(4), id, vec![8; 512]).is_err());
             let oversized = vec![9; 1025];
             let id = c.body_id(&oversized);
-            assert!(CheckedBody::new(&c, 4, id, oversized).is_err());
+            assert!(CheckedBody::new(&c, BftHeight64(4), id, oversized).is_err());
         }
     }
 }

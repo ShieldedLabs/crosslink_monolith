@@ -17,7 +17,7 @@ fn content(c: VoteContent) -> Ballot {
         VoteKind::Prevote => "V",
         VoteKind::Precommit => "C",
     };
-    (c.height, c.round, phase, c.signer, c.id)
+    (c.height.0, c.round, phase, c.signer, c.id)
 }
 
 impl<S: Storage> Engine<S> {
@@ -143,7 +143,7 @@ impl<S: Storage> Engine<S> {
                 .filter_map(|k| self.own_current(k));
             let accepted = (0..self.rx_positions.len()).filter_map(|i| self.accepted_vote(f, i));
             tally::Frame::new(
-                d.height,
+                d.height.0,
                 d.round,
                 d.step != Step::PreRound,
                 self.local_index(),
@@ -421,7 +421,7 @@ impl<S: Storage> Engine<S> {
         )
     }
 
-    pub(super) fn observe_height(&self, height: u64, config: &Config, tau: u64) {
+    pub(super) fn observe_height(&self, height: BftHeight64, config: &Config, tau: u64) {
         rounds::record(|| {
             let d = self.d();
             format!(

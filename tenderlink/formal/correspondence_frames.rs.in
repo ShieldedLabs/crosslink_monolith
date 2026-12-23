@@ -1,12 +1,14 @@
 // Exact Rust receive-index/jump/merge slices; abstract signatures only.
 #![allow(dead_code)]
 type Round = u64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BftHeight64(pub u64);
 type Id = u8;
 type Result<T> = std::result::Result<T, ()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum VoteKind { Enter, Prevote, Precommit }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+struct VoteContent { height: BftHeight64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
 // As in the engine, equality leaves out the co-signature, which a relay may drop. No vote here
 // carries one.
 #[derive(Clone, Copy, Debug)]
@@ -48,7 +50,7 @@ struct Member { weight: u64 }
 struct Config { total: u64, members: Vec<Member> }
 impl Config { @QUORUM@ @WITNESS@ }
 #[derive(Clone)]
-struct Descriptor { height: u64, round: Round }
+struct Descriptor { height: BftHeight64, round: Round }
 trait Sink {}
 struct Noop;
 impl Sink for Noop {}
@@ -90,7 +92,7 @@ impl Engine {
     @JUMP@
 }
 fn vote(signer: usize, round: Round, kind: VoteKind, id: Option<Id>) -> Vote {
-    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true, cosig: None }
+    Vote { content: VoteContent { height: BftHeight64(7), round, kind, id, signer: signer as u32 }, authenticated: true, cosig: None }
 }
 fn independent_group(c: &Config, g: Group<'_>) -> bool {
     let vs: Vec<_> = g.votes.iter().collect();
@@ -99,7 +101,7 @@ fn independent_group(c: &Config, g: Group<'_>) -> bool {
     let mut weight = 0;
     for v in vs {
         let x = v.content;
-        if x.height != 7 || !v.verify(c) || seen[x.signer as usize] { return false; }
+        if x.height != BftHeight64(7) || !v.verify(c) || seen[x.signer as usize] { return false; }
         seen[x.signer as usize] = true;
         let shape = match g.kind {
             CertKind::Polka { round, id } => (x.round, x.kind, x.id) == (round, VoteKind::Prevote, Some(id)),
@@ -119,7 +121,7 @@ fn independent_group(c: &Config, g: Group<'_>) -> bool {
 }
 fn flatten(c: &Config, f: Frame<'_>) -> Vec<Vote> {
     let mut out = Vec::new();
-    if let Some(v) = f.outer.filter(|v| v.content.height == 7 && v.verify(c)) { out.push(*v); }
+    if let Some(v) = f.outer.filter(|v| v.content.height == BftHeight64(7) && v.verify(c)) { out.push(*v); }
     for g in f.groups {
         if independent_group(c, *g) { out.extend(g.votes.iter().copied()); }
     }
@@ -152,7 +154,7 @@ fn check_case(weights: [u64; 4], signed: bool, packet: &[Vote], shape: usize) ->
     assert!(usize::from(outer.is_some()) + groups.iter().map(|g| g.votes.len()).sum::<usize>() <= 5);
     let own = vote(0, 1, VoteKind::Prevote, None);
     let mut e = Engine {
-        config: c.clone(), descriptor: Descriptor { height: 7, round: 1 }, me: 0,
+        config: c.clone(), descriptor: Descriptor { height: BftHeight64(7), round: 1 }, me: 0,
         pv: vec![Some(vote(0, 1, VoteKind::Prevote, None)), Some(vote(1, 1, VoteKind::Prevote, Some(2))), None, None],
         pc: vec![None; 4], own: [None; 3], rx_positions: Vec::new(), rx_refused: Vec::new(), rx_weights: Vec::new(),
         selected: vec![None; 4], outer_ok: false, group_ok: vec![false; 5], staged: Vec::new(),
@@ -242,7 +244,7 @@ fn check_timeout_selection() -> usize {
         let f = Frame { outer: Some(&vs[0]), groups: &groups };
         let c = Config { total: 8, members: [3, 3, 1, 1].into_iter().map(|weight| Member { weight }).collect() };
         let mut e = Engine {
-            config: c.clone(), descriptor: Descriptor { height: 7, round }, me: 0,
+            config: c.clone(), descriptor: Descriptor { height: BftHeight64(7), round }, me: 0,
             pv: vec![None; 4],
             pc: (0..4).map(|s| (retained & (1 << s) != 0)
                 .then_some(vote(s, round, VoteKind::Precommit, Some(2)))).collect(),

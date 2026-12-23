@@ -1242,7 +1242,7 @@ fn callbacks(cohort: Arc<Mutex<Cohort>>, node: usize) -> HostCallbacks {
         votes_for: Default::default(),
         access: AccessEngine(Arc::new(move |snapshot, _| {
             let mut c = cohort.lock().unwrap();
-            if snapshot.height == c.committed + 1 {
+            if snapshot.height.0 == c.committed + 1 {
                 c.rounds[node] = c.rounds[node].max(snapshot.round);
                 if c.last_rounds[node] != Some(snapshot.round) {
                     c.round_counts[node] += 1;
@@ -1364,7 +1364,7 @@ async fn run_inner(
     let mut runtime_settings = BTreeMap::new();
     for (i, transport) in transports.into_iter().enumerate() {
         let mut runtime = RuntimeConfig::new(
-            1,
+            zcash_primitives::bft::BftHeight64(1),
             members.clone(),
             config.namespace(),
             config.nodes,
@@ -1382,7 +1382,6 @@ async fn run_inner(
         if i == 0 {
             macro_rules! settings { ($($field:ident),*) => { $(runtime_settings.insert(stringify!($field).into(), runtime.$field as u64);)* }; }
             settings!(
-                initial_height,
                 active_roster_max_n,
                 max_members,
                 max_body,
@@ -1395,6 +1394,7 @@ async fn run_inner(
                 max_incoming,
                 max_receive_per_tick
             );
+            runtime_settings.insert("initial_height".into(), runtime.initial_height.0);
             runtime_settings.insert(
                 "poll_interval_ms".into(),
                 runtime.poll_interval.as_millis() as u64,
@@ -1935,7 +1935,7 @@ mod tests {
     #[test]
     fn memory_regions_count_only_metadata_for_forty_vote_and_countdown_fences() {
         use crate::engine::{
-            Config, Descriptor, Member, Status, Step, Storage, Timer, Timeouts,
+            BftHeight64, Config, Descriptor, Member, Status, Step, Storage, Timer, Timeouts,
             Vote, VoteContent, VoteKind,
         };
         let limits = durable::Limits { max_members: 4, max_body: 1 << 20 };
@@ -1958,17 +1958,17 @@ mod tests {
                 inc_propose: 3, inc_prevote: 1, inc_precommit: 2 },
         ).unwrap();
         let mut descriptor = Descriptor {
-            height: 1, config: config.hash(), round: 0, step: Step::Propose,
+            height: BftHeight64(1), config: config.hash(), round: 0, step: Step::Propose,
             locked_round: None, locked_id: None, valid_round: None, slot: None,
             justified: false, vc: None, entry: None, pending: None,
             statuses: [Status::Invalid; 3], body_generations: [0; 3],
             next_generation: 1,
-            timers: [Timer { active: true, remaining: 100, height: 1, round: 0 }; 4],
+            timers: [Timer { active: true, remaining: 100, height: BftHeight64(1), round: 0 }; 4],
             height_remaining: 100, grid_remaining: 10,
             intents: [None; 3], proposal_intent: None, proposal_published: false,
         };
         let vote = Vote::sign(&config, &key(0), VoteContent {
-            height: 1, round: 0, kind: VoteKind::Prevote,
+            height: BftHeight64(1), round: 0, kind: VoteKind::Prevote,
             id: Some([7; 32]), signer: 0,
         });
         let mut store = durable::DurableStore::open_buffered(backend, limits).unwrap();

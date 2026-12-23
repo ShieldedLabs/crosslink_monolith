@@ -1,6 +1,8 @@
 // Noncryptographic, in-memory shims. Only @-marked blocks are source-extracted.
 #![allow(dead_code, private_interfaces)]
 type Round = u64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BftHeight64(pub u64);
 type Id = u8;
 type RegionRef = CertKind;
 type Result<T> = std::result::Result<T, Error>;
@@ -10,7 +12,7 @@ enum Error { Exhausted, Corrupt }
 enum VoteKind { Enter, Prevote, Precommit }
 impl VoteKind { fn index(self) -> usize { self as usize } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+struct VoteContent { height: BftHeight64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Vote { content: VoteContent, authenticated: bool }
 impl Vote {
@@ -41,7 +43,7 @@ impl Config {
     @QUORUM@
     fn witness(&self, w: u64) -> bool { w * 3 > self.total }
     fn check_round(&self, r: Round) -> Result<()> { self.timeouts.at(0, r).map(|_| ()) }
-    fn proposer(&self, _: u64, _: Round) -> usize { self.proposer }
+    fn proposer(&self, _: BftHeight64, _: Round) -> usize { self.proposer }
 }
 #[derive(Clone, Copy)]
 struct Timeouts { propose: u64, prevote: u64, precommit: u64, inc_propose: u64, inc_prevote: u64, inc_precommit: u64 }
@@ -51,14 +53,14 @@ enum Step { PreRound, Propose, Prevote, Precommit, Decided }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status { Invalid, Valid }
 #[derive(Clone, Copy)]
-struct Timer { active: bool, remaining: u64, height: u64, round: Round }
-impl Timer { fn off(height: u64, round: Round) -> Self { Self { active: false, remaining: 0, height, round } } }
+struct Timer { active: bool, remaining: u64, height: BftHeight64, round: Round }
+impl Timer { fn off(height: BftHeight64, round: Round) -> Self { Self { active: false, remaining: 0, height, round } } }
 #[derive(Clone, Copy)]
 struct SlotRef { index: usize }
 #[derive(Clone, Copy)]
 struct Certified { proposal: SlotRef, certificate: CertKind }
 #[derive(Clone, Copy)]
-struct ProposalTag { height: u64, round: Round }
+struct ProposalTag { height: BftHeight64, round: Round }
 #[derive(Clone, Copy)]
 struct ProposalContent { id: Id, valid_round: Option<Round> }
 #[derive(Clone, Copy)]
@@ -67,7 +69,7 @@ struct Header { content: ProposalContent }
 struct Proposal { header: Header }
 #[derive(Clone)]
 struct Descriptor {
-    height: u64, round: Round, step: Step, timers: [Timer; 4], height_remaining: u64,
+    height: BftHeight64, round: Round, step: Step, timers: [Timer; 4], height_remaining: u64,
     slot: Option<SlotRef>, statuses: [Status; 3], pending: Option<Certified>, vc: Option<Certified>,
     locked_round: Option<Round>, locked_id: Option<Id>, valid_round: Option<Round>, justified: bool,
     intents: [Option<VoteContent>; 3], proposal_intent: Option<()>, proposal_published: bool,
@@ -165,13 +167,13 @@ impl Engine {
     @DRIVE@
 }
 fn vote(s: usize, r: Round, k: VoteKind, id: Option<Id>) -> Vote {
-    Vote { content: VoteContent { height: 7, round: r, kind: k, id, signer: s as u32 }, authenticated: true }
+    Vote { content: VoteContent { height: BftHeight64(7), round: r, kind: k, id, signer: s as u32 }, authenticated: true }
 }
 fn engine(weights: [u64; 4], r: Round) -> Engine {
     Engine {
         config: Config { total: weights.iter().sum(), members: weights.into_iter().map(|weight| Member { weight }).collect(),
             timeouts: Timeouts { propose: 0, prevote: 0, precommit: 0, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 }, proposer: 0 },
-        descriptor: Descriptor { height: 7, round: r, step: Step::Propose, timers: [Timer::off(7, r); 4], height_remaining: 0,
+        descriptor: Descriptor { height: BftHeight64(7), round: r, step: Step::Propose, timers: [Timer::off(BftHeight64(7), r); 4], height_remaining: 0,
             slot: None, statuses: [Status::Invalid; 3], pending: None, vc: None,
             locked_round: None, locked_id: None, valid_round: None, justified: false,
             intents: [None; 3], proposal_intent: None, proposal_published: false, entry: None },
@@ -224,7 +226,7 @@ fn check_merge() -> usize {
             // continuation, with both fresh and already-expired PC timers.
             for mode in 0..3 {
                 let mut run = e.clone();
-                run.descriptor.timers[3] = Timer { active: mode != 0, remaining: u64::from(mode == 2), height: 7, round: r };
+                run.descriptor.timers[3] = Timer { active: mode != 0, remaining: u64::from(mode == 2), height: BftHeight64(7), round: r };
                 if r == 0 && mode == 0 { run.descriptor.step = Step::PreRound; }
                 run.drive(&mut Noop).unwrap();
                 let after = run.d().round;
@@ -259,8 +261,8 @@ fn check_drive() -> (usize, usize, usize, usize) {
                     if slot == 7 { e.descriptor.vc = Some(Certified { proposal: SlotRef { index: 0 }, certificate: CertKind::Polka { round: r.saturating_sub(1), id: 1 } }); e.descriptor.valid_round = r.checked_sub(1); }
                 }
                 e.descriptor.height_remaining = if timer == 0 { 1 } else { 0 };
-                e.descriptor.timers[3] = Timer { active: timer >= 2, remaining: u64::from(timer == 3), height: 7, round: r };
-                if timer == 1 { e.descriptor.timers[0] = Timer { active: true, remaining: 0, height: 7, round: r }; }
+                e.descriptor.timers[3] = Timer { active: timer >= 2, remaining: u64::from(timer == 3), height: BftHeight64(7), round: r };
+                if timer == 1 { e.descriptor.timers[0] = Timer { active: true, remaining: 0, height: BftHeight64(7), round: r }; }
                 let old = e.pc.clone();
                 e.drive(&mut Noop).unwrap();
                 assert_row_alignment(&e);

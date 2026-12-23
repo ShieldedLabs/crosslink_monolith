@@ -45,7 +45,7 @@ impl Sink for Out {
             f.message,
         ));
     }
-    fn decided(&mut self, _h: u64, p: Proposal<'_>, _c: Group<'_>) {
+    fn decided(&mut self, _h: BftHeight64, p: Proposal<'_>, _c: Group<'_>) {
         self.decisions.push(p.header.clone());
     }
     fn acquire(&mut self, _: ProposalTag) {
@@ -58,7 +58,7 @@ impl Sink for Out {
 fn engine(c: &Config, me: usize, h: u64, tau: u64) -> (Engine<MemoryStore>, Out) {
     let mut o = Out::default();
     let mut e = Engine::boot(MemoryStore::default(), keys()[me].clone(), c.clone()).unwrap();
-    e.init(c, h, tau, &mut o).unwrap();
+    e.init(c, BftHeight64(h), tau, &mut o).unwrap();
     (e, o)
 }
 fn vote(c: &Config, s: usize, r: u64, k: VoteKind, id: Option<Id>) -> Vote {
@@ -66,7 +66,7 @@ fn vote(c: &Config, s: usize, r: u64, k: VoteKind, id: Option<Id>) -> Vote {
         c,
         &keys()[s],
         VoteContent {
-            height: 4,
+            height: BftHeight64(4),
             round: r,
             kind: k,
             id,
@@ -75,12 +75,12 @@ fn vote(c: &Config, s: usize, r: u64, k: VoteKind, id: Option<Id>) -> Vote {
     )
 }
 fn header(c: &Config, r: u64, vr: Option<u64>, body: &[u8]) -> Header {
-    let s = c.proposer(4, r);
+    let s = c.proposer(BftHeight64(4), r);
     Header::sign(
         c,
         &keys()[s],
         ProposalContent {
-            height: 4,
+            height: BftHeight64(4),
             round: r,
             valid_round: vr,
             id: body_id(body),
@@ -275,13 +275,13 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         let mut out = Out::default();
         assert_eq!(e.checkpoint(), Err(Error::Inactive));
         assert_eq!(e.publication_checkpoint(), Err(Error::Inactive));
-        assert_eq!(e.init(c, 5, 0, &mut out), Err(Error::Inactive));
+        assert_eq!(e.init(c, BftHeight64(5), 0, &mut out), Err(Error::Inactive));
         assert_eq!(e.elapse(100, &mut out), Err(Error::Inactive));
         assert_eq!(e.elapse_coalesced(100, &mut out), Err(Error::Inactive));
         assert_eq!(
             e.supply_proposal(
                 ProposalTag {
-                    height: 4,
+                    height: BftHeight64(4),
                     round: 0
                 },
                 b"retry",
@@ -313,7 +313,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         ] {
             for publication in [false, true] {
                 let mut e = boot(&c, Some(0));
-                e.init(&c, 4, 0, &mut Out::default()).unwrap();
+                e.init(&c, BftHeight64(4), 0, &mut Out::default()).unwrap();
                 e.store.failure = Some((publication, error));
                 let result = if publication {
                     e.publication_checkpoint()
@@ -341,7 +341,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
                 let mut e = boot(&c, me);
                 let mut out = Out::default();
                 e.store.failure = Some((publication, error));
-                assert_eq!(e.init(&c, 4, tau, &mut out), Err(Error::Storage));
+                assert_eq!(e.init(&c, BftHeight64(4), tau, &mut out), Err(Error::Storage));
                 assert!(e.store.inner.own.iter().all(Option::is_none));
                 assert!(e.store.own_header().is_none());
                 no_callbacks(&out);
@@ -355,8 +355,8 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         let c = config([1; 4]);
         for publication in [false, true] {
             for error in [Error::Invalid, Error::Config] {
-                let mut e = boot(&c, Some(c.proposer(4, 0)));
-                e.init(&c, 4, 0, &mut Out::default()).unwrap();
+                let mut e = boot(&c, Some(c.proposer(BftHeight64(4), 0)));
+                e.init(&c, BftHeight64(4), 0, &mut Out::default()).unwrap();
                 let tag = e.proposal_tag().unwrap();
                 let mut out = Out::default();
                 e.store.failure = Some((publication, error));
@@ -379,11 +379,11 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         let c = config([1; 4]);
         let bytes = b"retained body";
         let h = header(&c, 0, None, bytes);
-        let checked = checked_body::CheckedBody::new(&c, 4, h.content.id, bytes.to_vec()).unwrap();
+        let checked = checked_body::CheckedBody::new(&c, BftHeight64(4), h.content.id, bytes.to_vec()).unwrap();
         for use_checked in [false, true] {
             for error in [Error::Invalid, Error::Config] {
                 let mut e = boot(&c, Some(1));
-                e.init(&c, 4, 0, &mut Out::default()).unwrap();
+                e.init(&c, BftHeight64(4), 0, &mut Out::default()).unwrap();
                 let frame = ordinary(
                     None,
                     Some(Proposal {
@@ -419,7 +419,7 @@ fn checked_receive_uses_only_token_bytes_and_leaves_validity_unanswered() {
     let c = config([1; 4]);
     let bytes = b"checked immutable body";
     let h = header(&c, 0, None, bytes);
-    let checked = checked_body::CheckedBody::new(&c, 4, h.content.id, bytes.to_vec()).unwrap();
+    let checked = checked_body::CheckedBody::new(&c, BftHeight64(4), h.content.id, bytes.to_vec()).unwrap();
     let (mut cached, mut out) = engine(&c, 1, 4, 0);
     let (mut ordinary_engine, mut ordinary_out) = engine(&c, 1, 4, 0);
     let incoming = ordinary(
@@ -469,9 +469,9 @@ fn checked_receive_rechecks_scope_header_and_required_proposal() {
     let h = header(&c, 0, None, bytes);
     let other = Config::new([43; 32], c.members().to_vec(), 1024, 10, c.timeouts()).unwrap();
     let wrong = [
-        checked_body::CheckedBody::new(&c, 5, h.content.id, bytes.to_vec()).unwrap(),
-        checked_body::CheckedBody::new(&other, 4, h.content.id, bytes.to_vec()).unwrap(),
-        checked_body::CheckedBody::new(&c, 4, body_id(b"other"), b"other".to_vec()).unwrap(),
+        checked_body::CheckedBody::new(&c, BftHeight64(5), h.content.id, bytes.to_vec()).unwrap(),
+        checked_body::CheckedBody::new(&other, BftHeight64(4), h.content.id, bytes.to_vec()).unwrap(),
+        checked_body::CheckedBody::new(&c, BftHeight64(4), body_id(b"other"), b"other".to_vec()).unwrap(),
     ];
     let (mut e, mut out) = engine(&c, 1, 4, 0);
     let before = e.view().unwrap().clone();
@@ -494,7 +494,7 @@ fn checked_receive_rechecks_scope_header_and_required_proposal() {
         assert_eq!(e.view(), Some(&before));
         assert!(e.rx_positions.is_empty());
     }
-    let checked = checked_body::CheckedBody::new(&c, 4, h.content.id, bytes.to_vec()).unwrap();
+    let checked = checked_body::CheckedBody::new(&c, BftHeight64(4), h.content.id, bytes.to_vec()).unwrap();
     let mut bad_header = h;
     bad_header.signature[0] ^= 1;
     assert_eq!(
@@ -545,7 +545,7 @@ fn signed_header_binds_every_field() {
         let mut x = h.clone();
         match changed {
             0 => x.content.id[31] ^= 1,
-            1 => x.content.height += 1,
+            1 => x.content.height.0 += 1,
             2 => x.content.round += 4,
             3 => x.content.valid_round = Some(0),
             _ => x.content.signer = 0,
@@ -783,13 +783,13 @@ fn config_rotation_retires_authority_and_preserves_grid() {
     let mut roster = c.members().to_vec();
     roster.remove(0);
     let next = Config::new([99; 32], roster, 512, 10, c.timeouts()).unwrap();
-    assert!(e.init(&next, 5, 0, &mut o).unwrap());
+    assert!(e.init(&next, BftHeight64(5), 0, &mut o).unwrap());
     assert_eq!(e.local_index(), None);
     assert_eq!(e.d().grid_remaining, 7);
     let before = o.sent.len();
     e.elapse(30, &mut o).unwrap();
     assert_eq!(o.sent.len(), before);
-    assert!(!e.init(&c, 5, 0, &mut o).unwrap());
+    assert!(!e.init(&c, BftHeight64(5), 0, &mut o).unwrap());
     let e = Engine::recover(e.into_storage(), keys()[0].clone(), &mut o).unwrap();
     assert_eq!(e.local_index(), None);
     assert_eq!(e.c().hash(), next.hash());
@@ -876,11 +876,11 @@ fn crash_cut_roster_staging_keeps_old_or_new_whole_authority() {
         let mut o = Out::default();
         let mut e = Engine::recover(base.clone(), keys()[0].clone(), &mut o).unwrap();
         e.store.fail_at = Some(e.store.writes + cut);
-        let _ = e.init(&next, 5, 5, &mut o);
+        let _ = e.init(&next, BftHeight64(5), 5, &mut o);
         let mut s = e.into_storage();
         s.clear_fault();
         let e = Engine::recover(s, keys()[0].clone(), &mut o).unwrap();
-        match e.d().height {
+        match e.d().height.0 {
             4 => {
                 assert_eq!(e.c().hash(), c.hash());
                 assert_eq!(e.d().step, Step::Decided);
@@ -973,7 +973,7 @@ fn host_veto_and_late_approval_have_distinct_effects() {
         fn votes_for(&mut self, _: Proposal<'_>) -> bool {
             self.yes
         }
-        fn decided(&mut self, _: u64, p: Proposal<'_>, _: Group<'_>) {
+        fn decided(&mut self, _: BftHeight64, p: Proposal<'_>, _: Group<'_>) {
             self.decisions.push(p.header.content.id);
         }
     }
@@ -1425,7 +1425,7 @@ fn indexed_receive_matches_slow_scans_and_row_order() {
             votes[3].signature[0] ^= 1;
         }
         if case % 11 == 0 {
-            votes[4].content.height += 1;
+            votes[4].content.height.0 += 1;
         }
         let sparse = [Some(votes[3].clone()), None, None, Some(votes[4].clone())];
         let row_kind = |v: Vote| CertKind::Row {
@@ -1787,7 +1787,7 @@ fn timeout_index_keeps_first_matching_vote_and_rx_scratch_is_not_evidence() {
     e.index_frame(f);
     e.rx_weight(f, 0);
     let next = Config::new([99; 32], c.members()[..3].to_vec(), 512, 10, c.timeouts()).unwrap();
-    e.init(&next, 5, 100, &mut out).unwrap();
+    e.init(&next, BftHeight64(5), 100, &mut out).unwrap();
     assert!(e.rx_positions.is_empty());
     assert!(e.rx_weights.is_empty());
     assert_eq!(e.group_ok.len(), 4);
@@ -1809,7 +1809,7 @@ fn verified_outer_reuse_requires_exact_bytes_and_all_group_guards() {
     let mut bad_content = valid.clone();
     bad_content.content.id = Some([2; 32]);
     let mut wrong_height = valid.clone();
-    wrong_height.content.height += 1;
+    wrong_height.content.height.0 += 1;
     let variants = [valid, bad_signature, bad_content, wrong_height];
     for outer in &variants {
         for inner in &variants {
@@ -1870,7 +1870,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
                 self.votes[vote.content.kind.index()] = Some(vote.clone());
             }
         }
-        fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
+        fn decided(&mut self, _: BftHeight64, proposal: Proposal<'_>, _: Group<'_>) {
             self.decisions.push(proposal.header.clone());
         }
         fn acquire(&mut self, tag: ProposalTag) {
@@ -2102,13 +2102,13 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
         let mut base = clone_engine(&base);
         base.elapse_coalesced(3, &mut Events::default()).unwrap();
         let next = Config::new([99; 32], c.members()[2..].to_vec(), 512, 7, c.timeouts()).unwrap();
-        base.init(&next, 5, 11, &mut Events::default()).unwrap();
+        base.init(&next, BftHeight64(5), 11, &mut Events::default()).unwrap();
         assert_eq!(base.local_index(), None);
         assert_eq!(base.d().grid_remaining, 7);
         compare_elapsed(&base, 113);
         let next =
             Config::crosslink([100; 32], c.members().to_vec(), 1024, 13, c.timeouts()).unwrap();
-        base.init(&next, 8, 0, &mut Events::default()).unwrap();
+        base.init(&next, BftHeight64(8), 0, &mut Events::default()).unwrap();
         assert_eq!(base.local_index(), Some(1));
         compare_elapsed(&base, 1_003);
     }
@@ -2277,7 +2277,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
             }
             self.votes.push(vote.clone());
         }
-        fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
+        fn decided(&mut self, _: BftHeight64, proposal: Proposal<'_>, _: Group<'_>) {
             let store = self.load();
             let d = store.descriptor().unwrap();
             assert_eq!(d.step, Step::Decided);
@@ -2322,7 +2322,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
             calls: 0,
             votes: Vec::new(),
         };
-        e.init(&c, 4, 0, &mut out).unwrap();
+        e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
         let h = header(&c, 0, None, b"durable-lock");
         e.receive(
             ordinary(
@@ -2641,7 +2641,7 @@ use ed25519_zebra::{SigningKey, VerificationKeyBytes};
 fn evidence_is_one_bundle_per_identity_and_height_all_logged_newest_kept() {
     let c = config([1; 4]);
     let member = c.members()[1].clone();
-    let at = |height: u64, id: u8| {
+    let at = |height: BftHeight64, id: u8| {
         Vote::sign(&c, &keys()[1], VoteContent { height, round: 0, kind: VoteKind::Prevote, id: Some([id; 32]), signer: 1 })
     };
     let log = std::env::temp_dir().join(format!("tenderlink-evidence-test-{}.jsonl", std::process::id()));
@@ -2649,19 +2649,19 @@ fn evidence_is_one_bundle_per_identity_and_height_all_logged_newest_kept() {
     let store = evidence::Store::default();
     store.log_to(Some(log.clone()));
     for id in 1..=5 {
-        store.observe(&c, &member, &at(10, id));
+        store.observe(&c, &member, &at(BftHeight64(10), id));
     }
     assert_eq!(store.len(), 1, "five values at one height are one bundle");
     let heights = 20u64;
     for height in 11..11 + heights {
-        store.observe(&c, &member, &at(height, 1));
-        store.observe(&c, &member, &at(height, 2));
+        store.observe(&c, &member, &at(BftHeight64(height), 1));
+        store.observe(&c, &member, &at(BftHeight64(height), 2));
     }
     let logged = std::fs::read_to_string(&log).unwrap().lines().count();
     let _ = std::fs::remove_file(&log);
     assert_eq!(logged as u64, 1 + heights, "every bundle recorded is logged");
     let kept = store.bundles();
     assert_eq!(kept.len(), 4, "an identity's newest four are kept");
-    assert_eq!(kept.iter().map(|bundle| bundle.height).collect::<Vec<_>>(), (27..31).collect::<Vec<_>>());
+    assert_eq!(kept.iter().map(|bundle| bundle.height.0).collect::<Vec<_>>(), (27..31).collect::<Vec<_>>());
     assert_eq!(store.dropped(), 1 + heights - 4);
 }

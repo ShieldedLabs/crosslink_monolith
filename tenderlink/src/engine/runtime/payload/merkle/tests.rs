@@ -26,7 +26,7 @@ impl Node {
             .unwrap();
         let mut engine = Engine::boot(MemoryStore::default(), key.clone(), c.clone()).unwrap();
         let mut events = Events::default();
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         engine.set_emission(Emission::Guided);
         for (i, p) in network.peers.iter_mut().enumerate() {
             p.member = Some(i as u32);
@@ -47,18 +47,18 @@ impl Node {
         n.key = SigningKey::from([2; 32]).into(); // height 1, round 0 proposer in this fixture
         let c = n.engine.c().clone();
         n.engine = Engine::boot(MemoryStore::default(), n.key.clone(), c.clone()).unwrap();
-        n.engine.init(&c, 1, 0, &mut n.events).unwrap();
+        n.engine.init(&c, BftHeight64(1), 0, &mut n.events).unwrap();
         n.engine.set_emission(Emission::Guided);
         n
     }
     fn header(&self, body: &[u8], round: u64) -> Header {
         let c = self.engine.c();
-        let signer = c.proposer(1, round) as u32;
+        let signer = c.proposer(BftHeight64(1), round) as u32;
         Header::sign(
             c,
             &SigningKey::from([signer as u8 + 1; 32]),
             ProposalContent {
-                height: 1,
+                height: BftHeight64(1),
                 round,
                 valid_round: None,
                 id: c.body_id(body),
@@ -74,7 +74,7 @@ impl Node {
                     self.engine.c(),
                     &SigningKey::from([signer as u8 + 1; 32]),
                     VoteContent {
-                        height: 1,
+                        height: BftHeight64(1),
                         round,
                         kind: VoteKind::Precommit,
                         id: Some(h.content.id),
@@ -116,11 +116,11 @@ impl Node {
         let tree = Tree::new(body, leaf_bytes, self.config.max_body).unwrap();
         let reference = Reference {
             config: self.engine.c().hash(),
-            height: 1,
+            height: BftHeight64(1),
             manifest: tree.manifest(header.content.id, header.identity(self.engine.c())),
         };
         let proposer = ProposerAttestation::sign(
-            &context(&self.engine, 1),
+            &context(&self.engine, BftHeight64(1)),
             &reference.manifest,
             &SigningKey::from([header.content.signer as u8 + 1; 32]),
              0,
@@ -267,7 +267,7 @@ impl Node {
                 &self.engine,
                 BodyKey {
                     config: self.engine.c().hash(),
-                    height: 1,
+                    height: BftHeight64(1),
                     id: header.content.id
                 }
             )
@@ -371,7 +371,7 @@ fn authentication_and_index_tampering_rejected_before_ownership_allocation() {
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     let mut wrong = auth.clone();
     wrong.proposer = ProposerAttestation::sign(
-        &context(&n.engine, 1),
+        &context(&n.engine, BftHeight64(1)),
         &auth.reference.manifest,
         &SigningKey::from([1; 32]),
          0,
@@ -676,7 +676,7 @@ fn partial_and_complete_ownership_survive_expiry_round_rebind_and_fresh_host_tag
     assert_eq!(n.engine.storage().header(slot.index), Some(&fresh));
     assert_eq!(d.statuses[slot.index], Status::Invalid);
     let old_tag = BodyTag {
-        height: 1,
+        height: BftHeight64(1),
         header: slot.header,
         generation: d.body_generations[slot.index],
     };
@@ -779,7 +779,7 @@ fn completed_cache_eviction_and_scope_retirement_are_bounded() {
     let b = body(70);
     let (tree, auth, _) = n.source(&b, n.header(&b, 0), None);
     let c = n.engine.c().clone();
-    n.engine.init(&c, 2, 0, &mut n.events).unwrap();
+    n.engine.init(&c, BftHeight64(2), 0, &mut n.events).unwrap();
     assert!(!n.inject(0, packet(&tree, &b, auth.clone(), 0), 100));
     assert!(n.network.payload.merkle.owned.is_empty());
     n.network.reset_scope(&n.config);
@@ -874,7 +874,7 @@ fn trusted_config_change_retires_owners_even_at_same_synthetic_height() {
         .unwrap();
     assert_ne!(c.hash(), n.engine.c().hash());
     n.engine = Engine::boot(MemoryStore::default(), n.key.clone(), c.clone()).unwrap();
-    n.engine.init(&c, 1, 0, &mut n.events).unwrap();
+    n.engine.init(&c, BftHeight64(1), 0, &mut n.events).unwrap();
     n.poll(1);
     assert!(n.network.payload.merkle.owned.is_empty());
     assert!(!n.inject(0, packet(&tree, &b, auth.clone(), 1), 2));

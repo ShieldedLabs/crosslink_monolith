@@ -115,12 +115,12 @@ fn at_round(
     decision: bool,
     limits: wire::Limits,
 ) -> (Header, Vec<u8>) {
-    let signer = c.proposer(1, round) as u32;
+    let signer = c.proposer(BftHeight64(1), round) as u32;
     let header = Header::sign(
         c,
         &SigningKey::from([signer as u8 + 1; 32]),
         ProposalContent {
-            height: 1,
+            height: BftHeight64(1),
             round,
             valid_round: None,
             id: c.body_id(body),
@@ -133,7 +133,7 @@ fn at_round(
                 c,
                 &SigningKey::from([signer as u8 + 1; 32]),
                 VoteContent {
-                    height: 1,
+                    height: BftHeight64(1),
                     round,
                     kind: VoteKind::Precommit,
                     id: Some(c.body_id(body)),
@@ -278,7 +278,7 @@ fn header_signature_scope_and_actual_body_are_checked_before_core_mutation() {
         },
         BodyRequest {
             key: BodyKey {
-                height: 2,
+                height: BftHeight64(2),
                 ..request.key
             },
             ..request
@@ -378,7 +378,7 @@ fn retired_height_reset_and_reconnect_cannot_resurrect_old_body_requests() {
         3
     ));
     let c = node.engine.c().clone();
-    node.engine.init(&c, 2, 0, &mut node.events).unwrap();
+    node.engine.init(&c, BftHeight64(2), 0, &mut node.events).unwrap();
     assert!(!node.inject(
         1,
         wire::encode_body_response(first, &body(1), node.config.limits()).unwrap(),
@@ -440,7 +440,7 @@ fn body_leases_survive_handoff_are_global_and_prevent_duplicate_queued_offers() 
     assert!(node.inject(1, node.inline(&body(1)), 0));
     let key = BodyKey {
         config: node.engine.c().hash(),
-        height: 1,
+        height: BftHeight64(1),
         id: node.engine.c().body_id(&body(1)),
     };
     let first = BodyRequest {
@@ -675,7 +675,7 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
             engine.set_emission(Emission::Guided);
             let mut events = Events::default();
             let c = engine.c().clone();
-            engine.init(&c, 1, 0, &mut events).unwrap();
+            engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
             let mut network = Network::new(&config).unwrap();
             network.peers = (0..4)
                 .filter(|&remote| remote != local)
@@ -688,7 +688,7 @@ fn four_nodes_route_outline_requests_bodies_and_acks_with_bounded_leases() {
                     last_hello: None,
                     hello: None,
                     last_sequence: None,
-                    last_height: 1,
+                    last_height: BftHeight64(1),
                     last_packet_utc: 0,
                     next_control: true,
                     pending: Default::default(),
@@ -857,8 +857,8 @@ fn one_source_rotates_pending_interests_and_repairs_the_body_it_retains() {
     let mut block = super::super::BftBlock::zcash_deserialize(&mut &a[..]).unwrap();
     block.do_not_include_until_bc_height = zcash_primitives::bft::BlockHeight64(1);
     let b = block.zcash_serialize_to_vec().unwrap();
-    assert!(canonical_body(&a, 1, receiver.config.max_body));
-    assert!(canonical_body(&b, 1, receiver.config.max_body));
+    assert!(canonical_body(&a, BftHeight64(1), receiver.config.max_body));
+    assert!(canonical_body(&b, BftHeight64(1), receiver.config.max_body));
     assert_ne!(a, b);
     assert!(sender.inject(0, sender.inline(&b), 0));
     assert!(receiver.inject(0, receiver.outline(&a), 0));
@@ -916,11 +916,11 @@ fn canonical_wrapper_does_not_confuse_a_matching_hash_with_chain_encoding() {
         bytes.push(0);
         bytes
     }] {
-        let key = BodyKey { config: c.hash(), height: 1, id: c.body_id(&bytes) };
+        let key = BodyKey { config: c.hash(), height: BftHeight64(1), id: c.body_id(&bytes) };
         assert!(VerifiedBody::new(c, key, bytes, node.config.max_body).is_none());
     }
     let bytes = body(1);
-    let key = BodyKey { config: c.hash(), height: 1, id: c.body_id(&bytes) };
+    let key = BodyKey { config: c.hash(), height: BftHeight64(1), id: c.body_id(&bytes) };
     assert!(VerifiedBody::new(c, key, bytes.clone(), bytes.len() - 1).is_none());
     assert!(VerifiedBody::new(c, BodyKey { config: [0; 32], ..key }, bytes.clone(),
         node.config.max_body).is_none());

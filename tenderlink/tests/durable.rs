@@ -164,7 +164,7 @@ impl Sink for Out {
             self.proposals.push(p.header.clone());
         }
     }
-    fn decided(&mut self, _: u64, proposal: Proposal<'_>, _: Group<'_>) {
+    fn decided(&mut self, _: BftHeight64, proposal: Proposal<'_>, _: Group<'_>) {
         self.calls += 1;
         if let Some(disk) = &self.disk {
             let store = disk.loaded();
@@ -189,7 +189,7 @@ fn boot(c: &Config) -> (Engine<DurableStore<Disk>>, Disk, Out) {
         disk: Some(disk.clone()),
         ..Out::default()
     };
-    e.init(c, 4, 0, &mut out).unwrap();
+    e.init(c, BftHeight64(4), 0, &mut out).unwrap();
     (e, disk, out)
 }
 fn supply(e: &mut Engine<DurableStore<Disk>>, body: &[u8], out: &mut Out) -> Result<()> {
@@ -200,7 +200,7 @@ fn peer_vote(c: &Config, kind: VoteKind, id: Id) -> Vote {
         c,
         &keys()[1],
         VoteContent {
-            height: 4,
+            height: BftHeight64(4),
             round: 0,
             kind,
             id: Some(id),
@@ -273,7 +273,7 @@ fn every_acknowledged_write_can_be_reopened_even_during_staging() {
     let (mut e, disk, mut out) = boot(&c);
     supply(&mut e, b"original", &mut out).unwrap();
     let next = config([1, 7, 1, 1], true);
-    e.init(&next, 5, 5, &mut out).unwrap();
+    e.init(&next, BftHeight64(5), 5, &mut out).unwrap();
     let history = disk.state.lock().unwrap().history.clone();
     assert!(history.len() > 25);
     let mut saw_old = false;
@@ -291,7 +291,7 @@ fn every_acknowledged_write_can_be_reopened_even_during_staging() {
         let e =
             Engine::recover_with_emission(store, keys()[0].clone(), Emission::Guided, &mut replay)
                 .unwrap();
-        match e.view().unwrap().height {
+        match e.view().unwrap().height.0 {
             4 => {
                 saw_old = true;
                 assert_eq!(e.storage().config(), Some(&c));
@@ -511,7 +511,7 @@ fn image_size_stays_constant_through_rounds_and_roster_shrink() {
         c.timeouts(),
     )
     .unwrap();
-    e.init(&next, 5, 3, &mut out).unwrap();
+    e.init(&next, BftHeight64(5), 3, &mut out).unwrap();
     let e = recover(e.into_storage().into_backend(), &mut out);
     assert_eq!(e.storage().config(), Some(&next));
     assert_eq!(e.storage().limits(), LIMITS);
@@ -537,7 +537,7 @@ fn full_sized_physical_roles_fit_and_reopen_without_any_height_history() {
         &c,
         &keys()[1],
         ProposalContent {
-            height: 4,
+            height: BftHeight64(4),
             round: 1,
             valid_round: Some(0),
             id: c.body_id(&body),
@@ -556,7 +556,7 @@ fn full_sized_physical_roles_fit_and_reopen_without_any_height_history() {
                 &c,
                 &keys()[signer],
                 VoteContent {
-                    height: 4,
+                    height: BftHeight64(4),
                     round: 0,
                     kind: VoteKind::Prevote,
                     id: Some(c.body_id(&body)),
@@ -634,7 +634,7 @@ fn failed_configuration_publication_keeps_exactly_old_or_new_signing_authority()
     supply(&mut baseline, b"old decided body", &mut out).unwrap();
     let original = disk.bytes();
     let before = disk.count();
-    baseline.init(&next, 5, 0, &mut out).unwrap();
+    baseline.init(&next, BftHeight64(5), 0, &mut out).unwrap();
     let writes = disk.count() - before;
     for commit_new in [false, true] {
         for cut in 0..writes {
@@ -645,18 +645,18 @@ fn failed_configuration_publication_keeps_exactly_old_or_new_signing_authority()
             };
             let mut e = recover(disk.clone(), &mut out);
             disk.fail_after(cut, commit_new);
-            assert_eq!(e.init(&next, 5, 0, &mut out), Err(Error::Storage));
+            assert_eq!(e.init(&next, BftHeight64(5), 0, &mut out), Err(Error::Storage));
             assert!(!e.is_active());
             let calls = out.calls;
             assert_eq!(e.elapse(1, &mut out), Err(Error::Inactive));
             assert_eq!(out.calls, calls);
             disk.clear_failure();
             let mut e = recover(e.into_storage().into_backend(), &mut out);
-            match e.view().unwrap().height {
+            match e.view().unwrap().height.0 {
                 4 => {
                     assert_eq!(e.storage().config(), Some(&old));
                     assert_eq!(e.view().unwrap().step, Step::Decided);
-                    e.init(&next, 5, 0, &mut out).unwrap();
+                    e.init(&next, BftHeight64(5), 0, &mut out).unwrap();
                 }
                 5 => {
                     assert_eq!(e.storage().config(), Some(&next));
@@ -664,7 +664,7 @@ fn failed_configuration_publication_keeps_exactly_old_or_new_signing_authority()
                 h => panic!("mixed authority at height {h}"),
             }
             let before = e.view().unwrap().clone();
-            assert!(!e.init(&old, 4, 0, &mut out).unwrap());
+            assert!(!e.init(&old, BftHeight64(4), 0, &mut out).unwrap());
             assert_eq!(e.view(), Some(&before));
             assert_eq!(e.storage().config(), Some(&next));
         }

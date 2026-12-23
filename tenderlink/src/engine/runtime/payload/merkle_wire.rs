@@ -1,7 +1,7 @@
 //! BFT-only unordered shard transport, version 2. No application ACK or window.
 //! Decode borrows data/proofs/bitmaps and checks all lengths before allocation.
 use crate::engine::{
-    Error, Id, Result, Sig,
+    BftHeight64, Error, Id, Result, Sig,
     merkle::{Layout, MIN_LEAF_BYTES, Manifest, ProposerAttestation},
     wire::{self, MAX_HEADER_BYTES},
     Header,
@@ -61,7 +61,7 @@ pub(in crate::engine::runtime) fn encoded_byte_limit(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Reference {
     pub config: Id,
-    pub height: u64,
+    pub height: BftHeight64,
     pub manifest: Manifest,
 }
 impl Reference {
@@ -151,7 +151,7 @@ fn reserved(size: usize) -> Result<Vec<u8>> {
 }
 fn put_reference(out: &mut Vec<u8>, reference: Reference) {
     out.extend_from_slice(&reference.config);
-    out.extend_from_slice(&reference.height.to_le_bytes());
+    out.extend_from_slice(&reference.height.0.to_le_bytes());
     let m = reference.manifest;
     out.extend_from_slice(&m.body_id);
     out.extend_from_slice(&m.signed_header_identity);
@@ -308,7 +308,7 @@ pub(in crate::engine::runtime) fn max_frame_bytes(
 ) -> Result<usize> {
     let reference = Reference {
         config: [0; 32],
-        height: 0,
+        height: BftHeight64(0),
         manifest: Manifest {
             body_id: [0; 32],
             signed_header_identity: [0; 32],
@@ -346,7 +346,7 @@ impl<'a> Reader<'a> {
     fn reference(&mut self) -> Result<Reference> {
         Ok(Reference {
             config: self.array()?,
-            height: u64::from_le_bytes(self.array()?),
+            height: BftHeight64(u64::from_le_bytes(self.array()?)),
             manifest: Manifest {
                 body_id: self.array()?,
                 signed_header_identity: self.array()?,

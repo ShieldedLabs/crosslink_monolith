@@ -27,7 +27,7 @@ pub struct BftView {
 fn engine_view() -> Option<BftView> {
     let engine = tenderlink::engine::runtime::engine_view()?;
     // u64 to u32: a chain round has 31 bits.
-    Some(BftView { height: BftHeight64(engine.height), round: engine.round as u32, step: engine.step, roster: engine.roster.clone(), engine })
+    Some(BftView { height: engine.height, round: engine.round as u32, step: engine.step, roster: engine.roster.clone(), engine })
 }
 
 pub struct TFCAndFatPointerToItWrap(pub TFCAndFatPointerToIt);
@@ -1975,14 +1975,14 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             Some(TestInstr::BftRecvVote {
                 finalizer: instr.val[0] & 0xffff,
                 bits: instr.val[0] & !0xffff,
-                height: instr.val[1] >> 32,
+                height: BftHeight64(instr.val[1] >> 32),
                 round: instr.val[1] as u32,
                 value_id: if data.is_empty() { None } else { Some(data.try_into().ok()?) },
             })
         }
         TFInstr::BFT_RECV_PROPOSAL => Some(TestInstr::BftRecvProposal {
             finalizer: instr.val[0] & 0xffff,
-            height: instr.val[1] >> 32,
+            height: BftHeight64(instr.val[1] >> 32),
             round: instr.val[1] as u32,
             valid_round: ((instr.val[0] >> 16) & 0xffff) as i64 - 1,
             chunk_mask: (instr.val[0] >> 32) as u32,
@@ -1990,7 +1990,7 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
         }),
         TFInstr::ADVANCE_TIME => Some(TestInstr::AdvanceTime { millis: instr.val[0] }),
         TFInstr::EXPECT_BFT_STEP => Some(TestInstr::ExpectBftStep {
-            height: instr.val[0],
+            height: BftHeight64(instr.val[0]),
             round: u32::try_from(instr.val[1] >> 8).ok()?,
             step: instr.val[1] & 0xff,
         }),
@@ -1998,20 +1998,20 @@ pub(crate) fn tf_read_instr(bytes: &[u8], instr: &TFInstr) -> Option<TestInstr> 
             let data = instr.data_slice(bytes);
             Some(TestInstr::ExpectBftSent {
                 kind: instr.val[0],
-                height: instr.val[1] >> 32,
+                height: BftHeight64(instr.val[1] >> 32),
                 round: instr.val[1] as u32,
                 value_id: if data.is_empty() { None } else { Some(data.try_into().ok()?) },
             })
         }
         TFInstr::EXPECT_BFT_COSIGNED => Some(TestInstr::ExpectBftCosigned {
             kind: instr.val[0],
-            height: instr.val[1] >> 32,
+            height: BftHeight64(instr.val[1] >> 32),
             round: instr.val[1] as u32,
             key_version: u64::from_le_bytes(instr.data_slice(bytes).try_into().ok()?),
         }),
         TFInstr::EXPECT_BFT_PROPOSER => Some(TestInstr::ExpectBftProposer {
             finalizer: instr.val[0],
-            height: instr.val[1] >> 32,
+            height: BftHeight64(instr.val[1] >> 32),
             round: instr.val[1] as u32,
         }),
         TFInstr::EXPECT_POW_TIP | TFInstr::EXPECT_FINALIZED_TIP => {
@@ -2116,13 +2116,13 @@ pub(crate) enum TestInstr {
     ExpectStakingReplayMatches,
     BftRecvPacket { packet: Vec<u8>, finalizer: u64 },
     /// `bits` are the TF_BFT_* bits; `value_id` is `None` when the data was empty.
-    BftRecvVote { finalizer: u64, bits: u64, height: u64, round: u32, value_id: Option<[u8; 32]> },
-    BftRecvProposal { finalizer: u64, height: u64, round: u32, valid_round: i64, chunk_mask: u32, value: Vec<u8> },
+    BftRecvVote { finalizer: u64, bits: u64, height: BftHeight64, round: u32, value_id: Option<[u8; 32]> },
+    BftRecvProposal { finalizer: u64, height: BftHeight64, round: u32, valid_round: i64, chunk_mask: u32, value: Vec<u8> },
     AdvanceTime { millis: u64 },
-    ExpectBftStep { height: u64, round: u32, step: u64 },
-    ExpectBftSent { kind: u64, height: u64, round: u32, value_id: Option<[u8; 32]> },
-    ExpectBftCosigned { kind: u64, height: u64, round: u32, key_version: u64 },
-    ExpectBftProposer { finalizer: u64, height: u64, round: u32 },
+    ExpectBftStep { height: BftHeight64, round: u32, step: u64 },
+    ExpectBftSent { kind: u64, height: BftHeight64, round: u32, value_id: Option<[u8; 32]> },
+    ExpectBftCosigned { kind: u64, height: BftHeight64, round: u32, key_version: u64 },
+    ExpectBftProposer { finalizer: u64, height: BftHeight64, round: u32 },
     ExpectProposalSnapshot(Option<ZebBlockHash>),
     ExpectBftDropped { dropped: bool, hash: Option<ZebBlockHash> },
     ExpectBftConflicts { count: u64 },
@@ -2456,7 +2456,7 @@ pub(crate) async fn handle_instr(
                     // Named by no EXPECT_BFT_STEP, so only any step matches them.
                     tenderlink::engine::Step::PreRound | tenderlink::engine::Step::Decided => TF_BFT_ANY_STEP - 1,
                 };
-                let holds = view.height == BftHeight64(height) && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
+                let holds = view.height == height && view.round == round && (step == TF_BFT_ANY_STEP || step == actual_step);
                 test_check(flags, holds, &format!(
                     "BFT step: expected {height}.{round} step {step}, the engine is at {}.{} {:?}",
                     view.height, view.round, view.step,
@@ -3259,10 +3259,10 @@ static TEST_BFT_SENT: Mutex<Vec<tenderlink::engine::runtime::SentConsensus>> = M
 /// Those of `TEST_BFT_SENT` the node sent with a co-signature, with its version, each once.
 static TEST_BFT_COSIGNED: Mutex<Vec<(tenderlink::engine::runtime::SentConsensus, u64)>> = Mutex::new(Vec::new());
 /// The value id of every proposal BFT_RECV_PROPOSAL delivered, by height and round, as sent.
-static TEST_BFT_DELIVERED: Mutex<Vec<((u64, u32), [u8; 32])>> = Mutex::new(Vec::new());
+static TEST_BFT_DELIVERED: Mutex<Vec<((BftHeight64, u32), [u8; 32])>> = Mutex::new(Vec::new());
 /// Every prevote for a value BFT_RECV_VOTE delivered under the right namespace: height, round,
 /// value id and synthetic finalizer.
-static TEST_BFT_SYNTHETIC_PREVOTES: Mutex<Vec<(u64, u64, [u8; 32], u64)>> = Mutex::new(Vec::new());
+static TEST_BFT_SYNTHETIC_PREVOTES: Mutex<Vec<(BftHeight64, u64, [u8; 32], u64)>> = Mutex::new(Vec::new());
 
 /// A frame carrying synthetic finalizer `key`'s proposal of `value` at `height` and `round` with
 /// valid round `valid_round`, and the quorum of prevotes for it there that a real proposer
@@ -3274,7 +3274,7 @@ fn proposal_packet_with_polka(
     internal_handle: &NodeHandle,
     view: &BftView,
     key: &tenderlink::engine::HotKeys,
-    height: u64,
+    height: BftHeight64,
     round: u64,
     valid_round: u64,
     value: &[u8],
@@ -3338,7 +3338,7 @@ fn test_node_finalizer_secret() -> [u8; 32] {
     test_finalizer_secret(TEST_NODE_FINALIZER_SEED.as_bytes())
 }
 
-fn view_proposer(view: &BftView, height: u64, round: u32) -> Option<usize> {
+fn view_proposer(view: &BftView, height: BftHeight64, round: u32) -> Option<usize> {
     Some(view.engine.config.proposer(height, u64::from(round)))
 }
 
@@ -3348,15 +3348,15 @@ static TEST_BFT_HEIGHT_VIEWS: Mutex<Vec<BftView>> = Mutex::new(Vec::new());
 
 /// The engine view for `height`: `view` when it is at that height, otherwise the last one the
 /// harness saw there.
-fn view_at_height(view: &BftView, height: u64) -> Option<BftView> {
-    if view.height == BftHeight64(height) {
+fn view_at_height(view: &BftView, height: BftHeight64) -> Option<BftView> {
+    if view.height == height {
         return Some(view.clone());
     }
-    TEST_BFT_HEIGHT_VIEWS.lock().unwrap().iter().find(|seen| seen.height == BftHeight64(height)).cloned()
+    TEST_BFT_HEIGHT_VIEWS.lock().unwrap().iter().find(|seen| seen.height == height).cloned()
 }
 
 /// Whether the node was the proposer of `height` and `round`.
-fn node_proposes(internal_handle: &NodeHandle, view: &BftView, height: u64, round: u32) -> bool {
+fn node_proposes(internal_handle: &NodeHandle, view: &BftView, height: BftHeight64, round: u32) -> bool {
     view_at_height(view, height).is_some_and(|at| {
         node_roster_index(internal_handle, &at).is_some_and(|node_i| view_proposer(&at, height, round) == Some(node_i))
     })
@@ -3365,7 +3365,7 @@ fn node_proposes(internal_handle: &NodeHandle, view: &BftView, height: u64, roun
 /// The id of the proposal the node sent at `height` and `round`, when it was that round's proposer.
 /// Only then: the node also relays other proposers' chunks, but no one else can sign a chunk for a
 /// round it proposes.
-fn node_proposal_id(internal_handle: &NodeHandle, view: &BftView, height: u64, round: u32) -> Option<[u8; 32]> {
+fn node_proposal_id(internal_handle: &NodeHandle, view: &BftView, height: BftHeight64, round: u32) -> Option<[u8; 32]> {
     if !node_proposes(internal_handle, view, height, round) {
         return None;
     }
@@ -3730,7 +3730,7 @@ fn record_bft_sent() {
                         if let SentConsensus::Vote(vote) = item {
                             if vote.kind != VoteKind::Enter {
                                 // u64 to u32: a chain round has 31 bits. u32 to u16: a roster index.
-                                let node_vote = NodeVote { is_precommit: vote.kind == VoteKind::Precommit, height: BftHeight64(vote.height), round: vote.round as u32, value_id: vote.id.unwrap_or([0; 32]) };
+                                let node_vote = NodeVote { is_precommit: vote.kind == VoteKind::Precommit, height: vote.height, round: vote.round as u32, value_id: vote.id.unwrap_or([0; 32]) };
                                 votes.push((node_vote, vote.signer as u16));
                             }
                         }

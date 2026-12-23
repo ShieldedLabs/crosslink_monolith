@@ -95,7 +95,7 @@ impl Sink for Recorder {
         });
     }
 
-    fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>) {
+    fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, certificate: Group<'_>) {
         assert_eq!(
             certificate.kind,
             CertKind::Decision {
@@ -103,7 +103,7 @@ impl Sink for Recorder {
                 id: proposal.header.content.id,
             }
         );
-        self.decisions.push((height, proposal.header.content.id));
+        self.decisions.push((height.0, proposal.header.content.id));
     }
 }
 
@@ -111,19 +111,19 @@ fn engine(c: &Config, member: usize) -> (Engine<MemoryStore>, Recorder) {
     let mut engine = Engine::boot(MemoryStore::default(), key(member), c.clone()).unwrap();
     engine.set_emission(Emission::Guided);
     let mut out = Recorder::default();
-    assert!(engine.init(c, 0, 0, &mut out).unwrap());
+    assert!(engine.init(c, BftHeight64(0), 0, &mut out).unwrap());
     out.packets.clear();
     (engine, out)
 }
 
 fn decision_packet(c: &Config) -> Packet {
     let id = body_id(BODY);
-    let signer = c.proposer(0, 0);
+    let signer = c.proposer(BftHeight64(0), 0);
     let header = Header::sign(
         c,
         &key(signer),
         ProposalContent {
-            height: 0,
+            height: BftHeight64(0),
             round: 0,
             valid_round: None,
             id,
@@ -136,7 +136,7 @@ fn decision_packet(c: &Config) -> Packet {
                 c,
                 &key(signer),
                 VoteContent {
-                    height: 0,
+                    height: BftHeight64(0),
                     round: 0,
                     kind: VoteKind::Precommit,
                     id: Some(id),
@@ -724,7 +724,7 @@ fn latest_request_snapshot_serves_current_polka_without_asserting_body_validity(
                 &c,
                 &key(signer),
                 VoteContent {
-                    height: 0,
+                    height: BftHeight64(0),
                     round: 0,
                     kind: VoteKind::Prevote,
                     id: Some(id),

@@ -121,7 +121,7 @@ fn vote(c: &Config, signer: usize, round: u64, kind: VoteKind, id: Option<Id>) -
         c,
         &key(signer),
         VoteContent {
-            height: 4,
+            height: BftHeight64(4),
             round,
             kind,
             id,
@@ -130,12 +130,12 @@ fn vote(c: &Config, signer: usize, round: u64, kind: VoteKind, id: Option<Id>) -
     )
 }
 fn header(c: &Config, round: u64, body: &[u8]) -> Header {
-    let signer = c.proposer(4, round);
+    let signer = c.proposer(BftHeight64(4), round);
     Header::sign(
         c,
         &key(signer),
         ProposalContent {
-            height: 4,
+            height: BftHeight64(4),
             round,
             valid_round: None,
             id: c.body_id(body),
@@ -301,7 +301,7 @@ impl Sink for Out {
             assert_eq!(d.step, Step::Decided);
         }
     }
-    fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>) {
+    fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, certificate: Group<'_>) {
         let store = self.observe();
         let d = store.descriptor().unwrap();
         assert_eq!(d.step, Step::Decided);
@@ -351,7 +351,7 @@ fn boot(c: &Config, me: usize, emission: Emission, buffered: bool) -> (Node, Dis
     let mut e = Engine::boot(store, key(me), c.clone()).unwrap();
     e.set_emission(emission);
     let mut out = Out::new(disk.clone(), me);
-    e.init(c, 4, 0, &mut out).unwrap();
+    e.init(c, BftHeight64(4), 0, &mut out).unwrap();
     (e, disk, out)
 }
 fn recover(disk: Disk, me: usize, emission: Emission, out: &mut Out) -> Node {
@@ -774,7 +774,7 @@ fn assert_inactive(e: &mut Node, c: &Config, out: &mut Out) {
     assert_eq!(
         e.supply_proposal(
             ProposalTag {
-                height: 4,
+                height: BftHeight64(4),
                 round: 0
             },
             b"later",
@@ -786,7 +786,7 @@ fn assert_inactive(e: &mut Node, c: &Config, out: &mut Out) {
     assert_eq!(
         e.validity(
             BodyTag {
-                height: 4,
+                height: BftHeight64(4),
                 header: [0; 32],
                 generation: 0
             },
@@ -795,11 +795,11 @@ fn assert_inactive(e: &mut Node, c: &Config, out: &mut Out) {
         ),
         Err(Error::Inactive)
     );
-    assert_eq!(e.init(c, 9, 0, out), Err(Error::Inactive));
+    assert_eq!(e.init(c, BftHeight64(9), 0, out), Err(Error::Inactive));
     assert_eq!(e.checkpoint(), Err(Error::Inactive));
     let status = gossip::StatusSnapshot {
         config: c.hash(),
-        height: 4,
+        height: BftHeight64(4),
         round: 0,
         step: Step::Propose,
         proposal: None,
@@ -907,13 +907,13 @@ fn height_configuration_and_roster_shrink_are_atomic_even_without_output() {
         let original = disk.bytes();
         let count = disk.count();
         let calls = out.calls;
-        e.init(&next, 5, tau, &mut out).unwrap();
+        e.init(&next, BftHeight64(5), tau, &mut out).unwrap();
         if tau != 0 {
             assert_eq!(out.calls, calls);
         }
         let writes = disk.count() - count;
         assert!(writes > 0);
-        assert_eq!(disk.loaded().descriptor().unwrap().height, 5);
+        assert_eq!(disk.loaded().descriptor().unwrap().height.0, 5);
         assert_eq!(disk.loaded().config(), Some(&next));
         assert_eq!(e.storage().limits(), LIMITS);
         assert_history(&disk, 0, Emission::Guided);
@@ -923,7 +923,7 @@ fn height_configuration_and_roster_shrink_are_atomic_even_without_output() {
                 let mut out = Out::new(disk.clone(), 0);
                 let mut e = recover(disk.clone(), 0, Emission::Guided, &mut out);
                 disk.fail_after(cut, commit_new);
-                assert_eq!(e.init(&next, 5, tau, &mut out), Err(Error::Storage));
+                assert_eq!(e.init(&next, BftHeight64(5), tau, &mut out), Err(Error::Storage));
                 assert_inactive(&mut e, &old, &mut out);
                 disk.clear_failure();
                 let mut e = recover(
@@ -932,17 +932,17 @@ fn height_configuration_and_roster_shrink_are_atomic_even_without_output() {
                     Emission::Guided,
                     &mut out,
                 );
-                match e.view().unwrap().height {
+                match e.view().unwrap().height.0 {
                     4 => {
                         assert_eq!(e.storage().config(), Some(&old));
                         assert_eq!(e.view().unwrap().step, Step::Decided);
-                        e.init(&next, 5, tau, &mut out).unwrap();
+                        e.init(&next, BftHeight64(5), tau, &mut out).unwrap();
                     }
                     5 => assert_eq!(e.storage().config(), Some(&next)),
                     height => panic!("mixed authority at height {height}"),
                 }
                 let saved = e.view().unwrap().clone();
-                assert!(!e.init(&old, 4, 0, &mut out).unwrap());
+                assert!(!e.init(&old, BftHeight64(4), 0, &mut out).unwrap());
                 assert_eq!(e.view(), Some(&saved));
                 assert_eq!(e.storage().config(), Some(&next));
                 assert_eq!(disk.bytes().len(), image_size(LIMITS).unwrap());
@@ -958,7 +958,7 @@ fn progress_descriptor_cannot_smuggle_authority_or_publication_changes() {
     let (_, disk, _) = boot(&c, 0, Emission::Guided, true);
     let original = disk.bytes();
     let changes: &[fn(&mut Descriptor)] = &[
-        |d| d.height += 1,
+        |d| d.height.0 += 1,
         |d| d.config = [3; 32],
         |d| d.round += 1,
         |d| d.step = Step::Prevote,
@@ -1020,7 +1020,7 @@ fn progress_descriptor_cannot_smuggle_authority_or_publication_changes() {
         },
         |d| d.proposal_published = true,
         |d| d.timers[0].active = false,
-        |d| d.timers[0].height += 1,
+        |d| d.timers[0].height.0 += 1,
         |d| d.timers[0].round += 1,
     ];
     for (case, change) in changes.iter().enumerate() {

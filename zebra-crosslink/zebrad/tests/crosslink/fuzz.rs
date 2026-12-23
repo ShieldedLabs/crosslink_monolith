@@ -1549,7 +1549,7 @@ impl EngineFuzz {
         let timeouts = tenderlink::engine::Timeouts { propose: 3000, prevote: 1000, precommit: 1000, inc_propose: 3, inc_prevote: 1, inc_precommit: 2 };
         let max_body = tenderlink::PROPOSAL_MAX_SIZE;
         let view = tenderlink::engine::runtime::EngineView {
-            height: self.height,
+            height: BftHeight64(self.height),
             round: self.round.into(),
             step: tenderlink::engine::Step::Propose,
             config: tenderlink::engine::Config::crosslink(std::array::from_fn(|_| noise.byte()), members, max_body, 1, timeouts).expect("a roster with members is a configuration"),
@@ -1558,17 +1558,17 @@ impl EngineFuzz {
             limits: tenderlink::engine::wire::Limits { max_members: roster_n, max_body },
         };
         let mut packet = match c.below(5) {
-            0 => tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view, self.height, self.round.into(), c.below(1 << 16) as u64).expect("a status encodes"),
+            0 => tenderlink::engine::runtime::status_packet_wanting_the_proposal(&view, BftHeight64(self.height), self.round.into(), c.below(1 << 16) as u64).expect("a status encodes"),
             1 => {
                 let id = (c.below(2) == 0).then(|| std::array::from_fn(|_| noise.byte()));
                 let kind = [tenderlink::engine::VoteKind::Enter, tenderlink::engine::VoteKind::Prevote, tenderlink::engine::VoteKind::Precommit][c.below(3)];
                 // An Enter vote names no value, so signing refuses one with an id.
                 let id = id.filter(|_| kind != tenderlink::engine::VoteKind::Enter);
-                tenderlink::engine::runtime::vote_packet(&view, &key, kind, self.height, self.round.into(), id, signer).expect("a vote encodes")
+                tenderlink::engine::runtime::vote_packet(&view, &key, kind, BftHeight64(self.height), self.round.into(), id, signer).expect("a vote encodes")
             }
             2 => {
                 let value: Vec<u8> = (0..1 + c.below(3000)).map(|_| noise.byte()).collect();
-                tenderlink::engine::runtime::proposal_packet(&view, &key, self.height, self.round.into(), None, &value, signer).expect("a proposal encodes").0
+                tenderlink::engine::runtime::proposal_packet(&view, &key, BftHeight64(self.height), self.round.into(), None, &value, signer).expect("a proposal encodes").0
             }
             3 => tenderlink::engine::runtime::hello_packet(&key, &[0x5f; 64]),
             _ => (0..c.below(1500)).map(|_| noise.byte()).collect(),

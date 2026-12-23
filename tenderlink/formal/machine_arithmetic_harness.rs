@@ -36,12 +36,10 @@ impl Config {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PubKeyID([u8; 32]);
-// dev renamed Blake3Hash to TFCHash and wrapped the vote height in BftHeight64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TFCHash([u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BftHeight64(pub u64);
-mod zcash_primitives { pub mod bft { pub use super::super::BftHeight64; } }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Vote {
     validator_address: PubKeyID,
@@ -77,11 +75,11 @@ mod group_boundary {
     /* EXTRACT:VOTES_IMPL */
     #[derive(Clone, Copy)]
     /* EXTRACT:GROUP */
-    struct Durable { height: u64 }
+    struct Durable { height: BftHeight64 }
     pub struct Engine { pub config: Config }
     impl Engine {
         fn c(&self) -> &Config { &self.config }
-        fn d(&self) -> Durable { Durable { height: 1 } }
+        fn d(&self) -> Durable { Durable { height: BftHeight64(1) } }
         /* EXTRACT:GROUP_VALID */
         pub fn check(&self, votes: Votes<'_>) -> bool {
             self.group_valid_with_outer(Group {
@@ -192,7 +190,7 @@ fn chain_round_kind_injective() {
 #[kani::unwind(33)]
 fn chain_admitted_vote_exact_fields() {
     let round: u64 = kani::any();
-    let height: u64 = kani::any();
+    let height = BftHeight64(kani::any());
     let is_pc: bool = kani::any();
     let id: Option<Id> = kani::any();
     let c = config(1, true);
@@ -202,7 +200,7 @@ fn chain_admitted_vote_exact_fields() {
     assert_eq!(result.is_ok(), round <= 0x7fff_ffff && id != Some([0; 32]));
     if let Ok(bytes) = result {
         let decoded = Vote::from_bytes(&bytes);
-        assert_eq!(decoded.height.0, height);
+        assert_eq!(decoded.height, height);
         assert_eq!(decoded.round as u64, round);
         assert_eq!(decoded.typ, is_pc);
         assert_eq!(decoded.value.0, id.unwrap_or([0; 32]));
@@ -219,7 +217,7 @@ fn chain_nil_distinct_from_every_admitted_nonnil() {
     kani::assume(id != [0; 32]);
     kani::assume(round <= 0x7fff_ffff);
     let c = config(1, true);
-    let nil = VoteContent { height: 1, round, kind: if pc { VoteKind::Precommit } else { VoteKind::Prevote },
+    let nil = VoteContent { height: BftHeight64(1), round, kind: if pc { VoteKind::Precommit } else { VoteKind::Prevote },
                             id: None, signer: 0 };
     let nonnil = VoteContent { id: Some(id), ..nil };
     assert_ne!(chain::vote_bytes(&c, nil).unwrap(), chain::vote_bytes(&c, nonnil).unwrap());
@@ -294,7 +292,7 @@ fn group_duplicate_guard_no_weight_wrap_four_members() {
     }
     let c = Config { members, total: wide as u64, crosslink: false };
     let votes = signers.map(|signer| group_boundary::Vote {
-        content: VoteContent { height: 1, round: 0, kind: VoteKind::Prevote,
+        content: VoteContent { height: BftHeight64(1), round: 0, kind: VoteKind::Prevote,
                                id: Some([1; 32]), signer }
     });
     let mut unique_and_valid = true;

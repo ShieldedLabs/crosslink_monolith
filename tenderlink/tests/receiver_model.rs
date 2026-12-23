@@ -26,7 +26,7 @@ fn peer(index: usize) -> u32 {
 fn status(phase: usize) -> StatusSnapshot {
     let mut s = StatusSnapshot {
         config: [0x28; 32],
-        height: 0,
+        height: BftHeight64(0),
         round: 0,
         step: Step::PreRound,
         proposal: None,
@@ -51,7 +51,7 @@ fn status(phase: usize) -> StatusSnapshot {
         }
         4 => s.step = Step::Decided,
         5 => {
-            s.height = 1;
+            s.height.0 = 1;
             s.step = Step::Propose;
         }
         _ => unreachable!(),
@@ -81,7 +81,7 @@ fn hint(local: StatusSnapshot, variant: usize) -> StatusSnapshot {
             s.justified = true;
         }
         5 => s.config = [0xff; 32],
-        6 => s.height += 1,
+        6 => s.height.0 += 1,
         7 => s.step = Step::PreRound,
         _ => unreachable!(),
     }
@@ -466,7 +466,7 @@ fn seeded_admission_model_counts_owned_frames_not_logical_requests() {
 struct Discard;
 impl Sink for Discard {
     fn send(&mut self, _: Target, _: Frame<'_>) {}
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {}
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {}
 }
 fn proposal_source() -> Engine<MemoryStore> {
     let key = |index: u8| SigningKey::from([index + 1; 32]);
@@ -489,14 +489,14 @@ fn proposal_source() -> Engine<MemoryStore> {
     .unwrap();
     let mut engine = Engine::boot(MemoryStore::default(), key(3), cfg.clone()).unwrap();
     engine.set_emission(Emission::Guided);
-    engine.init(&cfg, 0, 0, &mut Discard).unwrap();
+    engine.init(&cfg, BftHeight64(0), 0, &mut Discard).unwrap();
     let body = b"bounded model proposal";
-    let proposer = cfg.proposer(0, 0) as u8;
+    let proposer = cfg.proposer(BftHeight64(0), 0) as u8;
     let header = Header::sign(
         &cfg,
         &key(proposer),
         ProposalContent {
-            height: 0,
+            height: BftHeight64(0),
             round: 0,
             valid_round: None,
             id: body_id(body),

@@ -22,7 +22,7 @@ use tenderlink::{
     stp::new_keypair_from_connect_magic1,
     transport::SharedTransport,
 };
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, PubKeyID};
+use zcash_primitives::bft::{BftBlock, BftHeight64, FatPointerToBftBlock, PubKeyID};
 
 struct Disk {
     size: usize,
@@ -105,7 +105,7 @@ fn real_stp_runtime_metrics_are_shared_monotonic_and_count_encoded_app_bytes() {
             let mut tasks = Vec::new();
             for (i, (transport, _)) in nodes.into_iter().enumerate() {
                 let mut config = RuntimeConfig::new(
-                    1,
+                    BftHeight64(1),
                     roster.clone(),
                     [11; 32],
                     2,

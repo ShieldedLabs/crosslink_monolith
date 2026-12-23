@@ -27,7 +27,7 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
     Ok(ChainVote {
         validator_address: PubKeyID(member.identity),
         value: TFCHash(content.id.unwrap_or([0; 32])),
-        height: zcash_primitives::bft::BftHeight64(content.height),
+        height: content.height,
         typ: content.kind == VoteKind::Precommit,
         round,
     }
@@ -49,7 +49,7 @@ pub(super) fn vote_bytes(config: &Config, content: VoteContent) -> Result<[u8; 7
 pub fn decision_fat_pointer(
     config: &Config,
     active_roster_max_n: usize,
-    height: u64,
+    height: BftHeight64,
     proposal: Proposal<'_>,
     certificate: Group<'_>,
 ) -> Result<FatPointerToBftBlock> {
@@ -75,7 +75,7 @@ pub fn decision_fat_pointer(
     let mut remaining = proposal.body;
     let block = BftBlock::zcash_deserialize(&mut remaining).map_err(|_| Error::Invalid)?;
     if !remaining.is_empty()
-        || u64::from(block.height.0) != height
+        || BftHeight64::from(block.height) != height
         || block.zcash_serialize_to_vec().map_err(|_| Error::Invalid)? != proposal.body
     {
         return Err(Error::Invalid);
@@ -111,7 +111,7 @@ pub fn decision_fat_pointer(
         .ok_or(Error::Invalid)?;
     Ok(FatPointerToBftBlock::from_parts(
         TFCHash(p.id),
-        zcash_primitives::bft::BftHeight64(height),
+        height,
         round,
         certificate,
     ))

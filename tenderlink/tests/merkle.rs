@@ -9,7 +9,7 @@ use merkle::{
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use tenderlink::engine::{Member, Sig};
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, HashKeys};
+use zcash_primitives::bft::{BftBlock, BftHeight64, FatPointerToBftBlock, HashKeys};
 
 const MAX_BODY: usize = 10 * 1024 * 1024;
 
@@ -579,7 +579,7 @@ fn proposer_attestation_binds_every_manifest_and_bft_context_field() {
     let context = HolderContext {
         domain: [31; 32],
         config: [32; 32],
-        height: 33,
+        height: BftHeight64(33),
     };
     let key = SigningKey::from([34; 32]);
     let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
@@ -608,7 +608,7 @@ fn proposer_attestation_binds_every_manifest_and_bft_context_field() {
         match field {
             0 => other.domain[0] ^= 1,
             1 => other.config[0] ^= 1,
-            _ => other.height += 1,
+            _ => other.height.0 += 1,
         }
         assert_eq!(
             attestation.verify(&other, &manifest, &public, MAX_BODY),
@@ -645,7 +645,7 @@ fn proposer_attestation_message_has_pinned_field_order_and_encoding() {
     let context = HolderContext {
         domain: [41; 32],
         config: [42; 32],
-        height: 0x0807_0605_0403_0201,
+        height: BftHeight64(0x0807_0605_0403_0201),
     };
     let manifest = Manifest {
         body_id: [43; 32],
@@ -697,7 +697,7 @@ fn proposer_attestation_cannot_be_replaced_by_legacy_holder_signature() {
     let context = HolderContext {
         domain: [51; 32],
         config: [52; 32],
-        height: 53,
+        height: BftHeight64(53),
     };
     let key = SigningKey::from([54; 32]);
     let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
@@ -736,7 +736,7 @@ fn proposer_attestation_rejects_malformed_geometry_before_key_or_signature_check
     let context = HolderContext {
         domain: [64; 32],
         config: [65; 32],
-        height: 66,
+        height: BftHeight64(66),
     };
     let key = SigningKey::from([67; 32]);
     let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
@@ -780,7 +780,7 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
     let context = HolderContext {
         domain: [11; 32],
         config: [12; 32],
-        height: 13,
+        height: BftHeight64(13),
     };
     let key = SigningKey::from([14; 32]);
     let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);
@@ -807,7 +807,7 @@ fn holder_attestation_binds_every_manifest_and_bft_context_field() {
         match field {
             0 => other.domain[0] ^= 1,
             1 => other.config[0] ^= 1,
-            _ => other.height += 1,
+            _ => other.height.0 += 1,
         }
         assert_eq!(
             attestation.verify(&other, &manifest, &public, MAX_BODY),
@@ -874,7 +874,7 @@ fn valid_root_and_attestations_do_not_replace_existing_keyed_chain_id() {
     let context = HolderContext {
         domain: [24; 32],
         config: [25; 32],
-        height: 9,
+        height: BftHeight64(9),
     };
     let key = SigningKey::from([26; 32]);
     let public = Member::single_ed25519(VerificationKeyBytes::from(&key).into(), 1);

@@ -14,7 +14,7 @@ fn guided() -> (Config, Engine<MemoryStore>, Out) {
     let mut e = Engine::boot(MemoryStore::default(), keys()[1].clone(), c.clone()).unwrap();
     let mut out = Out::default();
     e.set_emission(Emission::Guided);
-    e.init(&c, 4, 0, &mut out).unwrap();
+    e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
     (c, e, out)
 }
 

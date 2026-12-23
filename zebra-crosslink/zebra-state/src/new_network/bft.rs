@@ -719,7 +719,7 @@ fn log_pq_stats(height: u32, fat_pointer: &FatPointerToTFC, voting: &VotingRoste
     });
     // Whose votes at the certificate's own height this node verified, by identity and key version:
     // a member left out of the certificate's quorum still shows here if its votes arrived.
-    let verified_at = keys.as_ref().map(|k| k.watch().votes_verified_at(u64::from(height))).unwrap_or_default();
+    let verified_at = keys.as_ref().map(|k| k.watch().votes_verified_at(BftHeight64(u64::from(height)))).unwrap_or_default();
     let mut voters: Vec<String> = verified_at.iter().map(|(identity, version)| format!("{}:{version}", hex::encode(&identity[..4]))).collect();
     voters.sort();
     tracing::info!(
@@ -2534,14 +2534,14 @@ fn warn_if_published_hot_key_is_not_derived(read_state: &ReadState, hot_keys: &t
 /// reach the certificate's block to the one whose snapshot does.
 ///
 /// With the keys, the first BFT height whose votes they check: the one above the decided tip.
-fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<(u64, Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>)> {
+fn decided_hot_keys(block_writer: &WriteBlockWorkerTask) -> Option<(BftHeight64, Vec<(PubKeyID, zcash_primitives::bft::hot_key::PublishedHotKey)>)> {
     let (from_height, carried) = {
         let chain = BFT_CHAIN.read().unwrap();
         let tip = chain.tip.as_ref();
         let carried = tip
             .and_then(|tip| decided_block(&chain, tip.height.index()))
             .and_then(|block| block.headers.last().map(|header| Hash(BlockHash::from_header_data(header).0)));
-        (tip.map_or(0, |tip| tip.height.0.saturating_add(1)), carried)
+        (tip.map_or(BftHeight64(0), |tip| tip.height.next()), carried)
     };
     let Some(top) = carried else {
         return Some((from_height, block_writer.finalized_state.db.all_finalizer_hot_keys()));
@@ -3933,7 +3933,7 @@ impl BftRunner {
             return;
         };
         let mut config = tenderlink::engine::runtime::RuntimeConfig::new(
-            initial_height.0, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
+            initial_height, roster, vote_namespace.0, self.rules.params.active_roster_max_n,
             network.transport, network.seeds,
         );
         config.participation = PARTICIPATION.clone();
@@ -4068,7 +4068,7 @@ impl BftRunner {
 fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, addresses: &BftAddressMap) {
     use tenderlink::engine::{Status, Step};
     if let Some(config) = snapshot.engine_config {
-        network_trace::roster::live(snapshot.height, snapshot.round, config.hash(), || {
+        network_trace::roster::live(snapshot.height.0, snapshot.round, config.hash(), || {
             traced_sequence(config.members().iter().map(|m| (PubKeyID(m.identity), m.weight)), false)
         });
     }
@@ -4090,7 +4090,7 @@ fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, a
         (member.pub_key, status)
     }).collect();
     if let Some(pending) = &snapshot.pending {
-        let pending_height = BftHeight64(pending.height);
+        let pending_height = pending.height;
         // This is retained, fully verified decision evidence, not an untrusted
         // status or an incomplete certificate. Reuse the existing missing-block path.
         if let (Status::Invalid, TMStatusReason::NeedsBlock { hash }) = (pending.validity, &pending.reason) {
@@ -4098,7 +4098,7 @@ fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, a
         }
         let stored = {
             let chain = BFT_CHAIN.read().unwrap();
-            usize::try_from(pending.height).ok().and_then(|height| decided_block(&chain, height))
+            decided_block(&chain, pending_height.index())
                 .map(|block| block.blake3_hash())
         };
         if let Some(stored) = stored.filter(|stored| stored.0 != pending.id) {
@@ -4122,7 +4122,7 @@ fn publish_engine_status(snapshot: &tenderlink::engine::runtime::Snapshot<'_>, a
         }
     }
     RECENCY_STATUS.send_replace(TFLRecencyStatus {
-        now_utc, my_height: BftHeight64(snapshot.height),
+        now_utc, my_height: snapshot.height,
         my_round: u32::try_from(snapshot.round).unwrap_or(u32::MAX),
         my_step: match snapshot.step {
             Step::PreRound | Step::Propose => 0,
@@ -4190,7 +4190,7 @@ mod tests {
         }).collect();
         let block = test_block(0);
         let body = block.zcash_serialize_to_vec().unwrap();
-        let height = u64::from(block.height.0);
+        let height = BftHeight64::from(block.height);
         for namespace in [[0; 32], [31; 32]] {
             let config = engine::Config::crosslink(namespace, members.clone(), tenderlink::PROPOSAL_MAX_SIZE,
                 500, Timeouts { propose: 30, prevote: 10, precommit: 20,
@@ -4208,7 +4208,7 @@ mod tests {
             let certificate = Group { kind: CertKind::Decision { round: 0, id }, votes: Votes::Dense(&votes) };
             let pointer = engine::chain::decision_fat_pointer(&config, 12, height, proposal, certificate).unwrap();
             let mut voting = VotingRoster { roster: roster.clone(), vote_namespace: VoteNamespace(namespace) };
-            assert!(certificate_is_valid(&pointer, BftHeight64(height), &voting));
+            assert!(certificate_is_valid(&pointer, height, &voting));
             assert_eq!(pointer.certificate.signer_bitmap(), &[0b11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(pointer.certificate.signatures()[0].as_bytes(), votes[0].signature.as_bytes());
             assert_eq!(pointer.certificate.signatures()[1].as_bytes(), votes[1].signature.as_bytes());
@@ -4216,15 +4216,15 @@ mod tests {
             let mut swapped = pointer.clone();
             let reversed: Vec<_> = pointer.certificate.signatures().iter().rev().cloned().collect();
             swapped.certificate = Certificate::from_parts(*pointer.certificate.signer_bitmap(), reversed).unwrap();
-            assert!(!certificate_is_valid(&swapped, BftHeight64(height), &voting));
+            assert!(!certificate_is_valid(&swapped, height, &voting));
             // Seven of twelve is more than half and less than two thirds.
             let mut short = pointer.clone();
             short.certificate = Certificate::from_signers([(0, pointer.certificate.signatures()[0].clone())]).unwrap();
-            assert!(!certificate_is_valid(&short, BftHeight64(height), &voting));
+            assert!(!certificate_is_valid(&short, height, &voting));
             let weak = Group { kind: certificate.kind, votes: Votes::Dense(&votes[..1]) };
             assert!(engine::chain::decision_fat_pointer(&config, 12, height, proposal, weak).is_err());
             voting.vote_namespace.0[0] ^= 1;
-            assert!(!certificate_is_valid(&pointer, BftHeight64(height), &voting));
+            assert!(!certificate_is_valid(&pointer, height, &voting));
         }
     }
 

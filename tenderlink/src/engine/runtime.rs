@@ -47,7 +47,7 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use zcash_primitives::bft::{BftBlock, PubKeyID};
+use zcash_primitives::bft::{BftBlock, BftHeight64, PubKeyID};
 
 use super::metrics::{AtomicWallTime, measure};
 use super::validator::{Answer, Refused, ValidationPort};
@@ -57,12 +57,12 @@ mod payload;
 pub use payload::{PayloadMetricsSnapshot, PayloadMode};
 
 // The unchanged chain body encodes height as u32, unlike tenderlink's wider counters.
-fn chain_height(height: u64) -> io::Result<u64> {
-    u32::try_from(height).map_err(|_| invalid("tenderlink height exceeds chain u32 domain"))?;
+fn chain_height(height: BftHeight64) -> io::Result<BftHeight64> {
+    u32::try_from(height.0).map_err(|_| invalid("tenderlink height exceeds chain u32 domain"))?;
     Ok(height)
 }
-fn canonical_body(bytes: &[u8], height: u64, max_body: usize) -> bool {
-    if bytes.len() > max_body || height > u32::MAX as u64 {
+fn canonical_body(bytes: &[u8], height: BftHeight64, max_body: usize) -> bool {
+    if bytes.len() > max_body || height.0 > u32::MAX as u64 {
         return false;
     }
     let mut remaining = bytes;
@@ -70,7 +70,7 @@ fn canonical_body(bytes: &[u8], height: u64, max_body: usize) -> bool {
         return false;
     };
     remaining.is_empty()
-        && u64::from(block.height.0) == height
+        && BftHeight64::from(block.height) == height
         && block
             .zcash_serialize_to_vec()
             .is_ok_and(|encoded| encoded == bytes)
@@ -401,7 +401,7 @@ impl Participation {
 /// Consensus rho/timeouts must be identical on every node in the configuration.
 pub struct RuntimeConfig {
     pub participation: Participation,
-    pub initial_height: u64,
+    pub initial_height: BftHeight64,
     pub initial_roster: Vec<SortedRosterMember>,
     pub vote_namespace: Id,
     pub active_roster_max_n: usize,
@@ -449,7 +449,7 @@ pub const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
 };
 impl RuntimeConfig {
     pub fn new(
-        initial_height: u64,
+        initial_height: BftHeight64,
         initial_roster: Vec<SortedRosterMember>,
         vote_namespace: Id,
         active_roster_max_n: usize,
@@ -565,7 +565,7 @@ pub struct VoteConflict {
 }
 /// No historical round bank: rows and conflicts refer only to this live round.
 pub struct Snapshot<'a> {
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: u64,
     pub step: Step,
     pub public_key: PubKeyID,
@@ -585,7 +585,7 @@ pub struct Snapshot<'a> {
     pub catching_up: bool,
 }
 pub struct PendingDecision<'a> {
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: u64,
     pub id: Id,
     pub body: &'a [u8],
@@ -681,7 +681,7 @@ impl Sink for Events {
             self.votes[vote.content.kind.index()] = Some(vote.clone());
         }
     }
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {}
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {}
     fn retry(&mut self, tag: BodyTag, _: Proposal<'_>) {
         if self.retries.contains(&Some(tag)) {
             return;
@@ -784,7 +784,7 @@ struct HostWork {
     asker: Asker,
     first_validation: ValidationRole,
     decision: Option<Work<HostTip>>,
-    decision_height: Option<u64>,
+    decision_height: Option<BftHeight64>,
     peers: Option<Work<()>>,
 }
 impl HostWork {
@@ -993,7 +993,7 @@ impl HostWork {
                 let tip = poll_work(&mut self.decision, cx);
                 poll_work(&mut self.peers, cx);
                 if let (Some(tip), Some(height)) = (&tip, self.decision_height) {
-                    if tip.height.0 < height {
+                    if tip.height < height {
                         return Err(invalid("host acknowledged decision below its height"));
                     }
                 }
@@ -1018,7 +1018,7 @@ fn completion_tip<S: Storage>(
     let Some(tip) = (host.read_tip.0)(zcash_primitives::bft::BftHeight64(0)) else {
         return Ok(None);
     };
-    let successor = chain_height(next(tip.height.0)?)?;
+    let successor = chain_height(BftHeight64(next(tip.height.0)?))?;
     let height = engine.view().expect("initialized").height;
     if successor > height {
         return Ok(Some(tip));
@@ -1165,7 +1165,7 @@ struct Peer {
     /// This session's hello and the key version it was signed with, signed once and resent.
     hello: Option<(u64, Vec<u8>)>,
     last_sequence: Option<u64>,
-    last_height: u64,
+    last_height: BftHeight64,
     last_packet_utc: i64,
     next_control: bool,
     // Owned by this exact connection hash/generation, never inherited by a
@@ -1293,7 +1293,7 @@ struct Network {
     /// Only keys on one of the two rosters, which bounds it.
     finalizers: HashMap<PubKeyID, Finalizer>,
     conflicts: Vec<VoteConflict>,
-    conflict_scope: Option<(u64, u64)>,
+    conflict_scope: Option<(BftHeight64, u64)>,
     synthetic: Vec<crate::SyntheticBftPeerLink>,
 }
 
@@ -1538,7 +1538,7 @@ impl Network {
                 last_hello: None,
                 hello: None,
                 last_sequence: None,
-                last_height: 0,
+                last_height: BftHeight64(0),
                 last_packet_utc: 0,
                 next_control: true,
                 pending: Default::default(),
@@ -2011,7 +2011,7 @@ impl Network {
                 p.public.map(|public| PeerInfo {
                     connected: true,
                     root_public_bft_key: Some(public),
-                    latest_status_request_height: zcash_primitives::bft::BftHeight64(p.last_height),
+                    latest_status_request_height: p.last_height,
                 })
             })
             .collect()
@@ -2117,7 +2117,7 @@ fn checkpoint_progress<S: Storage>(engine: &mut Engine<S>, now: u64, due: &mut u
 /// [`crate::PUBLISH_ENGINE_VIEW`], so a node pays one load per pass for it.
 #[derive(Clone, Debug)]
 pub struct EngineView {
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: u64,
     pub step: Step,
     /// What votes and proposals at this height are signed under.
@@ -2149,13 +2149,13 @@ fn publish_engine_view<S: Storage>(engine: &Engine<S>, config: &RuntimeConfig, r
 }
 
 /// A frame carrying one bare vote by member `signer`, as a finalizer broadcasts it.
-pub fn vote_packet(view: &EngineView, key: impl Into<HotKeys>, kind: VoteKind, height: u64, round: u64, id: Option<Id>, signer: u32) -> io::Result<Vec<u8>> {
+pub fn vote_packet(view: &EngineView, key: impl Into<HotKeys>, kind: VoteKind, height: BftHeight64, round: u64, id: Option<Id>, signer: u32) -> io::Result<Vec<u8>> {
     let vote = Vote::try_sign(&view.config, key, VoteContent { height, round, kind, id, signer }).map_err(core_error)?;
     wire::encode_frame(Frame { message: Message::Ordinary, outer: Some(&vote), proposal: None, groups: &[] }, None, view.limits).map_err(core_error)
 }
 
 /// A frame carrying member `signer`'s proposal of `body`, with no certificate, and the id it goes by.
-pub fn proposal_packet(view: &EngineView, key: impl Into<HotKeys>, height: u64, round: u64, valid_round: Option<u64>, body: &[u8], signer: u32) -> io::Result<(Vec<u8>, Id)> {
+pub fn proposal_packet(view: &EngineView, key: impl Into<HotKeys>, height: BftHeight64, round: u64, valid_round: Option<u64>, body: &[u8], signer: u32) -> io::Result<(Vec<u8>, Id)> {
     let id = view.config.body_id(body);
     let header = Header::try_sign(&view.config, key, ProposalContent { height, round, valid_round, id, signer }).map_err(core_error)?;
     let frame = Frame { message: Message::Ordinary, outer: None, proposal: Some(Proposal { header: &header, body }), groups: &[] };
@@ -2164,7 +2164,7 @@ pub fn proposal_packet(view: &EngineView, key: impl Into<HotKeys>, height: u64, 
 
 /// A status from a peer in `height` and `round` that holds no proposal there and asks for one
 /// frame. `prevote_quorum` is set so the node serves its proposal ahead of its prevote row.
-pub fn status_packet_wanting_the_proposal(view: &EngineView, height: u64, round: u64, sequence: u64) -> io::Result<Vec<u8>> {
+pub fn status_packet_wanting_the_proposal(view: &EngineView, height: BftHeight64, round: u64, sequence: u64) -> io::Result<Vec<u8>> {
     wire::encode_status(wire::WireStatus {
         sequence,
         request: Some(sequence),
@@ -2280,7 +2280,7 @@ pub async fn run<B: AtomicBlockStore + Send + 'static>(
             (a, b) => a.or(b),
         };
         if let Some(tip) = tip {
-            let successor = chain_height(next(tip.height.0)?)?;
+            let successor = chain_height(BftHeight64(next(tip.height.0)?))?;
             if successor >= height {
                 if successor > height {
                     // Export pending/conflicting evidence with its OLD roster
@@ -2485,7 +2485,7 @@ mod tests {
                 cumulative_stake: u64::from(i),
             })
             .collect();
-        let mut config = RuntimeConfig::new(1, roster, [11; 32], 2, transport, vec![]);
+        let mut config = RuntimeConfig::new(BftHeight64(1), roster, [11; 32], 2, transport, vec![]);
         config.max_body = 4096;
         config.max_connections = 2;
         (config, SigningKey::from([1; 32]))
@@ -2565,7 +2565,7 @@ mod tests {
             let c = config.chain_config(&config.initial_roster, config.vote_namespace).unwrap().unwrap();
             let mut engine = Engine::boot(super::super::MemoryStore::default(), local.clone(), c.clone()).unwrap();
             let mut events = Events::default();
-            engine.init(&c, 1, 0, &mut events).unwrap();
+            engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
 
             // What each finalizer key last proved: port and session, by the rule under test.
             let mut expected: std::collections::HashMap<PubKeyID, (u16, [u8; 64])> = Default::default();
@@ -2719,7 +2719,7 @@ mod tests {
         )
         .unwrap();
         let mut events = Events::default();
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let mut seen = Vec::new();
         for now in [0, 2_000, 4_000, 6_000, 8_000, 10_000] {
             network.sessions(&config, now).unwrap();
@@ -2780,7 +2780,7 @@ mod tests {
         let mut engine =
             Engine::boot(super::super::MemoryStore::default(), key.clone(), c.clone()).unwrap();
         let mut events = Events::default();
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let public = PubKeyID(VerificationKeyBytes::from(&key).into());
         let mut network = Network::new(&config).unwrap();
         network.pull.current_connections = (1..=2)
@@ -2863,7 +2863,7 @@ mod tests {
             c,
             &SigningKey::from([2; 32]),
             ProposalContent {
-                height: 1,
+                height: BftHeight64(1),
                 round: 0,
                 valid_round: None,
                 id,
@@ -2876,7 +2876,7 @@ mod tests {
                     c,
                     &SigningKey::from([i as u8 + 1; 32]),
                     VoteContent {
-                        height: 1,
+                        height: BftHeight64(1),
                         round: 0,
                         kind: VoteKind::Precommit,
                         id: Some(id),
@@ -2914,7 +2914,7 @@ mod tests {
         let mut engine =
             Engine::boot(super::super::MemoryStore::default(), key.clone(), c.clone()).unwrap();
         let mut events = Events::default();
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let mut network = Network::new(&config).unwrap();
         network
             .pull
@@ -2972,7 +2972,7 @@ mod tests {
             .unwrap();
         let mut engine = Engine::boot(MemoryStore::default(), key.clone(), c.clone()).unwrap();
         let mut events = Events::default();
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let mut network = Network::new(&config).unwrap();
         network
             .pull
@@ -2985,7 +2985,7 @@ mod tests {
                 &c,
                 &SigningKey::from([2; 32]),
                 VoteContent {
-                    height: 1,
+                    height: BftHeight64(1),
                     round: 0,
                     kind: VoteKind::Prevote,
                     id,
@@ -3187,7 +3187,7 @@ mod tests {
             &c,
             &key,
             VoteContent {
-                height: 1,
+                height: BftHeight64(1),
                 round: 0,
                 kind: VoteKind::Prevote,
                 id: Some(id),
@@ -3213,7 +3213,7 @@ mod tests {
             &c,
             &key,
             ProposalContent {
-                height: 1,
+                height: BftHeight64(1),
                 round: 0,
                 valid_round: None,
                 id,
@@ -3274,7 +3274,7 @@ mod tests {
         let mut engine =
             Engine::boot(super::super::MemoryStore::default(), key.clone(), c.clone()).unwrap();
         let mut events = Events::new(&config, VotesFor::default());
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let mut network = Network::new(&config).unwrap();
         network.pull.current_connections = (1..=2)
             .map(|i| (address(40_000 + i), [i as u8; 64]))
@@ -3570,7 +3570,7 @@ mod tests {
             assert!(network.pull.received_unreliable_messages.is_empty());
         }
         let c = engine.c().clone();
-        engine.init(&c, 2, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(2), 0, &mut events).unwrap();
         network.receive(&mut engine, &config, &mut events, config.initial_roster[0].pub_key, 2_001).unwrap();
         let m = config.metrics.as_ref().unwrap().snapshot();
         assert_eq!(m.rejected, MessageCounts { messages: 7, bytes: 3 * 144 + 2 * (200 + 144) });
@@ -3765,7 +3765,7 @@ mod tests {
     fn proposal_pause_covers_late_validation_and_recovery_but_allows_votes() {
         let (config, key, mut engine, mut events, _) = metrics_fixture();
         let c = engine.c().clone();
-        engine.init(&c, 2, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(2), 0, &mut events).unwrap();
         let tag = engine.proposal_tag().unwrap();
         config.participation.pause_proposals(true);
         engine.supply_proposal(tag, b"late", Status::Valid, &mut events).unwrap();
@@ -3779,7 +3779,7 @@ mod tests {
         assert!(engine.storage().own(VoteKind::Prevote).is_some());
 
         config.participation.pause_proposals(false);
-        engine.init(&c, 4, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(4), 0, &mut events).unwrap();
         let tag = engine.proposal_tag().unwrap();
         engine.supply_proposal(tag, b"fresh", Status::Valid, &mut events).unwrap();
         assert!(engine.view().unwrap().proposal_published);
@@ -3862,7 +3862,7 @@ mod tests {
             engine.c(),
             &key,
             VoteContent {
-                height: 1,
+                height: BftHeight64(1),
                 round: 0,
                 kind: VoteKind::Prevote,
                 id: None,
@@ -3882,7 +3882,7 @@ mod tests {
                 bytes: bytes.clone(),
                 permit: budget.try_acquire().unwrap(),
                 class: FrameClass::Evidence,
-                payload: Some((wire::BodyKey { config: engine.c().hash(), height: 1, id: engine.c().body_id(&body(1)) }, body(1).len())),
+                payload: Some((wire::BodyKey { config: engine.c().hash(), height: BftHeight64(1), id: engine.c().body_id(&body(1)) }, body(1).len())),
                 live: false,
             });
         }
@@ -4003,7 +4003,7 @@ mod tests {
         let mut engine = Engine::boot(store, key, c.clone()).unwrap();
         engine.set_emission(Emission::Guided);
         let mut events = Events::default();
-        engine.init(&c, 1, 10_000, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 10_000, &mut events).unwrap();
         let initial = disk.writes.load(Ordering::SeqCst);
         let mut due = 1_000;
         for now in (25..=2_000).step_by(25) {
@@ -4044,7 +4044,7 @@ mod tests {
         let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
         let mut events = Events::default();
         engine.set_emission(Emission::Guided);
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let bytes = body(1);
         let packet = decision_packet(&c, &bytes, config.limits());
         wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
@@ -4135,7 +4135,7 @@ mod tests {
         let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
         let mut events = Events::default();
         engine.set_emission(Emission::Guided);
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let deadline = config.timeouts.propose;
         engine.elapse_coalesced(deadline - 1, &mut events).unwrap();
         let packet = decision_packet(&c, &body(1), config.limits());
@@ -4164,12 +4164,12 @@ mod tests {
     fn validation_rotates_across_roles_despite_replacement_and_retries() {
         let (host, release, calls) = blocked_validator();
         let mut work = HostWork::default();
-        let pending = BodyTag { height: 1, header: [7; 32], generation: 1 };
+        let pending = BodyTag { height: BftHeight64(1), header: [7; 32], generation: 1 };
         for i in 0..9 {
             // Both competing tags change between admissions. The pending
             // generation stays due, even if every current retry is ready.
-            let own = ProposalTag { height: 1, round: i };
-            let current = BodyTag { height: 1, header: [3; 32], generation: i + 2 };
+            let own = ProposalTag { height: BftHeight64(1), round: i };
+            let current = BodyTag { height: BftHeight64(1), header: [3; 32], generation: i + 2 };
             work.acquisition = Some(Acquisition {
                 tag: own, work: None, body: Some(Arc::new(BlockValue(vec![0]))),
             });
@@ -4201,7 +4201,7 @@ mod tests {
         let mut engine = Engine::boot(super::super::MemoryStore::default(), key, c.clone()).unwrap();
         let mut events = Events::default();
         engine.set_emission(Emission::Guided);
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let packet = decision_packet(&c, &body(1), config.limits());
         wire::decode_frame(&packet, config.limits()).unwrap().with_frame(|frame| {
             engine.receive(frame, None, &mut events).unwrap()

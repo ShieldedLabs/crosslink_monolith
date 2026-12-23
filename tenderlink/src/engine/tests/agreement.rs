@@ -13,7 +13,7 @@ impl Peer {
     }
 
     fn first(&mut self, c: &Config, body: &[u8]) {
-        assert_eq!(c.proposer(4, 0), 0);
+        assert_eq!(c.proposer(BftHeight64(4), 0), 0);
         let h = header(c, 0, None, body);
         let p = Proposal { header: &h, body };
         self.0

@@ -71,7 +71,7 @@ pub enum Served {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusSnapshot {
     pub config: Id,
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: Round,
     pub step: Step,
     /// Body id of the current round's proposal held, if any.

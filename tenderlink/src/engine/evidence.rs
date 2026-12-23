@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use super::{Config, Id, Member, PublicKey, Vote, VoteKind, vote_message};
+use super::{BftHeight64, Config, Id, Member, PublicKey, Vote, VoteKind, vote_message};
 
 /// The heights whose first votes are kept, counting down from the newest seen. Only votes at the
 /// engine's own height are checked (and so seen here), so the newest two cover a height and the
@@ -58,7 +58,7 @@ pub struct SignedVote {
 #[derive(Clone, Debug)]
 pub struct Bundle {
     pub identity: Id,
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: u64,
     pub kind: VoteKind,
     /// The hot key the height's roster names for the identity, which signed both votes, and its
@@ -124,11 +124,11 @@ pub(super) struct Store(Mutex<Inner>);
 #[derive(Default)]
 struct Inner {
     /// The first vote seen from each identity at each height, round and step.
-    first: BTreeMap<(u64, u64, VoteKind, Id), Vote>,
+    first: BTreeMap<(BftHeight64, u64, VoteKind, Id), Vote>,
     /// The heights at which each identity has a bundle recorded: one per identity and height,
     /// whatever its rounds, steps and values, so a member signing many values at a height writes
     /// one line to the log, not one per pair.
-    recorded: BTreeSet<(u64, Id)>,
+    recorded: BTreeSet<(BftHeight64, Id)>,
     /// The bundles kept in memory, oldest first.
     bundles: Vec<Bundle>,
     /// How many recorded bundles are no longer kept in memory (they are in the log).
@@ -179,7 +179,7 @@ impl Store {
         tracing::warn!(
             name: "bft.equivocation",
             identity = %hex::encode(member.identity),
-            height = v.height,
+            height = v.height.0,
             round = v.round,
             kind = ?v.kind,
             "a finalizer signed two different votes at one height, round and step: an evidence bundle is recorded (export_bft_evidence writes it out)",

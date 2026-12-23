@@ -4,7 +4,7 @@ use super::{
     Peer, RuntimeConfig, RuntimeMetrics, Status, Storage, canonical_body, core_error,
     record_conflicts, saturating_add, tolerate_stale, measure, wire,
 };
-use crate::engine::{Config, checked_body::CheckedBody};
+use crate::engine::{BftHeight64, Config, checked_body::CheckedBody};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use wire::{BodyKey, BodyRequest, DecodedOutlined};
@@ -34,7 +34,7 @@ impl VerifiedBody {
 std::thread_local! {
     static CANONICAL_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-fn checked_canonical_body(body: &[u8], height: u64, max_body: usize) -> bool {
+fn checked_canonical_body(body: &[u8], height: BftHeight64, max_body: usize) -> bool {
     #[cfg(test)]
     CANONICAL_BYTES.with(|count| count.set(count.get() + body.len()));
     canonical_body(body, height, max_body)
@@ -235,7 +235,7 @@ struct Pending {
 /// Engine bodies and completed Merkle owners can supply fresh outlined metadata.
 #[derive(Default)]
 pub(super) struct PayloadState {
-    scope: Option<(super::Id, u64)>,
+    scope: Option<(super::Id, BftHeight64)>,
     peers: Vec<BodyPeer>,
     pending: Vec<Pending>,
     merkle: merkle::MerkleState,

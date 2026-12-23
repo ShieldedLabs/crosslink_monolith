@@ -28,7 +28,7 @@
 //! priority uses hints, while oldest-attempt turns explore ALL fresh compatible
 //! peers. Complete frames still require the sender's actual retained-state gap.
 use super::{Gap, StatusSnapshot, StatusUpdate, UpdateError, step_rank};
-use crate::engine::{Engine, Error, Frame, Group, Proposal, Result, Sink, Step, Storage, Target};
+use crate::engine::{BftHeight64, Engine, Error, Frame, Group, Proposal, Result, Sink, Step, Storage, Target};
 use std::cmp::Reverse;
 use std::sync::{
     Arc,
@@ -606,7 +606,7 @@ impl<S: ReplySink> Sink for Handoff<'_, S> {
             }
         }
     }
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {}
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {}
 }
 
 #[cfg(test)]
@@ -615,7 +615,7 @@ mod tests {
     fn status() -> StatusSnapshot {
         StatusSnapshot {
             config: [3; 32],
-            height: 4,
+            height: BftHeight64(4),
             round: 0,
             step: Step::Propose,
             proposal: None,

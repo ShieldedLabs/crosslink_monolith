@@ -14,7 +14,7 @@ use zcash_primitives::bft::scheme::{
     self, MAX_TAGGED_SIGNATURE_BYTES, PublicKey, Scheme, SecretKey,
 };
 
-use super::{Error, Id, Member, Result};
+use super::{BftHeight64, Error, Id, Member, Result};
 
 /// The BLAKE3 key-derivation context of [`single_key_identity`].
 pub const SINGLE_KEY_IDENTITY_CONTEXT: &str = "Crosslink tenderlink single-key identity v1";
@@ -162,7 +162,7 @@ pub(super) const ASSUME_COSIGS_VERIFIED_ON_ARRIVAL: () = ();
 /// whose votes are checked by them: the one after that chain's tip.
 #[derive(Default)]
 struct PublishedKeys {
-    from_height: u64,
+    from_height: BftHeight64,
     keys: std::collections::HashMap<Id, (u64, PublicKey)>,
 }
 
@@ -182,7 +182,7 @@ struct Published {
 }
 
 impl Published {
-    fn at(&self, identity: &Id, height: u64) -> Option<&(u64, PublicKey)> {
+    fn at(&self, identity: &Id, height: BftHeight64) -> Option<&(u64, PublicKey)> {
         self.sets.iter().rev().find(|set| set.from_height <= height)?.keys.get(identity)
     }
 
@@ -226,7 +226,7 @@ pub struct KeyWatch {
     /// roster entry names, each with that key's version (oldest first). A measurement only: what
     /// a run reads to see each member's votes reach this node at every height, whichever
     /// precommits a certificate happened to keep.
-    votes_verified: Mutex<std::collections::HashMap<Id, std::collections::VecDeque<(u64, u64)>>>,
+    votes_verified: Mutex<std::collections::HashMap<Id, std::collections::VecDeque<(BftHeight64, u64)>>>,
 }
 
 impl KeyWatch {
@@ -234,7 +234,7 @@ impl KeyWatch {
     /// `from_height` (one above that chain's tip) and above are checked. Keys set for the same
     /// height or above are replaced; the last few sets for lower heights still check the heights
     /// below `from_height`, each from its own.
-    pub fn set_published_hot_keys(&self, from_height: u64, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
+    pub fn set_published_hot_keys(&self, from_height: BftHeight64, keys: impl IntoIterator<Item = (Id, u64, PublicKey)>) {
         let keys = keys.into_iter().map(|(identity, version, key)| (identity, (version, key))).collect();
         self.published.write().unwrap().set(PublishedKeys { from_height, keys });
     }
@@ -297,7 +297,7 @@ impl KeyWatch {
     /// while the owner, who co-signs from the same decided chain, loses nothing. The vote stays
     /// valid by the chain's rule: this is local policy, as if the vote had not arrived. A node
     /// whose decided chain below `height` carries no newer key refuses nothing.
-    pub(super) fn refuses(&self, member: &Member, height: u64, cosig: Option<&CoSig>) -> bool {
+    pub(super) fn refuses(&self, member: &Member, height: BftHeight64, cosig: Option<&CoSig>) -> bool {
         let refused = self.lacks_newest_cosig(member, height, cosig);
         if refused {
             self.votes_refused.fetch_add(1, Ordering::Relaxed);
@@ -309,7 +309,7 @@ impl KeyWatch {
     /// decided chain carries a newer key for its identity, a header signed with the roster's key
     /// is left out without a co-signature by the newest, so a thief holding the old key cannot
     /// propose at the heights the owner proposes (pq-plan, "Data formats for co-signing").
-    pub(super) fn refuses_proposal(&self, member: &Member, height: u64, cosig: Option<&CoSig>) -> bool {
+    pub(super) fn refuses_proposal(&self, member: &Member, height: BftHeight64, cosig: Option<&CoSig>) -> bool {
         let refused = self.lacks_newest_cosig(member, height, cosig);
         if refused {
             self.proposals_refused.fetch_add(1, Ordering::Relaxed);
@@ -319,7 +319,7 @@ impl KeyWatch {
 
     /// Whether the decided chain below `height` carries a newer hot key for `member`'s identity
     /// than the roster names, and `cosig` names another version than that one.
-    fn lacks_newest_cosig(&self, member: &Member, height: u64, cosig: Option<&CoSig>) -> bool {
+    fn lacks_newest_cosig(&self, member: &Member, height: BftHeight64, cosig: Option<&CoSig>) -> bool {
         let () = ASSUME_COSIGS_VERIFIED_ON_ARRIVAL;
         match self.published.read().unwrap().at(&member.identity, height) {
             Some((version, _)) if *version > member.key_version => cosig.map(|cosig| cosig.key_version) != Some(*version),
@@ -327,7 +327,7 @@ impl KeyWatch {
         }
     }
 
-    pub(super) fn note_vote_verified(&self, member: &Member, height: u64) {
+    pub(super) fn note_vote_verified(&self, member: &Member, height: BftHeight64) {
         let mut verified = self.votes_verified.lock().unwrap();
         let heights = verified.entry(member.identity).or_default();
         if !heights.contains(&(height, member.key_version)) {
@@ -341,7 +341,7 @@ impl KeyWatch {
     /// Each identity a vote of which verified at `height`, with the version of the hot key it
     /// verified under (the highest, if more than one did), in no particular order. Only recent
     /// heights are kept.
-    pub fn votes_verified_at(&self, height: u64) -> Vec<(Id, u64)> {
+    pub fn votes_verified_at(&self, height: BftHeight64) -> Vec<(Id, u64)> {
         let verified = self.votes_verified.lock().unwrap();
         verified
             .iter()
@@ -353,7 +353,7 @@ impl KeyWatch {
 
     /// `cosig`, if it verifies for `member` at `height` (see [`CoSig::verify_for`]); otherwise
     /// none, counted.
-    pub(super) fn kept_cosig(&self, cosig: Option<CoSig>, member: Option<&Member>, height: u64, context: &[u8], message: &[u8]) -> Option<CoSig> {
+    pub(super) fn kept_cosig(&self, cosig: Option<CoSig>, member: Option<&Member>, height: BftHeight64, context: &[u8], message: &[u8]) -> Option<CoSig> {
         let cosig = cosig?;
         if member.is_some_and(|member| cosig.verify_for(member, height, context, message, self)) {
             Some(cosig)
@@ -371,7 +371,7 @@ impl CoSig {
     /// published key made it under `context`. The signature does not cover the co-signature, so a
     /// relay can change, add or drop one at will: one that fails is dropped, and never decides
     /// whether what carried it is valid.
-    pub fn verify_for(&self, member: &Member, height: u64, context: &[u8], message: &[u8], watch: &KeyWatch) -> bool {
+    pub fn verify_for(&self, member: &Member, height: BftHeight64, context: &[u8], message: &[u8], watch: &KeyWatch) -> bool {
         if self.key_version <= member.key_version {
             return false;
         }

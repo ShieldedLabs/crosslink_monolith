@@ -22,7 +22,7 @@ use tenderlink::{
     stp::new_keypair_from_connect_magic1,
     transport::SharedTransport,
 };
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, PubKeyID};
+use zcash_primitives::bft::{BftBlock, BftHeight64, FatPointerToBftBlock, PubKeyID};
 
 const PAUSE: Duration = Duration::from_millis(500);
 
@@ -87,7 +87,7 @@ fn config() -> RuntimeConfig {
             cumulative_stake,
         })
         .collect();
-    let mut config = RuntimeConfig::new(1, roster, [11; 32], 2, transport, vec![]);
+    let mut config = RuntimeConfig::new(BftHeight64(1), roster, [11; 32], 2, transport, vec![]);
     config.max_body = 4096;
     config.rho = 10_000;
     config.timeouts = Timeouts {
@@ -135,16 +135,16 @@ fn host(config: &RuntimeConfig) -> HostCallbacks {
 struct Quiet;
 impl Sink for Quiet {
     fn send(&mut self, _: Target, _: Frame<'_>) {}
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: engine::Group<'_>) {}
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: engine::Group<'_>) {}
 }
 fn seed_unanswered_proposal(config: &RuntimeConfig, disk: Disk) {
     let c = core_config(config);
-    assert_eq!(c.proposer(1, 0), 1);
+    assert_eq!(c.proposer(BftHeight64(1), 0), 1);
     assert!(c.quorum(c.members()[0].weight));
     let storage = DurableStore::open(disk, limits(config)).unwrap();
     let mut engine = Engine::boot(storage, key(0), c.clone()).unwrap();
     engine.set_emission(Emission::Guided);
-    engine.init(&c, 1, 0, &mut Quiet).unwrap();
+    engine.init(&c, BftHeight64(1), 0, &mut Quiet).unwrap();
     let body = BlockValue(
         BftBlock {
             version: 0,
@@ -162,7 +162,7 @@ fn seed_unanswered_proposal(config: &RuntimeConfig, disk: Disk) {
         &c,
         &key(1),
         ProposalContent {
-            height: 1,
+            height: BftHeight64(1),
             round: 0,
             valid_round: None,
             id: c.body_id(&body.0),
@@ -191,7 +191,7 @@ fn seed_unanswered_proposal(config: &RuntimeConfig, disk: Disk) {
 
 #[derive(Debug)]
 struct Observed {
-    height: u64,
+    height: BftHeight64,
     round: u64,
     step: Step,
     own_precommit: Option<Vote>,
@@ -224,7 +224,7 @@ async fn first_snapshot_after_pause(
     callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
         if !gate.load(Ordering::SeqCst) {
             assert_eq!(
-                (snapshot.height, snapshot.round, snapshot.step),
+                (snapshot.height.0, snapshot.round, snapshot.step),
                 (1, 0, Step::Propose)
             );
             // Deliberately stall this test driver AFTER its first tick snapshot.
@@ -279,12 +279,12 @@ fn recovered_unanswered_body_is_no_without_waiting_for_validation() {
         let _ = task.await;
         let observed = observed.expect("first snapshot").expect("channel");
         assert_eq!(
-            (observed.height, observed.round, observed.step),
+            (observed.height.0, observed.round, observed.step),
             (1, 0, Step::Precommit),
             "a recovered unanswered body is \"no\": nil PV, then nil PC on our own quorum: {observed:?}"
         );
         let vote = observed.own_precommit.expect("local nil PC");
-        assert_eq!((vote.content.height, vote.content.round, vote.content.signer), (1, 0, 0));
+        assert_eq!((vote.content.height.0, vote.content.round, vote.content.signer), (1, 0, 0));
         assert_eq!(vote.content.id, None);
     });
 }
@@ -298,7 +298,7 @@ fn elapsed_gap_is_consumed_in_full_by_already_active_timers() {
         let callbacks = host(&config);
         let gate = Arc::new(AtomicBool::new(false));
         let observed = first_snapshot_after_pause(config, disk, callbacks, gate).await;
-        assert_eq!(observed.height, 1);
+        assert_eq!(observed.height.0, 1);
         // The 500ms gap spans TP=200ms and then TPC=200ms. Consuming just
         // one expiry, capping at one poll interval, or dropping it cannot pass.
         assert!(

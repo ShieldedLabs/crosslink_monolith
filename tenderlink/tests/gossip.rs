@@ -29,7 +29,7 @@ fn vote(c: &Config, i: usize, k: u8, h: u64, r: u64, kind: VoteKind, id: Option<
         c,
         &key(k),
         VoteContent {
-            height: h,
+            height: BftHeight64(h),
             round: r,
             kind,
             id,
@@ -42,11 +42,11 @@ fn header(c: &Config, k: u8, h: u64, r: u64, vr: Option<u64>, body: &[u8]) -> He
         c,
         &key(k),
         ProposalContent {
-            height: h,
+            height: BftHeight64(h),
             round: r,
             valid_round: vr,
             id: body_id(body),
-            signer: c.proposer(h, r) as u32,
+            signer: c.proposer(BftHeight64(h), r) as u32,
         },
     )
 }
@@ -106,7 +106,7 @@ impl Sink for Recorder {
     fn acquire(&mut self, tag: ProposalTag) {
         self.acquired.push(tag);
     }
-    fn decided(&mut self, h: u64, p: Proposal<'_>, g: Group<'_>) {
+    fn decided(&mut self, h: BftHeight64, p: Proposal<'_>, g: Group<'_>) {
         assert_eq!(
             g.kind,
             CertKind::Decision {
@@ -114,13 +114,13 @@ impl Sink for Recorder {
                 id: p.header.content.id
             }
         );
-        self.decisions.push((h, p.header.content.id));
+        self.decisions.push((h.0, p.header.content.id));
     }
 }
 fn engine(c: &Config, k: u8, tau: u64) -> (Engine<MemoryStore>, Recorder) {
     let mut e = Engine::boot(MemoryStore::default(), key(k), c.clone()).unwrap();
     let mut s = Recorder::default();
-    assert!(e.init(c, 0, tau, &mut s).unwrap());
+    assert!(e.init(c, BftHeight64(0), tau, &mut s).unwrap());
     (e, s)
 }
 fn ordinary<'a>(
@@ -143,7 +143,7 @@ fn st(e: &Engine<MemoryStore>) -> StatusSnapshot {
 /// Engine for member k that has accepted the round-0 proposal and prevoted.
 fn with_proposal(c: &Config, k: u8, body: &[u8]) -> (Engine<MemoryStore>, Recorder, Header) {
     let (mut e, mut s) = engine(c, k, 0);
-    let h = header(c, c.proposer(0, 0) as u8, 0, 0, None, body);
+    let h = header(c, c.proposer(BftHeight64(0), 0) as u8, 0, 0, None, body);
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
         Some(Status::Valid),
@@ -364,7 +364,7 @@ fn configuration_and_height_are_separated_and_fail_closed() {
         Served::Skipped(Skip::Foreign)
     );
     lag.config = st(&e).config;
-    lag.height = 1;
+    lag.height.0 = 1;
     assert_eq!(
         e.serve(1, &lag, &mut s).unwrap(),
         Served::Skipped(Skip::Ahead)
@@ -519,7 +519,7 @@ fn round1_with_polka() -> (Config, Engine<MemoryStore>, Recorder, Id) {
 fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
     let (c, mut e, mut s, id) = round1_with_polka();
     let body = b"x";
-    let h = header(&c, c.proposer(0, 1) as u8, 0, 1, Some(0), body);
+    let h = header(&c, c.proposer(BftHeight64(0), 1) as u8, 0, 1, Some(0), body);
     assert_eq!(h.content.id, id);
     let g0v = polka_votes(&c, id);
     let g0 = [Group {
@@ -619,7 +619,7 @@ fn form_b_proposal_is_served_with_its_justifying_polka_and_after_vc_advanced() {
 fn form_b_body_with_unrelated_vc_is_still_served_alone() {
     let (c, mut e, mut s, _) = round1_with_polka();
     let body = b"y";
-    let h = header(&c, c.proposer(0, 1) as u8, 0, 1, Some(0), body);
+    let h = header(&c, c.proposer(BftHeight64(0), 1) as u8, 0, 1, Some(0), body);
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
         Some(Status::Valid),
@@ -714,7 +714,7 @@ fn high_priority_churn_cannot_starve_lower_gap() {
     let (c, mut e, mut s, id) = round1_with_polka();
     let _ = id;
     let body = b"z";
-    let h = header(&c, c.proposer(0, 1) as u8, 0, 1, None, body);
+    let h = header(&c, c.proposer(BftHeight64(0), 1) as u8, 0, 1, None, body);
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
         Some(Status::Valid),
@@ -778,11 +778,11 @@ fn assert_bare(packets: &[Packet]) {
 #[test]
 fn guided_automatic_emissions_are_only_bare_votes_and_serve_is_explicit() {
     let c = config(&[0, 1, 2, 3], &[1; 4]);
-    let p = c.proposer(0, 0);
+    let p = c.proposer(BftHeight64(0), 0);
     let mut e = Engine::boot(MemoryStore::default(), key(p as u8), c.clone()).unwrap();
     e.set_emission(Emission::Guided);
     let mut s = Recorder::default();
-    assert!(e.init(&c, 0, 0, &mut s).unwrap());
+    assert!(e.init(&c, BftHeight64(0), 0, &mut s).unwrap());
     assert_eq!(s.acquired.len(), 1);
     let tag = s.acquired[0];
     e.supply_proposal(tag, b"guided", Status::Valid, &mut s)
@@ -842,7 +842,7 @@ fn guided_automatic_emissions_are_only_bare_votes_and_serve_is_explicit() {
 #[test]
 fn reference_recovery_still_replays_full_frames() {
     let c = config(&[0, 1, 2, 3], &[1; 4]);
-    let p = c.proposer(0, 0);
+    let p = c.proposer(BftHeight64(0), 0);
     let (mut e, mut s) = engine(&c, p as u8, 0);
     e.supply_proposal(s.acquired[0], b"ref", Status::Valid, &mut s)
         .unwrap();
@@ -855,7 +855,7 @@ fn reference_recovery_still_replays_full_frames() {
 fn held_unjustified_form_b_body_gets_exact_vr_witness_and_progresses() {
     let (c, mut e, mut s, id) = round1_with_polka();
     let body = b"x";
-    let h = header(&c, c.proposer(0, 1) as u8, 0, 1, Some(0), body);
+    let h = header(&c, c.proposer(BftHeight64(0), 1) as u8, 0, 1, Some(0), body);
     let (mut r, mut rs) = engine(&c, 2, 0);
     let rj = [
         vote(&c, 0, 0, 0, 1, VoteKind::Prevote, None),
@@ -967,7 +967,7 @@ fn recovered_late_polka_bridges_lower_round_despite_nil_own_precommit() {
     .unwrap();
     assert_eq!(st(&e).round, 1);
     let body = b"late certificate";
-    let h = header(&c, c.proposer(0, 1) as u8, 0, 1, None, body);
+    let h = header(&c, c.proposer(BftHeight64(0), 1) as u8, 0, 1, None, body);
     let id = h.content.id;
     e.receive(
         ordinary(None, Some(Proposal { header: &h, body }), &[]),
@@ -1031,7 +1031,7 @@ fn status_justification_reports_when_no_round_witness_is_required() {
 fn guided_suppression_does_not_consume_a_later_reference_reply() {
     let c = config(&[0, 1, 2, 3], &[1; 4]);
     let (mut e, mut s, _) = with_proposal(&c, 0, b"proposal");
-    assert_eq!(c.proposer(0, 0), 0);
+    assert_eq!(c.proposer(BftHeight64(0), 0), 0);
     e.set_emission(Emission::Guided);
     s.packets.clear();
     let enter = vote(&c, 1, 1, 0, 0, VoteKind::Enter, None);

@@ -77,7 +77,7 @@ fn pool_role_assignments() {
 #[test]
 fn full_body_pool_stops_before_writing() {
     let c = config([1; 4]);
-    let (mut e, mut out) = engine(&c, c.proposer(4, 0), 4, 0);
+    let (mut e, mut out) = engine(&c, c.proposer(BftHeight64(4), 0), 4, 0);
     let tag = e.proposal_tag().unwrap();
     // Force exhaustion. This does not claim a protocol execution reaches it.
     let d = e.store.descriptor.as_mut().unwrap();
@@ -109,18 +109,18 @@ fn delayed_decision(candidate: &[u8]) -> Engine<DurableStore<Disk>> {
             sign()
         }
         fn send(&mut self, _: Target, _: Frame<'_>) {}
-        fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
+        fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
             panic!("decision before the pending body check");
         }
     }
 
     let c = config([1; 4]);
-    let me = c.proposer(4, 1);
+    let me = c.proposer(BftHeight64(4), 1);
     let store = DurableStore::open_buffered(Disk::default(), LIMITS).unwrap();
     let mut e = Engine::boot(store, keys()[me].clone(), c.clone()).unwrap();
     let mut out = Out::default();
     e.set_emission(Emission::Guided);
-    e.init(&c, 4, 0, &mut out).unwrap();
+    e.init(&c, BftHeight64(4), 0, &mut out).unwrap();
     let h = header(&c, 0, None, b"old");
     let p = Proposal {
         header: &h,
@@ -171,7 +171,7 @@ fn delayed_decision(candidate: &[u8]) -> Engine<DurableStore<Disk>> {
         proposal: Some(p),
         groups: &proof,
     };
-    let checked = checked_body::CheckedBody::new(&c, 4, id, p.body.to_vec()).unwrap();
+    let checked = checked_body::CheckedBody::new(&c, BftHeight64(4), id, p.body.to_vec()).unwrap();
     e.receive_checked_body(decision, &checked, &mut paused)
         .unwrap();
     let pending = e.d().pending.unwrap().proposal;
@@ -221,7 +221,7 @@ fn recovery_rejects_an_unpublished_slot_shared_with_a_decision() {
         fn send(&mut self, _: Target, _: Frame<'_>) {
             panic!("sent a frame from an inconsistent checkpoint");
         }
-        fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
+        fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
             panic!("delivered a decision from an inconsistent checkpoint");
         }
     }
@@ -382,7 +382,7 @@ fn restart_after_signing_reuses_the_saved_signature() {
             sign()
         }
         fn send(&mut self, _: Target, _: Frame<'_>) {}
-        fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
+        fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
             panic!("decision before the pending body check");
         }
     }

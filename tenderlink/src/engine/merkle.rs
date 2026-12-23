@@ -17,6 +17,7 @@
 
 use super::{HotKeys, Member, Sig, keys};
 use std::{fmt, ops::Range};
+use zcash_primitives::bft::BftHeight64;
 
 pub type Hash = [u8; 32];
 pub type Result<T> = std::result::Result<T, Error>;
@@ -564,7 +565,7 @@ impl PartialTree {
 pub struct HolderContext {
     pub domain: Hash,
     pub config: Hash,
-    pub height: u64,
+    pub height: BftHeight64,
 }
 
 /// Optional BFT-only holder claim. Its signature binds the entire manifest and
@@ -583,7 +584,7 @@ fn holder_message(context: &HolderContext, manifest: &Manifest, holder: &[u8; 32
     h.update(HOLDER_DOMAIN);
     h.update(&context.domain);
     h.update(&context.config);
-    h.update(&context.height.to_le_bytes());
+    h.update(&context.height.0.to_le_bytes());
     h.update(holder);
     h.update(&manifest.signed_header_identity);
     h.update(&manifest.body_id);
@@ -668,7 +669,7 @@ fn proposer_message(context: &HolderContext, manifest: &Manifest, proposer: &[u8
     h.update(PROPOSER_DOMAIN);
     h.update(&context.domain);
     h.update(&context.config);
-    h.update(&context.height.to_le_bytes());
+    h.update(&context.height.0.to_le_bytes());
     h.update(proposer);
     h.update(&manifest.signed_header_identity);
     h.update(&manifest.body_id);

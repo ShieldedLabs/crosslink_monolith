@@ -123,9 +123,9 @@ impl Sink for Rec {
     fn acquire(&mut self, tag: ProposalTag) {
         self.acquire = Some(tag);
     }
-    fn decided(&mut self, h: u64, p: Proposal<'_>, g: Group<'_>) {
+    fn decided(&mut self, h: BftHeight64, p: Proposal<'_>, g: Group<'_>) {
         assert!(matches!(g.kind, CertKind::Decision { id, .. } if id == p.header.content.id));
-        self.decisions.push((h, p.header.content.id));
+        self.decisions.push((h.0, p.header.content.id));
     }
 }
 struct Node {
@@ -214,7 +214,7 @@ impl Net {
                 from: i,
                 ..Rec::default()
             };
-            assert!(e.init(&c, 0, 0, &mut r).unwrap());
+            assert!(e.init(&c, BftHeight64(0), 0, &mut r).unwrap());
             nodes[i] = Some(Node {
                 e,
                 r,
@@ -520,7 +520,7 @@ impl Net {
             n.d = director(ids.len());
             n.generation += 1;
             n.sequence = 0;
-            assert!(n.e.init(&c, h, 0, &mut n.r).unwrap());
+            assert!(n.e.init(&c, BftHeight64(h), 0, &mut n.r).unwrap());
         }
         self.ids = ids.to_vec();
         for i in self.ids.clone() {
@@ -656,7 +656,7 @@ fn signed_vote(c: &Config, member: usize, round: u64, kind: VoteKind, id: Option
         c,
         &key(member),
         VoteContent {
-            height: 0,
+            height: BftHeight64(0),
             round,
             kind,
             id,
@@ -765,12 +765,12 @@ fn jump_package(c: &Config, r: u64) -> Packet {
     }
 }
 fn proposal_package(c: &Config, r: u64, vr: Option<u64>, body: &[u8]) -> Packet {
-    let signer = c.proposer(0, r);
+    let signer = c.proposer(BftHeight64(0), r);
     let h = Header::sign(
         c,
         &key(signer),
         ProposalContent {
-            height: 0,
+            height: BftHeight64(0),
             round: r,
             valid_round: vr,
             id: body_id(body),

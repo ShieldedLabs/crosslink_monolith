@@ -25,7 +25,7 @@ use tenderlink::{
     stp::new_keypair_from_connect_magic1,
     transport::{Consumer, NetworkThreadPush, SharedTransport, TransportStats},
 };
-use zcash_primitives::bft::{BftBlock, FatPointerToBftBlock, PubKeyID};
+use zcash_primitives::bft::{BftBlock, BftHeight64, FatPointerToBftBlock, PubKeyID};
 
 #[derive(Clone)]
 struct Disk {
@@ -111,7 +111,7 @@ fn config(
     roster: Vec<SortedRosterMember>,
     seeds: Vec<STPAddress>,
 ) -> RuntimeConfig {
-    let mut config = RuntimeConfig::new(1, roster, [11; 32], 4, transport, seeds);
+    let mut config = RuntimeConfig::new(BftHeight64(1), roster, [11; 32], 4, transport, seeds);
     config.max_body = 4096;
     config.rho = 60;
     config.timeouts = Timeouts {
@@ -264,7 +264,7 @@ fn unavailable_proposal_retries_and_decision_is_redelivered_after_restart() {
 struct Quiet;
 impl Sink for Quiet {
     fn send(&mut self, _: Target, _: Frame<'_>) {}
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {}
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {}
 }
 #[test]
 fn durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up() {
@@ -283,7 +283,7 @@ fn durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up() {
         .unwrap();
         let mut engine = Engine::boot(storage, key(0), c.clone()).unwrap();
         engine.set_emission(Emission::Guided);
-        engine.init(&c, 5, 0, &mut Quiet).unwrap();
+        engine.init(&c, BftHeight64(5), 0, &mut Quiet).unwrap();
         engine.elapse(1, &mut Quiet).unwrap();
         drop(engine);
         let before = disk.writes.load(Ordering::SeqCst);
@@ -293,7 +293,7 @@ fn durable_height_ahead_of_host_does_not_recover_or_write_until_caught_up() {
         let observed = behind.clone();
         callbacks.access = AccessEngine(Arc::new(move |view, _| {
             if view.catching_up {
-                assert_eq!(view.height, 5);
+                assert_eq!(view.height.0, 5);
                 observed.fetch_add(1, Ordering::SeqCst);
             }
         }));
@@ -337,7 +337,7 @@ fn restored_configuration_mismatch_refuses_before_any_write() {
         )
         .unwrap();
         let mut engine = Engine::boot(storage, key(0), c.clone()).unwrap();
-        engine.init(&c, 1, 0, &mut Quiet).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut Quiet).unwrap();
         drop(engine);
         let before = disk.writes.load(Ordering::SeqCst);
         config.vote_namespace = [99; 32];
@@ -444,7 +444,7 @@ async fn three_of_four_localhost_case(absent: usize, host_defaults: bool, with_b
             .map(|(_, address)| address.clone())
             .collect();
         let config = if host_defaults {
-            let config = RuntimeConfig::new(1, roster(4), [11; 32], 4, transport.clone(), peers);
+            let config = RuntimeConfig::new(BftHeight64(1), roster(4), [11; 32], 4, transport.clone(), peers);
             assert_eq!(config.max_body, 1 << 20);
             config
         } else {
@@ -453,7 +453,7 @@ async fn three_of_four_localhost_case(absent: usize, host_defaults: bool, with_b
         let c = core_config(&config);
         assert!(c.quorum(3) && !c.quorum(2));
         assert_eq!(
-            c.proposer(1, 0),
+            c.proposer(BftHeight64(1), 0),
             1,
             "identity 1 is the absent-initial-proposer case"
         );
@@ -755,7 +755,7 @@ fn slow_durable_writes_yield_to_runtime_and_shared_transport_between_elapsed_sli
         // Keep production consensus deadlines and growth: only rho is shortened
         // below the injected replacement delay. Sub-second synthetic consensus
         // timers would instead measure full-image debug serialization throughput.
-        let mut config = RuntimeConfig::new(1, roster(1), [11; 32], 4, transport.clone(), vec![]);
+        let mut config = RuntimeConfig::new(BftHeight64(1), roster(1), [11; 32], 4, transport.clone(), vec![]);
         assert_eq!(config.max_body, 1 << 20);
         config.rho = 20;
         assert!(Duration::from_millis(config.rho) < SlowDisk::WRITE_DELAY);
@@ -837,7 +837,7 @@ fn unrepresentable_chain_height_is_refused_without_signing() {
             let (transport, _) = node();
             let mut config = config(transport, roster(1), vec![]);
             if initial {
-                config.initial_height = u32::MAX as u64 + 1;
+                config.initial_height = BftHeight64(u32::MAX as u64 + 1);
             }
             let disk = Disk::new(&config);
             let mut callbacks = host(roster(1), Arc::new(AtomicUsize::new(0)));
@@ -944,8 +944,8 @@ fn completed_acquisition_rechecks_host_tip_before_any_old_height_proposal_or_vot
             }));
             let (height, exported) = (seen.clone(), old_exports.clone());
             callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
-                height.store(snapshot.height, Ordering::SeqCst);
-                if snapshot.height == 1 {
+                height.store(snapshot.height.0, Ordering::SeqCst);
+                if snapshot.height.0 == 1 {
                     assert!(snapshot.prevotes.iter().all(Option::is_none));
                     assert!(snapshot.precommits.iter().all(Option::is_none));
                     assert!(snapshot.pending.is_none());
@@ -986,7 +986,7 @@ fn completed_decision_is_published_before_host_acknowledgment_retires_height() {
         callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
             log.lock()
                 .unwrap()
-                .push((snapshot.height, snapshot.pending.is_some()));
+                .push((snapshot.height.0, snapshot.pending.is_some()));
         }));
         let task = tokio::spawn(runtime::run(key(0), disk, config, callbacks));
         until(|| {
@@ -1031,7 +1031,7 @@ fn passive_fullnode_follows_host_and_resumes_after_roster_readdition() {
             ClosureToReadDecidedTip(Arc::new(move |_| Some(tip.lock().unwrap().clone())));
         let seen = seen_height.clone();
         callbacks.access = AccessEngine(Arc::new(move |snapshot, _| {
-            seen.store(snapshot.height, Ordering::SeqCst);
+            seen.store(snapshot.height.0, Ordering::SeqCst);
         }));
         let calls = proposed.clone();
         callbacks.propose = ClosureToProposeNewBlock(Arc::new(move || {
@@ -1146,7 +1146,7 @@ fn localhost_heights_with_hot_keys(
                 .collect();
             // The node's own constants: the fast test ones replay every vote every 60 ms, too
             // often for votes kilobytes long on loopback STP.
-            let mut config = RuntimeConfig::new(1, roster.clone(), [11; 32], 4, transport, peers);
+            let mut config = RuntimeConfig::new(BftHeight64(1), roster.clone(), [11; 32], 4, transport, peers);
             config.payload_mode = mode;
             let disk = Disk::new(&config);
             let callbacks = HostCallbacks {

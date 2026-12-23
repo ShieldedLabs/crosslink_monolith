@@ -147,11 +147,11 @@ impl Sink for Rec {
     fn send(&mut self, target: Target, frame: Frame<'_>) {
         self.packets.push(Packet::copy(target, frame));
     }
-    fn decided(&mut self, height: u64, proposal: Proposal<'_>, group: Group<'_>) {
+    fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, group: Group<'_>) {
         assert!(
             matches!(group.kind, CertKind::Decision { id, .. } if id == proposal.header.content.id)
         );
-        self.decisions.push((height, proposal.header.content.id));
+        self.decisions.push((height.0, proposal.header.content.id));
     }
     fn acquire(&mut self, tag: ProposalTag) {
         self.acquire = Some(tag);
@@ -159,12 +159,12 @@ impl Sink for Rec {
 }
 fn decision(c: &Config, bytes: &[u8]) -> Packet {
     let id = body_id(bytes);
-    let signer = c.proposer(0, 0);
+    let signer = c.proposer(BftHeight64(0), 0);
     let header = Header::sign(
         c,
         &key(signer),
         ProposalContent {
-            height: 0,
+            height: BftHeight64(0),
             round: 0,
             valid_round: None,
             id,
@@ -183,7 +183,7 @@ fn decision(c: &Config, bytes: &[u8]) -> Packet {
                 c,
                 &key(i),
                 VoteContent {
-                    height: 0,
+                    height: BftHeight64(0),
                     round: 0,
                     kind: VoteKind::Precommit,
                     id: Some(id),
@@ -286,7 +286,7 @@ fn signed_decision_fixture_is_admitted_by_the_real_core() {
     let mut e = Engine::boot(MemoryStore::default(), key(3), c.clone()).unwrap();
     e.set_emission(Emission::Guided);
     let mut r = Rec::default();
-    e.init(&c, 0, 0, &mut r).unwrap();
+    e.init(&c, BftHeight64(0), 0, &mut r).unwrap();
     decision(&c, &bytes).deliver(&mut e, &mut r);
     assert_eq!(r.decisions, [(0, body_id(&bytes))]);
     assert!(r.packets.iter().all(|p| !p.bulk()));
@@ -420,7 +420,7 @@ impl Sink for SenderReplies<'_> {
             },
         ));
     }
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
         unreachable!()
     }
 }
@@ -518,7 +518,7 @@ impl Net {
                 let mut engine = Engine::boot(MemoryStore::default(), key(i), c.clone()).unwrap();
                 engine.set_emission(Emission::Guided);
                 let mut rec = Rec::default();
-                engine.init(&c, 0, 0, &mut rec).unwrap();
+                engine.init(&c, BftHeight64(0), 0, &mut rec).unwrap();
                 Node {
                     engine,
                     rec,
@@ -624,7 +624,7 @@ impl Net {
         if let Some((header, body)) = &packet.proposal {
             if !self
                 .seen_bodies
-                .insert((to, header.content.height, header.content.id))
+                .insert((to, header.content.height.0, header.content.id))
             {
                 self.counts.processed_duplicate_body_bytes += body.len() as u64;
             }

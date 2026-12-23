@@ -57,12 +57,12 @@ fn block(version: u32, height: u32) -> BftBlock {
     }
 }
 fn header(c: &Config, height: u64, round: Round, body: &[u8]) -> Header {
-    let signer = c.proposer(height, round);
+    let signer = c.proposer(BftHeight64(height), round);
     Header::try_sign(
         c,
         &key(signer),
         ProposalContent {
-            height,
+            height: BftHeight64(height),
             round,
             valid_round: None,
             id: c.body_id(body),
@@ -83,7 +83,7 @@ fn vote(
         c,
         &key(signer),
         VoteContent {
-            height,
+            height: BftHeight64(height),
             round,
             kind,
             id,
@@ -99,7 +99,7 @@ fn precommits(c: &Config, h: &Header, signers: &[usize]) -> Vec<Vote> {
             vote(
                 c,
                 signer,
-                h.content.height,
+                h.content.height.0,
                 h.content.round,
                 VoteKind::Precommit,
                 Some(h.content.id),
@@ -140,7 +140,7 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                     let canonical = ChainVote {
                         validator_address: PubKeyID(c.members()[2].identity),
                         value: TFCHash(id.unwrap_or([0; 32])),
-                        height: zcash_primitives::bft::BftHeight64(v.content.height),
+                        height: v.content.height,
                         typ: kind == VoteKind::Precommit,
                         round: i32::try_from(round).unwrap(),
                     };
@@ -148,7 +148,7 @@ fn chain_votes_match_existing_bytes_parser_and_namespaces() {
                     assert_eq!(ChainVote::from_bytes(&bytes), canonical);
                     assert_eq!(&bytes[..32], &c.members()[2].identity);
                     assert_eq!(&bytes[32..64], &id.unwrap_or([0; 32]));
-                    assert_eq!(&bytes[64..72], &v.content.height.to_le_bytes());
+                    assert_eq!(&bytes[64..72], &v.content.height.0.to_le_bytes());
                     let encoded_round = u32::try_from(round).unwrap()
                         | if kind == VoteKind::Precommit {
                             0x8000_0000
@@ -233,7 +233,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         body: &bytes,
                     };
                     let pointer =
-                        decision_fat_pointer(&c, ROSTER_MAX_N, u64::from(height), p, decision(&h, &votes))
+                        decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(u64::from(height)), p, decision(&h, &votes))
                             .unwrap();
                     assert!(pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace(namespace), |i| c.signer_at(i)));
                     assert_eq!(pointer.points_at_block_hash(), b.blake3_hash());
@@ -261,7 +261,7 @@ fn exported_decisions_validate_and_roundtrip_without_resigning_or_reordering() {
                         votes: Votes::Rows(&sparse),
                     };
                     assert_eq!(
-                        decision_fat_pointer(&c, ROSTER_MAX_N, u64::from(height), p, g).unwrap(),
+                        decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(u64::from(height)), p, g).unwrap(),
                         pointer
                     );
                     assert!(!pointer.validate_signatures_with(&zcash_primitives::bft::VoteNamespace([20; 32]), |i| c.signer_at(i)));
@@ -281,15 +281,15 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         header: &h,
         body: &bytes,
     };
-    assert!(decision_fat_pointer(&c, ROSTER_MAX_N, 7, p, decision(&h, &votes)).is_ok());
+    assert!(decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(7), p, decision(&h, &votes)).is_ok());
     // Four members under a cap of three: the export names no position the network has no seat for.
-    assert_eq!(decision_fat_pointer(&c, 3, 7, p, decision(&h, &votes)), Err(Error::Invalid));
+    assert_eq!(decision_fat_pointer(&c, 3, BftHeight64(7), p, decision(&h, &votes)), Err(Error::Invalid));
     assert_eq!(
-        decision_fat_pointer(&native(&c), ROSTER_MAX_N, 7, p, decision(&h, &votes)),
+        decision_fat_pointer(&native(&c), ROSTER_MAX_N, BftHeight64(7), p, decision(&h, &votes)),
         Err(Error::Config)
     );
     assert_eq!(
-        decision_fat_pointer(&c, ROSTER_MAX_N, 8, p, decision(&h, &votes)),
+        decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(8), p, decision(&h, &votes)),
         Err(Error::Invalid)
     );
     for kind in [
@@ -309,7 +309,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
     ] {
         assert_eq!(
             decision_fat_pointer(&c, ROSTER_MAX_N,
-                7,
+                BftHeight64(7),
                 p,
                 Group {
                     kind,
@@ -327,7 +327,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         vec![votes[1].clone(), votes[0].clone()], // genuine quorum, but chain-invalid order
     ] {
         assert_eq!(
-            decision_fat_pointer(&c, ROSTER_MAX_N, 7, p, decision(&h, &bad)),
+            decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(7), p, decision(&h, &bad)),
             Err(Error::Invalid)
         );
     }
@@ -336,14 +336,14 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         match field {
             0 => bad[1].signature[0] ^= 1,
             1 => bad[1].content.signer = u32::MAX,
-            2 => bad[1].content.height += 1,
+            2 => bad[1].content.height.0 += 1,
             3 => bad[1].content.round += 1,
             4 => bad[1].content.kind = VoteKind::Prevote,
             5 => bad[1].content.id = None,
             _ => bad[1].content.id = Some([0; 32]),
         }
         assert_eq!(
-            decision_fat_pointer(&c, ROSTER_MAX_N, 7, p, decision(&h, &bad)),
+            decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(7), p, decision(&h, &bad)),
             Err(Error::Invalid)
         );
     }
@@ -351,7 +351,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
     bad_header.signature[0] ^= 1;
     assert_eq!(
         decision_fat_pointer(&c, ROSTER_MAX_N,
-            7,
+            BftHeight64(7),
             Proposal {
                 header: &bad_header,
                 body: &bytes
@@ -375,7 +375,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
         let bad_votes = precommits(&c, &bad_header, &[0, 1]);
         assert_eq!(
             decision_fat_pointer(&c, ROSTER_MAX_N,
-                7,
+                BftHeight64(7),
                 Proposal {
                     header: &bad_header,
                     body: &bad_body
@@ -389,7 +389,7 @@ fn exporter_rejects_bad_certificates_and_noncanonical_or_wrong_height_bodies() {
     *mismatched.last_mut().unwrap() ^= 1;
     assert_eq!(
         decision_fat_pointer(&c, ROSTER_MAX_N,
-            7,
+            BftHeight64(7),
             Proposal {
                 header: &h,
                 body: &mismatched
@@ -412,7 +412,7 @@ impl Sink for Recorder {
             self.votes.push(v.clone());
         }
     }
-    fn decided(&mut self, height: u64, p: Proposal<'_>, g: Group<'_>) {
+    fn decided(&mut self, height: BftHeight64, p: Proposal<'_>, g: Group<'_>) {
         self.decisions
             .push(decision_fat_pointer(self.config.as_ref().unwrap(), ROSTER_MAX_N, height, p, g).unwrap());
     }
@@ -423,7 +423,7 @@ fn engine(c: &Config, height: u64) -> (Engine<MemoryStore>, Recorder) {
         config: Some(c.clone()),
         ..Default::default()
     };
-    e.init(c, height, 0, &mut s).unwrap();
+    e.init(c, BftHeight64(height), 0, &mut s).unwrap();
     (e, s)
 }
 
@@ -648,7 +648,7 @@ fn configuration_banks_rebuild_the_mode_and_recovery_rejects_invalid_rounds() {
         .into_iter()
         .enumerate()
     {
-        e.init(&next, height as u64 + 1, 100, &mut s).unwrap();
+        e.init(&next, BftHeight64(height as u64 + 1), 100, &mut s).unwrap();
         assert_eq!(e.storage().config(), Some(&next));
         e = Engine::recover(e.into_storage(), key(0), &mut s).unwrap();
         assert_eq!(
@@ -735,11 +735,11 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
     let b = block(2, 3);
     let bytes = b.zcash_serialize_to_vec().unwrap();
     let content = ProposalContent {
-        height: 3,
+        height: BftHeight64(3),
         round: 0,
         valid_round: None,
         id: c.body_id(&bytes),
-        signer: c.proposer(3, 0) as u32,
+        signer: c.proposer(BftHeight64(3), 0) as u32,
     };
     let h = Header::try_sign(&c, &keys[content.signer as usize], content).unwrap();
     assert!(h.verify(&c));
@@ -755,7 +755,7 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
                 &c,
                 &keys[signer],
                 VoteContent {
-                    height: 3,
+                    height: BftHeight64(3),
                     round: 0,
                     kind: VoteKind::Precommit,
                     id: Some(content.id),
@@ -784,7 +784,7 @@ fn newer_hot_key_co_signs_and_the_certificate_drops_the_co_signature() {
         signed[0] ^= 1;
         assert!(!cosig.signature.verify(&newer, context::VOTE_COSIGN, &signed));
     }
-    let pointer = decision_fat_pointer(&c, ROSTER_MAX_N, 3, Proposal { header: &h, body: &bytes }, decision(&h, &votes)).unwrap();
+    let pointer = decision_fat_pointer(&c, ROSTER_MAX_N, BftHeight64(3), Proposal { header: &h, body: &bytes }, decision(&h, &votes)).unwrap();
     for (signature, vote) in pointer.certificate.signatures().iter().zip(&votes) {
         assert_eq!(signature.as_bytes(), vote.signature.as_bytes());
     }
@@ -813,7 +813,7 @@ fn newest_hot_key_follows_the_published_chain_and_falls_back_on_a_reorg() {
         }))
         .collect();
     let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
-    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
+    let content = VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
     let cosigned_with = |keys: &HotKeys| Vote::try_sign(&c, keys, content).unwrap().cosig.map(|cosig| cosig.key_version);
     let v1 = keys.public_key(1).unwrap();
     let v2 = keys.public_key(2).unwrap();
@@ -862,7 +862,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
         .map(|k| Member { identity: k.identity(), hot_key: k.public_key(0).unwrap(), key_version: 0, weight: 1 })
         .collect();
     let c = Config::crosslink([5; 32], members, 4096, u64::MAX / 2, config([0; 32], &[1]).timeouts()).unwrap();
-    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
+    let content = VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Precommit, id: Some(c.body_id(b"body")), signer: 0 };
     let vote = Vote::try_sign(&c, &keys[0], content).unwrap();
     let cosig = vote.cosig.clone().expect("the newer key co-signs");
     assert_eq!(cosig.key_version, 1);
@@ -877,7 +877,7 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
     assert_eq!(kept(&vote), None);
     assert_eq!(watch.cosignatures_stripped(), stripped + 1);
 
-    watch.set_published_hot_keys(3, [(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    watch.set_published_hot_keys(BftHeight64(3), [(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
     let verified = watch.cosignatures_verified();
     assert_eq!(kept(&vote), Some(cosig.clone()), "co-signed by the published key");
     assert_eq!(watch.cosignatures_verified(), verified + 1);
@@ -898,23 +898,23 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
         assert_eq!(kept(&v), None, "{what}: dropped");
         assert_eq!(watch.cosignatures_stripped(), stripped + 1, "{what}: counted");
     }
-    watch.set_published_hot_keys(3, [(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
+    watch.set_published_hot_keys(BftHeight64(3), [(keys[0].identity(), 0, keys[0].public_key(0).unwrap())]);
     let rostered = Vote { cosig: Vote::try_sign(&c, &HotKeys::derived([0x60; 32], Scheme::MlDsa44Ed25519, [0x70; 32], 0), content).unwrap().cosig, ..vote.clone() };
     assert_eq!(rostered.cosig, None, "keys whose newest is the roster's do not co-sign");
 
     // A received frame keeps only the co-signatures that verify before the engine sees it.
-    watch.set_published_hot_keys(3, [(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
+    watch.set_published_hot_keys(BftHeight64(3), [(keys[0].identity(), 1, keys[0].public_key(1).unwrap())]);
     let limits = wire::Limits { max_members: 4, max_body: 4096 };
     let others = [Vote::try_sign(&c, &keys[1], VoteContent { signer: 1, ..content }).unwrap(), vote];
     let groups = [Group { kind: CertKind::Row { round: 0, kind: VoteKind::Precommit }, votes: Votes::Dense(&others) }];
     let frame = Frame { message: Message::Ordinary, outer: Some(&corrupted), proposal: None, groups: &groups };
     let bytes = wire::encode_frame(frame, None, limits).unwrap();
     let mut decoded = wire::decode_frame(&bytes, limits).unwrap();
-    decoded.keep_verified_cosigs(&c, &watch, Some(3));
+    decoded.keep_verified_cosigs(&c, &watch, Some(BftHeight64(3)));
     // A frame of another height than the engine's loses its co-signatures unchecked and uncounted.
     let mut elsewhere = wire::decode_frame(&bytes, limits).unwrap();
     let (verified, stripped) = (watch.cosignatures_verified(), watch.cosignatures_stripped());
-    elsewhere.keep_verified_cosigs(&c, &watch, Some(4));
+    elsewhere.keep_verified_cosigs(&c, &watch, Some(BftHeight64(4)));
     elsewhere.with_frame(|frame| assert!(frame.groups[0].votes.iter().all(|vote| vote.cosig.is_none())));
     assert_eq!((watch.cosignatures_verified(), watch.cosignatures_stripped()), (verified, stripped));
     decoded.with_frame(|frame| {
@@ -926,9 +926,9 @@ fn co_signature_is_kept_only_under_the_published_key_and_never_decides_validity(
     });
 
     // A header's co-signature likewise.
-    let header_content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(b"body"), signer: c.proposer(3, 0) as u32 };
+    let header_content = ProposalContent { height: BftHeight64(3), round: 0, valid_round: None, id: c.body_id(b"body"), signer: c.proposer(BftHeight64(3), 0) as u32 };
     let proposer = header_content.signer as usize;
-    watch.set_published_hot_keys(3, [(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
+    watch.set_published_hot_keys(BftHeight64(3), [(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
     let h = Header::try_sign(&c, &keys[proposer], header_content).unwrap();
     assert!(h.with_verified_cosig(&c, &watch).cosig.is_some());
     let mut bad = h;
@@ -968,7 +968,7 @@ fn newest_at(i: u8, version: u64) -> HotKeys {
 #[test]
 fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
     let (keys, c) = rotating_roster();
-    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
+    let content = VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
     let bare = Vote::try_sign(&c, &keys[1], content).unwrap();
     assert_eq!(bare.cosig, None);
     let v1 = Vote::try_sign(&c, &newest_at(1, 1), content).unwrap();
@@ -982,10 +982,10 @@ fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
         let mine = rotating_roster().0.swap_remove(0);
         let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
         let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-        e.init(&c, 3, 0, &mut s).unwrap();
+        e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
         let watch = mine.watch();
         if let Some(version) = published {
-            watch.set_published_hot_keys(3, [(keys[1].identity(), version, keys[1].public_key(version).unwrap())]);
+            watch.set_published_hot_keys(BftHeight64(3), [(keys[1].identity(), version, keys[1].public_key(version).unwrap())]);
         }
         // As the runtime does with every frame before the engine sees it.
         let vote = vote.with_verified_cosig(&c, watch);
@@ -1019,15 +1019,15 @@ fn old_key_vote_counts_only_with_the_newest_keys_co_signature() {
 fn a_group_with_one_stale_vote_still_counts_the_others() {
     let (keys, c) = rotating_roster();
     let id = c.body_id(b"body");
-    let prevote = |i: usize| Vote::try_sign(&c, &keys[i], VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(id), signer: i as u32 }).unwrap();
+    let prevote = |i: usize| Vote::try_sign(&c, &keys[i], VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Prevote, id: Some(id), signer: i as u32 }).unwrap();
     let polka = [prevote(1), prevote(2), prevote(3)];
     for aware in [false, true] {
         let mine = rotating_roster().0.swap_remove(0);
         let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
         let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-        e.init(&c, 3, 0, &mut s).unwrap();
+        e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
         if aware {
-            mine.watch().set_published_hot_keys(3, [(keys[1].identity(), 1, keys[1].public_key(1).unwrap())]);
+            mine.watch().set_published_hot_keys(BftHeight64(3), [(keys[1].identity(), 1, keys[1].public_key(1).unwrap())]);
         }
         let votes: Vec<_> = polka.iter().map(|vote| vote.with_verified_cosig(&c, mine.watch())).collect();
         let groups = [Group { kind: CertKind::Polka { round: 0, id }, votes: Votes::Dense(&votes) }];
@@ -1048,7 +1048,7 @@ fn a_group_with_one_stale_vote_still_counts_the_others() {
 #[test]
 fn a_rotation_the_decided_height_carries_refuses_nothing_at_that_height() {
     let (keys, c) = rotating_roster();
-    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
+    let content = VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
     let bare = Vote::try_sign(&c, &keys[1], content).unwrap();
     let v1 = Vote::try_sign(&c, &newest_at(1, 1), content).unwrap();
     let published = |version: u64| [(keys[1].identity(), version, keys[1].public_key(version).unwrap())];
@@ -1058,10 +1058,10 @@ fn a_rotation_the_decided_height_carries_refuses_nothing_at_that_height() {
         let mine = rotating_roster().0.swap_remove(0);
         let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
         let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-        e.init(&c, 3, 0, &mut s).unwrap();
+        e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
         let watch = mine.watch();
-        watch.set_published_hot_keys(3, at_2.map(published).into_iter().flatten());
-        watch.set_published_hot_keys(4, at_3.map(published).into_iter().flatten());
+        watch.set_published_hot_keys(BftHeight64(3), at_2.map(published).into_iter().flatten());
+        watch.set_published_hot_keys(BftHeight64(4), at_3.map(published).into_iter().flatten());
         // As the runtime does with every frame before the engine sees it.
         let vote = vote.with_verified_cosig(&c, watch);
         e.receive(ordinary(Some(&vote), None, &[]), None, &mut s).unwrap();
@@ -1081,18 +1081,18 @@ fn a_rotation_the_decided_height_carries_refuses_nothing_at_that_height() {
 #[test]
 fn a_co_signed_vote_at_the_engines_height_verifies_after_two_decisions_between_ticks() {
     let (keys, c) = rotating_roster();
-    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
+    let content = VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"body")), signer: 1 };
     let v1 = Vote::try_sign(&c, &newest_at(1, 1), content).unwrap();
     let published = |version: u64| [(keys[1].identity(), version, keys[1].public_key(version).unwrap())];
     let mine = rotating_roster().0.swap_remove(0);
     let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
     let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-    e.init(&c, 3, 0, &mut s).unwrap();
+    e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
     let watch = mine.watch();
     // Decision 2 carries version 1, for height 3; decisions 3 and 4 are applied before a tick.
-    watch.set_published_hot_keys(3, published(1));
-    watch.set_published_hot_keys(4, published(2));
-    watch.set_published_hot_keys(5, published(2));
+    watch.set_published_hot_keys(BftHeight64(3), published(1));
+    watch.set_published_hot_keys(BftHeight64(4), published(2));
+    watch.set_published_hot_keys(BftHeight64(5), published(2));
     let (verified, stripped) = (watch.cosignatures_verified(), watch.cosignatures_stripped());
     // As the runtime does with every frame before the engine sees it.
     let vote = v1.with_verified_cosig(&c, watch);
@@ -1103,9 +1103,9 @@ fn a_co_signed_vote_at_the_engines_height_verifies_after_two_decisions_between_t
     assert_eq!(watch.votes_refused(), 0);
 
     // A rollback to height 4 drops the set from 5, and the set below still checks its height.
-    let v2_at_5 = Vote::try_sign(&c, &newest_at(1, 2), VoteContent { height: 5, ..content }).unwrap();
+    let v2_at_5 = Vote::try_sign(&c, &newest_at(1, 2), VoteContent { height: BftHeight64(5), ..content }).unwrap();
     assert!(v2_at_5.with_verified_cosig(&c, watch).cosig.is_some(), "height 5 is checked by the set from 5");
-    watch.set_published_hot_keys(4, published(1));
+    watch.set_published_hot_keys(BftHeight64(4), published(1));
     assert!(v2_at_5.with_verified_cosig(&c, watch).cosig.is_none(), "the set from 5 is gone: height 5 is checked by the one from 4");
     assert!(v1.with_verified_cosig(&c, watch).cosig.is_some(), "height 3 is still checked by its own set");
 }
@@ -1119,24 +1119,24 @@ fn a_co_signed_vote_at_the_engines_height_verifies_after_two_decisions_between_t
 fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
     let (keys, c) = rotating_roster();
     let bytes = block(2, 3).zcash_serialize_to_vec().unwrap();
-    let proposer = c.proposer(3, 0);
+    let proposer = c.proposer(BftHeight64(3), 0);
     assert_ne!(proposer, 0, "a peer proposes");
-    let content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
+    let content = ProposalContent { height: BftHeight64(3), round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
     let bare = Header::try_sign(&c, &keys[proposer], content).unwrap();
     assert!(bare.cosig.is_none() && bare.verify(&c));
     let cosigned = Header::try_sign(&c, &newest_at(proposer as u8, 1), content).unwrap();
     let other = (1..4).find(|&i| i != proposer).unwrap();
-    let vote = Vote::try_sign(&c, &keys[other], VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(content.id), signer: other as u32 }).unwrap();
+    let vote = Vote::try_sign(&c, &keys[other], VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Prevote, id: Some(content.id), signer: other as u32 }).unwrap();
     // Whether a node at height 3 whose decided chain carries the proposer's key of `published`
     // installs `header`, received with `vote`.
     let installed = |published: Option<u64>, header: &Header| -> bool {
         let mine = rotating_roster().0.swap_remove(0);
         let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
         let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-        e.init(&c, 3, 0, &mut s).unwrap();
+        e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
         let watch = mine.watch();
         if let Some(version) = published {
-            watch.set_published_hot_keys(3, [(keys[proposer].identity(), version, keys[proposer].public_key(version).unwrap())]);
+            watch.set_published_hot_keys(BftHeight64(3), [(keys[proposer].identity(), version, keys[proposer].public_key(version).unwrap())]);
         }
         let header = header.with_verified_cosig(&c, watch);
         e.receive(ordinary(Some(&vote), Some(Proposal { header: &header, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
@@ -1159,9 +1159,9 @@ fn old_key_proposal_is_taken_only_with_the_newest_keys_co_signature() {
 fn a_refused_proposal_is_not_installed_and_the_node_prevotes_nil_at_the_deadline() {
     let (keys, c) = rotating_roster();
     let bytes = block(2, 3).zcash_serialize_to_vec().unwrap();
-    let proposer = c.proposer(3, 0);
+    let proposer = c.proposer(BftHeight64(3), 0);
     assert_ne!(proposer, 0, "a peer proposes");
-    let content = ProposalContent { height: 3, round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
+    let content = ProposalContent { height: BftHeight64(3), round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 };
     let bare = Header::try_sign(&c, &keys[proposer], content).unwrap();
     let cosigned = Header::try_sign(&c, &newest_at(proposer as u8, 1), content).unwrap();
     let propose = c.timeouts().propose;
@@ -1170,9 +1170,9 @@ fn a_refused_proposal_is_not_installed_and_the_node_prevotes_nil_at_the_deadline
         let mine = rotating_roster().0.swap_remove(0);
         let mut e = Engine::boot(MemoryStore::default(), &mine, c.clone()).unwrap();
         let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-        e.init(&c, 3, 0, &mut s).unwrap();
+        e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
         let watch = mine.watch();
-        watch.set_published_hot_keys(3, [(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
+        watch.set_published_hot_keys(BftHeight64(3), [(keys[proposer].identity(), 1, keys[proposer].public_key(1).unwrap())]);
         let header = header.with_verified_cosig(&c, watch);
         e.receive(ordinary(None, Some(Proposal { header: &header, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
         assert_eq!(e.view().unwrap().slot.is_none(), refused, "installed exactly when not refused (refused: {refused})");
@@ -1196,18 +1196,18 @@ fn certificate_assembled_from_co_signed_votes_reaches_quorum() {
     let (keys, c) = rotating_roster();
     let mut e = Engine::boot(MemoryStore::default(), &keys[0], c.clone()).unwrap();
     let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-    e.init(&c, 7, 0, &mut s).unwrap();
-    keys[0].watch().set_published_hot_keys(7, (1..4).map(|i| (keys[i].identity(), 1, keys[i].public_key(1).unwrap())));
+    e.init(&c, BftHeight64(7), 0, &mut s).unwrap();
+    keys[0].watch().set_published_hot_keys(BftHeight64(7), (1..4).map(|i| (keys[i].identity(), 1, keys[i].public_key(1).unwrap())));
     let rotated: Vec<_> = (0..4).map(|i| newest_at(i, 1)).collect();
     let bytes = block(2, 7).zcash_serialize_to_vec().unwrap();
-    let proposer = c.proposer(7, 0);
+    let proposer = c.proposer(BftHeight64(7), 0);
     assert_ne!(proposer, 0, "a peer proposes");
-    let h = Header::try_sign(&c, &rotated[proposer], ProposalContent { height: 7, round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 }).unwrap();
+    let h = Header::try_sign(&c, &rotated[proposer], ProposalContent { height: BftHeight64(7), round: 0, valid_round: None, id: c.body_id(&bytes), signer: proposer as u32 }).unwrap();
     let h = h.with_verified_cosig(&c, keys[0].watch());
     e.receive(ordinary(None, Some(Proposal { header: &h, body: &bytes }), &[]), Some(Status::Valid), &mut s).unwrap();
     for kind in [VoteKind::Prevote, VoteKind::Precommit] {
         for i in 1..4 {
-            let v = Vote::try_sign(&c, &rotated[i], VoteContent { height: 7, round: 0, kind, id: Some(h.content.id), signer: i as u32 }).unwrap();
+            let v = Vote::try_sign(&c, &rotated[i], VoteContent { height: BftHeight64(7), round: 0, kind, id: Some(h.content.id), signer: i as u32 }).unwrap();
             let v = v.with_verified_cosig(&c, keys[0].watch());
             assert!(v.cosig.is_some(), "kept on arrival");
             e.receive(ordinary(Some(&v), None, &[]), None, &mut s).unwrap();
@@ -1227,13 +1227,13 @@ fn equivocation_makes_one_evidence_bundle_and_a_repeated_vote_none() {
     let (keys, c) = rotating_roster();
     let mut e = Engine::boot(MemoryStore::default(), &keys[0], c.clone()).unwrap();
     let mut s = Recorder { config: Some(c.clone()), ..Default::default() };
-    e.init(&c, 3, 0, &mut s).unwrap();
+    e.init(&c, BftHeight64(3), 0, &mut s).unwrap();
     let watch = keys[0].watch();
     // The log the host names; a file from an earlier run of this test is kept, never truncated.
     let log = std::env::temp_dir().join(format!("tenderlink-evidence-{}-{}.jsonl", std::process::id(), line!()));
     std::fs::write(&log, "earlier\n").unwrap();
     watch.log_evidence_to(Some(log.clone()));
-    let content = VoteContent { height: 3, round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"a")), signer: 1 };
+    let content = VoteContent { height: BftHeight64(3), round: 0, kind: VoteKind::Prevote, id: Some(c.body_id(b"a")), signer: 1 };
     let a = Vote::try_sign(&c, &keys[1], content).unwrap();
     let b = Vote::try_sign(&c, &keys[1], VoteContent { id: Some(c.body_id(b"b")), ..content }).unwrap();
     for v in [&a, &a] {
@@ -1246,7 +1246,7 @@ fn equivocation_makes_one_evidence_bundle_and_a_repeated_vote_none() {
     let bundles = watch.evidence();
     assert_eq!(bundles.len(), 1, "one pair, one bundle");
     let bundle = &bundles[0];
-    assert_eq!((bundle.identity, bundle.height, bundle.round, bundle.kind), (keys[1].identity(), 3, 0, VoteKind::Prevote));
+    assert_eq!((bundle.identity, bundle.height, bundle.round, bundle.kind), (keys[1].identity(), BftHeight64(3), 0, VoteKind::Prevote));
     assert_eq!((bundle.key_version, &bundle.hot_key), (0, &keys[1].public_key(0).unwrap()));
     assert_eq!([bundle.votes[0].vote.content.id, bundle.votes[1].vote.content.id], [a.content.id, b.content.id]);
     for signed in &bundle.votes {

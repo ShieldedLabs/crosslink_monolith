@@ -101,7 +101,7 @@ impl Sink for Outbox {
     fn send(&mut self, target: Target, frame: Frame<'_>) {
         self.packets.push(Packet::new(target, frame));
     }
-    fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>) {
+    fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, certificate: Group<'_>) {
         let groups = [certificate];
         let frame = Frame {
             message: Message::Dec,
@@ -110,7 +110,7 @@ impl Sink for Outbox {
             groups: &groups,
         };
         self.decisions
-            .push((height, Packet::new(Target::All, frame)));
+            .push((height.0, Packet::new(Target::All, frame)));
     }
 }
 
@@ -192,7 +192,7 @@ impl World<'_> {
             // The host may die after the engine decided and before it saved the
             // decision, which the engine then has to announce again.
             let unsaved = engine.view().is_some_and(|d| {
-                d.step == Step::Decided && d.height + 1 == node.chain.len() as u64
+                d.step == Step::Decided && d.height.0 + 1 == node.chain.len() as u64
             });
             if unsaved && !node.forgets && self.rng.random_bool(0.5) {
                 node.chain.pop();
@@ -213,7 +213,7 @@ impl World<'_> {
             if let Some(vote) = &packet.outer {
                 let v = vote.content;
                 if honest && v.signer as usize == i {
-                    let slot = (i, v.height, v.round, v.kind);
+                    let slot = (i, v.height.0, v.round, v.kind);
                     let first = *self.votes.entry(slot).or_insert(v.id);
                     if first != v.id {
                         return Err(format!(
@@ -224,11 +224,11 @@ impl World<'_> {
             }
             if let Some((header, _)) = &packet.proposal {
                 let p = header.content;
-                self.values.push((p.height, p.id));
+                self.values.push((p.height.0, p.id));
                 if honest && p.signer as usize == i {
                     let first = *self
                         .proposals
-                        .entry((i, p.height, p.round))
+                        .entry((i, p.height.0, p.round))
                         .or_insert(p);
                     if first != p {
                         return Err(format!(
@@ -312,7 +312,7 @@ impl World<'_> {
             let height = node.chain.len() as u64;
             Engine::boot(store, key, config.clone()).and_then(|mut engine| {
                 engine.set_emission(Emission::Guided);
-                engine.init(&config, height, tau, &mut node.outbox)?;
+                engine.init(&config, BftHeight64(height), tau, &mut node.outbox)?;
                 Ok(engine)
             })
         };
@@ -329,13 +329,13 @@ impl World<'_> {
             };
         };
         let d = engine.view().unwrap();
-        let (height, step) = (d.height, d.step);
+        let (height, step) = (d.height.0, d.step);
         self.seen.late_rounds += usize::from(d.round >= 3);
         let next = self.nodes[i].chain.len() as u64;
         if step == Step::Decided && next > height && self.rng.random_bool(0.2) {
             let config = self.config.clone();
             let tau = self.rng.random_range(0..10);
-            self.call(i, |e, out| e.init(&config, next, tau, out).map(|_| ()))?;
+            self.call(i, |e, out| e.init(&config, BftHeight64(next), tau, out).map(|_| ()))?;
         }
         // Each attempt offers a new body, as a host does whose chain has moved on.
         let mut body = vec![0u8; self.rng.random_range(1..=LIMITS.max_body)];
@@ -402,7 +402,7 @@ impl World<'_> {
         }
         match event {
             Event::Status(status) => {
-                let proof = self.nodes[to].chain.get(status.height as usize).cloned();
+                let proof = self.nodes[to].chain.get(status.height.0 as usize).cloned();
                 if let Some(proof) = proof {
                     if status.step != Step::Decided {
                         self.seen.archive_frames += 1;
@@ -469,7 +469,7 @@ impl World<'_> {
                     id: self.config.body_id(&body),
                     signer: i as u32,
                 };
-                self.values.push((height, content.id));
+                self.values.push((height.0, content.id));
                 let header = Header::sign(&self.config, &key, content);
                 let packet = Packet {
                     proposal: Some((header, body.to_vec())),
@@ -484,7 +484,7 @@ impl World<'_> {
         let round = round + self.rng.random_range(0..2);
         let mut ids: Vec<Option<Id>> = vec![None];
         if kind != VoteKind::Enter {
-            let known = self.values.iter().rev().filter(|v| v.0 == height);
+            let known = self.values.iter().rev().filter(|v| v.0 == height.0);
             ids.extend(known.take(8).map(|v| Some(v.1)));
         }
         for to in others {

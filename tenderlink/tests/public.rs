@@ -29,7 +29,7 @@ fn vote(c: &Config, i: usize, k: u8, h: u64, r: u64, kind: VoteKind, id: Option<
         c,
         &key(k),
         VoteContent {
-            height: h,
+            height: BftHeight64(h),
             round: r,
             kind,
             id,
@@ -42,11 +42,11 @@ fn header(c: &Config, k: u8, h: u64, r: u64, vr: Option<u64>, body: &[u8]) -> He
         c,
         &key(k),
         ProposalContent {
-            height: h,
+            height: BftHeight64(h),
             round: r,
             valid_round: vr,
             id: body_id(body),
-            signer: c.proposer(h, r) as u32,
+            signer: c.proposer(BftHeight64(h), r) as u32,
         },
     )
 }
@@ -102,7 +102,7 @@ impl Sink for Recorder {
                 .collect(),
         });
     }
-    fn decided(&mut self, h: u64, p: Proposal<'_>, g: Group<'_>) {
+    fn decided(&mut self, h: BftHeight64, p: Proposal<'_>, g: Group<'_>) {
         assert_eq!(
             g.kind,
             CertKind::Decision {
@@ -110,13 +110,13 @@ impl Sink for Recorder {
                 id: p.header.content.id
             }
         );
-        self.decisions.push((h, p.header.content.id));
+        self.decisions.push((h.0, p.header.content.id));
     }
 }
 fn engine(c: &Config, k: u8, tau: u64) -> (Engine<MemoryStore>, Recorder) {
     let mut e = Engine::boot(MemoryStore::default(), key(k), c.clone()).unwrap();
     let mut s = Recorder::default();
-    assert!(e.init(c, 0, tau, &mut s).unwrap());
+    assert!(e.init(c, BftHeight64(0), tau, &mut s).unwrap());
     (e, s)
 }
 fn ordinary<'a>(
@@ -145,7 +145,7 @@ fn strict_thresholds_and_configuration_bound_signatures() {
     changed.content.id = Some([0; 32]);
     assert!(!changed.verify(&a));
     changed = v;
-    changed.content.height += 1;
+    changed.content.height.0 += 1;
     assert!(!changed.verify(&a));
 }
 #[test]
@@ -348,7 +348,7 @@ fn roster_removal_disables_signing_but_preserves_decision_adoption() {
     let new = config(&[1, 2, 3], &[3, 2, 1]);
     let (mut e, mut s) = engine(&old, 0, 0);
     s.packets.clear();
-    assert!(e.init(&new, 1, 0, &mut s).unwrap());
+    assert!(e.init(&new, BftHeight64(1), 0, &mut s).unwrap());
     assert_eq!(e.local_index(), None);
     let body = b"new committee";
     let h = header(&new, 2, 1, 0, None, body);
@@ -386,8 +386,8 @@ fn roster_removal_disables_signing_but_preserves_decision_adoption() {
     assert_eq!(s.decisions, [(1, h.content.id)]);
     assert!(s.packets.iter().all(|p| p.outer.is_none()));
     let before = e.storage().writes;
-    assert!(!e.init(&old, 0, 0, &mut s).unwrap());
-    assert!(!e.init(&old, 1, 0, &mut s).unwrap());
+    assert!(!e.init(&old, BftHeight64(0), 0, &mut s).unwrap());
+    assert!(!e.init(&old, BftHeight64(1), 0, &mut s).unwrap());
     assert_eq!(e.storage().writes, before);
 }
 #[test]
@@ -398,7 +398,7 @@ fn roster_publication_crash_prefixes_recover_old_or_new_configuration() {
     let original = e.into_storage();
     let mut sink = Recorder::default();
     let mut successful = Engine::recover(original.clone(), key(3), &mut sink).unwrap();
-    successful.init(&new, 1, 1000, &mut sink).unwrap();
+    successful.init(&new, BftHeight64(1), 1000, &mut sink).unwrap();
     let count = successful.storage().writes - original.writes;
     assert!(count >= 5);
     for cut in 0..=count {
@@ -406,16 +406,16 @@ fn roster_publication_crash_prefixes_recover_old_or_new_configuration() {
         store.fail_at = Some(store.writes + cut);
         let mut sink = Recorder::default();
         let mut interrupted = Engine::recover(store, key(3), &mut sink).unwrap();
-        let result = interrupted.init(&new, 1, 1000, &mut sink);
+        let result = interrupted.init(&new, BftHeight64(1), 1000, &mut sink);
         assert!(result.is_ok() || result == Err(Error::Storage));
         let mut store = interrupted.into_storage();
         store.clear_fault();
         let recovered = Engine::recover(store, key(3), &mut sink).unwrap();
         let d = recovered.view().unwrap();
-        assert!(d.height <= 1);
+        assert!(d.height.0 <= 1);
         assert_eq!(
             d.config,
-            if d.height == 0 {
+            if d.height.0 == 0 {
                 old.hash()
             } else {
                 new.hash()
@@ -562,7 +562,7 @@ impl Sink for Voter {
     fn send(&mut self, target: Target, f: Frame<'_>) {
         self.recorder.send(target, f);
     }
-    fn decided(&mut self, h: u64, p: Proposal<'_>, g: Group<'_>) {
+    fn decided(&mut self, h: BftHeight64, p: Proposal<'_>, g: Group<'_>) {
         self.recorder.decided(h, p, g);
     }
     fn votes_for(&mut self, p: Proposal<'_>) -> bool {
@@ -675,7 +675,7 @@ fn votes_for_a_value_only_on_a_yes() {
                     no_step: None,
                     step: Step::PreRound,
                 };
-                assert!(e.init(&c, 0, 0, &mut s).unwrap());
+                assert!(e.init(&c, BftHeight64(0), 0, &mut s).unwrap());
                 (e, s)
             })
             .collect();
@@ -878,7 +878,7 @@ fn review_regression_new_height_honors_smaller_retransmission_period() {
     .unwrap();
     let (mut e, mut s) = engine(&old, 99, 1000);
     e.elapse(1, &mut s).unwrap();
-    assert!(e.init(&new, 1, 0, &mut s).unwrap());
+    assert!(e.init(&new, BftHeight64(1), 0, &mut s).unwrap());
     let body = b"new-height decision";
     let h = header(&new, 1, 1, 0, None, body);
     let pcs: Vec<_> = (0..3)
@@ -989,7 +989,7 @@ fn deterministic_mixed_evidence_trace() {
                 64 => config(&[0, 1, 2, 3, 4], &[4, 3, 2, 1, 1]),
                 _ => config(&[0, 1, 2, 3], &[4, 3, 2, 1]),
             };
-            e.init(&c, (step / 32) as u64, 0, &mut s).unwrap();
+            e.init(&c, BftHeight64((step / 32) as u64), 0, &mut s).unwrap();
         }
         if step % 17 == 0 {
             e = Engine::recover(e.into_storage(), key(3), &mut s).unwrap();
@@ -998,7 +998,7 @@ fn deterministic_mixed_evidence_trace() {
             e.supply_proposal(tag, body, Status::Valid, &mut s).unwrap();
         }
         let n = c.members().len();
-        let height = e.view().unwrap().height;
+        let height = e.view().unwrap().height.0;
         let current = e.view().unwrap().round;
         let r = current + next(&mut seed) % 4;
         let kind = if next(&mut seed) & 1 == 0 {
@@ -1059,7 +1059,7 @@ fn deterministic_mixed_evidence_trace() {
             VoteKind::Enter,
             None,
         );
-        let proposer = c.proposer(height, current);
+        let proposer = c.proposer(BftHeight64(height), current);
         let h = header(&c, proposer as u8, height, current, None, body);
         let status = if step % 3 == 0 {
             None

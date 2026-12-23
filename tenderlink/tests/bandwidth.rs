@@ -114,8 +114,8 @@ impl Sink for Rec {
             periodic: self.periodic,
         });
     }
-    fn decided(&mut self, h: u64, p: Proposal<'_>, _g: Group<'_>) {
-        self.decisions.push((h, p.header.content.id));
+    fn decided(&mut self, h: BftHeight64, p: Proposal<'_>, _g: Group<'_>) {
+        self.decisions.push((h.0, p.header.content.id));
     }
     fn acquire(&mut self, tag: ProposalTag) {
         self.acquire = Some(tag);
@@ -180,7 +180,7 @@ impl Net {
                 from: i,
                 ..Rec::default()
             };
-            assert!(e.init(c, 0, 0, &mut r).unwrap());
+            assert!(e.init(c, BftHeight64(0), 0, &mut r).unwrap());
             nodes[i] = Some((e, r));
         }
         Net {
@@ -467,7 +467,7 @@ fn compact_live_initial_votes_are_bare_and_replay_is_complete() {
     net.loss = Loss::AllLive;
     net.tick_all(1);
     net.settle();
-    let proposer = c.proposer(0, 0);
+    let proposer = c.proposer(BftHeight64(0), 0);
     // Live: proposer emitted a proposal, no bare vote carries a body.
     net.tick_all(RHO - 1);
     let kind = |p: &Packet| p.outer.as_ref().map(|v| v.content.kind);
@@ -660,7 +660,7 @@ fn roster_rotation_recovers_under_compact_live_and_total_live_loss() {
     for i in 0..top {
         let (e, r) = net.nodes[i].as_mut().unwrap();
         let first = i == 4;
-        assert!(e.init(&b, 1, 0, r).unwrap(), "node {i} first={first}");
+        assert!(e.init(&b, BftHeight64(1), 0, r).unwrap(), "node {i} first={first}");
     }
     net.tick_all(1);
     net.settle();

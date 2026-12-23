@@ -17,7 +17,7 @@
 
 use super::gossip::StatusSnapshot;
 use super::{
-    CertKind, CoSig, Config, Error, Frame, Header, Id, Message, Proposal, ProposalContent, Result,
+    BftHeight64, CertKind, CoSig, Config, Error, Frame, Header, Id, Message, Proposal, ProposalContent, Result,
     KeyWatch, Sig, Step, Vote, VoteContent, VoteKind, Votes,
 };
 use zcash_primitives::bft::scheme::{MAX_TAGGED_SIGNATURE_BYTES, Scheme};
@@ -110,7 +110,7 @@ pub fn encode_status(status: WireStatus) -> Result<Vec<u8>> {
     put_option_u64(&mut out, status.request);
     let s = status.snapshot;
     out.extend_from_slice(&s.config);
-    put_u64(&mut out, s.height);
+    put_u64(&mut out, s.height.0);
     put_u64(&mut out, s.round);
     out.push(match s.step {
         Step::PreRound => 0,
@@ -138,7 +138,7 @@ pub fn decode_status(bytes: &[u8]) -> Result<WireStatus> {
     let sequence = r.u64()?;
     let request = r.option_u64()?;
     let config = r.array()?;
-    let height = r.u64()?;
+    let height = BftHeight64(r.u64()?);
     let round = r.u64()?;
     let step = match r.byte()? {
         0 => Step::PreRound,
@@ -213,7 +213,7 @@ impl DecodedOutlined {
         )
     }
     /// As [`DecodedFrame::keep_verified_cosigs`].
-    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<u64>) {
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<BftHeight64>) {
         self.metadata.keep_verified_cosigs(c, watch, height);
     }
     pub fn with_body<R>(&self, body: &[u8], f: impl FnOnce(Frame<'_>) -> R) -> R {
@@ -253,7 +253,7 @@ pub fn decode_outlined(bytes: &[u8], limits: Limits) -> Result<DecodedOutlined> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyKey {
     pub config: Id,
-    pub height: u64,
+    pub height: BftHeight64,
     pub id: Id,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +270,7 @@ fn put_body_control(out: &mut Vec<u8>, tag: u8, request: BodyRequest) -> Result<
     put_u64(out, request.token);
     put_u64(out, request.generation);
     out.extend_from_slice(&request.key.config);
-    put_u64(out, request.key.height);
+    put_u64(out, request.key.height.0);
     out.extend_from_slice(&request.key.id);
     Ok(())
 }
@@ -281,7 +281,7 @@ fn read_body_control(r: &mut Reader<'_>, tag: u8) -> Result<BodyRequest> {
         generation: r.u64()?,
         key: BodyKey {
             config: r.array()?,
-            height: r.u64()?,
+            height: BftHeight64(r.u64()?),
             id: r.array()?,
         },
     };
@@ -354,7 +354,7 @@ impl DecodedFrame<'_> {
     /// and `c` is not its configuration (an Enter vote or a header signs `c`'s hash), so its
     /// co-signature is dropped unchecked and uncounted rather than counted as a failed one, as a
     /// previous height's replays arriving after a decision were.
-    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<u64>) {
+    pub fn keep_verified_cosigs(&mut self, c: &Config, watch: &KeyWatch, height: Option<BftHeight64>) {
         let checked = |vote: &Vote| {
             if Some(vote.content.height) == height { vote.with_verified_cosig(c, watch) } else { vote.without_cosig() }
         };
@@ -654,7 +654,7 @@ fn put_signatures(out: &mut Vec<u8>, signature: &Sig, cosig: &Option<CoSig>) {
 }
 fn put_vote(out: &mut Vec<u8>, vote: &Vote) {
     let v = vote.content;
-    put_u64(out, v.height);
+    put_u64(out, v.height.0);
     put_u64(out, v.round);
     out.push(vote_kind(v.kind));
     put_option_id(out, v.id);
@@ -663,7 +663,7 @@ fn put_vote(out: &mut Vec<u8>, vote: &Vote) {
 }
 pub(crate) fn put_header(out: &mut Vec<u8>, header: &Header) {
     let p = header.content;
-    put_u64(out, p.height);
+    put_u64(out, p.height.0);
     put_u64(out, p.round);
     put_option_u64(out, p.valid_round);
     out.extend_from_slice(&p.id);
@@ -784,7 +784,7 @@ impl<'a> Reader<'a> {
     }
     fn vote(&mut self) -> Result<Vote> {
         let content = VoteContent {
-            height: self.u64()?,
+            height: BftHeight64(self.u64()?),
             round: self.u64()?,
             kind: self.vote_kind()?,
             id: self.option_id()?,
@@ -799,7 +799,7 @@ impl<'a> Reader<'a> {
     }
     fn header(&mut self) -> Result<Header> {
         let content = ProposalContent {
-            height: self.u64()?,
+            height: BftHeight64(self.u64()?),
             round: self.u64()?,
             valid_round: self.option_u64()?,
             id: self.array()?,
@@ -855,7 +855,7 @@ mod payload_tests {
             generation: 9,
             key: BodyKey {
                 config: [1; 32],
-                height: 3,
+                height: BftHeight64(3),
                 id: [2; 32],
             },
         }
@@ -865,7 +865,7 @@ mod payload_tests {
         let body = vec![77; 4096];
         let header = Header {
             content: ProposalContent {
-                height: 3,
+                height: BftHeight64(3),
                 round: 5,
                 valid_round: Some(2),
                 id: [3; 32],

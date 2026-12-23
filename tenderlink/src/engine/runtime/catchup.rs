@@ -60,7 +60,7 @@ impl Endpoint {
         let mut engine = Engine::boot(MemoryStore::default(), key.clone(), c.clone()).unwrap();
         let mut events = Events::default();
         engine.set_emission(Emission::Guided);
-        engine.init(&c, 1, 0, &mut events).unwrap();
+        engine.init(&c, BftHeight64(1), 0, &mut events).unwrap();
         let mut network = Network::new(&config).unwrap();
         let (outbound, sent) = mpsc::channel();
         let address = tests::address(41000 + u16::from(index));
@@ -124,7 +124,7 @@ impl Endpoint {
                 self.engine.c(),
                 &signer(i),
                 VoteContent {
-                    height: 1,
+                    height: BftHeight64(1),
                     round,
                     kind,
                     signer: u32::from(i),

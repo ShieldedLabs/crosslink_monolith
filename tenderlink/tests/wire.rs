@@ -65,7 +65,7 @@ const LIMITS: Limits = Limits {
 fn vote(kind: VoteKind, id: Option<Id>) -> Vote {
     Vote {
         content: VoteContent {
-            height: u64::MAX - 1,
+            height: BftHeight64(u64::MAX - 1),
             round: u64::MAX,
             kind,
             id,
@@ -78,7 +78,7 @@ fn vote(kind: VoteKind, id: Option<Id>) -> Vote {
 fn header(valid_round: Option<u64>) -> Header {
     Header {
         content: ProposalContent {
-            height: u64::MAX,
+            height: BftHeight64(u64::MAX),
             round: 1 << 31,
             valid_round,
             id: std::array::from_fn(|i| 255 - i as u8),
@@ -102,7 +102,7 @@ fn status() -> WireStatus {
         request: None,
         snapshot: StatusSnapshot {
             config: std::array::from_fn(|i| (i * 7) as u8),
-            height: u64::MAX - 1,
+            height: BftHeight64(u64::MAX - 1),
             round: 1 << 31,
             step: Step::PreRound,
             proposal: None,
@@ -874,7 +874,7 @@ struct SinkCount {
 }
 impl Sink for SinkCount {
     fn send(&mut self, _target: Target, _frame: Frame<'_>) {}
-    fn decided(&mut self, _height: u64, _proposal: Proposal<'_>, _certificate: Group<'_>) {
+    fn decided(&mut self, _height: BftHeight64, _proposal: Proposal<'_>, _certificate: Group<'_>) {
         self.decisions += 1;
     }
 }
@@ -884,12 +884,12 @@ fn signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_check
     let c = config();
     let body = b"exact signed proposal";
     let round = 2;
-    let signer = c.proposer(0, round) as u32;
+    let signer = c.proposer(BftHeight64(0), round) as u32;
     let h = Header::sign(
         &c,
         &SigningKey::from([signer as u8 + 1; 32]),
         ProposalContent {
-            height: 0,
+            height: BftHeight64(0),
             round,
             valid_round: None,
             id: body_id(body),
@@ -902,7 +902,7 @@ fn signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_check
                 &c,
                 &SigningKey::from([signer as u8 + 1; 32]),
                 VoteContent {
-                    height: 0,
+                    height: BftHeight64(0),
                     round,
                     kind: VoteKind::Precommit,
                     id: Some(h.content.id),
@@ -940,7 +940,7 @@ fn signatures_survive_but_duplicate_signers_and_bad_signatures_remain_core_check
         let mut sink = SinkCount::default();
         let mut engine =
             Engine::boot(MemoryStore::default(), SigningKey::from([1; 32]), c.clone()).unwrap();
-        engine.init(&c, 0, 0, &mut sink).unwrap();
+        engine.init(&c, BftHeight64(0), 0, &mut sink).unwrap();
         let result = decoded.with_frame(|frame| {
             assert!(frame.proposal.unwrap().header.verify(&c));
             if valid {

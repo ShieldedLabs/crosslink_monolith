@@ -41,6 +41,8 @@
 pub use keys::{CoSig, HotKeys, KeyWatch, Sig, context, single_key_identity};
 pub use zcash_primitives::bft::scheme::PublicKey;
 
+pub use zcash_primitives::bft::BftHeight64;
+
 pub type Id = [u8; 32];
 pub type Round = u64;
 /// A roster entry: who the finalizer is, and the hot key, of the version stated, that it signs
@@ -239,8 +241,8 @@ impl Config {
     pub fn witness(&self, w: u64) -> bool {
         w <= self.total && 3 * w > self.total
     }
-    pub fn proposer(&self, h: u64, r: u64) -> usize {
-        ((h % self.members.len() as u64 + r % self.members.len() as u64)
+    pub fn proposer(&self, h: BftHeight64, r: u64) -> usize {
+        ((h.0 % self.members.len() as u64 + r % self.members.len() as u64)
             % self.members.len() as u64) as usize
     }
 }
@@ -257,7 +259,7 @@ impl VoteKind {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoteContent {
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: Round,
     pub kind: VoteKind,
     pub id: Option<Id>,
@@ -282,7 +284,7 @@ fn vote_bytes(c: &Config, v: VoteContent) -> [u8; 133] {
     b[..16].copy_from_slice(b"BFT/vote/v1\0\0\0\0\0");
     b[16..48].copy_from_slice(&c.hash);
     b[48..80].copy_from_slice(&c.domain);
-    b[80..88].copy_from_slice(&v.height.to_le_bytes());
+    b[80..88].copy_from_slice(&v.height.0.to_le_bytes());
     b[88..96].copy_from_slice(&v.round.to_le_bytes());
     b[96] = v.kind as u8;
     b[97..101].copy_from_slice(&v.signer.to_le_bytes());
@@ -418,7 +420,7 @@ impl Vote {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProposalContent {
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: Round,
     pub valid_round: Option<Round>,
     pub id: Id,
@@ -443,7 +445,7 @@ fn header_bytes(c: &Config, p: ProposalContent) -> [u8; 133] {
     b[..16].copy_from_slice(b"BFT/prop/v1\0\0\0\0\0");
     b[16..48].copy_from_slice(&c.hash);
     b[48..80].copy_from_slice(&c.domain);
-    b[80..88].copy_from_slice(&p.height.to_le_bytes());
+    b[80..88].copy_from_slice(&p.height.0.to_le_bytes());
     b[88..96].copy_from_slice(&p.round.to_le_bytes());
     b[96] = p.valid_round.is_some() as u8;
     b[97..105].copy_from_slice(&p.valid_round.unwrap_or(0).to_le_bytes());
@@ -603,13 +605,13 @@ pub enum Target {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyTag {
-    pub height: u64,
+    pub height: BftHeight64,
     pub header: Id,
     pub generation: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProposalTag {
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: Round,
 }
 /// Calls are synchronous and nonblocking. Borrowed data must not be retained.
@@ -627,7 +629,7 @@ pub trait Sink {
     }
 
     fn send(&mut self, target: Target, frame: Frame<'_>);
-    fn decided(&mut self, height: u64, proposal: Proposal<'_>, certificate: Group<'_>);
+    fn decided(&mut self, height: BftHeight64, proposal: Proposal<'_>, certificate: Group<'_>);
     fn acquire(&mut self, _tag: ProposalTag) {}
     fn retry(&mut self, _tag: BodyTag, _proposal: Proposal<'_>) {}
     /// Whether this node votes for the valid `proposal` now: the voting rule of
@@ -658,11 +660,11 @@ pub enum Step {
 pub struct Timer {
     pub active: bool,
     pub remaining: u64,
-    pub height: u64,
+    pub height: BftHeight64,
     pub round: Round,
 }
 impl Timer {
-    fn off(h: u64, r: Round) -> Self {
+    fn off(h: BftHeight64, r: Round) -> Self {
         Self {
             active: false,
             remaining: 0,
@@ -688,7 +690,7 @@ pub struct Certified {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
-    pub height: u64,
+    pub height: BftHeight64,
     pub config: Id,
     pub round: Round,
     pub step: Step,
@@ -1278,7 +1280,7 @@ impl<S: Storage> Engine<S> {
     pub fn init(
         &mut self,
         config: &Config,
-        height: u64,
+        height: BftHeight64,
         tau: u64,
         sink: &mut impl Sink,
     ) -> Result<bool> {
@@ -1288,7 +1290,7 @@ impl<S: Storage> Engine<S> {
     fn init_inner(
         &mut self,
         config: &Config,
-        height: u64,
+        height: BftHeight64,
         tau: u64,
         sink: &mut impl Sink,
     ) -> Result<bool> {
@@ -1924,7 +1926,7 @@ fn region_hasher(kind: CertKind) -> blake3::Hasher {
     h
 }
 fn hash_vote(h: &mut blake3::Hasher, v: &Vote) {
-    h.update(&v.content.height.to_le_bytes());
+    h.update(&v.content.height.0.to_le_bytes());
     h.update(&v.content.round.to_le_bytes());
     h.update(&[v.content.kind as u8, v.content.id.is_some() as u8]);
     h.update(&v.content.signer.to_le_bytes());

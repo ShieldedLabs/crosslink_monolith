@@ -5,11 +5,13 @@
 
 type Id = u8;
 type Round = u64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BftHeight64(pub u64);
 type Result<T> = std::result::Result<T, ()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum VoteKind { Enter, Prevote, Precommit }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VoteContent { height: u64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
+struct VoteContent { height: BftHeight64, round: Round, kind: VoteKind, id: Option<Id>, signer: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Vote { content: VoteContent, authenticated: bool }
 impl Vote {
@@ -53,7 +55,7 @@ struct SlotRef { index: usize }
 struct Certified { proposal: SlotRef, certificate: CertKind }
 #[derive(Clone)]
 struct Descriptor {
-    height: u64, round: Round, step: Step, slot: Option<SlotRef>,
+    height: BftHeight64, round: Round, step: Step, slot: Option<SlotRef>,
     statuses: [Status; 1], justified: bool, locked_round: Option<Round>,
     locked_id: Option<Id>, valid_round: Option<Round>, vc: Option<Certified>,
     intents: [Option<VoteContent>; 3],
@@ -123,7 +125,7 @@ fn header_round_valid(p: ProposalContent) -> bool { @HEADER_ROUND@ }
 fn engine(weights: &[u64], me: usize, round: Round) -> Engine {
     Engine {
         config: Config { total: weights.iter().sum(), members: weights.iter().map(|w| Member { weight: *w }).collect() },
-        descriptor: Descriptor { height: 7, round, step: Step::Propose, slot: Some(SlotRef { index: 0 }),
+        descriptor: Descriptor { height: BftHeight64(7), round, step: Step::Propose, slot: Some(SlotRef { index: 0 }),
             statuses: [Status::Valid], justified: false, locked_round: None, locked_id: None,
             valid_round: None, vc: None, intents: [None; 3] },
         header: Header { content: ProposalContent { round, valid_round: None, id: 1 } },
@@ -133,7 +135,7 @@ fn engine(weights: &[u64], me: usize, round: Round) -> Engine {
     }
 }
 fn vote(signer: usize, round: Round, kind: VoteKind, id: Option<Id>) -> Vote {
-    Vote { content: VoteContent { height: 7, round, kind, id, signer: signer as u32 }, authenticated: true }
+    Vote { content: VoteContent { height: BftHeight64(7), round, kind, id, signer: signer as u32 }, authenticated: true }
 }
 fn all_weights(code: usize) -> [u64; 4] {
     let mut x = code;
@@ -256,7 +258,7 @@ fn expected_group(e: &Engine, kind: CertKind, vs: &[Vote]) -> bool {
     let mut weight = 0u128;
     for v in vs {
         let c = v.content;
-        if !v.verify(e.c()) || c.height != 7 || seen[c.signer as usize] { return false; }
+        if !v.verify(e.c()) || c.height != BftHeight64(7) || seen[c.signer as usize] { return false; }
         seen[c.signer as usize] = true;
         let shape = match kind {
             CertKind::Polka { round, id } => (c.round, c.kind, c.id) == (round, VoteKind::Prevote, Some(id)),
@@ -287,7 +289,7 @@ fn check_groups() -> usize {
                 let mut vs = base.clone();
                 if !vs.is_empty() { match mutation {
                     1 => vs[0].authenticated = false,
-                    2 => vs[0].content.height = 8,
+                    2 => vs[0].content.height = BftHeight64(8),
                     3 => vs.push(vs[0]),
                     4 => vs[0].content.signer = 9,
                     _ => {},

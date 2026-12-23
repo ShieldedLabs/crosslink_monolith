@@ -10,7 +10,7 @@ use super::{
     Peer, Pending, RuntimeConfig, Storage, VerifiedBody, complete_verified, core_error, retained_body,
 };
 use crate::engine::{
-    Frame, Header, Message, Proposal,
+    BftHeight64, Frame, Header, Message, Proposal,
     merkle::{Bitmap, HolderContext, PartialTree, ProposerAttestation, Tree, verify_leaf},
 };
 use crate::stp::ConnectionKey;
@@ -134,7 +134,7 @@ impl Admission {
 fn error(error: crate::engine::merkle::Error) -> io::Error {
     io::Error::other(error)
 }
-fn context<S: Storage>(engine: &Engine<S>, height: u64) -> HolderContext {
+fn context<S: Storage>(engine: &Engine<S>, height: BftHeight64) -> HolderContext {
     HolderContext {
         domain: engine.c().domain(),
         config: engine.c().hash(),

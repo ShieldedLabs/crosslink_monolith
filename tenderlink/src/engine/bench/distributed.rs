@@ -829,7 +829,7 @@ pub async fn run(config: DistributedConfig) -> io::Result<DistributedReport> {
         sampler.observers.push(ProtocolObserver::new(transport.attach(Consumer::Base), origin, deadline, 1));
         sampler.stores.push(counts.clone());
         sampler.metrics.push(metrics.clone());
-        let mut rt = RuntimeConfig::new(1, roster(config.nodes), config.namespace(), config.nodes, transport,
+        let mut rt = RuntimeConfig::new(zcash_primitives::bft::BftHeight64(1), roster(config.nodes), config.namespace(), config.nodes, transport,
             addresses.into_iter().enumerate().filter_map(|(i, a)| (i != config.node).then_some(a)).collect());
         rt.max_body = config.max_body;
         rt.payload_mode = runtime_payload_mode(&config.payload_mode, config.payload_leaf_bytes)?;

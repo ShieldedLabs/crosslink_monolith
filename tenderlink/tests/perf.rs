@@ -46,7 +46,7 @@ fn vote(c: &Config, i: usize, r: u64, id: Option<Id>) -> Vote {
         c,
         &key(i),
         VoteContent {
-            height: 0,
+            height: BftHeight64(0),
             round: r,
             kind: VoteKind::Prevote,
             id,
@@ -63,7 +63,7 @@ impl Sink for Counter {
     fn send(&mut self, _: Target, _: Frame<'_>) {
         self.sent += 1;
     }
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
         self.decided += 1;
     }
 }
@@ -71,7 +71,7 @@ type Eng = (Engine<MemoryStore>, Counter);
 fn engine(c: &Config, n: usize) -> Eng {
     let mut e = Engine::boot(MemoryStore::default(), key(n - 1), c.clone()).unwrap();
     let mut s = Counter::default();
-    assert!(e.init(c, 0, 0, &mut s).unwrap());
+    assert!(e.init(c, BftHeight64(0), 0, &mut s).unwrap());
     assert_eq!(e.local_index(), Some(n - 1));
     (e, s)
 }

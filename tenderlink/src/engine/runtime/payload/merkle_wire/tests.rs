@@ -8,7 +8,7 @@ fn fixture() -> (Vec<u8>, Tree, Authentication) {
     let tree = Tree::new(&body, 32768, body.len()).unwrap();
     let reference = Reference {
         config: [1; 32],
-        height: 7,
+        height: BftHeight64(7),
         manifest: tree.manifest([2; 32], [3; 32]),
     };
     let proposer = ProposerAttestation::sign(
@@ -26,7 +26,7 @@ fn fixture() -> (Vec<u8>, Tree, Authentication) {
     // Codec fixtures are synthetic, not runtime authentication fixtures.
     let header = Header {
         content: ProposalContent {
-            height: 7,
+            height: BftHeight64(7),
             round: 2,
             valid_round: Some(1),
             id: [2; 32],

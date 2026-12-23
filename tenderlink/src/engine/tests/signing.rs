@@ -48,7 +48,7 @@ impl AtomicBlockStore for Disk {
             let fail = match at {
                 FailAt::Intent(kind) => d.intents[kind.index()].is_some(),
                 FailAt::Signed(kind) => image.own(kind).is_some(),
-                FailAt::Position(h, r) => (d.height, d.round) == (h, r),
+                FailAt::Position(h, r) => (d.height.0, d.round) == (h, r),
             };
             if fail {
                 // Only the backend knows whether the replacement landed.
@@ -124,7 +124,7 @@ impl Sink for Interrupt {
             }
         }
     }
-    fn decided(&mut self, _: u64, _: Proposal<'_>, _: Group<'_>) {
+    fn decided(&mut self, _: BftHeight64, _: Proposal<'_>, _: Group<'_>) {
         panic!("unexpected decision")
     }
 }
@@ -164,7 +164,7 @@ fn run(phase: VoteKind, nil: bool, cut: Cut, mode: Emission, weights: [u64; 4]) 
         calls: Cell::new(0),
         sent: Vec::new(),
     };
-    engine.init(&c, 4, 0, &mut sink).unwrap();
+    engine.init(&c, BftHeight64(4), 0, &mut sink).unwrap();
     let peer_status = engine.status().unwrap();
     let mut result = if nil {
         engine.elapse(30, &mut sink)
@@ -337,7 +337,7 @@ fn deliver_prevotes(
             engine.c(),
             &keys()[signer],
             VoteContent {
-                height,
+                height: BftHeight64(height),
                 round,
                 kind: VoteKind::Prevote,
                 id: None,
@@ -375,7 +375,7 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
     let store = DurableStore::open_buffered(disk, LIMITS).unwrap();
     let mut engine = Engine::boot(store, keys()[0].clone(), c.clone()).unwrap();
     engine.set_emission(mode);
-    engine.init(&c, 4, 0, &mut sink).unwrap();
+    engine.init(&c, BftHeight64(4), 0, &mut sink).unwrap();
     jump(&mut engine, 1, &mut sink).unwrap();
     engine
         .elapse(c.timeouts.at(0, 1).unwrap(), &mut sink)
@@ -385,7 +385,7 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
         jump(&mut engine, round, &mut sink)
     } else {
         engine
-            .init(&c, height, 0, &mut sink)
+            .init(&c, BftHeight64(height), 0, &mut sink)
             .map(|started| assert!(started))
     };
     if outcome == Advance::Success {
@@ -410,10 +410,10 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
     } else {
         (height, round)
     };
-    assert_eq!((recovered.d().height, recovered.d().round), expected);
+    assert_eq!((recovered.d().height.0, recovered.d().round), expected);
     // Retry the old INIT and deliver the missing round 1 prevotes. Only a
     // retained checkpoint may complete the old nil quorum with a new signature.
-    assert!(!recovered.init(&c, 4, 0, &mut sink).unwrap());
+    assert!(!recovered.init(&c, BftHeight64(4), 0, &mut sink).unwrap());
     deliver_prevotes(4, 1, &mut recovered, &mut sink);
     if expected != (4, 1) {
         assert!(recovered.own_current(VoteKind::Precommit).is_none());
@@ -423,7 +423,7 @@ fn retirement(height: u64, round: u64, outcome: Advance, mode: Emission) {
         deliver_prevotes(height, round, &mut recovered, &mut sink);
     }
     let v = recovered.own_current(VoteKind::Precommit).unwrap();
-    assert_eq!((v.content.height, v.content.round), expected);
+    assert_eq!((v.content.height.0, v.content.round), expected);
     assert!(v.verify(&c));
     record(|| "End".into());
 }

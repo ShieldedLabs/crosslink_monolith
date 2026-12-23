@@ -668,7 +668,7 @@ fn read_timeouts(r: &mut Reader<'_>) -> Result<Timeouts> {
     })
 }
 fn write_vote_content(w: &mut Writer<'_>, v: &VoteContent) -> Result<()> {
-    w.u64(v.height)?;
+    w.u64(v.height.0)?;
     w.u64(v.round)?;
     w.byte(v.kind as u8)?;
     w.optional(&v.id, |w, id| w.put(id))?;
@@ -684,7 +684,7 @@ fn read_vote_kind(r: &mut Reader<'_>) -> Result<VoteKind> {
 }
 fn read_vote_content(r: &mut Reader<'_>) -> Result<VoteContent> {
     Ok(VoteContent {
-        height: r.u64()?,
+        height: BftHeight64(r.u64()?),
         round: r.u64()?,
         kind: read_vote_kind(r)?,
         id: r.optional(Reader::array)?,
@@ -745,7 +745,7 @@ fn read_vote(r: &mut Reader<'_>) -> Result<Vote> {
     })
 }
 fn write_content(w: &mut Writer<'_>, p: &ProposalContent) -> Result<()> {
-    w.u64(p.height)?;
+    w.u64(p.height.0)?;
     w.u64(p.round)?;
     w.optional(&p.valid_round, |w, v| w.u64(*v))?;
     w.put(&p.id)?;
@@ -753,7 +753,7 @@ fn write_content(w: &mut Writer<'_>, p: &ProposalContent) -> Result<()> {
 }
 fn read_content(r: &mut Reader<'_>) -> Result<ProposalContent> {
     Ok(ProposalContent {
-        height: r.u64()?,
+        height: BftHeight64(r.u64()?),
         round: r.u64()?,
         valid_round: r.optional(Reader::u64)?,
         id: r.array()?,
@@ -804,7 +804,7 @@ fn read_certified(r: &mut Reader<'_>) -> Result<Certified> {
     })
 }
 fn write_descriptor(w: &mut Writer<'_>, d: &Descriptor) -> Result<()> {
-    w.u64(d.height)?;
+    w.u64(d.height.0)?;
     w.put(&d.config)?;
     w.u64(d.round)?;
     w.byte(d.step as u8)?;
@@ -826,7 +826,7 @@ fn write_descriptor(w: &mut Writer<'_>, d: &Descriptor) -> Result<()> {
     for t in d.timers {
         w.flag(t.active)?;
         w.u64(t.remaining)?;
-        w.u64(t.height)?;
+        w.u64(t.height.0)?;
         w.u64(t.round)?;
     }
     w.u64(d.height_remaining)?;
@@ -854,7 +854,7 @@ fn status_from_code(code: u8) -> Result<Status> {
     }
 }
 fn read_descriptor(r: &mut Reader<'_>) -> Result<Descriptor> {
-    let height = r.u64()?;
+    let height = BftHeight64(r.u64()?);
     let config = r.array()?;
     let round = r.u64()?;
     let step = match r.byte()? {
@@ -882,12 +882,12 @@ fn read_descriptor(r: &mut Reader<'_>) -> Result<Descriptor> {
         *g = r.u64()?;
     }
     let next_generation = r.u64()?;
-    let mut timers = [Timer::off(0, 0); 4];
+    let mut timers = [Timer::off(BftHeight64(0), 0); 4];
     for t in &mut timers {
         *t = Timer {
             active: r.flag()?,
             remaining: r.u64()?,
-            height: r.u64()?,
+            height: BftHeight64(r.u64()?),
             round: r.u64()?,
         };
     }
@@ -1421,12 +1421,12 @@ mod tests {
     }
 
     fn signed_header(c: &Config, round: u64, body: &[u8]) -> Header {
-        let signer = c.proposer(9, round);
+        let signer = c.proposer(BftHeight64(9), round);
         Header::sign(
             c,
             &SigningKey::from([signer as u8 + 1; 32]),
             ProposalContent {
-                height: 9,
+                height: BftHeight64(9),
                 round,
                 valid_round: round.checked_sub(1),
                 id: c.body_id(body),
@@ -1454,7 +1454,7 @@ mod tests {
         *m.own = [VoteKind::Enter, VoteKind::Prevote, VoteKind::Precommit].map(|kind| {
             Some(Vote {
                 content: VoteContent {
-                    height: 9,
+                    height: BftHeight64(9),
                     round: 7,
                     kind,
                     id: (kind != VoteKind::Enter).then_some([11; 32]),
@@ -1498,7 +1498,7 @@ mod tests {
             certificate: region,
         };
         m.descriptor = Some(Descriptor {
-            height: 9,
+            height: BftHeight64(9),
             config: c.hash,
             round: 7,
             step: Step::Precommit,
@@ -1516,7 +1516,7 @@ mod tests {
             timers: std::array::from_fn(|i| Timer {
                 active: i % 2 == 0,
                 remaining: 100 + i as u64,
-                height: 9,
+                height: BftHeight64(9),
                 round: 7,
             }),
             height_remaining: 101,
@@ -1554,7 +1554,7 @@ mod tests {
         m.descriptor.as_mut().unwrap().config = m.configs[0].as_ref().unwrap().hash;
         let vote = |kind| {
             Some(Vote {
-                content: VoteContent { height: u64::MAX, round: u64::MAX, kind, id: Some([11; 32]), signer: u32::MAX },
+                content: VoteContent { height: BftHeight64(u64::MAX), round: u64::MAX, kind, id: Some([11; 32]), signer: u32::MAX },
                 signature: longest(),
                 cosig: cosig(),
             })
@@ -1735,7 +1735,7 @@ mod tests {
                 assert_cached_image(&mut store);
             }
             // Descriptor-driven physical eviction must invalidate all body caches.
-            d.height += 1;
+            d.height.0 += 1;
             d.slot = None;
             d.vc = None;
             d.pending = None;
@@ -2043,7 +2043,7 @@ mod tests {
                 assert_regions(&mut store, &[0, 3]);
             }
             let mut d = store.descriptor().unwrap().clone();
-            d.height += 1;
+            d.height.0 += 1;
             d.slot = None;
             d.vc = None;
             d.pending = None;
@@ -2413,7 +2413,7 @@ mod tests {
     fn buffered_progress_rejects_authority_and_countdown_changes() {
         let changes: &[fn(&mut Descriptor)] = &[
             |d| d.config[0] ^= 1,
-            |d| d.height += 1,
+            |d| d.height.0 += 1,
             |d| d.round += 1,
             |d| d.step = Step::Decided,
             |d| d.locked_id = Some([88; 32]),
@@ -2428,7 +2428,7 @@ mod tests {
             |d| d.body_generations[0] += 1,
             |d| d.next_generation += 1,
             |d| d.timers[0].active = false,
-            |d| d.timers[0].height += 1,
+            |d| d.timers[0].height.0 += 1,
             |d| d.timers[0].round += 1,
             |d| d.timers[0].remaining += 1,
             |d| d.timers[1].remaining -= 1,
