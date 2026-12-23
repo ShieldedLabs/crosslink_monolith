@@ -238,7 +238,7 @@ fn ensure_anchor_update_supported(global: &Global) -> Result<(), AnchorUpdateErr
 
     match BranchId::try_from(global.consensus_branch_id) {
         Ok(
-            BranchId::Nu6_3,
+            BranchId::Nu6_3 | BranchId::Crosslink,
         ) => Ok(()),
         #[cfg(zcash_unstable = "nu7")]
         Ok(BranchId::Nu7) => Ok(()),

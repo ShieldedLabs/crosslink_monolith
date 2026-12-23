@@ -71,7 +71,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 4. Show every action kind: Create, Redelegate, Unbond, Withdraw, ConvertFinalizerReward and PublishHotKey.
 5. Remove any limit of 12 finalizers. The voting roster holds up to 100. Draw all of them, and design tables, charts and signer lists for 100 rows. The roster RPCs return every finalizer with stake, past 100 as well.
 6. Read `finalizer_address` as an optional `zfin…` string. Key your finalizer table by identity (`pub_key`).
-7. Use one consensus branch ID, `0x37a5165b`, for every transaction from height 1.
+7. Use consensus branch ID `0xc9c6a952` for a transaction in a block from the Crosslink activation height (150 on the default build), and `0x37a5165b` below it.
 8. Raise your block size limit from 100,000 to 2,000,000 bytes.
 9. Reset the index. Every height, hash, bond, finalizer and address belongs to a new chain.
 10. Index every PublishHotKey action if you verify signatures. No RPC returns a finalizer's hot key.
@@ -82,7 +82,7 @@ Find the kind of tooling you maintain and do its list in order. Most tooling mat
 2. Rename the staking request variants and the reply's `kind` values. See [Staking requests](#staking-requests).
 3. Accept `zfin1…`, `zfintest1…` and `zfinregtest1…` finalizer addresses. Refuse `zfinv1…`.
 4. Connect to the light wallet server over TLS, with the node's self-signed certificate trusted or pinned, or put the server in `plaintext` mode on loopback.
-5. Sign with consensus branch ID `0x37a5165b`. Transaction version 7 and version group `0xFFFFFFFE` are the same on both branches.
+5. Sign with the consensus branch ID of the next block: `0xc9c6a952` from the Crosslink activation height (150 on the default build), `0x37a5165b` below it. Transaction version 7 and version group `0xFFFFFFFE` are the same on both branches.
 6. If you derive bond keys yourself, use the new derivation strings. See [Bond keys](#bond-keys).
 7. Treat every balance, address history and transaction ID from the old chain as gone.
 
@@ -135,8 +135,8 @@ The old and new chains share a genesis hash. Tell them apart by the network magi
 
 | Item | Old | New | What to do |
 |---|---|---|---|
-| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, Nu6_3 at 1 | Delete every height test for these upgrades. The rules hold from the first block. |
-| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x37a5165b` (Nu6_3) at every height from 1 | Delete the five IDs. Use `0x37a5165b`. |
+| Upgrades on the test chain | Nu6_3 from height 1, then `FeaturenetUpgrade1` at 55,296, `FeaturenetUpgrade2` at 165,000, `FeaturenetUpgrade3` at 189,000, `FeaturenetUpgrade4` at 213,000, `FeaturenetUpgrade5` unscheduled | Genesis at 0, Nu6_3 at 1, `Crosslink` at 150 (2 × period on the commented Featurenet line) | Replace every height test for the five upgrades with one for `Crosslink`. Every Crosslink rule holds from its height, and below it the rules are Zcash's. |
+| Consensus branch IDs | `0x46545531`, `0x46545532`, `0x464e5533`, `0x464e5534`, `0x464e5535` for the five upgrades | `0x37a5165b` (Nu6_3) from 1, `0xc9c6a952` (Crosslink) from 150 | Delete the five IDs. Pick the ID by block height. |
 
 Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crosslink/zebra-chain/src/parameters/network_upgrade.rs`.
 
@@ -144,16 +144,16 @@ Where: `librustzcash/components/zcash_protocol/src/consensus.rs`, `zebra-crossli
 
 | Constant | Meaning | Old (Featurenet) | New (Nightly, default build) | Commented Featurenet line on `dev` |
 |---|---|---|---|---|
-| `staking_height` (h0) | First block that may carry a staking action | 20,736 | 150 | 2 × period |
-| `roster_height` (h1) | The stake at this block picks the first voting roster | 34,560 | 300 | 3 × period + window |
-| `activation_height` (h2) | The BFT chain and the staking subsidy start. Blocks at or below it carry a null fat pointer. | 36,288 | 1,301 | 7 × period / 2 |
+| `activation_height` (h0) | The `Crosslink` upgrade activates: the first block under Crosslink's rules, and the first that may carry a staking action | 20,736 | 150 | 2 × period |
+| `roster_offset` (h1 − h0) | The stake at h1 picks the first voting roster | 13,824 | 150, so h1 is 300 | period + window |
+| `finality_offset` (h2 − h0) | The BFT chain and the staking subsidy start at h2. Blocks at or below it carry a null fat pointer. | 15,552 | 1,151, so h2 is 1,301 | 3 × period / 2 |
 | `STAKING_PERIOD` | Blocks from the start of one staking day to the next | 10,368 | 150 | 10,368 |
 | `STAKING_DAY_WINDOW` | Blocks in a staking day | 3,456 | 70 | 3,456 |
 | `STAKING_ACTION_DELAY` | Least number of blocks from create to unbond, and from unbond to withdraw | 3,457 | 71 | window + 1 |
 | `SLASH_ANALYSIS_WINDOW` | 2 × period − window | 17,280 | 230 | 17,280 |
 | `active_roster_max_n` | Most finalizers that vote at a height | 12 | 100 | |
 
-Where: `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
+Where: `CROSSLINK_ACTIVATION_HEIGHT` in `librustzcash/components/zcash_protocol/src/consensus.rs`; `PROTOTYPE_PARAMETERS` in `librustzcash/zcash_primitives/src/bft.rs`; the staking constants in `librustzcash/zcash_primitives/src/transaction/mod.rs`.
 
 What to do: read these from the file for the build you run. Do not hard-code one set for both networks. A block is in a staking day when `height % STAKING_PERIOD < STAKING_DAY_WINDOW`.
 
@@ -209,6 +209,9 @@ Old definitions: `zebra-crosslink/zebra-crosslink/src/lib.rs` (main), module `co
 | `crosslink.disable_shipped_slashforks`, alias `crosslink.disable_shipped_hardforks` | deleted | Delete it. The shipped list is empty. |
 | `network.testnet_parameters.activation_heights.FeaturenetUpgrade1` … `FeaturenetUpgrade5` | deleted | Delete all five. |
 | `network.testnet_parameters.minimum_difficulty_start_height` | deleted | Delete it. |
+| `network.testnet_parameters.crosslink.bootstrap_staking_height` | `bootstrap_activation_height` in the same table | Move the value. |
+| `network.testnet_parameters.crosslink.bootstrap_roster_height` | `bootstrap_roster_offset` | Write the height less the activation height. |
+| `network.testnet_parameters.crosslink.bootstrap_activation_height` | `bootstrap_finality_offset` | Write the height less the activation height. The old name is kept for the height staking opens at, so a value left in place is read as that. |
 | `state.network_checkpoint`, default height 125,202 and hash `000055cc297557ecec82269320a987d4431a16e05e6f86878c9ef90028eda120` | default none, written as `height = 0`, `hash = ""` | Delete a copied old value. It names a block of the old chain. |
 
 ### New keys
@@ -506,13 +509,13 @@ What to do: put finalizers you run in different address groups, or connect them 
 | Block hash | SHA-256d over the header with the fat pointer | SHA-256d over the header, ending at the Equihash solution |
 | Rust field | `Header.fat_pointer_to_tfc` | `Block.fat_pointer_to_tfc` |
 
-Where: `zebra-crosslink/zebra-chain/src/block/serialize.rs`, `zebra-crosslink/zebra-chain/src/block/header.rs`. The logical version is the header's version field, with its bits reversed first when its upper 16 bits are not zero (see `logical_version()`). Templates use version 6.
+Where: `zebra-crosslink/zebra-chain/src/block/serialize.rs`, `zebra-crosslink/zebra-chain/src/block/header.rs`. The logical version is the header's version field, with its bits reversed first when its upper 16 bits are not zero (see `logical_version()`). Templates use version 6 from the Crosslink activation height and version 4 below it.
 
 `hashBlockCommitments` is BLAKE2b-256 with personalization `ZcashBlockCommit` over: chain history root (32) ‖ authorizing data root (32) ‖ terminator (32).
 
 | Item | Old | New |
 |---|---|---|
-| Terminator | depends on the upgrade at the height | Crosslink digest: BLAKE2b-256 with personalization `ZcashCLHistoryV1` over certificate history root (32) ‖ 32 zero bytes |
+| Terminator | depends on the upgrade at the height | 32 zero bytes below the Crosslink activation height. From it, the Crosslink digest: BLAKE2b-256 with personalization `ZcashCLHistoryV1` over certificate history root (32) ‖ 32 zero bytes |
 
 The certificate history is a Merkle tree of depth 32 over the fat pointers of the PoW branch. Where: `librustzcash/zcash_primitives/src/bft/fat_pointer_history.rs`.
 
@@ -853,7 +856,7 @@ The rule also has a cut at twice the roster size, which matters only when slash 
 Applies to Create, Unbond, Withdraw, Redelegate and ConvertFinalizerReward. PublishHotKey has none; use list B for it.
 
 1. Take the bond key and the bond signature from the action.
-2. Compute the transaction's signature hash with signature type `ALL` and no input: the version 6 digests, with the staking leaf at the end, the bond signature zeroed in that leaf, and the consensus branch ID `0x37a5165b` in the personalization.
+2. Compute the transaction's signature hash with signature type `ALL` and no input: the version 6 digests, with the staking leaf at the end, the bond signature zeroed in that leaf, and the consensus branch ID `0xc9c6a952` in the personalization.
 3. Refuse a bond key under which an all-zero signature verifies.
 4. Verify the Ed25519 signature with ZIP 215 rules over the 32-byte signature hash. There is no context string.
 5. For Unbond, Withdraw and Redelegate, check that `spends` is the bond's last transaction.
@@ -877,7 +880,7 @@ The drafts are in `crosslink_book/src/zips/`. Follow the code.
 | Subject | Draft says | Code does |
 |---|---|---|
 | Staking period, staking day | `…-staking.md`, `…-finality.md`: 10,368 and 3,456 on the test network | 150 and 70 in the default (Nightly) build. The draft's values are the commented Featurenet lines. |
-| h0, h1, h2 | `…-finality.md`: 2P, 3P + D, 7P/2 = 20,736, 34,560, 36,288 | 150, 300, 1,301 in the default (Nightly) build. With P = 150 and D = 70 the formulas give 300, 520 and 525, too close together for the reorganization limit. |
+| h0, h1, h2 | `…-finality.md`: 20,736, then h0 + P + D = 34,560 and h0 + 3P/2 = 36,288 | 150, 300, 1,301 in the default (Nightly) build. With P = 150 and D = 70 the offsets would be 220 and 225, too close together for the reorganization limit. |
 | Roster size | `…-staking.md`: 12. `…-finality.md`: 100. | 100 |
 | Slash window | `…-slash-forks.md`: 17,280 | 230 in the default build, by the same formula, 2P − D |
 | Bond signature | `…-staking.md`, "Bond keys": every staking action carries one | PublishHotKey carries none. The draft's own "Publish hot key" section agrees with the code. |

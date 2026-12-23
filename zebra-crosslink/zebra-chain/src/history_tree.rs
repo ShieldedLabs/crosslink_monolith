@@ -119,7 +119,8 @@ impl NonEmptyHistoryTree {
                 InnerHistoryTree::OrchardOnward(tree)
             }
             NetworkUpgrade::Nu6_3
-            | NetworkUpgrade::Nu7 => {
+            | NetworkUpgrade::Nu7
+            | NetworkUpgrade::Crosslink => {
                 let tree = Tree::<IronwoodOnward>::new_from_cache(
                     network,
                     network_upgrade,
@@ -186,7 +187,8 @@ impl NonEmptyHistoryTree {
                 (InnerHistoryTree::OrchardOnward(tree), entry)
             }
             NetworkUpgrade::Nu6_3
-            | NetworkUpgrade::Nu7 => {
+            | NetworkUpgrade::Nu7
+            | NetworkUpgrade::Crosslink => {
                 let (tree, entry) = Tree::<IronwoodOnward>::new_from_block(network, block, roots)?;
                 (InnerHistoryTree::IronwoodOnward(tree), entry)
             }

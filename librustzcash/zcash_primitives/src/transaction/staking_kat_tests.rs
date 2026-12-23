@@ -111,8 +111,8 @@ fn kat_publish_hot_key_tree_hash() {
     assert!(!action.is_bond_signed());
 }
 
-// K6: the leaf a transaction without a staking action contributes to every auth digest, v5
-// coinbases included; changing it rejects every block already on a Crosslink chain.
+// K6: the leaf a transaction without a staking action contributes to every auth digest under the
+// Crosslink branch ID, v5 coinbases included.
 #[test]
 fn kat_empty_crosslink_hash() {
     let empty = blake2b_simd::Params::new().hash_length(32).personal(ZCASH_CROSSLINK_HASH_PERSONALIZATION).hash(&[]);
@@ -129,12 +129,12 @@ fn kat_vcrosslink_transaction_digests() {
     for (staking_action, expected_txid, expected_auth, expected_bytes) in [
         (Some(create.clone()), "e29465f1069bde9ed20ad5e7b1981061cfcb988e7329568c2c699d0c9feffb65",
             "b70396cbbf902f27344df6ac6b37ba084e2db6ae7dfd53298fd3af525d17f63c",
-            "07000080feffffff5b16a537000000000500000000000000000001111111111111111111111111111111111111111111111111111111111111111113131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313121212121212121212121212121212121212121212121212121212121212121207070707070707070707070707070707070707070707070707070707070707078787878787878787878787878787878740420f0000000000"),
+            "07000080feffffff52a9c6c9000000000500000000000000000001111111111111111111111111111111111111111111111111111111111111111113131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313121212121212121212121212121212121212121212121212121212121212121207070707070707070707070707070707070707070707070707070707070707078787878787878787878787878787878740420f0000000000"),
         (None, "c51ab551e5b4d58dc750ef7118077e709b824dd3a94bd183b6814ec8b7c30305",
             "d5b876fa0fa74143674e8fe6b343c9d61672c10798bda81addd81ceeacab95fb",
-            "07000080feffffff5b16a537000000000500000000000000000000"),
+            "07000080feffffff52a9c6c9000000000500000000000000000000"),
     ] {
-        let tx = tx(TxVersion::VCrosslink, BranchId::Nu6_3, staking_action);
+        let tx = tx(TxVersion::VCrosslink, BranchId::Crosslink, staking_action);
         assert_eq!(hex::encode(tx.txid().as_ref()), expected_txid);
         assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), expected_auth);
         let mut bytes = Vec::new();
@@ -145,16 +145,16 @@ fn kat_vcrosslink_transaction_digests() {
     // Signing the action moves the auth digest but not the txid.
     let mut signed = create.clone();
     signed.set_signature(BondSignature([0x5c; 64]));
-    let (unsigned_tx, signed_tx) = (tx(TxVersion::VCrosslink, BranchId::Nu6_3, Some(create)), tx(TxVersion::VCrosslink, BranchId::Nu6_3, Some(signed)));
+    let (unsigned_tx, signed_tx) = (tx(TxVersion::VCrosslink, BranchId::Crosslink, Some(create)), tx(TxVersion::VCrosslink, BranchId::Crosslink, Some(signed)));
     assert_eq!(unsigned_tx.txid(), signed_tx.txid());
     assert_ne!(unsigned_tx.auth_commitment(), signed_tx.auth_commitment());
 }
 
-// K6: a v5 transaction's auth digest carries the empty Crosslink leaf, unlike upstream ZIP 244;
-// every v5 coinbase on a Crosslink chain was committed this way.
+// K6: a v5 transaction's auth digest carries the empty Crosslink leaf under the Crosslink branch
+// ID, unlike ZIP 244's.
 #[test]
 fn kat_v5_transaction_digests() {
-    let tx = tx(TxVersion::V5, BranchId::Nu5, None);
+    let tx = tx(TxVersion::V5, BranchId::Crosslink, None);
     assert_eq!(hex::encode(tx.txid().as_ref()), "f78b8377cf84e160b19365d4688a5a37356515f5fdca6debaafba8e9d2b51b60");
     assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), "9edc2e145c212cb4c335df9630586bb32fd76b359b385549552492607d8df17a");
 }

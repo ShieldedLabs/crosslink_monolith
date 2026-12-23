@@ -597,7 +597,7 @@ hot key, until a later certificate replaces it.
 A staking action is carried in a transaction of the Crosslink transaction version. Its encoding is
 that of the version 6 transaction format [^zip-0229], field for field, with a version group ID of
 its own, up to and including the Ironwood bundle; its consensus branch ID is that of the network
-upgrade that introduces the Ironwood pool or a later one. All other transactions, including every
+upgrade that activates Crosslink or a later one. All other transactions, including every
 coinbase transaction, keep their own versions and have no staking action.
 
 | | Transaction version | Version group ID |
@@ -701,9 +701,9 @@ transaction versions of ZIP 244 [^zip-0244], with the staking action leaf of the
 of the leaf of a transaction that has none, so that the bond key's signature binds the action. The
 bond key's signature is over this hash with the signature type "all".
 
-The authorizing data digest is the digest of ZIP 244 with the digest of the staking action appended
-last, for every transaction version: the BLAKE2b-256 hash, with the same personalization, of the
-action kind byte and the action body with its bond signature as carried. A transaction without a
+From $h_0$, the authorizing data digest of a transaction of any version is the digest of ZIP 244 with
+the digest of the staking action appended last: the BLAKE2b-256 hash, with the same personalization,
+of the action kind byte and the action body with its bond signature as carried. A transaction without a
 staking action contributes the same hash of the empty message. The authorizing data digest therefore
 commits to the bond signature, so that a relayed block cannot carry a different one.
 

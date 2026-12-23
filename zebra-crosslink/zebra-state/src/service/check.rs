@@ -196,14 +196,18 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
     pointer_history: &block::fat_pointer_history::History,
 ) -> Result<(), ValidateContextError> {
     let commitment = block.commitment(network)?;
+    let height = block
+        .coinbase_height()
+        .expect("Block::commitment above refuses a block without a height");
+    let crosslink_is_active = network.crosslink_is_active(height);
 
-    // Only `hashBlockCommitments` can bind a fat pointer, so a block with any other commitment
-    // must carry none. On Crosslink networks that is genesis and the Heartwood activation block,
-    // where BFT bootstrapped from the chain already forces null but supplied BFT does not.
-    let pointer_cannot_be_bound = !matches!(
-        commitment,
-        block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
-    );
+    // Only the `hashBlockCommitments` of the Crosslink upgrade can bind a fat pointer, so a block
+    // with any other commitment must carry none.
+    let pointer_cannot_be_bound = !crosslink_is_active
+        || !matches!(
+            commitment,
+            block::Commitment::ChainHistoryBlockTxAuthCommitment(_)
+        );
     if pointer_cannot_be_bound
         && block.fat_pointer_to_tfc != block::FatPointerToTFC::null()
     {
@@ -274,14 +278,16 @@ pub(crate) fn block_commitment_is_valid_for_chain_history(
                  since the current block has a ChainHistoryBlockTxAuthCommitment",
                 );
             let auth_data_root = block.auth_data_root();
-            let height = block
-                .coinbase_height()
-                .expect("Block::commitment above refuses a block without a height");
+            let terminator = if crosslink_is_active {
+                block::fat_pointer_history::crosslink(&pointer_history.root())
+            } else {
+                [0; 32]
+            };
 
             let hash_block_commitments = block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
                 &history_tree_root,
                 &auth_data_root,
-                &block::fat_pointer_history::crosslink(&pointer_history.root()),
+                &terminator,
             );
 
             if actual_hash_block_commitments == hash_block_commitments {
@@ -424,6 +430,9 @@ pub(crate) fn difficulty_threshold_and_time_are_valid(
 /// transaction carrying only a staking action, whose signature does not pin it to a height. A
 /// redelegate from A to B, mined again after its bond is moved back to A, passes every staking
 /// rule. `Chain::push` asserts that no repeat reaches it, so this check has to come first.
+///
+/// The search of the finalized state is a consensus rule of the Crosslink upgrade, so it starts at
+/// that upgrade's activation height.
 pub(crate) fn transactions_are_new_to_chain(
     semantically_verified: &SemanticallyVerifiedBlock,
     chain: &Chain,
@@ -437,6 +446,10 @@ pub(crate) fn transactions_are_new_to_chain(
                 in_finalized_state: false,
             });
         }
+    }
+
+    if !finalized_state.network().crosslink_is_active(semantically_verified.height) {
+        return Ok(());
     }
 
     for &transaction_hash in semantically_verified.transaction_hashes.iter() {

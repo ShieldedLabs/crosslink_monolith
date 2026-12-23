@@ -1301,9 +1301,9 @@ impl ZcashDeserialize for Transaction {
                 // Convert it to a NetworkUpgrade
                 let network_upgrade =
                     NetworkUpgrade::try_from(limited_reader.read_u32::<LittleEndian>()?)?;
-                if network_upgrade < NetworkUpgrade::Nu6_3 {
+                if network_upgrade < NetworkUpgrade::Crosslink {
                     return Err(SerializationError::Parse(
-                        "VCrosslink transaction must have a NU6.3 or later consensus branch ID",
+                        "VCrosslink transaction must have the Crosslink or a later consensus branch ID",
                     ));
                 }
 

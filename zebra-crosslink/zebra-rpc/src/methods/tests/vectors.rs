@@ -12,7 +12,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use zebra_chain::{
     amount::{Amount, NonNegative},
-    block::{Block, Hash, CROSSLINK_BLOCK_VERSION, MAX_BLOCK_BYTES},
+    block::{Block, Hash, MAX_BLOCK_BYTES, ZCASH_BLOCK_VERSION},
     block_info::BlockInfo,
     chain_sync_status::MockSyncStatus,
     chain_tip::{mock::MockChainTip, NoChainTip},
@@ -2533,7 +2533,7 @@ async fn gbt_with(net: Network, addr: ZcashAddress) {
     assert_eq!(coinbase_addr, addr);
 
     assert_eq!(get_block_template.capabilities, CAPABILITIES_FIELD.to_vec());
-    assert_eq!(get_block_template.version, CROSSLINK_BLOCK_VERSION);
+    assert_eq!(get_block_template.version, ZCASH_BLOCK_VERSION);
     assert!(get_block_template.transactions.is_empty());
     assert_eq!(
         get_block_template.target,

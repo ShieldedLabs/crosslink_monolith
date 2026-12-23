@@ -502,9 +502,18 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => None,
+            NetworkUpgrade::Crosslink => None,
         }
     }
 }
+
+/// The height at which [`NetworkUpgrade::Crosslink`] activates on the test network. Every Crosslink
+/// consensus rule holds from it, and it is the first height at which a block may carry a staking
+/// action: `zcash_primitives`' Crosslink parameters read their activation height from here.
+// A build uses either every @Nightly line or every @Featurenet line. The featurenet height is two
+// of its staking periods.
+pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 150; // @Nightly
+// pub const CROSSLINK_ACTIVATION_HEIGHT: u32 = 20_736; // @Featurenet
 
 /// Marker struct for the test network.
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
@@ -551,6 +560,7 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(1)),
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => None,
+            NetworkUpgrade::Crosslink => Some(BlockHeight(CROSSLINK_ACTIVATION_HEIGHT)),
         }
     }
 }
@@ -632,6 +642,8 @@ pub enum NetworkUpgrade {
     /// [Nu7 (proposed)]: https://z.cash/upgrade/nu7/
     #[cfg(zcash_unstable = "nu7")]
     Nu7,
+    /// The Crosslink network upgrade, which adds staking and trailing finality.
+    Crosslink,
 }
 
 #[cfg(feature = "std")]
@@ -652,6 +664,7 @@ impl fmt::Display for NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => write!(f, "Nu6.3"),
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => write!(f, "Nu7"),
+            NetworkUpgrade::Crosslink => write!(f, "Crosslink"),
         }
     }
 }
@@ -674,6 +687,7 @@ impl NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => BranchId::Nu6_3,
             #[cfg(zcash_unstable = "nu7")]
             NetworkUpgrade::Nu7 => BranchId::Nu7,
+            NetworkUpgrade::Crosslink => BranchId::Crosslink,
         }
     }
 }
@@ -695,6 +709,7 @@ const UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     NetworkUpgrade::Nu6_3,
     #[cfg(zcash_unstable = "nu7")]
     NetworkUpgrade::Nu7,
+    NetworkUpgrade::Crosslink,
 ];
 
 /// The "grace period" defined in [ZIP 212].
@@ -766,6 +781,8 @@ pub enum BranchId {
     /// The consensus rules to be deployed by [`NetworkUpgrade::Nu7`].
     #[cfg(zcash_unstable = "nu7")]
     Nu7,
+    /// The consensus rules to be deployed by [`NetworkUpgrade::Crosslink`].
+    Crosslink,
 }
 
 #[cfg(feature = "std")]
@@ -789,6 +806,7 @@ impl TryFrom<u32> for BranchId {
             0x37a5_165b => Ok(BranchId::Nu6_3),
             #[cfg(zcash_unstable = "nu7")]
             0xffff_ffff => Ok(BranchId::Nu7),
+            0xc9c6_a952 => Ok(BranchId::Crosslink),
             _ => Err("Unknown consensus branch ID"),
         }
     }
@@ -810,6 +828,7 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_3 => 0x37a5_165b,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => 0xffff_ffff,
+            BranchId::Crosslink => 0xc9c6_a952,
         }
     }
 }
@@ -849,6 +868,7 @@ impl BranchId {
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => NetworkUpgrade::Nu7,
+            BranchId::Crosslink => NetworkUpgrade::Crosslink,
         })
     }
 
@@ -910,15 +930,17 @@ impl BranchId {
             BranchId::Nu6_3 => params
                 .activation_height(NetworkUpgrade::Nu6_3)
                 .map(|lower| {
+                    let upper = params.activation_height(NetworkUpgrade::Crosslink);
                     #[cfg(zcash_unstable = "nu7")]
-                    let upper = params.activation_height(NetworkUpgrade::Nu7);
-                    #[cfg(not(zcash_unstable = "nu7"))]
-                    let upper = None;
+                    let upper = params.activation_height(NetworkUpgrade::Nu7).or(upper);
                     (lower, upper)
                 }),
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => params
                 .activation_height(NetworkUpgrade::Nu7)
+                .map(|lower| (lower, params.activation_height(NetworkUpgrade::Crosslink))),
+            BranchId::Crosslink => params
+                .activation_height(NetworkUpgrade::Crosslink)
                 .map(|lower| (lower, None)),
         }
     }
@@ -936,6 +958,7 @@ impl BranchId {
             BranchId::Nu6_3 => true,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => false,
+            BranchId::Crosslink => true,
         }
     }
 
@@ -948,6 +971,7 @@ impl BranchId {
             BranchId::Nu6_3 => true,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => true,
+            BranchId::Crosslink => true,
         }
     }
 
@@ -960,6 +984,7 @@ impl BranchId {
             BranchId::Nu6_3 => true,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => true,
+            BranchId::Crosslink => true,
         }
     }
 
@@ -975,6 +1000,7 @@ impl BranchId {
             Nu6_3 => Some(OrchardProtocolRevision::V3),
             #[cfg(zcash_unstable = "nu7")]
             Nu7 => Some(OrchardProtocolRevision::V3),
+            Crosslink => Some(OrchardProtocolRevision::V3),
         }
     }
 }
@@ -1024,6 +1050,7 @@ pub mod testing {
             BranchId::Nu6_3,
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7,
+            BranchId::Crosslink,
         ])
     }
 

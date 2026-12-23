@@ -1316,7 +1316,7 @@ mod staking_action {
     fn shielded_sighash_equals_txid_without_transparent_inputs() {
         let tx = TransactionData::<TestUnauthorized>::from_parts(
             TxVersion::VCrosslink,
-            BranchId::Nu6_3,
+            BranchId::Crosslink,
             0,
             BlockHeight::from_u32(5),
             None,

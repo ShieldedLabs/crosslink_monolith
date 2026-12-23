@@ -125,7 +125,7 @@ fn activates_network_upgrades_correctly() {
         "activation height for all networks after Genesis and BeforeOverwinter should match NU5 activation height"
     );
 
-    for nu in NetworkUpgrade::iter().skip(1) {
+    for nu in NetworkUpgrade::iter().skip(1).filter(|nu| *nu != NetworkUpgrade::Crosslink) {
         let activation_height = nu
             .activation_height(&network)
             .expect("must return an activation height");
@@ -775,8 +775,8 @@ fn temporary_orchard_disabling_soft_fork_heights() {
     assert!(!disabled.is_temporary_orchard_disabling_soft_fork_activation_height(testnet_height));
 }
 
-/// The staking share is carved out of the miner subsidy from the Crosslink activation height
-/// on, so issuance is conserved at every height and the miner never receives that share.
+/// The staking share is carved out of the miner subsidy from the height at which BFT finality
+/// starts, so issuance is conserved at every height and the miner never receives that share.
 #[test]
 fn pos_subsidy_conserves_issuance() {
     for network in [Network::new_regtest(RegtestParameters::default()), Network::new_default_testnet(), Network::Mainnet] {

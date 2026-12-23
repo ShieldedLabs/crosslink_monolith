@@ -916,6 +916,7 @@ impl<P, U> Builder<P, U> {
                 BranchId::Nu6_3 => true,
                 #[cfg(zcash_unstable = "nu7")]
                 BranchId::Nu7 => true,
+                BranchId::Crosslink => true,
                 _ => false,
             };
             let ironwood_available = version.has_ironwood() && ironwood_branch;

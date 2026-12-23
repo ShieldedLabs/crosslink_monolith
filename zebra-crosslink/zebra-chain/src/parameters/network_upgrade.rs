@@ -67,6 +67,8 @@ pub enum NetworkUpgrade {
     /// The Zcash protocol after the NU7 upgrade.
     #[serde(rename = "NU7")]
     Nu7,
+    /// The Zcash protocol after the Crosslink upgrade, which adds staking and trailing finality.
+    Crosslink,
 
     #[cfg(zcash_unstable = "zfuture")]
     ZFuture,
@@ -128,18 +130,20 @@ pub(super) const MAINNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] 
 /// Don't use this directly; use NetworkUpgrade::activation_list() so that
 /// we can switch to fake activation heights for some tests.
 ///
-/// Crosslink overrides the public testnet schedule: the Crosslink testnet activates
-/// straight into the newest upgrade at height 1 rather than replaying Zcash's history.
-/// Every earlier upgrade resolves to the same height through
-/// [`NetworkUpgrade::activation_height`].
-///
-/// The upgrade must be NU6.3 or later, because `Transaction::VCrosslink` only exists
-/// from NU6.3 onward. The wallet's hardcoded `TestNetwork` parameters in
-/// `zcash_protocol::consensus` must name the same upgrade, or every wallet transaction
-/// carries a branch ID the node rejects.
+/// The Crosslink testnet activates every Zcash upgrade at height 1: the ones before NU6.3
+/// resolve to its height through [`NetworkUpgrade::activation_height`]. Crosslink's own
+/// upgrade follows at the first height that may carry a staking action. The wallet's
+/// `TestNetwork` parameters in `zcash_protocol::consensus` must have the same heights, or
+/// its transactions carry a branch ID the node rejects.
 #[allow(unused)]
-pub(super) const TESTNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] =
-    &[(block::Height(0), Genesis), (block::Height(1), Nu6_3)];
+pub(super) const TESTNET_ACTIVATION_HEIGHTS: &[(block::Height, NetworkUpgrade)] = &[
+    (block::Height(0), Genesis),
+    (block::Height(1), Nu6_3),
+    (
+        block::Height(zcash_protocol::consensus::CROSSLINK_ACTIVATION_HEIGHT),
+        Crosslink,
+    ),
+];
 
 /// The Consensus Branch Id, used to bind transactions and blocks to a
 /// particular network upgrade.
@@ -237,6 +241,8 @@ pub(crate) const CONSENSUS_BRANCH_IDS: &[(NetworkUpgrade, ConsensusBranchId)] = 
     // TODO: set below to (Nu7, ConsensusBranchId(0x77190ad8)), once the same value is set in librustzcash
     #[cfg(any(test, feature = "zebra-test"))]
     (Nu7, ConsensusBranchId(0xfffffffe)),
+    // Drawn at random, matching zcash_protocol's `BranchId::Crosslink`.
+    (Crosslink, ConsensusBranchId(0xc9c6a952)),
     // Distinct test placeholder so it never collides with the `Nu7` placeholder above
     // (which is gated on `test`/`zebra-test`, independent of `zfuture`); a collision would break
     // the `branch_id_bijective` test under `--cfg zcash_unstable="zfuture"`.
@@ -396,7 +402,7 @@ impl NetworkUpgrade {
         let spacing_seconds = match self {
             Genesis | BeforeOverwinter | Overwinter | Sapling => PRE_BLOSSOM_POW_TARGET_SPACING,
             Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3
-            | Nu7 => {
+            | Nu7 | Crosslink => {
                 POST_BLOSSOM_POW_TARGET_SPACING.into()
             }
 
@@ -471,6 +477,7 @@ impl From<zcash_protocol::consensus::NetworkUpgrade> for NetworkUpgrade {
             zcash_protocol::consensus::NetworkUpgrade::Nu6_3 => Self::Nu6_3,
             #[cfg(zcash_unstable = "nu7")]
             zcash_protocol::consensus::NetworkUpgrade::Nu7 => Self::Nu7,
+            zcash_protocol::consensus::NetworkUpgrade::Crosslink => Self::Crosslink,
             #[cfg(zcash_unstable = "zfuture")]
             zcash_protocol::consensus::NetworkUpgrade::ZFuture => Self::ZFuture,
         }

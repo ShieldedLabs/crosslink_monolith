@@ -4002,7 +4002,7 @@ mod tests {
         };
         let tx = TransactionData::<Authorized>::from_parts(
             TxVersion::VCrosslink,
-            BranchId::Nu6_3,
+            BranchId::Crosslink,
             0,
             BlockHeight::from_u32(5),
             None,

@@ -121,6 +121,7 @@ impl Creator {
             BranchId::Nu6_3 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
             #[cfg(zcash_unstable = "nu7")]
             BranchId::Nu7 => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
+            BranchId::Crosslink => (V6_TX_VERSION, V6_VERSION_GROUP_ID),
         };
 
         Ok(Self {

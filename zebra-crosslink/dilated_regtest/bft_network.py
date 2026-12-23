@@ -233,8 +233,8 @@ def render(template, root, index, args, peers):
             text = set_key(text, section, key, value)
     cfg = tomllib.loads(text)
     require(cfg["network"]["testnet_parameters"]["crosslink"] == {
-        "bootstrap_staking_height": STAKING, "bootstrap_roster_height": ROSTER,
-        "bootstrap_activation_height": ACTIVATION, "staking_period": 150,
+        "bootstrap_activation_height": STAKING, "bootstrap_roster_offset": ROSTER - STAKING,
+        "bootstrap_finality_offset": ACTIVATION - STAKING, "staking_period": 150,
         "staking_day_window": 70, "staking_action_delay": 75,
     }, "template short staking calendar changed; review the harness before running")
     require("@ROOT@" not in text and "@START@" not in text, "unrendered template")

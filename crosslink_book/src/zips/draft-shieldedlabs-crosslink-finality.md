@@ -88,7 +88,8 @@ BFT-final snapshot
 : The snapshot of the newest TFC a node knows to be decided.
 
 Activation stages $h_0 ⦂ \mathbb{N}$, $h_1 ⦂ \mathbb{N}$, $h_2 ⦂ \mathbb{N}$
-: Three heights that bring the BFT chain into being. See [Activation stages](#activation-stages).
+: The activation height of the network upgrade that deploys this ZIP, and two heights at fixed offsets
+  from it, which bring the BFT chain into being. See [Activation stages](#activation-stages).
 
 Honest at time $t$
 : A node is honest at time $t$ in an execution if it has followed the protocol up to and including
@@ -836,7 +837,7 @@ rules (§ 3.3 ‘The Block Chain’ [^protocol-blockchain]) to the set of eligib
 
 $$\mathsf{fin} \preceq C.$$
 
-Before activation, $\mathsf{fin}$ has no value and this condition holds for every chain.
+On a chain that has not reached $h_2$, $\mathsf{fin}$ has no value and this condition holds for every chain.
 The reorganization limit that Zcash nodes enforce still applies (see BFT finality).
 
 Each node applies F2 using its own $\mathsf{fin}$. Two nodes that see the same chains in a
@@ -861,8 +862,8 @@ candidate below $\mathsf{fin}$.
 Rule L2. A node MUST store $\mathsf{fin}$ durably before it reports a change of $\mathsf{fin}$, and
 MUST keep it across restarts.
 
-Rule L3. Before its first update, $\mathsf{fin}$ is the block set at activation (see [Activation
-stages](#activation-stages)). Before activation $\mathsf{fin}$ has no value and L1 does not run.
+Rule L3. Before its first update, $\mathsf{fin}$ is the block set at $h_2$ (see [Activation
+stages](#activation-stages)). Below $h_2$, $\mathsf{fin}$ has no value and L1 does not run.
 
 Rule L4. A node that adds several blocks to one chain at once MAY run L1 for the last of them only.
 Along one chain $\mathsf{candidate}$ does not move backward, because the pointers of later blocks
@@ -1053,7 +1054,7 @@ Rule WL1. A node MUST make these views available to wallets.
 |---|---|---|
 | Best tip | The tip of $\mathit{best}$. | The result of Fork choice. |
 | Confirmed | A block of $\mathit{best}$ at a stated depth. | Proof-of-work confirmation only. |
-| Final | $\mathsf{fin}$. | No value before activation. |
+| Final | $\mathsf{fin}$. | No value below $h_2$. |
 | Block status | $\mathsf{fin}$ and $\mathit{best}$ together. | Final if an ancestor of $\mathsf{fin}$ or equal to it. In the best chain, with its confirmations, if on $\mathit{best}$ above $\mathsf{fin}$. Otherwise not in the best chain, which includes unknown blocks. |
 | Transaction status | The status of its block. | A mempool transaction has no block status. |
 | Notification | A change of $\mathsf{fin}$. | Sent only after $\mathsf{fin}$ is stored (L2). |
@@ -1119,36 +1120,37 @@ TODO: Specify the bundle of a non-interactive FlyClient proof and a recursive ze
 
 ## Activation stages
 
-The BFT chain begins from proof-of-work state alone. Three heights define how. With $P$ the staking
-period and $D$ the staking day window (see staking days [^crosslink-staking-staking-days]),
+The BFT chain begins from proof-of-work state alone. Three heights define how: the activation height
+$h_0$ of the network upgrade that deploys this ZIP (see [Network upgrade](#network-upgrade)), and two
+heights at fixed offsets from it. With $P$ the staking period and $D$ the staking day window (see
+staking days [^crosslink-staking-staking-days]),
 
-$$h_0 = 2P, \qquad h_1 = 3P + D, \qquad h_2 = \tfrac{7}{2}P.$$
+$$h_1 = h_0 + P + D, \qquad h_2 = h_0 + \tfrac{3}{2}P.$$
 
-- $h_0$ is the first block that may carry a staking action. A staking action in a block below $h_0$
-  is invalid. $h_0$ is a multiple of $P$, so it opens a staking day.
-- $h_1$ is the first block after the staking day that begins at $3P$ has ended. Every bond created
-  in that staking day counts in the stake at $h_1$, and the stake at $h_1$ selects the roster of BFT
-  height 1.
-- $h_2$ is the height halfway through the staking period that begins at $3P$. A block at height
+- $h_0$ is the first block to which the rules of Crosslink apply, and so the first that may carry a
+  staking action. It opens a staking day.
+- $h_1$ is the first block after the staking day that begins at $h_0 + P$ has ended. Every bond
+  created in that staking day counts in the stake at $h_1$, and the stake at $h_1$ selects the roster
+  of BFT height 1.
+- $h_2$ is the height halfway through the staking period that begins at $h_0 + P$. A block at height
   $h_2$ or below has the null fat pointer. A block above $h_2$ may name a TFC. The block at $h_2$ is
   the first to pay the staking subsidy (see when the staking subsidy begins
   [^crosslink-staking-deployment]).
 
-A network's parameters MUST satisfy: $P$ even, so that $h_2$ is an integer; and $h_2 - h_1$ greater
-than the reorganization limit that Zcash nodes enforce. The last makes $h_1$ identical on every
-chain a node can follow at the moment it reaches $h_2$. Since $h_2 - h_1 = P/2 - D$, it requires
-$P/2 - D$ to exceed that limit. Because $h_0 = 2P$ is a multiple of $P$, activation starts at a
-height that is a multiple of the staking period.
+A network's parameters MUST satisfy: $h_0$ a multiple of $P$, so that it opens a staking day; $P$
+even, so that $h_2$ is an integer; and $h_2 - h_1$ greater than the reorganization limit that Zcash
+nodes enforce. The last makes $h_1$ identical on every chain a node can follow at the moment it
+reaches $h_2$. Since $h_2 - h_1 = P/2 - D$, it requires $P/2 - D$ to exceed that limit.
 
-| Stage | Formula | Mainnet | Crosslink test network |
+| Stage | Height | Mainnet | Crosslink test network |
 |---|---|---|---|
-| $h_0$ | $2P$ | TODO | 20,736 |
-| $h_1$ | $3P + D$ | TODO | 34,560 |
-| $h_2$ | $7P / 2$ | TODO | 36,288 |
+| $h_0$ | The activation height | TODO | 20,736 |
+| $h_1$ | $h_0 + P + D$ | TODO | 34,560 |
+| $h_2$ | $h_0 + 3P / 2$ | TODO | 36,288 |
 
 The test network's calendar is $P = 10{,}368$ and $D = 3{,}456$.
 
-Local finality is set at activation. The first time a node's best chain contains a block at height
+Local finality is set at $h_2$. The first time a node's best chain contains a block at height
 $h_2$, the node sets $\mathsf{fin}$ to the ancestor of that block at height $h_1$, stores it, and
 starts the BFT chain. Every block at or below $h_1$ is then final for the node. A node that syncs
 from genesis does this when it reaches $h_2$, and arrives at the same $\mathsf{fin}$ as one that was
@@ -1365,7 +1367,7 @@ otherwise two such quorums can share only faulty stake.
 
 ## Rationale for syncing
 
-A node's $\mathsf{fin}$ begins at activation and moves only forward, so a node that has just started
+A node's $\mathsf{fin}$ begins at $h_2$ and moves only forward, so a node that has just started
 or has been offline holds an old one. Every block at or below it is still final, so what it reports
 is true, but a client that takes a node's word for the present state is told nothing recent. A node
 therefore reports finality only once its best chain holds a checkpoint block that its release names,
@@ -1433,7 +1435,7 @@ Four facts follow from the rules directly.
   which $\mathsf{fin}_i$ changed. Then $\mathsf{fin}_i^t = \mathsf{candidate}(H)$ for the tip $H$ of
   $\mathit{best}_i^r$, which is an ancestor of $\mathsf{prune}_\sigma(H)$ because a lowest common
   ancestor is an ancestor of both its arguments. If it has never changed, $\mathsf{fin}_i^t$ is the
-  block set at activation, or the genesis block before it, and that is an ancestor of every
+  block set at $h_2$, or the genesis block before it, and that is an ancestor of every
   $\mathsf{prune}_\sigma$.
 - **Prefix of TFCs.** If $H_1 \preceq H_2$ are valid blocks with non-null fat pointers, then
   $\mathsf{LF}(H_1) \preceq \mathsf{LF}(H_2)$: by Extension along the blocks between them, no block
@@ -1489,13 +1491,13 @@ Crosslink is activated by a network upgrade, which also activates the transactio
 carries staking actions (Crosslink: Staking [^crosslink-staking]) and the block that carries a fat
 pointer. This ZIP requires Crosslink: Staking, Crosslink: BFT Protocol
 [^crosslink-bft-protocol] and Crosslink: Slash Forks [^crosslink-slash-forks], deployed with
-it. Before activation, a node follows the consensus rules of Zcash unchanged. At and after
-activation, a node applies this ZIP from the heights given under [Activation
-stages](#activation-stages).
+it. The activation height of the upgrade is $h_0$. Below it, a node follows the consensus rules of
+Zcash unchanged. From it, a node applies this ZIP, with the BFT chain starting at the offsets given
+under [Activation stages](#activation-stages).
 
-A node that has not upgraded does not parse a block that carries a fat pointer, and so rejects
-every block above $h_2$ that has one. It stays on the chain that ends at $h_2$, and does not follow
-the upgraded network.
+A node that has not upgraded rejects the block at $h_0$, which has the upgrade's consensus branch ID
+and block commitments. It stays on a chain without that block, and does not follow the upgraded
+network.
 
 TODO: Network upgrade name and activation height per network.
 

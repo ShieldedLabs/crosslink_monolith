@@ -737,14 +737,13 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         // Crosslink: the staking action is authorizing data, so its digest is folded in after
         // the complete v6 body, mirroring the wire order (v6 body, then Crosslink extras).
         //
-        // This is written for EVERY transaction version, not just `VCrosslink`. A transaction with
-        // no staking action still contributes `BLAKE2b-256_"ZTxCrosslinkHash"(<empty>)`, so the
-        // auth preimage is 32 bytes longer than upstream ZIP-244's. That is a Crosslink consensus
-        // rule, not an oversight: every block already on a Crosslink chain was mined this way, and
-        // its coinbases are wire-`V5`. Gating this on `VCrosslink` matches upstream but silently
-        // changes the auth digest of ordinary v4/v5 transactions, which shifts `AuthDataRoot` and
-        // therefore `hashBlockCommitments` -- rejecting every existing block from height 2 onward.
-        h.write_all(crosslink_digest.as_bytes()).unwrap();
+        // Under the Crosslink upgrade's branch ID this is written for EVERY transaction version. A
+        // transaction with no staking action still contributes
+        // `BLAKE2b-256_"ZTxCrosslinkHash"(<empty>)`, so its auth preimage is 32 bytes longer than
+        // ZIP 244's. Under every earlier branch ID the digest is ZIP 244's.
+        if consensus_branch_id == BranchId::Crosslink || _txversion == TxVersion::VCrosslink {
+            h.write_all(crosslink_digest.as_bytes()).unwrap();
+        }
 
         h.finalize()
     }

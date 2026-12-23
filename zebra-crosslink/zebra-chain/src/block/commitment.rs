@@ -137,7 +137,7 @@ impl Commitment {
             // block. Match every post-Heartwood upgrade *at the Heartwood activation height* instead.
             //
             // See <https://zips.z.cash/zip-0221> and the [protocol specification §7.6](https://zips.z.cash/protocol/protocol.pdf).
-            (Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7, activation_height)
+            (Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7 | Crosslink, activation_height)
                 if height == activation_height
                     && Some(height) == Heartwood.activation_height(network) =>
             {
@@ -148,9 +148,9 @@ impl Commitment {
                 }
             }
             (Heartwood | Canopy, _) => Ok(ChainHistoryRoot(ChainHistoryMmrRootHash(bytes))),
-            (Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7, _) => Ok(ChainHistoryBlockTxAuthCommitment(
-                ChainHistoryBlockTxAuthCommitmentHash(bytes),
-            )),
+            (Nu5 | Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7 | Crosslink, _) => Ok(
+                ChainHistoryBlockTxAuthCommitment(ChainHistoryBlockTxAuthCommitmentHash(bytes)),
+            ),
 
             #[cfg(zcash_unstable = "zfuture")]
             (ZFuture, _) => Ok(ChainHistoryBlockTxAuthCommitment(
@@ -309,7 +309,7 @@ impl ChainHistoryBlockTxAuthCommitmentHash {
     /// the *previous* block.
     /// `auth_data_root` is the root of the Merkle tree of authorizing data
     /// commmitments of each transaction in the *current* block.
-    /// `terminator` stands where ZIP 244 has 32 zero bytes: Crosslink's is
+    /// `terminator` is ZIP 244's 32 zero bytes below the Crosslink upgrade. From it on, it is
     /// [`fat_pointer_history::crosslink`](block::fat_pointer_history::crosslink) of the block's
     /// certificate history root.
     ///

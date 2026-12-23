@@ -493,12 +493,17 @@ fn proof_of_work_is_valid(network: &Network, header: &Header) -> bool {
 fn commits_to(network: &Network, header: &Header, history_root: &[u8; 32], height: u32, auth_data_root: [u8; 32], root: Option<&Node>) -> bool {
     use block::Commitment::*;
     let root = root.map(Node::hash);
+    let terminator = if network.crosslink_is_active(Height(height)) {
+        block::fat_pointer_history::crosslink(history_root)
+    } else {
+        [0; 32]
+    };
     match header.commitment(network, Height(height)) {
         Ok(ChainHistoryActivationReserved) => root.is_none(),
         Ok(ChainHistoryRoot(actual)) => root == Some(actual.into()),
         Ok(ChainHistoryBlockTxAuthCommitment(actual)) => root.is_some_and(|root| {
             actual == block::ChainHistoryBlockTxAuthCommitmentHash::from_commitments(
-                &root.into(), &auth_data_root.into(), &block::fat_pointer_history::crosslink(history_root),
+                &root.into(), &auth_data_root.into(), &terminator,
             )
         }),
         _ => false,

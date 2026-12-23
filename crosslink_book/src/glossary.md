@@ -11,7 +11,7 @@ reference implementation uses where it differs; it appears nowhere else in the b
 
 **Activation height (of a slash fork rule).** The height of the proof-of-work block at which a slash fork rule burns bonds. Defined in [Slash Forks § Terminology](zips/draft-shieldedlabs-crosslink-slash-forks.md#terminology).
 
-**Activation stages ($h_0$, $h_1$, $h_2$).** The heights from which staking actions are valid ($h_0$), whose stake selects the first roster ($h_1$), and above which blocks may carry a fat pointer ($h_2$). Defined in [Trailing Finality § Activation stages](zips/draft-shieldedlabs-crosslink-finality.md#activation-stages). Code: `staking_height`, `roster_height`, `activation_height`.
+**Activation stages ($h_0$, $h_1$, $h_2$).** The activation height of Crosslink's network upgrade, from which its rules apply ($h_0$), and two heights at offsets from it: the one whose stake selects the first roster ($h_1$), and the one above which blocks may carry a fat pointer ($h_2$). Defined in [Trailing Finality § Activation stages](zips/draft-shieldedlabs-crosslink-finality.md#activation-stages). Code: `activation_height`, `roster_height`, `finality_height`.
 
 **Assured Finality.** For all honest nodes at all times, their local finalities lie on one chain: one is an ancestor of the other or they are equal. Defined in [Trailing Finality § Security properties](zips/draft-shieldedlabs-crosslink-finality.md#security-properties).
 

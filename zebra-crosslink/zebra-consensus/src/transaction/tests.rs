@@ -497,7 +497,7 @@ async fn mempool_rejects_oversized_staking_amount() {
     let verifier = MempoolTxVerifier::new_for_tests(&network, state);
 
     let transaction = Transaction::VCrosslink {
-        network_upgrade: NetworkUpgrade::Nu6_3,
+        network_upgrade: NetworkUpgrade::Crosslink,
         lock_time: LockTime::unlocked(),
         expiry_height: Height(0),
         inputs: vec![],
@@ -514,14 +514,14 @@ async fn mempool_rejects_oversized_staking_amount() {
         }),
     };
 
-    // Use the first enabled staking height, so the activation and window rules do not reject it first.
-    let staking_height = network
+    // Use the activation height, so the activation and window rules do not reject it first.
+    let activation_height = network
         .crosslink_parameters()
         .bootstrap
-        .staking_height()
+        .activation_height()
         .expect("regtest bootstraps BFT from the chain");
     let result = verifier
-        .oneshot(MempoolRequest { transaction: transaction.into(), height: Height(staking_height) })
+        .oneshot(MempoolRequest { transaction: transaction.into(), height: Height(activation_height) })
         .await;
 
     assert!(
@@ -4827,7 +4827,7 @@ mod staking_signature {
 
     use crate::{error::TransactionError, transaction::check};
 
-    const NU: NetworkUpgrade = NetworkUpgrade::Nu6_3;
+    const NU: NetworkUpgrade = NetworkUpgrade::Crosslink;
     const FINALIZER: [u8; 32] = [0xf0; 32];
     const SALT: BondSalt = BondSalt([0x5a; 32]);
     const AMOUNT: u64 = 100_000;

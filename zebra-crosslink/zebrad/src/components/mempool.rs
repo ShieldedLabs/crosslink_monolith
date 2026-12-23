@@ -95,19 +95,24 @@ fn adjusted_mempool_misbehavior_score(
     verification_height: Height,
     network: &Network,
 ) -> u32 {
-    let (old, new) = (NetworkUpgrade::Nu6_2, NetworkUpgrade::Nu6_3);
+    let changes = [
+        (NetworkUpgrade::Nu6_2, NetworkUpgrade::Nu6_3),
+        (NetworkUpgrade::Nu6_3, NetworkUpgrade::Crosslink),
+    ];
     let is_grace_mismatch = matches!(error, TransactionError::WrongConsensusBranchId)
-        && new.activation_height(network).is_some_and(|activation_height| {
-            let expected_upgrade = NetworkUpgrade::current(network, verification_height);
-            let height_offset = verification_height - activation_height;
+        && changes.into_iter().any(|(old, new)| {
+            new.activation_height(network).is_some_and(|activation_height| {
+                let expected_upgrade = NetworkUpgrade::current(network, verification_height);
+                let height_offset = verification_height - activation_height;
 
-            if transaction_upgrade == Some(old) && expected_upgrade == new {
-                (0..BRANCH_ID_GRACE_PERIOD).contains(&height_offset)
-            } else if transaction_upgrade == Some(new) && expected_upgrade == old {
-                (-BRANCH_ID_GRACE_PERIOD..0).contains(&height_offset)
-            } else {
-                false
-            }
+                if transaction_upgrade == Some(old) && expected_upgrade == new {
+                    (0..BRANCH_ID_GRACE_PERIOD).contains(&height_offset)
+                } else if transaction_upgrade == Some(new) && expected_upgrade == old {
+                    (-BRANCH_ID_GRACE_PERIOD..0).contains(&height_offset)
+                } else {
+                    false
+                }
+            })
         });
 
     if is_grace_mismatch {

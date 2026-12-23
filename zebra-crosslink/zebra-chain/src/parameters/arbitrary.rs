@@ -36,6 +36,7 @@ impl NetworkUpgrade {
     pub fn nu6_3_branch_id_strategy() -> BoxedStrategy<NetworkUpgrade> {
         prop_oneof![
             Just(NetworkUpgrade::Nu6_3),
+            Just(NetworkUpgrade::Crosslink),
             // TODO: add Nu7 once its consensus branch ID is set in librustzcash
         ]
         .boxed()

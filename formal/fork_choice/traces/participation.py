@@ -232,9 +232,9 @@ def contract(text, log, scene):
     elif scene == "parked":
         needs = [r["args"][0] for r in rows if r["missing"] and r["task"]]
         conflicts = [r["args"][0] for r in rows if r["event"] == "Conflict"]
-        roster = re.search(r"roster_height: (\d+)", log)
+        roster = re.search(r"activation_height: (\d+), roster_offset: (\d+)", log)
         blocks = dict(re.findall(rf"^ +P +LOAD_POW \((\d+) - ({HASH}),", log, re.M))
-        if (not roster or decisions != [blocks.get(roster[1])]
+        if (not roster or decisions != [blocks.get(str(int(roster[1]) + int(roster[2])))]
                 or not needs or not conflicts or set(needs) != set(conflicts)
                 or f"EXPECT_BFT_DROPPED (true over {conflicts[0]})" not in log
                 or not rows[-1]["commit"]):

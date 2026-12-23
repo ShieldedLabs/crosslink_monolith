@@ -25,9 +25,9 @@ peerset_initial_target_size = 25
 
 # Keep this system test short while the real-network calendar uses three-day periods.
 [network.testnet_parameters.crosslink]
-bootstrap_staking_height = 150
-bootstrap_roster_height = 300
-bootstrap_activation_height = 1301
+bootstrap_activation_height = 150
+bootstrap_roster_offset = 150
+bootstrap_finality_offset = 1151
 staking_period = 150
 staking_day_window = 70
 staking_action_delay = 75

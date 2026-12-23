@@ -128,6 +128,8 @@ impl Version {
             (Mainnet, Nu6_3) => 170_160,
             (Testnet(params), Nu7) if params.is_default_testnet() || params.is_regtest() => 170_170,
             (Mainnet, Nu7) => 170_180,
+            // Crosslink has no protocol version of its own.
+            (Mainnet, Crosslink) => CURRENT_NETWORK_PROTOCOL_VERSION.0,
 
             // It should be fine to reject peers with earlier network protocol versions on custom testnets for now.
             (Testnet(_), _) => CURRENT_NETWORK_PROTOCOL_VERSION.0,
@@ -236,7 +238,7 @@ mod test {
         assert!(
             matches!(
                 highest_network_upgrade,
-                Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7
+                Nu6 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7 | Crosslink
             ),
             "expected coverage of all network upgrades: \
             add the new network upgrade to the list in this test"
@@ -255,6 +257,7 @@ mod test {
             Nu6_2,
             Nu6_3,
             Nu7,
+            Crosslink,
         ] {
             let height = network_upgrade.activation_height(network);
             if let Some(height) = height {

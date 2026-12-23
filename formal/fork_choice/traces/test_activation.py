@@ -53,11 +53,11 @@ class ActivationTests(unittest.TestCase):
                 transitions(text, "L3", heights)
 
     def test_harness_supplies_heights_and_edges(self):
-        log = " P SET_PARAMS (1 FromChain { staking_height: 0, roster_height: 1, activation_height: 3 }, roster 4)\n"
+        log = " P SET_PARAMS (1 FromChain { activation_height: 0, roster_offset: 1, finality_offset: 3 }, roster 4)\n"
         for i, (block, parent) in enumerate([(A, G), (B, A), (C, B)], 1):
             log += f" P LOAD_POW ({i} - {block}, parent: {parent})\n"
         self.assertEqual(activation_contract(GOOD, log), HEIGHTS)
         for bad in (log.replace("FromChain", "Supplied"), log.replace(B, X),
-                    log.replace("activation_height: 3", "activation_height: 4")):
+                    log.replace("finality_offset: 3", "finality_offset: 4")):
             with self.assertRaises(ValueError):
                 activation_contract(GOOD, bad)

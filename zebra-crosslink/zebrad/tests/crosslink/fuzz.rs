@@ -2324,9 +2324,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
     let mut tf = TF::new(&BFT_ROUNDS_PARAMETERS);
     let node_proposes_round_0 = c.below(2) == 0;
     let scene = bft_rounds_scene(&mut tf, &[node_proposes_round_0]);
-    let zcash_primitives::bft::BftBootstrap::FromChain { roster_height, .. } = BFT_ROUNDS_PARAMETERS.bootstrap else {
-        unreachable!("the BFT rounds scenes bootstrap from the chain")
-    };
+    let roster_height = BFT_ROUNDS_PARAMETERS.bootstrap.roster_height().expect("the BFT rounds scenes bootstrap from the chain");
     let parent = FatPointerToTFC::from_parts(scene.genesis().blake3_hash(), BftHeight64(0), 0, Certificate::EMPTY);
     // The scene loads only best-chain blocks, so they are the chain from genesis + 1 on.
     let bytes = tf.write_to_bytes();
@@ -2347,7 +2345,7 @@ fn generate_engine(c: &mut Choices) -> Vec<u8> {
         side_blocks: Vec::new(), next_stranger: STRANGERS_FROM, parent_known: true, round_start_tip: 0,
     };
     f.round_start_tip = f.tip_height();
-    // BFT starts at the activation height the scene loaded up to.
+    // BFT starts at the finality height the scene loaded up to.
     f.tick();
     for _ in 0..2 + c.below(10) {
         match c.below(15) {

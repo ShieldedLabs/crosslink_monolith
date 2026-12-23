@@ -131,7 +131,7 @@ async fn orchard_verifier_routing_selects_the_correct_key() {
     // v5 Orchard bundles from NU6.3 onward route to the NU6.3 (cross-address) key, NOT the fixed
     // key — the cross-address restriction cannot be bypassed with a v5 transaction. This is the
     // regression guard for the routing bug.
-    for nu in [NetworkUpgrade::Nu6_3, NetworkUpgrade::Nu7] {
+    for nu in [NetworkUpgrade::Nu6_3, NetworkUpgrade::Nu7, NetworkUpgrade::Crosslink] {
         assert!(
             std::ptr::eq(orchard_v5_verifier_for(nu), post_nu6_3),
             "v5 Orchard at {nu:?} must route to the NU6.3 verifier, not the post-NU6.2 fixed key"
