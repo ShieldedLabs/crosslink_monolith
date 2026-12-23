@@ -38,8 +38,7 @@ network-trace.workspace = true
 zcash_keys = { workspace = true }
 peer-networking = { path = "../peer-networking" }
 tenderlink = { workspace = true }
-# The version zcash_primitives and tenderlink use for finalizer and bond keys.
-ed25519-zebra = "4.0.3"
+ed25519-zebra = { workspace = true }
 static_assertions = "1.1.0"
 blake3 = "1.8.2"
 rand = { workspace = true }

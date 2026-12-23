@@ -23,7 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 tracing.workspace = true
 rand.workspace = true
 # TODO(@Prod): remove as soon as longer needed for crosslink shim
-ed25519-zebra = "4.0.3"
+ed25519-zebra = "5.0.0"
 # ML-DSA-44 for the hybrid hot key in `bft::scheme`; pinned, since a verifier that disagrees with
 # another implementation splits consensus, and a new version is taken only after its tests pass.
 fips204 = { version = "=0.5.1", default-features = false, features = ["ml-dsa-44"] }
